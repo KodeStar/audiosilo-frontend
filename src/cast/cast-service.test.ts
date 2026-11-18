@@ -2626,17 +2626,22 @@ describe('CastPlaybackService', () => {
         expect(t.moves).toEqual([]);
       });
 
-      it('a stop from the TV remote while it skips on pauses the book at the stalled place', async () => {
-        const t = setup();
-        await t.svc.load(TRACKS, 0, 0, [], BOOK);
-        await t.svc.play();
+      /** Playing Part 1 at 300, the receiver buffers there, then goes on to Part 2, buffering. */
+      function stallThenSkip(t: ReturnType<typeof setup>) {
         t.status({ playerState: 'playing', contentId: t.url(0), position: 290 });
         t.tick(10_000);
         t.progress(300);
         t.status({ playerState: 'buffering', contentId: t.url(0), position: 300 });
         t.tick(3_000);
         t.status({ playerState: 'buffering', contentId: t.url(1), position: 0 });
-        t.tick(1_000);
+        t.tick(2_000);
+      }
+
+      it('a stop from the TV remote while it skips on pauses the book at the stalled place', async () => {
+        const t = setup();
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        stallThenSkip(t);
         t.status({
           playerState: 'idle',
           idleReason: 'cancelled',
@@ -2651,17 +2656,6 @@ describe('CastPlaybackService', () => {
         await t.svc.play();
         expect(t.remote.loads.at(-1)).toMatchObject({ startIndex: 0, startTime: 300 });
       });
-
-      /** Playing Part 1 at 300, the receiver buffers there, then goes on to Part 2, buffering. */
-      function stallThenSkip(t: ReturnType<typeof setup>) {
-        t.status({ playerState: 'playing', contentId: t.url(0), position: 290 });
-        t.tick(10_000);
-        t.progress(300);
-        t.status({ playerState: 'buffering', contentId: t.url(0), position: 300 });
-        t.tick(3_000);
-        t.status({ playerState: 'buffering', contentId: t.url(1), position: 0 });
-        t.tick(2_000);
-      }
 
       for (const from of ['this phone', 'the TV remote'] as const) {
         it(`a pause from ${from} while it skips on loads the stalled file again there, paused`, async () => {

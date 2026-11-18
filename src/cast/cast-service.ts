@@ -327,6 +327,8 @@ export class CastPlaybackService implements PlaybackService {
   /** Bumped by every status and progress tick the receiver sends (`onStatus`, `onProgress`): a
    * reload it answered and then never said a word about reads it to go `loading` (`reload`). */
   private heard = 0;
+  /** The wait for a word from the receiver after a reload it answered (`reload`). */
+  private answerTimer: ReturnType<typeof setTimeout> | null = null;
   /** Bumped by every status that named a file of the loaded book and placed the snapshot
    * there: a book's load refused to the end reads it to tell whether the receiver has said
    * where it is in that book (`load`). A progress tick names no file and does not count. */
@@ -347,6 +349,7 @@ export class CastPlaybackService implements PlaybackService {
   detach() {
     for (const u of this.unsubs) u();
     this.unsubs = [];
+    this.clearAnswerTimer();
   }
 
   /** Read the receiver's status now (bounded) and fold it in, so the place handed back to
@@ -579,6 +582,7 @@ export class CastPlaybackService implements PlaybackService {
   }
 
   async reset() {
+    this.clearAnswerTimer();
     this.loadSeq++;
     this.queueSeq++;
     this.loaded = null;
@@ -1583,7 +1587,6 @@ export class CastPlaybackService implements PlaybackService {
       playing,
       playing ? 'playing' : 'loading',
       () => {
-        this.stopped();
         this.erredQueue = this.queueSeq;
         this.update({ state: 'error' });
       },
@@ -1608,7 +1611,6 @@ export class CastPlaybackService implements PlaybackService {
     if (this.loadsInFlight > 0) return;
     const at = { trackIndex: stall.trackIndex, position: stall.skip.position };
     this.reload(at, false, 'paused', () => {
-      this.stopped();
       this.update({ state: 'paused' });
       void this.remote.stop().catch(() => undefined);
     });
@@ -1617,7 +1619,8 @@ export class CastPlaybackService implements PlaybackService {
   /**
    * Load the queue again at `at` with a newly minted cast token (`freshToken`), playing on by the
    * play intent as it is once the token is had (`playing` for a session no word came for),
-   * showing `shown` meanwhile; `fail` when no token is due, the mint fails or the load does. A
+   * showing `shown` meanwhile; when no token is due, the mint fails or the load does, the book
+   * is off the receiver (`stopped`) and `fail` says how. A
    * reload shown `playing` on this phone's word alone that the receiver never confirms (it lands
    * nowhere: the load never answered, `unanswered`, or answered and then not a status nor a tick
    * within `LOAD_ANSWER_MS`) goes `loading`, the store's stall watchdog's, which offers a Retry;
@@ -1636,35 +1639,48 @@ export class CastPlaybackService implements PlaybackService {
     this.intend(trackIndex, place, { queued: true });
     this.place({ state: shown, trackIndex, position: place, duration }, false);
     const failed = () => {
-      if (seq === this.loadSeq) fail();
+      if (seq !== this.loadSeq) return;
+      this.stopped();
+      fail();
     };
-    // Whether the reload is still the latest and shown `playing` with no landing of the receiver's.
-    const unconfirmed = (queue: number) =>
-      seq === this.loadSeq &&
-      queue === this.queueSeq &&
-      !this.intended?.landed &&
-      this.snapshot.state === 'playing';
     void (async () => {
       if (!(await this.freshToken())) return failed();
       // The store's play of a book whose load answered before the receiver erred comes while
       // the token is minted: `sendQueueOnce` sends by the play intent as it is then.
       if (!(await this.sendQueueOnce(trackIndex, place, playing))) return;
       if (seq !== this.loadSeq) return;
-      const queue = this.queueSeq;
       if (!(this.playIntent ?? playing)) {
         this.update({ state: 'paused' });
-      } else if (this.unanswered === queue) {
-        if (unconfirmed(queue)) this.update({ state: 'loading' });
-      } else {
-        const heard = this.heard;
-        setTimeout(() => {
-          if (this.heard === heard && unconfirmed(queue)) this.update({ state: 'loading' });
-        }, LOAD_ANSWER_MS);
+        return;
+      }
+      const queue = this.queueSeq;
+      const heard = this.heard;
+      // Still the latest reload, shown `playing` with no landing nor word of the receiver's since.
+      const confirm = () => {
+        this.answerTimer = null;
+        const silent =
+          this.heard === heard &&
+          seq === this.loadSeq &&
+          queue === this.queueSeq &&
+          !this.intended?.landed &&
+          this.snapshot.state === 'playing';
+        if (silent) this.update({ state: 'loading' });
+      };
+      // An unanswered load was already waited for `LOAD_ANSWER_MS` (`answered`).
+      if (this.unanswered === queue) confirm();
+      else {
+        this.clearAnswerTimer();
+        this.answerTimer = setTimeout(confirm, LOAD_ANSWER_MS);
       }
     })().catch((err: unknown) => {
       failed();
       this.onRefused(err);
     });
+  }
+
+  private clearAnswerTimer() {
+    if (this.answerTimer) clearTimeout(this.answerTimer);
+    this.answerTimer = null;
   }
 
   /**
