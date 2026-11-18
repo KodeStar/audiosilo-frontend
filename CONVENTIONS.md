@@ -3815,7 +3815,16 @@ on first need). NOT device-verified (no Cast device yet).
   was, as a stop there (the TV remote's) pauses it there; a pause from this phone meanwhile stops
   the receiver's media (a pause sent would settle it on the later file, followed next), and the
   book waits paused where it stalled until the next play loads it again; a later file the receiver
-  plays or pauses (the TV remote's next while it buffered) is followed once that window ends. One mint per token: another only once the receiver
+  plays or pauses (the TV remote's next while it buffered) is followed once that window ends. A
+  file the receiver ran on to by itself (`Intent.ranOn`: the one before `finished`, or a status
+  already names the next, an idle with no reason between the two included) is the file the book
+  is on though it never played there, and its stall starts with the status that moved the book on
+  to it: a token that ended as a file did is refused the next one from its start, and the files
+  after it are held the same way, the reload going to that next file's start. When the receiver
+  was seen more than 2 s short of the file before's end as it left it (`shortOf`, the phone
+  watching), an error before the next file plays is that file's and loads it again where it was:
+  an idle with no reason up to 10 s before a file's end reads as its end only until the error
+  says it was a refusal (not for a later file merely played, `skippedPast`). One mint per token: another only once the receiver
   played with the last one minted at the place the phone meant (not a later file it went on to; a
   play in flight counts), never more than two per `REMINT_EVERY_MS` (a minute) for each book (two
   books refused in turn keep their own), and one when the last never played, so a failure with

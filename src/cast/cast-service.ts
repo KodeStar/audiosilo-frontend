@@ -108,6 +108,12 @@ type Intent = {
   /** Asked by a queue this phone sent: the status that lands it carries the play state the
    * queue was sent with, not a word from the receiver (`settleLanding`). */
   queued?: boolean;
+  /** The receiver's own move on to this file's start from the file before it (`followIntent`),
+   * no move this phone asked for: a stall there before it lands is held as one on a landed file
+   * is (`stalledPlace`). `short`: where it was last seen on the file before, when that was short
+   * of that file's end (`shortOf`), else null: an error before this file lands is then the file
+   * before's, refused near its end, and loads again there (`refusedPlace`). */
+  ranOn?: { short: { trackIndex: number; position: number } | null };
 };
 
 /** The book loaded on the receiver: what was sent, so a seek into a transcoded file or a
@@ -297,9 +303,9 @@ export class CastPlaybackService implements PlaybackService {
    * error of a queue sent since (a play or seek that loaded the book again) is, though the
    * snapshot still reads `error` until a status of that queue places it. */
   private erredQueue: number | null = null;
-  /** The file the book is on (the snapshot's, its place landed) while the receiver's last
-   * status there said it buffers, loads or went idle with no reason (`isStuck`) before the
-   * file's end, since `at`;
+  /** The file the book is on (the snapshot's, its place landed, or run on to by the receiver
+   * itself: `Intent.ranOn`) while the receiver's last status there said it buffers, loads or
+   * went idle with no reason (`isStuck`) before the file's end, since `at`;
    * `skip`: the place it held when the receiver then went on to a later file without playing
    * it, and when (`first`, then `at` for the latest later file still not settled), and whether
    * its latest status there was still not settled (`stuck`). A receiver refused the file it
@@ -672,7 +678,7 @@ export class CastPlaybackService implements PlaybackService {
   private intend(
     trackIndex: number,
     position: number,
-    opts: { landed?: boolean; fresh?: boolean; queued?: boolean } = {},
+    opts: { landed?: boolean; fresh?: boolean; queued?: boolean; ranOn?: Intent['ranOn'] } = {},
   ) {
     const chained = this.pendingIntent();
     this.intended = {
@@ -687,13 +693,16 @@ export class CastPlaybackService implements PlaybackService {
           : { trackIndex: this.snapshot.trackIndex, position: this.snapshot.position },
       replacedGone: chained?.replacedGone ?? false,
       queued: opts.queued || chained?.queued,
+      ranOn: opts.ranOn,
     };
   }
 
   /**
    * Follow the receiver's own moves in `intended` (no load of ours in flight). A file that
    * ended (`finished`), or a status already naming the next file after the one the receiver
-   * played, means the start of that next file. Playing or paused on the meant file lands it.
+   * played (idle with no reason between the two included), means the start of that next file,
+   * the receiver's own run-on while it has not played there (`Intent.ranOn`). Playing or paused
+   * on the meant file lands it.
    * Playing or paused on another file is followed (the TV remote, Google Home, a run-on) once
    * the meant file landed or `ASKED_MOVE_MS` went by; before that it is a file the receiver
    * skipped on to after being refused the meant one, which the error reloads from, and is
@@ -703,8 +712,15 @@ export class CastPlaybackService implements PlaybackService {
   private followIntent(status: CastMediaStatus, index: number, position: number, last: number) {
     const want = this.intended;
     const settled = isSettled(status);
+    const next = !!want?.landed && index === want.trackIndex + 1;
     if (status.playerState === 'idle') {
-      if (status.idleReason === 'finished' && index < last) this.intend(index + 1, 0);
+      if (status.idleReason === 'finished') {
+        // The receiver's own word that the file ended.
+        if (index < last) this.intend(index + 1, 0, { ranOn: { short: null } });
+      } else if (!status.idleReason && next) {
+        // Between items, already naming the next file.
+        this.intend(index, 0, { ranOn: { short: this.shortOf(index - 1) } });
+      }
       return;
     }
     const at = Number.isFinite(status.position) ? position : 0;
@@ -715,8 +731,9 @@ export class CastPlaybackService implements PlaybackService {
         want.landed = true;
         this.settleLanding(status);
       }
-    } else if (want?.landed && index === want.trackIndex + 1) {
-      this.intend(index, settled ? at : 0, { landed: settled });
+    } else if (next) {
+      if (settled) this.intend(index, at, { landed: true });
+      else this.intend(index, 0, { ranOn: { short: this.shortOf(index - 1) } });
     } else if (settled) {
       if (!want || want.landed || this.now() - want.at >= ASKED_MOVE_MS) {
         this.intend(index, at, { landed: true });
@@ -864,7 +881,11 @@ export class CastPlaybackService implements PlaybackService {
     let held = this.skippingStalled();
     if (stall?.trackIndex === on && !ended) {
       if (!stall.skip) {
-        if (now - stall.at < STALL_MS && want?.landed && want.trackIndex === on) {
+        // On the file the phone means, landed, or run on to by the receiver itself and stuck
+        // there since (a token that ended as the file before did): never a move this phone
+        // asked for that has not landed, whose own rules tell a refusal (`skippedPast`).
+        const meant = want?.trackIndex === on && (want.landed || !!want.ranOn);
+        if (now - stall.at < STALL_MS && meant) {
           const stuck = isStuck(status);
           stall.skip = { position: this.snapshot.position, at: now, first: now, stuck };
           held = true;
@@ -874,8 +895,7 @@ export class CastPlaybackService implements PlaybackService {
         if (stall.skip.stuck) stall.skip.at = now;
       }
     }
-    const kept = this.stall;
-    if (held && kept?.skip) return { trackIndex: kept.trackIndex, position: kept.skip.position };
+    if (held && stall?.skip) return { trackIndex: stall.trackIndex, position: stall.skip.position };
     this.stall = null;
     return null;
   }
@@ -998,13 +1018,22 @@ export class CastPlaybackService implements PlaybackService {
    * the move, as `followIntent` would have followed it had another status come (the receiver
    * sends none while it simply plays). For the same reason a move can land unseen (its
    * `playing` came while the load that asked was in flight, and no status since): that long
-   * after the move, the meant file is reloaded where the ticks since last put it.
+   * after the move, the meant file is reloaded where the ticks since last put it. A file the
+   * receiver ran on to by itself from one it was seen short of the end of (`Intent.ranOn`,
+   * `short`), and never played: that file where it was, when the receiver `erred` (the refusal
+   * cut it short; an idle with no reason up to `EARLY_END_SLACK_S` before a file's end reads as
+   * its end until then, `stalledPlace`).
    */
-  private refusedPlace(index: number, reported: number): { trackIndex: number; position: number } {
+  private refusedPlace(
+    index: number,
+    reported: number,
+    erred = true,
+  ): { trackIndex: number; position: number } {
     const want = this.intended;
     if (want && !want.landed) {
       const late = this.now() - want.at >= ASKED_MOVE_MS;
       if (!want.elsewhere || !late) {
+        if (erred && want.ranOn?.short) return want.ranOn.short;
         const seen = late ? this.seenOn(want.trackIndex) : 0;
         return { trackIndex: want.trackIndex, position: Math.max(want.position, seen) };
       }
@@ -1019,6 +1048,15 @@ export class CastPlaybackService implements PlaybackService {
   /** Where the receiver was last seen on file `trackIndex` (`seen`), 0 when not there. */
   private seenOn(trackIndex: number): number {
     return this.seen?.trackIndex === trackIndex ? this.seen.position : 0;
+  }
+
+  /** Where the receiver was last seen on file `trackIndex` as it leaves it, when that is short
+   * of the file's end (`ranOut`, within `END_SLACK_S`) and the phone was watching (`watching`: it
+   * could not have played on to the end unseen); null otherwise. */
+  private shortOf(trackIndex: number): { trackIndex: number; position: number } | null {
+    const seen = this.seen;
+    if (!seen || seen.trackIndex !== trackIndex || !this.watching()) return null;
+    return this.ranOut(trackIndex) ? null : { trackIndex, position: this.carried(seen) };
   }
 
   /** Where the receiver last seen at `seen` is now: carried on by the time since while it
@@ -1385,7 +1423,7 @@ export class CastPlaybackService implements PlaybackService {
       // As in flight (`skippedPast`), once the load answered: only just after the move, as a
       // file the receiver played unseen may have run on into the next by now.
       if (this.skippedPast(status, index, ASKED_MOVE_MS) && this.remintDue()) {
-        this.reloadFresh(index, position);
+        this.reloadFresh(index, position, false);
         return;
       }
       if (this.onItsWay(status, index)) return;
@@ -1423,7 +1461,15 @@ export class CastPlaybackService implements PlaybackService {
       this.rateChange?.(status.rate);
     }
     if (index !== null) this.statusPlaces++;
+    const before = this.snapshot.trackIndex;
     this.place(patch, index !== null);
+    // The book went on to this file on a status that says the receiver is stuck there: a stall
+    // on it from now (`stalledPlace` read this status against the file before), so a file the
+    // receiver is refused from its start (a token that ended as the file before did) holds the
+    // later ones it skips on to as well.
+    if (settledOurs && !stalled && index !== before && isStuck(status)) {
+      this.stall = { trackIndex: index, at: this.now() };
+    }
   }
 
   /**
@@ -1468,14 +1514,15 @@ export class CastPlaybackService implements PlaybackService {
    * at the place this phone means (`refusedPlace`: the file the receiver was refused, not a
    * later one it skipped on to), playing on by the play intent (`playOn`), else paused,
    * before the error reaches the store, which shows that place from now. A reload that fails
-   * is the error after all.
+   * is the error after all. `erred`: the receiver said an error (not only played a later file,
+   * `skippedPast`).
    */
-  private reloadFresh(index: number, reported: number) {
+  private reloadFresh(index: number, reported: number, erred = true) {
     const {
       trackIndex,
       position: place,
       duration,
-    } = this.onFile(this.refusedPlace(index, reported));
+    } = this.onFile(this.refusedPlace(index, reported, erred));
     // For a session no word came for yet (`playOn`), as it was before the error.
     const playing = this.playOn();
     const seq = this.loadSeq;

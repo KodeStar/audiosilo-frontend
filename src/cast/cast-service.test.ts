@@ -2431,6 +2431,73 @@ describe('CastPlaybackService', () => {
         expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 1 });
       });
 
+      for (const said of ['finished', 'nothing'] as const) {
+        it(`a token that ended as a file did (${said} said of its end): the file refused from its start holds the later ones`, async () => {
+          const m = minting();
+          const t = setup({ prepare: m.prepare });
+          await t.svc.load(TRACKS, 0, 0, [], BOOK);
+          await t.svc.play();
+          t.status({ playerState: 'playing', contentId: t.url(0), position: 590 });
+          t.tick(9_000);
+          t.progress(599);
+          if (said === 'finished') {
+            t.status({
+              playerState: 'idle',
+              idleReason: 'finished',
+              contentId: t.url(0),
+              position: 0,
+            });
+          }
+          const from = t.snaps.length;
+          // Part 2 is retried longer than a move's window, then Part 3, the error on the last.
+          t.status({ playerState: 'buffering', contentId: t.url(1), position: 0 });
+          t.tick(10_000);
+          t.status({ playerState: 'idle', contentId: t.url(2), position: 0 });
+          t.status({ playerState: 'buffering', contentId: t.url(2), position: 0 });
+          t.tick(10_000);
+          t.progress(0);
+          t.status({ playerState: 'idle', idleReason: 'error', contentId: t.url(2), position: 0 });
+          await flush();
+          expect(m.asks).toEqual([undefined, true]);
+          expect(t.remote.loads.at(-1)).toMatchObject({
+            startIndex: 1,
+            startTime: 0,
+            autoplay: true,
+          });
+          expect(t.snaps.slice(from).some((s) => s.trackIndex !== 1)).toBe(false);
+          expect(t.moves).toEqual([]);
+        });
+      }
+
+      it("refused in a file's last seconds, read as its end until the error: the reload goes back there", async () => {
+        const m = minting();
+        const t = setup({ prepare: m.prepare });
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 585 });
+        t.tick(8_000);
+        t.progress(593);
+        // Idle with no reason 7 s before the end: a file's audio can end that short, so no stall.
+        t.status({ playerState: 'idle', contentId: t.url(0), position: 0 });
+        t.tick(1_000);
+        t.status({ playerState: 'idle', contentId: t.url(1), position: 0 });
+        t.status({ playerState: 'buffering', contentId: t.url(1), position: 0 });
+        t.tick(6_000);
+        t.status({ playerState: 'idle', contentId: t.url(2), position: 0 });
+        t.status({ playerState: 'buffering', contentId: t.url(2), position: 0 });
+        t.tick(6_000);
+        // The error says it was a refusal: Part 1 was more than 2 s short of its end.
+        t.status({ playerState: 'idle', idleReason: 'error', contentId: t.url(2), position: 0 });
+        await flush();
+        expect(m.asks).toEqual([undefined, true]);
+        expect(t.remote.loads.at(-1)).toMatchObject({
+          startIndex: 0,
+          startTime: 593,
+          autoplay: true,
+        });
+        expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 0, position: 593 });
+      });
+
       it('with no mint due, shows the error at the file it was refused, and the next play loads it there', async () => {
         const m = minting();
         const t = setup({ prepare: m.prepare });
