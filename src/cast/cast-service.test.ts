@@ -2975,6 +2975,63 @@ describe('CastPlaybackService', () => {
       });
     });
 
+    describe('a load the receiver never answers', () => {
+      it('a reload it neither answers nor lands is handed to the stall watchdog', async () => {
+        const m = minting();
+        const t = setup({ prepare: m.prepare });
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 5 });
+        holdLoad(t); // the reload, never answered
+        t.status({ playerState: 'idle', idleReason: 'error', contentId: t.url(0), position: 0 });
+        await flush();
+        expect(t.remote.loads).toHaveLength(2);
+        expect(t.svc.getSnapshot().state).toBe('playing');
+        jest.advanceTimersByTime(20_000);
+        await flush();
+        // `playing` was this phone's word alone: as `loading`, the store's watchdog offers a Retry.
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'loading', trackIndex: 0, position: 5 });
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 5 });
+        expect(t.svc.getSnapshot().state).toBe('playing');
+      });
+
+      it('a reload it never answers but plays stays playing', async () => {
+        const m = minting();
+        const t = setup({ prepare: m.prepare });
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 5 });
+        holdLoad(t);
+        t.status({ playerState: 'idle', idleReason: 'error', contentId: t.url(0), position: 0 });
+        await flush();
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 5 });
+        jest.advanceTimersByTime(20_000);
+        await flush();
+        expect(t.svc.getSnapshot().state).toBe('playing');
+        expect(t.snaps.some((s) => s.state === 'loading')).toBe(false);
+      });
+
+      it("the play its landing had sent is not sent again over the TV remote's pause", async () => {
+        const t = setup();
+        holdLoad(t);
+        const loading = t.svc.load(TRACKS, 1, 30, [], BOOK);
+        await flush();
+        await t.svc.play();
+        // Landed paused: the held play is sent, and the receiver plays.
+        t.status({ playerState: 'paused', contentId: t.url(1), position: 30 });
+        await flush();
+        expect(t.remote.play).toHaveBeenCalledTimes(1);
+        t.status({ playerState: 'playing', contentId: t.url(1), position: 30 });
+        t.tick(10_000);
+        t.status({ playerState: 'paused', contentId: t.url(1), position: 40 });
+        jest.advanceTimersByTime(20_000);
+        await loading;
+        await flush();
+        expect(t.remote.play).toHaveBeenCalledTimes(1);
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'paused', trackIndex: 1, position: 40 });
+      });
+    });
+
     describe('the play intent a reload follows', () => {
       it("a paused status from before this phone's play is no word on it", async () => {
         const m = minting();

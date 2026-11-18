@@ -316,6 +316,10 @@ export class CastPlaybackService implements PlaybackService {
     at: number;
     skip?: { position: number; at: number; first: number; stuck: boolean };
   } | null = null;
+  /** The queue (`queueSeq`) whose load the receiver never answered (`answered`), when it is the
+   * last one sent: a reload shown `playing` on the phone's word alone hands such a one to the
+   * store's stall watchdog (`reloadFresh`). */
+  private unanswered: number | null = null;
   /** Bumped by every status that named a file of the loaded book and placed the snapshot
    * there: a book's load refused to the end reads it to tell whether the receiver has said
    * where it is in that book (`load`). A progress tick names no file and does not count. */
@@ -580,6 +584,7 @@ export class CastPlaybackService implements PlaybackService {
     this.intended = null;
     this.refusedQueue = null;
     this.erredQueue = null;
+    this.unanswered = null;
     this.stall = null;
     this.commanded = null;
     this.foreignHeld = false;
@@ -1239,8 +1244,9 @@ export class CastPlaybackService implements PlaybackService {
     this.queuedAt = this.now();
     if (this.loadsInFlight++ === 0) this.flightAt = this.now();
     try {
+      let heard: boolean;
       try {
-        await this.answered(
+        heard = await this.answered(
           this.remote.load({
             items,
             startIndex: i,
@@ -1261,8 +1267,13 @@ export class CastPlaybackService implements PlaybackService {
       // trip, while the receiver plays on into later files): `onRefused` lifts it on a failure.
       if (this.refusedQueue?.seq === q) throw new ReceiverRefused(q);
       this.needsReload = false;
+      this.unanswered = heard ? null : q;
       // A play or pause asked for while the queue was on its way went to the media it replaced.
-      if (this.playIntent !== null && this.playIntent !== play) {
+      // Not a play for a load never answered whose landing already had it sent
+      // (`settleLanding`): the receiver took that one, and a pause from the TV remote in the
+      // time since would be played over.
+      const played = !heard && !!this.intended?.landed && !this.intended.queued;
+      if (this.playIntent !== null && this.playIntent !== play && !(this.playIntent && played)) {
         void (this.playIntent ? this.remote.play() : this.remote.pause()).catch(() => undefined);
       }
       return true;
@@ -1274,11 +1285,12 @@ export class CastPlaybackService implements PlaybackService {
   /** The receiver's answer to a queue's load (`load`), waited for at most `LOAD_ANSWER_MS`: one
    * that never comes (an SDK promise can hang) is taken as the load answered, so the receiver's
    * error while it was out (`refusedQueue`) makes it a refusal (`sendQueueOnce`), whose error
-   * would otherwise never show, and its statuses tell the rest. */
-  private answered(load: Promise<void>): Promise<void> {
-    return new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(resolve, LOAD_ANSWER_MS);
-      void load.then(resolve, reject).finally(() => clearTimeout(timer));
+   * would otherwise never show, and its statuses tell the rest. Resolves whether the answer
+   * came (false: never, `unanswered`). */
+  private answered(load: Promise<void>): Promise<boolean> {
+    return new Promise<boolean>((resolve, reject) => {
+      const timer = setTimeout(() => resolve(false), LOAD_ANSWER_MS);
+      void load.then(() => resolve(true), reject).finally(() => clearTimeout(timer));
     });
   }
 
@@ -1552,7 +1564,20 @@ export class CastPlaybackService implements PlaybackService {
       // The store's play of a book whose load answered before the receiver erred comes while
       // the token is minted: `sendQueueOnce` sends by the play intent as it is then.
       if (!(await this.sendQueueOnce(trackIndex, place, playing))) return;
-      if (!(this.playIntent ?? playing) && seq === this.loadSeq) this.update({ state: 'paused' });
+      if (seq !== this.loadSeq) return;
+      if (!(this.playIntent ?? playing)) {
+        this.update({ state: 'paused' });
+      } else if (
+        this.unanswered === this.queueSeq &&
+        !this.intended?.landed &&
+        this.snapshot.state === 'playing'
+      ) {
+        // The receiver never answered the reload nor said it plays there: `playing` was this
+        // phone's word alone, and would stand for good with a place that never moves. As
+        // `loading` it is the store's stall watchdog's, which offers a Retry; the receiver's
+        // `playing`, should it still come, is shown as ever.
+        this.update({ state: 'loading' });
+      }
     })().catch((err: unknown) => {
       fail();
       this.onRefused(err);

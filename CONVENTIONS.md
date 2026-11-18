@@ -3734,7 +3734,9 @@ on first need). NOT device-verified (no Cast device yet).
   shown is the listener's to retry, since the receiver says it again on every status read, though
   the error of a queue sent since the one it was shown for is a new one, `erredQueue`; the
   snapshot stays `playing` while it reloads, as through the receiver's buffering, or the store's 3 s
-  stall watchdog would call the mint and the load a dead stream). An error shown (no mint due) is
+  stall watchdog would call the mint and the load a dead stream; a reload the receiver neither
+  answers within `LOAD_ANSWER_MS` nor lands goes `loading` then, `unanswered`, and is that
+  watchdog's to end with a Retry). An error shown (no mint due) is
   shown at the place the phone means, not the later file the receiver skipped on to, and leaves the
   book off the receiver (`stopped`: paused, and the next play or seek loads it again there). The
   Default Media Receiver skips a file it is refused and tries the next, so its error names the last
@@ -3749,7 +3751,8 @@ on first need). NOT device-verified (no Cast device yet).
   the ticks since put it), and an error while a load of ours is in flight makes that load a refused
   one (`ReceiverRefused`, a load that rejects after it included, and one never answered within
   `LOAD_ANSWER_MS`, 20 s, which is otherwise taken as answered, a landing the receiver said before
-  it keeping its state, never a `ready` over its play; sent again with a new token, by the
+  it keeping its state, never a `ready` over its play, and the play that landing had sent is not
+  sent a second time over a pause from the TV remote since; sent again with a new token, by the
   play intent as it is then, and played
   after if a play came while it was on its way; the files the receiver skips on to meanwhile, the
   mint included, are not the book's place, for at most `ASKED_MOVE_MS` after the error, so a load
