@@ -3733,7 +3733,8 @@ on first need). NOT device-verified (no Cast device yet).
   mid-book is loaded again with one, playing on when it was (only as the error arrives: one already
   shown is the listener's to retry, since the receiver says it again on every status read, though
   the error of a queue sent since the one it was shown for is a new one, `erredQueue`; the
-  snapshot stays `playing` while it reloads, as through the receiver's buffering, or the store's 3 s
+  snapshot stays `playing` while it reloads, as through the receiver's buffering and between items
+  (`castState`: an idle with no reason after `playing`, never a play button), or the store's 3 s
   stall watchdog would call the mint and the load a dead stream; a reload the receiver neither
   answers within `LOAD_ANSWER_MS` nor lands goes `loading` then, `unanswered`, and is that
   watchdog's to end with a Retry, as does one it answered and then said nothing of, not a status
@@ -3848,8 +3849,9 @@ on first need). NOT device-verified (no Cast device yet).
   the one it left, else where the phone saw it, watching), an error before the next file plays is
   that file's and loads it again where it was,
   and until then the phone keeps showing that file there, held as a stall skipped on from
-  (`holdRunOn`: its ticks no place, one past 2 s into the next file reading its status, a seek or
-  a pause acting on it), the receiver playing on a later file for real followed at once; within 10 s
+  (`holdRunOn`: its ticks no place, one past 2 s into the next file reading its status, a play, a
+  seek or a pause acting on it: a play while any hold is on loads the held file again there,
+  `reloadHeld`, never playing the later one), the receiver playing on a later file for real followed at once; within 10 s
   of the end, a later error is the next file's, reloaded from its start. One mint per token: another only once the receiver
   played with the last one minted at the place the phone meant (not a later file it went on to; a
   play in flight counts), never more than two per `REMINT_EVERY_MS` (a minute) for each book (two

@@ -153,6 +153,8 @@ describe('castState', () => {
     expect(castState(s('idle', 'interrupted'), ctx)).toBe('paused');
     expect(castState(s('idle'), { ...ctx, loading: true })).toBe('loading');
     expect(castState(s('idle'), ctx)).toBe('idle');
+    // between items while playing: no play button
+    expect(castState(s('idle'), { ...ctx, prev: 'playing' })).toBe('playing');
   });
 });
 
@@ -3279,6 +3281,30 @@ describe('CastPlaybackService', () => {
             expect(t.moves).toEqual([]);
           });
         }
+
+        it("p1c: the hold shows the book playing, and the phone's play reloads the refused file", async () => {
+          // A Play tap while the TV was on Part 4 played Part 4 and ended in "Playback stopped".
+          const m = minting();
+          const t = setup({ prepare: m.prepare });
+          const old = await playingFour(t, 1, 80.9, 89);
+          const from = t.snaps.length;
+          t.status({ playerState: 'idle', contentId: old[2], position: 0 });
+          t.status({ playerState: 'idle', contentId: old[3], position: 0 });
+          t.status({ playerState: 'buffering', contentId: old[3], position: 0 });
+          expect(t.snaps.slice(from).every((s) => s.state === 'playing')).toBe(true);
+          expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 2, position: 0 });
+          const plays = (t.remote.play as jest.Mock).mock.calls.length;
+          await t.svc.play();
+          await flush();
+          expect(t.remote.play).toHaveBeenCalledTimes(plays);
+          expect(m.asks).toEqual([undefined, true]);
+          expect(t.remote.loads.at(-1)).toMatchObject({
+            startIndex: 2,
+            startTime: 0,
+            autoplay: true,
+          });
+          expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 2 });
+        });
 
         it('a later file that never plays and never errs: the stalled file is reloaded once the hold runs out', async () => {
           const m = minting();

@@ -134,8 +134,8 @@ type Loaded = {
 /**
  * Map the receiver's player state onto the store's. The receiver's `buffering` while it was
  * playing stays `playing`: the receiver owns its buffer (a seek on a LAN, a Wi-Fi blip) and
- * the store's 3 s stall watchdog would otherwise call a normal buffer a dead stream. Idle is
- * by reason: `finished` on the last file is the book's end (on an earlier file the receiver
+ * the store's 3 s stall watchdog would otherwise call a normal buffer a dead stream, and so does
+ * an idle with no reason (between items). Idle is otherwise by reason: `finished` on the last file is the book's end (on an earlier file the receiver
  * is moving on to the next: `loading`; one well before the last file's end is a stream that
  * died, which the service checks before taking it: `endedEarly`), `error` an error, and a stop from elsewhere
  * (`cancelled`, `interrupted`: the TV remote's stop, another sender) a pause, which the next
@@ -165,7 +165,10 @@ export function castState(
         case 'interrupted':
           return 'paused';
         default:
-          return ctx.loading ? 'loading' : 'idle';
+          // Between items (the Android SDK reports the receiver loading the next one so): a
+          // book that was playing stays `playing`, as through a buffer, never a play button.
+          if (ctx.loading) return 'loading';
+          return ctx.prev === 'playing' ? 'playing' : 'idle';
       }
   }
 }
@@ -528,6 +531,12 @@ export class CastPlaybackService implements PlaybackService {
     if (this.needsReload && this.loaded) {
       const at = this.reloadPlace();
       await this.sendQueue(at.trackIndex, at.position, true);
+      return;
+    }
+    // The receiver is on a later file it went on to from a stalled one (`skippingStalled`): a play
+    // would play that file, not the one the book is on, which is loaded again there instead.
+    if (this.skippingStalled()) {
+      this.reloadHeld();
       return;
     }
     await this.remote.play();
