@@ -479,6 +479,22 @@ describe('CastPlaybackService', () => {
     expect(t.svc.getSnapshot()).toMatchObject({ state: 'ended', trackIndex: 2, position: 600 });
   });
 
+  it("a file's end said at 0 is no move back to its start", async () => {
+    const t = setup();
+    await t.svc.load(TRACKS, 0, 0, [], BOOK);
+    await t.svc.play();
+    t.status({ playerState: 'playing', contentId: t.url(0), position: 590 });
+    t.tick(8_000);
+    t.progress(598);
+    // An idle receiver says 0: reported as a move, the store would save Part 1's start.
+    t.status({ playerState: 'idle', idleReason: 'finished', contentId: t.url(0), position: 0 });
+    expect(t.moves).toEqual([]);
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 0, position: 598 });
+    t.status({ playerState: 'playing', contentId: t.url(1), position: 0.5 });
+    expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 1 });
+    expect(t.moves).toEqual([]);
+  });
+
   it('a seek in a book that played to its end loads the place again paused', async () => {
     const t = setup({ transcode: true });
     await t.svc.load(TRACKS, 2, 590, [], BOOK);

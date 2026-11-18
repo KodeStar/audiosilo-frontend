@@ -3843,7 +3843,9 @@ on first need). NOT device-verified (no Cast device yet).
 - **Transcoded streams** can't seek on the receiver: a seek or a jump to another file reloads
   the queue from there (`&t=`, the offset added back to every place read); an idle `finished`
   before the last file's end is a stream that died (`isEarlyTranscodeEnd`), reloaded at the
-  place, never the book's end. Not while casting: Smart speed, Voice boost, auto-rewind and the
+  place, never the book's end. A file's `finished` said at 0 keeps the snapshot's position
+  (`idleAtZero`, as every idle that reports no place), never a move back to the file's start. Not
+  while casting: Smart speed, Voice boost, auto-rewind and the
   volume (the sleep timer's fade would set the TV's).
 
 **Widgets and the Live Activity (iOS only)** (`src/widgets/`, `expo-widgets` 58, whose

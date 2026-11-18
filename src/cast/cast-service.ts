@@ -893,11 +893,12 @@ export class CastPlaybackService implements PlaybackService {
   /** Whether idle `status` on file `trackIndex` reports no place of its own: an idle receiver
    * says 0 (between items, refused, stopped), never where the book is on the file the snapshot
    * holds, and taken so a reload after its error would start the file over. A file's end
-   * (`finished`) is read by its own rule. */
+   * (`finished`) is read by its own rule where it says a place; said at 0, that is no place
+   * either, and taken so it would read as a move back to the file's start. */
   private idleAtZero(status: CastMediaStatus, trackIndex: number): boolean {
     return (
       status.playerState === 'idle' &&
-      status.idleReason !== 'finished' &&
+      (status.idleReason !== 'finished' || !(status.position > 0)) &&
       trackIndex === this.snapshot.trackIndex
     );
   }
