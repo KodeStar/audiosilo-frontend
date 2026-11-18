@@ -1310,6 +1310,11 @@ export class CastPlaybackService implements PlaybackService {
         this.foreignHeld = true;
         return;
       }
+      // Another book's media stopped by a load (`interrupted`): the last word of the media
+      // session a queue replaced, ours when this phone cast another book over it, which can
+      // reach the phone long after that queue landed (the native status has no session id to
+      // tell it by). Nothing of another sender's plays by it: theirs would say so itself.
+      if (status.playerState === 'idle' && status.idleReason === 'interrupted') return;
       this.foreignMedia = true;
       this.needsReload = true; // a play here puts this book back on the receiver
       this.update({ state: 'paused' });

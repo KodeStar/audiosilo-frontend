@@ -3847,6 +3847,9 @@ on first need). NOT device-verified (no Cast device yet).
   and, once it answered, until its place lands (for at most `ASKED_MOVE_MS`; a recast of another
   book, whose first statuses reach the phone late and, taken as another sender's, would have
   this book's own ignored), and they say the media from before is another book (`replacedGone`).
+  Another book's `interrupted` stop is never another sender's, however late: it is the last word
+  of the media a load replaced (the native status has no session id to tell it by), and theirs
+  playing would say so itself.
   On the web only the tab that started a session follows it (`sessionStorage`; other tabs leave
   the origin's session without stopping the receiver).
 - **Transcoded streams** can't seek on the receiver: a seek or a jump to another file reloads

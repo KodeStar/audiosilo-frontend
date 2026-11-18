@@ -2178,6 +2178,35 @@ describe('CastPlaybackService', () => {
           expect(t.remote.pause).toHaveBeenCalledTimes(1);
         });
 
+        it("the old book's interrupted stop long after this one landed is not another sender's", async () => {
+          const t = setup();
+          await t.svc.load(TRACKS, 0, 30, [], BOOK);
+          await t.svc.play();
+          t.status({ playerState: 'paused', contentId: t.url(0), book: BOOK, position: 30 });
+          t.status({ playerState: 'playing', contentId: t.url(0), book: BOOK, position: 30 });
+          t.tick(10_000);
+          t.progress(40);
+          // The stop of the media this book's load replaced: nothing of theirs plays by it.
+          t.status({
+            playerState: 'idle',
+            idleReason: 'interrupted',
+            contentId: theirs(2),
+            book: other,
+            position: 0,
+          });
+          expect(t.svc.getSnapshot()).toMatchObject({
+            state: 'playing',
+            trackIndex: 0,
+            position: 40,
+          });
+          // This book is still the receiver's: a pause reaches it, and the next play is no reload.
+          await t.svc.pause();
+          expect(t.remote.pause).toHaveBeenCalledTimes(1);
+          t.status({ playerState: 'paused', contentId: t.url(0), book: BOOK, position: 40 });
+          await t.svc.play();
+          expect(t.remote.loads).toHaveLength(1);
+        });
+
         it("another sender's book loaded while ours was on its way is seen once the hold ends", async () => {
           const t = setup();
           await t.svc.load(TRACKS, 0, 30, [], BOOK);
