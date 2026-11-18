@@ -2627,6 +2627,50 @@ describe('CastPlaybackService', () => {
         expect(t.svc.getSnapshot()).toMatchObject({ state: 'error', trackIndex: 2, position: 10 });
       });
 
+      /** A book load the SDK rejects after the receiver erred on it, sent again with a new token
+       * and rejected the same way; `read` is the receiver's status after that. */
+      async function rejectedTwice(read: Partial<CastMediaStatus> | null) {
+        const m = minting();
+        const t = setup({ prepare: m.prepare });
+        const first = refuseLoad(t);
+        const second = refuseLoad(t);
+        const loading = t.svc.load(TRACKS, 0, 0, [], BOOK);
+        // Settled at once: the rejection is the test's to expect.
+        const outcome = loading.then(
+          () => 'stands',
+          (err: Error) => err.message,
+        );
+        await flush();
+        const erred = { playerState: 'idle', idleReason: 'error', position: 0 } as const;
+        t.status({ ...erred, contentId: t.url(0) });
+        first(new Error('LOAD_FAILED'));
+        await flush();
+        expect(m.asks).toEqual([undefined, true]);
+        t.status({ ...erred, contentId: t.url(0) });
+        (t.remote.readStatus as jest.Mock).mockResolvedValueOnce(
+          read && { position: 0, rate: 1, contentId: t.url(1), ...read },
+        );
+        second(new Error('LOAD_FAILED'));
+        const result = await outcome;
+        await flush();
+        return { t, result };
+      }
+
+      it('a book load rejected to the end fails when the receiver holds nothing: back to the phone', async () => {
+        // A file it can't play or find, or a token refused to the end: an error on the TV is no
+        // place for the book, the phone plays it (`RoutedPlaybackService`).
+        const idle = await rejectedTwice({ playerState: 'idle', idleReason: 'error' });
+        expect(idle.result).toBe('LOAD_FAILED');
+        // No media at all (or the read timed out).
+        expect((await rejectedTwice(null)).result).toBe('LOAD_FAILED');
+      });
+
+      it('a book load rejected to the end stands when the receiver went on to a later file', async () => {
+        const { t, result } = await rejectedTwice({ playerState: 'playing', position: 2 });
+        expect(result).toBe('stands');
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 1 });
+      });
+
       it('a play that loads again after a refused book load stood starts at the place it asked for', async () => {
         const m = minting();
         const t = setup({ prepare: m.prepare });

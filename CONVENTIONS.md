@@ -3798,7 +3798,11 @@ on first need). NOT device-verified (no Cast device yet).
   until it lands, a status of the receiver on its way (`onItsWay`: buffering or loading on a later
   file, idle with no reason on any other) is no place either. A book's load refused so to the end
   still stands, at the place it asked for until a status says where (the receiver holds the book,
-  and a failed load would hand it back to the phone while the receiver plays on), and a play that
+  and a failed load would hand it back to the phone while the receiver plays on), unless the SDK
+  rejected it as well and the receiver, read again, has no media of the book (idle on its error,
+  nothing at all, or another sender's: `holdsBook`): that load fails with the SDK's error and the
+  book goes back to the phone, never left on the TV behind an error (the status carries no error
+  code, so a codec, a missing file and a token refused to the end read alike), and a play that
   loads it again within `ASKED_MOVE_MS` starts at the asked place, not the file the receiver went on
   to (`reloadPlace`); a seek, file jump or play refused so fails. A receiver refused mid-play stops
   on the file the book is on (buffering, or idle with no reason before its end, by

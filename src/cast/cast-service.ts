@@ -70,9 +70,17 @@ export const REMINT_EVERY_MS = 60_000;
 /** The receiver took a queue but reported an error while its load was in flight: the Default
  * Media Receiver skips an item it is refused and tries the next, so the load can still
  * resolve, on a later file than the one asked for. Handled as a refused load (`sendQueue`).
- * `queue` is the refused queue's number (`queueSeq`). */
+ * `queue` is the refused queue's number (`queueSeq`). `rejected`: the SDK rejected the load as
+ * well, with `err` (a load that resolved, or was never answered, has none). `where`: the
+ * receiver's status read once the load failed for good (`onRefused`), null when none could be
+ * had. */
 class ReceiverRefused extends Error {
-  constructor(readonly queue: number) {
+  where: Promise<CastMediaStatus | null> | null = null;
+
+  constructor(
+    readonly queue: number,
+    readonly rejected: { err: unknown } | null = null,
+  ) {
     super('LOAD_REFUSED');
   }
 }
@@ -327,12 +335,20 @@ export class CastPlaybackService implements PlaybackService {
   /** Read the receiver's status now (bounded) and fold it in, so the place handed back to
    * the phone or saved before iOS suspends the app is the receiver's latest. Not one read
    * while a queue was sent (or the route was reset): that is the receiver before it took the
-   * queue, and an error it still says would count as that queue's refusal (`refusedQueue`).
-   * `refusal`: read for where the receiver went once a queue of ours failed (`onRefused`). */
-  async refresh(refusal = false): Promise<void> {
+   * queue, and an error it still says would count as that queue's refusal (`refusedQueue`). */
+  async refresh(): Promise<void> {
+    await this.read(false);
+  }
+
+  /** `refresh`, resolving the status folded in (null: none to be had, or a queue was sent
+   * meanwhile). `refusal`: read for where the receiver went once a queue of ours failed
+   * (`onRefused`). */
+  private async read(refusal: boolean): Promise<CastMediaStatus | null> {
     const queue = this.queueSeq;
     const s = await this.remote.readStatus().catch(() => null);
-    if (s && queue === this.queueSeq) this.onStatus(s, true, refusal);
+    if (!s || queue !== this.queueSeq) return null;
+    this.onStatus(s, true, refusal);
+    return s;
   }
 
   /**
@@ -414,6 +430,15 @@ export class CastPlaybackService implements PlaybackService {
         // the load stands. A failed load hands the book back to the phone
         // (`RoutedPlaybackService`), which would leave the receiver playing out of reach.
         if (!(err instanceof ReceiverRefused)) throw err;
+        // Not when the SDK rejected the load as well and the receiver, read again, has no media
+        // of this book (idle on its error, or nothing at all): it could play no file of it (a
+        // codec, a file not found, a token refused to the end, which the receiver's status
+        // can't tell apart), so the load fails with the SDK's error and the book goes back to
+        // the phone, never left on the TV behind an error.
+        if (err.rejected && seq === this.loadSeq && !(await this.holdsBook(err))) {
+          if (seq !== this.loadSeq) return;
+          throw err.rejected.err;
+        }
         // Until a status says where (the read can come back empty), it stands at the place
         // asked for, ready: a tick taken since the hold on it ended (`holdingAsked`) names no
         // file, and can be the last book's.
@@ -1123,13 +1148,24 @@ export class CastPlaybackService implements PlaybackService {
 
   /** A load that failed: when the receiver erred on it (`ReceiverRefused`) it may have gone on
    * to a later file, so its statuses count again (`refusedQueue`) and its status is read again
-   * for the place shown. Returns `err`. */
+   * for the place shown (`ReceiverRefused.where`). Returns `err`. */
   private onRefused(err: unknown): unknown {
     if (err instanceof ReceiverRefused) {
       if (this.refusedQueue?.seq === err.queue) this.refusedQueue = null;
-      void this.refresh(true);
+      err.where = this.read(true);
     }
     return err;
+  }
+
+  /** Whether the receiver holds media of the loaded book after refusing queue `refused` (its
+   * status read then, `ReceiverRefused.where`): playing, paused or on its way on a file of it,
+   * not idle, nothing, or another sender's media. A newer queue sent meanwhile has the receiver
+   * now, and counts as holding it. */
+  private async holdsBook(refused: ReceiverRefused): Promise<boolean> {
+    const status = await refused.where;
+    const loaded = this.loaded;
+    if (refused.queue !== this.queueSeq) return true;
+    return !!status && !!loaded && status.playerState !== 'idle' && !isForeign(status, loaded);
   }
 
   private async sendQueueOnce(
@@ -1179,7 +1215,7 @@ export class CastPlaybackService implements PlaybackService {
       } catch (err) {
         if (q !== this.queueSeq) return false;
         // Rejected after the receiver erred on it: refused, as one that resolves so is.
-        throw this.refusedQueue?.seq === q ? new ReceiverRefused(q) : err;
+        throw this.refusedQueue?.seq === q ? new ReceiverRefused(q, { err }) : err;
       }
       if (q !== this.queueSeq) return false;
       // Its statuses stay ignored while it is sent again with a new token (the mint is a round
