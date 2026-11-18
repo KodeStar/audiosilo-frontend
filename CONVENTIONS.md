@@ -3820,26 +3820,27 @@ on first need). NOT device-verified (no Cast device yet).
   stalled file's, reloaded (or shown) where it
   was, as a stop there (the TV remote's) pauses it there. A pause meanwhile, this phone's or the TV
   remote's (the receiver paused on the later file), loads the stalled file again there, paused,
-  with a newly minted token (`pauseStalled`; a pause sent would settle the receiver on the later
-  file, followed next), so the play of either side resumes there (this phone's while the token
-  is minted shows it `playing` and loads it playing, as `reloadFresh` does); with no token to be
-  had it stops the receiver's media, and the book waits paused where it stalled until the next
+  with a newly minted token (`pauseStalled`; this phone's pause is sent as well, so the later file
+  stops at once rather than playing on through the mint, its `paused` there held like any status
+  there), so the play of either side resumes there (a play while the token is minted, this
+  phone's or the TV remote's once the receiver said its pause (`stalledReloadWord`), shows it
+  `playing` and loads it playing, as `reloadFresh` does); with no token to be had it stops the
+  receiver's media (once: its `paused` after the stop is no new pause), and the book waits paused where it stalled until the next
   play loads it again (an error when this phone's play came meanwhile). A later file the receiver plays (the TV remote's next while it buffered) is
-  followed once that window ends. Not the next file reached with no error after a stall that
-  began within 2 s of a file's end (`atEnd`): a receiver buffers there on its way on, followed at
-  once. A
+  followed once that window ends. One end-of-file rule (`endedThere`): a file the receiver leaves
+  within `EARLY_END_SLACK_S` (10 s) of its end with no error ended there, so the next file reached
+  after a stall that began there (`atEnd`) is followed at once, and so is a run-on from there. A
   file the receiver ran on to by itself (`Intent.ranOn`: the one before `finished`, or a status
   already names the next, an idle with no reason between the two included) is the file the book
   is on though it never played there, and its stall starts with the status that moved the book on
   to it: a token that ended as a file did is refused the next one from its start, and the files
   after it are held the same way, the reload going to that next file's start. When the receiver
-  was seen more than 2 s short of the file before's end as it left it (`shortOf`, the phone
+  was seen more than 10 s short of the file before's end as it left it (`shortOf`, the phone
   watching), an error before the next file plays is that file's and loads it again where it was,
   and until then the phone keeps showing that file there, held as a stall skipped on from
   (`holdRunOn`: its ticks no place, one past 2 s into the next file reading its status, a seek or
-  a pause acting on it), the receiver's `playing` on a later file followed at once:
-  an idle with no reason up to 10 s before a file's end reads as its end only until the error
-  says it was a refusal (not for a later file merely played, `skippedPast`). One mint per token: another only once the receiver
+  a pause acting on it), the receiver's `playing` on a later file followed at once; within 10 s
+  of the end, a later error is the next file's, reloaded from its start. One mint per token: another only once the receiver
   played with the last one minted at the place the phone meant (not a later file it went on to; a
   play in flight counts), never more than two per `REMINT_EVERY_MS` (a minute) for each book (two
   books refused in turn keep their own), and one when the last never played, so a failure with
