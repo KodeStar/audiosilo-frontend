@@ -251,10 +251,10 @@ export class CastPlaybackService implements PlaybackService {
    * time within it; another book may mint at once, and two books refused in turn each keep
    * their own limit. A record older than `REMINT_EVERY_MS` limits nothing and is dropped. */
   private reminted = new Map<string, { at: number; played: boolean; prev?: number }>();
-  /** The last play or pause this phone sent (`play`, `pause`), when, and whether the receiver has
-   * said that state since (`heard`): until it has, for at most `ASKED_MOVE_MS`, its status saying
-   * the other state is one from before the command, no word on the play intent (`intentWord`). */
-  private commanded: { playing: boolean; at: number; heard: boolean } | null = null;
+  /** The last play or pause this phone sent (`play`, `pause`) and when, until the receiver said
+   * that state (then null): until it has, for at most `ASKED_MOVE_MS`, its status saying the
+   * other state is one from before the command, no word on the play intent (`intentWord`). */
+  private commanded: { playing: boolean; at: number } | null = null;
   /** A status of another book was taken for the media a queue of ours replaces while that queue
    * was on its way or its place had not landed (`onStatus`): the first tick after reads the
    * receiver's status again (`onProgress`), so another sender's load at the same time is seen. */
@@ -576,7 +576,7 @@ export class CastPlaybackService implements PlaybackService {
 
   /** A play or pause this phone sent (`commanded`). */
   private command(playing: boolean) {
-    this.commanded = { playing, at: this.now(), heard: false };
+    this.commanded = { playing, at: this.now() };
   }
 
   /** Whether the receiver's `playing` (or, `false`, its `paused`) is a word on the play intent:
@@ -584,9 +584,10 @@ export class CastPlaybackService implements PlaybackService {
    * receiver said the commanded one (`commanded`): that is the receiver from before it. */
   private intentWord(playing: boolean): boolean {
     const cmd = this.commanded;
-    if (!cmd || cmd.heard || this.now() - cmd.at >= ASKED_MOVE_MS) return true;
-    if (cmd.playing === playing) cmd.heard = true;
-    return cmd.heard;
+    if (!cmd || this.now() - cmd.at >= ASKED_MOVE_MS) return true;
+    if (cmd.playing !== playing) return false;
+    this.commanded = null;
+    return true;
   }
 
   /** Where a play that loads the book again starts (`needsReload`): the place this phone asked
@@ -776,9 +777,11 @@ export class CastPlaybackService implements PlaybackService {
    * read a later file as the engine running off the asked one (`engineFault`), which stops the
    * book. */
   private onItsWay(status: CastMediaStatus, index: number): boolean {
-    const want = this.pendingIntent();
-    if (!want || index === want.trackIndex || !isStuck(status)) return false;
-    return index > want.trackIndex || status.playerState === 'idle';
+    return (
+      isStuck(status) &&
+      (this.laterUnlanded(index, ASKED_MOVE_MS) ||
+        (status.playerState === 'idle' && this.unlandedOther(index)))
+    );
   }
 
   /** The place a status on file `index` (no load in flight) is not, as the receiver went on to
@@ -939,16 +942,40 @@ export class CastPlaybackService implements PlaybackService {
     if (want && !want.landed) {
       const late = this.now() - want.at >= ASKED_MOVE_MS;
       if (!want.elsewhere || !late) {
-        const seen = late && this.seen?.trackIndex === want.trackIndex ? this.seen.position : 0;
+        const seen = late ? this.seenOn(want.trackIndex) : 0;
         return { trackIndex: want.trackIndex, position: Math.max(want.position, seen) };
       }
     } else if (want && index > want.trackIndex && this.watching()) {
       if (this.ranOut(want.trackIndex)) return { trackIndex: want.trackIndex + 1, position: 0 };
-      const seen = this.seen?.trackIndex === want.trackIndex ? this.seen.position : 0;
+      const seen = this.seenOn(want.trackIndex);
       return { trackIndex: want.trackIndex, position: Math.max(want.position, seen) };
     }
-    const seen = this.seen?.trackIndex === index ? this.seen : null;
-    return { trackIndex: index, position: Math.max(reported, seen?.position ?? 0) };
+    return { trackIndex: index, position: Math.max(reported, this.seenOn(index)) };
+  }
+
+  /** Where the receiver was last seen on file `trackIndex` (`seen`), 0 when not there. */
+  private seenOn(trackIndex: number): number {
+    return this.seen?.trackIndex === trackIndex ? this.seen.position : 0;
+  }
+
+  /** Where the receiver last seen at `seen` is now: carried on by the time since while it
+   * played. */
+  private carried(seen: SeenPlace): number {
+    return seen.position + (seen.playing ? ((this.now() - seen.at) / 1000) * seen.rate : 0);
+  }
+
+  /** File `at.trackIndex` with its duration (`fallback` when unknown), `at.position` kept
+   * within it. */
+  private onFile(
+    at: { trackIndex: number; position: number },
+    fallback = 0,
+  ): { trackIndex: number; position: number; duration: number } {
+    const duration = this.loaded?.tracks[at.trackIndex]?.duration ?? fallback;
+    return {
+      trackIndex: at.trackIndex,
+      position: Math.min(at.position, duration || Infinity),
+      duration,
+    };
   }
 
   /** Whether the receiver was last seen on file `trackIndex` at its end, carried on by the time
@@ -959,8 +986,7 @@ export class CastPlaybackService implements PlaybackService {
     const seen = this.seen;
     if (!(duration > 0)) return true;
     if (seen?.trackIndex !== trackIndex) return false;
-    const ran = seen.playing ? ((this.now() - seen.at) / 1000) * seen.rate : 0;
-    return seen.position + ran >= duration - END_SLACK_S;
+    return this.carried(seen) >= duration - END_SLACK_S;
   }
 
   /** The receiver's queue for a book, as sent from its start (no item requested mid-file). */
@@ -1100,7 +1126,6 @@ export class CastPlaybackService implements PlaybackService {
     try {
       try {
         await this.answered(
-          q,
           this.remote.load({
             items,
             startIndex: i,
@@ -1131,16 +1156,13 @@ export class CastPlaybackService implements PlaybackService {
     }
   }
 
-  /** The receiver's answer to queue `q`'s load (`load`), waited for at most `LOAD_ANSWER_MS`:
-   * one that never comes (an SDK promise can hang) is a refusal when the receiver erred while
-   * the load was out (`refusedQueue`), whose error would otherwise never show, else taken as
-   * the load answered (the receiver's statuses tell the rest). */
-  private answered(q: number, load: Promise<void>): Promise<void> {
+  /** The receiver's answer to a queue's load (`load`), waited for at most `LOAD_ANSWER_MS`: one
+   * that never comes (an SDK promise can hang) is taken as the load answered, so the receiver's
+   * error while it was out (`refusedQueue`) makes it a refusal (`sendQueueOnce`), whose error
+   * would otherwise never show, and its statuses tell the rest. */
+  private answered(load: Promise<void>): Promise<void> {
     return new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        if (this.refusedQueue?.seq === q) reject(new ReceiverRefused(q));
-        else resolve();
-      }, LOAD_ANSWER_MS);
+      const timer = setTimeout(resolve, LOAD_ANSWER_MS);
       void load.then(resolve, reject).finally(() => clearTimeout(timer));
     });
   }
@@ -1206,7 +1228,7 @@ export class CastPlaybackService implements PlaybackService {
         this.refuseQueue();
       } else {
         this.landInFlight(status, index, loaded);
-        if (status.playerState === 'playing') this.notePlayed(status, loaded, index);
+        this.notePlayed(status, loaded, index);
       }
     }
     if (this.skippingRefused()) return;
@@ -1226,13 +1248,12 @@ export class CastPlaybackService implements PlaybackService {
     }
     if (stoppedElsewhere) this.needsReload = true;
     if (!refusal && this.holdingAsked()) return;
+    // A status naming a file of our book with no load of ours in flight (the queue answered).
+    const settledOurs = !!loaded && index !== null && this.loadsInFlight === 0;
     // A later file the receiver went on to from one it stalled on: no place nor play state (the
     // store would read it as the engine running off the book's place); its error is the stalled
     // file's, reloaded where it was.
-    const stalled =
-      loaded && index !== null && this.loadsInFlight === 0 && !read
-        ? this.stalledPlace(status, index)
-        : null;
+    const stalled = settledOurs && !read ? this.stalledPlace(status, index) : null;
     if (stalled) {
       if (status.playerState !== 'idle' || status.idleReason !== 'error') return;
       this.stall = null;
@@ -1243,9 +1264,7 @@ export class CastPlaybackService implements PlaybackService {
     // (`ofReplacedQueue`): no place (below), and no word on this book's play state either (its
     // `playing` would have the queue's paused landing played, its `paused` drop a play).
     const ofReplacedMedia =
-      !!loaded &&
-      index !== null &&
-      this.loadsInFlight === 0 &&
+      settledOurs &&
       ((this.unlandedOther(index) &&
         (status.playerState === 'idle'
           ? this.replacedEnd(status)
@@ -1261,7 +1280,7 @@ export class CastPlaybackService implements PlaybackService {
       !ofReplacedMedia &&
       this.loadsInFlight === 0
     ) {
-      if (status.playerState === 'playing' || status.playerState === 'paused') {
+      if (isSettled(status)) {
         const playing = status.playerState === 'playing';
         if (this.intentWord(playing)) this.playIntent = playing;
       } else if (stoppedElsewhere) {
@@ -1282,7 +1301,7 @@ export class CastPlaybackService implements PlaybackService {
       : Number.isFinite(status.position) && !this.idleAtZero(status, trackIndex)
         ? status.position + offset
         : this.snapshot.position;
-    if (loaded && index !== null && this.loadsInFlight === 0 && !stalled) {
+    if (settledOurs && !stalled) {
       if (ofReplacedMedia) return;
       // As in flight (`skippedPast`), once the load answered: only just after the move, as a
       // file the receiver played unseen may have run on into the next by now.
@@ -1292,7 +1311,7 @@ export class CastPlaybackService implements PlaybackService {
       }
       if (this.onItsWay(status, index)) return;
       this.followIntent(status, index, position, loaded.items.length - 1);
-      if (status.playerState === 'playing') this.notePlayed(status, loaded, index);
+      this.notePlayed(status, loaded, index);
     }
     if (state === 'ended' && loaded && this.endedEarly(trackIndex, position, duration)) return;
     // The book's real end settles it as a pause does (the store reads it so): a seek or a file
@@ -1341,7 +1360,7 @@ export class CastPlaybackService implements PlaybackService {
     if (this.loadsInFlight > 0) return false;
     const seen = this.seen?.trackIndex === trackIndex ? this.seen : null;
     const age = seen ? this.now() - seen.at : Infinity;
-    const carried = seen ? seen.position + (seen.playing ? (age / 1000) * seen.rate : 0) : 0;
+    const carried = seen ? this.carried(seen) : 0;
     const place = Math.min(Math.max(reported, carried), duration);
     if (!isEarlyTranscodeEnd(place, duration, this.earlyEndRetryAt)) return false;
     this.earlyEndRetryAt = place;
@@ -1370,9 +1389,11 @@ export class CastPlaybackService implements PlaybackService {
    * is the error after all.
    */
   private reloadFresh(index: number, reported: number) {
-    const { trackIndex, position } = this.refusedPlace(index, reported);
-    const duration = this.loaded?.tracks[trackIndex]?.duration ?? 0;
-    const place = Math.min(position, duration || Infinity);
+    const {
+      trackIndex,
+      position: place,
+      duration,
+    } = this.onFile(this.refusedPlace(index, reported));
     // For a session no word came for yet (`playOn`), as it was before the error.
     const playing = this.playOn();
     const seq = this.loadSeq;
@@ -1409,15 +1430,13 @@ export class CastPlaybackService implements PlaybackService {
    * every read). The book is off the receiver: it waits paused, and the next play or seek loads it
    * again there (`stopped`). `named`: the status named a file of the book (`statusPlaces`). */
   private showError(index: number, reported: number, named: boolean) {
-    const { trackIndex, position } =
-      this.snapshot.state === 'error' ? this.snapshot : this.refusedPlace(index, reported);
-    const duration = this.loaded?.tracks[trackIndex]?.duration ?? this.snapshot.duration;
+    const at = this.onFile(
+      this.snapshot.state === 'error' ? this.snapshot : this.refusedPlace(index, reported),
+      this.snapshot.duration,
+    );
     this.stopped();
     if (named) this.statusPlaces++;
-    this.place(
-      { state: 'error', trackIndex, position: Math.min(position, duration || Infinity), duration },
-      false,
-    );
+    this.place({ state: 'error', ...at }, false);
   }
 
   /** The receiver plays file `index` with the token last minted for this book (its URL is the
@@ -1427,12 +1446,14 @@ export class CastPlaybackService implements PlaybackService {
    * can play): each new token would count as good there, and a file refused for another reason
    * would mint on every error. */
   private notePlayed(status: CastMediaStatus, loaded: Loaded, index: number) {
-    const last = this.reminted.get(castBookKey(loaded.book));
     const want = this.intended;
     // Not while that token is minted: the queue loaded is still the one it replaces.
-    if (!last || last.played || this.minting || !status.contentId || !want?.landed) return;
-    if (want.trackIndex !== index) return;
-    if (castUrlIndex(status.contentId, loaded.urls) === index) last.played = true;
+    if (status.playerState !== 'playing' || this.minting || !status.contentId) return;
+    if (!want?.landed || want.trackIndex !== index) return;
+    const last = this.reminted.get(castBookKey(loaded.book));
+    if (last && !last.played && castUrlIndex(status.contentId, loaded.urls) === index) {
+      last.played = true;
+    }
   }
 
   /** A progress tick names no item, so it can't tell a move from the receiver running on
@@ -1453,15 +1474,11 @@ export class CastPlaybackService implements PlaybackService {
     }
     // The window on a later file after a stall ended with no error and no status since (the
     // receiver sends none while it simply plays): its status says which file it plays, as a tick
-    // can't, and a tick near the stalled place would read as that file going on.
-    if (this.stall?.skip) {
-      this.stall = null;
-      void this.refresh();
-      return;
-    }
-    // Another book's status came while that hold was on (`foreignHeld`): its status says whose
-    // media plays now, as a tick can't (another sender's load at the same time as ours).
-    if (this.foreignHeld) {
+    // can't, and a tick near the stalled place would read as that file going on. So when another
+    // book's status came while that hold was on (`foreignHeld`): its status says whose media
+    // plays now (another sender's load at the same time as ours).
+    if (this.stall?.skip || this.foreignHeld) {
+      if (this.stall?.skip) this.stall = null;
       this.foreignHeld = false;
       void this.refresh();
       return;

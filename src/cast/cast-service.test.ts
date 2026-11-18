@@ -533,13 +533,21 @@ describe('CastPlaybackService', () => {
 
   describe('a cast token the server ended (its per-person cap, fe#158)', () => {
     /** A prepare whose URLs carry the token it was given: `CAST0` cached, then one more per
-     * fresh mint. */
-    function minting() {
+     * fresh mint. `hold`: each mint waits for `release()`. */
+    function minting({ hold = false } = {}) {
       let minted = 0;
+      let unhold: () => void = () => {};
       const asks: (boolean | undefined)[] = [];
       const prepare: PrepareCast = async (tracks, book, opts) => {
         asks.push(opts?.freshToken);
-        if (opts?.freshToken) minted++;
+        if (opts?.freshToken) {
+          minted++;
+          if (hold) {
+            await new Promise<void>((resolve) => {
+              unhold = resolve;
+            });
+          }
+        }
         const token = `CAST${minted}`;
         return {
           items: buildCastItems(
@@ -554,8 +562,14 @@ describe('CastPlaybackService', () => {
           ),
         };
       };
-      return { prepare, asks };
+      return { prepare, asks, release: () => unhold() };
     }
+
+    /** A prepare whose mint fails (the server unreachable): the cached token's URLs only. */
+    const failingMint: PrepareCast = async (tracks, book, opts) => {
+      if (opts?.freshToken) throw new Error('offline');
+      return { items: buildCastItems(tracks, book, urls, false) };
+    };
 
     it('a load the receiver refuses is sent again with a newly minted token', async () => {
       const m = minting();
@@ -2058,40 +2072,16 @@ describe('CastPlaybackService', () => {
       it("a recast sent again after a slow mint still takes the old media's statuses for it", async () => {
         // The first token was refused; the mint took longer than a move's window, so the queue
         // sent again chains on nothing and must still not know where the receiver was.
-        let release: () => void = () => {};
-        let minted = 0;
-        const asks: (boolean | undefined)[] = [];
-        const prepare: PrepareCast = async (tracks, book, opts) => {
-          asks.push(opts?.freshToken);
-          if (opts?.freshToken) {
-            minted++;
-            await new Promise<void>((resolve) => {
-              release = resolve;
-            });
-          }
-          const token = `CAST${minted}`;
-          return {
-            items: buildCastItems(
-              tracks,
-              book,
-              {
-                streamUrl: (_l: number, path: string) =>
-                  `https://h/stream?path=${path}&token=${token}`,
-                coverUrl: () => `https://h/cover?token=${token}`,
-              },
-              false,
-            ),
-          };
-        };
-        const t = setup({ prepare });
+        const m = minting({ hold: true });
+        const t = setup({ prepare: m.prepare });
         (t.remote.load as jest.Mock).mockRejectedValueOnce(new Error('LOAD_FAILED'));
         const recast = t.svc.load(TRACKS, 0, 30, [], BOOK);
         await flush();
         t.tick(9_000);
-        release();
+        m.release();
         await recast;
         await flush();
-        expect(asks).toEqual([undefined, true]);
+        expect(m.asks).toEqual([undefined, true]);
         // The TV's media from before, still playing Part 3, then the queue landing paused.
         t.status({ playerState: 'playing', contentId: t.url(2), position: 37 });
         t.status({ playerState: 'paused', contentId: t.url(0), position: 30 });
@@ -2330,10 +2320,7 @@ describe('CastPlaybackService', () => {
 
     it('a mint that fails leaves the error', async () => {
       const t = setup({
-        prepare: async (tracks, book, opts) => {
-          if (opts?.freshToken) throw new Error('offline');
-          return { items: buildCastItems(tracks, book, urls, false) };
-        },
+        prepare: failingMint,
       });
       await t.svc.load(TRACKS, 0, 0, [], BOOK);
       t.status({ playerState: 'playing', contentId: t.url(0), position: 5 });
@@ -2507,22 +2494,8 @@ describe('CastPlaybackService', () => {
       });
 
       it("the old token's statuses while the queue is sent again with a new one move no place", async () => {
-        let release: () => void = () => {};
-        const asks: (boolean | undefined)[] = [];
-        const prepare: PrepareCast = async (tracks, book, opts) => {
-          asks.push(opts?.freshToken);
-          const token = opts?.freshToken ? 'CAST1' : 'CAST0';
-          if (opts?.freshToken) {
-            await new Promise<void>((resolve) => {
-              release = resolve;
-            });
-          }
-          const at = (_l: number, path: string) => `https://h/stream?path=${path}&token=${token}`;
-          return {
-            items: buildCastItems(tracks, book, { streamUrl: at, coverUrl: () => 'c' }, false),
-          };
-        };
-        const t = setup({ prepare });
+        const m = minting({ hold: true });
+        const t = setup({ prepare: m.prepare });
         await t.svc.load(TRACKS, 1, 0, [], BOOK);
         await t.svc.play();
         const old = [0, 1, 2].map((i) => t.url(i));
@@ -2534,9 +2507,9 @@ describe('CastPlaybackService', () => {
         // While the token is minted, the receiver plays on into its cached Part 3.
         t.status({ playerState: 'playing', customIndex: 2, contentId: old[2], position: 0 });
         t.progress(1);
-        release();
+        m.release();
         await flush();
-        expect(asks).toEqual([undefined, true]);
+        expect(m.asks).toEqual([undefined, true]);
         expect(t.url(1)).toContain('token=CAST1');
         // The queue answered; the old one's statuses can still come before the new one lands.
         t.status({ playerState: 'playing', customIndex: 2, contentId: old[2], position: 2 });
@@ -2696,10 +2669,7 @@ describe('CastPlaybackService', () => {
 
       it('after an error shown, a seek loads the place again paused', async () => {
         const t = setup({
-          prepare: async (tracks, book, opts) => {
-            if (opts?.freshToken) throw new Error('offline');
-            return { items: buildCastItems(tracks, book, urls, false) };
-          },
+          prepare: failingMint,
         });
         await t.svc.load(TRACKS, 0, 0, [], BOOK);
         await t.svc.play();
