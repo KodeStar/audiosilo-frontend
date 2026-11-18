@@ -2510,6 +2510,48 @@ describe('CastPlaybackService', () => {
         expect(t.remote.loads.at(-1)).toMatchObject({ startIndex: 0, startTime: 300 });
       });
 
+      it('a pause from this phone while it skips on stops it, paused at the stalled place', async () => {
+        const t = setup();
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 290 });
+        t.tick(10_000);
+        t.progress(300);
+        t.status({ playerState: 'buffering', contentId: t.url(0), position: 300 });
+        t.tick(3_000);
+        t.status({ playerState: 'buffering', contentId: t.url(1), position: 0 });
+        t.tick(2_000);
+        const from = t.snaps.length;
+        // A pause sent to the receiver would settle it on Part 2, followed once the hold ends.
+        await t.svc.pause();
+        expect(t.remote.pause).not.toHaveBeenCalled();
+        expect(t.remote.stop).toHaveBeenCalledTimes(1);
+        expect(t.svc.getSnapshot()).toMatchObject({
+          state: 'paused',
+          trackIndex: 0,
+          position: 300,
+        });
+        t.status({
+          playerState: 'idle',
+          idleReason: 'cancelled',
+          contentId: t.url(1),
+          position: 0,
+        });
+        t.tick(9_000);
+        t.progress(0);
+        await flush();
+        expect(t.snaps.slice(from).some((s) => s.trackIndex !== 0 || s.position !== 300)).toBe(
+          false,
+        );
+        expect(t.moves).toEqual([]);
+        await t.svc.play();
+        expect(t.remote.loads.at(-1)).toMatchObject({
+          startIndex: 0,
+          startTime: 300,
+          autoplay: true,
+        });
+      });
+
       it("a file whose audio ends short of the server's length goes on to the next at once", async () => {
         const t = setup();
         await t.svc.load(TRACKS, 0, 0, [], BOOK);

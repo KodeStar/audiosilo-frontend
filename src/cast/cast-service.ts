@@ -453,6 +453,17 @@ export class CastPlaybackService implements PlaybackService {
     this.command(false);
     // Another sender's book is on the receiver: ours is already paused, theirs is theirs.
     if (this.foreignMedia) return;
+    // The receiver is on a later file it went on to from a stalled one (`skippingStalled`): a
+    // pause would settle it there, and that file would be followed as the receiver's own move
+    // once the hold ends, the book's place lost to it. Its media is stopped instead, as a stop
+    // from the TV remote there is taken (`onStatus`): the book waits paused where it stalled,
+    // and the next play loads it again there (`stopped`).
+    if (this.skippingStalled()) {
+      this.stopped();
+      this.update({ state: 'paused' });
+      await this.remote.stop();
+      return;
+    }
     await this.remote.pause();
   }
 
@@ -606,8 +617,9 @@ export class CastPlaybackService implements PlaybackService {
     return this.pendingIntent() ?? this.snapshot;
   }
 
-  /** Our book is off the receiver (stopped from elsewhere, an early end not reloaded, or an
-   * error shown): it waits paused, and the next play loads it again. */
+  /** Our book is off the receiver (stopped from elsewhere, an early end not reloaded, an error
+   * shown, or paused by this phone while the receiver skipped on from a stalled file): it waits
+   * paused, and the next play loads it again. */
   private stopped() {
     this.needsReload = true;
     this.playIntent = false;

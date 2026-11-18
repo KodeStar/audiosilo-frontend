@@ -3807,8 +3807,10 @@ on first need). NOT device-verified (no Cast device yet).
   the last: those files are no place nor play state, sent or read, while the receiver stays on them
   unsettled and for `ASKED_MOVE_MS` after the last it had not settled on (`stalledPlace`, never past
   `STALL_MS` after the first), and the error is the stalled file's, reloaded (or shown) where it
-  was, as a stop there (the TV remote's) pauses it there; a later file the receiver plays or pauses
-  (the TV remote's next while it buffered) is followed once that window ends. One mint per token: another only once the receiver
+  was, as a stop there (the TV remote's) pauses it there; a pause from this phone meanwhile stops
+  the receiver's media (a pause sent would settle it on the later file, followed next), and the
+  book waits paused where it stalled until the next play loads it again; a later file the receiver
+  plays or pauses (the TV remote's next while it buffered) is followed once that window ends. One mint per token: another only once the receiver
   played with the last one minted at the place the phone meant (not a later file it went on to; a
   play in flight counts), never more than two per `REMINT_EVERY_MS` (a minute) for each book (two
   books refused in turn keep their own), and one when the last never played, so a failure with
