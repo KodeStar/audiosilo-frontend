@@ -2781,6 +2781,22 @@ describe('CastPlaybackService', () => {
 
       it('a stream that ends early while it buffered after a play loads again playing', async () => {
         const t = setup();
+      it('a pause from the TV remote just after a play sent while it played is', async () => {
+        const m = minting();
+        const t = setup({ prepare: m.prepare });
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 10 });
+        t.tick(20_000);
+        // Already playing: the receiver sends no status for this play.
+        await t.svc.play();
+        t.tick(2_000);
+        t.status({ playerState: 'paused', contentId: t.url(0), position: 32 });
+        t.status({ playerState: 'idle', idleReason: 'error', contentId: t.url(0), position: 0 });
+        await flush();
+        expect(t.remote.loads.at(-1)).toMatchObject({ startTime: 32, autoplay: false });
+      });
+
         await t.svc.load(TRACKS, 2, 100, [], BOOK);
         await t.svc.play();
         t.status({ playerState: 'buffering', contentId: t.url(2), position: 100 });

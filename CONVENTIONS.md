@@ -3812,7 +3812,8 @@ on first need). NOT device-verified (no Cast device yet).
   refused while a mint is on its way waits on that mint and is sent again after it. The play intent
   (`playIntent`, what a reload follows) takes the receiver's `playing` or `paused` only once a book
   of ours is loaded or adopted, and not its other state just after this phone's play or pause until
-  it said the commanded one (`intentWord`, for at most `ASKED_MOVE_MS`). Another book's status taken
+  it said the commanded one (`intentWord`, for at most `ASKED_MOVE_MS`; a command the snapshot
+  already shows, a play while it plays, waits for nothing). Another book's status taken
   for the media a queue of ours replaces is read again at the first tick after (`foreignHeld`), so
   another sender's load at the same moment is still seen.
 - **Generations**: the cast service numbers loads (`loadSeq`) and queues (`queueSeq`), the router

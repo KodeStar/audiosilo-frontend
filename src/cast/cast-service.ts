@@ -577,9 +577,12 @@ export class CastPlaybackService implements PlaybackService {
     );
   }
 
-  /** A play or pause this phone sent (`commanded`). */
+  /** A play or pause this phone sent (`commanded`). One the snapshot already shows (a play
+   * while the receiver plays) brings no status to clear it, so the receiver's next word (the
+   * TV remote's pause) is its own. */
   private command(playing: boolean) {
-    this.commanded = { playing, at: this.now() };
+    const shown = this.snapshot.state === (playing ? 'playing' : 'paused');
+    this.commanded = shown ? null : { playing, at: this.now() };
   }
 
   /** Whether the receiver's `playing` (or, `false`, its `paused`) is a word on the play intent:
