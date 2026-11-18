@@ -2728,7 +2728,8 @@ describe('CastPlaybackService', () => {
           await flush();
           expect(t.remote.pause).toHaveBeenCalledTimes(from === 'this phone' ? 1 : 0);
           expect(t.remote.stop).toHaveBeenCalledTimes(1);
-          // The receiver's answer to this phone's pause, after the stop went out: no second stop.
+          // A `paused` there after the stop went out (the receiver's answer to this phone's
+          // pause, or the TV remote's said again): no second stop.
           t.status({ playerState: 'paused', contentId: t.url(1), position: 0 });
           await flush();
           expect(t.remote.stop).toHaveBeenCalledTimes(1);
