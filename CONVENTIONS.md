@@ -3813,8 +3813,9 @@ on first need). NOT device-verified (no Cast device yet).
   `stall`), then goes
   on through the later files it is refused too (each can be retried a while) and says the error on
   the last: those files are no place nor play state, sent or read, while the receiver stays on them
-  unsettled and for `ASKED_MOVE_MS` after the last it had not settled on (`stalledPlace`, never past
-  `STALL_MS` after the first), and the error is the stalled file's, reloaded (or shown) where it
+  unsettled and for `ASKED_MOVE_MS` after the last it had not settled on (`stalledPlace`; unsettled
+  ones count for `STALL_MS`, 60 s, after the first, so about 68 s in all), and the error is the
+  stalled file's, reloaded (or shown) where it
   was, as a stop there (the TV remote's) pauses it there; a pause from this phone meanwhile stops
   the receiver's media (a pause sent would settle it on the later file, followed next), and the
   book waits paused where it stalled until the next play loads it again; a later file the receiver

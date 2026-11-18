@@ -861,8 +861,9 @@ export class CastPlaybackService implements PlaybackService {
    * that later file from the file the book is on while it stalled there (`stall`, less than
    * `STALL_MS` before): the place it held. Each later file it goes on through without settling
    * (it is refused those too) holds it on, for as long as it stays there unsettled (a refused
-   * file can be retried a while too) and never past `STALL_MS` after the first; one it plays or
-   * pauses for `ASKED_MOVE_MS` after the last that was not. Null for any other status, which
+   * file can be retried a while too), counted for `STALL_MS` after the first; one it plays or
+   * pauses for `ASKED_MOVE_MS` after the last that was not (so about 68 s after the first at
+   * most). Null for any other status, which
    * ends the hold: a move of the receiver's own while it buffers (the TV remote's next) is
    * followed once it plays or pauses there and no error came in that time. */
   private stalledPlace(
@@ -907,7 +908,7 @@ export class CastPlaybackService implements PlaybackService {
 
   /** Whether the receiver is on a later file it went on to from a stalled one (`stall.skip`):
    * less than `ASKED_MOVE_MS` after the last later file it had not settled on, or still unsettled
-   * there less than `STALL_MS` after the first. */
+   * there less than `STALL_MS` after the first (`STALL_MS` + `ASKED_MOVE_MS` at most, in all). */
   private skippingStalled(): boolean {
     const skip = this.stall?.skip;
     if (!skip) return false;
