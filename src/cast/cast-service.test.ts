@@ -3149,6 +3149,27 @@ describe('CastPlaybackService', () => {
           return [0, 1, 2, 3].map((i) => t.url(i));
         }
 
+        /** The refused Part `index + 1` loaded again at `time` with a newly minted token, playing,
+         * and every snapshot since `from` showing it held there, never a move. */
+        function expectReloadedHeld(
+          t: ReturnType<typeof setup>,
+          m: ReturnType<typeof minting>,
+          from: number,
+          index: number,
+          time: number,
+        ) {
+          expect(m.asks).toEqual([undefined, true]);
+          expect(t.remote.loads).toHaveLength(2);
+          expect(t.remote.loads.at(-1)).toMatchObject({
+            startIndex: index,
+            startTime: time,
+            autoplay: true,
+          });
+          const shown = t.snaps.slice(from).map((s) => [s.trackIndex, s.position]);
+          expect(shown).toEqual(shown.map(() => [index, time]));
+          expect(t.moves).toEqual([]);
+        }
+
         it('r1a: Part 2 refused at 53.1 s, the later files too: Part 2 is reloaded there, never Part 3', async () => {
           const m = minting();
           const t = setup({ prepare: m.prepare });
@@ -3161,17 +3182,7 @@ describe('CastPlaybackService', () => {
           t.status({ playerState: 'buffering', contentId: old[3], position: 0 });
           t.status({ playerState: 'idle', idleReason: 'error', contentId: old[3], position: 0 });
           await flush();
-          expect(m.asks).toEqual([undefined, true]);
-          expect(t.remote.loads).toHaveLength(2);
-          expect(t.remote.loads.at(-1)).toMatchObject({
-            startIndex: 1,
-            startTime: 53.1,
-            autoplay: true,
-          });
-          expect(t.snaps.slice(from).every((s) => s.trackIndex === 1 && s.position === 53.1)).toBe(
-            true,
-          );
-          expect(t.moves).toEqual([]);
+          expectReloadedHeld(t, m, from, 1, 53.1);
           t.status({ playerState: 'playing', contentId: t.url(1), position: 53.1 });
           expect(t.svc.getSnapshot()).toMatchObject({
             state: 'playing',
@@ -3193,16 +3204,7 @@ describe('CastPlaybackService', () => {
           t.tick(33_000);
           t.status({ playerState: 'idle', idleReason: 'error', contentId: old[3], position: 0 });
           await flush();
-          expect(m.asks).toEqual([undefined, true]);
-          expect(t.remote.loads.at(-1)).toMatchObject({
-            startIndex: 2,
-            startTime: 66.5,
-            autoplay: true,
-          });
-          expect(t.snaps.slice(from).every((s) => s.trackIndex === 2 && s.position === 66.5)).toBe(
-            true,
-          );
-          expect(t.moves).toEqual([]);
+          expectReloadedHeld(t, m, from, 2, 66.5);
         });
 
         it('r1c: Part 2 refused at 28.5 s, Part 4 buffering for good: Part 2 is reloaded there at once', async () => {
@@ -3218,17 +3220,7 @@ describe('CastPlaybackService', () => {
           t.status({ playerState: 'playing', contentId: old[3], position: 0 });
           t.status({ playerState: 'buffering', contentId: old[3], position: 0 });
           await flush();
-          expect(m.asks).toEqual([undefined, true]);
-          expect(t.remote.loads).toHaveLength(2);
-          expect(t.remote.loads.at(-1)).toMatchObject({
-            startIndex: 1,
-            startTime: 28.5,
-            autoplay: true,
-          });
-          expect(t.snaps.slice(from).every((s) => s.trackIndex === 1 && s.position === 28.5)).toBe(
-            true,
-          );
-          expect(t.moves).toEqual([]);
+          expectReloadedHeld(t, m, from, 1, 28.5);
         });
 
         it('p1c: Part 3 refused from its start, Part 4 playable: Part 3 is reloaded, never skipped', async () => {

@@ -3832,7 +3832,7 @@ on first need). NOT device-verified (no Cast device yet).
   the TV remote's next while it buffered) is followed once that window ends. Its word that it was
   refused the stalled file loads that file again where it was held, with a newly minted token,
   playing by the play intent (`reloadHeld`; with none to be had the later file is stopped and the
-  error shown there): a later file it settles playing on when it never played the stalled one
+  book paused there, the error shown when it was meant to play): a later file it settles playing on when it never played the stalled one
   (`fromStart`: a file it ran on to and was refused from its start, so it is never skipped), a
   `playing` there at the time of the file it left (the receiver carries its `currentTime` over
   to the next item), or a window that ends with the later file never seen playing for real
