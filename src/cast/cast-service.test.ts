@@ -2893,6 +2893,46 @@ describe('CastPlaybackService', () => {
         });
       }
 
+      it("a second pause while the paused reload's token is minted: a `playing` from before them is no play", async () => {
+        const m = minting({ hold: true });
+        const t = setup({ prepare: m.prepare });
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        stallThenSkip(t);
+        await t.svc.pause();
+        // The snapshot shows the reload `paused` already: the receiver's state is still to say.
+        await t.svc.pause();
+        t.status({ playerState: 'playing', contentId: t.url(1), position: 1 });
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'paused', trackIndex: 0 });
+        m.release();
+        await flush();
+        expect(t.remote.loads.at(-1)).toMatchObject({
+          startIndex: 0,
+          startTime: 300,
+          autoplay: false,
+        });
+      });
+
+      it("the receiver skipping on past an error while the paused reload's token is minted: its `playing` there is no play", async () => {
+        const m = minting({ hold: true });
+        const t = setup({ prepare: m.prepare });
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        stallThenSkip(t);
+        await t.svc.pause();
+        t.status({ playerState: 'paused', contentId: t.url(1), position: 0 });
+        t.status({ playerState: 'idle', idleReason: 'error', contentId: t.url(1), position: 0 });
+        t.status({ playerState: 'playing', contentId: t.url(2), position: 0 });
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'paused', trackIndex: 0 });
+        m.release();
+        await flush();
+        expect(t.remote.loads.at(-1)).toMatchObject({
+          startIndex: 0,
+          startTime: 300,
+          autoplay: false,
+        });
+      });
+
       it('run on unsettled from 5 s short of the end: no hold, an error after reloads the next file', async () => {
         const m = minting();
         const t = setup({ prepare: m.prepare });

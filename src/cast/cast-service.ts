@@ -909,7 +909,8 @@ export class CastPlaybackService implements PlaybackService {
    * followed once it plays there and no error came in that time (its pause there is the
    * TV remote's, `pauseStalled`). Nor is the next file held when the stall began within
    * `EARLY_END_SLACK_S` of the file's end (`atEnd`, `endedThere`) and the receiver reached it
-   * with no error: that is a file's normal end, followed at once. A hold from a run-on (`holdRunOn`) ends at the receiver's `playing`. */
+   * with no error: that is a file's normal end, followed at once. A hold from a run-on
+   * (`holdRunOn`) ends at the receiver's `playing`. */
   private stalledPlace(
     status: CastMediaStatus,
     index: number,
@@ -1643,7 +1644,13 @@ export class CastPlaybackService implements PlaybackService {
     // A reload of it failed and stopped the receiver's media (`stopped`): a `paused` there since
     // (the receiver's answer to this phone's pause) is no new pause, nor is another stop due.
     if (this.needsReload) return;
-    if (asked) void this.remote.pause().catch(() => undefined);
+    if (asked) {
+      // Commanded against the receiver's state, not the snapshot's (`command`): the reload's
+      // `paused` shown here would clear it on a second pause, and a `playing` from before this
+      // pause would read as the TV remote's play (`stalledReloadWord`).
+      this.commanded = { playing: false, at: this.now() };
+      void this.remote.pause().catch(() => undefined);
+    }
     // A load of ours on its way (a reload's token being minted) goes out by the play intent.
     if (this.loadsInFlight > 0) return;
     const at = { trackIndex: stall.trackIndex, position: stall.skip.position };
@@ -1661,10 +1668,16 @@ export class CastPlaybackService implements PlaybackService {
    * playing at the stalled place (`sendQueueOnce` reads it then), shown `playing` meanwhile, as
    * this phone's play then does (`play`). Its statuses are no place meanwhile (`holdingAsked`).
    * Not a `playing` from before this phone's pause (`intentWord`): the receiver answers that
-   * pause with its `paused` first. */
+   * pause with its `paused` first. Nor any after an error meanwhile: the receiver skips on to
+   * a later file it is refused, which can play by itself, no word of the TV remote's. */
   private stalledReloadWord(status: CastMediaStatus) {
     const id = this.pausedReload;
-    if (id === null || this.reloading !== id || !this.minting || !isSettled(status)) return;
+    if (id === null || this.reloading !== id || !this.minting) return;
+    if (status.playerState === 'idle' && status.idleReason === 'error') {
+      this.pausedReload = null;
+      return;
+    }
+    if (!isSettled(status)) return;
     const playing = status.playerState === 'playing';
     if (!this.intentWord(playing)) return;
     this.playIntent = playing;

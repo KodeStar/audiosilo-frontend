@@ -3823,7 +3823,7 @@ on first need). NOT device-verified (no Cast device yet).
   with a newly minted token (`pauseStalled`; this phone's pause is sent as well, so the later file
   stops at once rather than playing on through the mint, its `paused` there held like any status
   there), so the play of either side resumes there (a play while the token is minted, this
-  phone's or the TV remote's once the receiver said its pause (`stalledReloadWord`), shows it
+  phone's or the TV remote's once the receiver said its pause and before any error (`stalledReloadWord`), shows it
   `playing` and loads it playing, as `reloadFresh` does); with no token to be had it stops the
   receiver's media (once: its `paused` after the stop is no new pause), and the book waits paused where it stalled until the next
   play loads it again (an error when this phone's play came meanwhile). A later file the receiver plays (the TV remote's next while it buffered) is
