@@ -2776,6 +2776,66 @@ describe('CastPlaybackService', () => {
         });
       });
 
+      it("a play while the paused reload's token is minted loads the stalled file playing", async () => {
+        const m = minting({ hold: true });
+        const t = setup({ prepare: m.prepare });
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        stallThenSkip(t);
+        await t.svc.pause();
+        await flush();
+        const snapsFrom = t.snaps.length;
+        t.tick(1_000);
+        await t.svc.play();
+        // Shown playing while the receiver takes it, or the store's stall watchdog would fire.
+        expect(t.svc.getSnapshot()).toMatchObject({
+          state: 'playing',
+          trackIndex: 0,
+          position: 300,
+        });
+        m.release();
+        await flush();
+        expect(m.asks).toEqual([undefined, true]);
+        expect(t.remote.loads).toHaveLength(2);
+        expect(t.remote.loads.at(-1)).toMatchObject({
+          startIndex: 0,
+          startTime: 300,
+          autoplay: true,
+        });
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 300 });
+        expect(t.svc.getSnapshot()).toMatchObject({
+          state: 'playing',
+          trackIndex: 0,
+          position: 300,
+        });
+        expect(t.snaps.slice(snapsFrom).some((s) => s.trackIndex !== 0)).toBe(false);
+        expect(t.moves).toEqual([]);
+      });
+
+      it("a play while the paused reload's token is minted, then the mint fails: an error", async () => {
+        let fail: (err: Error) => void = () => {};
+        const prepare: PrepareCast = async (tracks, book, opts) => {
+          if (opts?.freshToken) {
+            await new Promise<void>((_resolve, reject) => {
+              fail = reject;
+            });
+          }
+          return { items: buildCastItems(tracks, book, urls, false) };
+        };
+        const t = setup({ prepare });
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        stallThenSkip(t);
+        await t.svc.pause();
+        await flush();
+        await t.svc.play();
+        fail(new Error('offline'));
+        await flush();
+        expect(t.remote.stop).toHaveBeenCalledTimes(1);
+        expect(t.remote.loads).toHaveLength(1);
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'error', trackIndex: 0, position: 300 });
+      });
+
       it('a file whose audio ends 5 s short, the next one played: followed at once', async () => {
         const t = setup();
         await t.svc.load(TRACKS, 0, 0, [], BOOK);

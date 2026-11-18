@@ -3821,9 +3821,10 @@ on first need). NOT device-verified (no Cast device yet).
   was, as a stop there (the TV remote's) pauses it there. A pause meanwhile, this phone's or the TV
   remote's (the receiver paused on the later file), loads the stalled file again there, paused,
   with a newly minted token (`pauseStalled`; a pause sent would settle the receiver on the later
-  file, followed next), so the play of either side resumes there; with no token to be had it
-  stops the receiver's media, and the book waits paused where it stalled until the next play
-  loads it again. A later file the receiver plays (the TV remote's next while it buffered) is
+  file, followed next), so the play of either side resumes there (this phone's while the token
+  is minted shows it `playing` and loads it playing, as `reloadFresh` does); with no token to be
+  had it stops the receiver's media, and the book waits paused where it stalled until the next
+  play loads it again (an error when this phone's play came meanwhile). A later file the receiver plays (the TV remote's next while it buffered) is
   followed once that window ends. Not the next file reached with no error after a stall that
   began within 2 s of a file's end (`atEnd`): a receiver buffers there on its way on, followed at
   once. A

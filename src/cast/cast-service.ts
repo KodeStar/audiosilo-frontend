@@ -330,6 +330,10 @@ export class CastPlaybackService implements PlaybackService {
   private heard = 0;
   /** The wait for a word from the receiver after a reload it answered (`reload`). */
   private answerTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The reload whose token is being minted or whose queue is on its way (`reload`), by its
+   * number (`reloads`): a play meanwhile shows it `playing` (`play`). */
+  private reloading: number | null = null;
+  private reloads = 0;
   /** Bumped by every status that named a file of the loaded book and placed the snapshot
    * there: a book's load refused to the end reads it to tell whether the receiver has said
    * where it is in that book (`load`). A progress tick names no file and does not count. */
@@ -490,7 +494,16 @@ export class CastPlaybackService implements PlaybackService {
     // the media it replaces, or a receiver still taking it, and be lost or refused; nor is a
     // second queue sent for a stop that queue's answer clears (the replaced media's
     // `interrupted` sets `needsReload` while it is on its way). For at most `PLAY_HOLD_MS`.
-    if (this.loadsInFlight > 0 && this.now() - this.flightAt < PLAY_HOLD_MS) return;
+    if (this.loadsInFlight > 0 && this.now() - this.flightAt < PLAY_HOLD_MS) {
+      // A reload's token being minted (`reload`, a paused one included: `pauseStalled`): the
+      // book is meant to play from now and is shown `playing` while the receiver takes it, as a
+      // reload meant to play is (`reloadFresh`), or the store's 3 s stall watchdog would call
+      // the mint and the load a dead stream.
+      if (this.reloading !== null && this.snapshot.state !== 'playing') {
+        this.update({ state: 'playing' });
+      }
+      return;
+    }
     if (this.needsReload && this.loaded) {
       const at = this.reloadPlace();
       await this.sendQueue(at.trackIndex, at.position, true);
@@ -584,6 +597,7 @@ export class CastPlaybackService implements PlaybackService {
 
   async reset() {
     this.clearAnswerTimer();
+    this.reloading = null;
     this.loadSeq++;
     this.queueSeq++;
     this.loaded = null;
@@ -1611,9 +1625,12 @@ export class CastPlaybackService implements PlaybackService {
     // A load of ours on its way (a reload's token being minted) goes out by the play intent.
     if (this.loadsInFlight > 0) return;
     const at = { trackIndex: stall.trackIndex, position: stall.skip.position };
-    this.reload(at, false, 'paused', () => {
-      this.update({ state: 'paused' });
+    this.reload(at, false, 'paused', (wanted) => {
       void this.remote.stop().catch(() => undefined);
+      if (!wanted) return this.update({ state: 'paused' });
+      // A play came while the token was minted: the failure is shown, as a reload's is.
+      this.erredQueue = this.queueSeq;
+      this.update({ state: 'error' });
     });
   }
 
@@ -1621,7 +1638,7 @@ export class CastPlaybackService implements PlaybackService {
    * Load the queue again at `at` with a newly minted cast token (`freshToken`), playing on by the
    * play intent as it is once the token is had (`playing` for a session no word came for),
    * showing `shown` meanwhile; when no token is due, the mint fails or the load does, the book
-   * is off the receiver (`stopped`) and `fail` says how. A
+   * is off the receiver (`stopped`) and `fail` says how, told whether it was meant to play then. A
    * reload shown `playing` on this phone's word alone that the receiver never confirms (it lands
    * nowhere: the load never answered, `unanswered`, or answered and then not a status nor a tick
    * within `LOAD_ANSWER_MS`) goes `loading`, the store's stall watchdog's, which offers a Retry;
@@ -1631,18 +1648,21 @@ export class CastPlaybackService implements PlaybackService {
     at: { trackIndex: number; position: number },
     playing: boolean,
     shown: PlaybackState,
-    fail: () => void,
+    fail: (wanted: boolean) => void,
   ) {
     const { trackIndex, position: place, duration } = this.onFile(at);
     const seq = this.loadSeq;
+    const id = ++this.reloads;
+    this.reloading = id;
     // The place asked for from now (`holdingAsked`): the old queue's statuses while the token is
     // minted (the receiver skips on through its later files) are not the book's place.
     this.intend(trackIndex, place, { queued: true });
     this.place({ state: shown, trackIndex, position: place, duration }, false);
     const failed = () => {
       if (seq !== this.loadSeq) return;
+      const wanted = this.playIntent ?? playing;
       this.stopped();
-      fail();
+      fail(wanted);
     };
     void (async () => {
       if (!(await this.freshToken())) return failed();
@@ -1675,10 +1695,14 @@ export class CastPlaybackService implements PlaybackService {
           confirm();
         }, LOAD_ANSWER_MS);
       }
-    })().catch((err: unknown) => {
-      failed();
-      this.onRefused(err);
-    });
+    })()
+      .catch((err: unknown) => {
+        failed();
+        this.onRefused(err);
+      })
+      .finally(() => {
+        if (this.reloading === id) this.reloading = null;
+      });
   }
 
   private clearAnswerTimer() {
