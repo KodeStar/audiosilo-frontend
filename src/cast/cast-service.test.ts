@@ -1042,6 +1042,36 @@ describe('CastPlaybackService', () => {
       expect(t.remote.loads).toHaveLength(2);
     });
 
+    it('an error of a queue sent since the one shown is a new one: its mint, once due, is made', async () => {
+      let offline = true;
+      const m = minting();
+      const t = setup({
+        prepare: (tracks, book, opts) =>
+          opts?.freshToken && offline
+            ? failingMint(tracks, book, opts)
+            : m.prepare(tracks, book, opts),
+      });
+      await t.svc.load(TRACKS, 0, 0, [], BOOK);
+      await t.svc.play();
+      t.status({ playerState: 'playing', contentId: t.url(0), position: 5 });
+      // The token ended while the phone could not mint another: the error shows.
+      t.status({ playerState: 'idle', idleReason: 'error', contentId: t.url(0), position: 0 });
+      await flush();
+      expect(t.svc.getSnapshot().state).toBe('error');
+      offline = false;
+      t.tick(REMINT_EVERY_MS);
+      // A play loads the book again; the receiver answers, then is refused the file (Android
+      // answers before it tried). The snapshot still reads `error` from the last queue.
+      await t.svc.play();
+      expect(t.remote.loads).toHaveLength(2);
+      t.status({ playerState: 'idle', idleReason: 'error', contentId: t.url(0), position: 0 });
+      await flush();
+      expect(m.asks).toEqual([undefined, true]);
+      expect(t.remote.loads).toHaveLength(3);
+      expect(t.url(0)).toContain('token=CAST1');
+      expect(t.remote.loads.at(-1)).toMatchObject({ startIndex: 0, startTime: 5, autoplay: true });
+    });
+
     // T3-FE-A3: the Default Media Receiver skips a file it is refused and tries the next, so
     // its error names the last file it tried, not the one the phone means it to play.
     describe('a receiver that skips the files it is refused', () => {

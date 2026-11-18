@@ -3731,7 +3731,8 @@ on first need). NOT device-verified (no Cast device yet).
   queue load the receiver refuses is sent once more with a newly minted token (`freshToken`,
   `prepareCast(..., { freshToken })`, the cache's `fresh`), and a receiver that stops on an error
   mid-book is loaded again with one, playing on when it was (only as the error arrives: one already
-  shown is the listener's to retry, since the receiver says it again on every status read; the
+  shown is the listener's to retry, since the receiver says it again on every status read, though
+  the error of a queue sent since the one it was shown for is a new one, `erredQueue`; the
   snapshot stays `playing` while it reloads, as through the receiver's buffering, or the store's 3 s
   stall watchdog would call the mint and the load a dead stream). An error shown (no mint due) is
   shown at the place the phone means, not the later file the receiver skipped on to, and leaves the

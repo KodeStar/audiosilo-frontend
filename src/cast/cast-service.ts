@@ -284,6 +284,11 @@ export class CastPlaybackService implements PlaybackService {
    * place, for at most `ASKED_MOVE_MS` after the error (a load the receiver never answers
    * must not hide its statuses for good). */
   private refusedQueue: { seq: number; at: number } | null = null;
+  /** The queue (`queueSeq`) the receiver's error was last shown for (`showError`, a reload that
+   * failed): the receiver says that error again on every status read, which is no new one. An
+   * error of a queue sent since (a play or seek that loaded the book again) is, though the
+   * snapshot still reads `error` until a status of that queue places it. */
+  private erredQueue: number | null = null;
   /** The file the book is on (the snapshot's, its place landed) while the receiver's last
    * status there said it buffers, loads or went idle with no reason (`isStuck`) before the
    * file's end, since `at`;
@@ -543,6 +548,7 @@ export class CastPlaybackService implements PlaybackService {
     this.needsReload = false;
     this.intended = null;
     this.refusedQueue = null;
+    this.erredQueue = null;
     this.stall = null;
     this.commanded = null;
     this.foreignHeld = false;
@@ -1356,7 +1362,10 @@ export class CastPlaybackService implements PlaybackService {
     if (state === 'error' && loaded) {
       // Only as the error arrives: one already shown is the listener's to retry (the receiver
       // says it again on every status read, as when the app comes back, and each would mint).
-      if (this.snapshot.state !== 'error' && this.remintDue()) {
+      // Shown for this queue (`erredQueue`): the error of one sent since is a new one, while the
+      // snapshot still reads `error` from the last.
+      const shown = this.snapshot.state === 'error' && this.erredQueue === this.queueSeq;
+      if (!shown && this.remintDue()) {
         this.reloadFresh(trackIndex, position);
       } else {
         this.showError(trackIndex, position, index !== null);
@@ -1446,6 +1455,7 @@ export class CastPlaybackService implements PlaybackService {
     const fail = () => {
       if (seq !== this.loadSeq) return;
       this.stopped();
+      this.erredQueue = this.queueSeq;
       this.update({ state: 'error' });
     };
     void (async () => {
@@ -1471,6 +1481,7 @@ export class CastPlaybackService implements PlaybackService {
       this.snapshot.duration,
     );
     this.stopped();
+    this.erredQueue = this.queueSeq;
     if (named) this.statusPlaces++;
     this.place({ state: 'error', ...at }, false);
   }
