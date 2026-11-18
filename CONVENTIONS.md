@@ -3746,7 +3746,8 @@ on first need). NOT device-verified (no Cast device yet).
   old whose landing went unseen, its `playing` said while the load was in flight, is reloaded where
   the ticks since put it), and an error while a load of ours is in flight makes that load a refused
   one (`ReceiverRefused`, a load that rejects after it included, and one never answered within
-  `LOAD_ANSWER_MS`, 20 s, which is otherwise taken as answered; sent again with a new token, by the
+  `LOAD_ANSWER_MS`, 20 s, which is otherwise taken as answered, a landing the receiver said before
+  it keeping its state, never a `ready` over its play; sent again with a new token, by the
   play intent as it is then, and played
   after if a play came while it was on its way; the files the receiver skips on to meanwhile, the
   mint included, are not the book's place, for at most `ASKED_MOVE_MS` after the error, so a load

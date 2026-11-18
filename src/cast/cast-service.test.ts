@@ -2725,6 +2725,26 @@ describe('CastPlaybackService', () => {
         const at = (i: number) => `https://h/stream?path=A/B/0${i}.mp3&token=OLD`;
         // Another app's media playing before the app adopted ours.
         t.status({ playerState: 'playing', contentId: 'https://other/song.mp3', position: 5 });
+
+      it('a load never answered whose landing the receiver played keeps playing', async () => {
+        const t = setup();
+        holdLoad(t); // never answered
+        const loading = t.svc.load(TRACKS, 1, 30, [], BOOK);
+        await flush();
+        await t.svc.play();
+        t.status({ playerState: 'paused', contentId: t.url(1), position: 30 });
+        t.status({ playerState: 'playing', contentId: t.url(1), position: 30 });
+        t.tick(10_000);
+        t.progress(40);
+        jest.advanceTimersByTime(20_000);
+        await loading;
+        // A `ready` here would read to the store as a start that never played (its watchdog).
+        expect(t.svc.getSnapshot()).toMatchObject({
+          state: 'playing',
+          trackIndex: 1,
+          position: 40,
+        });
+      });
         t.svc.adoptPlace({ state: 'paused', trackIndex: 1, position: 20, duration: 600, rate: 1 });
         await t.svc.adoptQueue(TRACKS, BOOK, {
           playerState: 'paused',

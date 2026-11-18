@@ -422,6 +422,9 @@ export class CastPlaybackService implements PlaybackService {
       if (!sent || seq !== this.loadSeq) return;
       ready();
     } finally {
+      // The receiver already said where it is in this book (its landing before an answer that
+      // came late, or never: `answered`): its word stands, a `ready` would undo the play it took.
+      if (placed !== this.statusPlaces && this.intended?.landed) return;
       this.loadsInFlight--;
     }
   }
