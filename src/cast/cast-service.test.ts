@@ -2652,10 +2652,8 @@ describe('CastPlaybackService', () => {
         expect(t.remote.loads.at(-1)).toMatchObject({ startIndex: 0, startTime: 300 });
       });
 
-      it('a pause from this phone while it skips on stops it, paused at the stalled place', async () => {
-        const t = setup();
-        await t.svc.load(TRACKS, 0, 0, [], BOOK);
-        await t.svc.play();
+      /** Playing Part 1 at 300, the receiver buffers there, then goes on to Part 2, buffering. */
+      function stallThenSkip(t: ReturnType<typeof setup>) {
         t.status({ playerState: 'playing', contentId: t.url(0), position: 290 });
         t.tick(10_000);
         t.progress(300);
@@ -2663,34 +2661,228 @@ describe('CastPlaybackService', () => {
         t.tick(3_000);
         t.status({ playerState: 'buffering', contentId: t.url(1), position: 0 });
         t.tick(2_000);
-        const from = t.snaps.length;
-        // A pause sent to the receiver would settle it on Part 2, followed once the hold ends.
+      }
+
+      for (const from of ['this phone', 'the TV remote'] as const) {
+        it(`a pause from ${from} while it skips on loads the stalled file again there, paused`, async () => {
+          const m = minting();
+          const t = setup({ prepare: m.prepare });
+          await t.svc.load(TRACKS, 0, 0, [], BOOK);
+          await t.svc.play();
+          stallThenSkip(t);
+          const snapsFrom = t.snaps.length;
+          if (from === 'this phone') await t.svc.pause();
+          else t.status({ playerState: 'paused', contentId: t.url(1), position: 0 });
+          await flush();
+          // A pause sent to the receiver would settle it on Part 2, followed once the hold ends.
+          expect(t.remote.pause).not.toHaveBeenCalled();
+          expect(t.remote.stop).not.toHaveBeenCalled();
+          expect(m.asks).toEqual([undefined, true]);
+          expect(t.remote.loads.at(-1)).toMatchObject({
+            startIndex: 0,
+            startTime: 300,
+            autoplay: false,
+          });
+          expect(t.url(0)).toContain('token=CAST1');
+          expect(t.svc.getSnapshot()).toMatchObject({
+            state: 'paused',
+            trackIndex: 0,
+            position: 300,
+          });
+          t.status({ playerState: 'paused', contentId: t.url(0), position: 300 });
+          t.tick(9_000);
+          t.progress(300);
+          await flush();
+          expect(t.snaps.slice(snapsFrom).some((s) => s.trackIndex !== 0)).toBe(false);
+          expect(t.snaps.slice(snapsFrom).some((s) => s.state === 'playing')).toBe(false);
+          expect(t.moves).toEqual([]);
+          // The receiver holds the stalled file paused there: this phone's play resumes it, and
+          // so does the TV remote's.
+          const plays = (t.remote.play as jest.Mock).mock.calls.length;
+          await t.svc.play();
+          expect(t.remote.play).toHaveBeenCalledTimes(plays + 1);
+          expect(t.remote.loads).toHaveLength(2);
+          t.status({ playerState: 'playing', contentId: t.url(0), position: 300 });
+          expect(t.svc.getSnapshot()).toMatchObject({
+            state: 'playing',
+            trackIndex: 0,
+            position: 300,
+          });
+          t.tick(5_000);
+          t.status({ playerState: 'paused', contentId: t.url(0), position: 305 });
+          t.status({ playerState: 'playing', contentId: t.url(0), position: 305 });
+          expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 0 });
+          expect(t.remote.loads).toHaveLength(2);
+        });
+
+        it(`a pause from ${from} while it skips on, no token to be had: stopped, paused at the stalled place`, async () => {
+          const t = setup({ prepare: failingMint });
+          await t.svc.load(TRACKS, 0, 0, [], BOOK);
+          await t.svc.play();
+          stallThenSkip(t);
+          const snapsFrom = t.snaps.length;
+          if (from === 'this phone') await t.svc.pause();
+          else t.status({ playerState: 'paused', contentId: t.url(1), position: 0 });
+          await flush();
+          expect(t.remote.pause).not.toHaveBeenCalled();
+          expect(t.remote.stop).toHaveBeenCalledTimes(1);
+          expect(t.remote.loads).toHaveLength(1);
+          expect(t.svc.getSnapshot()).toMatchObject({
+            state: 'paused',
+            trackIndex: 0,
+            position: 300,
+          });
+          t.status({
+            playerState: 'idle',
+            idleReason: 'cancelled',
+            contentId: t.url(1),
+            position: 0,
+          });
+          // Never followed on to Part 2 once the hold ends.
+          t.tick(9_000);
+          t.progress(0);
+          await flush();
+          expect(
+            t.snaps.slice(snapsFrom).some((s) => s.trackIndex !== 0 || s.position !== 300),
+          ).toBe(false);
+          expect(t.moves).toEqual([]);
+          await t.svc.play();
+          expect(t.remote.loads.at(-1)).toMatchObject({
+            startIndex: 0,
+            startTime: 300,
+            autoplay: true,
+          });
+        });
+      }
+
+      it("a second pause while the first one's token is minted loads the stalled file once", async () => {
+        const m = minting({ hold: true });
+        const t = setup({ prepare: m.prepare });
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        stallThenSkip(t);
         await t.svc.pause();
-        expect(t.remote.pause).not.toHaveBeenCalled();
-        expect(t.remote.stop).toHaveBeenCalledTimes(1);
+        await flush();
+        // A second pause from this phone while that token is on its way.
+        t.tick(1_000);
+        await t.svc.pause();
+        m.release();
+        await flush();
+        expect(m.asks).toEqual([undefined, true]);
+        expect(t.remote.loads).toHaveLength(2);
+        expect(t.remote.loads.at(-1)).toMatchObject({
+          startIndex: 0,
+          startTime: 300,
+          autoplay: false,
+        });
         expect(t.svc.getSnapshot()).toMatchObject({
           state: 'paused',
           trackIndex: 0,
           position: 300,
         });
-        t.status({
-          playerState: 'idle',
-          idleReason: 'cancelled',
-          contentId: t.url(1),
-          position: 0,
-        });
-        t.tick(9_000);
-        t.progress(0);
-        await flush();
-        expect(t.snaps.slice(from).some((s) => s.trackIndex !== 0 || s.position !== 300)).toBe(
-          false,
-        );
-        expect(t.moves).toEqual([]);
+      });
+
+      it("buffering in a file's last seconds, then the next file: followed at once", async () => {
+        const t = setup();
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
         await t.svc.play();
-        expect(t.remote.loads.at(-1)).toMatchObject({
-          startIndex: 0,
-          startTime: 300,
-          autoplay: true,
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 590 });
+        t.tick(9_000);
+        t.progress(599);
+        t.status({ playerState: 'buffering', contentId: t.url(0), position: 599 });
+        t.tick(1_000);
+        t.status({ playerState: 'buffering', contentId: t.url(1), position: 0 });
+        t.status({ playerState: 'playing', contentId: t.url(1), position: 0.5 });
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 1 });
+        t.tick(1_000);
+        t.progress(1.5);
+        expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 1.5 });
+      });
+
+      it('buffering mid-file, then the next file played: still held for a move window', async () => {
+        const t = setup();
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 590 });
+        t.tick(5_000);
+        t.progress(595);
+        t.status({ playerState: 'buffering', contentId: t.url(0), position: 595 });
+        t.tick(1_000);
+        t.status({ playerState: 'buffering', contentId: t.url(1), position: 0 });
+        t.status({ playerState: 'playing', contentId: t.url(1), position: 0.5 });
+        expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 0, position: 595 });
+      });
+
+      describe('run on to the next file unsettled from mid-file', () => {
+        /** Playing Part 1 at 300, the receiver goes straight on to Part 2, buffering. */
+        function runOn(t: ReturnType<typeof setup>) {
+          t.status({ playerState: 'playing', contentId: t.url(0), position: 290 });
+          t.tick(10_000);
+          t.progress(300);
+          t.status({ playerState: 'buffering', contentId: t.url(1), position: 0 });
+        }
+
+        it('keeps showing the file it left until the error, which reloads it there', async () => {
+          const m = minting();
+          const t = setup({ prepare: m.prepare });
+          await t.svc.load(TRACKS, 0, 0, [], BOOK);
+          await t.svc.play();
+          const from = t.snaps.length;
+          runOn(t);
+          expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 0, position: 300 });
+          t.tick(1_000);
+          t.progress(0);
+          t.tick(5_000);
+          t.status({ playerState: 'idle', contentId: t.url(2), position: 0 });
+          t.status({ playerState: 'buffering', contentId: t.url(2), position: 0 });
+          expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 0, position: 300 });
+          t.tick(6_000);
+          t.status({ playerState: 'idle', idleReason: 'error', contentId: t.url(2), position: 0 });
+          await flush();
+          expect(m.asks).toEqual([undefined, true]);
+          expect(t.remote.loads.at(-1)).toMatchObject({
+            startIndex: 0,
+            startTime: 300,
+            autoplay: true,
+          });
+          expect(t.snaps.slice(from).some((s) => s.trackIndex !== 0)).toBe(false);
+          expect(t.moves).toEqual([]);
+        });
+
+        it("the receiver's play on the next file is followed at once", async () => {
+          const t = setup();
+          await t.svc.load(TRACKS, 0, 0, [], BOOK);
+          await t.svc.play();
+          runOn(t);
+          expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 0, position: 300 });
+          t.tick(1_000);
+          t.status({ playerState: 'playing', contentId: t.url(1), position: 0.5 });
+          expect(t.svc.getSnapshot()).toMatchObject({
+            state: 'playing',
+            trackIndex: 1,
+            position: 0.5,
+          });
+        });
+
+        it('a pause from this phone meanwhile loads the file it left again there, paused', async () => {
+          const m = minting();
+          const t = setup({ prepare: m.prepare });
+          await t.svc.load(TRACKS, 0, 0, [], BOOK);
+          await t.svc.play();
+          runOn(t);
+          await t.svc.pause();
+          await flush();
+          expect(t.remote.pause).not.toHaveBeenCalled();
+          expect(t.remote.loads.at(-1)).toMatchObject({
+            startIndex: 0,
+            startTime: 300,
+            autoplay: false,
+          });
+          expect(t.svc.getSnapshot()).toMatchObject({
+            state: 'paused',
+            trackIndex: 0,
+            position: 300,
+          });
         });
       });
 
@@ -3007,6 +3199,38 @@ describe('CastPlaybackService', () => {
         t.status({ playerState: 'playing', contentId: t.url(0), position: 5 });
         jest.advanceTimersByTime(20_000);
         await flush();
+        expect(t.svc.getSnapshot().state).toBe('playing');
+        expect(t.snaps.some((s) => s.state === 'loading')).toBe(false);
+      });
+
+      it('a reload it answers and then never says a word about is handed to the stall watchdog', async () => {
+        const m = minting();
+        const t = setup({ prepare: m.prepare });
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 5 });
+        t.status({ playerState: 'idle', idleReason: 'error', contentId: t.url(0), position: 0 });
+        await flush();
+        expect(t.remote.loads).toHaveLength(2);
+        expect(t.svc.getSnapshot().state).toBe('playing');
+        jest.advanceTimersByTime(19_999);
+        expect(t.svc.getSnapshot().state).toBe('playing');
+        jest.advanceTimersByTime(1);
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'loading', trackIndex: 0, position: 5 });
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 5 });
+        expect(t.svc.getSnapshot().state).toBe('playing');
+      });
+
+      it('a reload it answers and then buffers is not handed to the watchdog', async () => {
+        const m = minting();
+        const t = setup({ prepare: m.prepare });
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 5 });
+        t.status({ playerState: 'idle', idleReason: 'error', contentId: t.url(0), position: 0 });
+        await flush();
+        t.status({ playerState: 'buffering', contentId: t.url(0), position: 5 });
+        jest.advanceTimersByTime(20_000);
         expect(t.svc.getSnapshot().state).toBe('playing');
         expect(t.snaps.some((s) => s.state === 'loading')).toBe(false);
       });

@@ -3736,7 +3736,8 @@ on first need). NOT device-verified (no Cast device yet).
   snapshot stays `playing` while it reloads, as through the receiver's buffering, or the store's 3 s
   stall watchdog would call the mint and the load a dead stream; a reload the receiver neither
   answers within `LOAD_ANSWER_MS` nor lands goes `loading` then, `unanswered`, and is that
-  watchdog's to end with a Retry). An error shown (no mint due) is
+  watchdog's to end with a Retry, as does one it answered and then said nothing of, not a status
+  nor a tick, for `LOAD_ANSWER_MS` after: `heard`). An error shown (no mint due) is
   shown at the place the phone means, not the later file the receiver skipped on to, and leaves the
   book off the receiver (`stopped`: paused, and the next play or seek loads it again there). The
   Default Media Receiver skips a file it is refused and tries the next, so its error names the last
@@ -3816,17 +3817,25 @@ on first need). NOT device-verified (no Cast device yet).
   unsettled and for `ASKED_MOVE_MS` after the last it had not settled on (`stalledPlace`; unsettled
   ones count for `STALL_MS`, 60 s, after the first, so about 68 s in all), and the error is the
   stalled file's, reloaded (or shown) where it
-  was, as a stop there (the TV remote's) pauses it there; a pause from this phone meanwhile stops
-  the receiver's media (a pause sent would settle it on the later file, followed next), and the
-  book waits paused where it stalled until the next play loads it again; a later file the receiver
-  plays or pauses (the TV remote's next while it buffered) is followed once that window ends. A
+  was, as a stop there (the TV remote's) pauses it there. A pause meanwhile, this phone's or the TV
+  remote's (the receiver paused on the later file), loads the stalled file again there, paused,
+  with a newly minted token (`pauseStalled`; a pause sent would settle the receiver on the later
+  file, followed next), so the play of either side resumes there; with no token to be had it
+  stops the receiver's media, and the book waits paused where it stalled until the next play
+  loads it again. A later file the receiver plays (the TV remote's next while it buffered) is
+  followed once that window ends. Not the next file reached with no error after a stall that
+  began within 2 s of a file's end (`atEnd`): a receiver buffers there on its way on, followed at
+  once. A
   file the receiver ran on to by itself (`Intent.ranOn`: the one before `finished`, or a status
   already names the next, an idle with no reason between the two included) is the file the book
   is on though it never played there, and its stall starts with the status that moved the book on
   to it: a token that ended as a file did is refused the next one from its start, and the files
   after it are held the same way, the reload going to that next file's start. When the receiver
   was seen more than 2 s short of the file before's end as it left it (`shortOf`, the phone
-  watching), an error before the next file plays is that file's and loads it again where it was:
+  watching), an error before the next file plays is that file's and loads it again where it was,
+  and until then the phone keeps showing that file there, held as a stall skipped on from
+  (`holdRunOn`: its ticks no place, a seek or a pause acting on it), the receiver's `playing` on
+  a later file followed at once:
   an idle with no reason up to 10 s before a file's end reads as its end only until the error
   says it was a refusal (not for a later file merely played, `skippedPast`). One mint per token: another only once the receiver
   played with the last one minted at the place the phone meant (not a later file it went on to; a
