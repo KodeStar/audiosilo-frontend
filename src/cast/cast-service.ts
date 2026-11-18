@@ -1692,7 +1692,8 @@ export class CastPlaybackService implements PlaybackService {
    * keeps showing that file there, not the next, held as a stall skipped on from
    * (`stalledPlace`), until the error, which reloads it there (`refusedPlace`), or the
    * receiver's `playing` on a later file, followed at once. Meanwhile its ticks are no place
-   * (the next file's 0), and a seek or a pause (`pauseStalled`) acts on the held file.
+   * (the next file's 0; one past `END_SLACK_S` reads its status, `onProgress`, which says
+   * whether it plays there), and a seek or a pause (`pauseStalled`) acts on the held file.
    */
   private holdRunOn(short: { trackIndex: number; position: number }) {
     const now = this.now();
@@ -1743,6 +1744,13 @@ export class CastPlaybackService implements PlaybackService {
    * report moves. */
   private onProgress(position: number) {
     if (!this.loaded || this.foreignMedia || !Number.isFinite(position)) return;
+    // The receiver's ticks while it runs on from a file it left short (`holdRunOn`) that have
+    // moved on from the next file's start: it plays there, and its status says so (`playing`
+    // ends that hold, `stalledPlace`), should the one it sent have been missed.
+    if (this.stall?.skip?.ranOn && position > END_SLACK_S && this.skippingStalled()) {
+      void this.refresh();
+      return;
+    }
     // Nor once the queue answered while its place has not landed: the Android SDK answers a load
     // before the receiver has the file, whose ticks are then its 0 on the way there.
     if (

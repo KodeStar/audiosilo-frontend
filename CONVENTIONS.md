@@ -3835,8 +3835,8 @@ on first need). NOT device-verified (no Cast device yet).
   was seen more than 2 s short of the file before's end as it left it (`shortOf`, the phone
   watching), an error before the next file plays is that file's and loads it again where it was,
   and until then the phone keeps showing that file there, held as a stall skipped on from
-  (`holdRunOn`: its ticks no place, a seek or a pause acting on it), the receiver's `playing` on
-  a later file followed at once:
+  (`holdRunOn`: its ticks no place, one past 2 s into the next file reading its status, a seek or
+  a pause acting on it), the receiver's `playing` on a later file followed at once:
   an idle with no reason up to 10 s before a file's end reads as its end only until the error
   says it was a refusal (not for a later file merely played, `skippedPast`). One mint per token: another only once the receiver
   played with the last one minted at the place the phone meant (not a later file it went on to; a

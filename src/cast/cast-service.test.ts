@@ -2776,6 +2776,22 @@ describe('CastPlaybackService', () => {
         });
       });
 
+      it('a file whose audio ends 5 s short, the next one played: followed at once', async () => {
+        const t = setup();
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 590 });
+        t.tick(5_000);
+        t.progress(595);
+        t.status({ playerState: 'buffering', contentId: t.url(1), position: 0 });
+        t.tick(1_000);
+        t.status({ playerState: 'playing', contentId: t.url(1), position: 0.5 });
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 1 });
+        t.tick(1_000);
+        t.progress(1.5);
+        expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 1.5 });
+      });
+
       it("buffering in a file's last seconds, then the next file: followed at once", async () => {
         const t = setup();
         await t.svc.load(TRACKS, 0, 0, [], BOOK);
@@ -2856,6 +2872,34 @@ describe('CastPlaybackService', () => {
             trackIndex: 1,
             position: 0.5,
           });
+        });
+
+        it('its ticks moving on in the next file read its status, whose play ends the hold', async () => {
+          const t = setup();
+          await t.svc.load(TRACKS, 0, 0, [], BOOK);
+          await t.svc.play();
+          runOn(t);
+          // Its `playing` there never reached the phone.
+          (t.remote.readStatus as jest.Mock).mockResolvedValue({
+            playerState: 'playing',
+            contentId: t.url(1),
+            position: 3,
+            rate: 1,
+          });
+          t.tick(1_000);
+          t.progress(1);
+          await flush();
+          expect(t.remote.readStatus).not.toHaveBeenCalled();
+          expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 0, position: 300 });
+          t.tick(2_000);
+          t.progress(3);
+          await flush();
+          expect(t.svc.getSnapshot()).toMatchObject({
+            state: 'playing',
+            trackIndex: 1,
+            position: 3,
+          });
+          expect(t.moves).toEqual([]);
         });
 
         it('a pause from this phone meanwhile loads the file it left again there, paused', async () => {
