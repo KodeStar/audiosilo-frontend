@@ -1,6 +1,6 @@
 import { resolveConnectionId } from '@/lib/connection-id';
 import { contentKeyOf } from '@/lib/content-key';
-import { isEarlyTranscodeEnd } from '@/playback/transcode';
+import { EARLY_END_SLACK_S, isEarlyTranscodeEnd } from '@/playback/transcode';
 import {
   type BookRef,
   INITIAL_SNAPSHOT,
@@ -50,8 +50,9 @@ const STALL_MS = 60_000;
  * settles must not keep a load in flight for good (`answered`). Below `PLAY_HOLD_MS`, so a play
  * held for the load is still sent at its answer. */
 const LOAD_ANSWER_MS = 20_000;
-/** How close (seconds) to a file's end the receiver was last seen for that file to count as
- * played out (`ranOut`): ticks come about once a second. */
+/** How close (seconds) to a file's end the receiver was last seen for a reload after its error
+ * to go on to the next file (`refusedPlace`, `ranOut`): ticks come about once a second, and a
+ * reload just short of the end only plays it out. */
 const END_SLACK_S = 2;
 
 /** How often (ms) at most the receiver's queue is loaded again with a newly minted cast token
@@ -287,13 +288,14 @@ export class CastPlaybackService implements PlaybackService {
    * status there said it buffers, loads or went idle with no reason (`isStuck`) before the
    * file's end, since `at`;
    * `skip`: the place it held when the receiver then went on to a later file without playing
-   * it, and when (`first`, then `at` for the latest later file still not settled). A receiver
-   * refused the file it plays retries it for half a minute, then skips on through the later
-   * files it is refused too and says the error on the last (`stalledPlace`). */
+   * it, and when (`first`, then `at` for the latest later file still not settled), and whether
+   * its latest status there was still not settled (`stuck`). A receiver refused the file it
+   * plays retries it for half a minute, then skips on through the later files it is refused
+   * too and says the error on the last (`stalledPlace`). */
   private stall: {
     trackIndex: number;
     at: number;
-    skip?: { position: number; at: number; first: number };
+    skip?: { position: number; at: number; first: number; stuck: boolean };
   } | null = null;
   /** Bumped by every status that named a file of the loaded book and placed the snapshot
    * there: a book's load refused to the end reads it to tell whether the receiver has said
@@ -420,11 +422,11 @@ export class CastPlaybackService implements PlaybackService {
         return;
       }
       if (!sent || seq !== this.loadSeq) return;
-      ready();
-    } finally {
       // The receiver already said where it is in this book (its landing before an answer that
       // came late, or never: `answered`): its word stands, a `ready` would undo the play it took.
       if (placed !== this.statusPlaces && this.intended?.landed) return;
+      ready();
+    } finally {
       this.loadsInFlight--;
     }
   }
@@ -792,11 +794,12 @@ export class CastPlaybackService implements PlaybackService {
 
   /** The place a status on file `index` (no load in flight) is not, as the receiver went on to
    * that later file from the file the book is on while it stalled there (`stall`, less than
-   * `STALL_MS` before), less than `ASKED_MOVE_MS` before: the place it held. Each later file it
-   * goes on through without settling (it is refused those too) holds it on, never past `STALL_MS`
-   * after the first. Null for any other status, which ends the hold: a move of the receiver's own
-   * while it buffers (the TV remote's next) is followed once it plays or pauses there and no
-   * error came in that time. */
+   * `STALL_MS` before): the place it held. Each later file it goes on through without settling
+   * (it is refused those too) holds it on, for as long as it stays there unsettled (a refused
+   * file can be retried a while too) and never past `STALL_MS` after the first; one it plays or
+   * pauses for `ASKED_MOVE_MS` after the last that was not. Null for any other status, which
+   * ends the hold: a move of the receiver's own while it buffers (the TV remote's next) is
+   * followed once it plays or pauses there and no error came in that time. */
   private stalledPlace(
     status: CastMediaStatus,
     index: number,
@@ -806,32 +809,42 @@ export class CastPlaybackService implements PlaybackService {
     const stall = this.stall;
     if (index <= on) {
       // Idle at the file's end is the receiver going on to the next, no stall.
-      const stuck = isStuck(status) && !(status.playerState === 'idle' && this.ranOut(on));
+      const stuck =
+        isStuck(status) && !(status.playerState === 'idle' && this.ranOut(on, EARLY_END_SLACK_S));
       if (!stuck || index < on) this.stall = null;
       else if (stall?.trackIndex !== on || stall.skip) this.stall = { trackIndex: on, at: now };
       return null;
     }
     const want = this.intended;
     const ended = status.playerState === 'idle' && status.idleReason === 'finished';
+    // Whether the hold was on as this status came (its error is the stalled file's).
+    let held = this.skippingStalled();
     if (stall?.trackIndex === on && !ended) {
       if (!stall.skip) {
         if (now - stall.at < STALL_MS && want?.landed && want.trackIndex === on) {
-          stall.skip = { position: this.snapshot.position, at: now, first: now };
+          const stuck = isStuck(status);
+          stall.skip = { position: this.snapshot.position, at: now, first: now, stuck };
+          held = true;
         }
-      } else if (this.skippingStalled() && isStuck(status) && now - stall.skip.first < STALL_MS) {
-        stall.skip.at = now;
+      } else if (held) {
+        stall.skip.stuck = isStuck(status) && now - stall.skip.first < STALL_MS;
+        if (stall.skip.stuck) stall.skip.at = now;
       }
     }
-    const held = this.skippingStalled() ? this.stall : null;
-    if (held?.skip) return { trackIndex: held.trackIndex, position: held.skip.position };
+    const kept = this.stall;
+    if (held && kept?.skip) return { trackIndex: kept.trackIndex, position: kept.skip.position };
     this.stall = null;
     return null;
   }
 
-  /** Whether the receiver is on a later file it went on to from a stalled one (`stall.skip`). */
+  /** Whether the receiver is on a later file it went on to from a stalled one (`stall.skip`):
+   * less than `ASKED_MOVE_MS` after the last later file it had not settled on, or still unsettled
+   * there less than `STALL_MS` after the first. */
   private skippingStalled(): boolean {
     const skip = this.stall?.skip;
-    return !!skip && this.now() - skip.at < ASKED_MOVE_MS;
+    if (!skip) return false;
+    const now = this.now();
+    return now - skip.at < ASKED_MOVE_MS || (skip.stuck && now - skip.first < STALL_MS);
   }
 
   /** Whether idle `status` on file `trackIndex` reports no place of its own: an idle receiver
@@ -984,15 +997,18 @@ export class CastPlaybackService implements PlaybackService {
     };
   }
 
-  /** Whether the receiver was last seen on file `trackIndex` at its end, carried on by the time
-   * since while it played: it may have ended that file and gone on. A file of no known length
-   * may have ended anywhere. */
-  private ranOut(trackIndex: number): boolean {
+  /** Whether the receiver was last seen on file `trackIndex` at its end (within `slack` seconds
+   * of the server's length), carried on by the time since while it played: it may have ended
+   * that file and gone on. Telling a normal end from a stall (`stalledPlace`) allows
+   * `EARLY_END_SLACK_S`, as an early end is told: a file's real audio can end that much short
+   * of its probed duration, and a normal end taken for a stall would hold the next file. A file
+   * of no known length may have ended anywhere. */
+  private ranOut(trackIndex: number, slack = END_SLACK_S): boolean {
     const duration = this.loaded?.tracks[trackIndex]?.duration ?? 0;
     const seen = this.seen;
     if (!(duration > 0)) return true;
     if (seen?.trackIndex !== trackIndex) return false;
-    return this.carried(seen) >= duration - END_SLACK_S;
+    return this.carried(seen) >= duration - slack;
   }
 
   /** The receiver's queue for a book, as sent from its start (no item requested mid-file). */
@@ -1257,11 +1273,13 @@ export class CastPlaybackService implements PlaybackService {
     // A status naming a file of our book with no load of ours in flight (the queue answered).
     const settledOurs = !!loaded && index !== null && this.loadsInFlight === 0;
     // A later file the receiver went on to from one it stalled on: no place nor play state (the
-    // store would read it as the engine running off the book's place); its error is the stalled
-    // file's, reloaded where it was.
-    const stalled = settledOurs && !read ? this.stalledPlace(status, index) : null;
+    // store would read it as the engine running off the book's place), read or sent (a read as
+    // the session ends hands that place back to the phone); its error is the stalled file's,
+    // reloaded where it was, and a stop there (the TV remote's) stops the book there.
+    const stalled = settledOurs ? this.stalledPlace(status, index) : null;
     if (stalled) {
-      if (status.playerState !== 'idle' || status.idleReason !== 'error') return;
+      const ends = status.idleReason === 'error' || stoppedElsewhere;
+      if (status.playerState !== 'idle' || !ends) return;
       this.stall = null;
     }
     // Once a queue of ours answered, the media it replaced playing or paused on, on another

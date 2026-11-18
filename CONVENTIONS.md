@@ -3740,7 +3740,8 @@ on first need). NOT device-verified (no Cast device yet).
   file it tried: the reload goes to the place the phone means (`intended`: the place a load, seek or
   file jump asked for, or the next file's start once one ended, until the receiver plays or pauses
   there; `refusedPlace`; past a file it landed on while the phone watched, the next file's start only
-  when it was seen at that file's end (`ranOut`), else that file where it was, refused mid-way; not
+  when it was seen at that file's end (`ranOut`, within 2 s), else that file where it was, refused
+  mid-way; not
   once the receiver played or paused on another file and the error came
   `ASKED_MOVE_MS` or more after the move, as it sends no status while it simply plays; a move that
   old whose landing went unseen, its `playing` said while the load was in flight, is reloaded where
@@ -3799,12 +3800,15 @@ on first need). NOT device-verified (no Cast device yet).
   and a failed load would hand it back to the phone while the receiver plays on), and a play that
   loads it again within `ASKED_MOVE_MS` starts at the asked place, not the file the receiver went on
   to (`reloadPlace`); a seek, file jump or play refused so fails. A receiver refused mid-play stops
-  on the file the book is on (buffering, or idle with no reason before its end: `stall`), then goes
-  on through the later files it is refused too and says the error on the last: those files are no
-  place nor play state while each is not settled (`stalledPlace`, from `ASKED_MOVE_MS` after the
-  last, never past `STALL_MS` after the first), and the error is the stalled file's, reloaded (or
-  shown) where it was; a later file the receiver plays or pauses (the TV remote's next while it
-  buffered) is followed once that window ends. One mint per token: another only once the receiver
+  on the file the book is on (buffering, or idle with no reason before its end, by
+  `EARLY_END_SLACK_S`, 10 s, as a file's real audio can end that much short of its probed length:
+  `stall`), then goes
+  on through the later files it is refused too (each can be retried a while) and says the error on
+  the last: those files are no place nor play state, sent or read, while the receiver stays on them
+  unsettled and for `ASKED_MOVE_MS` after the last it had not settled on (`stalledPlace`, never past
+  `STALL_MS` after the first), and the error is the stalled file's, reloaded (or shown) where it
+  was, as a stop there (the TV remote's) pauses it there; a later file the receiver plays or pauses
+  (the TV remote's next while it buffered) is followed once that window ends. One mint per token: another only once the receiver
   played with the last one minted at the place the phone meant (not a later file it went on to; a
   play in flight counts), never more than two per `REMINT_EVERY_MS` (a minute) for each book (two
   books refused in turn keep their own), and one when the last never played, so a failure with
