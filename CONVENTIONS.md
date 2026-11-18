@@ -3826,8 +3826,16 @@ on first need). NOT device-verified (no Cast device yet).
   phone's or the TV remote's once the receiver said its pause and before any error (`stalledReloadWord`), shows it
   `playing` and loads it playing, as `reloadFresh` does); with no token to be had it stops the
   receiver's media (once: its `paused` after the stop is no new pause), and the book waits paused where it stalled until the next
-  play loads it again (an error when this phone's play came meanwhile). A later file the receiver plays (the TV remote's next while it buffered) is
-  followed once that window ends. One end-of-file rule (`endedThere`): a file the receiver leaves
+  play loads it again (an error when this phone's play came meanwhile). A later file the receiver
+  plays for real (`playsThere`: more than 2 s in, and no further than the time since it got there;
+  the TV remote's next while it buffered) is followed once that window ends. Its word that it was
+  refused the stalled file loads that file again where it was held, with a newly minted token,
+  playing by the play intent (`reloadHeld`; with none to be had the later file is stopped and the
+  error shown there): a later file it settles playing on when it never played the stalled one
+  (`fromStart`: a file it ran on to and was refused from its start, so it is never skipped), a
+  `playing` there at the time of the file it left (the receiver carries its `currentTime` over
+  to the next item), or a window that ends with the later file never seen playing for real
+  (`holdLapsed`, timed, after one status read; stuck buffering with no error ever). One end-of-file rule (`endedThere`): a file the receiver leaves
   within `EARLY_END_SLACK_S` (10 s) of its end with no error ended there, so the next file reached
   after a stall that began there (`atEnd`) is followed at once, and so is a run-on from there. A
   file the receiver ran on to by itself (`Intent.ranOn`: the one before `finished`, or a status
@@ -3835,11 +3843,13 @@ on first need). NOT device-verified (no Cast device yet).
   is on though it never played there, and its stall starts with the status that moved the book on
   to it: a token that ended as a file did is refused the next one from its start, and the files
   after it are held the same way, the reload going to that next file's start. When the receiver
-  was seen more than 10 s short of the file before's end as it left it (`shortOf`, the phone
-  watching), an error before the next file plays is that file's and loads it again where it was,
+  left the file before more than 10 s short of its end (`shortOf`: the time its idle status
+  leaving it says, as the Android SDK names the item the receiver loads next with the time of
+  the one it left, else where the phone saw it, watching), an error before the next file plays is
+  that file's and loads it again where it was,
   and until then the phone keeps showing that file there, held as a stall skipped on from
   (`holdRunOn`: its ticks no place, one past 2 s into the next file reading its status, a seek or
-  a pause acting on it), the receiver's `playing` on a later file followed at once; within 10 s
+  a pause acting on it), the receiver playing on a later file for real followed at once; within 10 s
   of the end, a later error is the next file's, reloaded from its start. One mint per token: another only once the receiver
   played with the last one minted at the place the phone meant (not a later file it went on to; a
   play in flight counts), never more than two per `REMINT_EVERY_MS` (a minute) for each book (two
@@ -3872,7 +3882,10 @@ on first need). NOT device-verified (no Cast device yet).
   the queue from there (`&t=`, the offset added back to every place read); an idle `finished`
   before the last file's end is a stream that died (`isEarlyTranscodeEnd`), reloaded at the
   place, never the book's end. A file's `finished` said at 0 keeps the snapshot's position
-  (`idleAtZero`, as every idle that reports no place), never a move back to the file's start. Not
+  (`idleAtZero`, as every idle that reports no place), never a move back to the file's start;
+  an idle that says a time on the book's file stopped there (an error after the receiver was
+  silently refused while the phone's ticks counted on), the place and the reload's, never a
+  reported jump. Not
   while casting: Smart speed, Voice boost, auto-rewind and the
   volume (the sleep timer's fade would set the TV's).
 
