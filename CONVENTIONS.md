@@ -3737,7 +3737,8 @@ on first need). NOT device-verified (no Cast device yet).
   stall watchdog would call the mint and the load a dead stream; a reload the receiver neither
   answers within `LOAD_ANSWER_MS` nor lands goes `loading` then, `unanswered`, and is that
   watchdog's to end with a Retry, as does one it answered and then said nothing of, not a status
-  nor a tick, for `LOAD_ANSWER_MS` after: `heard`). An error shown (no mint due) is
+  nor a tick taken as the place (its 0 on the way is none), for `LOAD_ANSWER_MS` after: `heard`).
+  An error shown (no mint due) is
   shown at the place the phone means, not the later file the receiver skipped on to, and leaves the
   book off the receiver (`stopped`: paused, and the next play or seek loads it again there). The
   Default Media Receiver skips a file it is refused and tries the next, so its error names the last

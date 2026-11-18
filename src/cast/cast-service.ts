@@ -324,8 +324,9 @@ export class CastPlaybackService implements PlaybackService {
    * last one sent: a reload shown `playing` on the phone's word alone hands such a one to the
    * store's stall watchdog (`reload`). */
   private unanswered: number | null = null;
-  /** Bumped by every status and progress tick the receiver sends (`onStatus`, `onProgress`): a
-   * reload it answered and then never said a word about reads it to go `loading` (`reload`). */
+  /** Bumped by every status the receiver sends (`onStatus`) and every progress tick taken as the
+   * place (`onProgress`): a reload it answered and then never said a word about reads it to go
+   * `loading` (`reload`). */
   private heard = 0;
   /** The wait for a word from the receiver after a reload it answered (`reload`). */
   private answerTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1657,7 +1658,6 @@ export class CastPlaybackService implements PlaybackService {
       const heard = this.heard;
       // Still the latest reload, shown `playing` with no landing nor word of the receiver's since.
       const confirm = () => {
-        this.answerTimer = null;
         const silent =
           this.heard === heard &&
           seq === this.loadSeq &&
@@ -1666,11 +1666,14 @@ export class CastPlaybackService implements PlaybackService {
           this.snapshot.state === 'playing';
         if (silent) this.update({ state: 'loading' });
       };
+      this.clearAnswerTimer();
       // An unanswered load was already waited for `LOAD_ANSWER_MS` (`answered`).
       if (this.unanswered === queue) confirm();
       else {
-        this.clearAnswerTimer();
-        this.answerTimer = setTimeout(confirm, LOAD_ANSWER_MS);
+        this.answerTimer = setTimeout(() => {
+          this.answerTimer = null;
+          confirm();
+        }, LOAD_ANSWER_MS);
       }
     })().catch((err: unknown) => {
       failed();
@@ -1739,7 +1742,6 @@ export class CastPlaybackService implements PlaybackService {
    * should be is dropped and the status asked for (it says which file); only statuses
    * report moves. */
   private onProgress(position: number) {
-    this.heard++;
     if (!this.loaded || this.foreignMedia || !Number.isFinite(position)) return;
     // Nor once the queue answered while its place has not landed: the Android SDK answers a load
     // before the receiver has the file, whose ticks are then its 0 on the way there.
@@ -1775,6 +1777,9 @@ export class CastPlaybackService implements PlaybackService {
       void this.refresh();
       return;
     }
+    // A tick taken as the place is the receiver's word on it (`reload`); one dropped above (its
+    // 0 on the way to a file the Android SDK answered a load for) says nothing of a reload.
+    this.heard++;
     this.place({ position: next }, false);
   }
 

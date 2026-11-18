@@ -3215,6 +3215,20 @@ describe('CastPlaybackService', () => {
         expect(t.svc.getSnapshot().state).toBe('playing');
       });
 
+      it('a reload it answers and then only ticks its 0 on the way is handed to the watchdog', async () => {
+        const m = minting();
+        const t = setup({ prepare: m.prepare });
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 5 });
+        t.status({ playerState: 'idle', idleReason: 'error', contentId: t.url(0), position: 0 });
+        await flush();
+        // The Android SDK answers before the receiver has the file: its 0 is no word on the load.
+        t.progress(0);
+        jest.advanceTimersByTime(20_000);
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'loading', trackIndex: 0, position: 5 });
+      });
+
       it('a reload it answers and then buffers is not handed to the watchdog', async () => {
         const m = minting();
         const t = setup({ prepare: m.prepare });
