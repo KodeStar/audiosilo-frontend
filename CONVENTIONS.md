@@ -3731,15 +3731,23 @@ on first need). NOT device-verified (no Cast device yet).
   queue load the receiver refuses is sent once more with a newly minted token (`freshToken`,
   `prepareCast(..., { freshToken })`, the cache's `fresh`), and a receiver that stops on an error
   mid-book is loaded again with one, playing on when it was (only as the error arrives: one already
-  shown is the listener's to retry, since the receiver says it again on every status read). The
+  shown is the listener's to retry, since the receiver says it again on every status read; the
+  snapshot stays `playing` while it reloads, as through the receiver's buffering, or the store's 3 s
+  stall watchdog would call the mint and the load a dead stream). An error shown (no mint due) is
+  shown at the place the phone means, not the later file the receiver skipped on to, and leaves the
+  book off the receiver (`stopped`: paused, and the next play or seek loads it again there). The
   Default Media Receiver skips a file it is refused and tries the next, so its error names the last
   file it tried: the reload goes to the place the phone means (`intended`: the place a load, seek or
   file jump asked for, or the next file's start once one ended, until the receiver plays or pauses
-  there; `refusedPlace`; not once the receiver played or paused on another file and the error came
+  there; `refusedPlace`; past a file it landed on while the phone watched, the next file's start only
+  when it was seen at that file's end (`ranOut`), else that file where it was, refused mid-way; not
+  once the receiver played or paused on another file and the error came
   `ASKED_MOVE_MS` or more after the move, as it sends no status while it simply plays; a move that
   old whose landing went unseen, its `playing` said while the load was in flight, is reloaded where
   the ticks since put it), and an error while a load of ours is in flight makes that load a refused
-  one (`ReceiverRefused`, sent again with a new token, by the play intent as it is then, and played
+  one (`ReceiverRefused`, a load that rejects after it included, and one never answered within
+  `LOAD_ANSWER_MS`, 20 s, which is otherwise taken as answered; sent again with a new token, by the
+  play intent as it is then, and played
   after if a play came while it was on its way; the files the receiver skips on to meanwhile, the
   mint included, are not the book's place, for at most `ASKED_MOVE_MS` after the error, so a load
   never answered hides nothing for good). So is one whose receiver plays or pauses a later file
@@ -3750,14 +3758,16 @@ on first need). NOT device-verified (no Cast device yet).
   `ASKED_MOVE_MS` of the move once it answered (later, a file it played unseen may have run on). Not
   the file the receiver was on when the move was asked, at or past where it was then (`Intent.from`:
   the replaced media playing on; a move asked within `ASKED_MOVE_MS` of the last one, before it
-  landed, keeps where that one left from). A session's first book (a cast started or recast,
+  landed, keeps where that one left from, from the earlier place on that file when the last one was
+  a seek the receiver may have taken unseen). A session's first book (a cast started or recast,
   `Intent.from` null) does not know where the receiver was: its media from before can be on any
   file, playing or paused, and its first status can reach the phone once the queue is on its way,
   so anything before the receiver says that media is gone (any idle but a file's `finished`, its
   `interrupted` stop included, or a status naming the asked file: `replacedGone`) is no refusal;
   once the load answered, that media's settled statuses on another file are no place and no word
-  on the play state, and its late stop (`replacedStop`: an `interrupted` on any file, or another
-  file's stop) is no place, and no reload; nor is the end of a file of it there (`replacedEnd`:
+  on the play state, and its late stop (`replacedStop`: an `interrupted` on any file within
+  `ASKED_MOVE_MS` of the queue, landed or not, or another file's stop before it landed) is no
+  place, no pause and no reload; nor is the end of a file of it there (`replacedEnd`:
   followed, it would move the place meant to the next file, and the queue's own landing would be
   taken for the old media). A status in flight naming the asked file's URL as sent,
   playing or paused, lands it, and its token counts as played. A play asked for while a queue of
@@ -3771,22 +3781,39 @@ on first need). NOT device-verified (no Cast device yet).
   suspended as the cast began, is the receiver's and is never played over): a play that
   reached the receiver while it still took the queue is lost, which left a resume after a mint
   paused at its place with the stall watchdog's "Playback stopped". Not a status or error of the queue that load replaces
-  (`ofReplacedQueue`: one naming a URL with the token before the mint), nor one read (`refresh`):
-  read before the queue was sent it is dropped, and an error read while it is on its way refuses
-  nothing. A queue sent puts the snapshot at the place it asks for at once, as a
+  (`ofReplacedQueue`: one naming a URL with the token before the mint, no place either until the
+  new queue lands; a reload after an error holds its place from the mint on), nor one read
+  (`refresh`): read before the queue was sent it is dropped, an error read while it is on its way
+  refuses nothing, and while the hold below is on it is no place (only the read for where the
+  receiver went once a queue failed is). A queue sent puts the snapshot at the place it asks for at once, as a
   local engine's file load does, and until the receiver lands it (for at most `ASKED_MOVE_MS` after
   the move, `holdingAsked`) no status or tick moves the snapshot: they are the media the queue
   replaces (its `interrupted` stop at its file's 0, a later file), and the store would save that
   place, end the listening span the move began there, raise its resume floor past the asked place
   (every save below it refused), or read a later file as the engine running off the asked one and
-  stop it there. A book's load refused so to the end still stands, at the place it asked for until a
-  status says where (the receiver holds the book, and a failed load would hand it back to the phone
-  while the receiver plays on); a seek, file jump or play refused so fails. One mint per token:
-  another only once the receiver played with the last one minted at the place the phone meant (not
-  a later file it went on to), never more than two per `REMINT_EVERY_MS` (a minute) per book
-  loaded, and one when the last never played, so a failure with another cause never mints on every
-  try (each mint can end another receiver's token); a queue refused while a mint is on its way waits
-  on that mint and is sent again after it.
+  stop it there. Once the queue answered (Android answers before the receiver tried the file),
+  until it lands, a status of the receiver on its way (`onItsWay`: buffering or loading on a later
+  file, idle with no reason on any other) is no place either. A book's load refused so to the end
+  still stands, at the place it asked for until a status says where (the receiver holds the book,
+  and a failed load would hand it back to the phone while the receiver plays on), and a play that
+  loads it again within `ASKED_MOVE_MS` starts at the asked place, not the file the receiver went on
+  to (`reloadPlace`); a seek, file jump or play refused so fails. A receiver refused mid-play stops
+  on the file the book is on (buffering, or idle with no reason before its end: `stall`), then goes
+  on through the later files it is refused too and says the error on the last: those files are no
+  place nor play state while each is not settled (`stalledPlace`, from `ASKED_MOVE_MS` after the
+  last, never past `STALL_MS` after the first), and the error is the stalled file's, reloaded (or
+  shown) where it was; a later file the receiver plays or pauses (the TV remote's next while it
+  buffered) is followed once that window ends. One mint per token: another only once the receiver
+  played with the last one minted at the place the phone meant (not a later file it went on to; a
+  play in flight counts), never more than two per `REMINT_EVERY_MS` (a minute) for each book (two
+  books refused in turn keep their own), and one when the last never played, so a failure with
+  another cause never mints on every try (each mint can end another receiver's token); a queue
+  refused while a mint is on its way waits on that mint and is sent again after it. The play intent
+  (`playIntent`, what a reload follows) takes the receiver's `playing` or `paused` only once a book
+  of ours is loaded or adopted, and not its other state just after this phone's play or pause until
+  it said the commanded one (`intentWord`, for at most `ASKED_MOVE_MS`). Another book's status taken
+  for the media a queue of ours replaces is read again at the first tick after (`foreignHeld`), so
+  another sender's load at the same moment is still seen.
 - **Generations**: the cast service numbers loads (`loadSeq`) and queues (`queueSeq`), the router
   its switches (`generation`): a load, queue or handover that a newer one (or a reset) overtook
   stands back, and the receiver's rejection of a replaced queue is not a failure. The native
