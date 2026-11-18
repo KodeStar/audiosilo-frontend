@@ -3324,6 +3324,122 @@ describe('CastPlaybackService', () => {
             autoplay: true,
           });
         });
+
+        it("the TV remote's pause while the held file's token is minted loads it paused", async () => {
+          const m = minting({ hold: true });
+          const t = setup({ prepare: m.prepare });
+          const old = await playingFour(t, 1, 45, 61);
+          t.status({ playerState: 'idle', contentId: old[2], position: 53.1 });
+          t.status({ playerState: 'playing', contentId: old[2], position: 53.1 });
+          t.status({ playerState: 'idle', contentId: old[3], position: 0 });
+          await flush();
+          expect(m.asks).toEqual([undefined, true]);
+          // Part 4 plays on through the mint; the listener pauses it on the TV.
+          t.status({ playerState: 'paused', contentId: old[3], position: 1 });
+          expect(t.svc.getSnapshot()).toMatchObject({ state: 'paused', trackIndex: 1 });
+          m.release();
+          await flush();
+          expect(t.remote.loads.at(-1)).toMatchObject({
+            startIndex: 1,
+            startTime: 53.1,
+            autoplay: false,
+          });
+          expect(t.svc.getSnapshot()).toMatchObject({
+            state: 'paused',
+            trackIndex: 1,
+            position: 53.1,
+          });
+        });
+
+        it('a later file seen playing for real is followed when the hold runs out, ticks or not', async () => {
+          // The TV remote's next while Part 1 buffered; no tick or status comes after.
+          const t = setup();
+          await t.svc.load(TRACKS, 0, 0, [], BOOK);
+          await t.svc.play();
+          t.status({ playerState: 'playing', contentId: t.url(0), position: 100 });
+          t.status({ playerState: 'buffering', contentId: t.url(0), position: 100 });
+          t.status({ playerState: 'playing', contentId: t.url(1), position: 0.5 });
+          t.tick(3_000);
+          t.status({ playerState: 'playing', contentId: t.url(1), position: 3.5 });
+          expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 0, position: 100 });
+          (t.remote.readStatus as jest.Mock).mockResolvedValue({
+            playerState: 'playing',
+            contentId: t.url(1),
+            position: 9.5,
+            rate: 1,
+          });
+          t.tick(6_000);
+          jest.advanceTimersByTime(9_000);
+          await flush();
+          expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 1 });
+          expect(t.remote.loads).toHaveLength(1);
+        });
+
+        it("a held file's mint that fails late keeps the book where it was held", async () => {
+          let fail: () => void = () => {};
+          const prepare: PrepareCast = async (tracks, book, opts) => {
+            if (opts?.freshToken) {
+              await new Promise<void>((resolve) => {
+                fail = resolve;
+              });
+              throw new Error('offline');
+            }
+            return { items: buildCastItems(tracks, book, urls, false) };
+          };
+          const t = setup({ prepare });
+          const old = await playingFour(t, 1, 45, 61);
+          t.status({ playerState: 'idle', contentId: old[2], position: 53.1 });
+          t.status({ playerState: 'playing', contentId: old[2], position: 53.1 });
+          t.status({ playerState: 'idle', contentId: old[3], position: 0 });
+          await flush();
+          t.tick(12_000);
+          fail();
+          await flush();
+          expect(t.remote.stop).toHaveBeenCalled();
+          // The receiver's answer to that stop, well after the reload began.
+          t.status({
+            playerState: 'idle',
+            idleReason: 'cancelled',
+            contentId: old[3],
+            position: 12,
+          });
+          expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 53.1 });
+          await t.svc.play();
+          expect(t.remote.loads.at(-1)).toMatchObject({ startIndex: 1, startTime: 53.1 });
+          expect(t.moves).toEqual([]);
+        });
+
+        it("a run-on whose first play carries the file's time and then plays on (the TV remote's next mid-file) is followed, never reloaded", async () => {
+          const m = minting();
+          const t = setup({ prepare: m.prepare });
+          const old = await playingFour(t, 1, 45, 50);
+          t.status({ playerState: 'idle', contentId: old[2], position: 50 });
+          t.status({ playerState: 'playing', contentId: old[2], position: 50 });
+          expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 50 });
+          (t.remote.readStatus as jest.Mock).mockResolvedValue({
+            playerState: 'playing',
+            contentId: old[2],
+            position: 3,
+            rate: 1,
+          });
+          for (let s = 1; s <= 3; s++) {
+            t.tick(1_000);
+            t.progress(s);
+          }
+          await flush();
+          expect(m.asks).toEqual([undefined]);
+          expect(t.remote.loads).toHaveLength(1);
+          expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 2 });
+        });
+
+        it("an idle on an earlier file (the TV remote's previous) is reported as the listener's move", async () => {
+          const t = setup();
+          const old = await playingFour(t, 1, 45, 50);
+          t.status({ playerState: 'idle', contentId: old[0], position: 0 });
+          t.status({ playerState: 'buffering', contentId: old[0], position: 0 });
+          t.status({ playerState: 'playing', contentId: old[0], position: 0.5 });
+          expect(t.moves).toEqual([[0, 0]]);
+        });
       });
 
       it("a file whose audio ends short of the server's length goes on to the next at once", async () => {

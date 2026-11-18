@@ -3829,13 +3829,19 @@ on first need). NOT device-verified (no Cast device yet).
   receiver's media (once: its `paused` after the stop is no new pause), and the book waits paused where it stalled until the next
   play loads it again (an error when this phone's play came meanwhile). A later file the receiver
   plays for real (`playsThere`: more than 2 s in, and no further than the time since it got there;
-  the TV remote's next while it buffered) is followed once that window ends. Its word that it was
+  the TV remote's next while it buffered) is followed once that window ends (`holdLapsed`, ticks
+  or not). Its word that it was
   refused the stalled file loads that file again where it was held, with a newly minted token,
-  playing by the play intent (`reloadHeld`; with none to be had the later file is stopped and the
+  playing by the play intent (`reloadHeld`; the hold stands until that queue is sent, so a seek
+  or a pause meanwhile acts on the held file, the TV remote's play or pause while the token is
+  minted is the book's (`stalledReloadWord`), and the stop of a reload that fails is the held
+  file's, never a move to the later one; with none to be had the later file is stopped and the
   book paused there, the error shown when it was meant to play): a later file it settles playing on when it never played the stalled one
   (`fromStart`: a file it ran on to and was refused from its start, so it is never skipped), a
   `playing` there at the time of the file it left (the receiver carries its `currentTime` over
-  to the next item), or a window that ends with the later file never seen playing for real
+  to the next item) after it was seen stuck on the stalled file, or after a run-on once it goes
+  on again to a further file (`skip.carried`; a run-on's carried `playing` alone is no refusal:
+  the TV remote's next mid-file says one too, then plays on), or a window that ends with the later file never seen playing for real
   (`holdLapsed`, timed, after one status read; stuck buffering with no error ever). One end-of-file rule (`endedThere`): a file the receiver leaves
   within `EARLY_END_SLACK_S` (10 s) of its end with no error ended there, so the next file reached
   after a stall that began there (`atEnd`) is followed at once, and so is a run-on from there. A
@@ -3887,7 +3893,8 @@ on first need). NOT device-verified (no Cast device yet).
   (`idleAtZero`, as every idle that reports no place), never a move back to the file's start;
   an idle that says a time on the book's file stopped there (an error after the receiver was
   silently refused while the phone's ticks counted on), the place and the reload's, never a
-  reported jump. Not
+  reported jump (nor is one naming the next file, with the time of the file it left; one on an
+  earlier file is the TV remote's previous, reported). Not
   while casting: Smart speed, Voice boost, auto-rewind and the
   volume (the sleep timer's fade would set the TV's).
 

@@ -329,7 +329,9 @@ export class CastPlaybackService implements PlaybackService {
    * status that moved the book on to it), so going past it is its refusal (`stalledPlace`).
    * `skip.ranOn`: held from the receiver's own run-on to the next file while the phone saw it
    * short of this one's end (`holdRunOn`). `skip.later`: the later file it is on and since when;
-   * `skip.played`: it was seen playing there for real (`playsThere`). */
+   * `skip.played`: it was seen playing there for real (`playsThere`); `skip.carried`: its only
+   * `playing` there carried the time of the file it left, so its going on again to a further file
+   * is its refusal there too. */
   private stall: {
     trackIndex: number;
     at: number;
@@ -343,10 +345,12 @@ export class CastPlaybackService implements PlaybackService {
       ranOn?: boolean;
       later: { index: number; at: number };
       played?: boolean;
+      carried?: boolean;
     };
   } | null = null;
-  /** Fires when the hold on a stalled file ends (`holdLapsed`). */
+  /** Fires when the hold on a stalled file ends (`holdLapsed`), at `holdTimerEnd`. */
   private holdTimer: ReturnType<typeof setTimeout> | null = null;
+  private holdTimerEnd: number | null = null;
   /** The queue (`queueSeq`) whose load the receiver never answered (`answered`), when it is the
    * last one sent: a reload shown `playing` on the phone's word alone hands such a one to the
    * store's stall watchdog (`reload`). */
@@ -361,9 +365,10 @@ export class CastPlaybackService implements PlaybackService {
    * number (`reloads`): a play meanwhile shows it `playing` (`play`). */
   private reloading: number | null = null;
   private reloads = 0;
-  /** The paused reload of a stalled file (`pauseStalled`), by its number (`reloads`): the
-   * receiver's own play or pause while its token is minted is the book's (`stalledReloadWord`). */
-  private pausedReload: number | null = null;
+  /** The reload of a stalled file, paused (`pauseStalled`) or by the play intent (`reloadHeld`),
+   * by its number (`reloads`): the receiver's own play or pause while its token is minted is the
+   * book's (`stalledReloadWord`). */
+  private heldReload: number | null = null;
   /** Bumped by every status that named a file of the loaded book and placed the snapshot
    * there: a book's load refused to the end reads it to tell whether the receiver has said
    * where it is in that book (`load`). A progress tick names no file and does not count. */
@@ -994,7 +999,13 @@ export class CastPlaybackService implements PlaybackService {
           this.armHold();
         }
       } else {
-        if (skip.later.index !== index) skip.later = { index, at: now };
+        if (skip.later.index !== index) {
+          // Gone on from a later file whose `playing` carried the time of the file it left: it
+          // was refused that one as well, as a refused receiver skips on through the queue.
+          if (skip.carried && !skip.played && index > skip.later.index) return 'refuse';
+          skip.later = { index, at: now };
+          skip.carried = false;
+        }
         if (held) {
           skip.stuck = isStuck(status) && now - skip.first < STALL_MS;
           if (skip.stuck) skip.at = now;
@@ -1003,10 +1014,16 @@ export class CastPlaybackService implements PlaybackService {
       if (skip && (held || !skip.played)) {
         if (status.playerState === 'playing') {
           const there = this.playsThere(status, skip.later.at);
-          // At the later file's start once the hold ran out, it never got past the refusal.
-          if (stall.fromStart || there === 'carried' || (there === 'start' && !held)) {
-            return 'refuse';
-          }
+          // At the later file's start, or still at the time of the file it left, once the hold
+          // ran out: it never got past the refusal. Within the hold a carried time alone is no
+          // refusal after a run-on (the TV remote's next, a file whose audio ends short says one
+          // too): its
+          // going on again says so, as does the hold running out with it never playing there.
+          if (stall.fromStart || (there !== 'plays' && !held)) return 'refuse';
+          // Seen stuck on the stalled file before it went on (not a run-on that names the next
+          // file at once, `holdRunOn`): a carried time there is its refusal.
+          if (there === 'carried' && !skip.ranOn) return 'refuse';
+          if (there === 'carried') skip.carried = true;
           if (there === 'plays') {
             // After a run-on (`holdRunOn`) or the hold's window, a real play there is followed
             // at once; within another hold, once the window ends (`onProgress`).
@@ -1019,9 +1036,9 @@ export class CastPlaybackService implements PlaybackService {
         } else if (!held && isStuck(status)) {
           return 'refuse';
         }
-        // The timer runs from the hold's start (`holdLapsed` arms it again while it lasts); after
-        // the window, this status decides.
-        if (held && !this.holdTimer) this.armHold();
+        // The timer runs to the hold's end as it stands (`holdLapsed` arms it again while it
+        // lasts); after the window, this status decides.
+        if (held && this.holdTimerEnd !== holdEnd(skip)) this.armHold();
         return this.heldPlace();
       }
     }
@@ -1662,9 +1679,14 @@ export class CastPlaybackService implements PlaybackService {
     }
     if (index !== null) this.statusPlaces++;
     const before = this.snapshot.trackIndex;
-    // An idle receiver moved nowhere: the time it says is where it stopped (`idleAtZero`), behind
-    // the ticks when it was silently refused, never a jump of the listener's to report.
-    this.place(patch, index !== null && status.playerState !== 'idle');
+    // An idle on the book's file or the next is the receiver's own: the time it says is where it
+    // stopped (`idleAtZero`), behind the ticks when it was silently refused, or the time of the
+    // file it left as it names the next, never a jump of the listener's to report. One on another
+    // file is a move (the TV remote's previous).
+    this.place(
+      patch,
+      index !== null && (status.playerState !== 'idle' || index < before || index > before + 1),
+    );
     // The book went on to this file on a status that says the receiver is stuck there: a stall
     // on it from now (`stalledPlace` read this status against the file before), so a file the
     // receiver is refused from its start (a token that ended as the file before did) holds the
@@ -1766,7 +1788,7 @@ export class CastPlaybackService implements PlaybackService {
     // A load of ours on its way (a reload's token being minted) goes out by the play intent.
     const at = this.heldPlace();
     if (this.loadsInFlight > 0 || !at) return;
-    this.pausedReload = this.reload(at, false, 'paused', (wanted) => {
+    this.heldReload = this.reload(at, false, 'paused', (wanted) => {
       void this.remote.stop().catch(() => undefined);
       if (!wanted) return this.update({ state: 'paused' });
       // A play came while the token was minted: the failure is shown, as a reload's is.
@@ -1775,18 +1797,19 @@ export class CastPlaybackService implements PlaybackService {
     });
   }
 
-  /** The receiver's own play or pause (the TV remote's) while the token for the paused reload
-   * of a stalled file is minted (`pauseStalled`): the book's play intent, so the reload goes out
-   * playing at the stalled place (`sendQueueOnce` reads it then), shown `playing` meanwhile, as
-   * this phone's play then does (`play`). Its statuses are no place meanwhile (`holdingAsked`).
-   * Not a `playing` from before this phone's pause (`intentWord`): the receiver answers that
-   * pause with its `paused` first. Nor any after an error meanwhile: the receiver skips on to
-   * a later file it is refused, which can play by itself, no word of the TV remote's. */
+  /** The receiver's own play or pause (the TV remote's) while the token for the reload of a
+   * stalled file is minted (`heldReload`: `pauseStalled`, `reloadHeld`): the book's play intent,
+   * so the reload goes out playing or paused at the stalled place (`sendQueueOnce` reads it
+   * then), shown so meanwhile, as this phone's play then does (`play`). Its statuses are no place
+   * meanwhile (`holdingAsked`). Not a `playing` from before this phone's pause (`intentWord`):
+   * the receiver answers that pause with its `paused` first. Nor any after an error meanwhile:
+   * the receiver skips on to a later file it is refused, which can play by itself, no word of
+   * the TV remote's. */
   private stalledReloadWord(status: CastMediaStatus) {
-    const id = this.pausedReload;
+    const id = this.heldReload;
     if (id === null || this.reloading !== id || !this.minting) return;
     if (status.playerState === 'idle' && status.idleReason === 'error') {
-      this.pausedReload = null;
+      this.heldReload = null;
       return;
     }
     if (!isSettled(status)) return;
@@ -1905,15 +1928,19 @@ export class CastPlaybackService implements PlaybackService {
 
   /** Load the stalled file the receiver went on from (`stall.skip`) again where it was held,
    * with a newly minted token (`reload`), playing by the play intent: the receiver was refused
-   * it and is on a later file the book never reached. With no token to be had, the later file is
-   * stopped and the book waits where it was held, the error shown when it was meant to play. */
+   * it and is on a later file the book never reached. The hold stands until that queue is sent
+   * (`sendQueueOnce` ends it): a seek or a pause meanwhile acts on the held file, the TV
+   * remote's play or pause while the token is minted is the book's (`stalledReloadWord`), and the
+   * stop of a reload that fails is the held file's (`stalledPlace`), never a move to the later
+   * one. With no token to be had, the later file is stopped and the book waits where it was
+   * held, the error shown when it was meant to play. Not while a load of ours is on its way (a
+   * reload of it already), which goes out by the play intent. */
   private reloadHeld() {
     const at = this.heldPlace();
-    if (!at) return;
-    this.stall = null;
+    if (!at || this.loadsInFlight > 0) return;
     this.clearHoldTimer();
     const playing = this.playOn();
-    this.reload(at, playing, playing ? 'playing' : 'loading', (wanted) => {
+    this.heldReload = this.reload(at, playing, playing ? 'playing' : 'loading', (wanted) => {
       void this.remote.stop().catch(() => undefined);
       this.erredQueue = this.queueSeq;
       this.update({ state: wanted ? 'error' : 'paused' });
@@ -1928,9 +1955,11 @@ export class CastPlaybackService implements PlaybackService {
     const skip = this.stall?.skip;
     if (!skip) return;
     const end = holdEnd(skip);
+    this.holdTimerEnd = end;
     this.holdTimer = setTimeout(
       () => {
         this.holdTimer = null;
+        this.holdTimerEnd = null;
         this.holdLapsed();
       },
       Math.max(0, end - this.now()) + 1,
@@ -1940,17 +1969,24 @@ export class CastPlaybackService implements PlaybackService {
   private clearHoldTimer() {
     if (this.holdTimer) clearTimeout(this.holdTimer);
     this.holdTimer = null;
+    this.holdTimerEnd = null;
   }
 
-  /** The hold on a stalled file ran out (`armHold`): unless the receiver was seen playing the
-   * later file for real (`played`, followed by the next status or tick) or its status says so
+  /** The hold on a stalled file ran out (`armHold`): the receiver seen playing the later file
+   * for real (`played`) is followed now, as its next tick would have it (`onProgress`), which a
+   * receiver stuck there again never sends. Otherwise, unless its status says it plays there by
    * now, it never got past the refusal, and the stalled file is loaded again where it was held
    * (`reloadHeld`, from `stalledPlace`). */
   private holdLapsed() {
     const stall = this.stall;
-    if (!stall?.skip || stall.skip.played || this.loadsInFlight > 0) return;
+    if (!stall?.skip || this.loadsInFlight > 0) return;
     if (this.skippingStalled()) {
       this.armHold();
+      return;
+    }
+    if (stall.skip.played) {
+      this.stall = null;
+      void this.refresh();
       return;
     }
     // Its status says whether it plays the later file for real by now (`stalledPlace`); with none
@@ -2002,8 +2038,15 @@ export class CastPlaybackService implements PlaybackService {
     // The receiver's ticks on a later file it went on to from a stalled one that have moved on
     // from that file's start: its status says whether it plays there for real (`playsThere`) or
     // carries the stalled file's time (`stalledPlace`), should the one it sent have been missed.
+    // Not while the held file's reload is on its way (`reloadHeld`): no status is read for it.
     const skip = this.stall?.skip;
-    if (skip && !skip.played && position > END_SLACK_S && this.skippingStalled()) {
+    if (
+      skip &&
+      !skip.played &&
+      position > END_SLACK_S &&
+      this.loadsInFlight === 0 &&
+      this.skippingStalled()
+    ) {
       void this.refresh();
       return;
     }
