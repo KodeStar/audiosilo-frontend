@@ -4000,6 +4000,23 @@ describe('CastPlaybackService', () => {
         expect(t.remote.stop).not.toHaveBeenCalled();
       });
 
+      it("past the hold's limit, the receiver's error on a later file reloads the held file", async () => {
+        const m = minting();
+        const t = setup({ prepare: m.prepare });
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        heldAt300(t);
+        // Suspended through the window: the receiver skipped on, refused, and erred on Part 3.
+        t.tick(300_000);
+        reads(t, { playerState: 'idle', idleReason: 'error', contentId: t.url(2), position: 0 });
+        await t.svc.refresh();
+        await flush();
+        // No word that it played on: Part 1 is loaded again where it was held, never Part 3.
+        expect(m.asks).toEqual([undefined, true]);
+        expect(t.remote.loads).toHaveLength(2);
+        expect(t.remote.loads[1]).toMatchObject({ startIndex: 0, startTime: 300 });
+      });
+
       it("the session's last read of an error mints no token", async () => {
         const m = minting();
         const t = setup({ prepare: m.prepare });

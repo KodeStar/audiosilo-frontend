@@ -3877,13 +3877,17 @@ on first need). NOT device-verified (no Cast device yet).
   hold that mints) and shown `loading` at the receiver's place unless it moved on more than 2 s,
   so the store's stall watchdog ends it with a Retry (`stuckLapsed`). A hold has an absolute
   limit on the wall clock, `HOLD_LIMIT_MS` (93 s after the receiver first went on: the window at
-  its longest plus `PLAY_HOLD_MS` for the held file's reload): past it the hold is dropped and the
-  receiver's status is the place (`holdExpired`), so an iPhone suspended through the window never
-  has real listening undone by it; a status sent while the hold's timer is more than 2 s overdue
-  (the JS was frozen; the SDK can replay what it had) is read again before the hold acts on it
-  (`holdOverdue`). The session's last read (`refresh({ final: true })`: the `ending` event,
-  `endCastForCar`) never mints nor loads (`ending`): what would reload (an error, a hold's
-  refusal or pause, an early end) leaves the book paused at that place for the phone to take back.
+  its longest plus `PLAY_HOLD_MS` for the held file's reload): past it a status of the receiver
+  settled (playing or paused) on a later file drops the hold and is the place (`holdExpiredBy`),
+  so an iPhone suspended through the window never has real listening undone by it, while its
+  error, stop or buffer there is no word that it played on and the hold still decides (the held
+  file reloads, never the last file it erred on); a read with nothing to say past the limit loads
+  nothing. A status sent while the hold's timer is more than 2 s overdue (the JS was frozen; the
+  SDK can replay what it had) is read again before the hold acts on it (`holdOverdue`). The session's
+  last read (`refresh({ final: true })`: the `ending` event, `endCastForCar`) never
+  mints nor loads (`ending`): what would
+  reload (an error, a hold's refusal or pause, an early end) leaves the book paused at that place
+  for the phone to take back.
 - **Generations**: the cast service numbers loads (`loadSeq`) and queues (`queueSeq`), the router
   its switches (`generation`): a load, queue or handover that a newer one (or a reset) overtook
   stands back, and the receiver's rejection of a replaced queue is not a failure. The native

@@ -51,7 +51,8 @@ const STALL_MS = 60_000;
  * `ASKED_MOVE_MS`) and a reload of the held file on its way (`PLAY_HOLD_MS`, past a mint's
  * timeout), so a hold the app acted on in time is never cut short. Past it (an iPhone suspended
  * through the window, its timers late) the phone cannot have watched what the receiver did since:
- * its status is the book's place, and real listening is never undone by a stale hold. */
+ * its status settled on a later file is the book's place (`holdExpiredBy`), and real listening
+ * is never undone by a stale hold. */
 const HOLD_LIMIT_MS = STALL_MS + ASKED_MOVE_MS + PLAY_HOLD_MS;
 /** How late (ms) past its time the hold's timer may still be unfired before the JS is taken to
  * have been frozen (an iPhone suspended the app): a status then is read again before the hold
@@ -994,8 +995,10 @@ export class CastPlaybackService implements PlaybackService {
   ): { trackIndex: number; position: number } | 'refuse' | null {
     const on = this.snapshot.trackIndex;
     const now = this.now();
-    // A hold past its limit on the wall clock is no word on where the book is: this status is.
-    if (this.holdExpired()) this.dropHold();
+    // A hold past its limit on the wall clock is no word on where the book is: this status is,
+    // once the receiver settled on a file (`holdExpiredBy`). Its error, stop or buffer there
+    // says nothing of having played on, and the hold still decides (it reloads the held file).
+    if (this.holdExpiredBy(status)) this.dropHold();
     const stall = this.stall;
     if (index <= on) {
       // Idle at the file's end is the receiver going on to the next, no stall.
@@ -1112,6 +1115,14 @@ export class CastPlaybackService implements PlaybackService {
   private holdExpired(): boolean {
     const skip = this.stall?.skip;
     return !!skip && this.now() - skip.first >= HOLD_LIMIT_MS;
+  }
+
+  /** Whether `status` ends a hold past its limit (`holdExpired`): the receiver settled, playing
+   * or paused, on the file it names. An error, a stop or a buffer there (an iPhone suspended
+   * while the receiver skipped on through files it was refused and erred on the last) is no word
+   * that it played on: taken as the place, it would move the book past the held file's rest. */
+  private holdExpiredBy(status: CastMediaStatus): boolean {
+    return isSettled(status) && this.holdExpired();
   }
 
   /** Whether the hold's timer (`armHold`) is overdue by more than `TIMER_LATE_MS`: the JS was
@@ -1626,9 +1637,15 @@ export class CastPlaybackService implements PlaybackService {
     const settledOurs = !!loaded && index !== null && this.loadsInFlight === 0;
     // Sent while the hold's timer is overdue (the app was frozen, an iPhone suspended: the SDK can
     // replay what it had before): the receiver's status is read again, and the hold acts on that
-    // (`holdLapsed`), never on this one. Past the hold's limit, this status is the place
-    // (`stalledPlace` drops the hold).
-    if (settledOurs && !read && this.stall?.skip && this.holdOverdue() && !this.holdExpired()) {
+    // (`holdLapsed`), never on this one. Past the hold's limit, a status settled there is the
+    // place (`stalledPlace` drops the hold, `holdExpiredBy`).
+    if (
+      settledOurs &&
+      !read &&
+      this.stall?.skip &&
+      this.holdOverdue() &&
+      !this.holdExpiredBy(status)
+    ) {
       this.clearHoldTimer();
       this.holdLapsed();
       return;
@@ -2118,10 +2135,10 @@ export class CastPlaybackService implements PlaybackService {
 
   /** The hold on a stalled file ran out (`armHold`): the receiver seen playing the later file
    * for real (`played`) is followed now, as its next tick would have it (`onProgress`), which a
-   * receiver stuck there again never sends, and so is one past the hold's limit
-   * (`holdExpired`, a timer that fired late). Otherwise, unless its status says it plays there by
-   * now, it never got past the refusal, and the stalled file is loaded again where it was held
-   * (`reloadHeld`, from `stalledPlace`). Also run at once for a status sent while the timer is
+   * receiver stuck there again never sends. Otherwise, unless its status says it plays there by
+   * now (or, past the hold's limit, settled there: `holdExpiredBy`), it never got past the
+   * refusal, and the stalled file is loaded again where it was held (`reloadHeld`, from
+   * `stalledPlace`). Also run at once for a status sent while the timer is
    * overdue (`holdOverdue`), so a hold acts only on a status read after the app came back. */
   private holdLapsed() {
     const stall = this.stall;
@@ -2130,17 +2147,20 @@ export class CastPlaybackService implements PlaybackService {
       this.armHold();
       return;
     }
-    // Seen playing there for real, or past the hold's limit (the timer ran late, the app frozen):
-    // the receiver's status is the book's place.
-    if (stall.skip.played || this.holdExpired()) {
+    // Seen playing there for real: the receiver's status is the book's place.
+    if (stall.skip.played) {
       this.dropHold();
       void this.refresh();
       return;
     }
-    // Its status says whether it plays the later file for real by now (`stalledPlace`); with none
-    // to be had, the stalled file is loaded again.
+    // Its status says whether it plays the later file for real by now (`stalledPlace`; past the
+    // hold's limit, one settled there is the place, `holdExpiredBy`). With none to be had, the
+    // stalled file is loaded again, unless the hold is past its limit (the timer ran late, the
+    // app frozen): the receiver may have done anything since, and nothing is loaded over it.
     void this.read(false).then((status) => {
-      if (!status && this.stall === stall) this.reloadHeld();
+      if (status || this.stall !== stall) return;
+      if (this.holdExpired()) this.dropHold();
+      else this.reloadHeld();
     });
   }
 
