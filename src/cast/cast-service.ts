@@ -393,11 +393,9 @@ export class CastPlaybackService implements PlaybackService {
    * there: a book's load refused to the end reads it to tell whether the receiver has said
    * where it is in that book (`load`). A progress tick names no file and does not count. */
   private statusPlaces = 0;
-  /** Since when the snapshot shows `playing` only by `castState`'s reading of a stuck receiver
-   * (`isStuck`: it buffers, or went idle with no reason, after playing), and where it was then
-   * (`watchStuck`): its timer reads the receiver after `STUCK_MS` with no progress
-   * (`stuckLapsed`). Cleared by any other state shown (`emit`). */
-  private stuck: { since: number; trackIndex: number; position: number } | null = null;
+  /** Where the snapshot was when it began showing `playing` only by `castState`'s reading of a
+   * stuck receiver (`watchStuck`, `stuckLapsed`). Cleared by any other state shown (`emit`). */
+  private stuck: { trackIndex: number; position: number } | null = null;
   private stuckTimer: ReturnType<typeof setTimeout> | null = null;
   /** The session is ending (`refresh`'s `final` read): no status read from then on mints a token
    * or loads a queue (`reload`, `endedEarly`); the book goes back to the phone where it is. */
@@ -418,9 +416,7 @@ export class CastPlaybackService implements PlaybackService {
   detach() {
     for (const u of this.unsubs) u();
     this.unsubs = [];
-    this.clearAnswerTimer();
-    this.clearHoldTimer();
-    this.clearStuck();
+    this.clearTimers();
   }
 
   /** Read the receiver's status now (bounded) and fold it in, so the place handed back to
@@ -434,9 +430,7 @@ export class CastPlaybackService implements PlaybackService {
   async refresh(opts: { final?: boolean } = {}): Promise<void> {
     if (opts.final) {
       this.ending = true;
-      this.clearAnswerTimer();
-      this.clearHoldTimer();
-      this.clearStuck();
+      this.clearTimers();
     }
     await this.read(false);
   }
@@ -677,9 +671,7 @@ export class CastPlaybackService implements PlaybackService {
   }
 
   async reset() {
-    this.clearAnswerTimer();
-    this.clearHoldTimer();
-    this.clearStuck();
+    this.clearTimers();
     this.reloading = null;
     this.loadSeq++;
     this.queueSeq++;
@@ -1795,8 +1787,7 @@ export class CastPlaybackService implements PlaybackService {
     // just now, the place may long be passed.
     // Nor as the session ends (`ending`): the phone takes the place back.
     if (!(this.playIntent ?? seen?.playing) || age > EARLY_END_FRESH_MS || this.ending) {
-      this.stopped();
-      this.place({ state: 'paused', trackIndex, position: place, duration }, false);
+      this.parkPaused(trackIndex, place, duration);
       return true;
     }
     this.place({ state: 'loading', trackIndex, position: place, duration }, false);
@@ -1916,10 +1907,7 @@ export class CastPlaybackService implements PlaybackService {
   ): number | null {
     const { trackIndex, position: place, duration } = this.onFile(at);
     if (this.ending) {
-      // The session's last read (`ending`): the book goes back to the phone at that place, paused,
-      // with no token minted for a receiver it is leaving.
-      this.stopped();
-      this.place({ state: 'paused', trackIndex, position: place, duration }, false);
+      this.parkPaused(trackIndex, place, duration);
       return null;
     }
     const seq = this.loadSeq;
@@ -1978,13 +1966,13 @@ export class CastPlaybackService implements PlaybackService {
   }
 
   /** Follow whether the snapshot shows `playing` only by `castState`'s reading of a stuck
-   * receiver (`stuck`, buffering or idle with no reason after playing): from the first such status,
-   * the wait (`STUCK_MS`) runs on through the ones after it; any other status ends it. */
+   * receiver: from the first such status, the wait (`STUCK_MS`) runs on through the ones after it;
+   * any other status ends it. */
   private watchStuck(stuck: boolean) {
     if (!stuck) return this.clearStuck();
     if (this.stuck || this.ending) return;
     const { trackIndex, position } = this.snapshot;
-    this.stuck = { since: this.now(), trackIndex, position };
+    this.stuck = { trackIndex, position };
     this.armStuck(STUCK_MS);
   }
 
@@ -2002,34 +1990,51 @@ export class CastPlaybackService implements PlaybackService {
     this.stuck = null;
   }
 
+  private clearTimers() {
+    this.clearAnswerTimer();
+    this.clearHoldTimer();
+    this.clearStuck();
+  }
+
+  /** The book goes back to the phone paused at `position` on file `trackIndex`, the receiver's
+   * playing ended (`stopped`). */
+  private parkPaused(trackIndex: number, position: number, duration: number) {
+    this.stopped();
+    this.place({ state: 'paused', trackIndex, position, duration }, false);
+  }
+
   /**
    * The snapshot has shown `playing` for `STUCK_MS` only by `castState`'s reading of a stuck
    * receiver (`watchStuck`), with no hold on (a stall that never got one: the receiver buffers on,
-   * or went idle between items and never started the next). Its status is read (the receiver's
-   * place, not the ticks the phone counted on), and when it still has not moved on more than
-   * `END_SLACK_S`, the book is shown `loading` there: the store's stall watchdog then ends it with
-   * a Retry, which loads the book again (a token refused is minted anew then). A hold, a load or a
-   * reload of ours owns the state meanwhile, and the wait ends with it; a stall a hold can still
-   * take (`stalledPlace`, less than `STALL_MS` old) waits for that first.
+   * or went idle between items and never started the next). Unless its ticks already moved the
+   * place on, its status is read (the receiver's place), and when it still has not moved on more
+   * than `END_SLACK_S`, the book is shown `loading` there. A hold, a load or a reload of ours owns
+   * the state meanwhile, and the wait ends with it; a stall a hold can still take (`stalledPlace`,
+   * less than `STALL_MS` old) waits for that first.
    */
   private async stuckLapsed() {
     const stuck = this.stuck;
     if (!stuck) return;
     const owned = () => !!this.stall?.skip || this.loadsInFlight > 0 || this.reloading !== null;
     if (owned()) return this.clearStuck();
-    const due = Math.max(stuck.since, this.stall?.at ?? -Infinity) + STUCK_MS;
+    const due = (this.stall?.at ?? -Infinity) + STUCK_MS;
     if (this.now() < due) return this.armStuck(due - this.now());
-    await this.read(false);
-    // A status since ended the wait (it plays, pauses, errs) or began another.
-    if (this.stuck !== stuck || owned()) return;
-    const at = this.snapshot;
-    if (at.trackIndex !== stuck.trackIndex || at.position > stuck.position + END_SLACK_S) {
+    const movedOn = () => {
+      const at = this.snapshot;
+      return at.trackIndex !== stuck.trackIndex || at.position > stuck.position + END_SLACK_S;
+    };
+    if (!movedOn()) {
+      await this.read(false);
+      // A status since ended the wait (it plays, pauses, errs) or began another.
+      if (this.stuck !== stuck || owned()) return;
+    }
+    if (movedOn()) {
       // It moved on meanwhile: the wait starts again from here.
-      this.stuck = { since: this.now(), trackIndex: at.trackIndex, position: at.position };
-      this.armStuck(STUCK_MS);
+      this.stuck = null;
+      this.watchStuck(true);
       return;
     }
-    if (at.state === 'playing') this.update({ state: 'loading' });
+    if (this.snapshot.state === 'playing') this.update({ state: 'loading' });
   }
 
   private clearAnswerTimer() {

@@ -3864,7 +3864,6 @@ describe('CastPlaybackService', () => {
         await wait(t, 59_000);
         expect(t.svc.getSnapshot().state).toBe('playing');
         await wait(t, 1_000);
-        expect(t.remote.readStatus).toHaveBeenCalled();
         // The store's stall watchdog takes a `loading` to "Playback stopped" with a Retry.
         expect(t.svc.getSnapshot()).toMatchObject({
           state: 'loading',
@@ -3888,20 +3887,35 @@ describe('CastPlaybackService', () => {
         expect(t.svc.getSnapshot()).toMatchObject({ state: 'loading', trackIndex: 1, position: 0 });
       });
 
-      it('a buffer it comes back from, or moves on through, keeps playing', async () => {
+      it('a buffer it comes back from ends the wait: a later stuck read shows nothing', async () => {
         const t = setup();
         await t.svc.load(TRACKS, 0, 0, [], BOOK);
         await t.svc.play();
         t.status({ playerState: 'playing', contentId: t.url(0), position: 100 });
         t.status({ playerState: 'buffering', contentId: t.url(0), position: 100 });
+        // Read at any time, the receiver would say it is still stuck where the wait began.
+        reads(t, { playerState: 'buffering', contentId: t.url(0), position: 100 });
         await wait(t, 30_000);
         t.status({ playerState: 'playing', contentId: t.url(0), position: 101 });
+        await wait(t, 40_000);
+        expect(t.remote.readStatus).not.toHaveBeenCalled();
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', position: 101 });
+      });
+
+      it('a buffer it moves on through keeps playing, the wait starting again there', async () => {
+        const t = setup();
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 100 });
         t.status({ playerState: 'buffering', contentId: t.url(0), position: 130 });
         // Buffering again at its status, but its place moved on by the time the wait ends.
         reads(t, { playerState: 'buffering', contentId: t.url(0), position: 160 });
         await wait(t, 60_000);
         expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', position: 160 });
         expect(t.snaps.some((s) => s.state === 'loading')).toBe(false);
+        // Stuck there for another minute: shown loading at 160.
+        await wait(t, 60_000);
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'loading', position: 160 });
       });
 
       for (const via of ['its status sent', 'the read as the app comes back'] as const) {
@@ -3937,9 +3951,7 @@ describe('CastPlaybackService', () => {
         await t.svc.load(TRACKS, 0, 0, [], BOOK);
         await t.svc.play();
         heldAt300(t);
-        t.tick(300_000);
-        jest.advanceTimersByTime(300_000);
-        await flush();
+        await wait(t, 300_000);
         expect(m.asks).toEqual([undefined]);
         expect(t.remote.loads).toHaveLength(1);
       });
@@ -3956,7 +3968,6 @@ describe('CastPlaybackService', () => {
         reads(t, { playerState: 'playing', contentId: t.url(1), position: 68 });
         t.status({ playerState: 'buffering', contentId: t.url(1), position: 0 });
         await flush();
-        expect(t.remote.readStatus).toHaveBeenCalled();
         expect(m.asks).toEqual([undefined]);
         expect(t.remote.loads).toHaveLength(1);
         expect(t.svc.getSnapshot()).toMatchObject({
