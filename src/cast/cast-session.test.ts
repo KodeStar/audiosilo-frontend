@@ -255,6 +255,19 @@ describe('startCastSync', () => {
     expect(refresh).toHaveBeenCalled();
     stop();
   });
+
+  it("the session's last read, as it ends, is a final one (no mint, no reload)", async () => {
+    const router = routed(localEngine());
+    const driver = fakeDriver();
+    const stop = startCastSync({ driver, prepare: async () => ({ items: [] }) });
+    await flush();
+    driver.fire({ type: 'started', remote: remote() });
+    await flush();
+    const refresh = jest.spyOn(router.castRoute()!, 'refresh');
+    driver.fire({ type: 'ending' });
+    expect(refresh).toHaveBeenCalledWith({ final: true });
+    stop();
+  });
 });
 
 describe('endCastForCar (finding 9)', () => {
@@ -275,6 +288,8 @@ describe('endCastForCar (finding 9)', () => {
     });
     await expect(endCastForCar(driver)).resolves.toBe(true);
     expect(order).toEqual(['read the place', 'hand back', 'end session (stop true)']);
+    // The last read: it never mints nor reloads for the receiver it leaves.
+    expect(cast.refresh).toHaveBeenCalledWith({ final: true });
   });
 
   it('does nothing when nothing is cast', async () => {

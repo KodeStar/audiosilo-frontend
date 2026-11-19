@@ -3734,7 +3734,7 @@ on first need). NOT device-verified (no Cast device yet).
   shown is the listener's to retry, since the receiver says it again on every status read, though
   the error of a queue sent since the one it was shown for is a new one, `erredQueue`; the
   snapshot stays `playing` while it reloads, as through the receiver's buffering and between items
-  (`castState`: an idle with no reason after `playing`, never a play button), or the store's 3 s
+  (`castState`: an idle with no reason after `playing`, never a play button; bounded, below), or the store's 3 s
   stall watchdog would call the mint and the load a dead stream; a reload the receiver neither
   answers within `LOAD_ANSWER_MS` nor lands goes `loading` then, `unanswered`, and is that
   watchdog's to end with a Retry, as does one it answered and then said nothing of, not a status
@@ -3870,6 +3870,20 @@ on first need). NOT device-verified (no Cast device yet).
   already shows, a play while it plays, waits for nothing). Another book's status taken
   for the media a queue of ours replaces is read again at the first tick after (`foreignHeld`), so
   another sender's load at the same moment is still seen.
+- **Bounds**: a snapshot shown `playing` only by `castState`'s reading of a stuck receiver
+  (buffering, or idle with no reason, after playing) with no hold, load or reload of ours on is
+  read again after `STUCK_MS` (60 s, `STALL_MS`: no hold can take the stall by then, and the
+  receiver's own retry of a refused range is over; shorter, the watchdog's pause would cut off the
+  hold that mints) and shown `loading` at the receiver's place unless it moved on more than 2 s,
+  so the store's stall watchdog ends it with a Retry (`stuckLapsed`). A hold has an absolute
+  limit on the wall clock, `HOLD_LIMIT_MS` (93 s after the receiver first went on: the window at
+  its longest plus `PLAY_HOLD_MS` for the held file's reload): past it the hold is dropped and the
+  receiver's status is the place (`holdExpired`), so an iPhone suspended through the window never
+  has real listening undone by it; a status sent while the hold's timer is more than 2 s overdue
+  (the JS was frozen; the SDK can replay what it had) is read again before the hold acts on it
+  (`holdOverdue`). The session's last read (`refresh({ final: true })`: the `ending` event,
+  `endCastForCar`) never mints nor loads (`ending`): what would reload (an error, a hold's
+  refusal or pause, an early end) leaves the book paused at that place for the phone to take back.
 - **Generations**: the cast service numbers loads (`loadSeq`) and queues (`queueSeq`), the router
   its switches (`generation`): a load, queue or handover that a newer one (or a reset) overtook
   stands back, and the receiver's rejection of a replaced queue is not a failure. The native

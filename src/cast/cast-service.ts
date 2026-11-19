@@ -46,6 +46,26 @@ const PLAY_HOLD_MS = 25_000;
  * the stall's end (`stalledPlace`): the Default Media Receiver retries a refused range for about
  * half a minute; a stall older than this is no word on where the book is. */
 const STALL_MS = 60_000;
+/** How long (ms) after the receiver first went on from a stalled file its hold can stand at all,
+ * on the wall clock (`holdExpired`): the hold's window at its longest (`STALL_MS` +
+ * `ASKED_MOVE_MS`) and a reload of the held file on its way (`PLAY_HOLD_MS`, past a mint's
+ * timeout), so a hold the app acted on in time is never cut short. Past it (an iPhone suspended
+ * through the window, its timers late) the phone cannot have watched what the receiver did since:
+ * its status is the book's place, and real listening is never undone by a stale hold. */
+const HOLD_LIMIT_MS = STALL_MS + ASKED_MOVE_MS + PLAY_HOLD_MS;
+/** How late (ms) past its time the hold's timer may still be unfired before the JS is taken to
+ * have been frozen (an iPhone suspended the app): a status then is read again before the hold
+ * acts on it (`holdOverdue`). A busy JS thread is late by far less; one read too many is cheap. */
+const TIMER_LATE_MS = 2_000;
+/** How long (ms) the snapshot may show `playing` only by `castState`'s reading of a receiver
+ * that buffers or went idle with no reason (`isStuck`), with no progress, before its status is
+ * read and the book shown `loading` there, the store's stall watchdog's to end with a Retry
+ * (`stuckLapsed`). `STALL_MS`: by then no hold can take the stall any more (`stalledPlace`) and the
+ * Default Media Receiver's own retry of a refused range (about half a minute) is over. Shorter,
+ * the watchdog's pause would reach a receiver still retrying, or about to skip on to the later file
+ * whose hold loads the stalled file again with a new token, and the Retry would play the same
+ * refused range. */
+const STUCK_MS = STALL_MS;
 /** How long (ms) the receiver's answer to a queue load is waited for: an SDK promise that never
  * settles must not keep a load in flight for good (`answered`). Below `PLAY_HOLD_MS`, so a play
  * held for the load is still sent at its answer. */
@@ -135,7 +155,7 @@ type Loaded = {
  * Map the receiver's player state onto the store's. The receiver's `buffering` while it was
  * playing stays `playing`: the receiver owns its buffer (a seek on a LAN, a Wi-Fi blip) and
  * the store's 3 s stall watchdog would otherwise call a normal buffer a dead stream, and so does
- * an idle with no reason (between items). Idle is otherwise by reason: `finished` on the last file is the book's end (on an earlier file the receiver
+ * an idle with no reason (between items); the service bounds both (`STUCK_MS`, `stuckLapsed`). Idle is otherwise by reason: `finished` on the last file is the book's end (on an earlier file the receiver
  * is moving on to the next: `loading`; one well before the last file's end is a stream that
  * died, which the service checks before taking it: `endedEarly`), `error` an error, and a stop from elsewhere
  * (`cancelled`, `interrupted`: the TV remote's stop, another sender) a pause, which the next
@@ -373,6 +393,15 @@ export class CastPlaybackService implements PlaybackService {
    * there: a book's load refused to the end reads it to tell whether the receiver has said
    * where it is in that book (`load`). A progress tick names no file and does not count. */
   private statusPlaces = 0;
+  /** Since when the snapshot shows `playing` only by `castState`'s reading of a stuck receiver
+   * (`isStuck`: it buffers, or went idle with no reason, after playing), and where it was then
+   * (`watchStuck`): its timer reads the receiver after `STUCK_MS` with no progress
+   * (`stuckLapsed`). Cleared by any other state shown (`emit`). */
+  private stuck: { since: number; trackIndex: number; position: number } | null = null;
+  private stuckTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The session is ending (`refresh`'s `final` read): no status read from then on mints a token
+   * or loads a queue (`reload`, `endedEarly`); the book goes back to the phone where it is. */
+  private ending = false;
 
   constructor(
     private readonly remote: CastRemote,
@@ -391,13 +420,24 @@ export class CastPlaybackService implements PlaybackService {
     this.unsubs = [];
     this.clearAnswerTimer();
     this.clearHoldTimer();
+    this.clearStuck();
   }
 
   /** Read the receiver's status now (bounded) and fold it in, so the place handed back to
    * the phone or saved before iOS suspends the app is the receiver's latest. Not one read
    * while a queue was sent (or the route was reset): that is the receiver before it took the
-   * queue, and an error it still says would count as that queue's refusal (`refusedQueue`). */
-  async refresh(): Promise<void> {
+   * queue, and an error it still says would count as that queue's refusal (`refusedQueue`).
+   * `final`: the last read as the session ends (`ending`): what it says (an error, a hold's
+   * refusal, a pause there, an early end) never mints a token nor loads a queue, and the place
+   * it leaves is the one handed back (a held file's where it was held), nor does a timer act
+   * after it. */
+  async refresh(opts: { final?: boolean } = {}): Promise<void> {
+    if (opts.final) {
+      this.ending = true;
+      this.clearAnswerTimer();
+      this.clearHoldTimer();
+      this.clearStuck();
+    }
     await this.read(false);
   }
 
@@ -639,6 +679,7 @@ export class CastPlaybackService implements PlaybackService {
   async reset() {
     this.clearAnswerTimer();
     this.clearHoldTimer();
+    this.clearStuck();
     this.reloading = null;
     this.loadSeq++;
     this.queueSeq++;
@@ -961,6 +1002,8 @@ export class CastPlaybackService implements PlaybackService {
   ): { trackIndex: number; position: number } | 'refuse' | null {
     const on = this.snapshot.trackIndex;
     const now = this.now();
+    // A hold past its limit on the wall clock is no word on where the book is: this status is.
+    if (this.holdExpired()) this.dropHold();
     const stall = this.stall;
     if (index <= on) {
       // Idle at the file's end is the receiver going on to the next, no stall.
@@ -1070,6 +1113,27 @@ export class CastPlaybackService implements PlaybackService {
   private skippingStalled(): boolean {
     const skip = this.stall?.skip;
     return !!skip && this.now() < holdEnd(skip);
+  }
+
+  /** Whether the hold on a stalled file (`stall.skip`) is past its absolute limit, on the wall
+   * clock (`HOLD_LIMIT_MS` after the receiver first went on from that file). */
+  private holdExpired(): boolean {
+    const skip = this.stall?.skip;
+    return !!skip && this.now() - skip.first >= HOLD_LIMIT_MS;
+  }
+
+  /** Whether the hold's timer (`armHold`) is overdue by more than `TIMER_LATE_MS`: the JS was
+   * frozen past the time it was due (an iPhone suspended the app), so the receiver may have done
+   * anything since, unseen. */
+  private holdOverdue(): boolean {
+    return this.holdTimerEnd !== null && this.now() - this.holdTimerEnd > TIMER_LATE_MS;
+  }
+
+  /** End the hold on a stalled file without acting on it: the receiver's statuses are the book's
+   * place again. */
+  private dropHold() {
+    this.stall = null;
+    this.clearHoldTimer();
   }
 
   /** Whether idle `status` on file `trackIndex` reports no place of its own: an idle receiver
@@ -1327,7 +1391,7 @@ export class CastPlaybackService implements PlaybackService {
 
   private async mintFresh(): Promise<boolean> {
     const loaded = this.loaded;
-    if (!loaded || !this.remintDue()) return false;
+    if (!loaded || this.ending || !this.remintDue()) return false;
     const book = castBookKey(loaded.book);
     const now = this.now();
     for (const [key, r] of this.reminted)
@@ -1568,6 +1632,15 @@ export class CastPlaybackService implements PlaybackService {
     if (!refusal && this.holdingAsked()) return;
     // A status naming a file of our book with no load of ours in flight (the queue answered).
     const settledOurs = !!loaded && index !== null && this.loadsInFlight === 0;
+    // Sent while the hold's timer is overdue (the app was frozen, an iPhone suspended: the SDK can
+    // replay what it had before): the receiver's status is read again, and the hold acts on that
+    // (`holdLapsed`), never on this one. Past the hold's limit, this status is the place
+    // (`stalledPlace` drops the hold).
+    if (settledOurs && !read && this.stall?.skip && this.holdOverdue() && !this.holdExpired()) {
+      this.clearHoldTimer();
+      this.holdLapsed();
+      return;
+    }
     // A later file the receiver went on to from one it stalled on: no place nor play state (the
     // store would read it as the engine running off the book's place), read or sent (a read as
     // the session ends hands that place back to the phone); its error is the stalled file's,
@@ -1687,6 +1760,8 @@ export class CastPlaybackService implements PlaybackService {
       patch,
       index !== null && (status.playerState !== 'idle' || index < before || index > before + 1),
     );
+    // Shown `playing` only by `castState`'s reading of a stuck receiver: bounded (`STUCK_MS`).
+    this.watchStuck(state === 'playing' && isStuck(status));
     // The book went on to this file on a status that says the receiver is stuck there: a stall
     // on it from now (`stalledPlace` read this status against the file before), so a file the
     // receiver is refused from its start (a token that ended as the file before did) holds the
@@ -1718,7 +1793,8 @@ export class CastPlaybackService implements PlaybackService {
     this.earlyEndRetryAt = place;
     // Played on by the play intent (a book seen buffering may be meant to play); not seen
     // just now, the place may long be passed.
-    if (!(this.playIntent ?? seen?.playing) || age > EARLY_END_FRESH_MS) {
+    // Nor as the session ends (`ending`): the phone takes the place back.
+    if (!(this.playIntent ?? seen?.playing) || age > EARLY_END_FRESH_MS || this.ending) {
       this.stopped();
       this.place({ state: 'paused', trackIndex, position: place, duration }, false);
       return true;
@@ -1829,15 +1905,23 @@ export class CastPlaybackService implements PlaybackService {
    * nowhere: the load never answered, `unanswered`, or answered and then not a status nor a tick
    * within `LOAD_ANSWER_MS`) goes `loading`, the store's stall watchdog's, which offers a Retry;
    * the receiver's `playing`, should it still come, is shown as ever. Returns the reload's number
-   * (`reloading`).
+   * (`reloading`); null, and nothing sent, as the session ends (`ending`): the book is paused at
+   * `at` for the phone to take back.
    */
   private reload(
     at: { trackIndex: number; position: number },
     playing: boolean,
     shown: PlaybackState,
     fail: (wanted: boolean) => void,
-  ): number {
+  ): number | null {
     const { trackIndex, position: place, duration } = this.onFile(at);
+    if (this.ending) {
+      // The session's last read (`ending`): the book goes back to the phone at that place, paused,
+      // with no token minted for a receiver it is leaving.
+      this.stopped();
+      this.place({ state: 'paused', trackIndex, position: place, duration }, false);
+      return null;
+    }
     const seq = this.loadSeq;
     const id = ++this.reloads;
     this.reloading = id;
@@ -1891,6 +1975,61 @@ export class CastPlaybackService implements PlaybackService {
         if (this.reloading === id) this.reloading = null;
       });
     return id;
+  }
+
+  /** Follow whether the snapshot shows `playing` only by `castState`'s reading of a stuck
+   * receiver (`stuck`, buffering or idle with no reason after playing): from the first such status,
+   * the wait (`STUCK_MS`) runs on through the ones after it; any other status ends it. */
+  private watchStuck(stuck: boolean) {
+    if (!stuck) return this.clearStuck();
+    if (this.stuck || this.ending) return;
+    const { trackIndex, position } = this.snapshot;
+    this.stuck = { since: this.now(), trackIndex, position };
+    this.armStuck(STUCK_MS);
+  }
+
+  private armStuck(ms: number) {
+    if (this.stuckTimer) clearTimeout(this.stuckTimer);
+    this.stuckTimer = setTimeout(() => {
+      this.stuckTimer = null;
+      void this.stuckLapsed();
+    }, ms);
+  }
+
+  private clearStuck() {
+    if (this.stuckTimer) clearTimeout(this.stuckTimer);
+    this.stuckTimer = null;
+    this.stuck = null;
+  }
+
+  /**
+   * The snapshot has shown `playing` for `STUCK_MS` only by `castState`'s reading of a stuck
+   * receiver (`watchStuck`), with no hold on (a stall that never got one: the receiver buffers on,
+   * or went idle between items and never started the next). Its status is read (the receiver's
+   * place, not the ticks the phone counted on), and when it still has not moved on more than
+   * `END_SLACK_S`, the book is shown `loading` there: the store's stall watchdog then ends it with
+   * a Retry, which loads the book again (a token refused is minted anew then). A hold, a load or a
+   * reload of ours owns the state meanwhile, and the wait ends with it; a stall a hold can still
+   * take (`stalledPlace`, less than `STALL_MS` old) waits for that first.
+   */
+  private async stuckLapsed() {
+    const stuck = this.stuck;
+    if (!stuck) return;
+    const owned = () => !!this.stall?.skip || this.loadsInFlight > 0 || this.reloading !== null;
+    if (owned()) return this.clearStuck();
+    const due = Math.max(stuck.since, this.stall?.at ?? -Infinity) + STUCK_MS;
+    if (this.now() < due) return this.armStuck(due - this.now());
+    await this.read(false);
+    // A status since ended the wait (it plays, pauses, errs) or began another.
+    if (this.stuck !== stuck || owned()) return;
+    const at = this.snapshot;
+    if (at.trackIndex !== stuck.trackIndex || at.position > stuck.position + END_SLACK_S) {
+      // It moved on meanwhile: the wait starts again from here.
+      this.stuck = { since: this.now(), trackIndex: at.trackIndex, position: at.position };
+      this.armStuck(STUCK_MS);
+      return;
+    }
+    if (at.state === 'playing') this.update({ state: 'loading' });
   }
 
   private clearAnswerTimer() {
@@ -1974,18 +2113,22 @@ export class CastPlaybackService implements PlaybackService {
 
   /** The hold on a stalled file ran out (`armHold`): the receiver seen playing the later file
    * for real (`played`) is followed now, as its next tick would have it (`onProgress`), which a
-   * receiver stuck there again never sends. Otherwise, unless its status says it plays there by
+   * receiver stuck there again never sends, and so is one past the hold's limit
+   * (`holdExpired`, a timer that fired late). Otherwise, unless its status says it plays there by
    * now, it never got past the refusal, and the stalled file is loaded again where it was held
-   * (`reloadHeld`, from `stalledPlace`). */
+   * (`reloadHeld`, from `stalledPlace`). Also run at once for a status sent while the timer is
+   * overdue (`holdOverdue`), so a hold acts only on a status read after the app came back. */
   private holdLapsed() {
     const stall = this.stall;
-    if (!stall?.skip || this.loadsInFlight > 0) return;
+    if (!stall?.skip || this.loadsInFlight > 0 || this.ending) return;
     if (this.skippingStalled()) {
       this.armHold();
       return;
     }
-    if (stall.skip.played) {
-      this.stall = null;
+    // Seen playing there for real, or past the hold's limit (the timer ran late, the app frozen):
+    // the receiver's status is the book's place.
+    if (stall.skip.played || this.holdExpired()) {
+      this.dropHold();
       void this.refresh();
       return;
     }
@@ -2141,6 +2284,8 @@ export class CastPlaybackService implements PlaybackService {
   }
 
   private emit() {
+    // Any state but `playing` shown ends the wait on a stuck receiver (`watchStuck`).
+    if (this.stuck && this.snapshot.state !== 'playing') this.clearStuck();
     for (const l of this.listeners) l(this.snapshot);
   }
 }

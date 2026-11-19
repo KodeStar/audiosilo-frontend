@@ -145,8 +145,9 @@ export function startCastSync(
         currentRouter()?.checkpoint();
         break;
       case 'ending':
-        // A last read of the receiver's place while the session can still answer.
-        finalRead = currentRouter()?.castRoute()?.refresh() ?? Promise.resolve();
+        // A last read of the receiver's place while the session can still answer: one that
+        // never mints a token nor loads a queue for the receiver it is leaving (`final`).
+        finalRead = currentRouter()?.castRoute()?.refresh({ final: true }) ?? Promise.resolve();
         break;
       case 'ended': {
         generation++;
@@ -205,7 +206,7 @@ export function stopCasting(driver: CastDriver = castDriver): Promise<void> {
 export async function endCastForCar(driver: CastDriver = castDriver): Promise<boolean> {
   const router = currentRouter();
   if (!router?.isCasting()) return false;
-  await router.castRoute()?.refresh();
+  await router.castRoute()?.refresh({ final: true });
   await router.endCast();
   await driver.endSession(true).catch(() => undefined);
   return true;
