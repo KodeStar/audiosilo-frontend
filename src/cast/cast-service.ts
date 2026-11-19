@@ -417,6 +417,9 @@ export class CastPlaybackService implements PlaybackService {
   detach() {
     for (const u of this.unsubs) u();
     this.unsubs = [];
+    // As the session's last read does (`ending`): a read, mint or load still on its way neither
+    // loads a queue nor arms a timer for a session that is no longer the route.
+    this.ending = true;
     this.clearTimers();
   }
 
@@ -1430,7 +1433,8 @@ export class CastPlaybackService implements PlaybackService {
     try {
       return await this.sendQueueOnce(index, position, autoplay, fresh);
     } catch (err) {
-      if (!(await this.freshToken())) throw this.onRefused(err);
+      // Not sent again once the session ends (`ending`): a mint on its way as it did still answers.
+      if (!(await this.freshToken()) || this.ending) throw this.onRefused(err);
       // Still the session's first book: a mint slower than a move's window chains on nothing
       // (`intend`), and the receiver's place is no better known than before.
       return this.sendQueueOnce(index, position, autoplay, fresh).catch((again: unknown) => {
@@ -1942,10 +1946,17 @@ export class CastPlaybackService implements PlaybackService {
     };
     void (async () => {
       if (!(await this.freshToken())) return failed();
+      // The session ended (`ending`) while the token was minted (a mint already on its way as
+      // the last read came): nothing is sent to the receiver it leaves, the book paused there.
+      if (this.ending) {
+        if (seq === this.loadSeq) this.parkPaused(trackIndex, place, duration);
+        return;
+      }
       // The store's play of a book whose load answered before the receiver erred comes while
       // the token is minted: `sendQueueOnce` sends by the play intent as it is then.
       if (!(await this.sendQueueOnce(trackIndex, place, playing))) return;
-      if (seq !== this.loadSeq) return;
+      // Nor, once it is gone, is the receiver's word on that load waited for.
+      if (seq !== this.loadSeq || this.ending) return;
       if (!(this.playIntent ?? playing)) {
         this.update({ state: 'paused' });
         return;

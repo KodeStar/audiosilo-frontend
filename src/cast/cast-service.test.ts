@@ -4017,6 +4017,27 @@ describe('CastPlaybackService', () => {
         expect(t.remote.loads[1]).toMatchObject({ startIndex: 0, startTime: 300 });
       });
 
+      it("the session's last read while a reload's token is minted sends nothing after it", async () => {
+        const m = minting({ hold: true });
+        const t = setup({ prepare: m.prepare });
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 100 });
+        t.status({ playerState: 'idle', idleReason: 'error', contentId: t.url(0), position: 100 });
+        await flush();
+        expect(m.asks).toEqual([undefined, true]);
+        reads(t, null);
+        await t.svc.refresh({ final: true });
+        m.release();
+        await flush();
+        expect(t.remote.loads).toHaveLength(1);
+        expect(t.svc.getSnapshot()).toMatchObject({
+          state: 'paused',
+          trackIndex: 0,
+          position: 100,
+        });
+      });
+
       it("the session's last read of an error mints no token", async () => {
         const m = minting();
         const t = setup({ prepare: m.prepare });

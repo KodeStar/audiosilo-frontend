@@ -3884,8 +3884,8 @@ on first need). NOT device-verified (no Cast device yet).
   file reloads, never the last file it erred on); a read with nothing to say past the limit loads
   nothing. A status sent while the hold's timer is more than 2 s overdue (the JS was frozen; the
   SDK can replay what it had) is read again before the hold acts on it (`holdOverdue`). The session's
-  last read (`refresh({ final: true })`: the `ending` event, `endCastForCar`) never
-  mints nor loads (`ending`): what would
+  last read (`refresh({ final: true })`: the `ending` event, `endCastForCar`; `detach` too) never
+  mints nor loads (`ending`), nor does a reload whose mint was already on its way: what would
   reload (an error, a hold's refusal or pause, an early end) leaves the book paused at that place
   for the phone to take back.
 - **Generations**: the cast service numbers loads (`loadSeq`) and queues (`queueSeq`), the router
