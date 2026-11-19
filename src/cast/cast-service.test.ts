@@ -4038,6 +4038,24 @@ describe('CastPlaybackService', () => {
         });
       });
 
+      it('a reload of ours ends the wait on a stuck receiver: its own buffer waits a minute', async () => {
+        const m = minting();
+        const t = setup({ prepare: m.prepare });
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 100 });
+        t.status({ playerState: 'buffering', contentId: t.url(0), position: 100 });
+        await wait(t, 50_000);
+        // Refused there: reloaded with a new token, the receiver buffering the new queue.
+        t.status({ playerState: 'idle', idleReason: 'error', contentId: t.url(0), position: 100 });
+        await flush();
+        expect(t.remote.loads).toHaveLength(2);
+        t.status({ playerState: 'buffering', contentId: t.url(0), position: 100 });
+        reads(t, { playerState: 'buffering', contentId: t.url(0), position: 100 });
+        await wait(t, 20_000);
+        expect(t.svc.getSnapshot().state).toBe('playing');
+      });
+
       it("the session's last read of an error mints no token", async () => {
         const m = minting();
         const t = setup({ prepare: m.prepare });

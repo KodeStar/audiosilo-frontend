@@ -1482,8 +1482,11 @@ export class CastPlaybackService implements PlaybackService {
     loaded.offsets = items.map((_, n) => (n === i ? start.offset : 0));
     this.askMove();
     this.intend(i, position, { fresh, queued: true });
-    // A queue of ours is the book's place from now: no stall from before it holds a later file.
+    // A queue of ours is the book's place from now: no stall from before it holds a later file,
+    // nor does a wait on a stuck receiver from before it run on (`watchStuck`): the receiver's
+    // buffer of this queue is a new one.
     this.stall = null;
+    this.clearStuck();
     // The place asked for is the book's from now, as a local engine's file load shows it: until
     // the receiver lands it, its statuses and ticks are the media this queue replaces
     // (`holdingAsked`), whose place must never be saved or end a listening span.
@@ -2054,7 +2057,10 @@ export class CastPlaybackService implements PlaybackService {
     if (!movedOn()) {
       await this.read(false);
       // A status since ended the wait (it plays, pauses, errs) or began another.
-      if (this.stuck !== stuck || owned()) return;
+      if (this.stuck !== stuck) return;
+      // A hold or a load of ours took it meanwhile: the wait ends, and the receiver's statuses
+      // after it begin another (`watchStuck` begins none while one stands).
+      if (owned()) return this.clearStuck();
     }
     if (movedOn()) {
       // It moved on meanwhile: the wait starts again from here.
@@ -2126,6 +2132,8 @@ export class CastPlaybackService implements PlaybackService {
     this.clearHoldTimer();
     const skip = this.stall?.skip;
     if (!skip) return;
+    // The hold owns the state now: a wait on a stuck receiver ends (`stuckLapsed`).
+    this.clearStuck();
     const end = holdEnd(skip);
     this.holdTimerEnd = end;
     this.holdTimer = setTimeout(

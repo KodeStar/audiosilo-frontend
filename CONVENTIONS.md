@@ -3883,7 +3883,8 @@ on first need). NOT device-verified (no Cast device yet).
   error, stop or buffer there is no word that it played on and the hold still decides (the held
   file reloads, never the last file it erred on); a read with nothing to say past the limit loads
   nothing. A status sent while the hold's timer is more than 2 s overdue (the JS was frozen; the
-  SDK can replay what it had) is read again before the hold acts on it (`holdOverdue`). The session's
+  SDK can replay what it had) is read again before the hold acts on it (`holdOverdue`). A queue of
+  ours or a hold ends the stuck wait (the receiver's statuses after begin another). The session's
   last read (`refresh({ final: true })`: the `ending` event, `endCastForCar`; `detach` too) never
   mints nor loads (`ending`), nor does a reload whose mint was already on its way: what would
   reload (an error, a hold's refusal or pause, an early end) leaves the book paused at that place
