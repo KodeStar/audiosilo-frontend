@@ -643,6 +643,27 @@ describe('CastPlaybackService', () => {
       expect(m.asks).toEqual([undefined, true]);
     });
 
+    it('a load refused to the end as the session ends tells no failure of the book', async () => {
+      const m = minting();
+      const t = setup({ prepare: m.prepare });
+      (t.remote.load as jest.Mock).mockImplementation(async (req: CastQueueLoad) => {
+        t.remote.loads.push(req);
+        t.status({ playerState: 'idle', idleReason: 'error', contentId: req.items[0].url });
+      });
+      // The refusal's read is out as the listener stops casting.
+      let answer: (s: CastMediaStatus | null) => void = () => {};
+      (t.remote.readStatus as jest.Mock).mockImplementationOnce(
+        () => new Promise<CastMediaStatus | null>((r) => (answer = r)),
+      );
+      const loading = t.svc.load(TRACKS, 0, 30, [], BOOK);
+      await flush();
+      expect(m.asks).toEqual([undefined, true]);
+      const final = t.svc.refresh({ final: true });
+      answer(null);
+      await final;
+      await expect(loading).resolves.toBeUndefined();
+    });
+
     it('a receiver error mid-book reloads there with a new token and plays on', async () => {
       const m = minting();
       const t = setup({ prepare: m.prepare });

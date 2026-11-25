@@ -568,7 +568,10 @@ export class CastPlaybackService implements PlaybackService {
         // URL, so the receiver's remaining media decides whether to hand the book back.
         if (seq !== this.loadSeq) return;
         const held = await this.holdsBook(err);
-        if (seq !== this.loadSeq) return;
+        // The session ending meanwhile (`ending`) hands the book back itself, and its read is
+        // no word on what the receiver holds (`read` answers none across it): no failure of
+        // this book to tell.
+        if (seq !== this.loadSeq || this.ending) return;
         if (!held) {
           const cause = err.rejected?.err ?? err;
           throw new UnplayableCastBook(cause instanceof Error ? cause.message : 'LOAD_REFUSED', {
