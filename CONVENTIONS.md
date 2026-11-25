@@ -4834,7 +4834,9 @@ on first need). NOT device-verified (no Cast device yet).
   it loads or plays another file of the book. The phone follows that file's controls and place,
   including a stop followed by Play. An exhausted first load hands the place back paused, whether
   the SDK acknowledged or rejected the queue, and so does a Retry refused to the end (the store
-  never starts the phone's engine for it); the hand-back ends the session even when the phone
+  never starts the phone's engine for it) of a book the receiver never played. A load of the book
+  loaded keeps the receiver's having played it (`bookPlayed`): its Retry refused to the end, or a
+  later error, shows the error for another Retry, still casting. The hand-back ends the session even when the phone
   took another load meanwhile (`returnUnplayable`). A Play rejected on the old queue during handover
   lets its replacement load finish. A receiver refused mid-play stops
   on the file the book is on (buffering, or idle with no reason before its end, by

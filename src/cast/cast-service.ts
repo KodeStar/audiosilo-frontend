@@ -537,7 +537,9 @@ export class CastPlaybackService implements PlaybackService {
     if (!book) throw new Error('A cast needs the book it is loading');
     const seq = ++this.loadSeq;
     this.earlyEndRetryAt = null;
-    this.bookPlayed = false;
+    // A load of the book loaded (the store's Retry of it) keeps the receiver's having played it:
+    // refused then, it is the listener's to retry, never handed back as unplayable.
+    if (!this.loaded || !sameBook(this.loaded.book, book)) this.bookPlayed = false;
     this.playIntent = false;
     // The session's first book (a cast started or recast, or one after a reset): where the
     // receiver is, and what it plays, is not known yet (`Intent.from`).
@@ -576,6 +578,8 @@ export class CastPlaybackService implements PlaybackService {
         // this book to tell.
         if (seq !== this.loadSeq || this.ending) return;
         if (!held) {
+          // A book the receiver played: an error shown for the listener's Retry (`failedState`).
+          if (this.bookPlayed) return this.showError(startIndex, positionInTrack, false);
           const cause = err.rejected?.err ?? err;
           throw new UnplayableCastBook(cause instanceof Error ? cause.message : 'LOAD_REFUSED', {
             cause,

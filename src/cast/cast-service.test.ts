@@ -664,6 +664,22 @@ describe('CastPlaybackService', () => {
       await expect(loading).resolves.toBeUndefined();
     });
 
+    it("a Retry of a book the receiver played keeps a later error the listener's to retry", async () => {
+      const t = setup({ prepare: failingMint });
+      const unplayable = jest.fn();
+      t.svc.onUnplayable(unplayable);
+      await t.svc.load(TRACKS, 0, 0, [], BOOK);
+      await t.svc.play();
+      t.status({ playerState: 'playing', contentId: t.url(0), position: 100 });
+      // The store's Retry loads the same book again; its next file is refused, no token to mint.
+      await t.svc.load(TRACKS, 0, 100, [], BOOK);
+      await t.svc.play();
+      t.status({ playerState: 'idle', idleReason: 'error', contentId: t.url(0), position: 100 });
+      await flush();
+      expect(t.svc.getSnapshot()).toMatchObject({ state: 'error', position: 100 });
+      expect(unplayable).not.toHaveBeenCalled();
+    });
+
     it('a receiver error mid-book reloads there with a new token and plays on', async () => {
       const m = minting();
       const t = setup({ prepare: m.prepare });
