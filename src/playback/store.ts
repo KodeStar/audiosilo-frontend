@@ -4600,8 +4600,11 @@ async function createService(): Promise<PlaybackService> {
       endHistory();
       beginHistory();
       if (castFileChanged && !span) {
+        // Only this span continues: one that could not open leaves the reason as it was.
+        const reason = nextStart;
         nextStart = 'continue';
         openListeningSpan();
+        if (!span) nextStart = reason;
       }
     }
     // Drive the periodic progress save off the real play state: it runs only while
