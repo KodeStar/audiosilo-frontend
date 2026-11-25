@@ -4910,7 +4910,11 @@ on first need). NOT device-verified (no Cast device yet).
   A receiver that reports PLAYING with frozen time, keeps buffering, or stays idle between
   items gets a final status read after 60 seconds without progress. The phone shows loading
   at the receiver's place and the store offers Retry after its three-second grace period.
-  Repeated frozen reports and reason-less idle leave that grace period running. A hold, load
+  Repeated frozen reports and reason-less idle leave that grace period running. The stall is
+  the receiver's word, never missing reads: a final read that finds nothing shows loading only
+  when its last status said it buffers, loads or idles there; after a `playing`, the window
+  waits for a status at the frozen time (`lastWord`), so a sender whose reads all fail never
+  pauses a healthy cast. A hold, load
   or reload of ours owns the state instead (`stuckOwned`), one that read began included (its
   error reloads, shown playing while it mints), and ends the window.
   A hold has a monotonic elapsed time limit, `HOLD_LIMIT_MS` (93 s after the receiver first went on: the window at

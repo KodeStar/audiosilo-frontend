@@ -3998,6 +3998,27 @@ describe('CastPlaybackService', () => {
         expect(t.remote.loads).toHaveLength(1);
       });
 
+      it('a playing cast whose every status read fails is no stall: loading only on a frozen time it says', async () => {
+        const t = setup();
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 100 });
+        // The sender's reads all fail (a hung SDK getter); the receiver plays on, sending
+        // nothing, as a receiver that only plays does.
+        reads(t, null);
+        for (let s = 0; s < 130; s++) {
+          t.progress();
+          await wait(t, 1_000);
+        }
+        expect(t.snaps.some((s) => s.state === 'loading')).toBe(false);
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', position: 100 });
+        // Its reads answer again, at the time it was last heard at: frozen, shown loading.
+        reads(t, { contentId: t.url(0), position: 100 });
+        t.progress();
+        await flush();
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'loading', position: 100 });
+      });
+
       it('idle between items, the next file never started: shown loading after a minute', async () => {
         const t = setup();
         await t.svc.load(TRACKS, 0, 0, [], BOOK);

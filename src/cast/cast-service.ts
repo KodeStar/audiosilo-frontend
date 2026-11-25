@@ -404,6 +404,9 @@ export class CastPlaybackService implements PlaybackService {
   /** Bumped by each status event. A reload uses it to tell whether the receiver answered. */
   private heard = 0;
   private lastReceived: CastMediaStatus | null = null;
+  /** The receiver's last status this phone took, sent or read (`onStatus`): a stuck window
+   * whose read finds nothing ends on it alone (`stuckLapsed`). */
+  private lastWord: CastMediaStatus | null = null;
   private polling = false;
   /** The wait for a word from the receiver after a reload it answered (`reload`). */
   private answerTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1725,6 +1728,7 @@ export class CastPlaybackService implements PlaybackService {
       this.heard++;
       this.lastReceived = status;
     }
+    this.lastWord = status;
     if (!status) {
       // No media on the receiver: whatever was playing was stopped from elsewhere.
       if (this.loaded && this.loadsInFlight === 0) {
@@ -2291,22 +2295,26 @@ export class CastPlaybackService implements PlaybackService {
   }
 
   /** Ask the receiver once more at the deadline. Progress in the reply starts a new
-   * window. A silent receiver leaves the last confirmed place for the store's Retry. */
+   * window, and its frozen `playing` shows loading (`onStatus`). A receiver whose last word
+   * was that it buffers, loads or idles there leaves the last confirmed place for the store's
+   * Retry when the read finds nothing. A `playing` it said is no frozen time without another
+   * status at that time: a sender whose reads all fail (a hung SDK getter) must not pause a
+   * healthy cast, so the window waits on for the receiver's word. */
   private async stuckLapsed() {
     const stuck = this.stuck;
     if (!stuck || this.ending) return;
     if (this.stuckOwned()) return this.clearStuck();
     const remaining = (this.stall?.at ?? -Infinity) + STUCK_MS - this.now();
     if (remaining > 0) return this.armStuck(remaining);
-    await this.read(false);
+    const status = await this.read(false);
     // The read can start a reload or a hold of ours (its error, its skip on), shown `playing`
     // while it mints: that owns the state now, and a `loading` here would hand it to the
     // store's stall watchdog mid-mint.
     if (this.stuckOwned()) return this.clearStuck();
-    if (this.stuck === stuck && this.snapshot.state === 'playing') {
-      stuck.expired = true;
-      this.update({ state: 'loading' });
-    }
+    if (this.stuck !== stuck || this.snapshot.state !== 'playing') return;
+    if (!status && !(this.lastWord && isStuck(this.lastWord))) return this.armStuck(STUCK_MS);
+    stuck.expired = true;
+    this.update({ state: 'loading' });
   }
 
   private clearAnswerTimer() {
