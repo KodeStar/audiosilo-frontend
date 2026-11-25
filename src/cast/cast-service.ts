@@ -344,9 +344,14 @@ export class CastPlaybackService implements PlaybackService {
    * `buffering` or `loading` while it takes a seek or a load, whichever play state it ends
    * in. */
   private playIntent: boolean | null = null;
-  /** Bumped by every play this phone asks for (`play`): a refused queue meant paused pauses the
-   * later file the receiver went on to only when none came since (`pauseIfPlaysOn`). */
-  private playAsks = 0;
+  /** Bumped by every play or pause this phone asks for (`play`, `pause`): a refused queue meant
+   * paused pauses the later file the receiver went on to only when none came since
+   * (`pauseIfPlaysOn`), as does a pause the receiver rejected (`pauseOwed`). */
+  private asks = 0;
+  /** A pause this phone sent that the receiver rejected (idle on an error, between files), by
+   * the queue (`queueSeq`) and ask (`asks`) it was sent at: the receiver's own autoplay of a later
+   * file would play through it, and its `playing` is paused again (`resendPause`). */
+  private pauseOwed: { queue: number; ask: number } | null = null;
   /** Where this phone means the receiver to be (`Intent`); null when nothing was asked (an
    * adopted session the receiver named no file for, or after a reset). */
   private intended: Intent | null = null;
@@ -605,7 +610,7 @@ export class CastPlaybackService implements PlaybackService {
   }
 
   async play() {
-    this.playAsks++;
+    this.asks++;
     this.playIntent = true;
     this.command(true);
     // A queue of ours on its way (or the token minted for it): it goes out playing, or is
@@ -658,6 +663,7 @@ export class CastPlaybackService implements PlaybackService {
   }
 
   async pause() {
+    const ask = ++this.asks;
     this.playIntent = false;
     this.command(false);
     // Another sender's book is on the receiver: ours is already paused, theirs is theirs.
@@ -669,7 +675,14 @@ export class CastPlaybackService implements PlaybackService {
       this.pauseStalled(true);
       return;
     }
-    await this.remote.pause();
+    const queue = this.queueSeq;
+    try {
+      await this.remote.pause();
+    } catch (err) {
+      // Rejected (the receiver idle on an error, on its way to a later file): owed until it plays.
+      this.pauseOwed = { queue, ask };
+      throw err;
+    }
   }
 
   async seekTo(positionInTrack: number) {
@@ -754,6 +767,7 @@ export class CastPlaybackService implements PlaybackService {
     this.unanswered = null;
     this.stall = null;
     this.commanded = null;
+    this.pauseOwed = null;
     this.foreignHeld = false;
     // The next book's play state is its own (`adoptQueue` takes the one it is taken over in).
     this.playIntent = null;
@@ -1574,15 +1588,15 @@ export class CastPlaybackService implements PlaybackService {
    * does on a later file it went on to, that file's own autoplay starts it whatever the queue
    * asked: a queue meant paused (`wanted` false: this phone's pause, a pause on the TV, a load)
    * pauses it there, never left playing through that pause. Not once a play was asked since
-   * (`playAsks`), nor for a newer queue or book. */
+   * (`asks`), nor for a newer queue or book. */
   private async pauseIfPlaysOn(refused: ReceiverRefused, wanted: boolean): Promise<boolean> {
     const seq = this.loadSeq;
-    const plays = this.playAsks;
+    const asks = this.asks;
     const held = await this.holdsBook(refused);
     if (
       held &&
       !wanted &&
-      plays === this.playAsks &&
+      asks === this.asks &&
       seq === this.loadSeq &&
       refused.queue === this.queueSeq &&
       !this.ending
@@ -1592,6 +1606,21 @@ export class CastPlaybackService implements PlaybackService {
       void this.remote.pause().catch(() => undefined);
     }
     return held;
+  }
+
+  /** The receiver settled `playing` or not with a pause it rejected owed (`pauseOwed`), no play,
+   * pause or queue of this phone's since: its `playing` (a later file it autoplayed) is paused
+   * again, no word on the play intent. Settled either way, nothing is owed from then on. Returns
+   * whether the pause was sent. */
+  private resendPause(playing: boolean): boolean {
+    const owed = this.pauseOwed;
+    this.pauseOwed = null;
+    if (!playing || !owed || owed.queue !== this.queueSeq || owed.ask !== this.asks) return false;
+    if (this.ending) return false;
+    this.playIntent = false;
+    this.commanded = { playing: false, at: this.now() };
+    void this.remote.pause().catch(() => undefined);
+    return true;
   }
 
   /** A load that failed: when the receiver erred on it (`ReceiverRefused`) it may have gone on
@@ -1884,7 +1913,7 @@ export class CastPlaybackService implements PlaybackService {
     ) {
       if (isSettled(status)) {
         const playing = status.playerState === 'playing';
-        if (this.intentWord(playing)) this.playIntent = playing;
+        if (!this.resendPause(playing) && this.intentWord(playing)) this.playIntent = playing;
       } else if (stoppedElsewhere) {
         this.playIntent = false;
       }

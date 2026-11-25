@@ -4858,8 +4858,10 @@ on first need). NOT device-verified (no Cast device yet).
   play loads it again (an error when this phone's play came meanwhile). A queue meant paused
   (`pauseStalled`, `reloadHeld` or `reloadFresh` while paused, a load, or a file jump or transcoded
   seek while paused) that is refused while the receiver goes on to a later file pauses the
-  receiver there, never playing on through the pause, unless a play was asked since
-  (`pauseIfPlaysOn`). A later file the receiver
+  receiver there, never playing on through the pause, unless a play or pause was asked since
+  (`pauseIfPlaysOn`). So is a pause the receiver rejected (idle on an error, `pauseOwed`) at its
+  next `playing` of the same queue, a later file it autoplayed, unless a play, pause or queue of
+  this phone's came first (`resendPause`). A later file the receiver
   plays for real (`playsThere`: more than 2 s in, and no further than the time since it got there;
   the TV remote's next while it buffered) is followed once that window ends (`holdLapsed`, ticks
   or not); after a refused queue's retry, its first status there at the time of the file it left

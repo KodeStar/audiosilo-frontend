@@ -664,6 +664,29 @@ describe('CastPlaybackService', () => {
       await expect(loading).resolves.toBeUndefined();
     });
 
+    it('a pause the receiver rejected on its error is sent again when it autoplays a later file', async () => {
+      const t = setup({ prepare: failingMint });
+      await t.svc.load(TRACKS, 0, 0, [], BOOK);
+      await t.svc.play();
+      t.status({ playerState: 'playing', contentId: t.url(0), position: 100 });
+      // Refused Part 1's next bytes: the receiver rejects the listener's pause, then says the error.
+      jest.mocked(t.remote.pause).mockRejectedValueOnce(new Error('INVALID_REQUEST'));
+      await expect(t.svc.pause()).rejects.toThrow('INVALID_REQUEST');
+      t.status({ playerState: 'idle', idleReason: 'error', contentId: t.url(0), position: 100 });
+      await flush();
+      t.tick(10_000);
+      // Its queue goes on to Part 2 by itself, playing.
+      t.status({ playerState: 'playing', contentId: t.url(1), position: 0.5 });
+      expect(t.remote.pause).toHaveBeenCalledTimes(2);
+      t.status({ playerState: 'paused', contentId: t.url(1), position: 0.6 });
+      expect(t.svc.getSnapshot().state).toBe('paused');
+      // Owed once: the listener's next play plays.
+      await t.svc.play();
+      t.status({ playerState: 'playing', contentId: t.url(1), position: 0.7 });
+      expect(t.remote.pause).toHaveBeenCalledTimes(2);
+      expect(t.svc.getSnapshot().state).toBe('playing');
+    });
+
     it("a Retry of a book the receiver played keeps a later error the listener's to retry", async () => {
       const t = setup({ prepare: failingMint });
       const unplayable = jest.fn();
