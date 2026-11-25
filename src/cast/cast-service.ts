@@ -2166,8 +2166,21 @@ export class CastPlaybackService implements PlaybackService {
       .catch(async (err: unknown) => {
         if (seq !== this.loadSeq || this.ending) return;
         if (err instanceof ReceiverRefused) {
+          // As it stood when the reload failed: the refusal's read can take the later file's
+          // autoplay for the receiver's own play.
+          const wanted = this.playIntent ?? playing;
           this.onRefused(err);
-          if (await this.holdsBook(err)) return;
+          if (await this.holdsBook(err)) {
+            // The receiver went on to a later file it can play, whose own autoplay starts it
+            // whatever the refused queue asked: a reload meant paused (this phone's pause, a
+            // pause on the TV) pauses it there, never left playing through that pause.
+            if (!wanted && seq === this.loadSeq && !this.ending) {
+              this.playIntent = false;
+              this.command(false);
+              void this.remote.pause().catch(() => undefined);
+            }
+            return;
+          }
         }
         if (seq === this.loadSeq && !this.ending) failed();
       })

@@ -2668,6 +2668,33 @@ describe('CastPlaybackService', () => {
         t.tick(2_000);
       }
 
+      it("a paused reload refused while the receiver plays a later file pauses it, never playing through this phone's pause", async () => {
+        const m = minting();
+        const t = setup({ prepare: m.prepare });
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        stallThenSkip(t);
+        const refuse = refuseLoad(t);
+        await t.svc.pause();
+        expect(t.remote.pause).toHaveBeenCalledTimes(1);
+        await flush();
+        expect(t.remote.loads.at(-1)).toMatchObject({ startIndex: 0, autoplay: false });
+        // The fresh token is refused too, and the receiver's queue plays on into Part 3.
+        t.status({ playerState: 'idle', idleReason: 'error', contentId: t.url(0), position: 0 });
+        jest.mocked(t.remote.readStatus).mockResolvedValue({
+          playerState: 'playing',
+          contentId: t.url(2),
+          position: 1,
+          rate: 1,
+        });
+        refuse(new Error('LOAD_FAILED'));
+        await flush();
+        await flush();
+        expect(t.remote.pause).toHaveBeenCalledTimes(2);
+        t.status({ playerState: 'paused', contentId: t.url(2), position: 1.2 });
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'paused', trackIndex: 2 });
+      });
+
       it('a stop from the TV remote while it skips on pauses the book at the stalled place', async () => {
         const t = setup();
         await t.svc.load(TRACKS, 0, 0, [], BOOK);
