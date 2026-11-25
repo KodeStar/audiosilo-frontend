@@ -4854,7 +4854,8 @@ on first need). NOT device-verified (no Cast device yet).
   play loads it again (an error when this phone's play came meanwhile). A later file the receiver
   plays for real (`playsThere`: more than 2 s in, and no further than the time since it got there;
   the TV remote's next while it buffered) is followed once that window ends (`holdLapsed`, ticks
-  or not). Its word that it was
+  or not); after a refused queue's retry, its first status there at the time of the file it left
+  (`carried`) is taken at that file's start. Its word that it was
   refused the stalled file loads that file again where it was held, with a newly minted token,
   playing by the play intent (`reloadHeld`; the hold stands until that queue is sent, so a seek
   or a pause meanwhile acts on the held file, the TV remote's play or pause while the token is

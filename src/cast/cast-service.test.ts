@@ -4430,6 +4430,23 @@ describe('November TV captures', () => {
     expect(t.remote.loads).toHaveLength(3);
   });
 
+  it('takes the later file at its start when its first status carries the time of the file it left', async () => {
+    const t = setup();
+    await t.svc.load(TRACKS, 0, 595, [], BOOK);
+    t.status({ customIndex: 0, position: 599 });
+    t.status({ customIndex: 0, playerState: 'idle', idleReason: 'finished' });
+    t.status({ customIndex: 1, playerState: 'idle', idleReason: 'error' });
+    await flush();
+    t.status({ customIndex: 1, playerState: 'idle', idleReason: 'error' });
+    t.tick(1_000);
+    t.status({ customIndex: 2, position: 599 });
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 2, position: 0 });
+    expect(t.moves.some(([, position]) => position > 1)).toBe(false);
+    t.tick(1_000);
+    t.status({ customIndex: 2, position: 1 });
+    expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 2, position: 1 });
+  });
+
   it('keeps the next item the fresh queue played and stopped before its load answered', async () => {
     const t = setup();
     await t.svc.load(TRACKS, 0, 595, [], BOOK);

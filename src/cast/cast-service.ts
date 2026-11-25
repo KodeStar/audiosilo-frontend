@@ -1786,6 +1786,7 @@ export class CastPlaybackService implements PlaybackService {
     }
     // Once a refused queue has had its retry, the next file belongs to the receiver.
     // Release the failed move before interpreting the next file's state or controls.
+    const askedAt = this.intended?.at;
     const afterRefusal =
       loaded && index !== null && this.takeSkippedFile(status, index, loaded, refusal);
     const wasBuffering = !!this.stall && !this.stall.skip;
@@ -1852,6 +1853,11 @@ export class CastPlaybackService implements PlaybackService {
       : Number.isFinite(status.position) && !this.idleAtZero(status, trackIndex)
         ? status.position + offset
         : this.snapshot.position;
+    // The file a refused receiver went on to can first say the time of the file it left
+    // (`playsThere`), further in than it could have played since the move: its start.
+    if (afterRefusal && askedAt !== undefined && this.playsThere(status, askedAt) === 'carried') {
+      position = 0;
+    }
     if (settledOurs && !stalled) {
       if (ofReplacedMedia) return;
       // As in flight (`skippedPast`), once the load answered: only just after the move, as a
