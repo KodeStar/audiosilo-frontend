@@ -194,7 +194,7 @@ describe('CastPlaybackService', () => {
     t.svc.adoptPlace({ state: 'playing', trackIndex: 0, position: 1820, duration: 600, rate: 1 });
     await t.svc.adoptQueue(TRACKS, BOOK, status);
     t.tick(1000);
-    t.progress(21);
+    t.status({ customIndex: 0, position: 21 });
     expect(t.svc.getSnapshot().position).toBe(1821);
     t.status({ ...status, position: 22 });
     expect(t.svc.getSnapshot().position).toBe(1822);
@@ -364,7 +364,7 @@ describe('CastPlaybackService', () => {
       duration: 600,
     });
     t.tick(1000);
-    t.progress(34);
+    t.status({ customIndex: 2, position: 34 });
     expect(t.svc.getSnapshot().position).toBe(34);
   });
 
@@ -507,7 +507,7 @@ describe('CastPlaybackService', () => {
     await t.svc.play();
     t.status({ playerState: 'playing', contentId: t.url(0), position: 590 });
     t.tick(8_000);
-    t.progress(598);
+    t.status({ customIndex: 0, position: 598 });
     // An idle receiver says 0: reported as a move, the store would save Part 1's start.
     t.status({ playerState: 'idle', idleReason: 'finished', contentId: t.url(0), position: 0 });
     expect(t.moves).toEqual([]);
@@ -537,11 +537,11 @@ describe('CastPlaybackService', () => {
       // The server or a proxy closed the stream: the receiver calls it finished, at 0.
       t.status({ playerState: 'idle', idleReason: 'finished', contentId: t.url(2), position: 0 });
       expect(t.snaps.some((s) => s.state === 'ended')).toBe(false);
-      expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 2, position: 300 });
+      expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 2, position: 298 });
       const req = t.remote.loads.at(-1)!;
       expect(t.remote.loads).toHaveLength(2);
       expect(req).toMatchObject({ startIndex: 2, autoplay: true });
-      expect(req.items[2].url).toContain('t=300');
+      expect(req.items[2].url).toContain('t=298');
     });
 
     it('ends the book when the reloaded stream ends again without getting further', async () => {
@@ -800,7 +800,7 @@ describe('CastPlaybackService', () => {
       await t.svc.play();
       t.status({ playerState: 'playing', contentId: t.url(2), position: 1 });
       t.tick(5_000);
-      t.progress(6);
+      t.status({ customIndex: 2, position: 6 });
       t.status({ playerState: 'idle', contentId: t.url(2), position: 0 });
       expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 2, position: 6 });
       t.status({ playerState: 'idle', idleReason: 'error', contentId: t.url(2), position: 0 });
@@ -1120,7 +1120,7 @@ describe('CastPlaybackService', () => {
         await t.svc.play();
         t.status({ playerState: 'playing', contentId: t.url(0), position: 590 });
         t.tick(10_000);
-        t.progress(600);
+        t.status({ customIndex: 0, position: 600 });
         // Part 1 ends; Part 2 and Part 3 are both refused with the ended token.
         t.status({ playerState: 'idle', idleReason: 'finished', contentId: t.url(0), position: 0 });
         t.status({ playerState: 'buffering', contentId: t.url(1), position: 0 });
@@ -1145,7 +1145,7 @@ describe('CastPlaybackService', () => {
         await t.svc.play();
         t.status({ playerState: 'playing', contentId: t.url(0), position: 595 });
         t.tick(5_000);
-        t.progress(600);
+        t.status({ customIndex: 0, position: 600 });
         t.status({ playerState: 'idle', idleReason: 'error', contentId: t.url(2), position: 0 });
         await flush();
         expect(t.remote.loads.at(-1)).toMatchObject({
@@ -1252,7 +1252,7 @@ describe('CastPlaybackService', () => {
         // picks Part 1, after the server ended its token.
         t.status({ playerState: 'playing', contentId: t.url(2), position: 5 });
         t.tick(40_000);
-        t.progress(45);
+        t.status({ customIndex: 2, position: 45 });
         const answer = holdLoad(t);
         const jump = t.svc.skipToTrack(0, 0);
         await flush();
@@ -1403,7 +1403,7 @@ describe('CastPlaybackService', () => {
         await t.svc.play();
         t.status({ playerState: 'playing', contentId: t.url(2), position: 5 });
         t.tick(40_000);
-        t.progress(45);
+        t.status({ customIndex: 2, position: 45 });
         const answer = holdLoad(t);
         const jump = t.svc.skipToTrack(0, 0);
         await flush();
@@ -1585,7 +1585,7 @@ describe('CastPlaybackService', () => {
         t.tick(9_000);
         t.status({ playerState: 'playing', contentId: t.url(2), position: 1 });
         t.tick(300_000);
-        t.progress(301);
+        t.status({ customIndex: 2, position: 301 });
         t.status({ playerState: 'idle', idleReason: 'error', contentId: t.url(2), position: 0 });
         await flush();
         expect(t.remote.loads.at(-1)).toMatchObject({ startIndex: 2, startTime: 301 });
@@ -1654,7 +1654,7 @@ describe('CastPlaybackService', () => {
         await jump;
         for (let s = 1; s <= 30; s++) {
           t.tick(1_000);
-          t.progress(100 + s);
+          t.status({ customIndex: 1, position: 100 + s });
         }
         t.status({ playerState: 'idle', idleReason: 'error', contentId: t.url(1), position: 0 });
         await flush();
@@ -1691,7 +1691,7 @@ describe('CastPlaybackService', () => {
         expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 0, position: 5 });
       });
 
-      it('a book load refused to the end stands at the place it asked for, not the last book', async () => {
+      it('a book load refused to the end hands back the asked place even when both sends resolved', async () => {
         const m = minting();
         const t = setup({ prepare: m.prepare });
         await t.svc.load(TRACKS, 2, 400, [], BOOK);
@@ -1721,10 +1721,10 @@ describe('CastPlaybackService', () => {
           position: 0,
         });
         second();
-        // The receiver's status can't be read (the read times out: null).
-        await expect(loading).resolves.toBeUndefined();
+        // Both attempts exhausted, with no playable media on the receiver.
+        await expect(loading).rejects.toThrow('LOAD_REFUSED');
         await flush();
-        expect(t.svc.getSnapshot()).toMatchObject({ state: 'ready', trackIndex: 0, position: 30 });
+        expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 0, position: 30 });
       });
 
       it("a status read begun before a queue was sent is not that queue's word", async () => {
@@ -1762,7 +1762,7 @@ describe('CastPlaybackService', () => {
         await t.svc.play();
         t.status({ playerState: 'playing', contentId: t.url(2), position: 5 });
         t.tick(40_000);
-        t.progress(45);
+        t.status({ customIndex: 2, position: 45 });
         const answer = holdLoad(t);
         const from = t.snaps.length;
         const jump = t.svc.skipToTrack(0, 0);
@@ -1789,7 +1789,7 @@ describe('CastPlaybackService', () => {
         expect(since.filter((s) => s.trackIndex !== 0)).toEqual([]);
         expect(since.filter((s) => s.state !== 'playing')).toEqual([]);
         // The asked file plays: its place follows the receiver from here.
-        t.progress(3);
+        t.status({ customIndex: 0, position: 3 });
         expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 0, position: 3 });
       });
 
@@ -1805,7 +1805,7 @@ describe('CastPlaybackService', () => {
         await flush();
         t.status({ playerState: 'playing', contentId: t.url(2), position: 6 });
         t.tick(40_000);
-        t.progress(46);
+        t.status({ customIndex: 2, position: 46 });
         // A file jump back (device log, 19:41:31) with a token that still plays.
         let answer = holdLoad(t);
         const jump = t.svc.skipToTrack(0, 0);
@@ -1856,7 +1856,7 @@ describe('CastPlaybackService', () => {
         await t.svc.play();
         t.status({ playerState: 'playing', contentId: t.url(2), position: 5 });
         t.tick(40_000);
-        t.progress(45);
+        t.status({ customIndex: 2, position: 45 });
         const first = holdLoad(t);
         const back = t.svc.skipToTrack(0, 0);
         await flush();
@@ -1927,7 +1927,7 @@ describe('CastPlaybackService', () => {
         // A jump to Part 2 that no status ever says landed: the receiver simply plays it.
         await t.svc.skipToTrack(1, 0);
         t.tick(60_000);
-        t.progress(60);
+        t.status({ customIndex: 1, position: 60 });
         expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 60 });
         // A jump back to Part 1: Part 2 playing on before the receiver takes it is the media
         // the queue replaces, not a later file it skipped on to.
@@ -2207,7 +2207,7 @@ describe('CastPlaybackService', () => {
           t.status({ playerState: 'paused', contentId: t.url(0), book: BOOK, position: 30 });
           t.status({ playerState: 'playing', contentId: t.url(0), book: BOOK, position: 30 });
           t.tick(10_000);
-          t.progress(40);
+          t.status({ customIndex: 0, position: 40 });
           // The stop of the media this book's load replaced: nothing of theirs plays by it.
           t.status({
             playerState: 'idle',
@@ -2384,6 +2384,12 @@ describe('CastPlaybackService', () => {
         await t.svc.play();
         expect(t.remote.play).not.toHaveBeenCalled();
         t.status({ playerState: 'idle', idleReason: 'error', contentId: t.url(0), position: 0 });
+        jest.mocked(t.remote.readStatus).mockResolvedValueOnce({
+          playerState: 'paused',
+          customIndex: 1,
+          position: 2,
+          rate: 1,
+        });
         answer();
         await retry;
         await flush();
@@ -2434,7 +2440,7 @@ describe('CastPlaybackService', () => {
       function refusedMidPlay(t: ReturnType<typeof setup>, stuck: Partial<CastMediaStatus>) {
         t.status({ playerState: 'playing', contentId: t.url(0), position: 290 });
         t.tick(10_000);
-        t.progress(300);
+        t.status({ customIndex: 0, position: 300 });
         t.status({ contentId: t.url(0), ...stuck });
         t.tick(3_000);
         t.status({ playerState: 'idle', contentId: t.url(1), position: 0 });
@@ -2475,7 +2481,7 @@ describe('CastPlaybackService', () => {
         await t.svc.play();
         t.status({ playerState: 'playing', contentId: t.url(0), position: 590 });
         t.tick(10_000);
-        t.progress(599);
+        t.status({ customIndex: 0, position: 599 });
         t.status({ playerState: 'idle', contentId: t.url(0), position: 0 });
         t.status({ playerState: 'buffering', contentId: t.url(1), position: 0 });
         t.status({ playerState: 'playing', contentId: t.url(1), position: 0.5 });
@@ -2490,7 +2496,7 @@ describe('CastPlaybackService', () => {
           await t.svc.play();
           t.status({ playerState: 'playing', contentId: t.url(0), position: 590 });
           t.tick(9_000);
-          t.progress(599);
+          t.status({ customIndex: 0, position: 599 });
           if (said === 'finished') {
             t.status({
               playerState: 'idle',
@@ -2527,7 +2533,7 @@ describe('CastPlaybackService', () => {
         await t.svc.play();
         t.status({ playerState: 'playing', contentId: t.url(0), position: 585 });
         t.tick(8_000);
-        t.progress(593);
+        t.status({ customIndex: 0, position: 593 });
         // Idle with no reason 7 s before the end: a file's audio can end that short, so no stall.
         t.status({ playerState: 'idle', contentId: t.url(0), position: 0 });
         t.tick(1_000);
@@ -2585,7 +2591,7 @@ describe('CastPlaybackService', () => {
         await t.svc.play();
         t.status({ playerState: 'playing', contentId: t.url(0), position: 95 });
         t.tick(5_000);
-        t.progress(100);
+        t.status({ customIndex: 0, position: 100 });
         t.tick(2_000);
         t.status({ playerState: 'idle', idleReason: 'error', contentId: t.url(2), position: 0 });
         await flush();
@@ -2603,7 +2609,7 @@ describe('CastPlaybackService', () => {
         await t.svc.play();
         t.status({ playerState: 'playing', contentId: t.url(0), position: 590 });
         t.tick(4_000);
-        t.progress(594);
+        t.status({ customIndex: 0, position: 594 });
         // Refused on Part 1 and on Part 2 after it: the error names the last tried.
         t.status({ playerState: 'idle', idleReason: 'error', contentId: t.url(1), position: 0 });
         await flush();
@@ -2619,7 +2625,7 @@ describe('CastPlaybackService', () => {
         const from = t.snaps.length;
         t.status({ playerState: 'playing', contentId: t.url(0), position: 290 });
         t.tick(10_000);
-        t.progress(300);
+        t.status({ customIndex: 0, position: 300 });
         t.status({ playerState: 'buffering', contentId: t.url(0), position: 300 });
         t.tick(3_000);
         t.status({ playerState: 'idle', contentId: t.url(1), position: 0 });
@@ -2653,7 +2659,7 @@ describe('CastPlaybackService', () => {
       function stallThenSkip(t: ReturnType<typeof setup>) {
         t.status({ playerState: 'playing', contentId: t.url(0), position: 290 });
         t.tick(10_000);
-        t.progress(300);
+        t.status({ customIndex: 0, position: 300 });
         t.status({ playerState: 'buffering', contentId: t.url(0), position: 300 });
         t.tick(3_000);
         t.status({ playerState: 'buffering', contentId: t.url(1), position: 0 });
@@ -2962,7 +2968,7 @@ describe('CastPlaybackService', () => {
         await t.svc.play();
         t.status({ playerState: 'playing', contentId: t.url(0), position: 590 });
         t.tick(5_000);
-        t.progress(595);
+        t.status({ customIndex: 0, position: 595 });
         // Part 1's audio ended there: Part 2 is the book's place at once, not held.
         t.status({ playerState: 'buffering', contentId: t.url(1), position: 0 });
         expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 0 });
@@ -2987,13 +2993,13 @@ describe('CastPlaybackService', () => {
         await t.svc.play();
         t.status({ playerState: 'playing', contentId: t.url(0), position: 590 });
         t.tick(5_000);
-        t.progress(595);
+        t.status({ customIndex: 0, position: 595 });
         t.status({ playerState: 'buffering', contentId: t.url(1), position: 0 });
         t.tick(1_000);
         t.status({ playerState: 'playing', contentId: t.url(1), position: 0.5 });
         expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 1 });
         t.tick(1_000);
-        t.progress(1.5);
+        t.status({ customIndex: 1, position: 1.5 });
         expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 1.5 });
       });
 
@@ -3004,14 +3010,14 @@ describe('CastPlaybackService', () => {
           await t.svc.play();
           t.status({ playerState: 'playing', contentId: t.url(0), position: at - 9 });
           t.tick(9_000);
-          t.progress(at);
+          t.status({ customIndex: 0, position: at });
           t.status({ playerState: 'buffering', contentId: t.url(0), position: at });
           t.tick(1_000);
           t.status({ playerState: 'buffering', contentId: t.url(1), position: 0 });
           t.status({ playerState: 'playing', contentId: t.url(1), position: 0.5 });
           expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 1 });
           t.tick(1_000);
-          t.progress(1.5);
+          t.status({ customIndex: 1, position: 1.5 });
           expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 1.5 });
         });
       }
@@ -3022,7 +3028,7 @@ describe('CastPlaybackService', () => {
         await t.svc.play();
         t.status({ playerState: 'playing', contentId: t.url(0), position: 580 });
         t.tick(5_000);
-        t.progress(585);
+        t.status({ customIndex: 0, position: 585 });
         t.status({ playerState: 'buffering', contentId: t.url(0), position: 585 });
         t.tick(1_000);
         t.status({ playerState: 'buffering', contentId: t.url(1), position: 0 });
@@ -3035,7 +3041,7 @@ describe('CastPlaybackService', () => {
         function runOn(t: ReturnType<typeof setup>) {
           t.status({ playerState: 'playing', contentId: t.url(0), position: 290 });
           t.tick(10_000);
-          t.progress(300);
+          t.status({ customIndex: 0, position: 300 });
           t.status({ playerState: 'buffering', contentId: t.url(1), position: 0 });
         }
 
@@ -3099,10 +3105,16 @@ describe('CastPlaybackService', () => {
             position: 3,
             rate: 1,
           });
+          jest.mocked(t.remote.readStatus).mockResolvedValueOnce({
+            playerState: 'playing',
+            contentId: t.url(1),
+            position: 1,
+            rate: 1,
+          });
           t.tick(1_000);
           t.progress(1);
           await flush();
-          expect(t.remote.readStatus).not.toHaveBeenCalled();
+          expect(t.remote.readStatus).toHaveBeenCalled();
           expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 0, position: 300 });
           t.tick(2_000);
           t.progress(3);
@@ -3164,7 +3176,7 @@ describe('CastPlaybackService', () => {
           t.status({ playerState: 'playing', contentId: t.url(index), position: at });
           for (let s = Math.ceil(at); s <= to; s++) {
             t.tick(1_000);
-            t.progress(s);
+            t.status({ customIndex: index, position: s });
           }
           return [0, 1, 2, 3].map((i) => t.url(i));
         }
@@ -3445,6 +3457,7 @@ describe('CastPlaybackService', () => {
           for (let s = 1; s <= 3; s++) {
             t.tick(1_000);
             t.progress(s);
+            await flush();
           }
           await flush();
           expect(m.asks).toEqual([undefined]);
@@ -3468,7 +3481,7 @@ describe('CastPlaybackService', () => {
         await t.svc.play();
         t.status({ playerState: 'playing', contentId: t.url(0), position: 590 });
         t.tick(6_000);
-        t.progress(596);
+        t.status({ customIndex: 0, position: 596 });
         t.tick(1_000);
         // Part 1's audio ends at 597 of the 600 the server measured.
         t.status({ playerState: 'idle', contentId: t.url(0), position: 0 });
@@ -3551,7 +3564,7 @@ describe('CastPlaybackService', () => {
         expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 1 });
       });
 
-      it('a play that loads again after a refused book load stood starts at the place it asked for', async () => {
+      it('a play after a confirmed refusal-and-skip reloads the file the TV played', async () => {
         const m = minting();
         const t = setup({ prepare: m.prepare });
         const first = holdLoad(t);
@@ -3573,12 +3586,12 @@ describe('CastPlaybackService', () => {
         await flush();
         // It shows the file the receiver went on to (it plays that one).
         expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 1 });
-        // That media goes (stopped from elsewhere): the book was never heard there.
+        // That media stops. Play resumes the file the receiver confirmed.
         t.status(null);
         await t.svc.play();
         expect(t.remote.loads.at(-1)).toMatchObject({
-          startIndex: 0,
-          startTime: 20,
+          startIndex: 1,
+          startTime: 2,
           autoplay: true,
         });
       });
@@ -3591,7 +3604,7 @@ describe('CastPlaybackService', () => {
         const old = [0, 1, 2].map((i) => t.url(i));
         t.status({ playerState: 'playing', contentId: old[1], position: 40 });
         t.tick(2_000);
-        t.progress(42);
+        t.status({ customIndex: 1, position: 42 });
         t.status({ playerState: 'idle', idleReason: 'error', contentId: old[1], position: 0 });
         const from = t.snaps.length;
         // While the token is minted, the receiver plays on into its cached Part 3.
@@ -3731,7 +3744,7 @@ describe('CastPlaybackService', () => {
         t.status({ playerState: 'paused', contentId: t.url(1), position: 30 });
         t.status({ playerState: 'playing', contentId: t.url(1), position: 30 });
         t.tick(10_000);
-        t.progress(40);
+        t.status({ customIndex: 1, position: 40 });
         jest.advanceTimersByTime(20_000);
         await loading;
         // A `ready` here would read to the store as a start that never played (its watchdog).
@@ -3866,7 +3879,7 @@ describe('CastPlaybackService', () => {
       function heldAt300(t: ReturnType<typeof setup>) {
         t.status({ playerState: 'playing', contentId: t.url(0), position: 290 });
         t.tick(10_000);
-        t.progress(300);
+        t.status({ customIndex: 0, position: 300 });
         t.status({ playerState: 'buffering', contentId: t.url(0), position: 300 });
         t.tick(3_000);
         t.status({ playerState: 'buffering', contentId: t.url(1), position: 0 });
@@ -3900,8 +3913,9 @@ describe('CastPlaybackService', () => {
         await t.svc.play();
         t.status({ playerState: 'playing', contentId: t.url(0), position: 595 });
         t.tick(5_000);
-        t.status({ playerState: 'idle', contentId: t.url(1), position: 0 });
-        expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 1 });
+        // The SDK names the loading item while carrying the time of the file it left.
+        t.status({ playerState: 'idle', contentId: t.url(1), position: 599 });
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 1, position: 0 });
         reads(t, { playerState: 'idle', contentId: t.url(1), position: 0 });
         await wait(t, 60_000);
         expect(t.svc.getSnapshot()).toMatchObject({ state: 'loading', trackIndex: 1, position: 0 });
@@ -4331,5 +4345,119 @@ describe('CastPlaybackService', () => {
     t.svc.detach();
     t.status({ playerState: 'playing', contentId: t.url(2), position: 9 });
     expect(t.svc.getSnapshot().trackIndex).toBe(0);
+  });
+});
+
+describe('November TV captures', () => {
+  it('shows loading after 60 seconds of frozen PLAYING reports at the TV time', async () => {
+    const t = setup();
+    await t.svc.load(TRACKS, 0, 0, [], BOOK);
+    const frozen = { playerState: 'playing' as const, position: 69.59, rate: 1, customIndex: 0 };
+    t.status(frozen);
+    jest.mocked(t.remote.readStatus).mockResolvedValue(frozen);
+    for (let s = 1; s <= 60; s++) {
+      t.tick(1000);
+      t.progress(69.59 + s);
+      jest.advanceTimersByTime(1000);
+      await flush();
+    }
+    expect(Math.max(...t.snaps.map((s) => s.position))).toBe(69.59);
+    expect(t.svc.getSnapshot()).toMatchObject({ state: 'loading', position: 69.59 });
+    await t.svc.refresh();
+    t.status({ ...frozen, playerState: 'idle' });
+    expect(t.svc.getSnapshot().state).toBe('loading');
+    t.status({ ...frozen, position: 73 });
+    expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', position: 73 });
+  });
+
+  it('keeps loading through a reason-less idle after the buffering wait', async () => {
+    const t = setup();
+    await t.svc.load(TRACKS, 0, 0, [], BOOK);
+    t.status({ customIndex: 0, position: 60 });
+    t.status({ customIndex: 0, playerState: 'buffering', position: 60 });
+    t.tick(60_000);
+    jest.advanceTimersByTime(60_000);
+    await flush();
+    expect(t.svc.getSnapshot().state).toBe('loading');
+    t.status({ customIndex: 0, playerState: 'idle', position: 0 });
+    expect(t.svc.getSnapshot().state).toBe('loading');
+  });
+
+  it('holds the stalled file across a wall-clock correction', async () => {
+    const fake = fakeRemote();
+    const cast = new CastPlaybackService(fake.remote, prepareWith());
+    await cast.load(TRACKS, 0, 300, [], BOOK);
+    fake.status({ customIndex: 0, position: 300 });
+    fake.status({ customIndex: 0, playerState: 'buffering', position: 300 });
+    fake.status({ customIndex: 1, playerState: 'buffering' });
+    jest.setSystemTime(Date.now() + 120_000);
+    fake.status({ customIndex: 1, position: 0 });
+    expect(cast.getSnapshot()).toMatchObject({ trackIndex: 0, position: 300 });
+    expect(fake.remote.readStatus).not.toHaveBeenCalled();
+  });
+
+  it('follows the next playable file after a second refusal and reloads it after CANCELLED', async () => {
+    const t = setup();
+    await t.svc.load(TRACKS, 0, 595, [], BOOK);
+    t.status({ customIndex: 0, position: 599 });
+    t.status({ customIndex: 0, playerState: 'idle', idleReason: 'finished' });
+    t.status({ customIndex: 1, playerState: 'idle', idleReason: 'error' });
+    await flush();
+    t.status({ customIndex: 1, playerState: 'idle', idleReason: 'error' });
+    t.status({ customIndex: 2, playerState: 'buffering' });
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 2, state: 'loading' });
+    t.status({ customIndex: 2, position: 0 });
+    await t.svc.pause();
+    t.status({ customIndex: 2, playerState: 'paused', position: 0.1 });
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 2, state: 'paused' });
+    await t.svc.play();
+    expect(t.remote.play).toHaveBeenCalled();
+    t.status({ customIndex: 2, position: 0.1 });
+    // A status poll from before the stop can finish after the receiver's stop event.
+    let finishPoll!: (status: CastMediaStatus) => void;
+    jest
+      .mocked(t.remote.readStatus)
+      .mockImplementationOnce(() => new Promise((resolve) => (finishPoll = resolve)));
+    const poll = t.svc.refresh();
+    t.status({ customIndex: 2, playerState: 'idle', idleReason: 'cancelled' });
+    finishPoll({ customIndex: 2, playerState: 'playing', position: 0.1, rate: 1 });
+    await poll;
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 2, state: 'paused' });
+    await t.svc.play();
+    expect(t.remote.loads.at(-1)).toMatchObject({ startIndex: 2, autoplay: true });
+    expect(t.remote.loads).toHaveLength(3);
+  });
+
+  it('keeps the next item the fresh queue played and stopped before its load answered', async () => {
+    const t = setup();
+    await t.svc.load(TRACKS, 0, 595, [], BOOK);
+    t.status({ customIndex: 0, position: 599 });
+    t.status({ customIndex: 0, playerState: 'idle', idleReason: 'finished' });
+    const answer = holdLoad(t);
+    const refused = {
+      customIndex: 1,
+      playerState: 'idle',
+      idleReason: 'error',
+      loadingItemId: 27,
+    } as const;
+    t.status(refused);
+    await flush();
+    t.status(refused);
+    t.status({ customIndex: 2, currentItemId: 27, playerState: 'buffering' });
+    t.status({ customIndex: 2, currentItemId: 27, position: 0.2 });
+    const stop = {
+      currentItemId: 27,
+      playerState: 'idle',
+      idleReason: 'cancelled',
+      position: 0,
+      rate: 1,
+    } as const;
+    t.status(stop);
+    jest.mocked(t.remote.readStatus).mockResolvedValue(stop);
+    answer();
+    await flush();
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 2, position: 0.2, state: 'paused' });
+    await t.svc.play();
+    expect(t.remote.loads.at(-1)).toMatchObject({ startIndex: 2, startTime: 0.2, autoplay: true });
   });
 });

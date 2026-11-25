@@ -1,5 +1,5 @@
 import { NativeModules, Platform } from 'react-native';
-import GoogleCast from 'react-native-google-cast';
+import GoogleCast, { type CastSession, RemoteMediaClient } from 'react-native-google-cast';
 
 import { castDriver } from './driver.native';
 
@@ -25,6 +25,33 @@ describe('the native Cast driver on a binary with it', () => {
     delete NativeModules.RNGCCastContext;
     delete NativeModules.RNGCRemoteMediaClient;
     Platform.OS = 'ios';
+  });
+
+  it('requests the receiver clock on every read even when the SDK estimate keeps advancing', async () => {
+    const session = jest
+      .spyOn(GoogleCast.getSessionManager(), 'getCurrentCastSession')
+      .mockResolvedValue({ getCastDevice: async () => ({ friendlyName: 'TV' }) } as CastSession);
+    const requestStatus = jest.fn(async () => {});
+    const getStreamPosition = jest.fn(async () => 900);
+    const sample = { playerState: 'playing', streamPosition: 69.59 };
+    Object.assign(RemoteMediaClient.prototype, {
+      requestStatus,
+      getStreamPosition,
+      getMediaStatus: async () => sample,
+    });
+    try {
+      const cast = await castDriver.current();
+      expect((await cast!.remote.readStatus())?.position).toBe(69.59);
+      sample.streamPosition = 70.5;
+      expect((await cast!.remote.readStatus())?.position).toBe(70.5);
+      expect(requestStatus).toHaveBeenCalledTimes(2);
+      expect(getStreamPosition).not.toHaveBeenCalled();
+    } finally {
+      session.mockRestore();
+      for (const name of ['requestStatus', 'getStreamPosition', 'getMediaStatus']) {
+        Reflect.deleteProperty(RemoteMediaClient.prototype, name);
+      }
+    }
   });
 
   it('is supported on iOS', async () => {

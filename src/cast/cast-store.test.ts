@@ -83,6 +83,8 @@ jest.mock('@/api/live-client', () => ({ liveClient: () => mockClient }));
 /* eslint-disable import/first */
 import { initializePlayback, usePlayer } from '@/playback/store';
 
+import type { PrepareCast } from './cast-prepare';
+import { createCastTokenCache } from './cast-token';
 import { buildCastItems } from './cast-media';
 import { CastPlaybackService } from './cast-service';
 import { currentRouter } from './routed-service';
@@ -115,7 +117,7 @@ const chapters: ChaptersResponse = {
   chapters: [],
 };
 
-function fakeReceiver() {
+function fakeReceiver(prepare?: PrepareCast) {
   let onStatus: ((s: CastMediaStatus | null) => void) | null = null;
   const loads: CastQueueLoad[] = [];
   const remote: CastRemote = {
@@ -138,9 +140,13 @@ function fakeReceiver() {
     streamUrl: (lib: number, path: string) => `https://h/${lib}/${path}?token=CAST`,
     coverUrl: () => 'https://h/cover?token=CAST',
   };
-  const cast = new CastPlaybackService(remote, async (tracks, b) => ({
-    items: buildCastItems(tracks, b, urls, false),
-  }));
+  const cast = new CastPlaybackService(
+    remote,
+    prepare ??
+      (async (tracks, b) => ({
+        items: buildCastItems(tracks, b, urls, false),
+      })),
+  );
   return {
     cast,
     remote,
@@ -322,4 +328,204 @@ describe('the store, casting through the route switch', () => {
     expect(usePlayer.getState().snapshot).toMatchObject({ state: 'playing', trackIndex: 1 });
     expect(minted).toBe(1);
   });
+});
+
+describe('casting a book the TV refuses at startup', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  it('finishes the one fresh load when Play on the evicted token rejects', async () => {
+    await currentRouter()?.endCast();
+    await usePlayer.getState().stop();
+    await usePlayer.getState().playBook('c1', 2, book, chapters, 25);
+    const cache = createCastTokenCache();
+    const expiry = new Date(Date.now() + 86_400_000).toISOString();
+    const source = {
+      castToken: jest
+        .fn()
+        .mockResolvedValueOnce({ token: 'evicted', expires_at: expiry })
+        .mockResolvedValueOnce({ token: 'fresh', expires_at: expiry }),
+    };
+    await cache.get(source, 'c1', 2, 'B');
+    const rx = fakeReceiver(async (tracks, ref, opts) => {
+      const token = await cache.get(source, ref.connectionId, ref.libraryId, ref.path, {
+        fresh: opts?.freshToken,
+      });
+      return {
+        items: buildCastItems(
+          tracks,
+          ref,
+          {
+            streamUrl: (lib, path) => `https://h/${lib}/${path}?token=${token}`,
+            coverUrl: () => `https://h/cover?token=${token}`,
+          },
+          false,
+        ),
+      };
+    });
+    let rejectPlay!: (err: Error) => void;
+    jest.mocked(rx.remote.play).mockImplementationOnce(
+      () =>
+        new Promise<void>((_, reject) => {
+          rejectPlay = reject;
+        }),
+    );
+    const router = currentRouter()!;
+    const transfer = router.beginCast(rx.cast);
+    await flush();
+    await flush();
+    expect(rx.remote.play).toHaveBeenCalled();
+    rx.status({ customIndex: 0, playerState: 'idle', idleReason: 'error' });
+    rejectPlay(new Error('No media selected'));
+    await transfer;
+    await flush();
+    expect(router.castRoute()).toBe(rx.cast);
+    expect(rx.loads.map((load) => load.items[0].url)).toEqual([
+      'https://h/2/B/1.mp3?token=evicted',
+      'https://h/2/B/1.mp3?token=fresh',
+    ]);
+    expect(await cache.get(source, 'c1', 2, 'B')).toBe('fresh');
+    expect(source.castToken).toHaveBeenCalledTimes(2);
+    rx.status({ customIndex: 0, position: 26 });
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'playing', position: 26 });
+    await router.endCast();
+  });
+
+  it('hands a book refused after both load acknowledgements back paused', async () => {
+    await currentRouter()?.endCast();
+    await usePlayer.getState().stop();
+    await usePlayer.getState().playBook('c1', 2, book, chapters, 25);
+    const rx = fakeReceiver();
+    const router = currentRouter()!;
+    await router.beginCast(rx.cast);
+    const refused = {
+      customIndex: 0,
+      position: 0,
+      rate: 1,
+      playerState: 'idle',
+      idleReason: 'error',
+    } as const;
+    jest.mocked(rx.remote.readStatus).mockResolvedValue(refused);
+    rx.status(refused);
+    await flush();
+    expect(rx.loads).toHaveLength(2);
+    rx.status(refused);
+    await flush();
+    await flush();
+    expect(router.isCasting()).toBe(false);
+    expect(mockLocal.getSnapshot()).toMatchObject({ position: 25 });
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'paused', position: 25 });
+  });
+});
+
+it('shows Retry at the last reported place about 63 seconds into a silent cast stall', async () => {
+  jest.useFakeTimers();
+  try {
+    await currentRouter()?.endCast();
+    await usePlayer.getState().stop();
+    await usePlayer.getState().playBook('c1', 2, book, chapters, 60);
+    const rx = fakeReceiver();
+    const router = currentRouter()!;
+    await router.beginCast(rx.cast);
+    const frozen = { playerState: 'playing', customIndex: 0, position: 69.59, rate: 1 } as const;
+    rx.status(frozen);
+    jest.mocked(rx.remote.readStatus).mockResolvedValue(frozen);
+    mockSaveProgress.mockClear();
+    for (let s = 0; s < 60; s++) {
+      jest.advanceTimersByTime(1_000);
+      await rx.cast.refresh();
+    }
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'loading', position: 69.59 });
+    rx.status({ ...frozen, playerState: 'idle' });
+    jest.advanceTimersByTime(3_000);
+    await flush();
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'error', position: 69.59 });
+    expect(rx.remote.pause).toHaveBeenCalled();
+    expect(mockSaveProgress).toHaveBeenCalled();
+    for (const [, save] of mockSaveProgress.mock.calls) {
+      expect((save as { position: number }).position).toBeLessThanOrEqual(69.59);
+    }
+    await router.endCast();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it('keeps the store and receiver controls on the playable item after a boundary refusal', async () => {
+  jest.useFakeTimers();
+  try {
+    await currentRouter()?.endCast();
+    await usePlayer.getState().stop();
+    const three = {
+      ...chapters,
+      duration: 300,
+      files: [...chapters.files, { ...chapters.files[1], seq: 2, rel_path: 'B/3.mp3' }],
+    };
+    await usePlayer.getState().playBook('c1', 2, { ...book, duration: 300 }, three, 95);
+    const rx = fakeReceiver();
+    const router = currentRouter()!;
+    await router.beginCast(rx.cast);
+    rx.status({ customIndex: 0, position: 99 });
+    rx.status({ customIndex: 0, playerState: 'idle', idleReason: 'finished', position: 0 });
+    const refused = {
+      customIndex: 1,
+      playerState: 'idle',
+      idleReason: 'error',
+      loadingItemId: 12,
+    } as const;
+    rx.status(refused);
+    await flush();
+    expect(rx.loads).toHaveLength(2);
+    rx.status(refused);
+    rx.status({ customIndex: 2, playerState: 'buffering', position: 0 });
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'loading', trackIndex: 2 });
+    rx.status({ customIndex: 2, position: 0 });
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'playing', trackIndex: 2 });
+    await usePlayer.getState().toggle();
+    expect(rx.remote.pause).toHaveBeenCalledTimes(1);
+    rx.status({ customIndex: 2, playerState: 'paused', position: 0.1 });
+    expect(usePlayer.getState().snapshot.state).toBe('paused');
+    const plays = jest.mocked(rx.remote.play).mock.calls.length;
+    await usePlayer.getState().toggle();
+    expect(rx.remote.play).toHaveBeenCalledTimes(plays + 1);
+    rx.status({ customIndex: 2, position: 0.2 });
+    rx.status({ customIndex: 2, playerState: 'idle', idleReason: 'cancelled' });
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'paused', trackIndex: 2 });
+    await usePlayer.getState().toggle();
+    expect(rx.loads.at(-1)).toMatchObject({ startIndex: 2, startTime: 0.2, autoplay: true });
+    await router.endCast();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it('leaves a new book paused locally when both cast loads were refused in flight', async () => {
+  jest.useFakeTimers();
+  try {
+    await currentRouter()?.endCast();
+    await usePlayer.getState().stop();
+    await initializePlayback();
+    const rx = fakeReceiver();
+    const router = currentRouter()!;
+    await router.beginCast(rx.cast);
+    const refused = {
+      customIndex: 0,
+      position: 0,
+      rate: 1,
+      playerState: 'idle',
+      idleReason: 'error',
+    } as const;
+    jest.mocked(rx.remote.load).mockImplementation(async () => rx.status(refused));
+    jest.mocked(rx.remote.readStatus).mockResolvedValue(refused);
+    const localPlays = mockLocal.play.mock.calls.length;
+    await usePlayer.getState().playBook('c1', 2, book, chapters, 25);
+    expect(rx.remote.load).toHaveBeenCalledTimes(2);
+    expect(router.isCasting()).toBe(false);
+    expect(mockLocal.play).toHaveBeenCalledTimes(localPlays);
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'paused', position: 25 });
+    await usePlayer.getState().toggle();
+    expect(mockLocal.play).toHaveBeenCalledTimes(localPlays + 1);
+  } finally {
+    jest.useRealTimers();
+  }
 });

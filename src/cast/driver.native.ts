@@ -7,8 +7,8 @@ import GoogleCast, {
   RemoteMediaClient,
 } from 'react-native-google-cast';
 
-import { fromSdkStatus, nativeLoadRequest, type SdkStatus, withLivePosition } from './sdk-shapes';
-import type { CastDriver, CastMediaStatus, CastRemote, CastSessionEvent } from './types';
+import { fromSdkStatus, nativeLoadRequest, type SdkStatus } from './sdk-shapes';
+import type { CastDriver, CastRemote, CastSessionEvent } from './types';
 
 /** A status read gets this long (ms): the Android SDK's getters can hang (react-native-google-
  * cast #577), and a final read must never hold up handing the book back. */
@@ -48,16 +48,15 @@ function remoteOf(client: RemoteMediaClient): CastRemote {
     seek: (position) => client.seek({ position }),
     setRate: (rate) => client.setPlaybackRate(rate),
     stop: () => client.stop(),
-    // The status' own position is where the receiver was at its last status message (it
-    // sends none while it simply plays): the place read here, which the session's last read
-    // saves and hands back to the phone, takes the SDK's live estimate (`withLivePosition`).
-    readStatus: async (): Promise<CastMediaStatus | null> => {
-      const [s, live] = await Promise.all([
-        withTimeout(client.getMediaStatus(), READ_TIMEOUT_MS),
-        withTimeout(client.getStreamPosition(), READ_TIMEOUT_MS),
-      ]);
-      return withLivePosition(fromSdkStatus(s as SdkStatus | null), live);
-    },
+    // getMediaStatus reads the last receiver message. Ask the receiver for a sample first.
+    readStatus: () =>
+      withTimeout(
+        client
+          .requestStatus()
+          .then(() => client.getMediaStatus())
+          .then((s) => fromSdkStatus(s as SdkStatus | null)),
+        READ_TIMEOUT_MS,
+      ),
     onStatus: (handler) => {
       const sub = client.onMediaStatusUpdated((s: MediaStatus | null) =>
         handler(fromSdkStatus(s as SdkStatus | null)),
@@ -65,9 +64,7 @@ function remoteOf(client: RemoteMediaClient): CastRemote {
       return () => sub.remove();
     },
     onProgress: (handler) => {
-      const sub = client.onMediaProgressUpdated((progress) => {
-        if (typeof progress === 'number' && Number.isFinite(progress)) handler(progress);
-      }, 1);
+      const sub = client.onMediaProgressUpdated(handler, 1);
       // The library starts its iOS progress timer only when a media status arrives, and a
       // session resumed after a relaunch got its status before anything listened (and a
       // receiver that simply plays sends no more): ask for one, so the ticks start now.

@@ -16,6 +16,7 @@ const S = {
 function fakeSender() {
   let onState: ((e: { sessionState: string }) => void) | null = null;
   let session: object | null = null;
+  let media: object | null = null;
   const ctx = {
     setOptions: jest.fn(),
     addEventListener: (_t: string, fn: (e: { sessionState: string }) => void) => {
@@ -36,13 +37,16 @@ function fakeSender() {
   };
   const makeSession = () => ({
     loadMedia: jest.fn(),
-    getMediaSession: () => null,
+    getMediaSession: () => media,
     getCastDevice: () => ({ friendlyName: 'Living room' }),
     sendMessage: jest.fn(),
     getSessionObj: () => ({}),
   });
   return {
     ctx,
+    setMedia(m: object) {
+      media = m;
+    },
     /** Another tab of this origin started a session: CAF joins this tab to it. */
     joinedByOrigin() {
       session = makeSession();
@@ -129,4 +133,24 @@ it('follows the session this tab started, and finds it again after a reload of t
   const later = await openPage();
   sender.joinedByOrigin();
   expect(later.events).toEqual([]);
+});
+
+it('reads the web receiver time after GET_STATUS while estimated time runs ahead', async () => {
+  const { driver } = await openPage();
+  await driver.requestSession!();
+  const media = {
+    playerState: 'PLAYING',
+    currentTime: 0,
+    getEstimatedTime: jest.fn(() => 121),
+    getStatus: jest.fn((_req, ok: () => void) => {
+      media.currentTime = 69.59;
+      ok();
+    }),
+    addUpdateListener: jest.fn(),
+  };
+  sender.setMedia(media);
+  const cast = await driver.current();
+  expect((await cast!.remote.readStatus())?.position).toBe(69.59);
+  expect(media.getStatus).toHaveBeenCalledTimes(1);
+  expect(media.getEstimatedTime).not.toHaveBeenCalled();
 });

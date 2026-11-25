@@ -4766,7 +4766,7 @@ on first need). NOT device-verified (no Cast device yet).
   stall watchdog would call the mint and the load a dead stream; a reload the receiver neither
   answers within `LOAD_ANSWER_MS` nor lands goes `loading` then, `unanswered`, and is that
   watchdog's to end with a Retry, as does one it answered and then said nothing of, not a status
-  nor a tick taken as the place (its 0 on the way is none), for `LOAD_ANSWER_MS` after: `heard`).
+  from a read or an event, for `LOAD_ANSWER_MS` after: `heard`).
   An error shown (no mint due) is
   shown at the place the phone means, not the later file the receiver skipped on to, and leaves the
   book off the receiver (`stopped`: paused, and the next play or seek loads it again there). The
@@ -4779,7 +4779,7 @@ on first need). NOT device-verified (no Cast device yet).
   once the receiver played or paused on another file and the error came
   `ASKED_MOVE_MS` or more after the move, as it sends no status while it simply plays; a move that
   old whose landing went unseen, its `playing` said while the load was in flight, is reloaded where
-  the ticks since put it), and an error while a load of ours is in flight makes that load a refused
+  the receiver last reported it), and an error while a load of ours is in flight makes that load a refused
   one (`ReceiverRefused`, a load that rejects after it included, and one never answered within
   `LOAD_ANSWER_MS`, 20 s, which is otherwise taken as answered, a landing the receiver said before
   it keeping its state, never a `ready` over its play, and the play that landing had sent is not
@@ -4830,15 +4830,11 @@ on first need). NOT device-verified (no Cast device yet).
   (every save below it refused), or read a later file as the engine running off the asked one and
   stop it there. Once the queue answered (Android answers before the receiver tried the file),
   until it lands, a status of the receiver on its way (`onItsWay`: buffering or loading on a later
-  file, idle with no reason on any other) is no place either. A book's load refused so to the end
-  still stands, at the place it asked for until a status says where (the receiver holds the book,
-  and a failed load would hand it back to the phone while the receiver plays on), unless the SDK
-  rejected it as well and the receiver, read again, has no media of the book (idle on its error,
-  nothing at all, or another sender's: `holdsBook`): that load fails with the SDK's error and the
-  book goes back to the phone, never left on the TV behind an error (the status carries no error
-  code, so a codec, a missing file and a token refused to the end read alike), and a play that
-  loads it again within `ASKED_MOVE_MS` starts at the asked place, not the file the receiver went on
-  to (`reloadPlace`); a seek, file jump or play refused so fails. A receiver refused mid-play stops
+  file, idle with no reason on any other) is no place either. After the one fresh-token retry, a book stays on the receiver while
+  it loads or plays another file of the book. The phone follows that file's controls and place,
+  including a stop followed by Play. An exhausted first load hands the place back paused, whether
+  the SDK acknowledged or rejected the queue. A Play rejected on the old queue during handover
+  lets its replacement load finish. A receiver refused mid-play stops
   on the file the book is on (buffering, or idle with no reason before its end, by
   `EARLY_END_SLACK_S`, 10 s, as a file's real audio can end that much short of its probed length:
   `stall`), then goes
@@ -4898,13 +4894,15 @@ on first need). NOT device-verified (no Cast device yet).
   already shows, a play while it plays, waits for nothing). Another book's status taken
   for the media a queue of ours replaces is read again at the first tick after (`foreignHeld`), so
   another sender's load at the same moment is still seen.
-- **Bounds**: a snapshot shown `playing` only by `castState`'s reading of a stuck receiver
-  (buffering, or idle with no reason, after playing) with no hold, load or reload of ours on is
-  read again after `STUCK_MS` (60 s, `STALL_MS`: no hold can take the stall by then, and the
-  receiver's own retry of a refused range is over; shorter, the watchdog's pause would cut off the
-  hold that mints) and shown `loading` at the receiver's place unless it moved on more than 2 s,
-  so the store's stall watchdog ends it with a Retry (`stuckLapsed`). A hold has an absolute
-  limit on the wall clock, `HOLD_LIMIT_MS` (93 s after the receiver first went on: the window at
+- **Receiver progress and timeouts.** A progress tick requests a bounded receiver status.
+  Native reads `streamPosition` after `requestStatus`. Web reads `currentTime` after `getStatus`.
+  Saved places and listening spans use these reported positions. When the receiver changes files,
+  the span on the file it left ends at its last reported place.
+  A receiver that reports PLAYING with frozen time, keeps buffering, or stays idle between
+  items gets a final status read after 60 seconds without progress. The phone shows loading
+  at the receiver's place and the store offers Retry after its three-second grace period.
+  Repeated frozen reports and reason-less idle leave that grace period running.
+  A hold has a monotonic elapsed time limit, `HOLD_LIMIT_MS` (93 s after the receiver first went on: the window at
   its longest plus `PLAY_HOLD_MS` for the held file's reload): past it a status of the receiver
   settled (playing or paused) on a later file drops the hold and is the place (`holdExpiredBy`),
   so an iPhone suspended through the window never has real listening undone by it, while its

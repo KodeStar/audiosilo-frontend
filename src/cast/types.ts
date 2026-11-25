@@ -50,6 +50,7 @@ export type CastMediaStatus = {
   /** `customData.index` of the current item, when the receiver echoes it. */
   customIndex?: number | null;
   currentItemId?: number | null;
+  loadingItemId?: number | null;
   /** The queue's item ids in order, when the status carries them. */
   queueItemIds?: number[];
   /** Seconds into the current item, as the receiver counts them. */
@@ -74,8 +75,8 @@ export interface CastRemote {
   readStatus(): Promise<CastMediaStatus | null>;
   /** The receiver's status whenever it changes (null: no media). Returns the unsubscribe. */
   onStatus(handler: (status: CastMediaStatus | null) => void): () => void;
-  /** The current item's position about once a second while there is media. */
-  onProgress(handler: (position: number) => void): () => void;
+  /** A tick while there is media. Only a receiver status can supply its place. */
+  onProgress(handler: () => void): () => void;
 }
 
 /** A Cast session's life, as the drivers report it. `resumed` is a session that was already

@@ -4530,6 +4530,19 @@ async function createService(): Promise<PlaybackService> {
     // Named reports of other books returned above. An unnamed play may be the car's,
     // even if it arrives before the car asks the store to adopt its book.
     if (pausedAsk && named && snapshot.state === 'playing') pausedAsk = null;
+    // A receiver can skip the unheard rest of a file. Close its listen before publishing
+    // the next file, even when it ran on while playing. A seek may already have opened a
+    // span on the destination file.
+    const castFileChanged = svc.isCasting?.() && prev.trackIndex !== snapshot.trackIndex;
+    if (
+      castFileChanged &&
+      np &&
+      span &&
+      sameBook(span, np) &&
+      span.from.file === fileOf(np, prev.trackIndex)
+    ) {
+      closeListeningSpan({ at: endAt(np, prev.trackIndex, prev.position) ?? span.to });
+    }
     observeSeek(np, snapshot, prev);
     usePlayer.setState({ snapshot });
     // Before any cut or save that this same report drives.
@@ -4586,6 +4599,10 @@ async function createService(): Promise<PlaybackService> {
     else if (isPlayingState(snapshot.state) && snapshot.trackIndex !== prev.trackIndex) {
       endHistory();
       beginHistory();
+      if (castFileChanged && !span) {
+        nextStart = 'continue';
+        openListeningSpan();
+      }
     }
     // Drive the periodic progress save off the real play state: it runs only while
     // actually playing, so we don't keep re-saving the same position every period
@@ -4778,7 +4795,16 @@ async function createService(): Promise<PlaybackService> {
     // hold of another book's unnamed reports ends (`unnamedOther`; left standing, this book's
     // own reports, naming none on such an engine, would be held and its place never saved).
     ownLoadTakesEngine();
-    const { nowPlaying: np, loadingBook } = usePlayer.getState();
+    const { nowPlaying: np, loadingBook, snapshot } = usePlayer.getState();
+    // A cast hand-back is a pause even if the original start is still waiting for the
+    // receiver. That attempt must never start the newly restored phone engine.
+    if (np && startsInFlight > 0) {
+      yieldedAttempt = playAttempts;
+      clearPlaybackIntent();
+      usePlayer.setState({
+        snapshot: { ...snapshot, state: 'paused', trackIndex, position: positionInTrack },
+      });
+    }
     if (!np || loadingBook || loadedFaulted()) return;
     void engineTakes(askEngineTo(np, trackIndex, positionInTrack), loaded).catch(() => undefined);
   });
