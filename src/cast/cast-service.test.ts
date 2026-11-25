@@ -4131,6 +4131,33 @@ describe('CastPlaybackService', () => {
         expect(t.svc.getSnapshot().state).toBe('playing');
       });
 
+      it("an error the minute's read brings reloads shown playing, never handed to the watchdog", async () => {
+        const m = minting({ hold: true });
+        const t = setup({ prepare: m.prepare });
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 100 });
+        const refused: CastMediaStatus = {
+          playerState: 'idle',
+          idleReason: 'error',
+          contentId: t.url(0),
+          position: 100,
+          rate: 1,
+        };
+        // The receiver says its error as the stuck window's read is out.
+        (t.remote.readStatus as jest.Mock).mockImplementation(async () => {
+          t.status(refused);
+          return refused;
+        });
+        await wait(t, 60_000);
+        expect(m.asks).toEqual([undefined, true]);
+        expect(t.svc.getSnapshot()).toMatchObject({
+          state: 'playing',
+          trackIndex: 0,
+          position: 100,
+        });
+      });
+
       it("the session's last read of an error mints no token", async () => {
         const m = minting();
         const t = setup({ prepare: m.prepare });

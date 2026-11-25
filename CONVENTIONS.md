@@ -4908,7 +4908,9 @@ on first need). NOT device-verified (no Cast device yet).
   A receiver that reports PLAYING with frozen time, keeps buffering, or stays idle between
   items gets a final status read after 60 seconds without progress. The phone shows loading
   at the receiver's place and the store offers Retry after its three-second grace period.
-  Repeated frozen reports and reason-less idle leave that grace period running.
+  Repeated frozen reports and reason-less idle leave that grace period running. A hold, load
+  or reload of ours owns the state instead (`stuckOwned`), one that read began included (its
+  error reloads, shown playing while it mints), and ends the window.
   A hold has a monotonic elapsed time limit, `HOLD_LIMIT_MS` (93 s after the receiver first went on: the window at
   its longest plus `PLAY_HOLD_MS` for the held file's reload): past it a status of the receiver
   settled (playing or paused) on a later file drops the hold and is the place (`holdExpiredBy`),

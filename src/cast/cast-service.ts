@@ -1888,6 +1888,7 @@ export class CastPlaybackService implements PlaybackService {
     if (
       state === 'playing' &&
       stuck &&
+      !this.stuckOwned() &&
       this.sameStuckSample(trackIndex, position) &&
       (stuck.expired || this.now() - Math.max(stuck.since, this.stall?.at ?? -Infinity) >= STUCK_MS)
     ) {
@@ -2264,6 +2265,10 @@ export class CastPlaybackService implements PlaybackService {
     const remaining = (this.stall?.at ?? -Infinity) + STUCK_MS - this.now();
     if (remaining > 0) return this.armStuck(remaining);
     await this.read(false);
+    // The read can start a reload or a hold of ours (its error, its skip on), shown `playing`
+    // while it mints: that owns the state now, and a `loading` here would hand it to the
+    // store's stall watchdog mid-mint.
+    if (this.stuckOwned()) return this.clearStuck();
     if (this.stuck === stuck && this.snapshot.state === 'playing') {
       stuck.expired = true;
       this.update({ state: 'loading' });
