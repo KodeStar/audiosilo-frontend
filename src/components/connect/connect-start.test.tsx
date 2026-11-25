@@ -2,18 +2,21 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react-native';
 import { Linking, Platform } from 'react-native';
 
+import SignInRoute from '@/app/connect/sign-in';
 import { effectiveUrl, useAddressRoute } from '@/api/address-route';
 import type { User } from '@/api/types';
 import { endConnectFlow, kidsConnectAllowed } from '@/components/profiles/connect-intent';
 import { remember } from '@/lib/known-servers';
+import { forgetProxySets } from '@/lib/proxy-headers-store';
 import { resetProfilesForTests, useProfiles } from '@/stores/profiles';
 import i18n from '@/i18n';
 import { useSession } from '@/stores/session';
+import { mountWithPortal } from '@/testing/render-overlay';
 import { seedProfile } from '@/testing/seed-profile';
 
 import { ConnectStart } from './connect-start';
 import { renderConnect as render } from './connect-testing';
-import { holdScanReconnect, openScanner, takeScanFor } from './invite-handoff';
+import { dropConnectHandoffs, holdScanReconnect, openScanner, takeScanFor } from './invite-handoff';
 import { dropOidcIntent, resumeOidcIntent, takeOidcResumed } from './oidc-intent';
 import { OIDC_DONE_MS } from './oidc-sign-in';
 
@@ -56,7 +59,7 @@ jest.mock('@/lib/base-url', () => {
   const actual = jest.requireActual('@/lib/base-url');
   return {
     ...actual,
-    servedOrigin: () => mockServed,
+    productionWebOrigin: () => mockServed,
     webOrigin: () => mockServed ?? actual.webOrigin(),
   };
 });
@@ -65,6 +68,7 @@ jest.mock('@/lib/base-url', () => {
 const mockApi = {
   serverInfo: jest.fn(),
   exchange: jest.fn(),
+  redeemCode: jest.fn(),
   demoSession: jest.fn(),
   me: jest.fn(),
   oidcFinish: jest.fn(),
@@ -114,6 +118,8 @@ const os = Platform.OS;
 beforeEach(async () => {
   await AsyncStorage.clear();
   jest.clearAllMocks();
+  // A held invite no step took would turn the next test's paste of it into a no-op.
+  dropConnectHandoffs();
   mockBases.length = 0;
   mockProxies.length = 0;
   mockParams = {};
@@ -128,8 +134,10 @@ beforeEach(async () => {
     defaultConnectionId: null,
     pendingServerUrl: null,
     pendingProxyHeaders: null,
+    proxySets: {},
     user: null,
   });
+  await forgetProxySets();
 });
 afterAll(() => {
   Platform.OS = os;
@@ -149,7 +157,7 @@ describe('a pairing link', () => {
     mockApi.serverInfo.mockResolvedValue(info());
     await render(<ConnectStart />);
     await waitFor(() => expect(mockReplace).toHaveBeenCalled());
-    expect(mockApi.exchange).toHaveBeenCalledWith('tok', 'Test device');
+    expect(mockApi.exchange).toHaveBeenCalledWith('tok', 'Test device', expect.any(String));
     expect(conn()).toMatchObject({
       id: 'srv-1.1',
       serverId: 'srv-1',
@@ -224,13 +232,13 @@ describe('a pairing link', () => {
     const base = 'https://192.168.1.205:8080';
     const home = 'http://192.168.1.205:8080';
     mockParams = { token: 'tok', server: base, home, sid: 'srv-1' };
-    mockApi.exchange
+    mockApi.serverInfo
       .mockRejectedValueOnce(new TypeError('Network request failed'))
-      .mockResolvedValueOnce({ token: 'session', server_id: 'srv-1', user });
-    mockApi.serverInfo.mockResolvedValue(info());
+      .mockResolvedValue(info());
+    mockApi.exchange.mockResolvedValueOnce({ token: 'session', server_id: 'srv-1', user });
     await render(<ConnectStart />);
     await waitFor(() => expect(mockReplace).toHaveBeenCalled());
-    // The exchange at the base, home asked who it is (no token), the exchange at home.
+    // The base read, home asked who it is, the exchange only at home.
     expect(mockBases).toEqual([base, home, home]);
     // Stored with the https base, never the plain-http address; home is the first pick.
     expect(conn()).toMatchObject({ serverUrl: base, name: 'Hearthside', addresses: { home } });
@@ -289,6 +297,27 @@ describe('a pairing link', () => {
     expect(mockSetParams).not.toHaveBeenCalled();
   });
 
+  it("drops a pairing link's wait from the words once it is over", async () => {
+    jest.useFakeTimers();
+    try {
+      mockParams = { token: 'tok', server: AWAY };
+      mockApi.exchange.mockRejectedValue(new ApiError(429, 'slow down', undefined, 30));
+      mockApi.serverInfo.mockResolvedValue(info());
+      await render(<ConnectStart />);
+      const waiting = 'Too many tries from this network. Try again in 30 seconds.';
+      expect(await screen.findByText(waiting)).toBeTruthy();
+      expect(screen.getByTestId('pairing-try-again')).toBeTruthy();
+      await act(async () => jest.advanceTimersByTime(30_000));
+      expect(screen.queryByText(waiting)).toBeNull();
+      expect(
+        screen.getByText('Too many tries from this network. You can try again now.'),
+      ).toBeTruthy();
+      expect(screen.getByTestId('pairing-try-again')).toBeTruthy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it.each([
     ['the server failing itself', new ApiError(503, 'busy')],
     ['no answer', new TypeError('Network request failed')],
@@ -302,7 +331,11 @@ describe('a pairing link', () => {
     mockApi.exchange.mockRejectedValueOnce(new ApiError(401, 'invalid or expired pairing token'));
     await fireEvent.press(again);
     await waitFor(() => expect(mockApi.exchange).toHaveBeenCalledTimes(2));
-    expect(mockApi.exchange).toHaveBeenLastCalledWith('tok', expect.any(String));
+    expect(mockApi.exchange).toHaveBeenLastCalledWith(
+      'tok',
+      expect.any(String),
+      expect.any(String),
+    );
     // That answer was a refusal: now the token goes, and there is nothing to try again.
     await waitFor(() => expect(mockSetParams).toHaveBeenCalledWith({ token: undefined }));
     expect(screen.queryByTestId('pairing-try-again')).toBeNull();
@@ -479,6 +512,18 @@ describe('the address field', () => {
     expect(mockBases).toEqual(['https://books.example.com']);
   });
 
+  // fe#295: an auth proxy's own 401 says what to do, not "Unauthorized".
+  it("says the proxy turned the device away when the answer is an auth proxy's own 401", async () => {
+    mockApi.serverInfo.mockRejectedValue(
+      new ApiError(401, 'Unauthorized', undefined, undefined, true),
+    );
+    await render(<ConnectStart />);
+    await fireEvent.changeText(screen.getByLabelText('Server address'), AWAY);
+    await fireEvent.press(screen.getByText('Continue'));
+    expect(await screen.findByText(/sign-in proxy turned this device away/)).toBeTruthy();
+    expect(screen.queryByText('Unauthorized')).toBeNull();
+  });
+
   it('asks for an address when there is none', async () => {
     await render(<ConnectStart />);
     await fireEvent.press(screen.getByText('Continue'));
@@ -551,6 +596,28 @@ describe('remembered servers', () => {
     await fireEvent.press(await screen.findByLabelText('Reconnect to Hearthside'));
     await waitFor(() => expect(mockPush).toHaveBeenCalled());
     expect(useSession.getState().pendingServerUrl).toBe(AWAY);
+  });
+
+  // fe#295: a set stays through every sign-out; forgetting its server removes it, unless
+  // someone signed in still reaches that address.
+  it("forgetting a server forgets the proxy headers kept for its address, never a signed-in one's", async () => {
+    const set = (origin: string) => ({ origin, headers: [{ name: 'X-Proxy', value: 's' }] });
+    const OTHER = 'https://other.example.net';
+    await remember({ serverId: 'srv-1', serverUrl: AWAY, name: 'Hearthside' });
+    await remember({ serverId: 'srv-2', serverUrl: OTHER, name: 'Elsewhere' });
+    await useSession.getState().setProxySet(AWAY, set(AWAY));
+    await useSession.getState().setProxySet(OTHER, set(OTHER));
+    useSession.setState({
+      connections: [
+        { id: 'srv-3.1', serverId: 'srv-3', serverUrl: OTHER, name: 'Third', token: 't', user: {} },
+      ] as never,
+    });
+    await render(<ConnectStart />);
+    await fireEvent.press(await screen.findByLabelText('Forget Hearthside'));
+    await waitFor(() => expect(useSession.getState().proxySets).toEqual({ [OTHER]: set(OTHER) }));
+    await fireEvent.press(screen.getByLabelText('Forget Elsewhere'));
+    await waitFor(() => expect(screen.queryByLabelText('Forget Elsewhere')).toBeNull());
+    expect(useSession.getState().proxySets).toEqual({ [OTHER]: set(OTHER) });
   });
 
   it('"Add someone" offers the same servers as a sign-in, not a reconnect', async () => {
@@ -629,6 +696,8 @@ describe('the app leads with the QR (fe#264)', () => {
     );
     // One scan action, not a second one under the field.
     expect(screen.getAllByText('Scan a QR code')).toHaveLength(1);
+    // The app needs no "get the app" links.
+    expect(screen.queryByTestId('connect-get-app')).toBeNull();
     await fireEvent.press(scanButton);
     expect(mockPush).toHaveBeenCalledWith('/connect/scan');
   });
@@ -682,23 +751,34 @@ describe('the web', () => {
     await fireEvent.press(screen.getByText('Connect'));
     await waitFor(() => expect(mockReplace).toHaveBeenCalled());
     expect(mockBases).toContain(AWAY);
-    expect(mockApi.exchange).toHaveBeenCalledWith('abc', 'Test device');
+    expect(mockApi.exchange).toHaveBeenCalledWith('abc', 'Test device', expect.any(String));
     expect(conn().addresses).toEqual({ home: HOME });
   });
 
-  it('signs in with a pasted invite link on the sign-in step (#98)', async () => {
-    await render(<ConnectStart />);
+  it('a double press while the invite sign-in route loads opens one step and exchanges once', async () => {
+    mockApi.serverInfo.mockResolvedValue(info());
+    mockApi.redeemCode.mockResolvedValue({ pairing_token: 'pt' });
+    mockApi.exchange.mockResolvedValue({ token: 's', server_id: 'srv-1', user });
+    const start = await render(<ConnectStart />);
     await fireEvent.press(screen.getByText('I have a pairing link'));
     await fireEvent.changeText(
       screen.getByLabelText('Pairing link'),
       `${AWAY}/connect#code=ABCD-EFGH-JKMN-PQRS`,
     );
-    await fireEvent.press(screen.getByText('Connect'));
+    const connect = screen.getByText('Connect');
+    await fireEvent.press(connect);
+    await fireEvent.press(connect);
     await waitFor(() => expect(mockPush).toHaveBeenCalledWith('/connect/sign-in'));
+    expect(mockPush).toHaveBeenCalledTimes(1);
     expect(useSession.getState().pendingServerUrl).toBe(AWAY);
     // The code never goes in the route (it would stay in the browser's history).
     expect(JSON.stringify(mockPush.mock.calls)).not.toContain('ABCD');
     expect(mockApi.exchange).not.toHaveBeenCalled();
+    await start.unmount();
+    await render(<SignInRoute />);
+    await waitFor(() => expect(mockReplace).toHaveBeenCalled());
+    expect(mockApi.redeemCode.mock.calls).toEqual([['ABCD-EFGH-JKMN-PQRS']]);
+    expect(mockApi.exchange).toHaveBeenCalledTimes(1);
   });
 
   it('says so when the pasted text is not a pairing link', async () => {
@@ -739,6 +819,27 @@ describe('the player the server serves', () => {
     });
   });
 
+  it("says where to get the app, with the server connect page's links (fe#299)", async () => {
+    mockApi.serverInfo.mockResolvedValue(info());
+    const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+    try {
+      await render(<ConnectStart />);
+      await waitFor(() => expect(screen.getByText('Found Hearthside')).toBeTruthy());
+      const links = within(screen.getByTestId('connect-get-app'));
+      expect(links.getByText('Get the AudioSilo app')).toBeTruthy();
+      await fireEvent.press(links.getByText('App Store'));
+      await fireEvent.press(links.getByText('Google Play'));
+      await fireEvent.press(links.getByText('Android without Google Play? Download the APK'));
+      expect(open.mock.calls.map(([url]) => url)).toEqual([
+        'https://apps.apple.com/us/app/audiosilo/id6783431375',
+        'https://play.google.com/store/apps/details?id=app.audiosilo',
+        'https://github.com/KodeStar/audiosilo-frontend/releases/latest',
+      ]);
+    } finally {
+      open.mockRestore();
+    }
+  });
+
   // fe#160: it can reach only its own server, so "Add someone" offers no server of theirs.
   it('words "Add someone" for this server alone', async () => {
     mockApi.serverInfo.mockResolvedValue(info());
@@ -767,16 +868,89 @@ describe('the player the server serves', () => {
     expect(screen.queryByText(/Reconnect to/)).toBeNull();
   });
 
-  // CONNECT-11: a production build on a site of its own, beside the servers it reaches.
+  // CONNECT-11: /api can be routed to a static site even on the server's own player.
+  function documentPolicy(value: string | null) {
+    return jest.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      headers: { get: () => value },
+    } as unknown as Response);
+  }
+
   it.each([
     ['a 404', new ApiError(404, 'Not Found')],
+    ['a 403', new ApiError(403, 'Forbidden', undefined, undefined, true)],
+    ['a JSON 403', new ApiError(403, 'Access denied', undefined, undefined, false, true)],
     ['a page that is not JSON', new ApiError(200, 'OK')],
-  ])('starts with an empty field and no error when its origin is no server (%s)', async (_, e) => {
-    mockApi.serverInfo.mockRejectedValue(e);
+    ['unrelated JSON', undefined],
+  ])('offers another server when the player is hosted separately (%s)', async (_, error) => {
+    if (error) mockApi.serverInfo.mockRejectedValue(error);
+    else mockApi.serverInfo.mockResolvedValue({ status: 'ok' });
+    const head = documentPolicy(null);
+    try {
+      await remember({ serverId: 'srv-2', serverUrl: HOME, name: 'Elsewhere' });
+      await render(<ConnectStart />);
+      await waitFor(() => expect(screen.getByLabelText('Server address')).toBeTruthy());
+      expect(screen.getByLabelText('Server address').props.value).toBe('');
+      expect(screen.queryByText(/answered with an error/)).toBeNull();
+      expect(await screen.findByLabelText('Reconnect to Elsewhere')).toBeTruthy();
+      expect(useSession.getState().pendingServerUrl).toBeNull();
+      expect(head).toHaveBeenCalledWith(
+        '/',
+        expect.objectContaining({ method: 'HEAD', mode: 'same-origin', redirect: 'follow' }),
+      );
+    } finally {
+      head.mockRestore();
+    }
+  });
+
+  it.each([
+    ['misrouted /api', new ApiError(404, 'Not Found'), /AudioSilo API at \/api\/v1\/server/],
+    ['HTML at /api', new ApiError(200, 'OK'), /AudioSilo API at \/api\/v1\/server/],
+    ['a sign-in proxy', new ApiError(403, 'Forbidden', undefined, undefined, true), /proxy/i],
+  ])(
+    'keeps the origin and the reason on the server-hosted player (%s)',
+    async (_, error, reason) => {
+      mockApi.serverInfo.mockRejectedValue(error);
+      const head = documentPolicy("default-src 'self'; connect-src 'self'; base-uri 'none'");
+      try {
+        await render(<ConnectStart />);
+        expect(await screen.findByText('The server answered with an error')).toBeTruthy();
+        expect(within(screen.getByTestId('probe-notice')).getByText(reason)).toBeTruthy();
+        expect(screen.getByLabelText('Server address').props.value).toBe(ORIGIN);
+        expect(useSession.getState().pendingServerUrl).toBeNull();
+      } finally {
+        head.mockRestore();
+      }
+    },
+  );
+
+  it('shows the refusal for an origin the flow already knows even when the proxy strips CSP', async () => {
+    useSession.setState({ pendingServerUrl: ORIGIN });
+    mockApi.serverInfo.mockRejectedValue(
+      new ApiError(403, 'Forbidden', undefined, undefined, true),
+    );
+    const head = documentPolicy(null);
+    try {
+      await render(<ConnectStart />);
+      expect(await screen.findByText('The server answered with an error')).toBeTruthy();
+      expect(screen.getByLabelText('Server address').props.value).toBe(ORIGIN);
+      expect(head).not.toHaveBeenCalled();
+    } finally {
+      head.mockRestore();
+    }
+  });
+
+  it("keeps a dead cross-site link's own server in the field", async () => {
+    mockParams = { token: 'used', server: HOME };
+    mockApi.exchange.mockRejectedValue(new ApiError(410, 'token expired'));
+    mockApi.serverInfo.mockResolvedValue(info());
     await render(<ConnectStart />);
-    await waitFor(() => expect(screen.getByLabelText('Server address')).toBeTruthy());
-    expect(screen.getByLabelText('Server address').props.value).toBe('');
-    expect(screen.queryByText(/answered with an error/)).toBeNull();
+    expect(
+      await screen.findByText(/This pairing link has expired or was already used/),
+    ).toBeTruthy();
+    expect(screen.getByLabelText('Server address').props.value).toBe(HOME);
+    expect(mockSetParams).toHaveBeenCalledWith({ token: undefined });
+    expect(mockBases).not.toContain(ORIGIN);
   });
 
   it('still says what its own server answered when that is an error of its own', async () => {
@@ -785,6 +959,21 @@ describe('the player the server serves', () => {
     await waitFor(() => expect(screen.getByLabelText('Server address')).toBeTruthy());
     expect(screen.getByLabelText('Server address').props.value).toBe(ORIGIN);
     expect(screen.getByText(/Bad Gateway/)).toBeTruthy();
+  });
+
+  it("accepts another server's pasted link when the host probe failed", async () => {
+    mockApi.serverInfo.mockRejectedValueOnce(new ApiError(502, 'Bad Gateway'));
+    await render(<ConnectStart />);
+    expect(await screen.findByText(/Bad Gateway/)).toBeTruthy();
+    await fireEvent.press(screen.getByText('I have a pairing link'));
+    await fireEvent.changeText(
+      screen.getByLabelText('Pairing link'),
+      `${HOME}/connect#code=ABCD-1234`,
+    );
+    await fireEvent.press(screen.getByText('Connect'));
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith('/connect/sign-in'));
+    expect(useSession.getState().pendingServerUrl).toBe(HOME);
+    expect(screen.queryByText(/This link is for another server/)).toBeNull();
   });
 
   // fe#159: a Continue that finds its own server after its first ask failed is that
@@ -895,7 +1084,9 @@ describe('the player the server serves', () => {
     it("pairs a link for this page's own server as before", async () => {
       mockApi.exchange.mockResolvedValue({ token: 's', server_id: 'srv-1', user });
       await paste(`${ORIGIN}/web/connect?token=abc`);
-      await waitFor(() => expect(mockApi.exchange).toHaveBeenCalledWith('abc', 'Test device'));
+      await waitFor(() =>
+        expect(mockApi.exchange).toHaveBeenCalledWith('abc', 'Test device', expect.any(String)),
+      );
       expect(screen.queryByText(/This link is for another server/)).toBeNull();
     });
 
@@ -954,7 +1145,7 @@ describe('the player the server serves', () => {
     mockApi.serverInfo.mockResolvedValue(info());
     await render(<ConnectStart />);
     await waitFor(() => expect(mockReplace).toHaveBeenCalled());
-    expect(mockApi.exchange).toHaveBeenCalledWith('tok', 'Test device');
+    expect(mockApi.exchange).toHaveBeenCalledWith('tok', 'Test device', expect.any(String));
     expect(screen.queryByText('Found Hearthside')).toBeNull();
   });
 
@@ -991,7 +1182,7 @@ describe('the player the server serves', () => {
       mockParams = linkParams();
       await render(<ConnectStart />);
       await waitFor(() => expect(mockDismissTo).toHaveBeenCalledWith(bookAt('srv-1.1')));
-      expect(mockApi.exchange).toHaveBeenCalledWith('tok', 'Test device');
+      expect(mockApi.exchange).toHaveBeenCalledWith('tok', 'Test device', expect.any(String));
       expect(mockReplace).not.toHaveBeenCalled();
       expect(conn()).toMatchObject({ id: 'srv-1.1', token: 's' });
     });
@@ -1043,7 +1234,7 @@ describe('the player the server serves', () => {
       mockParams = linkParams();
       await render(<ConnectStart />);
       await waitFor(() => expect(mockDismissTo).toHaveBeenCalledWith(bookAt('srv-1.1')));
-      expect(mockApi.exchange).toHaveBeenCalledWith('tok', 'Test device');
+      expect(mockApi.exchange).toHaveBeenCalledWith('tok', 'Test device', expect.any(String));
     });
 
     it('ignores a book it cannot name, and ends as any pairing link does', async () => {
@@ -1102,7 +1293,8 @@ describe('proxy headers for a server behind an auth proxy (fe#167)', () => {
       origin: AWAY,
       headers: [{ name: 'CF-Access-Client-Secret', value: 'proxy-secret' }],
     };
-    expect(useSession.getState().pendingProxyHeaders).toEqual(set);
+    // Bound as the flow moves on, never at each keystroke (fe#295).
+    expect(useSession.getState().pendingProxyHeaders).toBeNull();
     await fireEvent.press(screen.getByText('Continue'));
     expect(await screen.findByText('Found Hearthside')).toBeTruthy();
     expect(mockBases).toEqual([AWAY, 'http://books.example.com']);
@@ -1122,7 +1314,8 @@ describe('proxy headers for a server behind an auth proxy (fe#167)', () => {
     await waitFor(() => expect(mockReplace).toHaveBeenCalled());
     expect(mockBases).toEqual([AWAY]);
     expect(mockProxies).toEqual([set]);
-    expect(conn().proxyHeaders).toEqual(set);
+    // Kept as the address's set, not as the connection's (fe#295).
+    expect(useSession.getState().proxySets).toEqual({ [AWAY]: set });
   });
 
   it('pairs a code for another server without them', async () => {
@@ -1135,7 +1328,51 @@ describe('proxy headers for a server behind an auth proxy (fe#167)', () => {
     await waitFor(() => expect(mockReplace).toHaveBeenCalled());
     expect(mockBases).toEqual(['https://other.example.com']);
     expect(mockProxies).toEqual([null]);
-    expect(conn().proxyHeaders).toBeUndefined();
+    expect(useSession.getState().proxySets).toEqual({});
+  });
+
+  // fe#295: a set outlives every sign-out. With nobody signed in through its address the
+  // Account page no longer shows it: here it is seen (never its values) and removed.
+  it('shows the set kept for the typed address while nobody is signed in there, and removes it after asking', async () => {
+    const kept = { origin: AWAY, headers: [{ name: 'X-Auth', value: 'proxy-secret' }] };
+    await useSession.getState().setProxySet(AWAY, kept);
+    await mountWithPortal(<ConnectStart />);
+    await fireEvent.changeText(screen.getByLabelText('Server address'), AWAY);
+    await fireEvent.press(screen.getByTestId('proxy-headers-toggle'));
+    expect(
+      within(screen.getByTestId('proxy-headers-kept')).getByText(
+        `1 proxy header is sent with requests to ${AWAY}.`,
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText('proxy-secret')).toBeNull();
+    await fireEvent.press(screen.getByTestId('proxy-headers-kept-remove'));
+    expect(screen.getByText('Remove the proxy headers?')).toBeTruthy();
+    await fireEvent.press(screen.getAllByText('Remove headers').at(-1)!);
+    await waitFor(() => expect(useSession.getState().proxySets).toEqual({}));
+    expect(screen.queryByTestId('proxy-headers-kept')).toBeNull();
+  });
+
+  it('leaves a set someone is signed in through to their Account page, and one typed over it unsaid', async () => {
+    const kept = { origin: AWAY, headers: [{ name: 'X-Auth', value: 'proxy-secret' }] };
+    await useSession.getState().setProxySet(AWAY, kept);
+    await render(<ConnectStart />);
+    await fireEvent.changeText(screen.getByLabelText('Server address'), AWAY);
+    await fireEvent.press(screen.getByTestId('proxy-headers-toggle'));
+    expect(screen.getByTestId('proxy-headers-kept')).toBeTruthy();
+    // Typed for this address: those go with the flow now, not the kept ones.
+    await fireEvent.changeText(screen.getByTestId('proxy-headers-editor-name'), 'X-New');
+    await fireEvent.changeText(screen.getByTestId('proxy-headers-editor-value'), 'v');
+    expect(screen.queryByTestId('proxy-headers-kept')).toBeNull();
+    await fireEvent.changeText(screen.getByTestId('proxy-headers-editor-value'), '');
+    expect(screen.getByTestId('proxy-headers-kept')).toBeTruthy();
+    await act(async () => {
+      useSession.setState({
+        connections: [
+          { id: 'srv-9.1', serverId: 'srv-9', serverUrl: HOME, name: 'N', token: 't', user: {} },
+        ].map((c) => ({ ...c, addresses: { away: AWAY } })) as never,
+      });
+    });
+    expect(screen.queryByTestId('proxy-headers-kept')).toBeNull();
   });
 
   it('takes up the headers the flow holds when the scanner hands a code back (a new screen)', async () => {
@@ -1148,20 +1385,26 @@ describe('proxy headers for a server behind an auth proxy (fe#167)', () => {
     expect(useSession.getState().pendingProxyHeaders).toEqual(set);
   });
 
-  it('never shows a value, says what is wrong with a row, and drops them when closed', async () => {
+  it('never shows a value, says what is wrong with a row, and keeps them when closed', async () => {
+    mockApi.serverInfo.mockResolvedValue(info());
     await render(<ConnectStart />);
     await fireEvent.changeText(screen.getByLabelText('Server address'), AWAY);
     await enterHeader('Authorization', 'proxy-secret');
     expect(screen.getByTestId('proxy-headers-editor-value').props.secureTextEntry).toBe(true);
     expect(screen.queryByText('proxy-secret')).toBeNull();
     expect(screen.getByText('The app sends Authorization itself.')).toBeTruthy();
-    expect(useSession.getState().pendingProxyHeaders).toBeNull();
     await fireEvent.changeText(screen.getByTestId('proxy-headers-editor-name'), 'X-Auth');
+    expect(screen.queryByTestId('proxy-headers-held')).toBeNull();
+    // Closed, not dropped (fe#295): it says what is held, and the flow still sends it.
+    await fireEvent.press(screen.getByTestId('proxy-headers-toggle'));
+    expect(screen.getByTestId('proxy-headers-held')).toBeTruthy();
+    expect(screen.queryByText('proxy-secret')).toBeNull();
+    await fireEvent.press(screen.getByText('Continue'));
+    expect(await screen.findByText('Found Hearthside')).toBeTruthy();
     expect(useSession.getState().pendingProxyHeaders?.headers).toEqual([
       { name: 'X-Auth', value: 'proxy-secret' },
     ]);
-    await fireEvent.press(screen.getByTestId('proxy-headers-toggle'));
-    expect(useSession.getState().pendingProxyHeaders).toBeNull();
+    expect(mockProxies).toEqual([useSession.getState().pendingProxyHeaders]);
   });
 
   it('a demo again with no set of its own keeps the set the demo session got in on', async () => {
@@ -1181,17 +1424,43 @@ describe('proxy headers for a server behind an auth proxy (fe#167)', () => {
     const demo = () => useSession.getState().connections.find((c) => c.id === 'srv-demo.1');
     // Not the first connection: the flow leaves onboarding (no `replace`), with no error.
     await waitFor(() => expect(demo()?.token).toBe('demo'));
-    expect(demo()?.proxyHeaders).toEqual(set);
+    expect(useSession.getState().proxySets).toEqual({ [AWAY]: set });
     expect(screen.queryByText(/Could not (start|reach) the demo/)).toBeNull();
   });
 
   it('follows the address: headers entered before it are for the address typed', async () => {
+    mockApi.serverInfo.mockResolvedValue(info());
     await render(<ConnectStart />);
     await enterHeader('X-Auth', 'v');
     expect(screen.getByText(/Enter the server's https address first/)).toBeTruthy();
-    expect(useSession.getState().pendingProxyHeaders).toBeNull();
     await fireEvent.changeText(screen.getByLabelText('Server address'), 'other.example.com');
+    expect(screen.queryByText(/Enter the server's https address first/)).toBeNull();
+    expect(useSession.getState().pendingProxyHeaders).toBeNull();
+    await fireEvent.press(screen.getByText('Continue'));
     expect(useSession.getState().pendingProxyHeaders?.origin).toBe('https://other.example.com');
+  });
+
+  // fe#295: a reconnect with headers typed but no address binds them to the server's paired
+  // address, never to the home address its probe may pick.
+  it("binds headers typed with no address to the reconnect's paired address", async () => {
+    await remember({
+      serverId: 'srv-1',
+      serverUrl: AWAY,
+      name: 'Hearthside',
+      addresses: { home: HOME, away: AWAY },
+    });
+    mockApi.serverInfo.mockResolvedValue(info());
+    await render(<ConnectStart />);
+    await enterHeader('X-Auth', 'v');
+    await fireEvent.press(await screen.findByLabelText('Reconnect to Hearthside'));
+    await waitFor(() => expect(mockPush).toHaveBeenCalled());
+    expect(useSession.getState().pendingProxyHeaders).toEqual({
+      origin: AWAY,
+      headers: [{ name: 'X-Auth', value: 'v' }],
+    });
+    // The home address answered: asked without them.
+    expect(mockBases[0]).toBe(HOME);
+    expect(mockProxies[0]).toBeNull();
   });
 });
 
@@ -1501,17 +1770,16 @@ describe("a single sign-on's return (?oidc=1)", () => {
       });
     });
 
-    it("finishes with the connection's own proxy headers, never another person's", async () => {
-      const set = { origin: HOME, headers: [{ name: 'X-Auth', value: 'sams-secret' }] };
-      useSession.setState({ connections: [mine, { ...theirs, proxyHeaders: set }] as never });
+    it("finishes at the home address without another address's proxy headers", async () => {
+      const set = { origin: AWAY, headers: [{ name: 'X-Auth', value: 'sams-secret' }] };
+      useSession.setState({ proxySets: { [AWAY]: set } });
       resume(HOME);
       await render(<ConnectStart />);
       await waitFor(() => expect(ids()).toContain('srv-2.1'));
-      // The finish's client, the first one built: the dead connection has no set.
+      // The finish's client, the first one built: no set is kept for the home address.
       expect(mockProxies[0]).toBeNull();
-      expect(
-        useSession.getState().connections.find((c) => c.id === 'srv-2.1')?.proxyHeaders,
-      ).toBeFalsy();
+      // The set stays its own address's (fe#295).
+      expect(useSession.getState().proxySets).toEqual({ [AWAY]: set });
     });
 
     it.each([
@@ -1617,12 +1885,31 @@ describe("a single sign-on's return (?oidc=1)", () => {
     expect(mockReplace).not.toHaveBeenCalled();
     // A refused sign-in has no Try again (`oidcRetryWait`).
     expect(screen.queryByTestId('oidc-try-again')).toBeNull();
-    // Sign in again from the card.
+    // Sign in again from the card: the reason goes with it, so Back from the sign-in step
+    // finds the card without it.
     await fireEvent.press(screen.getByText('Sign in'));
     expect(mockPush).toHaveBeenCalledWith({
       pathname: '/connect/sign-in',
       params: { serverName: 'Hearthside' },
     });
+    expect(screen.queryByText(words)).toBeNull();
+  });
+
+  it('drops the reason when a pasted invite link goes on to the sign-in step', async () => {
+    const words = "There's no sign-in to finish in this browser. Sign in again.";
+    mockApi.oidcFinish.mockRejectedValue(new ApiError(401, 'x', 'oidc_no_sign_in'));
+    mockApi.serverInfo.mockResolvedValue(info());
+    await render(<ConnectStart />);
+    await waitFor(() => expect(screen.getByText('Found Hearthside')).toBeTruthy());
+    expect(screen.getByText(words)).toBeTruthy();
+    await fireEvent.press(screen.getByText('I have a pairing link'));
+    await fireEvent.changeText(
+      screen.getByLabelText('Pairing link'),
+      `${ORIGIN}/connect#code=ABCD-EFGH-JKMN-PQRS`,
+    );
+    await fireEvent.press(screen.getByText('Connect'));
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith('/connect/sign-in'));
+    expect(screen.queryByText(words)).toBeNull();
   });
 
   // The server keeps the sign-in (its done cookie) on no answer, a 5xx and a 429 (server#406),
@@ -1695,6 +1982,10 @@ describe("a single sign-on's return (?oidc=1)", () => {
       await fireEvent.press(screen.getByText('Sign in'));
       expect(mockPush).toHaveBeenCalled();
       expect(screen.queryByTestId('oidc-try-again')).toBeNull();
+      // Nor its reason, red over the card when Back comes to it (SSO-DONE verify).
+      expect(
+        screen.queryByText("The server couldn't finish signing you in. Try again."),
+      ).toBeNull();
       expect(mockApi.oidcFinish).toHaveBeenCalledTimes(1);
     });
 
@@ -1707,12 +1998,19 @@ describe("a single sign-on's return (?oidc=1)", () => {
         await render(<ConnectStart />);
         await waitFor(() => expect(screen.getByTestId('oidc-try-again')).toBeTruthy());
         expect(
-          screen.getByText('Too many tries from this network. Try again in 1 minute.'),
+          screen.getByText('Too many tries from this network. Try again in 30 seconds.'),
         ).toBeTruthy();
         // Not yet: pressed during the wait, it sends nothing.
         await fireEvent.press(screen.getByTestId('oidc-try-again'));
         expect(mockApi.oidcFinish).toHaveBeenCalledTimes(1);
         await act(async () => jest.advanceTimersByTime(30_000));
+        // Try again works again, and the words no longer name a wait.
+        expect(
+          screen.queryByText('Too many tries from this network. Try again in 30 seconds.'),
+        ).toBeNull();
+        expect(
+          screen.getByText('Too many tries from this network. You can try again now.'),
+        ).toBeTruthy();
         await fireEvent.press(screen.getByTestId('oidc-try-again'));
         await waitFor(() => expect(mockReplace).toHaveBeenCalled());
         expect(mockApi.oidcFinish).toHaveBeenLastCalledWith('Test device', undefined, FLOW);
@@ -1769,6 +2067,36 @@ describe("a single sign-on's return (?oidc=1)", () => {
       }
     });
 
+    // A Try again pressed near the end of the minute whose answer comes after it: the server
+    // holds the sign-in no more, so it reads as expired, not as a server to try again.
+    it('says the sign-in expired when a Try again fails just after the minute', async () => {
+      jest.useFakeTimers();
+      try {
+        mockApi.oidcFinish
+          .mockRejectedValueOnce(new ApiError(500, 'boom'))
+          .mockImplementationOnce(
+            () =>
+              new Promise((_, reject) =>
+                setTimeout(() => reject(new TypeError('Failed to fetch')), 3_000),
+              ),
+          );
+        await render(<ConnectStart />);
+        await waitFor(() => expect(screen.getByTestId('oidc-try-again')).toBeTruthy());
+        await act(async () => jest.advanceTimersByTime(OIDC_DONE_MS - 2_000));
+        await fireEvent.press(screen.getByTestId('oidc-try-again'));
+        await act(async () => jest.advanceTimersByTime(3_000));
+        await waitFor(() =>
+          expect(
+            screen.getByText('That sign-in expired or was already used. Sign in again.'),
+          ).toBeTruthy(),
+        );
+        expect(screen.queryByTestId('oidc-try-again')).toBeNull();
+        expect(mockApi.oidcFinish).toHaveBeenCalledTimes(2);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it("drops a 429's Try again whose wait ends past the done cookie's minute", async () => {
       jest.useFakeTimers();
       try {
@@ -1783,7 +2111,7 @@ describe("a single sign-on's return (?oidc=1)", () => {
         await act(async () => jest.advanceTimersByTime(40_000));
         await waitFor(() =>
           expect(
-            screen.getByText('Too many tries from this network. Try again in 1 minute.'),
+            screen.getByText('Too many tries from this network. Try again in 30 seconds.'),
           ).toBeTruthy(),
         );
         expect(screen.queryByTestId('oidc-try-again')).toBeNull();
@@ -1888,7 +2216,7 @@ describe("a single sign-on's return (?oidc=1)", () => {
     mockApi.serverInfo.mockResolvedValue(info());
     await render(<ConnectStart />);
     await waitFor(() => expect(mockReplace).toHaveBeenCalled());
-    expect(mockApi.exchange).toHaveBeenCalledWith('tok', 'Test device');
+    expect(mockApi.exchange).toHaveBeenCalledWith('tok', 'Test device', expect.any(String));
     expect(mockApi.oidcFinish).not.toHaveBeenCalled();
   });
 });

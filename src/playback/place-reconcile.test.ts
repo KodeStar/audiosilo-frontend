@@ -11,6 +11,8 @@ import type { PlaybackService, PlaybackSnapshot, PlaybackState } from './types';
 // AudioSilo app on the same phone) moved its place on.
 
 let pushSnapshot: (s: PlaybackSnapshot) => void = () => {};
+/** The book the engine's reports name (`reportedBook`): null names none, as most tests. */
+let mockEngineBook: { connectionId: string; libraryId: number; path: string } | null = null;
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const mockPlayerSnapshot = (): PlaybackSnapshot => require('./store').usePlayer.getState().snapshot;
 const mockSvc = {
@@ -27,6 +29,7 @@ const mockSvc = {
   setRate: jest.fn(async () => {}),
   setVolume: jest.fn(async () => {}),
   reset: jest.fn(async () => {}),
+  reportedBook: () => mockEngineBook,
   subscribe: jest.fn((listener: (s: PlaybackSnapshot) => void) => {
     pushSnapshot = listener;
     return () => {};
@@ -39,6 +42,7 @@ const mockLoadInitialProgress = jest.fn(async (..._a: unknown[]): Promise<Initia
   kind: 'empty',
 }));
 let mockMirror: ProgressSave | null = null;
+let mockSkew = 0;
 jest.mock('./progress-sync', () => ({
   saveProgress: (...args: unknown[]) => mockSaveProgress(...args),
   flushQueue: jest.fn(async () => {}),
@@ -46,6 +50,9 @@ jest.mock('./progress-sync', () => ({
   getDeviceId: jest.fn(async () => 'this-device'),
   loadInitialProgress: (...a: unknown[]) => mockLoadInitialProgress(...a),
   readMirror: jest.fn(async () => mockMirror),
+  knownSkew: async () => mockSkew,
+  localTimeOf: jest.requireActual('./progress-sync').localTimeOf,
+  serverTimeOf: jest.requireActual('./progress-sync').serverTimeOf,
   ackVersion: (...a: unknown[]) => mockAckVersion(...a),
   answerOffer: async (
     cid: string,
@@ -63,6 +70,7 @@ jest.mock('./progress-sync', () => ({
   cachedDeviceId: () => 'this-device',
   writeMirror: jest.fn(async () => {}),
   guardSettled: () => false,
+  guardHolds: jest.requireActual('./progress-sync').guardHolds,
   GUARD_SLACK_S: 30,
   placeKey: (p: { device_id?: string; updated_at: string }) => `${p.device_id}|${p.updated_at}`,
   onHeldSave: (cb: HeldCb) => {
@@ -138,7 +146,11 @@ jest.mock('@/api/reachability', () => ({
 }));
 
 const mockToast = jest.fn();
-jest.mock('@/components/ui/toast', () => ({ toast: (o: unknown) => mockToast(o) }));
+const mockDismissToast = jest.fn();
+jest.mock('@/components/ui/toast', () => ({
+  toast: (o: unknown) => mockToast(o),
+  dismissToast: (id: number) => mockDismissToast(id),
+}));
 jest.mock('@/lib/when-active', () => ({
   ...jest.requireActual('@/lib/when-active'),
   whenActive: (fn: () => void) => {
@@ -151,13 +163,22 @@ jest.mock('@/lib/when-active', () => ({
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppState } from 'react-native';
 
+import { setConnectionAliases } from '@/lib/connection-id';
 import { useSettings } from '@/stores/settings';
 
 import { queryClient } from '@/api/provider';
 
 import { resetOutboxForTests } from './listening-outbox';
-import { OFFER_REPEAT_MS, offerOf, placeToMoveTo, startPlaceReconcile } from './place-reconcile';
 import {
+  OFFER_REPEAT_MS,
+  offerOf,
+  placeToMoveTo,
+  reconcileLoadedPlace,
+  startPlaceReconcile,
+} from './place-reconcile';
+import {
+  cutListeningSpanNow,
+  localMoveCount,
   LONG_PAUSE_MS,
   PICK_UP_WAIT_MS,
   selectBookPosition,
@@ -222,15 +243,31 @@ async function settle(turns = 12) {
 
 const saved = () => mockSaveProgress.mock.calls.map((c) => (c[1] as { position: number }).position);
 const seeks = () => (mockSvc.seekTo as jest.Mock).mock.calls.map((c) => c[0] as number);
+/** Every event sent to `POST /me/listening/sync`, in order. */
+const sentEvents = () =>
+  mockClient.syncListening.mock.calls.flatMap(
+    (c) =>
+      (
+        c[0] as {
+          events: {
+            start?: string;
+            from_pos?: number;
+            to_pos?: number;
+            base_version?: number;
+          }[];
+        }
+      ).events,
+  );
 
 let foreground: ((s: AppStateStatus) => void) | null = null;
 let stop: () => void = () => {};
 
 /** Book loaded here, resumed at 100 s, played to 105 s and paused: the save of that
  * pause is this device's last (`mockMirror`). */
-async function loadedAndPaused() {
+async function loadedAndPaused(unchecked = false) {
   mockLoadInitialProgress.mockResolvedValueOnce({
     kind: 'progress',
+    ...(unchecked ? { unchecked: true } : {}),
     progress: record({
       position: 100,
       device_id: 'this-device',
@@ -251,6 +288,8 @@ beforeEach(() => {
   useSettings.setState({ autoDownloadNext: 'never' });
   usePlayer.setState({ nowPlaying: null, snapshot: snap('idle', 0), rate: 1 });
   mockMirror = null;
+  mockSkew = 0;
+  mockEngineBook = null;
   mockReachable = true;
   // The other device played on to 400 s after this one paused.
   mockServer = async () => record();
@@ -279,6 +318,17 @@ async function backInFront() {
   await settle();
 }
 
+/** The server's flags as a listening_sync server's, with `capabilities` on top. */
+const serverCaps = (capabilities: Record<string, boolean>) =>
+  (queryClient.getQueryData as jest.Mock).mockImplementation((key: readonly unknown[]) =>
+    key[0] === 'server' ? { capabilities: { listening_sync: true, ...capabilities } } : undefined,
+  );
+/** The server's flags back to none (the PUT path, as the mock starts). */
+const noServerCaps = () =>
+  (queryClient.getQueryData as jest.Mock).mockImplementation((k: readonly unknown[]) =>
+    k?.[0] === 'server' ? { capabilities: {} } : undefined,
+  );
+
 describe('placeToMoveTo', () => {
   const base = {
     server: record(),
@@ -306,6 +356,66 @@ describe('placeToMoveTo', () => {
     expect(placeToMoveTo({ ...base, server: record({ finished: true }) })).toBeNull();
     expect(placeToMoveTo({ ...base, server: null })).toBeNull();
     expect(placeToMoveTo({ ...base, server: record({ device_id: '' }) })).toBeNull();
+  });
+
+  it('corrects both sides when the mirror holds a server row on a late lookup', () => {
+    const mirror = { ...mirrorAt('2026-10-08T09:59:55Z'), server_clock: true as const };
+    expect(
+      placeToMoveTo({
+        ...base,
+        server: record({ device_id: '' }),
+        mirror,
+        late: true,
+        skewMs: 20_000,
+      }),
+    ).toBe(400);
+  });
+
+  it.each([
+    [20_000, '2026-10-08T09:59:45Z', []],
+    [-20_000, '2026-10-08T10:00:15Z', [400]],
+  ] as const)(
+    'reconciles the loaded book with a server skew of %i ms',
+    async (skew, captured, expected) => {
+      await loadedAndPaused();
+      mockMirror = mirrorAt(captured);
+      mockSkew = skew;
+      await reconcileLoadedPlace('foreground');
+      expect(seeks()).toEqual(expected);
+    },
+  );
+
+  // FE-ANDROID-3: a record with no device id (a progress edit, an import, a PUT that named
+  // none) is no listening device's, but a late place stands in for the start's own resume
+  // lookup, which takes the newest record whoever wrote it.
+  it('counts a record with no device id for a late place only', () => {
+    const noDevice = record({ device_id: '' });
+    expect(placeToMoveTo({ ...base, server: noDevice, late: true })).toBe(400);
+    expect(placeToMoveTo({ ...base, server: noDevice, late: false })).toBeNull();
+    // Still never with this device's id unknown, nor over a newer save of its own.
+    expect(placeToMoveTo({ ...base, server: noDevice, late: true, deviceId: '' })).toBeNull();
+    expect(
+      placeToMoveTo({
+        ...base,
+        server: noDevice,
+        late: true,
+        mirror: mirrorAt('2026-10-08T10:00:01Z'),
+      }),
+    ).toBeNull();
+    // Nor over a newer record the start read (another device's, or none's): the start's own
+    // lookup took that one, the newest.
+    for (const device_id of ['other-device', '']) {
+      const read = { ...mirrorAt('2026-10-08T10:00:01Z', 105), device_id };
+      expect(placeToMoveTo({ ...base, server: noDevice, late: true, mirror: read })).toBeNull();
+    }
+    expect(
+      placeToMoveTo({
+        ...base,
+        server: noDevice,
+        late: true,
+        mirror: { ...mirrorAt('2026-10-08T09:00:00Z', 105), device_id: 'other-device' },
+      }),
+    ).toBe(400);
   });
 });
 
@@ -614,6 +724,8 @@ describe('a loaded book another device has moved on', () => {
     mockServer = async () => record({ position: 700 });
     jest.clearAllMocks();
     await backInFront();
+    // The move's acknowledgement waits its turn in the outbox first (`answerAfterSpan`).
+    await settle();
     expect(mockSvc.skipToTrack).toHaveBeenCalledWith(1, 200);
     const now = usePlayer.getState();
     expect(now.snapshot.state).toBe('paused');
@@ -622,6 +734,20 @@ describe('a loaded book another device has moved on', () => {
     jest.advanceTimersByTime(60_000);
     await settle();
     expect(saved()).toEqual([]);
+  });
+
+  // Told the connection's id now: a book loaded before another tab's identity migration
+  // renamed it names the old id, and is the book of that connection all the same.
+  it("on the book's server coming back under its new id, moves a paused book there", async () => {
+    await loadedAndPaused();
+    setConnectionAliases({ c1: 'c1.7' });
+    try {
+      mockReconnect?.('c1.7');
+      await settle();
+      expect(seeks()).toEqual([400]);
+    } finally {
+      setConnectionAliases({});
+    }
   });
 
   it("on the book's server coming back, moves a paused book there", async () => {
@@ -748,7 +874,7 @@ describe('a downloaded book whose server answered only after it started', () => 
     mockMirror = mirrorAt('2026-10-08T12:00:00Z', 110);
     jest.clearAllMocks();
     // The mirror as the start read it: this device's save from before the other device's.
-    return () => answer({ server: record(), mirror: mirrorAt('2026-10-08T09:00:00Z', 100) });
+    return (server = record()) => answer({ server, mirror: mirrorAt('2026-10-08T09:00:00Z', 100) });
   }
 
   it("moves to another device's newer place when the answer comes, and says so with Undo", async () => {
@@ -786,6 +912,83 @@ describe('a downloaded book whose server answered only after it started', () => 
     expect(mockToast).not.toHaveBeenCalled();
   });
 
+  // FE-ANDROID-3 (a device run): the server's newer row had no device id (a PUT that named
+  // none), and the late answer neither moved the book nor offered it.
+  it('moves to a newer place with no device id, as the start would have resumed it', async () => {
+    const answer = await startedWithoutItsServer();
+    answer(record({ device_id: '' }));
+    await settle();
+    expect(seeks()).toEqual([400]);
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Picked up your place from another device' }),
+    );
+  });
+
+  // An older row with no device id is no place another device left (the listener's own Mark
+  // as not finished, an old import): the start's own lookup never offers one, nor does a late
+  // answer, whatever the row carries (a version not acknowledged, an `other_place` of no
+  // device's).
+  it('neither moves to nor offers an older place with no device id on a listening_sync server', async () => {
+    serverCaps({});
+    try {
+      const answer = await startedWithoutItsServer();
+      answer(
+        record({
+          device_id: '',
+          version: 4,
+          updated_at: '2026-10-08T08:00:00Z',
+          other_place: {
+            position: 900,
+            device_id: '',
+            device_name: '',
+            updated_at: '2026-10-08T07:00:00Z',
+          },
+        }),
+      );
+      await settle();
+      expect(seeks()).toEqual([]);
+      expect(mockToast).not.toHaveBeenCalled();
+    } finally {
+      noServerCaps();
+    }
+  });
+
+  it('still offers an older place of another device on a listening_sync server', async () => {
+    serverCaps({});
+    try {
+      const answer = await startedWithoutItsServer();
+      answer(record({ version: 4, updated_at: '2026-10-08T08:00:00Z' }));
+      await settle();
+      expect(seeks()).toEqual([]);
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining('Jump there?') }),
+      );
+    } finally {
+      noServerCaps();
+    }
+  });
+
+  // The car started another book in the engine meanwhile, not adopted (yet): the store's
+  // book is still this one, and a move (or an offer's Jump) would seek the car's book.
+  it('neither moves nor offers while the engine plays another book than this one', async () => {
+    serverCaps({});
+    try {
+      const answer = await startedWithoutItsServer();
+      mockEngineBook = { connectionId: 'c1', libraryId: 2, path: 'Car/Book' };
+      pushSnapshot(snap('playing', 5));
+      answer();
+      await settle();
+      expect(seeks()).toEqual([]);
+      expect(mockToast).not.toHaveBeenCalled();
+      // Nor a check's answer (the app back in front while that book plays on).
+      await backInFront();
+      expect(seeks()).toEqual([]);
+      expect(mockToast).not.toHaveBeenCalled();
+    } finally {
+      noServerCaps();
+    }
+  });
+
   it('a book that played to its end meanwhile stays there', async () => {
     const answer = await startedWithoutItsServer();
     pushSnapshot(snap('ended', 1000));
@@ -794,6 +997,103 @@ describe('a downloaded book whose server answered only after it started', () => 
     await settle();
     expect(seeks()).toEqual([]);
     expect(mockToast).not.toHaveBeenCalled();
+  });
+
+  // The review: a late answer and a check's that came in the same tick each moved from the
+  // place before the other's move: two moves, and two "Picked up" toasts.
+  it("a check's answer in the same tick is one move, to the newest place", async () => {
+    const answerLate = await startedWithoutItsServer();
+    let answerCheck: (row: Progress | null) => void = () => {};
+    mockServer = () => new Promise((resolve) => (answerCheck = resolve));
+    const check = reconcileLoadedPlace('picked-up');
+    await settle();
+    answerLate();
+    answerCheck(record({ position: 600, version: 4, updated_at: '2026-10-08T12:30:00Z' }));
+    await check;
+    await settle(24);
+    expect(seeks()).toEqual([600]);
+    expect(mockToast).toHaveBeenCalledTimes(1);
+  });
+
+  // The review: an older check's answer that the late one replaced in the same tick read
+  // as no move, so the check let its held saves go with the place before the late one's move,
+  // dated now: this device's old place over the other device's on the server.
+  it("a check's older answer in the same tick waits for the newer one's move", async () => {
+    const answerLate = await startedWithoutItsServer();
+    let answerCheck: (row: Progress | null) => void = () => {};
+    mockServer = () => new Promise((resolve) => (answerCheck = resolve));
+    const check = reconcileLoadedPlace('picked-up');
+    await settle();
+    mockSaveProgress.mockClear();
+    answerLate();
+    answerCheck(record({ position: 300, version: 2, updated_at: '2026-10-08T09:30:00Z' }));
+    await check;
+    await settle(24);
+    expect(seeks()).toEqual([400]);
+    expect(saved()).not.toContain(100);
+    expect(mockToast).toHaveBeenCalledTimes(1);
+  });
+
+  // The review: the same row from both in one tick was decided as whichever came second
+  // weighed it. As the check's (this device's record now, which holds the session's own
+  // saves of the place it started from, newer than the row), the book stayed where it was.
+  it.each([
+    ['the late answer first', true],
+    ["the check's answer first", false],
+  ])('the same row from both in one tick moves once, %s', async (_name, lateFirst) => {
+    const answerLate = await startedWithoutItsServer();
+    let answerCheck: (row: Progress | null) => void = () => {};
+    mockServer = () => new Promise((resolve) => (answerCheck = resolve));
+    const check = reconcileLoadedPlace('picked-up');
+    await settle();
+    if (lateFirst) answerLate();
+    answerCheck(record());
+    if (!lateFirst) answerLate();
+    await check;
+    await settle(24);
+    expect(seeks()).toEqual([400]);
+    expect(mockToast).toHaveBeenCalledTimes(1);
+  });
+
+  // The review: a start whose server answered late kept guarding its saves (fe#198), each
+  // read against the server's row first, though the answer had checked its place.
+  describe('the replay guard', () => {
+    const lastGuard = () =>
+      (mockSaveProgress.mock.calls.at(-1)?.[1] as { guard?: boolean } | undefined)?.guard;
+
+    async function savedAfter(row: Progress, meanwhile?: () => Promise<void>) {
+      let answer: (late: LatePlace | null) => void = () => {};
+      mockLoadInitialProgress.mockResolvedValueOnce({
+        kind: 'progress',
+        progress: record({ position: 100, version: 0, device_id: 'this-device' }),
+        unchecked: true,
+        late: new Promise<LatePlace | null>((resolve) => (answer = resolve)),
+      });
+      await usePlayer.getState().playBook('c1', 2, BOOK, undefined);
+      pushSnapshot(snap('playing', 100));
+      await settle();
+      jest.clearAllMocks();
+      await meanwhile?.();
+      answer({ server: row, mirror: mirrorAt('2026-10-08T09:00:00Z', 100) });
+      await settle(24);
+      mockSaveProgress.mockClear();
+      pushSnapshot(snap('playing', 130));
+      jest.advanceTimersByTime(15_000);
+      await settle();
+    }
+
+    it('goes once the late answer holds nothing further on', async () => {
+      await savedAfter(record({ position: 90, device_id: 'this-device' }));
+      expect(mockSaveProgress).toHaveBeenCalled();
+      expect(lastGuard()).toBeFalsy();
+    });
+
+    it("stays when the answer holds another device's place the book stayed short of", async () => {
+      // The listener's own seek meanwhile wins: the book stays short of the other device's.
+      await savedAfter(record({ position: 900 }), () => usePlayer.getState().seekBook(120));
+      expect(seeks()).toEqual([120]);
+      expect(lastGuard()).toBe(true);
+    });
   });
 
   it('stays when the server holds nothing newer of another device', async () => {
@@ -865,19 +1165,23 @@ describe('offerOf', () => {
     ).toBe(900);
     expect(offerOf(null, 'this-device', 3, 105)).toBeNull();
   });
+
+  it('never offers a place with no device id, the kept row or its other place', () => {
+    const noDevice = record({ device_id: '', version: 4 });
+    expect(offerOf(noDevice, 'this-device', 3, 105)).toBeNull();
+    const other = {
+      position: 900,
+      device_id: '',
+      device_name: '',
+      updated_at: noDevice.updated_at,
+    };
+    expect(offerOf({ ...noDevice, other_place: other }, 'this-device', 3, 105)).toBeNull();
+  });
 });
 
 describe('on a server with listening_sync', () => {
-  const serverCaps = (capabilities: Record<string, boolean>) =>
-    (queryClient.getQueryData as jest.Mock).mockImplementation((key: readonly unknown[]) =>
-      key[0] === 'server' ? { capabilities: { listening_sync: true, ...capabilities } } : undefined,
-    );
   beforeEach(() => serverCaps({}));
-  afterEach(() =>
-    (queryClient.getQueryData as jest.Mock).mockImplementation((k: readonly unknown[]) =>
-      k?.[0] === 'server' ? { capabilities: {} } : undefined,
-    ),
-  );
+  afterEach(noServerCaps);
 
   type Toast = {
     title: string;
@@ -919,6 +1223,96 @@ describe('on a server with listening_sync', () => {
       expect.anything(),
     );
     expect(seeks()).toEqual([640]);
+  });
+
+  // fe#285: the span heard before a Jump goes on the version this device knew while it heard
+  // it, not the row the Jump answered: on that one the place left behind would replace the
+  // other device's newer place, and an app killed before the jump's own span is stored sends
+  // it alone. The jump's span goes on the row's.
+  it("a Jump made while playing sends the span it ends on the version before the row's", async () => {
+    await loadedAndPaused();
+    mockMirror = { ...mockMirror!, ack_version: 5 };
+    // The answer acknowledges the row in the mirror, as `answerOffer` does.
+    mockAckVersion.mockImplementationOnce(async (...a: unknown[]) => {
+      mockMirror = { ...mockMirror!, ack_version: a[3] as number };
+    });
+    mockServer = async () =>
+      record({
+        device_id: 'this-device',
+        position: 105,
+        version: 7,
+        other_place: {
+          position: 640,
+          // A key and device of its own: an offer is shown once a launch.
+          device_id: 'jump-watch',
+          device_name: "Chris's Watch",
+          updated_at: '2026-10-08T11:05:00Z',
+        },
+      });
+    await backInFront();
+    const offer = lastToast();
+    pushSnapshot(snap('playing', 105));
+    await settle();
+    jest.setSystemTime(Date.now() + 3000);
+    pushSnapshot(snap('playing', 108));
+    offer.action.onPress();
+    for (let i = 0; i < 10; i++) await settle();
+    expect(seeks()).toEqual([640]);
+    jest.setSystemTime(Date.now() + 3000);
+    pushSnapshot(snap('paused', 643));
+    for (let i = 0; i < 10; i++) await settle();
+    const sent = sentEvents();
+    // An earlier test's events may still wait in the outbox: these are this test's.
+    expect(sent.find((e) => e.to_pos === 108)).toMatchObject({
+      start: 'resume',
+      from_pos: 105,
+      base_version: 5,
+    });
+    expect(sent.find((e) => e.to_pos === 643)).toMatchObject({
+      start: 'jump',
+      from_pos: 640,
+      base_version: 7,
+    });
+  });
+
+  // What plays on while the answer waits its turn (the cut's own span) never closes on the
+  // row's version at the place left behind.
+  it('a Jump sends nothing heard while its answer waited on the row it answered', async () => {
+    await loadedAndPaused();
+    mockMirror = { ...mockMirror!, ack_version: 5 };
+    mockAckVersion.mockImplementationOnce(async (...a: unknown[]) => {
+      mockMirror = { ...mockMirror!, ack_version: a[3] as number };
+    });
+    mockServer = async () =>
+      record({
+        device_id: 'this-device',
+        position: 105,
+        version: 7,
+        other_place: {
+          position: 640,
+          device_id: 'wait-watch',
+          device_name: "Chris's Watch",
+          updated_at: '2026-10-08T11:06:00Z',
+        },
+      });
+    await backInFront();
+    const offer = lastToast();
+    pushSnapshot(snap('playing', 105));
+    await settle();
+    jest.setSystemTime(Date.now() + 3000);
+    pushSnapshot(snap('playing', 108));
+    offer.action.onPress();
+    // Still playing at the old place while the answer waits its turn.
+    jest.setSystemTime(Date.now() + 2000);
+    pushSnapshot(snap('playing', 110));
+    for (let i = 0; i < 10; i++) await settle();
+    expect(seeks()).toEqual([640]);
+    jest.setSystemTime(Date.now() + 3000);
+    pushSnapshot(snap('paused', 643));
+    for (let i = 0; i < 10; i++) await settle();
+    const sent = sentEvents();
+    expect(sent.filter((e) => e.base_version === 7 && (e.to_pos ?? 0) < 640)).toEqual([]);
+    expect(sent.find((e) => e.to_pos === 643)).toMatchObject({ start: 'jump', base_version: 7 });
   });
 
   it('Stay acknowledges and stays; the same offer is not shown again', async () => {
@@ -1006,20 +1400,26 @@ describe('on a server with listening_sync', () => {
     // Every batch held: the paused play's span may go in one of its own first.
     const applied = mockClient.syncListening.getMockImplementation();
     afterEach(() => mockClient.syncListening.mockImplementation(applied));
-    const heldAnswer = (device: string) =>
-      mockClient.syncListening.mockImplementation(async (body: { events: { id: string }[] }) => ({
-        server_time: '',
-        results: body.events.map((e) => ({ id: e.id, status: 'diverged', kept: 'stored' })),
-        progress: [
-          record({
-            device_id: device,
-            device_name: 'Phone B',
-            position: 720,
-            version: 9,
-            updated_at: '2026-10-08T11:59:50Z',
-          }),
-        ],
-      }));
+    const heldAnswer = (device: string, unseen = false) =>
+      mockClient.syncListening.mockImplementation(
+        async (body: { events: { id: string; start?: string }[] }) => ({
+          server_time: '',
+          results: body.events.map((e) =>
+            unseen && (e.start === 'resume' || e.start === 'continue')
+              ? { id: e.id, status: 'not_applied', reason: 'resume_behind' }
+              : { id: e.id, status: 'diverged', kept: 'stored' },
+          ),
+          progress: [
+            record({
+              device_id: device,
+              device_name: 'Phone B',
+              position: 720,
+              version: 9,
+              updated_at: '2026-10-08T11:59:50Z',
+            }),
+          ],
+        }),
+      );
     const stayOnOffer = async (device: string) => {
       await loadedAndPaused();
       mockServer = async () =>
@@ -1041,11 +1441,52 @@ describe('on a server with listening_sync', () => {
       heldAnswer(device);
       lastToast().onClose();
       for (let i = 0; i < 10; i++) await settle();
-      const sent = mockClient.syncListening.mock.calls.flatMap(
-        (c) => (c[0] as { events: { start?: string }[] }).events,
-      );
-      return sent.map((e) => e.start);
+      return sentEvents().map((e) => e.start);
     };
+
+    it('offers the same held row after a new play or move, with no repeat on ordinary save ticks', async () => {
+      await loadedAndPaused();
+      const device = 'held-listen';
+      heldAnswer(device, true);
+      const cut = async (position: number) => {
+        jest.setSystemTime(Date.now() + 3000);
+        pushSnapshot(snap('playing', position));
+        cutListeningSpanNow();
+        for (let i = 0; i < 12; i++) await settle();
+      };
+      // The server holds the base-0 jump as diverged, then its resume and continue
+      // spans as resume_behind. Its kept row keeps the very same key throughout.
+      await usePlayer.getState().seekBook(150);
+      for (let i = 0; i < 12; i++) await settle();
+      expect(mockToast).toHaveBeenCalledTimes(1);
+      const key = device + '|2026-10-08T11:59:50Z';
+      mockIgnoreOffer.mockImplementationOnce(async () => {
+        mockMirror = { ...mockMirror!, ignored: [key] };
+      });
+      lastToast().onTimeout();
+      jest.setSystemTime(Date.now() + 1000);
+      pushSnapshot(snap('playing', 150));
+      await cut(153);
+      expect(mockToast).toHaveBeenCalledTimes(2);
+      await cut(156);
+      expect(mockToast).toHaveBeenCalledTimes(2);
+      mockToast.mockReturnValueOnce(73);
+      await usePlayer.getState().seekBook(200);
+      await cut(203);
+      expect(mockToast).toHaveBeenCalledTimes(3);
+      pushSnapshot(snap('paused', 203));
+      jest.setSystemTime(Date.now() + 1000);
+      pushSnapshot(snap('playing', 203));
+      await cut(206);
+      expect(mockToast).toHaveBeenCalledTimes(4);
+      expect(mockDismissToast).toHaveBeenCalledWith(73);
+
+      // An explicit answer, including one made on the book page, still stands.
+      mockMirror = { ...mockMirror!, answered: [key] };
+      await usePlayer.getState().seekBook(300);
+      await cut(303);
+      expect(mockToast).toHaveBeenCalledTimes(4);
+    });
 
     it('offers the place the other Stay kept at once', async () => {
       stayServer(true);
@@ -1065,9 +1506,64 @@ describe('on a server with listening_sync', () => {
   it("another device's newer row still moves the book with Undo (placeToMoveTo unchanged)", async () => {
     await loadedAndPaused();
     await backInFront();
+    for (let i = 0; i < 10; i++) await settle();
     expect(seeks()).toEqual([400]);
     // The row it moved to is acknowledged.
     expect(mockAckVersion).toHaveBeenCalledWith('c1', 2, 'A/Book.m4b', 3, expect.anything());
+  });
+
+  // fe#285: the move acknowledges the row as a Jump does, once the span heard before it is
+  // in (a pause just before, its close still on its way): that span goes on the version it
+  // was heard on, the move's own on the row's.
+  it("a move sends the span heard before it on the version before the row's", async () => {
+    await loadedAndPaused();
+    mockMirror = { ...mockMirror!, ack_version: 2 };
+    mockAckVersion.mockImplementationOnce(async (...a: unknown[]) => {
+      mockMirror = { ...mockMirror!, ack_version: a[3] as number };
+    });
+    pushSnapshot(snap('playing', 105));
+    await settle();
+    jest.setSystemTime(Date.now() + 3000);
+    pushSnapshot(snap('paused', 108));
+    await backInFront();
+    for (let i = 0; i < 10; i++) await settle();
+    expect(seeks()).toEqual([400]);
+    pushSnapshot(snap('playing', 400));
+    await settle();
+    jest.setSystemTime(Date.now() + 3000);
+    pushSnapshot(snap('paused', 403));
+    for (let i = 0; i < 10; i++) await settle();
+    const sent = sentEvents();
+    expect(sent.find((e) => e.to_pos === 108)).toMatchObject({ from_pos: 105, base_version: 2 });
+    expect(sent.find((e) => e.to_pos === 403)).toMatchObject({ from_pos: 400, base_version: 3 });
+  });
+
+  // fe#285: a seek of the listener's own while the move's answer waits its turn wins, and the
+  // row it did not move to is not acknowledged (its next spans would go on the other
+  // device's version from a place that device never saw).
+  it("a seek while the move's answer waits its turn acknowledges nothing", async () => {
+    await loadedAndPaused();
+    pushSnapshot(snap('playing', 105));
+    await settle();
+    // The pause's close holds the outbox's turn until the test lets its write land.
+    let release: () => void = () => {};
+    const write = AsyncStorage.setItem;
+    jest
+      .spyOn(AsyncStorage, 'setItem')
+      .mockImplementationOnce((k: string, v: string) =>
+        new Promise<void>((r) => (release = r)).then(() => write(k, v)),
+      );
+    jest.setSystemTime(Date.now() + 3000);
+    pushSnapshot(snap('paused', 108));
+    await backInFront();
+    for (let i = 0; i < 4; i++) await settle();
+    expect(seeks()).toEqual([]);
+    void usePlayer.getState().seekBook(250);
+    await settle();
+    release();
+    for (let i = 0; i < 10; i++) await settle();
+    expect(seeks()).toEqual([250]);
+    expect(mockAckVersion).not.toHaveBeenCalledWith('c1', 2, 'A/Book.m4b', 3, expect.anything());
   });
 });
 
@@ -1101,7 +1597,9 @@ describe('a save the replay guard held back (the PUT path)', () => {
     await settle();
     const offer = lastToast();
     expect(offer.title).toBe('On Phone you were at 10:40. Jump there?');
+    const moves = localMoveCount();
     offer.onClose();
+    expect(localMoveCount()).toBeGreaterThan(moves);
     await settle();
     expect(mockMarkAnswered).toHaveBeenCalledWith(
       'c1',
@@ -1114,13 +1612,19 @@ describe('a save the replay guard held back (the PUT path)', () => {
     expect(seeks()).toEqual([]);
   });
 
-  it('Jump moves there', async () => {
-    await loadedAndPaused();
+  it('Jump lifts the session guard for saves at the chosen place', async () => {
+    await loadedAndPaused(true);
     mockHeld?.(heldSave(), further('held-2'), mockMirror);
     await settle();
     lastToast().action.onPress();
     await settle();
     expect(seeks()).toEqual([640]);
+    pushSnapshot(snap('playing', 640));
+    pushSnapshot(snap('paused', 643));
+    await settle();
+    const capture = mockSaveProgress.mock.calls.at(-1)?.[1];
+    expect(capture).toMatchObject({ position: 643 });
+    expect(capture).not.toHaveProperty('guard');
   });
 
   it('a toast nobody answers answers nothing: the place stays held', async () => {
@@ -1138,5 +1642,28 @@ describe('a save the replay guard held back (the PUT path)', () => {
     mockHeld?.(heldSave({ path: 'Another/Book.m4b' }), further('held-4'), mockMirror);
     await settle();
     expect(mockToast).not.toHaveBeenCalled();
+  });
+
+  it('offers a timed-out legacy place again on a new play or move, once per choice', async () => {
+    await loadedAndPaused(true);
+    const held = () => mockHeld?.(heldSave(), further('held-again'), mockMirror);
+    held();
+    await settle();
+    lastToast().onTimeout();
+    held();
+    expect(mockToast).toHaveBeenCalledTimes(1);
+
+    jest.setSystemTime(Date.now() + 1000);
+    await usePlayer.getState().toggle();
+    held();
+    await settle();
+    expect(mockToast).toHaveBeenCalledTimes(2);
+    lastToast().onTimeout();
+    await usePlayer.getState().seekBook(150);
+    held();
+    held();
+    await settle();
+    expect(mockToast).toHaveBeenCalledTimes(3);
+    expect(mockMarkAnswered).not.toHaveBeenCalled();
   });
 });

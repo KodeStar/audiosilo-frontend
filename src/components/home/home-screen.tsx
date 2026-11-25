@@ -31,6 +31,7 @@ import { Text } from '@/components/ui/text';
 import { contentKey, contentKeyOf } from '@/lib/content-key';
 import { useDeviceOnline } from '@/lib/device-online';
 import type { MergedBook } from '@/lib/dedup';
+import { useLocale } from '@/i18n/locale';
 import { formatRelative } from '@/lib/format';
 import { useLayout } from '@/lib/layout';
 import { offlineState, useUnreadAll } from '@/lib/offline-state';
@@ -40,7 +41,6 @@ import type { PlayerModule } from '@/modules/registry';
 import { flushQueue } from '@/playback/progress-sync';
 import { flushReadingQueue } from '@/reader/reading-progress';
 import { usePlayer } from '@/playback/store';
-import { useWithLocalPlaces } from '@/playback/use-local-places';
 import { useActiveProfile, useProfileConnections } from '@/stores/profiles';
 import { useSession } from '@/stores/session';
 
@@ -99,7 +99,7 @@ export function HomeScreen({ modules }: { modules?: readonly PlayerModule[] } = 
   const defaultCid = useSession((s) => s.defaultConnectionId);
   const user = useSession((s) => s.user);
   const {
-    progress: listed,
+    progress,
     isLoading,
     offline: progressOffline,
     error,
@@ -108,9 +108,6 @@ export function HomeScreen({ modules }: { modules?: readonly PlayerModule[] } = 
     failed: progressFailed,
     retry: retryProgress,
   } = useAllProgressAll();
-  // Each book where Resume plays it, as the player has it (fe#211): this device's own newer
-  // place over the server's older row (an offline run the list has not heard of yet).
-  const progress = useWithLocalPlaces(listed);
   const deviceOnline = useDeviceOnline();
   const recent = useRecentAll();
   const { favourites } = useFavouritesAll();
@@ -280,16 +277,20 @@ export function HomeScreen({ modules }: { modules?: readonly PlayerModule[] } = 
           />
           {/* Back on the Now card's book after 12+ days: where they left it. */}
           {nowAt ? <PreviouslyOnCard at={nowAt} saved={nowSaved} /> : null}
-          {beside ? (
-            <View testID="home-hero-beside" className="flex-row items-stretch gap-5">
-              <View className="min-w-0 flex-1">{hero}</View>
-              <ThisWeekCard className="w-[300px]" />
+          {/* A desktop too narrow for both stacks This week under the Now card (the
+              column's own gap). One tree either way: the first measure often narrows it,
+              and a remount would cancel This week's reads in flight and ask them again. */}
+          {desktop ? (
+            <View
+              testID={beside ? 'home-hero-beside' : undefined}
+              className={beside ? 'flex-row items-stretch gap-5' : 'gap-[22px]'}
+            >
+              <View className={beside ? 'min-w-0 flex-1' : undefined}>{hero}</View>
+              <ThisWeekCard className={beside ? 'w-[300px]' : undefined} />
             </View>
           ) : (
             hero
           )}
-          {/* A desktop too narrow for both stacks This week under the Now card. */}
-          {desktop && !beside ? <ThisWeekCard /> : null}
         </View>
 
         {continuing.length > 0 || (isLoading && progress.length === 0) ? (
@@ -420,6 +421,7 @@ export function HomeScreen({ modules }: { modules?: readonly PlayerModule[] } = 
                   title={bookTitle(f.title, f.path)}
                   author={f.author}
                   caption={f.author}
+                  coverVersion={f.cover_version}
                   server={serverLabel(f.connectionId)}
                   width={width}
                 />
@@ -465,9 +467,10 @@ function AddedTile({
   server?: string;
   width: number;
 }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
+  const locale = useLocale();
   const now = useMinuteClock();
-  const added = formatRelative(b.added_at, i18n.language || 'en', now);
+  const added = formatRelative(b.added_at, locale, now);
   return (
     <CoverTile
       connectionId={b.connectionId}

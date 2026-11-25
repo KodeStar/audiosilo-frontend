@@ -6,6 +6,10 @@
 // whose rules are SyncScheduleTest's.
 package app.audiosilo.wear.core
 
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -228,12 +232,50 @@ class ResumeTest {
   }
 
   @Test
-  fun theWatchsOwnPlaceStandsOverItsOwnRow() {
+  fun aNewerMoveHereKeepsItsFileOverTheWatchsOwnRow() {
     val local = LocalPlace(300.0, "a.mp3", 300.0, at)
     assertEquals(
       plan(300.0, "a.mp3", 300.0),
-      Resume.plan(local, row(device = "watch"), "watch", 2, 1800.0),
+      Resume.plan(local, row(device = "watch", updatedAt = "2026-10-25T07:59:58Z"), "watch", 2, 1800.0),
     )
+  }
+
+  @Test
+  fun relaunchAfterFailedWritesResumesAtTheNewerCutThisWatchSent() {
+    val local = LocalPlace(571.945, "a.mp3", 571.945, at)
+    val sent = row(position = 640.73, device = "watch", version = 29)
+    for (ack in listOf(25, 29)) {
+      assertEquals(plan(640.73, tookRow = true), Resume.plan(local, sent, "watch", ack, 1800.0))
+    }
+  }
+
+  @Test
+  fun ownRowMustHaveADifferentPlaceAndBeAtLeastTheAcknowledgedVersion() {
+    val local = LocalPlace(300.0, "a.mp3", 20.0, at)
+    for (sent in listOf(row(position = 300.0, device = "watch", version = 29), row(device = "watch", version = 28))) {
+      assertEquals(plan(300.0, "a.mp3", 20.0), Resume.plan(local, sent, "watch", 29, 1800.0))
+    }
+  }
+
+  // A finished row of this watch's is finishWins' alone: a newer row time is not a finish newer
+  // than the place here.
+  @Test
+  fun theWatchsOwnFinishedRowIsNotTakenAsANewerPlace() {
+    val local = LocalPlace(300.0, "a.mp3", 20.0, at)
+    val r = row(position = 1800.0, finished = true, version = 29, device = "watch", finishedAt = "2026-10-25T07:00:00Z")
+    assertEquals(
+      plan(300.0, "a.mp3", 20.0, ListeningStart.JUMP, unfinish = true),
+      Resume.plan(local, r, "watch", 29, 1800.0),
+    )
+  }
+
+  @Test
+  fun aServerClockAheadOfTheWatchDoesNotUndoALaterRewind() {
+    val local = LocalPlace(300.0, at = at)
+    val sent = row(position = 640.73, device = "watch", version = 29, updatedAt = "2026-10-25T08:00:10Z")
+    for (skew in listOf(10_000.0, 15_000.0)) {
+      assertEquals(plan(300.0), Resume.plan(local, sent, "watch", 29, 1800.0, clockSkewMs = skew))
+    }
   }
 
   @Test
@@ -279,6 +321,38 @@ class ResumeTest {
       plan(0.0, start = ListeningStart.RESTART, unfinish = true, tookRow = true),
       Resume.plan(local, r, "watch", 5, 1800.0),
     )
+  }
+
+  // The phone's "compares a previously acknowledged finish with the local restart on the same
+  // clock": a finish stamped 10 s after the place here by a server 15 s ahead came before it.
+  @Test
+  fun aFinishIsComparedWithThePlaceHereOnTheWatchsClock() {
+    val local = LocalPlace(300.0, at = at)
+    val r =
+      row(
+        position = 1800.0,
+        finished = true,
+        version = 5,
+        device = "watch",
+        updatedAt = "2026-10-25T08:00:10.000Z",
+        finishedAt = "2026-10-25T08:00:10Z",
+      )
+    assertEquals(
+      plan(300.0, start = ListeningStart.JUMP, unfinish = true),
+      Resume.plan(local, r, "watch", 5, 1800.0, clockSkewMs = 15_000.0),
+    )
+    assertEquals(
+      plan(0.0, start = ListeningStart.RESTART, unfinish = true, tookRow = true),
+      Resume.plan(local, r, "watch", 5, 1800.0),
+    )
+  }
+
+  @Test
+  fun anotherDevicesRowIsComparedWithThePlaceHereOnTheWatchsClock() {
+    val local = LocalPlace(300.0, at = at)
+    val r = row(version = 6, updatedAt = "2026-10-25T08:00:10.000Z")
+    assertEquals(plan(300.0), Resume.plan(local, r, "watch", 5, 1800.0, clockSkewMs = 15_000.0))
+    assertEquals(plan(900.0, tookRow = true), Resume.plan(local, r, "watch", 5, 1800.0))
   }
 
   @Test
@@ -430,6 +504,27 @@ class SleepTimerTest {
 
 class AccountRulesTest {
   @Test
+  fun oneSignOutTapSendsTheSpanClosedByStopAndLeavesWhenItIsSent() = runTest {
+    val waiting = MutableStateFlow(1)
+    AccountRules.awaitSignOut(waiting, discard = false) { waiting.value = 0 }
+    assertEquals(0, waiting.value)
+  }
+
+  @Test
+  fun aFinalSpanThatCouldNotBeSentKeepsTheNotSyncedCountForConfirmation() = runTest {
+    val waiting = MutableStateFlow(1)
+    val signOut = launch(start = CoroutineStart.UNDISPATCHED) {
+      AccountRules.awaitSignOut(waiting, discard = false) { /* offline */ }
+    }
+    assertFalse(signOut.isCompleted)
+    assertEquals(1, waiting.value)
+    waiting.value = 0
+    signOut.join()
+    assertFalse(signOut.isCancelled)
+    AccountRules.awaitSignOut(MutableStateFlow(1), discard = true) { error("already confirmed") }
+  }
+
+  @Test
   fun aPairForAnotherAccountIsBlockedWhileEventsWaitUnlessDiscarded() {
     assertEquals(AccountChange.SignIn, AccountRules.change(null, "s.1", 3))
     assertEquals(AccountChange.SameAccount, AccountRules.change("s.1", "s.1", 3))
@@ -439,10 +534,8 @@ class AccountRulesTest {
   }
 
   @Test
-  fun signingOutIsBlockedWhileEventsWaitUnlessDiscarded() {
-    assertEquals(SignOutGate.Blocked(2), AccountRules.signOut(2, discard = false))
-    assertEquals(SignOutGate.Allowed, AccountRules.signOut(2, discard = true))
-    assertEquals(SignOutGate.Allowed, AccountRules.signOut(0, discard = false))
+  fun signingOutWithNoEventsToSendNeedsNoNetwork() = runTest {
+    AccountRules.awaitSignOut(MutableStateFlow(0), discard = false) { error("nothing to send") }
   }
 
   /**

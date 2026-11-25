@@ -131,6 +131,7 @@
         "set": "Establecida",
         "notSet": "Sin establecer",
         "current": "Contraseña actual",
+        "currentWrong": "Esa no es tu contraseña actual.",
         "currentPlaceholder": "Tu contraseña actual",
         "new": "Nueva contraseña",
         "newPlaceholder": "Al menos {{min}} caracteres",
@@ -210,6 +211,7 @@
     "connections": {
       "manage": "Gestionar {{name}}",
       "signedOut": "Sesión cerrada",
+      "serverReset": "Servidor restablecido",
       "remove": "Eliminar {{name}}",
       "add": "Añadir un servidor",
       "removeConfirm": {
@@ -220,7 +222,9 @@
         "signOut": "Esto cierra la sesión de este dispositivo en {{name}}. Lo que has escuchado sigue en el servidor: vuelve a iniciar sesión para recuperarlo aquí.",
         "last": "Es el único servidor de este dispositivo, así que AudioSilo vuelve al primer paso.",
         "unsynced_one": "{{count}} escucha no se ha sincronizado con {{name}} y se perderá.",
-        "unsynced_other": "{{count}} escuchas no se han sincronizado con {{name}} y se perderán."
+        "unsynced_other": "{{count}} escuchas no se han sincronizado con {{name}} y se perderán.",
+        "unsyncedBookmarks_one": "{{count}} marcador no se ha sincronizado con {{name}} y se perderá.",
+        "unsyncedBookmarks_other": "{{count}} marcadores no se han sincronizado con {{name}} y se perderán."
       }
     },
     "signOut": {
@@ -234,7 +238,9 @@
       "downloadsWarning_other": "Cerrar sesión también eliminará {{count}} libros descargados de este servidor en este dispositivo.",
       "unsyncedTitle": "Escuchas sin sincronizar",
       "unsynced_one": "{{count}} escucha no se ha sincronizado con {{server}}. ¿Cerrar sesión de todas formas?",
-      "unsynced_other": "{{count}} escuchas no se han sincronizado con {{server}}. ¿Cerrar sesión de todas formas?"
+      "unsynced_other": "{{count}} escuchas no se han sincronizado con {{server}}. ¿Cerrar sesión de todas formas?",
+      "unsyncedAnyTitle": "Aún sin sincronizar",
+      "anyway": "¿Cerrar sesión de todas formas?"
     },
     "switcher": "Servidor",
     "none": "Inicia sesión en un servidor para ver su cuenta.",
@@ -255,6 +261,8 @@
       "doneChanged": "Contraseña cambiada",
       "doneBody": "Tus otros dispositivos siguen con la sesión iniciada.",
       "doneSignedOut": "Se ha cerrado la sesión en tus otros dispositivos. Este sigue con la sesión iniciada.",
+      "doneSignedOutCount_one": "Se cerró la sesión en {{count}} dispositivo más. Este sigue con la sesión iniciada.",
+      "doneSignedOutCount_other": "Se cerró la sesión en {{count}} dispositivos más. Este sigue con la sesión iniciada.",
       "doneThisDevice": "Este dispositivo sigue con la sesión iniciada.",
       "bodyMember": "{{owner}} configuró esta cuenta, así que aún no tiene contraseña. Crea una para iniciar sesión por tu cuenta en un dispositivo nuevo.",
       "bodyKid": "Una cuenta infantil no tiene contraseña. {{owner}} inicia su sesión en un dispositivo nuevo.",
@@ -418,7 +426,8 @@
       "addNote": "Añadir nota",
       "loadFailed": "No se pudieron cargar tus marcadores",
       "emptyHintWeb": "Pulsa B mientras escuchas o toca el marcador en el reproductor.",
-      "emptyHintNative": "Toca el marcador en el reproductor mientras escuchas."
+      "emptyHintNative": "Toca el marcador en el reproductor mientras escuchas.",
+      "waiting": "Pendiente de sincronizar"
     },
     "note": {
       "title": "Nota",
@@ -480,11 +489,17 @@
       "errors": {
         "wait_one": "Demasiados intentos desde esta red. Vuelve a intentarlo dentro de {{count}} minuto.",
         "wait_other": "Demasiados intentos desde esta red. Vuelve a intentarlo dentro de {{count}} minutos.",
+        "waitSeconds_one": "Demasiados intentos desde esta red. Vuelve a intentarlo dentro de {{count}} segundo.",
+        "waitSeconds_other": "Demasiados intentos desde esta red. Vuelve a intentarlo dentro de {{count}} segundos.",
+        "waitOver": "Demasiados intentos desde esta red. Ya puedes volver a intentarlo.",
         "badCode": "Ese código de invitación no ha funcionado. Revísalo o pide una nueva invitación a tu administrador.",
         "usedInvite": "Esta invitación no puede añadir otro dispositivo: se ha agotado o ha caducado. Pide una nueva invitación a tu administrador.",
+        "inviteMayBeUsedByThisDevice": "Es posible que este dispositivo ya haya usado la invitación. Inicia sesión con tu contraseña o pide una nueva invitación a tu administrador.",
+        "inviteUsedByThisDevice": "Este dispositivo ya ha usado esta invitación. Inicia sesión con tu contraseña o pide una nueva invitación a tu administrador.",
         "inviteUsed": "Esta invitación ya se ha usado en todos los dispositivos que permite. Pide una nueva invitación a tu administrador.",
         "inviteExpired": "Esta invitación ha caducado. Pide una nueva invitación a tu administrador.",
         "badPassword": "El nombre de usuario o la contraseña no son correctos. Revísalos y vuelve a intentarlo.",
+        "proxyRefused": "El proxy de inicio de sesión del servidor ha rechazado este dispositivo. Revisa las cabeceras de proxy de esta dirección y vuelve a intentarlo.",
         "disabled": "Tu cuenta en este servidor está desactivada. Pide a tu administrador que la vuelva a activar.",
         "enterCode": "Introduce el código de invitación de tu administrador.",
         "enterUsername": "Introduce tu nombre de usuario.",
@@ -503,7 +518,8 @@
         "needsUpdate": "Hay que actualizar este servidor para poder añadir a alguien desde el modo infantil con inicio de sesión único, así que el inicio de sesión no se guardó. Actualiza el servidor o inicia sesión de otra forma.",
         "failed": "El inicio de sesión no se completó. Vuelve a iniciar sesión.",
         "reachRetry": "No se pudo contactar con el servidor para completar el inicio de sesión. Comprueba tu conexión y vuelve a intentarlo.",
-        "failedRetry": "El servidor no pudo completar el inicio de sesión. Vuelve a intentarlo."
+        "failedRetry": "El servidor no pudo completar el inicio de sesión. Vuelve a intentarlo.",
+        "waitOver": "Demasiados intentos desde esta red. Ya puedes volver a iniciar sesión."
       },
       "tryAgain": "Reintentar"
     },
@@ -526,6 +542,7 @@
       "hint": "Revisa cómo está escrito y que el servidor esté en línea. Una dirección de casa como 192.168.1.20:8080 solo funciona en la misma red que el servidor.",
       "homeHint": "Es una dirección de la red de casa, así que solo responde en la misma red que el servidor. Comprueba que este dispositivo está en esa red, y cómo está escrita.",
       "selfSignedHint": "Si el servidor usa su propio certificado (autofirmado), actualízalo o, en la red de casa, escribe su dirección sin https://.",
+      "wrongApi": "La API de AudioSilo debe estar disponible en /api/v1/server en esta dirección. Comprueba la dirección y la configuración del proxy.",
       "errorTitle": "El servidor respondió con un error",
       "errorBody": "Mensaje: {{message}}"
     },
@@ -538,7 +555,13 @@
       "openLink": "Abrir el enlace",
       "appOnly": "Este enlace es de otro servidor y solo se abre en la app de AudioSilo. Ábrelo en tu móvil o tableta."
     },
-    "memberNotReady": "Este dispositivo aún no puede iniciar su sesión. Vuelve a intentarlo en un momento."
+    "memberNotReady": "Este dispositivo aún no puede iniciar su sesión. Vuelve a intentarlo en un momento.",
+    "getApp": {
+      "title": "Consigue la app AudioSilo",
+      "appStore": "App Store",
+      "googlePlay": "Google Play",
+      "apk": "¿Android sin Google Play? Descarga el APK"
+    }
   },
   "onboarding": {
     "step": "Paso {{step}} de {{count}}",
@@ -869,7 +892,8 @@
     },
     "favourite": {
       "remove": "Quitar de favoritos",
-      "add": "Añadir a favoritos"
+      "add": "Añadir a favoritos",
+      "failed": "No se han podido actualizar tus favoritos. Vuelve a intentarlo."
     },
     "download": {
       "unavailable": "Descargas no disponibles",
@@ -1016,6 +1040,7 @@
       "markedFinished": "Marcado como terminado",
       "markedUnfinished": "Marcado como no terminado",
       "markingFinished": "Marcando como terminado...",
+      "markingUnfinished": "Marcando como no terminado...",
       "undoUnreachable": "No se puede deshacer mientras no se pueda acceder al servidor. Inténtalo de nuevo cuando vuelva.",
       "unfinishUnreachable": "No se puede marcar como no terminado mientras no se pueda acceder al servidor. Inténtalo de nuevo cuando vuelva.",
       "downloading": "Descargando para escuchar sin conexión",
@@ -1067,7 +1092,8 @@
         "title": "Compartir {{name}}",
         "hint": "Pueden verla pero no cambiarla, y cada persona solo ve los libros que puede abrir.",
         "none": "Todavía no hay nadie más en este servidor con quien compartirla.",
-        "error": "No se pudieron cargar las personas de este servidor"
+        "error": "No se pudieron cargar las personas de este servidor",
+        "offline": "Sin conexión. Vuelve a conectarte para guardar con quién compartes la colección."
       },
       "deleteConfirm": {
         "title": "¿Eliminar {{name}}?",
@@ -1089,8 +1115,10 @@
       },
       "addTo": {
         "title": "Añadir a una colección",
-        "none": "Todavía no tienes colecciones. Crea una aquí."
-      }
+        "none": "Todavía no tienes colecciones. Crea una aquí.",
+        "readFailed": "No se pudo cargar {{name}}."
+      },
+      "offline": "Sin conexión. Vuelve a conectarte para cambiar las colecciones."
     }
   },
   "downloads": {
@@ -1382,7 +1410,8 @@
         "antagonist": "Antagonista",
         "supporting": "Secundario",
         "minor": "Menor"
-      }
+      },
+      "offline": "Sin conexión. Los detalles de la comunidad sobre este libro se cargarán cuando vuelvas a conectarte."
     },
     "page": {
       "crumbs": "Dónde está este libro",
@@ -1536,7 +1565,8 @@
       "queuedSome_one": "{{count}} de {{total}} libros en cola. El resto no se pudo poner en cola.",
       "queuedSome_other": "{{count}} de {{total}} libros en cola. El resto no se pudo poner en cola.",
       "queuedRestFailed": "Este libro aún no está en cola. Pulsa Generar de nuevo para poner en cola el resto.",
-      "queueFailed": "No se pudo poner en cola. No se inició nada."
+      "queueFailed": "No se pudo poner en cola. No se inició nada.",
+      "offline": "Sin conexión. Vuelve a conectarte para poner esta tarea en cola."
     },
     "readalong": {
       "make": "Crear lectura sincronizada",
@@ -1615,6 +1645,7 @@
       "ebook": "No se pudo leer el libro electrónico.",
       "core": "El libro necesita antes una ficha en AudioSilo Meta.",
       "contrib": "Contribuir no está configurado en el Bridge.",
+      "share": "Esperando a confirmar que este libro aún debe compartirse. Hasta entonces no se comparte nada más.",
       "changed": "Los archivos del libro cambiaron mientras se leía.",
       "review": "Las comprobaciones no pudieron dar por buenos los resultados.",
       "other": "Necesita que una persona lo revise."
@@ -1639,7 +1670,9 @@
       "label": "Marcadores",
       "empty": "Aún no hay marcadores.",
       "added": "Marcador añadido",
-      "addFailed": "No se pudo añadir el marcador"
+      "addFailed": "No se pudo añadir el marcador",
+      "queued": "Marcador guardado en este dispositivo",
+      "queuedHint": "{{time}} · Se sincroniza cuando el servidor vuelva"
     },
     "history": {
       "empty": "Aún no hay historial."
@@ -1822,6 +1855,7 @@
       "history": "Historial",
       "attribution": "Notas de la comunidad de {{credit}}",
       "licence": "Licencia: {{licence}}",
+      "creditSource": "{{credit}}, abre la página de origen",
       "hideAgain": "Ocultarlos de nuevo",
       "spoilersShown": "Spoilers visibles",
       "justMet": "Recién conocido",
@@ -1888,7 +1922,8 @@
       "stay": "Quedarme"
     },
     "otherTab": {
-      "title": "Reproduciendo en otra pestaña"
+      "title": "La reproducción empezó en otra pestaña",
+      "castPauseFailed": "No se pudo pausar el dispositivo Cast. Usa sus controles para pausarlo."
     },
     "partialDownload": {
       "title": "El resto de este libro no está descargado"
@@ -1911,7 +1946,8 @@
       "hint": "Tu sesión en {{name}} terminó, así que no puede mostrar tus libros aquí. No se ha perdido nada.",
       "titleReset": "{{name}} se restableció",
       "hintReset": "Vuelve a emparejar este dispositivo con {{name}} para ver tus libros aquí."
-    }
+    },
+    "signInAgainTo": "Volver a iniciar sesión en {{name}}"
   },
   "nav": {
     "home": "Inicio",
@@ -1980,7 +2016,6 @@
     },
     "home": "Inicio de AudioSilo",
     "offline": "Sin conexión · las descargas se reproducen",
-    "offlinePlain": "Sin conexión",
     "notAnswering": "{{name}} no responde",
     "serverMore_one": "{{name}} + {{count}} más",
     "serverMore_other": "{{name}} + {{count}} más",
@@ -2374,11 +2409,14 @@
     "title": "Cabeceras del proxy",
     "body": "Para un servidor detrás de un proxy de inicio de sesión (Cloudflare Access, Authentik, Authelia y similares): cabeceras que este dispositivo envía con las peticiones a una de las direcciones https del servidor.",
     "sentTo": "Se envían con las peticiones a {{origin}}.",
+    "shared": "Todas las personas que inician sesión en esta dirección desde este dispositivo las usan. Se mantienen hasta que se cambian o se eliminan aquí, aunque alguien cierre sesión.",
     "httpsOnly": "Las cabeceras del proxy necesitan una dirección https, y este dispositivo llega a este servidor por HTTP sin cifrar. Conéctate a través de una dirección https para añadirlas.",
     "toggle": "Cabeceras del proxy",
-    "connectBody": "Para un servidor detrás de un proxy de inicio de sesión: las cabeceras que pide (por ejemplo, un token de servicio de Cloudflare Access). Se envían con las peticiones a {{origin}} y se guardan con tu sesión en este dispositivo. Añádelas antes de continuar o de escanear el código.",
+    "connectBody": "Para un servidor detrás de un proxy de inicio de sesión: las cabeceras que pide (por ejemplo, un token de servicio de Cloudflare Access). Se envían con las peticiones a {{origin}} y se guardan en este dispositivo para esa dirección. Añádelas antes de continuar o de escanear el código.",
     "connectNoAddress": "Escribe primero la dirección https del servidor: las cabeceras se envían con las peticiones a esa dirección.",
     "connectHttp": "Las cabeceras del proxy necesitan la dirección https:// del servidor. Escríbela para añadirlas.",
+    "held_one": "{{count}} cabecera de proxy se envía con las peticiones a {{origin}}.",
+    "held_other": "{{count}} cabeceras de proxy se envían con las peticiones a {{origin}}.",
     "name": "Nombre de la cabecera",
     "namePlaceholder": "CF-Access-Client-Id",
     "value": "Valor",
@@ -2403,7 +2441,17 @@
       "reserved": "La app ya envía {{name}} por sí misma.",
       "duplicate": "{{name}} ya está en la lista.",
       "value": "Escribe un valor en una sola línea."
-    }
+    },
+    "refusedBanner": "El proxy de inicio de sesión de {{name}} ha rechazado este dispositivo: actualiza las cabeceras de proxy en Cuenta",
+    "refusedBannerPair": "El proxy de inicio de sesión de {{name}} ha rechazado este dispositivo: actualiza las cabeceras de proxy en Cuenta o pide a un adulto que vuelva a vincular este dispositivo",
+    "refusedBannerHint": "Abre la cuenta de este servidor",
+    "refusedAskGrownUp": "El proxy de inicio de sesión de {{name}} ha rechazado este dispositivo: pide a un adulto que actualice las cabeceras de proxy",
+    "refusedAskGrownUpPair": "El proxy de inicio de sesión de {{name}} ha rechazado este dispositivo: pide a un adulto que actualice las cabeceras de proxy o que vuelva a vincular este dispositivo",
+    "refusedPlain": "El proxy de inicio de sesión de {{name}} ha rechazado este dispositivo",
+    "askGrownUp": "Pide a un adulto que actualice las cabeceras de proxy.",
+    "askGrownUpPair": "Pide a un adulto que actualice las cabeceras de proxy o que vuelva a vincular este dispositivo.",
+    "signInAgainBody": "Si las cabeceras de proxy son correctas, puede que tu sesión en {{name}} haya terminado: vuelve a iniciar sesión.",
+    "refusedRetry": "El proxy de inicio de sesión de {{name}} ha rechazado este dispositivo. No se pierde nada: vuelve a intentarlo cuando el proxy lo deje pasar."
   },
   "year": {
     "eyebrow": "Tu año de escucha",
@@ -2613,6 +2661,7 @@
       "switchLabel": "Compartir con la casa lo que escucho en {{server}}",
       "body": "Tu libro actual aparece en la página de inicio de las demás personas de {{server}} que también comparten el suyo. Desactivado por defecto.",
       "saving": "Guardando",
+      "waiting": "Pendiente de sincronizar",
       "loadFailed": "No se pudo cargar este ajuste.",
       "failed": "No se pudo cambiar el uso compartido en {{server}}",
       "failedBody": "No ha cambiado nada. Comprueba la conexión y vuelve a intentarlo.",
@@ -3047,7 +3096,9 @@
         "identity_changed": "Este episodio ha cambiado en su feed. Abre el programa para encontrarlo de nuevo.",
         "signed_out": "Tu sesión en este servidor se ha cerrado. Vuelve a iniciar sesión y reinténtalo.",
         "no_access": "Esta cuenta no tiene acceso a este episodio.",
-        "other": "Algo falló al descargarlo. Inténtalo de nuevo más tarde."
+        "proxy_refused": "El proxy de inicio de sesión del servidor ha rechazado este dispositivo. Actualiza las cabeceras de proxy en Cuenta y reinténtalo.",
+        "other": "Algo falló al descargarlo. Inténtalo de nuevo más tarde.",
+        "show_unreadable": "Tu servidor no puede leer la carpeta de este programa, así que no puede descargar episodios. Pide a quien administra tu servidor que revise los permisos de la carpeta."
       }
     },
     "find": {
@@ -3080,7 +3131,8 @@
         "following": "Siguiendo",
         "openShow": "Abrir programa",
         "searchAgain": "Buscar de nuevo",
-        "loading": "Buscando..."
+        "loading": "Buscando...",
+        "lastResults": "Se muestran los últimos resultados de «{{query}}»."
       },
       "provider": {
         "itunes": "Apple Podcasts",
@@ -3129,8 +3181,12 @@
         "tooLong": "Esa dirección es demasiado larga.",
         "following": "Sigues {{title}}.",
         "adding": "Añadiendo el programa. Aparecerá en Programas cuando esté listo.",
-        "followingPublic": "Sigues {{title}}. Ya estaba en esta biblioteca como feed público, así que no es privado."
-      }
+        "followingPublic": "Sigues {{title}}. Ya estaba en esta biblioteca como feed público, así que no es privado.",
+        "failed": "No se pudo añadir el programa.",
+        "cancelled": "Se canceló la adición del programa."
+      },
+      "offline": "Sin conexión. Vuelve a conectarte para buscar o añadir programas.",
+      "accessFailed": "No se pudo comprobar si puedes añadir programas."
     },
     "requests": {
       "title": "Programas que se están añadiendo",
@@ -3154,8 +3210,12 @@
         "denied": "El feed rechazó la solicitud. Puede que necesite iniciar sesión.",
         "localAddress": "Esa dirección está en una red local. Quien administra tu servidor puede permitirla.",
         "tooLarge": "Ese feed es demasiado grande.",
-        "feedError": "El servidor del feed respondió con un error. Inténtalo más tarde."
-      }
+        "feedError": "El servidor del feed respondió con un error. Inténtalo más tarde.",
+        "redirectLoop": "La dirección del feed redirige demasiadas veces.",
+        "interrupted": "Se interrumpió al añadirlo. Vuelve a seguir el feed para intentarlo de nuevo."
+      },
+      "dismissLabel": "Descartar {{title}}",
+      "dismissFailed": "No se pudo descartar. Inténtalo de nuevo."
     },
     "import": {
       "intro": "Trae los programas que sigues en otra app de podcasts. Exporta allí un archivo OPML y elígelo aquí. Las listas largas se añaden de cinco en cinco.",
@@ -3188,7 +3248,9 @@
       "fail": {
         "notOpml": "Ese archivo no es una lista OPML.",
         "tooLarge": "Esa lista es demasiado grande para importarla.",
-        "other": "No se pudo importar la lista. Inténtalo de nuevo."
+        "other": "No se pudo importar la lista. Inténtalo de nuevo.",
+        "noAnswer": "Tu servidor no respondió a tiempo, pero puede que siga añadiendo los programas de la lista. Mira en Programas dentro de unos minutos o inténtalo de nuevo: los programas ya añadidos se omiten.",
+        "serverTimeout": "Tu servidor se detuvo antes del final de la lista. Los programas ya añadidos se quedan. Inténtalo de nuevo para añadir el resto."
       },
       "row": {
         "followed": "Siguiendo",
@@ -3228,7 +3290,11 @@
       "asked": "Se pidió al servidor que lo compruebe",
       "recently": "Se comprobó hace menos de un minuto. Inténtalo de nuevo enseguida.",
       "cantNow": "Tu servidor no puede comprobar feeds ahora. Inténtalo más tarde.",
-      "failed": "No se pudo comprobar este programa. Inténtalo de nuevo."
+      "failed": "No se pudo comprobar este programa. Inténtalo de nuevo.",
+      "noNew": "No hay episodios nuevos",
+      "found_one": "{{count}} episodio nuevo",
+      "found_other": "{{count}} episodios nuevos",
+      "lastChecked": "Comprobado {{when}}"
     }
   },
   "reader": {
@@ -3237,13 +3303,17 @@
     "contents": "Contenido",
     "smaller": "Texto más pequeño",
     "larger": "Texto más grande",
+    "settings": "Ajustes de lectura",
     "theme": {
-      "label": "Colores de la página: {{theme}}",
       "heading": "Colores de la página",
       "follow": "Como la app",
       "light": "Claro",
       "dark": "Oscuro",
       "black": "Negro"
+    },
+    "topBar": {
+      "heading": "Barra superior",
+      "autoHide": "Ocultar al leer"
     },
     "previous": "Página anterior",
     "next": "Página siguiente",

@@ -4,8 +4,11 @@ import { isReachable } from '@/api/reachability';
 import type { Book } from '@/api/types';
 import { downloadedEntryOf } from '@/downloads/store';
 import { contentKeyOf } from '@/lib/content-key';
-import { isDeviceOnline } from '@/lib/device-online';
+import type { BookPlace } from '@/lib/paths';
+import { isDeviceOnline, waitForDeviceOnline } from '@/lib/device-online';
 import { type BookSource, bookSourceOf, fetchBookSource } from '@/playback/book-source';
+import { bookPlayPressed, newerTabPlay } from '@/playback/playing-claim';
+import { readPlaceEarly } from '@/playback/progress-sync';
 import {
   cancelEpisodeFetchOf,
   cancelEpisodeFetchUnless,
@@ -15,29 +18,24 @@ import {
   requestEpisodeFetch,
 } from '@/playback/episode-fetch';
 import { isAbsentEpisode } from '@/playback/episode-fetch-rules';
-import { selectBookKey, selectIsTransportLive, usePlayer } from '@/playback/store';
+import { selectIsTransportLive, usePlayer } from '@/playback/store';
 import { mayActFor } from '@/stores/profiles';
 import { withTimeout } from '@/lib/with-timeout';
 
 import type { PlayTarget } from './play-route';
 import { dropStartedBook } from './drop-started';
+import { selectIsLoaded } from './playing-target';
 
 /** Where `startBookInPlace` starts a book, when not from its saved place. */
-export type StartOptions = {
-  /** Whole-book seconds to start at (lowers the resume floor there, so the start's own
-   * saves are not refused as a slip). */
-  position?: number;
-  /** A file to start at, by index, when no `position` says where (a file of a book
-   * whose durations are unknown). */
-  track?: number;
+export type StartOptions = BookPlace & {
   /** The speed to play at, from the start (else the book's saved speed, which the store
    * restores at an explicit `position` too, from what this device knows). */
   speed?: number;
 };
 
 /** How long a downloaded book waits for its server's item and chapters before it starts
- * from its download's copy (under a car's 10 s wait for a start, with room for the resume
- * lookup). */
+ * from its download's copy (under a car's 10 s wait for a start). Its place is read in the
+ * same wait (`readPlaceEarly`), so a frozen server holds the start this long, once. */
 export const FRESH_SOURCE_WAIT_MS = 3_000;
 
 /**
@@ -51,9 +49,11 @@ export const FRESH_SOURCE_WAIT_MS = 3_000;
  * spinner for the whole wait. Else `bookSourceOf` (a streamed book through the query cache,
  * or null when its connection is gone).
  */
-async function startSourceOf(target: PlayTarget): Promise<BookSource | null> {
-  const client = downloadedEntryOf(target) ? resolveClient(target.connectionId) : null;
-  if (client && isDeviceOnline() && isReachable(target.connectionId)) {
+async function startSourceOf(
+  target: PlayTarget,
+  client: ReturnType<typeof resolveClient>,
+): Promise<BookSource | null> {
+  if (client) {
     try {
       return await withTimeout(
         fetchBookSource(target, client),
@@ -108,7 +108,7 @@ export function startBookInPlace(
   const key = JSON.stringify([
     contentKeyOf(target),
     opts.position,
-    opts.track,
+    opts.file ?? opts.track,
     opts.speed,
     !!how.fetched,
     // A start that may be called off (the car's) is never joined by one that may not.
@@ -117,7 +117,8 @@ export function startBookInPlace(
   const running = starting.get(key);
   if (running && latestStart === key) return running;
   latestStart = key;
-  const start: Promise<boolean> = startNow(target, opts, how).finally(() => {
+  const askedAt = how.askedAt ?? bookPlayPressed(target.connectionId);
+  const start: Promise<boolean> = startNow(target, opts, how, askedAt).finally(() => {
     // Only its own entry: a later start of the same book may have replaced it.
     if (starting.get(key) === start) starting.delete(key);
   });
@@ -127,6 +128,8 @@ export function startBookInPlace(
 
 /** How a start is made (`startBookInPlace`), beside where it starts. */
 export type StartHow = {
+  /** The original press when a fetched episode is ready to play. */
+  askedAt?: number;
   /** The episode's fetch has just finished (`episode-fetch.ts`): start it, never hand it
    * back to the fetch. */
   fetched?: boolean;
@@ -163,27 +166,67 @@ let latestStart: string | null = null;
  * the saved place (one that names a place or a speed starts as asked), and never an ended
  * or failed book, which starts again through the resume lookup like any other.
  */
-async function playsOnLoaded(target: PlayTarget, book: Book, opts: StartOptions): Promise<boolean> {
+async function playsOnLoaded(
+  target: PlayTarget,
+  book: Book,
+  opts: StartOptions,
+  askedAt: number,
+): Promise<boolean> {
   if (book.rel_path === target.path) return false;
-  if (opts.position !== undefined || opts.track !== undefined || opts.speed !== undefined) {
+  if (
+    opts.position !== undefined ||
+    opts.track !== undefined ||
+    opts.file ||
+    opts.speed !== undefined
+  ) {
     return false;
   }
   const player = usePlayer.getState();
-  if (selectBookKey(player) !== contentKeyOf({ ...target, path: book.rel_path })) return false;
+  if (!selectIsLoaded({ ...target, path: book.rel_path })(player)) return false;
   const state = player.snapshot.state;
   if (state === 'ended' || state === 'error') return false;
-  if (!selectIsTransportLive(player)) await player.toggle();
+  if (!selectIsTransportLive(player)) await player.toggle(askedAt);
   dropStartedBook(target.connectionId, target.libraryId, book.rel_path, target.path);
   return true;
 }
 
-async function startNow(target: PlayTarget, opts: StartOptions, how: StartHow): Promise<boolean> {
+async function startNow(
+  target: PlayTarget,
+  opts: StartOptions,
+  how: StartHow,
+  askedAt: number,
+): Promise<boolean> {
   if (!mayActFor(target.connectionId)) return false;
-  const source = await startSourceOf(target);
+  // A downloaded book from its saved place: its place is read beside its item and chapters
+  // (`readPlaceEarly`), so a frozen server holds the start for one wait, not two.
+  const key = contentKeyOf(target);
+  const download = downloadedEntryOf(target);
+  const reachableClient = () =>
+    isReachable(target.connectionId) ? resolveClient(target.connectionId) : null;
+  let online = isDeviceOnline();
+  if (download && online === undefined && reachableClient()) {
+    online = await waitForDeviceOnline();
+    if (!mayActFor(target.connectionId) || !isLatestStart(key) || how.wanted?.() === false)
+      return false;
+  }
+  const asked = download && online ? reachableClient() : null;
+  // A network still unknown starts from the download, but `playBook` still asks the place
+  // then (only a known "no network" skips it): begun here, its wait runs beside the rest.
+  const placeClient = download && online !== false ? reachableClient() : null;
+  const saved = download?.manifest.book;
+  if (
+    placeClient &&
+    saved &&
+    opts.position === undefined &&
+    opts.track === undefined &&
+    !opts.file
+  ) {
+    readPlaceEarly(placeClient, target.connectionId, target.libraryId, saved.rel_path);
+  }
+  const source = await startSourceOf(target, asked);
   if (!source) return false;
   if (how.wanted && !how.wanted()) return false;
-  if (!how.fetched && (await playsOnLoaded(target, source.book, opts))) return true;
-  const key = contentKeyOf(target);
+  if (!how.fetched && (await playsOnLoaded(target, source.book, opts, askedAt))) return true;
   if (how.fetched) {
     // The fetch's own start, only while it stands: a Cancel, or a start of something else,
     // since the episode was ready wins.
@@ -200,8 +243,8 @@ async function startNow(target: PlayTarget, opts: StartOptions, how: StartHow): 
     // downloaded book's source is its server's own when it answers, with no `local`).
     if (!isLatestStart(key)) return false;
     // With its check, when it has one: the fetch ends, and nothing starts, once it says no.
-    if (how.wanted) requestEpisodeFetch(target, source.book, opts, { wanted: how.wanted });
-    else requestEpisodeFetch(target, source.book, opts);
+    if (newerTabPlay(target.connectionId, askedAt)) return false;
+    requestEpisodeFetch(target, source.book, opts, { wanted: how.wanted, askedAt });
     return true;
   } else {
     // Played here (on its server now, or a server that does not fetch): a fetch of it still
@@ -217,10 +260,11 @@ async function startNow(target: PlayTarget, opts: StartOptions, how: StartHow): 
       source.book,
       source.chapters,
       opts.position,
-      opts.track,
+      opts.file ?? opts.track,
       opts.speed,
       how.wanted,
       how.superseded,
+      askedAt,
     );
   // The book you're on is not up next any more (Up next's own Play now does the same):
   // a queued book started from its page, a browse row or the car leaves the queue, once it

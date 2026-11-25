@@ -43,14 +43,25 @@ const mockMirror = {
 };
 /** How far the server's clock is ahead of the browser's (ms), for its rows in the mirror. */
 let mockSkewMs = 0;
+const mockBookSource = jest.fn<Promise<{ book: Book; chapters: ChaptersResponse }>, []>();
+jest.mock('./book-source', () => ({
+  ...jest.requireActual('./book-source'),
+  bookSourceOf: () => mockBookSource(),
+}));
+const mockLoadProgress = jest.fn(async () => ({ kind: 'empty' }));
 const mirrorKey = (connectionId: string, libraryId: number, path: string) =>
   `${connectionId}|${libraryId}|${path}`;
 
 jest.mock('@/lib/storage', () => {
   // The web's storage is the browser's `localStorage`: each tab's copy reads and writes its
   // own tab's, so a write tells the OTHER tabs.
+  // None for this file's own imports (`playing-claim` reads the connection aliases' module),
+  // loaded before any tab: only a tab's modules read storage.
   const { tabStorage } = jest.requireActual('@/testing/fake-browser');
-  return { ...jest.requireActual('@/lib/storage'), ...tabStorage(mockTab.localStorage) };
+  return {
+    ...jest.requireActual('@/lib/storage'),
+    ...(mockTab ? tabStorage(mockTab.localStorage) : {}),
+  };
 });
 jest.mock('./service', () => {
   const engine = mockEngine;
@@ -75,7 +86,7 @@ jest.mock('./progress-sync', () => ({
   flushConnection: jest.fn(async () => {}),
   getDeviceId: jest.fn(async () => 'dev-1'), // the tabs of a browser are one device
   cachedDeviceId: () => 'dev-1',
-  loadInitialProgress: jest.fn(async () => ({ kind: 'empty' })),
+  loadInitialProgress: () => mockLoadProgress(),
   readMirror: jest.fn(async (connectionId: string, libraryId: number, path: string) =>
     mockMirror.on
       ? (mockMirror.records.get(mirrorKey(connectionId, libraryId, path)) ?? null)
@@ -161,12 +172,18 @@ function makeEngine() {
   /** The tracks of the last load: where each file ends. */
   let loaded: PlaybackTrack[] = [];
   const svc = {
+    onRemotePlay: jest.fn((_handler: () => void) => {}),
+    onPauseAsked: jest.fn((_handler: () => void) => {}),
     onRemoteSeek: jest.fn(),
-    onRemoteMove: jest.fn(),
+    onRemoteMove: jest.fn(
+      (_handler: (index: number, position: number, checkpoint?: boolean) => void) => {},
+    ),
+    isCasting: jest.fn(() => false),
     onRateChange: jest.fn(),
     onSilenceSaved: jest.fn(),
     setup: jest.fn(async () => {}),
     configure: jest.fn(async () => {}),
+    forgetPauseAge: jest.fn(),
     load: jest.fn(async (tracks: PlaybackTrack[], trackIndex: number, position: number) => {
       loaded = tracks;
       push({ state: 'loading', trackIndex, position, duration: 50 });
@@ -198,8 +215,19 @@ function makeEngine() {
   };
   return {
     svc: svc as typeof svc & PlaybackService,
+    remotePause: async () => {
+      svc.onPauseAsked.mock.lastCall![0]();
+      await svc.pause();
+    },
+    remotePlay: async () => {
+      svc.onRemotePlay.mock.lastCall![0]();
+      await svc.play();
+    },
     /** The engine plays on to `position` (seconds into the file). */
-    at: (position: number) => push({ position }),
+    at: (position: number, duration = snapshot.duration) => push({ position, duration }),
+    /** The engine goes on into a later file by itself, at `position` in it (a run off the end
+     * of a file it measured short). */
+    runOff: (trackIndex: number, position: number) => push({ trackIndex, position }),
     /** The playing file plays to its end and the next one (`trackIndex`) loads and plays on, as
      * the web engine does it: `loading`, then `playing`, with nothing pressed. */
     advance: (trackIndex: number) => {
@@ -213,6 +241,8 @@ function makeEngine() {
       push({ state: 'loading' });
       push({ state: 'playing' });
     },
+    /** The play buffers mid-stream and has not come back yet. */
+    buffer: () => push({ state: 'loading' }),
     /** The stream dies: the engine reports `error` (and may come back by itself). */
     fail: () => push({ state: 'error' }),
     holdLoad: () => {
@@ -339,18 +369,24 @@ async function openTab(browser: ReturnType<typeof fakeBrowser>, { lateNotice = f
     removeEventListener: tab.removeEventListener,
   });
   let store!: typeof import('./store');
+  let startInPlace!: typeof import('@/components/player/start-book').startBookInPlace;
   let outbox!: typeof import('./listening-outbox');
   let jumpUndo!: typeof import('./jump-undo');
   let types!: typeof import('./types');
   let downloads!: typeof import('@/downloads/store');
+  let ids!: typeof import('@/lib/connection-id');
   try {
     jest.isolateModules(() => {
       /* eslint-disable @typescript-eslint/no-require-imports */
       store = require('./store') as typeof import('./store');
+      startInPlace = (
+        require('@/components/player/start-book') as typeof import('@/components/player/start-book')
+      ).startBookInPlace;
       outbox = require('./listening-outbox') as typeof import('./listening-outbox');
       jumpUndo = require('./jump-undo') as typeof import('./jump-undo');
       types = require('./types') as typeof import('./types');
       downloads = require('@/downloads/store') as typeof import('@/downloads/store');
+      ids = require('@/lib/connection-id') as typeof import('@/lib/connection-id');
       /* eslint-enable @typescript-eslint/no-require-imports */
     });
     await store.initializePlayback();
@@ -359,14 +395,26 @@ async function openTab(browser: ReturnType<typeof fakeBrowser>, { lateNotice = f
   }
   openOutboxes.push(outbox);
   let gaveWay = 0;
-  const listen = () => store.onGaveWayToTab(() => gaveWay++);
+  let lastNotice: string | null = null;
+  const listen = () =>
+    store.onGaveWayToTab((reason) => {
+      gaveWay++;
+      lastNotice = reason;
+    });
   if (!lateNotice) listen();
   return {
     engine,
     outbox,
+    playAskedAt: store.localPlayAskedAt,
+    startCard: () => startInPlace({ connectionId: 'c1', libraryId: 2, path: long.book.rel_path }),
+    stay: () => {
+      store.chooseLoadedPlace();
+      store.standByPlace();
+    },
     player: () => store.usePlayer.getState(),
     /** How often the tab told its listener it gave way (the notice). */
     gaveWay: () => gaveWay,
+    lastNotice: () => lastNotice,
     /** Register the notice's listener (a tab opened with `lateNotice`). */
     listen,
     /** Start the book on `connectionId` at `at` seconds (the engine plays from there). */
@@ -417,6 +465,9 @@ async function openTab(browser: ReturnType<typeof fakeBrowser>, { lateNotice = f
         },
       });
     },
+    /** The tab's connection aliases (`old -> new`), as after another tab's identity migration
+     * renamed a connection it holds (`applyStored`). */
+    alias: (map: Record<string, string>) => ids.setConnectionAliases(map),
     /** Save the place now, as the 15 s save does while it plays. */
     save: async () => {
       store.saveLoadedPlace();
@@ -426,6 +477,14 @@ async function openTab(browser: ReturnType<typeof fakeBrowser>, { lateNotice = f
     answerBound: store.GAVE_WAY_ANSWER_MS,
     /** The tab is looked at again (`other-tab-notice.ts` calls this on the foreground). */
     lookAt: () => store.showOtherTabsPlace(),
+    /** Another tab saved the shared place while this one is in view (`other-tab-notice.ts`). */
+    followSave: () => store.showOtherTabsPlace({ save: true }),
+    /** The loaded book streams as a transcode (web: `direct_playable === false`). */
+    transcoded: () => {
+      const np = store.usePlayer.getState().nowPlaying!;
+      const tracks = np.queue.tracks.map((t) => ({ ...t, transcoded: true }));
+      store.usePlayer.setState({ nowPlaying: { ...np, queue: { ...np.queue, tracks } } });
+    },
     /** Watch for jumps as the root does; returns the stop (the chip's timer with it). */
     watchJumps: () => {
       const stop = jumpUndo.startJumpUndo();
@@ -570,7 +629,7 @@ describe.each([
     for (const tab of [a, b]) {
       await tab.outbox.storeOpenSpan(null);
       await sleep(0);
-      await Promise.all(['c1', 'c2'].map((cid) => tab.outbox.flushOutbox(cid)));
+      await Promise.all(['c1', 'c2', 'old'].map((cid) => tab.outbox.flushOutbox(cid)));
     }
     await until(async () => (await a.outbox.outboxEvents()).length === 0, 'the outbox to empty');
     expect(mockNoteFailure).not.toHaveBeenCalled();
@@ -645,6 +704,24 @@ describe.each([
     expectNoSharedSeconds();
   });
 
+  it('after the clock was set back, a play pressed since still wins over the one before it', async () => {
+    await a.start(5);
+    await sleep(10);
+    a.engine.at(10);
+    // The system clock steps back an hour: A's play is dated ahead of every press from here.
+    const now = Date.now;
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => now() - 60 * 60_000);
+    try {
+      await b.start(30);
+      await until(() => a.player().snapshot.state === 'paused', 'A to give way');
+      expect(b.player().snapshot.state).toBe('playing');
+      expect([a.gaveWay(), b.gaveWay()]).toEqual([1, 0]);
+      await b.player().pause();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('a tab that is not playing does nothing', async () => {
     await a.start(5);
     await a.player().pause();
@@ -671,10 +748,131 @@ describe.each([
     await b.start(30);
     await until(() => a.player().snapshot.state === 'paused', 'A to give way');
     await sleep(5);
-    await a.engine.svc.play(); // no press in the page: the store only sees the engine play
+    await a.engine.remotePlay();
     await until(() => b.player().snapshot.state === 'paused', 'B to give way');
     expect(a.player().snapshot.state).toBe('playing');
     expect([a.gaveWay(), b.gaveWay()]).toEqual([1, 1]);
+  });
+
+  // A Cast receiver's own controls (a TV remote) send no play signal: the receiver's play,
+  // with nothing asked for in the page, is the listener's and claims the connection back.
+  it('a play from the Cast receiver’s own controls claims it back', async () => {
+    await a.start(5);
+    a.engine.svc.isCasting.mockReturnValue(true);
+    await sleep(5);
+    await b.start(30);
+    await until(() => a.player().snapshot.state === 'paused', 'A to give way');
+    await sleep(5);
+    await a.engine.svc.play(); // the receiver plays, no press in the page
+    await until(() => b.player().snapshot.state === 'paused', 'B to give way');
+    expect(a.player().snapshot.state).toBe('playing');
+    expect([a.gaveWay(), b.gaveWay()]).toEqual([1, 1]);
+  });
+
+  // A receiver still buffering when its tab gave way can report the play it buffered for
+  // before the pause reaches it: no play of the receiver's own, so it claims nothing back.
+  it('a Cast receiver buffering as its tab gives way leaves the other tab playing', async () => {
+    await a.start(5);
+    a.engine.svc.isCasting.mockReturnValue(true);
+    a.engine.buffer();
+    const release = a.engine.holdPause();
+    await sleep(5);
+    await b.start(30);
+    await until(() => a.gaveWay() === 1, 'A to give way');
+    await a.engine.svc.play(); // the buffered play, sent before the pause landed
+    release();
+    await until(() => a.player().snapshot.state === 'paused', 'A to pause');
+    await sleep(40);
+    expect(b.player().snapshot.state).toBe('playing');
+    expect(b.gaveWay()).toBe(0);
+    // Once the receiver reported the pause, its own play claims the connection as before.
+    await a.engine.svc.play();
+    await until(() => b.player().snapshot.state === 'paused', 'B to give way');
+    expect(a.player().snapshot.state).toBe('playing');
+  });
+
+  it('a refused Cast pause tells the losing tab and its next receiver status retries the pause', async () => {
+    await a.start(5);
+    a.engine.svc.isCasting.mockReturnValue(true);
+    a.engine.svc.pause.mockRejectedValueOnce(new Error('receiver refused'));
+    await sleep(5);
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await b.start(30);
+      await until(() => a.lastNotice() === 'cast-pause-failed', 'A to report the Cast failure');
+      const now = Date.now;
+      const clock = jest.spyOn(Date, 'now').mockImplementation(() => now() + 60_000);
+      try {
+        a.engine.stall();
+        await until(() => a.player().snapshot.state === 'paused', 'A to pause the receiver');
+      } finally {
+        clock.mockRestore();
+      }
+      expect(b.player().snapshot.state).toBe('playing');
+      expect(b.gaveWay()).toBe(0);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('a Cast pause reported before the request rejects still permits the next receiver play', async () => {
+    await a.start(5);
+    a.engine.svc.isCasting.mockReturnValue(true);
+    const pause = Promise.withResolvers<void>();
+    a.engine.svc.pause.mockImplementationOnce(() => pause.promise);
+    await sleep(5);
+    await b.start(30);
+    await until(() => a.lastNotice() === 'gave-way', 'A to give way');
+    await a.engine.svc.pause(); // receiver reports paused independently of the first call
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      pause.reject(new Error('lost reply'));
+      await sleep(0);
+      expect(a.lastNotice()).toBe('gave-way');
+      await a.engine.svc.play();
+      await until(() => b.player().snapshot.state === 'paused', 'B to yield to the receiver');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('a newer play wins while an older OS Play is still waiting for audio', async () => {
+    await a.start(5);
+    await a.player().pause();
+    const release = a.engine.holdPlay();
+    const starting = a.engine.remotePlay();
+    await sleep(5);
+    await b.start(30);
+    await until(() => a.gaveWay() === 1, 'the pending OS Play to give way');
+    release();
+    await starting;
+    expect(a.player().snapshot.state).toBe('paused');
+    expect(b.player().snapshot.state).toBe('playing');
+  });
+
+  it('an OS play paused before the engine starts stays paused', async () => {
+    await a.start(5);
+    await a.player().pause();
+    const release = a.engine.holdPlay();
+    const starting = a.engine.remotePlay();
+    await a.engine.remotePause();
+    release();
+    await starting;
+    expect(a.player().snapshot.state).toBe('paused');
+  });
+
+  it('a late playing report from A leaves B playing and keeps the time of A’s press', async () => {
+    await a.start(5);
+    const askedAt = a.playAskedAt();
+    await sleep(5);
+    await b.start(30);
+    await until(() => a.gaveWay() === 1, 'A to give way');
+    await a.engine.svc.play();
+    await sleep(40);
+    expect(a.playAskedAt()).toBe(askedAt);
+    expect(a.player().snapshot.state).toBe('paused');
+    expect(b.player().snapshot.state).toBe('playing');
+    expect(b.gaveWay()).toBe(0);
   });
 
   it('a tab whose stream died is stopped, so it cannot come back and take the connection', async () => {
@@ -695,6 +893,37 @@ describe.each([
     await a.player().retry();
     await until(() => b.player().snapshot.state === 'paused', 'B to give way');
     expect(a.player().snapshot.state).toBe('playing');
+  });
+
+  // Another tab's identity migration renamed the connection (`old` -> `c1`) after A loaded
+  // its book: B's play under the new id is of the same connection.
+  it('a tab whose stream died under the id its connection was renamed from is stopped too', async () => {
+    a.alias({ old: 'c1' });
+    await a.start(5, 'old');
+    a.engine.fail();
+    await sleep(5); // B's play is asked for later than A's
+    await b.start(30, 'c1');
+    await until(() => a.engine.svc.pause.mock.calls.length === 1, "A's engine to stop");
+    expect(a.player().snapshot.state).toBe('error');
+    expect(b.player().snapshot.state).toBe('playing');
+  });
+
+  // The same rename: B, which loaded the book under the new id, answers A's play with where
+  // it stopped, and A (under the old id) takes that place.
+  it('a tab on the id its connection was renamed from takes the place the other tab answers', async () => {
+    a.alias({ old: 'c1' });
+    b.alias({ old: 'c1' });
+    await a.start(5, 'old');
+    await sleep(10);
+    a.engine.at(10);
+    await b.start(30, 'c1');
+    await until(() => a.player().snapshot.state === 'paused', 'A to give way');
+    await sleep(10);
+    b.engine.at(40);
+    await a.player().toggle();
+    await until(() => b.player().snapshot.state === 'paused', 'B to give way');
+    await until(() => a.player().snapshot.position === 40, "A to take B's place");
+    await a.player().pause();
   });
 
   it('a tab whose stream died on another connection is left alone', async () => {
@@ -725,6 +954,41 @@ describe.each([
     await c.outbox.flushOutbox('c1');
   });
 
+  it('a newer tab starts while the book card waits for its item and chapters', async () => {
+    let finish!: () => void;
+    mockBookSource.mockImplementationOnce(
+      () => new Promise((resolve) => (finish = () => resolve(long))),
+    );
+    const card = a.startCard();
+    await until(() => !!finish, 'A to ask for its book');
+    await sleep(5);
+    await b.start(30, 'c1', long);
+    await sleep(40);
+    finish();
+    await card;
+    expect(a.player().nowPlaying?.path).toBe(long.book.rel_path);
+    expect(a.engine.svc.play).not.toHaveBeenCalled();
+    expect(a.playAskedAt()).toBeLessThan(b.playAskedAt());
+    expect(b.player().snapshot.state).toBe('playing');
+  });
+
+  it('a newer press wins while the first tab is still looking up its book', async () => {
+    let resume!: () => void;
+    mockLoadProgress.mockImplementationOnce(
+      () => new Promise((resolve) => (resume = () => resolve({ kind: 'empty' }))),
+    );
+    const starting = a.open(long);
+    await until(() => !!resume, 'A to look up its place');
+    await sleep(5);
+    await b.start(30, 'c1', long);
+    await sleep(40);
+    resume();
+    await starting;
+    expect(a.playAskedAt()).toBeLessThan(b.playAskedAt());
+    expect(a.engine.svc.play).not.toHaveBeenCalled();
+    expect(b.player().snapshot.state).toBe('playing');
+  });
+
   it('a start still loading when the other tab plays gives way and never plays', async () => {
     const release = a.engine.holdLoad();
     const starting = a.start(5);
@@ -743,6 +1007,44 @@ describe.each([
     await a.player().toggle();
     await until(() => b.player().snapshot.state === 'paused', 'B to give way');
     expect(a.player().snapshot.state).toBe('playing');
+  });
+
+  it('only the playing tab answers when a third tab starts during another tab’s load', async () => {
+    const c = await openTab(browser);
+    const answers = answersOn(browser);
+    const release = b.engine.holdLoad();
+    try {
+      await a.start(5, 'c1', long);
+      await sleep(40);
+      a.engine.at(38);
+      const starting = b.start(12, 'c1', long);
+      await until(() => b.engine.svc.load.mock.calls.length === 1, 'B to load');
+      await c.open(long);
+      await until(() => a.gaveWay() === 1 && b.gaveWay() === 1, 'both tabs to give way');
+      release();
+      await starting;
+      await until(() => c.player().snapshot.position === 38, 'C to take A’s place');
+      await sleep(40);
+      expect(answers()).toEqual([38]);
+      expect(c.engine.svc.seekTo.mock.calls).toEqual([[38]]);
+    } finally {
+      release();
+      await c.player().stop();
+      await c.outbox.storeOpenSpan(null);
+    }
+  });
+
+  it('a tab buffering mid-play answers with where it was heard to', async () => {
+    const answers = answersOn(browser);
+    await a.start(5, 'c1', long);
+    await sleep(40);
+    a.engine.at(38);
+    a.engine.buffer();
+    await sleep(5);
+    await b.open(long);
+    await until(() => b.player().snapshot.position === 38, 'B to take A’s place');
+    expect(answers()).toEqual([38]);
+    expect(a.player().snapshot.state).not.toBe('playing');
   });
 
   it('a play just asked for, not yet begun in the engine, gives way and never begins', async () => {
@@ -845,7 +1147,7 @@ describe.each([
 
     it('a play from the OS media controls takes it too', async () => {
       await aheadOfItsSave(a, b);
-      await b.engine.svc.play(); // no press in the page
+      await b.engine.remotePlay(); // no press in the page
       await until(() => a.player().snapshot.state === 'paused', 'A to give way');
       await until(() => b.player().snapshot.position === 47, "B to take A's place");
       expect(b.engine.svc.seekTo.mock.calls).toEqual([[35], [47]]);
@@ -895,7 +1197,7 @@ describe.each([
     it('a play from the OS media controls that claimed twice takes it too', async () => {
       await aheadOfItsSave(a, b);
       const release = browser.hold();
-      await b.engine.svc.play(); // no press in the page
+      await b.engine.remotePlay(); // no press in the page
       await sleep(2);
       b.engine.stall();
       release();
@@ -1023,6 +1325,21 @@ describe.each([
       expect(b.player().snapshot).toMatchObject({ state: 'playing', position: 300 });
     });
 
+    it('Stay keeps the chosen place and its next span when a takeover answer arrives', async () => {
+      await aheadOfItsSave(a, b);
+      const release = browser.hold();
+      await b.player().toggle();
+      b.stay();
+      release();
+      await until(() => a.gaveWay() === 1, 'A to give way');
+      await sleep(40);
+      expect(b.engine.svc.seekTo.mock.calls).toEqual([[35]]);
+      b.engine.at(42);
+      await b.player().pause();
+      await until(() => listens().some((e) => e.to_pos === 42), 'the listening after Stay');
+      expect(heard()).toContainEqual([35, 42, 'jump']);
+    });
+
     it('ignores an answer once yet another tab plays', async () => {
       await aheadOfItsSave(a, b);
       const c = await openTab(browser);
@@ -1047,6 +1364,15 @@ describe.each([
   });
 
   describe('a tab another tab has played past', () => {
+    /** The 5 s bound (`TAB_MOVE_MAX_MS`) runs out in 20 ms; every other timer is real. */
+    function shortenTabMoveBound() {
+      const realTimeout = globalThis.setTimeout;
+      return jest
+        .spyOn(globalThis, 'setTimeout')
+        .mockImplementation(((fn: () => void, ms?: number) =>
+          realTimeout(fn, ms === 5_000 ? 20 : ms)) as typeof setTimeout);
+    }
+
     it('plays again from where the other tab left the same book, in one span from there', async () => {
       await playedPast(a, b);
       b.engine.at(90);
@@ -1057,6 +1383,7 @@ describe.each([
       // Moved before it played: the engine's own seek, then the play.
       expect(a.engine.svc.seekTo).toHaveBeenCalledTimes(1);
       expect(a.engine.svc.seekTo).toHaveBeenCalledWith(90);
+      expect(a.engine.svc.forgetPauseAge).toHaveBeenCalled();
       expect(a.engine.svc.seekTo.mock.invocationCallOrder[0]).toBeLessThan(
         a.engine.svc.play.mock.invocationCallOrder[1],
       );
@@ -1093,6 +1420,7 @@ describe.each([
       await a.player().toggle();
       await until(() => b.player().snapshot.state === 'paused', 'B to give way');
       expect(a.engine.svc.seekTo).not.toHaveBeenCalled();
+      expect(a.engine.svc.forgetPauseAge).not.toHaveBeenCalled();
       expect(a.player().snapshot).toMatchObject({ state: 'playing', position: 30 });
       await sleep(10);
       a.engine.at(40);
@@ -1139,46 +1467,56 @@ describe.each([
     it('moves nothing for a place a moment away', async () => {
       await playedPast(a, b);
       b.engine.at(31.5);
-      await b.save();
+      await b.player().pause();
+      await until(() => listens().length === 2, 'B to save its place');
       await a.player().toggle();
-      await until(() => b.player().snapshot.state === 'paused', 'B to give way');
       expect(a.engine.svc.seekTo).not.toHaveBeenCalled();
+      expect(a.engine.svc.forgetPauseAge).toHaveBeenCalled();
     });
 
-    it('a move the engine refuses leaves the play that follows saved from where it is', async () => {
-      await playedPast(a, b);
-      // Far past A's 30 s (more than the save guard's slip tolerance), and B is paused, so
-      // no answer of B's moves A there after all.
-      b.engine.at(900);
-      await b.player().pause();
-      await until(() => listens().length === 2, "B's span on the server");
-      const key = mirrorKey('c1', 2, long.book.rel_path);
-      expect(mockMirror.records.get(key)?.position).toBe(900);
-      const warned = jest.spyOn(console, 'warn').mockImplementation(() => {});
-      try {
-        a.engine.svc.seekTo.mockRejectedValueOnce(new Error('no seek'));
-        await a.player().toggle();
-        expect(a.player().snapshot).toMatchObject({ state: 'playing', position: 30 });
-        await sleep(10);
-        a.engine.at(40);
-        // The floor is not left at the 900 s the engine never reached: the place saves.
-        await a.save();
-        expect(mockMirror.records.get(key)?.position).toBe(40);
-        await a.player().pause();
-        await until(() => listens().length === 3, 'the three spans on the server');
-        expect(heard()).toEqual([
-          [5, 30, 'jump'],
-          [30, 40, 'resume'],
-          [30, 900, 'jump'],
-        ]);
-      } finally {
-        warned.mockRestore();
-      }
-    });
+    it.each(['page', 'remote'] as const)(
+      'a refused %s takeover holds the shared place until Retry plays from it',
+      async (source) => {
+        await playedPast(a, b);
+        // B has paused, so no answer from B can repair a failed seek in A.
+        b.engine.at(45);
+        await b.player().pause();
+        await until(() => listens().length === 2, "B's span on the server");
+        const key = mirrorKey('c1', 2, long.book.rel_path);
+        expect(mockMirror.records.get(key)?.position).toBe(45);
+        const warned = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+          a.engine.svc.seekTo.mockRejectedValueOnce(new Error('no seek'));
+          if (source === 'remote') await a.engine.remotePlay();
+          else await a.player().toggle();
+          await until(() => a.player().snapshot.state === 'error', 'A to stop at the shared place');
+          expect(a.player().snapshot.position).toBe(45);
+          a.engine.at(40);
+          await a.save();
+          expect(mockMirror.records.get(key)?.position).toBe(45);
+          expect(listens()).toHaveLength(2);
+          await a.player().toggle();
+          expect(a.engine.svc.load.mock.lastCall?.slice(1, 3)).toEqual([0, 45]);
+          expect(a.player().snapshot).toMatchObject({ state: 'playing', position: 45 });
+          await sleep(10);
+          a.engine.at(46); // the first advancing tick confirms the reloaded place
+          a.engine.at(49);
+          await a.player().pause();
+          await until(() => listens().length === 3, 'the three spans on the server');
+          expect(heard()).toEqual([
+            [5, 30, 'jump'],
+            [30, 45, 'jump'],
+            [45, 49, 'resume'],
+          ]);
+        } finally {
+          warned.mockRestore();
+        }
+      },
+    );
 
     // Left standing, the ask for the 900 s the engine never went to read the engine's next
     // file as a run off a file it measured short (`engineFault`): an error, and a pause.
-    it('a move the engine refuses leaves no ask standing: its next file is no fault', async () => {
+    it('after retrying a refused move, the next file plays normally', async () => {
       mockMirror.on = true;
       await a.start(5, 'c1', parts);
       await sleep(10);
@@ -1194,7 +1532,9 @@ describe.each([
       try {
         a.engine.svc.seekTo.mockRejectedValueOnce(new Error('no seek'));
         await a.player().toggle();
-        expect(a.player().snapshot).toMatchObject({ state: 'playing', position: 30 });
+        expect(a.player().snapshot).toMatchObject({ state: 'error', position: 900 });
+        await a.player().retry();
+        a.engine.at(901); // heard in this file before advancing
         // The lock screen's next: the engine reports the second file.
         await a.engine.svc.skipToTrack(1, 0);
         expect(a.player().snapshot).toMatchObject({ state: 'playing', trackIndex: 1, position: 0 });
@@ -1231,7 +1571,7 @@ describe.each([
       b.engine.at(90);
       await b.save();
 
-      await a.engine.svc.play(); // no press in the page: the engine plays from 30
+      await a.engine.remotePlay(); // no press in the page: the engine plays from 30
       await until(() => b.player().snapshot.state === 'paused', 'B to give way');
       await until(() => a.engine.svc.seekTo.mock.calls.length === 1, 'A to move');
       expect(a.engine.svc.seekTo).toHaveBeenCalledWith(90);
@@ -1254,15 +1594,10 @@ describe.each([
       b.engine.at(90);
       await b.save();
       const warned = jest.spyOn(console, 'warn').mockImplementation(() => {});
-      // The 5 s bound (`TAB_MOVE_MAX_MS`) runs out in a moment; every other timer is real.
-      const realTimeout = globalThis.setTimeout;
-      const shortened = jest
-        .spyOn(globalThis, 'setTimeout')
-        .mockImplementation(((fn: () => void, ms?: number) =>
-          realTimeout(fn, ms === 5_000 ? 20 : ms)) as typeof setTimeout);
+      const shortened = shortenTabMoveBound();
       try {
         a.engine.svc.seekTo.mockImplementationOnce(() => new Promise<void>(() => {}));
-        await a.engine.svc.play(); // no press in the page: the engine plays from 30
+        await a.engine.remotePlay(); // no press in the page: the engine plays from 30
         await until(() => b.player().snapshot.state === 'paused', 'B to give way');
         await until(() => a.engine.svc.seekTo.mock.calls.length === 1, 'A to move');
         shortened.mockRestore();
@@ -1283,33 +1618,275 @@ describe.each([
       }
     });
 
+    // fe#351: a seek on the faulted book called the fault off and never settled. A's press on
+    // the book, still in error, reloads it at the place B left (`retry`, as for any book in
+    // error), so no move there is given up on, and the seek refused later brings no fault back
+    // over the reload.
+    it('a press on the book in error with a move out reloads at the place another tab left', async () => {
+      mockMirror.on = true;
+      await a.start(30, 'c1', parts);
+      await sleep(10);
+      a.engine.runOff(1, 0.4); // file 1 measured short: the engine ran on into file 2
+      await until(() => a.player().snapshot.state === 'error', 'A to fault');
+      // A seek on the faulted book calls the fault off; the engine refuses it only later.
+      let refuse: (e: Error) => void = () => {};
+      a.engine.svc.skipToTrack.mockImplementationOnce(
+        () => new Promise<void>((_, reject) => (refuse = reject)),
+      );
+      const seek = a.player().seekInTrack(60);
+      await sleep(10);
+      // B plays the book on to 605 and stops there.
+      await b.start(600, 'c1', parts);
+      await sleep(10);
+      b.engine.at(605);
+      await b.save();
+      await b.player().pause();
+      await sleep(40);
+      a.engine.svc.load.mockClear();
+      await a.player().toggle();
+      expect(a.engine.svc.load.mock.lastCall?.slice(1, 3)).toEqual([0, 605]);
+      expect(a.player().snapshot.state).toBe('playing');
+      refuse(new Error('refused'));
+      await expect(seek).rejects.toThrow('refused');
+      a.engine.svc.pause.mockClear();
+      a.engine.at(610); // playing on from the reload
+      await sleep(10);
+      expect(a.engine.svc.pause).not.toHaveBeenCalled();
+      expect(a.player().snapshot).toMatchObject({ state: 'playing', position: 610 });
+    });
+
+    // A seek on the faulted book called the fault off and never settled; a play from the OS
+    // media controls then moved to the other tab's place, a move given up on. The engine went on
+    // playing from wherever it was: a later move it refuses brings back no fault from before.
+    it('a move refused after one given up on brings back no fault an earlier ask called off', async () => {
+      mockMirror.on = true;
+      await a.start(30, 'c1', parts);
+      await sleep(10);
+      a.engine.runOff(1, 0.4); // file 1 measured short: the engine ran on into file 2
+      await until(() => a.player().snapshot.state === 'error', 'A to fault');
+      a.engine.svc.skipToTrack.mockImplementationOnce(() => new Promise<void>(() => {}));
+      void a.player().seekInTrack(60);
+      await sleep(10);
+      a.engine.runOff(0, 60); // the engine went there; the call never says so
+      // B plays the book on to 605 and stops there.
+      await b.start(600, 'c1', parts);
+      await sleep(10);
+      b.engine.at(605);
+      await b.save();
+      await b.player().pause();
+      await sleep(40);
+      const warned = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      const shortened = shortenTabMoveBound();
+      const { seekTo, skipToTrack } = a.engine.svc;
+      const impls = [seekTo.getMockImplementation(), skipToTrack.getMockImplementation()] as const;
+      const moves = () => seekTo.mock.calls.length + skipToTrack.mock.calls.length;
+      try {
+        // The move to B's place never settles; every move after it is refused.
+        const before = moves();
+        const move = () =>
+          moves() === before + 1
+            ? new Promise<void>(() => {})
+            : Promise.reject(new Error('refused'));
+        seekTo.mockImplementation(move);
+        skipToTrack.mockImplementation(move);
+        await a.engine.remotePlay(); // no press in the page
+        await until(() => moves() === before + 1, 'A to move');
+        await until(() => warned.mock.calls.length > 0, 'A to give the move up');
+        shortened.mockRestore();
+        await a
+          .player()
+          .seekInTrack(700)
+          .catch(() => undefined);
+        expect(moves()).toBeGreaterThan(before + 1);
+        a.engine.svc.pause.mockClear();
+        a.engine.at(620); // playing on
+        await sleep(10);
+        expect(a.engine.svc.pause).not.toHaveBeenCalled();
+        expect(a.player().snapshot.state).toBe('playing');
+      } finally {
+        shortened.mockRestore();
+        warned.mockRestore();
+        seekTo.mockImplementation(impls[0]);
+        skipToTrack.mockImplementation(impls[1]);
+      }
+    });
+
     // A move given up on (not refused) can still land. Left as it was, the floor put back at
     // the place the engine had refused every save of a landing far behind it, and the span
     // opened at that place ran on over the audio in between.
     describe('a move there that lands after it was given up', () => {
+      it.each([
+        { target: 900, outcome: 'refuses' },
+        { target: 12, outcome: 'never answers' },
+        { target: 900, outcome: 'listener moves' },
+      ])('keeps the shared $target until a late seek $outcome', async ({ target, outcome }) => {
+        await playedPast(a, b);
+        if (target < 30) await b.player().seekBook(target);
+        b.engine.at(target);
+        await b.player().pause();
+        const key = mirrorKey('c1', 2, long.book.rel_path);
+        await until(() => mockMirror.records.get(key)?.position === target, 'B to save');
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        const bound = shortenTabMoveBound();
+        const delayed = Promise.withResolvers<void>();
+        try {
+          a.engine.svc.seekTo.mockImplementationOnce(() => delayed.promise);
+          await a.player().toggle();
+          bound.mockRestore();
+          // Past the first deadline, the mirror and server still belong to B's place.
+          a.engine.at(40);
+          await a.save();
+          expect(mockMirror.records.get(key)?.position).toBe(target);
+          expect(heard().filter(([from, , start]) => from === 30 && start === 'resume')).toEqual(
+            [],
+          );
+          if (outcome === 'listener moves') {
+            await a.player().seekBook(330);
+            delayed.reject(new Error('older seek failed'));
+            await sleep(5);
+            a.engine.at(331);
+            await a.player().pause();
+            await until(
+              () => listens().some((e) => e.from_pos === 330 && e.to_pos === 331),
+              'A to save its chosen listening',
+            );
+            expect(mockMirror.records.get(key)?.position).toBe(331);
+            return;
+          }
+          // A never-answering seek stops even with a throttled tab timer. A refusal
+          // after a periodic save was due cannot publish A's old 40 in either path.
+          const now = Date.now;
+          const clock = jest.spyOn(Date, 'now').mockImplementation(() => now() + 16_000);
+          try {
+            if (outcome === 'refuses') {
+              delayed.reject(new Error('late refusal'));
+              await until(
+                () => a.player().snapshot.state === 'error',
+                'the late refusal to pause A',
+              );
+            }
+            a.engine.at(41);
+            await until(() => a.player().snapshot.state === 'error', 'A to offer Retry');
+            expect(a.player().snapshot.position).toBe(target);
+            await a.save();
+            expect(mockMirror.records.get(key)?.position).toBe(target);
+            expect(mockMirror.saved).not.toContain(41);
+            expect(heard().filter(([from, , start]) => from === 30 && start === 'resume')).toEqual(
+              [],
+            );
+          } finally {
+            clock.mockRestore();
+          }
+        } finally {
+          warn.mockRestore();
+          bound.mockRestore();
+        }
+      });
+
+      // An OS-controls play since makes the move stale without ending it. Its deadline then
+      // holds nothing in error, so the report that passes it is taken as any other.
+      it('takes the report at the deadline once an OS play made the move stale', async () => {
+        await playedPast(a, b);
+        b.engine.at(900);
+        await b.player().pause();
+        const key = mirrorKey('c1', 2, long.book.rel_path);
+        await until(() => mockMirror.records.get(key)?.position === 900, 'B to save');
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        const bound = shortenTabMoveBound();
+        try {
+          a.engine.svc.seekTo.mockImplementationOnce(() => new Promise<void>(() => {}));
+          await a.player().toggle();
+          bound.mockRestore();
+          a.engine.at(40);
+          await a.engine.remotePause();
+          const now = Date.now;
+          const clock = jest.spyOn(Date, 'now').mockImplementation(() => now() + 16_000);
+          try {
+            // The OS play's own `playing` is the report past the deadline: its listening is
+            // recorded as any play's.
+            await a.engine.remotePlay();
+            a.engine.at(45);
+            await a.player().pause();
+            await until(() => listens().some((e) => e.to_pos === 45), 'the OS play heard');
+            expect(a.player().snapshot.state).toBe('paused');
+          } finally {
+            clock.mockRestore();
+          }
+        } finally {
+          warn.mockRestore();
+          bound.mockRestore();
+        }
+      });
+
+      // The download hot-swap replaced the loaded book while the move was out: matched by the
+      // book it was asked on, the move no longer held the saves, and A's old place went over
+      // the shared one.
+      it('keeps the shared place through a download that lands while the move is out', async () => {
+        await playedPast(a, b);
+        b.engine.at(900);
+        await b.player().pause();
+        const key = mirrorKey('c1', 2, long.book.rel_path);
+        await until(() => mockMirror.records.get(key)?.position === 900, 'B to save');
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        const bound = shortenTabMoveBound();
+        type Swap = NonNullable<PlaybackService['swapTo']>;
+        const swapping = jest.fn<ReturnType<Swap>, Parameters<Swap>>(async () => 'swapped');
+        try {
+          a.engine.svc.seekTo.mockImplementationOnce(() => new Promise<void>(() => {}));
+          await a.player().toggle();
+          bound.mockRestore();
+          const streamed = a.player().nowPlaying;
+          a.engine.svc.swapTo = swapping;
+          a.downloadLands(
+            long,
+            long.chapters.files.map((f) => f.rel_path),
+          );
+          await until(() => a.player().nowPlaying !== streamed, 'the swap to land');
+          a.engine.at(40);
+          await a.save();
+          expect(mockMirror.records.get(key)?.position).toBe(900);
+          const now = Date.now;
+          const clock = jest.spyOn(Date, 'now').mockImplementation(() => now() + 16_000);
+          try {
+            a.engine.at(41);
+            await until(() => a.player().snapshot.state === 'error', 'A to offer Retry');
+            expect(a.player().snapshot.position).toBe(900);
+            await a.save();
+            expect(mockMirror.records.get(key)?.position).toBe(900);
+            expect(mockMirror.saved).not.toContain(40);
+            expect(mockMirror.saved).not.toContain(41);
+          } finally {
+            clock.mockRestore();
+          }
+        } finally {
+          warn.mockRestore();
+          bound.mockRestore();
+        }
+      });
+
       /** A's next seek stays out until the returned `land`; the 5 s bound is 20 ms. */
       function slowSeek() {
-        let land: () => void = () => {};
-        a.engine.svc.seekTo.mockImplementationOnce(
-          (position: number) =>
-            new Promise<void>((resolve) => {
-              land = () => {
-                a.engine.at(position);
-                resolve();
-              };
-            }),
-        );
-        const realTimeout = globalThis.setTimeout;
-        const shortened = jest
-          .spyOn(globalThis, 'setTimeout')
-          .mockImplementation(((fn: () => void, ms?: number) =>
-            realTimeout(fn, ms === 5_000 ? 20 : ms)) as typeof setTimeout);
-        return { land: () => land(), restore: () => shortened.mockRestore() };
+        let target = 0;
+        let accept = () => {};
+        a.engine.svc.seekTo.mockImplementationOnce((position: number) => {
+          target = position;
+          return new Promise<void>((resolve) => (accept = resolve));
+        });
+        const shortened = shortenTabMoveBound();
+        return {
+          accept: () => accept(),
+          land: () => {
+            a.engine.at(target);
+            accept();
+          },
+          restore: () => shortened.mockRestore(),
+        };
       }
 
-      it('further on: its listening begins there, with nothing for the stretch between', async () => {
+      // A confirmed seek landed only on a report within two seconds of its place: with sparse
+      // reports (a hidden tab's) the deadline held a book playing at the right place in error.
+      it('a confirmed move whose first report is past its place lands at the deadline', async () => {
         await playedPast(a, b);
-        // B is paused, so no answer of B's moves A there.
         b.engine.at(900);
         await b.player().pause();
         await until(() => listens().length === 2, "B's span on the server");
@@ -1318,56 +1895,187 @@ describe.each([
         try {
           await a.player().toggle();
           seek.restore();
-          expect(a.player().snapshot).toMatchObject({ state: 'playing', position: 30 });
           await sleep(10);
-          seek.land();
-          await sleep(10);
-          a.engine.at(910);
+          seek.accept(); // the call confirms; no report at the place
+          await sleep(0);
+          a.engine.at(906);
+          await sleep(0);
+          const now = Date.now;
+          const clock = jest.spyOn(Date, 'now').mockImplementation(() => now() + 15_000);
+          try {
+            a.engine.at(908);
+            await sleep(0);
+          } finally {
+            clock.mockRestore();
+          }
+          expect(a.player().snapshot.state).toBe('playing');
+          a.engine.at(915);
           await a.player().pause();
-          await until(() => listens().length === 3, 'the three spans on the server');
-          expect(heard()).toEqual([
-            [5, 30, 'jump'],
-            [30, 900, 'jump'],
-            [900, 910, 'resume'],
-          ]);
+          await until(() => listens().some((e) => e.to_pos === 915), "A's span to 915");
+          expect(heard()).toContainEqual([900, 915, 'resume']);
+          expect(heard().filter(([from, , start]) => from === 30 && start === 'resume')).toEqual(
+            [],
+          );
         } finally {
           seek.restore();
           warned.mockRestore();
         }
       });
 
-      it('far behind: the play that follows still saves its place', async () => {
-        mockMirror.on = true;
-        await a.start(5, 'c1', long);
-        await sleep(10);
-        a.engine.at(300);
-        await b.start(300, 'c1', long);
-        await until(() => a.player().snapshot.state === 'paused', 'A to give way');
-        // The listener went back in B (more than the save guard's slip tolerance), which
-        // then paused: no answer of B's moves A there.
-        await b.player().seekBook(12);
-        await sleep(10);
-        b.engine.at(15);
-        await b.player().pause();
-        const key = mirrorKey('c1', 2, long.book.rel_path);
-        await until(() => mockMirror.records.get(key)?.position === 15, "B's place saved");
-        const warned = jest.spyOn(console, 'warn').mockImplementation(() => {});
-        const seek = slowSeek();
-        try {
-          await a.player().toggle();
-          seek.restore();
-          expect(a.player().snapshot).toMatchObject({ state: 'playing', position: 300 });
-          seek.land();
+      it.each([
+        { cast: false, target: 900 },
+        { cast: false, target: 40 },
+        { cast: true, target: 900 },
+      ])(
+        'a save due on the late landing at $target skips the unheard stretch (Cast $cast)',
+        async ({ cast, target }) => {
+          await playedPast(a, b);
+          // B is paused, so no answer of B's moves A there.
+          b.engine.at(target);
+          await b.player().pause();
+          await until(() => listens().length === 2, "B's span on the server");
+          const warned = jest.spyOn(console, 'warn').mockImplementation(() => {});
+          const seek = slowSeek();
+          try {
+            await a.player().toggle();
+            seek.restore();
+            expect(a.player().snapshot).toMatchObject({ state: 'playing', position: 30 });
+            await sleep(10);
+            if (cast) {
+              // The seek call settles before the receiver's status reaches the store.
+              a.engine.svc.isCasting.mockReturnValue(true);
+              seek.accept();
+              await sleep(0);
+            }
+            // The landing itself drives the overdue save before the seek callback can run.
+            const now = Date.now;
+            const clock = jest.spyOn(Date, 'now').mockImplementation(() => now() + 15_000);
+            try {
+              if (cast) a.engine.svc.onRemoteMove.mock.lastCall![0](0, target);
+              seek.land();
+              await sleep(0);
+            } finally {
+              clock.mockRestore();
+            }
+            a.engine.at(target + 10);
+            await a.player().pause();
+            await until(() => listens().length === 3, 'the three spans on the server');
+            expect(heard()).toEqual([
+              [5, 30, 'jump'],
+              [30, target, 'jump'],
+              [target, target + 10, 'resume'],
+            ]);
+          } finally {
+            seek.restore();
+            warned.mockRestore();
+          }
+        },
+      );
+
+      // On Cast a remote move at the place is taken as the late landing only while the
+      // call could still land. Past `ASK_SETTLE_MAX_MS` it is the listener's own move.
+      it.each([{ late: false }, { late: true }])(
+        'on Cast, a move to the place after the call is long out is the listener’s (late $late)',
+        async ({ late }) => {
+          await playedPast(a, b);
+          b.engine.at(900);
+          await b.player().pause();
+          await until(() => listens().length === 2, "B's span on the server");
+          const warned = jest.spyOn(console, 'warn').mockImplementation(() => {});
+          const seek = slowSeek(); // never accepted
+          try {
+            await a.player().toggle();
+            seek.restore();
+            expect(a.player().snapshot).toMatchObject({ state: 'playing', position: 30 });
+            a.engine.svc.isCasting.mockReturnValue(true);
+            await sleep(10);
+            const now = Date.now;
+            const clock = jest
+              .spyOn(Date, 'now')
+              .mockImplementation(() => now() + (late ? 15_000 : 0));
+            try {
+              a.engine.svc.onRemoteMove.mock.lastCall![0](0, 900);
+              a.engine.at(900);
+              await sleep(10);
+              a.engine.at(910);
+              await a.player().pause();
+            } finally {
+              clock.mockRestore();
+            }
+            await until(() => listens().some((e) => e.to_pos === 910), "A's span to 910");
+            const starts = heard().map(([from, , start]) => [from, start]);
+            if (late) {
+              expect(starts).not.toContainEqual([30, 'resume']);
+              expect(starts).toContainEqual([900, 'jump']);
+            } else {
+              expect(starts).not.toContainEqual([30, 'resume']);
+              expect(heard()).toContainEqual([900, 910, 'resume']);
+            }
+          } finally {
+            seek.restore();
+            warned.mockRestore();
+          }
+        },
+      );
+
+      // Stay before the landing chooses the place the book shows, but the engine still goes
+      // where the move lands: the landing is taken as without it.
+      it.each([{ stay: false }, { stay: true }])(
+        'far behind: the play that follows still saves its place (Stay $stay)',
+        async ({ stay }) => {
+          mockMirror.on = true;
+          await a.start(5, 'c1', long);
           await sleep(10);
-          a.engine.at(20);
-          await a.save();
-          expect(mockMirror.records.get(key)?.position).toBe(20);
-          await a.player().pause();
-        } finally {
-          seek.restore();
-          warned.mockRestore();
-        }
-      });
+          a.engine.at(300);
+          await b.start(300, 'c1', long);
+          await until(() => a.player().snapshot.state === 'paused', 'A to give way');
+          // The listener went back in B (more than the save guard's slip tolerance), which
+          // then paused: no answer of B's moves A there.
+          await b.player().seekBook(12);
+          await sleep(10);
+          b.engine.at(15);
+          await b.player().pause();
+          const key = mirrorKey('c1', 2, long.book.rel_path);
+          await until(() => mockMirror.records.get(key)?.position === 15, "B's place saved");
+          const warned = jest.spyOn(console, 'warn').mockImplementation(() => {});
+          const seek = slowSeek();
+          try {
+            await a.player().toggle();
+            seek.restore();
+            expect(a.player().snapshot).toMatchObject({ state: 'playing', position: 300 });
+            if (stay) a.stay();
+            seek.land();
+            await sleep(10);
+            a.engine.at(20);
+            await a.save();
+            expect(mockMirror.records.get(key)?.position).toBe(20);
+            await a.player().pause();
+          } finally {
+            seek.restore();
+            warned.mockRestore();
+          }
+        },
+      );
+    });
+
+    it('a seek during the move starts the listening span at the listener’s place', async () => {
+      await playedPast(a, b);
+      b.engine.at(90);
+      await b.player().pause();
+      await until(() => listens().length === 2, 'B to save its place');
+      let settle!: () => void;
+      a.engine.svc.seekTo.mockImplementationOnce(
+        () => new Promise<void>((resolve) => (settle = resolve)),
+      );
+      await a.engine.remotePlay();
+      await until(() => !!settle, 'A to begin the move');
+      await a.player().seekBook(300);
+      settle();
+      await sleep(10);
+      a.engine.at(310);
+      await a.player().pause();
+      await until(() => listens().some((e) => e.to_pos === 310), 'the span after the seek');
+      expect(heard()).toContainEqual([300, 310, 'jump']);
     });
 
     it('a play that buffers during that move begins its history where the move lands', async () => {
@@ -1388,7 +2096,7 @@ describe.each([
             };
           }),
       );
-      await a.engine.svc.play();
+      await a.engine.remotePlay();
       await until(() => a.engine.svc.seekTo.mock.calls.length === 1, 'A to move');
       a.engine.stall(); // it buffers and comes back, still at 30 s
       land();
@@ -1424,7 +2132,7 @@ describe.each([
 
         // A plays by itself from its 30 s, and its move to B's 50 s is still out.
         a.engine.svc.seekTo.mockImplementationOnce(() => new Promise<void>(() => {}));
-        await a.engine.svc.play();
+        await a.engine.remotePlay();
         await until(() => a.engine.svc.seekTo.mock.calls.length === 1, 'A to move');
         await sleep(40); // C hears A's claim
 
@@ -1450,11 +2158,11 @@ describe.each([
 
       // The engine never answers the seek (a route that went away mid-move).
       a.engine.svc.seekTo.mockImplementationOnce(() => new Promise<void>(() => {}));
-      await a.engine.svc.play();
+      await a.engine.remotePlay();
       await until(() => a.engine.svc.seekTo.mock.calls.length === 1, 'A to move');
       await a.start(100, 'c1', other);
       await sleep(10);
-      a.engine.at(110);
+      a.engine.at(110, 1200);
       await a.save();
       const key = mirrorKey('c1', 2, other.book.rel_path);
       expect(mockMirror.records.get(key)?.position).toBe(110);
@@ -1677,6 +2385,24 @@ describe.each([
       ]);
     });
 
+    // Its seek requests a new transcode: save by save, a paused tab in view started one every
+    // few seconds, and at the token's cap the server gave it the playing tab's stream.
+    it('a transcoded file in view moves only when looked at again, not save by save', async () => {
+      await playedPast(a, b);
+      a.transcoded();
+      b.engine.at(90);
+      await b.save();
+
+      a.followSave();
+      await sleep(20);
+      expect(a.engine.svc.seekTo).not.toHaveBeenCalled();
+      expect(a.engine.svc.skipToTrack).not.toHaveBeenCalled();
+
+      a.lookAt();
+      await until(() => a.engine.svc.seekTo.mock.calls.length === 1, 'A to show the place');
+      expect(a.engine.svc.seekTo).toHaveBeenLastCalledWith(90);
+    });
+
     it('a Retry reloads where the other tab left the book', async () => {
       mockMirror.on = true;
       await a.start(5, 'c1', long);
@@ -1699,6 +2425,98 @@ describe.each([
       );
       expect(a.player().snapshot.state).toBe('playing');
     });
+
+    it('a play during a slow visible-window update reads the latest save before taking over', async () => {
+      await playedPast(a, b);
+      b.engine.at(90);
+      await b.save();
+      const seek = Promise.withResolvers<void>();
+      a.engine.svc.seekTo.mockImplementationOnce(async (position: number) => {
+        await seek.promise;
+        a.engine.at(position);
+      });
+      a.lookAt();
+      await until(() => a.engine.svc.seekTo.mock.calls.length === 1, 'the first save to reach A');
+      b.engine.at(150);
+      await b.player().pause();
+      await until(() => listens().length === 2, 'B to save');
+      a.lookAt();
+      const play = a.player().toggle();
+      await sleep(5);
+      expect(a.engine.svc.play).toHaveBeenCalledTimes(1);
+      seek.resolve();
+      await play;
+      expect(a.engine.svc.seekTo.mock.calls).toEqual([[90], [150]]);
+      expect(a.player().snapshot).toMatchObject({ state: 'playing', position: 150 });
+    });
+
+    it.each(['foreground', 'play', 'remote', 'seek'] as const)(
+      'follows the other tab once a file-changing web swap lands (%s)',
+      async (action) => {
+        mockMirror.on = true;
+        // The stream starts at file 2, the download also holds file 1 before it.
+        const listed = { ...parts.book, files: parts.chapters.files.slice(1) };
+        await a.player().playBook('c1', 2, listed, undefined, 30);
+        await sleep(5);
+        await b.start(1400, 'c1', parts);
+        await until(() => a.gaveWay() === 1, 'A to give way');
+        b.engine.at(210);
+        await b.player().pause();
+        const key = mirrorKey('c1', 2, parts.book.rel_path);
+        await until(() => mockMirror.records.get(key)?.position === 1410, 'B to save');
+        // On the web the old element stays paused while the download buffers.
+        const release = Promise.withResolvers<void>();
+        type Swap = NonNullable<PlaybackService['swapTo']>;
+        const swapping = jest.fn<ReturnType<Swap>, Parameters<Swap>>(
+          async (_tracks, index, _pos, _chapters, _book, onSwitch) => {
+            await release.promise;
+            onSwitch?.();
+            a.engine.runOff(index, a.player().snapshot.position);
+            return 'swapped';
+          },
+        );
+        a.engine.svc.swapTo = swapping;
+        a.downloadLands(
+          parts,
+          parts.chapters.files.map((f) => f.rel_path),
+        );
+        let play: Promise<void> | undefined;
+        try {
+          await until(() => swapping.mock.calls.length === 1, 'the swap to start');
+          if (action === 'play') play = a.player().toggle();
+          else if (action === 'remote') play = a.engine.remotePlay();
+          else a.lookAt();
+          await sleep(10);
+          expect(a.engine.svc.seekTo).not.toHaveBeenCalled();
+          expect(a.engine.svc.skipToTrack).not.toHaveBeenCalled();
+          await a.save();
+          expect(mockMirror.records.get(key)?.position).toBe(1410);
+          if (action === 'seek') await a.player().seekBook(71);
+          if (action === 'foreground') {
+            b.engine.at(215);
+            await b.save();
+            expect(mockMirror.records.get(key)?.position).toBe(1415);
+          }
+        } finally {
+          release.resolve();
+        }
+        await play;
+        await until(() => a.player().nowPlaying?.queue.tracks.length === 3, 'the swap to land');
+        if (action === 'seek') {
+          await sleep(40);
+          expect(a.engine.svc.seekTo).toHaveBeenCalledTimes(1);
+          expect(a.player().snapshot.position).toBe(71);
+        } else {
+          const expected = action === 'foreground' ? 215 : 210;
+          await until(() => a.player().snapshot.position === expected, 'A to follow B');
+          expect(a.player().snapshot).toMatchObject({
+            trackIndex: 1,
+            state: action === 'foreground' ? 'paused' : 'playing',
+          });
+          expect(a.engine.svc.seekTo).toHaveBeenCalledTimes(1);
+        }
+      },
+    );
 
     it('a Retry onto a download in another order starts a book the other tab finished from its start', async () => {
       mockMirror.on = true;
@@ -1738,6 +2556,35 @@ describe.each([
 });
 
 describe("the Undo jump chip after a tab takes another tab's place", () => {
+  it('a Retry in a reordered download establishes a new baseline for Undo', async () => {
+    const a = await openTab(fakeBrowser());
+    const stop = a.watchJumps();
+    try {
+      await a
+        .player()
+        .playBook('c1', 2, { ...parts.book, files: parts.chapters.files }, undefined, 30);
+      await sleep(3_100);
+      a.engine.at(110);
+      a.engine.fail();
+      const [one, two, three] = parts.chapters.files.map((f) => f.rel_path);
+      a.downloadLands(parts, [three, one, two]);
+      await a.player().retry();
+      expect(a.player().snapshot).toMatchObject({ trackIndex: 1, position: 110 });
+      expect(a.undoFrom()).toBeNull();
+      a.engine.at(330, 1200);
+      expect(a.undoFrom()).toBe(parts.chapters.files[2].duration + 110);
+      // A later low engine report must still respect the place Retry loaded in this order.
+      a.engine.at(0);
+      a.engine.fail();
+      await a.player().retry();
+      expect(a.player().snapshot.trackIndex).toBe(1);
+      expect(a.player().snapshot.position).toBeGreaterThanOrEqual(110);
+    } finally {
+      stop();
+      await a.player().stop();
+    }
+  });
+
   it('offers the way back to where this tab had stopped', async () => {
     const browser = fakeBrowser({ delay: 12 });
     const a = await openTab(browser);

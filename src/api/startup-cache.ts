@@ -1,6 +1,9 @@
-import type { InfiniteData, QueryClient } from '@tanstack/react-query';
+import type { InfiniteData, Query, QueryClient } from '@tanstack/react-query';
 import { Platform } from 'react-native';
 
+import type { MyDevice } from './types';
+import { startupMeta } from './startup-reads';
+import { foreignServerAnswer, isServerInfoKey } from '@/lib/auth-failure';
 import { isInProgress } from '@/lib/progress-view';
 import { isRecord, STARTUP_CACHE_KEY } from '@/lib/storage-keys';
 import { APP_VERSION } from '@/lib/version';
@@ -16,7 +19,7 @@ import { APP_VERSION } from '@/lib/version';
  * `refetchOnMount`), so the answer replaces the kept one a moment later. A kept answer
  * whose server now refuses the token goes (`dropOnError`). Saved (`save`) a while after
  * one of these queries succeeds and when the page is hidden, only for the connections
- * signed in (`keep`). Only the queries `isStartupQuery` names are kept, and of the
+ * signed in (`keep`). Only the queries marked `meta.startup` are kept, and of the
  * whole-library list only its first page, each while the document stays under
  * `MAX_CHARS` (about 100 KB for a 1,000-book library). Beside them, the books of each
  * connection's progress rows as their `/item` last named them (`PROGRESS_BOOKS`), so a
@@ -25,14 +28,17 @@ import { APP_VERSION } from '@/lib/version';
  * id, so a kept entry of another connection or a signed-out one is never read (and the
  * query cache drops it unread). A sign-out drops the connection's entries (`forget`); a
  * storage reset wipes the document (`SCOPED_STORAGE_KEYS`), and a document of another
- * app version is ignored (the answers' shapes may have changed).
+ * app version (or document version) is removed unread (the answers' shapes may have
+ * changed, and a version 1 document holds device addresses). A device row is kept without
+ * its address (`DEVICE_FIELD_KEPT`).
  *
  * Native keeps none of it: its query cache lives as long as the app, a cold start is not
  * the browser's reload, and AsyncStorage can't be read before the first render.
  */
 
-/** The document's shape version: a document of another is ignored (and replaced). */
-const VERSION = 1;
+/** The document's shape version: a document of another is removed. Version 1 kept full
+ * device rows, including the address of their last request. */
+const VERSION = 2;
 /** The most (characters of JSON) the document holds: localStorage is one small quota per
  * origin (about 5 MB, counted in UTF-16 by some browsers) that the session, the progress
  * queue and the downloads registry share, and their writes fail quietly once it is full. */
@@ -73,45 +79,41 @@ const BOOK_FIELDS = [
   'duration',
 ] as const;
 
-/** The single-key queries kept (their first key element), and the narrower ones below. */
-const KEPT = new Set([
-  PROGRESS_BOOKS,
-  'server',
-  'libraries',
-  'favourites',
-  'queue',
-  'collections',
-  'listeningGoal',
-  'household',
-  'authors',
-  'narrators',
-  'seriesList',
-]);
-
-/** The whole-library list's query: the library in the server's order, nothing narrowed
- * (`useWholeLibrary`; the one the Library grid paints from). */
-function isWholeLibrary(key: readonly unknown[]): boolean {
-  const q = key[3];
-  return (
-    key[0] === 'libraryBooks' && isRecord(q) && Object.keys(q).length === 1 && q.sort === 'recent'
-  );
-}
-
-/** Whether a query (by key) is one the startup cache keeps. */
-export function isStartupQuery(key: readonly unknown[]): boolean {
-  const head = key[0];
-  if (typeof head !== 'string') return false;
-  if (KEPT.has(head)) return true;
-  if (head === 'books') return key[1] === 'recent'; // Home's Recently added
-  if (head === 'progress') return key[1] === 'all'; // Continue listening
-  // Home's ranges only (the Now card, This week), not every year Your year probes.
-  if (head === 'myStats') return key[2] === '30d';
-  if (head === 'myListening') return key[2] === '1y';
-  return isWholeLibrary(key);
-}
-
 function isInfinite(data: unknown): data is InfiniteData<unknown, unknown> {
   return isRecord(data) && Array.isArray(data.pages) && Array.isArray(data.pageParams);
+}
+
+/** Which fields of a device row are kept: those the Devices list draws offline, never its
+ * address. Every field of `MyDevice` is named, so one it gains is kept or left out on
+ * purpose (the build fails until it is); a field a server adds that the type doesn't
+ * name is never kept. */
+const DEVICE_FIELD_KEPT = {
+  id: true,
+  kind: true,
+  name: true,
+  client: true,
+  created_at: true,
+  last_seen: true,
+  last_ip: false,
+  current: true,
+  member_sign_ins: true,
+} as const satisfies Record<keyof MyDevice, boolean>;
+const DEVICE_FIELDS = Object.entries(DEVICE_FIELD_KEPT)
+  .filter(([, kept]) => kept)
+  .map(([f]) => f);
+
+/** `rec` with only `fields`, those it has. */
+function pickFields(
+  rec: Record<string, unknown>,
+  fields: readonly string[],
+): Record<string, unknown> {
+  return Object.fromEntries(fields.filter((f) => rec[f] !== undefined).map((f) => [f, rec[f]]));
+}
+
+/** Whether `query` is one the startup cache keeps: marked `meta.startup`, or a manually
+ * seeded one (including a restored one) with no options yet whose key a marked spec emits. */
+function isStartupQuery(query: Query): boolean {
+  return query.meta?.startup === true || (!query.options.queryFn && !!startupMeta(query.queryKey));
 }
 
 /** The kept entries of `client`'s cache: each startup query's last answer (of an infinite
@@ -125,14 +127,18 @@ export function snapshot(
   for (const q of client.getQueryCache().getAll()) {
     // The last answer, also when the latest ask failed (a server down for a moment).
     if (q.state.data === undefined) continue;
-    if (!isStartupQuery(q.queryKey) || !keep(q.queryKey)) continue;
+    if (!isStartupQuery(q) || !keep(q.queryKey)) continue;
     if (q.queryKey[0] === PROGRESS_BOOKS) continue; // rebuilt below
-    // `isStartupQuery` kept only `['progress', 'all', cid]` of the progress queries.
+    // The startup cache keeps only `['progress', 'all', cid]` of the progress queries.
     const cid = q.queryKey[2];
     if (q.queryKey[0] === 'progress' && typeof cid === 'string' && Array.isArray(q.state.data))
       progressLists.push({ cid, rows: q.state.data });
-    const { data, dataUpdatedAt: updatedAt } = q.state;
+    const updatedAt = q.state.dataUpdatedAt;
     const key = [...q.queryKey];
+    const data =
+      key[0] === 'myDevices' && Array.isArray(q.state.data)
+        ? q.state.data.filter(isRecord).map((d) => pickFields(d, DEVICE_FIELDS))
+        : q.state.data;
     if (!isInfinite(data)) out.push({ key, data, updatedAt });
     else if (data.pages.length > 0)
       out.push({ key, data: data.pages[0], updatedAt, firstPage: true });
@@ -180,11 +186,7 @@ function progressBooks(client: QueryClient, cid: string, rows: unknown[]): unkno
       // Kept copies are titled: only titled books are written. A row with none (an episode,
       // a row never drawn) takes no place, so it never costs a book its title.
       if (!book) continue;
-      out.push(
-        Object.fromEntries(
-          BOOK_FIELDS.filter((f) => book[f] !== undefined).map((f) => [f, book[f]]),
-        ),
-      );
+      out.push(pickFields(book, BOOK_FIELDS));
     }
     return out;
   };
@@ -222,17 +224,23 @@ export function save(client: QueryClient, keep?: (key: readonly unknown[]) => bo
 }
 
 /** The kept entries, or none when there is no document, it can't be read or another
- * version of the app wrote it. */
+ * version of the app (or of the document) wrote it, which is then removed. */
 function readEntries(store: Storage): Entry[] {
   try {
     const doc: unknown = JSON.parse(store.getItem(STARTUP_CACHE_KEY) ?? 'null');
-    if (!isRecord(doc) || doc.v !== VERSION || doc.app !== APP_VERSION) return [];
+    if (doc === null) return [];
+    if (!isRecord(doc) || doc.v !== VERSION || doc.app !== APP_VERSION) {
+      // Not kept until the next save: an older version's document may hold device addresses.
+      store.removeItem(STARTUP_CACHE_KEY);
+      return [];
+    }
     if (!Array.isArray(doc.entries)) return [];
     return doc.entries.filter(
       (e): e is Entry =>
         isRecord(e) &&
         Array.isArray(e.key) &&
-        isStartupQuery(e.key) &&
+        (!!startupMeta(e.key) ||
+          (e.key[0] === PROGRESS_BOOKS && e.key.length === 2 && typeof e.key[1] === 'string')) &&
         e.data !== undefined &&
         typeof e.updatedAt === 'number' &&
         // The whole-library list is the one infinite query kept: only ever its first page.
@@ -267,6 +275,7 @@ export function restore(
   const kept = new Set<string>();
   const unasked = new Set<string>();
   for (const e of readEntries(store)) {
+    if (isServerInfoKey(e.key) && foreignServerAnswer(e.key, e.data)) continue;
     if (cache.find({ queryKey: e.key, exact: true })) continue;
     // An infinite query restarts from its first page (whose param is always `undefined`:
     // JSON can't keep it).
@@ -348,7 +357,9 @@ export function startSaving(
     const key = event.query.queryKey;
     // The kept progress-row books are set by the save itself: never a reason to save again.
     if (key[0] === PROGRESS_BOOKS) return;
-    if (!isStartupQuery(key) && !(key[0] === 'item' && onProgressRow(client, key))) return;
+    const startup =
+      isStartupQuery(event.query) && (event.query.meta?.startup === true || event.action.manual);
+    if (!startup && !(key[0] === 'item' && onProgressRow(client, key))) return;
     dirty = true;
     if (timer) clearTimeout(timer);
     timer = setTimeout(flush, SAVE_DELAY_MS);

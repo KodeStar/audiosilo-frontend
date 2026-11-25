@@ -2,16 +2,28 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react-n
 
 import type { OpmlImportRow, PodcastRequest } from '@/api/types';
 
+let mockOnline = true;
+jest.mock('@/lib/device-online', () => ({
+  ...jest.requireActual('@/lib/device-online'),
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  useDeviceOnline: require('@/testing/mock-hooks').mockedHook(() => mockOnline),
+  isDeviceOnline: () => mockOnline,
+}));
+
 const mockPick = jest.fn();
 jest.mock('./opml-pick', () => ({ pickOpml: () => mockPick() }));
 jest.mock('expo-router', () => ({ useIsFocused: () => true }));
 // The follow requests the queued rows are read against (live, by request id).
 let mockRequests: Partial<PodcastRequest>[] = [];
 jest.mock('@/api/hooks', () => ({
-  useFollowRequests: () => ({ data: mockRequests }),
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  useFollowRequests: require('@/testing/mock-hooks').mockedHook(() => ({ data: mockRequests })),
 }));
 
 /* eslint-disable import/first */
+import { mocksChanged } from '@/testing/mock-hooks';
+
+import { outlineTitles } from './opml-feeds';
 import { OpmlImportPanel } from './opml-import-panel';
 import type { WaveState } from './opml-waves';
 import type { OpmlImport } from './use-opml-import';
@@ -34,6 +46,8 @@ function importer(over: Partial<OpmlImport> = {}): OpmlImport {
     state: null,
     problem: null,
     fileName: null,
+    titles: null,
+    ended: new Map(),
     start: jest.fn(),
     unreadable: jest.fn(),
     stop: jest.fn(),
@@ -51,11 +65,29 @@ const state = (status: WaveState['status'], rows: OpmlImportRow[] = []): WaveSta
 });
 
 beforeEach(() => {
+  mockOnline = true;
   mockPick.mockReset();
   mockRequests = [];
 });
 
 describe('OpmlImportPanel', () => {
+  it('keeps the import visible and holds new uploads and retries while offline', async () => {
+    mockOnline = false;
+    const opml = importer({
+      fileName: 'subs.opml',
+      state: state({ kind: 'failed', code: null }, [row(1, { status: 'cancelled' })]),
+      canRetryRow: () => true,
+    });
+    await render(<OpmlImportPanel opml={opml} connectionId="c1" libraryId={7} />);
+    expect(screen.getByText("You're offline. Reconnect to find or add shows.")).toBeTruthy();
+    expect(screen.getByText('subs.opml')).toBeTruthy();
+    expect(screen.getByTestId('opml-choose')).toBeDisabled();
+    expect(screen.queryByTestId('opml-retry')).toBeNull();
+    expect(screen.queryByTestId('opml-row-retry-1')).toBeNull();
+    await fireEvent.press(screen.getByTestId('opml-choose'));
+    expect(mockPick).not.toHaveBeenCalled();
+  });
+
   it('starts an import with the chosen file', async () => {
     const opml = importer();
     const picked = { name: 'subs.opml', size: 10, body: new Uint8Array(10) };
@@ -64,6 +96,20 @@ describe('OpmlImportPanel', () => {
     expect(screen.getByText('Choose a file')).toBeTruthy();
     await fireEvent.press(screen.getByTestId('opml-choose'));
     expect(opml.start).toHaveBeenCalledWith(picked);
+  });
+
+  it('starts nothing when the network drops while the picker is open', async () => {
+    const opml = importer();
+    const picked = { name: 'subs.opml', size: 10, body: new Uint8Array(10) };
+    let choose: (f: typeof picked) => void = () => {};
+    mockPick.mockReturnValue(new Promise((resolve) => (choose = resolve)));
+    await render(<OpmlImportPanel opml={opml} connectionId="c1" libraryId={7} />);
+    await fireEvent.press(screen.getByTestId('opml-choose'));
+    mockOnline = false;
+    await act(async () => choose(picked));
+    await mocksChanged();
+    expect(opml.start).not.toHaveBeenCalled();
+    expect(screen.getByText("You're offline. Reconnect to find or add shows.")).toBeTruthy();
   });
 
   it('does nothing when the picker is cancelled, and says so when it fails', async () => {
@@ -152,6 +198,56 @@ describe('OpmlImportPanel', () => {
     expect(screen.queryByTestId('opml-retry')).toBeNull();
   });
 
+  it("labels a row by the list's own name for it, else its show's folder (fe#126)", async () => {
+    await render(
+      <OpmlImportPanel
+        opml={importer({
+          titles: new Map([
+            [1, 'Morning Brief'],
+            [3, 'Night Owls'],
+          ]),
+          state: state({ kind: 'done' }, [
+            row(1, { path: 'Daily News' }),
+            row(2, { path: 'Tiny Tones' }),
+            row(3, { status: 'error' }),
+          ]),
+        })}
+        connectionId="c1"
+        libraryId={7}
+      />,
+    );
+    const r = (i: number) => within(screen.getByTestId(`opml-row-${i}`));
+    expect(r(1).getByText('Morning Brief')).toBeTruthy();
+    expect(r(1).queryByText('Daily News')).toBeNull();
+    expect(r(2).getByText('Tiny Tones')).toBeTruthy();
+    expect(r(3).getByText('Night Owls')).toBeTruthy();
+  });
+
+  it("never shows a name's private address in full", async () => {
+    await render(
+      <OpmlImportPanel
+        opml={importer({
+          titles: outlineTitles(
+            `<opml><body>
+              <outline title="https://feeds.example.com/p/abc?key=s3cr3t"/>
+              <outline text="Listen at https://feeds.example.com/p/abc?key=s3cr3t today"/>
+            </body></opml>`,
+          ),
+          state: state({ kind: 'done' }, [
+            row(1, { private: true, feed: 'https://feeds.example.com/...' }),
+            row(2, { private: true }),
+          ]),
+        })}
+        connectionId="c1"
+        libraryId={7}
+      />,
+    );
+    const r = (i: number) => within(screen.getByTestId(`opml-row-${i}`));
+    expect(r(1).getByText('https://feeds.example.com/...')).toBeTruthy();
+    expect(r(2).getByText('Listen at https://feeds.example.com/... today')).toBeTruthy();
+    expect(screen.queryByText(/s3cr3t/)).toBeNull();
+  });
+
   it('numbers the feeds 1..n when a folder outline came first (BRIDGE-06)', async () => {
     await render(
       <OpmlImportPanel
@@ -224,7 +320,7 @@ describe('OpmlImportPanel', () => {
       { id: 6, state: 'queued' },
     ];
     const opml = importer({ state: state({ kind: 'done' }, rows) });
-    const view = await render(<OpmlImportPanel opml={opml} connectionId="c1" libraryId={7} />);
+    await render(<OpmlImportPanel opml={opml} connectionId="c1" libraryId={7} />);
     expect(screen.getByTestId('opml-status').props.children).toBe(
       'The last shows are still being added.',
     );
@@ -234,7 +330,7 @@ describe('OpmlImportPanel', () => {
       { id: 5, state: 'done', library_id: 7, show_path: 'Daily News' },
       { id: 6, state: 'failed', library_id: 7, show_path: null },
     ];
-    await view.rerender(<OpmlImportPanel opml={opml} connectionId="c1" libraryId={7} />);
+    await mocksChanged();
     expect(within(screen.getByTestId('opml-row-2')).getByText('Following')).toBeTruthy();
     expect(within(screen.getByTestId('opml-row-2')).getByText('Daily News')).toBeTruthy();
     expect(within(screen.getByTestId('opml-row-3')).getByText("Couldn't add")).toBeTruthy();
@@ -244,6 +340,24 @@ describe('OpmlImportPanel', () => {
     );
     expect(screen.getByTestId('opml-summary').props.children).toBe(
       '2 of 3 shows followed or being added',
+    );
+  });
+
+  it('keeps a row as its request ended once the list no longer holds it (dismissed, fe#126)', async () => {
+    const rows = [row(1, { status: 'queued', request_id: 5 })];
+    const gone = {
+      id: 5,
+      state: 'failed',
+      library_id: 7,
+      show_path: null,
+      error: { code: 'not_a_feed', message: 'x' },
+    } as PodcastRequest;
+    mockRequests = [];
+    const opml = importer({ state: state({ kind: 'done' }, rows), ended: new Map([[5, gone]]) });
+    await render(<OpmlImportPanel opml={opml} connectionId="c1" libraryId={7} />);
+    expect(within(screen.getByTestId('opml-row-1')).getByText("Couldn't add")).toBeTruthy();
+    expect(screen.getByTestId('opml-status').props.children).toBe(
+      "Import finished. 1 show wasn't added. See its status below.",
     );
   });
 
@@ -277,7 +391,7 @@ describe('OpmlImportPanel', () => {
       canRetryRow: (r) => r.outline_index !== 2,
       retryRow,
     });
-    const view = await render(<OpmlImportPanel opml={opml} connectionId="c1" libraryId={7} />);
+    await render(<OpmlImportPanel opml={opml} connectionId="c1" libraryId={7} />);
     expect(screen.getByTestId('opml-row-reason-1').props.children).toBe(
       "It couldn't be added a short while ago.",
     );
@@ -288,7 +402,7 @@ describe('OpmlImportPanel', () => {
 
     // Its request's own reason, once the list holds it.
     mockRequests = [{ id: 9, state: 'failed', error: { code: 'not_a_feed', message: 'x' } }];
-    await view.rerender(<OpmlImportPanel opml={opml} connectionId="c1" libraryId={7} />);
+    await mocksChanged();
     expect(screen.getByTestId('opml-row-reason-1').props.children).toBe(
       "That address isn't a podcast feed.",
     );

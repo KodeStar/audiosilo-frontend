@@ -4,9 +4,12 @@ import {
   infiniteQueryOptions,
   type InfiniteData,
   MutationObserver,
+  onlineManager,
   type Query,
   type QueryClient,
   type QueryKey,
+  type UseQueryOptions,
+  type UseQueryResult,
   queryOptions,
   skipToken,
   useInfiniteQuery,
@@ -18,13 +21,36 @@ import {
 import { useCallback, useEffect, useMemo } from 'react';
 import { AppState } from 'react-native';
 
+// The playback and provider imports below can reach the hooks while loading. Make the
+// shared query keys and options available to those callers first.
+import { qk } from './query-keys';
+import {
+  allProgressQuery,
+  BOOKS_PAGE_SIZE,
+  favouritesQuery,
+  librariesQuery,
+  libraryBooksQuery,
+  myDevicesQuery,
+  recentQuery,
+  RECENT_LIMIT,
+  serverInfoQuery,
+  authorsQuery,
+  narratorsQuery,
+  seriesListQuery,
+  collectionsQuery,
+  queueQuery,
+  myStatsQuery,
+  myListeningQuery,
+  listeningGoalQuery,
+  householdQuery,
+} from './startup-reads';
+
 import {
   bridgePollInterval,
   estimatePollInterval,
   latestDone,
   librivoxJobPollInterval,
   midRunCheckpoint,
-  READALONG_ALIGN,
   SIDECARS_GENERATE,
 } from '@/lib/bridge-jobs';
 import { afterPaint } from '@/lib/after-paint';
@@ -57,6 +83,7 @@ import {
   requestsDone,
 } from '@/lib/podcast-requests';
 import { isKeptOffline, refreshKeptMeta } from '@/downloads/kept-offline';
+import { onFinishDelivered, tellFinishChangedElsewhere } from '@/playback/finish-delivery';
 import { finishedSave, recordFinishEvent } from '@/playback/finish-route';
 import {
   bookPlace,
@@ -66,11 +93,15 @@ import {
   progressToSave,
   saveProgress,
   writeMirror,
-  writeMirrors,
 } from '@/playback/progress-sync';
+import {
+  refreshLocalPlaces,
+  usePendingFinish,
+  useWithLocalPlaces,
+} from '@/playback/use-local-places';
+import { spanRecovered } from '@/playback/span-recovery';
 import type { CheckedReadalongMap } from '@/reader/readalong-map';
 import { lookupReadingPlace } from '@/reader/reading-progress';
-import { rememberLibraryNames } from '@/stores/library-names';
 import { onConnectionRemoved, useSession } from '@/stores/session';
 
 import {
@@ -82,15 +113,17 @@ import {
   type BookListQuery,
   type BookMetaOptions,
 } from './client';
+import { type RefusedServer, refusedServer, ServerReadError } from './server-read-error';
 import { resolveClient } from './connection-clients';
+import { isFavouriteOf } from './favourite-match';
 import { queryClient, useApi, useApis, useCid, useOptionalApi } from './provider';
 import { noteFailure, useReachability } from './reachability';
+
 import type {
   AddMemberBody,
   Book,
   BookMeta,
   Bookmark,
-  BookPage,
   BookmarkLabel,
   BookmarkPatch,
   BookRef,
@@ -122,6 +155,7 @@ import type {
   PageQuery,
   PodcastEpisodeOrder,
   PodcastEpisodePage,
+  PodcastFetchResponse,
   PodcastFetchStatus,
   PodcastShow,
   MyPodcasts,
@@ -138,170 +172,19 @@ import type {
   UpdateMemberBody,
 } from './types';
 
-/** Centralized query keys so mutations can invalidate precisely. Every key leads with
- * the connection id (`cid`) so two servers with the same (libraryId, path) never share
- * a cache entry; the shape is unified with the cross-connection fan-out hooks below so
- * the single- and multi-server views share one cache. */
-export const qk = {
-  server: (cid: string) => ['server', cid] as const,
-  libraries: (cid: string) => ['libraries', cid] as const,
-  /** Every folder listing of a library (a prefix of `browse`: whatever its path). */
-  folders: (cid: string, lib: number) => ['browse', cid, lib] as const,
-  browse: (cid: string, lib: number, path: string) => ['browse', cid, lib, path] as const,
-  item: (cid: string, lib: number, path: string) => ['item', cid, lib, path] as const,
-  chapters: (cid: string, lib: number, path: string) => ['chapters', cid, lib, path] as const,
-  /** A book's /meta envelope. Each request variant (`include=previous`,
-   * `spoilers=hide`) answers differently, so it gets its own entry, under the plain
-   * key as a prefix (invalidating that reaches every variant). */
-  bookMeta: (cid: string, lib: number, path: string, opts?: BookMetaOptions) =>
-    opts?.includePrevious || opts?.hideSpoilers
-      ? ([
-          'bookMeta',
-          cid,
-          lib,
-          path,
-          { previous: !!opts.includePrevious, hide: !!opts.hideSpoilers },
-        ] as const)
-      : (['bookMeta', cid, lib, path] as const),
-  metaWork: (cid: string, workId: string) => ['metaWork', cid, workId] as const,
-  authors: (cid: string, lib: number) => ['authors', cid, lib] as const,
-  narrators: (cid: string, lib: number) => ['narrators', cid, lib] as const,
-  /** Every series list of a library (a prefix of `seriesList`: both variants). */
-  seriesLists: (cid: string, lib: number) => ['seriesList', cid, lib] as const,
-  /** `memberships`: counted in every series a book is in (`series_memberships`). */
-  seriesList: (cid: string, lib: number, memberships: boolean) =>
-    ['seriesList', cid, lib, { memberships }] as const,
-  /** Every book list of a library (a prefix of `libraryBooks`: whatever its query). */
-  libraryBookLists: (cid: string, lib: number) => ['libraryBooks', cid, lib] as const,
-  libraryBooks: (cid: string, lib: number, query: BookListQuery) =>
-    ['libraryBooks', cid, lib, query] as const,
-  nextBook: (cid: string, lib: number, path: string) => ['nextBook', cid, lib, path] as const,
-  allProgress: (cid: string) => ['progress', 'all', cid] as const,
-  progress: (cid: string, lib: number, path: string) => ['progress', cid, lib, path] as const,
-  /** Where the ebook reader opens a book (`useReadingPlace`). */
-  readingPlace: (cid: string, lib: number, path: string) =>
-    ['readingPlace', cid, lib, path] as const,
-  bookmarks: (cid: string, lib: number, path: string) => ['bookmarks', cid, lib, path] as const,
-  notes: (cid: string, lib: number, path: string) => ['notes', cid, lib, path] as const,
-  history: (cid: string, lib: number, path: string) => ['history', cid, lib, path] as const,
-  /** Prefix matching every history key of a connection (invalidation), the
-   * across-books list (`myHistory`) included. */
-  historyAll: (cid: string) => ['history', cid] as const,
-  /** The caller's listening across books (`myHistoryQuery`, an infinite query), under
-   * `historyAll` so a recorded span refreshes it. */
-  myHistory: (cid: string) => ['history', cid, 'me'] as const,
-  /** The caller's bookmarks across books (`myBookmarksQuery`, an infinite query). */
-  myBookmarks: (cid: string) => ['myBookmarks', cid] as const,
-  /** The caller's notes across books (`myNotesQuery`, an infinite query). */
-  myNotes: (cid: string) => ['myNotes', cid] as const,
-  favourites: (connectionId: string) => ['favourites', connectionId] as const,
-  apiKeys: (cid: string) => ['apiKeys', cid] as const,
-  search: (cid: string, q: string) => ['search', cid, q] as const,
-  /** Every recently added list of a connection (a prefix of `recent`: whatever its limit). */
-  recentLists: (cid: string) => ['books', 'recent', cid] as const,
-  recent: (cid: string, limit: number) => ['books', 'recent', cid, limit] as const,
-  copies: (cid: string, key: string) => ['copies', cid, key] as const,
-  // User state (Phase 1b), one capability flag each (see the hooks below).
-  queue: (cid: string) => ['queue', cid] as const,
-  collections: (cid: string) => ['collections', cid] as const,
-  collection: (cid: string, id: number) => ['collection', cid, id] as const,
-  /** Prefix matching every collection detail of a connection (invalidation). */
-  collectionAll: (cid: string) => ['collection', cid] as const,
-  shareTargets: (cid: string) => ['shareTargets', cid] as const,
-  rating: (cid: string, lib: number, path: string) => ['rating', cid, lib, path] as const,
-  myRatings: (cid: string) => ['myRatings', cid] as const,
-  myStats: (cid: string, range: StatsRange) => ['myStats', cid, range] as const,
-  /** Prefix matching every `myStats` range of a connection (invalidation). */
-  myStatsAll: (cid: string) => ['myStats', cid] as const,
-  /** The past years with a story, from the year before `current` back (Year in listening;
-   * outside `myStats` so its invalidation doesn't refetch every probed year). */
-  storyYears: (cid: string, current: number) => ['storyYears', cid, current] as const,
-  myListening: (cid: string, range: StatsRange) => ['myListening', cid, range] as const,
-  listeningGoal: (cid: string) => ['listeningGoal', cid] as const,
-  myDevices: (cid: string) => ['myDevices', cid] as const,
-  // Home and away addresses, capability `addresses`.
-  addresses: (cid: string) => ['addresses', cid] as const,
-  // Listening in the house, capability `household` (player redesign Phase 8).
-  household: (cid: string) => ['household', cid] as const,
-  houseListening: (cid: string) => ['houseListening', cid] as const,
-  // Household members, capability `household_members` (player redesign Phase 8b-1).
-  householdMembers: (cid: string) => ['householdMembers', cid] as const,
-  memberDevices: (cid: string, id: number) => ['memberDevices', cid, id] as const,
-  /** Prefix matching every member's devices on a connection (invalidation). */
-  memberDevicesAll: (cid: string) => ['memberDevices', cid] as const,
-  /** Prefix matching every connection's progress list (refetch on Home). */
-  allProgressAll: () => ['progress', 'all'] as const,
-  /** Prefix matching every connection's recently added list. */
-  recentAll: () => ['books', 'recent'] as const,
-  /** The caller's upcoming releases, capability `upcoming` (Track U2). */
-  upcoming: (cid: string) => ['upcoming', cid] as const,
-  /** Whether the caller has a calendar link, capability `upcoming_calendar` (Track U3). */
-  upcomingCalendar: (cid: string) => ['upcomingCalendar', cid] as const,
-  /** This device's copy of that link (the secure store, never the network: Track U3). */
-  upcomingCalendarLink: (cid: string) => ['upcomingCalendarLink', cid] as const,
-  /** The car's Library tab: a library's newest books, one page (`src/car`). */
-  carLibrary: (cid: string, lib: number) => ['car', 'library', cid, lib] as const,
-  // The Bridge, capability `bridge` (admin only; Bridge Phase 1a).
-  /** A book's Bridge jobs, by its own path (`rel_path`). */
-  bridgeJobs: (cid: string, lib: number, path: string) => ['bridgeJobs', cid, lib, path] as const,
-  /** What generating characters and recaps for a book would take. */
-  bridgeEstimate: (cid: string, lib: number, path: string) =>
-    ['bridgeEstimate', cid, lib, path] as const,
-  /** What making a book's read-along would take (Bridge Phase 3c): under `bridgeEstimate`,
-   * so a refused queue reads both again. */
-  readalongEstimate: (cid: string, lib: number, path: string) =>
-    ['bridgeEstimate', cid, lib, path, READALONG_ALIGN] as const,
-  /** A book's read-along map (capability `readalong`, Bridge Phase 3c), per map: keyed by
-   * its `generated_at` (`Book.readalong`), so a map made again is fetched again. */
-  readalong: (cid: string, lib: number, path: string, generatedAt: string) =>
-    ['readalong', cid, lib, path, generatedAt] as const,
-  /** The read-along map a download keeps (`readalong.json`), read from the device, per map
-   * (its `generated_at`). */
-  readalongLocal: (cid: string, lib: number, path: string, generatedAt: string) =>
-    ['readalongLocal', cid, lib, path, generatedAt] as const,
-  /** One Bridge job by its id: how a job about no book (a `librivox.fetch`) is followed. */
-  bridgeJob: (cid: string, id: number) => ['bridgeJob', cid, id] as const,
-  // Add from LibriVox (LibriVox L6; admin only).
-  /** A LibriVox search, by its trimmed query. */
-  librivoxSearch: (cid: string, q: string) => ['librivoxSearch', cid, q] as const,
-  /** Every LibriVox work of a connection (a prefix: an Add or a job's end asks them again). */
-  librivoxWorks: (cid: string) => ['librivoxWork', cid] as const,
-  /** One work's LibriVox recordings, under `librivoxWorks`. */
-  librivoxWork: (cid: string, id: string) => ['librivoxWork', cid, id] as const,
-  // Podcasts (Bridge Phase 2d-1): reads are core, Follow is capability `podcasts`, the
-  // fetch status `podcast_fetch`.
-  /** A podcast library's shows. */
-  podcastShows: (cid: string, lib: number) => ['podcastShows', cid, lib] as const,
-  /** A show's episodes in one order (`usePodcastEpisodes`, an infinite query). */
-  podcastEpisodes: (cid: string, lib: number, show: string, order: PodcastEpisodeOrder) =>
-    ['podcastEpisodes', cid, lib, show, order] as const,
-  /** Prefix matching every episode list in a podcast library (every show's). */
-  podcastEpisodesOfLibrary: (cid: string, lib: number) => ['podcastEpisodes', cid, lib] as const,
-  /** Prefix matching every episode list of a show (both orders, Home's latest). */
-  podcastEpisodesOfShow: (cid: string, lib: number, show: string) =>
-    ['podcastEpisodes', cid, lib, show] as const,
-  /** A show's newest `limit` episodes, one page (Home's New episodes), under the show's
-   * prefix ('latest' never matches an order's key). */
-  latestEpisodes: (cid: string, lib: number, show: string, limit: number) =>
-    ['podcastEpisodes', cid, lib, show, 'latest', limit] as const,
-  /** The shows the caller follows across the server's podcast libraries. */
-  myPodcasts: (cid: string) => ['myPodcasts', cid] as const,
-  /** An episode's on-demand fetch status (the episode-fetch controller seeds it). */
-  podcastFetch: (cid: string, lib: number, path: string) =>
-    ['podcastFetch', cid, lib, path] as const,
-  // Finding shows (Bridge Phase 2d-2), capability `podcast_discovery`.
-  /** The directories the server can search. */
-  discoveryProviders: (cid: string) => ['discoveryProviders', cid] as const,
-  /** One directory search: its provider, cleaned text, country and limit (the server's
-   * own cache key), so an unchanged repeat reuses the held results. */
-  discoverySearch: (
-    cid: string,
-    provider: string,
-    q: string,
-    country: string | null,
-    limit: number,
-  ) => ['discoverySearch', cid, provider, q, country, limit] as const,
-};
+export { qk } from './query-keys';
+export {
+  allProgressQuery,
+  collectionsQuery,
+  fetchLibraries,
+  librariesQuery,
+  libraryBooksQuery,
+  myStatsQuery,
+  queueQuery,
+  recentQuery,
+  RECENT_LIMIT,
+  serverInfoQuery,
+} from './startup-reads';
 
 /** Whether a query key is a connection's Up next queue (`qk.queue`). */
 export const isQueueKey = (key: readonly unknown[]): boolean => key[0] === 'queue';
@@ -331,18 +214,6 @@ export const isSearchKey = (key: readonly unknown[], q: string): boolean =>
 // the same cache entry with the same freshness. A null client gives no query function.
 
 type MaybeClient = ApiClient | null | undefined;
-
-/** `/server`: the version and flags don't change within a session. Kept while nothing
- * observes it, so a capability-gated hook mounted later starts from the known flags
- * (refreshed in the background once stale) instead of waiting on another round trip. */
-export function serverInfoQuery(cid: string, client: MaybeClient) {
-  return queryOptions({
-    queryKey: qk.server(cid),
-    queryFn: client ? ({ signal }) => client.serverInfo(signal) : skipToken,
-    staleTime: 5 * 60_000,
-    gcTime: Infinity,
-  });
-}
 
 /**
  * `queryClient.fetchQuery` for a reader outside React that waits on the answer (the play
@@ -415,107 +286,12 @@ export function addressesQuery(cid: string, client: MaybeClient) {
   });
 }
 
-/** The caller's own signed-in devices (`GET /me/devices`). Ask only a server with
- * `my_devices` (pass no client otherwise). Read after a password change by
- * `useReadMyDevicesAgain`; `useMyDevices` reads the same key through `useCapabilityQuery`. */
-export function myDevicesQuery(cid: string, client: MaybeClient) {
-  return queryOptions({
-    queryKey: qk.myDevices(cid),
-    queryFn: client ? ({ signal }) => client.myDevices(signal) : skipToken,
-  });
-}
-
-/** A server's libraries, their names kept on the device as they arrive (an offline book
- * page names its library: `useLibraryName`, PLAYER-09). Every read of `qk.libraries` asks
- * through `librariesQuery`. */
-export async function fetchLibraries(cid: string, client: ApiClient): Promise<Library[]> {
-  const libraries = await client.libraries();
-  rememberLibraryNames(cid, libraries);
-  return libraries;
-}
-
-/** A server's libraries. */
-export function librariesQuery(cid: string, client: MaybeClient) {
-  return queryOptions({
-    queryKey: qk.libraries(cid),
-    queryFn: client ? () => fetchLibraries(cid, client) : skipToken,
-  });
-}
-
-/** The caller's collections (their own and those shared with them). Ask only a server
- * with `collections`. */
-export function collectionsQuery(cid: string, client: MaybeClient) {
-  return queryOptions({
-    queryKey: qk.collections(cid),
-    queryFn: client ? ({ signal }) => client.collections(signal) : skipToken,
-  });
-}
-
 /** One collection with its items. Ask only a server with `collections`. */
 export function collectionQuery(cid: string, client: MaybeClient, id: number) {
   return queryOptions({
     queryKey: qk.collection(cid, id),
     queryFn: client ? ({ signal }) => client.collection(id, signal) : skipToken,
   });
-}
-
-/** The Up next queue. Ask only a server with `queue`. */
-export function queueQuery(cid: string, client: MaybeClient) {
-  return queryOptions({
-    queryKey: qk.queue(cid),
-    queryFn: client ? ({ signal }) => client.queue(signal) : skipToken,
-  });
-}
-
-/** How many of a server's newest books Home's Recently added shows. */
-export const RECENT_LIMIT = 48;
-
-/** A server's newest books (Home's Recently added). */
-export function recentQuery(cid: string, client: MaybeClient, limit: number = RECENT_LIMIT) {
-  return queryOptions({
-    queryKey: qk.recent(cid, limit),
-    queryFn: client ? ({ signal }) => client.recentBooks(limit, signal) : skipToken,
-  });
-}
-
-/** The caller's favourites on a server. */
-export function favouritesQuery(cid: string, client: MaybeClient) {
-  return queryOptions({
-    queryKey: qk.favourites(cid),
-    queryFn: client ? ({ signal }) => client.favourites(signal) : skipToken,
-  });
-}
-
-/** Every saved progress row of a connection. The rows of books downloaded here go into the
- * durable mirror as they come (`keepDownloadedPlaces`). */
-export function allProgressQuery(cid: string, client: MaybeClient) {
-  return queryOptions({
-    queryKey: qk.allProgress(cid),
-    queryFn: client
-      ? async () => {
-          const rows = await client.allProgress();
-          await keepDownloadedPlaces(cid, rows);
-          return rows;
-        }
-      : skipToken,
-  });
-}
-
-/**
- * Put the server's rows of the books downloaded on this device into the durable mirror, in
- * one write (keep-newest, so a newer save of this device's own stays), as
- * `fetchBookProgress` does for one book: an offline resume of a downloaded book then knows
- * another device's newer place even when its page was not opened before going offline
- * (fe#198). Never fails the list.
- */
-async function keepDownloadedPlaces(cid: string, rows: readonly Progress[]): Promise<void> {
-  try {
-    const kept = rows.filter((r) => isKeptOffline(cid, r.library_id, r.path));
-    if (kept.length === 0) return;
-    await writeMirrors(kept.map((r) => progressToSave(cid, r.library_id, r.path, r)));
-  } catch {
-    // The list stands without it: a downloaded book's page and resume still mirror it.
-  }
 }
 
 /** A book search (the server's search covers title, author, narrator and series); an
@@ -636,21 +412,43 @@ export function historyQuery(
   });
 }
 
-/** What a bookmark add sends: `label` only reaches a server with `annotations`. */
-export type AddBookmarkVars = { position: number; note?: string; label?: BookmarkLabel };
+/** What a bookmark add sends: `label` only reaches a server with `annotations`, `clientId`
+ * (the device's id for the bookmark, so a resend is not made twice) only one with
+ * `bookmark_client_id`. */
+export type AddBookmarkVars = {
+  position: number;
+  note?: string;
+  label?: BookmarkLabel;
+  clientId?: string;
+};
 
-/** The add request, with the one rule for its label (`addBookmark` and `useAddBookmark`
- * both send through it): `label` goes only to a server known to have `annotations` (not
- * known yet counts as no, since an older server rejects the unknown field); otherwise it
- * is dropped and the bookmark is still made. */
+/** The flags of a connection's server an add's optional fields go by (`postBookmark`). */
+type AddBookmarkFlags = Pick<Capabilities, 'annotations' | 'bookmark_client_id'>;
+
+/** The add request, with the one rule for its optional fields (`addBookmark` and
+ * `useAddBookmark` both send through it): `label` goes only to a server known to have
+ * `annotations`, `clientId` only to one known to have `bookmark_client_id` (not known yet
+ * counts as no, since an older server rejects an unknown field); otherwise they are dropped
+ * and the bookmark is still made. */
 function postBookmark(
   client: ApiClient,
-  annotations: boolean | undefined,
+  flags: AddBookmarkFlags,
   libraryId: number,
   path: string,
-  { position, note = '', label }: AddBookmarkVars,
+  { position, note = '', label, clientId }: AddBookmarkVars,
 ): Promise<Bookmark> {
-  return label !== undefined && annotations === true
+  const withLabel = label !== undefined && flags.annotations === true;
+  if (clientId !== undefined && flags.bookmark_client_id === true) {
+    return client.addBookmark(
+      libraryId,
+      path,
+      position,
+      note,
+      withLabel ? label : undefined,
+      clientId,
+    );
+  }
+  return withLabel
     ? client.addBookmark(libraryId, path, position, note, label)
     : client.addBookmark(libraryId, path, position, note);
 }
@@ -676,10 +474,13 @@ function refreshAfterAdd(
 /**
  * Add a bookmark to a book on ONE connection's server, then refresh its lists
  * (`refreshAfterAdd`). Framework-free, for the callers that run outside React or for a
- * book that is not the screen's (the playing book's shortcut, the sleep timer's "Fell
- * asleep", a delete's Undo). `label` follows `postBookmark`'s rule, on the cached
- * `/server` answer. Resolves the new bookmark; rejects when the connection is gone or the
- * server refused.
+ * book that is not the screen's (a delete's Undo, the car, the bookmark outbox's sends).
+ * `label` and `clientId` follow `postBookmark`'s rule, on the cached `/server` answer.
+ * Resolves the new bookmark (or, for a `clientId` its server already took, the one it made
+ * then); rejects when the connection is gone or the server refused. A bookmark that must
+ * not be lost while the server can't take it (the playing book's shortcut, the sleep
+ * timer's "Fell asleep") goes through the bookmark outbox (`annotation-outbox.ts`) instead.
+ * The bookmark joins the book's cached list at once (`showServerBookmark`).
  */
 export async function addBookmark(
   connectionId: string,
@@ -688,18 +489,45 @@ export async function addBookmark(
   position: number,
   note = '',
   label?: BookmarkLabel,
+  clientId?: string,
 ): Promise<Bookmark> {
   const client = resolveClient(connectionId);
   if (!client) throw new Error('connection gone');
   const created = await postBookmark(
     client,
-    cachedCapability(connectionId, 'annotations'),
+    {
+      annotations: cachedCapability(connectionId, 'annotations'),
+      bookmark_client_id: cachedCapability(connectionId, 'bookmark_client_id'),
+    },
     libraryId,
     path,
-    { position, note, label },
+    { position, note, label, clientId },
   );
-  void refreshAfterAdd(queryClient, 'bookmarks', connectionId, libraryId, path);
+  showServerBookmark(connectionId, libraryId, path, created);
   return created;
+}
+
+/** A bookmark its server holds, just made (`addBookmark`) or found there by the bookmark
+ * outbox (an add whose answer was lost), joins the book's cached list at once, once, then the
+ * book's list and the across-books one are read again: a waiting row the outbox settles
+ * meanwhile gives way to it with no gap. It goes at its place in the list as the server
+ * orders it (by position), not last: one found there may be older than those after it. A list
+ * never read is left to its first read, and no bookmark (an older server's answer) to the read
+ * again. */
+export function showServerBookmark(
+  connectionId: string,
+  libraryId: number,
+  path: string,
+  bookmark: Bookmark | undefined,
+): void {
+  if (bookmark) {
+    queryClient.setQueryData<Bookmark[]>(qk.bookmarks(connectionId, libraryId, path), (list) => {
+      if (!list || list.some((b) => b.id === bookmark.id)) return undefined;
+      const at = list.findIndex((b) => b.position > bookmark.position);
+      return at < 0 ? [...list, bookmark] : [...list.slice(0, at), bookmark, ...list.slice(at)];
+    });
+  }
+  void refreshAfterAdd(queryClient, 'bookmarks', connectionId, libraryId, path);
 }
 
 /** `addBookmark` for a note: pin `body` at `position` of a book on ONE connection's
@@ -752,35 +580,51 @@ export function useCapabilitiesAll(): Record<string, Capabilities | undefined> {
  * {@link useCapabilitiesAll} with what it can't tell: `failed` lists the connections whose
  * `/server` read has failed with nothing known (an error, or held for the network), which
  * `caps` keeps reading as `undefined` (not known yet), so a screen that waits on the flags
- * can settle; `retry` asks each of them again, and `reading` is true while one of those is
+ * can settle. A 401 or 403 is listed in `refusals` with the sign-in it needs, and
+ * `retryable` is `failed` without those. `retry` asks the other failed reads again, and `reading` is true while one of those is
  * read again (a Retry's busy state). A failed read asked again stays in `failed` meanwhile
  * (`failedRead`), so the screen keeps its Retry, busy, rather than reading as loading.
  */
 export function useCapabilitiesAllRead(): {
   caps: Record<string, Capabilities | undefined>;
   failed: string[];
+  retryable: string[];
+  refusals: RefusedServer[];
   retry: () => void;
   reading: boolean;
 } {
   const apis = useApis();
   return useQueries({
     queries: apis.map(({ connection, client }) => serverInfoQuery(connection.id, client)),
-    combine: (results) => ({
-      caps: Object.fromEntries(
-        results.map((r, i) => [apis[i].connection.id, r.data?.capabilities]),
-      ),
-      failed: results.flatMap((r, i) => (failedRead(r) ? [apis[i].connection.id] : [])),
-      retry: () => {
-        for (const r of results) if (!r.data && (r.isError || r.isPaused)) void r.refetch();
-      },
-      reading: results.some((r) => failedRead(r) && r.isFetching),
-    }),
+    combine: (results) => {
+      const refusals = results.flatMap((r, i) => {
+        const refusal = !r.data && refusedServer(apis[i].connection.id, r.error);
+        return refusal ? [refusal] : [];
+      });
+      const refused = new Set(refusals.map((r) => r.connectionId));
+      const failed = results.flatMap((r, i) => (failedRead(r) ? [apis[i].connection.id] : []));
+      return {
+        caps: Object.fromEntries(
+          results.map((r, i) => [apis[i].connection.id, r.data?.capabilities]),
+        ),
+        failed,
+        retryable: failed.filter((id) => !refused.has(id)),
+        refusals,
+        retry: () => {
+          results.forEach((r, i) => {
+            if (!r.data && (r.isError || r.isPaused) && !refused.has(apis[i].connection.id))
+              void r.refetch();
+          });
+        },
+        reading: results.some((r) => failedRead(r) && r.isFetching),
+      };
+    },
   });
 }
 
 /** Whether a query failed with nothing known: an error, held for the network, or asked
  * again after a failure (a fetch with no data puts the query back to pending and clears its
- * error, so only the count of its failures still says it failed, as `useKnownBook` reads). */
+ * error, so only the count of its failures still says it failed). `useKnownBook` reads it too. */
 function failedRead(r: {
   data?: unknown;
   isError: boolean;
@@ -831,7 +675,7 @@ export class CapabilityError extends Error {
  *
  * While the flag is unknown because the connection's `/server` read is itself held for
  * the network (paused) or failed with nothing kept, the query takes that read's state
- * (fe#270): `isPaused`, or the error, so `useUnreadQuery` says offline or names the
+ * (fe#270): `isPaused`, or a `ServerReadError` that identifies the failed gate, so `useUnreadQuery` says offline or names the
  * server instead of the screen drawing a skeleton for good. A `refetch` then asks
  * `/server` again; once it answers, the query runs by itself. */
 function useCapabilityQuery<T, S = T>(
@@ -839,30 +683,57 @@ function useCapabilityQuery<T, S = T>(
   queryKey: (cid: string) => readonly unknown[],
   load: (api: ApiClient, signal: AbortSignal) => Promise<T>,
   connectionId?: string,
-  opts: {
-    ready?: boolean;
-    enabled?: boolean;
-    staleTime?: number;
-    retry?: boolean;
-    refetchInterval?: (query: Query<T, Error, T, readonly unknown[]>) => number | false;
-    select?: (data: T) => S;
-  } = {},
+  opts: CapabilityOptions<T, S, QueryKey> = {},
+) {
+  return useCapabilitySpec<T, S, QueryKey>(
+    flag,
+    (cid, api) => ({
+      queryKey: queryKey(cid),
+      queryFn: api ? ({ signal }) => load(api, signal) : skipToken,
+    }),
+    connectionId,
+    opts,
+  );
+}
+
+type CapabilityOptions<T, S, K extends QueryKey> = {
+  ready?: boolean;
+  enabled?: boolean;
+  staleTime?: number;
+  retry?: boolean;
+  refetchInterval?: (query: Query<T, Error, T, K>) => number | false;
+  select?: (data: T) => S;
+  /** React Query's own: false, the caller reads no updates and is no observer of the
+   * query (its page hidden) until it is true again. */
+  subscribed?: boolean;
+  gcTime?: number;
+};
+
+function useCapabilitySpec<T, S = T, K extends QueryKey = QueryKey>(
+  flag: keyof Capabilities,
+  spec: (
+    cid: string,
+    api: MaybeClient,
+  ) => Pick<UseQueryOptions<T, Error, T, K>, 'queryKey' | 'queryFn' | 'meta' | 'staleTime'>,
+  connectionId?: string,
+  opts: CapabilityOptions<T, S, K> = {},
 ) {
   const api = useOptionalApi(connectionId);
   const cid = useCid(connectionId);
   // `useServerInfo`, with the connection resolved once.
   const info = useQuery(serverInfoQuery(cid, api));
+  const gateError = useMemo(() => info.error && new ServerReadError(info.error), [info.error]);
   const caps = info.data?.capabilities;
   const supported = caps?.[flag] === true;
-  const query = useQuery<T, Error, S, readonly unknown[]>({
-    queryKey: queryKey(cid),
-    queryFn:
-      supported && api && opts.ready !== false ? ({ signal }) => load(api, signal) : skipToken,
+  const query = useQuery<T, Error, S, K>({
+    ...spec(cid, supported && opts.ready !== false ? api : null),
     ...(opts.enabled !== undefined ? { enabled: opts.enabled } : {}),
     ...(opts.staleTime !== undefined ? { staleTime: opts.staleTime } : {}),
     ...(opts.retry !== undefined ? { retry: opts.retry } : {}),
     ...(opts.refetchInterval !== undefined ? { refetchInterval: opts.refetchInterval } : {}),
     ...(opts.select !== undefined ? { select: opts.select } : {}),
+    ...(opts.subscribed !== undefined ? { subscribed: opts.subscribed } : {}),
+    ...(opts.gcTime !== undefined ? { gcTime: opts.gcTime } : {}),
   });
   // Only a read that would run once the flag is known, and holds nothing of its own. The
   // query's own fields are read last, and only then: reading one subscribes the caller to
@@ -875,29 +746,40 @@ function useCapabilityQuery<T, S = T>(
     (info.isPaused || info.isError) &&
     query.data === undefined;
   if (!held) return query;
-  const refetch: typeof query.refetch = async () => {
-    await info.refetch();
+  const refetch: typeof query.refetch = async (options) => {
+    const result = await info.refetch({ ...options, throwOnError: false });
+    if (!result.data && result.error) {
+      const failure = new ServerReadError(result.error);
+      if (options?.throwOnError) throw failure;
+      return heldResult(false, failure);
+    }
+    // This refetch waited for /server. The resource has its own observer and runs once
+    // the component receives the flag, if the feature is available.
     return query;
   };
-  const state: Record<string, unknown> = info.isPaused
-    ? { isPaused: true, fetchStatus: 'paused', refetch }
-    : {
-        error: info.error,
-        isError: true,
-        isPending: false,
-        isLoading: false,
-        isLoadingError: true,
-        status: 'error',
-        fetchStatus: 'idle',
-        refetch,
-      };
-  // Laid over the query's own result, not spread from it: that result tracks the props a
-  // caller reads, and a spread would read every one of them, subscribing the caller to
-  // every change of this query for good.
-  return new Proxy(query, {
-    get: (target, key) =>
-      typeof key === 'string' && key in state ? state[key] : Reflect.get(target, key),
-  });
+  return heldResult(info.isPaused, gateError);
+
+  function heldResult(paused: boolean, error: ServerReadError | null): typeof query {
+    const state: Record<string, unknown> = paused
+      ? { isPaused: true, fetchStatus: 'paused', refetch }
+      : {
+          error,
+          isError: true,
+          isPending: false,
+          isLoading: false,
+          isLoadingError: true,
+          status: 'error',
+          fetchStatus: 'idle',
+          refetch,
+        };
+    // Laid over the query's own result, not spread from it: that result tracks the props a
+    // caller reads, and a spread would read every one of them, subscribing the caller to
+    // every change of this query for good.
+    return new Proxy(query, {
+      get: (target, key) =>
+        typeof key === 'string' && key in state ? state[key] : Reflect.get(target, key),
+    });
+  }
 }
 
 /** A capability-gated mutation: `request` runs against the connection's client only
@@ -976,27 +858,24 @@ function hidesSpoilers(queryKey: readonly unknown[]): boolean {
   return (queryKey[4] as { hide?: boolean } | undefined)?.hide === true;
 }
 
-/** Refresh what else a change to a book's progress makes stale: the listening stats
- * and the goal when it can move a finish (they count finish dates), and the book's
- * `spoilers=hide` metadata when it can move the saved place the server cuts that at
- * (the position, or the finished flag). */
-function invalidateProgressDependents(
-  qc: QueryClient,
-  cid: string,
-  libraryId: number,
-  path: string,
-  changed: { finish: boolean; place: boolean },
-) {
-  if (changed.finish) {
-    void qc.invalidateQueries({ queryKey: qk.myStatsAll(cid) });
-    void qc.invalidateQueries({ queryKey: qk.listeningGoal(cid) });
-  }
-  if (changed.place) {
-    void qc.invalidateQueries({
-      queryKey: qk.bookMeta(cid, libraryId, path),
-      predicate: (q) => hidesSpoilers(q.queryKey),
-    });
-  }
+/** An invalidation normally joins an initial GET without data, even if that GET began
+ * before the finish. Cancel just those reads so the active observer gets a fresh answer.
+ * Only an observed one: a cancelled read with no data rejects its `fetchQuery` callers (the
+ * car's lists, what plays next), and nothing would read an unobserved one again. */
+function refreshProgressQuery(qc: QueryClient, queryKey: QueryKey, match?: (q: Query) => boolean) {
+  void qc.cancelQueries({
+    queryKey,
+    type: 'active',
+    fetchStatus: 'fetching',
+    predicate: (q) => q.state.data === undefined && (!match || match(q)),
+  });
+  void qc.invalidateQueries({ queryKey, predicate: match });
+}
+
+/** Refresh the book's `spoilers=hide` metadata, which a change to its saved place (the
+ * position, or the finished flag) makes stale: the server cuts it there. */
+function refreshHiddenMeta(qc: QueryClient, cid: string, libraryId: number, path: string) {
+  refreshProgressQuery(qc, qk.bookMeta(cid, libraryId, path), (q) => hidesSpoilers(q.queryKey));
 }
 
 /** Refresh what a book's finished flag moves: the progress list, the book's own row (its
@@ -1007,10 +886,28 @@ export function invalidateFinishedProgress(
   libraryId: number,
   path: string,
 ) {
-  void qc.invalidateQueries({ queryKey: qk.allProgress(cid) });
-  void qc.invalidateQueries({ queryKey: qk.progress(cid, libraryId, path) });
-  invalidateProgressDependents(qc, cid, libraryId, path, { finish: true, place: true });
+  refreshDeliveredFinishes(qc, cid, [{ libraryId, path }]);
 }
+
+/** `invalidateFinishedProgress` for several books of one connection: the list, the stats and
+ * the goal read once for all of them. */
+export function refreshDeliveredFinishes(
+  qc: QueryClient,
+  cid: string,
+  books: readonly { libraryId: number; path: string }[],
+) {
+  refreshLocalPlaces();
+  refreshProgressQuery(qc, qk.allProgress(cid));
+  // The stats and the goal belong to the whole connection: read once for every book.
+  refreshProgressQuery(qc, qk.myStatsAll(cid));
+  refreshProgressQuery(qc, qk.listeningGoal(cid));
+  for (const { libraryId, path } of books) {
+    refreshProgressQuery(qc, qk.progress(cid, libraryId, path));
+    refreshHiddenMeta(qc, cid, libraryId, path);
+  }
+}
+
+onFinishDelivered((cid, books) => refreshDeliveredFinishes(queryClient, cid, books));
 
 /** The libraries of the connection in scope (`useCid`). */
 export function useLibraries() {
@@ -1128,12 +1025,9 @@ export function useKnownBook(
   const query = useBook(libraryId, path, connectionId, opts);
   // A down server's own failure can be a timeout away.
   const serverDown = useReachability((s) => s.online[cid] === false);
-  // A failed item asked again has no error while it waits (a fetch without data resets it),
-  // so the count of its failures says it failed. `isPaused`, not `fetchStatus`: a refetch
-  // alone redraws no row.
-  const stuck =
-    query.data === undefined &&
-    (query.isError || query.isPaused || query.errorUpdateCount > 0 || serverDown);
+  // A failed item asked again still failed (`failedRead`). `isPaused`, not `fetchStatus`: a
+  // refetch alone redraws no row.
+  const stuck = failedRead(query) || (query.data === undefined && serverDown);
   return useMemo(
     () => query.data ?? (stuck ? listedBook(cid, libraryId, path) : undefined),
     [query.data, stuck, cid, libraryId, path],
@@ -1193,32 +1087,23 @@ export function useMetaWork(workId: string, enabled: boolean) {
  * so they are kept fresh for a while rather than refetched on every mount. */
 const BROWSE_STALE_MS = 5 * 60_000;
 
-/** One browse list (capability `browse_people`). */
-function useBrowseList<T>(
-  queryKey: (cid: string) => readonly unknown[],
-  load: (api: ApiClient, signal: AbortSignal) => Promise<T>,
-  connectionId?: string,
-) {
-  return useCapabilityQuery('browse_people', queryKey, load, connectionId, {
-    staleTime: BROWSE_STALE_MS,
-  });
-}
-
 /** A library's authors with book counts (capability `browse_people`). */
 export function useAuthors(libraryId: number, connectionId?: string) {
-  return useBrowseList(
-    (cid) => qk.authors(cid, libraryId),
-    (api, signal) => api.authors(libraryId, signal),
+  return useCapabilitySpec(
+    'browse_people',
+    (cid, api) => authorsQuery(cid, api, libraryId),
     connectionId,
+    { staleTime: BROWSE_STALE_MS },
   );
 }
 
 /** A library's narrators with book counts (capability `browse_people`). */
 export function useNarrators(libraryId: number, connectionId?: string) {
-  return useBrowseList(
-    (cid) => qk.narrators(cid, libraryId),
-    (api, signal) => api.narrators(libraryId, signal),
+  return useCapabilitySpec(
+    'browse_people',
+    (cid, api) => narratorsQuery(cid, api, libraryId),
     connectionId,
+    { staleTime: BROWSE_STALE_MS },
   );
 }
 
@@ -1227,35 +1112,12 @@ export function useNarrators(libraryId: number, connectionId?: string) {
  * (`series_memberships`). */
 export function useSeriesList(libraryId: number, connectionId?: string) {
   const memberships = useCapability('series_memberships', connectionId) === true;
-  return useBrowseList(
-    (cid) => qk.seriesList(cid, libraryId, memberships),
-    (api, signal) => api.seriesList(libraryId, { memberships }, signal),
+  return useCapabilitySpec(
+    'browse_people',
+    (cid, api) => seriesListQuery(cid, api, libraryId, memberships),
     connectionId,
+    { staleTime: BROWSE_STALE_MS },
   );
-}
-
-/** Page size of `useLibraryBooks` (the server takes 1-200). */
-const BOOKS_PAGE_SIZE = 100;
-
-/** A library list (`useLibraryBooks`), page by page on the server's cursor, through
- * `listBooks`; a page size other than the default is its own cache entry. */
-export function libraryBooksQuery(
-  cid: string,
-  client: MaybeClient,
-  libraryId: number,
-  query: BookListQuery,
-  pageSize: number = BOOKS_PAGE_SIZE,
-) {
-  const key = qk.libraryBooks(cid, libraryId, query);
-  return infiniteQueryOptions({
-    queryKey: pageSize === BOOKS_PAGE_SIZE ? key : [...key, { pageSize }],
-    queryFn: client
-      ? ({ pageParam, signal }) =>
-          client.listBooks(libraryId, { ...query, limit: pageSize, cursor: pageParam }, signal)
-      : skipToken,
-    initialPageParam: undefined as string | undefined,
-    getNextPageParam: (lastPage: BookPage) => lastPage.next_cursor || undefined,
-  });
 }
 
 export type LibraryBooksOptions = {
@@ -1337,7 +1199,8 @@ export function useLibraryBooks(
  * screen that orders or filters them on the device. The pages so far are usable at once
  * (`complete` false while more are coming); the second page is asked for once the first
  * has painted (`afterPaint`). A failed page stops the run and keeps what
- * loaded; `retry` carries on from there (or starts over when the first page failed).
+ * loaded; `retry` carries on from there (or reads the list again when the first page, or a
+ * refetch of the whole list, failed).
  */
 export function useAllLibraryBooks(
   libraryId: number,
@@ -1345,7 +1208,12 @@ export function useAllLibraryBooks(
   connectionId?: string,
   opts: LibraryBooksOptions = {},
 ) {
-  const q = useLibraryBooks(libraryId, query, connectionId, opts);
+  return useAllBookPages(useLibraryBooks(libraryId, query, connectionId, opts));
+}
+
+/** Collect the remaining pages after the first one paints, for either a filtered
+ * book list or the Library grid's whole-library read. */
+export function useAllBookPages(q: ReturnType<typeof useLibraryBooks>) {
   const { hasNextPage, isFetching, isFetchNextPageError, fetchNextPage, data, refetch } = q;
   // Keyed on the page count too: a page can arrive within one render of the request
   // that asked for it, leaving the flags as they were and the effect asleep.
@@ -1372,7 +1240,9 @@ export function useAllLibraryBooks(
      * hasn't yet (a series filter waiting for `/server`). */
     isIdle: q.isPending && q.fetchStatus === 'idle',
     error: q.error,
-    retry: () => void (data ? fetchNextPage() : refetch()),
+    /** Send again the request that failed: the next page when that is what failed, else the
+     * list (its first page, or a refetch of a list already fully loaded). */
+    retry: () => void (data && isFetchNextPageError ? fetchNextPage() : refetch()),
     /** Read the whole list again (an empty library: the server may have scanned since). */
     refresh: () => void refetch(),
   };
@@ -1439,13 +1309,48 @@ export function useBookProgress(
     },
     [files],
   );
-  return useQuery({
+  const query = useQuery({
     queryKey: qk.progress(cid, libraryId, path),
     queryFn: ({ signal }) => fetchBookProgress(api!, cid, libraryId, path, signal),
     enabled: enabled && !!api && path.length > 0,
     networkMode: 'always',
     select,
   });
+  const finish = useQueryPendingFinish(cid, libraryId, path, enabled && !!api, query);
+  return finish ? { ...query, data: finish } : query;
+}
+
+/** A book's undelivered finish over its progress query's row (`usePendingFinish`). A server
+ * that answered with an error (no such book, no access) shows none. */
+function useQueryPendingFinish(
+  cid: string,
+  libraryId: number,
+  path: string,
+  enabled: boolean,
+  query: { data?: PlacedProgress | null; error: unknown },
+) {
+  const active = enabled && !!path && !(query.error instanceof ApiError);
+  return usePendingFinish(cid, libraryId, path, active, query.data);
+}
+
+/**
+ * The server's progress row for a book, kept in the progress mirror when the book is
+ * downloaded (keep-newest, so a newer save of this device's own stays; a failed write keeps
+ * nothing, and the next read keeps it). `fetchBookProgress`'s server half, and what a
+ * download that starts asks for the place it opens at offline. Rejects as the GET does.
+ */
+export async function fetchServerProgress(
+  api: ApiClient,
+  connectionId: string,
+  libraryId: number,
+  path: string,
+  signal: AbortSignal,
+): Promise<Progress | null> {
+  const progress = await api.getProgress(libraryId, path, signal);
+  if (progress && isKeptOffline(connectionId, libraryId, path)) {
+    await writeMirror(progressToSave(connectionId, libraryId, path, progress)).catch(() => {});
+  }
+  return progress;
 }
 
 /**
@@ -1483,20 +1388,22 @@ export async function fetchBookProgress(
   path: string,
   signal: AbortSignal,
 ): Promise<PlacedProgress | null> {
+  // Where Resume plays from, so after a kill only once the span it left is in the mirror (as
+  // `playBook` waits for it, a while at most), alongside the server's read.
+  const recovered = spanRecovered();
   let progress: Progress | null;
   try {
-    progress = await api.getProgress(libraryId, path, signal);
+    progress = await fetchServerProgress(api, connectionId, libraryId, path, signal);
   } catch (e) {
     // A cancelled query must stay cancelled - only a real failure falls back.
     if (signal.aborted) throw e;
     // The server answered (any HTTP status) - propagate, never mask it with the mirror.
     if (e instanceof ApiError) throw e;
     noteFailure(connectionId, e);
+    await recovered;
     return await bookPlace(undefined, connectionId, libraryId, path);
   }
-  if (progress && isKeptOffline(connectionId, libraryId, path)) {
-    await writeMirror(progressToSave(connectionId, libraryId, path, progress)).catch(() => {});
-  }
+  await recovered;
   // A local read that fails leaves the server's answer: it is still where the server is.
   return await bookPlace(progress, connectionId, libraryId, path).catch(() => progress);
 }
@@ -1575,7 +1482,6 @@ export function useReadalong(
 export function useMarkFinished(connectionId?: string) {
   const api = useApi(connectionId);
   const cid = useCid(connectionId);
-  const qc = useQueryClient();
   return useMutation({
     mutationFn: async (p: {
       libraryId: number;
@@ -1585,13 +1491,16 @@ export function useMarkFinished(connectionId?: string) {
       playback_speed?: number;
     }) => {
       const ref = { connectionId: cid, ...p };
-      if (await recordFinishEvent(ref)) return;
-      await saveProgress(api, finishedSave(ref, await getDeviceId(), new Date().toISOString()));
+      const recorded = await recordFinishEvent(ref);
+      if (!recorded) {
+        await saveProgress(api, finishedSave(ref, await getDeviceId(), new Date().toISOString()));
+      }
+      refreshLocalPlaces();
+      return recorded || undefined;
     },
     // Both routes work offline (the event waits in the outbox, the save in the queue): held
     // for the online flag, an offline finish was never recorded, and a reload lost it.
     networkMode: 'always',
-    onSuccess: (_data, p) => invalidateFinishedProgress(qc, cid, p.libraryId, p.path),
   });
 }
 
@@ -1607,7 +1516,8 @@ export function useBookmarks(libraryId: number, path: string, connectionId?: str
 
 /** Bookmark a book at `position`, with an optional `note` and `label`, then refresh the
  * book's bookmarks and the across-books list. Works on every server: `label` follows
- * `postBookmark`'s rule, on this connection's `useCapability`. Resolves the new
+ * `postBookmark`'s rule, on this connection's `useCapability`. No `clientId`: only the
+ * bookmark outbox resends an add, and it goes through `addBookmark`. Resolves the new
  * bookmark. */
 export function useAddBookmark(libraryId: number, path: string, connectionId?: string) {
   const api = useApi(connectionId);
@@ -1615,7 +1525,8 @@ export function useAddBookmark(libraryId: number, path: string, connectionId?: s
   const annotations = useCapability('annotations', connectionId);
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (vars: AddBookmarkVars) => postBookmark(api, annotations, libraryId, path, vars),
+    mutationFn: (vars: Omit<AddBookmarkVars, 'clientId'>) =>
+      postBookmark(api, { annotations }, libraryId, path, vars),
     onSuccess: () => refreshAfterAdd(qc, 'bookmarks', cid, libraryId, path),
   });
 }
@@ -1864,8 +1775,7 @@ export function useFavourites() {
   const api = useApi();
   const cid = useCid();
   return useQuery({
-    queryKey: qk.favourites(cid),
-    queryFn: ({ signal }) => api.favourites(signal),
+    ...favouritesQuery(cid, api),
     enabled: !!cid,
   });
 }
@@ -1878,6 +1788,10 @@ export type ToggleFavouriteVars = {
   on: boolean;
   pendingBook?: boolean;
 };
+
+/** The connections whose current run of favourite toggles began with their list unread
+ * (`useToggleFavourite`): the list it leaves is the toggles' own, never an answer. */
+const favouritesUnreadRun = new Set<string>();
 
 /** Toggle a path's favourite state. Optimistically updates the shared favourites
  * list so the heart and shelf react instantly, then reconciles via invalidation
@@ -1894,7 +1808,7 @@ export type ToggleFavouriteVars = {
  * a heart's read is still out reaches the server after the add, never before it; and
  * only the last of a run reads the list again, so an earlier one's answer can't flip
  * the heart back while a later toggle is still waiting. */
-export function useToggleFavourite(connectionId?: string) {
+export function useToggleFavourite(connectionId?: string, onFailure?: () => void) {
   const api = useApi(connectionId);
   const cid = useCid(connectionId);
   const qc = useQueryClient();
@@ -1930,10 +1844,11 @@ export function useToggleFavourite(connectionId?: string) {
     onMutate: async ({ libraryId, path, on, pendingBook }) => {
       await qc.cancelQueries({ queryKey: qk.favourites(cid) });
       const prev = qc.getQueryData<Favourite[]>(qk.favourites(cid));
+      if (!prev) favouritesUnreadRun.add(cid);
       qc.setQueryData<Favourite[]>(qk.favourites(cid), (cur) => {
         const list = cur ?? [];
-        if (!on) return list.filter((f) => !(f.library_id === libraryId && f.path === path));
-        if (list.some((f) => f.library_id === libraryId && f.path === path)) return list;
+        if (!on) return list.filter((f) => !isFavouriteOf(f, libraryId, path));
+        if (list.some((f) => isFavouriteOf(f, libraryId, path))) return list;
         // Minimal optimistic stub; onSettled refetch fills in is_book/title/etc.
         const stub: Favourite = {
           library_id: libraryId,
@@ -1951,11 +1866,14 @@ export function useToggleFavourite(connectionId?: string) {
       return { prev };
     },
     onError: (_e, { libraryId, path, on }, ctx) => {
+      // An optimistic removal can already have unmounted the button that sent it.
+      onFailure?.();
       if (!ctx) return;
-      if (!ctx.prev && qc.isMutating({ mutationKey }) === 1) {
-        // Nothing was read before the toggle (the list waits for the network, or failed):
-        // the optimistic list is no answer, and kept it would show the heart as saved
-        // until the list is next read. Back to unread.
+      if (favouritesUnreadRun.has(cid) && qc.isMutating({ mutationKey }) === 1) {
+        // Nothing was read before the run's first toggle (the list waits for the network, or
+        // failed): the optimistic list is no answer, and kept it would show the heart as
+        // saved, or no favourites at all, until the list is next read. Back to unread. A
+        // later toggle's snapshot is an earlier one's optimistic list, so the run decides.
         void qc.resetQueries({ queryKey: qk.favourites(cid), exact: true });
         return;
       }
@@ -1963,7 +1881,7 @@ export function useToggleFavourite(connectionId?: string) {
       // mutation's onMutate runs before it waits its turn, so its snapshot can hold another
       // toggle's optimistic edit, one that has failed since too. The last one to settle
       // reads the list.
-      const same = (f: Favourite) => f.library_id === libraryId && f.path === path;
+      const same = (f: Favourite) => isFavouriteOf(f, libraryId, path);
       const at = ctx.prev?.findIndex(same) ?? -1;
       const before = at >= 0 ? ctx.prev?.[at] : undefined;
       qc.setQueryData<Favourite[]>(qk.favourites(cid), (cur) => {
@@ -1975,10 +1893,11 @@ export function useToggleFavourite(connectionId?: string) {
     },
     // This mutation still counts itself here; a later toggle queued behind it reads
     // the list when it settles.
-    onSettled: () =>
-      qc.isMutating({ mutationKey }) === 1
-        ? qc.invalidateQueries({ queryKey: qk.favourites(cid) })
-        : undefined,
+    onSettled: () => {
+      if (qc.isMutating({ mutationKey }) !== 1) return undefined;
+      favouritesUnreadRun.delete(cid);
+      return qc.invalidateQueries({ queryKey: qk.favourites(cid) });
+    },
   });
 }
 
@@ -1986,23 +1905,17 @@ export function useToggleFavourite(connectionId?: string) {
 // User-minted, named keys for headless integrations, scoped (like every other
 // hook here) to a connection: each key belongs to one server, so the list query
 // and both mutations key/invalidate on that connection's `qk.apiKeys(cid)` only.
-// `enabled` lets the caller gate the list on the server's `api_keys` capability
-// (and the non-demo rule) so an older server is never queried.
 
-/** The caller's API keys for this connection (metadata only), newest first. Resolves
- * the client *optionally*: the account screen can render before a connection is scoped
- * (bare `/account` with no `?connection=`, so `cid` is `''`), and the rest of that
- * screen tolerates a missing client via `useOptionalApi` - so these hooks must too,
- * rather than throwing at render like `useApi`. The query simply stays disabled until
- * a client exists. */
+/** This account's key metadata, newest first. The account page also disables the
+ * read for demo and kid accounts. */
 export function useApiKeys(enabled: boolean, connectionId?: string) {
-  const api = useOptionalApi(connectionId);
-  const cid = useCid(connectionId);
-  return useQuery({
-    queryKey: qk.apiKeys(cid),
-    queryFn: () => api!.listApiKeys(),
-    enabled: enabled && !!api && !!cid,
-  });
+  return useCapabilityQuery(
+    'api_keys',
+    qk.apiKeys,
+    (api, signal) => api.listApiKeys(signal),
+    connectionId,
+    { ready: enabled },
+  );
 }
 
 /** Mint a named API key; the plaintext secret is in the resolved value (shown once).
@@ -2049,7 +1962,7 @@ export function useRevokeApiKey(connectionId?: string) {
 
 /** The caller's Up next queue, in order (capability `queue`). */
 export function useQueue(connectionId?: string) {
-  return useCapabilityQuery('queue', qk.queue, (api, signal) => api.queue(signal), connectionId);
+  return useCapabilitySpec('queue', queueQuery, connectionId);
 }
 
 /** Replace the whole queue (capability `queue`). The cache takes the stored queue the
@@ -2127,12 +2040,7 @@ export function removeFromQueue(
 /** The caller's collections: owned first, then shared with them (capability
  * `collections`). */
 export function useCollections(connectionId?: string) {
-  return useCapabilityQuery(
-    'collections',
-    qk.collections,
-    (api, signal) => api.collections(signal),
-    connectionId,
-  );
+  return useCapabilitySpec('collections', collectionsQuery, connectionId);
 }
 
 /** One collection with its items (capability `collections`). Waits for a real id. */
@@ -2368,9 +2276,9 @@ export function useDeleteRating(connectionId?: string) {
  * mark finished or unfinished, move the position, set or clear the dates. The cache
  * takes the stored progress under `qk.progress` and as its row of the all-progress
  * list. The stats and the goal's finished count are read again when the edit could
- * move a finish (it names `finished` or `finished_at`), and the book's spoilers=hide
- * metadata when it could move the saved progress it is cut at (`finished` or
- * `position`). To mark unfinished a book finished at its end, send a `position` too
+ * move a finish (it names `finished` or `finished_at`), once with the edits queued behind
+ * it (`announceFinishEdits`), and the book's spoilers=hide metadata when it could move the
+ * saved progress it is cut at (`finished` or `position`). To mark unfinished a book finished at its end, send a `position` too
  * (see {@link ProgressEdit}).
  *
  * Server-side only: it does NOT touch the player's local progress mirror or offline
@@ -2384,12 +2292,19 @@ export function useEditProgress(connectionId?: string) {
     (api, v: { libraryId: number; path: string; edit: ProgressEdit }) =>
       api.editProgress(v.libraryId, v.path, v.edit),
     ({ qc, cid }, progress, { edit }) => {
-      invalidateProgressDependents(qc, cid, progress.library_id, progress.path, {
-        finish: edit.finished !== undefined || edit.finished_at !== undefined,
-        place: edit.finished !== undefined || edit.position !== undefined,
-      });
+      // A finish it moved is announced with the edits queued behind it (`announceFinishEdits`).
+      if (edit.finished !== undefined || edit.finished_at !== undefined) {
+        noteFinishEdit(cid, progress, edit.finished === true);
+      }
+      if (edit.finished !== undefined || edit.position !== undefined) {
+        refreshHiddenMeta(qc, cid, progress.library_id, progress.path);
+      }
       const same = (p: Progress) =>
         p.library_id === progress.library_id && p.path === progress.path;
+      // The echo is a single book's read, which never carries `cover_version`: the list's
+      // row keeps its own, so its cover URL does not change with the edit.
+      const edited = (p: Progress): Progress =>
+        p.cover_version === undefined ? progress : { ...progress, cover_version: p.cover_version };
       return Promise.all([
         storeAnswer(qc, qk.progress(cid, progress.library_id, progress.path), () => progress),
         storeAnswer<Progress[]>(
@@ -2397,11 +2312,55 @@ export function useEditProgress(connectionId?: string) {
           qk.allProgress(cid),
           (list) =>
             list &&
-            (list.some(same) ? list.map((p) => (same(p) ? progress : p)) : [progress, ...list]),
+            (list.some(same) ? list.map((p) => (same(p) ? edited(p) : p)) : [progress, ...list]),
         ),
       ]);
     },
+    ({ qc, cid }) => announceFinishEdits(qc, cid),
   );
+}
+
+/** The books whose finish a progress edit moved, per connection, by library and path, not
+ * announced yet (`announceFinishEdits`); `finished`: one of them finished the book. */
+const finishEdits = new Map<
+  string,
+  Map<string, { libraryId: number; path: string; finished: boolean }>
+>();
+
+function noteFinishEdit(cid: string, progress: Progress, finished: boolean) {
+  const books = finishEdits.get(cid) ?? new Map();
+  const key = `${progress.library_id}\n${progress.path}`;
+  books.set(key, {
+    libraryId: progress.library_id,
+    path: progress.path,
+    finished: finished || books.get(key)?.finished === true,
+  });
+  finishEdits.set(cid, books);
+}
+
+/**
+ * Announce the finishes the progress edits of `cid` moved (`noteFinishEdit`) once no other
+ * edit of the connection is still to run: the stats and the goal read again once for them
+ * all, and each book an edit finished told to the other tabs, which read their caches again
+ * (`tellFinishChangedElsewhere`), as a Sync v2 delivery does (an Undo, or Mark as not
+ * finished, tells them from the store as it puts this device's record back: `undoFinish`).
+ * A legacy server's finishes queued offline are edits the reconnect replays one at a time
+ * (one scope per connection): announced per edit, each refreshed the stats and goal over the
+ * last, and no other tab heard of any. Offline, what landed is announced now: the edits still
+ * waiting run once the network is back. Called as each edit settles, landed or not.
+ */
+function announceFinishEdits(qc: QueryClient, cid: string) {
+  const books = finishEdits.get(cid);
+  if (!books) return;
+  // The edit settling counts itself: it is still pending until this returns.
+  const { mutationKey } = mutationScope('progress_edit', cid);
+  if (qc.isMutating({ mutationKey, exact: true }) > 1 && onlineManager.isOnline()) return;
+  finishEdits.delete(cid);
+  refreshProgressQuery(qc, qk.myStatsAll(cid));
+  refreshProgressQuery(qc, qk.listeningGoal(cid));
+  for (const { libraryId, path, finished } of books.values()) {
+    if (finished) tellFinishChangedElsewhere({ connectionId: cid, libraryId, path });
+  }
 }
 
 /** What the stats hooks take besides the connection: `ready` (false: don't fetch, for a
@@ -2414,23 +2373,12 @@ export function useMyStats(
   connectionId?: string,
   opts: StatsQueryOpts = {},
 ) {
-  return useCapabilityQuery(
+  return useCapabilitySpec(
     'user_stats',
-    (cid) => qk.myStats(cid, range),
-    (api, signal) => api.myStats(range, signal),
+    (cid, api) => myStatsQuery(cid, api, range),
     connectionId,
     opts,
   );
-}
-
-/** `/me/stats` for a period as query options, for a reader that fetches it itself (the
- * Year section's search for earlier years): the cache entry `useMyStats` reads. The caller
- * checks `user_stats` first. */
-export function myStatsQuery(cid: string, client: MaybeClient, range: StatsRange) {
-  return queryOptions({
-    queryKey: qk.myStats(cid, range),
-    queryFn: client ? ({ signal }) => client.myStats(range, signal) : skipToken,
-  });
 }
 
 /** The caller's listening day by day for a period, for streaks and calendars
@@ -2440,10 +2388,9 @@ export function useMyListening(
   connectionId?: string,
   opts: StatsQueryOpts = {},
 ) {
-  return useCapabilityQuery(
+  return useCapabilitySpec(
     'user_stats',
-    (cid) => qk.myListening(cid, range),
-    (api, signal) => api.myListening(range, signal),
+    (cid, api) => myListeningQuery(cid, api, range),
     connectionId,
     opts,
   );
@@ -2451,13 +2398,7 @@ export function useMyListening(
 
 /** The caller's yearly goal and this year's finished books (capability `user_stats`). */
 export function useListeningGoal(connectionId?: string, opts: StatsQueryOpts = {}) {
-  return useCapabilityQuery(
-    'user_stats',
-    qk.listeningGoal,
-    (api, signal) => api.listeningGoal(signal),
-    connectionId,
-    opts,
-  );
+  return useCapabilitySpec('user_stats', listeningGoalQuery, connectionId, opts);
 }
 
 /** Set the yearly goal, books finished per year 1-1000 (capability `user_stats`). */
@@ -2487,13 +2428,9 @@ export function useClearListeningGoal(connectionId?: string) {
  * nothing kept, the list takes that read's state (`useCapabilityQuery`), so Account says
  * offline rather than hiding the section (fe#271). */
 export function useMyDevices(connectionId?: string, opts: { enabled?: boolean } = {}) {
-  return useCapabilityQuery(
-    'my_devices',
-    qk.myDevices,
-    (api, signal) => api.myDevices(signal),
-    connectionId,
-    { ready: opts.enabled !== false },
-  );
+  return useCapabilitySpec('my_devices', myDevicesQuery, connectionId, {
+    ready: opts.enabled !== false,
+  });
 }
 
 /** Reads the caller's devices again now (capability `my_devices`), into the list's cache
@@ -2573,13 +2510,7 @@ export type RevokeMyDeviceVars = { id: number; alsoMembers?: boolean };
  * which stores the server's answer (a change made on another device shows on the next
  * launch). */
 export function useHousehold(connectionId?: string) {
-  return useCapabilityQuery(
-    'household',
-    qk.household,
-    (api, signal) => api.household(signal),
-    connectionId,
-    { staleTime: Infinity },
-  );
+  return useCapabilitySpec('household', householdQuery, connectionId);
 }
 
 /** Share (`true`) or stop sharing what the caller is listening to (capability
@@ -2860,14 +2791,52 @@ export function useLibrivoxWork(id: string | null, connectionId?: string) {
   );
 }
 
+/** Where each query's run of failed reads began (`failuresInARow`): its answer count then,
+ * and its error count before the first failure. */
+const failureRuns = new WeakMap<object, { answers: number; errorsBefore: number }>();
+
+/** How many reads of `query` failed in a row since its last answer. Not TanStack's
+ * `fetchFailureCount`: each fetch starts it at 0 again, so with `retry: false` it never
+ * passes 1. Counted from `errorUpdateCount`, from where it stood at the last answer. */
+function failuresInARow(query: {
+  state: {
+    dataUpdateCount: number;
+    errorUpdateCount: number;
+    dataUpdatedAt: number;
+    errorUpdatedAt: number;
+  };
+}): number {
+  const { dataUpdateCount, errorUpdateCount, dataUpdatedAt, errorUpdatedAt } = query.state;
+  const failing = errorUpdateCount > 0 && errorUpdatedAt >= dataUpdatedAt;
+  let run = failureRuns.get(query);
+  if (!run || run.answers !== dataUpdateCount) {
+    // First seen, or answered since: a run of failures starts from here (the last one counts
+    // when it came after the answer, as the first seen may).
+    run = { answers: dataUpdateCount, errorsBefore: errorUpdateCount - (failing ? 1 : 0) };
+    failureRuns.set(query, run);
+  }
+  return failing ? errorUpdateCount - run.errorsBefore : 0;
+}
+
 /** A Bridge job by its id (a `librivox.fetch` the page queued or saw open), polled while
- * it is open and `active` (`librivoxJobPollInterval`) with the app in the foreground (only
+ * it is open and `active` (`librivoxJobPollInterval`: slower with no recording row reading it
+ * too, and backing off while reads fail) with the app in the foreground (only
  * the root's `LibrivoxFetchWatcher` asks it active; a recording row reads it), and
  * no more once it is gone (a 404: the last answer would read as open for ever). A first
  * read that failed with no answer or a server error is asked again (`retry: false`, and
  * nothing else reads it: its row would wait for ever); a refusal (a 400, 401 or 403) is
- * not. Its Cancel is `useCancelBridgeJob`. */
-export function useLibrivoxJob(id: number | undefined, active: boolean, connectionId?: string) {
+ * not, but a 401 or 403 from a proxy in front of the server (`isProxyRefusal`) is a read
+ * that failed, asked again. Its Cancel is `useCancelBridgeJob`. `shown` false (a recording
+ * row whose page is under another tab): that reader takes no updates and does not count as
+ * one (React Query's `subscribed`), so the watcher's poll leaves the on-screen pace until
+ * the page is focused again, and the row reads the job once it is (its last answer kept
+ * meanwhile, `gcTime`). */
+export function useLibrivoxJob(
+  id: number | undefined,
+  active: boolean,
+  connectionId?: string,
+  shown = true,
+) {
   return useCapabilityQuery<BridgeJob>(
     'bridge',
     (cid) => qk.bridgeJob(cid, id ?? 0),
@@ -2876,14 +2845,23 @@ export function useLibrivoxJob(id: number | undefined, active: boolean, connecti
     {
       ready: id !== undefined,
       retry: false,
+      subscribed: shown,
+      // Kept with no observer: a hidden page's row is none, and once the watcher let an ended
+      // job go its last answer (why a fetch failed) would otherwise be dropped before the
+      // page is shown again, and read as an open job (no data) that is watched once more.
+      gcTime: Infinity,
       refetchInterval: (query) => {
         const { data, error } = query.state;
+        // The server's refusal stays refused (the default retry's rule, `retryQuery`), and a
+        // 404 is gone. A proxy's own 401 or 403 is a read that failed: asked again, backing off.
+        if (isSignedOutError(error)) return false;
+        if (isNotInLibraryError(error)) return false;
         return librivoxJobPollInterval(
           data,
-          error instanceof ApiError && error.status === 404,
           active && AppState.currentState === 'active',
-          // A refusal stays refused (the default retry's rule, `retryQuery`).
-          !!error && !isSignedOutError(error) && !isNotInLibraryError(error),
+          !!error,
+          // A reader besides this one (a recording row on a focused page): a page shows it.
+          { seen: query.getObserversCount() > 1, failures: failuresInARow(query) },
         );
       },
     },
@@ -3155,13 +3133,22 @@ async function storeFollowByUrl(qc: QueryClient, cid: string, answer: PodcastFol
 
 /** Follow a feed by its address in a podcast library (capability `podcasts`): a
  * directory result, a pasted address. `private` only when the listener says the feed is
- * theirs alone. The cache takes the answer (`storeFollowByUrl`). */
+ * theirs alone; `title` the show's name when the caller has it (a directory result, an
+ * imported list's row), the request row's label. **`title` is sent ONLY to a server known to
+ * take it**: the server's decoder refuses unknown fields (an older one answers the follow 400
+ * and follows nothing), and it came in the same server change (v2.7.0) as
+ * `podcast_request_dismiss`, so that flag gates it (not known yet counts as no; the follow
+ * still goes, unlabelled). The cache takes the answer (`storeFollowByUrl`). */
 export function useFollowPodcastByUrl(connectionId?: string) {
+  const takesTitle = useCapability('podcast_request_dismiss', connectionId) === true;
   return useCapabilityMutation(
     'podcasts',
     connectionId,
-    (api, v: { libraryId: number; feedUrl: string; private?: boolean }) =>
-      api.followPodcastByUrl(v.libraryId, v.feedUrl, { private: v.private }),
+    (api, v: { libraryId: number; feedUrl: string; private?: boolean; title?: string }) =>
+      api.followPodcastByUrl(v.libraryId, v.feedUrl, {
+        private: v.private,
+        title: takesTitle ? v.title : undefined,
+      }),
     ({ qc, cid }, answer) => storeFollowByUrl(qc, cid, answer),
   );
 }
@@ -3174,6 +3161,24 @@ export function useCheckPodcast(connectionId?: string) {
     'podcasts',
     connectionId,
     (api, v: { libraryId: number; path: string }) => api.checkPodcast(v.libraryId, v.path),
+  );
+}
+
+/** Dismiss the listener's own follow request once it failed or was cancelled (capability
+ * `podcast_request_dismiss`, not the module's): it leaves the cached follow requests, as
+ * does one the server no longer has (`dismissPodcastRequest`); one it still holds open (409
+ * `request_open`) is the caller's to say. */
+export function useDismissPodcastRequest(connectionId?: string) {
+  return useCapabilityMutation(
+    'podcast_request_dismiss',
+    connectionId,
+    (api, v: { id: number }) => api.dismissPodcastRequest(v.id),
+    ({ qc, cid }, _answer, v) =>
+      storeAnswer<MyPodcasts>(
+        qc,
+        qk.myPodcasts(cid),
+        (cached) => cached && { ...cached, requests: cached.requests.filter((r) => r.id !== v.id) },
+      ),
   );
 }
 
@@ -3239,9 +3244,28 @@ export function useUnfollowPodcast(connectionId?: string) {
   );
 }
 
+/** The server's `409 show_unreadable` (v2.7.0: it can't read the show's folder, so no
+ * fetch can help) as the status it amounts to, `unavailable` with that code: the episode
+ * page says why beside a disabled Play and offers no Try again (`canRetryFetch`). Any
+ * other failure is the query's. */
+function unreadableShowStatus(e: unknown): PodcastFetchResponse {
+  if (!(e instanceof ApiError && e.status === 409 && e.code === 'show_unreadable')) throw e;
+  return {
+    fetch: {
+      state: 'unavailable',
+      request_id: null,
+      bytes_received: 0,
+      bytes_total: null,
+      retry_after_seconds: 0,
+      error: { code: e.code, message: e.message },
+    },
+  };
+}
+
 /** An episode's fetch status, read once (capability `podcast_fetch`; never polled here:
- * the episode-fetch controller, `src/playback/episode-fetch.ts`, is the one poller and
- * keeps this entry up to date while it watches). `enabled` false asks nothing. */
+ * the episode-fetch controller, `src/playback/episode-fetch.ts`, and a download's wait for
+ * its episode, `watchEpisode` in `src/downloads/store.ts`, keep this entry up to date while
+ * they follow it). `enabled` false asks nothing. */
 export function usePodcastFetchStatus(
   libraryId: number,
   path: string,
@@ -3251,7 +3275,8 @@ export function usePodcastFetchStatus(
   return useCapabilityQuery<PodcastFetchStatus>(
     'podcast_fetch',
     (cid) => qk.podcastFetch(cid, libraryId, path),
-    async (api, signal) => (await api.podcastFetchStatus(libraryId, path, signal)).fetch,
+    async (api, signal) =>
+      (await api.podcastFetchStatus(libraryId, path, signal).catch(unreadableShowStatus)).fetch,
     connectionId,
     { ready: path.length > 0 && enabled, retry: false },
   );
@@ -3503,7 +3528,7 @@ export function useLibrariesAll() {
         libraries: groups.flatMap((g) => g.libraries),
         // `isLoading` is false for a paused list: its group is `paused` instead (fe#155).
         isLoading: results.some((r) => r.isLoading),
-        error: results.find((r) => r.error)?.error ?? null,
+        error: fanOutError(results),
         /** Ask again every server whose list failed. */
         retry: () => {
           for (const r of results) if (r.isError) void r.refetch();
@@ -3530,7 +3555,7 @@ export function useSearchAll(query: string) {
     combine: (results) => ({
       books: dedupBooks(tagBooks(results, apis), rank),
       isFetching: results.some((r) => r.isFetching),
-      error: results.find((r) => r.error)?.error ?? null,
+      error: fanOutError(results),
     }),
   });
 }
@@ -3588,27 +3613,22 @@ const UPCOMING_STALE_MS = 15 * 60_000;
 
 /** The connections Upcoming may ask and whether there is any (`upcomingEligibility`): a
  * server whose flags could not be read counts as `unreadable`, never as still loading. */
-function useUpcomingEligibility() {
+export function useUpcomingEligibility() {
   const apis = useApis();
-  const { caps, failed, retry, reading } = useCapabilitiesAllRead();
+  const { caps, failed, refusals, retry, reading } = useCapabilitiesAllRead();
   return {
     apis,
+    caps,
+    failed,
     retryFlags: retry,
     readingFlags: reading,
+    refusals,
     ...upcomingEligibility(
       apis.map((a) => a.connection),
       caps,
       failed,
     ),
   };
-}
-
-/** Whether Upcoming can show anything for the person listening: true once one of their
- * servers advertises `upcoming` for a user who is not a kid, false once none can (a server
- * whose flags could not be read counts as none), undefined while a server's flags are still
- * loading. Asks nothing beyond the shared `/server` reads. */
-export function useUpcomingAvailable(): boolean | undefined {
-  return useUpcomingEligibility().available;
 }
 
 /**
@@ -3620,8 +3640,8 @@ export function useUpcomingAvailable(): boolean | undefined {
  * servers (`mergeUpcoming`). A server that fails adds nothing to the list but is named in
  * `failed` (no answer: its request failed, or waits for the network), so a screen never
  * reads a failure as "nothing coming up"; a server whose `/server` flags could not be read
- * is named there too (it may have Upcoming), so a cold link settles instead of loading
- * forever. `retry` asks each failed one again, its flags included, and `retrying` is true
+ * is named there too (it may have Upcoming), unless that read was refused: `refusals`
+ * names the connection needing attention. `retry` asks each failed one again, its flags included, and `retrying` is true
  * while one of those reads is on its way. `statuses`
  * holds each answered connection's job status (`pending` before its first run, `stale`
  * after 48 h). A server is named as the app names it elsewhere (`serverDisplayName`: two
@@ -3633,11 +3653,13 @@ export function useUpcomingAll(): {
   isLoading: boolean;
   statuses: UpcomingServerStatus[];
   failed: string[];
+  refusals: RefusedServer[];
   retry: () => void;
   retrying: boolean;
 } {
-  const { apis, eligible, available, unreadable, retryFlags, readingFlags } =
+  const { apis, eligible, available, unreadable, refusals, retryFlags, readingFlags } =
     useUpcomingEligibility();
+  const refused = refusals.filter((r) => unreadable.has(r.connectionId));
   const saved = useSession((s) => s.connections);
   // `combine` re-runs whenever its identity changes, so it is keyed on what it reads (each
   // connection, in order, its name, whether it is asked, and whether its flags could not be
@@ -3645,7 +3667,12 @@ export function useUpcomingAll(): {
   const sources = JSON.stringify(
     apis.map(
       ({ connection: c }) =>
-        [c.id, serverDisplayName(c, saved), eligible.has(c.id), unreadable.has(c.id)] as const,
+        [
+          c.id,
+          serverDisplayName(c, saved),
+          eligible.has(c.id),
+          unreadable.has(c.id) && !refused.some((r) => r.connectionId === c.id),
+        ] as const,
     ),
   );
   const combine = useCallback(
@@ -3712,6 +3739,7 @@ export function useUpcomingAll(): {
   // retry is a new function every render and would re-key it).
   return {
     ...all,
+    refusals: refused,
     retry: () => {
       all.retry();
       retryFlags();
@@ -3867,7 +3895,7 @@ export function useFavouritesAll() {
       ),
       isLoading: results.some((r) => r.isLoading),
       offline: anyHeld(results),
-      error: results.find((r) => r.error)?.error ?? null,
+      error: fanOutError(results),
       unreadError: firstUnread(results),
     }),
   });
@@ -3883,13 +3911,13 @@ export function useAllProgressAll({
   refetchOnMount?: boolean;
 } = {}) {
   const apis = useApis();
-  return useQueries({
-    queries: apis.map(({ connection, client }) => ({
-      ...allProgressQuery(connection.id, client),
-      enabled,
-      refetchOnMount,
-    })),
-    combine: (results) => ({
+  const combine = useCallback(
+    (results: UseQueryResult<Progress[]>[]) => ({
+      sources: results.flatMap((r, i) =>
+        r.error instanceof ApiError
+          ? []
+          : [{ id: apis[i].connection.id, name: apis[i].connection.name }],
+      ),
       // Newest first across all connections (no cross-connection merge yet).
       progress: results
         .flatMap((r, i) =>
@@ -3901,6 +3929,7 @@ export function useAllProgressAll({
         )
         .sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1)),
       isLoading: results.some((r) => r.isLoading),
+      loading: results.flatMap((r, i) => (r.isLoading ? [apis[i].connection.id] : [])),
       offline: anyHeld(results),
       error: fanOutError(results),
       unreadError: firstUnread(results),
@@ -3916,7 +3945,19 @@ export function useAllProgressAll({
         for (const r of results) if (r.isError) void r.refetch();
       },
     }),
+    [apis],
+  );
+  const listed = useQueries({
+    queries: apis.map(({ connection, client }) => ({
+      ...allProgressQuery(connection.id, client),
+      enabled,
+      refetchOnMount,
+    })),
+    combine,
   });
+  const { sources, ...state } = listed;
+  const progress = useWithLocalPlaces(listed.progress, sources);
+  return { ...state, progress };
 }
 
 /** Where a book's saved progress is found: by (connection, library, path). */
@@ -3940,39 +3981,24 @@ function progressIndex(rows: readonly Progress[]): Map<string, Progress> {
 /**
  * The listener's saved progress on every connection, as a lookup by (connection,
  * library, path): what marks a spine finished, the book you're on and a tile's progress
- * bar. One fetch per connection, shared with Home and the palette; the lookup keeps its
- * identity until a list changes, and each list is indexed once.
+ * bar. Home and the palette share the fetch for each connection. The index changes
+ * when the listed rows or their displayed places change.
  */
 export function useProgressLookup(): {
   progressOf: SavedProgressOf;
-  isLoading: boolean;
   /** Whether ONE connection's list is still loading (a screen about one server must not
    * wait on another that is slow or unreachable). */
   loadingOf: (connectionId: string) => boolean;
 } {
-  const apis = useApis();
-  const ids = apis.map((a) => a.connection.id).join('\n');
-  const combine = useCallback(
-    (results: { data?: Progress[]; isLoading: boolean }[]) => {
-      const cids = ids.split('\n');
-      const byCid = new Map(cids.map((cid, i) => [cid, results[i]?.data]));
-      const progressOf: SavedProgressOf = (cid, lib, path) => {
-        const rows = byCid.get(cid);
-        return rows ? progressIndex(rows).get(`${lib}\n${path}`) : undefined;
-      };
-      const loading = new Set(cids.filter((_, i) => results[i]?.isLoading));
-      return {
-        progressOf,
-        isLoading: loading.size > 0,
-        loadingOf: (cid: string) => loading.has(cid),
-      };
-    },
-    [ids],
-  );
-  return useQueries({
-    queries: apis.map(({ connection, client }) => allProgressQuery(connection.id, client)),
-    combine,
-  });
+  const { progress, loading } = useAllProgressAll();
+  const progressOf = useMemo(() => {
+    const byBook = new Map(
+      progress.map((p) => [contentKey(p.connectionId, p.library_id, p.path), p]),
+    );
+    return (cid: string, lib: number, path: string) => byBook.get(contentKey(cid, lib, path));
+  }, [progress]);
+  const loadingOf = useCallback((cid: string) => loading.includes(cid), [loading]);
+  return { progressOf, loadingOf };
 }
 
 /**
@@ -3990,11 +4016,12 @@ export function useSavedProgress(
 ): Progress | undefined {
   const cid = useCid(connectionId);
   const client = useOptionalApi(connectionId);
-  return useQuery({
+  const query = useQuery({
     ...allProgressQuery(cid, enabled ? client : null),
     select: (rows) => progressIndex(rows).get(`${libraryId}\n${path}`),
     refetchOnMount: false,
-  }).data;
+  });
+  return useQueryPendingFinish(cid, libraryId, path, enabled && !!client, query) ?? query.data;
 }
 
 /**

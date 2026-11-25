@@ -6,6 +6,7 @@ import type {
   Progress,
   QueueEntry,
 } from '@/api/types';
+import type { OtherBookNews } from '@/playback/store';
 
 import type { CarSnapshot } from './car-model';
 
@@ -118,6 +119,15 @@ type MockPlayerState = {
   } | null;
   snapshot: { state: string; trackIndex: number; position: number };
 };
+/** Whether the store follows a play asked from outside the app (`followsOutsidePlay`). */
+let mockOutsidePlay = true;
+/** The book the engine plays that the store has not adopted (`engineOtherBook`), else null. */
+let mockEngineOther: { connectionId: string; libraryId: number; path: string } | null = null;
+/** Whether the engine holds another book than the store's (`engineHoldsOtherBook`). */
+let mockEngineHolds = false;
+/** The store's word that the engine reported another book (`onOtherBookReported`). */
+let mockOtherBookReported: ((news: OtherBookNews) => void) | null = null;
+const mockConfirmBook = jest.fn();
 jest.mock('@/playback/store', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { create } = require('zustand');
@@ -131,6 +141,16 @@ jest.mock('@/playback/store', () => {
   }));
   return {
     usePlayer,
+    followsOutsidePlay: () => mockOutsidePlay,
+    engineOtherBook: () => mockEngineOther,
+    engineHoldsOtherBook: () => mockEngineHolds,
+    pendingBookConfirmation: () => mockConfirmBook,
+    onOtherBookReported: (listener: (news: OtherBookNews) => void) => {
+      mockOtherBookReported = listener;
+      return () => {
+        if (mockOtherBookReported === listener) mockOtherBookReported = null;
+      };
+    },
     selectBookKey: (s: MockPlayerState) =>
       s.nowPlaying
         ? `${s.nowPlaying.connectionId}:${s.nowPlaying.libraryId}:${s.nowPlaying.path}`
@@ -367,6 +387,8 @@ beforeEach(async () => {
     return { remove: () => {} };
   }) as never);
   forgetCarSync();
+  mockEngineOther = null;
+  mockEngineHolds = false;
   (queryClient.getQueryData as jest.Mock).mockImplementation(() => undefined);
   mockArtOnDisk.clear();
   for (const k of Object.keys(mockClients)) delete mockClients[k];
@@ -703,6 +725,26 @@ describe('startCarSync', () => {
       'https://srv/cover?lib=2&path=L1&token=secret',
       undefined,
     );
+  });
+
+  it("names a progress row's artwork by the row's cover_version, else its book's", async () => {
+    connect(['c1']);
+    mockClients.c1 = fakeClient({
+      progress: [
+        makeProgress({ path: 'P1', position: 60, cover_version: 'pv1' }),
+        makeProgress({ path: 'P2', position: 60, updated_at: '2026-01-15' }),
+      ],
+      items: {
+        P1: makeBook({ rel_path: 'P1', cover_version: 'bv1' }),
+        P2: makeBook({ rel_path: 'P2', cover_version: 'bv2' }),
+      },
+    });
+    stop = startCarSync();
+    await settle();
+    const names = (ensureArtwork as jest.Mock).mock.calls.map(([name]) => name);
+    expect(names).toContain('c1:2:P1#pv1.jpg');
+    // A row from an older server (no cover_version) takes its book's.
+    expect(names).toContain('c1:2:P2#bv2.jpg');
   });
 
   it("fetches a cover with its connection's proxy headers for that address (fe#167)", async () => {
@@ -1156,7 +1198,7 @@ describe('the resumable snapshot (Android, fe#251)', () => {
       connectionId: 'c1',
       libraryId: 2,
       path: 'D',
-      queue: { offsets: [0, 100], total: 200 },
+      queue: { offsets: [0, 100], total: 200, tracks: [{ id: '2:D/1.mp3' }, { id: '2:D/2.mp3' }] },
     },
     snapshot: { state, trackIndex, position, duration: 100, rate: 1.5 },
     rate: 1.5,
@@ -1174,6 +1216,29 @@ describe('the resumable snapshot (Android, fe#251)', () => {
     mockClients.c1 = fakeClient({ books: [makeBook({ rel_path: 'L1' })] });
     useDownloads.setState({
       entries: { 'c1:2:D': downloaded('c1', 'D'), 'c1:2:E': downloaded('c1', 'E') },
+    });
+  });
+
+  it('rewrites a paused spec when only the file at a tied offset changes', async () => {
+    const entry = downloaded('c1', 'D');
+    entry.manifest.chapters = {
+      ...twoFileChapters,
+      files: twoFileChapters.files.map((f) => ({ ...f, duration: 0 })),
+    };
+    useDownloads.setState({ entries: { 'c1:2:D': entry } });
+    const paused = (index: number) => {
+      const p = loaded('paused', index, 20);
+      p.nowPlaying.queue.offsets = [0, 0];
+      return p;
+    };
+    usePlayer.setState(paused(0));
+    stop = startCarSync();
+    await settle(SETTLE_MS + MIN_GAP_MS);
+    usePlayer.setState(paused(1));
+    await flushPromises();
+    expect(tab(lastSnapshot(), 'continue')!.items[0].play).toMatchObject({
+      startIndex: 1,
+      positionInTrack: 20,
     });
   });
 
@@ -1532,6 +1597,105 @@ describe('the resumable snapshot (Android, fe#251)', () => {
       // Not the newest book in progress (D): the one that was paused (E, among the downloads).
       expect(tab(snap, 'continue')!.items[0].id).toBe(D);
       expect(snap.resume).toBe(carItemId({ connectionId: 'c1', libraryId: 2, path: 'E' }));
+    });
+
+    // FE-ANDROID-3: the car's book plays on, never adopted, and the store's book showed
+    // paused at the adoption deadline: a resumption plays the book that was heard.
+    it("is the engine's book while it plays another book than the store's, not adopted", async () => {
+      usePlayer.setState(loaded('playing', 1, 20));
+      stop = startCarSync();
+      await settle(SETTLE_MS + MIN_GAP_MS);
+      // The engine plays E (the car's tap); the deadline shows D paused.
+      mockEngineOther = { connectionId: 'c1', libraryId: 2, path: 'E' };
+      usePlayer.setState(loaded('paused', 1, 50));
+      await flushPromises();
+      const E = carItemId({ connectionId: 'c1', libraryId: 2, path: 'E' });
+      const snap = lastSnapshot();
+      expect(snap.resume).toBe(E);
+      // Listed with its play spec (the downloads), so native can start it.
+      expect(tab(snap, 'downloads')!.items.find((i) => i.id === E)?.play).toBeTruthy();
+      expect(await getItem('audiosilo.carResumable')).toMatchObject({ path: 'E' });
+
+      // Adopted, or the store's own book heard again: the loaded book is named once more.
+      mockEngineOther = null;
+      usePlayer.setState(loaded('paused', 1, 60));
+      await flushPromises();
+      expect(lastSnapshot().resume).toBe(D);
+    });
+
+    // The car's book played to its end with no change of the store's to say so: the snapshot
+    // that named it is written again (native drops its live place at the end, so the named
+    // book is the one a headset's play after a kill starts), and nothing is adopted.
+    it("names the loaded book again once the engine's other book played to its end", async () => {
+      usePlayer.setState(loaded('playing', 1, 20));
+      stop = startCarSync();
+      await settle(SETTLE_MS + MIN_GAP_MS);
+      mockEngineOther = { connectionId: 'c1', libraryId: 2, path: 'E' };
+      usePlayer.setState(loaded('paused', 1, 50));
+      await flushPromises();
+      expect(lastSnapshot().resume).toBe(
+        carItemId({ connectionId: 'c1', libraryId: 2, path: 'E' }),
+      );
+      mockNative.getLoadedBook.mockClear();
+      // E ended (`engineOtherBook` names none from then): the store is unchanged.
+      mockEngineOther = null;
+      mockOtherBookReported?.('ended');
+      await flushPromises();
+      expect(lastSnapshot().resume).toBe(D);
+      expect(await getItem('audiosilo.carResumable')).toMatchObject({ path: 'D' });
+      expect(mockNative.getLoadedBook).not.toHaveBeenCalled();
+    });
+
+    // The review: the store's book was paused already when the car's book began playing, so
+    // nothing of the store's changed and no snapshot named the car's book; one the adoption
+    // gave up on was never resumed by a headset's play after a kill.
+    it("names the engine's book once it begins playing, the store's book paused", async () => {
+      usePlayer.setState(loaded('paused', 1, 50));
+      stop = startCarSync();
+      await settle(SETTLE_MS + MIN_GAP_MS);
+      expect(lastSnapshot().resume).toBe(D);
+      mockNative.getLoadedBook.mockClear();
+      mockEngineOther = { connectionId: 'c1', libraryId: 2, path: 'E' };
+      mockOtherBookReported?.('playing');
+      await flushPromises();
+      const E = carItemId({ connectionId: 'c1', libraryId: 2, path: 'E' });
+      expect(lastSnapshot().resume).toBe(E);
+      expect(await getItem('audiosilo.carResumable')).toMatchObject({ path: 'E' });
+      // Its adoption is still asked for (the engine is read).
+      expect(mockNative.getLoadedBook).toHaveBeenCalled();
+    });
+
+    it("names the engine's book once it begins playing, the store's book finished", async () => {
+      usePlayer.setState(loaded('ended', 1, 100));
+      stop = startCarSync();
+      await settle(SETTLE_MS + MIN_GAP_MS);
+      expect(lastSnapshot().resume).toBeNull();
+      mockEngineOther = { connectionId: 'c1', libraryId: 2, path: 'E' };
+      mockOtherBookReported?.('playing');
+      await flushPromises();
+      expect(lastSnapshot().resume).toBe(
+        carItemId({ connectionId: 'c1', libraryId: 2, path: 'E' }),
+      );
+    });
+
+    it("never names the engine's book when it is not the person listening's", async () => {
+      connect(['c1', 'c2']);
+      mockClients.c2 = fakeClient({});
+      useProfiles.setState({
+        hydrated: true,
+        profiles: [
+          { id: 'sam', name: 'Sam', connectionIds: ['c1'] },
+          { id: 'alex', name: 'Alex', connectionIds: ['c2'], hasPin: true },
+        ],
+        activeProfileId: 'sam',
+      });
+      usePlayer.setState(loaded('playing', 1, 20));
+      stop = startCarSync();
+      await settle(SETTLE_MS + MIN_GAP_MS);
+      mockEngineOther = { connectionId: 'c2', libraryId: 2, path: 'E' };
+      usePlayer.setState(loaded('paused', 1, 50));
+      await flushPromises();
+      expect(lastSnapshot().resume).toBe(D);
     });
 
     it('is not named on iOS (CarPlay has no resumption)', async () => {
@@ -2277,6 +2441,23 @@ describe('bookmarks from outside the app', () => {
     warn.mockRestore();
   });
 
+  // fe#295: an auth proxy in front of the server turned the request away: the server never
+  // saw the bookmark, which goes once the proxy headers are fixed.
+  it("keeps one an auth proxy's own 401 turned away", async () => {
+    const { ApiError } = jest.requireActual('@/api/client');
+    connect(['c1']);
+    mockClients.c1 = fakeClient({});
+    stop = startCarSync();
+    await settle();
+    load();
+    mockAddBookmark.mockRejectedValueOnce(
+      new ApiError(401, 'Unauthorized', undefined, undefined, true),
+    );
+    mockNative.bookmark?.(0, 50);
+    await settle();
+    expect((await getItem<unknown[]>('audiosilo.carBookmarks')) ?? []).toHaveLength(1);
+  });
+
   it('adds those pressed while no JS ran at start, each at its own place, skipping a gone connection', async () => {
     connect(['c1']);
     mockClients.c1 = fakeClient({});
@@ -2440,6 +2621,7 @@ describe('adopting the service’s book (Android)', () => {
     });
     stop = startCarSync();
     await settle();
+    expect(mockConfirmBook).toHaveBeenCalledWith(loaded);
     expect(usePlayer.getState().adoptLoaded).not.toHaveBeenCalled();
 
     usePlayer.setState({
@@ -2449,6 +2631,19 @@ describe('adopting the service’s book (Android)', () => {
     });
     await settle();
     expect(usePlayer.getState().adoptLoaded).not.toHaveBeenCalled();
+  });
+
+  it('adopts the store’s own book when its pending check finds another file order', async () => {
+    Object.defineProperty(Platform, 'OS', { value: 'android', configurable: true });
+    mockNative.getLoadedBook.mockResolvedValue(loaded);
+    mockConfirmBook.mockReturnValueOnce('adopt');
+    usePlayer.setState({
+      nowPlaying: { connectionId: 'c1', libraryId: 2, path: 'D', queue: { offsets: [0, 100] } },
+    });
+    stop = startCarSync();
+    await settle();
+    expect(mockConfirmBook).toHaveBeenCalledWith(loaded);
+    expect(usePlayer.getState().adoptLoaded).toHaveBeenCalledWith(loaded, expect.any(Function));
   });
 
   it('adopts a book the car switched to while another was loaded', async () => {
@@ -2466,6 +2661,158 @@ describe('adopting the service’s book (Android)', () => {
     });
     await settle();
     expect(usePlayer.getState().adoptLoaded).toHaveBeenCalledWith(loaded, expect.any(Function));
+  });
+
+  // The engine's reports name their book: the store holds another book's, so its own state
+  // never changes for one, and tells the car sync instead.
+  it("adopts the book the engine holds when the store says it reported another book's", async () => {
+    Object.defineProperty(Platform, 'OS', { value: 'android', configurable: true });
+    usePlayer.setState({
+      nowPlaying: { connectionId: 'c1', libraryId: 2, path: 'A', queue: { offsets: [0] } },
+      snapshot: { state: 'paused', trackIndex: 0, position: 10, duration: 100, rate: 1 },
+    });
+    stop = startCarSync();
+    await settle();
+    expect(usePlayer.getState().adoptLoaded).not.toHaveBeenCalled();
+    mockNative.getLoadedBook.mockResolvedValue(loaded);
+    mockOtherBookReported?.('moved');
+    await settle();
+    expect(usePlayer.getState().adoptLoaded).toHaveBeenCalledWith(loaded, expect.any(Function));
+    expect(mockConfirmBook).not.toHaveBeenCalled();
+    // Not on iOS, whose engine only ever holds what the store loaded.
+    stop();
+    (usePlayer.getState().adoptLoaded as jest.Mock).mockClear();
+    Object.defineProperty(Platform, 'OS', { value: 'ios', configurable: true });
+    stop = startCarSync();
+    await settle();
+    mockOtherBookReported?.('moved');
+    await settle();
+    expect(usePlayer.getState().adoptLoaded).not.toHaveBeenCalled();
+  });
+
+  // The review: after "Playback stopped", a car, headset or resumption play of another book
+  // was followed as a press of the store's book, and its watchdog paused that other book once
+  // it took longer than the grace to start. It is adopted as the play it is.
+  it('adopts a book the engine was asked to play from outside after playback stopped', async () => {
+    Object.defineProperty(Platform, 'OS', { value: 'android', configurable: true });
+    usePlayer.setState({
+      nowPlaying: { connectionId: 'c1', libraryId: 2, path: 'A', queue: { offsets: [0] } },
+      snapshot: { state: 'error', trackIndex: 0, position: 10, duration: 100, rate: 1 },
+    });
+    stop = startCarSync();
+    await settle();
+    expect(usePlayer.getState().adoptLoaded).not.toHaveBeenCalled();
+    mockNative.getLoadedBook.mockResolvedValue({ ...loaded, playing: true });
+    // The store follows the outside play as a press: `loading`, before the engine plays.
+    usePlayer.setState({
+      snapshot: { state: 'loading', trackIndex: 0, position: 10, duration: 100, rate: 1 },
+    });
+    await settle();
+    expect(usePlayer.getState().adoptLoaded).toHaveBeenCalledWith(loaded, expect.any(Function));
+  });
+
+  // The review: the store's own Retry (or play) after playback stopped makes the same `error`
+  // to `loading` turn, and cost a read of the engine's book that could only name its own.
+  it("asks nothing of the engine on the store's own Retry after playback stopped", async () => {
+    Object.defineProperty(Platform, 'OS', { value: 'android', configurable: true });
+    usePlayer.setState({
+      nowPlaying: { connectionId: 'c1', libraryId: 2, path: 'A', queue: { offsets: [0] } },
+      snapshot: { state: 'error', trackIndex: 0, position: 10, duration: 100, rate: 1 },
+    });
+    stop = startCarSync();
+    await settle();
+    mockNative.getLoadedBook.mockClear();
+    mockOutsidePlay = false;
+    try {
+      usePlayer.setState({
+        snapshot: { state: 'loading', trackIndex: 0, position: 10, duration: 100, rate: 1 },
+      });
+      await settle();
+      expect(mockNative.getLoadedBook).not.toHaveBeenCalled();
+      expect(usePlayer.getState().adoptLoaded).not.toHaveBeenCalled();
+    } finally {
+      mockOutsidePlay = true;
+    }
+  });
+
+  // The store holds the engine's reports while an outside play's book is adopted, so no
+  // change of its own says the engine went on to yet another book meanwhile: an adoption that
+  // gave up reads the engine once more, and the book it holds by then is adopted.
+  it('reads the engine again when an adoption gave up on a book the engine no longer holds', async () => {
+    Object.defineProperty(Platform, 'OS', { value: 'android', configurable: true });
+    usePlayer.setState({
+      nowPlaying: { connectionId: 'c1', libraryId: 2, path: 'A', queue: { offsets: [0] } },
+      snapshot: { state: 'error', trackIndex: 0, position: 10, duration: 100, rate: 1 },
+    });
+    stop = startCarSync();
+    await settle();
+    const adoptLoaded = jest.mocked(usePlayer.getState().adoptLoaded);
+    const other = { ...loaded, path: 'E' };
+    // The engine holds E by the time D's adoption has read its book and given up.
+    adoptLoaded.mockImplementationOnce(async () => {
+      mockNative.getLoadedBook.mockResolvedValue(other);
+      return false;
+    });
+    mockNative.getLoadedBook.mockResolvedValue({ ...loaded, playing: true });
+    usePlayer.setState({
+      snapshot: { state: 'loading', trackIndex: 0, position: 10, duration: 100, rate: 1 },
+    });
+    await settle();
+    expect(adoptLoaded).toHaveBeenCalledTimes(2);
+    expect(adoptLoaded).toHaveBeenLastCalledWith(other, expect.any(Function));
+  });
+
+  // An adoption that gave up on the book the engine still holds is not asked for again.
+  it('asks once for a book whose adoption gave up while the engine still holds it', async () => {
+    Object.defineProperty(Platform, 'OS', { value: 'android', configurable: true });
+    usePlayer.setState({
+      nowPlaying: { connectionId: 'c1', libraryId: 2, path: 'A', queue: { offsets: [0] } },
+      snapshot: { state: 'error', trackIndex: 0, position: 10, duration: 100, rate: 1 },
+    });
+    stop = startCarSync();
+    await settle();
+    const adoptLoaded = jest.mocked(usePlayer.getState().adoptLoaded);
+    adoptLoaded.mockResolvedValueOnce(false);
+    mockNative.getLoadedBook.mockResolvedValue({ ...loaded, playing: true });
+    usePlayer.setState({
+      snapshot: { state: 'loading', trackIndex: 0, position: 10, duration: 100, rate: 1 },
+    });
+    await settle();
+    expect(adoptLoaded).toHaveBeenCalledTimes(1);
+  });
+
+  // The review: a change of the engine's seen while a check was running joined that check,
+  // which had read the engine before it (its adoption then gave up on the book the engine no
+  // longer held), and nothing asked about the book the engine held by then.
+  it('reads the engine again when it changed while a check was running', async () => {
+    Object.defineProperty(Platform, 'OS', { value: 'android', configurable: true });
+    usePlayer.setState({
+      nowPlaying: { connectionId: 'c1', libraryId: 2, path: 'A', queue: { offsets: [0] } },
+      snapshot: { state: 'error', trackIndex: 0, position: 10, duration: 100, rate: 1 },
+    });
+    stop = startCarSync();
+    await settle();
+    const adoptLoaded = jest.mocked(usePlayer.getState().adoptLoaded);
+    let giveUp: (adopted: boolean) => void = () => {};
+    adoptLoaded.mockImplementationOnce(() => new Promise<boolean>((resolve) => (giveUp = resolve)));
+    mockNative.getLoadedBook.mockResolvedValue({ ...loaded, playing: true });
+    usePlayer.setState({
+      snapshot: { state: 'loading', trackIndex: 0, position: 10, duration: 100, rate: 1 },
+    });
+    await settle();
+    expect(adoptLoaded).toHaveBeenCalledTimes(1);
+    // The service starts yet another book while that one is read.
+    const other = { ...loaded, path: 'E' };
+    mockNative.getLoadedBook.mockResolvedValue(other);
+    usePlayer.setState({
+      snapshot: { state: 'loading', trackIndex: 1, position: 0, duration: 100, rate: 1 },
+    });
+    await settle();
+    expect(adoptLoaded).toHaveBeenCalledTimes(1);
+    giveUp(false);
+    await settle();
+    expect(adoptLoaded).toHaveBeenCalledTimes(2);
+    expect(adoptLoaded).toHaveBeenLastCalledWith(other, expect.any(Function));
   });
 
   it('never brings back a book the store finished or stopped while the service was asked', async () => {
@@ -2495,6 +2842,24 @@ describe('adopting the service’s book (Android)', () => {
     answer({ ...loaded, path: 'Other' });
     await settle();
     expect(usePlayer.getState().adoptLoaded).not.toHaveBeenCalled();
+  });
+
+  // The app's own chapter jump on the store's book while the engine plays the car's book moves
+  // only the place shown (`listenerMove`): no engine change, so no adoption is asked of it.
+  it("asks nothing for the app's own move while the engine holds another book", async () => {
+    Object.defineProperty(Platform, 'OS', { value: 'android', configurable: true });
+    const paused = {
+      nowPlaying: { connectionId: 'c1', libraryId: 2, path: 'D', queue: { offsets: [0, 100] } },
+      snapshot: { state: 'paused', trackIndex: 0, position: 30, duration: 100, rate: 1 },
+    };
+    usePlayer.setState(paused);
+    stop = startCarSync();
+    await settle();
+    mockNative.getLoadedBook.mockClear();
+    mockEngineHolds = true;
+    usePlayer.setState({ snapshot: { ...paused.snapshot, trackIndex: 1, position: 0 } });
+    await settle();
+    expect(mockNative.getLoadedBook).not.toHaveBeenCalled();
   });
 
   it("asks nothing for the store's own changes: a book switch, its load, a pause, a stop", async () => {

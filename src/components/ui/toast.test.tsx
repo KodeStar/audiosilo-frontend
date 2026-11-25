@@ -33,7 +33,9 @@ describe('toast / ToastHost', () => {
       id = toast({ title: 'Bookmark added', description: 'At 41:12 in chapter 23' });
     });
     expect(screen.getByText('Bookmark added')).toBeTruthy();
-    expect(screen.getByText('At 41:12 in chapter 23')).toBeTruthy();
+    expect(screen.getByText('At 41:12 in chapter 23').props.className).toContain(
+      'text-primary-muted-foreground',
+    );
     expect(screen.getByLabelText('Notifications')).toHaveProp('accessibilityLiveRegion', 'polite');
 
     await act(async () => {
@@ -43,6 +45,18 @@ describe('toast / ToastHost', () => {
     await act(async () => {
       dismissToast(id); // already gone: a no-op
     });
+  });
+
+  it('keeps a pending operation visible until it is dismissed', async () => {
+    await mountHost();
+    let id = 0;
+    await act(async () => {
+      id = toast({ title: 'Marking as not finished...', duration: null });
+      jest.advanceTimersByTime(60_000);
+    });
+    expect(screen.getByText('Marking as not finished...')).toBeTruthy();
+    await act(async () => dismissToast(id));
+    expect(screen.queryByText('Marking as not finished...')).toBeNull();
   });
 
   it('runs its one action and dismisses', async () => {

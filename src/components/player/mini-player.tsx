@@ -26,6 +26,7 @@ import { Icon } from '@/components/ui/icon';
 import { FOCUS_RING_CLASS, MINI_TITLE_CLASS, Text } from '@/components/ui/text';
 import { chapterLabel, namesTheItem } from '@/lib/chapter-label';
 import { useLayout } from '@/lib/layout';
+import { quietly } from '@/lib/quietly';
 import { cn } from '@/lib/utils';
 import { useEpisodeFetch } from '@/playback/episode-fetch';
 import { selectCurrentChapter, usePlayer } from '@/playback/store';
@@ -102,9 +103,11 @@ export function FloatingMiniPlayer() {
 export function MiniPlayerSubtitle({
   title,
   showTitle = true,
+  maxFontSizeMultiplier = MINI_TEXT_MAX_SCALE,
 }: {
   title: string;
   showTitle?: boolean;
+  maxFontSizeMultiplier?: number;
 }) {
   const themed = useThemeColors();
   const left = usePlayingTimeLeft();
@@ -119,7 +122,7 @@ export function MiniPlayerSubtitle({
             variant="caption"
             className="font-sans-semibold text-foreground"
             style={tabularNums}
-            maxFontSizeMultiplier={MINI_TEXT_MAX_SCALE}
+            maxFontSizeMultiplier={maxFontSizeMultiplier}
           >
             {rest ? `${sleep} ·` : sleep}
           </Text>
@@ -131,7 +134,7 @@ export function MiniPlayerSubtitle({
           numberOfLines={1}
           className="flex-1"
           style={tabularNums}
-          maxFontSizeMultiplier={MINI_TEXT_MAX_SCALE}
+          maxFontSizeMultiplier={maxFontSizeMultiplier}
         >
           {rest}
         </Text>
@@ -279,7 +282,7 @@ export function MiniPlayer({ bottomOffset = 0 }: { bottomOffset?: DimensionValue
         <SkipButton
           direction="back"
           seconds={skipBackward}
-          onPress={() => void skipSeconds(-skipBackward)}
+          onPress={() => quietly(skipSeconds(-skipBackward))}
           color={themed.foreground}
           fontSize={13}
           hitSlop={slopTo44(2.5)}

@@ -2,7 +2,7 @@ import type { Book, ChaptersResponse, ListeningEvent, Progress } from '@/api/typ
 
 import type { OpenSpan } from './listening-outbox';
 import type { ResumeLookup } from './progress-sync';
-import type { PlaybackService, PlaybackSnapshot, PlaybackState } from './types';
+import type { BookRef, PlaybackService, PlaybackSnapshot, PlaybackState } from './types';
 
 // Sync v2's spans in the store (Track W1): what the store hands the outbox on a server with
 // `listening_sync`, and that it hands it nothing (the PUT path, as before) without it. The
@@ -10,10 +10,17 @@ import type { PlaybackService, PlaybackSnapshot, PlaybackState } from './types';
 // captured, its pure event builders are the real ones.
 
 let pushSnapshot: (s: PlaybackSnapshot) => void = () => {};
-let remoteMove: (trackIndex: number, position: number) => void = () => {};
+let remoteMove: (trackIndex: number, position: number, checkpoint?: boolean) => void = () => {};
+let playAsked: () => void = () => {};
 let landed: () => void = () => {};
+/** The book the engine's last report named (`reportedBook`); null: it named none. */
+let engineBook: BookRef | null = null;
 const mockSvc = {
+  reportedBook: jest.fn(() => engineBook),
   onRemoteSeek: jest.fn(),
+  onPlayAsked: jest.fn((cb: () => void) => {
+    playAsked = cb;
+  }),
   onRemoteMove: jest.fn((cb: (trackIndex: number, position: number) => void) => {
     remoteMove = cb;
   }),
@@ -52,6 +59,7 @@ jest.mock('./service', () => ({ createPlaybackService: () => mockSvc }));
 const mockSaveProgress = jest.fn(async (..._a: unknown[]) => {});
 const mockWriteMirror = jest.fn(async (..._a: unknown[]) => {});
 const mockAckVersion = jest.fn(async (..._a: unknown[]) => {});
+const mockRecoverOpenSpan = jest.fn(async () => {});
 const mockLoadInitialProgress = jest.fn(async (..._a: unknown[]): Promise<ResumeLookup> => ({
   kind: 'empty',
 }));
@@ -90,6 +98,15 @@ const mockWriteFinishedMirror = async (save: {
 };
 // Sessions whose guarded save the queue has PUT since (`guardSettled`).
 const mockSettled = new Set<string>();
+// The bookmarks waiting on the device: their last send before a removal (fe#356).
+const mockSendBookmarks = jest.fn(async (_cid: string) => {});
+jest.mock('./annotation-outbox', () => ({
+  sendBookmarksBeforeRemoval: (cid: string) => mockSendBookmarks(cid),
+}));
+jest.mock('./finish-delivery', () => ({
+  ...jest.requireActual('./finish-delivery'),
+  tellFinishChangedElsewhere: (...a: unknown[]) => mockTellUndone(...a),
+}));
 jest.mock('./progress-sync', () => ({
   saveProgress: (...a: unknown[]) => mockSaveProgress(...a),
   writeMirror: (...a: unknown[]) => mockWriteMirror(...a),
@@ -105,7 +122,6 @@ jest.mock('./progress-sync', () => ({
   updateMirror: (cid: string, lib: number, path: string, change: (r: never) => unknown) =>
     mockUpdateMirror(cid, lib, path, change),
   noteUndoneFinish: (...a: unknown[]) => mockNoteUndone(...a),
-  tellUndoneElsewhere: (...a: unknown[]) => mockTellUndone(...a),
   guardSettled: (id: string) => mockSettled.has(id),
   // No clock skew is known here: the two stamps as they are.
   mirrorIsNewest: async (record: { updated_at: string }, place: { updated_at: string }) =>
@@ -134,9 +150,12 @@ async function appendedInTurn(
   mockAppended.push(...events.map((e) => (b === undefined ? e : { ...e, base_version: b })));
 }
 const mockAppendInTurn = jest.fn(appendedInTurn);
+// A removal ends the connection's sign-in (`connection-generation`).
+jest.mock('./connection-generation', () => ({ connectionGeneration: () => mockGeneration }));
 jest.mock('./listening-outbox', () => {
   const actual = jest.requireActual('./listening-outbox');
   return {
+    recoverOpenSpan: () => mockRecoverOpenSpan(),
     spanToEvent: actual.spanToEvent,
     spanIsBareMove: actual.spanIsBareMove,
     spanSaysSomething: actual.spanSaysSomething,
@@ -157,7 +176,7 @@ jest.mock('./listening-outbox', () => {
       events: ListeningEvent[],
       base?: () => Promise<number | undefined>,
     ) => mockAppendInTurn(cid, events, base),
-    connectionGeneration: () => mockGeneration,
+    afterInTurn: (_cid: string, op: () => Promise<void>) => op(),
     waitingInTurn: () => mockWaitingInTurn,
     flushOutbox: (...a: unknown[]) => mockFlushOutbox(...a),
     sendOnPageHide: (...a: unknown[]) => mockSendOnPageHide(...a),
@@ -194,6 +213,8 @@ jest.mock('@/api/connection-clients', () => ({
 }));
 
 /* eslint-disable import/first */
+import { Platform } from 'react-native';
+
 import { qk } from '@/api/hooks';
 import { queryClient } from '@/api/provider';
 import * as reachability from '@/api/reachability';
@@ -209,12 +230,19 @@ import {
   undoFinish,
 } from './finish-route';
 import { closeSpan } from './listening-outbox';
+import { cutPlayingSpan } from './span-cut';
+import { SPAN_RECOVERY_WAIT_MS, spanRecovered } from './span-recovery';
 import {
+  answerAfterSpan,
   cutListeningSpanNow,
   flushHistoryOnHide,
   holdSaves,
+  localMoveCount,
+  onOtherBookReported,
+  pendingBookConfirmation,
   saveLoadedPlace,
   selectBookLength,
+  selectBookPosition,
   standByPlace,
   teardownBeforeTokenRevoke,
   usePlayer,
@@ -312,6 +340,7 @@ async function start(at?: number) {
 beforeEach(() => {
   jest.clearAllMocks();
   jest.useFakeTimers();
+  engineBook = null;
   mockClosed.length = 0;
   mockAppended.length = 0;
   mockMirrorUpdates.length = 0;
@@ -332,6 +361,95 @@ afterEach(async () => {
   await usePlayer.getState().stop();
   jest.clearAllTimers();
   jest.useRealTimers();
+});
+
+it('a play asked during launch recovery loads the last kept file place', async () => {
+  let recovered!: () => void;
+  const recovery = new Promise<void>((resolve) => (recovered = resolve));
+  mockRecoverOpenSpan.mockImplementationOnce(async () => {
+    await recovery;
+    mockLoadInitialProgress.mockResolvedValueOnce({
+      kind: 'progress',
+      progress: row({ position: 62 }),
+      file: { path: order[1], pos: 12 },
+    });
+  });
+  const playing = start();
+  await settle(50);
+  expect(mockRecoverOpenSpan).toHaveBeenCalled();
+  expect(mockLoadInitialProgress).not.toHaveBeenCalled();
+  expect(mockSvc.load).not.toHaveBeenCalled();
+  recovered();
+  await playing;
+  expect((mockSvc.load as jest.Mock).mock.lastCall.slice(1, 3)).toEqual([1, 12]);
+});
+
+it('a recovery that never ends holds the resume for a while only', async () => {
+  // Another tab's span writes hold the lock the sweep waits for (the web's `spanOps`).
+  mockRecoverOpenSpan.mockImplementationOnce(() => new Promise<void>(() => {}));
+  mockLoadInitialProgress.mockResolvedValueOnce({
+    kind: 'progress',
+    progress: row({ position: 62 }),
+    file: { path: order[1], pos: 12 },
+  });
+  const playing = start();
+  await settle(50);
+  expect(mockLoadInitialProgress).not.toHaveBeenCalled();
+  jest.advanceTimersByTime(SPAN_RECOVERY_WAIT_MS);
+  await playing;
+  expect((mockSvc.load as jest.Mock).mock.lastCall.slice(1, 3)).toEqual([1, 12]);
+});
+
+it('a start at a place asked during launch recovery reads the finish it recovers', async () => {
+  // A kill in the book's last seconds: the recovered span finishes the mirror's record.
+  let recovered!: () => void;
+  const recovery = new Promise<void>((resolve) => (recovered = resolve));
+  mockRecoverOpenSpan.mockImplementationOnce(async () => {
+    await recovery;
+    mockReadMirror.mockResolvedValue({
+      ack_version: 41,
+      position: 100,
+      finished: true,
+      playback_speed: 1.5,
+    });
+  });
+  const playing = start(40); // a chapter tap at launch
+  await settle(50);
+  expect(mockSvc.load).not.toHaveBeenCalled();
+  recovered();
+  await playing;
+  pushSnapshot(snap('playing', 0, 40));
+  pushSnapshot(snap('paused', 0, 45));
+  await settle();
+  expect(mockAppended).toEqual([
+    expect.objectContaining({ kind: 'unfinish', library_id: 2, path: folder }),
+  ]);
+  expect(usePlayer.getState().rate).toBe(1.5);
+});
+
+it('a start at a place waits for a recovery that never ends for a while only', async () => {
+  mockRecoverOpenSpan.mockImplementationOnce(() => new Promise<void>(() => {}));
+  const playing = start(40);
+  await settle(50);
+  expect(mockSvc.load).not.toHaveBeenCalled();
+  jest.advanceTimersByTime(SPAN_RECOVERY_WAIT_MS);
+  await playing;
+  expect(mockSvc.load).toHaveBeenCalled();
+});
+
+it('a start after a reader waited out a recovery that never ends waits no longer', async () => {
+  // One recovery per launch (`recoverOpenSpan` keeps it): Previously on waits, then starts.
+  const never = new Promise<void>(() => {});
+  mockRecoverOpenSpan.mockImplementation(() => never);
+  try {
+    const waited = spanRecovered();
+    jest.advanceTimersByTime(SPAN_RECOVERY_WAIT_MS);
+    await waited;
+    await start(40);
+    expect(mockSvc.load).toHaveBeenCalled();
+  } finally {
+    mockRecoverOpenSpan.mockImplementation(async () => {});
+  }
 });
 
 describe('without listening_sync (the PUT path, unchanged)', () => {
@@ -414,6 +532,122 @@ describe('the replay guard on the PUT path', () => {
     await start();
     await playedTwoSaves('held');
     expect(guards()).toEqual([true, true]);
+  });
+
+  const stamps = () =>
+    mockSaveProgress.mock.calls.map((c) => (c[1] as { updated_at: string }).updated_at);
+
+  // A sign-out's stop saves the paused place again. Dated the sign-out, the guard's read (the
+  // server's row behind it, another device's move back) lets it through, and last-write-wins
+  // it then replaced that newer move.
+  it("a paused book's sign-out save keeps the stamp of the held capture that took its place", async () => {
+    mockLoadInitialProgress.mockResolvedValue({
+      kind: 'progress',
+      progress: row({ position: 5 }),
+      unchecked: true,
+    });
+    await start();
+    pushSnapshot(snap('playing', 0, 5));
+    await settle();
+    jest.advanceTimersByTime(10_000);
+    mockSaveProgress.mockResolvedValueOnce('held' as never);
+    pushSnapshot(snap('paused', 0, 51));
+    await settle();
+    expect(mockSaveProgress).toHaveBeenCalledTimes(1);
+    const [held] = stamps();
+    jest.advanceTimersByTime(18_000);
+    await teardownBeforeTokenRevoke('c1');
+    expect(mockSaveProgress).toHaveBeenCalledTimes(2);
+    expect(mockSaveProgress.mock.calls[1][1]).toMatchObject({
+      position: 51,
+      guard: true,
+      updated_at: held,
+    });
+  });
+
+  it("a book resumed and left paused, never captured, saves and signs out under its resume row's stamp", async () => {
+    const resumed = '2026-11-20T15:23:18.591Z';
+    mockLoadInitialProgress.mockResolvedValue({
+      kind: 'progress',
+      progress: row({ position: 51, updated_at: resumed }),
+      unchecked: true,
+    });
+    await start();
+    // The engine's first report is a pause (a refused autoplay): its capture is the resume's
+    // place, not a new one.
+    pushSnapshot(snap('paused', 0, 51));
+    await settle();
+    jest.advanceTimersByTime(18_000);
+    await teardownBeforeTokenRevoke('c1');
+    expect(mockSaveProgress).toHaveBeenCalledTimes(2);
+    for (const [, save] of mockSaveProgress.mock.calls) {
+      expect(save).toMatchObject({ position: 51, guard: true, updated_at: resumed });
+    }
+  });
+
+  it("a resumed book's speed set while paused, after its first capture, is dated now", async () => {
+    mockLoadInitialProgress.mockResolvedValue({
+      kind: 'progress',
+      progress: row({ position: 51, updated_at: '2026-11-20T15:23:18.591Z' }),
+      unchecked: true,
+    });
+    await start();
+    pushSnapshot(snap('paused', 0, 51));
+    await settle();
+    jest.advanceTimersByTime(5_000);
+    const setAt = new Date().toISOString();
+    await usePlayer.getState().setRate(1.5);
+    await settle();
+    expect(mockSaveProgress).toHaveBeenCalledTimes(2);
+    expect(stamps()[1]).toBe(setAt);
+  });
+
+  it("a paused book's sign-out save away from its last capture is dated the stop", async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 5));
+    await settle();
+    jest.advanceTimersByTime(10_000);
+    pushSnapshot(snap('paused', 0, 51));
+    await settle();
+    expect(mockSaveProgress).toHaveBeenCalledTimes(1);
+    // The engine reports another place while paused, with no capture of it.
+    pushSnapshot(snap('paused', 0, 80));
+    await settle();
+    jest.advanceTimersByTime(18_000);
+    const stoppedAt = new Date().toISOString();
+    await teardownBeforeTokenRevoke('c1');
+    const last = mockSaveProgress.mock.calls.at(-1)?.[1] as { position: number };
+    expect(last.position).toBe(80);
+    expect(stamps().at(-1)).toBe(stoppedAt);
+  });
+
+  it("a rebuffering book's sign-out save at its last capture is dated the stop", async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 5));
+    await settle();
+    jest.advanceTimersByTime(15_000);
+    await settle();
+    expect(mockSaveProgress).toHaveBeenCalledTimes(1);
+    pushSnapshot(snap('loading', 0, 5.3));
+    await settle();
+    jest.advanceTimersByTime(2_000);
+    const stoppedAt = new Date().toISOString();
+    await teardownBeforeTokenRevoke('c1');
+    expect(stamps().at(-1)).toBe(stoppedAt);
+  });
+
+  it("a playing book's sign-out save is dated the stop: the listener was there until then", async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 5));
+    await settle();
+    jest.advanceTimersByTime(15_000);
+    await settle();
+    expect(mockSaveProgress).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(3_000);
+    const stoppedAt = new Date().toISOString();
+    await teardownBeforeTokenRevoke('c1');
+    expect(mockSaveProgress).toHaveBeenCalledTimes(2);
+    expect(stamps()[1]).toBe(stoppedAt);
   });
 
   // The other device was still playing: its row had moved on from the one the offer named,
@@ -562,10 +796,37 @@ describe('with listening_sync', () => {
       pass();
       await leaving;
       expect(order.slice(order.indexOf('turn 0'))).toEqual(['turn 0', 'flush']);
+      // Its last send, whatever wait a 429 asked: the purge after it drops what is left.
+      expect(mockFlushOutbox).toHaveBeenLastCalledWith('c1', { lastChance: true });
     } finally {
       pass();
       mockFlushOutbox.mockImplementation(async () => {});
     }
+  });
+
+  // A sign-out's or a removal's last send (`unsentListens`) cuts the span playing through
+  // its connection, so that listening is sent or counted before the confirm.
+  it("the outbox's last send cuts the span playing through its connection only", async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 5));
+    await settle();
+    jest.advanceTimersByTime(4_000);
+    pushSnapshot(snap('playing', 0, 9));
+    cutPlayingSpan('c2');
+    await settle();
+    expect(mockClosed).toHaveLength(0);
+    cutPlayingSpan('c1');
+    // Closed at the call, before any await: the outbox's last send waits its turn behind it.
+    expect(mockClosed.map((s) => [s.from.pos, s.to.pos])).toEqual([[5, 9]]);
+    await settle();
+    // Still playing: the next span opens where the cut ended.
+    jest.advanceTimersByTime(3_000);
+    pushSnapshot(snap('paused', 0, 12));
+    await settle();
+    expect(mockClosed.map((s) => [s.start, s.from.pos, s.to.pos])).toEqual([
+      ['resume', 5, 9],
+      ['continue', 9, 12],
+    ]);
   });
 
   it('a play to a pause is one span with both file places, and no PUT and no POST /history', async () => {
@@ -593,6 +854,289 @@ describe('with listening_sync', () => {
       expect.objectContaining({ position: 60, file: 'A/Folder/10.mp3', file_pos: 10 }),
     );
     expect(mockFlushOutbox).toHaveBeenCalledWith('c1');
+  });
+
+  // (c), data loss: the car (Android) started another book in the engine while this one was
+  // paused. Its `playing` opened a span for this book at the other book's place, and the
+  // switch to the adopted book closed it: a listen of this book that never happened. A
+  // report that names another book is none of this book's.
+  it("another book's play opens no span for this book", async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 5));
+    pushSnapshot(snap('paused', 0, 10));
+    await settle();
+    mockClosed.length = 0;
+    mockStoreOpenSpan.mockClear();
+    engineBook = { connectionId: 'c1', libraryId: 2, path: 'Another' };
+    pushSnapshot(snap('playing', 1, 40));
+    jest.advanceTimersByTime(20_000);
+    pushSnapshot(snap('playing', 1, 60));
+    await settle();
+    await usePlayer.getState().stop();
+    await settle();
+    expect(mockClosed).toEqual([]);
+    expect(mockStoreOpenSpan).not.toHaveBeenCalled();
+  });
+
+  // The car switched to another book while this one played: this book's listening ends at
+  // the other book's first report, where this book was last heard, not when the adoption
+  // lands seconds later; and none opens again while the engine plays the other book (the
+  // save loop's cut and the open span's keep would reopen one).
+  it("another book's first report ends this book's span there", async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 5));
+    await settle();
+    jest.advanceTimersByTime(5_000);
+    pushSnapshot(snap('playing', 0, 10));
+    await settle();
+    mockStoreOpenSpan.mockClear();
+    const switchedAt = Date.now();
+    engineBook = { connectionId: 'c1', libraryId: 2, path: 'Another' };
+    pushSnapshot(snap('playing', 1, 40));
+    await settle();
+    expect(mockClosed).toHaveLength(1);
+    jest.advanceTimersByTime(30_000);
+    pushSnapshot(snap('playing', 1, 70));
+    await settle();
+    await usePlayer.getState().stop();
+    await settle();
+    expect(mockClosed).toHaveLength(1);
+    expect(mockClosed[0]).toMatchObject({
+      path: folder,
+      from: { pos: 5 },
+      to: { pos: 10 },
+      endedAt: new Date(switchedAt).toISOString(),
+    });
+    expect(mockStoreOpenSpan).not.toHaveBeenCalled();
+  });
+
+  describe('an Android Auto start before the store adopts the car book', () => {
+    const os = Platform.OS;
+    const own = { connectionId: 'c1', libraryId: 2, path: 'Phone' };
+    const car = { connectionId: 'c1', libraryId: 2, path: folder };
+    const phoneBook = { ...book, rel_path: own.path, duration: 4000 };
+    const phoneChapters: ChaptersResponse = {
+      ...chapters,
+      path: own.path,
+      duration: 4000,
+      files: [1400, 1400, 1200].map((duration, seq) => ({
+        rel_path: `Phone/${seq + 1}.mp3`,
+        seq,
+        duration,
+        format: 'mp3',
+        size: 1,
+      })),
+      chapters: [],
+    };
+    const phoneTick = (state: PlaybackState, position: number) => ({
+      ...snap(state, 0, position),
+      duration: 1400,
+    });
+
+    /** The car sync's listener, as a binary with the car functions always has one. */
+    let offCarSync = () => {};
+
+    beforeEach(() => {
+      Platform.OS = 'android';
+      offCarSync = onOtherBookReported(() => {});
+      const entry = downloadedEntry();
+      const third = { rel_path: `${folder}/3.mp3`, seq: 2, duration: 300, format: 'mp3', size: 1 };
+      entry.manifest = {
+        ...entry.manifest,
+        book: { ...book, duration: 400 },
+        chapters: { ...chapters, duration: 400, files: [...chapters.files, third], chapters: [] },
+        files: [...entry.manifest.files, { relPath: third.rel_path, localUri: 'file:///d/3.mp3' }],
+      };
+      useDownloads.setState({ entries: { [`c1:2:${folder}`]: entry } });
+    });
+    afterEach(() => {
+      offCarSync();
+      Platform.OS = os;
+    });
+
+    it.each([
+      { state: 'paused', stood: 188.003, jumped: 2977.41, move: true, phoneNamed: true },
+      { state: 'paused', stood: 268.936, jumped: 3085.62, move: false, phoneNamed: true },
+      { state: 'playing', stood: 350.134, jumped: 2919.09, move: true, phoneNamed: true },
+      { state: 'playing', stood: 350.134, jumped: 2919.09, move: true, phoneNamed: false },
+    ] as const)(
+      'keeps the $state book at $stood through adoption (phone reports named $phoneNamed)',
+      async ({ state, stood, jumped, move, phoneNamed }) => {
+        await usePlayer.getState().playBook('c1', 2, phoneBook, phoneChapters, stood);
+        engineBook = phoneNamed ? own : null;
+        pushSnapshot(phoneTick('playing', stood));
+        pushSnapshot(phoneTick(state, stood));
+        await settle();
+        const moves = localMoveCount();
+        const told = jest.fn();
+        const off = onOtherBookReported(told);
+        const shown = new Set<number>();
+        const unwatch = usePlayer.subscribe((s) => {
+          if (s.nowPlaying?.path === own.path) shown.add(selectBookPosition(s));
+        });
+        try {
+          engineBook = null;
+          if (state === 'paused' && move) playAsked();
+          // Media3 can report the new queue's position before the car asks to play.
+          const position = jumped - 2800; // file 3 on the phone book's timeline
+          const carTick = { ...snap(state, 2, position), duration: 300 };
+          pushSnapshot(carTick);
+          if (state === 'paused' && !move) playAsked();
+          if (move) remoteMove(2, position);
+          pushSnapshot({ ...carTick, state: 'playing' });
+          await settle();
+          expect(usePlayer.getState().snapshot).toMatchObject({ trackIndex: 0, position: stood });
+          expect(localMoveCount()).toBe(moves);
+          expect(told).toHaveBeenCalled();
+          jest.advanceTimersByTime(8_000);
+          expect(
+            await usePlayer.getState().adoptLoaded({
+              ...car,
+              trackIndex: 2,
+              position,
+              rate: 1,
+              playing: true,
+            }),
+          ).toBe(true);
+          await settle();
+          expect(usePlayer.getState().nowPlaying?.path).toBe(car.path);
+          expect([...shown].every((position) => position === stood)).toBe(true);
+          expect(mockClosed.filter((s) => s.path === own.path).map((s) => s.to.pos)).toEqual([
+            stood,
+          ]);
+          expect(mockAppended).toEqual([]);
+          expect(mockWriteMirror.mock.calls.map(([save]) => save)).not.toContainEqual(
+            expect.objectContaining({ path: own.path, position: jumped }),
+          );
+          pushSnapshot({ ...carTick, state: 'paused', position: position + 1 });
+          await settle();
+          expect(mockClosed.at(-1)).toMatchObject({
+            path: car.path,
+            to: { filePos: position + 1 },
+          });
+        } finally {
+          unwatch();
+          off();
+        }
+      },
+    );
+
+    it("counts the car UI's seek on the phone book while an outside play is pending", async () => {
+      await usePlayer.getState().playBook('c1', 2, phoneBook, phoneChapters, 188.003);
+      engineBook = own;
+      pushSnapshot(phoneTick('playing', 188.003));
+      pushSnapshot(phoneTick('paused', 188.003));
+      playAsked();
+      const moves = localMoveCount();
+      remoteMove(0, 42);
+      pushSnapshot(phoneTick('paused', 42));
+      await settle();
+      expect(localMoveCount()).toBe(moves + 1);
+      expect(usePlayer.getState().snapshot.position).toBe(42);
+      expect(mockAppended).toContainEqual(
+        expect.objectContaining({ path: own.path, from_pos: 42, to_pos: 42 }),
+      );
+    });
+
+    it('counts a seek on the queue that lost its name once the read confirms the book', async () => {
+      await usePlayer.getState().playBook('c1', 2, phoneBook, phoneChapters, 300);
+      engineBook = own;
+      pushSnapshot(phoneTick('playing', 300));
+      await settle();
+      // The engine holds the phone book again in a queue that names none, and is moved back.
+      engineBook = null;
+      const moves = localMoveCount();
+      remoteMove(0, 100);
+      pushSnapshot(phoneTick('playing', 100));
+      expect(usePlayer.getState().snapshot.position).toBe(300);
+      pendingBookConfirmation()?.({ ...own, trackIndex: 0, position: 101, rate: 1, playing: true });
+      await settle();
+      expect(localMoveCount()).toBe(moves + 1);
+      expect(usePlayer.getState().snapshot).toMatchObject({ state: 'playing', position: 101 });
+    });
+
+    it('takes an unnamed outside play of the paused book while no car sync listens', async () => {
+      offCarSync();
+      await usePlayer.getState().playBook('c1', 2, phoneBook, phoneChapters, 188.003);
+      engineBook = null;
+      pushSnapshot(phoneTick('playing', 188.003));
+      pushSnapshot(phoneTick('paused', 188.003));
+      await settle();
+      // A headset play on a binary without the car functions: nothing could identify it.
+      playAsked();
+      pushSnapshot(phoneTick('playing', 189));
+      await settle();
+      expect(pendingBookConfirmation()).toBeNull();
+      expect(usePlayer.getState().snapshot).toMatchObject({ state: 'playing', position: 189 });
+    });
+
+    it('counts an unnamed seek once the engine confirms the paused book owns it', async () => {
+      await usePlayer
+        .getState()
+        .adoptLoaded({ ...car, trackIndex: 0, position: 30, rate: 1, playing: false });
+      playAsked();
+      pushSnapshot(snap('loading', 0, 30));
+      const beforeSeek = pendingBookConfirmation();
+      const moves = localMoveCount();
+      remoteMove(0, 15);
+      pushSnapshot(snap('playing', 0, 15));
+      const afterSeek = pendingBookConfirmation();
+      const confirmed = { ...car, trackIndex: 0, position: 16, rate: 1, playing: true };
+      beforeSeek?.({ ...confirmed, position: 30 });
+      expect(localMoveCount()).toBe(moves);
+      expect(usePlayer.getState().snapshot.position).toBe(30);
+      afterSeek?.(confirmed);
+      await settle();
+      expect(localMoveCount()).toBe(moves + 1);
+      expect(usePlayer.getState().snapshot).toMatchObject({ state: 'playing', position: 16 });
+      expect(mockAppended).toContainEqual(expect.objectContaining({ path: car.path, to_pos: 16 }));
+    });
+
+    it('keeps a seek in the app made while the engine was identifying the book', async () => {
+      const loaded = { ...car, trackIndex: 0, position: 30, rate: 1, playing: false };
+      await usePlayer.getState().adoptLoaded(loaded);
+      playAsked();
+      pushSnapshot(snap('loading', 0, 30));
+      const confirm = pendingBookConfirmation();
+      const moves = localMoveCount();
+      await usePlayer.getState().seekBook(12);
+      expect(mockSvc.skipToTrack).not.toHaveBeenCalled();
+      confirm?.(loaded);
+      await settle();
+      expect(mockSvc.skipToTrack).toHaveBeenCalledWith(0, 12);
+      expect(localMoveCount()).toBe(moves + 1);
+      expect(usePlayer.getState().snapshot.position).toBe(12);
+    });
+
+    it('keeps the book ended when the read confirms an engine that played it out', async () => {
+      const loaded = { ...car, trackIndex: 0, position: 30, rate: 1, playing: false };
+      await usePlayer.getState().adoptLoaded(loaded);
+      playAsked();
+      pushSnapshot(snap('loading', 0, 30));
+      const end = { ...snap('ended', 2, 300), duration: 300 };
+      pushSnapshot(end);
+      const confirm = pendingBookConfirmation();
+      (mockSvc.getSnapshot as jest.Mock).mockImplementation(() => ({ ...end }));
+      try {
+        confirm?.({ ...loaded, trackIndex: 2, position: 300 });
+        await settle();
+        expect(usePlayer.getState().snapshot).toMatchObject({ state: 'ended', trackIndex: 2 });
+      } finally {
+        (mockSvc.getSnapshot as jest.Mock).mockImplementation(() => ({ ...INITIAL }));
+      }
+    });
+
+    it('requires adoption before taking a confirmed place in a different file order', async () => {
+      const loaded = { ...car, trackIndex: 0, position: 30, rate: 1, playing: false };
+      await usePlayer.getState().adoptLoaded(loaded);
+      playAsked();
+      pushSnapshot(snap('playing', 2, 45));
+      const confirm = pendingBookConfirmation();
+      expect(
+        confirm?.({ ...loaded, trackIndex: 2, position: 45, files: [`${folder}/3.mp3`, ...order] }),
+      ).toBe('adopt');
+      expect(usePlayer.getState().snapshot).toMatchObject({ trackIndex: 0, position: 30 });
+    });
   });
 
   it('the 15 s tick cuts the span while reachable; the next one continues', async () => {
@@ -734,7 +1278,254 @@ describe('with listening_sync', () => {
     await settle();
     expect(mockAppended.map((e) => e.kind === 'listen' && [e.start, e.to_pos])).toEqual([
       ['jump', 30],
-      ['jump', 0],
+      ['moved_back', 0],
+    ]);
+  });
+
+  it('two seeks before the first landing close each playing span at its own target', async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 0));
+    let land = () => {};
+    (mockSvc.seekTo as jest.Mock).mockImplementationOnce(
+      () => new Promise<void>((resolve) => (land = resolve)),
+    );
+    const first = usePlayer.getState().seekBook(30);
+    await settle();
+    await usePlayer.getState().seekBook(0);
+    pushSnapshot(snap('playing', 0, 0)); // stationary before either landing
+    pushSnapshot(snap('playing', 0, 30)); // the first seek reports late
+    land();
+    await first;
+    usePlayer.getState().finishBook();
+    await settle();
+    expect(mockClosed.map((s) => [s.start, s.from.pos, s.to.pos])).toEqual([
+      ['resume', 0, 0],
+      ['jump', 30, 30],
+      ['moved_back', 0, 0],
+    ]);
+  });
+
+  it('two skip presses while the first seek is out add up across files', async () => {
+    await start();
+    pushSnapshot(snap('paused', 0, 0));
+    await Promise.all([usePlayer.getState().skipSeconds(30), usePlayer.getState().skipSeconds(30)]);
+    expect(mockSvc.seekTo).toHaveBeenCalledWith(30);
+    expect(mockSvc.skipToTrack).toHaveBeenCalledWith(1, 10);
+  });
+
+  it('a seek refused after a save tick leaves Retry at the heard place', async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 5));
+    let refuse = () => {};
+    (mockSvc.skipToTrack as jest.Mock).mockImplementationOnce(
+      () => new Promise<void>((_, reject) => (refuse = () => reject(new Error('refused')))),
+    );
+    const seeking = usePlayer.getState().seekBook(90);
+    await settle();
+    jest.advanceTimersByTime(15_000);
+    expect(mockWriteMirror).not.toHaveBeenCalledWith(expect.objectContaining({ position: 90 }));
+    refuse();
+    await expect(seeking).rejects.toThrow('refused');
+    pushSnapshot(snap('error', 0, 6));
+    await settle();
+    expect(mockWriteMirror.mock.lastCall?.[0]).toMatchObject({ position: 6 });
+    await usePlayer.getState().retry();
+    expect((mockSvc.load as jest.Mock).mock.lastCall.slice(1, 3)).toEqual([0, 6]);
+  });
+
+  it('a Cast checkpoint saves the receiver without choosing a place or interrupting a seek', async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 10));
+    const moves = localMoveCount();
+    remoteMove(0, 10, true);
+    await settle();
+    expect(mockWriteMirror.mock.lastCall?.[0]).toMatchObject({ position: 10 });
+    expect(localMoveCount()).toBe(moves);
+    await usePlayer.getState().seekBook(30);
+    remoteMove(0, 10, true);
+    await usePlayer.getState().seekBook(0);
+    pushSnapshot(snap('paused', 0, 0));
+    expect(localMoveCount()).toBe(moves + 2);
+    expect(mockClosed.map((s) => [s.start, s.from.pos, s.to.pos])).toEqual([
+      ['resume', 10, 10],
+      ['jump', 30, 30],
+      ['moved_back', 0, 0],
+    ]);
+  });
+
+  it('a move to zero during Retry is measured from the reload target', async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 30));
+    pushSnapshot(snap('error', 0, 30));
+    let loaded = () => {};
+    (mockSvc.load as jest.Mock).mockImplementationOnce(() => {
+      pushSnapshot(snap('loading', 0, 0));
+      return new Promise<void>((resolve) => (loaded = resolve));
+    });
+    const retry = usePlayer.getState().retry();
+    await settle();
+    expect(usePlayer.getState().snapshot.position).toBe(0);
+    await usePlayer.getState().seekBook(0);
+    loaded();
+    await retry;
+    expect(mockAppended.map((e) => e.kind === 'listen' && [e.start, e.to_pos])).toEqual([
+      ['moved_back', 0],
+    ]);
+  });
+
+  it('a refused second seek leaves the first outstanding move as the place', async () => {
+    await start();
+    pushSnapshot(snap('paused', 0, 0));
+    let land = () => {};
+    (mockSvc.seekTo as jest.Mock).mockImplementationOnce(
+      () => new Promise<void>((resolve) => (land = resolve)),
+    );
+    const first = usePlayer.getState().seekBook(30);
+    (mockSvc.skipToTrack as jest.Mock).mockRejectedValueOnce(new Error('refused'));
+    await expect(usePlayer.getState().seekBook(60)).rejects.toThrow('refused');
+    await usePlayer.getState().seekBook(0);
+    land();
+    await first;
+    expect(mockAppended.at(-1)).toMatchObject({ start: 'moved_back', to_pos: 0 });
+  });
+
+  it.each([false, true])(
+    'normal saves and span cuts resume when playback passes a hung seek (overlap %s)',
+    async (overlap) => {
+      await start();
+      pushSnapshot(snap('playing', 0, 10));
+      if (overlap) {
+        (mockSvc.seekTo as jest.Mock).mockImplementationOnce(() => new Promise<void>(() => {}));
+        void usePlayer.getState().seekBook(18);
+      }
+      (mockSvc.seekTo as jest.Mock).mockImplementationOnce(() => new Promise<void>(() => {}));
+      void usePlayer.getState().seekBook(20);
+      await settle();
+      if (overlap) pushSnapshot(snap('playing', 0, 20));
+      jest.setSystemTime(Date.now() + 15_000);
+      pushSnapshot(snap('playing', 0, 34));
+      await settle();
+      expect(mockWriteMirror.mock.lastCall?.[0]).toMatchObject({ position: 34 });
+      expect(mockClosed.at(-1)).toMatchObject({
+        start: 'jump',
+        from: { pos: 20 },
+        to: { pos: 34 },
+      });
+    },
+  );
+
+  it.each([40, 2])(
+    'a hung seek to %i the engine never took gives way to the place it plays on at',
+    async (target) => {
+      await start();
+      pushSnapshot(snap('playing', 0, 10));
+      (mockSvc.seekTo as jest.Mock).mockImplementationOnce(() => new Promise<void>(() => {}));
+      void usePlayer.getState().seekBook(target);
+      await settle();
+      jest.setSystemTime(Date.now() + 15_000);
+      pushSnapshot(snap('playing', 0, 25));
+      await settle();
+      jest.setSystemTime(Date.now() + 15_000);
+      pushSnapshot(snap('playing', 0, 40.5));
+      await settle();
+      expect(mockWriteMirror.mock.lastCall?.[0]).toMatchObject({ position: 40.5 });
+      expect(mockClosed.at(-1)).toMatchObject({ to: { pos: 40.5 } });
+    },
+  );
+
+  // Given up on, the seek's call can still land: the engine goes to the listener's target, far
+  // behind the place it played on to. That is the listener's move, not a slip back, and the
+  // span opened at the target before it was given up claims nothing the engine played.
+  it('a hung seek back that lands after it was given up is the listener’s move', async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 100));
+    await settle();
+    let land = () => {};
+    (mockSvc.seekTo as jest.Mock).mockImplementationOnce(
+      () => new Promise<void>((resolve) => (land = resolve)),
+    );
+    void usePlayer.getState().seekBook(2);
+    await settle();
+    jest.setSystemTime(Date.now() + 15_000);
+    pushSnapshot(snap('playing', 0, 115));
+    await settle();
+    jest.setSystemTime(Date.now() + 15_000);
+    pushSnapshot(snap('playing', 0, 130));
+    await settle();
+    expect(mockWriteMirror.mock.lastCall?.[0]).toMatchObject({ position: 130 });
+    land();
+    await settle();
+    pushSnapshot(snap('playing', 0, 2));
+    await settle();
+    jest.setSystemTime(Date.now() + 15_000);
+    pushSnapshot(snap('playing', 0, 17));
+    await settle();
+    expect(mockWriteMirror.mock.lastCall?.[0]).toMatchObject({ position: 17 });
+    const spans = mockClosed.map((c) => [c.from.pos, c.to.pos, c.start]);
+    expect(spans).toContainEqual([2, 2, 'moved_back']);
+    expect(spans).toContainEqual([115, 130, 'jump']);
+    expect(spans).toContainEqual([2, 17, 'moved_back']);
+    expect(spans.filter(([from, to]) => from === 2 && to === 115)).toEqual([]);
+  });
+
+  it('a stop while a seek is still landing saves the place its span closed at', async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 10));
+    (mockSvc.seekTo as jest.Mock).mockImplementationOnce(() => new Promise<void>(() => {}));
+    void usePlayer.getState().seekBook(40);
+    await settle();
+    await usePlayer.getState().stop();
+    expect(mockClosed.at(-1)).toMatchObject({ start: 'jump', to: { pos: 40 } });
+    expect(mockWriteMirror.mock.lastCall?.[0]).toMatchObject({ position: 40 });
+  });
+
+  it('a switch to another book while a seek is still landing saves its target', async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 10));
+    (mockSvc.seekTo as jest.Mock).mockImplementationOnce(() => new Promise<void>(() => {}));
+    void usePlayer.getState().seekBook(40);
+    await settle();
+    mockWriteMirror.mockClear();
+    await usePlayer
+      .getState()
+      .playBook('c1', 2, { ...book, rel_path: 'Other/Book', title: 'Other' }, undefined);
+    await settle();
+    expect(mockWriteMirror).toHaveBeenCalledWith(
+      expect.objectContaining({ path: folder, position: 40 }),
+    );
+  });
+
+  it('a refused seek never brings back an older call a later landed seek superseded', async () => {
+    await start();
+    pushSnapshot(snap('paused', 0, 0));
+    (mockSvc.seekTo as jest.Mock).mockImplementationOnce(() => new Promise<void>(() => {}));
+    void usePlayer.getState().seekBook(10);
+    await settle();
+    await usePlayer.getState().seekBook(30);
+    pushSnapshot(snap('paused', 0, 30));
+    (mockSvc.seekTo as jest.Mock).mockRejectedValueOnce(new Error('refused'));
+    await expect(usePlayer.getState().seekBook(40)).rejects.toThrow('refused');
+    await usePlayer.getState().stop();
+    expect(mockWriteMirror.mock.lastCall?.[0]).toMatchObject({ position: 30 });
+  });
+
+  it('a paused seek still waiting after ten seconds keeps its target across stale reports', async () => {
+    await start();
+    pushSnapshot(snap('paused', 0, 30));
+    let land = () => {};
+    (mockSvc.seekTo as jest.Mock).mockImplementationOnce(
+      () => new Promise<void>((resolve) => (land = resolve)),
+    );
+    const first = usePlayer.getState().seekBook(15);
+    await settle();
+    jest.advanceTimersByTime(20_000);
+    pushSnapshot(snap('paused', 0, 30));
+    await usePlayer.getState().seekBook(20);
+    land();
+    await first;
+    expect(mockAppended.map((e) => e.kind === 'listen' && [e.start, e.to_pos])).toEqual([
+      ['moved_back', 15],
+      ['jump', 20],
     ]);
   });
 
@@ -749,6 +1540,16 @@ describe('with listening_sync', () => {
       await usePlayer.getState().playBook('c1', 2, { ...book, duration: 0 }, unknown);
       await settle();
     };
+
+    it('two skips use the pending file position on a book without lengths', async () => {
+      await startUnknown();
+      pushSnapshot({ ...snap('paused', 0, 0), duration: 0 });
+      await Promise.all([
+        usePlayer.getState().skipSeconds(30),
+        usePlayer.getState().skipSeconds(30),
+      ]);
+      expect((mockSvc.seekTo as jest.Mock).mock.calls).toEqual([[30], [60]]);
+    });
 
     it('paused, a move to the next file is a move', async () => {
       await startUnknown();
@@ -807,6 +1608,22 @@ describe('with listening_sync', () => {
     expect(mockSaveProgress.mock.calls.map((c) => (c[1] as { position: number }).position)).toEqual(
       [70],
     );
+  });
+
+  // The tick that landed was another book's (the car started it in the engine): nothing of
+  // this book moved, so nothing of it is saved again, dated now.
+  it("saves nothing when the place that lands is another book's", async () => {
+    mockSync = false;
+    await start();
+    pushSnapshot(snap('playing', 0, 10));
+    pushSnapshot(snap('paused', 0, 10));
+    await settle();
+    mockSaveProgress.mockClear();
+    engineBook = { connectionId: 'c1', libraryId: 2, path: 'Another' };
+    pushSnapshot(snap('paused', 0, 70));
+    landed();
+    await settle();
+    expect(mockSaveProgress).not.toHaveBeenCalled();
   });
 
   it('paused, a lock-screen move the engine already made is sent', async () => {
@@ -1160,25 +1977,50 @@ describe('Mark as finished outside the player (finish-route)', () => {
   const ref = { connectionId: 'c1', libraryId: 2, path: folder, position: 100, duration: 100 };
   const undoRef = { connectionId: 'c1', libraryId: 2, path: 'Other/Book', position: 48 };
 
+  it('finishing a still-playing book immediately after a seek ends the move at its target', async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 30));
+    await usePlayer.getState().seekBook(10);
+    await expect(recordFinishEvent(ref)).resolves.toEqual(expect.any(Object));
+    expect(mockClosed.at(-1)).toMatchObject({
+      start: 'moved_back',
+      from: { pos: 10 },
+      to: { pos: 10 },
+    });
+    expect(mockAppended.map((e) => e.kind)).toEqual(['finish']);
+    // A play that remained loaded past the finish resumes. The seek was already heard.
+    pushSnapshot(snap('playing', 0, 10));
+    jest.advanceTimersByTime(5_000);
+    pushSnapshot(snap('paused', 0, 14));
+    await settle();
+    expect(mockClosed.at(-1)).toMatchObject({
+      start: 'resume',
+      from: { pos: 10 },
+      to: { pos: 14 },
+    });
+  });
+
   it('the loaded, playing book: its span closes first, then the finish; the mirror reads finished', async () => {
     await start();
     pushSnapshot(snap('playing', 0, 5));
     await settle();
     pushSnapshot(snap('playing', 0, 9));
-    await expect(recordFinishEvent(ref)).resolves.toBe(true);
+    await expect(recordFinishEvent(ref)).resolves.toEqual(expect.any(Object));
     expect(mockClosed.map((s) => [s.start, s.from.pos, s.to.pos])).toEqual([['resume', 5, 9]]);
     expect(mockAppended.map((e) => e.kind)).toEqual(['finish']);
     expect(mockWriteMirror).toHaveBeenCalledWith(
       expect.objectContaining({ path: folder, finished: true, position: 100, duration: 100 }),
     );
     expect(mockSaveProgress).not.toHaveBeenCalled();
-    // Still playing: the next tick opens the next span.
-    pushSnapshot(snap('playing', 1, 40));
-    jest.advanceTimersByTime(15_000);
+    // Playback continued past the Mark before the periodic keep or save ran.
+    pushSnapshot(snap('playing', 0, 13));
+    jest.advanceTimersByTime(4_000);
+    pushSnapshot(snap('paused', 0, 24));
     await settle();
-    pushSnapshot(snap('paused', 1, 45));
-    await settle();
-    expect(mockClosed.at(-1)).toMatchObject({ from: { pos: 90 }, to: { pos: 95 } });
+    expect(mockClosed.map((s) => [s.start, s.from.pos, s.to.pos])).toEqual([
+      ['resume', 5, 9],
+      ['resume', 9, 24],
+    ]);
   });
 
   // fe#258: left playing, the book recorded listening past its finish, and a later save of
@@ -1191,7 +2033,7 @@ describe('Mark as finished outside the player (finish-route)', () => {
     pushSnapshot(snap('playing', 0, 9));
     const release = holdSaves(); // a reconcile check out (the server coming back)
     await leaveFinishedBook(ref);
-    await expect(recordFinishEvent(ref)).resolves.toBe(true);
+    await expect(recordFinishEvent(ref)).resolves.toEqual(expect.any(Object));
     await settle();
     expect(usePlayer.getState().nowPlaying).toBeNull();
     expect(mockSvc.reset).toHaveBeenCalled();
@@ -1234,6 +2076,64 @@ describe('Mark as finished outside the player (finish-route)', () => {
     // With the place saved: where an Undo goes back to.
     await expect(leaving).resolves.toBe(9);
     expect(left).toBe(true);
+  });
+
+  // An Undo of a finish whose leave skipped its save went to the book page's progress, read
+  // before that listening, and could move the server place backwards.
+  it('a save skipped as it leaves still names the place the store held, never behind its record', async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 5));
+    await settle();
+    pushSnapshot(snap('playing', 0, 9));
+    let release = holdSaves();
+    mockReadMirror.mockResolvedValue({ ack_version: 41 });
+    await expect(leaveFinishedBook(ref)).resolves.toBe(9);
+    release();
+
+    await start();
+    pushSnapshot(snap('playing', 0, 5));
+    await settle();
+    pushSnapshot(snap('playing', 0, 9));
+    release = holdSaves();
+    // Another tab saved a further place this tab was behind: that one stands.
+    mockReadMirror.mockResolvedValue(row({ position: 30, device_id: 'phone' }));
+    await expect(leaveFinishedBook(ref)).resolves.toBe(30);
+    release();
+
+    await start();
+    pushSnapshot(snap('playing', 0, 5));
+    await settle();
+    pushSnapshot(snap('playing', 0, 9));
+    release = holdSaves();
+    mockReadMirror.mockResolvedValue({ ack_version: 41 });
+    // The page read a further place from the server (another device's): not sent back over.
+    await expect(leaveFinishedBook({ ...ref, held: 50 })).resolves.toBe(50);
+    release();
+  });
+
+  // Until its load lands the snapshot is the previous book's: read through this book's queue
+  // it named a place this book never had, which the Undo's edit then sent to the server.
+  it('marked while its files load, the place is the one it resumes at, not the last book’s', async () => {
+    await usePlayer
+      .getState()
+      .playBook('c1', 2, { ...book, rel_path: 'Other/Book', title: 'Other' }, undefined);
+    await settle();
+    pushSnapshot(snap('playing', 1, 45));
+    await settle();
+    mockLoadInitialProgress.mockResolvedValueOnce({
+      kind: 'progress',
+      progress: row({ position: 20 }),
+    });
+    let loaded = () => {};
+    (mockSvc.load as jest.Mock).mockImplementationOnce(
+      () => new Promise<void>((resolve) => (loaded = resolve)),
+    );
+    const starting = usePlayer.getState().playBook('c1', 2, book, chapters);
+    await settle();
+    expect(usePlayer.getState().loadingBook).not.toBeNull();
+    await expect(leaveFinishedBook(ref)).resolves.toBe(20);
+    loaded();
+    await starting;
   });
 
   // FE-1: the same race as `stop()`. The unload's reset came before the load landed in the
@@ -1455,7 +2355,11 @@ describe('Mark as finished outside the player (finish-route)', () => {
       );
       // The mirror holds the finish's record by the Undo, carrying the record before it,
       // acknowledged since.
-      const finishedRec = { ...(mockFinishedRecords.at(-1) as object), ack_version: 9 };
+      const finishedRec = {
+        ...(mockFinishedRecords.at(-1) as object),
+        ack_version: 9,
+        ignored: ['watch|a'],
+      };
       expect(finishedRec).toMatchObject({ finished: true, before });
       mockReadMirror.mockResolvedValue(finishedRec);
       const writes = mockWriteMirror.mock.calls.length;
@@ -1469,7 +2373,7 @@ describe('Mark as finished outside the player (finish-route)', () => {
       // (`updateMirror`), never a write from a read made outside it; its Sync v2 fields are
       // the mirror's own (the ack since the finish is newer).
       expect(mockWriteMirror).toHaveBeenCalledTimes(writes);
-      expect(mockMirrorUpdates).toEqual([{ ...before, ack_version: 9 }]);
+      expect(mockMirrorUpdates).toEqual([{ ...before, ack_version: 9, ignored: ['watch|a'] }]);
       // A read of the finished row still on its way is held off (fe#258, fe#272).
       expect(mockNoteUndone).toHaveBeenCalledWith('c1', 2, 'Other/Book');
       expect(queryClient.invalidateQueries).toHaveBeenCalledWith({
@@ -1478,6 +2382,40 @@ describe('Mark as finished outside the player (finish-route)', () => {
       // The other tabs are told once the record went back, so they read it again.
       expect(mockTellUndone).toHaveBeenCalledTimes(1);
       expect(mockTellUndone).toHaveBeenCalledWith(expect.objectContaining({ path: 'Other/Book' }));
+    } finally {
+      mockReadMirror.mockImplementation(async () => null);
+    }
+  });
+
+  it('a no-edit Undo captures the live book heard past the Mark before the next save', async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 10));
+    await settle();
+    const before = {
+      ...ref,
+      finished: false,
+      position: 10,
+      updated_at: '2026-01-01T00:00:00Z',
+      device_id: 'dev-1',
+      playback_speed: 1,
+    };
+    mockReadMirror.mockResolvedValue(before);
+    try {
+      await recordFinishEvent(ref);
+      mockReadMirror.mockResolvedValue(mockFinishedRecords.at(-1));
+      pushSnapshot(snap('playing', 0, 18));
+      const edit = jest.fn(async () => {});
+      await expect(undoFinish({ ...ref, position: 10 }, edit)).resolves.toBe('undone');
+      expect(edit).not.toHaveBeenCalled();
+      expect(mockWriteMirror).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          finished: false,
+          position: 18,
+          file: order[0],
+          file_pos: 18,
+        }),
+        { advanceOnly: true },
+      );
     } finally {
       mockReadMirror.mockImplementation(async () => null);
     }
@@ -1641,17 +2579,19 @@ describe('Mark as finished outside the player (finish-route)', () => {
     mockReadMirror.mockResolvedValue(before);
     try {
       mockWithdraw.mockResolvedValueOnce({ unsent: false, restore: async () => {} });
-      await recordFinishEvent({ ...ref, path: 'Other/Book' });
+      const mark = await recordFinishEvent({ ...ref, path: 'Other/Book' });
+      expect(mark).toEqual({ before });
       // The server answered for the finish and its row was read again: a downloaded book's
       // record is that row by now, stamped by the server's clock, later than the finish's
       // own time. A record stamped with the finish's time was refused as older.
       const echo = {
         ...(mockWriteMirror.mock.calls.at(-1)?.[0] as object),
         updated_at: '2999-01-01T00:00:00.000Z',
+        ignored: ['watch|a'],
       };
       mockReadMirror.mockResolvedValue(echo);
       const edit = jest.fn(async () => {});
-      await expect(undoFinish(undoRef, edit)).resolves.toBe('undone');
+      await expect(undoFinish({ ...undoRef, ...(mark || {}) }, edit)).resolves.toBe('undone');
       expect(edit).toHaveBeenCalledTimes(1);
       // The row read back replaced the record that carried the place before the finish
       // (`ProgressSave.before`): the tab that marked it still knows that place, so the Undo
@@ -1665,6 +2605,64 @@ describe('Mark as finished outside the player (finish-route)', () => {
         file: 'Other/Book/3.mp3',
         file_pos: 12,
         updated_at: '2999-01-01T00:00:00.001Z',
+        ignored: ['watch|a'],
+      });
+    } finally {
+      mockReadMirror.mockImplementation(async () => null);
+    }
+  });
+
+  it("keeps the edit's chosen seconds when the device's old file place differs", async () => {
+    const prior = {
+      ...ref,
+      position: 21,
+      finished: false,
+      file: 'old.mp3',
+      file_pos: 21,
+      device_id: 'here',
+      updated_at: '2026-01-01T00:00:00Z',
+      playback_speed: 1,
+    };
+    const marked = { ...prior, position: 100, finished: true, before: prior };
+    mockReadMirror.mockResolvedValue(marked);
+    mockWithdraw.mockResolvedValueOnce({ unsent: false, restore: async () => {} });
+    try {
+      const edit = jest.fn(async () => {});
+      await undoFinish({ ...ref, position: 60 }, edit);
+      expect(edit).toHaveBeenCalledTimes(1);
+      expect(mockMirrorUpdates.at(-1)).toMatchObject({ position: 60, finished: false });
+      expect(mockMirrorUpdates.at(-1)).not.toHaveProperty('file');
+      expect(mockMirrorUpdates.at(-1)).not.toHaveProperty('file_pos');
+    } finally {
+      mockReadMirror.mockImplementation(async () => null);
+    }
+  });
+
+  it("keeps the device's file place when the edit's seconds differ only in the last digits", async () => {
+    // The page reads the place on the chapters' timeline (`positionOn`), summing file
+    // lengths, so its seconds can miss the record's by a rounding step.
+    const prior = {
+      ...ref,
+      position: 21,
+      finished: false,
+      file: 'old.mp3',
+      file_pos: 21,
+      device_id: 'here',
+      updated_at: '2026-01-01T00:00:00Z',
+      playback_speed: 1,
+    };
+    const marked = { ...prior, position: 100, finished: true, before: prior };
+    mockReadMirror.mockResolvedValue(marked);
+    mockWithdraw.mockResolvedValueOnce({ unsent: false, restore: async () => {} });
+    try {
+      const edit = jest.fn(async () => {});
+      await undoFinish({ ...ref, position: 21.000000000000004 }, edit);
+      expect(edit).toHaveBeenCalledTimes(1);
+      expect(mockMirrorUpdates.at(-1)).toMatchObject({
+        position: 21,
+        finished: false,
+        file: 'old.mp3',
+        file_pos: 21,
       });
     } finally {
       mockReadMirror.mockImplementation(async () => null);
@@ -1848,7 +2846,7 @@ describe('Mark as finished outside the player (finish-route)', () => {
     }
   });
 
-  it('the lists read again once the finish was sent (the caller read them before the send)', async () => {
+  it('a flush without a delivery does not read the unfinished server lists', async () => {
     await start();
     let sent: () => void = () => {};
     mockFlushOutbox.mockImplementation(() => new Promise<void>((resolve) => (sent = resolve)));
@@ -1859,9 +2857,9 @@ describe('Mark as finished outside the player (finish-route)', () => {
       expect(invalidate).not.toHaveBeenCalledWith({ queryKey: qk.allProgress('c1') });
       sent();
       await settle();
-      expect(invalidate).toHaveBeenCalledWith({ queryKey: qk.allProgress('c1') });
-      expect(invalidate).toHaveBeenCalledWith({ queryKey: qk.progress('c1', 2, 'Other/Book') });
-      expect(invalidate).toHaveBeenCalledWith({ queryKey: qk.myStatsAll('c1') });
+      expect(invalidate).not.toHaveBeenCalledWith({ queryKey: qk.allProgress('c1') });
+      expect(invalidate).not.toHaveBeenCalledWith({ queryKey: qk.progress('c1', 2, 'Other/Book') });
+      expect(invalidate).not.toHaveBeenCalledWith({ queryKey: qk.myStatsAll('c1') });
     } finally {
       mockFlushOutbox.mockImplementation(async () => {});
     }
@@ -2042,6 +3040,26 @@ describe('what a span carries', () => {
       await settle();
     };
 
+    it('a book-page jump inside a retained file survives tied offsets and a different offline order', async () => {
+      const entry = withEnd(160);
+      const own = entry.manifest.chapters!;
+      const files = own.files.map((f) => ({ ...f, duration: 0 }));
+      entry.manifest.chapters = { ...own, files };
+      useDownloads.setState({ entries: { [`c1:2:${folder}`]: entry } });
+      const reach = jest.spyOn(reachability, 'isReachable').mockReturnValue(false);
+      try {
+        const target = { path: files[1].rel_path, pos: 17 };
+        const served = { ...own, files: [...files].reverse().map((f, seq) => ({ ...f, seq })) };
+        await usePlayer.getState().playBook('c1', 2, book, served, 17, target);
+        expect((mockSvc.load as jest.Mock).mock.lastCall.slice(1, 3)).toEqual([1, 17]);
+        pushSnapshot(snap('playing', 1, 17));
+        await usePlayer.getState().seekBook(9, { path: files[0].rel_path, pos: 9 });
+        expect(mockSvc.skipToTrack).toHaveBeenCalledWith(0, 9);
+      } finally {
+        reach.mockRestore();
+      }
+    });
+
     it("sends the book's length on its server, and saves it", async () => {
       await playOffline(withEnd(160));
       expect(usePlayer.getState().nowPlaying?.queue.audio).toBe(100);
@@ -2056,6 +3074,22 @@ describe('what a span carries', () => {
       // The player's percent is of the same length, so it reads as Home's.
       expect(selectBookLength(usePlayer.getState())).toBe(160);
     });
+
+    it.each([true, false])(
+      'a forced finish saves the whole length (listening sync %s)',
+      async (sync) => {
+        mockSync = sync;
+        await playOffline(withEnd(160));
+        usePlayer.getState().finishBook();
+        await settle();
+        const saved = sync
+          ? mockWriteMirror.mock.lastCall?.[0]
+          : mockSaveProgress.mock.lastCall?.[1];
+        expect(saved).toMatchObject({ finished: true, position: 160, duration: 160 });
+        expect(saved).not.toHaveProperty('file');
+        expect(saved).not.toHaveProperty('partial');
+      },
+    );
 
     it('sends no length when the download does not know it (the server checks none)', async () => {
       await playOffline(withEnd());
@@ -2132,6 +3166,93 @@ describe('the open span is kept every 5 s', () => {
     expect(mockClosed.map((s) => [s.start, s.from.pos, s.to.pos])).toEqual([['resume', 1, 16]]);
   });
 
+  it.each([5_000, 10_000])(
+    'a kill during a reconcile hold after %i ms keeps the previous span and time',
+    async (beforeHold) => {
+      await start();
+      pushSnapshot(snap('playing', 0, 1));
+      await settle();
+      pushSnapshot(snap('playing', 0, 6));
+      jest.advanceTimersByTime(beforeHold);
+      await settle();
+      const before = structuredClone(mockStoreOpenSpan.mock.lastCall?.[0]) as OpenSpan;
+      expect(before.to.pos).toBe(6);
+      jest.advanceTimersByTime(3_000);
+      const release = holdSaves();
+      try {
+        pushSnapshot(snap('playing', 0, 11));
+        jest.advanceTimersByTime(2_000);
+        await settle();
+        expect(mockClosed).toHaveLength(0);
+        expect(mockStoreOpenSpan.mock.lastCall?.[0]).toMatchObject({
+          to: before.to,
+          endedAt: before.endedAt,
+        });
+      } finally {
+        release({ flush: false });
+      }
+      pushSnapshot(snap('playing', 0, 14));
+      jest.advanceTimersByTime(5_000);
+      await settle();
+      expect(mockStoreOpenSpan.mock.lastCall?.[0]).toMatchObject({ to: { pos: 14 } });
+    },
+  );
+
+  it('a reconcile hold keeps the span through a background, reconnect or hidden cut', async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 1));
+    await settle();
+    pushSnapshot(snap('playing', 0, 6));
+    jest.advanceTimersByTime(5_000);
+    await settle();
+    const before = structuredClone(mockStoreOpenSpan.mock.lastCall?.[0]) as OpenSpan;
+    const release = holdSaves();
+    try {
+      pushSnapshot(snap('playing', 0, 9));
+      cutListeningSpanNow(); // the app going to the background
+      cutListeningSpanNow('c1'); // its server coming back
+      flushHistoryOnHide(false); // the web page hidden
+      await settle();
+      expect(mockClosed).toHaveLength(0);
+      expect(mockStoreOpenSpan.mock.lastCall?.[0]).toMatchObject({
+        to: before.to,
+        endedAt: before.endedAt,
+      });
+      // A sign-out's last send still takes the span.
+      cutPlayingSpan('c1');
+      await settle();
+      expect(mockClosed.map((s) => [s.from.pos, s.to.pos])).toEqual([[1, 9]]);
+    } finally {
+      release({ flush: false });
+    }
+  });
+
+  it('the hold ending with no move makes the cut asked while it held', async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 1));
+    await settle();
+    const release = holdSaves();
+    pushSnapshot(snap('playing', 0, 9));
+    cutListeningSpanNow(); // the app going to the background
+    await settle();
+    expect(mockClosed).toHaveLength(0);
+    release();
+    await settle();
+    expect(mockClosed.map((s) => [s.from.pos, s.to.pos])).toEqual([[1, 9]]);
+  });
+
+  it('the hold ending in a move owes no cut: the move cut the span', async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 1));
+    await settle();
+    const release = holdSaves();
+    pushSnapshot(snap('playing', 0, 9));
+    cutListeningSpanNow();
+    release({ flush: false });
+    await settle();
+    expect(mockClosed).toHaveLength(0);
+  });
+
   // A native lock-screen move: the engine's landed place reaches the store before the move.
   it('never moves the span back: a remote move landing as the keep is due ends where it was', async () => {
     await start();
@@ -2194,6 +3315,56 @@ describe('the open span is kept every 5 s', () => {
     standByPlace();
     await settle();
     expect(stored()).toEqual([['jump', 30, 30]]);
+  });
+
+  // fe#285: the span a Jump's cut opens begins again where the engine is once the answer is
+  // in; a kill before the next keep recovers that copy, not a keep's from the place left.
+  it("an offer's answer stores the span it begins again at once", async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 30));
+    await settle();
+    let release: () => void = () => {};
+    const answered = answerAfterSpan(
+      { connectionId: 'c1', libraryId: 2, path: folder },
+      () => new Promise<void>((r) => (release = r)),
+    );
+    // A keep while the answer waits stores the cut's span from the place left.
+    pushSnapshot(snap('playing', 0, 35));
+    jest.advanceTimersByTime(5_000);
+    await settle();
+    expect(stored().at(-1)).toEqual(['continue', 30, 35]);
+    pushSnapshot(snap('playing', 0, 36));
+    release();
+    await answered;
+    await settle();
+    expect(stored().at(-1)).toEqual(['continue', 36, 36]);
+  });
+
+  // A kill between a copy stored at the place left and the move recovered that copy, stamped
+  // after the answer, and moved this device's record back there over the row just answered.
+  it("an offer's answer with a move stores nothing at the place left", async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 30));
+    await settle();
+    let release: () => void = () => {};
+    const answered = answerAfterSpan(
+      { connectionId: 'c1', libraryId: 2, path: folder },
+      () => new Promise<void>((r) => (release = r)),
+      () => usePlayer.getState().seekBook(70),
+    );
+    await settle();
+    pushSnapshot(snap('playing', 0, 36));
+    mockStoreOpenSpan.mockClear();
+    release();
+    await answered;
+    await settle();
+    expect(stored()).toEqual([['jump', 70, 70]]);
+    // What it heard while the answer waited closes on nothing: begun again at the answer.
+    expect(mockClosed.map((s) => [s.start, s.from.pos, s.to.pos])).not.toContainEqual([
+      'continue',
+      30,
+      36,
+    ]);
   });
 
   it('a cut stores nothing at once: the keep does', async () => {

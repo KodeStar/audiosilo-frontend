@@ -32,6 +32,9 @@ jest.mock('@/downloads/engine', () => ({
     totalBytesUsed: jest.fn(async () => 0),
     // iOS's rename of an old `<i>.mka` (set per test; the web engine has none).
     renameFile: undefined,
+    removeFile: jest.fn(
+      async (_cid: string, _libraryId: number, _path: string, _name: string) => {},
+    ),
     // The offline companion's payload file (its IO goes through offline-meta, mocked
     // below); only its presence gates keeping metadata.
     writeText: jest.fn(async () => true),
@@ -161,13 +164,22 @@ jest.mock('@/api/provider', () => ({
     fetchQuery: (o: { queryKey: unknown[] }) => mockFetchQuery(o),
   },
 }));
+/** A server answer landing in the query cache under `queryKey` (`manual`: the store's own
+ * seed), as the cache's listeners see it. */
+function emitAnswer(queryKey: unknown[], data: unknown, manual?: boolean) {
+  for (const l of mockCacheListeners) {
+    l({ type: 'updated', query: { queryKey }, action: { type: 'success', data, manual } });
+  }
+}
 // The show's cached episode lists (its own tests): what a fetched episode marks them with.
 const mockMarkEpisodeOnServer = jest.fn();
 jest.mock('@/api/podcast-cache', () => ({
   markEpisodeOnServer: (...a: unknown[]) => mockMarkEpisodeOnServer(...a),
 }));
+const mockFetchServerProgress = jest.fn(async (..._a: unknown[]): Promise<unknown> => null);
 jest.mock('@/api/hooks', () => ({
   useSavedProgress: () => undefined,
+  fetchServerProgress: (...a: unknown[]) => mockFetchServerProgress(...a),
   cachedCapability: (cid: string, flag: string) => {
     const info = mockGetQueryData(['server', cid]) as
       { capabilities: Record<string, boolean> } | undefined;
@@ -182,8 +194,10 @@ jest.mock('@/api/hooks', () => ({
     item: (cid: string, lib: number, path: string) => ['item', cid, lib, path],
     progress: (cid: string, lib: number, path: string) => ['progress', cid, lib, path],
     chapters: (cid: string, lib: number, path: string) => ['chapters', cid, lib, path],
+    bookMeta: (cid: string, lib: number, path: string) => ['bookMeta', cid, lib, path],
     server: (cid: string) => ['server', cid],
     podcastShows: (cid: string, lib: number) => ['podcastShows', cid, lib],
+    podcastFetch: (cid: string, lib: number, path: string) => ['podcastFetch', cid, lib, path],
     podcastEpisodesOfLibrary: (cid: string, lib: number) => ['podcastEpisodes', cid, lib],
     podcastEpisodesOfShow: (cid: string, lib: number, show: string) => [
       'podcastEpisodes',
@@ -225,7 +239,7 @@ import {
   refreshedChapters,
   reviveEntry,
   startChapterRefresh,
-  startReadalongRefresh,
+  startItemRefresh,
   useDownloadedCoverUri,
   useDownloadedEbook,
   useDownloadedReadalong,
@@ -249,6 +263,7 @@ const mockEngine = engine as unknown as {
   verify: ((uri: string) => Promise<boolean>) | undefined;
   probe: (() => Promise<boolean>) | undefined;
   renameFile: jest.Mock | undefined;
+  removeFile: jest.Mock;
   copyFile: jest.Mock | undefined;
 };
 
@@ -355,6 +370,7 @@ beforeEach(async () => {
   mockEngine.verify = undefined;
   mockEngine.probe = undefined;
   mockEngine.renameFile = undefined;
+  mockEngine.removeFile.mockReset().mockResolvedValue(undefined);
   mockEngine.copyFile = undefined;
   mockCachedEbook.mockReset().mockResolvedValue(null);
   Platform.OS = defaultOS;
@@ -789,6 +805,42 @@ describe('relocateEntry keeps a saved file its own name', () => {
     });
   });
 
+  // fe#153: with both names on disk the rename never landed, and the entry kept naming the
+  // `.mka` iOS can't play, trying again every launch.
+  it("gives the listed '.mka' the '.mp3' name when both are on disk, once", async () => {
+    Platform.OS = 'ios';
+    onDisk('0.mka', '0.mp3');
+    mockEngine.removeFile.mockImplementation(
+      async (_c: string, _l: number, _p: string, name: string) => void disk.delete(at(name)),
+    );
+    expect(await relocated([{ relPath: 'A/Book/01.mka', localUri: at('0.mka') }])).toEqual([
+      at('0.mp3'),
+    ]);
+    expect(mockEngine.removeFile).toHaveBeenCalledWith('c1', 2, 'A/Book', '0.mp3');
+    expect(renames()).toEqual([[at('0.mka'), '0.mp3']]);
+    expect([...disk]).toEqual([at('0.mp3')]);
+    expect((await readPersisted())[key]?.manifest.files.map((f) => f.localUri)).toEqual([
+      at('0.mp3'),
+    ]);
+    mockEngine.renameFile?.mockClear();
+    await hydrateAgain();
+    expect(renames()).toEqual([]);
+  });
+
+  it('never drops a copy the entry lists under the other name', async () => {
+    Platform.OS = 'ios';
+    // Saved as index 3 by its stored name, beside a later file whose own name is `3.mp3`.
+    onDisk('3.mka', '3.mp3');
+    expect(
+      await relocated([
+        { relPath: 'A/Book/01.mka', localUri: at('3.mka') },
+        { relPath: 'A/Book/04.mp3', localUri: at('3.mp3') },
+      ]),
+    ).toEqual([at('3.mka'), at('3.mp3')]);
+    expect(mockEngine.removeFile).not.toHaveBeenCalled();
+    expect([...disk].sort()).toEqual([at('3.mka'), at('3.mp3')]);
+  });
+
   it('keeps an iOS .mka name where the engine cannot rename', async () => {
     Platform.OS = 'ios';
     onDisk('0.mka');
@@ -846,6 +898,168 @@ describe('a new download names each file by fileName', () => {
   });
 });
 
+describe("a download's size and the files it leaves (fe#153, fe#197)", () => {
+  const key = downloadKey('c1', 2, 'A/Book');
+  const entry = () => useDownloads.getState().entries[key];
+  const settle = async () => {
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+  };
+  function api() {
+    mockResolveClient.mockReturnValue({
+      coverUrl: () => 'cover',
+      proxyHeadersFor: () => undefined,
+      streamUrl: (_lib: number, p: string) => `stream:${p}`,
+    } as unknown as ApiClient);
+  }
+  /** A book of `.mka` files, each listed at 1000 bytes. */
+  const mkaBook = (n: number) =>
+    makeBook({
+      files: Array.from({ length: n }, (_, i) => ({
+        rel_path: `A/Book/0${i}.mka`,
+        seq: i,
+        duration: 60,
+        format: 'mka',
+        size: 1000,
+      })),
+    });
+
+  it('takes the bytes each file came to, not the larger size the book lists (a remuxed MP3)', async () => {
+    api();
+    const seen: number[] = [];
+    mockEngine.downloadFile.mockImplementation(
+      async (_c, _l, _p, name: string, _u, onProgress?: (w: number, t: number) => void) => {
+        if (name !== 'cover.jpg') {
+          seen.push(entry()?.totalBytes ?? -1);
+          onProgress?.(800, 800);
+        }
+        return `live:c1:2:A/Book:${name}`;
+      },
+    );
+    useDownloads.getState().download('c1', 2, mkaBook(2));
+    await settle();
+    // The second file's progress counts against the first's real size.
+    expect(seen).toEqual([0, 1800]);
+    expect(entry()).toMatchObject({ status: 'downloaded', bytes: 1600, totalBytes: 1600 });
+    expect(entry()?.manifest.files.map((f) => f.bytes)).toEqual([800, 800]);
+  });
+
+  it('counts a kept file an older app listed as 0 bytes at the size the book lists', async () => {
+    api();
+    await seed({
+      [key]: {
+        ...downloadedEntry(),
+        status: 'error',
+        failure: { kind: 'network', kept: 0.5 },
+        manifest: {
+          ...downloadedEntry().manifest,
+          book: mkaBook(2),
+          files: [{ relPath: 'A/Book/00.mka', localUri: 'live:c1:2:A/Book:0.mka', bytes: 0 }],
+        },
+      },
+    });
+    mockEngine.localUri = undefined;
+    await useDownloads.getState().hydrate();
+    mockEngine.downloadFile.mockImplementation(
+      async (_c, _l, _p, name: string, _u, onProgress?: (w: number, t: number) => void) => {
+        if (name !== 'cover.jpg') onProgress?.(800, 800);
+        return `live:c1:2:A/Book:${name}`;
+      },
+    );
+    useDownloads.getState().download('c1', 2, mkaBook(2));
+    await settle();
+    expect(entry()).toMatchObject({ status: 'downloaded', bytes: 1800, totalBytes: 1800 });
+  });
+
+  it("removes the '.mka' an older iOS app left of a file it now saves as '.mp3'", async () => {
+    Platform.OS = 'ios';
+    api();
+    mockEngine.downloadFile.mockImplementation(
+      async (_c, _l, _p, name: string) => `file:///docs/c1/2/A%2FBook/${name}`,
+    );
+    useDownloads.getState().download('c1', 2, mkaBook(2));
+    await settle();
+    expect(entry()?.status).toBe('downloaded');
+    expect(mockEngine.removeFile.mock.calls).toEqual([
+      ['c1', 2, 'A/Book', '0.mka'],
+      ['c1', 2, 'A/Book', '1.mka'],
+    ]);
+  });
+
+  it("never removes a kept file's '.mka', nor anything on Android", async () => {
+    Platform.OS = 'ios';
+    api();
+    // A failed attempt kept the first file under its old name (its rename failed).
+    await seed({
+      [key]: {
+        ...downloadedEntry(),
+        status: 'error',
+        failure: { kind: 'network', kept: 0.5 },
+        manifest: {
+          ...downloadedEntry().manifest,
+          book: mkaBook(2),
+          files: [{ relPath: 'A/Book/00.mka', localUri: 'file:///docs/c1/2/A%2FBook/0.mka' }],
+        },
+      },
+    });
+    mockEngine.localUri = undefined;
+    await useDownloads.getState().hydrate();
+    mockEngine.downloadFile.mockImplementation(
+      async (_c, _l, _p, name: string) => `file:///docs/c1/2/A%2FBook/${name}`,
+    );
+    useDownloads.getState().download('c1', 2, mkaBook(2));
+    await settle();
+    expect(entry()?.status).toBe('downloaded');
+    expect(mockEngine.downloadFile.mock.calls.map((c) => c[3])).toEqual(['cover.jpg', '1.mp3']);
+    expect(mockEngine.removeFile.mock.calls).toEqual([['c1', 2, 'A/Book', '1.mka']]);
+
+    Platform.OS = 'android';
+    mockEngine.removeFile.mockClear();
+    useDownloads.setState({ entries: {} });
+    useDownloads.getState().download('c1', 2, mkaBook(2));
+    await settle();
+    expect(entry()?.status).toBe('downloaded');
+    expect(mockEngine.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('empties the folder of a failure that finished no file before the row shows it', async () => {
+    api();
+    let shown: string | undefined;
+    mockEngine.removeBook.mockImplementation(async () => {
+      shown = entry()?.status;
+    });
+    mockEngine.downloadFile.mockImplementation(async (_c, _l, _p, name: string) => {
+      if (name !== 'cover.jpg') throw new Error('Network request failed');
+      return `live:c1:2:A/Book:${name}`;
+    });
+    useDownloads.getState().download('c1', 2, mkaBook(1));
+    await settle();
+    expect(entry()).toMatchObject({ status: 'error', failure: { kept: 0 } });
+    expect(mockEngine.removeBook).toHaveBeenCalledTimes(1);
+    expect(shown).toBe('downloading');
+
+    // The web's next launch leaves the row (saved with no file) alone.
+    Platform.OS = 'web';
+    mockEngine.removeBook.mockClear();
+    useDownloads.setState({ entries: {}, hydrated: false });
+    await useDownloads.getState().hydrate();
+    expect(entry()?.status).toBe('error');
+    expect(mockEngine.removeBook).not.toHaveBeenCalled();
+  });
+
+  it('keeps the folder of a failure that finished a file', async () => {
+    api();
+    mockEngine.downloadFile.mockImplementation(async (_c, _l, _p, name: string) => {
+      if (name === '1.mka' || name === '1.mp3') throw new Error('Network request failed');
+      return `live:c1:2:A/Book:${name}`;
+    });
+    useDownloads.getState().download('c1', 2, mkaBook(2));
+    await settle();
+    expect(entry()).toMatchObject({ status: 'error', failure: { kept: 0.5 } });
+    expect(mockEngine.removeBook).not.toHaveBeenCalled();
+  });
+});
+
 describe('a download behind an auth proxy (fe#167)', () => {
   it("fetches the audio and the cover with the connection's proxy headers for their URLs, never kept", async () => {
     const proxyHeadersFor = jest.fn((url: string) =>
@@ -871,26 +1085,15 @@ describe('a download behind an auth proxy (fe#167)', () => {
   });
 });
 
-// v2.5.1 PLAYER-01: the place a download opens at offline is its server's.
+// v2.5.1 PLAYER-01: the place a download opens at offline is its server's. The book's own
+// progress read keeps it in the mirror (`fetchServerProgress`, hooks.test.ts covers the
+// keep-newest write); the download asks it once its entry is there, so the read keeps it.
 describe("a download keeps its server's place", () => {
-  const place = {
-    library_id: 2,
-    path: 'A/Book',
-    position: 3570,
-    duration: 5100,
-    finished: false,
-    playback_speed: 1,
-    version: 3,
-    device_id: 'phone',
-    updated_at: '2026-10-28T20:00:00Z',
-  };
-
-  function clientWith(getProgress: () => Promise<unknown>) {
+  function client() {
     const api = {
       coverUrl: () => 'cover',
       proxyHeadersFor: () => undefined,
       streamUrl: (_lib: number, p: string) => `stream:${p}`,
-      getProgress: jest.fn(getProgress),
     };
     mockResolveClient.mockReturnValue(api as unknown as ApiClient);
     mockEngine.downloadFile.mockImplementation(async (_c, _l, _p, name: string) => `live:${name}`);
@@ -902,57 +1105,64 @@ describe("a download keeps its server's place", () => {
     await new Promise((r) => setTimeout(r, 0));
   }
 
-  it("mirrors the server's progress as the download starts", async () => {
-    const api = clientWith(async () => place);
-    await downloadIt();
-    expect(api.getProgress).toHaveBeenCalledWith(2, 'A/Book', expect.any(AbortSignal));
-    expect(await readMirror('c1', 2, 'A/Book')).toMatchObject({
-      position: 3570,
-      device_id: 'phone',
-      updated_at: '2026-10-28T20:00:00Z',
+  it("reads the book's progress as the download starts, with the book kept", async () => {
+    let keptAtRead: boolean | undefined;
+    mockFetchServerProgress.mockImplementationOnce(async (...a: unknown[]) => {
+      const [, cid, lib, path] = a as [unknown, string, number, string];
+      keptAtRead = isKeptOffline(cid, lib, path);
+      return null;
     });
+    const api = client();
+    await downloadIt();
+    expect(mockFetchServerProgress).toHaveBeenCalledWith(
+      api,
+      'c1',
+      2,
+      'A/Book',
+      expect.any(AbortSignal),
+    );
+    expect(keptAtRead).toBe(true);
   });
 
-  it('takes the cached progress when the server cannot be asked', async () => {
-    clientWith(async () => {
-      throw new TypeError('Failed to fetch');
-    });
-    mockGetQueryData.mockImplementation((key: unknown) =>
-      Array.isArray(key) && key[0] === 'progress' ? place : undefined,
+  it('downloads the book when the progress read fails', async () => {
+    mockFetchServerProgress.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    client();
+    await downloadIt();
+    expect(useDownloads.getState().entries[downloadKey('c1', 2, 'A/Book')]?.status).toBe(
+      'downloaded',
     );
+  });
+
+  // The progress route failing while the files download (a 5xx, a timeout): the place the
+  // book page read is kept, its server's own row, so the book still opens there offline.
+  it("keeps the cached answer's server row when the progress read fails", async () => {
+    const server = {
+      library_id: 2,
+      path: 'A/Book',
+      position: 3570,
+      duration: 5100,
+      finished: false,
+      playback_speed: 1,
+      version: 3,
+      device_id: 'phone',
+      updated_at: '2026-10-28T20:00:00Z',
+    };
+    // The page showed this device's own newer place, with the server's row beside it.
+    const shown = { ...server, position: 3600, version: 0, device_id: 'me', server };
+    mockFetchServerProgress.mockRejectedValueOnce(new Error('HTTP 503'));
+    mockGetQueryData.mockImplementation((key: unknown) =>
+      Array.isArray(key) && key[0] === 'progress' ? shown : undefined,
+    );
+    client();
     try {
       await downloadIt();
     } finally {
       mockGetQueryData.mockImplementation(() => undefined);
     }
-    expect((await readMirror('c1', 2, 'A/Book'))?.position).toBe(3570);
-  });
-
-  it('keeps nothing when the server has no record', async () => {
-    clientWith(async () => null);
-    await downloadIt();
-    expect(await readMirror('c1', 2, 'A/Book')).toBeNull();
-  });
-
-  it("never regresses a newer place of this device's own", async () => {
-    const mine = {
-      connectionId: 'c1',
-      libraryId: 2,
-      path: 'A/Book',
-      position: 3700,
-      duration: 5100,
-      finished: false,
-      playback_speed: 1,
-      device_id: 'me',
-      updated_at: '2026-10-29T08:00:00Z',
-    };
-    await AsyncStorage.setItem(
-      'audiosilo.progressMirror',
-      JSON.stringify({ [downloadKey('c1', 2, 'A/Book')]: mine }),
-    );
-    clientWith(async () => place);
-    await downloadIt();
-    expect((await readMirror('c1', 2, 'A/Book'))?.position).toBe(3700);
+    expect(await readMirror('c1', 2, 'A/Book')).toMatchObject({
+      position: 3570,
+      device_id: 'phone',
+    });
   });
 
   it('tells the progress read which books are kept', async () => {
@@ -1109,6 +1319,29 @@ describe("a book's ebook rides along with its download (Bridge Phase 3b-2)", () 
     expect(entry()).toMatchObject({ status: 'downloaded', progress: 1, bytes: 1100 });
   });
 
+  // Everything it will hold is here: its total is that, not the sizes the book lists (with
+  // the ebook it carries on without).
+  it('gives a download saved but not servable the bytes it holds as its total too', async () => {
+    api();
+    mockEngine.verify = async () => false;
+    mockEngine.downloadFile.mockImplementation(
+      async (_c, _l, _p, name: string, _u, onProgress?: (w: number, t: number) => void) => {
+        if (name === 'book.epub') throw new Error('Network request failed');
+        if (name === '0.mp3') onProgress?.(100, 100);
+        return `live:c1:2:A/Book:${name}`;
+      },
+    );
+    useDownloads.getState().download('c1', 2, withEbook());
+    await settle();
+
+    expect(entry()).toMatchObject({
+      status: 'error',
+      failure: { kind: 'unservable' },
+      bytes: 100,
+      totalBytes: 100,
+    });
+  });
+
   it("takes the app reader's cached copy instead of fetching the ebook again", async () => {
     api();
     mockEngine.copyFile = jest.fn(
@@ -1136,7 +1369,8 @@ describe("a book's ebook rides along with its download (Bridge Phase 3b-2)", () 
     );
     expect(mockEngine.downloadFile.mock.calls.map((c) => c[3])).toEqual(['cover.jpg', '0.mp3']);
     expect(entry()?.manifest.ebookUri).toBe('live:c1:2:A/Book:book.epub');
-    expect(entry()?.bytes).toBe(1000);
+    // The copied EPUB's size, and the audio's as the book lists it (the engine said none).
+    expect(entry()?.bytes).toBe(1100);
   });
 
   it("a cancel while the reader's copy is looked up drops the copy landing after it", async () => {
@@ -1262,7 +1496,7 @@ describe("a book's read-along map rides along with its EPUB (Bridge Phase 3c)", 
       .getState()
       .download('c1', 2, withEbook({ readalong: { state: 'ready', generated_at: 'g1' } }));
     await settle();
-    expect(entry()).toMatchObject({ status: 'downloaded', bytes: 1300, totalBytes: 1400 });
+    expect(entry()).toMatchObject({ status: 'downloaded', bytes: 1400, totalBytes: 1400 });
     expect(entry()?.manifest).toMatchObject({ readalongBytes: 300, ebookSha256: 'sha-1' });
   });
 
@@ -1327,16 +1561,9 @@ describe("a book's read-along map rides along with its EPUB (Bridge Phase 3c)", 
     expect(result.current).toBe('g1');
   });
 
-  describe('startReadalongRefresh', () => {
-    const answer = (
-      data: unknown,
-      manual?: boolean,
-      k: unknown[] = ['item', 'c1', 2, 'A/Book'],
-    ) => {
-      for (const l of mockCacheListeners) {
-        l({ type: 'updated', query: { queryKey: k }, action: { type: 'success', data, manual } });
-      }
-    };
+  describe('startItemRefresh', () => {
+    const answer = (data: unknown, manual?: boolean, k: unknown[] = ['item', 'c1', 2, 'A/Book']) =>
+      emitAnswer(k, data, manual);
     // Each test's download is its own (`savedAt`): the refresh tries a map once per download
     // and launch, and this module's launch lasts the whole file.
     let saves = 0;
@@ -1363,7 +1590,7 @@ describe("a book's read-along map rides along with its EPUB (Bridge Phase 3c)", 
     let stop: () => void = () => {};
     beforeEach(() => {
       serves(true);
-      stop = startReadalongRefresh();
+      stop = startItemRefresh();
     });
     afterEach(() => stop());
 
@@ -1377,7 +1604,7 @@ describe("a book's read-along map rides along with its EPUB (Bridge Phase 3c)", 
         return k[0] === 'item' && k[3] === 'A/Book' ? made : undefined;
       });
       mockFetchReadalong.mockResolvedValue(keptMap('g2'));
-      stop = startReadalongRefresh();
+      stop = startItemRefresh();
       await settle();
       expect(mockFetchReadalong).toHaveBeenCalledWith(API, REF, { ebookSha256: undefined });
       expect(entry()?.manifest.readalongGeneratedAt).toBe('g2');
@@ -1390,7 +1617,7 @@ describe("a book's read-along map rides along with its EPUB (Bridge Phase 3c)", 
         if (k[0] === 'server') return { capabilities: { readalong: true } };
         return k[0] === 'item' ? e.manifest.book : undefined;
       });
-      stop = startReadalongRefresh();
+      stop = startItemRefresh();
       await settle();
       expect(mockFetchReadalong).not.toHaveBeenCalled();
       expect(mockRemoveReadalong).not.toHaveBeenCalled();
@@ -1690,6 +1917,56 @@ describe('hydrate pruning', () => {
     expect(mockEngine.removeBook).toHaveBeenCalledWith('c1', 2, 'A/Book');
     expect((await readPersisted())[key]?.status).toBe('error');
   });
+
+  /** A failure and a waiting episode, each saved with no file. */
+  const savedWithNoFile = async () => {
+    const failed = downloadedEntry({
+      status: 'error',
+      progress: 0,
+      failure: { kind: 'interrupted', kept: 0 },
+    });
+    failed.manifest.files = [];
+    failed.manifest.coverUri = null;
+    const waiting = downloadedEntry({
+      path: 'B/Book',
+      status: 'queued',
+      serverFetch: { percent: null },
+    });
+    waiting.manifest.files = [];
+    const key = downloadKey('c1', 2, 'A/Book');
+    await seed({ [key]: failed, [downloadKey('c1', 2, 'B/Book')]: waiting });
+    return key;
+  };
+
+  // fe#197: on the web a row saved with no file holds nothing, and emptying it read the whole
+  // media cache again on every launch.
+  it('leaves alone a failure, or a waiting episode, saved with no file on the web', async () => {
+    Platform.OS = 'web';
+    const key = await savedWithNoFile();
+
+    await useDownloads.getState().hydrate();
+
+    expect(useDownloads.getState().entries[key]).toMatchObject({ status: 'error' });
+    expect(mockEngine.removeBook).not.toHaveBeenCalled();
+  });
+
+  // A 2.4.x-2.6.x app emptied a failure's folder only at its next launch, and Android leaves
+  // the partial file where it was being written: the launch after the update finds it.
+  it.each(['android', 'ios'] as const)(
+    'empties the folder of a failure saved with no file in the app (%s)',
+    async (os) => {
+      Platform.OS = os;
+      const key = await savedWithNoFile();
+
+      await useDownloads.getState().hydrate();
+
+      expect(useDownloads.getState().entries[key]).toMatchObject({
+        status: 'error',
+        failure: { kind: 'interrupted', kept: 0 },
+      });
+      expect(mockEngine.removeBook).toHaveBeenCalledWith('c1', 2, 'A/Book');
+    },
+  );
 
   it('drops a keep-ahead download that finished no file (keep-ahead plans it again)', async () => {
     const entry = downloadedEntry({ status: 'downloading', origin: 'keep-ahead' });
@@ -2014,11 +2291,8 @@ describe("refreshing a downloaded book's chapters", () => {
   });
 
   describe('startChapterRefresh', () => {
-    const answer = (data: unknown, manual?: boolean, key = ['chapters', 'c1', 2, 'A/Book']) => {
-      for (const l of mockCacheListeners) {
-        l({ type: 'updated', query: { queryKey: key }, action: { type: 'success', data, manual } });
-      }
-    };
+    const answer = (data: unknown, manual?: boolean, key = ['chapters', 'c1', 2, 'A/Book']) =>
+      emitAnswer(key, data, manual);
     let stop: () => void = () => {};
     // Fake timers, so the save `persistSoon` holds runs here and never leaks into the
     // next test (it would hold that test's save behind its own).
@@ -2402,6 +2676,77 @@ describe('hydrate holds off what needs the registry', () => {
     expect(Object.keys(await readPersisted())).toEqual([savedKey]);
   });
 
+  // fe#153: the cancel deleted the files at once, and the read's merge put the entry back.
+  it('a cancel() during hydrate stays cancelled, its files deleted after the read', async () => {
+    await seed({ [savedKey]: { ...downloadedEntry(), status: 'error' } });
+    let deletedMidRead = false;
+    mockEngine.fileExists.mockImplementationOnce(async () => {
+      useDownloads.getState().cancel('c1', 2, 'A/Book');
+      await new Promise((r) => setTimeout(r, 0));
+      deletedMidRead = mockEngine.removeBook.mock.calls.length > 0;
+      return true;
+    });
+    await useDownloads.getState().hydrate();
+    await saved();
+    expect(deletedMidRead).toBe(false);
+    expect(mockEngine.removeBook).toHaveBeenCalledWith('c1', 2, 'A/Book');
+    expect(useDownloads.getState().entries[savedKey]).toBeUndefined();
+    expect((await readPersisted())[savedKey]).toBeUndefined();
+  });
+
+  it('reads the saved entries side by side, not one after another', async () => {
+    const other = downloadKey('c1', 2, 'B/Book');
+    await seed({ [savedKey]: downloadedEntry(), [other]: downloadedEntry({ path: 'B/Book' }) });
+    // The first book's check waits until the second book's has started.
+    let started!: () => void;
+    const secondStarted = new Promise<void>((r) => (started = r));
+    mockEngine.fileExists.mockImplementation(async (uri: string) => {
+      if (uri.includes('B/Book')) started();
+      else await secondStarted;
+      return true;
+    });
+    await useDownloads.getState().hydrate();
+    expect(Object.keys(useDownloads.getState().entries)).toEqual([savedKey, other]);
+  });
+
+  // A failed read ends the launch's wait: a read still under way then would empty or rename
+  // a folder under the download that stopped waiting for it.
+  it("ends every entry's read before a failed read is thrown on", async () => {
+    const other = downloadKey('c1', 2, 'B/Book');
+    await seed({ [savedKey]: downloadedEntry(), [other]: downloadedEntry({ path: 'B/Book' }) });
+    let otherRead = false;
+    mockEngine.fileExists.mockImplementation(async (uri: string) => {
+      if (!uri.includes('B/Book')) throw new Error('storage gone');
+      await new Promise((r) => setTimeout(r, 0));
+      otherRead = true;
+      return false;
+    });
+    await expect(useDownloads.getState().hydrate()).rejects.toThrow('storage gone');
+    expect(otherRead).toBe(true);
+    expect(mockEngine.removeBook).toHaveBeenCalledWith('c1', 2, 'B/Book');
+  });
+
+  // Under a storage that fails, nothing more is relocated, renamed or emptied than was
+  // already under way.
+  it('starts no further read once one has failed', async () => {
+    const paths = Array.from({ length: 12 }, (_, i) => `N/Book ${i}`);
+    await seed(
+      Object.fromEntries(
+        paths.map((path) => [downloadKey('c1', 2, path), downloadedEntry({ path })]),
+      ),
+    );
+    const asked = new Set<string>();
+    mockEngine.fileExists.mockImplementation(async (uri: string) => {
+      const path = paths.find((p) => uri.includes(`${p}:`) || uri.includes(`${p}/`));
+      if (path) asked.add(path);
+      await new Promise((r) => setTimeout(r, 0));
+      throw new Error('storage gone');
+    });
+    await expect(useDownloads.getState().hydrate()).rejects.toThrow('storage gone');
+    expect(asked.size).toBeGreaterThan(0);
+    expect(asked.size).toBeLessThanOrEqual(8);
+  });
+
   it('a remove() during hydrate stays removed', async () => {
     await seed({ [savedKey]: downloadedEntry() });
     let removed: Promise<void> | undefined;
@@ -2687,9 +3032,16 @@ describe('podcast episodes', () => {
     expect(entry()?.status).toBe('queued');
     expect(mockEngine.downloadFile.mock.calls.some((c) => c[2] === 'Show/Monday.mp3')).toBe(false);
 
-    // The server's fetch moves: the row says how far.
-    mockWaits[0].hooks.onStatus({ state: 'fetching', bytes_received: 400, bytes_total: 1000 });
+    // The server's fetch moves: the row says how far, and the episode page and an open row
+    // menu read it (fe#280).
+    const { queryClient } = jest.requireMock('@/api/provider');
+    const fetching = { state: 'fetching', bytes_received: 400, bytes_total: 1000 } as const;
+    mockWaits[0].hooks.onStatus(fetching);
     expect(entry()?.serverFetch).toEqual({ percent: 40 });
+    expect(queryClient.setQueryData).toHaveBeenCalledWith(
+      ['podcastFetch', 'c1', 2, 'Show/Monday.mp3'],
+      fetching,
+    );
 
     // On the server: read again (its file's own size), then downloaded like any book.
     const ready = episodeBook(true);
@@ -2702,7 +3054,6 @@ describe('podcast episodes', () => {
     expect(entry()?.serverFetch).toBeUndefined();
     expect(entry()?.manifest.book.episode?.downloaded).toBe(true);
     // Marked on its server in the show's cached lists, by its item (fe#280).
-    const { queryClient } = jest.requireMock('@/api/provider');
     expect(mockMarkEpisodeOnServer).toHaveBeenLastCalledWith(
       queryClient,
       'c1',
@@ -2739,6 +3090,60 @@ describe('podcast episodes', () => {
     expect(mockWaits).toHaveLength(2);
     expect(mockWaits[1].opts).toEqual({ retry: true });
     expect(entry()).toMatchObject({ status: 'queued', serverFetch: { percent: null } });
+  });
+
+  it("saves a Retry's POST until its server answers it (fe#280)", async () => {
+    await useDownloads.getState().download('c1', 2, episodeBook(false), chapters);
+    mockWaits[0].hooks.onEnd({ kind: 'failed', code: null });
+    await useDownloads.getState().download('c1', 2, entry()!.manifest.book, chapters);
+    expect(entry()?.serverFetch).toEqual({ percent: null, refetch: true });
+    await saved();
+    expect((await readPersisted())[key]?.serverFetch).toEqual({ percent: null, refetch: true });
+    // Five on their way already: the POST is asked again, still owed.
+    mockWaits[1].hooks.onStatus({ state: 'unavailable', error: { code: 'fetch_limit' } } as never);
+    expect(entry()?.serverFetch).toEqual({ percent: null, refetch: true });
+    // Still owed when that refusal names how far an earlier fetch got.
+    mockWaits[1].hooks.onStatus({
+      state: 'unavailable',
+      error: { code: 'fetch_limit' },
+      bytes_received: 400,
+      bytes_total: 1000,
+    } as never);
+    expect(entry()?.serverFetch).toEqual({ percent: 40, refetch: true });
+    // The server took the POST: the fetch is on its way, and a restart asks the stream.
+    mockWaits[1].hooks.onStatus({ state: 'queued' });
+    expect(entry()?.serverFetch).toEqual({ percent: null });
+    await saved();
+    expect((await readPersisted())[key]?.serverFetch).toEqual({ percent: null });
+  });
+
+  it('a Retry signed out before its POST got through POSTs after the sign-in (fe#280)', async () => {
+    await useDownloads.getState().download('c1', 2, episodeBook(false), chapters);
+    mockWaits[0].hooks.onEnd({ kind: 'failed', code: null });
+    await useDownloads.getState().download('c1', 2, entry()!.manifest.book, chapters);
+    mockWaits[1].hooks.onEnd({ kind: 'signedOut' });
+    expect(entry()?.failure).toEqual({ kind: 'signedOut', kept: 0, refetch: true });
+    await useDownloads.getState().download('c1', 2, entry()!.manifest.book, chapters);
+    expect(mockWaits[2].opts).toEqual({ retry: true });
+    mockWaits[2].hooks.onEnd({ kind: 'noAccess' });
+    expect(entry()?.failure).toEqual({ kind: 'noAccess', kept: 0, refetch: true });
+  });
+
+  it("an automatic download that starts the entry first sends the Retry's owed POST (fe#280)", async () => {
+    await useDownloads.getState().download('c1', 2, episodeBook(false), chapters);
+    mockWaits[0].hooks.onEnd({ kind: 'failed', code: null });
+    await useDownloads.getState().download('c1', 2, entry()!.manifest.book, chapters);
+    mockWaits[1].hooks.onEnd({ kind: 'signedOut' });
+    expect(entry()?.failure).toEqual({ kind: 'signedOut', kept: 0, refetch: true });
+    // The book started again (an automatic download) before the listener's next Retry: the
+    // POST they asked for goes with it, and stays owed until the server takes it.
+    await useDownloads.getState().download('c1', 2, entry()!.manifest.book, chapters, 'auto');
+    expect(mockWaits[2].opts).toEqual({ retry: true });
+    expect(entry()?.serverFetch).toEqual({ percent: null, refetch: true });
+    mockWaits[2].hooks.onEnd({ kind: 'signedOut' });
+    expect(entry()?.failure).toEqual({ kind: 'signedOut', kept: 0, refetch: true });
+    await useDownloads.getState().download('c1', 2, entry()!.manifest.book, chapters);
+    expect(mockWaits[3].opts).toEqual({ retry: true });
   });
 
   it("an automatic download's own retry never POSTs (the server's cool-down stands)", async () => {
@@ -2901,6 +3306,60 @@ describe('podcast episodes', () => {
       mockWaits[0].hooks.onEnd({ kind: 'ready' });
       await settle();
       expect(entry()?.status).toBe('downloaded');
+    });
+
+    it('asks the POST again for a Retry the server had not answered (fe#280)', async () => {
+      await seed({ [key]: { ...waiting, serverFetch: { percent: null, refetch: true } } });
+      await useDownloads.getState().hydrate();
+      await settle();
+      expect(mockWaits).toHaveLength(1);
+      expect(mockWaits[0].opts).toEqual({ retry: true });
+    });
+
+    it("keeps a Retry's POST owed when files a failed attempt finished are gone (fe#280)", async () => {
+      // The wait is over (a download cut short), whatever is left of its files.
+      const owing: DownloadEntry = {
+        ...waiting,
+        serverFetch: { percent: null, refetch: true },
+        manifest: { ...waiting.manifest, files: downloadedEntry().manifest.files },
+      };
+      expect(reviveEntry(owing, [true, false])).toMatchObject({
+        status: 'error',
+        failure: { kind: 'interrupted', refetch: true },
+      });
+      expect(reviveEntry(owing, [false, false])?.failure).toEqual({
+        kind: 'interrupted',
+        kept: 0,
+        refetch: true,
+      });
+      // A wait that owed none owes none.
+      const plain = { ...owing, serverFetch: { percent: null } };
+      expect(reviveEntry(plain, [true, false])?.failure).not.toHaveProperty('refetch');
+      expect(reviveEntry(plain, [false, false])?.failure).toEqual({ kind: 'interrupted', kept: 0 });
+
+      // The launch: the Retry on that row POSTs.
+      mockEngine.fileExists.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+      await seed({ [key]: owing });
+      await useDownloads.getState().hydrate();
+      await settle();
+      expect(entry()).toMatchObject({ status: 'error', failure: { refetch: true } });
+      expect(entry()?.serverFetch).toBeUndefined();
+      await useDownloads.getState().download('c1', 2, entry()!.manifest.book, chapters);
+      expect(mockWaits[0].opts).toEqual({ retry: true });
+    });
+
+    it("keeps a Retry's POST owed when it is cut short with no client (fe#280)", async () => {
+      mockResolveClient.mockReturnValue(null);
+      await seed({ [key]: { ...waiting, serverFetch: { percent: null, refetch: true } } });
+      await useDownloads.getState().hydrate();
+      await settle();
+      expect(entry()).toMatchObject({
+        status: 'error',
+        failure: { kind: 'interrupted', kept: 0, refetch: true },
+      });
+      mockResolveClient.mockReturnValue(api);
+      await useDownloads.getState().download('c1', 2, entry()!.manifest.book, chapters);
+      expect(mockWaits[0].opts).toEqual({ retry: true });
     });
 
     it('waits for the session to read its connections first', async () => {
@@ -3476,6 +3935,39 @@ describe('failures, retry and the session decline mark', () => {
     expect(mockEngine.downloadFile.mock.calls.map((c) => c[3])).toEqual(['cover.jpg', '4.mp3']);
   });
 
+  it('a retry deletes a kept file the book no longer lists, and no listed one (fe#354)', async () => {
+    // A failed attempt kept all three files; the server's list since lost 01.
+    const entry = downloadedEntry({ status: 'error', failure: { kind: 'network', kept: 1 } });
+    entry.manifest.book = book;
+    entry.manifest.files = [0, 1, 2].map((i) => ({
+      relPath: `A/Book/0${i}.mp3`,
+      localUri: `file:///dl/${i}.mp3`,
+    }));
+    useDownloads.setState({ entries: { [key]: entry } });
+    const shrunk = makeBook({
+      files: (book.files ?? [])
+        .filter((f) => f.rel_path !== 'A/Book/01.mp3')
+        .map((f, i) => ({ ...f, seq: i })),
+    });
+    mockEngine.fileExists.mockResolvedValue(true);
+    mockEngine.downloadFile.mockImplementation(
+      async (_c, _l, _p, name: string) => `file:///dl/${name}`,
+    );
+
+    useDownloads.getState().download('c1', 2, shrunk);
+    await settle();
+
+    const done = useDownloads.getState().entries[key];
+    expect(done?.status).toBe('downloaded');
+    expect(done?.manifest.files.map((f) => [f.relPath, f.localUri])).toEqual([
+      ['A/Book/00.mp3', 'file:///dl/0.mp3'],
+      ['A/Book/02.mp3', 'file:///dl/2.mp3'],
+    ]);
+    // 01's file goes with it; the kept ones stay where they are.
+    expect(mockEngine.removeFile.mock.calls.map((c) => c[3])).toEqual(['1.mp3']);
+    expect(mockEngine.downloadFile.mock.calls.map((c) => c[3])).toEqual(['cover.jpg']);
+  });
+
   it('a retry that fails on a new file keeps the kept files of the paths it never reached', async () => {
     const entry = downloadedEntry({ status: 'error', failure: { kind: 'network', kept: 1 } });
     entry.manifest.book = book;
@@ -3725,6 +4217,277 @@ describe('the offline companion (community metadata kept with a download)', () =
     expect(useDownloads.getState().entries[downloadKey('c1', 2, path)]?.manifest.meta?.job).toBe(7);
   });
 
+  // fe#290: a book downloaded before its server named its work (a console match without
+  // ids) kept nothing; the next `/item` answer naming it gives the download the id and keeps
+  // the copy, with no request of its own.
+  it('takes the work an /item answer names and keeps the copy then, once', async () => {
+    const path = nextPath();
+    const key = downloadKey('c1', 2, path);
+    await downloadOne(path); // its own keep found nothing to match by
+    expect(mockCapture).toHaveBeenCalledTimes(1);
+    const answer = (book: Book) => emitAnswer(['item', 'c1', 2, path], book);
+    const watch = jest.spyOn(AppState, 'addEventListener');
+    const stop = startItemRefresh();
+    try {
+      // An older server names no work, and an episode never keeps: nothing changes.
+      answer(makeBook({ rel_path: path }));
+      answer(makeBook({ rel_path: path, work_id: 'w1', episode: { show_path: 'Show' } as never }));
+      await settle();
+      expect(mockCapture).toHaveBeenCalledTimes(1);
+      expect(useDownloads.getState().entries[key]?.manifest.book.work_id).toBeUndefined();
+
+      const p = payload();
+      mockCapture.mockResolvedValue(p);
+      const { queryClient } = jest.requireMock('@/api/provider');
+      queryClient.invalidateQueries.mockClear();
+      answer(makeBook({ rel_path: path, work_id: 'w1' }));
+      await settle();
+      await settle();
+      expect(mockCapture).toHaveBeenCalledTimes(2);
+      expect(mockWriteMeta).toHaveBeenLastCalledWith(expect.objectContaining({ path }), p);
+      // A `/meta` answer read before the book named the work is read again, not kept as it
+      // is; one naming the work is kept.
+      expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(1);
+      const [filters] = queryClient.invalidateQueries.mock.calls[0];
+      expect(filters).toMatchObject({ queryKey: ['bookMeta', 'c1', 2, path], refetchType: 'none' });
+      const stale = (data: unknown) => filters.predicate({ state: { data } });
+      expect(stale({ matched: false })).toBe(true);
+      expect(stale({ matched: true, work: { id: 'w0' } })).toBe(true);
+      expect(stale({ matched: true, work: { id: 'w1' } })).toBe(false);
+      const { manifest } = useDownloads.getState().entries[key]!;
+      expect(manifest.book.work_id).toBe('w1');
+      expect(manifest.meta).toEqual({ savedAt: '2026-05-01T10:00:00.000Z' });
+      // The id reaches storage, so a later launch's fill-in keeps it too (`canMatch`).
+      watch.mock.calls.findLast(([type]) => type === 'change')?.[1]('background');
+      await settle();
+      expect((await readPersisted())[key]?.manifest.book.work_id).toBe('w1');
+
+      // The same work again asks nothing more; another work keeps the copy again.
+      answer(makeBook({ rel_path: path, work_id: 'w1' }));
+      await settle();
+      expect(mockCapture).toHaveBeenCalledTimes(2);
+      answer(makeBook({ rel_path: path, work_id: 'w2' }));
+      await settle();
+      await settle();
+      expect(mockCapture).toHaveBeenCalledTimes(3);
+    } finally {
+      stop();
+    }
+  });
+
+  // A copy kept by the book's ASIN that names the work stays: a download made before its
+  // server sent work ids at all (server#241) takes the id and reads its own file, no more.
+  it('takes the work without keeping again when the copy names it already', async () => {
+    const path = nextPath();
+    const key = downloadKey('c1', 2, path);
+    const kept = { ...payload(), meta: { matched: true, work: { id: 'w1' } } };
+    mockCapture.mockResolvedValue(kept);
+    await downloadOne(path);
+    expect(useDownloads.getState().entries[key]?.manifest.meta).toBeDefined();
+    mockReadMeta.mockResolvedValue(kept);
+    const { queryClient } = jest.requireMock('@/api/provider');
+    queryClient.invalidateQueries.mockClear();
+    const stop = startItemRefresh();
+    try {
+      emitAnswer(['item', 'c1', 2, path], makeBook({ rel_path: path, work_id: 'w1' }));
+      await settle();
+      expect(useDownloads.getState().entries[key]?.manifest.book.work_id).toBe('w1');
+      expect(mockReadMeta).toHaveBeenCalledTimes(1);
+      expect(mockCapture).toHaveBeenCalledTimes(1);
+      expect(queryClient.invalidateQueries).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  });
+
+  // A book with an ASIN the community did not know kept an unmatched copy; an admin's
+  // console match then names its work, and the copy is kept again, not a week later.
+  it('keeps the copy again when the one kept by an ASIN was unmatched', async () => {
+    const path = nextPath();
+    const key = downloadKey('c1', 2, path);
+    const unmatched = payload();
+    mockCapture.mockResolvedValue(unmatched);
+    useDownloads
+      .getState()
+      .download('c1', 2, makeBook({ rel_path: path, files: undefined, asin: 'B0' }));
+    await settle();
+    await settle();
+    expect(useDownloads.getState().entries[key]?.manifest.meta).toBeDefined();
+    mockReadMeta.mockResolvedValue(unmatched);
+    const matched = { ...payload(), meta: { matched: true, work: { id: 'w1' } } };
+    mockCapture.mockResolvedValue(matched);
+    const stop = startItemRefresh();
+    try {
+      emitAnswer(['item', 'c1', 2, path], makeBook({ rel_path: path, asin: 'B0', work_id: 'w1' }));
+      // Its copy is from before the work, said in the same save as the id: a keep cut short
+      // is the next launch's to read again.
+      expect(useDownloads.getState().entries[key]?.manifest.meta?.rematched).toBe(true);
+      await settle();
+      await settle();
+      expect(mockCapture).toHaveBeenCalledTimes(2);
+      expect(mockWriteMeta).toHaveBeenLastCalledWith(expect.objectContaining({ path }), matched);
+      // The copy kept for the work says so no more.
+      expect(useDownloads.getState().entries[key]?.manifest.meta).toEqual({
+        savedAt: '2026-05-01T10:00:00.000Z',
+      });
+    } finally {
+      stop();
+    }
+  });
+
+  // A keep reads `/meta` again when the answer the cache holds is from before the book's
+  // work: a console match made within the hour, a book removed and downloaded again.
+  it('keeps no cached /meta answer from before the work the book names', async () => {
+    const { queryClient } = jest.requireMock('@/api/provider');
+    queryClient.invalidateQueries.mockClear();
+    await downloadOne(nextPath());
+    expect(queryClient.invalidateQueries).not.toHaveBeenCalled(); // no work, nothing to mark
+    const path = nextPath();
+    useDownloads
+      .getState()
+      .download('c1', 2, makeBook({ rel_path: path, files: undefined, work_id: 'w1' }));
+    await settle();
+    await settle();
+    expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(1);
+    const [filters] = queryClient.invalidateQueries.mock.calls[0];
+    expect(filters).toMatchObject({ queryKey: ['bookMeta', 'c1', 2, path], refetchType: 'none' });
+    expect(filters.predicate({ state: { data: { matched: false } } })).toBe(true);
+    expect(filters.predicate({ state: { data: { matched: true, work: { id: 'w1' } } } })).toBe(
+      false,
+    );
+    // Marked before the read.
+    expect(queryClient.invalidateQueries.mock.invocationCallOrder[0]).toBeLessThan(
+      mockCapture.mock.invocationCallOrder[1],
+    );
+  });
+
+  // The download's own book can be a list row, or older than a tag the file gained: on a
+  // launch with no network it is all `canMatch` reads, so it takes every field the answer
+  // names. Only a work asks for a keep.
+  it('takes the ASIN, ISBN and generated flag an /item answer names, with no keep', async () => {
+    const path = nextPath();
+    const key = downloadKey('c1', 2, path);
+    await downloadOne(path);
+    expect(mockCapture).toHaveBeenCalledTimes(1);
+    const watch = jest.spyOn(AppState, 'addEventListener');
+    const stop = startItemRefresh();
+    try {
+      emitAnswer(
+        ['item', 'c1', 2, path],
+        makeBook({ rel_path: path, asin: 'B0', isbn: '978', generated: true }),
+      );
+      await settle();
+      expect(useDownloads.getState().entries[key]?.manifest.book).toMatchObject({
+        asin: 'B0',
+        isbn: '978',
+        generated: true,
+      });
+      expect(mockCapture).toHaveBeenCalledTimes(1);
+      watch.mock.calls.findLast(([type]) => type === 'change')?.[1]('background');
+      await settle();
+      expect((await readPersisted())[key]?.manifest.book).toMatchObject({
+        asin: 'B0',
+        isbn: '978',
+      });
+      // An answer naming fewer drops nothing.
+      emitAnswer(['item', 'c1', 2, path], makeBook({ rel_path: path }));
+      await settle();
+      expect(useDownloads.getState().entries[key]?.manifest.book.asin).toBe('B0');
+    } finally {
+      stop();
+    }
+  });
+
+  // An answer that lands while the files do finds no downloaded book to give its fields
+  // to: the finished download takes them from the cache, and its own keep is for that work.
+  it('a download that finishes takes what the cached /item answer names', async () => {
+    const path = nextPath();
+    const key = downloadKey('c1', 2, path);
+    mockGetQueryData.mockImplementation((k) => {
+      const [kind, , , p] = k as unknown[];
+      return kind === 'item' && p === path
+        ? makeBook({ rel_path: path, asin: 'B0', work_id: 'w1' })
+        : undefined;
+    });
+    const { queryClient } = jest.requireMock('@/api/provider');
+    queryClient.invalidateQueries.mockClear();
+    await downloadOne(path);
+    const entry = useDownloads.getState().entries[key];
+    expect(entry?.status).toBe('downloaded');
+    expect(entry?.manifest.book).toMatchObject({ asin: 'B0', work_id: 'w1' });
+    expect((await readPersisted())[key]?.manifest.book.work_id).toBe('w1');
+    // A `/meta` answer read before the book named the work is not kept as it is.
+    expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(1);
+    expect(queryClient.invalidateQueries.mock.calls[0][0]).toMatchObject({
+      queryKey: ['bookMeta', 'c1', 2, path],
+      refetchType: 'none',
+    });
+    expect(mockCapture).toHaveBeenCalledTimes(1);
+    expect(mockCapture.mock.calls[0][0].manifest.book.work_id).toBe('w1');
+  });
+
+  // Many answers at once (the cached ones, as the refresh starts) are no burst of `/meta`
+  // requests: the keeps they ask for run one book at a time.
+  it('keeps for the works several answers name one book at a time', async () => {
+    const paths = [nextPath(), nextPath(), nextPath()];
+    for (const path of paths) await downloadOne(path);
+    mockCapture.mockClear();
+    const ends: (() => void)[] = [];
+    let running = 0;
+    let most = 0;
+    mockCapture.mockImplementation(async () => {
+      most = Math.max(most, ++running);
+      await new Promise<void>((r) => ends.push(r));
+      running--;
+      return null;
+    });
+    const stop = startItemRefresh();
+    try {
+      for (const path of paths) {
+        emitAnswer(['item', 'c1', 2, path], makeBook({ rel_path: path, work_id: 'w1' }));
+      }
+      for (let i = 0; i < paths.length; i++) {
+        await settle();
+        expect(mockCapture).toHaveBeenCalledTimes(i + 1);
+        ends[i]();
+      }
+      await settle();
+      expect(most).toBe(1);
+      for (const path of paths) {
+        const book = useDownloads.getState().entries[downloadKey('c1', 2, path)]?.manifest.book;
+        expect(book?.work_id).toBe('w1');
+      }
+    } finally {
+      stop();
+    }
+  });
+
+  // The answers the cache holds when the refresh starts count too: the web starts it after
+  // the first paint, when a screen's `/item` can have landed already.
+  it('takes the work a cached /item answer names when the refresh starts', async () => {
+    const path = nextPath();
+    const key = downloadKey('c1', 2, path);
+    await downloadOne(path);
+    expect(mockCapture).toHaveBeenCalledTimes(1);
+    mockGetQueryData.mockImplementation((k) => {
+      const [kind, , , p] = k as unknown[];
+      return kind === 'item' && p === path
+        ? makeBook({ rel_path: path, work_id: 'w1' })
+        : undefined;
+    });
+    mockCapture.mockResolvedValue(payload());
+    const stop = startItemRefresh();
+    try {
+      await settle();
+      await settle();
+      expect(useDownloads.getState().entries[key]?.manifest.book.work_id).toBe('w1');
+      expect(mockCapture).toHaveBeenCalledTimes(2);
+      expect(useDownloads.getState().entries[key]?.manifest.meta).toBeDefined();
+    } finally {
+      stop();
+    }
+  });
+
   it('a removed book stops keeping its cache entries for good', async () => {
     const path = nextPath();
     mockCapture.mockResolvedValue(payload());
@@ -3836,6 +4599,60 @@ describe('the offline companion (community metadata kept with a download)', () =
     // The capture found nothing: the kept copy and its marker stay.
     expect(mockWriteMeta).not.toHaveBeenCalled();
     expect(useDownloads.getState().entries[key]?.manifest.meta).toBeDefined();
+  });
+
+  // The id an `/item` answer named was saved, its keep cut short (the app closed, a request
+  // that failed): no later answer names a new work, so the launch reads the copy again.
+  describe('a copy from before the work its book names, at launch', () => {
+    const launch = async (path: string, rematched: boolean, meta: unknown) => {
+      const base = downloadedEntry().manifest;
+      await seed({
+        [downloadKey('c1', 2, path)]: downloadedEntry({
+          path,
+          manifest: {
+            ...base,
+            book: { ...base.book, work_id: 'w1' },
+            meta: { savedAt: '2026-05-01T10:00:00Z', ...(rematched && { rematched: true }) },
+          },
+        }),
+      });
+      mockReadMeta.mockResolvedValue({ ...payload(Date.now() - 60_000), meta });
+      const { queryClient } = jest.requireMock('@/api/provider');
+      queryClient.invalidateQueries.mockClear();
+      await useDownloads.getState().hydrate();
+      await settle();
+      await settle();
+      return queryClient.invalidateQueries as jest.Mock;
+    };
+
+    it('is read again when the keep for that work did not land, and seeded stale', async () => {
+      const path = nextPath();
+      const matched = { ...payload(), meta: { matched: true, work: { id: 'w1' } } };
+      mockCapture.mockResolvedValue(matched);
+      const invalidate = await launch(path, true, { matched: false });
+      // A keep under way for the work reads `/meta`, not the copy just seeded.
+      expect(invalidate).toHaveBeenCalledWith(
+        expect.objectContaining({ queryKey: ['bookMeta', 'c1', 2, path], refetchType: 'none' }),
+      );
+      expect(mockCapture).toHaveBeenCalledTimes(1);
+      expect(mockWriteMeta).toHaveBeenCalledWith(expect.objectContaining({ path }), matched);
+      const kept = useDownloads.getState().entries[downloadKey('c1', 2, path)]?.manifest.meta;
+      expect(kept).toEqual({ savedAt: '2026-05-01T10:00:00.000Z' });
+    });
+
+    it('is left alone once a keep landed, whatever it answered', async () => {
+      // Kept since for a work the community answers otherwise: seeded stale, not asked for
+      // at every launch.
+      const invalidate = await launch(nextPath(), false, { matched: false });
+      expect(invalidate).toHaveBeenCalledTimes(1);
+      expect(mockCapture).not.toHaveBeenCalled();
+    });
+
+    it('is no such copy when it names the work', async () => {
+      const invalidate = await launch(nextPath(), true, { matched: true, work: { id: 'w1' } });
+      expect(invalidate).not.toHaveBeenCalled();
+      expect(mockCapture).not.toHaveBeenCalled();
+    });
   });
 
   it('leaves a copy from this week alone', async () => {

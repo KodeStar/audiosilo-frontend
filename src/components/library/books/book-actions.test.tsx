@@ -2,6 +2,7 @@ import { act, fireEvent, renderHook, screen } from '@testing-library/react-nativ
 import { Platform, Text } from 'react-native';
 
 import type { Book, Progress } from '@/api/types';
+import type { PlacedProgress } from '@/playback/progress-sync';
 
 const mockToast = jest.fn();
 const mockDismissToast = jest.fn();
@@ -48,6 +49,7 @@ const mockRemove = jest.fn();
 let mockEntry: { status: string } | undefined;
 jest.mock('@/downloads/store', () => ({
   useDownloadEntry: () => mockEntry,
+  useDownloadBytes: () => 0,
   useDownloadState: () => ({ status: mockEntry?.status, failure: undefined }),
   useDownloads: Object.assign(
     (select: (s: { supported: boolean }) => unknown) =>
@@ -66,12 +68,15 @@ const mockUndoRefs: unknown[] = [];
 const mockSteps: string[] = [];
 // The place the loaded book's leave saved (undefined: not the loaded book).
 let mockLeftAt: number | undefined;
+// The floor each leave was given (`held`: the place the server held before the finish).
+const mockHeld: (number | undefined)[] = [];
 // How the Undo ends when its finish may be on a server that looks down (fe#258).
 let mockUnreachable = false;
 jest.mock('@/playback/finish-route', () => ({
   finishTakesEvent: () => mockTakesEvent,
-  leaveFinishedBook: async (ref: { path: string }) => {
+  leaveFinishedBook: async (ref: { path: string; held?: number }) => {
     mockSteps.push(`leave ${ref.path}`);
+    mockHeld.push(ref.held);
     return mockLeftAt;
   },
   reloadLeftBook: async (ref: { path: string }) => {
@@ -101,7 +106,7 @@ import { fetchStatus } from '@/testing/podcast-fixtures';
 import { notifyQueriesSynchronously } from '@/testing/query-notify';
 
 import { mountWithPortal } from '@/testing/render-overlay';
-import { withReactCompiler } from '@/testing/react-compiler';
+import { builtByCompiler } from '@/testing/react-compiler';
 
 import { BookActionsButton, BookActionsMenu, useBookActions } from './book-actions';
 /* eslint-enable import/first */
@@ -140,7 +145,7 @@ const progress = (over: Partial<Progress> = {}): Progress => ({
 
 const ALL = { collections: true, progress_edit: true };
 
-async function actions(b: Book, p?: Progress, opened?: boolean) {
+async function actions(b: Book, p?: PlacedProgress, opened?: boolean, open?: boolean) {
   const openCollect = jest.fn();
   const confirmRemove = jest.fn();
   const { result } = await renderHook(() =>
@@ -148,6 +153,7 @@ async function actions(b: Book, p?: Progress, opened?: boolean) {
       { connectionId: 'c', libraryId: 1, book: b, progress: p },
       { openCollect, confirmRemove },
       opened,
+      open,
     ),
   );
   return {
@@ -165,6 +171,7 @@ describe('useBookActions', () => {
     mockLeftAt = undefined;
     mockUnreachable = false;
     mockSteps.length = 0;
+    mockHeld.length = 0;
     mockQueueSupported = true;
     mockDownloadsSupported = true;
     [
@@ -234,6 +241,27 @@ describe('useBookActions', () => {
     });
   });
 
+  // The page shows this device's newer record (3001) with the server's own row beside it at
+  // another device's further place (3300). The Undo moved the server back
+  // to this device's place: the server's row is the floor, for the store's unsaved leave
+  // (`held`) and for a book that was not loaded.
+  it("an Undo never goes behind the server's own row under this device's newer place", async () => {
+    mockEdit.mockResolvedValue(progress({ finished: true }));
+    const page: PlacedProgress = {
+      ...progress({ position: 3001 }),
+      server: progress({ position: 3300 }),
+    };
+    const { find } = await actions(book(), page);
+    await act(async () => find('finish')!.onPress());
+    expect(mockHeld).toEqual([3300]);
+    await act(async () => mockToast.mock.calls.at(-1)![0].action.onPress());
+    expect(mockEdit).toHaveBeenLastCalledWith({
+      libraryId: 1,
+      path: 'Author/Series/01 - Book',
+      edit: { finished: false, position: 3300 },
+    });
+  });
+
   it.each([
     [false, 'edit'],
     [true, 'mark'],
@@ -252,6 +280,7 @@ describe('useBookActions', () => {
 
   it('marks finished on an older server through the save at the end, without an Undo', async () => {
     mockCaps = { collections: true, progress_edit: false };
+    mockMarkFinished.mockResolvedValue(undefined);
     const { find } = await actions(book(), progress());
     await act(async () => find('finish')!.onPress());
     expect(mockEdit).not.toHaveBeenCalled();
@@ -273,7 +302,8 @@ describe('useBookActions', () => {
     });
 
     it('marks finished as the event, with an Undo through a progress edit', async () => {
-      mockMarkFinished.mockResolvedValue(undefined);
+      const before = { position: 900, file: 'Book/02.mp3', file_pos: 17 };
+      mockMarkFinished.mockResolvedValue({ before });
       const { find } = await actions(book(), progress({ position: 900 }));
       await act(async () => find('finish')!.onPress());
       expect(mockEdit).not.toHaveBeenCalled();
@@ -288,7 +318,7 @@ describe('useBookActions', () => {
       mockUndoRefs.length = 0;
       await act(async () => t.action.onPress());
       expect(mockUndoRefs).toEqual([
-        { connectionId: 'c', libraryId: 1, path: 'Author/Series/01 - Book', position: 900 },
+        { connectionId: 'c', libraryId: 1, path: 'Author/Series/01 - Book', position: 900, before },
       ]);
       expect(mockEdit).toHaveBeenLastCalledWith({
         libraryId: 1,
@@ -415,6 +445,36 @@ describe('useBookActions', () => {
         jest.advanceTimersByTime(5_000);
       });
       expect(mockToast.mock.calls.map((c) => c[0].title)).toEqual(['Marked as finished']);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('shows which book a slow Undo is waiting for and clears the notice on failure', async () => {
+    jest.useFakeTimers();
+    try {
+      mockEdit.mockResolvedValueOnce(progress({ finished: true }));
+      const { find } = await actions(book(), progress());
+      await act(async () => find('finish')!.onPress());
+      const undo = mockToast.mock.calls.at(-1)![0].action;
+      mockToast.mockClear().mockReturnValue(17);
+      let refuse!: (error: Error) => void;
+      mockEdit.mockImplementationOnce(() => new Promise((_, reject) => (refuse = reject)));
+      await act(async () => undo.onPress());
+      expect(mockToast).not.toHaveBeenCalled();
+      await act(async () => {
+        jest.advanceTimersByTime(600);
+      });
+      expect(mockToast).toHaveBeenCalledWith({
+        title: 'Marking as not finished...',
+        description: 'Book',
+        duration: null,
+      });
+      await act(async () => refuse(new ApiError(503, 'busy')));
+      expect(mockDismissToast).toHaveBeenCalledWith(17);
+      expect(mockToast.mock.calls.at(-1)![0].title).toBe(
+        'The server is busy. Try again in a moment.',
+      );
     } finally {
       jest.useRealTimers();
     }
@@ -697,6 +757,20 @@ describe('useBookActions, a podcast episode', () => {
     }
   });
 
+  it('follows the live fetch status only while the menu is open, not once it closed (fe#280)', async () => {
+    mockCaps = { ...ALL, podcast_fetch: true };
+    const b = book({ episode: info(false) });
+    const key = qk.podcastFetch('c', 1, b.rel_path);
+    queryClient.setQueryData(key, notAvailable());
+    try {
+      // Opened once, closed now: no listener on the live status, the row's own is read.
+      expect((await actions(b, undefined, true, false)).find('download')).toBeDefined();
+      expect((await actions(b, undefined, true, true)).find('download')).toBeUndefined();
+    } finally {
+      queryClient.removeQueries({ queryKey: key });
+    }
+  });
+
   it('follows the live fetch status while the menu is open (fe#280)', async () => {
     mockCaps = { ...ALL, podcast_fetch: true };
     const b = book({ episode: info(false) });
@@ -714,18 +788,16 @@ describe('useBookActions, a podcast episode', () => {
     }
   });
 
-  // As the app builds it: the React Compiler memoised a read at render against the row's
-  // props, so a menu opened again offered what it read the first time (Jest leaves it off).
-  it("reads the live fetch status again at each opening of a row's menu, compiled (fe#280)", async () => {
-    const { BookActionsButton: Button } = withReactCompiler<typeof import('./book-actions')>(
-      require,
-      './book-actions',
-    );
+  // The React Compiler memoised a read at render against the row's props, so a menu
+  // opened again offered what it read the first time.
+  it("reads the live fetch status again at each opening of a row's menu (fe#280)", async () => {
+    // Only a hook the compiler builds can go stale this way.
+    expect(builtByCompiler(useBookActions)).toBe(true);
     mockCaps = { ...ALL, podcast_fetch: true };
     const b = book({ episode: info(false) });
     const key = qk.podcastFetch('c', 1, b.rel_path);
     try {
-      await mountWithPortal(<Button connectionId="c" libraryId={1} book={b} />);
+      await mountWithPortal(<BookActionsButton connectionId="c" libraryId={1} book={b} />);
       const more = screen.getByLabelText('More for Book');
       await fireEvent.press(more);
       expect(screen.getByText('Download for offline')).toBeTruthy();

@@ -99,6 +99,8 @@ describe('waitForEpisode', () => {
     await jest.advanceTimersByTimeAsync(3000);
     expect(client.podcastFetchStatus).toHaveBeenCalledTimes(2);
     expect(ends[key]).toEqual({ kind: 'ready' });
+    // Its last status too, before the end (fe#280: the episode page reads it).
+    expect(statuses[key].map((s) => s.state)).toEqual(['fetching', 'fetching', 'ready']);
     expect(isWaiting(key)).toBe(false);
     // Nothing is asked once it ended.
     await jest.advanceTimersByTimeAsync(60_000);
@@ -157,6 +159,18 @@ describe('waitForEpisode', () => {
     await flush();
     expect(ends[demo]).toEqual({ kind: 'failed', code: 'demo_account' });
   });
+
+  it.each([401, 403])(
+    "ends failed with the proxy's own reason, never signed out or no access, on a proxy's %i (fe#295, fe#280)",
+    async (status) => {
+      client.prepareEpisodeStream.mockRejectedValueOnce(
+        new ApiError(status, 'Refused', undefined, undefined, true),
+      );
+      const key = wait(1);
+      await flush();
+      expect(ends[key]).toEqual({ kind: 'failed', code: 'proxy_refused' });
+    },
+  );
 
   it('waits and asks again at the fetch limit, and on a blip', async () => {
     client.prepareEpisodeStream

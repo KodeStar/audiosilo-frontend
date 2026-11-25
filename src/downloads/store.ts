@@ -9,6 +9,7 @@ import {
   cachedShowTitle,
   chaptersQuery,
   fetchFailFast,
+  fetchServerProgress,
   itemQuery,
   qk,
 } from '@/api/hooks';
@@ -19,12 +20,13 @@ import {
   seedServerSnapshot,
   type ServerSnapshot,
 } from '@/api/server-snapshots';
-import type { ApiClient } from '@/api/client';
-import type { Book, ChaptersResponse, Progress } from '@/api/types';
+import type { Book, BookMeta, ChaptersResponse } from '@/api/types';
+import { withMatchFields } from '@/components/library/meta-gating';
 import { identityMovePending } from '@/lib/connection-id';
 import { contentKey, contentKeyOf, isKeyOf } from '@/lib/content-key';
 import { mapLimit } from '@/lib/map-limit';
 import { canAutoDownload } from '@/lib/network';
+import { serialQueue } from '@/lib/serial-queue';
 import { sharedStart } from '@/lib/shared-start';
 import { getItem, getItemStrict, setItemStrict } from '@/lib/storage';
 import { DOWNLOADS_KEY, isRecord } from '@/lib/storage-keys';
@@ -32,13 +34,19 @@ import { onStoredChange, tabChannel, type TabChannel } from '@/lib/tab-channel';
 import { tabLock, webLocalStorage } from '@/lib/tab-lock';
 import { bookFileSpecs } from '@/playback/book-queue';
 import { fetchPercent, isAbsentEpisode } from '@/playback/episode-fetch-rules';
-import { progressToSave, writeMirror } from '@/playback/progress-sync';
+import {
+  type PlacedProgress,
+  progressToSave,
+  serverRowOf,
+  writeMirror,
+} from '@/playback/progress-sync';
 import { type BookRef, bookRefOf } from '@/playback/types';
 import { webTranscodeFromCache } from '@/playback/transcode-capability';
 import { cachedEbookUri } from '@/reader/ebook-file';
 import { onConnectionRemoved } from '@/stores/session';
 import { useSettings } from '@/stores/settings';
 
+import { entryBytes } from './downloads-view';
 import { engine } from './engine';
 import { type EpisodeWaitEnd, isWaiting, stopWaiting, waitForEpisode } from './episode-ready';
 import {
@@ -224,7 +232,7 @@ export const useDownloads = create<DownloadsState>()((set, get) => ({
     }
     // An `/item` answer can reach the cache before this read the registry (the web's
     // refresh starts after paint, its own sweep then finding no downloads yet).
-    if (readalongRefreshOn) refreshCachedReadalongs(Object.values(cleaned));
+    if (itemRefreshOn) takeCachedItems(Object.values(cleaned));
     await persist();
     // Web: what other tabs changed while this one read (their `storage` events are not
     // followed then) shows now, not at their next save.
@@ -309,10 +317,16 @@ export const useDownloads = create<DownloadsState>()((set, get) => ({
     const key = downloadKey(connectionId, libraryId, path);
     noteStopped(key);
     declined.add(key);
-    if (askOwnerToStop(key, { connectionId, libraryId, path, remove: false })) return;
-    stopRun(key);
-    void engine.removeBook(connectionId, libraryId, path);
-    void removeEntry(key);
+    // An entry the launch is still reading would come back from its merge, its files gone
+    // (fe#153): the stop waits for the read, as `remove` does. Marked stopped at once, so a
+    // download waiting for the read gives up on the book.
+    void (async () => {
+      if (hydrating) await hydrating;
+      if (askOwnerToStop(key, { connectionId, libraryId, path, remove: false })) return;
+      stopRun(key);
+      void engine.removeBook(connectionId, libraryId, path);
+      void removeEntry(key);
+    })();
   },
 
   remove: async (connectionId, libraryId, path) => {
@@ -331,7 +345,7 @@ export const useDownloads = create<DownloadsState>()((set, get) => ({
 }));
 
 // A book downloaded here, or on its way, keeps its server's place in the progress mirror
-// as the book's progress is read (`fetchBookProgress`, which can't import this store).
+// as the book's progress is read (`fetchServerProgress`, which can't import this store).
 setKeptOfflineCheck((connectionId, libraryId, path) => {
   const entry = useDownloads.getState().entries[downloadKey(connectionId, libraryId, path)];
   return !!entry && entry.status !== 'error';
@@ -375,49 +389,26 @@ async function readRegistry(): Promise<Registry> {
   // as the retry starting there, `runningElsewhere`): never checked on disk, revived as cut
   // short or emptied, under a transfer that is still writing.
   const { saved, away } = await readStoredWithOwners();
+  // Each entry on its own (its own folder: relocated, renamed, checked on disk), several at
+  // once: a launch with many downloads no longer waits for the sum (fe#153), and a large
+  // library never fans out every file's probe together (the web's Cache API).
+  // A read that fails ends the launch's read (`download`, `remove` and `cancel` no longer
+  // wait): no further entry is started, and the ones under way have ended before the failure
+  // is thrown on, since one still relocating, renaming or emptying a folder would do it under
+  // a download started since.
+  const failures: unknown[] = [];
+  const outcomes = await mapLimit(Object.values(saved), REGISTRY_READS_AT_ONCE, async (raw) => {
+    if (failures.length > 0) return null;
+    try {
+      return await readSavedEntry(raw, away);
+    } catch (error) {
+      failures.push(error);
+      return null;
+    }
+  });
+  if (failures.length > 0) throw failures[0];
   const cleaned: Registry = {};
-  for (const raw of Object.values(saved)) {
-    const rawKey = downloadKey(raw.connectionId, raw.libraryId, raw.path);
-    if (away.has(rawKey) && raw.status !== 'downloaded') {
-      cleaned[rawKey] = runningElsewhere(rawKey, raw);
-      continue;
-    }
-    // Re-resolve stored file uris against the live storage root first: the app's
-    // document-container path can change between installs/launches (notably dev
-    // rebuilds), which leaves the persisted absolute uris stale even though the
-    // files are still on disk. Without this the existence check below fails and
-    // the book is dropped *and deleted* - the download vanishes after a rebuild.
-    const e = await relocateEntry(raw);
-    // Key on the entry's own connection-scoped id (stale un-scoped entries from before
-    // scoping were already wiped by resetStaleStorage, so every entry here has a real id).
-    const key = downloadKey(e.connectionId, e.libraryId, e.path);
-    // Which of the files the entry lists are still on disk (`reviveEntry` has the rules).
-    const present = await Promise.all(e.manifest.files.map((f) => engine.fileExists(f.localUri)));
-    const revived = reviveEntry(e, present);
-    if (
-      (!revived || revived.manifest.files.length !== e.manifest.files.length) &&
-      identityMovePending()
-    ) {
-      // The identity migration gave up mid-move this launch: the files can be under the
-      // new id while this entry names the old one (or the reverse). Kept as stored, never
-      // trimmed, dropped or deleted; the launch that finishes the move finds them.
-      cleaned[key] = raw;
-      continue;
-    }
-    // A row kept with no finished file: what its folder holds is partial.
-    if (revived && revived.manifest.files.length === 0)
-      void engine.removeBook(e.connectionId, e.libraryId, e.path);
-    if (revived?.status === 'downloaded') {
-      // A chapters answer can reach the cache before this read the registry.
-      const manifest = withCachedChapters(e, revived.manifest);
-      cleaned[key] = manifest === revived.manifest ? revived : { ...revived, manifest };
-      seedQueryCache(e.connectionId, e.libraryId, e.path, manifest);
-    } else if (revived) {
-      cleaned[key] = revived;
-    } else {
-      void engine.removeBook(e.connectionId, e.libraryId, e.path);
-    }
-  }
+  for (const outcome of outcomes) if (outcome?.[1]) cleaned[outcome[0]] = outcome[1];
   // Merge, don't overwrite: a live entry made during the read's async window (per-book
   // file moves and renames, fileExists probes; `download` itself waits for the read,
   // `hydrating`) would be clobbered by a blind set(cleaned) built from the stale
@@ -452,6 +443,63 @@ async function readRegistry(): Promise<Registry> {
   });
   for (const key of Object.keys(elsewhere)) watchOwner(key);
   return cleaned;
+}
+
+/** How many saved entries the launch's read checks at once (`readRegistry`). */
+const REGISTRY_READS_AT_ONCE = 8;
+
+/** One saved entry as the launch reads it (`readRegistry`): its key, and what it is now
+ * (null: dropped, its folder deleted). */
+async function readSavedEntry(
+  raw: DownloadEntry,
+  away: ReadonlySet<string>,
+): Promise<[string, DownloadEntry | null]> {
+  const rawKey = downloadKey(raw.connectionId, raw.libraryId, raw.path);
+  if (away.has(rawKey) && raw.status !== 'downloaded')
+    return [rawKey, runningElsewhere(rawKey, raw)];
+  // Re-resolve stored file uris against the live storage root first: the app's
+  // document-container path can change between installs/launches (notably dev
+  // rebuilds), which leaves the persisted absolute uris stale even though the
+  // files are still on disk. Without this the existence check below fails and
+  // the book is dropped *and deleted* - the download vanishes after a rebuild.
+  const e = await relocateEntry(raw);
+  // Key on the entry's own connection-scoped id (stale un-scoped entries from before
+  // scoping were already wiped by resetStaleStorage, so every entry here has a real id).
+  const key = downloadKey(e.connectionId, e.libraryId, e.path);
+  // Which of the files the entry lists are still on disk (`reviveEntry` has the rules).
+  const present = await Promise.all(e.manifest.files.map((f) => engine.fileExists(f.localUri)));
+  const revived = reviveEntry(e, present);
+  if (
+    (!revived || revived.manifest.files.length !== e.manifest.files.length) &&
+    identityMovePending()
+  ) {
+    // The identity migration gave up mid-move this launch: the files can be under the
+    // new id while this entry names the old one (or the reverse). Kept as stored, never
+    // trimmed, dropped or deleted; the launch that finishes the move finds them.
+    return [key, raw];
+  }
+  if (!revived) {
+    void engine.removeBook(e.connectionId, e.libraryId, e.path);
+    return [key, null];
+  }
+  // A row kept with no finished file: what its folder holds is partial. Emptied by the
+  // launch that made it so. On the web a row saved that way already (a failure listing no
+  // file, an episode waiting for its server) holds nothing (a transfer that fails stores
+  // nothing), and emptying it read every key of the media cache on every launch (fe#197).
+  // The app looks again, which costs one check of the folder: a failure a 2.4.x-2.6.x app
+  // saved kept its partial file until that app's next launch, and Android writes it at the
+  // file's own name.
+  const emptied =
+    Platform.OS === 'web' &&
+    raw.manifest.files.length === 0 &&
+    (raw.status === 'error' || !!raw.serverFetch);
+  if (revived.manifest.files.length === 0 && !emptied)
+    void engine.removeBook(e.connectionId, e.libraryId, e.path);
+  if (revived.status !== 'downloaded') return [key, revived];
+  // A chapters answer can reach the cache before this read the registry.
+  const manifest = withCachedChapters(e, revived.manifest);
+  seedQueryCache(e.connectionId, e.libraryId, e.path, manifest);
+  return [key, manifest === revived.manifest ? revived : { ...revived, manifest }];
 }
 
 /** The downloads another tab holds the lock of while the stored registry still shows them
@@ -531,6 +579,9 @@ function queueBook(
   origin: DownloadOrigin,
 ): Promise<DownloadOutcome> {
   const done = (outcome: DownloadOutcome) => Promise.resolve(outcome);
+  // A connection removed here (or in another tab, which told this one): nothing of it is
+  // fetched, and no entry is left behind for it (its server would refuse the token).
+  if (removedConnection(connectionId)) return done('declined');
   // A book this browser plays through the server's transcoder would download as its
   // raw files, which it can't play offline: refuse (every path - the book page, auto
   // download, keep-ahead - lands here). The UI says why (useDownloadControls, and the
@@ -575,7 +626,7 @@ function queueBook(
     }
     // Things may have moved while the room was read.
     const now = useDownloads.getState().entries[key];
-    if (declined.has(key)) return 'declined';
+    if (declined.has(key) || removedConnection(connectionId)) return 'declined';
     if (now && now.status !== 'error') return 'exists';
     for (const k of yielding) stepAside(k);
     begin(key, connectionId, libraryId, book, chapterData, origin);
@@ -587,7 +638,10 @@ function queueBook(
  * waits there (`awaitEpisode`), anything else goes on the queue. An episode whose last try
  * failed on its server (the fetch, or a 503 from a file the server no longer had) asks it
  * again; one that failed its fetch POSTs when the listener asks (their Retry skips the
- * server's cool-down, which an automatic download's own retry respects). */
+ * server's cool-down, which an automatic download's own retry respects), and so does one
+ * whose Retry of a failed fetch ended before its POST was answered (`failure.refetch`: signed
+ * out, no access, cut short by a launch), whoever starts it again: the POST is the listener's
+ * ask, still owed when an automatic download gets to the entry before their next Retry. */
 function begin(
   key: string,
   connectionId: string,
@@ -598,14 +652,15 @@ function begin(
 ) {
   const existing = useDownloads.getState().entries[key];
   const failure = existing?.status === 'error' ? existing.failure : undefined;
-  const fetchFailed = failure?.kind === 'serverFetch';
+  const owed = !!failure?.refetch;
+  const fetchFailed = failure?.kind === 'serverFetch' || owed;
   const wait =
     !!book.episode &&
     (isAbsentEpisode(book) ||
       fetchFailed ||
       (failure?.kind === 'server' && failure.status === 503));
   if (wait) {
-    const retry = fetchFailed && origin === 'listener';
+    const retry = owed || (fetchFailed && origin === 'listener');
     awaitEpisode(key, connectionId, libraryId, book, chapterData, origin, retry);
   } else enqueue(key, connectionId, libraryId, book, chapterData, origin);
 }
@@ -691,13 +746,19 @@ function awaitEpisode(
   retry: boolean,
 ) {
   putEntry(key, connectionId, libraryId, book, chapterData, origin, {
-    serverFetch: { percent: fetchPercent(book.episode?.fetch) },
+    serverFetch: { percent: fetchPercent(book.episode?.fetch), ...(retry ? REFETCH : {}) },
   });
   watchEpisode(key, connectionId, libraryId, book.rel_path, retry);
 }
 
+/** The mark of a wait (or a failure) whose Retry still has to POST (`serverFetch.refetch`). */
+const REFETCH = { refetch: true } as const;
+
 /** The wait for a waiting entry's episode (`awaitEpisode`, `resumeEpisodeWaits`): its
- * progress onto the entry, its end through `episodeWaitEnded`. */
+ * progress onto the entry, its end through `episodeWaitEnded`. The first status on its way
+ * (queued, fetching) after a Retry's POST (`retry`) says the server took it: the saved mark
+ * goes (`serverFetch.refetch`), so a restart from then on asks the stream. Each status is the one the episode page
+ * and an open row menu read too (`qk.podcastFetch`, as the player's fetch seeds it). */
 function watchEpisode(
   key: string,
   connectionId: string,
@@ -709,10 +770,17 @@ function watchEpisode(
     { key, connectionId, libraryId, path },
     {
       onStatus: (status) => {
+        queryClient.setQueryData(qk.podcastFetch(connectionId, libraryId, path), status);
         const cur = useDownloads.getState().entries[key];
         const percent = fetchPercent(status);
-        if (cur?.serverFetch && cur.serverFetch.percent !== percent) {
-          patchEntry(key, { serverFetch: { percent } });
+        if (!cur?.serverFetch) return;
+        // On its way: the POST took. Until then the mark stays, whatever else the status says
+        // (the fetch limit's refusal is asked again, still owed).
+        const owed = !!cur.serverFetch.refetch;
+        const posted = owed && (status.state === 'queued' || status.state === 'fetching');
+        if (posted || cur.serverFetch.percent !== percent) {
+          patchEntry(key, { serverFetch: { percent, ...(owed && !posted ? REFETCH : {}) } });
+          if (posted) void persist();
         }
       },
       onEnd: (end) => void episodeWaitEnded(key, end).catch(() => {}),
@@ -735,7 +803,8 @@ function resumeEpisodeWaits() {
     // Another tab's wait is that tab's (`elsewhere`).
     if (e.status !== 'queued' || !e.serverFetch || isWaiting(key) || elsewhere[key]) continue;
     if (supported && resolveClient(e.connectionId)) {
-      watchEpisode(key, e.connectionId, e.libraryId, e.path, false);
+      // A Retry whose POST was not answered before the app closed asks it again.
+      watchEpisode(key, e.connectionId, e.libraryId, e.path, !!e.serverFetch.refetch);
     } else {
       // `reviveEntry` kept it only with every file it lists on disk. Dropped, or a row with no
       // finished file, its folder goes (as `readRegistry` does).
@@ -745,7 +814,14 @@ function resumeEpisodeWaits() {
       );
       if (!revived || revived.manifest.files.length === 0)
         void engine.removeBook(e.connectionId, e.libraryId, e.path);
-      cut.set(key, revived);
+      // Its Retry still owes the POST (`failure.refetch`).
+      const failure = revived?.failure;
+      cut.set(
+        key,
+        revived && failure && e.serverFetch.refetch
+          ? { ...revived, failure: { ...failure, ...REFETCH } }
+          : revived,
+      );
     }
   }
   if (cut.size === 0) return;
@@ -794,7 +870,9 @@ async function episodeWaitEnded(key: string, end: EpisodeWaitEnd): Promise<void>
               ? { kind: 'serverFetch', kept: 0, ...(end.code ? { code: end.code } : {}) }
               : end.kind === 'removed'
                 ? { kind: 'removed' }
-                : { kind: end.kind, kept: 0 },
+                : // Signed out or no access: a Retry of a failed fetch whose POST never got
+                  // through still owes it, after the sign-in (`begin`).
+                  { kind: end.kind, kept: 0, ...(entry.serverFetch.refetch ? REFETCH : {}) },
         },
       },
     });
@@ -899,6 +977,9 @@ export function reviveEntry(
   // a failed attempt finished still there; one whose files went is a download cut short.
   if (saved.serverFetch && (listed.length === 0 || allPresent)) return saved;
   const e = saved.serverFetch ? withoutServerFetch(saved) : saved;
+  // A wait that was the listener's Retry of a failed fetch, its POST not answered yet: the
+  // failure it becomes still owes it (`failure.refetch`, `begin`).
+  const owed = saved.serverFetch?.refetch ? REFETCH : {};
   if (e.status === 'downloaded') {
     if (allPresent) return e;
     if (files.length === 0 || e.origin === 'keep-ahead') return null;
@@ -914,7 +995,7 @@ export function reviveEntry(
       failure:
         e.status === 'error' && e.failure
           ? { ...e.failure, kept: 0 }
-          : { kind: 'interrupted', kept: 0 },
+          : { kind: 'interrupted', kept: 0, ...owed },
       // Its folder goes (a cut-short transfer's partial bytes, the cover): the retry
       // fetches them again.
       manifest: { ...e.manifest, files: [], coverUri: null, ebookUri: undefined },
@@ -930,7 +1011,7 @@ export function reviveEntry(
       ? { kind: 'missing', kept }
       : e.status === 'error' && e.failure
         ? { ...e.failure, kept }
-        : { kind: onlyCheckLeft ? 'unservable' : 'interrupted', kept };
+        : { kind: onlyCheckLeft ? 'unservable' : 'interrupted', kept, ...owed };
   return {
     ...e,
     status: 'error',
@@ -1140,17 +1221,17 @@ function runChapterRefresh(): () => void {
   });
 }
 
-/** The map refetches this session already tried, by download and map (`startReadalongRefresh`):
+/** The map refetches this session already tried, by download and map (`startItemRefresh`):
  * one attempt each per launch, so a map that keeps failing its check is not fetched again on
  * every answer for the book. */
 const readalongTried = new Set<string>();
 
 /**
- * Keep downloaded books' read-along maps in step with the server (Bridge Phase 3c): every
- * `/item` answer the server gives for a downloaded book with its EPUB on the device fetches
- * the map again when its `readalong.generated_at` is not the one the download keeps, and
- * drops the kept one when the server has no ready map any more, unless a stale one still fits
- * the download's EPUB (`readalongChange`; only from a server that serves maps, so an older one
+ * Keep downloaded books in step with the server's `/item` answers. Read-along maps (Bridge
+ * Phase 3c): every answer for a downloaded book with its EPUB on the device fetches the map
+ * again when its `readalong.generated_at` is not the one the download keeps, and drops the
+ * kept one when the server has no ready map any more, unless a stale one still fits the
+ * download's EPUB (`readalongChange`; only from a server that serves maps, so an older one
  * never drops anything). Returns the unsubscribe; shared (`sharedStart`) by the root layout
  * and the car's stack (fe#158).
  *
@@ -1159,43 +1240,124 @@ const readalongTried = new Set<string>();
  * the web starts it after the first paint, when a screen's `/item` can have landed already.
  * The store's own seeds name the map the download keeps (`namingReadalong`), so they change
  * nothing but a map the download could not fetch, which is tried again (`readalongTried`).
+ *
+ * What the book's community metadata is found by: an answer naming an id or a work the
+ * download's book lacks gives it that (`adoptMatch`, fe#290).
  */
-export const startReadalongRefresh = sharedStart(runReadalongRefresh);
+export const startItemRefresh = sharedStart(runItemRefresh);
 
-function runReadalongRefresh(): () => void {
-  readalongRefreshOn = true;
-  refreshCachedReadalongs(Object.values(useDownloads.getState().entries));
+function runItemRefresh(): () => void {
+  itemRefreshOn = true;
+  takeCachedItems(Object.values(useDownloads.getState().entries));
   const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
     if (event.type !== 'updated' || event.action.type !== 'success' || event.action.manual) return;
     const ref = bookKeyParts(event.query.queryKey, 'item');
     const book = event.action.data as Book | undefined;
     if (!ref || !book) return;
-    const { cid, libraryId, path } = ref;
-    void refreshReadalong({ connectionId: cid, libraryId, path }, book).catch(() => {});
+    takeItemAnswer({ connectionId: ref.cid, libraryId: ref.libraryId, path: ref.path }, book);
   });
   return () => {
-    readalongRefreshOn = false;
+    itemRefreshOn = false;
     unsubscribe();
   };
 }
 
-/** Whether `startReadalongRefresh` runs (the launch's registry read then takes the cached
+/** Whether `startItemRefresh` runs (the launch's registry read then takes the cached
  * answers too). */
-let readalongRefreshOn = false;
+let itemRefreshOn = false;
 
 /** The `/item` answers the cache holds for these downloaded books, each taken as an answer
- * that just landed (`refreshReadalong`). */
-function refreshCachedReadalongs(entries: Iterable<DownloadEntry>): void {
+ * that just landed (`takeItemAnswer`). */
+function takeCachedItems(entries: Iterable<DownloadEntry>): void {
   for (const entry of entries) {
     if (entry.status !== 'downloaded') continue;
     const cached = queryClient.getQueryData<Book>(
       qk.item(entry.connectionId, entry.libraryId, entry.path),
     );
-    if (cached) void refreshReadalong(bookRefOf(entry), cached).catch(() => {});
+    if (cached) takeItemAnswer(bookRefOf(entry), cached);
   }
 }
 
-/** One answer's work for `startReadalongRefresh`. */
+/** One `/item` answer's work for `startItemRefresh`. */
+function takeItemAnswer(ref: BookRef, book: Book): void {
+  adoptMatch(ref, book);
+  void refreshReadalong(ref, book).catch(() => {});
+}
+
+/**
+ * A download's book takes what an `/item` answer says its community metadata is found by
+ * (`withMatchFields`: an ASIN, an ISBN, generated content, the community work), each when
+ * the book names none or another (fe#290). The download's own book can be a list row, and
+ * one made before its server sent the work's id (server#484, a console match without ids)
+ * names none: on a launch with no network that book is all `canMatch` reads, which would
+ * leave the download out of the fill-in and the weekly refresh, unmatched offline. A work
+ * the book did not name has its copy kept for it (`keepForWork`), and the copy it has is
+ * marked as from before the work (`meta.rematched`) in the same save as the id: the id alone,
+ * saved with the keep cut short (the app closed, a request that failed), would leave that
+ * copy a week, no later answer naming a new work. Never an episode; no request of its own.
+ */
+function adoptMatch(ref: BookRef, book: Book): void {
+  const entry = downloadedEntryOf(ref);
+  if (!entry || book.episode || entry.manifest.book.episode) return;
+  const { manifest } = entry;
+  const taken = withMatchFields(manifest.book, book);
+  if (taken === manifest.book) return;
+  const key = contentKeyOf(ref);
+  const newWork = taken.work_id !== manifest.book.work_id ? taken.work_id : undefined;
+  const meta = newWork && manifest.meta ? { ...manifest.meta, rematched: true as const } : null;
+  patchEntry(key, { manifest: { ...manifest, book: taken, ...(meta && { meta }) } });
+  persistSoon();
+  if (newWork) keepForWork(key, newWork);
+}
+
+/** A download's book with what the `/item` answer the cache holds says it is found by
+ * (`withMatchFields`), for a download that just finished: the answers that landed while
+ * its files did found no downloaded book to give them to (`adoptMatch`). */
+function withCachedMatch(ref: BookRef, book: Book): Book {
+  const cached = queryClient.getQueryData<Book>(qk.item(ref.connectionId, ref.libraryId, ref.path));
+  return cached && !cached.episode && !book.episode ? withMatchFields(book, cached) : book;
+}
+
+/** The keeps `keepForWork` was asked for: one book at a time. */
+const oneWorkKeep = serialQueue();
+
+/**
+ * Keep a download's copy for the work its book now names, past this launch's try: a
+ * download that kept none, one kept as unmatched before its console match, one tied to
+ * another work. A copy that names the work already stays as it is (a book matched by its
+ * ASIN or ISBN all along; read from its file, no request). One book at a time across the
+ * downloads, so many answers at once (the cached ones, as the refresh starts) are never a
+ * burst of requests. The keep reads `/meta` again, not an answer from before the work
+ * (`keepOfflineMetaNow`).
+ */
+function keepForWork(key: string, workId: string): void {
+  void oneWorkKeep(async () => {
+    // A keep under way for the book (its download's own) writes the copy read here.
+    await metaKeeps.get(key);
+    const entry = useDownloads.getState().entries[key];
+    if (entry?.status !== 'downloaded' || entry.manifest.book.work_id !== workId) return;
+    const kept = entry.manifest.meta ? (await readOfflineMeta(entry))?.meta : undefined;
+    if (namesWork(kept, workId)) return;
+    await keepOfflineMeta(key, { force: true });
+  }).catch(() => {});
+}
+
+/** Whether a `/meta` answer is a match to the work `workId`. */
+const namesWork = (meta: BookMeta | undefined, workId: string | undefined): boolean =>
+  !!meta?.matched && meta.work.id === workId;
+
+/** Mark stale the `/meta` answers the cache holds for a book that do not name `workId`,
+ * with no request: one read before the book named the work stays fresh for an hour, and a
+ * keep would save it as it is (an unmatched one, or another work's), not read again. */
+function staleMetaNotNaming(ref: BookRef, workId: string): void {
+  void queryClient.invalidateQueries({
+    queryKey: qk.bookMeta(ref.connectionId, ref.libraryId, ref.path),
+    predicate: (q) => !namesWork(q.state.data as BookMeta | undefined, workId),
+    refetchType: 'none',
+  });
+}
+
+/** One answer's read-along work for `startItemRefresh`. */
 async function refreshReadalong(ref: BookRef, book: Book): Promise<void> {
   const entry = downloadedEntryOf(ref);
   if (!entry || cachedCapability(ref.connectionId, 'readalong') !== true) return;
@@ -1624,11 +1786,8 @@ async function ownerLeft(key: string): Promise<void> {
   if (revived?.serverFetch) resumeEpisodeWaits();
 }
 
-/** What a tab asks the tab running a download to do with it (`askOwnerToStop`), or with every
- * download of a connection it removed (`connectionRemoved`). */
-type StopRequest =
-  | { connectionId: string; libraryId: number; path: string; remove: boolean }
-  | { connectionId: string; connectionRemoved: true };
+/** What a tab asks the tab running a download to do with it (`askOwnerToStop`). */
+type StopRequest = { connectionId: string; libraryId: number; path: string; remove: boolean };
 
 /** The channel a tab asks another to stop its download on. */
 const STOP_CHANNEL = 'audiosilo-download-stop';
@@ -1661,23 +1820,17 @@ function askOwnerToStop(key: string, ask: StopRequest): boolean {
   return true;
 }
 
-/** Another tab asked for a download to be stopped: done when this tab is running it. A
- * connection removed there: each of its downloads this tab runs is removed (that tab drops
- * the rest, and these from the registry once this one let them go). */
+/** Another tab asked for a download to be stopped: done when this tab is running it. */
 function stopAsked(ask: StopRequest): void {
-  if (typeof ask?.connectionId !== 'string') return;
-  const state = useDownloads.getState();
-  const runsHere = (key: string) => inProgress(state.entries[key]) && !state.elsewhere[key];
-  if ('connectionRemoved' in ask) {
-    if (ask.connectionRemoved !== true) return;
-    for (const [key, e] of Object.entries(state.entries)) {
-      if (e.connectionId !== ask.connectionId || !runsHere(key)) continue;
-      void state.remove(e.connectionId, e.libraryId, e.path).catch(() => {});
-    }
+  if (
+    typeof ask?.connectionId !== 'string' ||
+    typeof ask.path !== 'string' ||
+    typeof ask.libraryId !== 'number'
+  )
     return;
-  }
-  if (typeof ask.path !== 'string' || typeof ask.libraryId !== 'number') return;
-  if (!runsHere(downloadKey(ask.connectionId, ask.libraryId, ask.path))) return;
+  const state = useDownloads.getState();
+  const key = downloadKey(ask.connectionId, ask.libraryId, ask.path);
+  if (!inProgress(state.entries[key]) || state.elsewhere[key]) return;
   if (ask.remove) void state.remove(ask.connectionId, ask.libraryId, ask.path).catch(() => {});
   else state.cancel(ask.connectionId, ask.libraryId, ask.path);
 }
@@ -1868,6 +2021,10 @@ async function keepOfflineMetaNow(key: string, { force = false, job }: KeepOptio
   const attempt = `${key}@${entry.manifest.savedAt}`;
   if (metaTried.has(attempt) && !force) return;
   metaTried.add(attempt);
+  // Never a cached answer from before the book named its work (a console match made since,
+  // a book removed and downloaded again within the hour): that one is read again.
+  const workId = entry.manifest.book.work_id;
+  if (workId) staleMetaNotNaming(entry, workId);
   const payload = await captureOfflineMeta(entry);
   if (!payload || !stillDownloaded(key, entry)) return;
   if (!(await writeOfflineMeta(entry, payload))) return;
@@ -1906,7 +2063,8 @@ const RESTORE_READS_AT_ONCE = 3;
  * `restoreServerSnapshots`; a file from before that answer had its own key carries it
  * over, unless one read later is kept), then fill in, one book at a time, the downloads
  * that kept none (made before this existed, or whose file is gone or unreadable), then
- * refresh the copies older than a week. That asks only a server with `metadata`, each
+ * refresh the copies older than a week, and those from before the work their book names
+ * whose keep did not land (`meta.rematched`). That asks only a server with `metadata`, each
  * server's flags once; a failure keeps what the book had. */
 async function restoreOfflineMeta(keys: string[]): Promise<void> {
   const downloaded = keys
@@ -1931,7 +2089,16 @@ async function restoreOfflineMeta(keys: string[]): Promise<void> {
     if (payload.server && !carried.has(entry.connectionId)) {
       carried.set(entry.connectionId, payload.server);
     }
-    if (Date.now() - payload.savedAt > KEPT_META_REFRESH_MS) old.push(key);
+    // A copy from before the work its book names now (`adoptMatch`, as late as this
+    // launch's own cached answers) is seeded stale, so a keep under way for that work reads
+    // `/meta`, not this copy; and one whose keep never landed is read again below.
+    const now = useDownloads.getState().entries[key]?.manifest;
+    const workId = now?.book.work_id;
+    const before = !!workId && !namesWork(payload.meta, workId);
+    if (before) staleMetaNotNaming(entry, workId);
+    if ((before && now?.meta?.rematched) || Date.now() - payload.savedAt > KEPT_META_REFRESH_MS) {
+      old.push(key);
+    }
   }
   // Neither replaces an answer read later (the launch's seed, the server's own).
   for (const [cid, snapshot] of carried) {
@@ -1984,11 +2151,22 @@ async function relocateEntry(e: DownloadEntry): Promise<DownloadEntry> {
   if (!resolve) return e;
   const { connectionId, libraryId, path } = e;
   const at = (name: string) => resolve(connectionId, libraryId, path, name);
+  const names = e.manifest.files.map((f, i) => {
+    const index = savedIndex(f, i);
+    return { index, name: storedName(index, f.localUri) ?? fileName(index, f.relPath) };
+  });
+  // A copy under a name the entry lists is never dropped (`playableName`).
+  const listed = new Set(names.map((n) => n.name));
+  const removeFile = engine.removeFile;
+  const drop =
+    removeFile &&
+    (async (name: string) => {
+      if (!listed.has(name)) await removeFile(connectionId, libraryId, path, name);
+    });
   const files = await Promise.all(
     e.manifest.files.map(async (f, i) => {
-      const index = savedIndex(f, i);
-      const name = storedName(index, f.localUri) ?? fileName(index, f.relPath);
-      return { ...f, localUri: at(await playableName(index, name, at)) };
+      const { index, name } = names[i];
+      return { ...f, localUri: at(await playableName(index, name, at, drop)) };
     }),
   );
   const coverUri = e.manifest.coverUri ? at(COVER_FILE) : e.manifest.coverUri;
@@ -2001,19 +2179,27 @@ async function relocateEntry(e: DownloadEntry): Promise<DownloadEntry> {
  * bytes from a server that remuxes, or raw Matroska iOS can't play under any name) is
  * renamed on disk to the `<i>.mp3` `fileName` gives it today, so it plays after the
  * update. One a launch already renamed before the registry was saved is found under the
- * new name. Anything that fails keeps the old name: the file is never lost. Elsewhere
- * (and for every other name) the name is kept as it is.
+ * new name. With both names on disk (fe#153), the file the entry lists is the one it
+ * vouches for (finished files are listed as they land), and under its old name it never
+ * plays here: the other copy goes so the rename lands (`drop`, which keeps a name the entry
+ * lists too). Anything that fails keeps the old name: the file is never lost.
+ * Elsewhere (and for every other name) the name is kept as it is. The renamed entry is
+ * saved, so each file is renamed once.
  */
 async function playableName(
   index: number,
   name: string,
   at: (name: string) => string,
+  drop: ((name: string) => Promise<void>) | undefined,
 ): Promise<string> {
   const want = fileName(index, name);
   if (want === name || !engine.renameFile) return name;
   const from = at(name);
   try {
-    if (await engine.fileExists(from)) await engine.renameFile(from, want);
+    if (await engine.fileExists(from)) {
+      if (drop && (await engine.fileExists(at(want)))) await drop(want);
+      await engine.renameFile(from, want);
+    }
   } catch {
     // the probe below finds the file under whichever name it has now
   }
@@ -2037,9 +2223,27 @@ const EBOOK_FILE = 'book.epub';
  * plays by Content-Type, so they keep `.mka` and raw Matroska is never mislabelled.
  */
 function fileName(index: number, relPath: string): string {
-  const dot = relPath.lastIndexOf('.');
-  const ext = dot > relPath.lastIndexOf('/') ? relPath.slice(dot) : '';
+  const ext = extensionOf(relPath);
   return `${index}${Platform.OS === 'ios' && ext.toLowerCase() === '.mka' ? '.mp3' : ext}`;
+}
+
+/** A path's extension with its dot (`.mka`), or '' when its last segment has none. */
+function extensionOf(relPath: string): string {
+  const dot = relPath.lastIndexOf('.');
+  return dot > relPath.lastIndexOf('/') ? relPath.slice(dot) : '';
+}
+
+/** The name an older app saved a file under (`<index>` plus its source's own extension)
+ * when `fileName` gives it another now (iOS: a `.mka` saved as `.mp3`), else undefined. */
+function olderName(name: string, relPath: string): string | undefined {
+  const index = storedIndex(name);
+  const older = index === undefined ? undefined : `${index}${extensionOf(relPath)}`;
+  return older === name ? undefined : older;
+}
+
+/** The last segment of a stored uri: the file's name, as `storedName` reads it. */
+function nameOf(localUri: string): string {
+  return localUri.slice(localUri.lastIndexOf('/') + 1);
 }
 
 /**
@@ -2050,15 +2254,13 @@ function fileName(index: number, relPath: string): string {
  * `file://` uri carries, which is not the name on disk) falls back to `fileName`.
  */
 function storedName(index: number, localUri: string): string | undefined {
-  return storedIndex(localUri) === index
-    ? localUri.slice(localUri.lastIndexOf('/') + 1)
-    : undefined;
+  return storedIndex(localUri) === index ? nameOf(localUri) : undefined;
 }
 
 /** The index a saved file's stored name says, when it is one `fileName` could have given
  * (`<index>` plus an optional extension, as `storedName` reads it), else undefined. */
 function storedIndex(localUri: string): number | undefined {
-  const m = /^(\d+)(\.[^./:?#%]+)?$/.exec(localUri.slice(localUri.lastIndexOf('/') + 1));
+  const m = /^(\d+)(\.[^./:?#%]+)?$/.exec(nameOf(localUri));
   return m ? Number(m[1]) : undefined;
 }
 
@@ -2076,9 +2278,10 @@ function savedIndex(f: DownloadedFile, k: number): number {
  * by, so a server list that gained, lost or reordered a file fetches only the files that are
  * new. Each file the retry still has to fetch gets a name no kept file holds: its index when
  * that is free, else the next free number past the list (`storedIndex` reads either). `kept`
- * is the earlier file for a path, `nameFor` the name to fetch a path into, and `notReached`
+ * is the earlier file for a path, `nameFor` the name to fetch a path into, `notReached`
  * the kept files of the paths not handled yet (listed while the retry runs, and kept by a
- * failure).
+ * failure), and `unlisted` the earlier files of paths the book no longer lists, which the
+ * retry deletes (fe#354): no manifest names them again, so nothing else would.
  */
 function retryPlan(
   earlier: readonly DownloadedFile[],
@@ -2087,6 +2290,7 @@ function retryPlan(
   kept: (path: string) => DownloadedFile | undefined;
   nameFor: (index: number, path: string) => string;
   notReached: (handled: ReadonlySet<string>) => DownloadedFile[];
+  unlisted: DownloadedFile[];
 } {
   const listed = new Set(paths);
   const byPath = new Map<string, DownloadedFile>();
@@ -2098,6 +2302,7 @@ function retryPlan(
     held.set(savedIndex(f, k), f.relPath);
   });
   let spare = Math.max(paths.length, ...[...held.keys()].map((i) => i + 1));
+  const keptNames = new Set([...byPath.values()].map((f) => nameOf(f.localUri)));
   return {
     kept: (path) => byPath.get(path),
     nameFor: (index, path) => {
@@ -2110,6 +2315,8 @@ function retryPlan(
       return name;
     },
     notReached: (handled) => [...byPath.values()].filter((f) => !handled.has(f.relPath)),
+    // Never a name a kept file is under.
+    unlisted: earlier.filter((f) => !listed.has(f.relPath) && !keptNames.has(nameOf(f.localUri))),
   };
 }
 
@@ -2130,32 +2337,22 @@ async function runQueue() {
 }
 
 /**
- * Keep the server's place for a book whose download starts in the progress mirror, so the
- * book opens there offline (and its first offline save starts there, instead of at 0 over
- * the server's place: v2.5.1 PLAYER-01). The server's answer, else the one the app has
- * cached (the book page read it); a server with no record leaves the mirror as it is.
- * Keep-newest (`writeMirror`), so a newer save of this device's own stays. Best effort.
+ * A starting download's server place when its server's progress can't be read
+ * (`runOne`): the answer the app has cached (the book page read it), its server's own row
+ * (`serverRowOf`), into the progress mirror (keep-newest, so a newer save of this device's
+ * own stays). Nothing cached leaves the mirror as it is. Best effort.
  */
-async function keepServerPlace(
-  api: ApiClient,
+async function keepCachedServerPlace(
   connectionId: string,
   libraryId: number,
   path: string,
-  signal: AbortSignal,
 ): Promise<void> {
-  let progress: Progress | null | undefined;
-  try {
-    progress = await api.getProgress(libraryId, path, signal);
-  } catch {
-    if (signal.aborted) return;
-    progress = queryClient.getQueryData<Progress | null>(
-      qk.progress(connectionId, libraryId, path),
-    );
-  }
-  // Nothing kept on a failed write: a later read of the book's progress
-  // (`fetchBookProgress`) keeps it.
-  if (progress)
-    await writeMirror(progressToSave(connectionId, libraryId, path, progress)).catch(() => {});
+  const cached = queryClient.getQueryData<PlacedProgress | null>(
+    qk.progress(connectionId, libraryId, path),
+  );
+  if (!cached) return;
+  const row = serverRowOf(cached);
+  await writeMirror(progressToSave(connectionId, libraryId, path, row)).catch(() => {});
 }
 
 async function runOne(key: string) {
@@ -2187,8 +2384,15 @@ async function runOne(key: string) {
   const dropFiles = () => engine.removeBook(connectionId, libraryId, path).catch(() => {});
   patch({ status: 'downloading', progress: 0, bytes: 0 });
   void persist();
-  // Beside the transfer: the place the download opens at offline.
-  void keepServerPlace(api, connectionId, libraryId, path, ctrl.signal);
+  // Beside the transfer, the place the download opens at offline (v2.5.1 PLAYER-01): the
+  // book has a downloads entry now, so the server's answer goes into the progress mirror, and
+  // the book's first offline save starts there instead of at 0 over the server's place. A
+  // server with no record leaves the mirror as it is. A read that fails (the progress route
+  // erring or timing out while the files still download) keeps the answer the app has
+  // cached instead (`keepCachedServerPlace`).
+  void fetchServerProgress(api, connectionId, libraryId, path, ctrl.signal).catch(() =>
+    ctrl.signal.aborted ? undefined : keepCachedServerPlace(connectionId, libraryId, path),
+  );
 
   // The files that finished, so a failure can keep them, and how many there are.
   const files: DownloadedFile[] = [];
@@ -2205,6 +2409,11 @@ async function runOne(key: string) {
       earlier,
       specs.map((s) => s.path),
     );
+    for (const gone of plan.unlisted) {
+      await engine
+        .removeFile?.(connectionId, libraryId, path, nameOf(gone.localUri))
+        .catch(() => {});
+    }
     // The ebook (Bridge Phase 3b-2) is one more step after the audio, and its size counts in
     // the total: 100% is the whole download, and the bytes kept include it. So is the
     // read-along map the book will likely take (its size counts once it is in, fe#193).
@@ -2212,9 +2421,18 @@ async function runOne(key: string) {
     const serves = cachedCapability(connectionId, 'readalong');
     const mapLikely = !!ebook && wantsReadalong(serves, entry.manifest.book, EBOOK_FILE);
     const steps = specs.length + (ebook ? 1 : 0) + (mapLikely ? 1 : 0);
-    const knownTotal = specs.every((s) => s.size > 0)
+    // The sizes the book lists, each file's replaced by what it came to once it is here (an
+    // MP3-in-Matroska file's remuxed stream is smaller than the file it lists, fe#153); 0
+    // while one is unknown.
+    let knownTotal = specs.every((s) => s.size > 0)
       ? specs.reduce((sum, s) => sum + s.size, 0) + (ebook?.size ?? 0)
       : 0;
+    let priorBytes = 0;
+    /** A file here: `got` bytes of the `listed` the book gave it, in both running counts. */
+    const land = (listed: number, got: number) => {
+      priorBytes += got;
+      if (knownTotal > 0) knownTotal += got - listed;
+    };
 
     // The book's extras beside its audio: optional (a failure never fails the audio
     // download, the book carries on without it), but a cancel during one cancels the book.
@@ -2245,7 +2463,6 @@ async function runOne(key: string) {
     const coverUrl = api.coverUrl(libraryId, path);
     const coverUri = (await extra(COVER_FILE, coverUrl, api.proxyHeadersFor(coverUrl))) ?? null;
 
-    let priorBytes = 0;
     let lastTick = 0;
     /** A progress tick, at most every PROGRESS_EVERY_MS: `step` steps done (fractional). */
     const tick = (step: number, bytes: number) => {
@@ -2260,17 +2477,20 @@ async function runOne(key: string) {
       const done = plan.kept(s.path);
       if (done && (await engine.fileExists(done.localUri))) {
         files.push(done);
-        priorBytes += done.bytes ?? s.size;
+        // An older app listed a file whose engine reported nothing as 0 bytes: the size the
+        // book lists stands in, or the finished total (now these bytes) comes out short.
+        land(s.size, done.bytes || s.size);
         patch({ bytes: priorBytes, totalBytes: knownTotal, progress: (i + 1) / steps });
         continue;
       }
       let curBytes = 0;
       const fileUrl = api.streamUrl(libraryId, s.path, true);
+      const name = plan.nameFor(i, s.path);
       const localUri = await engine.downloadFile(
         connectionId,
         libraryId,
         path,
-        plan.nameFor(i, s.path),
+        name,
         fileUrl,
         (bytesWritten, totalBytes) => {
           curBytes = bytesWritten;
@@ -2279,8 +2499,16 @@ async function runOne(key: string) {
         ctrl.signal,
         api.proxyHeadersFor(fileUrl),
       );
-      priorBytes += curBytes;
-      files.push({ relPath: s.path, localUri, bytes: curBytes });
+      // What the server sent, which an MP3-in-Matroska file's remuxed stream makes smaller
+      // than the size the book lists (fe#153); that size only for an engine that said none.
+      const got = curBytes > 0 ? curBytes : s.size;
+      land(s.size, got);
+      files.push({ relPath: s.path, localUri, bytes: got });
+      // A partial copy an older app left under the name this file had then (an iOS 2.4.x
+      // download cut short in a `<i>.mka`, fe#153) goes, unless a kept file is under it.
+      const older = olderName(name, s.path);
+      if (older && !earlier.some((f) => nameOf(f.localUri) === older))
+        await engine.removeFile?.(connectionId, libraryId, path, older);
       // List each finished file as it lands, so a download the app is closed in the
       // middle of keeps them across the restart (`reviveEntry`). Kept files of the paths
       // not reached yet stay listed (`retryPlan` never fetches over them).
@@ -2339,14 +2567,12 @@ async function runOne(key: string) {
       );
     }
     const mapBytes = readalong?.bytes ?? 0;
+    // Once it is all here, its total is what it holds: the bytes each file came to (not the
+    // sizes the book lists, fe#153), without an ebook whose fetch failed, with the map.
     const bytes = priorBytes + ebookBytes + mapBytes;
-    // A book that carries on without its ebook (its fetch failed) holds only its audio; the
-    // map's size is known only now.
-    const totalBytes =
-      knownTotal > 0
-        ? (ebook && !ebookUri ? knownTotal - ebook.size : knownTotal) + mapBytes
-        : knownTotal;
 
+    // With what an `/item` answer that landed while the files did says the book is found by.
+    const book = withCachedMatch(entry, entry.manifest.book);
     // With the server's chapters answer when one landed while the files did.
     const manifest = withCachedChapters(entry, {
       ...entry.manifest,
@@ -2356,7 +2582,7 @@ async function runOne(key: string) {
       readalongGeneratedAt: readalong?.generatedAt,
       readalongBytes: readalong?.bytes,
       ebookSha256: readalong?.ebookSha256,
-      book: namingReadalong(entry.manifest.book, readalong?.generatedAt),
+      book: namingReadalong(book, readalong?.generatedAt),
       savedAt: new Date().toISOString(),
     });
 
@@ -2373,6 +2599,7 @@ async function runOne(key: string) {
         failure: { kind: 'unservable' },
         progress: 1,
         bytes,
+        totalBytes: bytes,
         manifest,
       });
       void persist();
@@ -2380,7 +2607,7 @@ async function runOne(key: string) {
     }
     if (!live()) return void (await dropFiles());
 
-    patchEntry(key, { status: 'downloaded', progress: 1, bytes, totalBytes, manifest });
+    patchEntry(key, { status: 'downloaded', progress: 1, bytes, totalBytes: bytes, manifest });
     void persist();
     seedQueryCache(connectionId, libraryId, path, manifest);
     // Keep its community metadata for offline use, after the download and apart from it:
@@ -2401,6 +2628,13 @@ async function runOne(key: string) {
       // the paths this one never reached (a download with a file gone, fe#158: a retry that
       // fails on the gone file must not unlist the rest).
       const held = [...files, ...(plan ? plan.notReached(handled) : earlier)];
+      // Nothing finished: what the folder holds is partial, emptied now rather than by a
+      // launch (the web's leaves a row saved with no file alone, fe#197). Before the row
+      // shows the failure, so a Retry starts after it.
+      if (held.length === 0) {
+        await dropFiles();
+        if (!live()) return;
+      }
       const kept = fileCount > 0 ? Math.min(1, held.length / fileCount) : 0;
       const failure: DownloadFailure = { ...classifyDownloadError(e), kept };
       const cur = useDownloads.getState().entries[key];
@@ -2427,6 +2661,10 @@ const removals = new Map<string, string>();
  * there is stamped after the removal). One saved there on its way since the removal is a
  * download started again (signed in again, a retry): no longer this purge's. */
 const purging = new Map<string, string>();
+
+/** Whether `connectionId` was removed here (`removals`) and is not signed in again since. */
+const removedConnection = (connectionId: string) =>
+  removals.has(connectionId) && !resolveClient(connectionId);
 
 /** Whether another tab's save of `e` (the stored entry of `key`) is a removed connection's,
  * not shown here. */
@@ -2455,8 +2693,8 @@ onConnectionRemoved(async (id) => {
   removals.set(id, removedAt);
   // Web: the connection's downloads another tab is running (it holds their lock,
   // `tab-owner.ts`) are that tab's to stop: their folders are being written there. That tab
-  // is asked to remove them, and each goes from the registry here once it let it go
-  // (`purgeWhenLeft`).
+  // runs this purge too (the session tells every tab of the removal), and each goes from the
+  // registry here once it let it go (`purgeWhenLeft`), should that tab not get to it.
   const away = new Set([...(await downloadsRunningElsewhere())].filter((key) => isKeyOf(key, id)));
   const state = useDownloads.getState();
   const doomed = Object.entries(state.entries).filter(([, e]) => e.connectionId === id);
@@ -2476,9 +2714,6 @@ onConnectionRemoved(async (id) => {
       ),
     });
   }
-  // Asked even when no lock says so (plain http, no Web Locks: the tabs cannot tell): a tab
-  // running one removes it, rather than writing its entry back over the purge below.
-  stopChannel()?.post({ connectionId: id, connectionRemoved: true });
   for (const key of away) {
     purging.set(key, removedAt);
     void purgeWhenLeft(key, removedAt).catch(() => {});
@@ -2491,11 +2726,12 @@ onConnectionRemoved(async (id) => {
 
 /**
  * A removed connection's download another tab was running (`key`): once that tab let it go
- * (it removed it, as asked; it ended first; or it closed), what the registry still holds of
- * it goes, and its files with it (`persist`'s drop of an entry this tab does not hold). By
- * key, not by `savedAt`: a download that ended there was saved again as it ended, after the
- * removal (`purging`, which keeps that save from showing here meanwhile). Unless the book's
- * download was started again since, here or there (signed in again, a retry).
+ * (it removed it, running this purge itself; it ended first; or it closed), what the
+ * registry still holds of it goes, and its files with it (`persist`'s drop of an entry this
+ * tab does not hold). By key, not by `savedAt`: a download that ended there was saved again
+ * as it ended, after the removal (`purging`, which keeps that save from showing here
+ * meanwhile). Unless the book's download was started again since, here or there (signed in
+ * again, a retry).
  */
 async function purgeWhenLeft(key: string, removedAt: string): Promise<void> {
   await whenDownloadLeft(key);
@@ -2531,6 +2767,15 @@ export function useDownloadEntry(
   path: string,
 ): DownloadEntry | undefined {
   return useDownloads((s) => s.entries[downloadKey(connectionId, libraryId, path)]);
+}
+
+/** The bytes a book's download holds on the device (`entryBytes`; 0 with no entry): the one
+ * figure the Downloaded menu and the remove confirmation give (fe#197). */
+export function useDownloadBytes(connectionId: string, libraryId: number, path: string): number {
+  return useDownloads((s) => {
+    const e = s.entries[downloadKey(connectionId, libraryId, path)];
+    return e ? entryBytes(e) : 0;
+  });
 }
 
 /** A book's entry in `entries` when it is fully downloaded, else undefined: the one

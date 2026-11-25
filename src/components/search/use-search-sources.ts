@@ -1,16 +1,17 @@
-import { skipToken, useQueries } from '@tanstack/react-query';
+import { useQueries } from '@tanstack/react-query';
 import { useMemo } from 'react';
 
 import {
   anyCapability,
   bookMetaQuery,
   chaptersQuery,
-  qk,
   useAllProgressAll,
   useCapabilitiesAllRead,
   useLibrariesAll,
 } from '@/api/hooks';
+import { authorsQuery, narratorsQuery, seriesListQuery } from '@/api/startup-reads';
 import { useApiRegistry } from '@/api/provider';
+import type { RefusedServer } from '@/api/server-read-error';
 import type { BookMeta, PeopleList, SeriesCount } from '@/api/types';
 import { communityCredit, LIVE_POSITION_BUCKET_S } from '@/components/library/meta-gating';
 import { useLivePosition } from '@/components/player/use-listening-position';
@@ -37,6 +38,7 @@ const BROWSE_STALE_MS = 5 * 60_000;
 type BrowseKind = 'authors' | 'narrators' | 'series';
 
 export type PeopleSources = {
+  refusals: RefusedServer[];
   authors: SourcedList<PeopleList['people'][number]>[];
   narrators: SourcedList<PeopleList['people'][number]>[];
   series: SourcedList<SeriesCount>[];
@@ -54,7 +56,13 @@ export type PeopleSources = {
  */
 export function usePeopleSources(enabled: boolean): PeopleSources {
   const { clients } = useApiRegistry();
-  const { caps, failed: capabilityFailures, retry: retryCapabilities } = useCapabilitiesAllRead();
+  const {
+    caps,
+    failed: capabilityFailures,
+    retryable: unreadCapabilities,
+    refusals,
+    retry: retryCapabilities,
+  } = useCapabilitiesAllRead();
   const {
     libraries,
     isLoading: librariesLoading,
@@ -81,25 +89,14 @@ export function usePeopleSources(enabled: boolean): PeopleSources {
       // Counted in every series a book is in where the server can (as useSeriesList).
       const memberships = caps[source.connectionId]?.series_memberships === true;
       const { connectionId: cid, libraryId: lib } = source;
-      return {
-        queryKey:
-          kind === 'authors'
-            ? qk.authors(cid, lib)
-            : kind === 'narrators'
-              ? qk.narrators(cid, lib)
-              : qk.seriesList(cid, lib, memberships),
-        queryFn:
-          on && client
-            ? ({ signal }: { signal: AbortSignal }) =>
-                kind === 'authors'
-                  ? client.authors(lib, signal)
-                  : kind === 'narrators'
-                    ? client.narrators(lib, signal)
-                    : client.seriesList(lib, { memberships }, signal)
-            : skipToken,
-        enabled,
-        staleTime: BROWSE_STALE_MS,
-      };
+      const api = on ? client : null;
+      const spec =
+        kind === 'authors'
+          ? authorsQuery(cid, api, lib)
+          : kind === 'narrators'
+            ? narratorsQuery(cid, api, lib)
+            : seriesListQuery(cid, api, lib, memberships);
+      return { ...spec, enabled, staleTime: BROWSE_STALE_MS };
     }),
     combine: (results): PeopleSources => {
       const authors: PeopleSources['authors'] = [];
@@ -120,9 +117,10 @@ export function usePeopleSources(enabled: boolean): PeopleSources {
         authors,
         narrators,
         series,
+        refusals,
         supported: anyCapability(caps, 'browse_people', capabilityFailures),
         isLoading: (enabled && librariesLoading) || results.some((r) => r.isLoading),
-        isError: !!librariesError || failed.length > 0 || capabilityFailures.length > 0,
+        isError: !!librariesError || failed.length > 0 || unreadCapabilities.length > 0,
         retry: () => {
           retryCapabilities();
           retryLibraries();
@@ -156,7 +154,12 @@ export function useCharacterSources(
   { refetchProgress = true }: { refetchProgress?: boolean } = {},
 ): CharacterSources {
   const { clients } = useApiRegistry();
-  const { caps, failed: capabilityFailures, retry: retryCapabilities } = useCapabilitiesAllRead();
+  const {
+    caps,
+    failed: capabilityFailures,
+    retryable: unreadCapabilities,
+    retry: retryCapabilities,
+  } = useCapabilitiesAllRead();
   const {
     progress,
     isLoading: progressLoading,
@@ -233,7 +236,7 @@ export function useCharacterSources(
     books,
     supported: anyCapability(caps, 'metadata', capabilityFailures),
     isLoading: pending,
-    isError: !!progressError || failed.length > 0 || capabilityFailures.length > 0,
+    isError: !!progressError || failed.length > 0 || unreadCapabilities.length > 0,
     retry: () => {
       retryCapabilities();
       retryProgress();

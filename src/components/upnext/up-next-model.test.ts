@@ -1,4 +1,5 @@
 import type { Book, NextBook, QueueEntry } from '@/api/types';
+import { setConnectionAliases } from '@/lib/connection-id';
 
 import {
   canDrop,
@@ -123,6 +124,16 @@ describe('drag payload', () => {
     expect(canDrop(book, 'a')).toBe('ok');
     expect(canDrop(book, 'b')).toBe('other-server');
   });
+
+  // The loaded book's card can name the id another tab's identity migration moved from.
+  it('takes a book under the id its server was renamed from', () => {
+    setConnectionAliases({ a: 'a.7' });
+    try {
+      expect(canDrop(book, 'a.7')).toBe('ok');
+    } finally {
+      setConnectionAliases({});
+    }
+  });
 });
 
 describe('progress', () => {
@@ -161,7 +172,11 @@ describe('pickSuggestions', () => {
     });
     expect(out).toEqual([
       { kind: 'next', ref: { library_id: 1, path: 'Series/2' }, series: 'Saga' },
-      { kind: 'progress', ref: { library_id: 1, path: 'Other' }, percent: 30 },
+      {
+        kind: 'progress',
+        ref: { library_id: 1, path: 'Other' },
+        place: { position: 30, duration: 100 },
+      },
     ]);
   });
 
@@ -178,7 +193,27 @@ describe('pickSuggestions', () => {
         prog('Other', 30, 100),
       ],
     });
-    expect(out).toEqual([{ kind: 'progress', ref: { library_id: 1, path: 'Other' }, percent: 30 }]);
+    expect(out).toEqual([
+      {
+        kind: 'progress',
+        ref: { library_id: 1, path: 'Other' },
+        place: { position: 30, duration: 100 },
+      },
+    ]);
+  });
+
+  it("hands a book in progress its row's cover_version", () => {
+    const out = pickSuggestions({
+      next: undefined,
+      current: undefined,
+      queued: [],
+      inProgress: [{ ...prog('Other', 30, 100), cover_version: 'cv2' }, prog('Older', 10, 100)],
+    });
+    // A row from an older server (no cover_version) has none to hand.
+    expect(out.map((s) => (s.kind === 'progress' ? s.coverVersion : null))).toEqual([
+      'cv2',
+      undefined,
+    ]);
   });
 
   // A book nested in the loaded (or shown) book's folder is a book of its own when the

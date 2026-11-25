@@ -1,9 +1,10 @@
 import { useTranslation } from 'react-i18next';
 import { Platform, Pressable, View } from 'react-native';
 
-import { useKnownBook } from '@/api/hooks';
+import { useChapters, useKnownBook } from '@/api/hooks';
 import type { QueueEntry } from '@/api/types';
 import { OfflineState } from '@/components/layout/offline-state';
+import { serverRefusalState } from '@/components/layout/server-refusal-state';
 import { SignInAgainState, useSignedOutConnection } from '@/components/layout/sign-in-again';
 import { BookCover } from '@/components/library/book-cover';
 import { GhostCover } from '@/components/library/ghost-cover';
@@ -15,10 +16,13 @@ import { Icon } from '@/components/ui/icon';
 import { Switch } from '@/components/ui/switch';
 import { FOCUS_RING_CLASS, Text } from '@/components/ui/text';
 import { chapterLabel, sameTitle } from '@/lib/chapter-label';
+import { sameConnection } from '@/lib/connection-id';
 import { formatDuration } from '@/lib/format';
 import { useLayout } from '@/lib/layout';
 import { useOpen } from '@/lib/open';
 import { bookTitle } from '@/lib/paths';
+import { percentHeard } from '@/lib/progress-view';
+import { savedTimeline } from '@/playback/progress-sync';
 import { cn } from '@/lib/utils';
 import {
   type NowPlaying,
@@ -78,7 +82,7 @@ export function UpNextPanel({
   const { actions } = data;
   const playNow = usePlayNow(cid);
   const { entries } = data;
-  const loaded = nowPlaying?.connectionId === cid ? nowPlaying : null;
+  const loaded = nowPlaying && sameConnection(nowPlaying.connectionId, cid) ? nowPlaying : null;
   // Its sign-in ended: the sign-in state in place of the load error and its Retry (#124).
   const signedOut = useSignedOutConnection(cid);
 
@@ -102,9 +106,9 @@ export function UpNextPanel({
         ) : null}
       </View>
 
-      {data.unread === 'offline' ? (
-        // Before the error: no Retry can work without a network, and the list is asked
-        // again by itself once it is back.
+      {signedOut && (data.unread || data.keptOffline || data.error) ? (
+        <SignInAgainState connection={signedOut} compact className="mx-1.5 mb-2" />
+      ) : data.unread === 'offline' ? (
         <OfflineState className="mb-2" hint={t('common.offlineList')} />
       ) : data.keptOffline ? (
         // Offline, the list kept from before: no Retry can work without a network.
@@ -114,9 +118,7 @@ export function UpNextPanel({
           </Text>
         </View>
       ) : data.error ? (
-        signedOut ? (
-          <SignInAgainState connection={signedOut} compact className="mx-1.5 mb-2" />
-        ) : (
+        (serverRefusalState(data.error, cid) ?? (
           <View className="mx-1.5 mb-2 flex-row items-center gap-2 rounded-xl bg-muted px-3 py-2.5">
             <Text variant="caption" className="flex-1">
               {entries ? t('upnext.refreshFailed') : t('upnext.loadFailed')}
@@ -128,7 +130,7 @@ export function UpNextPanel({
               onPress={() => void data.refetch()}
             />
           </View>
-        )
+        ))
       ) : null}
 
       {entries === undefined ? (
@@ -315,15 +317,8 @@ function SuggestionRow({
   return (
     <SuggestedBook
       cid={cid}
-      libraryId={s.ref.library_id}
-      path={s.ref.path}
-      reason={
-        s.kind === 'next'
-          ? s.series
-            ? t('upnext.nextInSeries', { series: s.series })
-            : t(episode ? 'upnext.nextEpisode' : 'upnext.nextAfter')
-          : t('upnext.continueAt', { percent: s.percent })
-      }
+      suggestion={s}
+      episode={episode}
       onOpen={() => {
         onNavigate?.();
         openBook(cid, s.ref.library_id, s.ref.path);
@@ -335,22 +330,32 @@ function SuggestionRow({
 
 function SuggestedBook({
   cid,
-  libraryId,
-  path,
-  reason,
+  suggestion: s,
+  episode,
   onOpen,
   onQueue,
 }: {
   cid: string;
-  libraryId: number;
-  path: string;
-  reason: string;
+  suggestion: Exclude<Suggestion, { kind: 'ghost' }>;
+  episode: boolean;
   onOpen: () => void;
   onQueue: () => void;
 }) {
   const { t } = useTranslation();
   // Offline, a cached list's copy of the book (its `/item` can't answer).
+  const { library_id: libraryId, path } = s.ref;
   const book = useKnownBook(libraryId, path, cid);
+  const chapters = useChapters(libraryId, path, cid, { enabled: false }).data;
+  const coverVersion = s.kind === 'progress' ? s.coverVersion : undefined;
+  let reason: string;
+  if (s.kind === 'progress') {
+    const { position, total } = savedTimeline(s.place, chapters, book?.duration);
+    reason = t('upnext.continueAt', { percent: percentHeard(position, total, false) });
+  } else {
+    reason = s.series
+      ? t('upnext.nextInSeries', { series: s.series })
+      : t(episode ? 'upnext.nextEpisode' : 'upnext.nextAfter');
+  }
   const title = bookTitle(book?.title, path);
   const lines = linesFor(1, useLargeText());
   return (
@@ -370,7 +375,7 @@ function SuggestedBook({
           connectionId={cid}
           libraryId={libraryId}
           path={path}
-          coverVersion={book?.cover_version}
+          coverVersion={coverVersion ?? book?.cover_version}
           width={44}
           title={title}
           author={book?.author}

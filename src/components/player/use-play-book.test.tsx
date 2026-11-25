@@ -50,17 +50,20 @@ const mockPlayBook = jest.fn();
 const mockToggle = jest.fn();
 const mockSeekBook = jest.fn();
 const mockGoToTrack = jest.fn();
+const mockPlayOnThroughStall = jest.fn();
 jest.mock('@/playback/store', () => {
   const { create } = jest.requireActual('zustand');
   return {
+    playOnThroughStall: () => mockPlayOnThroughStall(),
     selectBookKey: (s: { key: string | null }) => s.key,
     selectIsTransportLive: (s: { live: boolean }) => s.live,
     usePlayer: create(() => ({
       key: null,
+      nowPlaying: null,
       live: false,
       playBook: (...a: unknown[]) => mockPlayBook(...a),
-      toggle: () => mockToggle(),
-      seekBook: (p: number) => mockSeekBook(p),
+      toggle: (...args: unknown[]) => mockToggle(...args),
+      seekBook: (...args: unknown[]) => mockSeekBook(...args),
       goToTrack: (i: number) => mockGoToTrack(i),
     })),
   };
@@ -68,14 +71,19 @@ jest.mock('@/playback/store', () => {
 
 /* eslint-disable import/first */
 import { queryClient } from '@/api/provider';
+import { setConnectionAliases } from '@/lib/connection-id';
 import { usePlayer } from '@/playback/store';
 
 import { type PlayOptions, usePlayBook } from './use-play-book';
 /* eslint-enable import/first */
 
 const target = { connectionId: 'c', libraryId: 1, path: 'Book' };
-const setPlayer = (s: { key: string | null; live: boolean }) =>
-  (usePlayer as unknown as { setState: (p: object) => void }).setState(s);
+// The loaded book by its content key, and as `selectIsLoaded` reads it (`nowPlaying`).
+const setPlayer = (s: { key: string | null; live: boolean }) => {
+  const [connectionId, libraryId, path] = s.key?.split(':') ?? [];
+  const nowPlaying = s.key ? { connectionId, libraryId: Number(libraryId), path } : null;
+  (usePlayer as unknown as { setState: (p: object) => void }).setState({ ...s, nowPlaying });
+};
 
 async function play(opts?: PlayOptions) {
   const { result } = await renderHook(() => usePlayBook());
@@ -98,6 +106,7 @@ beforeEach(() => {
   mockToggle.mockReset();
   mockSeekBook.mockReset();
   mockGoToTrack.mockReset();
+  mockPlayOnThroughStall.mockReset();
   mockPush.mockReset();
 });
 
@@ -128,6 +137,7 @@ describe('usePlayBook', () => {
       undefined,
       undefined,
       undefined,
+      expect.any(Number),
     );
     expect(mockPush).not.toHaveBeenCalled();
   });
@@ -142,6 +152,57 @@ describe('usePlayBook', () => {
     expect(mockPlayBook).not.toHaveBeenCalled();
   });
 
+  it('dates the resume of a paused book from its chapter press before a slow seek', async () => {
+    setPlayer({ key: 'c:1:Book', live: false });
+    const now = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      mockSeekBook.mockImplementationOnce(async () => {
+        clock.mockReturnValue(now + 1000);
+      });
+      await play({ at: { position: 40 } });
+      expect(mockToggle).toHaveBeenCalledWith(now);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('plays on a book live at the press that stopped during the seek, dated at the press', async () => {
+    setPlayer({ key: 'c:1:Book', live: true });
+    const now = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      mockSeekBook.mockImplementationOnce(async () => {
+        // A stall's watchdog fired while the seek was out.
+        setPlayer({ key: 'c:1:Book', live: false });
+        clock.mockReturnValue(now + 1000);
+      });
+      await play({ at: { position: 40 } });
+      expect(mockToggle).toHaveBeenCalledWith(now);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('a book still live once its seek was asked plays on through a stall of it', async () => {
+    setPlayer({ key: 'c:1:Book', live: true });
+    mockSeekBook.mockImplementationOnce(async () => {
+      expect(mockPlayOnThroughStall).not.toHaveBeenCalled(); // after the move, not before
+    });
+    await play({ at: { position: 40 } });
+    expect(mockPlayOnThroughStall).toHaveBeenCalledTimes(1);
+    expect(mockToggle).not.toHaveBeenCalled();
+    // One stopped during the seek is played on at once instead.
+    mockSeekBook.mockImplementationOnce(async () => setPlayer({ key: 'c:1:Book', live: false }));
+    await play({ at: { position: 40 } });
+    expect(mockPlayOnThroughStall).toHaveBeenCalledTimes(1);
+    expect(mockToggle).toHaveBeenCalledTimes(1);
+    // A Play with no move asked leaves its stalls to the watchdog.
+    setPlayer({ key: 'c:1:Book', live: true });
+    await play();
+    expect(mockPlayOnThroughStall).toHaveBeenCalledTimes(1);
+  });
+
   it('plays a loaded book on (never pausing it) unless the button is a toggle', async () => {
     setPlayer({ key: 'c:1:Book', live: true });
     await play();
@@ -153,6 +214,21 @@ describe('usePlayBook', () => {
     await play({ toggle: true });
     expect(mockToggle).toHaveBeenCalledTimes(2);
     expect(mockPlayBook).not.toHaveBeenCalled();
+  });
+
+  // Another tab's identity migration renamed the connection (`old` -> `c`) after this tab
+  // loaded the book: the book page's toggle (`selectIsLoaded`) pauses it, never loads it again.
+  it('toggles a book loaded under the id its connection was renamed from', async () => {
+    setConnectionAliases({ old: 'c' });
+    try {
+      setPlayer({ key: 'old:1:Book', live: true });
+      await play({ toggle: true });
+      expect(mockToggle).toHaveBeenCalledTimes(1);
+      expect(mockPlayBook).not.toHaveBeenCalled();
+      expect(mockItem).not.toHaveBeenCalled();
+    } finally {
+      setConnectionAliases({});
+    }
   });
 
   it('plays the loaded book on as it opens the player on a phone, when it was paused (fe#280)', async () => {
@@ -209,10 +285,23 @@ describe('usePlayBook', () => {
     ]);
   });
 
+  it('keeps a chapter in its named file on a loaded book and in the phone link', async () => {
+    const at = { position: 120, file: { path: 'B/02.mp3', pos: 20.5 } };
+    setPlayer({ key: 'c:1:Book', live: true });
+    await play({ at });
+    expect(mockSeekBook).toHaveBeenCalledWith(120, at.file);
+    setPlayer({ key: null, live: false });
+    mockLayout = 'phone';
+    await play({ at });
+    expect(mockPush.mock.lastCall?.[0]).toMatchObject({
+      params: { position: '120', file: at.file.path, filePos: '20.5' },
+    });
+  });
+
   it('jumps the loaded book there and plays it on, also when it was paused', async () => {
     setPlayer({ key: 'c:1:Book', live: false });
     await play({ at: { position: 1000 } });
-    expect(mockSeekBook).toHaveBeenCalledWith(1000);
+    expect(mockSeekBook).toHaveBeenCalledWith(1000, undefined);
     expect(mockToggle).toHaveBeenCalledTimes(1);
     setPlayer({ key: 'c:1:Book', live: true });
     await play({ at: { track: 3 } });
@@ -235,6 +324,7 @@ describe('usePlayBook', () => {
       undefined,
       undefined,
       undefined,
+      expect.any(Number),
     );
     expect(mockPush).not.toHaveBeenCalled();
   });

@@ -1,21 +1,34 @@
 import { Platform } from 'react-native';
 
 // The device's network as the system reports it (`isDeviceOnline`); a test turns it off.
-let mockDeviceOnline = true;
-jest.mock('@/lib/device-online', () => ({ isDeviceOnline: () => mockDeviceOnline }));
+let mockDeviceOnline: boolean | undefined = true;
+const mockNetworkAnswered = jest.fn();
+jest.mock('@/lib/device-online', () => ({
+  deviceNetworkAnswered: () => mockNetworkAnswered(),
+  isDeviceOnline: () => mockDeviceOnline,
+}));
 
 /* eslint-disable import/first */
 import {
   ApiClient,
   ApiError,
+  LegacyExchangeUnansweredError,
   apiErrorKind,
+  isIdlessExchange,
+  isNotInLibraryError,
   isPlainSeriesQuery,
+  isProxyRefusal,
+  isRefusedForGood,
   isServerBusyError,
+  isSignedOutError,
   NetworkError,
+  OPML_IMPORT_TIMEOUT_MS,
   PodcastFetchPendingError,
+  type ProxyRefusalStatus,
   ReadalongMapError,
   SERIES_BATCH_MAX_QUERY_BYTES,
   SERIES_BOOKS_MAX_NAMES,
+  UNAUTHORIZED_HEADER,
 } from '@/api/client';
 import type { AddMemberBody, BridgeEstimate, Listing, SidecarsGenerateResult } from '@/api/types';
 import { podcastEpisode, podcastShow, wire2b } from '@/testing/podcast-fixtures';
@@ -26,19 +39,27 @@ afterEach(() => {
   mockDeviceOnline = true;
 });
 
-type FetchResult = { status: number; body?: unknown };
+/** An answer: a JSON `body`, or a raw `text` (a proxy's page), and its headers. */
+type FetchResult = {
+  status: number;
+  body?: unknown;
+  text?: string;
+  headers?: Record<string, string>;
+};
 
 /** Install a fake global fetch driven by `impl`; returns the jest mock. */
 function installFetch(impl: (url: string, init: RequestInit) => FetchResult): jest.Mock {
   const mock = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
-    const { status, body } = impl(String(input), init ?? {});
-    const text = body === undefined ? '' : JSON.stringify(body);
+    const { status, body, text: raw, headers = {} } = impl(String(input), init ?? {});
+    const text = raw ?? (body === undefined ? '' : JSON.stringify(body));
+    const lower = new Map(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
     const res = {
       ok: status >= 200 && status < 300,
       status,
       statusText: `status ${status}`,
+      headers: { get: (name: string) => lower.get(name.toLowerCase()) ?? null },
       text: () => Promise.resolve(text),
-    } as Response;
+    } as unknown as Response;
     return Promise.resolve(res);
   });
   globalThis.fetch = mock as unknown as typeof globalThis.fetch;
@@ -158,6 +179,8 @@ describe('ApiClient', () => {
     expect(apiErrorKind(new ApiError(429, 'too many attempts'))).toBe('too_many');
     expect(apiErrorKind(new ApiError(404, 'x'))).toBe('not_found');
     expect(apiErrorKind(new ApiError(403, 'x'))).toBe('forbidden');
+    // A proxy's own 403 says nothing of what the account may do (fe#295).
+    expect(apiErrorKind(new ApiError(403, 'Forbidden', undefined, undefined, true))).toBe('failed');
     expect(apiErrorKind(new ApiError(400, 'x'))).toBe('invalid');
     expect(apiErrorKind(new ApiError(500, 'x'))).toBe('failed');
     // No answer at all.
@@ -212,6 +235,17 @@ describe('ApiClient', () => {
     expect(String(url)).toBe('https://h/api/v1/auth/password');
     expect(init.method).toBe('POST');
     expect(JSON.parse(init.body as string)).toEqual({ password: 'longenough' });
+  });
+
+  it("answers what a password change ended (server#285), or nothing from an older server's 204", async () => {
+    installFetch(() => ({ status: 200, body: { signed_out: 2 } }));
+    expect(await new ApiClient('https://h', 'tok').setPassword('newpass12', 'oldpass12')).toEqual({
+      signed_out: 2,
+    });
+    installFetch(() => ({ status: 204 }));
+    expect(await new ApiClient('https://h', 'tok').setPassword('newpass12', 'oldpass12')).toBe(
+      undefined,
+    );
   });
 
   it('includes current_password when changing an existing password', async () => {
@@ -981,6 +1015,42 @@ describe('ApiClient', () => {
     expect(onAuthError).not.toHaveBeenCalled();
   });
 
+  // fe#295: an auth proxy in front of the server answers a 401 of its own (a page, or JSON
+  // without the server's `error`). Signing in to the server again can't get past it.
+  it.each([
+    ['a page', '<html><body>Sign in to continue</body></html>'],
+    ['JSON without the server error', JSON.stringify({ status: 'KO', message: 'Unauthorized' })],
+    ['an empty body', ''],
+  ])('does NOT fire onAuthError on an auth proxy 401 (%s)', async (_, text) => {
+    globalThis.fetch = jest.fn(() =>
+      Promise.resolve({
+        ok: false,
+        status: 401,
+        statusText: 'Unauthorized',
+        text: () => Promise.resolve(text),
+      } as Response),
+    ) as unknown as typeof globalThis.fetch;
+    const onAuthError = jest.fn();
+    const c = new ApiClient('https://h', 'tok', undefined, onAuthError);
+    const e = await c.me().catch((err: unknown) => err);
+    expect(e).toMatchObject({ name: 'ApiError', status: 401, fromProxy: true });
+    expect(isSignedOutError(e)).toBe(false);
+    expect(isProxyRefusal(e)).toBe(true);
+    // Not refused for good either: a save the proxy turned away is kept for once the
+    // headers are fixed (the progress and reading queues), never dropped.
+    expect(isRefusedForGood(e)).toBe(false);
+    expect(onAuthError).not.toHaveBeenCalled();
+  });
+
+  it("reads the server's own 401 as signed out, never as the proxy's", async () => {
+    installFetch(() => ({ status: 401, body: { error: 'invalid or expired token' } }));
+    const e = await new ApiClient('https://h', 'tok').me().catch((err: unknown) => err);
+    expect(e).toMatchObject({ status: 401, fromProxy: false });
+    expect(isSignedOutError(e)).toBe(true);
+    expect(isProxyRefusal(e)).toBe(false);
+    expect(isRefusedForGood(e)).toBe(true);
+  });
+
   it('does NOT fire onAuthError on a network failure / timeout (no HTTP status)', async () => {
     installHangingFetch();
     const onAuthError = jest.fn();
@@ -1033,6 +1103,7 @@ describe('ApiClient', () => {
   it('fails a request at once, unsent, while the app has no network', async () => {
     const fetchMock = installFetch(() => ({ status: 201, body: {} }));
     const onAnswer = jest.fn();
+    mockNetworkAnswered.mockClear();
     mockDeviceOnline = false;
     const c = new ApiClient('https://h', 'tok', undefined, undefined, onAnswer);
     const got = await c.addBookmark(1, 'a/b', 12).catch((e: unknown) => e);
@@ -1040,10 +1111,12 @@ describe('ApiClient', () => {
     expect(got).toBeInstanceOf(TypeError); // reachability reads it as no answer
     expect(fetchMock).not.toHaveBeenCalled();
     expect(onAnswer).not.toHaveBeenCalled();
-    // The network back (or unknown, which counts as online): sent as ever.
-    mockDeviceOnline = true;
+    expect(mockNetworkAnswered).not.toHaveBeenCalled();
+    // Unknown permits a real request, and the answer confirms a network.
+    mockDeviceOnline = undefined;
     await expect(c.addBookmark(1, 'a/b', 12)).resolves.toBeDefined();
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(mockNetworkAnswered).toHaveBeenCalledTimes(1);
   });
 
   it('leaves the web to the browser (its fetch fails at once offline)', async () => {
@@ -1755,6 +1828,79 @@ describe('ApiClient.login and the device id (fe#159)', () => {
   });
 });
 
+describe('ApiClient.exchange with a device id', () => {
+  const client = new ApiClient('https://h');
+  const body = { pairing_token: 'pt', device_name: 'Phone' };
+
+  it('retries a strict older server once without the unknown field', async () => {
+    const fetchMock = installFetch((_url, init) =>
+      JSON.parse(String(init.body)).device_id
+        ? { status: 400, body: { error: 'pairing_token is required' } }
+        : { status: 200, body: { token: 'session', server_id: 's' } },
+    );
+    await expect(client.exchange('pt', 'Phone', 'device-1')).resolves.toMatchObject({
+      token: 'session',
+    });
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init.body)))).toEqual([
+      { ...body, device_id: 'device-1' },
+      body,
+    ]);
+  });
+
+  it('marks only a session an older server gave for the id-less exchange', async () => {
+    installFetch((_url, init) =>
+      JSON.parse(String(init.body)).device_id
+        ? { status: 400, body: { error: 'pairing_token is required' } }
+        : { status: 200, body: { token: 'session', server_id: 's' } },
+    );
+    expect(isIdlessExchange(await client.exchange('pt', 'Phone', 'device-1'))).toBe(true);
+    installFetch(() => ({ status: 200, body: { token: 'session', server_id: 's' } }));
+    expect(isIdlessExchange(await client.exchange('pt', 'Phone', 'device-1'))).toBe(false);
+  });
+
+  it("resends without the field when a proxy's page stands in for the server's 400", async () => {
+    const fetchMock = installFetch((_url, init) =>
+      JSON.parse(String(init.body)).device_id
+        ? { status: 400, text: '<html>Bad Request</html>' }
+        : { status: 200, body: { token: 'session', server_id: 's' } },
+    );
+    await expect(client.exchange('pt', 'Phone', 'device-1')).resolves.toMatchObject({
+      token: 'session',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('takes an unreadable answer to the id-less exchange as maybe spent', async () => {
+    installFetch((_url, init) =>
+      JSON.parse(String(init.body)).device_id
+        ? { status: 400, body: { error: 'pairing_token is required' } }
+        : { status: 200, text: '<html>portal</html>' },
+    );
+    await expect(client.exchange('pt', 'Phone', 'device-1')).rejects.toBeInstanceOf(
+      LegacyExchangeUnansweredError,
+    );
+  });
+
+  it('identifies a lost reply to an older server’s id-less exchange', async () => {
+    const fetchMock = installFetch((_url, init) =>
+      JSON.parse(String(init.body)).device_id
+        ? { status: 400, body: { error: 'pairing_token is required' } }
+        : { status: 502, text: 'Bad gateway' },
+    );
+    await expect(client.exchange('pt', 'Phone', 'device-1')).rejects.toBeInstanceOf(
+      LegacyExchangeUnansweredError,
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([400, 401, 429, 503])('keeps the device binding on a %i', async (status) => {
+    const fetchMock = installFetch(() => ({ status, body: { error: 'refused' } }));
+    await expect(client.exchange('pt', 'Phone', 'device-1')).rejects.toMatchObject({ status });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(sent(fetchMock).body).toEqual({ ...body, device_id: 'device-1' });
+  });
+});
+
 describe('ApiClient annotations (Phase 4)', () => {
   const c = () => new ApiClient('https://h', 'tok');
   const bookmarkWire = {
@@ -1799,6 +1945,9 @@ describe('ApiClient annotations (Phase 4)', () => {
     });
     // An older server rejects an unknown field, so no label means no `label` key at all.
     expect(sent(fetchMock, 1).body).toEqual({ position: 61, note: '' });
+    // A client_id goes only when given (the caller knows the server takes it).
+    await c().addBookmark(2, 'Saga/Book 1', 61, '', undefined, 'k1');
+    expect(sent(fetchMock, 2).body).toEqual({ position: 61, note: '', client_id: 'k1' });
   });
 
   it('edits a bookmark with PATCH /bookmarks/{id}, sending only the given fields', async () => {
@@ -2911,6 +3060,119 @@ describe('ApiClient podcasts (Bridge Phase 2d-1)', () => {
     expect((e as ApiError).status).toBe(503);
   });
 
+  it("tells a proxy's 403 from the server's own (fe#280)", async () => {
+    const refusal = async (answer: Answer) => {
+      installAnswers(() => answer);
+      return (await client()
+        .prepareEpisodeStream(5, 'E')
+        .catch((err: unknown) => err)) as ApiError;
+    };
+    // The server's: JSON with its `error`.
+    const own = await refusal({ status: 403, body: { error: 'no access to this library' } });
+    expect(own).toMatchObject({ status: 403, fromProxy: false });
+    expect(isProxyRefusal(own)).toBe(false);
+    expect(isRefusedForGood(own)).toBe(true);
+    expect(isNotInLibraryError(own)).toBe(true);
+    // A proxy's page, and a proxy's own JSON with no `error`.
+    const page = await refusal({ status: 403, text: '<html>Forbidden</html>' });
+    expect(page).toMatchObject({ status: 403, fromProxy: true });
+    // The server never saw it: the proxy may let the next one through.
+    expect(isProxyRefusal(page)).toBe(true);
+    expect(isRefusedForGood(page)).toBe(false);
+    expect(isNotInLibraryError(page)).toBe(false);
+    expect(await refusal({ status: 403, body: { message: 'denied' } })).toMatchObject({
+      status: 403,
+      fromProxy: true,
+    });
+    // Any other status keeps the flag off.
+    expect(await refusal({ status: 404, text: '<html>Not Found</html>' })).toMatchObject({
+      status: 404,
+      fromProxy: false,
+    });
+  });
+
+  // What each answer says of the proxy (the shell's notice, `noteProxyAnswer`): refused on its
+  // own 401 or 403 (the status kept: only a 401 may hide a revoke), let through on any answer
+  // the server gave past the token check (a success, or its own error envelope but a 401: the
+  // proxy passed that request too and the token was taken). An error that is neither, and the
+  // server's 401 (the token refused), says nothing.
+  it("tells its owner a proxy's refusal, and that the server itself answered", async () => {
+    const heard: (ProxyRefusalStatus | false)[] = [];
+    const onAuth = jest.fn();
+    const api = new ApiClient('https://h', 'tok', undefined, onAuth, undefined, null, (r) =>
+      heard.push(r),
+    );
+    installAnswers(() => ({ status: 403, text: '<html>Forbidden</html>' }));
+    await expect(api.me()).rejects.toMatchObject({ fromProxy: true });
+    installAnswers(() => ({ status: 401, text: '' }));
+    await expect(api.me()).rejects.toMatchObject({ fromProxy: true });
+    expect(heard).toEqual([403, 401]);
+    expect(onAuth).not.toHaveBeenCalled();
+    // A gateway's page, or no JSON envelope at all: nothing said either way.
+    installAnswers(() => ({ status: 502, text: '<html>Bad Gateway</html>' }));
+    await expect(api.me()).rejects.toMatchObject({ status: 502, fromServer: false });
+    installAnswers(() => ({ status: 404, text: '<html>Not Found</html>' }));
+    await expect(api.me()).rejects.toMatchObject({ status: 404, fromServer: false });
+    expect(heard).toEqual([403, 401]);
+    // The server's own errors: the proxy let each through.
+    installAnswers(() => ({ status: 401, body: { error: 'invalid or expired token' } }));
+    await expect(api.me()).rejects.toMatchObject({
+      status: 401,
+      fromProxy: false,
+      fromServer: true,
+    });
+    expect(onAuth).toHaveBeenCalledTimes(1);
+    installAnswers(() => ({ status: 404, body: { error: 'not found' } }));
+    await expect(api.me()).rejects.toMatchObject({ status: 404, fromServer: true });
+    installAnswers(() => ({ status: 500, body: { error: 'internal error' } }));
+    await expect(api.me()).rejects.toMatchObject({ status: 500, fromServer: true });
+    expect(heard).toEqual([403, 401, false, false]);
+    installAnswers(() => ({ status: 200, body: { id: 1, username: 'chris' } }));
+    await api.me();
+    expect(heard).toEqual([403, 401, false, false, false]);
+  });
+
+  // WS-401-MARK: a revoked token behind a proxy that drops the server's 401 mark reads as a
+  // refusal on every route that checks the token, while `/server` (public) still answers 200.
+  // That answer must not end the episode, or the notice comes and goes and every queue sends
+  // again at each end.
+  it('ends a refusal only on an answer to a request whose token the server checked', async () => {
+    const heard: (ProxyRefusalStatus | false)[] = [];
+    const api = new ApiClient('https://h', 'tok', undefined, undefined, undefined, null, (r) =>
+      heard.push(r),
+    );
+    installAnswers(() => ({ status: 401, text: '' }));
+    await expect(api.me()).rejects.toMatchObject({ fromProxy: true });
+    // Denied: the public routes' answers say nothing of the token.
+    installAnswers(() => ({ status: 200, body: { server_name: 'H', capabilities: {} } }));
+    await api.serverInfo();
+    installAnswers(() => ({ status: 400, body: { error: 'bad code' } }));
+    await expect(api.redeemCode('X')).rejects.toMatchObject({ fromServer: true });
+    expect(heard).toEqual([401]);
+    // A proxy refusing `/server` is still a refusal.
+    installAnswers(() => ({ status: 403, text: '<html>Forbidden</html>' }));
+    await expect(api.serverInfo()).rejects.toMatchObject({ fromProxy: true });
+    expect(heard).toEqual([401, 403]);
+    // Denied: the server's 429 and 503 are written before or instead of its token check (the
+    // address's rate limit, which a revoked token's 401s fill; a token it could not check).
+    installAnswers(() => ({ status: 429, body: { error: 'rate limit exceeded' } }));
+    await expect(api.me()).rejects.toMatchObject({ status: 429, fromServer: true });
+    installAnswers(() => ({ status: 503, body: { error: 'could not check the token' } }));
+    await expect(api.me()).rejects.toMatchObject({ status: 503, fromServer: true });
+    expect(heard).toEqual([401, 403]);
+    // Allowed: a route that checks the token answered, so the token was taken.
+    installAnswers(() => ({ status: 200, body: { id: 1, username: 'chris' } }));
+    await api.me();
+    expect(heard).toEqual([401, 403, false]);
+    // A client with no token carries none to check: its answers say nothing either.
+    const bare: (ProxyRefusalStatus | false)[] = [];
+    const tokenless = new ApiClient('https://h', null, undefined, undefined, undefined, null, (r) =>
+      bare.push(r),
+    );
+    await tokenless.me();
+    expect(bare).toEqual([]);
+  });
+
   it('keeps a JSON 503 without a fetch, or with another code, a plain ApiError', async () => {
     installAnswers(() => ({ status: 503, body: { error: 'down', code: 'podcast_fetching' } }));
     await expect(client().prepareEpisodeStream(5, 'E')).rejects.not.toBeInstanceOf(
@@ -3136,6 +3398,23 @@ describe('ApiClient finding shows (Bridge Phase 2d-2)', () => {
     }
   });
 
+  it('asks a result artwork again with GET, reading the refusal and its Retry-After', async () => {
+    const url = client().discoveryArtworkUrl(golden2c3.itunes.results[0].artwork_url)!;
+    const m = installAnswers(() => ({ status: 200, text: 'jpeg' }));
+    await expect(client().probeDiscoveryArtwork(url)).resolves.toBeUndefined();
+    expect(call(m).url.toString()).toBe(url);
+    expect(call(m).init.method).toBe('GET');
+    // The token rides in the URL, as the image's does.
+    expect(headerValue(call(m).init, 'Authorization')).toBeUndefined();
+    refuse(429, 'provider_rate_limited', { 'Retry-After': '9' });
+    const e = await failure(client().probeDiscoveryArtwork(url));
+    expect([e.status, apiErrorKind(e), e.retryAfterSeconds]).toEqual([
+      429,
+      'provider_rate_limited',
+      9,
+    ]);
+  });
+
   it('follows by address with exactly {library_id, feed_url}, private only when asked', async () => {
     const m = installAnswers(() => ({
       status: 200,
@@ -3164,6 +3443,36 @@ describe('ApiClient finding shows (Bridge Phase 2d-2)', () => {
       feed_url: 'https://f/x',
       private: true,
     });
+    // A directory result's name labels the request (v2.7.0); a blank one is not sent.
+    await client().followPodcastByUrl(5, 'https://f/x', { title: ' The Show ' });
+    expect(JSON.parse(call(m, 3).init.body as string)).toEqual({
+      library_id: 5,
+      feed_url: 'https://f/x',
+      title: 'The Show',
+    });
+    await client().followPodcastByUrl(5, 'https://f/x', { title: '  ' });
+    expect(JSON.parse(call(m, 4).init.body as string)).toEqual({
+      library_id: 5,
+      feed_url: 'https://f/x',
+    });
+  });
+
+  it('dismisses a follow request with DELETE /podcasts/requests/{id}', async () => {
+    const m = installAnswers(() => ({ status: 204 }));
+    await expect(client().dismissPodcastRequest(81)).resolves.toBeUndefined();
+    expect(call(m).url.toString()).toBe('https://h/api/v1/podcasts/requests/81');
+    expect(call(m).init.method).toBe('DELETE');
+    refuse(409, 'request_open');
+    const e = await failure(client().dismissPodcastRequest(81));
+    expect([e.status, e.code]).toEqual([409, 'request_open']);
+    // The server's own 404: the request is gone, as dismissed. A proxy's 404 is not.
+    refuse(404, 'request_not_found');
+    await expect(client().dismissPodcastRequest(81)).resolves.toBeUndefined();
+    // Any other 404 of the server's says nothing of the request.
+    refuse(404, 'not_found');
+    expect((await failure(client().dismissPodcastRequest(81))).status).toBe(404);
+    installAnswers(() => ({ status: 404, body: 'Not Found' }));
+    expect((await failure(client().dismissPodcastRequest(81))).status).toBe(404);
   });
 
   it('decodes a 202 subscribing and the follow-by-address refusals', async () => {
@@ -3253,7 +3562,7 @@ describe('ApiClient finding shows (Bridge Phase 2d-2)', () => {
     });
   });
 
-  it('gives an OPML upload 45 s before it times out', async () => {
+  it("gives an OPML upload past the server's 5 minute import bound before it times out", async () => {
     jest.useFakeTimers();
     try {
       globalThis.fetch = jest.fn(
@@ -3264,14 +3573,15 @@ describe('ApiClient finding shows (Bridge Phase 2d-2)', () => {
             );
           }),
       ) as unknown as typeof globalThis.fetch;
+      expect(OPML_IMPORT_TIMEOUT_MS).toBeGreaterThan(5 * 60_000);
       const p = failure(client().importOpml(7, new Uint8Array([1])));
-      jest.advanceTimersByTime(44_000);
+      jest.advanceTimersByTime(OPML_IMPORT_TIMEOUT_MS - 1_000);
       let settled = false;
       void p.then(() => (settled = true));
       await Promise.resolve();
       expect(settled).toBe(false);
       jest.advanceTimersByTime(1_000);
-      expect(await p).toMatchObject({ name: 'TimeoutError', timeoutMs: 45_000 });
+      expect(await p).toMatchObject({ name: 'TimeoutError', timeoutMs: OPML_IMPORT_TIMEOUT_MS });
     } finally {
       jest.useRealTimers();
     }
@@ -4051,5 +4361,320 @@ describe('isServerBusyError', () => {
     expect(isServerBusyError(new NetworkError('offline'))).toBe(false);
     const fetching = new PodcastFetchPendingError('fetching', 'podcast_fetching', {} as never, 2);
     expect(isServerBusyError(fetching)).toBe(false);
+  });
+});
+
+// WS-401-MARK: the server marks every 401 of its own (`X-AudioSilo-Unauthorized`, the body's
+// code or `unauthorized`). The mark decides first, then a body exactly the server's (a server
+// before the mark, CROSS-REPO §15); else a 401 is an auth proxy's when the request carried
+// proxy headers there, and otherwise the body decides as before (fe#295).
+describe("the server's 401 mark (WS-401-MARK)", () => {
+  const realOS = Platform.OS;
+  afterEach(() => {
+    (Platform as { OS: string }).OS = realOS;
+  });
+  const SET = {
+    origin: 'https://away.example',
+    headers: [{ name: 'CF-Access-Client-Id', value: 'id.access' }],
+  };
+
+  function answer401(text: string, mark?: string) {
+    installFetch(() => ({
+      status: 401,
+      text,
+      headers: mark === undefined ? undefined : { [UNAUTHORIZED_HEADER]: mark },
+    }));
+  }
+  const serverBody = JSON.stringify({ error: 'invalid or expired token' });
+
+  /** A client on `base` with the proxy set (on away.example) and the three callbacks. */
+  function client(base: string) {
+    (Platform as { OS: string }).OS = 'ios';
+    const onAuthError = jest.fn();
+    const heard: (ProxyRefusalStatus | false)[] = [];
+    const c = new ApiClient(base, 'tok', undefined, onAuthError, undefined, SET, (r) =>
+      heard.push(r),
+    );
+    return { c, onAuthError, heard };
+  }
+
+  it("reads a marked 401 as the server's, behind a proxy too, with the mark's code", async () => {
+    // The proxy rewrote the server's body into a page: the mark still names the server and
+    // its code.
+    answer401('<html>Unauthorized</html>', 'invite_used');
+    const { c, onAuthError, heard } = client('https://away.example');
+    const e = await c.me().catch((err: unknown) => err);
+    expect(e).toMatchObject({
+      status: 401,
+      code: 'invite_used',
+      fromProxy: false,
+      fromServer: true,
+    });
+    expect(isSignedOutError(e)).toBe(true);
+    expect(isProxyRefusal(e)).toBe(false);
+    expect(onAuthError).toHaveBeenCalledTimes(1);
+    expect(heard).toEqual([]);
+  });
+
+  it("keeps the body's code over the mark, and no code for the plain mark", async () => {
+    answer401(JSON.stringify({ error: 'nope', code: 'oidc_no_sign_in' }), 'oidc_no_sign_in');
+    const { c } = client('https://away.example');
+    await expect(c.me()).rejects.toMatchObject({ code: 'oidc_no_sign_in', fromProxy: false });
+    answer401(serverBody, 'unauthorized');
+    const e = await c.me().catch((err: unknown) => err);
+    expect(e).toMatchObject({ status: 401, fromProxy: false });
+    expect((e as ApiError).code).toBeUndefined();
+  });
+
+  it('reads a wrong current password as no sign-out, by the body or by the mark alone', async () => {
+    // The session token was taken: only the typed password was wrong, so the connection
+    // stays signed in and the form asks again. The server's own answer all the same.
+    answer401(
+      JSON.stringify({
+        error: 'current password is incorrect',
+        code: 'current_password_incorrect',
+      }),
+      'current_password_incorrect',
+    );
+    const { c, onAuthError, heard } = client('https://away.example');
+    const e = await c.setPassword('newpass12', 'wrong').catch((err: unknown) => err);
+    expect(e).toMatchObject({
+      status: 401,
+      code: 'current_password_incorrect',
+      fromProxy: false,
+      fromServer: true,
+    });
+    expect(isSignedOutError(e)).toBe(false);
+    expect(isProxyRefusal(e)).toBe(false);
+    expect(isRefusedForGood(e)).toBe(true);
+    // A proxy rewrote the body into a page: the mark still names the code.
+    answer401('<html>Unauthorized</html>', 'current_password_incorrect');
+    const marked = await c.setPassword('newpass12', 'wrong').catch((err: unknown) => err);
+    expect(marked).toMatchObject({ status: 401, code: 'current_password_incorrect' });
+    expect(isSignedOutError(marked)).toBe(false);
+    // A server before the mark, behind the proxy: its exact body.
+    answer401(
+      JSON.stringify({
+        error: 'current password is incorrect',
+        code: 'current_password_incorrect',
+      }),
+    );
+    const older = await c.setPassword('newpass12', 'wrong').catch((err: unknown) => err);
+    expect(older).toMatchObject({ status: 401, fromProxy: false });
+    expect(isSignedOutError(older)).toBe(false);
+    expect(onAuthError).not.toHaveBeenCalled();
+    expect(heard).toEqual([]);
+  });
+
+  it("reads an older server's 401 behind a proxy as the server's by its exact body", async () => {
+    // No mark (a server before it, or a proxy that passed the body on and dropped the
+    // header): the server's own body is still its revoke, a sign-out.
+    answer401(serverBody);
+    const { c, onAuthError, heard } = client('https://away.example');
+    const e = await c.me().catch((err: unknown) => err);
+    expect(e).toMatchObject({ status: 401, fromProxy: false, fromServer: true });
+    expect(isSignedOutError(e)).toBe(true);
+    expect(isProxyRefusal(e)).toBe(false);
+    expect(onAuthError).toHaveBeenCalledTimes(1);
+    expect(heard).toEqual([]);
+    // With one of its 401 codes too.
+    answer401(JSON.stringify({ error: 'invite has expired', code: 'invite_expired' }));
+    await expect(c.me()).rejects.toMatchObject({
+      status: 401,
+      code: 'invite_expired',
+      fromProxy: false,
+    });
+  });
+
+  it.each([
+    ['another JSON shape', JSON.stringify({ error: 'Unauthorized', status: 401 })],
+    ['a code the server never sent', JSON.stringify({ error: 'no', code: 'access_denied' })],
+    ['an empty error', JSON.stringify({ error: '' })],
+    ['a page', '<html>Sign in</html>'],
+    ['an empty body', ''],
+  ])("reads an unmarked 401 behind a proxy with %s as the proxy's", async (_, text) => {
+    // Denied: neither the mark nor the server's exact body, to an address the request
+    // carried proxy headers to, is never a sign-out.
+    answer401(text);
+    const { c, onAuthError, heard } = client('https://away.example');
+    const e = await c.me().catch((err: unknown) => err);
+    expect(e).toMatchObject({ status: 401, fromProxy: true, fromServer: false });
+    expect(isSignedOutError(e)).toBe(false);
+    expect(isProxyRefusal(e)).toBe(true);
+    expect(isRefusedForGood(e)).toBe(false);
+    expect(onAuthError).not.toHaveBeenCalled();
+    expect(heard).toEqual([401]);
+  });
+
+  it('reads it so on a hand-built request too (the ebook)', async () => {
+    answer401(JSON.stringify({ error: 'Unauthorized', status: 401 }));
+    const { c, onAuthError } = client('https://away.example');
+    await expect(c.ebook(1, 'B')).rejects.toMatchObject({ status: 401, fromProxy: true });
+    expect(onAuthError).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the body with no mark and no proxy set for the address', async () => {
+    // The home address: the set is for away.example, so this request carried none.
+    answer401(serverBody);
+    const home = client('http://192.168.1.10:8080');
+    const own = await home.c.me().catch((err: unknown) => err);
+    expect(own).toMatchObject({ status: 401, fromProxy: false, fromServer: true });
+    expect(isSignedOutError(own)).toBe(true);
+    expect(home.onAuthError).toHaveBeenCalledTimes(1);
+    // Another JSON with an `error` is the server's too with no proxy set (as before).
+    answer401(JSON.stringify({ error: 'Unauthorized', status: 401 }));
+    await expect(home.c.me()).rejects.toMatchObject({ status: 401, fromProxy: false });
+    expect(home.onAuthError).toHaveBeenCalledTimes(2);
+    // An older server's 401 without its `error` is still the proxy's.
+    answer401('<html>Sign in</html>');
+    const page = await home.c.me().catch((err: unknown) => err);
+    expect(page).toMatchObject({ status: 401, fromProxy: true });
+    expect(home.onAuthError).toHaveBeenCalledTimes(2);
+  });
+
+  it("leaves a 403 to its body: the server's own behind a proxy is still its own", async () => {
+    installFetch(() => ({ status: 403, body: { error: 'no access to this path' } }));
+    const { c } = client('https://away.example');
+    await expect(c.me()).rejects.toMatchObject({ status: 403, fromProxy: false, fromServer: true });
+  });
+
+  // Capability `unauthorized_mark`: a server known to mark its 401s never sends one without
+  // the mark, so its exact body on an unmarked 401 is somebody else's.
+  describe('a server known to mark its 401s (`unauthorized_mark`)', () => {
+    /** As `client`, on a server whose marking is `known` (read when a 401 arrives). */
+    function marking(base: string, known: boolean | undefined) {
+      (Platform as { OS: string }).OS = 'ios';
+      const onAuthError = jest.fn();
+      const heard: (ProxyRefusalStatus | false)[] = [];
+      const marks = jest.fn(() => known);
+      const c = new ApiClient(
+        base,
+        'tok',
+        undefined,
+        onAuthError,
+        undefined,
+        SET,
+        (r) => heard.push(r),
+        marks,
+      );
+      return { c, onAuthError, heard, marks };
+    }
+
+    it("reads an unmarked 401 in the server's exact body as the proxy's: no sign-out", async () => {
+      // Denied: a proxy answering exactly `{"error": "..."}` can't sign the listener out.
+      answer401(serverBody);
+      const { c, onAuthError, heard } = marking('https://away.example', true);
+      const e = await c.me().catch((err: unknown) => err);
+      expect(e).toMatchObject({ status: 401, fromProxy: true, fromServer: false });
+      expect(isSignedOutError(e)).toBe(false);
+      expect(isProxyRefusal(e)).toBe(true);
+      expect(isRefusedForGood(e)).toBe(false);
+      expect(onAuthError).not.toHaveBeenCalled();
+      expect(heard).toEqual([401]);
+      // With one of the server's 401 codes too.
+      answer401(JSON.stringify({ error: 'invite has expired', code: 'invite_expired' }));
+      await expect(c.me()).rejects.toMatchObject({ status: 401, fromProxy: true });
+      expect(onAuthError).not.toHaveBeenCalled();
+    });
+
+    it("still reads a marked 401 as the server's: the sign-out", async () => {
+      // Allowed: the server's own revoke carries the mark.
+      answer401(serverBody, 'unauthorized');
+      const { c, onAuthError, heard } = marking('https://away.example', true);
+      const e = await c.me().catch((err: unknown) => err);
+      expect(e).toMatchObject({ status: 401, fromProxy: false, fromServer: true });
+      expect(isSignedOutError(e)).toBe(true);
+      expect(onAuthError).toHaveBeenCalledTimes(1);
+      expect(heard).toEqual([]);
+    });
+
+    it.each([
+      ['not known yet', undefined],
+      ['an older server', false],
+    ])("keeps the exact body as the server's while the mark is %s", async (_, known) => {
+      answer401(serverBody);
+      const { c, onAuthError } = marking('https://away.example', known);
+      const e = await c.me().catch((err: unknown) => err);
+      expect(e).toMatchObject({ status: 401, fromProxy: false, fromServer: true });
+      expect(onAuthError).toHaveBeenCalledTimes(1);
+    });
+
+    // The sign-in's bare client (no token), told the flag by the sign-in step: a wrong
+    // password is the server's marked 401; an unmarked one, even in the server's exact body,
+    // is something in front of it refusing (the sign-in words it so, not a wrong password).
+    it("reads a sign-in's unmarked 401 as a refusal once the server marks its own", async () => {
+      const bare = (known: boolean | undefined) =>
+        new ApiClient(
+          'https://away.example',
+          null,
+          undefined,
+          undefined,
+          undefined,
+          null,
+          undefined,
+          () => known,
+        );
+      answer401(JSON.stringify({ error: 'invalid credentials' }));
+      const refused = await bare(true)
+        .login('chris', 'nope', 'Test device')
+        .catch((err: unknown) => err);
+      expect(refused).toMatchObject({ status: 401, fromProxy: true });
+      expect(isProxyRefusal(refused)).toBe(true);
+      // Allowed: the server's own wrong password carries the mark.
+      answer401(JSON.stringify({ error: 'invalid credentials' }), 'unauthorized');
+      const wrong = await bare(true)
+        .login('chris', 'nope', 'Test device')
+        .catch((err: unknown) => err);
+      expect(wrong).toMatchObject({ status: 401, fromProxy: false, fromServer: true });
+      // Not known (or an older server): the body decides, as before.
+      answer401(JSON.stringify({ error: 'invalid credentials' }));
+      const before = await bare(undefined)
+        .login('chris', 'nope', 'Test device')
+        .catch((err: unknown) => err);
+      expect(before).toMatchObject({ status: 401, fromProxy: false, fromServer: true });
+    });
+
+    it('reads an unmarked 401 to a request without proxy headers as a refusal too: no sign-out', async () => {
+      // Denied: the home address, where no proxy set goes; something in front of the server
+      // answering with any JSON `error` still can't sign the listener out.
+      answer401(JSON.stringify({ error: 'x' }));
+      const { c, onAuthError, heard } = marking('http://192.168.1.10:8080', true);
+      const e = await c.me().catch((err: unknown) => err);
+      expect(e).toMatchObject({ status: 401, fromProxy: true, fromServer: false });
+      expect(isSignedOutError(e)).toBe(false);
+      expect(onAuthError).not.toHaveBeenCalled();
+      expect(heard).toEqual([401]);
+      // Allowed: the server's own marked 401 there is still the sign-out.
+      answer401(JSON.stringify({ error: 'x' }), 'unauthorized');
+      await expect(c.me()).rejects.toMatchObject({ status: 401, fromProxy: false });
+      expect(onAuthError).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['not known yet', undefined],
+      ['an older server', false],
+    ])(
+      'leaves a request without proxy headers to its body while the mark is %s',
+      async (_, known) => {
+        answer401(JSON.stringify({ error: 'x' }));
+        const { c, onAuthError } = marking('http://192.168.1.10:8080', known);
+        await expect(c.me()).rejects.toMatchObject({ status: 401, fromProxy: false });
+        expect(onAuthError).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it('asks what is known only when a 401 arrives, and sends no request for it', async () => {
+      const fetchMock = installFetch(() => ({ status: 200, body: { id: 1 } }));
+      const { c, marks } = marking('https://away.example', true);
+      await c.me();
+      installFetch(() => ({ status: 403, body: { error: 'no access to this path' } }));
+      await expect(c.me()).rejects.toMatchObject({ status: 403, fromProxy: false });
+      expect(marks).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const refused = installFetch(() => ({ status: 401, text: serverBody }));
+      await expect(c.me()).rejects.toMatchObject({ status: 401, fromProxy: true });
+      expect(marks).toHaveBeenCalledTimes(1);
+      expect(refused).toHaveBeenCalledTimes(1);
+    });
   });
 });

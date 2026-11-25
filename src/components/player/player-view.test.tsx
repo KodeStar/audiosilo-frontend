@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import type { ReactElement } from 'react';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import type { PageScroll } from './page-scroll';
+
 let mockLayout: 'phone' | 'tablet' | 'desktop' = 'phone';
 jest.mock('@/lib/layout', () => ({
   ...jest.requireActual('@/lib/layout'),
@@ -27,9 +29,17 @@ jest.mock('./player-parts', () => {
     PlayerColumn: ({ children }: { children: unknown }) => children,
   };
 });
+/** The page the inline companion scrolls with (`usePageScroll`), as it last saw it. */
+let mockPage: PageScroll | null = null;
 jest.mock('./companion/companion', () => {
   const { Text: T } = jest.requireActual('react-native');
-  return { Companion: ({ variant }: { variant: string }) => <T>{`companion ${variant}`}</T> };
+  const { usePageScroll } = jest.requireActual('./page-scroll');
+  return {
+    Companion: ({ variant }: { variant: string }) => {
+      mockPage = usePageScroll();
+      return <T>{`companion ${variant}`}</T>;
+    },
+  };
 });
 let mockOnTip: ((showing: boolean) => void) | undefined;
 let mockHoverTip: boolean | undefined;
@@ -60,7 +70,12 @@ jest.mock('./book-timeline', () => ({
 jest.mock('./use-playing-pins', () => ({ usePlayingPins: () => ({ bookmarks: [], notes: [] }) }));
 jest.mock('./transport-controls', () => {
   const { Text: T } = jest.requireActual('react-native');
-  return { TransportControls: ({ size }: { size: string }) => <T>{`transport ${size}`}</T> };
+  return {
+    controlScale: jest.requireActual('./transport-controls').controlScale,
+    TransportControls: ({ size, room }: { size: string; room: number }) => (
+      <T testID="transport" accessibilityHint={String(room)}>{`transport ${size}`}</T>
+    ),
+  };
 });
 let mockHostLayout: string | undefined;
 jest.mock('./player-sheet-host', () => ({
@@ -151,6 +166,16 @@ describe('PlayerView', () => {
     expect(screen.queryByText(/^companion /)).toBeNull();
   });
 
+  it('fits the transport to the laid-out column after browser text or padding changes', async () => {
+    mockLayout = 'phone';
+    await mount(<PlayerView onClose={jest.fn()} />);
+    const column = screen.getByTestId('player-controls-column');
+    for (const width of [350, 280]) {
+      await fireEvent(column, 'layout', { nativeEvent: { layout: { width } } });
+      expect(screen.getByTestId('transport')).toHaveProp('accessibilityHint', String(width));
+    }
+  });
+
   it('tablet: the companion sits below the controls', async () => {
     mockLayout = 'tablet';
     await mount(<PlayerView onClose={jest.fn()} />);
@@ -164,6 +189,38 @@ describe('PlayerView', () => {
     mockLayout = 'tablet';
     await mount(<PlayerView onClose={jest.fn()} />);
     expect(screen.getByTestId('player-page').props.keyboardShouldPersistTaps).toBe('handled');
+  });
+
+  it("tablet: the inline companion follows the page's scroll (its long Chapters list)", async () => {
+    mockLayout = 'tablet';
+    mockPage = null;
+    await mount(<PlayerView onClose={jest.fn()} />);
+    expect(mockPage).not.toBeNull();
+    await fireEvent.scroll(screen.getByTestId('player-page'), {
+      nativeEvent: { contentOffset: { x: 0, y: 300 } },
+    });
+    expect(mockPage!.get().y).toBe(300);
+  });
+
+  it("tablet: a page mounted again (after the desktop's) starts at its top", async () => {
+    mockLayout = 'tablet';
+    mockPage = null;
+    await mount(<PlayerView onClose={jest.fn()} />);
+    await fireEvent.scroll(screen.getByTestId('player-page'), {
+      nativeEvent: { contentOffset: { x: 0, y: 3000 } },
+    });
+    // Turned to a desktop's width (its own scroller) and back: a new page, at offset 0.
+    const widen = (from: string, width: number) =>
+      act(async () => {
+        fireEvent(screen.getByTestId(from), 'layout', {
+          nativeEvent: { layout: { width, height: 900, x: 0, y: 0 } },
+        });
+      });
+    await widen('player-tablet', 1200);
+    expect(screen.getByTestId('player-desktop')).toBeTruthy();
+    await widen('player-desktop', 800);
+    expect(screen.getByTestId('player-page')).toBeTruthy();
+    expect(mockPage!.get().y).toBe(0);
   });
 
   it('desktop: a companion column, and Up next stays in the drawer', async () => {

@@ -33,13 +33,9 @@ import { usePageTitle } from '@/lib/use-page-title';
 import { useLargeText } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
 import { navigateWhenActive } from '@/lib/when-active';
+import { queueEndsBook } from '@/playback/book-queue';
 import { wallClockSeconds } from '@/playback/rate';
-import {
-  FINISHED_TOLERANCE,
-  selectBookPosition,
-  selectEndsPartial,
-  usePlayer,
-} from '@/playback/store';
+import { selectBookPosition, usePlayer } from '@/playback/store';
 import { resolveUpNext, type UpNextAnswer, type UpNextBook } from '@/playback/up-next-resolver';
 import { upNextSources } from '@/playback/up-next-sources';
 import { useSettings } from '@/stores/settings';
@@ -200,16 +196,13 @@ function EndCreditsBody({
     // unfinished, keeps its download and stays on Up next.
     const player = usePlayer.getState();
     const np = player.nowPlaying;
-    const loaded = np?.connectionId === cid && np.libraryId === libraryId && np.path === path;
+    const loaded = selectIsLoaded(target)(player);
     // Never by its place when its queue ends short of the book (a partial download, D3,
     // fe#185): that end is the downloaded part's, and Play now must not finish the book.
     const over =
       ended ||
       player.snapshot.state === 'ended' ||
-      (!!np &&
-        np.queue.total > 0 &&
-        !selectEndsPartial(player) &&
-        selectBookPosition(player) >= np.queue.total - FINISHED_TOLERANCE);
+      (!!np && queueEndsBook(np.queue, selectBookPosition(player)));
     let stopped: Promise<unknown> = Promise.resolve();
     if (loaded && over) {
       player.finishBook();
@@ -233,7 +226,7 @@ function EndCreditsBody({
         setCancelled(true);
         playFailedToast(failure, t('upnext.playFailed', { title: next.title }));
       });
-  }, [next, cid, libraryId, path, ended, t]);
+  }, [next, cid, libraryId, path, target, ended, t]);
 
   // Opened by the book's end (or "Mark as finished"): it is no longer up next. Once.
   const dropped = useRef(false);
@@ -413,9 +406,7 @@ function EndCreditsBody({
             variant="display-xl"
             className={cn(
               'text-center',
-              phone
-                ? 'text-[34px] web:text-[length:min(2.125rem,68px)] leading-[38px] web:leading-[length:min(2.375rem,76px)]'
-                : 'text-[50px] web:text-[length:min(3.125rem,100px)] leading-[54px] web:leading-[length:min(3.375rem,108px)]',
+              phone ? 'text-display-34 leading-display-38' : 'text-display-50 leading-display-54',
             )}
             numberOfLines={3}
           >

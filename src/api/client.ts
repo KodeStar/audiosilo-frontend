@@ -4,7 +4,7 @@ import { webOrigin } from '@/lib/base-url';
 import { createBatchLoader } from '@/lib/batch-loader';
 import { READALONG_ALIGN } from '@/lib/bridge-jobs';
 import { CLIENT_HEADER, clientIdentity, shouldIdentify } from '@/lib/client-id';
-import { isDeviceOnline } from '@/lib/device-online';
+import { deviceNetworkAnswered, isDeviceOnline } from '@/lib/device-online';
 import { cleanAddresses } from '@/lib/pairing';
 import { originOf, type ProxyHeaders, proxyHeaderRecord } from '@/lib/proxy-headers';
 import { APP_VERSION } from '@/lib/version';
@@ -13,56 +13,73 @@ import { type CheckedReadalongMap, parseReadalongMap } from '@/reader/readalong-
 import type {
   AddMemberBody,
   AddMemberResult,
-  ApiKey,
+  ApiErrorResponse,
   ApiKeyCreated,
+  ApiKeysResponse,
   AuthSession,
   Book,
   BookMeta,
-  BookMetaWork,
-  Bookmark,
-  BookmarkLabel,
-  BookmarkPatch,
   BookPage,
   BookRef,
   BookSort,
+  Bookmark,
+  BookmarkLabel,
+  BookmarkPatch,
+  BookmarksResponse,
+  BooksResponse,
   BridgeEstimate,
   BridgeJob,
   BridgeJobList,
   BridgeJobRequest,
   CastToken,
   ChaptersResponse,
-  Collection,
   CollectionDetail,
   CollectionInput,
   CollectionPatch,
+  CollectionResponse,
+  CollectionsResponse,
   CoverSize,
   DemoSession,
-  Favourite,
-  History,
+  FavouritesResponse,
   HistoryEntry,
+  HistoryResponse,
+  HouseListening,
   HouseholdMember,
   HouseholdMembers,
   HouseholdSettings,
-  HouseListening,
-  Library,
+  LibrariesResponse,
   LibrivoxFetchAnswer,
   LibrivoxSearchResult,
   LibrivoxWork,
   ListeningGoalStatus,
+  ListeningSyncRequest,
+  ListeningSyncResponse,
   Listing,
+  MetaWorkResponse,
+  MyBookmark,
   MyDevice,
   MyDeviceRevoked,
-  MyBookmark,
+  MyDevicesResponse,
   MyListening,
   MyNote,
+  MyPodcasts,
   NextBook,
   Note,
   NotePatch,
+  NotesResponse,
+  OpmlExport,
+  OpmlImportResult,
   Page,
   PageQuery,
+  PageResponse,
   PairingPayload,
+  PasswordChange,
   PeopleList,
-  PersonCount,
+  PeopleResponse,
+  PodcastCheckResult,
+  PodcastDiscoveryProvider,
+  PodcastDiscoveryProviders,
+  PodcastDiscoverySearch,
   PodcastEpisodeOrder,
   PodcastEpisodePage,
   PodcastFetchPendingCode,
@@ -70,39 +87,34 @@ import type {
   PodcastFetchStatus,
   PodcastFollowResult,
   PodcastShow,
-  MyPodcasts,
-  OpmlExport,
-  OpmlImportResult,
-  PodcastCheckResult,
-  PodcastDiscoveryProvider,
-  PodcastDiscoveryProviders,
-  PodcastDiscoverySearch,
-  Progress,
+  PodcastShowsResponse,
   ProgressEdit,
   ProgressInput,
-  QueueEntry,
-  ReadingProgress,
-  ReadingProgressInput,
-  ReadingProgressSaved,
-  ListeningSyncRequest,
-  ListeningSyncResponse,
-  ReadalongEstimate,
-  RatedBook,
-  Rating,
+  ProgressListResponse,
+  ProgressResponse,
+  ProgressSavedResponse,
+  QueueResponse,
+  RatingResponse,
+  RatingSavedResponse,
   RatingValue,
+  RatingsResponse,
+  ReadalongEstimate,
+  ReadingProgressInput,
+  ReadingProgressResponse,
+  ReadingProgressSaved,
   SeriesBooks,
   SeriesBooksEntry,
-  SeriesCount,
+  SeriesListResponse,
   ServerAddresses,
   ServerInfo,
-  ShareTarget,
+  ShareTargetsResponse,
   StatsRange,
   UpcomingCalendarLink,
   UpcomingCalendarStatus,
   UpcomingResponse,
   UpdateMemberBody,
   User,
-  UserStats,
+  UserStatsResponse,
 } from './types';
 
 /** An answer with its `addresses` checked (`cleanAddresses`: normalised, a malformed
@@ -125,36 +137,121 @@ export class ApiError extends Error {
      * status; a date or a header the browser can't expose cross-origin reads as absent).
      * Bridge Phase 2d-2: the discovery and OPML limits. */
     public retryAfterSeconds?: number,
+    /** A 401 or 403 that is not the AudioSilo server's own: a proxy in front of it turning
+     * the request away (fe#295, fe#280; whose a refusal is: `unauthorizedOrigin`). The
+     * server never judged the request, so it is no sign the connection is signed out
+     * (`isSignedOutError`) nor of a library the listener may not open (`accessRefusal`). */
+    public fromProxy = false,
+    /** The answer is the AudioSilo server's own: its error envelope, a JSON body with an
+     * `error` string (a 401 as `unauthorizedOrigin` reads it: its mark, or while the server
+     * is not known to mark its 401s, its exact body or any `error` where the request carried
+     * no proxy headers). Whatever stands in front of the server let this request through
+     * (`onProxyAnswer`); an error status without it (a gateway's page) says nothing of that. */
+    public fromServer = false,
   ) {
     super(message);
     this.name = 'ApiError';
   }
 }
 
+/** An older server accepted only an id-less exchange and its session reply was lost.
+ * Repeating it could spend another use of a multi-device invite. */
+export class LegacyExchangeUnansweredError extends Error {
+  constructor() {
+    super('An id-less invite exchange got no answer');
+    this.name = 'LegacyExchangeUnansweredError';
+  }
+}
+
+/** Sessions an older server answered to an exchange sent again without `device_id`
+ * (`ApiClient.exchange`): no retry can recover one, and repeating its exchange could spend
+ * another use of a multi-device invite. */
+const idlessExchanges = new WeakSet<object>();
+
+/** Whether `session` came from an older server's exchange without `device_id`, so a device
+ * that could not keep it must never send that exchange again. */
+export function isIdlessExchange(session: object): boolean {
+  return idlessExchanges.has(session);
+}
+
+/** A /server response that cannot identify the connection at its current address.
+ * It gives reachability no answer about that connection. */
+export class UnexpectedServerAnswerError extends Error {
+  constructor() {
+    super('The server answer does not identify this connection at its current address');
+    this.name = 'UnexpectedServerAnswerError';
+  }
+}
+
 /** Whether `e` is a 4xx the same request can never get past: not a 408 or a 429 (the
- * server's rate limit), which say "not now". */
+ * server's rate limit), which say "not now", nor a proxy's own 401 or 403 (`fromProxy`,
+ * fe#295): the server never saw the request, which gets past once the proxy headers are
+ * fixed, so a save it turned away is kept for then, never dropped. */
 export function isRefusedForGood(e: unknown): e is ApiError {
   return (
     e instanceof ApiError &&
     e.status >= 400 &&
     e.status < 500 &&
     e.status !== 408 &&
-    e.status !== 429
+    e.status !== 429 &&
+    !e.fromProxy
   );
 }
 
-/** Whether `e` is the server refusing the session token (a 401): the connection needs
- * signing in again, not another try (frontend#124). */
-export function isSignedOutError(e: unknown): boolean {
-  return e instanceof ApiError && e.status === 401;
+/** The server's 401 for a wrong current password (`POST /auth/password`): the session token
+ * was taken, only the typed password was wrong. */
+const WRONG_CURRENT_PASSWORD = 'current_password_incorrect';
+
+/** Whether `e` is the server's 401 for a wrong current password (`WRONG_CURRENT_PASSWORD`):
+ * the form asks for it again, under its field. */
+export function isWrongCurrentPassword(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 401 && e.code === WRONG_CURRENT_PASSWORD;
 }
+
+/** Whether `e` is the server refusing the session token (a 401): the connection needs
+ * signing in again, not another try (frontend#124). Never an auth proxy's 401
+ * (`ApiError.fromProxy`, fe#295): signing in to the server again can't get past the proxy.
+ * Nor the server's 401 for a wrong current password (`WRONG_CURRENT_PASSWORD`, its body's
+ * code or its mark's): the server names it so the session is kept and the form asks again
+ * (a server before the code sends a plain 401, read as before). */
+export function isSignedOutError(e: unknown): boolean {
+  return (
+    e instanceof ApiError && e.status === 401 && !e.fromProxy && e.code !== WRONG_CURRENT_PASSWORD
+  );
+}
+
+/** Whether `e` is a proxy in front of the server turning the request away with a 401 or a
+ * 403 of its own (`ApiError.fromProxy`): its proxy headers are missing or no longer taken.
+ * The server never judged the request and the proxy may let the next one through, so a
+ * poll reads it as a read that failed, never as the server's refusal. */
+export function isProxyRefusal(e: unknown): boolean {
+  return e instanceof ApiError && e.fromProxy;
+}
+
+/** The status of a proxy's own refusal (`isProxyRefusal`): a 401 may be the server's refusal
+ * of the token with its mark dropped (WS-401-MARK), so signing in again may help; a 403 never
+ * is. */
+export type ProxyRefusalStatus = 401 | 403;
+
+/** Whether the server's own error `status`, to a request that carried the session token,
+ * says it took the token (`ApiClient`'s `onProxyAnswer`): never its 401 (the token refused),
+ * nor a 429 or a 503, which it writes before or instead of checking the token (the address's
+ * rate limit, a token it could not check). */
+const tokenTaken = (status: number) => status !== 401 && status !== 429 && status !== 503;
 
 /** Whether `e` is the server saying the content isn't there for this caller: a 404 (no
  * such book or folder), a 403 (a library not shared with them) or a 400 (a path the
  * server refuses, such as one leaving the library). Asking again can't change it, so it
- * is never retried and a page shows `NotInLibraryState`, never a Retry (CONNECT-13). */
+ * is never retried and a page shows `NotInLibraryState`, never a Retry (CONNECT-13). Never
+ * a proxy's own 403 (`isProxyRefusal`, fe#295): the server never saw the request, so it
+ * says nothing of the content, and the same read gets past once the proxy headers are
+ * fixed (the shell says so, `ProxyRefusedBanner`). */
 export function isNotInLibraryError(e: unknown): boolean {
-  return e instanceof ApiError && (e.status === 404 || e.status === 403 || e.status === 400);
+  return (
+    e instanceof ApiError &&
+    !e.fromProxy &&
+    (e.status === 404 || e.status === 403 || e.status === 400)
+  );
 }
 
 /** The refusal codes (`ApiError.code`) the app tells apart: the household members routes'
@@ -231,6 +328,8 @@ const API_ERROR_CODES = [
   // allows, or past its expiry (401; older servers send the 401 without them).
   'invite_used',
   'invite_expired',
+  // An invite exchange this device already completed and can no longer replay.
+  'invite_used_by_this_device',
   // Add from LibriVox (LibriVox L6, `/admin/librivox/*`): community metadata is off (404),
   // the recording is already on this server (409, with its `library_id` and `path`), and an
   // Add into a podcast library (409).
@@ -244,6 +343,9 @@ const API_ERROR_CODES = [
   // The same finish, 403 (audiosilo#202): the sign-in is not the one the request's `intent`
   // names (a kids-mode pass waiting on its own trip). No session was made.
   'oidc_intent_mismatch',
+  // A bookmark POST's `client_id` the caller already holds on another book (409, capability
+  // `bookmark_client_id`): the bookmark outbox drops that entry.
+  'client_id_conflict',
 ] as const;
 
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
@@ -269,9 +371,11 @@ const BY_STATUS: Readonly<Record<number, ApiErrorKind>> = {
 };
 
 /** The kind of failure `e` is (see {@link ApiErrorKind}). Screens branch on it and say it
- * in their own words: never the server's English (`message`). */
+ * in their own words: never the server's English (`message`). A proxy's own 401 or 403
+ * (`isProxyRefusal`, fe#295) is `failed`, never `forbidden`: the server never saw the
+ * request, so it says nothing of what the account may do. */
 export function apiErrorKind(e: unknown): ApiErrorKind {
-  if (!(e instanceof ApiError)) return 'failed';
+  if (!(e instanceof ApiError) || e.fromProxy) return 'failed';
   if (e.code && KNOWN_CODES.has(e.code)) return e.code as ApiErrorCode;
   return BY_STATUS[e.status] ?? 'failed';
 }
@@ -297,7 +401,8 @@ export class PodcastFetchPendingError extends ApiError {
     public fetch: PodcastFetchStatus,
     public retryAfterSeconds: number,
   ) {
-    super(503, message, code);
+    // The server's own answer (`fromServer`): its status of the fetch.
+    super(503, message, code, undefined, false, true);
     this.name = 'PodcastFetchPendingError';
   }
 }
@@ -321,13 +426,97 @@ function retryAfterOf(res: Response, fetch: PodcastFetchStatus): number {
   return typeof body === 'number' && Number.isFinite(body) && body >= 0 ? body : 2;
 }
 
+/** The header the server marks every 401 of its own with (WS-401-MARK): the body's
+ * `code` when the 401 has one, else `UNAUTHORIZED_PLAIN`. A proxy's own 401 has none, and
+ * a proxy that rewrites the server's error page keeps it while it passes the server's headers
+ * on (one that serves an error page of its own in place of the answer, nginx's `error_page`,
+ * drops it). Cross-origin the server exposes it; a server before it sends none
+ * (`unauthorizedOrigin`). */
+export const UNAUTHORIZED_HEADER = 'X-AudioSilo-Unauthorized';
+/** `UNAUTHORIZED_HEADER`'s value on a 401 without a code. */
+const UNAUTHORIZED_PLAIN = 'unauthorized';
+
+/** The server's mark on a 401 answer (`UNAUTHORIZED_HEADER`), else undefined. */
+function unauthorizedMark(res: Response): string | undefined {
+  if (res.status !== 401) return undefined;
+  return res.headers?.get?.(UNAUTHORIZED_HEADER)?.trim() || undefined;
+}
+
+type Server401Code = ApiErrorCode | typeof WRONG_CURRENT_PASSWORD;
+
+/** The codes a server's own 401 has ever carried (`writeErrorCode`): a server before the
+ * mark is told by them (`serverUnauthorizedBody`). A later server marks its 401s, so a new
+ * code needs no entry here. */
+const SERVER_401_CODES: ReadonlySet<string> = new Set<Server401Code>([
+  'invite_used',
+  'invite_expired',
+  WRONG_CURRENT_PASSWORD,
+  'oidc_no_sign_in',
+  'oidc_sign_in_expired',
+]);
+
+/** Whether `data` is exactly the body the server writes on a 401 (`writeError`,
+ * `writeErrorCode`): `{error}`, or `{error, code}` with one of its 401 codes, and nothing
+ * else. A proxy's own JSON (Authelia's `{status, message}`, anything with other keys) is
+ * not. */
+function serverUnauthorizedBody(data: unknown): boolean {
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) return false;
+  const { error, code, ...rest } = data as Record<string, unknown>;
+  if (typeof error !== 'string' || !error || Object.keys(rest).length > 0) return false;
+  return code === undefined || (typeof code === 'string' && SERVER_401_CODES.has(code));
+}
+
+/** The answers to requests that carried proxy headers (`send`), for `unauthorizedOrigin`. */
+const proxiedAnswers = new WeakSet<Response>();
+/** The 401s of a server known to mark its own (`send`: capability `unauthorized_mark` on
+ * its last `/server` answer), for `unauthorizedOrigin`. */
+const markingServerAnswers = new WeakSet<Response>();
+
+/**
+ * Whose a 401 or 403 answer is: `server` (its own refusal: act on it), `proxy` (an auth
+ * proxy in front of it turned the request away: never a sign-out) or `unknown` for any
+ * other status. A 401 is the server's when it carries the mark, whatever its body (a proxy
+ * that rewrote the server's page), or when its body is exactly the server's
+ * (`serverUnauthorizedBody`: a server before the mark, CROSS-REPO §15, or a proxy that
+ * passed the body on and dropped the header). A server known to mark its 401s
+ * (`markingServerAnswers`) never sends one without the mark, so an unmarked one is
+ * something in front of it refusing the request, whatever its body and whether or not the
+ * request carried proxy headers: no sign-out, the proxy notice instead (a real revoke that a
+ * header-dropping proxy hides has the notice's Sign in again). Else a 401 to a request that
+ * carried proxy headers is the proxy's, even with a JSON `error`. Otherwise (the mark not
+ * known, or an older server), and for every 403, the body says: the server's every refusal
+ * is JSON with an `error` string, so one without it is the proxy's (fe#295). `mark` is the
+ * answer's `unauthorizedMark`.
+ */
+function unauthorizedOrigin(
+  res: Response,
+  mark: string | undefined,
+  data: unknown,
+  hasServerError: boolean,
+): 'server' | 'proxy' | 'unknown' {
+  if (res.status !== 401 && res.status !== 403) return 'unknown';
+  if (res.status === 401) {
+    if (mark !== undefined) return 'server';
+    if (markingServerAnswers.has(res)) return 'proxy';
+    if (serverUnauthorizedBody(data)) return 'server';
+    if (proxiedAnswers.has(res)) return 'proxy';
+  }
+  return hasServerError ? 'server' : 'proxy';
+}
+
 /** The error a non-2xx answer with a JSON (or empty) body `data` is: its `error` and
- * `code`, or for a 503 about an episode still on its way, a `PodcastFetchPendingError`
- * keeping its `fetch`. */
+ * `code` (on a 401, the server's mark names the code when the body lost it), or for a 503
+ * about an episode still on its way, a `PodcastFetchPendingError` keeping its `fetch`. */
 function apiErrorOf(res: Response, data: unknown, fallbackMsg: string): ApiError {
-  const body = data as { error?: unknown; code?: unknown; fetch?: unknown } | undefined;
+  const body = data as Partial<Record<keyof ApiErrorResponse, unknown>> | undefined;
   const msg = typeof body?.error === 'string' ? body.error : '';
-  const code = typeof body?.code === 'string' && body.code ? body.code : undefined;
+  const mark = unauthorizedMark(res);
+  const code =
+    typeof body?.code === 'string' && body.code
+      ? body.code
+      : mark !== undefined && mark !== UNAUTHORIZED_PLAIN
+        ? mark
+        : undefined;
   if (
     res.status === 503 &&
     code !== undefined &&
@@ -343,7 +532,16 @@ function apiErrorOf(res: Response, data: unknown, fallbackMsg: string): ApiError
       retryAfterOf(res, fetch),
     );
   }
-  return new ApiError(res.status, msg || fallbackMsg, code, retryAfterHeader(res));
+  const origin = unauthorizedOrigin(res, mark, data, !!msg);
+  return new ApiError(
+    res.status,
+    msg || fallbackMsg,
+    code,
+    retryAfterHeader(res),
+    // A proxy's own 401 or 403 (JSON, Authelia's for one, or a page).
+    origin === 'proxy',
+    origin === 'server' || (origin === 'unknown' && !!msg),
+  );
 }
 
 /** A JSON answer: its body (undefined for a 204 or an empty one), or the `ApiError` a
@@ -359,7 +557,9 @@ async function readJson<T>(res: Response): Promise<T> {
   try {
     data = text ? JSON.parse(text) : undefined;
   } catch {
-    throw new ApiError(res.status, fallbackMsg, undefined, retryAfterHeader(res));
+    // Not JSON: a reverse proxy's page. A 401 or 403 of that kind is the proxy's (`fromProxy`)
+    // unless the server marked it (a proxy that rewrote the server's page).
+    throw apiErrorOf(res, undefined, fallbackMsg);
   }
   if (!res.ok) throw apiErrorOf(res, data, fallbackMsg);
   return data as T;
@@ -494,9 +694,10 @@ export type BookListQuery = {
  * worst). */
 const UPSTREAM_TIMEOUT_MS = 30_000;
 
-/** The timeout of an OPML upload: past the server's own 30 s import budget, by which it
- * always answers. */
-const OPML_IMPORT_TIMEOUT_MS = 45_000;
+/** The timeout of an OPML upload: past the server's own 5 minute import bound, by which it
+ * always answers (its rows, or the bound's 503). The import outlives an upload given up on
+ * (server#553), so a shorter wait would only say it failed while it carried on. */
+export const OPML_IMPORT_TIMEOUT_MS = 330_000;
 
 /** The timeout of an ebook download (`ebook`): for the answer, then restarted by every
  * piece of the file, so a picture-heavy EPUB of tens of megabytes on a slow link arrives
@@ -601,6 +802,8 @@ export class ApiClient {
   private readonly timeoutMs: number;
   private readonly onAuthError?: () => void;
   private readonly onAnswer?: (at: string) => void;
+  private readonly onProxyAnswer?: (refused: ProxyRefusalStatus | false) => void;
+  private readonly marksUnauthorized?: () => boolean | undefined;
   /** The batch loader behind `seriesBooksPage`, one per `libraryId:limit` (so bounded
    * by libraries x page sizes), created on first use. */
   private readonly seriesLoaders = new Map<string, (name: string) => Promise<BookPage>>();
@@ -640,6 +843,28 @@ export class ApiClient {
    * client in the connect flow the set entered for that address. They go only when this
    * client's address is their origin (`proxyHeaderRecord`), so a client on the server's home
    * address, an http fallback or any other address sends none.
+   *
+   * `onProxyAnswer` is told what each answer says of a proxy in front of the server: the
+   * refusal's status when the proxy turned the request away (`isProxyRefusal`: its own 401 or
+   * 403), `false` when the server itself took the session token, so the proxy let the request
+   * through and the token is good: a success, or the server's own error other than a 401
+   * (`ApiError.fromServer`: a 403, a 404, a 500 in its envelope), to a request that carried
+   * the token to a route that checks it. A public route's answer (`/server`, the sign-in
+   * routes: `publicRoute`) says nothing of the token: a revoked one behind a proxy that drops
+   * the server's 401 mark reads as a refusal everywhere else, and `/server` answering would
+   * end that episode and raise it again at the next request (WS-401-MARK). Any other failure
+   * (no answer, a gateway's page) says nothing. A signed-in connection's
+   * client passes it on, so the shell can say the proxy headers need updating while the
+   * refusals last (`noteProxyAnswer`, `ProxyRefusedBanner`). Never a sign-out: the server
+   * never judged the token.
+   *
+   * `marksUnauthorized` says whether the server is known to mark every 401 of its own
+   * (capability `unauthorized_mark` on its last `/server` answer), asked when a 401
+   * arrives and never by a request: a signed-in connection's client reads the flag the
+   * app already holds. True: a 401 without the mark is not the server's, whatever its body
+   * and whether or not the request carried proxy headers (`unauthorizedOrigin`). Anything
+   * else (not known yet, an older server, a bare client in the connect flow): the 401's body
+   * is read as before.
    */
   constructor(
     baseUrl: string,
@@ -648,12 +873,17 @@ export class ApiClient {
     onAuthError?: () => void,
     onAnswer?: (at: string) => void,
     proxy?: ProxyHeaders | null,
+    onProxyAnswer?: (refused: ProxyRefusalStatus | false) => void,
+    marksUnauthorized?: () => boolean | undefined,
+    private readonly acceptsServerInfo?: (info: ServerInfo) => boolean,
   ) {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
     this.token = token;
     this.timeoutMs = timeoutMs;
     this.onAuthError = onAuthError;
     this.onAnswer = onAnswer;
+    this.onProxyAnswer = onProxyAnswer;
+    this.marksUnauthorized = marksUnauthorized;
     const page = webOrigin();
     this.clientHeaders = shouldIdentify(this.baseUrl, Platform.OS, page)
       ? { [CLIENT_HEADER]: clientIdentity(APP_VERSION, Platform.OS) }
@@ -683,8 +913,12 @@ export class ApiClient {
    * cover, a podcast directory's artwork). Undefined unless this client sends some and `url`
    * is on their origin. */
   proxyHeadersFor(url: string): Record<string, string> | undefined {
-    if (!this.proxyOrigin || originOf(url) !== this.proxyOrigin) return undefined;
-    return { ...this.proxyHeaders };
+    return this.sendsProxyHeadersTo(url) ? { ...this.proxyHeaders } : undefined;
+  }
+
+  /** Whether a request of `url` carries this client's proxy headers. */
+  private sendsProxyHeadersTo(url: string): boolean {
+    return this.proxyOrigin !== null && originOf(url) === this.proxyOrigin;
   }
 
   private request<T>(
@@ -696,6 +930,9 @@ export class ApiClient {
       signal?: AbortSignal;
       timeoutMs?: number;
       keepalive?: boolean;
+      /** A route the server answers whoever asks (`/server`, the sign-in routes): its
+       * answer says nothing of the session token (`onProxyAnswer`). */
+      publicRoute?: boolean;
     } = {},
   ): Promise<T> {
     const headers: Record<string, string> = { ...this.clientHeaders, ...this.authHeaders() };
@@ -716,9 +953,13 @@ export class ApiClient {
       timeoutMs?: number;
       /** The request outlives the page (web: a tab closing). */
       keepalive?: boolean;
+      /** `request`'s: the route never checks the token. */
+      publicRoute?: boolean;
     },
     read: (res: Response, touch: () => void) => Promise<T>,
   ): Promise<T> {
+    // Whether an answer the server gave says the token was taken (`onProxyAnswer`).
+    const tokenChecked = !opts.publicRoute && headers.Authorization !== undefined;
     // Abort after timeoutMs (the client's, unless this request sets its own) so a
     // frozen/unreachable server can't hang the caller (and the periodic save loop)
     // indefinitely; still honour a caller-supplied signal.
@@ -754,7 +995,7 @@ export class ApiClient {
         // it can wait out the whole timeout first (iOS in airplane mode): a bookmark's
         // "couldn't add" came 20-30 s after the tap, a downloaded book's resume lookup held
         // its start. The web needs none of this (the browser fails a fetch at once offline).
-        if (Platform.OS !== 'web' && !isDeviceOnline())
+        if (Platform.OS !== 'web' && isDeviceOnline() === false)
           throw new Error('The device has no network');
         res = await fetch(url, {
           method,
@@ -771,17 +1012,35 @@ export class ApiClient {
         if (timedOut || opts.signal?.aborted) throw e;
         throw new NetworkError(e);
       }
+      deviceNetworkAnswered();
       this.onAnswer?.(this.baseUrl);
-      return await read(res, touch);
+      // A 401 to a request that carried proxy headers may be the proxy's (`unauthorizedOrigin`).
+      if (!res.ok && this.sendsProxyHeadersTo(url)) proxiedAnswers.add(res);
+      // And one from a server known to mark its own is told by the mark alone.
+      if (res.status === 401 && this.marksUnauthorized?.() === true) markingServerAnswers.add(res);
+      const answer = await read(res, touch);
+      if (tokenChecked) this.onProxyAnswer?.(false);
+      return answer;
     } catch (e) {
       // Our timeout fired (not a caller cancel, and not a real server answer in
       // the same tick): report it as a timeout so it's classified as unreachable.
       if (timedOut && !(e instanceof ApiError)) throw new TimeoutError(timeoutMs);
       // A 401 ApiError means the server answered and rejected our token - fire the
-      // dead-token callback (every ApiError the readers throw lands here). 403 is a scope
-      // denial (valid token, forbidden) and a network/timeout failure has no status, so
-      // neither is a dead token - the full rationale is on the constructor doc above.
+      // dead-token callback (every ApiError the readers throw lands here). A proxy's own
+      // 401 is not (`fromProxy`): signing in again can't get past it. Nor is the server's
+      // 401 for a wrong current password (`isSignedOutError`). A 403 is a scope
+      // denial (valid token, forbidden) or a proxy's, and a network/timeout failure has no
+      // status, so none is a dead token - the full rationale is on the constructor doc above.
       if (isSignedOutError(e)) this.onAuthError?.();
+      // What the answer says of a proxy in front (`onProxyAnswer`): its own refusal, or the
+      // server's own error past the token check, which the proxy let through as it does a
+      // success (never its 401: the token refused, or a wrong current password's; nor a 429
+      // or a 503, which the server writes before or instead of checking the token: its
+      // address's rate limit, which a revoked token's 401s fill, or a token it could not
+      // check, so ending the episode there would raise it again at the next 401).
+      if (isProxyRefusal(e)) this.onProxyAnswer?.((e as ApiError).status === 403 ? 403 : 401);
+      else if (tokenChecked && e instanceof ApiError && e.fromServer && tokenTaken(e.status))
+        this.onProxyAnswer?.(false);
       throw e;
     } finally {
       settled = true;
@@ -791,18 +1050,26 @@ export class ApiClient {
   }
 
   // --- Discovery & auth (public) -------------------------------------------
-  serverInfo(signal?: AbortSignal) {
-    return this.request<ServerInfo>('GET', '/server', { signal });
+  async serverInfo(signal?: AbortSignal) {
+    const info = await this.request<ServerInfo>('GET', '/server', { signal, publicRoute: true });
+    if (this.acceptsServerInfo && !this.acceptsServerInfo(info)) {
+      throw new UnexpectedServerAnswerError();
+    }
+    return info;
   }
   redeemCode(code: string) {
-    return this.request<PairingPayload>('POST', '/auth/redeem', { body: { code } }).then(
-      withCleanAddresses,
-    );
-  }
-  exchange(pairingToken: string, deviceName: string) {
-    return this.request<AuthSession>('POST', '/auth/exchange', {
-      body: { pairing_token: pairingToken, device_name: deviceName },
+    return this.request<PairingPayload>('POST', '/auth/redeem', {
+      body: { code },
+      publicRoute: true,
     }).then(withCleanAddresses);
+  }
+  /** An invite-linked token and this install's sign-in key can recover a lost answer once. */
+  exchange(pairingToken: string, deviceName: string, deviceId?: string) {
+    return this.deviceSignIn(
+      '/auth/exchange',
+      { pairing_token: pairingToken, device_name: deviceName },
+      deviceId,
+    );
   }
   /** Where the web player sends the browser (a full page load, never a fetch) to sign in
    * with the server's single sign-on (capability `oidc`): the provider, then back to
@@ -828,27 +1095,60 @@ export class ApiClient {
   oidcFinish(deviceName: string, intent?: string, flow?: string) {
     return this.request<AuthSession>('POST', '/auth/oidc/finish', {
       body: { device_name: deviceName, ...(intent ? { intent } : {}), ...(flow ? { flow } : {}) },
+      publicRoute: true,
     }).then(withCleanAddresses);
   }
   /** Sign in with a password. `deviceId`: this install's own random sign-in key for this
    * server (`getSignInKey`), so a sign-in again from this device is not announced to the
    * admin as a new device (fe#159). A server before 1.17.0 refuses a field it doesn't know
    * (400): the sign-in is sent again without it. */
-  async login(username: string, password: string, deviceName: string, deviceId?: string) {
-    const send = (withId: boolean) =>
-      this.request<AuthSession>('POST', '/auth/login', {
-        body: {
-          username,
-          password,
-          device_name: deviceName,
-          ...(withId && deviceId ? { device_id: deviceId } : {}),
-        },
-      }).then(withCleanAddresses);
+  login(username: string, password: string, deviceName: string, deviceId?: string) {
+    return this.deviceSignIn(
+      '/auth/login',
+      { username, password, device_name: deviceName },
+      deviceId,
+    );
+  }
+
+  private async deviceSignIn(
+    path: '/auth/login' | '/auth/exchange',
+    body: Record<string, string>,
+    deviceId?: string,
+  ) {
+    const send = (fields: Record<string, string>) =>
+      this.request<AuthSession>('POST', path, { body: fields, publicRoute: true }).then(
+        withCleanAddresses,
+      );
+    if (!deviceId) return send(body);
     try {
-      return await send(true);
+      return await send({ ...body, device_id: deviceId });
     } catch (e) {
-      if (deviceId && e instanceof ApiError && e.status === 400) return send(false);
-      throw e;
+      // Older servers reject an unknown field before spending the invite or signing in.
+      if (!(e instanceof ApiError) || e.status !== 400) throw e;
+      if (path === '/auth/login') return send(body);
+      // The strict exchange decoder reports this even with a nonempty token when it
+      // rejects the device_id field (server v1.0 through v2.6). A 400 that is not the
+      // server's own envelope (a proxy's error page in its place) spent nothing either.
+      if (!body.pairing_token || (e.fromServer && e.message !== 'pairing_token is required')) {
+        throw e;
+      }
+      try {
+        const session = await send(body);
+        idlessExchanges.add(session);
+        return session;
+      } catch (failure) {
+        // Anything but the server's own refusal (no answer, a 5xx or 408, an answer that
+        // could not be read) may have spent a use.
+        if (
+          !(failure instanceof ApiError) ||
+          failure.status < 400 ||
+          failure.status >= 500 ||
+          failure.status === 408
+        ) {
+          throw new LegacyExchangeUnansweredError();
+        }
+        throw failure;
+      }
     }
   }
   /** Mint a throwaway demo account (when the server runs in demo mode). Returns a
@@ -857,6 +1157,7 @@ export class ApiClient {
   demoSession(deviceName: string) {
     return this.request<DemoSession>('POST', '/demo/session', {
       body: { device_name: deviceName },
+      publicRoute: true,
     }).then(withCleanAddresses);
   }
 
@@ -894,8 +1195,10 @@ export class ApiClient {
   // one (pass currentPassword); setting a first password does not. The password
   // can't be empty (clearing is admin-only). The connect screen's code field still
   // redeems an admin invite code (redeemCode → exchange) as the other way in.
+  // Answers how many other devices the change signed out (`PasswordChange`), or undefined
+  // from a server before server#285, which answers 204.
   setPassword(password: string, currentPassword?: string) {
-    return this.request<void>('POST', '/auth/password', {
+    return this.request<PasswordChange | undefined>('POST', '/auth/password', {
       body: currentPassword ? { password, current_password: currentPassword } : { password },
     });
   }
@@ -911,8 +1214,8 @@ export class ApiClient {
     return this.request<ApiKeyCreated>('POST', '/auth/tokens', { body: { label } });
   }
   /** The caller's non-revoked API keys (metadata only), newest first. */
-  async listApiKeys() {
-    const r = await this.request<{ api_keys: ApiKey[] | null }>('GET', '/auth/tokens');
+  async listApiKeys(signal?: AbortSignal) {
+    const r = await this.request<ApiKeysResponse>('GET', '/auth/tokens', { signal });
     return r.api_keys ?? [];
   }
   /** Revoke a key by id. Success is any 2xx and may carry an empty body (204);
@@ -923,7 +1226,7 @@ export class ApiClient {
 
   // --- Libraries & browsing ------------------------------------------------
   async libraries() {
-    const r = await this.request<{ libraries: Library[] }>('GET', '/libraries');
+    const r = await this.request<LibrariesResponse>('GET', '/libraries');
     return r.libraries ?? [];
   }
   browse(libraryId: number, path = '', offset?: number, limit?: number, signal?: AbortSignal) {
@@ -933,7 +1236,7 @@ export class ApiClient {
     });
   }
   async search(q: string, limit?: number, signal?: AbortSignal) {
-    const r = await this.request<{ books: Book[] }>('GET', '/search', {
+    const r = await this.request<BooksResponse>('GET', '/search', {
       query: { q, limit },
       signal,
     });
@@ -942,7 +1245,7 @@ export class ApiClient {
   /** Most recently added books across every accessible library (server merges and
    * sorts by added date), so the client needn't fan out per library. */
   async recentBooks(limit?: number, signal?: AbortSignal) {
-    const r = await this.request<{ books: Book[] }>('GET', '/books/recent', {
+    const r = await this.request<BooksResponse>('GET', '/books/recent', {
       query: { limit },
       signal,
     });
@@ -1042,11 +1345,9 @@ export class ApiClient {
     signal?: AbortSignal,
   ): Promise<PeopleList> {
     // The wire envelopes: `{ authors, unknown }` and `{ narrators, unknown }`.
-    const r = await this.request<{
-      authors?: PersonCount[] | null;
-      narrators?: PersonCount[] | null;
-      unknown?: number;
-    }>('GET', `/libraries/${libraryId}/${kind}`, { signal });
+    const r = await this.request<PeopleResponse>('GET', `/libraries/${libraryId}/${kind}`, {
+      signal,
+    });
     return { people: r[kind] ?? [], unknown: r.unknown ?? 0 };
   }
   /** Series of a library, sorted case-insensitively. With `memberships` (capability
@@ -1056,11 +1357,10 @@ export class ApiClient {
     { memberships = false }: { memberships?: boolean } = {},
     signal?: AbortSignal,
   ) {
-    const r = await this.request<{ series: SeriesCount[] | null }>(
-      'GET',
-      `/libraries/${libraryId}/series`,
-      { query: { memberships: memberships ? 1 : undefined }, signal },
-    );
+    const r = await this.request<SeriesListResponse>('GET', `/libraries/${libraryId}/series`, {
+      query: { memberships: memberships ? 1 : undefined },
+      signal,
+    });
     return r.series ?? [];
   }
   /** What to play after a book, resolved server-side: the community series rail when it
@@ -1134,7 +1434,7 @@ export class ApiClient {
    * exactly like an unknown id, and a down meta service 502s. Callers must render
    * a quiet fallback, never an error. */
   async metaWork(workId: string, signal?: AbortSignal) {
-    const res = await this.request<{ work: BookMetaWork }>('GET', '/meta/work', {
+    const res = await this.request<MetaWorkResponse>('GET', '/meta/work', {
       query: { id: workId },
       signal,
     });
@@ -1149,11 +1449,9 @@ export class ApiClient {
   /** A podcast library's shows (title order; the caller's scope applies, and a private
    * show only reaches the people who follow it). */
   async podcastShows(libraryId: number, signal?: AbortSignal): Promise<PodcastShow[]> {
-    const r = await this.request<{ shows: PodcastShow[] | null }>(
-      'GET',
-      `/libraries/${libraryId}/podcasts`,
-      { signal },
-    );
+    const r = await this.request<PodcastShowsResponse>('GET', `/libraries/${libraryId}/podcasts`, {
+      signal,
+    });
     return r.shows ?? [];
   }
   /** One page of a show's episodes in `order` (the server orders: by published, then
@@ -1276,15 +1574,38 @@ export class ApiClient {
   /** Follow a feed by its address: `200 {state: 'following', show}` when the library has
    * the show, `202 {state: 'subscribing', request}` otherwise (`GET /me/podcasts` follows
    * it). The body is exactly `{library_id, feed_url}`, plus `private: true` only when the
-   * listener says so (`false` can't override the server's own detection). */
-  followPodcastByUrl(libraryId: number, feedUrl: string, opts: { private?: boolean } = {}) {
+   * listener says so (`false` can't override the server's own detection), and `title` when
+   * the caller knows the show's name (a directory result): the request row's label until
+   * the show is added (v2.7.0; a private feed's is never kept). An older server refuses the
+   * unknown field (400, nothing followed), so prefer `useFollowPodcastByUrl`, which sends it
+   * only to a server with `podcast_request_dismiss`. */
+  followPodcastByUrl(
+    libraryId: number,
+    feedUrl: string,
+    opts: { private?: boolean; title?: string } = {},
+  ) {
+    const title = opts.title?.trim();
     return this.request<PodcastFollowResult>('POST', '/podcasts/follow', {
       body: {
         library_id: libraryId,
         feed_url: feedUrl,
         ...(opts.private ? { private: true } : {}),
+        ...(title ? { title } : {}),
       },
     });
+  }
+  /** Dismiss the caller's own follow request once it failed or was cancelled (204;
+   * capability `podcast_request_dismiss`). One still open (or added) is 409 `request_open`;
+   * one the server no longer has (its own 404 `request_not_found`, not a proxy's) counts as
+   * dismissed. */
+  async dismissPodcastRequest(id: number): Promise<void> {
+    try {
+      await this.request<void>('DELETE', `/podcasts/requests/${id}`);
+    } catch (e) {
+      const gone =
+        e instanceof ApiError && e.status === 404 && e.fromServer && e.code === 'request_not_found';
+      if (!gone) throw e;
+    }
   }
   /** Ask a followed show to check its feed now (202, the poll; an open poll is returned
    * as it is). Within a minute of the last check is 429 `checked_recently`; a show the
@@ -1298,8 +1619,9 @@ export class ApiClient {
   /** Upload an OPML list to follow its feeds in `libraryId`: the file's bytes as the raw
    * body, always `Content-Type: text/x-opml`, no compression. The answer is one row per
    * subscription (the decisions, not completion). Uploading the same bytes again is the
-   * retry (`src/components/podcasts/opml-waves.ts`). The server's import budget is 30 s,
-   * so this waits 45. */
+   * retry (`src/components/podcasts/opml-waves.ts`). The server bounds an import at 5
+   * minutes and carries it on if the upload is given up, so this waits past that bound
+   * (`OPML_IMPORT_TIMEOUT_MS`). */
   importOpml(libraryId: number, body: Blob | Uint8Array, signal?: AbortSignal) {
     const headers: Record<string, string> = {
       ...this.clientHeaders,
@@ -1396,6 +1718,22 @@ export class ApiClient {
       ? this.apiUrl('/podcasts/discovery/artwork', { id, ...this.mediaTokenQuery() })
       : null;
   }
+  /** Ask for a directory result's artwork once more, to hear why its image failed to load
+   * (fe#126): an image element never sees the status, so a failed load asks the same URL
+   * here (`discoveryArtworkUrl`'s, the media token in it; the route answers HEAD 405).
+   * Resolves on a 2xx (its bytes are not read); rejects with the `ApiError` of a refusal,
+   * whose `retryAfterSeconds` is the server's `Retry-After` on a 429 or 503. */
+  probeDiscoveryArtwork(url: string, signal?: AbortSignal): Promise<void> {
+    const headers: Record<string, string> = {
+      ...this.clientHeaders,
+      ...this.proxyHeadersFor(url),
+    };
+    return this.send('GET', url, headers, { signal }, async (res) => {
+      if (!res.ok) await readJson<void>(res);
+      // The image itself is the next mount's to load.
+      void res.body?.cancel().catch(() => undefined);
+    });
+  }
   /** Build a stream URL. `transcode` requests an on-the-fly MP3 re-encode for
    * codecs the client can't decode natively (only useful when the server's
    * `transcode` capability is on and the book's `direct_playable` is false);
@@ -1418,26 +1756,21 @@ export class ApiClient {
 
   // --- Listening state -----------------------------------------------------
   async allProgress() {
-    const r = await this.request<{ progress: Progress[] | null }>('GET', '/me/progress');
+    const r = await this.request<ProgressListResponse>('GET', '/me/progress');
     return r.progress ?? [];
   }
   async getProgress(libraryId: number, path: string, signal?: AbortSignal) {
-    const r = await this.request<{ progress: Progress | null }>(
-      'GET',
-      `/libraries/${libraryId}/progress`,
-      { query: { path }, signal },
-    );
+    const r = await this.request<ProgressResponse>('GET', `/libraries/${libraryId}/progress`, {
+      query: { path },
+      signal,
+    });
     return r.progress;
   }
   async saveProgress(libraryId: number, path: string, input: ProgressInput) {
-    const r = await this.request<{ progress: Progress }>(
-      'PUT',
-      `/libraries/${libraryId}/progress`,
-      {
-        query: { path },
-        body: input,
-      },
-    );
+    const r = await this.request<ProgressSavedResponse>('PUT', `/libraries/${libraryId}/progress`, {
+      query: { path },
+      body: input,
+    });
     return r.progress;
   }
   /** Send listening events (capability `listening_sync`, Sync v2): `POST
@@ -1517,7 +1850,7 @@ export class ApiClient {
   }
   /** The caller's place in a book's ebook; null when they have none there yet. */
   async readingProgress(libraryId: number, path: string, signal?: AbortSignal) {
-    const r = await this.request<{ reading_progress: ReadingProgress | null }>(
+    const r = await this.request<ReadingProgressResponse>(
       'GET',
       `/libraries/${libraryId}/reading-progress`,
       { query: { path }, signal },
@@ -1545,7 +1878,7 @@ export class ApiClient {
     path: string,
     { finished, position, started_at, finished_at }: ProgressEdit,
   ) {
-    const r = await this.request<{ progress: Progress }>(
+    const r = await this.request<ProgressSavedResponse>(
       'PATCH',
       `/libraries/${libraryId}/progress`,
       { query: { path }, body: { finished, position, started_at, finished_at } },
@@ -1554,21 +1887,32 @@ export class ApiClient {
   }
 
   async bookmarks(libraryId: number, path: string) {
-    const r = await this.request<{ bookmarks: Bookmark[] }>(
-      'GET',
-      `/libraries/${libraryId}/bookmarks`,
-      { query: { path } },
-    );
+    const r = await this.request<BookmarksResponse>('GET', `/libraries/${libraryId}/bookmarks`, {
+      query: { path },
+    });
     return r.bookmarks ?? [];
   }
-  /** Bookmark a book at `position`. `label` is sent only when given, and only a server
-   * with `annotations` takes it: an older one rejects the unknown field with a 400, so
-   * prefer the `addBookmark` helper or `useAddBookmark` (src/api/hooks.ts), which drop it
-   * there. */
-  addBookmark(libraryId: number, path: string, position: number, note = '', label?: BookmarkLabel) {
+  /** Bookmark a book at `position`. `label` and `clientId` are sent only when given, and
+   * only a server with `annotations` takes a label, only one with `bookmark_client_id` a
+   * `client_id` (the same one again answers 200 with the bookmark already made): an older
+   * one rejects an unknown field with a 400, so prefer the `addBookmark` helper or
+   * `useAddBookmark` (src/api/hooks.ts), which drop them there. */
+  addBookmark(
+    libraryId: number,
+    path: string,
+    position: number,
+    note = '',
+    label?: BookmarkLabel,
+    clientId?: string,
+  ) {
     return this.request<Bookmark>('POST', `/libraries/${libraryId}/bookmarks`, {
       query: { path },
-      body: label === undefined ? { position, note } : { position, note, label },
+      body: {
+        position,
+        note,
+        ...(label === undefined ? {} : { label }),
+        ...(clientId === undefined ? {} : { client_id: clientId }),
+      },
     });
   }
   /** Edit one of the caller's bookmarks (capability `annotations`; see
@@ -1588,7 +1932,7 @@ export class ApiClient {
   }
 
   async notes(libraryId: number, path: string) {
-    const r = await this.request<{ notes: Note[] }>('GET', `/libraries/${libraryId}/notes`, {
+    const r = await this.request<NotesResponse>('GET', `/libraries/${libraryId}/notes`, {
       query: { path },
     });
     return r.notes ?? [];
@@ -1623,7 +1967,7 @@ export class ApiClient {
     { limit, cursor }: PageQuery,
     signal?: AbortSignal,
   ): Promise<Page<T>> {
-    const r = await this.request<Record<K, T[] | null> & { next_cursor?: string }>('GET', path, {
+    const r = await this.request<PageResponse<K, T>>('GET', path, {
       query: { limit, cursor },
       signal,
     });
@@ -1638,7 +1982,7 @@ export class ApiClient {
   // so the UI degrades gracefully rather than erroring.
   async favourites(signal?: AbortSignal) {
     try {
-      const r = await this.request<{ favourites: Favourite[] | null }>('GET', '/me/favourites', {
+      const r = await this.request<FavouritesResponse>('GET', '/me/favourites', {
         signal,
       });
       return r.favourites ?? [];
@@ -1658,7 +2002,7 @@ export class ApiClient {
   // The caller's queue, in order, at most 500 books. Every write answers with the
   // whole stored queue, so the caller reconciles with what the server kept.
   async queue(signal?: AbortSignal) {
-    const r = await this.request<{ queue: QueueEntry[] }>('GET', '/me/queue', { signal });
+    const r = await this.request<QueueResponse>('GET', '/me/queue', { signal });
     return r.queue;
   }
   /** Replace the whole queue with `items`, in this order. Duplicates collapse (the
@@ -1668,7 +2012,7 @@ export class ApiClient {
    * access, which a read leaves out but keeps): to move one book, use
    * {@link addToQueue} with a `position`, which leaves hidden entries alone. */
   async setQueue(items: BookRef[]) {
-    const r = await this.request<{ queue: QueueEntry[] }>('PUT', '/me/queue', {
+    const r = await this.request<QueueResponse>('PUT', '/me/queue', {
       body: { items: bareRefs(items) },
     });
     return r.queue;
@@ -1677,7 +2021,7 @@ export class ApiClient {
    * in the queue as this caller sees it (absent or past the end: the end). A book already queued moves
    * to `position` when one is given, else stays. A full queue is a 409 (`queue_full`). */
   async addToQueue(libraryId: number, path: string, position?: number) {
-    const r = await this.request<{ queue: QueueEntry[] }>('POST', '/me/queue', {
+    const r = await this.request<QueueResponse>('POST', '/me/queue', {
       body: { library_id: libraryId, path, position },
     });
     return r.queue;
@@ -1693,7 +2037,7 @@ export class ApiClient {
   // is a 404; a viewer's write is a 403 (`not_owner`).
   /** Owned collections first, then those shared with the caller, each newest first. */
   async collections(signal?: AbortSignal) {
-    const r = await this.request<{ collections: Collection[] }>('GET', '/me/collections', {
+    const r = await this.request<CollectionsResponse>('GET', '/me/collections', {
       signal,
     });
     return r.collections;
@@ -1701,7 +2045,7 @@ export class ApiClient {
   /** Create a collection. Over 100 owned is a 409 (`collections_full`); a bad name a
    * 400. Only `name` and `description` are sent (the server decodes strictly). */
   async createCollection({ name, description }: CollectionInput) {
-    const r = await this.request<{ collection: Collection }>('POST', '/me/collections', {
+    const r = await this.request<CollectionResponse>('POST', '/me/collections', {
       body: { name, description },
     });
     return r.collection;
@@ -1714,7 +2058,7 @@ export class ApiClient {
    * are sent (the server decodes strictly, so a spread `Collection` would otherwise be a
    * 400); an absent one is left as it is. */
   async updateCollection(id: number, { name, description }: CollectionPatch) {
-    const r = await this.request<{ collection: Collection }>('PATCH', `/me/collections/${id}`, {
+    const r = await this.request<CollectionResponse>('PATCH', `/me/collections/${id}`, {
       body: { name, description },
     });
     return r.collection;
@@ -1751,16 +2095,14 @@ export class ApiClient {
    * not a share target rejects the whole request (400 `unknown user`); a demo owner
    * gets a 403. */
   async setCollectionShares(id: number, userIds: number[]) {
-    const r = await this.request<{ collection: Collection }>(
-      'PUT',
-      `/me/collections/${id}/shares`,
-      { body: { user_ids: userIds } },
-    );
+    const r = await this.request<CollectionResponse>('PUT', `/me/collections/${id}/shares`, {
+      body: { user_ids: userIds },
+    });
     return r.collection;
   }
   /** The users the caller can share with, by username. A demo account gets a 403. */
   async shareTargets(signal?: AbortSignal) {
-    const r = await this.request<{ users: ShareTarget[] }>('GET', '/me/share-targets', {
+    const r = await this.request<ShareTargetsResponse>('GET', '/me/share-targets', {
       signal,
     });
     return r.users;
@@ -1769,18 +2111,17 @@ export class ApiClient {
   // --- Ratings (capability `ratings`) --------------------------------------
   /** The caller's rating of exactly this path, or null when there is none. */
   async rating(libraryId: number, path: string, signal?: AbortSignal) {
-    const r = await this.request<{ rating: Rating | null }>(
-      'GET',
-      `/libraries/${libraryId}/rating`,
-      { query: { path }, signal },
-    );
+    const r = await this.request<RatingResponse>('GET', `/libraries/${libraryId}/rating`, {
+      query: { path },
+      signal,
+    });
     return r.rating ?? null;
   }
   /** Rate a book 1-5 with an optional note (at most 500 characters, trimmed). The
    * PUT replaces the whole rating, so leaving `note` out clears a saved note. A
    * part/disc path rates its book: the returned rating carries the book's own path. */
   async setRating(libraryId: number, path: string, rating: RatingValue, note?: string) {
-    const r = await this.request<{ rating: Rating }>('PUT', `/libraries/${libraryId}/rating`, {
+    const r = await this.request<RatingSavedResponse>('PUT', `/libraries/${libraryId}/rating`, {
       query: { path },
       body: { rating, note },
     });
@@ -1793,7 +2134,7 @@ export class ApiClient {
   }
   /** Every rating the caller can still see, newest change first. */
   async myRatings(signal?: AbortSignal) {
-    const r = await this.request<{ ratings: RatedBook[] }>('GET', '/me/ratings', {
+    const r = await this.request<RatingsResponse>('GET', '/me/ratings', {
       signal,
     });
     return r.ratings;
@@ -1803,7 +2144,7 @@ export class ApiClient {
   // `range` defaults to `30d` on the server when omitted (see StatsRange).
   /** The caller's own listening stats for a period. */
   async myStats(range?: StatsRange, signal?: AbortSignal) {
-    const r = await this.request<{ stats: UserStats }>('GET', '/me/stats', {
+    const r = await this.request<UserStatsResponse>('GET', '/me/stats', {
       query: { range },
       signal,
     });
@@ -1831,7 +2172,7 @@ export class ApiClient {
   // --- My devices (capability `my_devices`) --------------------------------
   /** The caller's own live sessions and API keys, most recently seen first. */
   async myDevices(signal?: AbortSignal) {
-    const r = await this.request<{ devices: MyDevice[] }>('GET', '/me/devices', {
+    const r = await this.request<MyDevicesResponse>('GET', '/me/devices', {
       signal,
     });
     return r.devices;
@@ -2076,11 +2417,9 @@ export class ApiClient {
   /** A book's listening spans, newest first: the server's default 100, or up to `limit`
    * (it caps at 500). */
   async history(libraryId: number, path: string, limit?: number) {
-    const r = await this.request<{ history: History[] | null }>(
-      'GET',
-      `/libraries/${libraryId}/history`,
-      { query: { path, limit } },
-    );
+    const r = await this.request<HistoryResponse>('GET', `/libraries/${libraryId}/history`, {
+      query: { path, limit },
+    });
     return r.history ?? [];
   }
   /** One page of the caller's listening spans across books, newest ended first (see

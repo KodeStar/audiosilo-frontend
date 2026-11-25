@@ -12,13 +12,15 @@
 //   places.json         this watch's own place per book (PlaceStore)
 //   continue.json       Continue listening's last rows (ContinueListening)
 //   downloads.json      the books on this watch (DownloadIndex)
-//   downloads-unread-*.json an index that could not be read, kept aside (DownloadIndex)
+//   downloads-unread-*.json an index that could not be read, kept aside until the account is
+//                       left; while one is there no book folder is dropped (DownloadIndex)
 //   held-books.json     books from the phone not taken yet, or given up on (HeldBooks)
 //   items/              each book's item + chapters, kept for offline playback
 //   books/<folder>/     each book's rendition files (BookDownload)
 //
 // And under noBackupFilesDir (decision 11): session.bin (the token, sealed by the Keystore key)
-// and device-id (this watch's device_id, a UUID made once).
+// and device-id (this watch's device_id, a UUID made once). sent-places.json holds the
+// account's latest heard cuts and markers for removed or finished books, even if filesDir is full.
 package app.audiosilo.wear.storage
 
 import android.content.Context
@@ -47,6 +49,7 @@ class Files(val root: File, val noBackup: File) : BookStorage {
   /** The sealed session token. */
   val session: File get() = File(noBackup, "session.bin")
   val deviceIdFile: File get() = File(noBackup, "device-id")
+  val sentPlaces: File get() = File(noBackup, "sent-places.json")
 
   /** A book's item cache file. */
   fun item(ref: BookRef): File = File(items, safeName(ref.key) + ".json")

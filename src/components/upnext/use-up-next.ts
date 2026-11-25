@@ -9,6 +9,7 @@ import { dropStartedBook } from '@/components/player/drop-started';
 import { usePlayBook } from '@/components/player/use-play-book';
 import { toast } from '@/components/ui/toast';
 import { playFailedToast } from '@/components/player/play-failed';
+import { sameConnection } from '@/lib/connection-id';
 import { useLayout } from '@/lib/layout';
 import { useKeptOffline, useUnreadQuery } from '@/lib/offline-state';
 import { connectionParam, idParam, segmentsToPath } from '@/lib/paths';
@@ -83,7 +84,10 @@ export function useUpNextData(cid: string | undefined) {
   const actions = useQueueActions(cid);
   const { add, remove, fail } = actions;
   const nowPlaying = usePlayer((s) => s.nowPlaying);
-  const loaded = nowPlaying && nowPlaying.connectionId === cid ? nowPlaying : null;
+  const loaded =
+    nowPlaying && cid !== undefined && sameConnection(nowPlaying.connectionId, cid)
+      ? nowPlaying
+      : null;
   const next = useNextBook(loaded?.libraryId ?? 0, loaded?.path ?? '', !!loaded, cid);
   const shown = useShownBook(cid);
   // The same cached list Home and the palette read; a mount doesn't refetch it.
@@ -164,20 +168,6 @@ export function useUpNextData(cid: string | undefined) {
   };
 }
 
-/** The loaded book's path when it is the folder book holding `entry`'s path (a part of it,
- * as the server resolves one), else the entry's own path. Only for an entry the server sent
- * with no `book`: one that is a book of its own inside the loaded book's folder (a book
- * nested in another's) is never taken for a part of it. */
-function loadedHolding(cid: string, entry: QueueEntry): string {
-  const np = usePlayer.getState().nowPlaying;
-  const holds =
-    !entry.book &&
-    np?.connectionId === cid &&
-    np.libraryId === entry.library_id &&
-    entry.path.startsWith(`${np.path}/`);
-  return holds ? np.path : entry.path;
-}
-
 /**
  * "Play now" for a queued book, through the one play path (`usePlayBook`): a phone
  * closes the sheet and opens the full player; a tablet or desktop starts it under the
@@ -200,7 +190,7 @@ export function usePlayNow(cid: string | undefined) {
       await play({ connectionId: cid, libraryId: entry.library_id, path: entry.path });
       // Already loaded (it played on): it leaves here. A start drops it itself once it
       // started (`startBookInPlace`, the player route), and one that failed keeps it.
-      dropStartedBook(cid, entry.library_id, loadedHolding(cid, entry), entry.path);
+      dropStartedBook(cid, entry.library_id, entry.book?.rel_path, entry.path);
     } catch (err) {
       playFailedToast(err, t('upnext.playFailed', { title }));
     }

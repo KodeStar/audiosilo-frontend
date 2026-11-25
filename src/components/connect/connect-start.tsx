@@ -9,10 +9,17 @@ import { probeServerId } from '@/api/server-id-probe';
 import type { ServerInfo } from '@/api/types';
 import { Logo } from '@/components/brand/logo';
 import { Button } from '@/components/ui/button';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { leaveOnboarding } from '@/components/shell/leave-onboarding';
 import { Spinner } from '@/components/ui/spinner';
 import { Text } from '@/components/ui/text';
-import { onlyOwnServer, servedOrigin, webOrigin } from '@/lib/base-url';
+import {
+  onlyOwnServer,
+  playerAllowsOtherServers,
+  productionWebOrigin,
+  webOrigin,
+} from '@/lib/base-url';
+import { reportedServerId } from '@/lib/auth-failure';
 import { serverIdOf } from '@/lib/connection-id';
 import { getDeviceName } from '@/lib/device';
 import {
@@ -31,7 +38,7 @@ import {
   type PairingScan,
 } from '@/lib/pairing';
 import { connectBookParams, firstParam, idParam, parseConnectBook } from '@/lib/paths';
-import { originOf, proxyOriginOf } from '@/lib/proxy-headers';
+import { originOf, proxyOriginOf, sameProxyHeaders } from '@/lib/proxy-headers';
 import { useRouteParams } from '@/lib/route-params';
 import { sameOrigin } from '@/lib/same-origin';
 import { openExternalUrl } from '@/lib/support';
@@ -43,13 +50,16 @@ import { BrandLockup, ConnectFrame, ConnectInput, ConnectReveal, StepDots } from
 import {
   httpFallback,
   knownToOffer,
+  proxyOriginsToForget,
   reconnectAddress,
   scanReconnect,
   selfSignedMayBeWhy,
+  unusedProxySet,
 } from './connect-model';
 import { KnownServerRow, type Probe, ProbeNotice } from './connect-parts';
 import { CoverFan } from './cover-cascade';
 import { finishConnect } from './finish-connect';
+import { GetAppLinks } from './get-app-links';
 import {
   beginInviteSignIn,
   openScanner,
@@ -69,6 +79,7 @@ import {
 } from './oidc-sign-in';
 import { ProxyHeadersEditor } from './proxy-headers-editor';
 import { draftOf, draftToSet, type HeaderDraftRow } from './proxy-headers-model';
+import { sharedRefusalText } from './sign-in-error';
 import { useLinkPairing } from './use-pairing';
 
 /**
@@ -90,10 +101,9 @@ import { useLinkPairing } from './use-pairing';
  * that user there the token is left to expire and the book opens at once (`useLinkPairing`,
  * for a pasted link too).
  *
- * The player the server serves at `/web` (`servedOrigin`) asks nothing: it asks its own origin
- * who it is on open and shows what it found, with Sign in, and no address field or remembered
- * servers (the server's CSP lets it reach no other). Only when that fails (or Cancel is
- * pressed while it asks) does the field show, filled in with the origin.
+ * A production web player asks its origin who it is. The server's own player shows the
+ * found server with Sign in, or the address and reason when its API failed. A static host
+ * leaves the field free for the listener's server.
  *
  * The served player opened as `?oidc=1` is the server's return from a single sign-on
  * (server#235, started on the sign-in step): the sign-in is finished at once
@@ -141,16 +151,16 @@ export function ConnectStart() {
   // Opened by a link (a pairing token or a single sign-on's return): it runs at once, with
   // no address field or served card until it fails.
   const linkFlow = !!token || oidcOrigin !== null;
-  // The served player's field, shown only when its own server didn't answer, has the origin.
-  const [url, setUrl] = useState(savedUrl ?? servedOrigin() ?? heldProxy?.origin ?? '');
+  // Only an address held by the flow starts in the field. The host is tried separately.
+  const [url, setUrl] = useState(savedUrl ?? heldProxy?.origin ?? '');
   // The address as the listener typed it: what proxy headers are for. Never the field after
   // the flow rewrites it (a plain-http fallback, a remembered server's home address), so
   // headers entered for https are never rebound to another origin.
   const [typedUrl, setTypedUrl] = useState(() => heldProxy?.origin ?? url);
   // The served player's own server: `pending` while asking it, then `found` (the card is the
-  // screen). `null` everywhere else (the field), and for a pairing link.
-  const [served, setServed] = useState<'pending' | 'found' | null>(() =>
-    servedOrigin() && !linkFlow ? 'pending' : null,
+  // screen). A host that failed keeps its address and error. A standalone player uses the field.
+  const [served, setServed] = useState<'pending' | 'found' | 'unavailable' | null>(() =>
+    productionWebOrigin() && !linkFlow ? 'pending' : null,
   );
   const [known, setKnown] = useState<KnownServer[]>([]);
   // Which connect action is in flight (a remembered server's `serverId`, or `'manual'` for
@@ -204,19 +214,51 @@ export function ConnectStart() {
       if (token) takeScanReconnect(token);
     },
   );
-  // Custom headers for an auth proxy in front of the server (fe#167), for the address in
-  // the field: held by the session for the connect flow's clients (`connectProxyHeaders`)
-  // while the section is open, and kept with the connection the sign-in makes. The flow's
-  // layout drops them when the flow is left. Values already held come back hidden.
+  // Custom headers for an auth proxy in front of the server (fe#167), for the address the
+  // listener typed: handed to the session for the connect flow's clients
+  // (`connectProxyHeaders`) as the flow moves on (`holdTyped`: Continue, a remembered server,
+  // a link, the scanner, sign-in, the demo), never at each keystroke, and kept as that
+  // address's set once a sign-in gets in with them. Closing the section only hides them (it
+  // says how many are held). The flow's layout drops them when the flow is left. Values
+  // already held come back hidden.
   const [proxyOpen, setProxyOpen] = useState(() => !!heldProxy);
   const [proxyRows, setProxyRows] = useState<HeaderDraftRow[]>(() => draftOf(heldProxy));
   const setPendingProxyHeaders = useSession((s) => s.setPendingProxyHeaders);
   // Only an https address takes them (never sent over plain http); an http one says so.
   const typedOrigin = originOf(normalizeUrl(typedUrl));
   const proxyOrigin = typedOrigin ? proxyOriginOf(typedOrigin) : null;
-  useEffect(() => {
-    setPendingProxyHeaders(proxyOpen ? draftToSet(proxyOrigin, proxyRows) : null);
-  }, [proxyOpen, proxyOrigin, proxyRows, setPendingProxyHeaders]);
+  const typedSet = draftToSet(proxyOrigin, proxyRows);
+  // The set this device keeps for that address while nobody is signed in through it
+  // (fe#295): it goes with the flow's requests there, and this is the one place it can be
+  // seen and removed (the Account page's card needs a connection).
+  const keptUnused = useSession((s) => unusedProxySet(proxyOrigin, s.proxySets, s.connections));
+  const [confirmForgetKept, setConfirmForgetKept] = useState(false);
+  const forgetKept = async () => {
+    setConfirmForgetKept(false);
+    // A removal that can't be stored leaves the set, and its line here, as they were.
+    if (keptUnused) {
+      await useSession
+        .getState()
+        .setProxySet(keptUnused.origin, null)
+        .catch(() => undefined);
+    }
+  };
+  // `address`: the one the headers are for when this very handler set it (the state is not
+  // read again until the next render). A handler that goes on after an await holds them
+  // before it, never after: its render's rows and address are stale by then.
+  const holdTyped = (address?: string) => {
+    const typed = address === undefined ? typedSet : setFor(address, proxyRows);
+    if (!sameProxyHeaders(useSession.getState().pendingProxyHeaders, typed)) {
+      setPendingProxyHeaders(typed);
+    }
+  };
+  // An address the flow fills in by itself (a link that failed, a remembered server) is the
+  // headers' address too, when the listener typed none: never over one they typed, so a set
+  // is never moved to an address it was not entered for.
+  const fillAddress = (address: string) => {
+    setUrl((u) => u || address);
+    setTypedUrl((u) => u || address);
+  };
   // `pair` also resolves once the screen has gone: nothing after it may then touch
   // the route now on top (its params) or the session (a probe's pending address).
   const mounted = useRef(true);
@@ -233,6 +275,7 @@ export function ConnectStart() {
   // field it otherwise skips (CONNECT-14). A link that may work in a moment (the server
   // busy, failing or not answering) keeps its token for a reload, and offers Try again.
   const pairLink = async (scan: PairingScan) => {
+    holdTyped();
     setRetryLink(null);
     // A single sign-on's Try again is about that sign-in, not this link.
     setOidcRetry(null);
@@ -247,15 +290,15 @@ export function ConnectStart() {
     if (outcome === 'paired' || !mounted.current) return;
     if (outcome === 'temporary') {
       setRetryLink(scan);
-      setUrl((u) => u || scan.base);
+      fillAddress(scan.base);
       return;
     }
     router.setParams({ token: undefined });
-    const origin = servedOrigin();
+    const origin = productionWebOrigin();
     // A pasted link (or Try again) on the card already found: the card stays as it is.
     if (origin && served === 'found') return;
-    if (origin) showServedCard(origin);
-    else setUrl((u) => u || scan.base);
+    if (origin && sameOrigin(scan.base, { origin })) showServedCard(origin);
+    else fillAddress(scan.base);
   };
 
   // A pairing link's token: exchange it once (a language switch must not run it again).
@@ -315,8 +358,8 @@ export function ConnectStart() {
 
   // A failed finish says why, with its retry when the server left room for one
   // (`oidcRetryWait`); none: the sign-in is refused, so Sign in again.
-  const oidcFailed = ({ message, retry }: OidcFinishFailure) => {
-    fail(message);
+  const oidcFailed = ({ message, retry, waitOver }: OidcFinishFailure) => {
+    fail(message, waitOver);
     setOidcRetry(retry ?? null);
   };
   const retryOidc = () => {
@@ -335,7 +378,7 @@ export function ConnectStart() {
 
   // The served player: ask its own server who it is, once.
   useEffect(() => {
-    const origin = servedOrigin();
+    const origin = productionWebOrigin();
     if (served !== 'pending' || !origin) return;
     showServedCard(origin);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -344,7 +387,7 @@ export function ConnectStart() {
   // Remembered servers (durable, no token): one-tap reconnect, with zero typing. Not on the
   // served player, which reaches only its own server.
   useEffect(() => {
-    if (servedOrigin()) return;
+    if (served !== null) return;
     let cancelled = false;
     void listKnownServers().then((k) => {
       if (!cancelled) setKnown(k);
@@ -352,7 +395,7 @@ export function ConnectStart() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [served]);
 
   // Back to where the listener came from (Settings, the profile menu), else the app.
   const closeAdd = () => (router.canGoBack() ? router.back() : leaveOnboarding());
@@ -360,10 +403,18 @@ export function ConnectStart() {
   // A book the signed-out visit was opening (`signedOutHref`) goes along, so the sign-in
   // ends on it (frontend#129). A pairing link's book goes through `pair` instead.
   const returnBook = token ? null : parseConnectBook({ book, path });
-  // Leaving for another sign-in drops a single sign-on's Try again: the screen stays under the
-  // flow (back from "Your library is ready."), where it must not finish that sign-in too.
-  const goSignIn = (name: string) => {
+  // Moving on to another address (Continue, a remembered server) or sign-in: a pairing link's
+  // error and its Try again are about the link, not this address, and go (fe#159).
+  const moveOn = () => {
+    setRetryLink(null);
     setOidcRetry(null);
+    clearPairError();
+  };
+
+  // The screen stays under the sign-in flow (Back from the sign-in step, or from "Your library
+  // is ready."), so leaving for it moves on too: no stale reason, no Try again to finish.
+  const goSignIn = (name: string) => {
+    moveOn();
     router.push({
       pathname: '/connect/sign-in',
       params: {
@@ -384,44 +435,30 @@ export function ConnectStart() {
     const ask = new AbortController();
     servedAsk.current = ask;
     setServed('pending');
-    void connect(origin, 'manual', ask.signal, true).then((found) => {
-      if (!ask.signal.aborted) setServed(found ? 'found' : null);
-    });
+    void connect(origin, 'manual', ask.signal, true);
   };
   // Cancel on "Finding your server": the address field, filled in with the origin.
   const cancelServed = () => {
     servedAsk.current?.abort();
     servedAsk.current = null;
     setBusy(null);
+    const origin = productionWebOrigin();
+    if (origin) fillAddress(origin);
     setServed(null);
-  };
-
-  // Moving on to another address (Continue, a remembered server): a pairing link's error and
-  // its Try again are about the link, not this address, and go (fe#159).
-  const moveOn = () => {
-    setRetryLink(null);
-    setOidcRetry(null);
-    clearPairError();
   };
 
   // Ask the server who it is. The typed address and the served player's own server show what
   // was found (or why not); a remembered server goes straight on to sign-in unless it runs a
-  // demo. True when the server answered. Nothing is recorded once the screen is gone or the
-  // ask was cancelled (`signal`): not the pending address, nor what was found. `own`: the
-  // served player asking its own origin, which nobody typed.
-  const connect = async (
-    target: string,
-    tag: string,
-    signal?: AbortSignal,
-    own = false,
-  ): Promise<boolean> => {
+  // demo. Nothing is recorded once the screen is gone or the ask was cancelled (`signal`).
+  // `own`: the production player asking its own origin, which nobody typed.
+  const connect = async (target: string, tag: string, signal?: AbortSignal, own = false) => {
     setFieldError(null);
     setDemoError(null);
     setProbe(null);
     const normalized = normalizeUrl(target);
     if (!normalized) {
       setFieldError(t('connect.server.enterAddress'));
-      return false;
+      return;
     }
     setBusy(tag);
     const gone = () => !mounted.current || !!signal?.aborted;
@@ -443,10 +480,11 @@ export function ConnectStart() {
         base = http;
         setUrl(http);
       }
-      if (gone()) return false;
+      if (gone()) return;
+      if (!reportedServerId(info)) throw new ApiError(200, t('connect.probe.wrongApi'));
       await setPendingServerUrl(base);
       // A Cancel while the address was written: the field stays, the card doesn't come back.
-      if (gone()) return false;
+      if (gone()) return;
       const found: Probe = {
         kind: 'found',
         base,
@@ -459,22 +497,33 @@ export function ConnectStart() {
       else setProbe(found);
       // The served player can reach only its own server: found by a Continue after its own
       // ask failed, it is that server's card, with no address field beside it (fe#159).
-      if (tag === 'manual' && onlyOwnServer(servedOrigin(), [base])) setServed('found');
-      return true;
+      if (tag === 'manual' && onlyOwnServer(productionWebOrigin(), [base])) setServed('found');
     } catch (e) {
-      if (gone()) return false;
-      // The page's own origin answered, but not as an AudioSilo server (a 404, or a page
-      // that isn't JSON): a production build hosted on a site of its own, beside servers
-      // that let it in. No error about an address nobody typed, and an empty field
-      // (CONNECT-11). A server that is down, or answers with its own error, still says so.
-      if (own && e instanceof ApiError && (e.status === 404 || e.status < 300)) {
-        setUrl((u) => (u === target ? '' : u));
-        setTypedUrl((u) => (u === target ? '' : u));
-        return false;
+      if (gone()) return;
+      // An answer that isn't an AudioSilo server's (a 404, a page that isn't JSON, no id).
+      const wrongApi = e instanceof ApiError && (e.status < 300 || e.status === 404);
+      if (own) {
+        // On a static host these replies come from asking for an API it doesn't serve.
+        // The same answers on a server's own player need to stay visible.
+        const ambiguous = wrongApi || (e instanceof ApiError && e.status === 403);
+        const expected = url && sameOrigin(url, { origin: target });
+        if (ambiguous && !expected && (await playerAllowsOtherServers(signal))) {
+          if (!gone()) setServed(null);
+          return;
+        }
+        if (gone()) return;
+        fillAddress(target);
+        setServed('unavailable');
       }
       setProbe(
         e instanceof ApiError
-          ? { kind: 'error', message: e.message }
+          ? {
+              kind: 'error',
+              // A proxy's own 401 or 403 (fe#295) or a 429: what to do about it, not the raw status.
+              message: wrongApi
+                ? t('connect.probe.wrongApi')
+                : (sharedRefusalText(e, t) ?? t('connect.probe.errorBody', { message: e.message })),
+            }
           : {
               kind: 'unreachable',
               address: hostOf(normalized),
@@ -484,7 +533,6 @@ export function ConnectStart() {
               tls: !http && selfSignedMayBeWhy(normalized, e, Platform.OS === 'web'),
             },
       );
-      return false;
     } finally {
       // A cancelled ask leaves `busy` to whoever cancelled it (`cancelServed`, or the ask
       // that replaced it), so its late end can't free Continue while another is on its way.
@@ -496,6 +544,11 @@ export function ConnectStart() {
   // whichever address answered as its own.
   const onReconnect = async (entry: KnownServer) => {
     moveOn();
+    // Headers typed with no address are for this server's (its paired one, never the home
+    // address the probe may choose); a set kept for that address needs no typing (fe#295).
+    const headersFor = typedUrl || entry.serverUrl;
+    setTypedUrl(headersFor);
+    holdTyped(headersFor);
     setBusy(entry.serverId);
     const target = await reconnectAddress(entry, probeServerId, Platform.OS === 'web');
     setUrl(target);
@@ -505,18 +558,28 @@ export function ConnectStart() {
   // Continue with the typed address.
   const onContinue = () => {
     moveOn();
+    holdTyped();
     void connect(url, 'manual');
   };
 
   const onForget = async (serverId: string) => {
+    const entry = known.find((e) => e.serverId === serverId);
+    const rest = known.filter((e) => e.serverId !== serverId);
     await forgetServer(serverId);
     setKnown((k) => k.filter((e) => e.serverId !== serverId));
+    if (!entry) return;
+    // The proxy headers kept for its addresses go with it, unless someone signed in (or
+    // another remembered server) still reaches them: nothing else would ever remove them.
+    const { proxySets, connections, setProxySet } = useSession.getState();
+    const gone = proxyOriginsToForget(entry, proxySets, [...connections, ...rest]);
+    await Promise.all(gone.map((origin) => setProxySet(origin, null).catch(() => undefined)));
   };
 
   const onTryDemo = async (base: string, name: string) => {
     setOidcRetry(null);
     setDemoError(null);
     setDemoLoading(true);
+    holdTyped();
     try {
       const { client, proxy: carried } = connectClientFor(base);
       const demo = await client.demoSession(getDeviceName());
@@ -552,14 +615,16 @@ export function ConnectStart() {
       setLinkError(t('connect.link.invalid'));
       return;
     }
-    const own = servedOrigin();
+    const own = productionWebOrigin();
     if (served === 'found' && own && !sameOrigin(base, { origin: own })) {
       setForeignLink(link.trim());
       return;
     }
     if (scan) void pairLink(scan);
     else if (invite) {
-      setOidcRetry(null);
+      // On to the sign-in step, as `goSignIn`: Back finds no stale reason or Try again.
+      moveOn();
+      holdTyped();
       beginInviteSignIn(invite, () => router.push('/connect/sign-in'));
     }
   };
@@ -664,8 +729,12 @@ export function ConnectStart() {
           variant={probe?.kind === 'found' ? 'secondary' : 'default'}
           icon="qrcode"
           title={t('connect.server.scanQr')}
-          // No reconnect from here: it also drops one an earlier scanner never took.
-          onPress={() => openScanner()}
+          // No reconnect from here: it also drops one an earlier scanner never took. The
+          // screen the scanner hands its code to takes the headers up (`heldProxy`).
+          onPress={() => {
+            holdTyped();
+            openScanner();
+          }}
           testID="connect-scan"
         />
       )}
@@ -721,7 +790,11 @@ export function ConnectStart() {
           <ConnectReveal testID="probe-reveal">
             <ProbeNotice
               probe={probe}
-              onSignIn={() => probe.kind === 'found' && goSignIn(probe.name)}
+              onSignIn={() => {
+                if (probe.kind !== 'found') return;
+                holdTyped();
+                goSignIn(probe.name);
+              }}
               onDemo={() => probe.kind === 'found' && onTryDemo(probe.base, probe.name)}
               demoLoading={demoLoading}
             />
@@ -754,6 +827,12 @@ export function ConnectStart() {
           />
         )}
       </View>
+      {!proxyOpen && !isServed && typedSet ? (
+        // Closed, not dropped: what is held still goes with the flow's requests.
+        <Text variant="caption" testID="proxy-headers-held">
+          {t('proxyHeaders.held', { count: typedSet.headers.length, origin: typedSet.origin })}
+        </Text>
+      ) : null}
       {proxyOpen && !isServed ? (
         <View className="gap-3" testID="proxy-headers-section">
           <Text variant="caption">
@@ -763,10 +842,38 @@ export function ConnectStart() {
                 ? t('proxyHeaders.connectHttp')
                 : t('proxyHeaders.connectNoAddress')}
           </Text>
+          {keptUnused && !typedSet ? (
+            <View className="flex-row flex-wrap items-center gap-2" testID="proxy-headers-kept">
+              <Text variant="caption" className="min-w-0 flex-1">
+                {t('proxyHeaders.held', {
+                  count: keptUnused.headers.length,
+                  origin: keptUnused.origin,
+                })}
+              </Text>
+              <Button
+                variant="destructive-outline"
+                size="sm"
+                icon="trash"
+                title={t('proxyHeaders.removeAll')}
+                onPress={() => setConfirmForgetKept(true)}
+                testID="proxy-headers-kept-remove"
+              />
+            </View>
+          ) : null}
           <ProxyHeadersEditor rows={proxyRows} onChange={setProxyRows} />
           <Text variant="caption">
             {isWeb ? t('proxyHeaders.webNote') : t('proxyHeaders.notCarried')}
           </Text>
+          <ConfirmDialog
+            visible={confirmForgetKept}
+            title={t('proxyHeaders.removeTitle')}
+            message={t('proxyHeaders.removeBody')}
+            confirmLabel={t('proxyHeaders.removeAll')}
+            confirmIcon="trash"
+            destructive
+            onConfirm={() => void forgetKept()}
+            onCancel={() => setConfirmForgetKept(false)}
+          />
         </View>
       ) : null}
       {isWeb && linkOpen ? (
@@ -819,7 +926,7 @@ export function ConnectStart() {
           )}
         </View>
       ) : null}
-      {offered.length > 0 ? (
+      {served === null && offered.length > 0 ? (
         <View className="gap-2" role="list">
           <Text variant="eyebrow">
             {newPerson ? t('profiles.connect.knownHeading') : t('reconnect.connect.heading')}
@@ -837,8 +944,16 @@ export function ConnectStart() {
           ))}
         </View>
       ) : null}
+      {/* The browser is where someone without the app starts: where to get it (fe#299). */}
+      {isWeb ? <GetAppLinks /> : null}
     </ConnectFrame>
   );
+}
+
+/** The set the editor's rows make for the address `typed` as the listener entered it (none
+ * unless it is an https one). */
+function setFor(typed: string, rows: readonly HeaderDraftRow[]) {
+  return draftToSet(proxyOriginOf(normalizeUrl(typed)), rows);
 }
 
 /** A link for the AudioSilo app (`audiosilo://`), which a browser can't open. */

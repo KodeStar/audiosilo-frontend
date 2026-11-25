@@ -131,6 +131,7 @@
         "set": "Set",
         "notSet": "Not set",
         "current": "Current password",
+        "currentWrong": "That isn't your current password.",
         "currentPlaceholder": "Your current password",
         "new": "New password",
         "newPlaceholder": "At least {{min}} characters",
@@ -210,6 +211,7 @@
     "connections": {
       "manage": "Manage {{name}}",
       "signedOut": "Signed out",
+      "serverReset": "Server reset",
       "remove": "Remove {{name}}",
       "add": "Add a server",
       "removeConfirm": {
@@ -220,7 +222,9 @@
         "signOut": "This signs this device out of {{name}}. Your listening stays on the server: sign in again to get it back here.",
         "last": "It's the only server on this device, so AudioSilo goes back to its first step.",
         "unsynced_one": "{{count}} listen hasn't synced to {{name}} and will be lost.",
-        "unsynced_other": "{{count}} listens haven't synced to {{name}} and will be lost."
+        "unsynced_other": "{{count}} listens haven't synced to {{name}} and will be lost.",
+        "unsyncedBookmarks_one": "{{count}} bookmark hasn't synced to {{name}} and will be lost.",
+        "unsyncedBookmarks_other": "{{count}} bookmarks haven't synced to {{name}} and will be lost."
       }
     },
     "signOut": {
@@ -234,7 +238,9 @@
       "downloadsWarning_other": "Signing out also deletes {{count}} books downloaded from this server on this device.",
       "unsyncedTitle": "Listens not synced",
       "unsynced_one": "{{count}} listen hasn't synced to {{server}}. Sign out anyway?",
-      "unsynced_other": "{{count}} listens haven't synced to {{server}}. Sign out anyway?"
+      "unsynced_other": "{{count}} listens haven't synced to {{server}}. Sign out anyway?",
+      "unsyncedAnyTitle": "Not synced yet",
+      "anyway": "Sign out anyway?"
     },
     "switcher": "Server",
     "none": "Sign in to a server to see its account.",
@@ -255,6 +261,8 @@
       "doneChanged": "Password changed",
       "doneBody": "Your other devices stay signed in.",
       "doneSignedOut": "Your other devices are signed out. This one stays signed in.",
+      "doneSignedOutCount_one": "Signed out of {{count}} other device. This one stays signed in.",
+      "doneSignedOutCount_other": "Signed out of {{count}} other devices. This one stays signed in.",
       "doneThisDevice": "This device stays signed in.",
       "bodyMember": "{{owner}} set up this account, so it has no password yet. Set one to sign in on a new device yourself.",
       "bodyKid": "A kid's account has no password. {{owner}} signs it in on a new device.",
@@ -418,7 +426,8 @@
       "addNote": "Add note",
       "loadFailed": "Couldn't load your bookmarks",
       "emptyHintWeb": "Press B while listening, or tap the bookmark in the player.",
-      "emptyHintNative": "Tap the bookmark in the player while listening."
+      "emptyHintNative": "Tap the bookmark in the player while listening.",
+      "waiting": "Waiting to sync"
     },
     "note": {
       "title": "Note",
@@ -480,11 +489,17 @@
       "errors": {
         "wait_one": "Too many tries from this network. Try again in {{count}} minute.",
         "wait_other": "Too many tries from this network. Try again in {{count}} minutes.",
+        "waitSeconds_one": "Too many tries from this network. Try again in {{count}} second.",
+        "waitSeconds_other": "Too many tries from this network. Try again in {{count}} seconds.",
+        "waitOver": "Too many tries from this network. You can try again now.",
         "badCode": "That invite code didn't work. Check it, or ask your admin for a new invite.",
         "usedInvite": "This invite can't add another device: it is used up or has expired. Ask your admin for a new invite.",
+        "inviteMayBeUsedByThisDevice": "This device may already have used the invite. Sign in with your password or ask your admin for a new invite.",
+        "inviteUsedByThisDevice": "This invite was already used by this device. Sign in with your password or ask your admin for a new invite.",
         "inviteUsed": "This invite has been used on all the devices it allows. Ask your admin for a new invite.",
         "inviteExpired": "This invite has expired. Ask your admin for a new invite.",
         "badPassword": "The username or password is wrong. Check them and try again.",
+        "proxyRefused": "The server's sign-in proxy turned this device away. Check the proxy headers for this address, then try again.",
         "disabled": "Your account on this server is turned off. Ask your admin to turn it back on.",
         "enterCode": "Enter the invite code from your admin.",
         "enterUsername": "Enter your username.",
@@ -503,7 +518,8 @@
         "needsUpdate": "This server needs updating before single sign-on can add someone from kids mode, so the sign-in wasn't kept. Update the server, or sign in another way.",
         "failed": "Signing in didn't finish. Sign in again.",
         "reachRetry": "Could not reach the server to finish signing in. Check your connection and try again.",
-        "failedRetry": "The server couldn't finish signing you in. Try again."
+        "failedRetry": "The server couldn't finish signing you in. Try again.",
+        "waitOver": "Too many tries from this network. You can sign in again now."
       },
       "tryAgain": "Try again"
     },
@@ -526,6 +542,7 @@
       "hint": "Check the spelling and that the server is online. A home address like 192.168.1.20:8080 only works on the same network as the server.",
       "homeHint": "This is a home-network address, so it only answers on the same network as the server. Check that this device is on that network, and the spelling.",
       "selfSignedHint": "If the server uses its own (self-signed) certificate, update it, or on your home network enter its address without https://.",
+      "wrongApi": "The server address must serve the AudioSilo API at /api/v1/server. Check the address and the proxy settings.",
       "errorTitle": "The server answered with an error",
       "errorBody": "It said: {{message}}"
     },
@@ -538,7 +555,13 @@
       "openLink": "Open the link",
       "appOnly": "This link is for another server, and it opens only in the AudioSilo app. Open it on your phone or tablet."
     },
-    "memberNotReady": "This device isn't ready to sign them in yet. Try again in a moment."
+    "memberNotReady": "This device isn't ready to sign them in yet. Try again in a moment.",
+    "getApp": {
+      "title": "Get the AudioSilo app",
+      "appStore": "App Store",
+      "googlePlay": "Google Play",
+      "apk": "Android without Google Play? Download the APK"
+    }
   },
   "onboarding": {
     "step": "Step {{step}} of {{count}}",
@@ -869,7 +892,8 @@
     },
     "favourite": {
       "remove": "Remove from favourites",
-      "add": "Add to favourites"
+      "add": "Add to favourites",
+      "failed": "Couldn't update your favourites. Try again."
     },
     "download": {
       "unavailable": "Downloads unavailable",
@@ -1016,6 +1040,7 @@
       "markedFinished": "Marked as finished",
       "markedUnfinished": "Marked as not finished",
       "markingFinished": "Marking as finished...",
+      "markingUnfinished": "Marking as not finished...",
       "undoUnreachable": "Can't undo while the server can't be reached. Try again once it's back.",
       "unfinishUnreachable": "Can't mark as not finished while the server can't be reached. Try again once it's back.",
       "downloading": "Downloading for offline",
@@ -1067,7 +1092,8 @@
         "title": "Share {{name}}",
         "hint": "They can see it but not change it, and each person sees only the books they can open.",
         "none": "There's no one else on this server to share with yet.",
-        "error": "Couldn't load the people on this server"
+        "error": "Couldn't load the people on this server",
+        "offline": "You're offline. Reconnect to save sharing changes."
       },
       "deleteConfirm": {
         "title": "Delete {{name}}?",
@@ -1089,8 +1115,10 @@
       },
       "addTo": {
         "title": "Add to collection",
-        "none": "You have no collections yet. Make one here."
-      }
+        "none": "You have no collections yet. Make one here.",
+        "readFailed": "Couldn't load {{name}}."
+      },
+      "offline": "You're offline. Reconnect to change collections."
     }
   },
   "downloads": {
@@ -1382,7 +1410,8 @@
         "antagonist": "Antagonist",
         "supporting": "Supporting",
         "minor": "Minor"
-      }
+      },
+      "offline": "You're offline. Community details for this book will load when you reconnect."
     },
     "page": {
       "crumbs": "Where this book is",
@@ -1536,7 +1565,8 @@
       "queuedSome_one": "Queued {{count}} of {{total}} books. The rest couldn't be queued.",
       "queuedSome_other": "Queued {{count}} of {{total}} books. The rest couldn't be queued.",
       "queuedRestFailed": "This book isn't queued yet. Press Generate again to queue the rest.",
-      "queueFailed": "Couldn't queue it. Nothing was started."
+      "queueFailed": "Couldn't queue it. Nothing was started.",
+      "offline": "You're offline. Reconnect to queue this job."
     },
     "readalong": {
       "make": "Make read-along",
@@ -1615,6 +1645,7 @@
       "ebook": "The ebook couldn't be read.",
       "core": "The book needs a record on AudioSilo Meta first.",
       "contrib": "Contributing isn't set up in the Bridge.",
+      "share": "Waiting to confirm this book is still to be shared. Nothing more is shared until then.",
       "changed": "The book's files changed while it was being read.",
       "review": "The checks couldn't settle the results.",
       "other": "It needs a person to look at it."
@@ -1639,7 +1670,9 @@
       "label": "Bookmarks",
       "empty": "No bookmarks yet.",
       "added": "Bookmark added",
-      "addFailed": "Couldn't add the bookmark"
+      "addFailed": "Couldn't add the bookmark",
+      "queued": "Bookmark kept on this device",
+      "queuedHint": "{{time}} · It syncs once the server is back"
     },
     "history": {
       "empty": "No history yet."
@@ -1822,6 +1855,7 @@
       "history": "History",
       "attribution": "Community notes from {{credit}}",
       "licence": "Licence: {{licence}}",
+      "creditSource": "{{credit}}, opens the source page",
       "hideAgain": "Hide them again",
       "spoilersShown": "Spoilers shown",
       "justMet": "Just met",
@@ -1888,7 +1922,8 @@
       "stay": "Stay"
     },
     "otherTab": {
-      "title": "Playing in another tab"
+      "title": "Playback started in another tab",
+      "castPauseFailed": "Couldn't pause the Cast device. Pause it with its controls."
     },
     "partialDownload": {
       "title": "The rest of this book isn't downloaded"
@@ -1911,7 +1946,8 @@
       "hint": "Your sign-in to {{name}} ended, so it can't show your books here. Nothing is lost.",
       "titleReset": "{{name}} was reset",
       "hintReset": "Pair this device with {{name}} again to show your books here."
-    }
+    },
+    "signInAgainTo": "Sign in again to {{name}}"
   },
   "nav": {
     "home": "Home",
@@ -1980,7 +2016,6 @@
     },
     "home": "AudioSilo home",
     "offline": "Offline · downloads play",
-    "offlinePlain": "Offline",
     "notAnswering": "{{name}} isn't answering",
     "serverMore_one": "{{name}} + {{count}} more",
     "serverMore_other": "{{name}} + {{count}} more",
@@ -2374,11 +2409,14 @@
     "title": "Proxy headers",
     "body": "For a server behind a sign-in proxy (Cloudflare Access, Authentik, Authelia and the like): headers this device sends with its requests to one of the server's https addresses.",
     "sentTo": "Sent with requests to {{origin}}.",
+    "shared": "Everyone on this device who signs in at this address uses them. They stay until they are changed or removed here, whoever signs out.",
     "httpsOnly": "Proxy headers need an https address, and this device reaches this server over plain HTTP. Connect through an https address to add them.",
     "toggle": "Proxy headers",
-    "connectBody": "For a server behind a sign-in proxy: the headers it asks for (a Cloudflare Access service token, for example). They are sent with requests to {{origin}} and kept with your sign-in on this device. Add them before you continue or scan the code.",
+    "connectBody": "For a server behind a sign-in proxy: the headers it asks for (a Cloudflare Access service token, for example). They are sent with requests to {{origin}} and kept on this device for that address. Add them before you continue or scan the code.",
     "connectNoAddress": "Enter the server's https address first: the headers are sent with requests to that address.",
     "connectHttp": "Proxy headers need the server's https:// address. Enter it to add them.",
+    "held_one": "{{count}} proxy header is sent with requests to {{origin}}.",
+    "held_other": "{{count}} proxy headers are sent with requests to {{origin}}.",
     "name": "Header name",
     "namePlaceholder": "CF-Access-Client-Id",
     "value": "Value",
@@ -2403,7 +2441,17 @@
       "reserved": "The app sends {{name}} itself.",
       "duplicate": "{{name}} is already in the list.",
       "value": "Enter a value on one line."
-    }
+    },
+    "refusedBanner": "The sign-in proxy for {{name}} turned this device away: update the proxy headers in Account",
+    "refusedBannerPair": "The sign-in proxy for {{name}} turned this device away: update the proxy headers in Account, or ask a grown-up to pair this device again",
+    "refusedBannerHint": "Opens Account for this server",
+    "refusedAskGrownUp": "The sign-in proxy for {{name}} turned this device away: ask a grown-up to update the proxy headers",
+    "refusedAskGrownUpPair": "The sign-in proxy for {{name}} turned this device away: ask a grown-up to update the proxy headers or to pair this device again",
+    "refusedPlain": "The sign-in proxy for {{name}} turned this device away",
+    "askGrownUp": "Ask a grown-up to update the proxy headers.",
+    "askGrownUpPair": "Ask a grown-up to update the proxy headers or to pair this device again.",
+    "signInAgainBody": "If the proxy headers are right, your sign-in to {{name}} may have ended: sign in again.",
+    "refusedRetry": "The sign-in proxy for {{name}} turned this device away. Nothing is lost: try again once the proxy lets it in."
   },
   "year": {
     "eyebrow": "Year in listening",
@@ -2613,6 +2661,7 @@
       "switchLabel": "Share what I'm listening to with the house on {{server}}",
       "body": "Your current book shows on the Home page of other people on {{server}} who share theirs too. Off by default.",
       "saving": "Saving",
+      "waiting": "Waiting to sync",
       "loadFailed": "Couldn't load this setting.",
       "failed": "Couldn't change sharing on {{server}}",
       "failedBody": "Nothing changed. Check the connection and try again.",
@@ -3047,7 +3096,9 @@
         "identity_changed": "This episode changed in its feed. Open the show to find it again.",
         "signed_out": "You're signed out of this server. Sign in again, then try again.",
         "no_access": "This account doesn't have access to this episode.",
-        "other": "Something went wrong getting it. Try again in a while."
+        "proxy_refused": "The server's sign-in proxy turned this device away. Update the proxy headers in Account, then try again.",
+        "other": "Something went wrong getting it. Try again in a while.",
+        "show_unreadable": "Your server can't read this show's folder, so it can't get episodes. Ask the person who runs your server to check the folder's permissions."
       }
     },
     "find": {
@@ -3080,7 +3131,8 @@
         "following": "Following",
         "openShow": "Open show",
         "searchAgain": "Search again",
-        "loading": "Searching..."
+        "loading": "Searching...",
+        "lastResults": "Showing the last results for “{{query}}”."
       },
       "provider": {
         "itunes": "Apple Podcasts",
@@ -3129,8 +3181,12 @@
         "tooLong": "That address is too long.",
         "following": "You follow {{title}}.",
         "adding": "Adding the show. It appears in Shows once it's ready.",
-        "followingPublic": "You follow {{title}}. It was already in this library as a public feed, so it isn't private."
-      }
+        "followingPublic": "You follow {{title}}. It was already in this library as a public feed, so it isn't private.",
+        "failed": "Couldn't add the show.",
+        "cancelled": "Adding the show was cancelled."
+      },
+      "offline": "You're offline. Reconnect to find or add shows.",
+      "accessFailed": "Couldn't check whether you can add shows."
     },
     "requests": {
       "title": "Shows being added",
@@ -3154,8 +3210,12 @@
         "denied": "The feed refused the request. It may need a login.",
         "localAddress": "That address is on a local network. The person who runs your server can allow it.",
         "tooLarge": "That feed is too large.",
-        "feedError": "The feed's server answered with an error. Try again later."
-      }
+        "feedError": "The feed's server answered with an error. Try again later.",
+        "redirectLoop": "The feed's address redirects too many times.",
+        "interrupted": "Adding it was interrupted. Follow the feed again to try once more."
+      },
+      "dismissLabel": "Dismiss {{title}}",
+      "dismissFailed": "Couldn't dismiss that. Try again."
     },
     "import": {
       "intro": "Bring the shows you follow in another podcast app. Export an OPML file there, then choose it here. Long lists are added in batches of five.",
@@ -3188,7 +3248,9 @@
       "fail": {
         "notOpml": "That file isn't an OPML list.",
         "tooLarge": "That list is too large to import.",
-        "other": "Couldn't import the list. Try again."
+        "other": "Couldn't import the list. Try again.",
+        "noAnswer": "Your server didn't answer in time, but it may still be adding the list's shows. Look in Shows in a few minutes, or try again: shows already added are skipped.",
+        "serverTimeout": "Your server stopped before the end of the list. Shows already added stay. Try again to add the rest."
       },
       "row": {
         "followed": "Following",
@@ -3228,7 +3290,11 @@
       "asked": "Asked the server to check",
       "recently": "Checked less than a minute ago. Try again shortly.",
       "cantNow": "Your server can't check feeds right now. Try again later.",
-      "failed": "Couldn't check this show. Try again."
+      "failed": "Couldn't check this show. Try again.",
+      "noNew": "No new episodes",
+      "found_one": "{{count}} new episode",
+      "found_other": "{{count}} new episodes",
+      "lastChecked": "Checked {{when}}"
     }
   },
   "reader": {
@@ -3237,13 +3303,17 @@
     "contents": "Contents",
     "smaller": "Smaller text",
     "larger": "Larger text",
+    "settings": "Reading settings",
     "theme": {
-      "label": "Page colours: {{theme}}",
       "heading": "Page colours",
       "follow": "Like the app",
       "light": "Light",
       "dark": "Dark",
       "black": "Black"
+    },
+    "topBar": {
+      "heading": "Top bar",
+      "autoHide": "Hide while reading"
     },
     "previous": "Previous page",
     "next": "Next page",

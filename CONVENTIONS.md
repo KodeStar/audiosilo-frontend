@@ -19,17 +19,21 @@ minted silently just to refresh a label.
 `scripts/wire-sync.mjs`; audiosilo#96, server#347): the server records the shape of each important
 player envelope (each field's JSON type, never a value) in `internal/api/testdata/wire/`, and this
 repo keeps a byte copy in `src/api/__wire__/`, pinned to a server commit by `source.json`. The parity
-test reads each golden and checks it against its type in `types.ts` with the TypeScript compiler
-(`ENVELOPES` names the type, as `client.ts` reads the answer): a field the type requires that the
-server does not send, a field sent with a JSON type the type does not allow (`null` included), and a
-field the server sends that the type does not know all fail. A field the player leaves out on purpose
-goes in `UNMIRRORED` with why; an entry that no longer applies fails too. The copy is committed, not
-fetched, so the test runs offline and the same everywhere: `npm run wire:sync` copies the goldens at
-the server checkout's `origin/main` (`-- --server <dir> --ref <rev>` for another) and re-pins, and
-`npm run wire:check` (CI) fails when the copy differs from the pinned commit's goldens on GitHub
-(one request: it compares git blob ids; `-- --server <dir>` reads a checkout instead). A
-wire change: the server's goldens first (`-update`), then `wire:sync`, then `types.ts`. A new
-golden on the server fails `maps every golden to a type` until it has an `ENVELOPES` entry.
+test checks each golden against the named response type from `types.ts` that `client.ts` uses.
+The matched and unmatched metadata cases each check their branch of `BookMeta`. The server
+merges array elements into one shape, so the test walks the fields from each represented union
+member. A missing required field, an incompatible JSON type (including `null`) or an unknown
+server field fails the test. To skip a field deliberately, add its path and reason to `UNMIRRORED`.
+The test also reports unused entries and goldens without an `ENVELOPES` entry.
+
+The parity test reads the committed copy offline. After a server wire change, run
+`npm run wire:sync` and update `types.ts`. Sync fetches the server's main branch before
+copying from `origin/main` (use `-- --server <dir> --ref <rev>` for another checkout or revision;
+offline it warns and copies the last fetched one).
+CI runs `npm run wire:check` to compare git blob ids at the pin and report any difference.
+It also warns (never fails) when server main has at least 50 commits beyond the pin, or when it
+can't tell. `-- --server <dir>` reads the pinned commit from a checkout instead of GitHub, and
+counts from that checkout's last fetched `origin/main`.
 
 **Path is identity, scoped by connection.** All content is addressed by
 `(library_id, rel_path)`, never a DB id, and every content call passes
@@ -51,7 +55,47 @@ connection-keyed document to `ID_DOCUMENTS` in the identity migration too). The 
 (`resolveClient`) and gate on the session having hydrated (`sessionReady`) before
 reading storage, without importing React; removing/signing out of a connection
 **purges** its scoped state through the `onConnectionRemoved` registry in
-`src/stores/session.ts`. Stale persisted state is reconciled once, before any store
+`src/stores/session.ts`. On the web every tab does. Each tab follows the stored list, tokens
+and the proxy-header sets (`followStored`, on the `storage` events of another tab's writes; a write
+heard while it reads, the launch's hydrate included, has it read again) and writes the list
+holding a `tabLock` the tabs share, reading it again first (`writingList`), so it never writes
+its older copy over another tab's sign-in; its default connection and reconnect flags stay its
+own (the default follows only once it is gone). A connection another tab's identity migration
+renamed (the same token under `<server_id>.<user_id>`, `renamesIn` by `renamedIn`'s rule) has
+not gone: its flag, its being the default and its own proxy set go on under the new id, the
+move joins this tab's aliases (`setConnectionAliases`: the book it plays and its saves, spans
+and bookmarks reach the new id, the web's files are found under the old; anything comparing a
+playing book's or a queue's connection id takes either id, `sameConnection`), what this tab holds
+in memory under the old id moves (`onConnectionRenamed`: a proxy's refusals of it,
+`moveProxyRefusal`), and it is never left (`leaveConnection`). Before
+its teardown's flush the removing tab tells the others the connection is going
+(`tellOtherTabsGoing`): a tab playing through it stops and sends its place and listening while
+the token works (`onConnectionGoingInOtherTab`), and the removing tab waits on it
+(`GOING_ANSWER_MS` for an answer, at most `GOING_FLUSH_MS`). Once its list is written and the
+token gone it tells them it is removed (`removedInOtherTab`, the same tab channel), and each
+takes the stored list (its screens leave it as the list changes, as the removing tab's do),
+stops playing through it first (`onConnectionRemovedInOtherTab`,
+`playback/removed-in-other-tab.ts`; a tab with no book loaded through it has nothing to stop,
+and stays off the span lock the tabs share) and runs the same cleanups over its own copies.
+Not when the token is back (signed in again before the word arrived; no cleanups when it is
+back once the tab stopped playing).
+A tab stops as soon as the stored list drops the connection (`applyStored` ->
+`leaveConnection`, one stop at a time), the word or not: a tab held while another removed it
+hears the list first. Never before the list changes (the stop's listening would be sent with
+the revoked token; on a server without `listening_sync` the player's own client PUTs the place
+either way, and is refused), so a screen can render once through a connection that is
+gone while the player still holds its book: `ConnectionScope` renders nothing then, never a
+`useApi()` throw (`keepWhenGone` keeps content that says so itself: the companion and its Text
+chip, which a download plays on with). The cleanups still wait for the word.
+The channel and the `storage` events are listened to from
+`hydrate`, never at import (the static render imports the store in Node, where an open
+`BroadcastChannel` holds the export's process). A stale identity a sign-in retires
+(`setSession`'s `retire`) stops the same way in the tab that retired it, before its purge, and
+the other tabs are told of it with the connection that replaced it (`retired`, `replacedBy`;
+never as a `removed`, which a tab still on an earlier build would take as a removal and drop the
+person with): each moves the person to it first (`onConnectionReplaced`), so their profile keeps
+its PIN, name and kids settings. Stale
+persisted state is reconciled once, before any store
 hydrates, by `resetStaleStorage()` (run inside the memoised launch migration `migrateStorage()`,
 `src/lib/storage-migration.ts`, which `bootstrapPlayback` (the launch steps, below) and ThemeProvider both await) along **two independent version axes** so cache churn
 can never log anyone out (`{ authReset, cacheReset }`):
@@ -68,29 +112,24 @@ can never log anyone out (`{ authReset, cacheReset }`):
   cache schema change: it wipes that cache (it re-downloads / re-syncs from the server)
   while keeping every login intact. A pre-existing install that predates this split adopts
   the cache version silently, without wiping its downloads.
-- **Startup cache (web)** (`src/api/startup-cache.ts`, `STARTUP_CACHE_KEY`): the last answers
-  of the queries the first screens paint from (`isStartupQuery`: `/server`, the libraries, the
-  whole-library list's first page, Home's shelves and cards) are kept in localStorage and put
-  back into the query cache, invalidated, before anything renders, so a reload paints at once;
-  each is asked again by its first observer, also a `refetchOnMount: false` one (a tile's saved
-  progress), and one whose server refuses the token (401) is cleared, not shown. Only the
-  signed-in connections' answers are written, under `MAX_CHARS` (localStorage's quota is
-  shared with the session and the queues, whose writes fail quietly), and a document of
-  another app version is ignored. One of the scoped keys (a reset wipes it); a removed
-  connection's entries go with it. A new first-screen query joins `isStartupQuery` only if it
-  is small; never keep a book's detail or anything per book. Native keeps none.
+- **Startup cache (web)** (`src/api/startup-cache.ts`, `STARTUP_CACHE_KEY`): a small first-screen
+  query opts in through its query options' `meta.startup`. The cache keeps the signed-in
+  connections' last answers under `MAX_CHARS`, including only the first page of the whole
+  library grid. Signed-in device rows are stripped of addresses. A reload restores the
+  answers before rendering and the first observer refreshes each one, including observers
+  with `refetchOnMount: false`. Refused answers and a signed-out connection's entries are
+  cleared. Storage resets clear the document, and a different app or document version is
+  discarded. Per-book details stay out. The compact copies of books on progress rows let Home
+  title those rows offline. Native uses its in-memory query cache.
 - **Startup queries (web)** (`src/components/shell/startup-queries.ts`,
-  `use-startup-queries{,.web}.ts`): on a start the startup cache can't fill (a first visit, a
-  private window), the gate (`AuthGate`) asks the first page's answers the moment it opens
-  (`startupQueries`: every server's `/server` and libraries; on Home or the Library grid its
-  progress too, plus Home's Recently added and favourites or the selected library's first page
-  of books for the grid) and holds
-  its spinner until they are in, at most `STARTUP_WAIT_MS`, so the screen renders once with
-  them instead of a skeleton then again. Once per page load; only the entries the cache lacks
-  are asked (a reload the startup cache filled waits for nothing). Each entry comes from the
-  screen's own query spec (`serverInfoQuery`, `recentQuery`, `favouritesQuery`,
-  `wholeLibraryQuery`...), so a screen finds it fresh: a new first-screen read joins through
-  its spec, never a hand-built key. Native never waits.
+  `use-startup-queries{,.web}.ts`): once the router selects the first signed-in destination,
+  `AuthGate` asks for the missing queries that page uses. Connect, demo and the profile picker
+  hold the underlying Home until the destination is known. A direct player or reader link
+  warms the shell. Startup query options identify the page
+  and the capability a read needs. Home warms its shelves, This week, stats, the selected
+  queue and household settings. The Library grid waits for the selected library's kind
+  before asking for its first page of books. The wait ends as soon as its reads settle or
+  after `STARTUP_WAIT_MS` (200 ms). Native screens mount without this wait.
 - **Web start (the split build)**: the web export uses Expo Router async routes (`app.json`
   `asyncRoutes: { web: "production", default: false }`; native and `npm run web` stay one
   bundle), so a page's chunk loads when it is first opened and each page's static HTML names
@@ -116,19 +155,25 @@ can never log anyone out (`{ authReset, cacheReset }`):
   P5): the others stay in its one bundle but are `require()`d only when `switchLanguage` asks for
   one, so never `i18n.changeLanguage` directly (tests included: the catalog would not be in). A new module for the first screen keeps a static import; one
   for an overlay or a listener goes behind `deferred` in a web file, never in a shared one
-  (native must not change). `public/sw.js` precaches the whole build (`precacheBuild`: the
-  shell's scripts, its fonts (the `StaticFonts` preloads, read from the shell only, fe#177; one already cached is never fetched again) and
-  every chunk they name, transitively; the shell cached once its own files are in), at install and when the app asks (`askPrecache`, 5 s after load), so a page never
-  opened online still boots offline. Once a build is complete, the one before it stays one
-  deploy longer (a tab still running it opens its pages from those files), older files go, and
-  so does every page an earlier build cached (offline it falls back to the shell); a page whose
-  address carries a one-time value (a pairing link's `token`, a single sign-on return's `flow`)
-  is never cached at all (`UNKEPT_PAGE_PARAMS`). The worker
-  is registered under its build's name (`sw.js?build=`, the entry's and the shared chunk's:
-  `buildId`; the entry does not name `__common`), so each deploy installs a new one: Chrome
-  keeps the compiled code of scripts a worker caches while installing, which is most of a warm
-  start's speed. The build's hashed files (`_expo/static/`) are served cache-first and never
-  rewritten. Every POST, PUT, PATCH and DELETE is routed around the worker at install
+  (native must not change).
+  The web export writes its startup scripts and CSS, route chunks, language catalogs and fonts
+  into `sw.js` (`scripts/web-precache.cjs`, through the Metro serializer). A normal
+  `npx expo export -p web` produces the worker. The app registers it at `sw.js` with the
+  resolved non-English language in `?lang=`. The worker's bytes change with the build.
+  Installation fetches at most four files at a time, starting with the current catalog and
+  startup files. Other catalogs load when used. Fonts and the reader document are optional.
+  A failed required transfer (or a redirected root) stops the install and leaves the prior
+  worker active (a worker from before the manifest, `sw.js?build=`, is then asked to
+  precache this build, as its pages always did); with no prior worker (a first visit) the
+  worker installs anyway, so
+  downloaded media plays, and its next online page completes the precache. A newer worker
+  installing defers retiring old builds to its own activation. A build
+  cache another worker deleted (the admin console's, scope `/`, on activation) is installed
+  again at the next online page of that build (`repairBuild`). Once the new build is complete,
+  an open tab can still load the previous build's hashed files. The upgrade from
+  `audiosilo-shell-v1` also discards stale pages and the old build record. Downloaded media
+  keeps its own cache. Pairing and sign-on pages carrying `token` or `flow` stay out of
+  Cache Storage. The build's hashed files and fonts are served cache-first. Every POST, PUT, PATCH and DELETE is routed around the worker at install
   (`addRoutes`, the Static Routing API; elsewhere the fetch handler's early return): in Chrome
   a keepalive POST sent as a controlled page goes away (the listening span on pagehide) went
   to the worker first and its network fallback died with the page (v2.5.1 PLAYER-14).
@@ -193,12 +238,19 @@ component again (fe#280: a row's menu kept offering Download after the episode p
 episode not available). Read the cache at render through a subscription: a query hook, or
 `useCachedQueryData(key)` (`src/api/use-cached-query-data.ts`: cache only, no fetch, no
 observer, one cache listener per reader, notified in React Query's batches; `false` for no key
-reads nothing; a test of it sets `notifyQueriesSynchronously()`). `getQueryData` stays fine in
+reads nothing; a test of it sets `notifyQueriesSynchronously()`), or `useCachedQueryState(key,
+pick)` beside it for another part of the entry's state (its `dataUpdatedAt`); both read the
+app's `queryClient`, never a context one. `getQueryData` stays fine in
 callbacks, effects and framework-free code. One render read is held on purpose: the Cast
 button's item and chapters (`use-cast-button.ts`), which a subscription would lose when the
-cache collects them with only the docked player showing. Jest leaves the compiler off, so a
-test of code that depends on it renders through `withReactCompiler(require, './module')`
-(`src/testing/react-compiler.ts`).
+cache collects them with only the docked player showing. Jest builds the app's code with the
+compiler on too (the `src/` transform in `jest.config.js`; test files and `src/testing/` stay
+as written; `src/testing/react-compiler.test.ts` guards it), so a test renders what ships,
+with `--coverage` too: the compiler is a plugin there, with the preset's options, so it
+builds each file before istanbul adds its counters (why: the comment in `jest.config.js`). The
+compiler skips a component or hook it can't build without a word (a condition inside a `try`
+is enough), so a test of what it memoises first asserts `builtByCompiler(subject)`
+(`src/testing/react-compiler.ts`; the fe#280 guard in `book-actions.test.tsx` does).
 
 **Client identification.** `ApiClient.request()` sends
 `X-AudioSilo-Client: AudioSilo/<APP_VERSION or dev> (<Platform.OS>)` on every API call
@@ -210,7 +262,11 @@ identifies; native has no CORS. `authHeaders()` (media layers) does not carry it
 
 **Self-service password.** A signed-in user can set/change a password
 (`client.setPassword`) from the per-server account screen so they can get back in on any
-device after signing out without an admin. Sign-out is guarded
+device after signing out without an admin. A change's toast names what it signed out:
+a server since server#285 answers `{signed_out}` (`PasswordChange`), the account's own
+other devices, and the toast counts them; an older one answers 204 with nothing, and the
+toast falls back to comparing the devices list before and after (`use-password-editor.ts`).
+Sign-out is guarded
 (`src/lib/account.ts` `needsPasswordWarning`): a non-admin, non-demo user with **neither a
 password nor a recovery code** (`has_password === false && has_recovery === false`) is
 warned before their only credential (the session token) is revoked - a legacy user who
@@ -248,16 +304,27 @@ proves "server answered, token rejected", cleanly distinct from offline (the rea
 layer relies on the same invariant; the full rationale + the server-source citations live
 on the `onAuthError` constructor doc in `client.ts`). The callback is injected wherever a per-connection client is
 built - `provider.tsx`'s client map AND `connection-clients.resolveClient` - as `() =>
-markNeedsReconnect(cid, 'auth')`; `client.ts` never imports the session store (no cycle).
+markNeedsReconnect(cid, 'auth')` (`connectionClient`), only while the connection still holds
+the token that client carries: a request sent before a re-pair that comes back 401 says nothing
+of the new token. Never keep a connection's client across awaits or between saves: resolve it
+when the request goes (`resolveClient`), or take `liveClient` (`src/api/live-client.ts`), which
+reads the connection again at each call, when a send comes only after awaits of its own
+(`progress-sync`'s `saveProgress` and replay, `flushGroup`, and the listening outbox's flush; a
+client handed in is used only for a connection not signed in now). A start (`playBook`,
+`adoptNow`) resolves it again after each await. The loaded book's streamed tracks carry the
+token in their urls (and headers on native): each change of the connection list re-addresses
+them (`restreamTracks`, `restreamLoaded` in `store.ts`), in the store's queue, which a Retry, a
+reload and the download hot-swap load from, and in the engine's (`PlaybackService.restream`: the
+web engine's next file and transcoded seek; native has none and keeps the items it loaded until
+its next load). `client.ts` never imports the session store (no cycle).
 **Onboarding** flows (connect / sign-in / demo) build bare clients with NO callback, so a
-wrong-password 401 on `/auth/login` can't false-flag a reconnect. The React Query
-`QueryCache` keeps only the two success-side jobs a per-request error callback can't do:
-**clearing** the flag when an authenticated query succeeds (the connection id resolved from
-the query key by membership against the live ids, `connectionIdFromKey`, since keys are
-connection-scoped but not at a fixed index), and detecting a **server reset** by
-piggybacking on the existing `useServerInfo()` fetch - a successful public `/server`
-response whose `server_id` differs from the connection's (`serverIdOf`) flags `server-reset`
-(that public success is skipped for flag-clearing, since it proves nothing about the token).
+wrong-password 401 on `/auth/login` can't false-flag a reconnect. The React Query cache clears the flag when
+an authenticated query succeeds (the connection id resolved by `connectionIdFromKey`).
+A connection client's public `/server` request first checks the address and identity
+that answered (`acceptsServerAnswer`). An answer from a previous address is ignored. A
+different `server_id` on the current paired or away address flags `server-reset`. At an
+address known only as home, another host may hold it on the new network, so the answer
+is discarded without flagging a reset. Public successes never clear a reconnect flag.
 
 The flag is a per-connection `Connection.needsReconnect?: 'auth' | 'server-reset'` in
 `src/stores/session.ts` (`markNeedsReconnect`/`clearNeedsReconnect`) - **in-memory only**
@@ -318,21 +385,46 @@ one in use (`inUse`); the web passes no `inUse` and says only what the addresses
 **Proxy headers (fe#167): custom headers for a server behind an auth proxy** (Cloudflare Access
 service tokens, Authentik, Authelia and the like; nothing changes on the server). Rules in
 `src/lib/proxy-headers.ts`, storage in `src/lib/proxy-headers-store.ts`. They are credentials:
-- **Kept like the token.** `Connection.proxyHeaders` is `{ origin, headers }`, held in memory and
-  in secure-store under `audiosilo.proxy-headers.<connection id>` (iOS: the after-first-unlock
-  service, so CarPlay streams on a locked phone; web: localStorage, as the token). Never in the
-  AsyncStorage metadata (`persist` strips it, keeping only the non-secret `hasProxyHeaders`
-  marker), the query cache, a URL or a log line. `hydrate` reads them beside the token only for a
-  marked connection (no extra keychain read for anyone else, a locked-phone CarPlay start
-  included), and a refused read fails the hydrate as a token read does. A new connection to a
-  server another connection here reaches with headers (a member signed in here, a second person)
-  takes that set, stored under its own id. They go
-  with the connection wherever the token and the calendar link go (sign-out, a retired identity,
-  the auth reset, a connection `hydrate` drops because its token is gone) and move with the
-  identity migration as the token does (`copyProxyHeaders`: copied, read back and compared in
-  its token step, a failure aborting the run with the old entry kept for the next launch; the
-  old entry deleted only in the clean-up). `removeConnection` deletes the token first: a delete
-  that fails stops the removal with the headers still kept.
+- **One set per origin, kept like the token (fe#295).** A set is `{ origin, headers }`, and the
+  device keeps ONE per https origin, shared by everyone signed in here who reaches the server there
+  (a member, a second person): `useSession`'s `proxySets`, stored as one secure-store item
+  `audiosilo.proxy-sets` = `{ "<origin>": { headers } }` (iOS: the after-first-unlock service, so
+  CarPlay streams on a locked phone; web: localStorage, as the token), with a non-secret
+  AsyncStorage marker `audiosilo.proxySets` while the item exists, so a device with no set costs no
+  keychain read at launch (a locked-phone CarPlay start included). Never in the connection list,
+  the query cache, a URL or a log line. A connection holds none: `proxySetFor(sets, url)` finds the
+  set for a request's origin. A set stays until it is removed or replaced on purpose (the Account
+  card, or a sign-in that got in with a set typed for that address: `setSession`'s `proxyHeaders`,
+  saved before the list is written); a sign-out, a retired identity and a sign-in without headers
+  leave it. With nobody signed in through it, it goes when its remembered server is forgotten on
+  the connect screen (`proxyOriginsToForget`: never one a signed-in connection or another
+  remembered server still reaches), and the connect screen's Proxy headers section says it is
+  sent to the typed address and removes it after asking (`unusedProxySet`, `proxy-headers-kept`:
+  only while no signed-in connection reaches that address, and nothing is typed over it). The
+  auth reset forgets every set (`forgetProxySets`). `hydrate` reads them
+  beside the tokens, and a refused read fails the hydrate as a token read does. What this build
+  can't read is kept as it is, never deleted: an entry of the item it can't use is skipped and
+  written back untouched, a damaged item is read as none and replaced only by an explicit save.
+  Writes go one at a time through the tabs' lock (`tabLock(PROXY_SETS_KEY)`), and on the web the
+  other tabs follow them (`followStored`). Earlier builds kept a copy per connection
+  (`audiosilo.proxy-headers.<connection id>`, marked `hasProxyHeaders` in the stored list; the
+  identity migration still copies those, `copyProxyHeaders`): `hydrate` moves them first
+  (`moveLegacyProxySets`): each becomes its origin's set unless the origin has one (the stored set
+  wins, then the first connection's in the list; the other copies are deleted), written and read
+  back before any old item is deleted; a copy this build can't read stays where it is with its
+  mark (`legacyMarks`, written again by `persist`), and a mark with no item behind it is
+  dropped. A read the platform refuses fails the hydrate with nothing deleted. A move that can't
+  be written (storage full, a write refused, a copy that does not read back) never does: the sets
+  are used from where they are for that launch, every old item and mark left for the next one (a
+  failed hydrate would show the listener as signed out at every launch, and a sign-in then writes
+  the list with its server alone); a set removed (or moved to another address) meanwhile takes
+  its old items and their marks with it (`forgetLegacyProxySets`), or the next move would bring
+  it back, while a sign-out or a retired identity, which leave a set, write one used from their
+  item to its origin's before the item goes (`keepInPlaceSets`, `inPlace`), and a tab that
+  follows another's write keeps the sets it uses in place while their marks stand
+  (`followInPlace`). A tab also keeps, in its own writes of the list, a mark it
+  never wrote (an earlier build's tab keeping a set since this one launched, `applyStored`): a
+  mark dropped would leave its item with nothing to move it.
 - **One https origin.** A set names the origin (scheme, host, port) it was entered for, and
   `proxyHeaderRecord` is the one rule: only a request to that origin carries them, so the home
   address (which the proxy doesn't guard), a plain-http fallback, another port and anything else
@@ -341,10 +433,14 @@ service tokens, Authentik, Authelia and the like; nothing changes on the server)
   http URL whatever the set says, `proxyOriginChoices` offers https addresses only, and the
   connect screen and the Account card say so for an http address. So the tokenless `server_id`
   probe of the home address (`probeServerId`, every 90 s) carries a set only to an https home
-  address the set was entered for. (What a redirect from that request does is the next bullet's
-  open question.) On the web only same-origin with the page (the server's CORS lists a fixed set
-  of request headers, so a custom one cross-origin would fail its preflight; changing that is a
-  server change). `ApiClient` takes the set as its sixth argument and computes the record once:
+  address the set was entered for. The iOS player holds the same line by itself
+  (`modules/audiosilo-player/ios/AuthScope.swift`, the twin of Android's `AuthScope`): a track's
+  headers go only to the track's own origin (the stream, and its cover only when the cover is
+  there), every one to https, only `Authorization` to plain http (covered by
+  `ios/SelfCheck/run.sh`). (What a redirect from that request does is the next bullet's
+  open question.) On the web only same-origin with the page: a web player at another origin than
+  its server is not supported behind a proxy (the server's CORS lists a fixed set of request
+  headers, so a custom one cross-origin would fail its preflight; fe#295 struck changing that). `ApiClient` takes the set as its sixth argument and computes the record once:
   `request()` and every hand-built request send it, `authHeaders()` hands it with the token to
   expo-image, the native player (AVURLAsset headers, Media3's origin-scoped `AuthHolder`) and the
   reader's EPUB download, and `proxyHeadersFor(url)` gives it alone for a request whose URL
@@ -360,29 +456,130 @@ service tokens, Authentik, Authelia and the like; nothing changes on the server)
   players (iOS and Android), and the web's `fetch`. Until it is done, claim no more than "the
   request goes to one origin": the UI says "sent with requests to <origin>", never "and nowhere
   else" or "they go only to" (`src/i18n/locales.test.ts` refuses those in every locale).
-- **Before a connection exists.** The connect screen's "Proxy headers" section holds a set for the
-  address as the listener typed it (`pendingProxyHeaders`, in memory only; never rebound when the
-  flow rewrites the field, as the plain-http fallback does; taken up again by the new screen the
-  scanner hands a code to; dropped when the flow's layout unmounts or a sign-in stores it). The
+- **Before a connection exists.** The connect screen's "Proxy headers" section is for the address
+  as the listener typed it, and hands its set to the session (`pendingProxyHeaders`, in memory
+  only) as the flow moves on, never at each keystroke (`holdTyped`: Continue, a remembered
+  server's row, a link, the scanner, Sign in, an invite, the demo; `/web/demo`'s request carries
+  the origin's set too, `connectClient`, and stores none; a handler holds them before its
+  first await, never after, since its render's rows are stale by then). Closing the section only
+  hides them, with a caption saying how many are held for which address (`proxy-headers-held`).
+  An address the flow fills in by itself (a link that failed) is theirs only when none was typed
+  (`fillAddress`); a remembered server's row with none typed binds them to its paired address,
+  never to the home address its probe may pick. The pending set is never rebound when the flow
+  rewrites the field (the plain-http fallback), is taken up again by the new screen the scanner
+  hands a code to, and is dropped when the flow's layout unmounts or a sign-in stores it. The
   flow's bare clients are `connectClient(base)` (`src/api/connect-client.ts`) and `probeServerId`
-  (built by it), through `connectProxyHeaders(url)`: the pending set for that origin, else a
-  signed-in connection's (a second person on the same server). With `ownId` (a reconnect's
-  sign-in, `SignInStep`'s `reconnectId`, what `finishConnect` keeps for a re-pair, and the
-  address runner's home probe for a connection, `pickAddress` -> `probeServerId(home, id)`) it is
-  only the pending set or that connection's OWN set for the address, never another
-  connection's: a reconnect never signs in with another person's credentials. A sign-in or re-pair
-  with no set of its own keeps the set that carried its successful sign-in or exchange:
-  `connectClientFor` names it (`proxy`), read as the sign-in is sent (a lender that signed out
-  while the step was open lends nothing, fe#295), and `finishConnect` takes it as `carried`, so a link or QR
-  re-pair (it can't name the connection before the exchange answers, so it borrows another
-  connection's set for the address) stores the set that got it in, never none. A reconnect never
-  keeps a borrowed set, and a re-pair whose own set is for another address keeps its own. A
-  pairing QR or link pairs with them when its address is the field's: type the address and the
-  headers first, then scan.
+  (built by it), through `connectProxyHeaders(url)`: the pending set for that origin, else the set
+  kept for it. `connectClientFor` names the set its client was built with (`proxy`), and
+  `finishConnect` keeps it (`carried`) only when it is the pending set (typed, and it got the
+  sign-in or the exchange in): a kept set that carried the sign-in is kept already, and is never
+  written back (it may have been removed or changed on purpose while the sign-in was on its way).
+  Else the pending set when its origin is one of the connection's addresses and has no set yet: a
+  typed set that was never sent proved nothing, so it replaces no kept one. A demo or a kid's
+  account replaces a kept set only while no full account on the device reaches that address
+  (`mayReplaceProxySet`, the Account card's `canManageProxySet` rule for one address, both in
+  `src/lib/proxy-headers.ts`; the identities the sign-in retires don't count); where none is kept
+  yet, its set is kept as anyone's (a kid's own device works). The keep is decided inside
+  `setSession`, under the list's lock against the list and sets as stored (`proxyChoice`;
+  `finishConnect` hands it the typed set, `proxyUnsent`), so a full account another tab signed in
+  meanwhile counts, and so does a set another tab kept or changed (`catchUp` reads the sets as
+  well as the list: a change to a set alone leaves the list as it was). A kid's set that got in where such a kept set differs has the kept one probed
+  first (`keptSetRefused`: a tokenless `GET /server` carrying it, refused by the proxy itself):
+  when the proxy refuses it, the kid's sign-in uses its typed set for itself until the app closes
+  (`signInProxySets`, memory only, `connectionSetFor`: only while the address's kept set is still
+  the one it stood in for, so a grown-up's update takes over; it ends with that sign-in, signed out
+  or signed in again here or in another tab, `ownSetsStill`, and goes on under the new id when
+  another tab's identity migration renames the connection, `renamedIn`), and kids mode and the shell ask a
+  grown-up to update the proxy headers (`useProxyNotice`, `ProxyRefusedBanner`). A pairing QR or link
+  pairs with them when its address is the field's: type the address and the headers first, then
+  scan.
+- **A proxy's 401 is not a sign-out, nor its 403 no access.** The server marks every 401 of its
+  own with `X-AudioSilo-Unauthorized` (WS-401-MARK; the body's `code`, or `unauthorized`; exposed
+  cross-origin), and the mark decides first: a marked 401 is the server's whatever its body (a
+  proxy that rewrote the server's page), the mark's code standing in for a lost body `code`.
+  Next a body exactly the server's (`serverUnauthorizedBody`: `{error}` or `{error, code}` with
+  one of its 401 codes, nothing else) is the server's: a server before the mark (§15 of
+  CROSS-REPO.md, shipped clients meet older servers), or a proxy that passed it on. Not once the
+  connection's last `/server` answer says the server marks its 401s (capability
+  `unauthorized_mark`, read from the query cache by `connectionClient`, never a request on the
+  401 path; unknown or false keeps the steps below): an unmarked 401 is then never the
+  server's, whatever its body and whether or not the request carried proxy headers, so
+  something in front of it answering in the server's exact shape signs nobody out (the proxy
+  notice instead; a real revoke behind a proxy that drops the mark has its Sign in again,
+  below). Else a 401 to an address the request carried proxy headers to is the proxy's even
+  with a JSON `error` (`send` notes the answer, `unauthorizedOrigin` reads it, so every reader
+  gets it). Else the body decides, as for every 403: the server's own always carry its JSON
+  `error`; one without it (a page, an empty body, someone else's JSON) is the proxy's
+  (`ApiError.fromProxy`, `unauthorizedOrigin`).
+  `isSignedOutError` is false for it (and for the server's own 401 `current_password_incorrect`:
+  a wrong current password on `POST /auth/password` keeps the session), and so is
+  `accessRefusal`'s no access (fe#280), so no reconnect banner and no sign-out, and the sign-in step
+  says the proxy refused the request (`isProxyRefusal`, `connect.signIn.errors.proxyRefused`).
+  The sign-in step asks `/server` once as it opens and hands its client the mark flag
+  (`connectClientFor`'s `marksUnauthorized`): on a server that marks its 401s an unmarked one to
+  the redeem, the exchange or the login is that refusal, never a wrong code or password.
+  Nor is its 403 "not in the library" (`isNotInLibraryError` is never a proxy's: the book, browse
+  and player pages keep their Retry, read-along its Try again, and a podcast show's page never
+  reads it as a bad link), and `accessRefusal` names it
+  `proxy` (an episode's fetch and its download wait fail with the app's `proxy_refused` reason,
+  worded as the proxy headers). A pairing link naming a book opens it when a proxy turns the
+  token check away (`stillSignedIn` counts only the server's own 401), and `apiErrorKind` reads it
+  as `failed`, never `forbidden`.
+  **Signed in, it is said once per run** (`src/api/proxy-refusal.ts`): every signed-in
+  connection's client tells, per answer, whether the proxy refused it or let it through
+  (`ApiClient`'s `onProxyAnswer` -> `noteProxyAnswer`); the first refusal starts the
+  connection's episode (keeping its status: a 401 once any was, `ProxyRefusalStatus`, back to a
+  403 when the connection signs in again, `noteNewToken`) and the
+  next answer the server gave past its token check ends it: a success, or its own error envelope
+  but a 401, a 429 or a 503, which it writes before or instead of its token check (`ApiError.fromServer`:
+  a 403, a 404, a 500), to a request that carried the token the
+  connection holds, since the proxy let that request through and the token was taken. A public
+  route's answer (`/server`, the sign-in routes: `request`'s `publicRoute`) says nothing: a
+  revoked token behind a proxy that drops the mark is refused everywhere else while `/server`
+  answers 200, and ending the episode there raised it again at the next request and had every
+  queue send again each time. A gateway's page or no answer says nothing either (memory only; a removed connection's goes
+  with it, and a renamed one's moves to its new id, or ends there when that is not signed in,
+  `moveProxyRefusal`; an answer to a request sent with a set the connection no longer sends there counts for
+  nothing, and so does a refusal of a token it no longer holds (sent before a Sign in again),
+  `connectionClient`). Its end tells the stored queues (`onProxyRefusalsOver`, a signed-in
+  connection only): bookmarks, progress, reading places and listening events each send what the
+  refusals held at once, by the same kick as a 429's end. While it lasts the shell shows `ProxyRefusedBanner` beside the reconnect banner (not
+  for a connection that needs signing in again): it opens the connection's Account page when the
+  listener may edit the set (`canManageProxySet`; on that page already a tap pushes nothing,
+  `onAccountPage`), else asks a grown-up, as kids mode does over the stories (`useProxyNotice`,
+  by the same rule: never for a connection that needs signing in again). A demo account that
+  may not edit the set is only told what happened (`proxyHeaders.refusedPlain`): no grown-up is
+  behind a demo. A full account's banner, and the Account page's Proxy headers card while a 401
+  episode lasts, also offer Sign in again (`reconnectConnection`, the reconnect banner's flow;
+  its screen-reader name starts with its label, `reconnect.signInAgainTo`): a real revoke that a
+  proxy dropping the mark turned into a refusal is otherwise a dead end. A proxy's 403 offers
+  none (no sign-in gets past it); a kid's account, which never signs itself in, is told to ask a
+  grown-up to pair the device again (`proxyHeaders.refusedBannerPair`,
+  `refusedAskGrownUpPair`, kids mode's `askGrownUpPair`). The whole strip but the button opens
+  Account, its padding and edges too; beside the button no chevron is drawn, and on a phone the
+  button always wraps under the words. Sign in again opens the sign-in step on the password for
+  an account that has one (`has_password`), else on the code. The
+  Library's load errors say the proxy refused, with their Retry (`proxyHeaders.refusedRetry`),
+  not that the server did not answer, while a refusal lasts (`useProxyRefused`: never for a sign-in's
+  own set gone stale alone).
+  Nor is it refused for good (`isRefusedForGood`): the server never saw the request, so a
+  progress or reading save it turned away is queued for once the headers are fixed, never dropped
+  (nor is the car's bookmark, `addCarBookmark`, nor a waiting one: a replay stops at it as at a
+  401, never counting it toward giving up, `connectionFailure`). A download task hands back the status alone (the
+  reader's EPUB, `ebook-file.native.ts`): its 401 reads as signed out only when the server itself
+  then refuses the token (`refusalOf` asks `me`). The connect screen's own probe says the proxy
+  refused it too.
 - **Edited** on the Account page's Proxy headers card (`ProxyHeadersCard`, shown whatever the
   server's flags, since it is needed most when the proxy refuses everything; for a demo
-  account only when it has a set, which a demo started behind a proxy keeps), with a choice of
-  the connection's origins (`proxyOriginChoices`). A value is never
+  account only when a set is kept for one of its addresses, as for a demo started behind a
+  proxy; never for a demo or a kid's account while a full account on the device reaches an
+  address the card could write to (the set's, or another of the connection's it could add or
+  move one to), `canManageProxySet`: the set is shared, and removing or replacing it would turn
+  that person's requests away too), with a choice of the connection's origins
+  (`proxyOriginChoices`). It edits the
+  address's set, which it says is shared with everyone here who reaches that address
+  (`proxy-headers-shared`); saving it for another of the connection's addresses moves it
+  (`setProxySet(origin, set, movedFrom)`), and Remove removes it for everyone. A value is never
   shown again: a stored row's field says "Kept as it is" and keeps it unless a new one is typed.
   Reserved names (`Authorization`, `Cookie`, `Host`, `Range`, `Content-Type`, `X-AudioSilo-Client`
   and framing headers) and values with control characters are refused at entry and dropped at load.
@@ -406,8 +603,19 @@ link alike) ends on that book instead (`endConnect`, the one ending `finishConne
 when the device is already signed in as `uid` on `sid` (`signedInAs`) and the server still takes
 that stored token (`stillSignedIn`: `GET /me` through the connection's own client, never the
 link's base; `needsReconnect` is never stored, so a fresh tab can't tell otherwise), never for
-"Add someone"; an invalid `book` is ignored. A
-pairing link whose https base can't connect (a server on its own self-signed certificate) exchanges
+"Add someone"; an invalid `book` is ignored.
+
+Invite-code and QR sign-in read the chosen address's `/server` capabilities before submitting.
+A device can recover a lost invite exchange once within 60 seconds. It sends the same
+`pairing_token` and its per-address sign-in key as `device_id`. The server rotates the
+bearer on the original session. A marked `invite_used_by_this_device` names the spent
+retry. A strict older server can take a first exchange without the key (its 400, or a
+proxy's page in its place). If that answer is lost, or its session can't be kept
+(`isIdlessExchange`), the player never sends it again and directs the listener to sign in
+or get a new invite. The sign-in step keeps every invite whose exchange went unanswered
+(`keepUnansweredInvite`, by server and code) until the connect flow is left.
+
+A pairing link whose https discovery can't connect (a server on its own self-signed certificate) exchanges
 once at the link's `home` instead (native only): only when that is plain http on the base's own
 host and port, never after an `ApiError` or a timeout, and only when the link names the server
 (`sid=<server_id>`, `PairingScan.serverId`; an older server's link has none, so no fallback) and
@@ -427,7 +635,8 @@ and `ConnectStart` takes the params off first (the screen's own `useNavigation()
 runs at mount), then `POST /auth/oidc/finish` naming the `flow` (so two tabs back at once each
 finish their own sign-in, server#406; none from a server before the key) (`finishOidcSignIn`, the
 exchange's answer) and `finishConnect`; a failure is worded above the served card
-(`oidcFinishText`), with Try again when the server kept the sign-in (`oidcRetryWait`: no answer,
+(`oidcFinishText`; a 429's named wait, there as on the sign-in step and a pairing link, gives way
+to words with no time once it is over: `refusalWaitOver`, `useRefusalError`), with Try again when the server kept the sign-in (`oidcRetryWait`: no answer,
 a 408, a 5xx, a 429 once its `Retry-After` is over, within the done cookie's minute and gone
 with it, the reason then the refusal's (`doneBy`, `OIDC_DONE_MS`); the same
 finish from memory, its flow key never in the address, storage or a log; never for a refusal, nor
@@ -435,7 +644,7 @@ while a kids-mode pass waits; dropped as the screen leaves for another sign-in),
 that answers once the screen has gone is signed out again, never kept. Nothing in memory
 survives the page load, so what the flow is for (a grown-up's pass through kids mode, "Add someone", a signed-out visit's book) goes through the tab's `sessionStorage`
 (`oidc-intent.ts`, fe#310): the step writes it as it leaves (`holdOidcIntent`), and the connect
-layout takes it once as it opens (`takeOidcIntent`, only on the return: `oidcReturnOnLoad` reads
+layout takes it once as it opens (`peekOidcIntent`, only on the return: `oidcReturnOnLoad` reads
 the address itself, `/connect?oidc=1` and no other route of the flow) and puts "Add someone" and
 the book back once the profiles are read (`resumeConnectIntent`). The grown-up's pass is never
 put back by the address alone (typed within the stamp's 10 minutes of a trip abandoned at the
@@ -480,10 +689,17 @@ re-pair through one of a connection's own addresses keeps its paired `serverUrl`
 banner signs in through `effectiveUrl` and hands the sign-in step the connection it re-pairs in
 memory, by that address (`holdReconnect` / `takeReconnect`, taken once as the step opens: read as
 the screen renders and taken once it is on screen, `useHandoff`, as every hand-off of the flow is,
-the layout's `takeOidcIntent` too, since a first render can be thrown away and run again; never a
+the layout's `peekOidcIntent` too, since a first render can be thrown away and run again; never a
 `/connect/sign-in` param, fe#298: a link opens that route and must not name the connection a
 sign-in replaces), so a reset server reached through its away address still retires its dead
-identity. The sign-in step's "Scan a QR code
+identity. Whether that hand-off still re-pairs is decided once the server answered, by who
+answered and as whom (`reconnectFor`, `connect-model.ts`, fe#298), never by the address alone: the
+connection's own `server_id` re-pairs it through any of its addresses; another `server_id` (the
+server reset) only through the connection's paired or away address (`scanReconnect`'s rule) and
+signed in to as the same person (`sameUser`: the username the connection kept, both known);
+anything else is a new connection that retires nothing on the reconnect's account (`finishConnect`
+skips `staleToRetire` for it) and takes none of its addresses. Nor does a sign-in take over a
+connection saved without a user id unless it kept the signer's username (`priorConnection`). The sign-in step's "Scan a QR code
 instead" (fe#264) hands that reconnect to the scanner in memory (`openScanner` / `takeScanFor`,
 never a `/connect/scan` param: a link opens that route too, and every way into the scanner goes
 through `openScanner`, so one without a reconnect clears what was held; the flow's layout drops
@@ -493,19 +709,20 @@ so is a home address it was not paired at, where another box can answer on anoth
 would read as this server reset): an invite code's sign-in step gets it in memory (`holdReconnect`),
 a pairing code's `/connect` takes it from memory by the code's token (`holdScanReconnect` /
 `takeScanReconnect`, never a `/connect` param: a link opens that route; checked against the
-code's address again as it pairs) and `useLinkPairing` pairs with it (the connection's own proxy
-headers, `finishConnect`'s `reconnectId`). The book the sign-in step was heading to goes to the
+code's address again as it pairs) and `useLinkPairing` pairs with it (`finishConnect`'s
+`reconnectId`, decided by `reconnectFor`). The book the sign-in step was heading to goes to the
 scanner as `/connect/scan`'s book params (`openScanner(reconnectId, book)`), and a scanned code
 for that step's server (`pendingServerUrl`) that names no book of its own carries it on. `/connect` decides its "nothing to add"
 bounce when it opens and when it is back on top, never while the flow is over it; `sign-in` reads
 `pendingServerUrl` once. The connect screens are full screens: `ConnectFrame` shrinks its column by
 the keyboard overlap and `ConnectInput` scrolls the focused field into view (use both for any new
 field there; Android edge to edge doesn't resize the window). The cascade panel is generated art:
-never put fake titles on it. **The served player** (`servedOrigin()`, `src/lib/base-url.ts`: a
-production web build, whose origin IS the server and whose CSP, `connect-src 'self'`, reaches no
-other) asks for no address: `/connect` asks its own origin who it is and shows the found card
+never put fake titles on it. **The served player** (its server sends `connect-src 'self'`, so it reaches only its own origin) asks for no address: `/connect` asks its own origin who it is and shows the found card
 (Sign in, Try the demo) with no field or remembered servers, falling back to the field filled with
-the origin only when that fails; "Add a server" (profile menu, Account) is hidden while every
+the origin when that fails. If the API path returns a 403, a 404 or no server identity,
+the browser checks the player document's policy separately: a static host leaves the field free
+for another server, while the served player shows the error at its own address.
+"Add a server" (profile menu, Account) is hidden while every
 connection is that origin (`onlyOwnServer`: a production build on a static host of its own, beside
 servers whose CORS let it in, still adds them) and the sign-in step's "Another server" reads "Back"
 and goes back (to the card, or to the app the reconnect banner was tapped in). Metro dev
@@ -533,7 +750,9 @@ of the server. **The current device's row never offers a sign-out** (`canRevoke`
 renders an API-keys section (`src/components/account/api-keys-section.tsx` +
 `use-api-keys-manager.ts`, one-time secret via `api-key-created-modal.tsx`) for
 user-minted, non-expiring bearer tokens (dashboards, cron). It is **capability-gated**
-(server `api_keys`) and **demo-hidden**. State is connection-scoped: hooks
+(server `api_keys`) and hidden for demo and kid accounts. When the flag is unread offline,
+the section shows its offline state. Create and Revoke require a confirmed flag.
+State is connection-scoped: hooks
 (`useApiKeys`/`useCreateApiKey`/`useRevokeApiKey`) key on `qk.apiKeys(cid)`;
 `client.{createApiKey,listApiKeys,revokeApiKey}` hit `/auth/tokens`. The secret is
 returned once by `createApiKey` and shown in the copy-once modal (`ApiKeyCreated`);
@@ -578,6 +797,14 @@ snapshot and the widget follow `activeProfileId`). The rules:
   setting a PIN over a stored one asks for it first. SHA-256 is pure JS (`src/lib/sha256.ts`:
   no subtle crypto on a plain-http web origin, and an async digest per round was too slow),
   hashed in chunks that let the UI paint. A forgotten PIN: remove that person from the device.
+- **Tabs (web)** share the stored document, each holding its own copy: a tab takes another's
+  writes (`followStoredDoc`), and writes holding a `tabLock` the tabs share, its list caught up
+  and the document read again first (`writeChanges`), making its changes again over a newer one
+  (a change is a function of the document, `commit`; a guard such as `mayTurnOnKids` is asked
+  inside it, and the ids a change makes are the same each time it is made). A list change a
+  tab followed from another tab is never reconciled there (`sessionChangeFollowed`): the tab
+  that made it writes the people that go with it. The person listening stays each tab's own
+  (taken as the tab had it before its unwritten changes, then kept when they made it).
 - **A document that can't be read** is retried (`HYDRATE_ATTEMPTS`), never taken as missing
   (rebuilding it would drop every PIN and kids setting). Then: with someone signed in the store
   stays shut (`hydrationFailed`: nothing shows or plays, nobody new signs in) and reads again
@@ -707,10 +934,15 @@ Read-along); the console covers everything else.
   The community has both: `covered` (no action; `useGenerate` splits it out as `covered`, and
   the book page's `GenerateCovered` says so, admin-only, with "See characters" opening the
   Characters tab; the companion never shows it). Else
-  `regenerate` (the book menu) when some were generated here, else `generate`. Nothing until
-  the book's `/meta` answer
+  `regenerate` (the book menu) when generated content shows (`generatedShown`:
+  `generated.characters`, or `generated.recaps` with a non-empty `recaps` list; a masked file never
+  reaches `/meta` and a generated summary alone is no recaps), else `generate`: the one rule the
+  console reads from its estimate as `has.local[d] && !has.community[d]` (server#218, pinned on
+  the server by `TestGeneratedShownAgrees`). Nothing until the book's `/meta` answer
   (`metaAnswered`) and its jobs are known, or while a job shows its status (`statusJob`: the
-  newest generate job while open or once failed). The player always sends `GENERATE_PARAMS`
+  newest generate job while open or once failed; a failed one gives way to the covered line once
+  the community has both, `communityCovers`, by the book's state now, not the job's time: nothing
+  is left to try again, server#218). The player always sends `GENERATE_PARAMS`
   (`source: auto`, `contribute: local`): it never offers to contribute.
 - **Surfaces**: `useGenerate` (one book's model: allowed, offer, the confirmation, the queue
   and cancel writes; its own job read is `active: false` with a `select`, so progress polls
@@ -772,12 +1004,19 @@ in step.
   `useCancelBridgeJob` (`storeJob` puts a job about no book at its own read, `qk.bridgeJob`). A
   `librivox.fetch` has no book path, so it is followed by its id (not `useBridgeJobs` /
   `useBridgeJobSurface`, which are keyed on a book), polled while open and `active`
-  (`librivoxJobPollInterval`: 5 s, 60 s parked), never after a 404. A first read that failed
+  (`librivoxJobPollInterval`: 5 s while a recording row reads it too, 30 s with only the
+  watcher asking, 60 s parked, doubling per failed read in a row up to 60 s; a row reads it
+  only while its page is focused, `useLibrivoxJob`'s `shown` from `useIsFocused`, React
+  Query's `subscribed`, so a page left under another tab drops the pace to 30 s), never after a 404
+  nor a refusal. A first read that failed
   with no answer or a server error is asked again every 60 s (nothing else would: its row has no
-  status, Cancel or Add until one gets through); a refusal (400, 401, 403) is not.
+  status, Cancel or Add until one gets through); a refusal (400, 401, 403) is not, but a 401 or 403
+  from a proxy in front of the server (`ApiError.fromProxy`, `isProxyRefusal`) is a read that
+  failed, asked again.
 - **The fetch watcher** (`fetch-watcher.tsx`, fe#293): every open job a row follows is handed to
-  `watchLibrivoxFetch(cid, id)` (an in-memory zustand list; nothing persisted, so after a restart
-  the Library's stale time covers it; an Add's job as it answers, row or no row by then, and
+  `watchLibrivoxFetch(cid, id)` (a zustand list saved under `audiosilo.librivoxWatches`,
+  `LIBRIVOX_WATCHES_KEY`, and read again by the watcher's first mount, so a fetch on its way when
+  the app closed is followed at the next launch, fe#299; an Add's job as it answers, row or no row by then, and
   never one the row already reads as ended, whose end the watcher handled), and
   `LibrivoxFetchWatcher` (a root listener,
   `RootListeners`) is its ONE poller: one `useLibrivoxJob(id, true, cid)` per watch, whatever
@@ -785,14 +1024,32 @@ in step.
   false (no poll of its own, so never two). When a job ends the watcher calls
   `librivoxFetchEnded` (the works asked again; a `done` one also `invalidateLibraryLists` and the
   works once more after `DONE_RECHECK_MS`, on a module timer that fires whatever is mounted by
-  then) and drops the watch; it also drops one that is gone (404, the works asked again), refused
-  (400, 401, 403: nothing read again) or whose connection signed out (never read). A row still
-  open hands its fetch over again with each answer that reads it open (a no-op while watched), so
-  one dropped on a 401 is watched again once its connection is signed in again. A failed read
-  (no answer, a 5xx) keeps the watch: the poll asks again. The watcher keeps the hooks' own gate
-  (`bridge`, which `/server` sends true only while the Bridge is online) and does not ask
-  `librivoxAccess`: a lapsed heartbeat pauses its reads (the query is skipped) and keeps the
-  watch, and it reads again once the flag is back.
+  then) and drops the watch; it also drops one that is gone (404, the works asked again) or
+  refused by the server (its own 400 or 403: nothing read again; `followedRead`'s `refused`, which
+  also drops the job from the row, so it offers Add again rather than an "Adding" nothing polls),
+  judged only once `/server` has
+  answered (until then the gate lays that read's own failure over the job's,
+  `useCapabilityQuery`). A proxy's 401 or 403 (`ApiError.fromProxy`: its session lapsed, the
+  server never saw the request) is no refusal: the watch is kept and the poll asks again, backing off
+  as after any failed read. A connection signed
+  out (gone, or `needsReconnect` after a 401) holds its watches unread; once signed in again they are read, and a fetch that
+  ended meanwhile is handled then. One whose connection is not back `WATCH_TTL_MS` (7 days) after
+  it was first watched is dropped, judged only once the session has read its connections; a
+  signed-in connection's watch is kept however old, across launches too (a fetch parked in
+  `needs_attention` for longer is still followed). A row still open hands its fetch over again with each answer
+  that reads it open (a no-op while watched). A failed read (no answer, a 5xx) keeps the watch:
+  the poll asks again, backing off. The watcher keeps the hooks' own gate (`bridge`, which
+  `/server` sends true only while the Bridge is online) and does not ask `librivoxAccess`: a
+  lapsed heartbeat pauses its reads (the query is skipped) and keeps the watch, and while it is
+  away the watcher asks each signed-in watched connection's `/server` again every
+  `BRIDGE_IDLE_POLL_MS` in the foreground (`BridgeAwayWaker`; nothing else would with no page
+  open), so it reads again once the flag is back. Not for ever: a watch saves when `/server`
+  first found its Bridge away (`awaySince`, the answer's `dataUpdatedAt`, never before the
+  watch; cleared once it is online again), and is dropped at the first answer still away
+  `WATCH_TTL_MS` later, so with the connection's last watch the asking stops. Nothing shows
+  the drop (no surface shows a watch, and Find on LibriVox opens closed while the Bridge is
+  away); a row that reads the fetch open once it is back watches it again. The watcher renders
+  again as a recording row starts or stops reading a job (`useReadElsewhere`), so the poll takes the row's pace at once.
 - **The page**: `/find-librivox?connection=&library=` (`findLibrivoxHref`, `openFindLibrivox`),
   the Library tab's own page like Find shows (a browse page too, `BROWSE_PATHS`: opening it
   keeps the Library's scroll memory), opened from the Books mode's ... menu (`LibrivoxMenu`,
@@ -833,8 +1090,10 @@ while it is on AND its Bridge requirement is met (`contributions` is the first,
 - **Slots** take an optional `modules` prop (default the registry; tests pass a fake) and
   read flags through `WithActiveModules` (`active-modules.tsx`), which asks nothing with an
   empty list, so a slot renders exactly as before: Home's `ModuleRails` (after Next in your
-  series; each rail over only the connections whose server has its module on), the You hub (`youSections` after Account on a phone, after Journal in the wide
-  sub-nav; `parseYouSection(raw, moduleKeys)` opens an active module's key, a key of the
+  series; each rail over only the connections whose server has its module on), the You hub
+  (which reads its flags from `useUpcomingEligibility`, the same `/server` reads Upcoming
+  waits on, through `activeModules`; `youSections` after Account on a phone, after Journal in
+  the wide sub-nav; `parseYouSection(raw, moduleKeys)` opens an active module's key, a key of the
   hub's own is ignored, an off module's link opens Stats, once every server's flags answered (until then the hub
   shows a spinner, so a module's link is not lost to Stats while they load); a module section is a column the
   hub scrolls; a section's `label` is a function of `t`, so it follows the language) and
@@ -865,7 +1124,10 @@ library: `cachedPodcastLibrary`, `useIsPodcastLibrary`).
   on the way back), and at `ready` reads the item and chapters again and starts it in place with
   `{fetched: true}`. It never POSTs by itself: only Try again does (`retryEpisodeFetch`). Any
   other start (and one that plays the episode itself, on its server by then), a profile switch
-  or a removed connection ends it; there is no client time cap. A start overtaken while it
+  or a removed connection ends it; there is no client time cap. The server's 409
+  `show_unreadable` (v2.7.0: it can't read the show's folder) ends it `unavailable` with the
+  reason and no Try again, and `usePodcastFetchStatus` reads that 409 as an `unavailable` status,
+  so the episode page says why instead of failing its read. A start overtaken while it
   looked its episode up hands nothing on (`isLatestStart`), and the `fetched` start plays only
   while the fetch is still `starting` (`isEpisodeFetchStarting`: a Cancel or another start wins).
   While it is on its way the full player shows `EpisodeFetchPanel` and the dock / mini player an
@@ -896,9 +1158,20 @@ library: `cachedPodcastLibrary`, `useIsPodcastLibrary`).
   is one this browser turns out to play transcoded. The fetch limit, 429 and blips ask again
   (`blipDelay`); a failed or impossible fetch ends as a `serverFetch` failure with the server's code
   (`failureText` reads it through `fetchReasonKey`; `identity_changed` also reads the item and the
-  library's episode lists again). A refusal of the listener (`accessRefusal`: a 401, or a 403
-  naming no code) is its own failure, `signedOut` or `noAccess`, and the player's fetch says it as
-  the reasons `signed_out` / `no_access`. A wait outlives a reload or restart: `reviveEntry` keeps
+  library's episode lists again). A refusal of the listener (`accessRefusal`: the server's own
+  401, or its own 403 naming no code) is its own failure, `signedOut` or `noAccess`, and the
+  player's fetch says it as the reasons `signed_out` / `no_access`; a proxy's 401 or 403
+  (`ApiError.fromProxy`) is a failed fetch with the app's reason `proxy_refused` (both places,
+  `REFUSAL_CODES`), worded as the proxy headers. The listener's Retry of a failed fetch POSTs
+  (past the server's cool-down); until the server answers that POST the waiting entry saves it
+  (`serverFetch.refetch`), so a launch asks it again, and a wait that ends signed out, with no
+  access or cut short by a launch keeps it on its failure (`failure.refetch`), so the Retry after
+  a sign-in POSTs too. The mark stays through every status until one says the fetch is on its
+  way, through a launch that finds files of the waiting entry gone (`reviveEntry`), and it goes
+  with whoever starts the entry again first: an automatic download that gets there before the
+  listener's next Retry sends the POST they asked for (`begin`). Each status a wait reads is written where the episode page and an open
+  row menu read it (`qk.podcastFetch`, as the player's fetch does); a row menu follows it only
+  while it is open. A wait outlives a reload or restart: `reviveEntry` keeps
   the waiting entry and `resumeEpisodeWaits` asks again once the session has read its connections
   (one with no client then, or in a browser the launch's check finds can't play a download offline, is a download cut short). A cancel or remove stops the wait (`stopWaiting`); the server's
   fetch carries on. The fetch rules the player and the waiter share live in
@@ -925,26 +1198,57 @@ library: `cachedPodcastLibrary`, `useIsPodcastLibrary`).
   on submit (never while typing), Apple Podcasts unless the server offers Podcast Index too
   (only then a picker), the device region for Apple only. Artwork loads only through the
   server's proxy with the media token (`discoveryArtworkUrl` refuses any other URL), and a
-  failed load mounts again on `artworkRetryDelay`'s schedule. All copy for refusals lives in
-  `find-shows-model.ts`; a code it does not know reads as the general line.
+  failed load asks the proxy why (`probeDiscoveryArtwork`, a GET) before it mounts again:
+  ready at once, a 4xx never, anything else on `artworkRetryDelay`'s schedule, a 429 / 503
+  after its `Retry-After` when that is longer (at most 60 s; never shorter, so a busy server's
+  1 s can't spend the four tries in a burst) (`artwork-retry.ts`). All copy for refusals lives in
+  `find-shows-model.ts`; a code it does not know reads as the general line. A search read
+  again that failed keeps its results under "Showing the last results" with the failure and
+  Search again (fe#299), hidden while it is asked again.
 - **Follow requests poll only while open and seen**: `useFollowRequests(lib, {active})` reads
   `/me/podcasts` every 5 s only while one of the library's requests is open (`queued`,
   `claimed`, `running`, `needs_attention`), `active` (its screen focused: the Shows mode stays
   mounted under a pushed Find shows) and the app in the foreground. A request ending `done`
-  reads its library's show list again (`myPodcastsQuery`).
+  reads its library's show list again (`myPodcastsQuery`). A row is named by `requestLabel`
+  (the added show's title, else the request's `title`, sent with a directory result's follow
+  and an import row's Try again, never kept for a private feed, else its redacted address).
+  **`title` goes only to a server with `podcast_request_dismiss`** (`useFollowPodcastByUrl`):
+  the server's decoder refuses unknown fields, so an older one answers a follow carrying it
+  400 and follows nothing. A failed or cancelled row has Dismiss
+  (`useDismissPodcastRequest`, capability `podcast_request_dismiss`, `DELETE
+  /podcasts/requests/{id}`; a server 404 dismisses it too). A follow by address keeps its
+  request id and turns "Adding" into Following, failed (with the reason) or cancelled once the
+  request ends (`requestEnd`), and says nothing more once the list no longer holds it (a
+  dismissed request), never "Adding" again.
 - **The OPML import is `OpmlWaves`**, a framework-free controller (its own timers, tested with
   fake timers; `useOpmlImport` wraps it at page level so it survives a section switch and ends
   with the page). It re-uploads the same bytes in waves (the server keeps nothing): after the
   last upload's own requests have ended, fewer than five are open and 30 s have passed;
   `Retry-After` on 429 / 503 `opml_busy`; a wave that moves no `limited` row is `stalled`; five
   busy answers in a row stop it; `mayActFor` before each upload; held in the background. A file
-  over 1 MiB is refused before any upload.
+  over 1 MiB is refused before any upload. An upload waits `OPML_IMPORT_TIMEOUT_MS` (330 s,
+  past the server's 5 min bound); no answer (a timeout, a network failure, a gateway's 502 /
+  504) is `no_answer`, which never claims the list failed (the server may still be following
+  it) and reads the shows and requests again, and a server 503 without a code is
+  `server_timeout`. The rows are named from the bytes the page holds (`outlineTitles`): the
+  server's answer never echoes the list. A name's web addresses are redacted as it is read, as the
+  server redacts a follow's title, before it is put on one line (`redactUrls` in
+  `feed-redact.ts`, a hand port of Go 1.26's `url.Parse`: keep it in step), and a name that
+  is only an address gives way to the show's folder or the row's redacted `feed`
+  (`importRowLabel`). A queued row is read live from the follow requests
+  (`liveImportRows`), and `useOpmlImport` remembers each request it saw end, whichever
+  section shows (`rememberEnded`, off the shared cache entry): one dismissed since (the
+  requests list, another device) keeps its row as it ended (`withEndedRequests`), never
+  queued again.
 - **Export my shows** (`useExportShows`, capability `podcast_opml`, works with the module off,
   never the demo) reads `GET /podcasts/opml/export` with the Authorization header (never
   `?token=`), saves it the Journal's way (`saveExport`) and toasts the `X-OPML-*` counts; a
   count the browser cannot read (cross-origin without `Expose-Headers`) reads as unknown, and
   the toast always says private feeds are never exported. Check for new episodes
-  (`CheckEpisodesButton`) is for a followed show only, and reads the show again once, 15 s later.
+  (`CheckEpisodesButton`) is for a followed show only: it reads the show every 3 s until its
+  `last_checked` moves (two minutes at most), then says what it found by the episode count
+  ("2 new episodes", "No new episodes"; a failed check is the show page's line), and before
+  that when the feed was last checked.
 
 **The ebook reader (Bridge Phase 3b-1 web, 3b-2 app; `src/reader/`, the route `/read`).** On
 every platform (`canRead`: capability `ebooks` and `Book.ebook`; a download holding the EPUB
@@ -1053,10 +1357,55 @@ reads while `ebooks` is unknown, offline, never when it is `false`). The route i
   the book.
 - **The place** (`reading-progress.ts`) is `progress-sync`'s pattern (offline queue, latest per
   book, durable mirror, 4xx dropped but a 408 or a 429, which is queued (`isRefusedForGood`),
-  replay through each save's connection) plus `base_version`:
+  replay through each save's connection; a 429 stops the replay and queues the connection's
+  saves until its `Retry-After` is over, then replays that connection's only (`src/api/rate-limit.ts`,
+  held per connection under its id now, `resolveConnectionId`, so a save naming the id the
+  identity migration moved it from waits too; never per `ApiClient`: `resolveClient` builds
+  one per call; `routeOnly` in `progress-sync.ts`), as `progress-sync`'s
+  legacy queue does (its live saves are queued meanwhile too, and a 429 one gets sets the
+  hold) and the listening outbox (a flush sends nothing meanwhile, a 429 on a batch or an
+  event sent alone sets it, and its end flushes the connection, the events of an id it moved
+  from too); a sign-out's last flush of
+  the queues still tries them, the outbox's too, and counts what is left unsent) plus `base_version`:
   the last version this device acknowledged, always sent (0 only when no row was ever seen).
-  Every send, the queue's replays and the open reader's saves alike, goes one at a time in the
-  tab (`withSendTurn`, fe#173), and a sent save drops a queued one of the book made before it.
+  Every send of a book, the queue's replays and the open reader's saves alike, goes one at a
+  time in the tab (`withSendTurn`, fe#173), per book: a request that hangs (up to the client's
+  timeout) holds only its own book's saves, and of the saves held behind it only the latest is
+  sent. A replay takes the turn per save (replays themselves one at a time, `withReplayTurn`).
+  A save on its way replaces an older queued one of its book before the request goes, and a
+  sent or refused one drops it. One held behind a save of its book still on its way is queued
+  as it starts to wait (the app closed under the hung request replays it). On the web that copy
+  is claimed by its own wait (`heldForTurn`, `CLAIM_MS`, not renewed, and live while the
+  tab holds the claim's Web Lock through the wait and its send, `holdWaitClaim`; a claim per
+  wait, so one that ended holds nothing while another book's save still waits): sent by another
+  tab while the save ahead was still out, it went on 0 too and the server kept the further
+  place, so a move back was lost. This tab's replays leave it too, so a sign-out's last flush
+  (`flushReadingConnection`) first waits for its connection's saves on their way
+  (`latestAsked`), then replays what they left queued. A sign-out in another tab (`lastChance`,
+  `ReplayQueue.takeOver`) waits for that claim while its lock is held (30 s at most), then
+  takes over whatever is still queued: left to the claim, it was purged unsent. In its turn it is sent only while that copy is still queued
+  and no other tab's replay claimed it (one did only once the wait's claim ran out): that
+  replay sends it (on the version its own earlier save's answer acknowledged, `onOwnVersion`,
+  as the reader's send would), and one that left the queue went from another tab or gave way
+  to a newer save. One this tab's replay claimed still goes in its own turn (`replayingHere`),
+  and the replay finds it settled: left to the replay, it went behind the other books' saves
+  of its connection, and not at all once one of them stopped the replay. On the web a tab's
+  replay drops a connection's saves as gone only once it is gone from the stored connections
+  too (`storedRoute` in `progress-sync.ts`, `storedConnectionIds`; the legacy queue and the
+  waiting bookmarks by the same rule; storage that can't be read drops nothing; a save naming
+  the id the identity migration moved its connection from is kept by the id it has now, and a
+  flush of one connection, `onlyConnection`, a sign-out's last one too, takes it as that
+  connection's, `routeOnly`): one signed in
+  to in another tab is not in this tab's session, and its saves (a live one waiting for its
+  turn too) are that tab's to send. Each save goes through its connection as it is when it is
+  sent (`liveClient`), the open reader's waiting one and a replay's: a turn waited for can be a
+  request's timeout, and a re-pair meanwhile changed the token.
+  A book's captures in a tab are a millisecond apart at least (`lastCaptured`): the queue and
+  `settledUntil` tell its saves apart by time. One a replay had claimed is never sent after it
+  (`settledUntil`), nor once it has left the queue or another replay claimed it (the replay's
+  `ClaimCheck`: a newer save of its book queued in its place, another tab's sent one dropped
+  it, or took it over). The queue keeps
+  the newest save per book by `updated_at`, whatever order the writes land in.
   The mirror and the stored queue are every tab's: their read-modify-writes take `tabLock`
   (storage only), and a replay claims what it sends (`replayQueue`, as the legacy queue; a
   queued place whose drop storage refused after a newer one was sent is remembered,
@@ -1081,10 +1430,15 @@ reads while `ebooks` is unknown, offline, never when it is `false`). The route i
   the offer "Jump there?" (`jumpOffer`) is judged against the page on screen. The lookup opens at
   the newest place, or at a queued save the server will keep (diverged and further on);
   opening at a local place, a server row this device never saw comes back as `unseen` (no save
-  of the book queued), which the screen takes as the first answer, so Jump shows at the open
-  after a replay from Home (fe#173). The answer's `seen` also counts the very version this
-  device acknowledged (one version is one write), so a late answer with an adopted row never
-  offers it again. With no answer from the server and no place on this device it fails (the
+  of the book queued; only a row further on than that place; the local places read once a
+  save of the book in flight is answered), which the screen takes as the first answer, so
+  Jump shows at the open after a replay from Home (fe#173). A row older than the version this
+  device acknowledged (read before the open's own replay was answered) counts as no row: the
+  server no longer holds it, so the reader neither opens there nor offers it. The answer's `seen` also counts the very version this
+  device acknowledged (one version is one write). The open reader marks that version seen
+  as soon as it is acknowledged, so a late save cannot show its offer again while the mirror
+  write is pending. A newer unseen version can still offer. With no answer from the server
+  and no place on this device it fails (the
   fetch notice; Try again looks again): never a guessed start, whose save would replace a place read elsewhere.
   Except offline with the EPUB on this device (the download's copy or the app's cache file,
   `hasLocalEbook`): a request that never reached the server opens at the start, its saves on
@@ -1106,7 +1460,8 @@ reads while `ebooks` is unknown, offline, never when it is `false`). The route i
   two lines, and the list scrolls to the current one once it is laid out. From
   `TOC_VIRTUAL_FROM` entries (fe#165) it is a virtual `FlatList` of rows of one height
   (`getItemLayout`, the height following the text scale, labels one line) opened with
-  `initialScrollIndex`. Never a virtual list without `getItemLayout` here: opened in its
+  `initialScrollIndex` (`openingIndex`, `src/lib/list-opening.ts`, the player's Chapters list's
+  too). Never a virtual list without `getItemLayout` here: opened in its
   middle on rows of unknown height it draws them at offset 0 and goes back to the first
   entries at the first scroll.
 - **Appearance** (`use-reader-appearance.ts`, `reader-settings.ts`): the text size and the page
@@ -1115,6 +1470,37 @@ reads while `ebooks` is unknown, offline, never when it is `false`). The route i
   chosen shows at once on every surface mounted (`themeWatchers`). The host
   only ever gets hex colours and a scheme (`ReaderTheme`, `readerThemeOf`): black is the dark
   scheme on `#000000`, so the reader's dark rules and read-along highlight apply unchanged.
+- **Immersive mode** (fe#246, `reader-chrome.ts`): the full-screen reader's top bar hides
+  `CHROME_HIDE_MS` (4 s) after it shows or was last pressed, or at the first page turn the
+  reader made (never the narration's while it follows); a tap in the middle half of the page
+  shows it again, and a second hides it. The rules are pure (`mayHide`, `nextChrome`,
+  `settleChrome`) under `useReaderChrome`. It never hides with the setting off (the reader
+  menu's "Hide while reading", `loadAutoHide`, per device, default on), a screen reader on
+  (`useScreenReader`, `src/lib/screen-reader.ts`), no book on the page, or the reader menu,
+  the contents or (web) the keyboard's focus on the screen's own controls (the bar, the page
+  edges, the cards; never the book's frame), so a keyboard user tabbing out of the book
+  brings the hidden bar back. While it can hide, the bar lies over the page (in the apps an
+  `Animated.View`, a slide that reduce motion drops), so showing it never lays the book out
+  again. On the web, which cannot tell a screen reader is on, the hidden bar stays mounted,
+  only slid off the top (a CSS transform, never `display:none`, `aria-hidden` or `inert`): a
+  virtual cursor still reaches Close and Contents, any focus arriving in it shows and holds
+  it (`focusHoldsBar`), and it comes before the book in the DOM, so Close is the first Tab
+  stop and Shift+Tab out of the book lands on it. The room above the page is the page's
+  colour and holds its largest top inset per window size (`useHeldTopInset`, each size its
+  own, keyed by the insets' own
+  `useSafeAreaFrame`, which comes with them), since the status bar (hidden with the bar in
+  the apps, expo-status-bar, and only while the reader is the screen on top: Reconnect's
+  sign-in opens over it) going would shrink it on Android. The Android navigation bar stays (no
+  `expo-navigation-bar`). The centre tap is the reader document's `centreTap`
+  (`reader/src/taps.js`): a click in the page's middle half (a section's click placed by its
+  frame, which scrolls sideways under the page), never one a link took (foliate prevents it;
+  it is judged a tick later), a selection, a swipe or a modified click. A read-along sentence
+  tap counts too (it seeks and leaves the click alone): with a map in, nearly every tap lands
+  on a sentence. It is a `click` on the section's document, the path the read-along's
+  sentence tap proved on iOS. In the apps, until a centre tap has arrived in this run of the
+  app (`centreTapArrived`), a page turn shows the bar for the wait instead of hiding it
+  (`turnShows`), so a WebView that never delivers one cannot strand the reader without it.
+  The companion's Text tab has no top bar and ignores it.
 - **One session setup** (fe#172, `reader-session.ts`): both hosts start each document's
   session with `startReaderSession` (the channel, the `READER_START_MS` timeout, and where each
   message goes: `ready` runs the host's `onReady`, sends what waited, then the read-along side's
@@ -1319,7 +1705,12 @@ answer says `chapters_source: "community"` and the rows are those chapters (not 
 or a server-glyph caption ("Chapters found in the narration on this server") for
 `chapters_source: "generated"` (Bridge Phase 1d: a Bridge found them in a chapterless book's
 narration; same rule), or a pen caption ("Chapters edited on this server") for
-`chapters_source: "edited"` (server#240: an admin edited the list in the console; same rule).
+`chapters_source: "edited"` (server#240: an admin edited the list in the console, and the edit
+applies to the files the book has now; a dormant edit, its files changed, sends the next
+source's chapters and caption; same rule), or a list caption ("Chapters from the episode file")
+for `chapters_source: "id3_chap"` (a podcast episode's own ID3 CHAP marks, Bridge Phase 2c-2;
+same rule). An episode never reads "edited": a podcast library offers no chapter edit (409
+`not_book_library`, server#471).
 `knownChaptersSource` (`book-page-model.ts`) reads the answer's open
 `chapters_source` (an own-key lookup: a source this build does not know is none, so no
 caption); the tab keeps the rule that a caption goes only under real chapters, and one
@@ -1446,8 +1837,11 @@ with what a Bridge generated, and an older one answers `matched:false` without a
 The book page, the companion and reveal toast, Home's Now card and Previously on and the end
 credits go through it (fe#290: a console-matched book without ids shows its community content in
 the player too, and the companion offers no Generate for a book the community covers). **The
-offline copy alone keeps the id rule, `matchableById`** (an ASIN, an ISBN **or `generated`**,
-never an episode): it runs for every download, so such a book reads as unmatched offline. The series page's anchor (`metadataAnchor`, an
+offline copy alone keeps a narrower rule, `canMatch`** (`offline-meta.ts`: `matchableById`, an
+ASIN, an ISBN, **`generated`** or a `work_id`, which the server sends since server#484 for a
+console match without ids too; never an episode, by the download's book or its cached item: a
+list row never says one is): it runs for every download, so a book with none
+of them reads as unmatched offline, as an id-less match does from an older server. The series page's anchor (`metadataAnchor`, an
 ASIN or ISBN) and Search's characters (`characterBooksToLoad`, the started books, capped,
 ids or not) pick their books by their own rules. Two readers of the envelope, and each
 field is read through one of them, never both:
@@ -1466,6 +1860,15 @@ and the About card under its eyebrow for a generated description) and never the 
 CC BY-SA credit:
 **`communityCredit(work, dimension)`** is the work's `attribution` unless that dimension was
 generated, and every `Attribution` beside characters (or a lone list recap) reads through it.
+The book page's earlier books (`PreviousBooksSection`) are other works: each opened row credits
+its own work's `attribution` (its `source_url` is that work's page), never the current work's,
+which is absent when the current work's content was all generated (server#218).
+Every rendered credit links its `source_url` (CC BY-SA asks the material be linked) and its
+licence the deed: `Attribution` and Search's `CharacterCredits` draw both with `CaptionLink`
+(companion-pieces.tsx), plain text when the URL is missing or not http(s). Search credits the
+character rows on screen (`characterCredits(hits)`, each hit carrying its book's
+`attribution`), one line per credit, licence and source page, naming the book when there are
+several.
 A Recaps panel reads
 **`recapMarks(generated, shown)`** instead (Bridge 1e): the whole-book summary's source is
 `generated.recap_summary` (absent on an older server, whose `recaps` then stands for both),
@@ -1473,7 +1876,9 @@ the list's `generated.recaps` (the wire sets it for either part, but the server 
 summary only with its generated list, so a shown list it flags is generated), so a community
 summary beside a generated list keeps its credit and each part wears its own chip when they
 differ (one chip heads the panel when every shown part was generated; a part's chip sits under
-the list's heading or above the summary).
+the list's heading or above the summary). The book page passes `shown.previous` (its previous
+books, the community's): its generated parts then take their own chips instead of one heading
+the panel, and its `credit` stays this work's own parts' (server#218).
 
 **Player-redesign data API (Phase 1a, the wire).** `src/api` mirrors the
 server's additive redesign endpoints, each gated on its own capability flag (absent on
@@ -1498,7 +1903,15 @@ places its next work, else series -> folder -> none, `source` naming who produce
 `next`; a `work` without `local` is the rail's next work left unplaced; a community
 `next` can be in another library);
 `coverUrl(lib, path, {size, version})` (`cover_sizes`; `size` bounds the longer side;
-`version` is the book's `cover_version`, sent as `v=` purely as a cache buster);
+`version` is the book's `cover_version`, sent as `v=` purely as a cache buster; a
+`/me/progress` row, a `Favourite`, an `FsEntry` and a `HouseListeningRow` carry their book's
+too (server#215; the `FsEntry`'s is mirrored only, folder rows draw no cover); a progress
+row's cover (Home's tiles, Now and Previously on cards, See all, Up next's suggestions, the
+palette, the car) takes the row's own before its `/item`'s, so the URL does not change as
+the book loads (the Finish what you started shelf reads no `/item`: the row's alone), and a
+progress edit's echo (which carries none) keeps the listed row's; a favourite's cover (Home's
+rail, the Favourites page, the Collections mode's Favourites card) and a household row's
+take theirs);
 `bookMeta(..., {includePrevious, hideSpoilers})` and `useBookMeta(..., opts)`
 (`meta_bundle`; each variant has its own `qk.bookMeta` key; `nextBook` and an
 `includePrevious` request get the server's 30 s budget, not 15 s). `Book` gains
@@ -1554,9 +1967,106 @@ as above). **`label` is sent ONLY to a server known to have `annotations`**, bec
 decoder refuses unknown fields (a 400, and the bookmark is lost): the one owner of that gate is
 `postBookmark` in `hooks.ts` (`useAddBookmark` on `useCapability`, the framework-free
 `addBookmark` on `cachedCapability`; not known yet counts as no, and the bookmark is still made
-without its label). Never call `client.addBookmark` with a label directly. The server answers
-fixed-width UTC timestamps with milliseconds (so they compare as strings) and `[]` for an empty
-per-book list (the client still reads an older server's `null` as none).
+without its label). Never call `client.addBookmark` with a label directly. The same gate holds
+`client_id` (`AddBookmarkVars.clientId`, the device's UUID for a bookmark) to a server known to
+have `bookmark_client_id`, which makes a bookmark at most once per user and `client_id`: the same
+one posted again answers 200 with the bookmark it holds, and `Bookmark.client_id` carries it. The
+server answers fixed-width UTC timestamps with milliseconds (so they compare as strings) and `[]`
+for an empty per-book list (the client still reads an older server's `null` as none).
+
+**Bookmarks made offline wait on the device (fe#356).** The one-tap bookmark (`addBookmarkHere`)
+goes through `addBookmarkOrQueue` (`src/playback/annotation-outbox.ts`): straight to the server
+when none of its book waits and the server reads as reachable, else (or after no answer, a 5xx,
+408, 429 or 401) into `audiosilo.annotationOutbox`, oldest first within a book, a new one always
+behind its book's waiting ones. A refusal for good (any other 4xx) or a write storage refuses is
+still the caller's error ("Couldn't add the bookmark"). The sleep timer's "Fell asleep" is stored
+first (`queueNewBookmark`) and sent only from the outbox: nobody is awake to retry it, and an app
+killed while a direct POST was out (up to its 15 s timeout) would lose it; it shows as waiting
+until a replay sends it. Only when storage refuses it is it posted straight away, once (its
+label on flags read first). The one-tap keeps the direct send: its "Bookmark added" toast and Add
+note need the server's bookmark, and the listener is there to see a failure. To a server known to
+take a `client_id` (`bookmark_client_id`) it is stored first too, `fresh` with its id, then
+posted with that id and taken out once that works or is refused for good (its book's ones stored
+behind it meanwhile, held back for it, go then), so a kill mid-POST leaves it to a replay, whose
+POST with the same id makes it once at most; a 400 whose server can't be asked why keeps it, as a
+replay would, and a sign-out while the POST is out drops it. While that POST is out
+it is not waiting: no row, pin or count shows it and no replay from that tab sends it (`posting`,
+memory only, so after a kill it shows and replays at the next launch); it shows once the POST has
+failed. Another tab knows nothing of that POST: it may show or send it meanwhile, which its id
+keeps to one bookmark. On an older server, or flags not read yet, nothing is stored before the
+POST (a resend there could make it twice), and a storage write refused leaves the add direct as
+before. The outbox is sent
+at launch and on reconnect (`startBookmarkSync`, a root service; also once a connection a 401
+flagged is signed in again, with no backoff meanwhile, and once the wait a 429 asked of its
+server is over, `onRateLimitOver`; a 429 on a bookmark's own send, the tap's or a replay's, sets
+that wait, `noteRateLimit`: a replay stops there and a tap made meanwhile is stored unsent,
+`rateLimited`; and once a proxy's refusals of it end, the server answering itself again,
+`onProxyRefusalsOver`, as the stored queues are), with the stored queues in the
+foreground and on the web's focus and `online` (`startQueueReplays`), and on a backoff (30 s
+doubling to 10 min) while a reachable server keeps failing, through `replayQueue` routed by
+`storedRoute` (claims, so two tabs never send one twice; a connection another tab is signed in
+to keeps its bookmarks; a sign-out's last send takes another tab's claim over, `takeOver`). A replay of every connection asked
+for while one is out joins it (`flushBookmarks`: the web's `online` and focus fire together),
+so those two count a failure once; a connection's own replay (its reconnect, a sign-in, a new
+bookmark) is never joined and queues behind it. **Sent once (FE-BOOKMARK-IDEMPOTENCY):** every
+entry gets a `client_id` (a UUID) when it is stored, or before the one-tap's direct add, and keeps
+it across replays and a delete's Undo. To a server with `bookmark_client_id` (flags read first
+when not known, `readFlags`) a replay just posts again with it, no read first: a 200 is the
+bookmark already held and settles the entry like a 201 (`addBookmark` shows it). An older
+server's POST has no idempotency key, so there (and for an entry an older build stored with no
+`client_id`, or while the flags can't be read) a replay reads the book's bookmarks first and
+takes one with its `client_id` (never one made under another), else one made with no id at the
+same second with the same note, as already sent: one the replay did not see there before its
+first send of it without the id (`othersHeld`, stored right before that send), else, for one a
+send may have reached before it was stored (a direct add whose answer was lost; not one a 401 or
+429 turned away), one made at most a day before. One no send without its `client_id` has reached
+(`fresh`: the Fell asleep, a one-tap kept without trying the server, any sent only with its id)
+is never taken for one at its place, so the night before's at the same second never stands in
+for tonight's, and two made in the same second never settle on one; a send with its id leaves
+`fresh` alone (nothing is written before it), so it goes with its id only on flags that still
+say so right before the POST (else it waits for the next replay). When the read fails, whatever
+the status (a 403 or 404 too), the bookmarks wait, and only the POST's own refusal for good drops
+one (a 409 `client_id_conflict` too: that id landed, and its book moved since, so a fresh id
+would make it twice; not a 400 to one sent with its id while the server, asked again, no longer
+takes one: `whyRefused` asks `/server` itself and keeps the answer (`keepServerAnswer`), never
+the cached flags, which stay fresh for minutes after a server is rolled back, and one whose
+server can't be asked waits; the one-tap's direct add is kept the same way). A send
+puts the new bookmark in the book's cached list at once (`addBookmark`), and a replay that finds
+one already there puts the server's in it the same way (`showServerBookmark`), so its waiting row
+and pin give way to it with no gap before the list is read again. Order holds within a book only: a
+bookmark that can't be sent yet holds back the rest of its book for that replay and the other
+books' go past it, so one that keeps failing never blocks the connection's queue; a replay stops
+only at a failure that is the connection's (no answer, a gateway's 502/504/52x, a 401). One still
+failing 7 days after its first failure against a server that answered, and after 10 such
+failures (`failedSince`, `failures`, `GIVE_UP_MS`, `GIVE_UP_TRIES`), is dropped with a log line,
+never on its first failures; a 503 or 429, a server that is away and a 401 do not count. At most
+one failure counts per entry per `RETRY_MIN_MS` (stored `lastFailure`: a connection's own replay
+right behind a sweep meets the same failure), and a try that gets past the step its failures came
+to (`failingStep`: `flags`, `read`, `post`) starts the count again, as does a gap of more than a
+day since the last counted failure (`RUN_GAP_MS`: the app closed, its server away; an older
+build's entry with no `lastFailure` goes by `failedSince`), so one old failure and, a week on, an
+hour of 500s are not a week of failing, while a POST that fails on every day it is tried still
+gives up (a stored step
+a build does not know, a later build's in the queue two tabs share, starts the count again too:
+`isQueued` takes any name, since an entry it turned down would be left out of the next write). A
+labelled one (Fell asleep) is sent only once its server's flags are known (`readFlags` reads
+`/server` when they are not) and waits, label and all, while that read fails: here "not known
+yet" never sends it bare. That wait is for the flags, not its turn: it holds back none of its
+book's unlabelled ones (order holds within a book only among those that can be sent), and it
+counts toward giving up on it like a failed send. Signing out or removing a server gives it a last send in
+`flushConnectionSaves` (`sendBookmarksBeforeRemoval`) and the removal purges what is left,
+after its confirm names them beside the unsynced listens (`unsentBeforeSignOut`,
+`src/components/account/unsent.ts`: the sign-out, remove-server and remove-person confirms); a replay
+drops the entries of a connection gone once the session has loaded. Waiting ones are listed
+among the book's bookmarks (`useQueuedBookmarks`, `QueuedBookmarkRow`: "Waiting to sync", Delete
+takes one out unsent, with an Undo that puts it back through the outbox (`discardQueuedBookmark`
+resolves the stored entry, `requeueBookmark` stores it again with its `client_id`, `fresh` and
+`othersHeld`; never a direct POST: a replay may have sent it just before the Delete), and a
+replay skips one taken out after it claimed it) and
+pinned on the seek bar, never beside the listed one the server already holds. The outbox is
+an `ID_DOCUMENTS` document of the identity migration. The editor's add and the delete's
+Undo still post directly (the listener sees the failure there); the car keeps its own
+retry list (`CAR_BOOKMARKS_KEY`).
 
 **Upcoming releases (Track U2; the wire is U1's, CROSS-REPO §8).** One flag, `upcoming` (false
 while community metadata or the server's job is off), and one read, `client.upcoming()` ->
@@ -1570,7 +2080,7 @@ rules are `src/lib/upcoming.ts`: `upcomingEligibility` (who may be asked, and `a
 true / false / undefined while a server's flags load; a non-kid server whose `/server` read
 failed, from `useCapabilitiesAllRead` (`useCapabilitiesAll` plus `failed` ids and `retry`, the
 same shared reads), is `unreadable`, settled and not loading, so a cold link never waits on it
-forever; `useUpcomingAvailable` reads only `available`; a failed read asked again stays
+forever; the You hub reads module flags and Upcoming eligibility from this same result; a failed read asked again stays
 `failed` while it is, `failedRead`, since a fetch with no data clears the query's error and
 only its `errorUpdateCount` still says it failed, so a Retry stays on screen, busy, rather
 than the section vanishing or a skeleton taking its place),
@@ -1676,8 +2186,10 @@ when it is the pick the server's row goes with it (`PlacedProgress.server`, read
 the version an explicit start acknowledges (`knownProgress`) come from that row. A sync
 answer's rows reach this cache the same way (`applyAnswer` stores `bookPlace` of each row),
 never the row alone.
-Home's progress list is read the same way (`useWithLocalPlaces` over `withLocalPlaces`,
-read again as the outbox changes), and its Now card reads a loaded book on the player's own
+The profile's progress lists and lookups share this overlay (`useAllProgressAll`,
+`useProgressLookup`, `useWithLocalPlaces`). List changes and bursts of outbox changes
+share one storage read. Home and Up next place a saved file on the cached chapters'
+timeline (`savedTimeline`). The Now card reads a loaded book on the player's own
 queue (its chapters and total; never its synthetic slices), so Home's percent is the
 player's after an offline run and after a server reorder. With
 no server answer it reads this device's records alone (the mirror and the offline queue)
@@ -1730,13 +2242,55 @@ media GETs only.
   lengths, `smartSpeed`, `voiceBoost`), `setCarSnapshot(json)`, `getLoadedBook()` (Android; iOS
   null) and `consumePendingBookmarks()` (Android; iOS `[]`); events `onRemoteMove`,
   `onRateChange`, `onRemoteBookmark`, `onCarConnection`, `onCarPlayRequest`,
-  `onCarPlayCancel` (Android) and `onProgress.silenceSaved`. **Feature-detect every function added after the first shipped
+  `onCarPlayCancel` (Android), `onProgress.silenceSaved` and `onProgress.trackIndex` (the file
+  the tick is in, both platforms: Media3 reports a new item's place before its item change, so
+  `TimelineMap.sample` names the file, and the service takes the tick under it, never the old
+  file's place or length). `onProgress.duration` is the engine's own measure of the FILE
+  wherever the item tells it (the store stops a move past it, `pastMeasure`): a whole-file
+  item's, and on Android a chapter clip's start plus its length when the clip runs to its
+  file's end (a book with a chapter per file, so most multi-file MP3 books, plays as such
+  clips) or came out shorter than its bounds; from any other clip, or with no duration yet, the
+  server's (`TimelineMap.measureOf`). The transport reports (`onState`,
+  `onProgress`, `onTrackChange`, `onRemoteMove`, `onRateChange`) name the book they are of
+  (`book`, the module's `BookReport`: Android the current item's, iOS `load`'s; on Android a
+  remote move, a speed and a failure are the service's own item's, passed through
+  `PlayerBridge`, since the module's controller hears of an item change a message late, and a
+  remote move held for the controller to catch up keeps the book it was made in); the service
+  keeps it (`reportedBook`, set before its listeners hear the report, and `load`'s own book
+  once the load lands). A report of the book a `load` replaced, sent before the load and heard
+  after it landed (the events and the load's answer are two channels), is dropped whole in the
+  service until a report names another book (`name`), so it is never read as the car's book
+  (a Pause or a place of the loaded book); a reload of the same book before then keeps it
+  dropped. Every load is also tagged (FE-ANDROID-5): `load`'s `book` carries `load`, a number
+  of this JS run's (past the time the service was made), which Android keeps on the queue's
+  items (`MediaItems.KEY_LOAD`) and iOS beside the book, and every report of that queue carries
+  it back (`BookReport.load`). A tagged report of a load a later one superseded is dropped
+  whole, whatever book it names (A, then B, then A again: B's late reports, which the one slot
+  above lets through); a report of the latest load ends the watch. A `reset` takes a number of
+  its own and stands as a load does, so a tagged report of the queue it unloaded, heard after
+  it, is dropped too (the engine's own word after a reset names no book and carries no tag).
+  A tag an earlier run of the JS gave (Android: the service played on, and this run adopted
+  its queue) is below every one of this run's: its reports are taken until this run loads or
+  resets, and dropped after (the adopted book loaded again names the same book, so the rule
+  above lets its old queue's late tick through).
+  A report with no tag (an
+  older binary, a queue the Android service loaded itself) keeps the rule above, and an older
+  binary ignores the record field. The store drops a report of a book it does not hold
+  (`reportedOtherBook`: one the car or a resumption started, or the one its own load
+  replaces while that load holds the store), telling the car sync instead (`onOtherBookReported`, which adopts it on
+  Android). On Android, a report that loses the queue's book name can be the first event
+  of a car start. The store holds it while the car sync identifies the queue (Car below).
+  Any other report that names none (iOS, the web, a Cast receiver) is taken as before.
+  **Feature-detect every function added after the first shipped
   builds**: the JS bundle can be newer than the installed binary (a store build lags), and an
   Expo function called with more arguments than it declares throws. So `load`'s 5th `book` is
   passed only when the binary also has `getLoadedBook` (`moduleTakesBook` in
   `service.native.ts`; the two ship together), the way `setVolume` is detected, and the car seam
   (`src/car/car-native*.ts`) answers null / `[]` and never fires on an older binary. Events need
-  no detection (an older binary never sends them).
+  no detection (an older binary never sends them). The app has no `expo-updates`, so in practice
+  a JS bundle only runs on the binary it shipped in: the checks above stay, but a change to how
+  an existing call settles (fe#351's moves resolving once the engine took them) needs no marker
+  and no JS fallback for an older binary.
 - **Remote moves vs the resume floor.** The `resumeFloor` save guard (below) lowers only for a
   deliberate move, and the lock screen, a headset, CarPlay and Android Auto (their chapter lists
   too) move the engine without the JS asking. The module reports those as `onRemoteMove
@@ -1750,7 +2304,13 @@ media GETs only.
   span at the landed place before the move is heard. A pause or the book's end leaves a held
   tick held (taken then, it would end the span at the landed place): the save made as playing
   stops has the place before the jump, the move's own save follows, and a held tick no move
-  replaces is told once taken (`onLanded`), which saves again. The store's handler (`userMoved`) lowers
+  replaces is told once taken (`onLanded`), which saves again. A tick naming another file
+  (`onProgress.trackIndex`) is held the same way unless playing explains it (a run on from the
+  file's end); paused, it is the new file's at once. A tick while the app's own `seekTo` or
+  `skipToTrack` is out (for up to 10 s: a call that never settles holds nothing off for good) is
+  never held (no `onRemoteMove` follows it): held, the call's place would
+  replace it as the call resolved, so a seek the engine took clamped at a short measure read as
+  landed while playing (fe#351). The store's handler (`userMoved`) lowers
   the floor to it, counts it in `localMoves` (a place reconcile in flight stands back) and
   persists once the landed place is in the snapshot (a microtask later). Without it a lock-screen
   scrub back past the 60 s tolerance never saved. Never sent for JS-asked moves (`seekTo`,
@@ -1861,7 +2421,9 @@ media GETs only.
     the new one buffers), so `load` stops the 1 s progress loop itself; the new queue's
     `playing`, or its buffering on the way to playing, starts it again (`ProgressTicks`: the
     loop also runs while a stream buffers to play, the stall watchdog's heartbeat with the
-    screen off, fe#158). Not covered: two adjacent long
+    screen off, fe#158). A direct car or resumption replacement goes through
+    `AudiobookPlayer.replaceQueue`, which stops and prepares a previously prepared engine.
+    An identical car queue that the service marked for reuse plays on at its place. Not covered: two adjacent long
     files that both play whole (each over half the budget) still hold both tables where they
     meet, since Media3 prepares the next item before the current ends; only a queue of one
     file at a time would avoid it.
@@ -1962,12 +2524,15 @@ media GETs only.
   stream, in the stream's order); `persist` and `onRemoteMove` still refuse a place at
   another index of that book until the download's queue is committed, which on a load is
   before the rate and the play. The commit moves the store's snapshot onto the download's
-  index by file too (a stream in `error` holds back the engine's own report). A download
+  index by file too (a stream in `error` holds back the engine's own report). So does a move to another tab's place still out (`moveLateTabSeek`): its saves stay held and its deadline still holds the book at the shared place for Retry. A download
   landing while a load holds the store (`loadingBook`: a start, an adoption's reload) or a
   start is on its way (`startsInFlight`: one of the book already loaded holds nothing, and
   one that has not made its book the store's yet is seen by nothing) swaps once they are
   over (`swapDue`, `runDueSwap`), from the place that start put the book at, and not at all
   when it placed nothing (a failed load or resume lookup; the next start uses the download).
+  One landing while the engine plays another book (the car's, not adopted:
+  `engineHoldsOtherBook`) waits too, never loading over that book, and runs once the engine
+  reports the store's book again (a Retry or a press reloads from the download itself).
   The native load runs as a play attempt when it plays on, which is the intent
   (`wantsPlayback`), never the engine's `playing` alone: a pause or a stop the engine has
   not reported yet stands (`beginPlaybackAttempt`, so iOS's pause at `load` reads as the
@@ -2014,9 +2579,14 @@ media GETs only.
   `relocateEntry` keeps each saved file's own name (`storedName`, from its stored uri),
   except that on iOS an old `<i>.mka` is renamed on disk to `<i>.mp3` (`playableName`,
   `engine.renameFile`; a rename that fails keeps whichever name the file is under after
-  it). While hydrate reads the registry (`hydrating`), `download` and `remove` wait for it
-  and `persist` holds off, so a saved book is never fetched over, put back after a remove,
-  or saved over by the live entries. **The web's tabs share one registry** (fe#258's
+  it; with both names on disk the listed file wins, fe#153), and a new download removes the
+  `<i>.mka` an older app left beside the `<i>.mp3` it saves. A finished download's
+  `totalBytes` is the bytes its files came to (the engine's last progress report is the
+  whole file), not the sizes the book lists: a remuxed MP3 is smaller. While hydrate reads
+  the registry (`hydrating`, its entries read up to eight at once; a read that fails starts no
+  further one, and those under way end before it is thrown on), `download`, `remove` and
+  `cancel` wait for it and `persist` holds off, so a saved book is never fetched over, put
+  back after a remove or cancel, or saved over by the live entries. **The web's tabs share one registry** (fe#258's
   follow-up): `persist` writes only the entries this tab changed since it last wrote or read
   them (`known`, compared by object; the launch's read knows an entry it kept as stored by
   its live copy, so a reload never writes back what another tab changed meanwhile), into the
@@ -2051,12 +2621,15 @@ media GETs only.
   as cut short on reload, as before. A removed connection's purge takes
   the other tabs' finished downloads of it from the stored registry too, then their files. One
   another tab is running (its lock held) is that tab's: its folder is never touched from here;
-  that tab is asked on the tab channel to remove the connection's downloads it runs
-  (`connectionRemoved`), and once it let each go (removed, ended first, or the tab closed)
-  what the registry still holds of it goes, files too (`purgeWhenLeft`). Meanwhile its saves
-  are not followed here, its end's either (`removals`, by key `purging`), unless one shows it
-  started again since (signed in again, a retry): then it is that download's, not purged.
-  Without Web Locks the tabs are asked all the same. **Files are stored
+  that tab, told of the removal by the session, runs the purge itself (so its downloads of
+  the connection go, files too, whatever their state: on their way, ended first, failed; and
+  the removing tab may be gone by then), and once it let each go (removed, ended first, or
+  the tab closed) what the registry still holds of it goes here too (`purgeWhenLeft`).
+  Meanwhile its saves are not followed here, its end's either (`removals`, by key `purging`),
+  unless one shows it started again since (signed in again, a retry): then it is that
+  download's, not purged. Without Web Locks every tab is told all the same. A removed
+  connection downloads nothing until it is signed in again (`removedConnection`: `download`
+  answers `declined`, no entry). **Files are stored
   per-connection**: native `downloads/<connectionId>/<libraryId>/<slug>/`, web Cache API
   `/_offline/<connectionId>/<libraryId>/<slug>/`; the registry keys on
   `downloadKey(connectionId, libraryId, path)`. Pre-scoping downloads (from before the
@@ -2077,35 +2650,131 @@ media GETs only.
 - **Whole-book timeline.** The engine works per-track; `store.ts` maps
   `(trackIndex, position)` ↔ whole-book position via cumulative `offsets`, and
   overlays chapters by `book_offset`. The full player's seek bar is **chapter-relative**.
+  When starts tie, a whole-book place picks the first marker in file play order, then
+  chapter list order within that file, except that a marker of no length yields to the
+  chapter starting with it (`tiedMarkerWins`; alone at its start it is still the chapter
+  there). A tap, a file-backed resume and a playing file use their own file and seconds;
+  a seek with no file named stays in the playing file among files sharing its start (the
+  watch ports too, `locate(position, prefer:)`). Unknown lengths can put another file's
+  markers between equal starts. So in a book whose files share a start, previous and next
+  step in file order from the playing file's place (`stepInFileOrder` in `transport.ts`,
+  `ChapterNav.step` on both watches) and seek to a file place; with every length known they
+  keep whole-book seconds. The phone and the watch Core tests read the same cases in
+  `watch-core/Tests/WatchCoreTests/Fixtures/timeline-ties.json` (fe#348).
+  The save floor stays in whole-book seconds. When playback advances to a later file with
+  the same offset, the floor can move back to that file's start. A same-book queue swap
+  that reorders the files or moves their offsets (a reordered Retry, a download measuring
+  other lengths) resets the jump-undo baseline and drops a live chip.
 - **An engine's file length is not the book's** (`fileDurationOf`, `engineFault` in
   `store.ts`). The snapshot's `duration` is the server's for a file whose engine length is
   unknown or more than `FINISHED_TOLERANCE` shorter (the seek clamp, "left in the file").
-  Every engine move the store asks for (a load, a seek, a track jump, a tab's place; not the
-  download hot-swap, which keeps the place) goes through `askEngineTo`, and the ask
-  (`askedPlace`) stands until the engine has played on `PLAYED_ON` seconds from it in its
-  file, moved on into a later file from within the tolerance of the asked file's end, or the
-  listener moved (`onRemoteMove`). While it stands, an engine that goes where the book is not
-  stops as an `error` at the asked place, its later reports dropped and a play it starts by
-  itself paused until a press (a press reloads, as Retry does): a move on to a later file from
-  a place inside the asked one before the engine reported that file `PLAYING_PAST` beyond it (a
+  Every engine move the store asks for (a load, a seek, a track jump, a tab's place, the
+  download hot-swap's load on the native engines; not the web's gapless `swapTo`, which only
+  switches to a copy it has seen at the place) goes through `askEngineTo`, its engine call
+  through `engineTakes`. So does a load the Cast route switch makes on the phone by itself, as
+  a session ends or a book can't be cast (`onOwnLoad`). The ask (`askedPlace`, one record per
+  ask) has landed once that call resolves
+  (reports from then on are from after the move: the native module resolves `load`, `seekTo`
+  and `skipToTrack` once the engine took the move, iOS in AVPlayer's seek completion, Android
+  at the seek discontinuity its own call reported (`MoveLandings`); a seek the controller
+  never reported within a second rejects, as a refused one does, and so does one that threw
+  (logged, never rethrown on the main thread) or one made while the controller is not
+  connected (`ERR_NO_CONTROLLER`), so a press that fires a move
+  and forgets it (`void seekBook(...)`) wraps it in `quietly` (`src/lib/quietly.ts`) instead,
+  leaving no unhandled rejection. No old-binary fallback: the
+  app has no `expo-updates`, so a JS bundle only ever runs on the binary it shipped with, and a
+  native change to how a call settles needs no feature marker), and a call that
+  rejects withdraws it, a fault it called off standing again (`calledOff`: one record for the
+  book, the fault and the number of the ask that called it off, `EngineAsk.seq`, while every ask
+  since is of the book; a refusal of the store's last ask
+  brings the fault back, any ask of the book from the one that called it off on taken, the
+  asks ending otherwise, or an ask made after one given up on (`withdrawAsk`, none standing),
+  clears it). The ask
+  stands until the engine has played on `PLAYED_ON` seconds from it in its file (counted only
+  once landed: a tick sent before a seek back took is past the asked place), moved on into a
+  later file from within the tolerance of the asked file's end, or the listener moved
+  (`onRemoteMove`). While it stands, an engine that goes where the book is not stops as an
+  `error` at the asked place, its later reports dropped: a move on to a later file from a
+  place inside the asked one before the engine reported that file `PLAYING_PAST` beyond it (a
   resume past a short measure ran into the next file; once past, a later file is the
   listener's next from the lock screen, whose file change Android reports before
-  `onRemoteMove`), and an
-  `ended` short of the book's end (`endsShortOfBook`), which otherwise reads as the book
-  finished (the credits, `finishBook`'s `finished: true`, Sync v2's `finish`): a Retry or a
-  seek past the engine's end never finishes a book. Neither is a report still in the file the
-  store last showed (a progress tick or a Cast status from before a move back landed) or in
-  the file of an ask this one replaced before the engine reported it, nor an
-  `ended` the store already showed (a seek or a track jump on a book that ended re-reports it,
-  the services keeping their last state); a seek or a track jump on a faulted book puts the
-  engine in the target's file by its index (`skipToTrack`). An ask the engine never took
-  stands no longer: one whose move it refused (`withdrawAsk`, another tab's place), and one
-  whose engine has moved `PLAYED_ON` seconds in the other file since (left standing, its next
-  file, minutes on, read as a run off the asked one). A fault outlives the download hot-swap's
-  new `NowPlaying` (`commitLocalSwap`): a press still reloads. Once it has played on, its moves
-  and its end are the book's, as for any book: a server length can overestimate the audio
-  (ffprobe's bitrate estimate for a header-less VBR file), and the listener who played to the
-  real end has finished.
+  `onRemoteMove`), and an `ended` short of the book's end (`endsShortOfBook`), which otherwise
+  reads as the book finished (the credits, `finishBook`'s `finished: true`, Sync v2's
+  `finish`): a Retry or a seek past the engine's end never finishes a book. So is a report in
+  the asked file at the end of the engine's own measure of it (its `duration`) with the asked
+  place past that measure, the server's length going on (`pastMeasure`): the engine took the
+  move clamped there (Media3 on a VBR MP3 whose seek header measures it short), landed or not
+  (Android tells a paused seek's clamped place once, inside the call, a move into another file
+  under that file, `onProgress.trackIndex`; the native service takes every tick while the call
+  is out at once), at once, paused or
+  playing, so the clamped place never shows and nothing plays on into the next file; the move's
+  own `listenerMove` then shows nothing more (`EngineAsk.faultShown`). An end while a
+  start shows its spinner is one too, from an ask inside its file, at once (not the stall
+  watchdog's error later). On the native engines the later file waits `FAULT_HOLD_MS` first,
+  its reports held back: a headset or car next soon after a paused scrub or while buffering
+  reaches the store the same way, Android tells its `onRemoteMove` up to 300 ms after the file
+  change, and iOS sends the file and the move as two events (a move into a later file at a
+  place in it, which iOS reports at once but tells as a move only when its deferred seek
+  lands, waits up to `ASK_SETTLE_MAX_MS`: `heldMove`, which reads it from the place jumping between
+  two reports, never from when they reach JS, so a burst of a run's queued ticks is no move;
+  each measured on the store's queue, as the hot-swap's load reads it (`EngineAsk.held.seen`),
+  and allowing a tick a second late at any speed, `runOnStep`); that move, or a report back in
+  the asked file, calls the fault off (a pause meanwhile does not). The web waits for nothing
+  (`faultHoldMs`): only the store's own asks change the file there. Before
+  the ask lands, neither is a report still in the file the store last showed (a progress tick
+  or a Cast status from before a move back landed) or in the file of an ask this one replaced
+  before the engine reported it; once landed, a later file is the engine's own (a move back
+  past a short measure runs on into the file the store showed). Nor is an `ended` the store
+  already showed (a seek or a track jump on a book that ended re-reports it, the services
+  keeping their last state). A seek or a track jump on a faulted book puts the engine in the
+  target's file by its index (`skipToTrack`). An ask the engine never took stands no longer:
+  one whose move it refused (`engineTakes`; never to bring back the fault of a book no longer
+  loaded), one the store gave up on (`withdrawAsk`, a move to another tab's place past
+  `TAB_MOVE_MAX_MS`: a refusal that comes later still brings its fault back, `calledOff`,
+  while nothing was asked since), and one whose engine has moved
+  `PLAYED_ON` seconds in the other file since (left standing, its next file, minutes on, read
+  as a run off the asked one). Nor does one whose call has not settled `ASK_SETTLE_MAX_MS`
+  on once its engine has played `PLAYED_ON` on in its file. A faulted book, or any book in
+  error: a press reloads it, as Retry does (`toggle`, so Play from Up next or the command
+  palette too), at the place of a move whose call is still out (`reloadPlace`: Android takes
+  up to a second to rebuild the engine for a move on a book in error), else at the place shown.
+  Not at a place past the engine's own measure of its file (`stuckPastMeasure`, the length it
+  last reported for the file in a report not the first of a file change (the native service
+  tells a new file with no length, 0, until the file's own tick, never the old file's; iOS
+  sends no periodic tick of a new file before its `onTrackChange`), nor one sent while a move of the
+  store's is out (a load is told with the
+  server's length), or the clamp a fault was read from (`pastMeasure`, its file's measure),
+  `engineLengths`, kept per `NowPlaying` and per route, the phone's
+  engine or a Cast receiver, each measuring a file its own way, `castRouted`): the
+  engine would clamp and play into the next file before its fault stopped it, so nothing is
+  reloaded or played, the book stays faulted in its error at the place, and the listener moves
+  it back to play; not where a download landed meanwhile (the reload is of its files) or
+  another tab played the book on. A faulted book's play the engine goes on with until the fault's pause lands is
+  paused again, and one after it is the listener's (the lock screen, a headset, the car), which
+  reloads like a press. The pause has landed once its call resolved and the engine told `paused` or `ended`
+  (`faultPause`): the call alone does not say so, since a native one resolves before its engine
+  has paused, and the web's pause tells the place once more first, each report still a `playing`
+  one. A move on a faulted book, or on any book in error (`reportsUnheard`: the error hold
+  keeps the engine's reports off the snapshot), is the place it shows, saves and reloads at
+  (`showPlace`): the listener's from the lock screen at once, and an in-app seek, skip or
+  track jump once the engine took it (`listenerMove`, read as it lands: an error the stall
+  watchdog surfaced while it was out counts; not a refused one, nor one the listener moved on
+  from meanwhile), even one the engine took clamped at its short measure. The book is faulted
+  from then on, as the engine may not be where it shows: a play the engine makes reloads there
+  (a late one from before the fault's pause landed is paused again), and a move on it, as on
+  any book in error, rebuilds the engine at the place (`skipToTrack`: a failed iOS item may never
+  settle a seek). The file's length shown is the server's, the engine's where the server has
+  none. Jump undo samples such an `error` as a settled place (`showsFaultPlace`; no other
+  `error`), so a jump from a fault's place offers the way back to it. A Cast checkpoint
+  (`onRemoteMove`'s `checkpoint`, as iOS suspends the app) never is, nor calls off a held run. A
+  fault outlives the download hot-swap's new `NowPlaying` (`commitLocalSwap`, `moveAsk`): a
+  press still reloads. So does a fault an ask called off, and an ask still standing, in the same file of the download's queue (`moveAsk`),
+  a run held for the listener's move with it (its last report read onto that queue too,
+  `EngineAsk.held.seen`). A start whose load rejects shows the place it
+  asked for in its error state at once (Retry loads there), never the snapshot it had. Once the
+  engine has played on, its moves and its end are the book's, as for any book: a server length
+  can overestimate the audio (ffprobe's bitrate estimate for a header-less VBR file), and the
+  listener who played to the real end has finished.
 - **Start playback only after chapters/files have loaded** (the player gates on
   `useChapters` settling) - starting early made multi-file books stream the folder
   path (MediaToolbox `-12864`) and lose chapter info.
@@ -2169,16 +2838,25 @@ media GETs only.
     for book seconds, the range is 0.5x to 2x). On this device, any server, online or
     not: the mirror, **15 s**. On the sync path the open span is nearer, **5 s**: the
     next launch closes it into the outbox (`recoverOpenSpan`) and brings the mirror's
-    record of its book up to its end (`mirrorSpanEnd` in `progress-sync.ts`), so an
-    offline start resumes there, and online the span reaches the server with the launch's
-    send and the resume reads it back; a play that beats the launch's recovery has the
-    15 s. `mirrorSpanEnd` takes the span's end as the capture it would have been when it
-    was last kept, by the mirror's own rule (the newest record wins) and no further: only a
-    record older than the span's end, only forward, never a finished book's or a book with
-    no record, so a place written since stands (the listener's own move saves at once;
-    another tab's play; a server row). On the web it runs for a span another tab left
-    behind too, dated when that tab kept it, never now. The legacy path has no span: 15 s
-    here, and the server (so every other device) holds the last PUT, up to 60 s back,
+    record of its book up to its end (`mirrorSpanEnd` in `progress-sync.ts`). The readers
+    of the place a play starts from (`playBook`, for a resume's lookup and for an explicit
+    place's speed and finish, Previously on's `resumeWithOverlap`, the book page's
+    `fetchBookProgress`, the car's play specs) wait for that local recovery, including
+    when the server is offline, for 2 s at most from the first reader's wait, shared by
+    them all (`spanRecovered`): past it, they read the places as they are and the
+    recovery lands later. A book with no record gets its first one from
+    a span that says something (`spanSaysSomething`), with its last file, offset, speed and
+    capture time, never finished (the span's length is the audio's, not the book's); an
+    existing one moves only when it is older than the span's end, only forward, and never
+    when it is finished, so a place written since stands. A record is never stamped later
+    than now (a keep's time ahead of the clock, set back since). The mirror's changes read
+    it strictly, once more before they give up (`readMirrorMapStrict`). While a reconcile
+    holds saves, the keeper leaves the span at its previous place and time, and the save
+    loop, the background, a reconnect and the web's `hidden` leave it uncut (`savesHeld`):
+    the hold ending with no move makes the cut they asked for (`holdSaves`), a move cuts it
+    itself, and a sign-out takes it at once. On the web it runs for a span another tab left
+    behind too, dated when that tab kept it, never now. The legacy path has no span:
+    15 s here, and the server (so every other device) holds the last PUT, up to 60 s back,
     until this device saves again.
   - The pace is **read at every check**, not set by an event (`engineTicker`'s `period`):
     the next save is due that long after the LAST one, so a change mid-play (the hot-swap
@@ -2209,11 +2887,11 @@ media GETs only.
   book plays, and a mounted screen stays mounted with the phone locked or the tab hidden: a
   full player left open redrew its seek bar, times and chapter list every second for nobody.
   So `usePlayer(selector)` and `useSleepTimer(selector)`, the HOOKS, read what is **shown**,
-  not the live state. In front the two are the same object. Off screen (`isOffScreen`:
-  `AppState` `background`, which on the web is the hidden tab; NOT iOS's `inactive`, where
-  the app is still seen behind the app switcher, Control Centre or a system alert) a change
-  that is only a **tick** is not shown: no listener, no selector, no render. Coming back
-  shows the live state at once.
+  separately from the live store. In front the two are the same object. Android uses the
+  React activity's start and stop events for redraws (`AudiosiloActivityVisibility`).
+  A permission dialog or split screen can leave the activity visible while paused.
+  iOS, web and older Android binaries use `AppState` background. Off screen, a change
+  that is only a **tick** waits. Coming back shows the live state at once.
   - A tick is one field moving and nothing else: the player's `snapshot` with the same
     `state`, `trackIndex` and `rate` (so the place and the file's length; a seek counts), the
     sleep timer's `remaining`. **Every other change is shown at once and whole**, the held
@@ -2244,9 +2922,22 @@ media GETs only.
   `tabLock`, and a replay claims the saves it sends under it and sends them with it released,
   `replayQueue` in `src/lib/queue-claims.ts`: a plain-http lease runs out in 5 s, a replay can
   take longer; a replay still sending stamps its claims again every 30 s, and one not stamped
-  for two of those ran out, its tab gone; the queues are replayed on the foreground, the
-  window's focus and `online` too, `startQueueReplays`, so such saves do not wait for the
-  next save; storage that refuses the claim's write sends nothing, and entries sent whose
+  for two of those ran out, its tab gone; a hidden tab's timers are throttled to a minute or
+  more, so where the browser has Web Locks a replay also holds one named for its claim
+  (`claimLockName`) and a claim stands while it is held (`claimLive`), and before each entry
+  goes the replay checks the claim is still its own, stamping it there when near its end
+  (`ClaimCheck`); a sign-out's last send (`flushConnection`'s `lastChance`, web only) waits up
+  to 30 s for another tab's live claim on its connection's saves, then takes them over, and
+  within those 30 s waits again for one another tab's last send took from it meanwhile,
+  `ReplayQueue.takeOver`; off the web the app is one process, so a last send takes as free
+  any claim no replay of this launch is still sending (`sending`: its replay ended, killed
+  mid-replay or with its settle not stored); on every platform a last send also sends an
+  entry whose claim storage would not let it read or stamp, `ReplayQueue.readStrict`, where a
+  replay keeps it for the next one: kept there, it went with the purge unsent; the queues are
+  replayed on the foreground, the window's focus and `online` too, `startQueueReplays`, so
+  such saves do not wait for the next save; storage that refuses the claim's write sends nothing (a last send sends them
+  unclaimed: it has no next replay; not one whose claim's Web Lock a tab holds, which that
+  tab sends, so a bookmark is not posted twice), and entries sent whose
   removal it refused are remembered in the tab, `ReplayQueue.sent`, and never sent again from
   it; a tab's own replays go
   one at a time, `withReplayTurn`, so a sign-out's or a reconnect's flush waits for one out). `playBook` resumes from `progress`; on
@@ -2259,12 +2950,14 @@ media GETs only.
   server's place as the download starts (`keepServerPlace` in `downloads/store.ts`) and on
   every server answer of `fetchBookProgress` (the registry check reaches the hooks through
   `downloads/kept-offline.ts`, which has no imports), and from Home's progress list
-  (`allProgressQuery`: the downloaded books' rows in one `writeMirrors`, fe#198): offline it
+  (`allProgressQuery` returns the rows while one `writeMirrors` keeps the downloads, fe#198): offline it
   opens there, never at 0 with its first save over the server's place (v2.5.1 PLAYER-01).
   Keep-newest, so a newer save of this device's own stays. A server's row in the mirror is
   marked `server_clock` (`progressToSave`) and compared by this device's clock, its stamp moved
   back by the connection's known skew (`localTimeOf`, fe#259): with the server's clock ahead,
-  a row read back once hid this device's own captures for that long. `mirrorSpanEnd`, a
+  a row read back once hid this device's own captures for that long. The resume lookup and
+  the loaded book's place check compare server and local records on that same clock.
+  `mirrorSpanEnd`, a
   tab's `otherTabsPlace` and an explicit start's read of the book's speed and finish
   (`knownProgress`, against the cached place: `mirrorIsNewest`) compare through it too.
 - **The replay guard (legacy PUT path, fe#198).** The PUT is last-write-wins by
@@ -2277,16 +2970,20 @@ media GETs only.
   session's PUT saves (`placeGuard`; not on an explicit place or a finish) until one is PUT:
   `saveProgress` answers `saved`, or a queued one is replayed later (each guarded save carries
   its session's `guard_session` id, a PUT settles it, and the store's next save asks
-  `guardSettled`). Before a
-  guarded save is PUT, live or replayed, `guardPasses` reads the server's row: another
-  device's unfinished place more than `GUARD_SLACK_S` (30 s) further on, not answered
-  (`answered` holds its `device_id|updated_at`), holds it (`guardHolds`). A held save is not
-  sent and leaves the queue (the mirror keeps it; `guard` is never kept in the mirror), and
-  `onHeldSave` tells the place reconcile, which offers that place for the loaded book with the
-  same Jump/Stay toast (`offerLoadedPlace(..., { held: true })`: Stay answers, lifts the
-  session's guard and saves at once, `saveLoadedPlace`, so a row the other device has saved
-  again since cannot hold it; a timeout answers nothing). Sync v2 needs none of it: the server
-  resolves each span on its `base_version`.
+  `guardSettled`). The guard checks the server for an unfinished place another device saved
+  more than `GUARD_SLACK_S` (30 s) further on. If that row holds the save, the latest capture
+  stays queued. The same session can reuse the held row for two minutes. Reaching its place or
+  answering it prompts a fresh read before a guarded PUT. Jump and Stay on the offer both lift
+  the active session's guard. Stay saves this device's place at once. A timeout leaves the
+  choice open for the next play or move. At sign-out the outbox finishes transferring any
+  rollback saves first, then the final legacy flush checks each guarded save as any replay
+  does, on a fresh read (a hold read over 5 s before, still reused by a tick, may predate
+  the other device going back below it): one the server's row lets through is PUT with its original capture time before the
+  token is revoked, one still held is dropped with the mirror, never PUT unguarded (it would
+  move the other device's further place back). A Sync v2 server never sees one: its listens
+  go as events, which `ResolvePlace` and the `resume_behind` backstop resolve against the
+  further place. Queue writes check the connection's sign-in
+  after an outstanding guard read or PUT, so a late response cannot recreate purged saves.
 - **A loaded book picks up another device's place** (`src/playback/place-reconcile.ts`,
   started from the root layout). When the app comes back to the front, the book's server comes
   back, or the book plays again after `LONG_PAUSE_MS` (60 s) of pause from any source (the
@@ -2296,12 +2993,23 @@ media GETs only.
   for the answer, so a move lands before any of the old place sounds: `pickUpBeforePlay`,
   fe#158; one check is out at a time, and a press waits for the one already out, as when the
   app coming to the front started it), the loaded book asks its server for its progress, and meanwhile the store holds its saves (`holdSaves`: 5 s at most,
-  then it saves the held place). It moves only when the record is from another `device_id`,
+  then it saves the held place). It moves only when the record is from another `device_id`
+  (a record with no device id, a progress edit, an import or a `PUT` that named none, is no
+  device's: it counts only for a late place, `byAnotherDevice`, which stands in for the
+  start's own lookup, where the newest record wins; it is then moved to as an unknown
+  device's when it is newer than any record the start read, a read one too, and never
+  offered, an older one neither: `offerOf`),
   newer than this device's own last save in its mirror (a newer unsynced save here wins; a record
   it only read, which a downloaded book's page and its download keep there, does not), not
   finished, and more than 30 s away, and stands back if the listener moved meanwhile
   (`localMoveCount`). The move goes
-  through `seekBook` and a toast offers Undo. On a `listening_sync` server, when that rule finds
+  through `seekBook` and a toast offers Undo. Answers for the book that come in the same tick
+  (a late place and a check's) are decided once, on the newest row (`moveOrOffer`): each was
+  weighed against the place before the other's move, so both moved and both said so. The
+  same row from both is decided as the late place weighs it (`replaces`: against this
+  device's record as the start read it, whichever of the two came first). The
+  others resolve as that one does (a check that read no move would let its held saves go
+  with the place before the move); one that comes while another is applied waits for it. On a `listening_sync` server, when that rule finds
   nothing to move to, the check offers another device's place instead (`offerOf`, `offerLoadedPlace`:
   a row of another device at a version this device has not acknowledged, or the row's
   `other_place`; a toast with Jump and Stay, see Listening sync below), and an auto-move
@@ -2313,8 +3021,8 @@ media GETs only.
     (`cachedCapability`; an offline cold launch knows it from the kept answer seeded at launch,
     *The kept `/server` answer*, fe#211: the outbox keeps no copy of its own), else unknown,
     which records events (a 404 that a fresh `/server` confirms turns them into PUTs, and that
-    answer is kept: `keepServerAnswer`, unless it names another `server_id`, a reset server: then
-    nothing rolls back); never after a rollback this session, until a send the server takes. A
+    answer is kept: `keepServerAnswer`, only for the connection's current address and own
+    server identity); never after a rollback this session, until a send the server takes. A
     send the server took while the cached flag says off sets it on the held answer
     (`keepServerFlag`, kept too) and has the cache ask `/server` again (fe#270). False: the
     PUT save loop and `POST /history`, unchanged. On the sync path `persist` only writes the
@@ -2333,9 +3041,17 @@ media GETs only.
     `not_applied`/`older` when sent apart from the span before it (a reason asked for, Stay's
     `stay` or `jump`, still wins). A move to where the place already is, in the same file (`movesNowhere`,
     Previous at the book's start; a book with unknown file lengths starts every file at 0) is no
-    move: the span goes on and no event says it, unless the last move went
-    elsewhere (a seek still on its way reads as where it left) or the engine moved first with
-    nothing to compare (a paused lock-screen move: `from: null`). The watches share both rules
+    move: the span goes on and no event says it. While a seek is still landing, the player
+    compares the next move with its pending target and closes the span there. A move from 30
+    back to 0 therefore sends `moved_back` even while the engine still reports 0. Until the
+    seek lands no periodic save or cut runs, but a stop or a Mark as finished saves its target,
+    where the span closed. A call still out 10 s on (`ASK_SETTLE_MAX_MS`) while the engine plays
+    on away from its target was never taken: the engine's place is the book's again (the span
+    opened at the target ends there, and one from a `jump` goes on from the engine's place). If
+    that call lands after all, with no ask since, it is the listener's move (`landGivenUpSeek`:
+    the span moves to the target and the floor is lowered to it). A paused
+    lock-screen move with no prior place (`from: null`) still counts. The watches share the
+    bare-move and same-place rules
     (`Spans`). A
     finished book started again sends `unfinish` first, then a `restart` span; an explicit 0 is
     `restart`, another explicit place `jump`. Stay on an offer (`standByPlace`, row 9c-2,
@@ -2380,19 +3096,31 @@ media GETs only.
     the further place over a move back or a Stay; the copy appended after is then a
     `duplicate`). A sign-out sends the outbox only once the close of its stop has had its
     turn (`teardownBeforeTokenRevoke`: sent at once, the last span landed after the token
-    was revoked and went with the purge). A close or an event made
+    was revoked and went with the purge), as a last send (`flushOutbox`'s `lastChance`, also
+    `unsentListens`'): it goes during a 429's wait too, since the purge drops what is left,
+    and takes the events under an id the identity migration moved the connection from
+    (`sameConnection`), which the purge and the unsent count take too. A close or an event made
     for a connection and appended after an await is dropped once that connection was removed
-    meanwhile (`connectionGeneration`, bumped first thing in the outbox's removal purge: the
+    meanwhile (`connectionGeneration`, `connection-generation.ts`, bumped on removal before the purges: the
     same account signing in again has the same connection id, and an orphan appended after the
     purge was sent then); the store's mirror writes for a finish and its Undo check it too. The book page's Mark as finished is a `finish` event too on such a
     server (`finish-route.ts`, which the store registers: the hooks can't import it; the loaded
     book stops and unloads first on every route, as its own end does (`leaveFinishedBook`,
-    fe#258: its place saved and its span closed ahead of the finish; left loaded it went on
+    fe#258: its place saved and its span closed ahead of the finish. If a seek is still
+    landing, the span closes at the target with the seek's reason. Finish consumes that
+    reason. If the book started again while the Mark was on its way, its next span starts with
+    `resume` immediately at the close.
+    Listen again sends `unfinish` and starts a `restart` span. Left loaded it went on
     recording past the finish, a later save of its place put the device record back in progress,
     and its page read "Resume"; the place it saved is the one the Undo goes back to, since the
     page's progress was read before that listening), the mirror records it finished, offline it
     waits in the outbox,
-    so `useMarkFinished` runs whatever the online flag says, `networkMode: 'always'`;
+    so `useMarkFinished` runs whatever the online flag says, `networkMode: 'always'`.
+    A waiting finish from the event outbox or legacy PUT queue also shows in its
+    connection's lists and tiles, including a book the server has never listed.
+    A sync reply or successful PUT refreshes the affected books, lists, stats and goal
+    once the server has the finish, including after reconnect. Other tabs read the book
+    and their lists again on the same book-identity message that Undo sends.
     Undo is a progress edit, sent only after `undoFinish` took the book's waiting finish
     back out of the outbox (`withdrawFinish`; one whose request is out is waited for, the
     page's keepalive request included (`sendingNow`: a page only hidden comes back from the
@@ -2410,7 +3138,7 @@ media GETs only.
     reload and another tab see it, another tab's finish or a place saved since is never undone
     from an earlier look, and a place another device saved after it, read next, is newer and
     wins; a finished record without it, the server's row read back since, goes to the place
-    the tab that marked it kept in memory, `placeBefore`, file place included, else to the
+    its Undo toast kept from that Mark, file place included if it is within a second of the edit's position, else to the
     Undo's own place). One a request carried with no answer while its server looked
     reachable (`gotNoAnswer`: a timeout, a dropped connection, a gateway that lost the
     server (502, 504, Cloudflare's 520 and 524), a 2xx that could not be read; and the
@@ -2432,15 +3160,16 @@ media GETs only.
     here as an Undo is, the mirror back to its record before the finish, not at its own place:
     the server never got the finish and keeps that place, and no edit put it at the other
     (the two disagreed until the next read). Only while the mirror's finished record carries
-    that place (`restorePlaceBefore` resolves whether it did): else it takes the edit at its
+    that place (`restorePlaceBefore` resolves whether it did). A book still playing through an
+    Undo captures the extra listening immediately, only when it advances the restored place.
+    Without that record Mark as not finished takes the edit at its
     own place, as for a finish
     the server has, and an edit that fails (offline) puts the finish back. On a server
     without `listening_sync` nothing waits to be taken back and both take the edit, then
     the same mirror change and hold below. After an edit that went
-    through the mirror goes back as well (`unrecordFinish`, to the record the finished one
-    carries, else the Undo's place, under the mirror's lock,
-    `updateMirror`: the edit's answer only reaches
-    the query caches, and the finished record would start the book again at 0 on the next
+    through the mirror takes the edit's position (`unrecordFinish`), keeping the prior file
+    place when its seconds agree within a second, under the mirror's lock (`updateMirror`). The edit's
+    answer only reaches the query caches, and the finished record would start the book again at 0 on the next
     offline Play; the record put back is stamped as the finished one it replaces, which for
     a downloaded book may be the server's row for the finish, newer than the finish's own
     time, and for a minute the mirror takes no finished record of the book stamped before the
@@ -2449,14 +3178,16 @@ media GETs only.
     tabs write one mirror, under one lock across them, `tabLock`: a lock per tab let one tab
     write its read of the whole mirror over another tab's change; the writes asked while one
     waits for that lock join it, `waitingWrites`, one read and one write for them all: on
-    plain http each job pays the lease's wait); the other tabs' pages read the book again
+    plain http each job pays the lease's wait. The other tabs' pages read the book again
     once the undoing tab's mirror record went back, told on a tab channel
-    (`tellUndoneElsewhere`, heard by `onFinishUndoneElsewhere`, `startUndoneElsewhere` among
+    (`tellFinishChangedElsewhere`, heard by `onFinishChangedElsewhere`, `startFinishChangesElsewhere` among
     the root's services): they showed "Listen again" until clicked; fe#208). The loaded book is left before any route
     records the finish (`leaveFinishedBook`), and a start of it still on its way is called off
     (a load that lands after the unload is reset, `stop()`'s race too); a finish or a
     progress edit that then fails loads it again, paused where it was (`reloadLeftBook`), and
-    the page shows a toast while a slow one waits on its server. A `finish` event that could
+    the page shows a toast while a slow one waits on its server. A slow Undo or Mark as not
+    finished also names the book after 600 ms, including while another tab's send settles.
+    The notice clears when the operation settles. A `finish` event that could
     not be queued puts the mirror back to its record before the finish first, or removes the
     finish's own record when the book had none (`updateMirror` changing it to null)
     (`recordFinish`: read finished, the book loaded again started over at 0). Undo of Mark as not
@@ -2469,7 +3200,21 @@ media GETs only.
     `duration` is the audio's own length (`BookQueue.audio`, never a timeline a chapter
     overhangs: the server refuses a span more than 10 s off, `duration_mismatch`); a place that
     is not a finite number never reaches a span or an event (`finiteEnd`, `eventIsFinite`).
-    `base_version` is the mirror's `ack_version` at the close (0 when none: a cold start).
+    `base_version` is the mirror's `ack_version` at the close (0 when none: a cold start). An
+    offer answered by a move (the toast's Jump, the book page's Play from there), and a move to
+    another device's newer row (`decide` in `place-reconcile.ts`), cuts that
+    book's open span first and acknowledges the row in the outbox's turn after its close
+    (`answerAfterSpan`, `afterInTurn`; in turn with no span open too, behind a close already
+    on its way), so what was heard before the answer never goes on the row's version (the
+    place left behind would replace the other device's newer one, sent alone after a kill;
+    fe#285); the span the cut opens begins again where the engine is once the answer is in
+    (what it heard meanwhile would close on the row's at the old place, a keep's copy too
+    after a kill); the move (`answerAfterSpan`'s `move`) is made right then, and that span is
+    stored only when no move took it: a copy at the old place stamped after the answer,
+    recovered after a kill before the move's own span was stored, moved this device's record
+    back there over the row just answered. The move goes on the row's (`decide` makes it only
+    if the book and the listener's moves are as they were). The Wear OS app does the same (`SpanRecorder.move`'s `acknowledge`); the Apple Watch
+    still acknowledges before the move.
   - *Storage* (all connection-scoped, in `SCOPED_STORAGE_KEYS` and the identity migration, purged
     with the connection): `audiosilo.listeningOutbox` (closed events with their `connectionId`,
     immutable once there; a `finish` entry also carries its sends' marks, see *Across tabs*),
@@ -2477,7 +3222,10 @@ media GETs only.
     playing, each with its `owner` and `keptAt`; a bare span is the pre-W2 form; a kill's
     leftover is closed into the outbox at the next launch, `recoverOpenSpan` (the mirror's
     record brought up to its end, `mirrorSpanEnd`: *The periodic save's pace*), and on the web
-    another tab's span is left to it while it is live, 30 s either side of now (a tab on an
+    a reload recovers its previous document's span immediately. `audiosilo.openSpanOwner`
+    in sessionStorage names that document. Its Web Lock protects a live tab when another
+    inherits its sessionStorage. Without Web Locks the early sweep requires a reload.
+    Other tabs' spans stay live for 30 s either side of now (a tab on an
     older build, no `owner`, while its `endedAt` is under 45 s old); a tab whose last copy
     another tab took that way plays on under a new id from where the copy ended,
     `takenFrom`/`goingOnFrom`, so what it played since is not a `duplicate`),
@@ -2489,7 +3237,7 @@ media GETs only.
     http, fe#208); on the web they re-read storage, and a tab's outbox copy follows the
     `storage` event.
   - *Sending* (`flushOutbox`). One request in flight per connection, chunks of 200, `sent_at` set
-    at each attempt. A 413 or `too_many_events` halves the chunk (one event alone still 413:
+    at each attempt. A 413 or `too_many_events` halves the number of events actually sent after withdrawals (one event alone still 413:
     `too_large`); another 400 resends that chunk one event at a time once (a `stay` refused alone,
     a server rolled back under a stale cached `listening_stay`, goes once more as a `jump`, and the
     cached `/server` is asked again, fe#321), and an event still
@@ -2500,18 +3248,21 @@ media GETs only.
     the event; `rejected` moves it to the list. Triggers: the launch (after `recoverOpenSpan`),
     a reconnect, the foreground, each closed span; the web `pagehide` sends what waits (up to
     ~60 KB, the closes still queued behind a lock too: a lease's timer never fires on a page
-    going) with `keepalive`. A 404/405 that a fresh `/server` confirms is a rollback: one legacy
-    PUT per book (`legacySavesOf`, each guarded: the replay guard below; a finish with no listen
-    beside it takes its place and length from the mirror its finish wrote, `withFinishedPlace`,
-    so it is the legacy finished save, never a finish at 0 of 0), the outbox dropped, the PUT
-    path from then on.
+    going) with `keepalive`. When a fresh `/server` confirms a rollback after 404/405, the
+    outbox converts each book's remaining events to one legacy save (`legacySaveOf`).
+    Deliberate moves and finishes go straight through. A finish without a listen takes its
+    position and duration from its finished mirror record (`withFinishedPlace`). Each book's
+    send marks and rechecks its own finishes so another tab can Undo a later book while an
+    earlier PUT is in flight. A held or unreachable save goes into the legacy queue before
+    its events leave the outbox.
   - *Across tabs* (web, fe#123, fe#211). The tabs of a browser are one device: they share the
     three documents and the device id, but not each other's memory. So what a tab's Undo must
     know of another tab's sends is written in the stored outbox, which every tab reads under
     its lock, never announced on a channel (a message can arrive after the send it was meant
     to stop; the lock gives the two one order): a send that carries a `finish` first marks it
     as out there (`markOut`, `OutboxEntry.out`: one time per tab, `OUT_MARK_MS` past the
-    request's timeout) and drops the finishes no longer stored (taken back by an Undo in
+    request's timeout, and live while the tab holds its Web Lock, `holdOutMark`: a hidden tab's
+    throttled timeout can keep a request out past its time) and drops the finishes no longer stored (taken back by an Undo in
     another tab, or answered there), and when it ends takes its own mark off and marks what
     it carried with no answer (`maybeReached`, in the same write). `withdrawFinish` waits for
     a live mark (the other tab's answer shows as a change of the stored outbox, else it looks
@@ -2519,9 +3270,11 @@ media GETs only.
     tab went with the request), as "the server may hold it": the Undo then takes its edit. A
     page that is going marks the finishes its keepalive request carries for
     `PAGE_HIDE_MARK_MS` (written to `localStorage` at once, outside the lock: a page that is
-    going cannot wait) and leaves out one another tab took back. The memory marks
-    (`sendingNow`, `withdrawn`, the `maybeReached` set) stay as this tab's own, and are all
-    there is in the app. A tab that closes the span another tab left (`sweepLeftBehind`)
+    going cannot wait) and leaves out one another tab took back. A send rechecks its own
+    queue for withdrawn finishes before sending. An acknowledged finish leaves with its
+    mark, so settling takes the lock again only if a mark could remain. The memory marks
+    (`sendingNow`, `maybeReached`) belong to pending events. A failed edit restores the
+    finish with the mark it had when withdrawn. A tab that closes the span another tab left (`sweepLeftBehind`)
     sends it at once: the tab that would have is gone. In a test, two tabs are two copies of
     the modules (`jest.isolateModules`) over `src/testing/fake-browser.ts`, with
     `@/lib/storage` mocked per tab (`tabStorage`), not the AsyncStorage package: Babel
@@ -2532,19 +3285,23 @@ media GETs only.
     resume from a server row (version > 0), the reconcile's auto-move, and an answered offer
     (Jump, Stay, the book page's "Play from there"; `answerOffer` also notes the
     `device_id|updated_at` key, the newest 20 kept). An offer toast that times out notes its key
-    only (`ignoreOffer`, no acknowledgement).
+    in `ignored` (`ignoreOffer`, no acknowledgement). Older mirrors retain their previously
+    recorded `answered` keys.
   - *Offers.* `offerOf` (above) feeds the player's toast (on the reconcile check and on each sync
     answer, `onSyncAnswer`) and the book page's line (`listening-offer.tsx`). Throttles: a key is
     shown once a launch (`shownOffers`), a device's places at most once in 10 minutes per book
     (`OFFER_REPEAT_MS`: a device that plays on sends a new key every span), and an answered key
-    never again. One exception to the 10 minutes: this device's `stay` coming back `diverged`
-    `kept: stored` (`staysHeld`: another device's Stay holds the row) offers the kept place at
-    once (`offerLoadedPlace`'s `stayHeld`; still once a launch per key). The watches do the same
-    (`OfferThrottle.shouldShow(..., stayHeld:)`, `AckRules.staysHeld`).
-  - *Resume.* `resumeLookupOf` takes a file place only when it is not older than the record it
-    is for (5 s slack, plus how far the connection's server clock is known to be ahead,
-    `holdsFilePlace`; the mirror merge reads the stored skew before a launch's first merge,
-    `knownSkew`): a mirror that lost writes never resumes at its stale file. A finished server
+    never again. If a sync answer kept the other device's row over a listen from here
+    (`diverged`, `kept: stored`), or held a resume behind it (`not_applied`,
+    `resume_behind`), a new play or move here allows the toast to offer that row again,
+    including after a timeout. Periodic saves alone keep the usual throttle. A held
+    `stay` can also offer a new kept place immediately. The watches use that held-Stay
+    exception (`OfferThrottle.shouldShow(..., stayHeld:)`, `AckRules.staysHeld`).
+  - *Resume.* `resumeLookupOf` takes a file place for the same position, or one from the same
+    device and finish state that falls within the 5 s age allowance (`holdsFilePlace`).
+    Both records are compared on the device's clock, using the connection's known skew
+    for server timestamps. A mirror that lost writes cannot override a newer position with
+    an old file offset. A finished server
     row beats this device's newer unfinished mirror record when the finish is newer than it or is a version this device never
     acknowledged, unless the book has events waiting (`LocalPlaces.pending`): Listen again then
     starts the book again.
@@ -2557,39 +3314,36 @@ media GETs only.
     later (`recheckReachability`, so a check still out from the old network runs again as it
     ends), and the outbox goes out with the app idle in the foreground (F2).
   - *Surfaces.* Home's pill counts listens waiting (`pendingSaves`, listen events only; the
-    removal warnings count every event, a finish too: `unsentListens`), the account's Listening sync
+    removal warnings count every event, a finish too, after a last send that first cuts the
+    span playing through the connection into the outbox (`unsentListens`, `cutPlayingSpan` in
+    `span-cut.ts`)), the account's Listening sync
     card (`listening-sync-card.tsx`: waiting, last sync, the couldn't-sync list with Discard),
     the unsent-listens warning on sign-out, removing a server and removing a person, and the
-    book History's "Waiting to sync" rows (`usePendingListens`), and the Journal's Diary
-    (fe#208: `useWaitingListens`, every connection's listen events, as sessions of their own
-    marked "Waiting to sync", `waitingSessions` in `diary-model.ts`; only on the servers the
-    Diary lists, never joined into a server's session, and one the server's rows already
-    hold is left out, so a listen whose answer is on the way never shows twice).
+    waiting sessions in book History and the Journal's Diary (`useWaitingListens`).
+    Both apply `waitingSessions` from `listening-sessions.ts` to their scoped rows.
+    A matching server span replaces the waiting row. On web, the views can preview an
+    offline span during the ownership grace period. A held owner lock excludes a live
+    tab. Only recovery closes a stored span into the outbox.
 - **One tab plays at a time (web)** (`src/playback/playing-claim.ts`, fe#123; owner decision:
-  the newest tab wins). A tab that reaches `playing` says so to the browser's other tabs
-  (`claimPlaying` in `store.ts`, on every move into `playing`, before its span opens), and a
-  tab of the same connection that plays or means to (`wantsPlayback`) gives way
-  (`giveWayTo`): its span closes there and then, dated no later than the claim (`sentAt`), so
-  two tabs never record the same seconds; it pauses like any pause (the pause finds no span
-  left, so the span is one event), except that the engine is paused whatever the snapshot
-  reads (a play asked for a moment ago, whose first engine event has not arrived, must not
-  go on to `playing`: with the intent dropped it would read as a new play and take the
-  connection back; for the same reason the web engine reports no `playing` for an element
-  that is paused by then, one the browser queued before the pause landed); and the listener
-  is told with a toast, "Playing in another tab" (`other-tab-notice.ts`, a root service;
-  shown once the tab is looked at, and the store keeps a give-way nobody was there to hear
-  until the service registers). It keeps
-  its book, and a play there claims the connection back. A tab whose stream died
-  (`error`, no Retry out) is not playing and is told nothing, but its engine is paused all the
-  same: a stream that came back by itself would read as a new play and take the connection
-  back. Per connection, not per book: two connections may play side by side. "Newest" is
-  when the play was asked for
-  (`playAskedAt`: `beginPlaybackAttempt`, else the moment the engine began by itself, the OS
-  media controls), not which claim arrives last, with the tab id breaking a tie
-  (`givesWayTo`, pure), so of two tabs that start together exactly one stands; a start or
-  a Retry still loading when it gives way does not play once loaded (`yieldedAttempt`, read
-  in `startEngine`, the one place every start passes: played regardless, its `playing` would
-  read as a new play and take the connection back from the newer tab). The channel is
+  the newest tab wins). A tab reaching `playing` for a requested play claims the connection
+  before its span opens (`claimPlaying` in `store.ts`). A tab on the same connection that
+  is playing or loading an older play gives way (`giveWayTo`). Its span closes at the claim
+  time, it pauses its engine and it shows "Playback started in another tab" when the listener
+  looks there, unless playback has started again here (`other-tab-notice.ts`). The book
+  stays loaded. A press in that tab can take it back.
+  A tab with a failed stream also pauses its engine when another tab takes over. A Cast
+  receiver's `playing` sent before a give-way pause reached it is paused again, never read as
+  the receiver's own Play, until the receiver reports the pause (`CAST_GIVE_WAY_FENCE_MS`).
+  A rejected Cast pause tells the listener to use the receiver's controls. Its old playing
+  reports continue asking it to pause until it stops or the listener asks for a new play.
+  `playAskedAt` dates a book start from the press, before its metadata and place lookups.
+  The web player carries it through the player route, a seek before resuming a paused book,
+  and a podcast episode waiting to be fetched. A web Media
+  Session Play signals `onRemotePlay` before the engine starts. A completion or recovery
+  report alone cannot claim the connection. Each new transition to playing during the same
+  requested play uses its original timestamp. `givesWayTo` breaks ties by tab id.
+  A book start or Retry that yields while loading stays paused (`yieldedAttempt`).
+  The channel is
   `tabChannel` (`src/lib/tab-channel.ts`): `BroadcastChannel` (no secure context needed, so
   plain http has it), else `storage` events (the message written to `localStorage` under
   `audiosilo-tab:<name>` and removed at once); null off the web, where none of this runs.
@@ -2600,7 +3354,9 @@ media GETs only.
     stream), notes the earliest such claim (`otherTabPlayed`: its place may be behind from
     then). Before it plays again it takes the place the tabs share (`otherTabsPlace`): the
     mirror's record of the loaded book (what a fresh load resumes from, by its file when the
-    queue holds it, fe#188), when this browser's `device_id` saved it at or after that
+    queue holds it, fe#188; for a connection another tab's identity migration renamed, the
+    latest under either id, as the claim, its answer and the give-way match either,
+    `sameConnection`), when this browser's `device_id` saved it at or after that
     claim and it is more than `SAME_PLACE_S` (2 s) from the engine's place, **earlier or
     later** (the other tab is the latest listening). Another book played there leaves this
     book's record as it was, so nothing moves; another device's record is the place
@@ -2610,17 +3366,25 @@ media GETs only.
     (`catchingUp`). The move is the engine's seek, **not** `seekBook`: `adoptTabPlace` sets
     the resume floor and the next span begins there as a `resume`, so no `jump` or
     `moved_back` event tells the server the listener chose the place the tab was at. The
-    Undo jump chip still offers the way back (it reads the snapshot stream, so a move of
-    more than a minute makes one), and that Undo is the listener's own `seekBook`. A seek
-    the engine refuses puts back what `adoptTabPlace` set (`moveToTabPlace`): the play goes
-    on from where the engine is, and a floor left at a place far ahead would refuse its
-    every save and span; so does a move that has not settled within 5 s (`TAB_MOVE_MAX_MS`,
-    fe#262: a seek that never settled held the play's spans and saves until another book).
-    One that lands after that is taken then (`landTabPlaceLate`: the floor at the place, the
-    listening begun where the engine was dropped and begun again there), unless the listener
-    moved or another book started meanwhile: left alone, a landing far behind the floor put
-    back refused every save, and one further on ran the open span over audio nobody heard. A
-    book switch drops a move still out (`switchBook` clears
+    Undo jump chip still offers the way back after a move of more than a minute, even after
+    the paused tab was suspended. That Undo is the listener's own `seekBook`. Taking the
+    shared place clears the web engine's local pause age for auto-rewind. A seek the engine
+    refuses holds the book in error at the shared place, where Retry reloads it. A move
+    still unanswered after 5 s (`TAB_MOVE_MAX_MS`) releases the play to follow a new
+    answer or a late landing. The old place produces no save, listening span or handoff
+    answer. A landing starts the listening at the shared place (`landTabPlaceLate`).
+    With no landing within 10 s of the ask (`ASK_SETTLE_MAX_MS`), the engine pauses
+    and Retry holds the shared place. A confirmed move (its call resolved) whose book plays
+    on ahead of the place, by no more than it could have played since the ask, landed there
+    (`playedOnFromLateTabPlace`: sparse reports can skip the two seconds around it). The landing report opens the span before that
+    report's save tick can cut it. A Cast status can confirm
+    the same landing before the receiver publishes its position, while the call could still
+    land (`ASK_SETTLE_MAX_MS` from the ask): a Cast move there later is the listener's own. This
+    applies unless the listener
+    moved or another book started meanwhile (Stay on a place offer is no move here: the engine
+    still goes where the move lands, `chooseLoadedPlace`): left alone, a landing far behind the
+    floor put back refused every save, and one further on ran the open span over audio nobody
+    heard. A book switch drops a move still out (`switchBook` clears
     `catchingUp`), so it holds none of the next book's saves or spans. A book
     the other tab **finished** starts again from 0 as a `restart` with the `unfinish` owed,
     as a fresh load of a finished book does (not when this tab is at the end itself).
@@ -2644,9 +3408,9 @@ media GETs only.
     claims again within milliseconds: to a tab that has asked for no play since it noted
     that one (`notedPlay.own`, its `playAskedAt` then) the claim is nothing at all, not a
     second give-way (a second pause and toast, and a note over a seek made in between).
-  - A paused tab looked at again shows the other tab's place
-    (`showOtherTabsPlace`, on the foreground from `other-tab-notice.ts`; the note stays, so
-    the play that follows reads again; a finished book stays where it is).
+  - A visible paused tab follows another tab's mirror writes (`showOtherTabsPlace`).
+    Returning from a hidden tab reads the mirror again. The next play also reads again.
+    A book finished elsewhere stays where it was while paused.
   - *The tab that gives way says where it stopped.* The mirror is the other tab's last
     **save** (every 15 s, hidden or playing a download too: `placeLoop`, *The periodic
     save's pace*), so a tab that takes over
@@ -2663,8 +3427,8 @@ media GETs only.
     names the play by what every claim of it carries (the claiming tab and `askedAt`), and
     the claiming tab keeps the play it claimed (`ownPlay`: `askedAt`, when it was first
     claimed, the place it began at), untouched by a later claim of the same play; never
-    match an answer on `sentAt`. Only a tab that was not itself behind another's play
-    answers (the note, or a move to the shared place still out: `catchingUp`), and a play
+    match an answer on `sentAt`. Only a tab that was playing (a buffer mid-play counts) and up to date when it
+    gave way answers. A tab whose start was loading, or still catching up with the shared place, stays silent. A play
     is answered **once**: a claim of a play the tab noted before (`notedPlay`) gets no
     second answer, which would name a later place. The
     claiming tab (`onGaveWayAnswer`) moves there by `moveToTabPlace`, the same path as the
@@ -2674,21 +3438,21 @@ media GETs only.
     chain (one tab's begins where the other's ended) and the saved place never goes back.
     The answer is read against the place the play **began** at (`ownPlay.pos`, moved with
     each tab place taken), not where it has played to since. Ignored: an answer to an
-    older play than the tab's last (a press since; an answer with no `askedAt` matches
+    older play than the tab last claimed (an answer with no `askedAt` matches
     none), or later than `GAVE_WAY_ANSWER_MS` (5 s) after the play's first claim;
     another connection or book; while a book loads; a place the listener chose here
-    (`placeChosen`: an explicit start or a seek, until another tab plays); when yet another
+    (`placeChosen`: an explicit start, a seek
+    or Stay on a place offer, until another tab plays); when yet another
     tab plays by now; and a finished one (a book is not started again under a listener
-    hearing it; the next resume reads the save). A play that began by itself is still
+    hearing it; the next resume reads the save). If a download is changing the file indexes
+    (`swapHold`), a handoff waits up to ten seconds and maps the file against the settled
+    queue. A new seek or play during the wait takes precedence. A play that began by itself is still
     moving to the mirror's place when the answer comes: the answer waits for that
     (`catchingUp`). A `playing` that arrives while such a move is out (the play buffered
     during it) begins no history either (`beginHistory` reads `catchingUp` itself, as
     `openListeningSpan` does): the listening begins where the move lands. The
     web engine places a seek made before its metadata where the load
     starts (`placeAt`), so an answer during a load lands there.
-  - Limit: two windows both in view never get a foreground event, so the paused one shows
-    the place it stopped at (right when it gave way, older as the other plays on) until it
-    plays, which then takes the other's place exactly.
 - **Stall → error watchdog lives in shared JS** (`store.ts`), not per-engine, and is
   **armed by the play/retry action, not by interpreting engine events** - this is the key
   to robustness, because the native bridge's resume/retry event stream is noisy and
@@ -2717,8 +3481,9 @@ media GETs only.
   `subscribe` drops EVERY incoming state except `playing` while `prev` is `error` and no
   retry is in flight (nor a `playing` within `STALL_PAUSE_FENCE_MS` of the watchdog's own
   pause: sent before the pause reached the engine, it is older, and the engine is paused
-  again; on iOS and the web the fence ends once the engine reports itself `paused`, so a car
-  or headset play right after the stop plays). This is suppress-all-but-`playing`, not an allow-list - enumerating
+  again; on iOS and the web the fence ends once the engine reports itself `paused`, on
+  Android once its playWhenReady turns off (`onPauseAsked`: a buffering engine's pause reads
+  `loading` there), so a car or headset play right after the stop plays). This is suppress-all-but-`playing`, not an allow-list - enumerating
   the noisy states bit us repeatedly (iOS frozen `onProgress` ticks carrying `loading`;
   Android `onPlayerError` → `STATE_IDLE` → `idle` plus its own ticks → a flash→spinner
   loop). It's released by a retry (`wantsPlayback` true) or a genuine `playing`. The
@@ -2732,7 +3497,119 @@ media GETs only.
   that comes back after a short outage stays paused and the listener presses Play (or Retry,
   the car, a headset). Left buffering, the engine started on its own whenever the server
   answered again, with the listener told playback had stopped. A deliberate call: do not
-  make the pause Android-only.
+  make the pause Android-only. A play asked from outside after the stop (Android tells it,
+  `onPlayAsked`) is followed as a press of the store's book; when the service started
+  another book with it (the car, a resumption), the car sync adopts that book at once (the
+  `error` to `loading` turn of a followed outside play, `mayBeServiceChange` with
+  `followsOutsidePlay`; the store's own Retry makes the same turn and asks nothing), the
+  attempt's watchdog never stops it while the adoption is under way, and the adoption takes
+  it as that book's asked play (`loading` and the watchdog from there, when the engine's
+  last report is `loading`). From the moment that adoption begins, or a report names the
+  other book (`reportedOtherBook`), the engine's reports are held (`engineIsAnothers`, and
+  every report naming another book, adopted or not): they are the other book's, so the
+  store shows none of them (nor reads one as a run off a stalled ask, `engineFault`),
+  opens no listening span, starts no save loop, runs no pick-up check and saves nothing for
+  its own book, and the adopted book begins its own from the engine's place and state when
+  the adoption lands. A store book that was playing ends there, its listening closed and its
+  place saved once where it was last heard, its save loop stopped (`otherBookReported`), and
+  when that book is not adopted within `OTHER_BOOK_ADOPT_MS` (6 s) it shows paused there,
+  its intent over, nothing saved and the other book left playing (`otherBookNotAdopted`; a
+  report of its own book in between ends that deadline, and a play press then reloads it, as
+  Retry does, from its download when one landed meanwhile; the deadline is the book's, so a
+  `NowPlaying` replaced for the same book in the window still shows paused, and the download
+  hot swap never loads the store's book over the other one: `switchCurrentBookToLocal`; nor
+  does the place reconcile move or offer anything while the engine holds another book,
+  `engineHoldsOtherBook`, a late place included: its seek would land in that book; nor do
+  the app's own seek, skip and chapter jump ask the engine then: the store's book shows the
+  place, saved even while an adoption is under way (`persist`: the listener's own move since
+  the outside play), the play press reloads it there, `listenerMove`, and the car sync reads
+  no engine change from it, `mayBeServiceChange`; nor does the app's speed set, which is the
+  store's book's, saved with it the same way and taken by the engine at that book's next
+  load, `setRate`, a change counted as a move is, `localSpeedSets`; a start's load takes the
+  store's speed as it stands when the load lands, `playBook`). The app's Pause press
+  (`toggle`) always reaches the engine (FE-ANDROID-4): whatever plays stops, the other book
+  too, since a report naming the wrong book (the one a load replaced, late) would otherwise
+  leave the sound playing under a paused button. While the reports are the other book's
+  (`pausesAnother`: a report names it, or an adoption of another book is under way and the
+  report names none, an older binary, `unnamedReportOfAdopted`), the store's book shows
+  paused where it was last heard, its intent over, nothing saved (`pauseOwnBook`, the
+  store's `pause` too); not while a load of the store's holds the engine (`loadingBook`,
+  `startsInFlight`): the book named then is the one that load replaces. A play press then
+  reloads the store's book (`toggle`, `retry`). While an adoption of another book is under
+  way, a report that names no book is held as that book's (never the store's book's place or
+  state), and so are its moves, speed and Smart Speed (`engineHoldsOtherBook`), even once a
+  Pause ended the followed outside play; not once a load of the store's book took the engine
+  (`ownLoadTakesEngine` in `playBook` and `retry`: the adoption reads a book the engine no
+  longer holds and gives up, also when its read of the engine came before that load landed,
+  and the reports are the store's book's, its start heard), nor while the store holds no
+  book (a Cast session resumed with none loaded, the web's too: taken as before). An
+  adoption of another book that gives up while the reports name none leaves the engine
+  holding that book all the same (FE-ANDROID-5, `unnamedOther`; not while a load or a start
+  of the store's holds the engine, `ownLoadHoldsEngine`, whose book it is from that load): its
+  reports stay held and the store's book's place is not saved (`persist`, unless the listener
+  moved it or set its speed since), past the end of the followed outside play (a Pause in
+  the watchdog's grace, `clearPlaybackIntent`), until a report names a book again or the
+  store loads or holds another (`ownLoadTakesEngine`, `switchBook`).
+  An unnamed report taken as the store's book's before the adoption began left the other
+  book's place in the snapshot, so the store's book shows where it stood when the play was
+  asked from the moment the adoption begins (`standWhereAsked`, the watchdog's
+  `stoodWhenAsked`): a speed change, during the adoption or after a Pause in the grace, saves
+  that place, and a play press reloads there, never the other book's place past it. So does a
+  play asked from outside while the store's book stood still (paused, not in error), which the
+  store does not follow. Its place is kept (`pausedAsk`) until a playing report names the
+  store's book, the car sync confirms it, or the store takes the engine for its own play,
+  load or adoption. On Android, losing the name from the store's queue, or receiving an
+  unnamed report during that outside play while the car sync listens, holds the car's file,
+  place and moves from the first report. The car sync also checks a file change, a play
+  started outside the app or a remote seek on an unnamed queue. With no car sync listening
+  (a binary without the car functions) nothing could identify the queue, and the report is
+  taken as before.
+  The previous book's listening ends at its own place. When the engine identifies the
+  store's book, the pending check takes the file and position from that same read. An
+  unnamed seek can count once a read begun after it confirms the book. A named seek on
+  the store's book takes effect immediately.
+  These holds come before a faulted book's stop (`loadedFaulted`), as a named other book's
+  report does: a faulted store's book never pauses the other book's play nor reloads over it.
+  Whether that unnamed book plays is kept from its held reports (`unnamedPlays`), so
+  `engineOtherBookPlays` is true for it too: the sleep timer counts down on it, the store's
+  `pause` stops it, and `resumeOtherBook` plays it again.
+  The route switch's own load of the store's book (`onOwnLoad`: a cast that ended or failed)
+  ends the hold as the store's own load does, or that book's reports stayed held for good.
+  A Cast session that begins while the engine holds another book (named or not) hands the
+  store's book over from the place and speed the store shows, paused (`onLoadedPlace`, asked
+  by `RoutedPlaybackService.beginCast`: the router's own snapshot is the other book's, and is
+  the store's place from then, so a session that ends mid-switch hands that place back; a
+  store's book with no place to hand over, ended, still unloads the phone's engine), and
+  the receiver's reports name the book loaded there (the router's `reportedBook`, the
+  receiver's own `loadedBook`, null only while a load is on its way to the receiver or
+  nothing is loaded), which ends the hold.
+  The store's `pause` is "stop the sound" (the sleep timer): while the store's book shows
+  playing or loading, the engine pauses whatever it plays, the other book too, and the
+  store's book shows paused; while it shows paused and the engine plays the other book
+  (`engineOtherBookPlays`, told to `onOtherBookPlays` as it turns; its pause during a start
+  of the store's that then gives up is kept, `otherBookReported`), the engine is paused all
+  the same. The sleep timer's duration countdown runs while either plays (`soundPlays` in
+  `sleep-timer.ts`), freezes and thaws on `onOtherBookPlays` too, and a shake in the grace
+  after it stopped the other book plays that book again (`resumeOtherBook`, nothing once the
+  engine no longer holds it), never a reload of the store's book; no drift-off is told of
+  the store's book then (it was not heard). A shake after it stopped the store's own book
+  resumes nothing once the other book plays (`resumePlayback`). An end-of-chapter timer
+  counts the store's book's position, which the other book never moves, and fires only on
+  the store's book's own play: its target crossed by a move while that book shows paused
+  stops nothing, the other book playing on. The lock screen, a headset and audio
+  focus pause the engine natively, never through the store. A resumption
+  meanwhile plays the other book, the one heard (`engineOtherBook`, the car snapshot's
+  `resume`, whether the store's book shows paused or finished): the car sync writes the
+  snapshot when that book begins playing (`onOtherBookReported`'s `playing`, adopted or
+  not) and again once it played to its end (`ended`), naming the loaded book then; one
+  that still loaded or stalled, with no outside play followed, ends in `error` at its
+  watchdog without the engine being paused (that book plays on, the car's play, for the car
+  sync to adopt). An adoption that gave up leaves the play to the watchdog (its whole
+  grace again), which stops the engine and says playback stopped with the store's book
+  where it stood when the play was asked and no place written. The engine changing again
+  while a check runs has it read once more when the check ends (`checkServiceChange`), and
+  so does an adoption that gave up on a book the engine no longer holds, since no change of
+  the store's can say so while it holds the reports.
 - **A browser autoplay refusal is a pause, not an error.** A cold `/player` deep link has
   no user gesture, so `audio.play()` rejects with `NotAllowedError`. `service.web.ts`
   reports exactly that as `AutoplayBlockedError` (`types.ts`) with its snapshot `paused`;
@@ -2773,9 +3650,16 @@ media GETs only.
   a transcoded seek), so a chapter sleep timer aimed at that boundary finds the book live and
   pauses it. A load plays on `loadedmetadata` only if `pendingAutoplay` is still set (a
   `pause()` inside the load, the listener's or the sleep timer's, clears it and settles the
-  snapshot on `paused`). A transcoded stream is never requested inside its last second
-  (`transcodeStartAt`): at the very end there is nothing to encode and the element errors
-  instead of ending.
+  snapshot on `paused`). A pause the element makes itself (an OS interruption) clears it too, in
+  the start window as well, so a later transcoded seek or skip never starts the book; a 'pause'
+  event while the current load awaits its metadata (the browser's own around a src change) or
+  one landing after a play went out is not that pause. A transcoded stream is never requested
+  inside its last second (`transcodeStartAt`): at the very end there is nothing to encode and
+  the element errors instead of ending. A transcode left unread more than
+  `TRANSCODE_STALE_PAUSE_MS` (30 s) (`unreadSince`: stamped by every load and by a pause,
+  cleared only by 'playing', so a play that never started leaves it running) is asked again at
+  the place on the next `play()`: the server (or a proxy) may have dropped it, and reading a
+  dead connection would only stall into the watchdog.
 
 **Car (CarPlay and Android Auto)** (`src/car/`, the native side in `modules/audiosilo-player`;
 the full write-up is the docs' `docs-developers/frontend/native-integrations.md`). No wire change.
@@ -2809,9 +3693,12 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
   pruned, and no timer, so Bluetooth or a headset's play after a kill resumes the book with no
   car ever met. **The book a resumption starts is the one the snapshot names** (`resume`, an
   item id; `resumableBook`, the full snapshot's too), never just the first Continue listening
-  row, which after a stop is the newest book in progress: the loaded book while it is neither
-  stopped nor finished; until a book is loaded in this runtime, the book offered last
-  (`audiosilo.carResumable`, kept with whether kids mode was on, and dropped when that
+  row, which after a stop is the newest book in progress: the book the engine plays that the
+  store has not adopted (the car's, whether the loaded one shows paused or finished:
+  `engineOtherBook`) while it has not played to its end (its start and its end each rewrite
+  the snapshot, with no change of the store's to say so: `onOtherBookReported`), else the
+  loaded book while it is neither stopped nor finished; until a book is loaded in this runtime,
+  the book offered last (`audiosilo.carResumable`, kept with whether kids mode was on, and dropped when that
   changed), so opening the app after a kill without playing keeps it; once one was stopped or
   finished here, none. Native reads it in `CarSnapshot.resumable` (a snapshot kept from before
   the field still answers with its first Continue row), after the engine's own live place
@@ -2873,13 +3760,22 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
   the download's copy at once (a Play offline spun for the whole wait). Its resume lookup
   follows the same rule (`DOWNLOADED_PLACE_WAIT_MS`, `loadInitialProgress`'s `waitMs`): no
   server asked when there is none to ask, else 3 s at most, then this device's records with
-  its saves guarded. A frozen server otherwise held a car's start for the whole request
+  its saves guarded. The place is read beside the item and chapters (`readPlaceEarly`, from
+  the saved place only; kept by connection, library and path, for the address it went to and
+  15 s at most, and dropped with its connection) and the lookup takes that read, its wait
+  counted from when it began,
+  so a frozen server holds the start for one wait, not one after the other (about 6 s in a
+  car run, FE-ANDROID-3). A frozen server otherwise held a car's start for the whole request
   timeout, past the car's 10 s wait. The read goes on (`InitialPlace.late`): a server that
   answers after the wait gets the place reconcile's rule once the book is loaded
   (`onLatePlace`, `applyLatePlace`: moved to another device's newer place with Undo, or offered
   it on Sync v2), weighed against this device's record as the start read it, and a seek of the
   listener's own made meanwhile wins, as does an offer of the same row shown or answered
-  since (`answeredSince`), and a book played to its end stays there.
+  since (`answeredSince`), and a book played to its end stays there. A late answer says its
+  server is up (`noteSuccess`, when the connection still uses the address that answered; a
+  late failure asks for no second check) and writes its row to
+  the mirror, and the start's saves go unguarded from there (`placeChecked`, the replay guard)
+  unless it holds a further place the book stayed short of.
 - **Auto sleep stays off in the car**: `car-connection.ts` (`isCarConnected`, written by the
   car sync and, on iOS, by the car start in `register-car-task.ios.ts`) is read by
   `auto-sleep-controller.ts`, so the nightly timer never pauses a driver. It is its own module
@@ -2889,11 +3785,13 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
   snapshot names or the loaded queue's items name (`art/<key>`, the same key for the same
   file). A downloaded book's cover goes on its loaded items as that content URI
   (`ArtworkProvider.itemArtwork`, `LocalArtwork`), granted to each connected car and System UI
-  (`grantPlayingArtwork`) and to the resumption card's asker (`onPlaybackResumption`): they load
+  (`grantPlayingArtwork`) and to whoever asks for the resumption card (`recentItems`): they load
   the item's artwork URI themselves (the car always; System UI when it has no bitmap, which a
   browse item never carries) and could not read the `file://` URI. A book with no cover, or whose cover file is gone (`browseArtworkKey`), shows the bundled
-  `audiosilo_car_cover` in the browse lists (an `android.resource` URI, no grant; with none, or
-  with a URI the provider cannot open, the car drew a warning triangle). A streamed book's cover URL carries the media token, so a loaded
+  `audiosilo_car_cover` in the browse lists, served by the provider too (`art/placeholder`,
+  `PLACEHOLDER_KEY`, a copy of the drawable in the cache, granted per reader like a cover; an
+  `android.resource` URI named the drawable only by its name; with no artwork, or with a URI
+  the provider cannot open, the car drew a warning triangle). A streamed book's cover URL carries the media token, so a loaded
   item names it as `audiosilo-artwork://remote/<key>` (a hash of the URL, `RemoteArtwork`,
   fe#349): only the service's own bitmap loader turns it back into the URL. Its scheme is
   the app's own, never `content`: the provider does not serve it, and the car and the lock
@@ -2937,8 +3835,14 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
   controller and the next/previous commands), each controller's connect and what the
   player then does (play, pause, a move, and who asked). A book is named by a short hash of
   its item id (`MediaKeyLog.ref`), never the id: it holds the connection, library and path.
-  `onPlaybackResumption(…, isForPlayback = false)` (System UI's card after a reboot) answers from
-  the play spec with no side effect; `CarConnectionMonitor` reads the Auto host's
+  `onPlaybackResumption(…, isForPlayback = false)` (System UI's card after a reboot: Media3
+  answers System UI's recent-media root itself and asks this for its child) answers with the
+  resumable book's browse item (`recentItems`, `CarBrowseTree.recentChildren`: title, author,
+  cover, and flagged playable, which System UI requires of the card's item; the play spec's
+  own items carry no such flag, so the card never appeared) with no side effect. Another
+  browser asking for recent media (`LibraryParams.isRecent`) gets `RECENT_ROOT`, whose one
+  child is that item (one subscribed to it is told when a snapshot makes it another,
+  `recentChanged`); `CarConnectionMonitor` reads the Auto host's
   connection provider (Media3 only notices a legacy controller leaving by timeout).
   - **Headless JS.** When the service needs JS (a car play, a book playing with no JS that
     must save, a pending bookmark, Auto connecting), `JsRuntime.ensure` starts the app's
@@ -2981,7 +3885,7 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
     (streaming what the download lacks) and the engine reloaded into it: it streams on, and a
     file the server no longer has is gone from the book. Offline (or no answer), a queue built
     from a download that ENDS EARLY (it lacks the book's last file, as the engine's order or
-    the server's last answer names it) is partial (`partialQueues`). A download missing only
+    the server's last answer names it) is partial (`BookQueue.partial`). A download missing only
     an earlier file (an intro) is not: it holds the book's end, and reaching that end
     finishes the book as usual (credits, `finish`, the finished save). The fact is kept on
     the download (`DownloadManifest.endsBefore`: set by every server chapters answer,
@@ -3015,14 +3919,17 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
     queue's length**: its own audio is the downloaded part's, more than 10 s off the indexed
     book's whenever a whole file is missing, and the server refused every listen over it
     (`duration_mismatch`). Each partial queue carries the book's length on its server
-    (`partialQueues` maps it: `DownloadManifest.bookDuration`, kept from the chapters answer
+    (`queue.partial.bookDuration` comes from `DownloadManifest.bookDuration`, kept from the chapters answer
     that set `endsBefore`, else a server answer the start was given naming that end, else 0):
     a span sends it as its `duration` (0 sends none, and the server checks none) and a save
-    as its `duration`, so a percent read from the mirror is of the book. A listen refused
+    as its `duration` (`bookLengthOf`), so a percent read from the mirror is of the book. A
+    forced finish records that length as both position and duration. Every check of whether
+    a place ends the book goes through `placeEndsBook` (`queueEndsBook` for a queue). A
+    listen refused
     `duration_mismatch` over such a download goes back to the outbox at that length (or none)
     on every `flushAllOutboxes` (`resendMismatched`, through `downloadBookLength` in
     `kept-offline.ts`), once per length, so one refused again stays on the list. The end
-    credits' Play now never finishes such a book by its place (`selectEndsPartial`): it
+    credits' Play now never finishes such a book by its place (`queueEndsBook`): it
     stops, unfinished. Regression tests: `store-adopt.test.ts`, `store-listening.test.ts`
     (its length), `end-credits.test.tsx`, `listening-outbox.test.ts` (span recovery, the
     resend), `downloads/store.test.ts` (`endsBefore`, `bookDuration`).
@@ -3277,10 +4184,13 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   `cut` with none open leaves it waiting), the place a held Stay's answer kept offered at once
   (`AckRules.staysHeld`, `OfferThrottle.shouldShow(..., stayHeld:)`), and the
   outbox's `asServerTakes` sending a queued `stay` as a
-  `jump` while the flag is off (`Outbox.takesStay`, read as each body is built, the background
-  upload's too). Wear OS ports them all (`SpanRecorder.kt`, `Outbox.kt`, `PlayerEngine.stay`).
-  Only the watches store the span at open, so only they recover a move a kill cut short (within
-  the 5 s keep): the next span, when it is that book's and a resume from this watch's
+  `jump` while the flag is off. Both watches judge the answer by the flag used to build that
+  request, including a single-event retry. On Apple Watch the background upload's tag records
+  whether the body contained a Stay, so a later wake uses the same decision. A playing Stay,
+  cut or move replaces the stored Swift span in a single write. Wear OS ports the offer and send
+  rules (`SpanRecorder.kt`, `Outbox.kt`, `PlayerEngine.stay`).
+  The watches recover a bare move's reason after a kill: the next span, when it is that
+  book's and a resume from this watch's
   own place, takes its reason (`recoveredMove`; not when `Resume.plan` took the server's row,
   `loadsFromRow`). On the Apple Watch the move is stored too until a span opens
   (`open-span-move.json`, `OpenSpanStore.saveMove`, fe#321), so a launch that ends before the book
@@ -3292,7 +4202,16 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   last Continue listening refresh's, or the one read when its download started: the phone's
   `keepServerPlace`), so an in-progress book never opens at 0 offline. The server's finished row
   beats a newer place here under the phone's `serverFinishWins` (the finish is newer, or at a
-  version not seen here, and none of this watch's events wait). Another device's place is
+  version not seen here, and none of this watch's events wait). An unfinished row from this watch
+  is taken when its position differs, its version is at least the acknowledged version, and its
+  update time, corrected for server clock skew, is later than the local place; taken, it becomes
+  the watch's place (`LocalPlace.fromRow`), so a play that saves none still leaves it. The outbox keeps
+  each book's last heard cut in `sent-places.json`, written atomically as it queues spans, before
+  either uploader sends them. Removing a download, finishing a book or taking a finished row drops
+  its cut. While older listening still waits, a marker keeps it from restoring that cut. Signing
+  out removes the file.
+  On relaunch the outbox recovers the signed-in account's cuts and the last heard cut per book in
+  queue order. A newer local place still wins. Another device's place is
   offered (Jump / Stay) under `offerOf` and the throttles, only from a live answer, also for a
   loaded book when the app comes to the foreground with it not playing and when it plays again
   after a minute's pause; an offer
@@ -3377,8 +4296,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
     book's row. The exceptions spell out their codes (R8 renames the classes). Each message is a DataItem of UTF-8 JSON (`pair` at `/audiosilo/v1/to/<node>/pair`,
     `book`/`remove` sharing `/audiosilo/v1/to/<node>/book/<sha256 of server_id.user_id|library_id|path>`),
     every one with `sent_at` (`watch-model.ts`; an identical put sends nothing; a blank `server_id`,
-    `path` or `pairing_token`, a user or library id past 32 bits and a pair with no readable
-    `expires_at` are refused, as the watch refuses them). The watch never
+    `path` or `pairing_token`, a user or library id past 2^53 - 1 (JavaScript's exact range; the
+    watch read 32 bits until fe#285, its ids are Longs now, `PhoneMessages.id`) and a pair with no
+    readable `expires_at` are refused, as the watch refuses them). The watch never
     deletes them: it puts a receipt at `/audiosilo/v1/from/<node>/taken/<last segment>`
     (`{v:1,type:"taken",path,sent_at}`), and the phone deletes its own item only when the path and
     the `sent_at` text match what it holds (a newer send stays), from `WearLinkService` (Play
@@ -3386,11 +4306,19 @@ downloads and talks to the server directly; the phone only hands it a pairing to
     sweep at start. So `outstanding` is the phone's own book items still there, never `failed`
     (the 7-day hold ends one the watch never takes), and "delivered" means the watch app took it.
     Pairs are pruned past `expires_at` at every snapshot, send and start, and at an alarm set for the
-    first pair's `expires_at` (`PairPruneReceiver`, inexact and allowed while idle; a reboot or a
-    force stop drops it and the next start sets it again), so an idle phone holds one past its life
-    only when the alarm was lost that way or its prune could not finish (the Data Layer gave no
-    answer in the receiver's 9 s, and nothing tries again), until the app next starts; a new pair drops any
-    held for another watch. One watch at a time: of the nodes with the app (capability
+    first pair's `expires_at` (`PairPruneReceiver`, inexact and allowed while idle). A boot or the
+    app's update drops the alarm: `PairPruneBootReceiver` (BOOT_COMPLETED, MY_PACKAGE_REPLACED;
+    `RECEIVE_BOOT_COMPLETED`) runs the sweep again, enabled only while a prune is due (`armPrune`
+    and `armRetry` turn it on, a sweep that leaves nothing to prune turns it off, there under the
+    link's `lock` where a send arms too; `PruneAlarm` sets the alarm and the receiver under one
+    lock, so the receiver is never off with an alarm set), so a phone with
+    no pair held is not woken at boot. A sweep that does not get through (the Data Layer failed or
+    gave no answer in the receiver's 9 s, or the Wearable API did not answer: Play services not
+    ready after a boot or an update, as a prune is due only after a pair was sent) sets a retry
+    alarm, 1, 2, 4 ... 32 minutes
+    (`WearRules.pruneRetryDelayMs`, `PRUNE_RETRIES` 6, fe#285). An idle phone holds one past its
+    life only after a force stop (no alarm survives it) or the retries spent, until the app next
+    starts; a new pair drops any held for another watch. One watch at a time: of the nodes with the app (capability
     `audiosilo_wear_app`, or a `watch-state`), the one whose `watch-state` this phone saw last
     (kept in prefs), else one nearby; `watch_id` is its node id. The phone advertises
     `audiosilo_phone_app` (`res/values/wear.xml`), kept through release resource shrinking by
@@ -3564,15 +4492,27 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   run), `SystemPause` (a pause the system made, from Media3's reasons), `PhoneInbox` (PhoneLink's
   sweep and event plans), `FileSpanStore` and `Labels`. Wear-only additions to ported files, for
   the sync rate below (the Apple Watch writes `places.json` every 5 s, unsynced, so it needs none):
-  `SpanRecorder.playingTick`, `recover(carry)`, `keep(heardAt)` and the cut's (`tick`, `cut`),
-  `OpenSpan.fromHeard`, `PlaceStore.set(save:)` and `PlaceStore.recover`, and the outbox removing
-  its file when empty. `JsonFile(durable = true)`
+  `SpanRecorder.playingTick`, `recover(carry)`, `keep(heardAt)` and the cut's (`tick`, `cut`), `move`'s `acknowledge`,
+  `OpenSpan.fromHeard`, the recorder's `keepPlace` and the stalled-span rule (`Spans.STALL`),
+  `PlaceStore.set(save:)` and `PlaceStore.recover`, the `DurableWriter`, and the outbox removing
+  its file when empty. Both watches use `Resume.plan`'s `clockSkewMs` for their own newer row,
+  another device's row and a finish's `finished_at` (the phone's `serverTimeOf`), and recover the last heard cuts with `PlaceStore.recoverCuts`: Wear's `Outbox.recoverListening`
+  and the Apple Watch's `Outbox.restorePlaces` both read the queue and the account's
+  `sent-places.json`. A download removal or an accepted finished server row forgets the book's
+  cut. A queued finish covers older hearing even when the watch clock went back. The marker
+  stays until the queue on disk no longer holds that hearing. A fresh heard cut replaces it.
+  The original events still sync. Also Wear-only are `SpanRecorder.forgetAccount` and
+  `AccountRules.awaitSignOut` in place of the Apple Watch's `signOut` gate. `JsonFile(durable = true)`
   syncs the bytes before its rename and the folder after (a battery death never empties the file): only
-  `outbox.json`, `open-span.json`, `open-span-move.json` and `places.json`, whose loss loses listening; the rest
-  (caches, sync status, acks, the account) is rebuilt from the server or the phone, so it skips
-  the sync. The rate while playing (all on the main looper): a plain 5 s tick syncs the open
+  `outbox.json`, `open-span.json`, `open-span-move.json`, `places.json` and `sent-places.json`, whose loss
+  loses listening, and `account.json`, which names whose listening a launch recovers (the token,
+  `session.bin`, is synced too: its emptied form is the sign-out marker); the rest (caches, sync
+  status, acks) is rebuilt from the server or the phone, so it skips the sync. The rate while playing (asked on the main looper, written off it): a plain 5 s tick syncs the open
   span only; the 15 s cut syncs the outbox, then the next span over the closed one (no keep, no
-  removal first: the event is kept before the span file changes) and the place. **The place rule**:
+  removal first: the event is kept before the span file changes) and the place. In parallel,
+  a separate durable writer keeps the latest cut or marker in `noBackupFilesDir/sent-places.json`,
+  so a failed write in either directory leaves the other able to keep the place. A POST waits
+  for each writer's first attempt and can still send when both directories are full. **The place rule**:
   `places.json` is synced on a pause, seek, stop, rate change, the end, a call's hold, a span
   closed by a cut, going to the background, removing the book and sign-out; on the plain 5 s
   tick it changes in memory only (`PlaceStore.set(save = false)`), because the open span synced
@@ -3581,22 +4521,64 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   the outbox already holds it (a kill between a close's append and the span file's change), else
   its last keep's `to` and `endedAt`. Only a place heard: one the span moved to (a second or more,
   `Spans.EMPTY_SPAN`), or its start when
-  a cut or a playing Stay opened it where the closed span ended (`fromHeard`); a play's span that
-  never moved carries the loaded place, a move's its target (saved by the seek). Never by the
+  a cut or a playing Stay opened it where the closed span ended, or a move made while playing at
+  its target (`fromHeard`); a play's span that never moved carries the loaded place. **The write
+  order** (fe#285) is the recorder's, not the engine's: a span closed with nothing to follow it (a
+  pause, a hold, a stop, the end) keeps its place (`keepPlace`, `PlaceStore.set`) after its event
+  is in the outbox and before it leaves its file, so a kill finds the span again or the place,
+  never neither; a move while playing writes the event, then its span over the closed one, then
+  the target as the place (a kill before that recovers it from the span); a paused move keeps the
+  target before its event, so the watch never resumes behind a move the server is sent. Never by the
   clock: a book's place is saved only as its span opens, so the span a kill left is the newer, and
   a wall clock set back would hide it. The keep, and the span a cut opens (the tick's, a speed
   change's, the background's, whose place is stamped the same), end when the
   audio last moved (`heardAt` = the engine's `lastAdvance`), so buffering never stamps the place
-  later than it was heard. The book's last span and its `finish` go into the outbox in one append
+  later than it was heard. A stalled span (the audio still for `Spans.STALL`, 5 s, at the 15 s
+  tick) is never cut (fe#285): it closes where and when the audio last moved, and no span opens
+  until it moves again (the engine's `onIsPlayingChanged`, or its 500 ms tick seeing the audio
+  move while no span is open, for a player that stood still while it said it played), so a stall
+  sends no span every 15 s with nothing heard, and none of what is heard after it is lost. A span
+  closed with nothing to follow keeps its place stamped when the audio stopped (`stoppedAt`), not
+  held to the span's start as its event is. The book's last span and its `finish` go into the outbox in one append
   (`SpanRecorder.finish`): the span's event alone would recover the book's end as the place with
   no `finish` behind it. A move a kill cut short (`recoveredMove`) is kept in `open-span-move.json` until a span
   opens (it takes it or drops it), `loadsFromRow` drops it, and so does sign-out
-  (`SpanRecorder.forgetMove`): a background launch that never plays keeps it. A
+  (`SpanRecorder.forgetAccount`): a background launch that never plays keeps it. A
   next span that can't be written (a full disk) leaves the closed one in the file: recovered, its
   event goes again under its one id (`duplicate`), and its place is taken over the saved one (the
   write order above, which a place saved while the span's own writes failed would break). An
   outbox with nothing waiting removes `outbox.json` (a folder sync) rather than syncing `[]`; a
-  missing file is an empty outbox at launch. Moving these writes off the main looper is a follow-up.
+  missing file is an empty outbox at launch. **The serial writer** (fe#285): these four files are
+  written on one background thread (`DurableWriter`, given to `Outbox`, `PlaceStore` and
+  `FileSpanStore`), and with them, unsynced, the two whose order against them matters: `acks.json`
+  (`AckStore`: a Jump is acknowledged in memory once the span its move ends is closed, on the
+  version that span was heard on, and before the move's own, which goes on the row's version
+  (`SpanRecorder.move`'s `acknowledge`), and written after the move, `AppModel.jump`; the
+  acknowledgement on the disk without the move would resume at the old place on the other device's
+  version) and `sync-state.json` (an event
+  moved to the couldn't-sync list lands there one write before it leaves the outbox, so a kill
+  between the two sends it again, never loses it); one write at a time in the order asked across the files (each queued under the
+  lock that made its change, the value immutable), so the main looper never waits on an fsync and a
+  kill leaves a state the in-order writes pass through: the write order above still holds. A write
+  that fails (a full disk) stays first and is tried again before anything asked after it, with a
+  doubling wait from 0.5 s capped at 30 s, until it lands (`retryDelayMs`,
+  `MAX_RETRY_DELAY_MS`); a write asked meanwhile never tries it sooner. While it fails, a write
+  asked behind it replaces the last one waiting only when that one writes the same file (the
+  open span's 5 s keeps), and is queued after it otherwise: once the disk has room the files catch
+  up in the order asked, as the outbox, the span and the place depend on each other's order (the
+  latest of each file in another order loses a span's event, or lands a place the span left
+  behind after the outbox sent the newer one). The queue so grows by a few writes every 15 s
+  while the disk stays full. Nothing waits on a failing write: a `now` behind it
+  is told `Stuck` at once (its op not run), and the launch's join of an outbox set aside makes one
+  try (`writeNow`, `DurableWriter.attempt`): it deletes what it joined only once that try lands;
+  one that fails stays queued and is tried again in the background, the asides kept for the next
+  launch. Signing out drops queued account writes with `DurableWriter.forget`, then requests
+  removal of both span files, the outbox and its set-aside files, the sync state, the sent-places
+  fallback, the saved places and the acks. An answer that lands after the discard writes nothing
+  (`Outbox.apply`'s generation).
+  An emptied `session.bin` records an interrupted sign-out before cleanup begins. The writer
+  retries failed removals, and a launch that finds the marker resumes cleanup. A replacement
+  account waits for cleanup before it can sign in.
 - **Downloads (decision 8)**: one WorkManager `BookWorker` per book (unique `book:<safe name>`,
   KEEP; `CONNECTED`; exponential backoff from 1 min) runs `BookDownload`: item + chapters (kept
   in `items/`), `POST .../renditions`, polls at `retry_after_seconds` (15 s at least) for up to
@@ -3611,7 +4593,17 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   resume the server answers 416 (a part already whole) starts that file again from 0. A success
   the watch can't decode (another build's format, a proxy's page) fails the book with "Your server
   sent something this watch can't read." (`RenditionPlan.UNREADABLE`, the Apple Watch's words): no
-  wait on the connection, and Try again asks afresh.
+  wait on the connection, and Try again asks afresh. **Remove vs a run** (fe#285): a run makes the
+  book's folder, opens each part file, renames it and keeps the item only inside
+  `DownloadIndex.whileKept` (the index's lock, while the record is still there in that folder), and
+  a removal takes the record, then deletes the files, under the same lock (`remove(ref) { files }`),
+  so a run going on never makes the folder again after (an index a full disk refused is written
+  again once the files made room); a kill between the record and the files
+  leaves a folder no record names, which the next launch drops (`dropOrphans`, off the main thread).
+  Not at a launch whose index could not be read, and not while one set aside
+  (`downloads-unread-*.json`) is still there: it is never joined back, so the index written since
+  reads cleanly without the books that one named, and their folders stay rather than go as
+  orphans. Leaving the account removes them and it (`DownloadIndex.removeAll`); nothing else does.
 - **Storage (decision 11)**: `TokenStore` seals the token with a non-exportable Keystore
   AES-GCM key (`audiosilo.session`), ciphertext and `device_id` in `noBackupFilesDir`;
   `allowBackup=false` and `data_extraction_rules.xml` exclude every domain. `device_name` is
@@ -3646,7 +4638,9 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   replaces). `watch-state` is put under its own lock, always `StatePublication.due` (an older
   state never lands last); `AppModel.publishState` works it out on the main thread only (posted
   from a worker or PhoneLink, never locked: `HeldBooks.finishRemove` publishes under its lock);
-  a book's stage moving publishes on its own (`DownloadIndex.stages`, collected once per process).
+  a book's stage moving publishes on its own, and so does the index's `saved` flipping with no
+  stage moving (a full disk, or space back; fe#285): `DownloadIndex.news`, bumped once both are
+  set, collected once per process.
   It sends none of the Apple Watch's optional "how far" fields (`progress`, `files_ready`,
   `files_total`, `waiting`, fe#241): bytes landing are no change here, so the phone's row keeps
   the plain phase for a Wear OS watch.
@@ -3669,14 +4663,28 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   still stands after it. A book is finished only when it played to its end (`STATE_ENDED` while
   playing); a paused move onto the end sends nothing until `play`, which ends it there. The
   place is saved by the tick only while the audio moves (a hold keeps `lastAdvance`'s time).
+  On relaunch, Wear checks the recovered place against the watch's queued cuts and the last
+  cut it sent while local writes were failing. A newer row from this watch can also restore its
+  place in the pull before play, even if a replayed event has already acknowledged that version.
+  When the listening writer fails, Wear keeps a per-account copy of the cuts needed for resume
+  in `noBackupFilesDir` before posting. If neither directory can keep the place, the events are
+  sent anyway: the server's copy is the one a kill cannot lose.
 - **Sync (decision 9)**: `AppModel.schedule(trigger)` runs `SyncSchedule.plan`: in front it
   flushes (launch after `spans.recover()`, foreground, each closed span, the 60 s timer, a
-  network coming up); in the background `SyncWorker.expedite` (unique `sync`, KEEP, CONNECTED,
-  `RUN_AS_NON_EXPEDITED` out of quota) and the 15 min `sync-periodic` backstop while events
-  wait. A worker run (`AppModel.syncInBackground`) picks its own address with the probe (home
+  network coming up); in the background `SyncWorker.expedite` (unique `sync`,
+  `APPEND_OR_REPLACE`, CONNECTED, `RUN_AS_NON_EXPEDITED` out of quota) and the 15 min
+  `sync-periodic` backstop while events wait. An expedite goes after any run already going, once
+  per run (`ExpediteGate`: a run still waiting to start sends everything when it does; KEEP dropped
+  the ask of a span closed after a running run's last look, fe#285). A run that throws fails every
+  run appended after it, so it opens the gate again (`AppModel.syncRunFailed`). A worker run (`AppModel.syncInBackground`) picks its own address with the probe (home
   allowed), flushes up to `WORKER_ROUNDS` while spans close, and retries with backoff only on
-  no answer (`SyncSchedule.outcome`). Sign out (`AppModel.signOut`) stops the player first, then
-  is blocked while events wait unless discarded; a replacing account likewise (pass 1).
+  no answer (`SyncSchedule.outcome`). WorkManager opens its database on demand. A full volume
+  or a storage error during enqueue or cancellation defers the request for another try in 30 s.
+  The configured task executor and initialization handler also catch storage failures during
+  job cleanup and launch reconciliation. Sign out stops playback and tries to send the
+  final span on the same tap. If listening still waits, the screen shows the count and offers
+  sync or confirmed discard. If a retry sends it while the screen is open, the original tap
+  completes sign-out. Pending listening also blocks an incoming replacement account.
 - **Debug sign-in (debug builds only)**: `src/debug/.../debug/DebugSignIn.kt` reads intent
   extras on MainActivity (`debug_pair`, `debug_book`, `debug_remove`: v1 messages as JSON taken
   as if the phone sent them; `--es debug_play 1` plays the first book on the watch).
@@ -3704,7 +4712,27 @@ on first need). NOT device-verified (no Cast device yet).
   and forwards only that route's snapshots, so the store, `book-queue` and `progress-sync` drive
   a cast exactly as they drive the phone. Switching is a pause on one side and a paused load on
   the other: the router emits `paused` at the handed-over place (the store saves it); a cast
-  started while playing plays on, and the phone never plays by itself when a cast ends.
+  started while playing plays on, and the phone never plays by itself when a cast ends. While
+  the phone's engine holds another book than the store's (Android: the car's, not adopted) the
+  place handed over is the store's (`onLoadedPlace`), paused, and that other book stops with
+  the phone's engine; the receiver's reports name the book loaded there (`reportedBook`, by
+  `CastPlaybackService.loadedBook`, never the queue an adoption remembered mid-handover). A
+  session that begins while the store's own load is on its way into the phone's engine waits
+  for it to land (`localLoad`), so that book goes over from its own place, never the place of
+  the book the load replaced; a session ended or replaced meanwhile never becomes the route
+  (it is detached), and `endCastForCar` ends one still waiting (`beginningCast`), so the car's
+  play never moves to the TV once that load lands. The wait is bounded (`LOCAL_LOAD_WAIT_MS`):
+  a load that never lands (or fails) goes over paused from where it was asked to start, the
+  latest load's when a second tap replaced it. A play or pause the store asks while a handover
+  is on its way (its start plays the book once its load landed, just as such a session hands
+  it over) is the receiver's once the book lands there (`handoverAsk`), never the phone
+  engine's the handover unloads. A session that ends hands back the book the receiver holds
+  (`loadedQueue`, with its chapters; mid-handover the one handed over), at the receiver's
+  place, named (`handingBack`) for its report and while the phone loads it: when that is not
+  the store's book (an adoption landed mid-handover) the store holds it as another book's and
+  is told of no load of its own. The final receiver read ends only the session it belongs
+  to. A session that begins waits for the previous receiver's hand-back (one an earlier end
+  started included) and checks it still owns the route change before taking over.
   `startCastSync` (the root's services, `root-services-impl.tsx`) follows the driver's session events; `endCastForCar` and
   `stopCasting` end a session from the app. A user's Stop casting stops the receiver's app (from
   the app, the Cast dialog or the notification), so the TV never plays on while the book comes
@@ -3955,7 +4983,11 @@ direct tests: `src/api/client.ts`, `src/lib/*`, `src/playback/book-queue.ts` +
 of `src/app/**` screens so it stays unit-testable. Harness: **jest-expo 58 (Jest 30)
 + @testing-library/react-native 14** - matchers are built in (no `jest-native`);
 `jest.setup.ts` provides in-memory mocks for `expo-secure-store` + AsyncStorage,
-and tests mock `fetch` / `@/api/reachability` as needed. Flip `Platform.OS` at
+and tests mock `fetch` / `@/api/reachability` as needed. A mocked hook whose answer a test
+changes mid-test is wrapped in `mockedHook(...)` and the test then calls `await mocksChanged()`
+(`src/testing/mock-hooks.ts`), never a `rerender` with the same props: the real hook (a query,
+a store, the route) re-renders its caller, and under the React Compiler a same-props rerender
+reaches only the root, every child's element being memoised (fe#355). Flip `Platform.OS` at
 runtime to cover web-vs-native branches. A suite that needs a real DOM names
 `@jest-environment ./src/testing/jsdom-environment.js`, never plain `jsdom`: on Jest 30 the
 stock environment breaks under React Native's jest setup (it redefines `window`) and when
@@ -4023,6 +5055,13 @@ tokens, type and components; its section 17 maps them onto these files.
   casting also stops the receiver's app (`RNGCStopCastingDialogFactory`, the Cast section
   above); the library is pinned exactly (4.9.1) and ignored by Dependabot the same way, and
   `plugins/withCast.test.ts` fails when the installed library lacks the factory or its wiring.
+  `@shopify+flash-list+<ver>.patch` makes the list's size check (`validateItemSize`, its
+  `dist/recyclerview/RecyclerView.js`) skip an index the data no longer has: on the web,
+  react-native-web reports an item's `onLayout` a tick after the resize, so a list whose data
+  just shrank (Home's Continue rail when a book is finished) threw "index out of bounds, not
+  enough layouts". `src/lib/flash-list-patch.test.tsx` guards it. FlashList is an exact SDK pin
+  ignored by Dependabot; an SDK upgrade that moves it regenerates the patch, or drops it once
+  upstream fixes it.
 - **Expo SDK pins, and one copy of each native module.** The SDK decides the versions of its
   native modules, react and react-native (`node_modules/expo/bundledNativeModules.json`). CI
   runs `npx expo install --check`, which fails on any drift; move them only with
@@ -4105,16 +5144,23 @@ tokens, type and components; its section 17 maps them onto these files.
   - **Controls scale, capped**: the player's transport and scrubber follow the scale up to
     `CONTROL_MAX_SCALE` (1.5) and shrink back to fit the room (`controlScale(size, scale,
     room)`, `transport-controls.tsx`), so the player fits a 320-wide phone at the largest
-    size; the dock's `sm` transport is not scaled. A px-sized label inside a fixed control
+    size. The full player measures its controls column. The dock reserves the scaled width of its
+    transport and moves it, with the scrubber, to its own row below the book and actions whenever
+    text above the default size leaves the row too little room (`dockLayout`, `SCRUBBER_MIN` plus
+    `SCRUBBER_LABELS`), never shrinking or hiding the scrubber instead. A px-sized label inside a fixed control
     (the skip number) sets `allowFontScaling={false}` and sizes itself with `scaleCapped`
     so the scale is not applied twice; its box takes a min width, never a fixed one.
   - **Text that stops growing**: `display` and `display-xl` titles stop at 2x
     (`DISPLAY_MAX_FONT_SCALE`, `text.tsx`; at iOS's AX5 one word broke mid-word; the web
-    ignores `maxFontSizeMultiplier`, so there the variants cap in CSS,
-    `web:text-[length:min(1.875rem,60px)]`, and a caller sizing a display title twins its
-    size and leading the same capped way), and the
-    Android tab bar's labels at 1.3x (`tab-label-size.ts`: the Material bar's labels are sp
-    with no limit). Elsewhere prefer a row that stacks or a min width over capping: a value
+    ignores `maxFontSizeMultiplier`, so Text supplies a capped CSS unit there).
+    Named title sizes keep their usual classes; their rem leading (14 on native) caps on the
+    web with a `web:` display leading (`text-2xl leading-7 web:leading-display-28`). For a
+    display title drawn in design px,
+    use `text-display-38 leading-display-42`: the utilities take native px and resolve
+    against the capped unit on the web, including at a breakpoint. The
+    Android tab labels grow up to 1.3x; under large text they shrink to fit the widest
+    translated name measured in the system typeface, down to 10 sp (`TAB_LABEL_MIN_SP`),
+    and below it never draw smaller than the system size (a long name ends in "..."). In the iOS tab accessory, a 1.3x cap leaves room for both lines. Elsewhere prefer a row that stacks or a min width over capping: a value
     in a fixed width ("15 / s") is a bug.
   - **px text on the web**: every `text-[Npx]` / `leading-[Npx]` carries a `web:` twin in
     rem, N/16, with the same variants (`text-[13px] web:text-[0.8125rem]`, `lg:text-[17px]
@@ -4294,7 +5340,7 @@ SF Symbols / Material names, tab roots) are one table, `src/components/shell/des
   Journal and Household (v2.5.1; Settings is the gear, Account the profile menu). Its sections are `StatsSection`,
   `YearSection`, `JournalScreen`, `SettingsContent`, `HouseholdPage` and `AccountSection` (the
   `SECTIONS` map): Stats, Year, Household and Account are plain columns the hub puts in a
-  `TabPageScroll` (below); the Journal and Settings scroll themselves. Upcoming (Track U2; `UpcomingContent`, `embedded` under the phone's title) and then an active module's sections follow the hub's own (`youExtraSections`; Slots, under Player modules): Upcoming only while `useUpcomingAvailable()` is true (a server offers it, not to a kid), else a link to it opens Stats. The tab bar says "Me" with a person (`labelKey`, `icon`), the top bar
+  `TabPageScroll` (below); the Journal and Settings scroll themselves. Upcoming (Track U2; `UpcomingContent`, `embedded` under the phone's title) and then an active module's sections follow the hub's own (`youExtraSections`; Slots, under Player modules): Upcoming only while `useUpcomingEligibility().available` is true (a server offers it, not to a kid), else a link to it opens Stats. The tab bar says "Me" with a person (`labelKey`, `icon`), the top bar
   "You" with a chart (`wideLabelKey`, `wideIcon`).
 - **Settings is a page of the array group** (`/settings?section=`, `settingsHref`), pushed on the
   current tab by the top bar's gear, the profile menu and the palette through `openSettings(section)`
@@ -4566,7 +5612,9 @@ are asked, at most 10,000 rows.
   waits a moment after the book changes, so the store's own download of the book you start always
   goes first; it never changes the playback store. Its reads can wait for the network (a held
   query), so it asks the network rule again right before each book starts (`startOne`): a plan
-  made on Wi-Fi never starts on the mobile data that came back.
+  made on Wi-Fi never starts on the mobile data that came back. After held reads, the
+  controller checks the loaded book and settings before publishing slots or downloading.
+  A book change schedules a plan for the new book.
 - **The session decline mark**: cancelling or removing a download marks it declined until the app
   restarts (`isDeclined`, memory only); automatic downloads skip it, a listener's download lifts it.
 - **One choke point**: `useDownloads.download(..., origin)` applies the automatic rules itself for
@@ -4597,7 +5645,10 @@ are asked, at most 10,000 rows.
   fetches each other file under a name no kept file holds (its index when free, else the next
   free number past the list), and keeps the kept files of the paths it never reached listed when
   it fails. One with no file left (most books
-  are one M4B) stays as a row to retry from the start, its folder emptied, unless keep-ahead
+  are one M4B) stays as a row to retry from the start, its folder emptied (by `runOne` as it
+  fails, by the launch that finds it cut short; the app's launch empties a row already saved
+  with no file again, since an older app left its partial file until its own next launch,
+  and the web's leaves it alone, fe#197), unless keep-ahead
   started it (keep-ahead plans it again); a downloaded book with no file left is dropped with its
   folder. While an identity move is pending an entry is kept exactly as stored. No storage format
   change.
@@ -4655,7 +5706,7 @@ are asked, at most 10,000 rows.
   progress step while a map is likely), keeps the sha256 of the ebook it was made from
   (`ebookSha256`, kept when the map is dropped: the EPUB stays), and its `book.readalong` names the map kept (`namingReadalong`): offline that book
   is the item's seed, and `readalongSource` reads the copy only while the book names it or no
-  map. `startReadalongRefresh` (the root's services) takes the `/item` answers the cache holds
+  map. `startItemRefresh` (the root's services) takes the `/item` answers the cache holds
   when it starts and once the launch's `hydrate` has read the registry (the web starts it after
   paint; the store's seeds name the kept map and change nothing but a map the download could not
   fetch), then watches the server's `/item` answers for a downloaded book: another
@@ -4673,15 +5724,34 @@ are asked, at most 10,000 rows.
   The Text tab reads it offline (`readDownloadedReadalong`, `qk.readalongLocal`, `networkMode:
   'always'`) with the EPUB on the device.
 - **Offline companion** (`src/downloads/offline-meta.ts`): a downloaded book keeps its community
-  metadata (asked by `matchableById`, so a book with content generated on its server too; the `/meta` envelope, plus the previous work(s) the envelope doesn't hold) as
+  metadata (asked by `canMatch`: `matchableById`, so a book with content generated on its server
+  too, or a console match without ids by its `work_id`, fe#290; the `/meta` envelope, plus the
+  previous work(s) the envelope doesn't hold) as
   `meta.json` beside its audio (`engine.writeText`: the book's folder on native, its Cache API
-  prefix on web), so it is scoped by connection and deleted with the files. **Not in the registry**:
+  prefix on web), so it is scoped by connection and deleted with the files. A download's book takes every
+  match field an `/item` answer names that it lacks or names otherwise (`adoptMatch`, in
+  `startItemRefresh`; `withMatchFields`, the list `matchableById` reads; a download that finishes
+  takes them from the cached answer), so `canMatch` is right on a launch with no network, where
+  the download's book is all it reads. A work the book did not name has its copy kept then
+  (`keepForWork`): a download made before its server sent the `work_id`, or one kept as unmatched
+  before a console match; a copy that names the work already stays (read from its file, no
+  request). One book at a time across the downloads. The copy it had is marked in the same save as
+  the id (`meta.rematched`, gone with the next copy kept): a keep cut short (the app closed, a
+  request that failed) leaves it, and the next launch reads again a marked copy that does not name
+  the book's work, as it does one a week old; no later answer would, the id being taken. Every
+  keep first marks stale the cached `/meta` answers that do not name the work its book names
+  (`staleMetaNotNaming` in `keepOfflineMetaNow`, no request of its own), and the launch does the
+  same for a copy it seeds, so no keep saves an answer from before a console match as it is.
+  **Not in the registry**:
   that is ONE JSON document rewritten every couple of seconds while a download runs, an envelope
   can be hundreds of KB, and AsyncStorage on Android / localStorage on web cap the whole store at a
   few MB; the registry carries only a marker (`DownloadManifest.meta`). The seeds fill exactly the
   keys the readers use (`qk.bookMeta`, its `includePrevious` variant when fetched that way,
   `qk.metaWork`, and the store's own `qk.item` / `qk.chapters`) through `seedQuery`: never over
-  data the cache already holds, dated by `savedAt` so an online screen still refetches on its own
+  data the cache already holds (the `/meta` seeds alone also cover an answer read before the copy
+  was, `overOlder`: a keep with `meta_bundle` reads only the `includePrevious` key, and the plain
+  one the screens read would otherwise stay as it was read before, all there is offline until the
+  next launch), dated by `savedAt` so an online screen still refetches on its own
   schedule, and kept for the session through `setQueryDefaults` (`gcTime: Infinity`; else a book
   downloaded an hour before the flight opens with nothing) until `releaseOfflineBook` on remove.
   Every reader first waits on the `metadata` flag, which a cold offline launch knows from the
@@ -4733,7 +5803,7 @@ chrome; a tab root fills the rest with `SubNavSections` (its segmented sections)
 (contextual actions, keyed by id and ordered) from `tab-root-nav.tsx`, which publish into the
 `useSubNav` store on tablet/desktop and render in place on a phone; published nodes render in the
 sub-nav's tree, so they must not need the screen's context), banners, the page capped at 1480 (`CONTENT_WIDTH`), the `DrawerSlot` on desktop (Up next's drawer, below),
-and `DockedPlayer` (84) whenever a book is loaded (nothing while the full player is on top, as for
+and `DockedPlayer` (84 minimum) whenever a book is loaded (nothing while the full player is on top, as for
 the mini player and the accessory: `usePlayerOnTop`): the 3 px whole-book line, book + sync state
 (`usePlaceSync`, shared with the full player's status line: sign in again > saved on this device
 (offline, or saves queued) > synced / synced just now), `TransportControls size="sm"` over a chapter
@@ -4741,13 +5811,15 @@ scrubber with bookmark ticks (`usePlayingSegment`; the dock's one `usePlayingPin
 speed, sleep (`SleepTimerButton`, `useSleepPill`: `brand-soft` + countdown while running), bookmark
 (`addBookmarkHere`), output (`canRoutePick`), Up next and expand. The player controls share one chrome
 (`control-pill.tsx`: `pillClass` / `ControlPill`). What fits is decided by its MEASURED width
-(`dockLayout`: all actions from 1144, the tablet set below, no scrubber below 800; everything hidden is
+(`dockLayout`: at default text size, all actions from 1144, the tablet set below, no scrubber below 800; everything hidden is
 in the full player). Each side column is sized for its actions with the sleep pill at its widest (a
 running "10:05:00" or "Keep going"): `SIDE_ALL` and `SIDE_TABLET` are px estimates at the default text
-size, not measurements, so the actions keep clear of the transport at that size only. Scaled text (a
-browser font size of 20 px or more, iPad Dynamic Type XXXL and up) widens the pills past the estimates
-and can still put them over the transport; measuring the actions column is the follow-up. Three columns
-(fe#244): the book and the actions are equal side columns (`flex-1 basis-0`, the same padding both
+size. The dock scales these estimates with text and reserves the transport's scaled width. When large
+text leaves too little space for equal sides, the transport sits below the book and actions and the
+row grows in height. From 800 the scrubber row never squeezes or hides its track: `SCRUBBER_MIN` (100)
+plus its labels (`SCRUBBER_LABELS`, about 200 at the default size, scaled with text, so the two fill
+`CENTRE_MIN` and the default layout is unchanged); where larger text leaves less between the side
+columns, the transport and scrubber take their own row, `CENTRE_MAX` wide (wider where the text needs it). At default text size (fe#244), the book and the actions are equal side columns (`flex-1 basis-0`, the same padding both
 sides) and the middle column's width comes from `dockLayout` (`centre`), so the transport is centred on
 the bar whatever the title, actions or sleep countdown. The one exception is `dockLayout`'s `centred:
 false`, a bar of 640 to 731: with no scrubber row an equal side column, (width - 292) / 2, is narrower
@@ -4795,6 +5867,17 @@ Route-driven side effects (search reset on leaving the Search tab, browse scroll
 block (`communityCredit`, Story so far's `recapMarks`; generated panels wear `GeneratedMark`,
 Story so far its `recapMarks` chips, and Who's who / Story so far offer an admin `GenerateOffer`
 under their empty state).
+  Its Chapters list (`chapters-panel.tsx`) is a virtual `FlatList` in a sheet or the column,
+  opened on the current chapter (`openingIndex` / `openingOffset` in `src/lib/list-opening.ts`,
+  shared with the reader's contents). Inline on a tablet the page scrolls it, so a list past
+  `INLINE_ALL_UP_TO` rows draws only the rows near the page's visible part (`PageRows`, fed the
+  page's scroll by `usePageScroll`, `page-scroll.ts`), never a virtual list nested in the page.
+  That window is iOS and Android only, and off with VoiceOver or TalkBack on (`useScreenReader`):
+  then, and always on the web (which can't tell a screen reader is on; a virtual cursor and
+  find-in-page reach only drawn rows), it draws every row, so a swipe never skips a spacer. Focus
+  moved in order (Tab, Full Keyboard Access, Switch Control) is not detected and skips the rows
+  not drawn. The list measures its place in the page in a layout effect (before the paint). A
+  page mounted again (the tablet's after the desktop's) starts its scroll at 0.
   `CompanionRevealListener` (root layout) toasts "New in Who's who" on a natural chapter crossing
   only (`watchReveal` + `revealOnCrossing`: a pause, a buffer or a file change reported in two
   writes on the way still counts; a seek never does), reading the chapter at Who's who's own
@@ -4832,8 +5915,9 @@ under their empty state).
   when its book was last played 12+ days ago and a community recap reaches the listener (the Story so
   far gate); "Resume, with 30 seconds of overlap" (`resumeWithOverlap`) starts 30 s before the NEWEST
   saved place at its speed: the resume lookup (`loadInitialProgress`: the server, the local mirror and
-  the offline queue) against Home's server row, since a start at an explicit position skips the
-  store's own reconciliation. The card is dark in both themes through `ScopedThemeColors`
+  the offline queue, once `recoverOpenSpan` has brought the mirror up to a span a kill left, 2 s at
+  most: `spanRecovered`) against
+  Home's server row, since a start at an explicit position skips the store's own reconciliation. The card is dark in both themes through `ScopedThemeColors`
   (`use-theme-colors.tsx`), which also hands the dark colours to `useThemeColors` below it, so colour
   props (a Button's spinner, icons) follow the scope as classes do.
 - **Command palette (web only)**: `CommandPalette` (`command-palette.tsx`), mounted once by the web
@@ -4910,7 +5994,16 @@ under their empty state).
   (`isInternetReachable` is not read: a phone on Wi-Fi with no internet still reaches a server
   on the LAN, and calling it offline hid Retry and the Library, fe#202; unknown counts as
   online, a network Android can't name (`type: UNKNOWN`) included, and the first read never
-  undoes a change the listener told before it landed). On every platform the same source drives TanStack's `onlineManager`
+  undoes a change the listener told before it landed). `isDeviceOnline()` returns
+  undefined while the native network is unknown. A downloaded book waits up to 750 ms
+  for the first reading, then uses its manifest if the reading is still unknown (its queue
+  too, as offline). Its resume still asks the server's place then, within
+  `DOWNLOADED_PLACE_WAIT_MS`: only a known "no network" skips that read, and the start
+  begins that read beside its own (`readPlaceEarly`). Other API
+  requests can proceed. An iOS one-shot negative at its five-second timeout leaves
+  the state unknown. An HTTP response during a reading can correct its probe (one heard
+  while nothing watched never hides the next reading's), and an offline monitor event
+  takes precedence over a request finishing in flight. On every platform the same source drives TanStack's `onlineManager`
   (`onlineManager.setEventListener(watchDeviceOnline)` in `provider.tsx`; on the web it replaced
   TanStack's own window listeners, which start online and hear only the events, so a cold launch
   with no network asked every read and failed it, fe#271), so queries pause
@@ -4959,8 +6052,14 @@ under their empty state).
   and once told the story stays told while they are asked again, so it never restarts at its
   first card). A capability-gated read whose flag is unknown because its `/server` read is
   held (or failed) with nothing kept takes that read's state (`useCapabilityQuery`:
-  `isPaused`, or its error, and `refetch` asks `/server` again), so these screens need no
-  `/server` check of their own (fe#270). A section that keeps a list checks `isError` with
+  `isPaused`, or `ServerReadError`, whose cause belongs to the gate. A gated resource's own
+  404 therefore still means gone. An access refusal shows sign-in or the proxy's notice
+  (`refusedServer`: a 403 on the public `/server` is always something in front of the
+  server; the proxy's notice gives way to sign-in once the connection needs it).
+  Refetch asks `/server` again with the caller's options. Mounting a second gate after a
+  failure keeps the failure until an explicit retry or a refresh (fe#270); the foreground
+  refresh drops a failed `/server` nobody watches (`forgetUnobservedServerFailures`), so the
+  next screen asks. A section that keeps a list checks `isError` with
   `!data` too: a failed re-read keeps what it holds. Favourites (its page and the Folders
   row), Home's See all and Home's Recently added, with no row to show, ask
   `useUnreadAll({ rows, offline, error: unreadError })` of their fan-out (`offline`: a
@@ -4976,9 +6075,10 @@ under their empty state).
   server: with one of several failing while another answered, the error names it and
   Retry asks only the failed. The
   top bar's server line says plain "Offline" where downloads are unsupported
-  (`shell.offlinePlain`), Up next shows `OfflineState` for a held queue and no "Nothing
-  queued" subline for a queue it has not read, and the library picker names the server it
-  waits for (`library.picker.waiting`). The Journal's tabs ask
+  (`shell.profile.offline`). Up next offers Reconnect first when the queue's server needs
+  sign-in, including while its read waits offline with a kept list. An unread queue has no
+  "Nothing queued" subline. The library picker names the server it waits for
+  (`library.picker.waiting`) while signed in. The Journal's tabs ask
   `unreadSources` (a source held for the network is `waiting`, and so is one whose `/server`
   flag is). A page whose failure is `LoadFailedNote` (book, episode, folder) hands it the hint
   (`offline`), so the sign-in state still comes first. A new screen with a skeleton does the
@@ -4990,16 +6090,19 @@ under their empty state).
   Downloads sentence and never a second "You're offline" title; `common.offlinePage` and
   `common.offlineList` are the hints of a page and a list with nothing more to say. With no
   `hint` it is the title alone, for a section of a page that is on screen (a downloaded book's
-  bookmarks: nothing sends the listener to Downloads).
+  bookmarks: nothing sends the listener to Downloads). A surface with server actions over a
+  read (Add to collection, Share, the Generate and Make read-along estimates, Find shows)
+  asks `useDialogRead(query)`: its `unread` as above, and `offline` (no network, or the read
+  held) keeps a kept answer on screen, says why in a line, and disables the actions,
+  keyboard submits included, with no Retry (fe#271).
 - **The kept `/server` answer** (`src/api/server-snapshots.ts`, fe#211): each connection's last
   `/server` answer is kept on the device (`OFFLINE_SERVERS_KEY`, one document by connection id, in
   `SCOPED_STORAGE_KEYS` and the identity migration) and is the ONE copy of a server's facts for a
   launch that cannot reach it. Kept on every answer a request gets (`watchServerAnswers`, a
   query-cache subscription: a `setQueryData` seed is `manual` and is never written back; an
   answer that says what the kept one says is not rewritten) and on one read outside the cache
-  (`keepServerAnswer`, which runs the cache's server-reset check first: an answer naming
-  another `server_id` flags the connection `server-reset` and is not kept; `keepServerFlag`
-  sets one flag a request proved); seeded into `qk.server(cid)` at launch (`restoreServerSnapshots`, awaited
+  (`keepServerAnswer` rechecks the request's address and the answering identity before
+  confirming an outbox rollback; `keepServerFlag` sets one flag a request proved); seeded into `qk.server(cid)` at launch (`restoreServerSnapshots`, awaited
   in `bootstrapPlayback` before any screen; dated `savedAt` so the first observer still asks
   again, `gcTime: Infinity`, never over an answer the cache already holds that is no older);
   forgotten with its connection. Every gate (`useCapability`, `cachedCapability`,
@@ -5007,6 +6110,9 @@ under their empty state).
   another copy of a flag beside it; a flag nobody has read stays unknown and its reader decides
   what unknown means (listening sync: on).
 - **Banners**: `OfflineBanner` takes the page's connection as a prop (each phone header its own
-  route's `?connection=`, the wide `WideTop` the focused page's) and selects only which servers are
-  down; the words are `offlineBannerText` (CONNECT-15): no network on the device says offline, else
-  the one server down by name (only the listening person's servers), else "some servers offline".
+  route's `?connection=`, the wide `WideTop` the focused page's). Like the top bar and its
+  profile menu, it uses `serverStatus` with the device's network signal. A server that
+  needs sign-in gets the reconnect banner. For the other servers, going offline on the
+  device shows the offline message immediately, including before a reachability check.
+  With a network, the banner names the one server down (only the listening person's
+  servers), or says "Some servers offline" when several are down.

@@ -1,3 +1,5 @@
+import { Platform } from 'react-native';
+
 import {
   ApiError,
   type ApiClient,
@@ -6,15 +8,29 @@ import {
   TimeoutError,
 } from '@/api/client';
 import { resolveClient, sessionReady } from '@/api/connection-clients';
+import { liveClient } from '@/api/live-client';
+import { onProxyRefusalsOver } from '@/api/proxy-refusal';
+import { noteRateLimit, onRateLimitOver, rateLimited, stopsReplay } from '@/api/rate-limit';
 import { isReachable, noteFailure, noteSuccess } from '@/api/reachability';
 import type { ReadingProgress, ReadingProgressSaved } from '@/api/types';
-import { contentKey } from '@/lib/content-key';
-import { queuedKey, replayQueue, type Route } from '@/lib/queue-claims';
-import { serialQueue } from '@/lib/serial-queue';
-import { getItem, setItem, setItemStrict } from '@/lib/storage';
+import { contentKey, contentKeyOf, isKeyOf } from '@/lib/content-key';
+import {
+  type ClaimCheck,
+  claimLive,
+  claimLockName,
+  claimLocksFor,
+  type Claimed,
+  newClaim,
+  queuedKey,
+  replayQueue,
+  type Route,
+} from '@/lib/queue-claims';
+import { randomUUID } from '@/lib/random';
+import { keyedSerialQueue, serialQueue } from '@/lib/serial-queue';
+import { getItem, getItemStrict, setItem, setItemStrict } from '@/lib/storage';
 import { READING_MIRROR_KEY, READING_QUEUE_KEY } from '@/lib/storage-keys';
-import { tabLock } from '@/lib/tab-lock';
-import { getDeviceId, onlyConnection, queuedRoute } from '@/playback/progress-sync';
+import { holdWebLock, tabLock } from '@/lib/tab-lock';
+import { getDeviceId, onlyConnection, routeOnly, storedRoute } from '@/playback/progress-sync';
 import { onConnectionRemoved } from '@/stores/session';
 
 import { clearEbookCache } from './ebook-file';
@@ -179,12 +195,20 @@ async function readMirror(
  * at a local place, the server's row when this device has not seen it (another device's
  * kept place, after an offline session's replay from Home answered while no reader was
  * open), so the open offers Jump there at once as that answer would have (fe#173), not at
- * the first page turn's save. Not while a save of the book is queued: the reader replays
- * it as it opens, and that answer says what the server kept. `place` null: none
- * anywhere, open at the start. With no answer from the server, this device's own places
- * stand; with none either, the lookup fails (throws the request's error) instead of
- * opening at the start: a start saved over a place read elsewhere would replace it. A 401
- * always fails it (the token is dead).
+ * the first page turn's save. Only a row further on than the place it opens at: one behind
+ * it is a place the server gives up to this device's next save (diverged, the further
+ * kept), never one to go back to. Not while a save of the book is queued: the reader
+ * replays it as it opens, and that answer says what the server kept. The local places are
+ * read once the server answered and any save of the book in flight is answered too (its
+ * send turn, `withSendTurn`): read before, the answer of a save in flight was not in them,
+ * and the row it acknowledged was offered back as unseen. A row older than the version this
+ * device acknowledged (an answer read before a save of the book overtook it) counts as no
+ * row at all: the server no longer holds it, so the reader neither opens there nor offers it
+ * (opened there, its next save moved the place the server had kept back).
+ * `place` null: none anywhere, open at the start. With no answer from the server, this
+ * device's own places stand; with none either, the lookup fails (throws the request's
+ * error) instead of opening at the start: a start saved over a place read elsewhere would
+ * replace it. A 401 always fails it (the token is dead).
  *
  * Except offline with the book on this device (`hasLocalCopy`: its download or the app's
  * cache holds the EPUB): a request that never reached the server opens it at the start,
@@ -210,8 +234,6 @@ export async function lookupReadingPlace(
   signal?: AbortSignal,
   { hasLocalCopy }: { hasLocalCopy?: () => Promise<boolean> } = {},
 ): Promise<ReadingPlaceLookup> {
-  // The local places are read while the server answers.
-  const local = Promise.all([readMirror(connectionId, libraryId, path), readQueue()]);
   let server: ReadingProgress | null = null;
   // Why the server's place is unknown (no client, or the request failed); null: it answered.
   let unknown: unknown = api ? null : new Error('no client for this connection');
@@ -229,9 +251,16 @@ export async function lookupReadingPlace(
       unknown = e;
     }
   }
-  const [mirror, queue] = await local;
   const book = { connectionId, libraryId, path };
-  const queued = queue.find((s) => sameBook(s, book)) ?? null;
+  const [mirror, queue] = await withSendTurn(contentKeyOf(book), () =>
+    Promise.all([readMirror(connectionId, libraryId, path), readQueue()]),
+  );
+  // A save this tab sent or had refused since it was queued is not one the reader replays.
+  const queued = queue.find((s) => sameBook(s, book) && !settledHere(s)) ?? null;
+  // A row older than the version this device acknowledged was read before a save of the book
+  // overtook it (the open's own replay, answered while the lookup waited its turn): the
+  // server no longer holds it, so it is neither where to open nor a place to offer.
+  if (server && server.version < (mirror?.version ?? 0)) server = null;
   let best: ReadingPlace | null = server;
   for (const place of [mirror?.place ?? null, queued]) {
     if (place && (!best || timeOf(place) > timeOf(best))) best = place;
@@ -248,7 +277,12 @@ export async function lookupReadingPlace(
   }
   const fromServer = best !== null && best === server ? server : null;
   const unseen =
-    server && !fromServer && !queued && !seenBy(server, mirror, await getDeviceId())
+    server &&
+    best &&
+    !fromServer &&
+    !queued &&
+    server.progression > best.progression &&
+    !seenBy(server, mirror, await getDeviceId())
       ? server
       : null;
   return { place: best ? placeOf(best) : null, fromServer, unseen };
@@ -288,6 +322,12 @@ export async function adoptServerPlace(
 
 // --- saving ----------------------------------------------------------------------------------
 
+/** Per book (`contentKey`), when this tab's last capture of it was made (ms): a capture is
+ * later, so two pages turned in one millisecond are two saves. The queue (`queuedKey`, the
+ * newest per book) and `settledUntil` tell a book's saves apart by their time; with one time,
+ * the answer to the first dropped the second's queued copy as sent. */
+const lastCaptured = new Map<string, number>();
+
 /** A save of `place` now, made on the version this device last acknowledged. */
 export async function captureReadingSave(
   connectionId: string,
@@ -296,6 +336,12 @@ export async function captureReadingSave(
   place: { cfi: string; progression: number },
 ): Promise<ReadingSave> {
   const mirror = await readMirror(connectionId, libraryId, path);
+  const key = contentKey(connectionId, libraryId, path);
+  const now = Date.now();
+  const last = lastCaptured.get(key) ?? -Infinity;
+  // Within a second of the last: not a clock set back, which captures follow.
+  const at = now <= last && last - now < 1000 ? last + 1 : now;
+  lastCaptured.set(key, at);
   return {
     connectionId,
     libraryId,
@@ -303,20 +349,13 @@ export async function captureReadingSave(
     cfi: place.cfi,
     progression: Math.min(1, Math.max(0, place.progression)),
     device_id: await getDeviceId(),
-    updated_at: new Date().toISOString(),
+    updated_at: new Date(at).toISOString(),
     base_version: mirror?.version ?? 0,
   };
 }
 
-/** The open reader's save of `place`: captured now (its place and time, kept in the mirror
- * at once), sent once every save before it is answered, the offline queue's replays
- * included (`withSendTurn`). A save captured on 0 is then made on the version an answer to
- * this device's own save acknowledged meanwhile: two first saves on 0 in flight together
- * would diverge from each other (catalog.ResolvePlace), so a move back would be kept as the
- * other place. Never on one adopted meanwhile (Jump, Stay, the reader already there:
- * `own` false): a page captured before the Jump, sent on the place jumped to, would apply
- * and move that place back (fe#173); on 0 it diverges, and the server keeps the further.
- * Resolves as `saveReadingPlace`. */
+/** The open reader's save of `place`: captured now, behind any acknowledgement asked for
+ * before it (`withReaderPlaceLock`), and saved (`saveReadingPlace`). */
 export async function saveReaderPlace(
   api: ApiClient | null,
   connectionId: string,
@@ -324,20 +363,10 @@ export async function saveReaderPlace(
   path: string,
   place: { cfi: string; progression: number },
 ): Promise<ReadingProgressSaved | null> {
-  // Behind any acknowledgement asked for before it (`withReaderPlaceLock`).
-  const captured = await withReaderPlaceLock(async () => {
-    const save = await captureReadingSave(connectionId, libraryId, path, place);
-    await updateMirror(save, withNewerPlace(save));
-    return save;
-  });
-  return sendThenFlush(api, async () => {
-    let version = captured.base_version;
-    if (!version) {
-      const entry = await readMirror(connectionId, libraryId, path);
-      if (entry?.own) version = entry.version;
-    }
-    return { ...captured, base_version: version };
-  });
+  const captured = await withReaderPlaceLock(() =>
+    captureReadingSave(connectionId, libraryId, path, place),
+  );
+  return saveReadingPlace(api, captured);
 }
 
 type SavedListener = (saved: ReadingSaved) => void;
@@ -420,45 +449,104 @@ async function put(client: ApiClient, save: ReadingSave): Promise<ReadingProgres
 }
 
 /**
- * Save a place now; with no client, an unreachable server or a failed request, queue it
- * for replay (a 4xx is dropped: it can never succeed; `onReadingRefused` hears it). The mirror always takes the place
- * first. Resolves the server's answer, or null when it was queued or dropped.
+ * Save `save` (a capture, `captureReadingSave`): the mirror takes its place at once, and it
+ * is sent once every save of its book before it is answered, the offline queue's replays
+ * included (`withSendTurn`); with no client, an unreachable server, a server that asked to
+ * wait (a 429, `rateLimited`) or a failed request, it is queued for replay (a 4xx but a 408
+ * or a 429 is dropped: it can never succeed; `onReadingRefused` hears it). A save made on 0
+ * is sent on the version an answer to this device's own save acknowledged meanwhile: two
+ * first saves on 0 in flight together would diverge from each other (catalog.ResolvePlace),
+ * so a move back would be kept as the other place. Never on one adopted meanwhile (Jump,
+ * Stay, the reader already there: `own` false): a page captured before the Jump, sent on the
+ * place jumped to, would apply and move that place back (fe#173); on 0 it diverges, and the
+ * server keeps the further. Resolves the server's answer, or null when it was queued,
+ * dropped, or a newer save of the book was asked for while it waited (that one carries the
+ * place).
  */
 export async function saveReadingPlace(
   api: ApiClient | null,
   save: ReadingSave,
 ): Promise<ReadingProgressSaved | null> {
   await updateMirror(save, withNewerPlace(save));
-  return sendThenFlush(api, async () => save);
+  return sendThenFlush(api, save);
 }
 
-/** Send the save `make` builds once it holds `withSendTurn`, or queue it; after a sent
- * save, replay what is still queued. A save sent supersedes a queued save of the same book
- * made before it: the latest save per book wins, sent or queued, so a replay never follows
- * it with an older place (one made on 0 that is further on would be kept, a place the
- * reader had left). */
+/** The latest save asked for per book (`contentKey`), by the order asked: a save whose turn
+ * comes once a newer one of its book is waiting behind it is not sent, so the saves held
+ * behind a request that hangs (up to its timeout) go as one, not one timeout after another. */
+const latestAsked = new Map<string, object>();
+
+/** Made on 0, `save` on the version an answer to this device's own save acknowledged
+ * meanwhile (`saveReadingPlace`), whether the reader's turn or a replay sends it. */
+async function onOwnVersion(save: ReadingSave): Promise<ReadingSave> {
+  if (save.base_version) return save;
+  const entry = await readMirror(save.connectionId, save.libraryId, save.path);
+  return entry?.own ? { ...save, base_version: entry.version } : save;
+}
+
+/** Send `save` once it holds its book's `withSendTurn`, or queue it; after a sent save,
+ * replay what is still queued. A save sent or refused supersedes a
+ * queued save of the same book made before it: the latest save per book wins, sent or
+ * queued, so a replay never follows it with an older place (one made on 0 that is further on
+ * would be kept, a place the reader had left). Such a save is replaced in the queue by this
+ * one before the request goes (`queueAhead`), not only once it is answered: a request the
+ * app was closed under left the older place to be replayed. A save that has to wait for its
+ * turn (a save of its book still on its way, up to the client's timeout) is queued as it
+ * starts to wait (`queueSave`), not only once its turn comes: the app closed meanwhile, the
+ * server kept the older page until this device's next save of the book. That copy is claimed
+ * by this tab's wait (`heldForTurn`), so no other tab's replay sends it while the save ahead
+ * of it is still out. In its turn it is sent only while that queued copy is still there,
+ * unclaimed or claimed by this tab (`waitingUnclaimed`): one another tab's replay claimed
+ * once the wait's claim ran out is that replay's to send (here too, it went twice), and one
+ * that left the queue went from another tab or gave way to a newer save. */
 async function sendThenFlush(
   api: ApiClient | null,
-  make: () => Promise<ReadingSave>,
+  captured: ReadingSave,
 ): Promise<ReadingProgressSaved | null> {
-  const { saved, more } = await withSendTurn(async () => {
-    const save = await make();
-    if (!api || !isReachable(save.connectionId)) {
+  const key = contentKeyOf(captured);
+  const turn = {};
+  latestAsked.set(key, turn);
+  // Asked before the turn is: once it is, the book always has a job. On the web the wait's
+  // lock is asked before its claim is written, and held through the turn.
+  const busy = withSendTurn.busy(key);
+  const wait = busy && Platform.OS === 'web' ? holdWaitClaim() : null;
+  const waiting = busy
+    ? queueSave(heldForTurn(captured, wait?.id), setItemStrict).catch(() => false)
+    : null;
+  const { saved, more } = await withSendTurn(key, async () => {
+    if (latestAsked.get(key) !== turn) return { saved: null, more: false };
+    // One storage refused to queue is sent as any save.
+    if (waiting && (await waiting) && !(await waitingUnclaimed(captured, wait?.id))) {
+      return { saved: null, more: false };
+    }
+    const save = await onOwnVersion(captured);
+    if (!api || !isReachable(save.connectionId) || rateLimited(save.connectionId)) {
       await queueSave(save);
       return { saved: null, more: false };
     }
+    await queueAhead(save);
     try {
-      const answer = await put(api, save);
+      // The connection as it is now (`liveClient`): the turn waited for can be a request's
+      // timeout, and a re-pair meanwhile changed the token.
+      const answer = await put(liveClient(save.connectionId) ?? api, save);
       noteSuccess(save.connectionId);
+      noteSettled(save);
       return { saved: answer, more: await dropQueuedBefore(save) };
     } catch (e) {
-      if (isRefusedForGood(e)) refused(save, e);
-      else {
+      if (isRefusedForGood(e)) {
+        refused(save, e);
+        noteSettled(save);
+        await dropQueuedBefore(save);
+      } else {
         noteFailure(save.connectionId, e);
+        noteRateLimit(save.connectionId, e);
         await queueSave(save);
       }
       return { saved: null, more: false };
     }
+  }).finally(() => {
+    wait?.release();
+    if (latestAsked.get(key) === turn) latestAsked.delete(key);
   });
   if (more) void flushReadingQueue();
   return saved;
@@ -466,17 +554,46 @@ async function sendThenFlush(
 
 // --- the offline queue -----------------------------------------------------------------------
 
-async function readQueue(): Promise<ReadingSave[]> {
-  const queue = await getItem<ReadingSave[]>(READING_QUEUE_KEY);
+async function readQueue(): Promise<Claimed<ReadingSave>[]> {
+  const queue = await getItem<Claimed<ReadingSave>[]>(READING_QUEUE_KEY);
   return Array.isArray(queue) ? queue : [];
 }
 
-/** Every save sent, the queue's replays included, one at a time in this tab (fe#173): the
- * queue's replays and the open reader's saves (`saveReaderPlace`) once took separate locks,
- * so a replay could be in flight beside a reader's save, both on 0, and the server took
- * them as diverged from each other (a move back kept as the other place). Held over the
- * requests, so in this tab only. */
-const withSendTurn = serialQueue();
+/** `readQueue` that rejects when storage could not be read (`ReplayQueue.readStrict`). */
+async function readQueueStrict(): Promise<Claimed<ReadingSave>[]> {
+  const queue = await getItemStrict<Claimed<ReadingSave>[]>(READING_QUEUE_KEY);
+  return Array.isArray(queue) ? queue : [];
+}
+
+/** Every save of a book (`contentKey`) sent one at a time in this tab, the queue's replays
+ * included (fe#173): the queue's replays and the open reader's saves (`saveReaderPlace`)
+ * once took separate locks, so a replay could be in flight beside a reader's save, both on
+ * 0, and the server took them as diverged from each other (a move back kept as the other
+ * place). Held over the requests, so in this tab only, and per book: a request that hangs
+ * (up to the client's timeout) holds only its own book's saves, never another book's or
+ * another server's. A replay takes it per save, not over the whole replay. */
+const withSendTurn = keyedSerialQueue();
+
+/** This tab's replays, one at a time (held over the requests, as `progress-sync`'s): a replay
+ * asked while one is out waits for it, then sends what is still queued; otherwise it found
+ * everything claimed and returned at once, and a sign-out's last-chance flush
+ * (`flushReadingConnection`) let the token be revoked under saves still on their way. */
+const withReplayTurn = serialQueue();
+
+/** Per book (`contentKey`), the time of the newest save this tab sent and had answered, or
+ * had refused for good: a queued save of the book made no later is settled (superseded, or
+ * that very save), never sent after it. A replay claims its saves before it sends them, so
+ * one it claimed can be overtaken by a reader's save meanwhile. */
+const settledUntil = new Map<string, number>();
+
+function noteSettled(save: ReadingSave): void {
+  const key = contentKeyOf(save);
+  if (timeOf(save) > (settledUntil.get(key) ?? -Infinity)) settledUntil.set(key, timeOf(save));
+}
+
+/** Whether `save` is settled in this tab (`settledUntil`). */
+const settledHere = (save: ReadingSave) =>
+  timeOf(save) <= (settledUntil.get(contentKeyOf(save)) ?? -Infinity);
 
 /** The stored queue's read-modify-writes, in this tab and across tabs (`tabLock`): the tabs
  * of the web player share one queue. Storage only: a replay claims what it sends under it
@@ -484,13 +601,27 @@ const withSendTurn = serialQueue();
  * seconds. */
 const withStoredQueue = tabLock(READING_QUEUE_KEY);
 
-/** Queue `save`, the latest per book winning. */
-async function queueSave(save: ReadingSave): Promise<void> {
-  await withStoredQueue(async () => {
-    const next = (await readQueue()).filter((s) => !sameBook(s, save));
+/** Queue `save`, the latest per book winning: by the time each was made, not the order the
+ * writes come in (another tab's save, or a replay's, written after a newer one of the book
+ * never puts the older place back). Whether it was written (`write`, by default best effort:
+ * a failure is not told). */
+async function queueSave(save: Claimed<ReadingSave>, write = setItem): Promise<boolean> {
+  return withStoredQueue(async () => {
+    const queue = await readQueue();
+    if (queue.some((s) => sameBook(s, save) && timeOf(s) > timeOf(save))) return false;
+    const next = queue.filter((s) => !sameBook(s, save));
     next.push(save);
-    await setItem(READING_QUEUE_KEY, next);
+    await write(READING_QUEUE_KEY, next);
+    return true;
   });
+}
+
+/** Before `save` is sent: an older queued save of its book becomes this one, so the queue
+ * never holds a place older than one on its way (closed under the request, the older one was
+ * replayed later over it). The lock only when there is one: every page turn sends a save. */
+async function queueAhead(save: ReadingSave): Promise<void> {
+  const older = (s: ReadingSave) => sameBook(s, save) && timeOf(s) < timeOf(save);
+  if ((await readQueue()).some(older)) await queueSave(save);
 }
 
 /** Drop a queued save of `sent`'s book made no later than it; whether any save is still
@@ -519,67 +650,176 @@ async function dropQueuedBefore(sent: ReadingSave): Promise<boolean> {
  * later than a save of their book sent since, while storage refused to take them out. */
 const sentUnsettled = new Set<string>();
 
-/** Replay one connection's saves through its client; returns those to keep. */
+/** The stored queue's copy of `save` (`queuedKey`: its book and its time), with any claim. */
+async function queuedCopy(save: ReadingSave): Promise<Claimed<ReadingSave> | undefined> {
+  const key = queuedKey(save);
+  return (await readQueue()).find((s) => queuedKey(s) === key);
+}
+
+/** The queued saves (`queuedKey`) this tab's replays claimed and are working through
+ * (`flushGroup`). A save waiting for its send turn whose copy one of them claimed goes in its
+ * own turn, and that replay finds it settled (`settledHere`): left to it, the save went in
+ * the replay's order, behind the other books' saves of its connection (each up to the
+ * client's timeout), and not at all once one of them stopped the replay. */
+const replayingHere = new Set<string>();
+
+/** On the web, the claim of one save waiting for its send turn (`heldForTurn`), its own: no
+ * replay's, and no other wait's. Its Web Lock (`claimLockName`) is held from here until
+ * `release`, through the wait and the send after it: the claim stands that long in every tab
+ * (`claimLive`), its time or not, and a sign-out's last send in another tab waits for it
+ * rather than revoking the token under the save (`takeOver`). One claim per wait, not one
+ * for the tab: a copy a wait left queued when it ended (storage refused to replace it) was
+ * held from every replay for as long as any other save of the tab still waited. */
+function holdWaitClaim(): { id: string; release: () => void } {
+  const id = randomUUID();
+  return { id, release: holdWebLock(claimLockName(id)) };
+}
+
+/** The copy of `save` queued as it starts to wait for its send turn (`sendThenFlush`): on the
+ * web, claimed by its wait (`claim`, `holdWaitClaim`) for `CLAIM_MS`, so another tab's replay
+ * leaves it to this turn. Sent from there while this tab still had the book's earlier save in
+ * flight, it went on 0 as well (no answer acknowledged a version yet), the server took the
+ * two as diverged and kept the further place: a move back was lost. The claim is not renewed:
+ * one wait is about one request's timeout, and a copy whose claim ran out, its tab closed,
+ * goes to the next replay. A save still waiting holds it by its lock where the browser has
+ * Web Locks; without them the time stands alone. Off the web the app is one runtime, no
+ * other tab to keep out, and a claim left by an app killed while it waited only held the
+ * copy back. */
+function heldForTurn(save: ReadingSave, claim: string | undefined): Claimed<ReadingSave> {
+  if (claim === undefined) return save;
+  return { ...save, claim: newClaim(claim) };
+}
+
+/** Whether a save queued as it started to wait for its send turn (`sendThenFlush`) is still
+ * queued with no claim standing on it but this tab's (its wait's `claim`, or one of this
+ * tab's replays'), so it is this turn's to send. Another tab's stands while its lock is held
+ * (`claimLive`), however far behind its stamps fell. */
+async function waitingUnclaimed(save: ReadingSave, claim: string | undefined): Promise<boolean> {
+  const copy = await queuedCopy(save);
+  if (copy === undefined) return false;
+  if (copy.claim?.id === claim || replayingHere.has(queuedKey(copy))) return true;
+  return !claimLive(copy, await claimLocksFor([copy]));
+}
+
+/** Replay one connection's saves through its client, each in its book's send turn; returns
+ * those to keep. A save settled here meanwhile (`settledHere`) is not sent, nor one that left
+ * the queue since it was claimed or that another replay claimed since (`mine`): sent after
+ * the newer save that replaced or dropped it, in this tab or another, it put the older place
+ * back, and one another replay took went twice. Such a save is kept, not settled: nothing of
+ * it is queued to take out, and a queue that could not be read loses nothing. Each goes
+ * through the connection as it is when it is sent (`liveClient`; the route's `routed` client
+ * only when it is not signed in now, a sign-out's last flush): a turn waited for can be a
+ * request's timeout, and a re-pair meanwhile changed the token. */
 async function flushGroup(
   cid: string,
-  client: ApiClient,
+  routed: ApiClient,
   saves: ReadingSave[],
+  mine: ClaimCheck<ReadingSave>,
 ): Promise<ReadingSave[]> {
+  const client = liveClient(cid) ?? routed;
   const remaining: ReadingSave[] = [];
+  const claimed = saves.map(queuedKey);
+  for (const key of claimed) replayingHere.add(key);
+  // No answer, or the server asked to wait (a 429: later replays wait out its
+  // `Retry-After`, `queuedRoute`): the rest of the group waits too.
   let stop = false;
-  for (const save of saves) {
-    if (stop) {
-      remaining.push(save);
-      continue;
-    }
-    try {
-      await put(client, save);
-      noteSuccess(cid);
-    } catch (e) {
-      if (isRefusedForGood(e)) {
-        refused(save, e);
+  try {
+    for (const save of saves) {
+      if (stop) {
+        remaining.push(save);
         continue;
       }
-      noteFailure(cid, e);
+      const sent = await withSendTurn(contentKeyOf(save), async () => {
+        if (settledHere(save)) return 'settled';
+        if (!(await mine(save))) return 'kept';
+        try {
+          // A save queued as it waited behind its book's own (`sendThenFlush`).
+          await put(client, await onOwnVersion(save));
+          noteSuccess(cid);
+          noteSettled(save);
+          return 'settled';
+        } catch (e) {
+          if (isRefusedForGood(e)) {
+            refused(save, e);
+            noteSettled(save);
+            return 'settled';
+          }
+          noteFailure(cid, e);
+          return stopsReplay(cid, e) ? 'stop' : 'kept';
+        }
+      });
+      if (sent === 'settled') continue;
       remaining.push(save);
-      // An ApiError is this save's own failure; anything else means the server is
-      // unreachable, so the rest of the group waits too.
-      if (!(e instanceof ApiError)) stop = true;
+      if (sent === 'stop') stop = true;
     }
+  } finally {
+    for (const key of claimed) replayingHere.delete(key);
   }
   return remaining;
 }
 
-/** `replayQueue` over the reader's queue, in this tab's send turn: claimed under the
- * stored queue's lock, sent outside it. */
-function replayReadingSaves(route: (cid: string) => Route<ApiClient>): Promise<void> {
-  return withSendTurn(() =>
+/** `replayQueue` over the reader's queue, one replay at a time in this tab: claimed under
+ * the stored queue's lock, sent outside it. `takeOver`: a sign-out's last send
+ * (`ReplayQueue.takeOver`). */
+function replayReadingSaves(
+  route: (cid: string) => Route<ApiClient> | Promise<Route<ApiClient>>,
+  takeOver = false,
+): Promise<void> {
+  return withReplayTurn(() =>
     replayQueue<ReadingSave, ApiClient>({
       lock: withStoredQueue,
       read: readQueue,
+      readStrict: readQueueStrict,
       write: (next) => setItemStrict(READING_QUEUE_KEY, next),
       route,
       send: flushGroup,
       sent: sentUnsettled,
+      takeOver,
     }),
   );
 }
 
 /** Replay every queued save through its own connection's client (app open, after a save,
  * the reader opening). Waits for the session, as `progress-sync`'s `flushQueue`. Saves
- * another tab is replaying are left to it. */
-export async function flushReadingQueue(): Promise<void> {
+ * another tab is replaying are left to it, and so are a connection this tab does not know
+ * (`storedRoute`). `connectionId`: that connection's alone (`routeOnly`). */
+export async function flushReadingQueue(connectionId?: string): Promise<void> {
   if (!sessionReady()) return;
-  await replayReadingSaves(queuedRoute);
+  await replayReadingSaves(
+    connectionId === undefined ? storedRoute : routeOnly(connectionId, storedRoute),
+  );
 }
 
-/** Replay one connection's queued saves whatever its recorded reachability: it just came
- * back, or it is about to be signed out (`teardownBeforeTokenRevoke`). */
-export async function flushReadingConnection(connectionId: string): Promise<void> {
+// A wait the server asked for (a 429) is over, or a proxy's refusals of the connection ended
+// (`onProxyRefusalsOver`): the places they held go now, the reader open or not, not at the
+// next replay. That connection's only: another's are held by their own wait, or went already.
+const sendHeld = (connectionId: string) =>
+  void flushReadingQueue(connectionId).catch(() => undefined);
+onRateLimitOver(sendHeld);
+onProxyRefusalsOver(sendHeld);
+
+/** Replay one connection's queued saves whatever its recorded reachability or a wait its
+ * server asked (`onlyConnection`): it just came back, or it is about to be signed out
+ * (`teardownBeforeTokenRevoke`, `lastChance`), the queued places' last chance. Its books'
+ * saves still on their way go first: on the web one waiting for its turn holds its queued
+ * copy for that turn (`heldForTurn`), so a replay leaves it, and the token was revoked under
+ * it. One its turn queued instead (the server marked down by the hung save ahead) goes with
+ * the replay. A last chance also waits for another tab's claim on them (its own waiting
+ * saves, its replay), then takes over what is left (`ReplayQueue.takeOver`, the web's):
+ * signed out there, they were purged unsent. */
+export async function flushReadingConnection(
+  connectionId: string,
+  opts: { lastChance?: boolean } = {},
+): Promise<void> {
   if (!sessionReady()) return;
   const client = resolveClient(connectionId);
   if (!client) return;
-  await replayReadingSaves(onlyConnection(connectionId, client));
+  await Promise.all(
+    [...latestAsked.keys()]
+      .filter((key) => isKeyOf(key, connectionId))
+      .map((key) => withSendTurn(key, async () => undefined)),
+  );
+  await replayReadingSaves(onlyConnection(connectionId, client), opts.lastChance === true);
 }
 
 // --- "Jump there?" -----------------------------------------------------------------------------
@@ -617,6 +857,8 @@ export function jumpOffer(
 // Removing a connection (signing out of it too) orphans its reading places, queued saves
 // and the app's cached EPUBs.
 onConnectionRemoved(async (id) => {
+  for (const key of settledUntil.keys()) if (isKeyOf(key, id)) settledUntil.delete(key);
+  for (const key of lastCaptured.keys()) if (isKeyOf(key, id)) lastCaptured.delete(key);
   await Promise.all([
     clearEbookCache(id),
     withMirrorLock(async () => {

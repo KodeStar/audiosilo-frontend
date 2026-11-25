@@ -3,6 +3,7 @@ import { createStore } from 'zustand';
 
 import type { ApiClient } from '@/api/client';
 import { resolveClient } from '@/api/connection-clients';
+import { liveClient } from '@/api/live-client';
 import { invalidateFinishedProgress, qk } from '@/api/hooks';
 import { queryClient } from '@/api/provider';
 import { isReachable, noteFailure, noteSuccess } from '@/api/reachability';
@@ -16,26 +17,36 @@ import {
 } from '@/downloads/store';
 import type { DownloadManifest } from '@/downloads/types';
 import { isAway, onAppStateEdge } from '@/lib/app-activity';
-import { resolveConnectionId } from '@/lib/connection-id';
+import { legacyIdOf, resolveConnectionId, sameConnection } from '@/lib/connection-id';
 import { contentKey, contentKeyOf } from '@/lib/content-key';
-import { isDeviceOnline } from '@/lib/device-online';
+import { isDeviceOnline, waitForDeviceOnline } from '@/lib/device-online';
 import { canAutoDownload } from '@/lib/network';
+import type { FilePlace } from '@/lib/paths';
+import { quietly } from '@/lib/quietly';
 import { flushReadingConnection } from '@/reader/reading-progress';
 import { quietOffScreen } from '@/lib/visible-store';
 import { withTimeout } from '@/lib/with-timeout';
 import { mayActFor } from '@/stores/profiles';
+import { tellOtherTabsGoing, useSession } from '@/stores/session';
 import { useSettings } from '@/stores/settings';
 
 import type { LoadedBook } from '../../modules/audiosilo-player/src/AudiosiloPlayer.types';
 
+import { sendBookmarksBeforeRemoval } from './annotation-outbox';
 import {
   bookFileSpecs,
+  bookLengthOf,
   buildBookQueue,
   chapterAt,
+  fileOf,
+  filePlaceIn,
   endsShortOfBook,
   fileDurationOf,
   FINISHED_TOLERANCE,
   locate,
+  locateBookPlace,
+  queueEndsBook,
+  restreamQueue,
   shortOfFileEnd,
   toBookPosition,
   trackIdOf,
@@ -49,12 +60,14 @@ import {
   resumeStart,
   type LocalFiles,
 } from './book-source';
-import { engineTick, engineTicker } from './engine-ticks';
+import { connectionGeneration } from './connection-generation';
+import { engineTick, engineTicker, engineTimeout, engineTimeoutsTick } from './engine-ticks';
+import { tellFinishChangedElsewhere } from './finish-delivery';
 import { type FinishRef, finishedSave, setFinishRecorder, type UndoRef } from './finish-route';
 import {
+  afterInTurn,
   appendInTurn,
   closeSpan,
-  connectionGeneration,
   finishEvent,
   flushOutbox,
   movesNowhere,
@@ -88,15 +101,24 @@ import {
   type ProgressSave,
   readMirror,
   saveProgress,
-  tellUndoneElsewhere,
   updateMirror,
   writeFinishedMirror,
   writeMirror,
 } from './progress-sync';
+import { refreshLocalPlaces } from './use-local-places';
 import { listenerSettings } from './listener-settings';
-import { type GaveWay, givesWayTo, type PlayingClaim, tabClaims } from './playing-claim';
+import {
+  bookPlayPressed,
+  newerTabPlay,
+  type GaveWay,
+  givesWayTo,
+  type PlayingClaim,
+  tabClaims,
+} from './playing-claim';
 import { clampRate } from './rate';
 import { createPlaybackService } from './service';
+import { provideSpanCut } from './span-cut';
+import { spanRecovered } from './span-recovery';
 import { bookSpeed } from './time-left';
 import { flushTimeSaved, noteSilenceSaved } from './time-saved';
 import { mayNeedWebTranscode } from './transcode';
@@ -148,10 +170,13 @@ function isTransportLiveState(state: PlaybackState): boolean {
 }
 
 let service: PlaybackService | null = null;
-let apiRef: ApiClient | null = null;
-/** The connection `apiRef` belongs to (set by `switchBook`, with it). */
-let apiRefFor: string | null = null;
 let deviceId = '';
+/** The place a `stop` is saving and the book it stops (`selectBookKey`), until that save
+ * ends (`saveForStop`). */
+let pendingStopSave: { key: string | null; saved: Promise<unknown> } | null = null;
+/** Counts the starts (`switchBook`: a play or an adoption, one that then fails included), so a
+ * `stop` still saving tells a start made meanwhile, the same book's again too. */
+let playGeneration = 0;
 /** Where the playing listening began (`POST /history` when it ends); `sync`: begun on a
  * server taking listening events, whose spans carry it instead. */
 let historyStart: { position: number; at: number; sync: boolean } | null = null;
@@ -171,27 +196,419 @@ let startingPlayback = false;
  * listener's play made while its load was out from the engine playing by itself. */
 let playAttempts = 0;
 /** When the play this tab makes (or means to) was asked for (ms): a press here
- * (`beginPlaybackAttempt`), else the moment the engine began by itself (the OS media
- * controls). What the tabs of the web player compare (`playing-claim.ts`): the newest wins. */
+ * or on the OS media controls. What the tabs of the web player compare: the newest wins. */
 let playAskedAt = 0;
+/** The current play can claim when it starts, and again if it buffers. A bare engine
+ * report can resume sound after an interruption without claiming a new play. */
+let playIntent: 'page' | 'remote' | null = null;
 /** The play request (`playAttempts`) that gave way to another tab's claim (`giveWayTo`):
  * until a play is asked for again, a start still loading does not play once it has loaded
  * (`startEngine`). */
 let yieldedAttempt = -1;
-/** Pending stall→error timer and its deadline (see armStallWatchdog). */
-let stallTimer: ReturnType<typeof setTimeout> | null = null;
-let stallDeadline: number | null = null;
-/** Until when a `playing` report may be older than the stall watchdog's pause (`fireStallWatchdog`):
- * sent before the pause reached the engine, and the pause wins. A time, not the pause's
- * promise: Android's resolves before the engine has paused. */
-let stallPauseUntil = 0;
+/** The pending stall→error `engineTimeout` (see armStallWatchdog). */
+let stallTimer: { cancel(): void } | null = null;
+/** Until when a `playing` report may be older than a pause the store fenced: the stall
+ * watchdog's (`fireStallWatchdog`), or a tab's give-way pause of a Cast receiver still
+ * buffering (`giveWayTo`). Sent before the pause reached the engine, and the pause wins. A
+ * time, not the pause's promise: Android's resolves before the engine has paused. */
+let pauseFenceUntil = 0;
+/** A move the listener asked to play on from (`playOnThroughStall`: a chapter or bookmark
+ * row's Play while the book plays): the book and the listener's moves then (`localMoves`),
+ * the timer that ends it `SEEK_PLAY_ON_MS` after the ask, and whether a stall of it is held
+ * (`holdStalledSeek`). */
+let seekPlayOn: {
+  np: NowPlaying;
+  moves: number;
+  timer: ReturnType<typeof setTimeout>;
+  holding: boolean;
+} | null = null;
+/** How long a move asked to play on keeps its stalled engine waiting (ms, from the ask). */
+const SEEK_PLAY_ON_MS = 30_000;
+/** A play asked of the engine from outside the app that the store follows
+ * (`playAskedFromOutside`) while it is still starting, else null: over once it plays, is
+ * given up (`clearPlaybackIntent`) or another play is asked for (`beginPlaybackAttempt`), so
+ * a later stall is the store's book's own. The store's book, where it stood and the
+ * listener's moves and speed changes (`localMoves`, `localSpeedSets`) when the play was
+ * asked. `other`: the engine holds another book, one the service started: its report named
+ * that book (`reportedOtherBook`), or its adoption began (`adoptLoadedBook`). */
+let outsidePlay: (AskedMark & { other: boolean }) | null = null;
+/** Where the store's book stood when something was asked of the engine from outside the app
+ * (`outsidePlay`, `pausedAsk`): the book, its snapshot and the listener's marks then. */
+type AskedMark = ListenerMark & { np: NowPlaying; snapshot: PlaybackSnapshot };
+/**
+ * A play asked of the engine from outside the app while the store's book stood still, not in
+ * error (`playAskedFromOutside`), which the store does not follow as a press: where that book
+ * stood then. An unnamed Android play can be a car start from an old snapshot. Keep the
+ * place until a playing report names the store's book, the car sync identifies it, or the
+ * store takes the engine for its own play, load or adoption.
+ */
+let pausedAsk: AskedMark | null = null;
+/** The store's book's key once an Android report named it. A later report that names no
+ * book then comes from another queue (a car start), even before the engine plays it, and
+ * is held (`reportedOtherBook`). Null for a queue whose items never named a book. */
+let namedQueue: string | null = null;
+const unnamedQueue = Symbol('unnamed Android queue');
+type OtherQueue = string | typeof unnamedQueue;
+/** A read begun while this unnamed queue was held can release it if Android identifies the
+ * store's own book. A fresh read supplies both the identity and the place. */
+type BookConfirmation = (loaded: LoadedBook) => 'adopt' | void;
+let unnamedCheck: BookConfirmation | null = null;
+export const pendingBookConfirmation = () => unnamedCheck;
+/**
+ * The engine holds another book than the store's, asked to play from outside the app and not
+ * adopted yet (`outsidePlay.other`): what the engine reports is that book's. The store acts
+ * on none of it for its own book (no place shown, no listening span, no save, no pick-up
+ * check, no move of the listener's), and nothing of the store's book is saved, until the
+ * adoption lands (the adopted book takes the engine's place and state as they are then) or
+ * the play is over: an adoption that gave up leaves it to the stall watchdog, which stops the
+ * engine and says playback stopped, the store's book where it stood (`fireStallWatchdog`).
+ */
+const engineIsAnothers = (): boolean => outsidePlay?.other === true;
+/** Whether the store follows a play asked of the engine from outside the app that has not
+ * played yet (`outsidePlay`). The car sync then asks whose book the engine holds
+ * (`mayBeServiceChange`); a Retry or a play of the store's own asks nothing. */
+export const followsOutsidePlay = (): boolean => outsidePlay !== null;
+/** The adoptions of the engine's book under way (`adoptLoadedBook`): the book each takes (its
+ * content key), and whether a load of the store's own book has taken the engine since it began
+ * (`ownLoadTakesEngine`). While one is not the store's book and no load of the store's came
+ * since (`unnamedReportOfAdopted`), a report that names no book (an older binary) is that
+ * book's, never the store's book's place or state, even once a Pause ended the play followed
+ * from outside (`outsidePlay`). Once an adoption switched the store to its book, they are that
+ * book's own. */
+const adopting: { key: string; ownLoad: boolean }[] = [];
+/**
+ * The engine holds another book than the store's whose reports name none (an older binary, a
+ * car play from an old snapshot), after its adoption gave up (`adoptLoadedBook`): the store's
+ * book (`key`, its content key) and the listener's moves and speed changes then. Its reports
+ * are held as an adoption's are (`unnamedReportOfAdopted`), and the store's book's place is not
+ * saved (`persist`, unless the listener moved it or set its speed since), past the end of the
+ * play followed from outside (`clearPlaybackIntent`: a Pause in the watchdog's grace), until a
+ * report names a book again or the store loads its own book (`ownLoadTakesEngine`), or holds
+ * another (FE-ANDROID-5). Taken as the store's book's, that book's place would be saved as it.
+ */
+let unnamedOther: (ListenerMark & { key: string }) | null = null;
+/** Whether the last report held as an unnamed other book's (`unnamedReportOfAdopted`) was of it
+ * playing, a buffer after it played included: the sound plays whatever the store's book shows
+ * (`engineOtherBookPlays`, read for each report in `createService`). */
+let unnamedPlays = false;
+/** Whether the engine's last report named a book (`reportedBook`). */
+const lastReportNamesBook = (): boolean => !!service?.reportedBook?.();
+/** Whether the engine's last report named no book (an older binary) while an adoption of
+ * another book than the store's is under way (`adopting`) and still holds the engine: that
+ * report is the adopted book's. Not once a load of the store's took the engine: the report is
+ * the store's book's, and that adoption gives up (`adoptNow`). Nor while the store holds no
+ * book (`reportedOtherBook`: a Cast session resumed with none loaded, the web's too): there is
+ * no place of the store's to keep it from, and its reports are taken as before. Also once such
+ * an adoption gave up (`unnamedOther`), until a report names a book again (which ends that
+ * hold here) or the store loads or holds another book. */
+const unnamedReportOfAdopted = (): boolean => {
+  // Nothing held: read on every report, so no key is built for it.
+  if (unnamedOther === null && adopting.length === 0) return false;
+  if (lastReportNamesBook()) {
+    unnamedOther = null;
+    return false;
+  }
+  const own = selectBookKey(usePlayer.getState());
+  if (unnamedOther !== null && unnamedOther.key !== own) unnamedOther = null;
+  if (own === null) return false;
+  if (unnamedOther !== null) return true;
+  return adopting.some((a) => !a.ownLoad && a.key !== own);
+};
+/** Whether `unnamedOther` holds the store's book's place from saves. */
+const unnamedOtherHolds = (): boolean =>
+  unnamedReportOfAdopted() && listenerUntouchedSince(unnamedOther);
+/** A load of the store's own book is asked of the engine (`playBook`, `retry`): an adoption under
+ * way reads a book the engine no longer holds, and its reports are the store's book's. */
+function ownLoadTakesEngine() {
+  for (const a of adopting) a.ownLoad = true;
+  forgetEngineHolds();
+}
+/** The engine holds the store's book from here: no hold of another book's reports stands. */
+function forgetEngineHolds() {
+  unnamedOther = null;
+  unnamedPlays = false;
+  pausedAsk = null;
+  namedQueue = null;
+  unnamedCheck = null;
+}
+
+/**
+ * The content key of the book the engine's last report named, when that is not the store's
+ * book, else null: Android's car or a resumption started another book, not adopted yet, or
+ * the book the store's own load replaces reports a moment late. Such a report is never the
+ * store's book's place, state, move or speed (`createService`). On Android an unnamed
+ * report after a named queue or an outside play of a paused book can be the car's.
+ * Hold it until the car sync identifies the queue. Other unnamed reports are taken as before.
+ */
+function reportedOtherBook(svc: PlaybackService): OtherQueue | null {
+  const named = svc.reportedBook?.();
+  const state = usePlayer.getState();
+  const own = selectBookKey(state);
+  if (own === null) return null;
+  if (!named) {
+    // An outside play of the paused book is held only while the car sync can identify the
+    // queue: with none listening (a binary without the car functions) nothing would ever
+    // release the hold, and the book would stand paused while the engine plays it.
+    const asked = pausedAsk?.np === state.nowPlaying && otherBookListener !== null;
+    return (namedQueue === own || asked || unnamedCheck !== null) &&
+      Platform.OS === 'android' &&
+      !state.loadingBook &&
+      !svc.isCasting?.()
+      ? unnamedQueue
+      : null;
+  }
+  const key = resolvedKeyOf(named);
+  return key === own ? null : key;
+}
+/** Whether the engine's last report named another book than the store's
+ * (`reportedOtherBook`): no listening of the store's book opens then. */
+const engineHoldsAnother = (): boolean => service !== null && reportedOtherBook(service) !== null;
+/** Whether the engine holds another book than the store's, by its last report's name
+ * (`engineHoldsAnother`) or because its adoption is under way (`engineIsAnothers`, and
+ * `unnamedReportOfAdopted` for a report that names none once a Pause ended the followed play):
+ * the engine's reports are that book's (its moves, speed and Smart Speed), and so would any
+ * move or speed asked of it be. The place reconcile moves and offers nothing then (`decide`:
+ * its seek would land in the other book). */
+export const engineHoldsOtherBook = (): boolean =>
+  engineIsAnothers() || engineHoldsAnother() || unnamedReportOfAdopted();
+/**
+ * The book the engine plays when it is not the store's (`reportedOtherBook`: Android's car or
+ * a resumption started it and it was not adopted; after `otherBookNotAdopted` the store's book
+ * shows paused while this one plays on), its connection id resolved; else null. Null too
+ * while a load or a start of the store's holds it, when the engine still reports the book that
+ * load replaces, and once that book played to its end (a finished book never resumes, as the
+ * store's own does not). The car sync names it for a playback resumption (`resumableBook`).
+ */
+export function engineOtherBook(): BookRef | null {
+  if (!service || ownLoadHoldsEngine()) return null;
+  const named = service.reportedBook?.();
+  if (!named || reportedOtherBook(service) === null) return null;
+  if (service.getSnapshot().state === 'ended') return null;
+  return { ...bookRefOf(named), connectionId: resolveConnectionId(named.connectionId) };
+}
+/** The other book's report the car sync was last told of (`otherBookReported`), else null. */
+let otherReport: { key: OtherQueue; trackIndex: number; playing: boolean; ended: boolean } | null =
+  null;
+/**
+ * Whether the engine plays the book it holds that is not the store's (`engineOtherBook`, its
+ * last report `playing`): the sound plays whatever the store's book shows, paused included
+ * (`otherBookNotAdopted`, `pauseOwnBook`). The sleep timer counts down while it does
+ * (`selectIsTransportLive` alone would read the store's book's pause) and its `pause` stops it.
+ * So does a book whose reports name none while they are held as another book's
+ * (`unnamedReportOfAdopted`, `unnamedPlays`): it is heard all the same.
+ */
+export function engineOtherBookPlays(): boolean {
+  // A load of the store's holds the engine (`engineOtherBook`).
+  if (!service || ownLoadHoldsEngine()) return false;
+  if (unnamedPlays && unnamedReportOfAdopted()) return true;
+  // `playing` is false for an `ended` report, and the report must still be of that book.
+  if (!otherReport?.playing) return false;
+  return reportedOtherBook(service) === otherReport.key;
+}
+/** Told when `engineOtherBookPlays` turns (`noteOtherBookPlays`): no write of the player store
+ * says so, as the store holds that book's reports. */
+const otherPlaysListeners = new Set<() => void>();
+let otherPlaysWas = false;
+function noteOtherBookPlays() {
+  const plays = engineOtherBookPlays();
+  if (plays === otherPlaysWas) return;
+  otherPlaysWas = plays;
+  for (const listener of otherPlaysListeners) listener();
+}
+/** Be told when the engine starts or stops playing a book that is not the store's
+ * (`engineOtherBookPlays`): the sleep timer freezes and thaws its countdown on it, as it does
+ * on the store's own book's play state. Returns the unsubscribe. */
+export function onOtherBookPlays(listener: () => void): () => void {
+  otherPlaysListeners.add(listener);
+  return () => {
+    otherPlaysListeners.delete(listener);
+  };
+}
+/** What the car sync is told of another book the engine holds (`otherBookReported`): it is new
+ * or moved to another file (`moved`), it began playing (`playing`: the book a resumption
+ * starts from now, `engineOtherBook`), or it played to its end (`ended`). */
+export type OtherBookNews = 'moved' | 'playing' | 'ended';
+let otherBookListener: ((news: OtherBookNews) => void) | null = null;
+
+/** A report of another book than the store's (`reportedOtherBook`): a play the store follows
+ * from outside is that book's (`outsidePlay.other`), and the car sync is told when it is new,
+ * moved to another file or began playing (not when it plays again after buffering), as it is
+ * of those changes of the store's own book (Android: the service may have started that book,
+ * and the car sync adopts it). A start of its play is told as one (`playing`), whatever the
+ * store's book shows: the snapshot names it for a resumption from then, adopted or not. It is
+ * told too, once, when that book played to its end (`ended`): nothing to adopt, but no longer
+ * the book a resumption starts (`engineOtherBook`), so the snapshot that named it is written
+ * again. Not while a load of the store's holds it: that is the book the load replaces. */
+function otherBookReported(key: OtherQueue, raw: PlaybackSnapshot) {
+  if (outsidePlay && key !== unnamedQueue) outsidePlay.other = true;
+  if (ownLoadHoldsEngine()) {
+    // A start that gives up before its load (its place lookup called off) leaves this book in
+    // the engine: one that stopped playing meanwhile is not read as playing after it
+    // (`engineOtherBookPlays`: the sleep timer would count on with nothing heard).
+    if (otherReport?.key === key && otherReport.playing && !isTransportLiveState(raw.state)) {
+      otherReport = { ...otherReport, playing: false };
+    }
+    return;
+  }
+  // The store's book stopped playing here: its listening ends now, where it was last heard
+  // (the store's snapshot, which took none of this book's reports), not when the adoption
+  // lands seconds later. None opens again while the engine holds this book
+  // (`engineHoldsAnother`).
+  // On a queue that already reported without names, the read may confirm an ordinary
+  // seek within this book. Keep its span for that move or for the book switch.
+  if (key !== unnamedQueue || namedQueue !== null) {
+    endHistory();
+    closeListeningSpan();
+  }
+  // Nor is its place saved again while that book plays, each save dating it now: saved here
+  // once, where it was last heard, and its save loop stops (an adopted book starts its own).
+  if (saveLoop.running()) haltAndPersist();
+  armOtherBookDeadline();
+  const was = otherReport?.key === key ? otherReport : null;
+  const same = was !== null && was.trackIndex === raw.trackIndex;
+  // A book heard playing that buffers stays playing here, in the same file or the next one it
+  // moved on to: its return to `playing` is no news (the move to that file was).
+  const playing =
+    raw.state === 'playing' || (was !== null && was.playing && raw.state === 'loading');
+  const ended = raw.state === 'ended';
+  otherReport = { key, trackIndex: raw.trackIndex, playing, ended };
+  if (playing && !was?.playing) otherBookListener?.('playing');
+  else if (!same) otherBookListener?.('moved');
+  if (ended && !was?.ended) otherBookListener?.('ended');
+}
+
+/** How long the store's book may still show playing once the engine plays another book
+ * (`otherBookReported`) and that book was not adopted: the car sync's adoption reads it
+ * within a couple of seconds, waiting up to `SERVED_ORDER_WAIT_MS` more for the server's
+ * chapters. */
+const OTHER_BOOK_ADOPT_MS = 6_000;
+/** The store's book shown playing when the engine began playing another book, while the
+ * deadline for that book's adoption runs (`otherBookAdoption`), else null. Compared by book,
+ * never by object: a `NowPlaying` replaced for the same book meanwhile (a chapters refresh, a
+ * hot swap's commit) is still the book shown playing. */
+let otherBookShown: NowPlaying | null = null;
+/** That deadline: an `engineTicker`, so a held report runs it where Android has paused the
+ * JS timers (screen off), and stopped at its first run. */
+const otherBookAdoption = engineTicker(otherBookNotAdopted, OTHER_BOOK_ADOPT_MS);
+
+/** The store's book was shown playing as the engine began playing another book: once that
+ * book's adoption is overdue, it shows paused (`otherBookNotAdopted`). */
+function armOtherBookDeadline() {
+  const { nowPlaying, snapshot } = usePlayer.getState();
+  if (!nowPlaying || snapshot.state !== 'playing') return;
+  if (otherBookShown && sameBook(otherBookShown, nowPlaying)) return;
+  cancelOtherBookDeadline();
+  otherBookShown = nowPlaying;
+  otherBookAdoption.start();
+}
+
+function cancelOtherBookDeadline() {
+  otherBookAdoption.stop();
+  otherBookShown = null;
+}
+
+/**
+ * The other book the engine plays was never adopted (the car sync gave up, or never read it):
+ * the store's book, shown playing at a place frozen since, shows paused there, its last place
+ * heard. Its intent to play is over (that book plays on, never paused from here), and nothing
+ * is saved: its place was saved once at the switch (`otherBookReported`), and saved again it
+ * would be dated now. Not when the store holds another book by now (an adoption landed), a
+ * load holds it, it no longer shows playing, or the engine's last report is its own again.
+ * The same book under a new `NowPlaying` (a chapters refresh) still shows paused.
+ */
+function otherBookNotAdopted() {
+  const shown = otherBookShown;
+  cancelOtherBookDeadline();
+  const { nowPlaying, snapshot, loadingBook } = usePlayer.getState();
+  if (!shown || !nowPlaying || !sameBook(nowPlaying, shown)) return;
+  if (loadingBook || snapshot.state !== 'playing') return;
+  if (!engineHoldsAnother()) return;
+  // An adoption still under way (a slow server's chapters) lands or gives up first.
+  if (adopting.length > 0) {
+    otherBookShown = nowPlaying;
+    otherBookAdoption.start();
+    return;
+  }
+  showOwnBookPaused();
+}
+
+/** The store's book shows paused where it was last heard while the engine plays another
+ * book (`otherBookNotAdopted`, `pauseOwnBook`, and the store's `pause`, which then stops that
+ * book itself): its intent to play is over, the engine is not asked here (its pause would be
+ * that book's) and nothing is saved (its place was saved once as it stopped,
+ * `otherBookReported`; saved again it would be dated now). */
+function showOwnBookPaused() {
+  cancelOtherBookDeadline();
+  if (otherReport?.key === unnamedQueue && namedQueue === null) {
+    endHistory();
+    closeListeningSpan();
+  }
+  clearPlaybackIntent();
+  stopSaveLoop();
+  // Paused from now, so a play after a long pause checks its place first (`pickUpBeforePlay`).
+  pausedAt ??= Date.now();
+  const { snapshot } = usePlayer.getState();
+  usePlayer.setState({ snapshot: { ...snapshot, state: 'paused' } });
+}
+
+/** Whether the engine's reports are another book's, so a pause of the engine shows nothing of
+ * the store's book: its last report named that book (`engineHoldsAnother`), or an adoption of
+ * another book is under way (`unnamedReportOfAdopted`) and its report names none (an older binary). */
+const pausesAnother = (): boolean => engineHoldsAnother() || unnamedReportOfAdopted();
+
+/** The app's own Pause press (`toggle`). It always reaches the engine: whatever the engine
+ * plays stops, the other book too (the car's, not adopted), as a pause pressed in the app
+ * while the sound plays on is no pause. While the engine's reports are another book's
+ * (`pausesAnother`), the store's book shows paused itself (`showOwnBookPaused`), where it was
+ * last heard and nothing saved: the engine's pause is that book's report, which the store
+ * holds. Not while a load of the store's holds the engine (`loadingBook`, `startsInFlight`):
+ * the book named then is the one that load replaces (`otherBookReported`), and the store's
+ * book takes the engine's pause when its load lands. */
+async function pauseOwnBook(svc: PlaybackService) {
+  if (pausesAnother() && !ownLoadHoldsEngine()) showOwnBookPaused();
+  await svc.pause();
+}
+
+/**
+ * The sleep timer's shake in its grace, when the timer stopped the book the engine holds that
+ * is not the store's (`engineOtherBookPlays` as it fired): that book plays again, as the
+ * car's play would, and nothing of the store's book changes (a play press of the store's
+ * reloads the store's book over it, `toggle`). False, asking nothing, once the engine no
+ * longer holds such a book, or it plays already. A book whose reports name none is held to be
+ * there while they are held as its own (`unnamedReportOfAdopted`).
+ */
+export async function resumeOtherBook(): Promise<boolean> {
+  if (!service || engineOtherBookPlays()) return false;
+  // A book whose reports name none, held as another book's, is still that book while the
+  // hold stands (`unnamedReportOfAdopted`), a load of the store's aside (`engineOtherBook`).
+  const unnamed =
+    (unnamedReportOfAdopted() || reportedOtherBook(service) === unnamedQueue) &&
+    !ownLoadHoldsEngine();
+  if (engineOtherBook() === null && !unnamed) return false;
+  await service.play();
+  return true;
+}
+
+/** Be told when the engine reports another book than the store's (`otherBookReported`; one
+ * listener: the car sync, which reads the engine's book and adopts it, names it for a
+ * resumption once it plays, and, told that book `ended`, names it no more). Returns the
+ * unsubscribe. */
+export function onOtherBookReported(listener: (news: OtherBookNews) => void): () => void {
+  otherBookListener = listener;
+  return () => {
+    if (otherBookListener === listener) otherBookListener = null;
+  };
+}
 /** How long the engine's reports sent before the watchdog's pause can take to arrive. */
 const STALL_PAUSE_FENCE_MS = 1_000;
+/** The same for a Cast receiver's statuses before a tab's give-way pause (`giveWayTo`): they
+ * cross the network, and the fence ends at the receiver's `paused` anyway. */
+const CAST_GIVE_WAY_FENCE_MS = 3_000;
 /** The whole-book position the current book resumed from, kept as a running high-water
  * mark. `persist` refuses to save a position far below this unless the user deliberately
  * seeked back (which lowers it) - so a slipped-through restart-at-0 can never overwrite
- * real saved progress. Reset per book in `playBook`. */
-let resumeFloor = 0;
+ * real saved progress. The file disambiguates that mark where offsets tie. Reset per book in `playBook`. */
+let resumeFloor = { position: 0, trackIndex: 0 };
 /** The book (`contentKey`) whose session began at a place not checked against its server
  * (`ResumeLookup.unchecked`): on the legacy PUT path its saves carry the replay guard
  * (`ProgressSave.guard`, fe#198) until one of them is PUT. Set per session in `playBook`,
@@ -201,6 +618,13 @@ let placeGuard: { key: string; id: string } | null = null;
 /** A guarded session for the book `key`, with an id its saves carry (`guard_session`), so a
  * queued one PUT later lifts it (`guardSettled`, fe#198). */
 const guardFor = (key: string) => ({ key, id: newEventId() });
+/** The last place `persist` captured in this tab, of the book `key` (`contentKey`),
+ * with the stamp it went with, or the place a resume loaded with its record's stamp
+ * (`playBook`): a paused book's stop saves that place again under that stamp
+ * (`stampOfPausedPlace`). Held here, not read from the mirror: a sign-out's list refetch can
+ * write another device's newer row there before the stop's save reads it. */
+let lastCapture: { key: string; position: number; updated_at: string; resumed?: true } | null =
+  null;
 /** Set when `playBook` bailed at the resume-lookup stage (a streaming book whose resume
  * position couldn't be confirmed). `retry()` then re-runs the lookup instead of reloading
  * at a stale 0. */
@@ -223,7 +647,14 @@ let outputVolume = 1;
  * device's newer one (the server is last-write-wins). A hold always ends: released by
  * its owner, or by itself after `SAVE_HOLD_MAX_MS` (a slow check never loses listening).
  */
-let saveHold: { timer: ReturnType<typeof setTimeout>; expiresAt: number } | null = null;
+let saveHold: {
+  timer: ReturnType<typeof setTimeout>;
+  expiresAt: number;
+  /** A cut asked while held (`cutListeningSpanNow`), made once the hold ends with no move. */
+  cutOwed?: boolean;
+} | null = null;
+
+const savesHeld = (): boolean => saveHold !== null && Date.now() < saveHold.expiresAt;
 const SAVE_HOLD_MAX_MS = 5_000;
 /**
  * The download hot-swap moving the playing file to another track index (a download that
@@ -244,6 +675,7 @@ let swapHold: {
   trackIndex: number;
   queue: BookQueue;
   live: boolean;
+  waiting: Set<(ready: boolean) => void>;
 } | null = null;
 /**
  * The book (its `contentKey`) `adoptLoaded` had to reload in its own file order (fe#134): its
@@ -258,6 +690,43 @@ let swapHold: {
 let quietAdopted: string | null = null;
 const heldBySwap = (np: NowPlaying, trackIndex: number) =>
   swapHold !== null && swapHold.nowPlaying === np && trackIndex !== swapHold.trackIndex;
+/** The engine and store agree on file indexes again (on a refusal both still stream). */
+function releaseSwapHold(np: NowPlaying) {
+  const hold = swapHold;
+  if (hold?.nowPlaying !== np) return;
+  swapHold = null;
+  for (const resume of hold.waiting) resume(true);
+}
+
+function cancelTabSwapMoves() {
+  if (swapHold) for (const resume of swapHold.waiting) resume(false);
+}
+
+/** Wait for the queue this book's next seek will use. The web waits up to 8 s for a
+ * download to buffer. A service that never completes its swap must still release callers. */
+function waitForTabSwap(hold: NonNullable<typeof swapHold>): Promise<boolean> {
+  const attempt = playAttempts;
+  const waitingToPlay = startingPlayback && playIntent === 'page';
+  const stillStarting = () =>
+    waitingToPlay && attempt === playAttempts && startingPlayback && wantsPlayback;
+  // A press waiting here has not asked the engine to play yet.
+  if (waitingToPlay) cancelStallWatchdog();
+  return new Promise<boolean>((resolve) => {
+    const resume = (ready: boolean) => {
+      clearTimeout(timer);
+      hold.waiting.delete(resume);
+      // Armed again while a start still shows connecting, also one a later play took over
+      // (an OS-controls play arms no watchdog of its own): never a spinner left unwatched.
+      if (waitingToPlay && startingPlayback && wantsPlayback) armStallWatchdog();
+      resolve(ready);
+    };
+    const timer = setTimeout(() => {
+      resume(false);
+      if (stillStarting()) fireStallWatchdog();
+    }, 10_000);
+    hold.waiting.add(resume);
+  });
+}
 /**
  * A snapshot's place in one queue read onto another queue of the same book, by its file
  * (track ids are path-keyed): the same file's index there, or `lost` for a file that queue
@@ -310,9 +779,10 @@ let pickUpDue: string | null = null;
  * held the store (`loadingBook`) or a start was on its way (`startsInFlight`: a start of the
  * book already loaded holds nothing): the snapshot is the previous place until that load
  * lands, and a swap's own load made meanwhile would land after the start's, at that place.
- * Also one that landed before a start made the book the store's (nothing saw it land).
- * It runs once both are over (`runDueSwap`), and is dropped by a start or a reload that
- * placed nothing (a failed load releases the hold too). */
+ * Also one that landed before a start made the book the store's (nothing saw it land), and
+ * one that landed while the engine held another book (`engineHoldsOtherBook`), run once the
+ * engine reports the store's book again. It runs once both are over (`runDueSwap`), and is
+ * dropped by a start or a reload that placed nothing (a failed load releases the hold too). */
 let swapDue: string | null = null;
 
 /** The pick-up wait out now (`pickUpBeforePlay`): a press made while it is out waits for it
@@ -383,11 +853,26 @@ function pickUp() {
 /** Counts the listener's own moves in the loaded book (seeks, track jumps, a book
  * started): a reconcile that sees it change while its check was out stands back. */
 let localMoves = 0;
+/** Counts the listener's speed changes (`setRate`): kept apart from `localMoves`, which the
+ * place reconcile reads, and read by `persist` while another book is on its way to being
+ * adopted. */
+let localSpeedSets = 0;
+/** The listener's moves and speed changes so far, kept by a hold of the store's book's saves
+ * (`outsidePlay`, `unnamedOther`), which ends once either count moves on. */
+type ListenerMark = { moves: number; speedSets: number };
+/** Whether the listener neither moved the book nor set its speed since `mark` was taken. */
+const listenerUntouchedSince = (mark: ListenerMark | null): boolean =>
+  mark !== null && mark.moves === localMoves && mark.speedSets === localSpeedSets;
 
 /** `playBook`s running now. An adoption that read while one ran stands back: the start
  * switches the book only after its own awaits, so an adoption landing between would take
  * the connection, the retry request and the save loop out from under it. */
 let startsInFlight = 0;
+/** Whether a load or a start of the store's holds the engine (`loadingBook`, `startsInFlight`):
+ * a report naming another book then is the book that load replaces, not one the car plays. */
+function ownLoadHoldsEngine(): boolean {
+  return usePlayer.getState().loadingBook !== null || startsInFlight > 0;
+}
 
 /** A book's start (`playBook`), as `retry()` runs it again. */
 type PlayRequest = {
@@ -411,8 +896,9 @@ function lastPlayRequestFor(ref: ContentRef): PlayRequest | null {
 const MIN_HISTORY_MS = 20_000; // ignore listening spans shorter than this
 const STALL_GRACE_MS = 3_000; // a 'loading' that outlasts this is treated as a dead stream
 /** How long a downloaded book waits for its server's place before it starts from this
- * device's records (`loadInitialProgress`): with the wait for its item and chapters
- * (`FRESH_SOURCE_WAIT_MS`, 3 s) well inside a car's 10 s wait for a start. */
+ * device's records (`loadInitialProgress`), well inside a car's 10 s wait for a start. A start
+ * from the saved place reads it beside its item and chapters (`readPlaceEarly`), so this wait
+ * and theirs (`FRESH_SOURCE_WAIT_MS`, 3 s) run together. */
 export const DOWNLOADED_PLACE_WAIT_MS = 3_000;
 
 // The periodic save's two paces (`saveIntervalMs`, perf P4). The server derives listening
@@ -428,26 +914,36 @@ const SAVE_INTERVAL_MS = 15_000;
 /** The pace of what the save sends while nobody is looking or nothing is streaming: each
  * save is a request that wakes the radio by itself. */
 const QUIET_SAVE_INTERVAL_MS = 60_000;
-/** Treat within 5 s of the end as finished (defined beside the timeline maths). */
-export { FINISHED_TOLERANCE };
 const SLIP_TOLERANCE = 60; // a save more than this far below the resume floor is suspect
 
 /** Lower the resume floor after a deliberate user seek/jump, so a legitimate backward
  * move (or a restart) is allowed to save instead of being blocked by the guard. */
-function lowerFloorTo(bookPosition: number) {
-  if (Number.isFinite(bookPosition)) resumeFloor = Math.min(resumeFloor, Math.max(0, bookPosition));
+function lowerFloorTo(bookPosition: number, trackIndex: number) {
+  if (Number.isFinite(bookPosition) && bookPosition <= resumeFloor.position) {
+    resumeFloor = { position: Math.max(0, bookPosition), trackIndex };
+  }
 }
 
 /** A move of the listener's own in the loaded book (a seek, a track jump, a book
- * started): counted for the place reconcile (`localMoves`), and, given where it lands,
- * the resume floor lowered to it (`lowerFloorTo`). The place is theirs from here, whatever
- * another tab played meanwhile (`otherTabPlayed`). */
-function userMoved(bookPosition?: number) {
+ * started): the place chosen (`choosePlaceHere`), any move to another tab's place given up on
+ * called off (`lateTabSeek`), and, given where it lands, the resume floor lowered to it
+ * (`lowerFloorTo`). */
+function userMoved(bookPosition?: number, trackIndex = 0) {
+  clearLateTabSeek();
+  choosePlaceHere();
+  if (bookPosition !== undefined) lowerFloorTo(bookPosition, trackIndex);
+}
+
+/** The listener chose the loaded book's place in this tab: counted for the place reconcile
+ * (`localMoves`), and theirs from here, whatever another tab played meanwhile
+ * (`otherTabPlayed`). */
+function choosePlaceHere() {
+  endSeekPlayOn(true);
   localMoves++;
+  cancelTabSwapMoves();
   quietAdopted = null;
   otherTabPlayed = null;
   placeChosen = true;
-  if (bookPosition !== undefined) lowerFloorTo(bookPosition);
 }
 
 /** Engine tunables derived from the settings store. */
@@ -543,20 +1039,26 @@ type PlayerState = {
     book: Book,
     chapterData?: ChaptersResponse,
     startBookPosition?: number,
-    startTrack?: number,
+    startTrack?: number | FilePlace,
     startSpeed?: number,
     wanted?: () => boolean,
     superseded?: () => boolean,
+    askedAt?: number,
   ) => Promise<void>;
-  toggle: () => Promise<void>;
+  /** The app's Play/Pause press. Its pause stops whatever the engine plays, another book not
+   * adopted included (`pauseOwnBook`). */
+  toggle: (askedAt?: number) => Promise<void>;
+  /** Stop the sound (the sleep timer): the engine pauses whatever book it plays, the car's not
+   * adopted included (also while the store's book shows paused, `engineOtherBookPlays`), and
+   * the store's book, shown playing or loading, shows paused. */
   pause: () => Promise<void>;
   /** Re-load the current track at the current position and resume - recovery after
    * the engine reports an `error` (e.g. the stream became unreachable). */
-  retry: () => Promise<void>;
-  /** Seek to a whole-book place. `track`: the file it is in, when the caller knows it (a
-   * chapter's), else the playing one: among files that share a start (lengths unknown,
-   * `locate`) it is that file, not the first. */
-  seekBook: (bookPosition: number, track?: number) => Promise<void>;
+  retry: (askedAt?: number) => Promise<void>;
+  /** Seek to a whole-book place. `file`: the file it is in and the seconds into it, when the
+   * caller knows them (a chapter's), else the playing file: among files that share a start
+   * (lengths unknown, `locate`) it is that file, not the first. */
+  seekBook: (bookPosition: number, file?: FilePlace) => Promise<void>;
   /** Seek within the current track (used when the whole-book timeline is unknown). */
   seekInTrack: (positionInTrack: number) => Promise<void>;
   /** Jump to a track by index (multi-file books without a reliable timeline). */
@@ -597,11 +1099,16 @@ type PlayerState = {
  * position/slip guards (they exist to protect an in-progress place, not a deliberate
  * completion) and records the whole-book duration so the book reads as 100% done.
  * `local`: only this device's own record of the place, with no request (`placeLoop`).
+ * `leaving`: the last save before the book unloads (a stop, a Mark as finished, a switch to
+ * another book) or the app is suspended (a Cast checkpoint): a seek still landing saves its
+ * target.
  * Resolves the whole-book place saved (this device's record of it, and its server's save
  * when one goes), else undefined: none saved, or the server held it back or refused it. */
 async function persist(opts?: {
   forceFinished?: boolean;
+  unfinished?: boolean;
   local?: boolean;
+  leaving?: boolean;
 }): Promise<number | undefined> {
   const { nowPlaying, snapshot, rate, loadingBook } = usePlayer.getState();
   if (!nowPlaying) return;
@@ -614,30 +1121,40 @@ async function persist(opts?: {
   if (heldBySwap(nowPlaying, snapshot.trackIndex) && !opts?.forceFinished) return;
   // Nor an adoption's reloaded place, until it plays (`quietAdopted`).
   if (quietAdopted === contentKeyOf(nowPlaying) && !opts?.forceFinished) return;
+  // Nor while the engine holds another book on its way to being adopted
+  // (`engineIsAnothers`): nothing of this book was heard since it stopped. Unless the
+  // listener moved it or set its speed since that play was asked (`listenerMove` shows the
+  // place, `setRate` keeps the speed for this book): that is theirs, and an adoption that
+  // lands would otherwise drop it unsaved.
+  if (engineIsAnothers() && listenerUntouchedSince(outsidePlay) && !opts?.forceFinished) {
+    return;
+  }
+  // Nor while the engine holds another book whose reports name none, its adoption given up
+  // (`unnamedOther`): nothing of this book was heard since, unless the listener moved it or
+  // set its speed.
+  if (unnamedOtherHolds() && !opts?.forceFinished) return;
   // Nor a place another tab has played past (`otherTabPlayed`), nor one on its way to that
   // tab's (`catchingUp`): dated now, it would be the newest in the mirror the tabs share.
-  if (behindOtherTab(nowPlaying) && !opts?.forceFinished) return;
-  // A downloaded book started while its connection wasn't there (a session that could not
-  // be read yet: a CarPlay launch with the phone locked) keeps this device's record of its
-  // place meanwhile, and sends from when it is back (below).
-  // A switch takes the next book's client before that book is `nowPlaying` (`switchBook`;
-  // its resume lookup and load are awaits away): a save meanwhile (a lock-screen pause, the
-  // sleep timer) is still the previous book's, and goes to its own server.
-  const api =
-    apiRefFor !== null && apiRefFor !== nowPlaying.connectionId
-      ? resolveClient(nowPlaying.connectionId)
-      : (apiRef ??= resolveClient(nowPlaying.connectionId));
+  if ((behindOtherTab(nowPlaying) || movingToTabPlace(nowPlaying)) && !opts?.forceFinished) return;
   const forceFinished = opts?.forceFinished ?? false;
   // Held while a reconcile check is out (a finish is the listener's own and still saves).
   // Past its deadline the hold is over even when its timer has not fired (Android pauses
   // JS timers in the background): end it here, and this save is the flush it owed.
-  if (saveHold && Date.now() >= saveHold.expiresAt) {
+  if (saveHold && !savesHeld()) {
     clearTimeout(saveHold.timer);
     saveHold = null;
   }
   if (saveHold && !forceFinished) return;
-  const total = nowPlaying.queue.total;
-  let position = toBookPosition(nowPlaying.queue.offsets, snapshot.trackIndex, snapshot.position);
+  const { partial } = nowPlaying.queue;
+  const duration = bookLengthOf(nowPlaying.queue);
+  const seeking = seekOf(nowPlaying);
+  // A seek the engine could still refuse is no periodic save. A stop or a Mark as finished
+  // saves the listener's chosen place before unloading (where the span closed, and the one
+  // an Undo goes back to), and does not raise the floor there.
+  if (seeking?.landedAt === null && !forceFinished && !opts?.leaving) return;
+  const end =
+    pendingSeekEnd(nowPlaying) ?? endAt(nowPlaying, snapshot.trackIndex, snapshot.position);
+  let position = end?.pos ?? Number.NaN;
   // An engine reporting NaN (a stream with no length yet) has no place to save; a finish
   // still saves (at the book's end).
   if (!Number.isFinite(position)) {
@@ -645,18 +1162,19 @@ async function persist(opts?: {
     position = 0;
   }
   if (forceFinished) {
-    if (total > 0) position = Math.max(position, total); // a completed book reads as 100%
+    if (duration > 0) position = duration; // a completed book reads as 100%
   } else {
-    if (position <= 0) return;
+    if (position <= 0 && !(opts?.leaving && seeking)) return;
     // Guard against a slipped-through restart corrupting real progress: a position far
     // below the resume floor (without a deliberate backward seek, which lowers the floor)
     // is treated as a spurious reset and not saved. The server is last-write-wins, so a
     // small-position save with a newer timestamp would otherwise permanently overwrite the
     // user's place.
-    if (position < resumeFloor - SLIP_TOLERANCE) return;
-    if (position > resumeFloor) resumeFloor = position; // advance the high-water mark
+    if (position < resumeFloor.position - SLIP_TOLERANCE) return;
+    // Advanced on an engine place only, never a seek's target.
+    if (!seeking && position >= resumeFloor.position)
+      resumeFloor = { position, trackIndex: snapshot.trackIndex };
   }
-  const end = endAt(nowPlaying, snapshot.trackIndex, snapshot.position);
   const key = contentKeyOf(nowPlaying);
   // A queued save of this session PUT since (a replay): the guard is over.
   if (placeGuard && guardSettled(placeGuard.id)) placeGuard = null;
@@ -668,13 +1186,8 @@ async function persist(opts?: {
     libraryId: nowPlaying.libraryId,
     path: nowPlaying.path,
     position,
-    // A partial queue's is the book's length on its server when known (`partialQueues`), so a
-    // percent read from the save is of the book, not of the downloaded part.
-    duration: partialQueues.get(nowPlaying.queue) || total,
-    // The end of a download that lacks the rest of its book is not the book's (D3, fe#185).
-    finished:
-      forceFinished ||
-      (total > 0 && position >= total - FINISHED_TOLERANCE && !endsPartial(nowPlaying)),
+    duration,
+    finished: forceFinished || (!opts?.unfinished && queueEndsBook(nowPlaying.queue, position)),
     playback_speed: rate,
     device_id: deviceId || cachedDeviceId(),
     updated_at: new Date().toISOString(),
@@ -683,16 +1196,44 @@ async function persist(opts?: {
     ...(forceFinished || !end?.file ? {} : { file: end.file, file_pos: end.filePos }),
     // Its queue ends before the book (D3): a span recovered past this save never reads its
     // end as the book's (`mirrorSpanEnd`).
-    ...(!forceFinished && endsPartial(nowPlaying) ? { partial: true as const } : {}),
+    ...(!forceFinished && partial ? { partial: true as const } : {}),
     ...(guarded ? { guard: true, guard_session: guard.id } : {}),
   };
-  // Sync v2 (`listening_sync`): the place reaches the server as listening events (the
-  // spans below); the capture only keeps this device's mirror.
-  if (usesListeningSync(nowPlaying.connectionId)) {
-    await writeMirror(save);
-    if (span && sameBook(span, nowPlaying) && !forceFinished && end) span.to = end;
+  const sync = usesListeningSync(nowPlaying.connectionId);
+  // The last legacy save of a paused book before it unloads (a stop, a sign-out's) is no new place:
+  // nothing was heard since the capture that took it. It keeps that capture's stamp, held or
+  // queued or PUT: dated now, it would win (last write by `updated_at`) over another device's
+  // move made since, which a guard read lets through when that move went back. A playing
+  // book's stop keeps its fresh stamp, a rebuffering one's too (`isTransportLiveState`): the
+  // listener was there until now. So does the first capture after a resume when the book has
+  // not played (`resumed`: the engine's first pause or a refused autoplay), whose place is the
+  // resumed record's; any later one, a Stay or a speed set while paused, is dated now.
+  if (
+    !sync &&
+    (opts?.leaving || lastCapture?.resumed) &&
+    !forceFinished &&
+    !isTransportLiveState(snapshot.state)
+  ) {
+    save.updated_at = stampOfPausedPlace(key, position) ?? save.updated_at;
+  }
+  lastCapture = { key, position, updated_at: save.updated_at };
+  // Sync v2 sends the place in listening events. The capture keeps the device mirror.
+  if (sync) {
+    const heard = span;
+    if (opts?.unfinished) await writeMirror(save, { advanceOnly: true });
+    else await writeMirror(save);
+    if (heard && heard === span && sameBook(heard, nowPlaying) && !forceFinished && end)
+      heard.to = end;
     return position;
   }
+  // The book named's own server (during a switch, `nowPlaying` is still the previous book
+  // until the next one loads: a save meanwhile goes to the previous book's server). Read
+  // again when the save is sent (`liveClient`): a re-pair since this capture changed the
+  // token, and the old one is refused (401) and would lose the save.
+  // A downloaded book started while its connection wasn't there (a session that could not
+  // be read yet: a CarPlay launch with the phone locked) keeps this device's record of its
+  // place meanwhile, and sends from when it is back.
+  const api = liveClient(nowPlaying.connectionId);
   // The legacy PUT path's own record alone (`placeLoop`): the mirror, and no request. A
   // server known to be away is sent nothing either way (`saveProgress` writes the mirror
   // and queues the save), so that capture goes whole and the queue holds the same place.
@@ -709,6 +1250,37 @@ async function persist(opts?: {
   return outcome === 'saved' || outcome === 'queued' ? position : undefined;
 }
 
+/** How far (s) a place may be from the last capture's and still be its place: `samePlace`'s
+ * second in progress-sync (not imported: the tests mock that module whole). */
+const CAPTURED_PLACE_S = 1;
+
+/** The stamp of the legacy capture that took the book `key`'s place `position`, when it was
+ * the last one (`lastCapture`). */
+function stampOfPausedPlace(key: string, position: number): string | undefined {
+  const last = lastCapture;
+  return last?.key === key && Math.abs(last.position - position) <= CAPTURED_PLACE_S
+    ? last.updated_at
+    : undefined;
+}
+
+/** The stopping book `key`'s place, saved once for the stops of it that overlap: a second
+ * stop while the first still saves waits for that save rather than sending its own (a tab
+ * told a connection is going stops, and is told it is gone while that stop still saves).
+ * Only the save is shared: each stop then goes on to its own teardown (the lists read
+ * again, the engine reset), which is safe twice. Not across a start (`switchBook`): the same
+ * book started again while the first stop still saves is heard further on, and its stop
+ * saves that place. */
+function saveForStop(key: string | null): Promise<unknown> {
+  if (pendingStopSave?.key === key) return pendingStopSave.saved;
+  const entry = { key, saved: persist({ leaving: true }) };
+  pendingStopSave = entry;
+  const done = () => {
+    if (pendingStopSave === entry) pendingStopSave = null;
+  };
+  entry.saved.then(done, done);
+  return entry.saved;
+}
+
 /** Save the loaded book's place now: the listener answered Stay to a place its server held
  * a save back for. That is their choice of this device's place, so the session's guard is
  * lifted, not asked again: the other device may have saved since the offer was made (it is
@@ -717,6 +1289,14 @@ async function persist(opts?: {
 export function saveLoadedPlace(): void {
   placeGuard = null;
   void persist();
+}
+
+/** The loaded book `bookKey`'s place was checked against its server after all: a late answer
+ * for a start that could not wait for it (`onLatePlace`) that holds nothing further on, or
+ * that the book moved to. Its saves go unguarded from here, as a checked resume's do, with
+ * no read of the server's row before the first of them. */
+export function placeChecked(bookKey: string): void {
+  if (placeGuard?.key === bookKey) placeGuard = null;
 }
 
 /** Nudge the Home/Browse "continue listening" + "finished" lists to re-read from
@@ -957,27 +1537,10 @@ let finishSent: string | null = null;
 
 type ContentRef = { connectionId: string; libraryId: number; path: string };
 const sameBook = (a: ContentRef, b: ContentRef) => contentKeyOf(a) === contentKeyOf(b);
-
-/** The audio file (its rel path) of the track at `index`, from its id (`trackIdOf`). */
-function fileOf(np: NowPlaying, index: number): string | undefined {
-  const id = np.queue.tracks[index]?.id;
-  const prefix = `${np.libraryId}:`;
-  return id?.startsWith(prefix) ? id.slice(prefix.length) : undefined;
-}
-
-/** A saved place by its file (`file`: its rel path, `pos` seconds into it) in the order
- * `queue` plays now, never past the file's end; null when the queue has no such file. */
-function filePlaceIn(
-  queue: Pick<BookQueue, 'tracks' | 'offsets' | 'total'>,
-  libraryId: number,
-  file: string,
-  pos: number,
-): { index: number; positionInTrack: number } | null {
-  const index = trackIndexById(queue, trackIdOf(libraryId, file));
-  if (index < 0) return null;
-  const length = (queue.offsets[index + 1] ?? queue.total) - queue.offsets[index];
-  return { index, positionInTrack: length > 0 ? Math.min(pos, length) : pos };
-}
+/** `contentKey` of a book the engine names, its connection id resolved (an old id the Android
+ * service or a car snapshot still holds, `resolveConnectionId`). */
+const resolvedKeyOf = (b: ContentRef) =>
+  contentKey(resolveConnectionId(b.connectionId), b.libraryId, b.path);
 
 /** A place in the loaded book as a span end, or null when it is not one: an engine that
  * reports NaN (a stream with no length yet) never puts one in a span or an event. */
@@ -997,8 +1560,8 @@ function engineEnd(): SpanEnd | null {
   const { nowPlaying: np, snapshot, loadingBook } = usePlayer.getState();
   if (!np || loadingBook || heldBySwap(np, snapshot.trackIndex)) return null;
   if (quietAdopted === contentKeyOf(np)) return null;
-  const end = endAt(np, snapshot.trackIndex, snapshot.position);
-  if (!end || end.pos < resumeFloor - SLIP_TOLERANCE) return null;
+  const end = pendingSeekEnd(np) ?? endAt(np, snapshot.trackIndex, snapshot.position);
+  if (!end || end.pos < resumeFloor.position - SLIP_TOLERANCE) return null;
   return end;
 }
 
@@ -1040,8 +1603,9 @@ function spanAt(
 function openListeningSpan(at?: SpanEnd) {
   const np = usePlayer.getState().nowPlaying;
   if (!np || !usesListeningSync(np.connectionId)) return;
-  // Not from a place on its way to another tab's (`catchUpPlaying` opens it there).
-  if (catchingUp) return;
+  // Not from a place on its way to another tab's (`catchUpPlaying` opens it there), nor while
+  // the engine plays another book (`otherBookReported`).
+  if (catchingUp || movingToTabPlace(np) || engineHoldsAnother()) return;
   if (span) {
     if (sameBook(span, np)) return;
     closeListeningSpan();
@@ -1150,6 +1714,9 @@ function cutListeningSpan(start: ListeningStart = 'continue') {
  * read while the book played; the history the PUT path began goes by `POST /history` up to
  * here). */
 function tickListeningSpan() {
+  // Cutting now would replace the last trusted keep with a span at the held place.
+  if (savesHeld()) return;
+  if (seekOf(usePlayer.getState().nowPlaying)?.landedAt === null) return;
   if (!span) {
     openMissingSpan();
     return;
@@ -1168,7 +1735,7 @@ function tickListeningSpan() {
  * that gave way has ended its span where the other tab's begins, and one opened in that
  * moment would cover the other tab's listening. */
 function openMissingSpan() {
-  if (!wantsPlayback) return;
+  if (!wantsPlayback || engineHoldsAnother()) return;
   const np = usePlayer.getState().nowPlaying;
   if (!np || !usesListeningSync(np.connectionId)) return;
   if (!isPlayingState(usePlayer.getState().snapshot.state)) return;
@@ -1184,6 +1751,9 @@ function openMissingSpan() {
  * too: what plays before a span opens is in no listening event, and the save loop's tick
  * may be a minute away (`saveIntervalMs`). */
 function keepOpenSpan() {
+  // Recovery dates the place by the keep. While a reconcile holds saves, keep the
+  // last trusted place and time for a launch that resumes before that check answers.
+  if (savesHeld()) return;
   const kept = span;
   if (!kept) {
     openMissingSpan();
@@ -1212,8 +1782,103 @@ function keepOpenSpan() {
   });
 }
 
-/** Where the last move sent the loaded book (`moveListeningSpan`), null until one does. */
-let movedTo: SpanEnd | null = null;
+/** A listener's seek or a Retry reload can report its old place (or a transient zero)
+ * before the target reaches the snapshot. Its target is this book's place meanwhile. */
+let pendingSeek: EngineAsk | null = null;
+/** An older seek can still publish its target while a newer one settles. */
+const seekCalls = new Set<EngineAsk>();
+let seekReported = false;
+
+/** `np`'s seek still on its way, if any. */
+const seekOf = (np: NowPlaying | null): EngineAsk | null =>
+  pendingSeek?.np === np ? pendingSeek : null;
+
+/** No seek is on its way any more (the engine went elsewhere, or another book is loaded). */
+function dropSeeks() {
+  pendingSeek = null;
+  seekReported = false;
+  seekCalls.clear();
+}
+
+function settleSeek() {
+  if (seekReported && seekCalls.size === 0) pendingSeek = null;
+}
+
+/** The newest seek whose engine call resolved (`EngineAsk.seq`): an older call still out
+ * was superseded by it, and is never this book's place again (`engineTakes`). */
+let seekLandedSeq = 0;
+/** A seek given up on as never taken (`observeSeek`): its call may still land. */
+let givenUpSeek: EngineAsk | null = null;
+
+/** `givenUpSeek`'s call landed after all, with no ask since and its book still loaded: the
+ * engine goes to the listener's target, so the book does. Its span moves there from where the
+ * engine played on, its floor is lowered to it (else every save of a target far behind the
+ * place played on to is refused, `SLIP_TOLERANCE`), and it is the pending seek again until
+ * a report shows it. */
+function landGivenUpSeek(ask: EngineAsk) {
+  if (givenUpSeek !== ask) return;
+  givenUpSeek = null;
+  const np = usePlayer.getState().nowPlaying;
+  if (ask.seq !== askSeq || np !== ask.np || pendingSeek) return;
+  moveListeningSpan(endAt(np, ask.trackIndex, ask.position), { from: span?.to ?? null });
+  userMoved(toBookPosition(np.queue.offsets, ask.trackIndex, ask.position), ask.trackIndex);
+  pendingSeek = ask;
+  seekReported = false;
+}
+
+/** Observe the current target before this report can close its span or save its place. */
+function observeSeek(np: NowPlaying | null, snapshot: PlaybackSnapshot, prev: PlaybackSnapshot) {
+  if (!pendingSeek || pendingSeek.np !== np) return;
+  const ahead = snapshot.position - pendingSeek.position;
+  const now = Date.now();
+  const played = (Math.max(0, now - pendingSeek.at) / 1000) * snapshot.rate;
+  // A playing engine may first report a tick beyond the target. A stationary old
+  // place, or a Retry's transient zero, confirms nothing while the call is out.
+  const advanced =
+    (isPlayingState(snapshot.state) || isPlayingState(prev.state)) &&
+    ahead > 0 &&
+    ahead <= played + SAME_PLACE_S;
+  const there =
+    pendingSeek.trackIndex === snapshot.trackIndex && (Math.abs(ahead) < 0.01 || advanced);
+  const changed = prev.trackIndex !== snapshot.trackIndex || prev.position !== snapshot.position;
+  // A call can hang even though the engine took it. Once the engine's own fault
+  // check saw it play on, the new place is authoritative. With overlapping calls a
+  // single report may be an older landing: require progress from a report of the target.
+  const playedOn = (there && ahead >= PLAYED_ON) || snapshot.trackIndex > pendingSeek.trackIndex;
+  const settleOver =
+    changed && isPlayingState(snapshot.state) && now - pendingSeek.at >= ASK_SETTLE_MAX_MS;
+  // A call still out past `ASK_SETTLE_MAX_MS` while the engine plays on away from its target
+  // was never taken (a Cast receiver that never answers): no report from before it is out any
+  // more, so the engine's place is the book's again, or no save or cut would ever run.
+  const neverTaken = !there && pendingSeek.landedAt === null;
+  if (
+    settleOver &&
+    (neverTaken ||
+      ((seekCalls.size === 1 || seekReported) && askedPlace !== pendingSeek && playedOn))
+  ) {
+    const givenUp = neverTaken ? pendingSeek : null;
+    dropSeeks();
+    if (givenUp && np) {
+      // The span opened at the target never played there: it ends there, and the engine's
+      // place goes on from a jump. The call landing after all is the listener's move then
+      // (`landGivenUpSeek`).
+      givenUpSeek = givenUp;
+      moveListeningSpan(endAt(np, snapshot.trackIndex, snapshot.position), {
+        from: span?.to ?? null,
+      });
+    }
+    return;
+  }
+  seekReported = there && (changed || seekReported);
+  settleSeek();
+  // Landed this long ago: the seek is over, and so is any older call still out.
+  if (pendingSeek?.landedAt != null && now - pendingSeek.landedAt >= ASK_SETTLE_MAX_MS) dropSeeks();
+}
+
+function pendingSeekEnd(np: NowPlaying): SpanEnd | null {
+  const seeking = seekOf(np);
+  return seeking ? endAt(np, seeking.trackIndex, seeking.position) : null;
+}
 
 /**
  * A move of the place (a seek, a chapter, a bookmark, Undo, a lock-screen scrub) to
@@ -1226,17 +1891,17 @@ let movedTo: SpanEnd | null = null;
 function moveListeningSpan(target: SpanEnd | null, opts: { from?: SpanEnd | null } = {}) {
   const np = usePlayer.getState().nowPlaying;
   if (!np || !usesListeningSync(np.connectionId)) return;
-  const before = opts.from !== undefined ? opts.from : (engineEnd() ?? span?.to ?? null);
+  const before =
+    opts.from !== undefined ? (pendingSeekEnd(np) ?? opts.from) : (engineEnd() ?? span?.to ?? null);
   // A move to where the place already is (Previous at the book's start) is none: the span
-  // goes on and no event says it. The engine's place alone is not enough: a seek still on
-  // its way reads as where it left, so the last move must have gone there too.
-  if (movesNowhere(before, target) && (!movedTo || movesNowhere(movedTo, target))) return;
+  // goes on and no event says it.
+  if (movesNowhere(before, target)) return;
   const closed = closeListeningSpan(before ? { at: before } : {});
   // A place that is not one (NaN) moves nothing: the span just ends where it was.
   if (!target) return;
-  movedTo = target;
   const reason: ListeningStart = before && target.pos < before.pos - 1 ? 'moved_back' : 'jump';
-  if (closed && isPlayingState(usePlayer.getState().snapshot.state)) {
+  if ((closed || movingToTabPlace(np)) && isPlayingState(usePlayer.getState().snapshot.state)) {
+    clearLateTabSeek();
     nextStart = reason;
     openListeningSpan(target);
     return;
@@ -1269,15 +1934,9 @@ function sendStill(np: NowPlaying, at: SpanEnd, start: ListeningStart, base?: nu
  * `ended`), then send: the outbox's order is the order a sync sends, so a book's last span
  * always goes before its finish (server#359, `appendInTurn`). Both wait their turn from this
  * call, in the outbox's memory, so the web's `pagehide` carries them, and nothing holds the
- * finish here meanwhile. Resolves once the finish waits in the outbox (not sent); `onSent`
- * runs once that send is over.
+ * finish here meanwhile. Resolves once the finish waits in the outbox.
  */
-async function finishAfter(
-  closing: OpenSpan | null,
-  ref: ContentRef,
-  at: string,
-  onSent?: () => void,
-): Promise<void> {
+async function finishAfter(closing: OpenSpan | null, ref: ContentRef, at: string): Promise<void> {
   // Its event could not be stored: the finish still goes.
   if (closing) void closeSpan(closing).catch(() => undefined);
   const finish = finishEvent('finish', ref, at, closing?.baseVersion);
@@ -1287,17 +1946,8 @@ async function finishAfter(
     if (closing && closing.connectionId !== ref.connectionId) {
       void flushOutbox(closing.connectionId);
     }
-    void flushOutbox(ref.connectionId).then(onSent);
+    void flushOutbox(ref.connectionId);
   }
-}
-
-/** What a finish moves, read again once the server has it: the caller (`useMarkFinished`)
- * refreshed them as the finish went into the outbox, before it was sent, so they would
- * otherwise keep the book unfinished. Only while its server is reachable (else nothing was
- * sent, and the read would only fail). */
-function refreshAfterFinish(ref: ContentRef) {
-  if (!isReachable(ref.connectionId)) return;
-  invalidateFinishedProgress(queryClient, ref.connectionId, ref.libraryId, ref.path);
 }
 
 /** The book's last span closed, then its `finish` (the natural end, "Mark finished"):
@@ -1310,6 +1960,7 @@ function sendFinish(np: NowPlaying) {
   }
   finishSent = key;
   const closing = takeSpan();
+  nextStart = 'resume';
   void finishAfter(closing, np, new Date().toISOString()).catch(() => undefined);
 }
 
@@ -1324,7 +1975,7 @@ function sendFinish(np: NowPlaying) {
  * offline it reads finished and Play starts it again; not once its connection was signed out
  * meanwhile (the record would outlive the purge and stand for the next sign-in).
  */
-async function recordFinish(ref: FinishRef): Promise<void> {
+async function recordFinish(ref: FinishRef): Promise<ProgressSave | undefined> {
   const since = connectionGeneration(ref.connectionId);
   const np = usePlayer.getState().nowPlaying;
   const loaded = !!np && sameBook(np, ref);
@@ -1332,8 +1983,14 @@ async function recordFinish(ref: FinishRef): Promise<void> {
   // Dated after the span's end (`takeSpan` stamps it), as `sendFinish` does: the server
   // applies a batch in time order, and a finish dated before its book's last span went first.
   const at = new Date().toISOString();
-  if (loaded) finishSent = contentKeyOf(ref);
-  const queued = finishAfter(closing, ref, at, () => refreshAfterFinish(ref));
+  const queued = finishAfter(closing, ref, at);
+  if (loaded) {
+    // A play started again while the Mark was on its way. Its span after the finish
+    // resumes where the close ended, including a seek's target, before the next tick.
+    nextStart = 'resume';
+    if (closing && !savesHeld() && !behindOtherTab(np)) openMissingSpan();
+    finishSent = contentKeyOf(ref);
+  }
   // Awaited below, after the mirror: one that failed meanwhile is not an unhandled rejection.
   void queued.catch(() => undefined);
   // The book page gives no speed: the book's own stays in the mirror (an offline Listen
@@ -1342,7 +1999,6 @@ async function recordFinish(ref: FinishRef): Promise<void> {
   const speed = ref.playback_speed ?? prior?.playback_speed;
   const id = deviceId || (await getDeviceId());
   if (connectionGeneration(ref.connectionId) === since) {
-    notePlaceBefore(ref, prior);
     await writeFinishedMirror(finishedSave({ ...ref, playback_speed: speed }, id, at)).catch(
       () => undefined,
     );
@@ -1362,10 +2018,12 @@ async function recordFinish(ref: FinishRef): Promise<void> {
       ).catch(() => undefined);
       invalidateFinishedProgress(queryClient, ref.connectionId, ref.libraryId, ref.path);
     }
-    placeBefore.delete(contentKeyOf(ref));
     if (finishSent === contentKeyOf(ref)) finishSent = null;
     throw e;
   }
+  if (!prior || prior.finished || connectionGeneration(ref.connectionId) !== since) return;
+  const { before: _before, ...place } = prior;
+  return place;
 }
 
 /** The start of the book a Mark as finished stopped and unloaded (`leaveFinishedBook`), once
@@ -1390,25 +2048,60 @@ let finishedStart: PlayRequest | null = null;
  * files loading) is called off: it loads nothing, or what it loaded is reset (`playBook`).
  * Nothing for another book.
  */
-function leaveFinishedBook(ref: ContentRef): Promise<number | undefined> {
-  const { nowPlaying: np, rate } = usePlayer.getState();
+function leaveFinishedBook(ref: ContentRef & { held?: number }): Promise<number | undefined> {
+  const { nowPlaying: np, rate, snapshot, loadingBook } = usePlayer.getState();
   leftForFinish = null;
   const starting = startsInFlight > 0 ? lastPlayRequestFor(ref) : null;
   if (starting) finishedStart = starting;
   if (!np || !sameBook(np, ref)) return Promise.resolve(undefined);
   const request = lastPlayRequestFor(np);
+  // The place shown as the book is left, read before anything below changes it: where an
+  // Undo goes back to when the save is skipped (`placeLeftUnsaved`). A move to another tab's
+  // place still out shows the place it moves to. A load still on its way holds the previous
+  // book's snapshot (`loadingBook`): its place is the one the load resumes at (`resumeFloor`),
+  // never that snapshot read through this book's queue.
+  const late = movingToTabPlace(np) ? lateTabSeek : null;
+  const shown = late
+    ? late.place.pos
+    : (pendingSeekEnd(np)?.pos ??
+      (loadingBook
+        ? resumeFloor.position
+        : endAt(np, snapshot.trackIndex, snapshot.position)?.pos));
   clearPlaybackIntent();
   stopSaveLoop();
   closeListeningSpan();
   endHistory();
   // Reads the book synchronously, before it is unloaded below.
-  const saved = persist().catch(() => undefined);
+  const saved = persist({ leaving: true }).catch(() => undefined);
   usePlayer.setState({ nowPlaying: null, snapshot: { ...INITIAL_SNAPSHOT, rate } });
   void service?.reset();
-  return saved.then((position) => {
+  return saved.then(async (position) => {
     leftForFinish = request;
-    return position;
+    return position ?? placeLeftUnsaved(np, shown, ref.held);
   });
+}
+
+/**
+ * Where a Mark as finished left the book `np` when its place was not saved (another tab played
+ * since, a move to that tab's place still out, a held or guarded save): the place the finish
+ * replaces, the one its Undo goes back to. The further of the place shown as the book was left
+ * (`shown`), this device's record of it (the mirror the tabs share, unfinished: the other
+ * tab's latest save, which the server has too) and the place the caller read from the server
+ * (`held`): an unsaved place is never sent over one the server held, nor is the page's
+ * progress, read before that listening, the place when the store knew a further one.
+ * Undefined when none is known.
+ */
+async function placeLeftUnsaved(
+  np: NowPlaying,
+  shown: number | undefined,
+  held: number | undefined,
+): Promise<number | undefined> {
+  const record = await readMirror(np.connectionId, np.libraryId, np.path).catch(() => null);
+  const kept = record && !record.finished ? record.position : undefined;
+  const places = [shown, kept, held].filter(
+    (p): p is number => p !== undefined && Number.isFinite(p),
+  );
+  return places.length > 0 ? Math.max(...places) : undefined;
 }
 
 /** A start called off as its book was marked finished (`finishedStart`), before it loaded
@@ -1455,26 +2148,6 @@ async function reloadLeftBook(ref: ContentRef): Promise<void> {
 }
 
 /**
- * The place each book had before its latest Mark as finished in this tab (`recordFinish`),
- * for its Undo (`unrecordFinish`). The mirror's finished record carries it too
- * (`ProgressSave.before`), but only until another record replaces that one: the server's row
- * for the finish, read back a moment after it was sent, is not this device's Mark and
- * carries none, and an Undo after it went back to the position alone, its file place lost
- * (a downloaded book then opened at the wrong file offline). In memory, so only for the tab
- * that marked it, as long as its Undo toast can be pressed.
- */
-const placeBefore = new Map<string, ProgressSave>();
-
-/** Keep `prior` (the mirror's record a Mark as finished is about to replace) for the Undo,
- * when it is a place; forget the book's earlier one otherwise. */
-function notePlaceBefore(ref: ContentRef, prior: ProgressSave | null): void {
-  const key = contentKeyOf(ref);
-  if (!prior || prior.finished) return void placeBefore.delete(key);
-  const { before: _before, ...place } = prior;
-  placeBefore.set(key, place);
-}
-
-/**
  * A Mark as finished that never reached the server was undone (`undoFinish`: taken back from
  * the outbox unsent; or never queued, `recordFinish`): the mirror goes back to the record
  * the finish replaced (`ProgressSave.before`, `writeFinishedMirror`), the place the server
@@ -1493,13 +2166,17 @@ async function restorePlaceBefore(ref: ContentRef, since: number): Promise<boole
     if (!now.finished || !now.before || now.before.finished) return now;
     restored = true;
     // Its Sync v2 fields stay the mirror's own: an ack since is newer.
-    return { ...now.before, ack_version: now.ack_version, answered: now.answered };
+    return {
+      ...now.before,
+      ack_version: now.ack_version,
+      answered: now.answered,
+      ignored: now.ignored,
+    };
   }).catch(() => undefined);
   if (!restored) return false;
-  placeBefore.delete(contentKeyOf(ref));
   if (finishSent === contentKeyOf(ref)) finishSent = null;
   invalidateFinishedProgress(queryClient, ref.connectionId, ref.libraryId, ref.path);
-  tellUndoneElsewhere(ref);
+  tellFinishChangedElsewhere(ref);
   return true;
 }
 
@@ -1516,9 +2193,6 @@ async function restorePlaceBefore(ref: ContentRef, since: number): Promise<boole
  */
 async function unrecordFinish(ref: UndoRef, since: number): Promise<void> {
   const key = contentKeyOf(ref);
-  // Taken either way: a Mark as not finished later must not go back to it (`atPosition`).
-  const kept = placeBefore.get(key);
-  placeBefore.delete(key);
   if (finishSent === key) finishSent = null;
   if (connectionGeneration(ref.connectionId) !== since) return;
   // Its lock refused (Web Locks): held off in this tab alone, and the record still goes back.
@@ -1537,12 +2211,13 @@ async function unrecordFinish(ref: UndoRef, since: number): Promise<void> {
     // Sync v2 fields stay the mirror's own: an ack since is newer.
     const stamp = Date.parse(now.updated_at);
     const at = Number.isFinite(stamp) ? new Date(stamp + 1).toISOString() : now.updated_at;
-    const sync = { ack_version: now.ack_version, answered: now.answered };
-    // The record's own, else this tab's (`placeBefore`): the server's row for the finish,
-    // read back since, replaced the record that carried it.
-    const prior = ref.atPosition ? undefined : (now.before ?? kept);
-    // By the clock of the stamp it took (`localTimeOf`): `now`'s `server_clock`.
-    if (prior && !prior.finished) {
+    const sync = { ack_version: now.ack_version, answered: now.answered, ignored: now.ignored };
+    // A server refresh can replace the mirror's finish. Its Undo still carries the place.
+    const prior = ref.atPosition ? undefined : (now.before ?? ref.before);
+    // By the clock of the stamp it took (`localTimeOf`): `now`'s `server_clock`. The same
+    // place within a second: the page's seconds are read on the chapters' timeline
+    // (`positionOn`), which can differ from the record's in the last digits.
+    if (prior && !prior.finished && Math.abs(prior.position - ref.position) <= CAPTURED_PLACE_S) {
       return { ...prior, ...sync, server_clock: now.server_clock, updated_at: at };
     }
     // The finished record at the place before it: its file place was the book's end.
@@ -1550,7 +2225,7 @@ async function unrecordFinish(ref: UndoRef, since: number): Promise<void> {
     return { ...rest, finished: false, position: ref.position, updated_at: at };
   }).catch(() => undefined);
   invalidateFinishedProgress(queryClient, ref.connectionId, ref.libraryId, ref.path);
-  tellUndoneElsewhere(ref);
+  tellFinishChangedElsewhere(ref);
 }
 
 setFinishRecorder({
@@ -1562,6 +2237,19 @@ setFinishRecorder({
   withdraw: withdrawFinish,
   unrecord: unrecordFinish,
   restoreBefore: restorePlaceBefore,
+  capturePlayingUndo: async (ref, since) => {
+    const { nowPlaying, snapshot } = usePlayer.getState();
+    if (
+      connectionGeneration(ref.connectionId) === since &&
+      nowPlaying &&
+      sameBook(nowPlaying, ref) &&
+      usesListeningSync(ref.connectionId) &&
+      wantsPlayback &&
+      isPlayingState(snapshot.state)
+    ) {
+      await persist({ unfinished: true });
+    }
+  },
 });
 
 /**
@@ -1599,12 +2287,82 @@ export function standByPlace(): void {
   nextStart = carriedStart(start);
 }
 
-/** Cut the playing span now (the server came back, the app went to the background); a
- * no-op with no span open, or for another connection than `connectionId` when given. */
+/**
+ * An offer answered by moving to its place (the player's Jump, the book page's Play from
+ * there), and a move to another device's newer row (`decide` in place-reconcile.ts): the
+ * span of that book still open is cut first, and `answer` (the row
+ * acknowledged) is made in the outbox's turn once that close is in (`afterInTurn`). What was
+ * heard before the answer then goes on the version this device knew while it heard it
+ * (`baseAtClose`), never the offered row's: on that one the place left behind would replace
+ * the other device's newer place on the server, sent alone when the app is killed before
+ * the move's own span is kept (fe#285). The move made once this resolves goes on the row's.
+ * In turn with no span of the book open too (a server taking listening events): a close
+ * already on its way (a pause just before the answer) reads its base before the answer
+ * lands. The span the cut opens while playing begins again where the engine is once the
+ * answer is in: what it heard while the answer waited its turn would close on the row's
+ * version, at the place left behind. `move` (the Jump's seek) is made right after, before
+ * that span is stored, and resolves this with its result: a copy stored at the place left,
+ * stamped after the answer, is what a kill before the move's own span was stored recovered,
+ * and it moved this device's record there over the row just answered.
+ */
+export async function answerAfterSpan<T = void>(
+  ref: ContentRef,
+  answer: () => Promise<void>,
+  move?: () => T | Promise<T>,
+): Promise<T | undefined> {
+  let reopened: OpenSpan | null = null;
+  if (span && sameBook(span, ref)) {
+    cutListeningSpan();
+    reopened = span;
+  } else if (!usesListeningSync(ref.connectionId)) {
+    // No spans there (the PUT path): nothing to wait for.
+    await answer();
+    return move?.();
+  }
+  await afterInTurn(ref.connectionId, answer);
+  if (reopened && span === reopened) {
+    const here = engineEnd() ?? reopened.to;
+    const now = new Date().toISOString();
+    Object.assign(reopened, {
+      from: here,
+      to: here,
+      startedAt: now,
+      endedAt: now,
+      start: 'continue',
+    });
+  }
+  let moving: T | Promise<T> | undefined;
+  try {
+    // A seek moves the span at its call (`moveListeningSpan`): that close clears the keep made
+    // while the answer waited, and the move's own span is stored at the target.
+    moving = move?.();
+  } finally {
+    // No move took it (none asked, or none made): stored as it begins again (behind a keep
+    // made while the answer waited, at the place left), so a kill before the next keep
+    // recovers this copy, not that one on the row's version.
+    if (reopened && span === reopened) void storeOpenSpan({ ...reopened });
+  }
+  return moving;
+}
+
+/** Cut the playing span now (the server came back, the app went to the background, the web
+ * page hid); a no-op with no span open, or for another connection than `connectionId` when
+ * given. Not while a reconcile holds saves: as the save loop's cut (`tickListeningSpan`), it
+ * would replace the last trusted keep a kill recovers with a span at the held place. That
+ * cut is made once the hold ends with no move (`holdSaves`): a move cuts the span itself. */
 export function cutListeningSpanNow(connectionId?: string): void {
+  if (!span || (connectionId !== undefined && span.connectionId !== connectionId)) return;
+  const hold = savesHeld() ? saveHold : null;
+  if (hold) hold.cutOwed = true;
+  else cutListeningSpan();
+}
+
+function cutSpanOf(connectionId?: string): void {
   if (!span || (connectionId !== undefined && span.connectionId !== connectionId)) return;
   cutListeningSpan();
 }
+// A sign-out's or a removal's last send carries the playing span (`unsentListens`), held or not.
+provideSpanCut(cutSpanOf);
 
 /** Web `pagehide`: close the span and send what waits in a keepalive request. */
 function closeSpanOnPageHide() {
@@ -1679,17 +2437,19 @@ function giveWayTo(claim: PlayingClaim) {
   const mine = {
     tab: tabClaims().tab,
     connectionId: np?.connectionId ?? null,
-    live: isPlayingState(snapshot.state) || wantsPlayback,
+    live: isPlayingState(snapshot.state) || wantsPlayback || playIntent === 'remote',
     askedAt: playAskedAt,
   };
   const gives = givesWayTo(claim, mine);
-  const wasBehind = catchingUp !== null || otherTabPlayed?.connectionId === claim.connectionId;
+  // Of its connection under either id the identity migration gave it (`sameConnection`), as
+  // `givesWayTo` reads it.
+  const ofClaim = (play: { connectionId: string } | null) =>
+    play !== null && sameConnection(play.connectionId, claim.connectionId);
+  const wasBehind = catchingUp !== null || movingToTabPlace(np) || ofClaim(otherTabPlayed);
   // The play already noted, going on: by its tab and when it was asked for, which only a new
   // play changes (a press, the OS media controls).
   const noted =
-    notedPlay?.connectionId === claim.connectionId &&
-    notedPlay.tab === claim.tab &&
-    notedPlay.askedAt === claim.askedAt;
+    ofClaim(notedPlay) && notedPlay?.tab === claim.tab && notedPlay.askedAt === claim.askedAt;
   // It gave way to that play already and no play was asked for here since (`own`): its
   // engine has not reported the pause yet, so the snapshot still reads `playing`. Nothing
   // is new: no second note (a seek the listener made here meanwhile stands), pause or
@@ -1697,7 +2457,7 @@ function giveWayTo(claim: PlayingClaim) {
   if (gives && noted && notedPlay?.own === playAskedAt) return;
   const goesOn = !gives && noted;
   // Not when it plays on (the newer play is this tab's: the other tab follows it).
-  if (np && np.connectionId === claim.connectionId && (gives || !mine.live) && !goesOn) {
+  if (ofClaim(np) && (gives || !mine.live) && !goesOn) {
     notedPlay = {
       connectionId: claim.connectionId,
       tab: claim.tab,
@@ -1706,10 +2466,11 @@ function giveWayTo(claim: PlayingClaim) {
     };
     // The place it gives way at is saved first: nothing of its own is saved after the note.
     if (gives) void persist();
+    clearLateTabSeek();
     // Whatever place the listener chose here, the other tab's listening is the latest.
     placeChosen = false;
     // The earliest claim not caught up with yet: every save since may be past this place.
-    if (otherTabPlayed?.connectionId !== claim.connectionId) {
+    if (!ofClaim(otherTabPlayed)) {
       otherTabPlayed = {
         connectionId: claim.connectionId,
         since: Math.min(claim.sentAt, Date.now()),
@@ -1717,22 +2478,20 @@ function giveWayTo(claim: PlayingClaim) {
     }
   }
   if (!gives) {
-    // A stream that died here (`error`, no Retry out) is not playing, but its engine may
-    // still bring it back by itself (the error hold lets a `playing` through), and that
-    // `playing` would read as a new play and take the connection back from the tab that
-    // plays now. So its engine is stopped: the error stays, and a Retry here plays again.
+    // Stop a failed stream too, so it cannot become audible again after the takeover.
     const died = !mine.live && snapshot.state === 'error';
-    if (died && mine.connectionId === claim.connectionId) {
+    if (died && ofClaim(np)) {
       void service?.pause().catch(() => undefined);
     }
     return;
   }
   yieldedAttempt = playAttempts;
   const closed = closeListeningSpan({ endedAt: claim.sentAt });
-  if (np && !wasBehind && !noted) {
+  // A start still loading has no place of its own yet; a play buffering mid-stream does.
+  const heard = isPlayingState(snapshot.state) || (snapshot.state === 'loading' && wantsPlayback);
+  if (np && heard && !startingPlayback && !wasBehind && !noted) {
     // Where its span ended, so the other tab's begins there: one chain, no gap.
     const at = closed && sameBook(closed, np) ? closed.to : engineEnd();
-    const { total } = np.queue;
     if (at) {
       tabClaims().answer(claim, {
         connectionId: np.connectionId,
@@ -1740,19 +2499,34 @@ function giveWayTo(claim: PlayingClaim) {
         path: np.path,
         position: at.pos,
         ...(at.file !== undefined ? { file: at.file, filePos: at.filePos } : {}),
-        finished: total > 0 && at.pos >= total - FINISHED_TOLERANCE && !endsPartial(np),
+        finished: queueEndsBook(np.queue, at.pos),
       });
     }
   }
-  // The engine is paused whatever the snapshot says, where the `pause` action pauses only
-  // one seen `playing` or `loading`: a play just asked for, whose first engine event has not
-  // arrived, would go on to `playing` with the intent dropped, read as a new play and take
-  // the connection back.
+  // Pause even when the engine has yet to report the play it was asked for.
   clearPlaybackIntent();
-  void service
-    ?.pause()
-    .catch((e: unknown) => console.warn('[player] could not pause for another tab', e));
-  gaveWayNotice.tell();
+  // Not read as the receiver's own play (`castPlay`): see `pauseFenceUntil`.
+  const casting = castRouted();
+  if (casting) pauseFenceUntil = Date.now() + CAST_GIVE_WAY_FENCE_MS;
+  const yielded = notedPlay;
+  const attempt = playAttempts;
+  void service?.pause().catch((e: unknown) => {
+    console.warn('[player] could not pause for another tab', e);
+    if (
+      casting &&
+      castRouted() &&
+      pauseFenceUntil > 0 &&
+      notedPlay === yielded &&
+      playAttempts === attempt &&
+      !wantsPlayback
+    ) {
+      // Until a pause lands or a new play is asked here, this receiver's old playing
+      // reports must keep asking it to pause, even past the usual give-way fence.
+      pauseFenceUntil = Infinity;
+      gaveWayNotice.tell('cast-pause-failed');
+    }
+  });
+  gaveWayNotice.tell('gave-way');
 }
 
 /**
@@ -1761,20 +2535,21 @@ function giveWayTo(claim: PlayingClaim) {
  * after the store can: after the first paint on the web, with the root layout on a car
  * start with no activity).
  */
-function lateListener() {
-  let listener: (() => void) | null = null;
-  let untold = false;
+function lateListener<T = void>() {
+  let listener: ((value: T) => void) | null = null;
+  let untold: { value: T } | null = null;
   return {
-    tell() {
-      if (listener) listener();
-      else untold = true;
+    tell(value: T) {
+      if (listener) listener(value);
+      else untold = { value };
     },
     /** Register the listener (one at a time); returns the unsubscribe. */
-    on(next: () => void): () => void {
+    on(next: (value: T) => void): () => void {
       listener = next;
       if (untold) {
-        untold = false;
-        next();
+        const { value } = untold;
+        untold = null;
+        next(value);
       }
       return () => {
         if (listener === next) listener = null;
@@ -1784,24 +2559,16 @@ function lateListener() {
 }
 
 /** This tab gave way to another tab's play. */
-const gaveWayNotice = lateListener();
+const gaveWayNotice = lateListener<'gave-way' | 'cast-pause-failed'>();
 
-/** Queues built from a download that ends before its book does, without the rest (an
- * adoption offline, `adoptLoadedBook`; a `playBook` from the download's own copy with no
- * server to stream from): their end is the downloaded part's, not the book's (D3, fe#185).
- * By queue, so any other start of the book (a new queue) is a whole one unless it adds
- * itself. Each with the book's length on its server (`DownloadManifest.bookDuration`, 0 when
- * unknown): the queue's own audio is only the downloaded part's. */
-const partialQueues = new WeakMap<BookQueue, number>();
-
-/** Whether `np`'s queue ends where its download does, short of the book's end. */
-const endsPartial = (np: NowPlaying | null): boolean => !!np && partialQueues.has(np.queue);
+/** Whether the queue ends before the book's last file. */
+const endsPartial = (np: NowPlaying | null): boolean => !!np?.queue.partial;
 
 /** The book's audio length a span of `queue` reports (Sync v2's `duration`): the queue's own,
  * but for a partial queue the book's on its server, 0 when unknown (the server then checks
  * nothing). The downloaded part's length is more than 10 s off the indexed book's whenever a
  * whole file is missing, and every such listen was refused `duration_mismatch`. */
-const bookAudioOf = (queue: BookQueue): number => partialQueues.get(queue) ?? queue.audio;
+const bookAudioOf = (queue: BookQueue): number => queue.partial?.bookDuration ?? queue.audio;
 
 /** The book's length on its server for a partial queue over `manifest`: what the download
  * kept from the answer that said where the book ends, else a server chapters answer the start
@@ -1833,47 +2600,495 @@ let atPartialEnd = false;
  * engine's (`engineFault`), never the listener's place. Once it has played on, its moves and
  * its end are the book's: a server length that overestimates the audio ends it early.
  *
+ * Each ask is its own record, and the engine call that makes its move tells when the engine
+ * took it (`engineTakes`). `landedAt`: when that call resolved, so every report from then on is from
+ * after the move (the services resolve once the engine took it and report the asked place as
+ * they do, a report sent before it out by then; the native module ships with this bundle, no
+ * over-the-air update ever pairing it with a binary that resolves sooner). Only a landed
+ * ask's file can show that the engine played on from it: a progress tick sent before a seek
+ * back of `PLAYED_ON` or more took is still in that file, past the asked place. And only
+ * before the ask lands can a report from another file be one from before the move
+ * (`engineFault`). A call that never settles (a Cast receiver that never answers) leaves its
+ * ask unlanded: `ASK_SETTLE_MAX_MS` after the ask (`at`) no such tick is out any more, so its
+ * file shows the engine played on as a landed one's does.
+ *
+ * `seq`: the ask's number, counting every ask the store made, for the fault it may have called
+ * off (`calledOff`).
+ *
+ * `faultShown`: the engine went where the book is not on this very ask, and its fault shows the
+ * asked place already (`engineFault`), before the move's call settled (a seek Media3 took
+ * clamped at its short measure, reported inside the call): the move has no place left to show
+ * (`listenerMove`).
+ *
  * `playing`: the engine reported the asked file `PLAYING_PAST` beyond the asked place, so it
  * holds that place in its measure (one run off a short measure reports at most its own end,
  * short of the place) and a later file from then on is a move, not a run off its end: the
  * listener's own next from the lock screen, a headset or the car, whose file change Android
  * reports before `onRemoteMove`.
  *
+ * `held`: before that, the engine reported a later file (since `since`). That is the listener's
+ * own next as often (a headset press soon after a paused scrub or while it buffered), which
+ * Android tells up to 300 ms after the file change, so the fault waits `FAULT_HOLD_MS` for that
+ * `onRemoteMove`, the engine's reports held back meanwhile. `report`: the latest as the engine
+ * sent it, which decides it when no other comes in time (`timer`, at `until`; `due` once it
+ * fired); `seen`, the same report read onto the store's queue (`throughSwap`), which the next
+ * one is measured from (`heldMove`). `until` moves out to `ASK_SETTLE_MAX_MS` once a report
+ * places the engine where no run off the asked file reaches.
+ *
  * `before`: the file of the ask this one took the place of while that still stood (else -1),
  * whose move the engine may report yet. `elsewhere`: the engine's first report from another
  * file since the ask, which bounds how long such a report reads as one from before the move
  * landed (`engineFault`). */
-let askedPlace: {
+type EngineAsk = {
   np: NowPlaying;
   trackIndex: number;
   position: number;
+  at: number;
+  landedAt: number | null;
+  seq: number;
+  faultShown: boolean;
   playing: boolean;
+  held: {
+    since: number;
+    report: PlaybackSnapshot;
+    seen: PlaybackSnapshot;
+    timer: ReturnType<typeof setTimeout> | null;
+    due: boolean;
+    until: number;
+  } | null;
   before: number;
   elsewhere: { trackIndex: number; position: number } | null;
-} | null = null;
+};
+let askedPlace: EngineAsk | null = null;
 const PLAYED_ON = 3;
 const PLAYING_PAST = 0.5;
+/** Longer than an engine move takes to settle when it does (`EngineAsk.at`). */
+export const ASK_SETTLE_MAX_MS = 10_000;
+/** How long a run into a later file waits for its `onRemoteMove` before it is a fault
+ * (`EngineAsk.held`): Android's module sends the move at most 300 ms after the file change, the
+ * same wait as the native service's for a jumped tick (`LANDING_HOLD_MS`), and iOS tells the
+ * file and the move in two events, the file first. Not on the web (`faultHoldMs`). */
+export const FAULT_HOLD_MS = 600;
+/** The wait this platform needs. None on the web: nothing there moves the engine into another
+ * file but the store's own asks (Media Session has no track handlers and its scrubber stays in
+ * the file; a Cast receiver's move is told before its place, `cast-service.ts`), so a later
+ * file under a standing ask is a run off it, paused at once, not 600 ms into the wrong file. */
+const faultHoldMs = () => (Platform.OS === 'web' ? 0 : FAULT_HOLD_MS);
+/** How far one report of a run into a later file can be past the one before it
+ * (`EngineAsk.held`, `runOnStep`): iOS tells the new file at 0, then ticks a second of the
+ * media's own time apart (whatever the speed), each tick telling the media's time as it is
+ * delivered: one delivered late (a busy main thread) is past its beat by the lateness times the
+ * speed. A second of lateness is allowed at any speed (2 s of media at 1x, 4 s at 3x). */
+const RUN_ON_TICK_S = 1;
+const RUN_ON_LATE_S = 1;
+/** The step `heldMove` allows at speed `rate`. */
+const runOnStep = (rate: number): number =>
+  RUN_ON_TICK_S + RUN_ON_LATE_S * Math.max(1, Number.isFinite(rate) ? rate : 1);
+/** Does `s`, a report of a later file, place the engine past what a run into that file
+ * explains, from `last`, the run's report before it (null for its first)? Only iOS's remote
+ * move does so: a lock-screen, headset or car move into a later file at a non-zero place tells
+ * the file and that place at once, and `onRemoteMove` only once the deferred seek lands, which
+ * on a slow stream is longer than `FAULT_HOLD_MS`. Android tells the move within 300 ms
+ * whatever the place. Measured by the engine's own clock, the place from report to report,
+ * never by when the reports reach JS: a run's ticks queued while JS was busy come in a burst. */
+function heldMove(s: PlaybackSnapshot, last: PlaybackSnapshot | null): boolean {
+  if (Platform.OS !== 'ios') return false;
+  const from = last?.trackIndex === s.trackIndex ? last.position : 0;
+  return s.position - from > runOnStep(Math.max(s.rate, usePlayer.getState().rate));
+}
 /** The book whose engine faulted (`engineFault`): its reports are dropped, and a play the
- * engine makes by itself is paused again, until the store asks it for a place again. */
+ * engine makes by itself is paused again, until the store asks it for a place again.
+ * `faultPause`: the fault's pause, one record per fault. It has landed once its call resolved
+ * (`resolved`) and the engine told `paused` or `ended` since it was asked, or faulted so
+ * (`stopped`). The call alone does not say so: a native one resolves before its engine has
+ * paused, and the web's pause tells the place once more before its `paused`, each report
+ * still a `playing` one. A `playing` from then on is the listener's own (the lock screen, a
+ * headset, the car), never the engine still playing on, or done buffering, before the pause
+ * lands. */
 let faultedBook: NowPlaying | null = null;
+let faultPause = { resolved: false, stopped: false };
+/** Does `state` say the engine stopped: neither playing nor about to (a load's `ready` with
+ * its play on the way, a buffer)? */
+const stoppedState = (state: PlaybackState) => state === 'paused' || state === 'ended';
 /** Has the loaded book's engine faulted (`faultedBook`)? */
 const loadedFaulted = () => faultedBook !== null && faultedBook === usePlayer.getState().nowPlaying;
 
+/** Is the loaded book's snapshot a place its fault shows (`faultedBook`): the place asked for
+ * when the engine went where the book is not, or a move made on the book in error
+ * (`showPlace`), never the engine's own (it may sit clamped at a short measure)? Jump undo
+ * takes such an `error` as a settled place. */
+export const showsFaultPlace = loadedFaulted;
+
+/** Is the snapshot an error only a play replaces: no play wanted, so `onReport` holds it
+ * against every report but a `playing` one? */
+const errorHeld = () => usePlayer.getState().snapshot.state === 'error' && !wantsPlayback;
+
+/** Do the engine's reports stay off the loaded book's snapshot: its engine faulted
+ * (`faultedBook`), or its error is held (`errorHeld`)? A move made then shows its place itself
+ * (`showPlace`: `listenerMove`, `onRemoteMove`): the place saved, the screen and a Retry's
+ * reload all follow it, never the place the error was at. */
+const reportsUnheard = () => loadedFaulted() || errorHeld();
+
+/** The engine's own length of each file of `np`'s queue, as it last reported it (the snapshot's
+ * `duration` before the store reads the server's over a short measure, `fileDurationOf`), by
+ * file index. Only the engine that plays `np` now measured them: a new book, or the download
+ * hot-swap's new `NowPlaying`, starts with none, and so does the other route (`casting`: a
+ * Cast receiver measures a file its own way, and the phone's engine the route switch loads the
+ * book back into never took the receiver's measure). */
+let engineLengths: { np: NowPlaying; casting: boolean; byFile: Map<number, number> } | null = null;
+
+/** Is the store's engine a Cast receiver, or on its way to one (`engineLengths`)? */
+const castRouted = () => service?.isCasting?.() ?? false;
+
+/** Note the engine's length of file `trackIndex` of `np`'s queue. */
+function noteEngineLength(np: NowPlaying, trackIndex: number, duration: number) {
+  if (!(duration > 0)) return;
+  const casting = castRouted();
+  if (engineLengths?.np !== np || engineLengths.casting !== casting) {
+    engineLengths = { np, casting, byFile: new Map() };
+  }
+  engineLengths.byFile.set(trackIndex, duration);
+}
+
+/** The engine's length of file `trackIndex` of `np`'s queue as it last reported it
+ * (`engineLengths`), 0 when unknown. */
+const engineLength = (np: NowPlaying, trackIndex: number): number =>
+  engineLengths?.np === np && engineLengths.casting === castRouted()
+    ? (engineLengths.byFile.get(trackIndex) ?? 0)
+    : 0;
+
+/** Is `position` in file `trackIndex` of `np`'s queue past `measure`, the engine's own length of
+ * that file, while the server's length goes on past the place (`shortOfFileEnd`)? An engine put
+ * there clamps at its measure and runs on into the next file: it can't play the place. False
+ * with no measure known. */
+function pastMeasure(
+  np: NowPlaying,
+  trackIndex: number,
+  position: number,
+  measure: number,
+): boolean {
+  return (
+    measure > 0 &&
+    position >= measure - PLAYING_PAST &&
+    shortOfFileEnd(np.queue, trackIndex, position)
+  );
+}
+
+/** The snapshot shows `(trackIndex, position)` of `np`'s queue, its state kept, at the file's
+ * server length (the engine's may be a short measure). A file the server has no length for
+ * keeps the engine's when it is the snapshot's own (`fileDurationOf`).
+ *
+ * The engine may not be where the book now shows (it took the move clamped at its short
+ * measure), so the book is faulted from here (`faultedBook`): a play the engine makes is a
+ * reload at this place, as a press is, never a run from the clamped one, and a move puts the
+ * engine in its file by index. `faulted`: the move called off a fault, whose pause
+ * (`faultPause`) may not have landed yet, so a late `playing` of the engine's is still paused
+ * again; else none is out, and a `playing` from now on is the listener's. */
+function showPlace(np: NowPlaying, trackIndex: number, position: number, faulted: boolean) {
+  // Faulted before the snapshot is told: its subscribers read the place as the fault's
+  // (`showsFaultPlace`).
+  markFaulted(np, faulted);
+  placeShown(np, trackIndex, position);
+}
+
+/** The snapshot shows `(trackIndex, position)` of `np`'s queue, its state kept, at the file's
+ * server length (`showPlace`, without the fault). */
+function placeShown(np: NowPlaying, trackIndex: number, position: number) {
+  const { snapshot } = usePlayer.getState();
+  usePlayer.setState({ snapshot: { ...snapshot, ...shownAt(np, trackIndex, position, snapshot) } });
+}
+
+/** `(trackIndex, position)` of `np`'s queue at the file's server length, the engine's own
+ * measure when `from` (a snapshot) is on that file. */
+function shownAt(
+  np: NowPlaying,
+  trackIndex: number,
+  position: number,
+  from: Pick<PlaybackSnapshot, 'trackIndex' | 'duration'>,
+) {
+  const engine = trackIndex === from.trackIndex ? from.duration : 0;
+  return { trackIndex, position, duration: fileDurationOf(np.queue, trackIndex, engine) };
+}
+
+/** `np`'s engine faulted from here (`faultedBook`). `pauseOut`: a fault's pause (`faultPause`)
+ * may not have landed yet, so a late `playing` of the engine's is still paused again; else none
+ * is out, and a `playing` from now on is the listener's. */
+function markFaulted(np: NowPlaying, pauseOut: boolean) {
+  if (!pauseOut) faultPause = { resolved: true, stopped: true };
+  faultedBook = np;
+}
+
+function pauseFaultedEngine(svc: PlaybackService, np: NowPlaying, state: PlaybackState) {
+  faultedBook = np;
+  const pause = { resolved: false, stopped: stoppedState(state) };
+  faultPause = pause;
+  void svc.pause().then(
+    () => {
+      pause.resolved = true;
+    },
+    () => undefined,
+  );
+}
+
+/** Where a reload of the loaded book `np` puts the engine (`retry`, and a press on a book in
+ * error): the place of an ask the engine has not taken yet (`askedPlace`, unlanded: a skip on a
+ * book in error, which Android takes up to a second to rebuild), the move the listener made
+ * last; else the place the book shows, never below the resume floor, in the playing file when
+ * files share its start (`locate`). */
+function reloadPlace(np: NowPlaying): { index: number; positionInTrack: number } {
+  const ask = askedPlace;
+  if (ask?.np === np && ask.landedAt === null)
+    return { index: ask.trackIndex, positionInTrack: ask.position };
+  const player = usePlayer.getState();
+  const live = selectBookPosition(player);
+  // Not `<`: an engine with no place yet (NaN) reloads at the floor, not at NaN.
+  const { position, trackIndex: index } = !(live >= resumeFloor.position)
+    ? resumeFloor
+    : { position: live, trackIndex: player.snapshot.trackIndex };
+  const { offsets } = np.queue;
+  const start = offsets[index];
+  if (start !== undefined && (start === offsets[index - 1] || start === offsets[index + 1])) {
+    // An unknown-length file can play beyond the next distinct book offset.
+    return { index, positionInTrack: Math.max(0, position - start) };
+  }
+  return locate(offsets, position, index);
+}
+
+/** Would a reload of `np` put its engine past its own measure of the file (`pastMeasure`), where
+ * it clamps and runs on into the next file, heard before the fault stops it? Not when the reload
+ * would be of a download that landed meanwhile (another engine's measure, `retry`), nor at the
+ * place another tab played the book on to (read as the reload starts). */
+function stuckPastMeasure(np: NowPlaying): boolean {
+  const played = otherTabPlayed;
+  if ((played && sameConnection(played.connectionId, np.connectionId)) || streamsDownloadedFile(np))
+    return false;
+  const at = reloadPlace(np);
+  return pastMeasure(np, at.index, at.positionInTrack, engineLength(np, at.index));
+}
+
+/** The fault of `np` an ask called off (`askEngineTo` on a faulted book), while the engine may
+ * still be where it faulted: no ask of the book made since (`from` on) has been taken, and every
+ * ask since was of the book, so the store's last (`askSeq`) is one of them, standing or given up
+ * on (`withdrawAsk`: a move to another tab's place past `TAB_MOVE_MAX_MS`, whose call may still
+ * settle). The engine refusing that ask's move (`engineTakes`) is the engine still where it
+ * faulted, so the fault stands again; one of them taken clears it, and so does the ask's end any
+ * other way (`setAsk(null)`: the engine played on from it or ran off it, the listener moved), or
+ * an ask made after one given up on (none standing: the engine may have gone anywhere since).
+ * One record for the book, re-pointed with the asks at the download hot-swap's commit
+ * (`moveAsk`). */
+let calledOff: { np: NowPlaying; from: number } | null = null;
+/** The number of the store's last ask (`EngineAsk.seq`). */
+let askSeq = 0;
+
+/** `askedPlace` is `next` from here; a fault the one before it held back is called off. With
+ * none, the asks are over, and so is any fault they called off (`calledOff`). */
+function setAsk(next: EngineAsk | null) {
+  if (askedPlace) dropHeld(askedPlace);
+  askedPlace = next;
+  if (next === null) calledOff = null;
+}
+
+/** The engine is back where `ask` put it, or the ask is over: no fault is held for it. */
+function dropHeld(ask: EngineAsk) {
+  if (ask.held?.timer) clearTimeout(ask.held.timer);
+  ask.held = null;
+}
+
 /** The store asks the engine for `(trackIndex, position)` of `np`'s queue (`askedPlace`).
- * Returns the ask, for a caller whose move can be refused (`withdrawAsk`). */
-function askEngineTo(np: NowPlaying, trackIndex: number, position: number) {
+ * Returns the ask, for the engine call that makes the move (`engineTakes`), and for a caller
+ * that may give up on it (`withdrawAsk`). */
+function askEngineTo(
+  np: NowPlaying,
+  trackIndex: number,
+  position: number,
+  seek = false,
+): EngineAsk {
+  clearLateTabSeek();
   const before = askedPlace?.np === np ? askedPlace.trackIndex : -1;
-  const ask = { np, trackIndex, position, playing: false, before, elsewhere: null };
-  askedPlace = ask;
+  const seq = ++askSeq;
+  const ask: EngineAsk = {
+    np,
+    trackIndex,
+    position,
+    at: Date.now(),
+    landedAt: null,
+    seq,
+    faultShown: false,
+    playing: false,
+    held: null,
+    before,
+    elsewhere: null,
+  };
+  // The ask calls the book's fault off, or is the latest of the asks since one did while one of
+  // them still stands: the engine may still be where it faulted, so the fault stands again if
+  // this one is refused. After one given up on (`withdrawAsk`), none stands: a later move is
+  // the listener's from wherever the engine went meanwhile.
+  if (faultedBook === np) calledOff = { np, from: seq };
+  else if (askedPlace?.np !== np) calledOff = null;
+  setAsk(ask);
+  pendingSeek = seek ? ask : null;
+  seekReported = false;
+  if (seek) seekCalls.add(ask);
+  else seekCalls.clear();
   faultedBook = null;
   return ask;
 }
 
-/** The engine took no such move (it refused, or the store gave up on it): `ask` no longer
- * stands. Left standing, the engine's next file from where it stayed would read as a run off
- * the asked one. A later ask is left alone. */
-function withdrawAsk(ask: NonNullable<typeof askedPlace>) {
-  if (askedPlace === ask) askedPlace = null;
+/** Does `ask` hold off a fault it may have to bring back (`calledOff`): the store's last ask
+ * (`askSeq`), so the latest since? By its number only: the record follows the book onto the
+ * download's queue (`moveAsk`), and a given-up ask's `np` does not. */
+const holdsFault = (ask: EngineAsk) => calledOff !== null && ask.seq === askSeq;
+
+/** `move` is the engine call that makes `ask`'s move: once it resolves the engine took it
+ * (`EngineAsk.landedAt`); one that rejects was refused, and its ask stands no longer, while a
+ * fault it called off stands again (`calledOff`): the engine is still where it faulted. */
+async function engineTakes<T>(ask: EngineAsk, move: Promise<T>): Promise<T> {
+  try {
+    const taken = await move;
+    ask.landedAt = Date.now();
+    if (seekCalls.has(ask)) seekLandedSeq = Math.max(seekLandedSeq, ask.seq);
+    landGivenUpSeek(ask);
+    // Taken, replaced or not: the engine left the place it faulted at, so no later ask of the
+    // book brings the fault back when refused. Not an ask from before the fault was called
+    // off (its move landed before the place the engine faulted at).
+    if (calledOff && ask.seq >= calledOff.from) calledOff = null;
+    return taken;
+  } catch (err) {
+    if (pendingSeek === ask) {
+      pendingSeek = null;
+      seekReported = false;
+      // The newest earlier seek still out is the place again, unless a later one has landed
+      // since: the engine is at that one's target, and the older call was superseded.
+      for (const prior of seekCalls) {
+        if (prior !== ask && prior.np === ask.np && prior.seq > seekLandedSeq) pendingSeek = prior;
+      }
+    }
+    // Refused while no ask came since (standing, or given up on): the engine is where it
+    // faulted. Not for a book no longer loaded (the player closed, another book started): its
+    // fault went with it.
+    const off = holdsFault(ask) ? calledOff : null;
+    if (off && faultedBook === null && usePlayer.getState().nowPlaying === off.np) {
+      faultedBook = off.np;
+    }
+    if (off) calledOff = null;
+    if (askedPlace === ask) setAsk(null);
+    throw err;
+  } finally {
+    if (seekCalls.delete(ask)) settleSeek();
+  }
+}
+
+/** The store asks the engine for `(trackIndex, position)` of `np`'s queue, and `move` is the
+ * engine call that makes it (`engineTakes`); `seek` as `askEngineTo`'s. With no book loaded
+ * there is nothing to ask. */
+function engineMove<T>(
+  np: NowPlaying | null,
+  trackIndex: number,
+  position: number,
+  move: () => Promise<T>,
+  seek = false,
+): Promise<T> {
+  if (!np) return move();
+  const ask = askEngineTo(np, trackIndex, position, seek);
+  return engineTakes(ask, move());
+}
+
+/** `engineMove` for the listener's own move in the app (a seek, a skip, a track jump). On a
+ * book whose engine reports don't reach its snapshot (`reportsUnheard`) once the engine took
+ * the move, the move shows its place itself (`showPlace`), so the screen, the place saved and
+ * a Retry's reload follow it: not when the engine refused it (it is still where the book
+ * shows), nor once the listener moved again meanwhile, another book loaded or a play began.
+ * Read once the move landed, not as it was made: an error surfacing meanwhile (the stall
+ * watchdog, while a seek waits on a stalled stream) holds off the engine's report of it.
+ *
+ * While the engine holds another book (`engineHoldsOtherBook`: the car's, not adopted, the
+ * store's book shown where it was last heard) the engine is not asked at all: its move would
+ * be that book's. The store's book shows the place, which is saved: a play press while the
+ * engine's reports name the other book reloads it from there (`toggle`, `retry`), and an
+ * adoption under way replaces it, the moved place kept (`persist`). */
+async function listenerMove(
+  np: NowPlaying | null,
+  trackIndex: number,
+  position: number,
+  move: () => Promise<unknown>,
+): Promise<void> {
+  if (!np) {
+    await move();
+    return;
+  }
+  if (engineHoldsOtherBook()) {
+    dropSeeks();
+    // Not once another book is the store's (a start or an adoption landed meanwhile).
+    if (usePlayer.getState().nowPlaying === np) placeShown(np, trackIndex, position);
+    return;
+  }
+  const moves = localMoves;
+  const ask = askEngineTo(np, trackIndex, position, true);
+  // Did the move call off a fault (whose pause may not have landed yet)?
+  const faulted = holdsFault(ask);
+  await engineTakes(ask, move());
+  // Not a move whose own fault shows its place already (`EngineAsk.faultShown`).
+  const still = usePlayer.getState().nowPlaying === np && localMoves === moves && !ask.faultShown;
+  if (still && reportsUnheard()) showPlace(np, trackIndex, position, faulted);
+}
+
+/** The store gave up on `ask`'s move (`moveToTabPlace`): it no longer stands. Left standing,
+ * the engine's next file from where it stayed would read as a run off the asked one. A fault it
+ * called off is kept (`calledOff`), for a refusal that comes later. A later ask is left alone. */
+function withdrawAsk(ask: EngineAsk) {
+  if (askedPlace !== ask) return;
+  dropHeld(ask);
+  askedPlace = null;
+}
+
+/** A move to another tab's place still out (`lateTabSeek`) is `to`'s from here (the download
+ * hot-swap's commit, `moveAsk`), at the same file and place in it, by its whole-book seconds
+ * for a file `to` lacks. Left on `from`, the saves of the committed book went on from the
+ * engine's old place over the shared one, and the deadline no longer held the book at the
+ * shared place for Retry. */
+function moveLateTabSeek(from: NowPlaying, to: NowPlaying) {
+  const late = lateTabSeek;
+  if (late?.np !== from) return;
+  const { place } = late;
+  const file = place.finished ? 0 : trackIndexById(to.queue, from.queue.tracks[place.index]?.id);
+  const at =
+    file >= 0
+      ? { index: file, positionInTrack: place.finished ? 0 : place.positionInTrack }
+      : locate(to.queue.offsets, place.pos);
+  late.np = to;
+  late.place = {
+    ...place,
+    ...at,
+    pos: toBookPosition(to.queue.offsets, at.index, at.positionInTrack),
+  };
+}
+
+/** The engine's record of `from` is `to`'s from here, the same book on another queue (the
+ * download hot-swap's commit, `commitLocalSwap`): its fault (`faultedBook`), a fault an ask
+ * called off (`calledOff`: a late refusal brings it back there), and the ask standing, in the
+ * same file, as the store's place moves (`ontoQueue`), and at `lost` for a file that queue
+ * lacks. Left on `from` they would stand for nothing: a press would resume a faulted engine,
+ * and a run off the asked file, one held for the listener's move included (`EngineAsk.held`),
+ * would be taken as the book's place. */
+function moveAsk(from: NowPlaying, to: NowPlaying, lost: { trackIndex: number; position: number }) {
+  if (faultedBook === from) faultedBook = to;
+  if (calledOff?.np === from) calledOff = { ...calledOff, np: to };
+  moveLateTabSeek(from, to);
+  const ask = askedPlace;
+  if (ask?.np !== from) return;
+  const onto = (i: number) => trackIndexById(to.queue, from.queue.tracks[i]?.id);
+  const at = onto(ask.trackIndex);
+  ask.np = to;
+  ask.trackIndex = at >= 0 ? at : lost.trackIndex;
+  if (at < 0) ask.position = lost.position;
+  ask.before = ask.before >= 0 ? onto(ask.before) : -1;
+  const seen = ask.elsewhere ? onto(ask.elsewhere.trackIndex) : -1;
+  ask.elsewhere = ask.elsewhere && seen >= 0 ? { ...ask.elsewhere, trackIndex: seen } : null;
+  // A held run's last report, read onto `to` as the next one will be (`heldMove`); -1 for a
+  // file `to` lacks, measured as a new file's first report.
+  if (ask.held) {
+    ask.held.seen = { ...ask.held.seen, trackIndex: onto(ask.held.seen.trackIndex) };
+  }
 }
 
 /**
@@ -1881,16 +3096,23 @@ function withdrawAsk(ask: NonNullable<typeof askedPlace>) {
  * is not before it played on from the store's last ask (`askedPlace`): on to a later file from
  * an asked place inside its file, or to the end of the media short of the book's end
  * (`endsShortOfBook`), which would otherwise read as the book finished (the credits,
- * `finishBook`'s `finished: true` and Sync v2's `finish`). Else null.
+ * `finishBook`'s `finished: true` and Sync v2's `finish`). `'hold'` while a later file waits
+ * for the listener's own move (`EngineAsk.held`): the report is not taken. Else null.
  *
- * `prev` is the store's snapshot before `s`. A report still in the file it shows, when that is
- * not the asked one, is from before the move landed (a native progress tick or a Cast status
- * sent before the seek or the track jump took): the ask stands, and nothing ran off its file.
- * So is one in the file of an ask this one replaced before the engine reported it (a jump on,
- * then a seek back, inside the engine's latency). Only until the engine has moved `PLAYED_ON`
- * seconds in that other file: it never took the move then (a seek it refused, or a run off the
- * asked file straight back into the one it came from), and the ask stands no longer, or the
- * engine's next file, minutes on, would read as a run off the asked one.
+ * `ended`: the engine reported the end of its media (`s` may read `loading`: an end while a
+ * start shows its spinner). Such an end is a fault only from an ask inside its file: an ask at
+ * a file's end, or at its start, can't land past a short measure.
+ *
+ * `prev` is the store's snapshot before `s`. Before the ask landed, a report still in the file
+ * the store shows, when that is not the asked one, is from before the move (a native progress
+ * tick or a Cast status sent before the seek or the track jump took): the ask stands, and
+ * nothing ran off its file. So is one in the file of an ask this one replaced before the engine
+ * reported it (a jump on, then a seek back, inside the engine's latency). Only until the engine
+ * has moved `PLAYED_ON` seconds in that other file: it never took the move then (a seek it
+ * refused, or a run off the asked file straight back into the one it came from), and the ask
+ * stands no longer, or the engine's next file, minutes on, would read as a run off the asked
+ * one. Once the ask landed, a later file is the engine's own, the one the store showed
+ * included (a move back past a short measure runs on into it).
  * And an `ended` the engine already showed is no new end: the native and web services keep
  * their last state, so a seek or a track jump on a book that ended re-reports `ended` with the
  * place it asked for.
@@ -1899,57 +3121,95 @@ function engineFault(
   np: NowPlaying,
   s: PlaybackSnapshot,
   prev: PlaybackSnapshot,
-): PlaybackSnapshot | null {
+  ended: boolean,
+): PlaybackSnapshot | 'hold' | null {
   const asked = askedPlace;
   if (asked?.np !== np) return null;
-  if (s.trackIndex === asked.trackIndex && s.position >= asked.position + PLAYED_ON) {
-    askedPlace = null;
-    return null;
-  }
-  if (s.trackIndex === asked.trackIndex && s.position > asked.position + PLAYING_PAST) {
-    asked.playing = true;
-  }
-  if (
-    s.trackIndex !== asked.trackIndex &&
+  if (s.trackIndex === asked.trackIndex) {
+    // In the asked file: nothing ran off it (a report of a later file was from before).
+    dropHeld(asked);
+    const after = asked.landedAt !== null || Date.now() - asked.at >= ASK_SETTLE_MAX_MS;
+    if (after && s.position >= asked.position + PLAYED_ON) {
+      setAsk(null);
+      return null;
+    }
+    if (after && s.position > asked.position + PLAYING_PAST) asked.playing = true;
+  } else if (
+    asked.landedAt === null &&
     (s.trackIndex === prev.trackIndex || s.trackIndex === asked.before)
   ) {
     const first = asked.elsewhere;
     if (first?.trackIndex !== s.trackIndex) {
       asked.elsewhere = { trackIndex: s.trackIndex, position: s.position };
     } else if (Math.abs(s.position - first.position) >= PLAYED_ON) {
-      askedPlace = null;
+      setAsk(null);
     }
     return null;
   }
   // From a file's start an engine can't run past its end (it measured the file at least that
   // long): only an ask inside a file can land past a short measure.
-  const rolled =
-    !asked.playing &&
-    asked.position > 0 &&
-    s.trackIndex > asked.trackIndex &&
-    (wantsPlayback || startingPlayback) &&
-    shortOfFileEnd(np.queue, asked.trackIndex, asked.position);
+  const inside = asked.position > 0 && shortOfFileEnd(np.queue, asked.trackIndex, asked.position);
   const short =
-    s.state === 'ended' &&
+    ended &&
     prev.state !== 'ended' &&
+    (s.state === 'ended' || inside) &&
     endsShortOfBook(np.queue, s.trackIndex, s.position);
-  if (!rolled && !short) {
+  // In the asked file at the end of its own measure, the asked place past it: the engine took
+  // the move clamped there (Media3 on a VBR MP3 whose seek header measures it short), and from
+  // there it can only run on into the next file. Told at once, paused or playing, landed or
+  // not (Android reports a paused seek's clamped place once, inside the call), so nothing plays
+  // into that file and the clamped place never shows. Not a landing at the asked place.
+  const clamped =
+    !short &&
+    s.trackIndex === asked.trackIndex &&
+    pastMeasure(np, asked.trackIndex, asked.position, s.duration) &&
+    s.position >= s.duration - PLAYING_PAST &&
+    s.position < asked.position - PLAYING_PAST;
+  // A run already held was one while it played: a pause made during the wait never makes
+  // its later file the place.
+  const rolled =
+    !short &&
+    !clamped &&
+    !asked.playing &&
+    inside &&
+    s.trackIndex > asked.trackIndex &&
+    (asked.held !== null || wantsPlayback || startingPlayback);
+  if (rolled) {
+    const now = Date.now();
+    // The run's report before this one, on the store's queue as `s` is (`holdFault` keeps the
+    // engine's own to decide it with), none for its first.
+    const last = asked.held?.seen ?? null;
+    const held = asked.held ?? {
+      since: now,
+      report: s,
+      seen: s,
+      timer: null,
+      due: false,
+      until: now + faultHoldMs(),
+    };
+    held.seen = s;
+    asked.held = held;
+    // A move's deferred seek may land as late as any engine move settles.
+    if (heldMove(s, last)) held.until = held.since + ASK_SETTLE_MAX_MS;
+    if (!held.due && now < held.until) return 'hold';
+  } else if (!short && !clamped) {
+    // Not a run off the asked file after all: a run held for one is called off.
+    dropHeld(asked);
     // On into a later file from the end of the asked one: it played that out.
-    if (s.trackIndex > asked.trackIndex) askedPlace = null;
+    if (s.trackIndex > asked.trackIndex) setAsk(null);
     return null;
   }
+  // The clamp is the engine's own measure of the asked file, whatever its file's first report
+  // or a move still out keep from the lengths (`noteEngineLength`): a press then reloads
+  // nothing past it (`stuckPastMeasure`).
+  if (clamped) noteEngineLength(np, s.trackIndex, s.duration);
   faultedBook = np;
-  askedPlace = null;
+  asked.faultShown = true;
+  setAsk(null);
   return {
     ...s,
     state: 'error',
-    trackIndex: asked.trackIndex,
-    position: asked.position,
-    duration: fileDurationOf(
-      np.queue,
-      asked.trackIndex,
-      s.trackIndex === asked.trackIndex ? s.duration : 0,
-    ),
+    ...shownAt(np, asked.trackIndex, asked.position, s),
   };
 }
 
@@ -1963,8 +3223,7 @@ const tellPartialEnd = partialEndNotice.tell;
  * unsubscribe. */
 export const onPartialDownloadEnd = partialEndNotice.on;
 
-/** Be told each time this tab gives way to another tab's play (the "Playing in another
- * tab" notice), and of one nobody was told of yet. One listener; returns the unsubscribe. */
+/** Be told when this tab gives way or its Cast receiver refuses the pause. */
 export const onGaveWayToTab = gaveWayNotice.on;
 
 /**
@@ -1981,6 +3240,8 @@ export const onGaveWayToTab = gaveWayNotice.on;
  * is one, and a book just loaded resumed from the shared place anyway).
  */
 let otherTabPlayed: { connectionId: string; since: number } | null = null;
+/** A paused follower cannot have played forward here while its JS was suspended. */
+export const followsOtherTab = () => otherTabPlayed !== null;
 /** The other tab's play this tab noted last (`giveWayTo`), by its tab and when it was asked
  * for: the same play claiming again as it goes on is not noted a second time, so it never
  * takes back a place the listener chose here since (`userMoved`). Forgotten when a book is
@@ -1996,7 +3257,8 @@ let notedPlay: { connectionId: string; tab: string; askedAt: number; own: number
 let catchingUp: Promise<void> | null = null;
 /** Whether the loaded book's place is not to be saved: another tab has played since. */
 const behindOtherTab = (np: NowPlaying) =>
-  catchingUp !== null || otherTabPlayed?.connectionId === np.connectionId;
+  catchingUp !== null ||
+  (otherTabPlayed !== null && sameConnection(otherTabPlayed.connectionId, np.connectionId));
 /** The play this tab claimed last (`claimPlaying`), by when it was asked for (`askedAt`,
  * which every claim of the play carries: a play claims again on each move into `playing`):
  * an answer to it says where the tab that gave way stopped (`onGaveWayAnswer`). `since`:
@@ -2019,6 +3281,26 @@ const SAME_PLACE_S = 2;
  * whole-book place (`pos`), and whether it finished the book there (then the start). */
 type TabPlace = { index: number; positionInTrack: number; pos: number; finished: boolean };
 
+/** A timed-out seek may report its target before its call settles, or after it on Cast.
+ * `askedAt`: when the move was asked (`EngineAsk.at`). */
+let lateTabSeek: {
+  np: NowPlaying;
+  place: TabPlace;
+  confirmed: boolean;
+  lastAt: number;
+  askedAt: number;
+  fail: () => boolean;
+  timer: ReturnType<typeof setTimeout>;
+} | null = null;
+
+/** `np`'s move to another tab's place has not settled yet (`lateTabSeek`). */
+const movingToTabPlace = (np: NowPlaying | null) => lateTabSeek !== null && lateTabSeek.np === np;
+
+function clearLateTabSeek() {
+  if (lateTabSeek) clearTimeout(lateTabSeek.timer);
+  lateTabSeek = null;
+}
+
 /**
  * The place to take before this tab plays again, or null to stay: where the newest save of
  * the loaded book is (the mirror: what a fresh load of the book resumes from, by its file
@@ -2039,20 +3321,69 @@ async function otherTabsPlace(
   const loaded = usePlayer.getState().nowPlaying;
   if (!loaded) return null;
   const moves = localMoves;
-  const record = await readMirror(loaded.connectionId, loaded.libraryId, loaded.path).catch(
-    () => null,
-  );
-  // By this device's clock: a server's row (this browser's own place read back) is stamped
-  // by the server's, which may be ahead (fe#262).
-  const savedAt = record ? await mirrorTimeOf(record).catch(() => Number.NaN) : Number.NaN;
+  const attempt = playAttempts;
+  const wanted = wantsPlayback;
+  const noted = notedPlay;
+  // Under each id the connection goes by: a tab on the id another tab's identity migration
+  // renamed it to (or from) saves the book under that one. The latest of them.
+  const now = resolveConnectionId(loaded.connectionId);
+  const ids = [...new Set([loaded.connectionId, now, legacyIdOf(now)])];
+  const read = () =>
+    Promise.all(
+      ids.map(async (id) => {
+        const saved = await readMirror(id, loaded.libraryId, loaded.path).catch(() => null);
+        // By this device's clock: a server's row (this browser's own place read back) is
+        // stamped by the server's, which may be ahead (fe#262).
+        const at = saved ? await mirrorTimeOf(saved).catch(() => Number.NaN) : Number.NaN;
+        return { saved, at };
+      }),
+    );
+  // A hot-swap moving the file first (`swapHold`): its place is read once it lands. One
+  // that began while the read was out reads again after it, since the other tab could have
+  // paused or moved again while the download buffered.
+  const before = swapHold?.nowPlaying === loaded ? swapHold : null;
+  if (before && !(await waitForTabSwap(before))) return null;
+  let reads = await read();
+  const during = swapHold;
+  if (during && during !== before && during.nowPlaying === loaded) {
+    if (!(await waitForTabSwap(during))) return null;
+    reads = await read();
+  }
+  let record: (typeof reads)[number]['saved'] = null;
+  let savedAt = Number.NaN;
+  for (const { saved, at } of reads) {
+    if (saved && (record === null || Number.isNaN(savedAt) || at > savedAt)) {
+      record = saved;
+      savedAt = at;
+    }
+  }
   const { nowPlaying: np, snapshot, loadingBook } = usePlayer.getState();
   // Another book, a place not known yet (a load), or the listener moved meanwhile.
-  if (!np || !sameBook(np, loaded) || loadingBook || localMoves !== moves) return null;
+  if (
+    !np ||
+    !sameBook(np, loaded) ||
+    loadingBook ||
+    localMoves !== moves ||
+    attempt !== playAttempts ||
+    wanted !== wantsPlayback ||
+    noted !== notedPlay
+  )
+    return null;
   if (!record || record.device_id !== (deviceId || cachedDeviceId())) return null;
   if (!(savedAt >= since)) return null;
   const stopped = { ...record, filePos: record.file_pos };
   const here = toBookPosition(np.queue.offsets, snapshot.trackIndex, snapshot.position);
-  return tabPlaceOf(np, here, stopped, opts);
+  const place = tabPlaceOf(np, here, stopped, opts);
+  // A new save within the two-second tolerance still belongs to the other tab. If
+  // this is our own last capture, the other tab may simply have played another book.
+  if (
+    !place &&
+    !record.finished &&
+    record.updated_at !== stampOfPausedPlace(contentKeyOf(np), record.position)
+  ) {
+    service?.forgetPauseAge?.();
+  }
+  return place;
 }
 
 /**
@@ -2068,9 +3399,10 @@ function tabPlaceOf(
   stopped: { position: number; file?: string; filePos?: number; finished: boolean },
   { finished = true }: { finished?: boolean } = {},
 ): TabPlace | null {
+  if (swapHold?.nowPlaying === np) return null;
   const { offsets, total } = np.queue;
   if (stopped.finished) {
-    if (!finished || (total > 0 && here >= total - FINISHED_TOLERANCE)) return null;
+    if (!finished || queueEndsBook(np.queue, here)) return null;
     return { index: 0, positionInTrack: 0, pos: 0, finished: true };
   }
   const saved = Math.max(0, total > 0 ? Math.min(stopped.position, total) : stopped.position);
@@ -2092,7 +3424,9 @@ function tabPlaceOf(
  * counts it (`localMoves`): a check out meanwhile stands back.
  */
 function adoptTabPlace(np: NowPlaying, place: TabPlace) {
-  resumeFloor = place.pos;
+  // This place came from the other tab. Only its pause age would apply here.
+  service?.forgetPauseAge?.();
+  resumeFloor = { position: place.pos, trackIndex: place.index };
   localMoves++;
   nextStart = place.finished ? 'restart' : 'resume';
   unfinishDue = place.finished && usesListeningSync(np.connectionId);
@@ -2103,15 +3437,13 @@ function adoptTabPlace(np: NowPlaying, place: TabPlace) {
 /**
  * Move the loaded book to `place`, where another tab left it (`adoptTabPlace`): the engine
  * seeks there, which the Undo jump chip sees as any jump (`jump-undo.ts`), so the way back
- * is offered. Resolves the place taken, else null; never rejects (a play that waits on it
- * goes on from where the engine is: what `adoptTabPlace` set for the place is put back, or a
- * floor at a place far ahead that the engine never reached would refuse every save and
- * span of the play that follows, `SLIP_TOLERANCE`). A seek that has not settled within
- * `TAB_MOVE_MAX_MS` is taken as refused, until it lands after all (`landTabPlaceLate`).
+ * is offered. A refusal stops playback at the requested place for Retry. An unanswered
+ * seek releases the play after `TAB_MOVE_MAX_MS`. Nothing from the old place is published
+ * while the move can still land. At `ASK_SETTLE_MAX_MS` an unconfirmed place requires Retry.
  */
 async function moveToTabPlace(svc: PlaybackService, place: TabPlace): Promise<TabPlace | null> {
   const { nowPlaying: np, snapshot } = usePlayer.getState();
-  if (!np) return null;
+  if (!np || swapHold?.nowPlaying === np) return null;
   const before = { resumeFloor, nextStart, unfinishDue };
   const play = ownPlay;
   const playPos = play?.pos;
@@ -2119,28 +3451,91 @@ async function moveToTabPlace(svc: PlaybackService, place: TabPlace): Promise<Ta
   const moves = localMoves;
   let seek: Promise<void> | undefined;
   const ask = askEngineTo(np, place.index, place.positionInTrack);
+  const attempt = playAttempts;
+  const noted = notedPlay;
+  const timeout = new Error('the move did not settle');
+  // `book` and `at`: the late move's own (`lateTabSeek`), which a download hot-swap moves
+  // onto its queue (`moveLateTabSeek`).
+  const current = (book = np) =>
+    usePlayer.getState().nowPlaying === book &&
+    moves === localMoves &&
+    ask.seq === askSeq &&
+    attempt === playAttempts &&
+    noted === notedPlay;
+  const refused = (book = np, at = place): boolean => {
+    if (!current(book)) return false;
+    // The engine stayed at the old place. Show the shared place for Retry and ignore
+    // reports from the old one, as for a seek clamped by a short file.
+    dropListening();
+    clearPlaybackIntent();
+    stopSaveLoop();
+    adoptTabPlace(book, at);
+    const snapshot = usePlayer.getState().snapshot;
+    pauseFaultedEngine(svc, book, snapshot.state);
+    usePlayer.setState({
+      snapshot: {
+        ...snapshot,
+        state: 'error',
+        ...shownAt(book, at.index, at.positionInTrack, snapshot),
+      },
+    });
+    void persist();
+    return true;
+  };
   try {
-    seek = Promise.resolve(
-      place.index === snapshot.trackIndex
-        ? svc.seekTo(place.positionInTrack)
-        : svc.skipToTrack(place.index, place.positionInTrack),
+    seek = engineTakes(
+      ask,
+      Promise.resolve(
+        place.index === snapshot.trackIndex
+          ? svc.seekTo(place.positionInTrack)
+          : svc.skipToTrack(place.index, place.positionInTrack),
+      ),
     );
-    await withTimeout(seek, TAB_MOVE_MAX_MS, 'the move did not settle');
-    return place;
+    await withTimeout(seek, TAB_MOVE_MAX_MS, timeout);
+    return localMoves === moves && usePlayer.getState().nowPlaying === np ? place : null;
   } catch (e) {
     console.warn('[player] could not take the place another tab left', e);
     withdrawAsk(ask);
+    if (e !== timeout) {
+      refused();
+      return null;
+    }
     // Not once the listener moved or another book started meanwhile: the floor is theirs.
-    if (localMoves === moves) {
+    if (current()) {
       resumeFloor = before.resumeFloor;
       nextStart = before.nextStart;
       unfinishDue = before.unfinishDue;
       if (play && playPos !== undefined) play.pos = playPos;
       // Given up on, not refused: the seek may still land (a refused one never does).
-      void seek?.then(
-        () => landTabPlaceLate(np, place, moves),
-        () => undefined,
-      );
+      if (seek) {
+        // Whether the book was held in error at the place (not once the move went stale).
+        const fail = (): boolean => {
+          if (lateTabSeek !== late) return false;
+          // Confirmed and playing on from the place: it landed, never an error.
+          if (playedOnFromLateTabPlace(late)) {
+            adoptLateTabPlace(late);
+            return false;
+          }
+          clearLateTabSeek();
+          return refused(late.np, late.place);
+        };
+        const timer = setTimeout(fail, Math.max(0, ask.at + ASK_SETTLE_MAX_MS - Date.now()));
+        const late = {
+          np,
+          place,
+          confirmed: false,
+          lastAt: Date.now(),
+          askedAt: ask.at,
+          fail,
+          timer,
+        };
+        lateTabSeek = late;
+        void seek.then(() => {
+          if (lateTabSeek !== late) return;
+          late.confirmed = true;
+          landTabPlaceLate();
+        }, fail);
+      }
     }
     return null;
   }
@@ -2149,33 +3544,90 @@ async function moveToTabPlace(svc: PlaybackService, place: TabPlace): Promise<Ta
 /**
  * A move to another tab's place lands after it was given up (`TAB_MOVE_MAX_MS`): the engine
  * is at that place after all, so the book is at it as a move that landed in time leaves it
- * (`adoptTabPlace`). With the floor still where the engine was, a place more than
- * `SLIP_TOLERANCE` behind it would refuse every save and span of the play, and the span
- * opened where the engine was would run on over the audio between the two places, which
- * nobody heard. So the listening begun there is dropped, as an answer's move drops it
- * (`onGaveWayAnswer`), and begins again at the place while it plays.
+ * (`adoptTabPlace`). The listening and its saves can begin from there. An overdue
+ * engine report checks the ten-second deadline even when the browser throttled the timer.
  *
- * Not once the listener moved, another book started or another such move began meanwhile
- * (`localMoves`, `catchingUp`: the place is theirs), nor when the engine is not at the
- * place (a queue replaced under the seek).
+ * Not once the listener moved or the store asked the engine elsewhere (either clears
+ * `lateTabSeek`; Stay does not, `chooseLoadedPlace`), another book started or another such
+ * move began meanwhile (`catchingUp`), nor when the engine is not at the place (a queue
+ * replaced under the seek). `'unconfirmed'`:
+ * the report reached the place by playing on from `prev`, which is no landing yet; the report
+ * handler runs its tick after this report settles.
  */
-function landTabPlaceLate(np: NowPlaying, place: TabPlace, moves: number) {
-  if (localMoves !== moves || catchingUp) return;
+function landTabPlaceLate(prev?: PlaybackSnapshot) {
+  const late = lateTabSeek;
+  if (!late || catchingUp) return;
+  const { np, place } = late;
   const { nowPlaying, snapshot, loadingBook } = usePlayer.getState();
   if (nowPlaying !== np || loadingBook) return;
-  const here = toBookPosition(np.queue.offsets, snapshot.trackIndex, snapshot.position);
-  if (!(Math.abs(here - place.pos) <= SAME_PLACE_S)) return;
+  const now = Date.now();
+  const elapsed = Math.max(0, now - late.lastAt) / 1000;
+  late.lastAt = now;
+  if (!atLateTabPlace(np, snapshot.trackIndex, snapshot.position)) {
+    // Only a refusal that held the book in error replaces this report. A stale move just
+    // ends, and the report (a play, the book's end) is taken as any other.
+    if (now - late.askedAt >= ASK_SETTLE_MAX_MS || snapshot.state === 'ended') {
+      return late.fail() ? 'failed' : undefined;
+    }
+    return;
+  }
+  // Until the call or the receiver confirms it, only a discontinuity is a landing.
+  // Simply playing up to the target of a seek that never took must keep that listening.
+  if (!late.confirmed && prev) {
+    const step = place.pos - toBookPosition(np.queue.offsets, prev.trackIndex, prev.position);
+    const played = isPlayingState(prev.state) ? elapsed * prev.rate : 0;
+    if (step >= -SAME_PLACE_S && step <= played + SAME_PLACE_S) return 'unconfirmed';
+  }
+  adoptLateTabPlace(late);
+}
+
+/** The late move `late` landed (`landTabPlaceLate`, `playedOnFromLateTabPlace`): the book is
+ * at its place, and the listening and its saves begin there. */
+function adoptLateTabPlace(late: NonNullable<typeof lateTabSeek>) {
+  const { np, place } = late;
+  clearLateTabSeek();
   dropListening();
   adoptTabPlace(np, place);
-  if (!isPlayingState(snapshot.state)) return;
+  // Save this landing now. An overdue tick on this report would immediately cut the
+  // resume we are opening and turn its first real listening into a continuation.
+  void persist();
+  rebase(saveLoop);
+  rebase(placeLoop);
+  if (!isPlayingState(usePlayer.getState().snapshot.state)) return;
   beginHistory();
   openListeningSpan(endAt(np, place.index, place.positionInTrack) ?? undefined);
 }
 
+/**
+ * At its deadline, whether the confirmed late move `late` (its call resolved, or the receiver
+ * told the place) landed although no report came within `SAME_PLACE_S` of its place: the
+ * book plays on from there, ahead of the place by no more than it could have played since
+ * the move was asked. With sparse reports (a hidden tab's) the first one after the landing
+ * can be past the place, and the book, playing at the right place, was held in error.
+ */
+function playedOnFromLateTabPlace(late: NonNullable<typeof lateTabSeek>): boolean {
+  const { nowPlaying, snapshot, loadingBook } = usePlayer.getState();
+  if (!late.confirmed || catchingUp || loadingBook || nowPlaying !== late.np) return false;
+  if (!isPlayingState(snapshot.state)) return false;
+  const pos = toBookPosition(late.np.queue.offsets, snapshot.trackIndex, snapshot.position);
+  const ahead = pos - late.place.pos;
+  const playable = (Math.max(0, Date.now() - late.askedAt) / 1000) * snapshot.rate;
+  return ahead >= -SAME_PLACE_S && ahead <= playable + SAME_PLACE_S;
+}
+
+function atLateTabPlace(np: NowPlaying, index: number, position: number) {
+  const late = lateTabSeek;
+  return (
+    late?.np === np &&
+    index === late.place.index &&
+    Math.abs(position - late.place.positionInTrack) <= SAME_PLACE_S
+  );
+}
+
 /** How long a move to another tab's place is waited for (`moveToTabPlace`). A seek that
  * never settled left `catchingUp` set, and with it no span, history or save until a book
- * switch (fe#262); past this the move counts as refused (one that lands later is taken
- * then: `landTabPlaceLate`). */
+ * switch (fe#262). Past this deadline, a fresh answer can take over. The shared place
+ * stays protected until a late landing or the engine's final settle deadline. */
 const TAB_MOVE_MAX_MS = 5_000;
 
 /** Take the place the tabs share for the loaded book, when it is another one than the
@@ -2196,8 +3648,13 @@ async function catchUpWithOtherTab(
  * over.
  */
 function moveWhilePlaying(move: () => Promise<TabPlace | null>): Promise<void> {
+  const np = usePlayer.getState().nowPlaying;
+  const moves = localMoves;
   const moving: Promise<void> = Promise.resolve()
-    .then(move)
+    .then(() => {
+      const now = usePlayer.getState().nowPlaying;
+      return np && now && sameBook(now, np) && localMoves === moves ? move() : null;
+    })
     .then((place) => {
       if (catchingUp !== moving) return; // a later move took over: its end opens the span
       catchingUp = null;
@@ -2234,7 +3691,7 @@ function catchUpPlaying(svc: PlaybackService, since: number) {
  * move into `playing` (a buffer moments after it began) would have replaced before the
  * answer crossed back.
  *
- * Ignored: an answer to an older play than this tab's last (a press since), or one that
+ * Ignored: an answer to an older play than this tab last claimed, or one that
  * comes later than `GAVE_WAY_ANSWER_MS` after the play's first claim; another connection's
  * or another book's; while a book
  * loads; when the listener chose the place here (`placeChosen`: an explicit start, a seek
@@ -2252,14 +3709,36 @@ function onGaveWayAnswer(answer: GaveWay) {
   const play = ownPlay;
   const { nowPlaying: np, loadingBook } = usePlayer.getState();
   if (!svc || !play || !np || loadingBook) return;
-  if (answer.askedAt !== play.askedAt || answer.connectionId !== play.connectionId) return;
+  // Its tab may name the id the identity migration moved the connection from, or to.
+  if (answer.askedAt !== play.askedAt || !sameConnection(answer.connectionId, play.connectionId))
+    return;
   if (Date.now() - play.since > GAVE_WAY_ANSWER_MS) return;
-  if (!sameBook(np, answer) || placeChosen || behindOtherTab(np)) return;
-  // Against where this play began, not where it has played to since.
-  const place = tabPlaceOf(np, play.pos, answer, { finished: false });
-  if (!place) return;
-  dropListening();
-  void moveWhilePlaying(() => moveToTabPlace(svc, place)).then(() => void persist());
+  if (resolvedKeyOf(np) !== resolvedKeyOf(answer) || placeChosen || behindOtherTab(np)) return;
+  // Against where this play began, not where it has played to since. If a different
+  // file order is loading, compare and follow the answer on the committed queue.
+  if (swapHold?.nowPlaying !== np && !tabPlaceOf(np, play.pos, answer, { finished: false })) return;
+  const attempt = playAttempts;
+  const moves = localMoves;
+  void moveWhilePlaying(async () => {
+    const hold = swapHold;
+    if (hold?.nowPlaying === np && !(await waitForTabSwap(hold))) return null;
+    const now = usePlayer.getState().nowPlaying;
+    if (
+      !now ||
+      !sameBook(now, np) ||
+      ownPlay !== play ||
+      localMoves !== moves ||
+      playAttempts !== attempt ||
+      otherTabPlayed ||
+      placeChosen ||
+      Date.now() - play.since > GAVE_WAY_ANSWER_MS
+    )
+      return null;
+    const place = tabPlaceOf(now, play.pos, answer, { finished: false });
+    if (!place) return null;
+    dropListening();
+    return moveToTabPlace(svc, place);
+  }).then(() => void persist());
 }
 
 /** Forget the listening begun where the engine was (the open span, stored or not, and the
@@ -2271,16 +3750,31 @@ function dropListening() {
   void storeOpenSpan(null);
 }
 
-/**
- * Web: a paused tab is looked at again. When another tab has played its book on since, it
- * shows that tab's place (the engine moved there, paused) instead of the one it stopped at;
- * the play that follows looks again (`toggle`). A book finished meanwhile stays where it is.
- */
-export function showOtherTabsPlace(): void {
+let showingPlace: { np: NowPlaying; done: Promise<unknown>; again: boolean } | null = null;
+
+/** A visible, paused tab follows saves to the shared mirror (`save`). During a slow move, read
+ * again once it lands. The next play also looks again. A finished book stays where it is.
+ * Not save by save in a transcoded file: its seek requests a new transcode (`service.web.ts`),
+ * and at the token's cap the server gives that request the oldest stream of the same file,
+ * the playing tab's (`tokenHoldToTake`). It moves on its return or its next play. */
+export function showOtherTabsPlace({ save = false }: { save?: boolean } = {}): void {
   const { snapshot, nowPlaying: np } = usePlayer.getState();
-  if (!service || !np || otherTabPlayed?.connectionId !== np.connectionId) return;
+  if (!service || !np || !otherTabPlayed) return;
+  if (!sameConnection(otherTabPlayed.connectionId, np.connectionId)) return;
   if (wantsPlayback || (snapshot.state !== 'paused' && snapshot.state !== 'ready')) return;
-  void catchUpWithOtherTab(service, otherTabPlayed.since, { finished: false });
+  if (save && np.queue.tracks[snapshot.trackIndex]?.transcoded) return;
+  if (showingPlace?.np === np) {
+    showingPlace.again = true;
+    return;
+  }
+  const done = catchUpWithOtherTab(service, otherTabPlayed.since, { finished: false });
+  const showing = { np, done, again: false };
+  showingPlace = showing;
+  void done.finally(() => {
+    if (showingPlace !== showing) return;
+    showingPlace = null;
+    if (showing.again && !isAway()) showOtherTabsPlace();
+  });
 }
 
 /** Surface an `error` if we wanted to play but haven't reached `playing` within the
@@ -2290,24 +3784,25 @@ export function showOtherTabsPlace(): void {
  * event ordering can prevent it from firing. Idempotent: one fixed window per attempt;
  * only reaching `playing` (or a user pause/stop) cancels it. The fire test is simply
  * "not playing", so it doesn't matter what transient state the bridge left us in. Lives
- * in shared JS so iOS, Android and web behave identically. The timer is not enough on its
- * own: Android pauses JS timers while the activity is paused (see `engineTicker`), so the
- * deadline is also checked on every engine event (`checkStallDeadline`, fe#158). */
+ * in shared JS so iOS, Android and web behave identically. A timer is not enough on its
+ * own: Android pauses JS timers while the activity is paused, so it is an `engineTimeout`,
+ * which every engine event checks too (fe#158). */
 function armStallWatchdog() {
   if (stallTimer) return;
-  stallDeadline = Date.now() + STALL_GRACE_MS;
-  stallTimer = setTimeout(fireStallWatchdog, STALL_GRACE_MS);
-}
-
-/** An engine event arrived: fire the watchdog if its deadline passed while the JS timer
- * could not (Android with the screen off). */
-function checkStallDeadline() {
-  if (stallDeadline !== null && Date.now() >= stallDeadline) fireStallWatchdog();
+  stallTimer = engineTimeout(fireStallWatchdog, STALL_GRACE_MS);
 }
 
 function fireStallWatchdog() {
   cancelStallWatchdog();
   if (!wantsPlayback) return; // attempt abandoned (user paused/stopped)
+  // A play asked from outside while the engine's book is being adopted (the car, a headset or
+  // a resumption started another book): the adoption takes it as its own asked play, or gives
+  // up and leaves it to this watchdog, armed again. Stopped now, it was that other book that
+  // was paused, as the store's.
+  if (adopting.length > 0 && outsidePlay) {
+    armStallWatchdog();
+    return;
+  }
   const { snapshot } = usePlayer.getState();
   if (snapshot.state === 'playing') {
     // We made it. An attempt begun on a book already playing (the hot-swap's load) that
@@ -2317,15 +3812,131 @@ function fireStallWatchdog() {
     startingPlayback = false;
     return;
   }
+  // A play asked from outside of another book the service started, never adopted (its
+  // adoption gave up): the engine's reports since the play was asked were that book's.
+  // Nothing of the store's book was heard, so it stands where it was when the play was asked
+  // (shown there, and reloaded there by a Retry) and no place is written: that one was saved
+  // as it stopped, and saved again it would be dated now. Unless the listener moved the book
+  // since, or its queue is another by now (the download hot-swap: the place is of the queue
+  // it was read in).
+  const asked = outsidePlay;
+  const stood = stoodWhenAsked();
   clearPlaybackIntent();
-  usePlayer.setState({ snapshot: { ...snapshot, state: 'error' } });
-  haltAndPersist();
+  if (stood) {
+    const { trackIndex, position, duration } = stood;
+    usePlayer.setState({
+      snapshot: { ...snapshot, state: 'error', trackIndex, position, duration },
+    });
+    stopSaveLoop();
+  } else {
+    usePlayer.setState({ snapshot: { ...snapshot, state: 'error' } });
+    haltAndPersist();
+  }
+  // The engine plays another book now (`reportedOtherBook`: the car or a resumption started it
+  // while this book still loaded or stalled), with no play from outside followed: this book's
+  // attempt is over, and that book plays on for the car sync to adopt. Paused here, it was the
+  // car's play that stopped.
+  if (!asked && engineHoldsAnother()) return;
   // The engine stops waiting to play too: left buffering, it would start on its own once the
   // server answered again, with the listener told playback had stopped. Only a press (Retry,
   // play, the car, a headset) plays from here. Its report of the pause is held by the error,
-  // and so is a `playing` it sent before the pause reached it (`stallPauseUntil`).
-  stallPauseUntil = Date.now() + STALL_PAUSE_FENCE_MS;
+  // and so is a `playing` it sent before the pause reached it (`pauseFenceUntil`). Not a
+  // move asked to play on (`seekPlayOn`): it plays once it lands.
+  if (holdStalledSeek()) return;
+  stopStalledEngine();
+}
+
+/** Stop an engine left waiting to play after the watchdog's error: its reports until the
+ * pause lands are fenced (`pauseFenceUntil`). */
+function stopStalledEngine() {
+  pauseFenceUntil = Date.now() + STALL_PAUSE_FENCE_MS;
   void service?.pause().catch(() => undefined);
+}
+
+/**
+ * The book plays on from a move the listener asked for (a chapter or bookmark row's Play while
+ * it plays, `usePlayBook`): a stall of that move into the watchdog's error leaves the engine
+ * waiting, so it plays once the move lands (the web reports the seek done at the ask, before
+ * the stall), and the `playing` it reports ends the error (`errorHeld`). Until `SEEK_PLAY_ON_MS`
+ * after the ask; after that, or once the listener moves or presses play again, it is stopped
+ * like any stall. Over at the next `playing`. Call it once the move was asked for.
+ */
+export function playOnThroughStall(): void {
+  endSeekPlayOn(false);
+  const np = usePlayer.getState().nowPlaying;
+  if (!np) return;
+  const timer = setTimeout(() => endSeekPlayOn(true), SEEK_PLAY_ON_MS);
+  seekPlayOn = { np, moves: localMoves, timer, holding: false };
+}
+
+/** The listener paused, or the sleep timer ran out, while a move asked to play on was held in
+ * its stall (`seekPlayOn`): its engine is stopped now, or it would start playing once the move
+ * lands, with nothing in the store asking it to (`pause` no-ops on an error). */
+export function stopPlayOnThroughStall(): void {
+  endSeekPlayOn(true);
+}
+
+/** The watchdog fired on the move asked to play on (`seekPlayOn`), the same book and no move
+ * since: the stop waits for that move's time to be up. Whether it holds. */
+function holdStalledSeek(): boolean {
+  const held = seekPlayOn;
+  if (held?.np !== usePlayer.getState().nowPlaying || held.moves !== localMoves) {
+    endSeekPlayOn(false);
+    return false;
+  }
+  held.holding = true;
+  return true;
+}
+
+/** The move asked to play on is over (`seekPlayOn`). `stop`: an engine it held waiting in
+ * the error of its book is stopped now, as the watchdog would have. */
+function endSeekPlayOn(stop: boolean) {
+  const held = seekPlayOn;
+  if (!held) return;
+  seekPlayOn = null;
+  clearTimeout(held.timer);
+  if (stop && held.holding && errorHeld() && usePlayer.getState().nowPlaying === held.np) {
+    stopStalledEngine();
+  }
+}
+
+/** Where the store's book stood at `asked`, else null: null too once the listener moved the
+ * book since, or its queue is another by now (the download hot-swap: the place is of the queue
+ * it was read in). */
+function stoodAt(asked: AskedMark | null): PlaybackSnapshot | null {
+  return asked && asked.moves === localMoves && asked.np === usePlayer.getState().nowPlaying
+    ? asked.snapshot
+    : null;
+}
+
+/** Where the store's book stood when the play followed from outside was asked (`outsidePlay`),
+ * once that play is another book's (`other`), else null (`stoodAt`). */
+function stoodWhenAsked(): PlaybackSnapshot | null {
+  return outsidePlay?.other ? stoodAt(outsidePlay) : null;
+}
+
+/**
+ * The store's book shows where it stood when a play was asked from outside (`stood`: the
+ * followed play's, `stoodWhenAsked`, its state kept, or one asked while it stood still,
+ * `pausedAsk`, in the `state` given), as the adoption of another book begins. A report that
+ * names no book, taken as the store's book's before that adoption began, left the other book's
+ * place in the snapshot: held from saves only while the listener touched nothing (`persist`),
+ * it was saved as this book's by a speed change, during the adoption or after a Pause in the
+ * watchdog's grace, and a play press reloaded this book there.
+ */
+function standWhereAsked(stood: PlaybackSnapshot | null, state?: PlaybackState) {
+  if (!stood) return;
+  const { snapshot } = usePlayer.getState();
+  const { trackIndex, position, duration } = stood;
+  const shown = state ?? snapshot.state;
+  if (
+    snapshot.trackIndex === trackIndex &&
+    snapshot.position === position &&
+    snapshot.state === shown
+  ) {
+    return;
+  }
+  usePlayer.setState({ snapshot: { ...snapshot, trackIndex, position, duration, state: shown } });
 }
 
 /**
@@ -2337,35 +3948,58 @@ function fireStallWatchdog() {
  * `loading` was held by the error, so it could hang with nothing said, or start whenever the
  * server answered. Not while a start of the store's is on its way (it owns the next play), nor
  * for a faulted engine (stopped again as it plays) or a book whose place could not be looked up
- * (its engine holds nothing of it).
+ * (its engine holds nothing of it). A play of another book the service started (Android: the
+ * car, a resumption) is adopted as that book's asked play (the car sync's `checkLoadedBook`),
+ * and this attempt's watchdog never stops it while the adoption is under way. Until that
+ * adoption lands the engine's reports are held (`engineIsAnothers`), and one that is never
+ * adopted is stopped by the watchdog, the store's book where it stood and nothing saved.
+ * One asked while the store's book stands still (paused, not in error) is not followed (the
+ * engine plays by itself), but where the book stood is kept for an adoption of another book
+ * that begins before it plays (`pausedAsk`).
  */
 function playAskedFromOutside() {
   if (wantsPlayback || startsInFlight > 0 || resumeLookupFailed || loadedFaulted()) return;
   const { snapshot, nowPlaying, loadingBook } = usePlayer.getState();
-  if (snapshot.state !== 'error' || !nowPlaying || loadingBook) return;
-  beginPlaybackAttempt();
+  if (!nowPlaying || loadingBook) return;
+  const asked = { np: nowPlaying, snapshot, moves: localMoves, speedSets: localSpeedSets };
+  if (snapshot.state === 'error') {
+    beginPlaybackAttempt();
+    outsidePlay = { ...asked, other: false };
+  } else if (snapshot.state !== 'playing' && snapshot.state !== 'loading') {
+    // Standing still: the engine plays by itself (the store's book, as a lock-screen play,
+    // or another book the car started), so the store follows nothing, but keeps where its
+    // book stood (`pausedAsk`).
+    pausedAsk = asked;
+  }
+}
+
+/** A play asked for at `askedAt`: what the engine reports next is of it, not of a stalled
+ * attempt's pause, and a rival tab's claim is weighed against this press. Shared by the
+ * store's own starts and an OS-controls play the engine starts by itself. */
+function notePlayAsked(askedAt: number, intent: typeof playIntent) {
+  pauseFenceUntil = 0;
+  playAttempts++;
+  cancelTabSwapMoves();
+  playAskedAt = askedAt;
+  playIntent = intent;
 }
 
 /** Begin a playback attempt: we intend to play, we're "connecting" until the engine
  * reaches `playing`, and the stall watchdog is ticking from now (a dead/slow-to-start
  * stream surfaces an error after the grace, matching the old native behavior). */
-function beginPlaybackAttempt() {
-  // A play of its own from here: what the engine reports next is of it, not of a stalled
-  // attempt's pause.
-  stallPauseUntil = 0;
-  playAttempts++;
-  playAskedAt = Date.now();
+function beginPlaybackAttempt(askedAt = Date.now(), intent: typeof playIntent = 'page') {
+  endSeekPlayOn(false);
+  outsidePlay = null;
+  pausedAsk = null;
+  notePlayAsked(askedAt, intent);
   wantsPlayback = true;
   startingPlayback = true;
   armStallWatchdog();
 }
 
 function cancelStallWatchdog() {
-  if (stallTimer) {
-    clearTimeout(stallTimer);
-    stallTimer = null;
-  }
-  stallDeadline = null;
+  stallTimer?.cancel();
+  stallTimer = null;
 }
 
 /** Abandon the playback attempt/intent - the inverse of `beginPlaybackAttempt`. Shared
@@ -2373,8 +4007,11 @@ function cancelStallWatchdog() {
  * states, the watchdog firing, a failed resume lookup) so no site can forget a piece
  * of the intent state. */
 function clearPlaybackIntent() {
+  playIntent = null;
   wantsPlayback = false;
   startingPlayback = false;
+  cancelTabSwapMoves();
+  outsidePlay = null;
   cancelStallWatchdog();
 }
 
@@ -2386,8 +4023,7 @@ function clearPlaybackIntent() {
  *
  * Not started at all (false) when this tab gave way to another tab's play since the play
  * was asked for (`giveWayTo`, while a start or a Retry was loading): loaded here, played
- * there. Played regardless, the engine's `playing` would read as a new play nobody asked
- * for and take the connection back from the newer tab.
+ * there. The loaded tab can take over on its next Play press.
  *
  * Nor played when its engine faulted while it loaded (`engineFault`): the error stands, and the
  * start goes on as one that played (true), so the error is what the listener sees. */
@@ -2436,7 +4072,7 @@ function beginHistory() {
   if (historyStart) return;
   // Not from a place on its way to another tab's, as no span opens from one
   // (`openListeningSpan`): the listening begins where the move lands (`moveWhilePlaying`).
-  if (catchingUp) return;
+  if (catchingUp || lateTabSeek) return;
   const player = usePlayer.getState();
   if (!player.nowPlaying) return;
   historyStart = {
@@ -2459,11 +4095,9 @@ function endHistory({ leaving = false }: { leaving?: boolean } = {}) {
   const player = usePlayer.getState();
   const np = player.nowPlaying;
   if (!np) return;
-  // A switch takes the next book's client before that book is `nowPlaying` (`switchBook`), as
-  // `persist` reads it: a span of the book still named goes to its own server, also when the
-  // next book has no client (a download whose connection is gone).
-  const api =
-    apiRefFor !== null && apiRefFor !== np.connectionId ? resolveClient(np.connectionId) : apiRef;
+  // The book named's own server, as it is signed in now (a re-pair changes the token), as
+  // `persist` reads it: during a switch, the book still named, the previous one.
+  const api = resolveClient(np.connectionId);
   if (!api) return;
   // Listening spans are best-effort; don't fire at a server we know is unreachable
   // (reachability is per-connection, so key it on the playing book's own server).
@@ -2543,19 +4177,21 @@ if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof document !=
  * after an early return, would map the OLD engine position through the NEW book's queue and
  * persist it under the new book's path, corrupting its progress; the loop restarts on the
  * engine's next `playing` transition for the new book), counted as the listener's own move,
- * and the new book's server (null for a downloaded book whose connection is gone: history
- * is then a no-op, and persist saves nothing until the connection is back) and retry
- * request taken.
+ * and the retry request taken. Nothing holds the new book's client: each save and span reads
+ * its book's connection as it is then (`persist`, `endHistory`), so a re-pair's new token is
+ * the one sent, and a downloaded book whose connection is gone saves only this device's
+ * record until it is back.
  */
-function switchBook(api: ApiClient | null, request: PlayRequest) {
+function switchBook(request: PlayRequest) {
   endHistory();
   closeListeningSpan();
   // The next book's first span begins as its start says (`playBook`), an adopted one's as a
   // resume.
   nextStart = 'resume';
   unfinishDue = false;
-  movedTo = null;
+  dropSeeks();
   cancelStallWatchdog();
+  cancelOtherBookDeadline();
   stopSaveLoop();
   userMoved();
   // A move to another tab's place still out was the previous book's: its end opens no span
@@ -2563,8 +4199,12 @@ function switchBook(api: ApiClient | null, request: PlayRequest) {
   catchingUp = null;
   // The play another tab made before this book was here is noted again as it goes on.
   notedPlay = null;
-  apiRef = api;
-  apiRefFor = request.connectionId;
+  // A stop still saving (`saveForStop`) saved the book as it was loaded before this start:
+  // a stop of this one, the same book started again included, saves its own place.
+  pendingStopSave = null;
+  // The engine holds this book from here (its load, or the adoption of it).
+  forgetEngineHolds();
+  playGeneration++;
   lastPlayRequest = request; // so retry() can re-run resume
   resumeLookupFailed = false;
 }
@@ -2620,7 +4260,130 @@ async function createService(): Promise<PlaybackService> {
   await svc.configure(currentConfig());
   // Keep auto-rewind + lock-screen skip intervals in sync with the settings store.
   useSettings.subscribe(() => void svc.configure(currentConfig()));
-  svc.subscribe((raw) => {
+  // A report of a book the store does not hold, by its name (`reportedOtherBook`) or because
+  // its adoption is under way (`engineIsAnothers`): none is the store's book's place, state,
+  // move or speed. Read inside the service's listeners only: `reportedBook` is the book of
+  // the report being handled.
+  const heldForAnother = engineHoldsOtherBook;
+  // Binaries whose items never name a book can still identify the queue through the
+  // car sync. A file change or remote seek can be its first report of a car start.
+  const canCheckUnnamed = () =>
+    Platform.OS === 'android' &&
+    otherBookListener !== null &&
+    usePlayer.getState().nowPlaying !== null &&
+    !ownLoadHoldsEngine() &&
+    !svc.isCasting?.() &&
+    !svc.reportedBook?.() &&
+    !engineIsAnothers() &&
+    !unnamedReportOfAdopted();
+  const checkUnnamed = (moved = false) => {
+    if (unnamedCheck && !moved) return;
+    const moves = localMoves;
+    const confirm: BookConfirmation = (loaded) => {
+      const np = usePlayer.getState().nowPlaying;
+      if (
+        unnamedCheck !== confirm ||
+        !np ||
+        reportedOtherBook(svc) !== unnamedQueue ||
+        resolvedKeyOf(loaded) !== contentKeyOf(np) ||
+        unnamedReportOfAdopted() ||
+        engineIsAnothers()
+      ) {
+        return;
+      }
+      // A new queue for the same book may use another file order. Adoption reads
+      // it again and maps its file coordinates before the store takes any of them.
+      if (
+        loaded.files?.length &&
+        (loaded.files.length !== np.queue.tracks.length ||
+          loaded.files.some((path, i) => path !== fileOf(np, i)))
+      )
+        return 'adopt';
+      if (otherReport?.key === unnamedQueue && otherReport.trackIndex !== loaded.trackIndex) return;
+      unnamedCheck = null;
+      namedQueue = null;
+      pausedAsk = null;
+      const { trackIndex, position, playing, rate } = loaded;
+      const engine = svc.getSnapshot();
+      const liveState = engine.state === 'loading' ? 'loading' : 'playing';
+      const verified: PlaybackSnapshot = {
+        // An engine that played the book to its end reads as not playing: still its end.
+        state: playing ? liveState : engine.state === 'ended' ? 'ended' : 'paused',
+        trackIndex,
+        position,
+        rate,
+        // The engine's own measure of that file, none when it last reported another: taken
+        // through `onReport`, the server's length would be noted as the engine's.
+        duration: engine.trackIndex === trackIndex ? engine.duration : 0,
+      };
+      // The next native state event inherits its file and position from the bridge.
+      svc.adoptPlace?.(verified);
+      // A seek in the app while identity was unknown was counted and saved locally.
+      // The read confirmed that the engine can take that seek now.
+      if (localMoves !== moves) {
+        const here = usePlayer.getState().snapshot;
+        quietly(
+          listenerMove(np, here.trackIndex, here.position, () =>
+            svc.skipToTrack(here.trackIndex, here.position),
+          ),
+        );
+      } else {
+        // The read was requested after the move. Use its verified place even when
+        // the engine played on while the read was out.
+        if (moved) onRemoteMove(trackIndex, position);
+        onReport(verified);
+      }
+      // While the identity was checked, the save loop stopped at this book's
+      // last known place. A play that was already shown playing has no transition
+      // in onReport to restart it.
+      if (!saveLoop.running() && usePlayer.getState().snapshot.state === 'playing') {
+        startSaveLoop();
+        beginHistory();
+        openListeningSpan();
+      }
+    };
+    unnamedCheck = confirm;
+    if (moved) otherBookListener?.('moved');
+  };
+  const onReport = (raw: PlaybackSnapshot) => {
+    // A report that names a book ends the hold of an unnamed other book (`unnamedOther`), the
+    // other book's too: the checks below stop at it before that hold is read.
+    const named = svc.reportedBook?.();
+    if (named) unnamedOther = null;
+    // Another book's report (`reportedOtherBook`): before the fault's stop below, as an
+    // engine the car gave another book to plays that book.
+    const other = reportedOtherBook(svc);
+    if (other === unnamedQueue) checkUnnamed();
+    else unnamedCheck = null;
+    if (other !== null) {
+      unnamedPlays = false;
+      otherBookReported(other, raw);
+      noteOtherBookPlays();
+      // Held for another book: the watchdog still runs (re-armed while an adoption is under
+      // way), and the adoption reads the engine itself when it lands.
+      engineTick();
+      return;
+    }
+    otherReport = null;
+    // A report that names no book, held below as another book's (`unnamedReportOfAdopted`):
+    // whether that book plays is kept, as a named one's is (`otherBookReported`), so the sleep
+    // timer counts down on it and stops it (`engineOtherBookPlays`).
+    const unnamedHeld = unnamedReportOfAdopted();
+    unnamedPlays =
+      unnamedHeld && (raw.state === 'playing' || (unnamedPlays && raw.state === 'loading'));
+    noteOtherBookPlays();
+    // The store's own book is heard again: the other book's adoption deadline is over, and a
+    // later report of another book runs a whole one of its own.
+    if (otherBookShown) cancelOtherBookDeadline();
+    // Another book's reports, until it is adopted or its play is over (`engineIsAnothers`):
+    // the watchdog ends one that gave up. One that names no book while another book is being
+    // adopted, or once that adoption gave up, is that book's too (`unnamedReportOfAdopted`: an
+    // older binary names none). Before the fault's stop below, as a named one's: a faulted
+    // store's book never pauses that book's play, nor reloads over it.
+    if (unnamedHeld || engineIsAnothers()) {
+      engineTick();
+      return;
+    }
     // Collapse the native bridge's noisy resume/retry event stream to a spinner. While
     // starting (after a play/retry, before we reach `playing`), the only real outcomes
     // are `playing` (success) and `error` (the watchdog gave up); every transient the
@@ -2631,10 +4394,35 @@ async function createService(): Promise<PlaybackService> {
     // `playing` (startingPlayback already false), so it stays `paused`. Outside a fresh
     // start, a `ready` while intending to play is also a spinner.
     // A faulted engine (`engineFault`) is not heard from until the store asks it for a place
-    // again (`askEngineTo`: a Retry, or a press, which reloads), and a play it starts by
-    // itself (the lock screen) is stopped again.
+    // again (`askEngineTo`: a Retry, or a press, which reloads). A play it goes on with until
+    // the fault's pause lands is stopped again; one after it landed is the listener's own (the
+    // lock screen, a headset, the car), which reloads the book at its place, as a press does.
+    if (
+      raw.state === 'playing' &&
+      usePlayer.getState().snapshot.state !== 'playing' &&
+      Platform.OS === 'web' &&
+      !playIntent &&
+      !svc.isCasting?.() &&
+      (yieldedAttempt === playAttempts || otherTabPlayed !== null)
+    ) {
+      // A late engine report after a takeover cannot take the sound back. Not a cast's: the
+      // receiver's own controls (a TV remote) have no play signal (`castPlay`, below).
+      void svc.pause().catch(() => undefined);
+      return;
+    }
     if (loadedFaulted()) {
-      if (raw.state === 'playing') void svc.pause().catch(() => undefined);
+      if (raw.state !== 'playing') {
+        if (stoppedState(raw.state)) faultPause.stopped = true;
+        return;
+      }
+      void svc.pause().catch(() => undefined);
+      if (faultPause.resolved && faultPause.stopped && (Platform.OS !== 'web' || playIntent)) {
+        faultPause = { resolved: false, stopped: false };
+        void usePlayer
+          .getState()
+          .retry(Platform.OS === 'web' ? playAskedAt : undefined)
+          .catch((err: unknown) => console.warn('[player] could not reload the book', err));
+      }
       return;
     }
     let state = raw.state;
@@ -2654,12 +4442,12 @@ async function createService(): Promise<PlaybackService> {
     else if (state === 'loading' && !wantsPlayback && !startingPlayback) state = 'paused';
     const reported: PlaybackSnapshot = state === raw.state ? raw : { ...raw, state };
     const prev = usePlayer.getState().snapshot;
-    // The watchdog's pause reached the engine (iOS, the web: it reports itself paused, after
+    // The fenced pause reached the engine (iOS, the web: it reports itself paused, after
     // whatever it sent before the pause): a `playing` from here is a new play (the car, a
     // headset), never an older report, so the fence below ends. Not on Android, whose pause of
-    // a buffering engine reads `loading`; a play from outside says so there (`onPlayAsked`).
-    if (stallPauseUntil > 0 && raw.state === 'paused' && Platform.OS !== 'android') {
-      stallPauseUntil = 0;
+    // a buffering engine reads `loading`: its engine says so itself (`onPauseAsked`).
+    if (pauseFenceUntil > 0 && raw.state === 'paused' && Platform.OS !== 'android') {
+      pauseFenceUntil = 0;
     }
     // After the stall watchdog (or an engine error) surfaces an `error`, the engine
     // keeps re-reporting around the dead stream - iOS: frozen `onProgress` ticks
@@ -2672,14 +4460,14 @@ async function createService(): Promise<PlaybackService> {
     // headset), never by the stream coming back on its own: the watchdog pauses the engine,
     // and a failed Android engine stays idle until a press. Enumerating the "noisy"
     // states bit us repeatedly (loading, ready, idle, paused…); suppress-all-but-playing
-    // is the robust rule.
-    if (prev.state === 'error' && !wantsPlayback && reported.state !== 'playing') {
+    // is the robust rule. A move made meanwhile shows its own place (`reportsUnheard`).
+    if (errorHeld() && reported.state !== 'playing') {
       return;
     }
-    // Nor a `playing` sent just before the watchdog's pause reached the engine: the pause
+    // Nor a `playing` sent just before a fenced pause reached the engine: the pause
     // wins, and is asked again (a play pressed outside the app in that moment, on an engine
     // that does not say so, `onPlayAsked`, is pressed again).
-    if (reported.state === 'playing' && !wantsPlayback && Date.now() < stallPauseUntil) {
+    if (reported.state === 'playing' && !wantsPlayback && Date.now() < pauseFenceUntil) {
       void svc.pause().catch(() => undefined);
       return;
     }
@@ -2689,18 +4477,73 @@ async function createService(): Promise<PlaybackService> {
     // while a load holds the store: that is still the previous book's.
     const { nowPlaying: np, loadingBook } = usePlayer.getState();
     if (np && !loadingBook) {
-      const fault = engineFault(np, snapshot, prev);
+      if (named && Platform.OS === 'android' && !svc.isCasting?.()) {
+        namedQueue = selectBookKey(usePlayer.getState());
+      }
+      // The engine's own length of the file, for a reload's check (`retry`). Not from the first
+      // report of another file, which a service may send before the engine told that file's
+      // length (the native one tells a file change with none, `NativePlaybackService.update`,
+      // so no later report before the file's first tick keeps the old file's either), nor a
+      // place the hot-swap could not map, which keeps the store's.
+      // Nor while a move of the store's is out: a load is told with the server's length before
+      // the engine measured anything (a clamp it took is noted with its fault, `engineFault`).
+      const moving = askedPlace?.np === np && askedPlace.landedAt === null;
+      if (
+        !moving &&
+        snapshot.trackIndex === prev.trackIndex &&
+        snapshot.duration === reported.duration
+      ) {
+        noteEngineLength(np, snapshot.trackIndex, snapshot.duration);
+      }
+      const fault = engineFault(np, snapshot, prev, raw.state === 'ended' && !partialEnd);
+      if (fault === 'hold') {
+        holdFault(raw);
+        engineTick();
+        return;
+      }
       if (fault) {
-        void svc.pause().catch(() => undefined);
+        pauseFaultedEngine(svc, np, raw.state);
         snapshot = fault;
       } else {
+        // Unknown file lengths give consecutive tracks the same book offset. A natural
+        // advance starts a new file at zero even after minutes of listening in the last.
+        // Also on a report after the file change's, which can carry no place yet (NaN) or,
+        // until the new file's first tick, the old file's (Android's item change).
+        // Only a place below the floor: one still carrying the old file's seconds can equal
+        // it, and taking that would end the rebase before the new file's first tick.
+        const offset = np.queue.offsets[snapshot.trackIndex];
+        const at = toBookPosition(np.queue.offsets, snapshot.trackIndex, snapshot.position);
+        if (
+          !askedPlace &&
+          snapshot.trackIndex > resumeFloor.trackIndex &&
+          offset !== undefined &&
+          at < resumeFloor.position &&
+          (offset === np.queue.offsets[resumeFloor.trackIndex] ||
+            (snapshot.trackIndex > prev.trackIndex && offset === np.queue.offsets[prev.trackIndex]))
+        ) {
+          lowerFloorTo(at, snapshot.trackIndex);
+        }
         const duration = fileDurationOf(np.queue, snapshot.trackIndex, snapshot.duration);
         if (duration !== snapshot.duration) snapshot = { ...snapshot, duration };
       }
     }
+    // Named reports of other books returned above. An unnamed play may be the car's,
+    // even if it arrives before the car asks the store to adopt its book.
+    if (pausedAsk && named && snapshot.state === 'playing') pausedAsk = null;
+    observeSeek(np, snapshot, prev);
     usePlayer.setState({ snapshot });
+    // Before any cut or save that this same report drives.
+    const lateLanding = landTabPlaceLate(prev);
+    if (lateLanding === 'failed') return;
+    // A download that landed while another book held the engine (`switchCurrentBookToLocal`)
+    // is swapped in once a report naming the store's book is taken as its place, past the
+    // holds above (a fault's press, an adoption under way, a held error reload it themselves).
+    // A load or a start still on its way keeps it (`runDueSwap`).
+    if (swapDue !== null && svc.reportedBook?.()) void Promise.resolve().then(runDueSwap);
     // Reached online (the network came back while it played): it plays on, streaming the
-    // rest, when its server answers; else the listener is told.
+    // rest, when its server answers; else the listener is told. A network still unknown counts
+    // as none here, as it does for the queue (`offlineShort` in `playBook`): a play-on would
+    // only load the same short queue again, at its end.
     if (partialEnd && prev.state !== 'paused') {
       const cid = usePlayer.getState().nowPlaying?.connectionId ?? '';
       if (isDeviceOnline() && isReachable(cid) && resolveClient(cid)) {
@@ -2714,16 +4557,17 @@ async function createService(): Promise<PlaybackService> {
     // Listening spans use the STRICT reading (see `isPlayingState`): a span must cover
     // audio the listener actually heard, so a buffer is not the start of one.
     if (isPlayingState(snapshot.state) && !isPlayingState(prev.state)) {
-      // A play nobody asked for here (the OS media controls start the engine themselves) is
-      // asked for now. Claimed before its span opens: a tab that gives way ends its span
-      // at the claim, so the two never cover the same time.
-      const byItself = !wantsPlayback;
-      if (byItself) playAskedAt = Date.now();
-      // A press took the other tab's place before it played (`toggle`, `retry`); a play
-      // that began by itself takes it now, and its listening begins there.
-      const behind = byItself ? otherTabPlayed : null;
-      claimPlaying();
-      if (behind && behind.connectionId === usePlayer.getState().nowPlaying?.connectionId) {
+      // Native engines have no separate OS play signal yet. Keep their pickup and offer
+      // checks tied to a new play after a pause. Only the web arbitrates between tabs.
+      // Nor does a Cast receiver's (a TV remote, the Google Home app): on the web a play it
+      // begins by itself is asked for now, as it is on native.
+      const castPlay = Platform.OS === 'web' && !wantsPlayback && !!svc.isCasting?.();
+      if ((Platform.OS !== 'web' && !wantsPlayback) || castPlay) playAskedAt = Date.now();
+      // An OS play begins in the engine, before the store can move to the shared place.
+      const behind = playIntent === 'remote' || castPlay ? otherTabPlayed : null;
+      if (playIntent || castPlay) claimPlaying();
+      const loadedNow = usePlayer.getState().nowPlaying;
+      if (behind && loadedNow && sameConnection(behind.connectionId, loadedNow.connectionId)) {
         catchUpPlaying(svc, behind.since);
       } else {
         // Neither begins while a move to another tab's place is out (this play buffered and
@@ -2754,6 +4598,8 @@ async function createService(): Promise<PlaybackService> {
         // Reached playback - the stream is alive and we're no longer "connecting".
         wantsPlayback = true;
         startingPlayback = false;
+        outsidePlay = null;
+        endSeekPlayOn(false);
         cancelStallWatchdog();
         // Picked up again after a long pause, from anywhere (a press, the lock screen,
         // earbuds): the listener is told synchronously, so its save hold is in place
@@ -2776,7 +4622,7 @@ async function createService(): Promise<PlaybackService> {
         if (wantsPlayback) armStallWatchdog();
       } else if (snapshot.state === 'ended') {
         // The book reached its natural end. Behave like a pause: clear intent and run a
-        // final persist (which records finished:true via the FINISHED_TOLERANCE), halting
+        // final persist (which records finished:true via `queueEndsBook`), halting
         // the save loop. But deliberately KEEP nowPlaying populated and the `ended`
         // snapshot visible so a UI-layer listener can drive the end-of-book flow (end
         // credits, auto-play next). Do NOT navigate or clear state here.
@@ -2799,51 +4645,176 @@ async function createService(): Promise<PlaybackService> {
     }
     // The engine's events drive the periodic work (the save, the sleep timer, the stall
     // watchdog) where Android has paused the JS timers: see `engineTicker`.
-    checkStallDeadline();
-    engineTick();
+    // This report could be ordinary playback reaching a timed-out seek's target. Give
+    // the seek call that emitted it this turn to confirm it before a due save cuts; the
+    // stall watchdog runs now, as on any report.
+    if (lateLanding === 'unconfirmed') {
+      engineTimeoutsTick();
+      setTimeout(engineTick, 0);
+    } else engineTick();
+  };
+  // A run into a later file waits for the listener's own move (`EngineAsk.held`): `raw`, the
+  // latest report, decides it once the wait is over and no other report came.
+  const holdFault = (raw: PlaybackSnapshot) => {
+    const ask = askedPlace;
+    const held = ask?.held;
+    if (!ask || !held) return;
+    held.report = raw;
+    // Armed afresh on each report: a later one may have moved `until` out.
+    if (held.timer) clearTimeout(held.timer);
+    held.timer = setTimeout(
+      () => {
+        if (askedPlace !== ask || ask.held !== held) return;
+        if (usePlayer.getState().nowPlaying !== ask.np) return;
+        held.due = true;
+        onReport(held.report);
+      },
+      Math.max(0, held.until - Date.now()),
+    );
+  };
+  svc.subscribe((raw) => {
+    const prev = usePlayer.getState().snapshot;
+    const fileChanged =
+      raw.trackIndex !== prev.trackIndex && raw.trackIndex !== askedPlace?.trackIndex;
+    const startedOutside = raw.state === 'playing' && prev.state !== 'playing' && !wantsPlayback;
+    if ((fileChanged || startedOutside) && canCheckUnnamed()) checkUnnamed();
+    onReport(raw);
+  });
+  svc.onRemotePlay?.(() => {
+    const { nowPlaying, snapshot } = usePlayer.getState();
+    if (!nowPlaying || isPlayingState(snapshot.state)) return;
+    // The engine owns this start. An early OS pause or an autoplay refusal remains a
+    // pause, including when the engine was already paused before the press.
+    notePlayAsked(Date.now(), 'remote');
   });
   // The OS media controls' seeks (web Media Session) go through the store's own seek,
   // so a lock-screen scrub back lowers the resume floor and saves like any other seek.
-  svc.onRemoteSeek?.((positionInTrack) => void usePlayer.getState().seekInTrack(positionInTrack));
+  svc.onRemoteSeek?.((positionInTrack) =>
+    quietly(usePlayer.getState().seekInTrack(positionInTrack)),
+  );
   // Native: the engine already moved for the lock screen, a headset or the car (its
   // snapshot holds the landed place once this returns: `service.native.ts`; the Cast
   // receiver's moves come the same way, `cast-service.ts`). That is the
   // listener's own move: it lowers the floor (a scrub back past the slip tolerance would
   // otherwise never save) and counts for the place reconcile, which then stands back.
-  svc.onRemoteMove?.((trackIndex, positionInTrack) => {
+  const onRemoteMove = (trackIndex: number, positionInTrack: number, checkpoint?: boolean) => {
     const { nowPlaying: np, loadingBook } = usePlayer.getState();
     // A move reported while a book loads is the PREVIOUS queue's (a native move reported a
     // moment late): mapped through the new book's queue it would lower its floor to, and
     // save, a place that book never had. So is one at the download's index while the
     // hot-swap moves the playing file (`swapHold`).
-    if (loadingBook || (np && heldBySwap(np, trackIndex))) return;
-    // The listener's own move: no ask of the store's stands (`askedPlace`).
-    askedPlace = null;
-    userMoved(np ? toBookPosition(np.queue.offsets, trackIndex, positionInTrack) : undefined);
+    // And so is a move of another book the engine holds (`heldForAnother`).
+    if (loadingBook || heldForAnother() || (np && heldBySwap(np, trackIndex))) return;
+    // As iOS suspends, save the receiver's snapshot without choosing a place or
+    // interrupting a seek (a seek still landing saves its target: no save may come after
+    // this one). A faulted engine or a held run into a later file has no place.
+    if (checkpoint) {
+      if (!reportsUnheard() && !askedPlace?.held) void persist({ leaving: true });
+      return;
+    }
+    // A Cast status can tell the timed-out seek as a remote move before publishing its
+    // snapshot. The report takes the shared place, with no move event of the listener's.
+    // Unless its call is still out past `ASK_SETTLE_MAX_MS` (as a seek of the listener's,
+    // `observeSeek`): a move there since is the listener's own.
+    if (
+      np &&
+      lateTabSeek &&
+      !catchingUp &&
+      svc.isCasting?.() &&
+      (lateTabSeek.confirmed || Date.now() - lateTabSeek.askedAt < ASK_SETTLE_MAX_MS) &&
+      atLateTabPlace(np, trackIndex, positionInTrack)
+    ) {
+      lateTabSeek.confirmed = true;
+      return;
+    }
+    // The listener's own move: no ask of the store's stands (`askedPlace`), and a run into a
+    // later file held for it was this move.
+    setAsk(null);
+    // A faulted engine's reports, or an errored book's, are not heard (`reportsUnheard`): the
+    // move's place is the one the book shows, so a Retry or a press reloads there, not at the
+    // place the error was at. Not a checkpoint's, which is no move: an errored book keeps its
+    // place (a faulted one's never gets here).
+    if (np && reportsUnheard()) {
+      showPlace(np, trackIndex, positionInTrack, loadedFaulted());
+    }
     // The engine has moved already: the span ends where it was last seen (paused, where it
     // was is not known, so no move is taken for one that moves nowhere).
     if (np) moveListeningSpan(endAt(np, trackIndex, positionInTrack), { from: span?.to ?? null });
+    userMoved(
+      np ? toBookPosition(np.queue.offsets, trackIndex, positionInTrack) : undefined,
+      trackIndex,
+    );
+    dropSeeks();
     // The engine tells the move before its landed place reaches the snapshot (so no
     // save, cut or keep in between ends the span there, fe#211): the save waits for it.
     void Promise.resolve().then(() => persist());
+  };
+  svc.onRemoteMove?.((index, position, checkpoint) => {
+    // A move on a queue held unnamed (its name lost, or never given) waits for a read begun
+    // after it, even if one is in flight: once that read confirms the store's book, it
+    // counts as the listener's move (its floor and its listening event), else it is the
+    // other book's.
+    if (!checkpoint && (reportedOtherBook(svc) === unnamedQueue || canCheckUnnamed())) {
+      checkUnnamed(true);
+      return;
+    }
+    onRemoteMove(index, position, checkpoint);
   });
   // Native: a place the engine held back for its move landed with none told, after playing
   // stopped (fe#211). The save made as it stopped (`haltAndPersist`) has the place before
   // the jump, so the place is saved again, once the engine's event is over.
-  svc.onLanded?.(() => void Promise.resolve().then(() => persist()));
+  // Not another book's tick (`heldForAnother`): nothing of this book moved.
+  svc.onLanded?.(() => {
+    if (!heldForAnother()) void Promise.resolve().then(() => persist());
+  });
   // Native (Android): a play asked of the engine from outside the app is followed as a press.
   svc.onPlayAsked?.(playAskedFromOutside);
+  // The route switch loaded the book into the phone's engine by itself (a Cast session ended,
+  // or the book can't be cast): an engine move like the store's own, so it is asked for too,
+  // and a file that engine measured short can't run off it unseen. Not a faulted book's (its
+  // fault stands: a press reloads it), nor while a start holds the store.
+  svc.onOwnLoad?.((trackIndex, positionInTrack, loaded) => {
+    // The engine is the store's book's from this load, as from one the store asks itself: a
+    // hold of another book's unnamed reports ends (`unnamedOther`; left standing, this book's
+    // own reports, naming none on such an engine, would be held and its place never saved).
+    ownLoadTakesEngine();
+    const { nowPlaying: np, loadingBook } = usePlayer.getState();
+    if (!np || loadingBook || loadedFaulted()) return;
+    void engineTakes(askEngineTo(np, trackIndex, positionInTrack), loaded).catch(() => undefined);
+  });
+  // A Cast session that begins while the engine holds another book than the store's (the
+  // car's, not adopted: `engineHoldsOtherBook`) hands the store's book over from the place it
+  // shows, at its own speed: the engine's place and speed are that other book's. Not while a
+  // load of the store's holds the engine (the book it replaces reports a moment late).
+  svc.onLoadedPlace?.(() => {
+    const { nowPlaying, snapshot, rate } = usePlayer.getState();
+    if (!nowPlaying || ownLoadHoldsEngine() || !engineHoldsOtherBook()) return null;
+    return { ...snapshot, rate };
+  });
+  // A Media Session Pause or refused Play ends a web request still waiting for audio.
+  // Native (Android): the engine stopped wanting to play, so the watchdog's pause has reached
+  // it: a `playing` from here is a new play (a car or headset play the engine did not tell
+  // of), never a report from before the pause.
+  svc.onPauseAsked?.(() => {
+    if (playIntent === 'remote') playIntent = null;
+    pauseFenceUntil = 0;
+  });
   // Native: the OS changed the speed and the engine already runs at it. Only a speed
   // outside the app's range goes back to the engine, clamped.
   svc.onRateChange?.((raw) => {
+    // Another book's speed, read with that book when it is adopted (`heldForAnother`).
+    if (heldForAnother()) return;
     const rate = clampRate(raw);
     usePlayer.setState({ rate });
     if (rate !== raw) void svc.setRate(rate);
     cutListeningSpan();
     void persist();
   });
-  // Smart Speed's running total, counted on the playing book (`time-saved.ts`).
-  svc.onSilenceSaved?.((total) => noteSilenceSaved(total, selectBookKey(usePlayer.getState())));
+  // Smart Speed's running total, counted on the playing book (`time-saved.ts`). Another book's
+  // tick (`heldForAnother`) moves the total on and counts on none: it is not the store's book.
+  svc.onSilenceSaved?.((total) =>
+    noteSilenceSaved(total, heldForAnother() ? null : selectBookKey(usePlayer.getState())),
+  );
   // Web: another tab began playing (`playing-claim.ts`). Nothing is heard off the web.
   tabClaims().subscribe(giveWayTo, onGaveWayAnswer);
   service = svc;
@@ -2870,6 +4841,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     startSpeed,
     wanted,
     superseded,
+    pressedAt,
   ) => {
     // Only the person listening's books (Phase 8, `mayActFor`): every way a book starts
     // comes through here, so none can save to another person's account.
@@ -2880,12 +4852,18 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     const current = () => mayActFor(connectionId);
     // In flight until it ends: an adoption reading meanwhile stands back (`startsInFlight`).
     startsInFlight++;
+    // Listen from the press, even on a first start whose service and book are still loading.
+    const askedAt = pressedAt ?? bookPlayPressed(connectionId);
     // Whether this start put its book in the engine, at its place (`swapDue`).
     let placed = false;
     try {
       // Resolve the client from the connection id (single source of truth), mirroring the
       // downloads store - so a caller can't pass an `api` that disagrees with `connectionId`.
       const api = resolveClient(connectionId);
+      // The client as the connection is now, read again after each await below: a re-pair
+      // meanwhile changed the token, and the streams, the cover and the place lookup would
+      // otherwise carry the old one. A connection gone since keeps the one it had.
+      const clientNow = () => resolveClient(connectionId) ?? api;
 
       // Play from local files when the book is downloaded (works fully offline).
       const ref = { connectionId, libraryId, path: book.rel_path };
@@ -2902,10 +4880,11 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       // save loop (up to a minute unsent, 15 s unsaved here), and once this book is
       // `nowPlaying` nothing saves it again. Here, not in `switchBook`: the engine still
       // holds the previous book (an adoption's engine already plays another, so its snapshot
-      // is not that book's).
-      void persist();
+      // is not that book's). Its last save: a seek still landing saves its target, as a stop
+      // does (`switchBook` drops the seek).
+      void persist({ leaving: true });
       const request = { connectionId, libraryId, book, chapterData };
-      switchBook(api, request);
+      switchBook(request);
       // Called off (a car play its native side gave up on) with another start made since
       // (the play that took its place, the listener's own tap), or for a play native made in
       // its place (`superseded`: the car's tap on the loaded book, fe#350): that one owns the
@@ -2929,7 +4908,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       const transcode =
         !local &&
         mayNeedWebTranscode(book, chapterData) &&
-        (await resolveWebTranscode(connectionId, api, book, chapterData));
+        (await resolveWebTranscode(connectionId, clientNow(), book, chapterData));
       // A downloaded book given no chapters (its chapters read failed) plays its download's
       // files and chapters, the order its manifest holds, so the engine never holds an order
       // the manifest does not (`adoptStartedChapters`). So does one that ends before its book
@@ -2939,14 +4918,25 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       // of pausing there. So does one with no server to stream from: no client (its token
       // gone this launch) or one marked unreachable (a LAN server from the car's mobile
       // data). Online it streams on.
+      // Only a short download's queue and a resume's place read it: other starts never wait.
+      let online = isDeviceOnline();
+      if (
+        local &&
+        api &&
+        online === undefined &&
+        (dl?.manifest.endsBefore ||
+          (startBookPosition === undefined && startTrack === undefined)) &&
+        isReachable(connectionId)
+      ) {
+        online = await waitForDeviceOnline();
+        if (lastPlayRequest !== request || !current() || replaced()) return;
+      }
       const offlineShort =
-        !!local &&
-        !!dl?.manifest.endsBefore &&
-        (!api || !isDeviceOnline() || !isReachable(connectionId));
+        !!local && !!dl?.manifest.endsBefore && (!api || !online || !isReachable(connectionId));
       const own = dl && (!chapterData || offlineShort) ? dl.manifest : undefined;
       const queueChapters = own ? (own.chapters ?? undefined) : chapterData;
       const queue = buildBookQueue(
-        api,
+        clientNow(),
         libraryId,
         own ? { ...book, files: own.book.files, chapters: own.book.chapters } : book,
         queueChapters,
@@ -2955,18 +4945,23 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
         transcode,
       );
       // A download that ends before its book does (`endsBefore`, D3, fe#185), played without
-      // the rest (offline, from the download's own copy): its end is a pause, as an adopted
-      // one's (`partialQueues`). A queue streaming the rest from the server holds that file.
+      // the rest (offline, from the download's own copy): its end is a pause. A queue
+      // streaming the rest from the server holds that file.
       const endsBefore = local ? dl?.manifest.endsBefore : undefined;
       if (endsBefore && trackIndexById(queue, trackIdOf(libraryId, endsBefore)) < 0) {
-        partialQueues.set(queue, serverLengthOf(dl?.manifest, chapterData));
+        queue.partial = { bookDuration: serverLengthOf(dl?.manifest, chapterData) };
       }
-      const nowPlaying = nowPlayingOf(ref, book, queue, api, local);
+      // Build the loaded book after the place reads so its streams use the current token.
+      const loadedBook = (): NowPlaying => {
+        const now = clientNow();
+        restreamQueue(queue, now, libraryId, book.rel_path);
+        return nowPlayingOf(ref, book, queue, now, local);
+      };
       const svc = await ensureService();
 
       let startAt = startBookPosition ?? 0;
-      /** The resumed save's own file and the seconds in it (fe#188), when the queue has it. */
-      let startFile: { index: number; positionInTrack: number } | null = null;
+      // An explicit chapter or a resumed save can name its file in any queue order.
+      let startFile = typeof startTrack === 'object' ? startTrack : undefined;
       // Why the first span begins: an explicit place is a deliberate move (0: starting again).
       let start: ListeningStart =
         startBookPosition === undefined && startTrack === undefined
@@ -2981,15 +4976,29 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       let speed = clampRate(askedSpeed ? startSpeed : defaultRate);
       // The replay guard (fe#198): set below when the resume could not be checked.
       let unchecked = false;
+      // The stamp of the record a resume loaded its place from (`lastCapture`, below).
+      let resumedStamp: string | undefined;
       // The server's place still to come for a downloaded book that stopped waiting for it.
       let late: Promise<LatePlace | null> | undefined;
+      // Recover the last kept file place before either start reads the mirror (for a short
+      // while at most: past it the start goes on without, `spanRecovered`): a resume's place,
+      // or an explicit place's speed and finish (a kill in the last seconds finishes the
+      // record only then).
+      await spanRecovered();
+      if (!current() || replaced()) return;
       if (startBookPosition === undefined && startTrack === undefined) {
+        if (markedFinished()) return await callOff(svc, request);
         // A downloaded book never waits long on its server: not asked at all when it is known
         // to be unreachable, else for `DOWNLOADED_PLACE_WAIT_MS` (a frozen server held a car's
         // start for the whole request timeout, and the car gave up on it). Started from this
         // device's records, as offline: its saves go guarded (`unchecked`, fe#198). A server
-        // that answers later is followed once the book is loaded (`followLatePlace`).
-        const placeApi = dl && (!isDeviceOnline() || !isReachable(connectionId)) ? null : api;
+        // that answers later is followed once the book is loaded (`followLatePlace`). A network
+        // still unknown after the first reading's wait is asked within that bound: only a known
+        // "no network" skips it, so another device's newer place is still followed.
+        const placeApi =
+          dl && ((isDeviceOnline() ?? online) === false || !isReachable(connectionId))
+            ? null
+            : clientNow();
         const r = await loadInitialProgress(
           placeApi,
           connectionId,
@@ -3007,6 +5016,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
           // (`resumeStart`). resumeFloor is derived from startAt below, so a restart's floor
           // is 0 and the slip guard won't block its early low-position saves.
           startAt = resumeStart(r.progress);
+          if (!r.progress.finished) resumedStamp = r.progress.updated_at;
           if (!askedSpeed) speed = bookSpeed(r.progress.playback_speed, defaultRate);
           if (r.progress.finished) {
             // Starting a finished book again: unfinished first, then a span from 0.
@@ -3015,7 +5025,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
           } else if (r.file) {
             // This device's own place by its file: the same file in the order the queue
             // plays now, even when the place was saved on another order (fe#188).
-            startFile = filePlaceIn(queue, libraryId, r.file.path, r.file.pos);
+            startFile = r.file;
           }
           // Resumed from the server's row (this device's own records read as version 0):
           // its version is the one this device has seen. Stored before the book plays: a
@@ -3044,7 +5054,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
           if (!current()) return;
           set({
             rate: speed,
-            nowPlaying,
+            nowPlaying: loadedBook(),
             snapshot: { ...INITIAL_SNAPSHOT, state: 'error', rate: speed },
           });
           restoreOutputGain(svc);
@@ -3079,44 +5089,76 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       if (!current() || replaced()) return;
       if (markedFinished()) return await callOff(svc, request);
       const { index, positionInTrack } =
-        startTrack !== undefined
+        typeof startTrack === 'number'
           ? {
               index: Math.max(0, Math.min(startTrack, queue.tracks.length - 1)),
               positionInTrack: 0,
             }
-          : (startFile ?? locate(queue.offsets, startAt));
+          : locateBookPlace(queue, libraryId, startAt, startFile);
+      if (typeof startTrack === 'object')
+        start = index === 0 && positionInTrack === 0 ? 'restart' : 'jump';
       // The position we actually resumed from (covers resume, bookmark jump and startTrack);
       // the save guard won't let progress regress below it without a deliberate seek.
-      resumeFloor = toBookPosition(queue.offsets, index, positionInTrack);
+      resumeFloor = {
+        position: toBookPosition(queue.offsets, index, positionInTrack),
+        trackIndex: index,
+      };
       // A different book's place is not known until its load lands (`loadingBook`).
       const key = contentKey(connectionId, libraryId, book.rel_path);
       const prev = get();
       const loadingBook = selectBookKey(prev) === key ? prev.loadingBook : key;
+      const nowPlaying = loadedBook();
       set({ rate: speed, nowPlaying, loadingBook });
       // An explicit place is the listener's own: unguarded, like a resume checked against
       // the server.
       placeGuard = unchecked ? guardFor(key) : null;
+      // A resumed place is its record's, taken when that record was stamped: a stop before
+      // anything of it is captured (a book left paused, then a sign-out) saves it again
+      // under that stamp, as the stop of a captured paused place does (`stampOfPausedPlace`).
+      // An explicit place, or a finished book started again, is a move made now.
+      lastCapture = resumedStamp
+        ? { key, position: resumeFloor.position, updated_at: resumedStamp, resumed: true }
+        : null;
       nextStart = start;
       // A resume is the place the book was left at; an explicit place is the listener's own.
       placeChosen = startBookPosition !== undefined || startTrack !== undefined;
       unfinishDue = unfinish && usesListeningSync(connectionId);
       finishSent = null;
       restoreOutputGain(svc); // only now can the old book's fade no longer write over it
-      beginPlaybackAttempt(); // intent + start window + watchdog armed from here
-      askEngineTo(nowPlaying, index, positionInTrack);
+      beginPlaybackAttempt(askedAt);
+      const newer = newerTabPlay(connectionId, askedAt);
+      if (newer) giveWayTo(newer);
+      const ask = askEngineTo(nowPlaying, index, positionInTrack);
       // Called off already (a car play its native side gave up on while its place was looked
       // up): the engine is set not to play before the load, so the book is never heard for a
       // moment. One called off during the load is paused after it (below). A failed pause
       // never skips the load: its `finally` is what releases `loadingBook`.
       if (wanted && !wanted()) await svc.pause().catch(() => undefined);
+      ownLoadTakesEngine();
       try {
-        await svc.load(
-          queue.tracks,
-          index,
-          positionInTrack,
-          queue.chapterClips,
-          bookRefOf(nowPlaying),
+        await engineTakes(
+          ask,
+          svc.load(queue.tracks, index, positionInTrack, queue.chapterClips, bookRefOf(nowPlaying)),
         );
+      } catch (err) {
+        // Nothing plays: the book shows the place its start asked for, where a Retry loads it
+        // (`resumeFloor`), in its error state at once. Never the snapshot it had, which is
+        // another book's place, or Part 1 at 0:00 for the first book since the app opened.
+        // Not once another start took the player (a chapter tap of this same book): its intent
+        // and its place stand.
+        if (current() && get().nowPlaying === nowPlaying) {
+          clearPlaybackIntent();
+          set({
+            snapshot: {
+              ...get().snapshot,
+              state: 'error',
+              trackIndex: index,
+              position: positionInTrack,
+              duration: fileDurationOf(queue, index, 0),
+            },
+          });
+        }
+        throw err;
       } finally {
         // Also when the load failed: a `loadingBook` left behind would hold every save and
         // every remote move of whatever plays next.
@@ -3147,7 +5189,10 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       // The engine holds the queue built from these chapters now: a download takes them,
       // with a new file order when its server re-ordered the files (`adoptStartedChapters`).
       if (dl && queueChapters) adoptStartedChapters(ref, queueChapters);
-      await svc.setRate(speed);
+      // The store's speed, this start's `speed` unless the listener set another while it
+      // loaded: that set left the engine alone (`setRate`: it still reported the book this
+      // load replaces), and this load is where the book takes it.
+      await svc.setRate(get().rate);
       if (!current()) return;
       // Unloaded while its speed was set (`stop`, a Mark as finished: their reset came after
       // this load), or another book started: not played on the engine they reset.
@@ -3182,7 +5227,13 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     }
   },
 
-  toggle: async () => {
+  toggle: async (pressedAt) => {
+    const { nowPlaying } = get();
+    const askedAt =
+      pressedAt ??
+      (nowPlaying && !selectIsTransportLive(get())
+        ? bookPlayPressed(nowPlaying.connectionId)
+        : undefined);
     const svc = await ensureService();
     // persist + save-loop start/stop are handled by the engine state transition.
     // `loading` counts as "trying to play" here so a tap on the spinner (slow start
@@ -3193,27 +5244,38 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       if (playingOn) playOnStopped = true;
       // Before the engine is asked: its `paused` is then no transition (nothing to save).
       if (pickUpWait) settlePickUpWaitPaused();
-      await svc.pause();
+      await pauseOwnBook(svc);
     } else {
+      if (nowPlaying && askedAt !== undefined && newerTabPlay(nowPlaying.connectionId, askedAt))
+        return;
       // At the end of a partial download (D3, fe#185) nothing plays: the engine, ended,
       // reports no `playing`, and the stall watchdog would call the attempt an error. The
       // listener is told again instead.
       // Online again since the queue was built offline, it plays on, streaming the rest.
       if (atPartialEnd && endsPartial(get().nowPlaying)) {
-        if (!(await playOnPastPart(true))) tellPartialEnd();
+        if (!(await playOnPastPart(true, askedAt))) tellPartialEnd();
         return;
       }
-      // A faulted engine is never just resumed (it sits where the book is not): the press
-      // reloads the book at its place, as Retry does.
-      if (loadedFaulted()) {
-        await get().retry();
+      // A faulted engine is never just resumed (it sits where the book is not), nor one in
+      // error (a dead stream; or the engine took a move clamped at its short measure, and
+      // the book shows the place asked for, `showPlace`), nor one that plays another book
+      // (the car's, never adopted: `otherBookNotAdopted`; or one being adopted whose report
+      // names none, `pausesAnother`), whose play would be that book's: the press reloads the
+      // book at its place, as Retry does.
+      if (loadedFaulted() || st === 'error' || movingToTabPlace(nowPlaying) || pausesAnother()) {
+        await get().retry(askedAt);
         return;
       }
-      beginPlaybackAttempt();
+      beginPlaybackAttempt(askedAt);
       // Another tab played on meanwhile: from where it left the book, when it is this one.
       const behind = otherTabPlayed;
-      if (behind && behind.connectionId === get().nowPlaying?.connectionId) {
+      const loadedNow = get().nowPlaying;
+      if (behind && loadedNow && sameConnection(behind.connectionId, loadedNow.connectionId)) {
         const attempt = playAttempts;
+        if (showingPlace?.np === loadedNow) {
+          await showingPlace.done;
+          if (attempt !== playAttempts || !wantsPlayback) return;
+        }
         await catchUpWithOtherTab(svc, behind.since);
         // Paused, or pressed again, while that was read: the later press stands.
         if (attempt !== playAttempts || !wantsPlayback) return;
@@ -3225,6 +5287,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
   },
 
   pause: async () => {
+    stopPlayOnThroughStall();
     clearPlaybackIntent();
     if (playingOn) playOnStopped = true;
     const svc = await ensureService();
@@ -3233,10 +5296,19 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     // the stream is buffering). The engine pause is idempotent in either state.
     const st = get().snapshot.state;
     if (pickUpWait) settlePickUpWaitPaused();
-    if (st === 'playing' || st === 'loading') await svc.pause();
+    if (st !== 'playing' && st !== 'loading') {
+      // The store's book shows paused while the engine plays another book (the car's, not
+      // adopted, `otherBookNotAdopted`): the sound stops all the same.
+      if (engineOtherBookPlays()) await svc.pause();
+      return;
+    }
+    // The engine plays another book (the car's, not adopted): that book stops too, and the
+    // store's book, still shown playing, shows paused where it was last heard; not while a
+    // load of the store's holds the engine (`pauseOwnBook`).
+    await pauseOwnBook(svc);
   },
 
-  retry: async () => {
+  retry: async (askedAt) => {
     // If the failure was at the resume-lookup stage, re-run the resume path (re-fetch
     // progress) rather than reloading at a stale 0 - this is the recovery for the
     // fail-safe in playBook.
@@ -3246,35 +5318,60 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       // Like the reload below, never rejects (its callers are presses): a start that fails
       // shows where the book is, in its error state.
       await get()
-        .playBook(connectionId, libraryId, book, chapterData)
+        .playBook(
+          connectionId,
+          libraryId,
+          book,
+          chapterData,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          askedAt,
+        )
         .catch((err: unknown) => console.warn('[player] could not start playback', err));
       return;
     }
     const asked = get().nowPlaying;
     if (!asked) return;
+    // A place the engine can't play (past its own measure of the file, `pastMeasure`): it would
+    // clamp there and run on into the next file, heard before its fault stops it. The book stays
+    // in error at its place, nothing played, until the listener moves it back. Not when a
+    // download of the book landed meanwhile (the reload would be of its files, another
+    // engine's measure), nor where another tab played it on (`otherTabPlayed`, read below).
+    if (stuckPastMeasure(asked)) {
+      clearPlaybackIntent();
+      // Faulted: a play the engine makes by itself is paused again (and asks this again), as
+      // the engine sits paused at its measure; its pause, if one is out, is of no play of ours.
+      markFaulted(asked, false);
+      const { snapshot } = get();
+      if (snapshot.state !== 'error') set({ snapshot: { ...snapshot, state: 'error' } });
+      return;
+    }
     // Rebuild the engine's items from the known-good book position so a failed/
     // unreachable stream is re-requested (a dead AVPlayerItem can't recover via
     // play() alone), then resume. Never reload below the resume floor, so a transient
     // bad 0 in the snapshot can't be re-loaded. The watchdog is armed from here, so
     // even if the reload's event stream is noisy it still surfaces an error if it
     // never plays.
-    beginPlaybackAttempt();
+    beginPlaybackAttempt(askedAt);
     const svc = await ensureService();
     // Reloaded where another tab left the book, when one played it on meanwhile.
     const behind = otherTabPlayed;
-    const place =
-      behind && behind.connectionId === asked.connectionId
+    const shared =
+      behind && sameConnection(behind.connectionId, asked.connectionId)
         ? await otherTabsPlace(behind.since).catch(() => null)
         : null;
     // The book as it stands after those awaits: a hot-swap that landed meanwhile replaced it
     // (its queue is the one to reload), and a stop or another book leaves nothing to retry.
     const np = get().nowPlaying;
     if (!np || !sameBook(np, asked)) return;
+    // A move to another tab's place still out, on that book: the hot-swap moved it onto its
+    // queue (`moveLateTabSeek`).
+    const place = shared ?? (lateTabSeek?.np === np ? lateTabSeek.place : null);
     if (place) adoptTabPlace(np, place);
-    const bookPos = Math.max(resumeFloor, selectBookPosition(get()));
-    // The playing file, when files share its start (`locate`).
-    let at: { index: number; positionInTrack: number } =
-      place ?? locate(np.queue.offsets, bookPos, get().snapshot.trackIndex);
+    let at: { index: number; positionInTrack: number } = place ?? reloadPlace(np);
     let loaded = np;
     // A download of this book that landed while it failed, one the hot-swap could not take
     // (a dead stream refuses a gapless swap): the reload is of the download's files, at
@@ -3288,61 +5385,80 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
         : null;
     // A book another tab finished starts again from its start, which in another order is
     // not where its first file is (the floor stays 0: `adoptTabPlace`).
-    const local =
-      onto && place?.finished ? { ...onto, index: 0, positionInTrack: 0, shift: 0 } : onto;
-    const moved = local && commitLocalSwap(np, local);
+    const local = onto && place?.finished ? { ...onto, index: 0, positionInTrack: 0 } : onto;
+    const moved = local && commitLocalSwap(np, local, true);
     if (moved) {
       loaded = moved;
       at = local;
     }
-    askEngineTo(loaded, at.index, at.positionInTrack);
-    await svc.load(
-      loaded.queue.tracks,
+    ownLoadTakesEngine();
+    // A seek: its transient zero is no move to the start (`pendingSeek`).
+    await engineMove(
+      loaded,
       at.index,
       at.positionInTrack,
-      loaded.queue.chapterClips,
-      bookRefOf(loaded),
+      () =>
+        svc.load(
+          loaded.queue.tracks,
+          at.index,
+          at.positionInTrack,
+          loaded.queue.chapterClips,
+          bookRefOf(loaded),
+        ),
+      true,
     );
     await svc.setRate(get().rate);
     await startLoadedEngine(svc);
   },
 
-  seekBook: async (bookPosition, track) => {
+  seekBook: async (bookPosition, file) => {
     const np = get().nowPlaying;
     if (!np || !Number.isFinite(bookPosition)) return;
     const clamped =
       np.queue.total > 0
         ? Math.max(0, Math.min(bookPosition, np.queue.total))
         : Math.max(0, bookPosition);
-    const svc = await ensureService();
-    const target = locate(np.queue.offsets, clamped, track ?? get().snapshot.trackIndex);
+    const svc = service ?? (await ensureService());
+    const seeking = seekOf(np);
+    const target = file
+      ? locateBookPlace(np.queue, np.libraryId, clamped, file)
+      : locate(np.queue.offsets, clamped, seeking?.trackIndex ?? get().snapshot.trackIndex);
     moveListeningSpan(endAt(np, target.index, target.positionInTrack));
-    userMoved(clamped); // a deliberate user seek may legitimately move backward
+    userMoved(toBookPosition(np.queue.offsets, target.index, target.positionInTrack), target.index);
     // A faulted engine sits in another file than the snapshot's (`engineFault`): it is put in
-    // the target's by its index, never sought within whatever file it is in.
-    const faulted = loadedFaulted();
-    askEngineTo(np, target.index, target.positionInTrack);
-    if (target.index === get().snapshot.trackIndex && !faulted) {
-      await svc.seekTo(target.positionInTrack);
-    } else {
-      await svc.skipToTrack(target.index, target.positionInTrack);
-    }
+    // the target's by its index, never sought within whatever file it is in. So is one in
+    // error: a failed item may never settle a seek (iOS), while a rebuild settles at once.
+    const unheard = reportsUnheard();
+    await listenerMove(np, target.index, target.positionInTrack, () =>
+      target.index === get().snapshot.trackIndex &&
+      (!seeking || seeking.trackIndex === target.index) &&
+      !unheard
+        ? svc.seekTo(target.positionInTrack)
+        : svc.skipToTrack(target.index, target.positionInTrack),
+    );
     void persist();
   },
 
   seekInTrack: async (positionInTrack) => {
     if (!Number.isFinite(positionInTrack)) return;
-    const dur = get().snapshot.duration;
+    const svc = service ?? (await ensureService());
+    const { nowPlaying: np, snapshot } = get();
+    const trackIndex = seekOf(np)?.trackIndex ?? snapshot.trackIndex;
+    const dur =
+      trackIndex === snapshot.trackIndex
+        ? snapshot.duration
+        : (np?.queue.tracks[trackIndex]?.duration ?? 0);
     const pos = Math.max(0, dur > 0 ? Math.min(positionInTrack, dur) : positionInTrack);
-    const svc = await ensureService();
-    const np = get().nowPlaying;
-    const { trackIndex } = get().snapshot;
     if (np) moveListeningSpan(endAt(np, trackIndex, pos));
-    userMoved(np ? toBookPosition(np.queue.offsets, trackIndex, pos) : undefined);
+    userMoved(np ? toBookPosition(np.queue.offsets, trackIndex, pos) : undefined, trackIndex);
     // A faulted engine sits in another file than the snapshot's (`engineFault`): put in it.
-    const faulted = loadedFaulted();
-    if (np) askEngineTo(np, trackIndex, pos);
-    await (faulted ? svc.skipToTrack(trackIndex, pos) : svc.seekTo(pos));
+    // So is one in error, rebuilt (`seekBook`).
+    const unheard = reportsUnheard();
+    await listenerMove(np, trackIndex, pos, () =>
+      unheard || trackIndex !== snapshot.trackIndex
+        ? svc.skipToTrack(trackIndex, pos)
+        : svc.seekTo(pos),
+    );
     void persist();
   },
 
@@ -3350,28 +5466,24 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     const np = get().nowPlaying;
     if (!np) return;
     const i = Math.max(0, Math.min(index, np.queue.tracks.length - 1));
-    const svc = await ensureService();
+    const svc = service ?? (await ensureService());
     moveListeningSpan(endAt(np, i, 0));
-    userMoved(toBookPosition(np.queue.offsets, i, 0));
-    askEngineTo(np, i, 0);
-    await svc.skipToTrack(i, 0);
+    userMoved(toBookPosition(np.queue.offsets, i, 0), i);
+    await listenerMove(np, i, 0, () => svc.skipToTrack(i, 0));
     void persist();
   },
 
   skipSeconds: async (delta) => {
-    const np = get().nowPlaying;
+    const { nowPlaying: np, snapshot } = get();
     if (!np) return;
+    const here = seekOf(np) ?? snapshot;
     // No reliable whole-book timeline (file durations unknown): seek within the
     // current track using the engine's reported position instead.
     if (np.queue.total <= 0) {
-      await get().seekInTrack(get().snapshot.position + delta);
+      await get().seekInTrack(here.position + delta);
       return;
     }
-    const pos = toBookPosition(
-      np.queue.offsets,
-      get().snapshot.trackIndex,
-      get().snapshot.position,
-    );
+    const pos = toBookPosition(np.queue.offsets, here.trackIndex, here.position);
     await get().seekBook(Math.max(0, Math.min(np.queue.total, pos + delta)));
   },
 
@@ -3380,9 +5492,17 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     const changed = clamped !== get().rate;
     set({ rate: clamped });
     // The span at the old speed ends here; the next runs at the new one.
-    if (changed) cutListeningSpan();
-    if (service) await service.setRate(clamped);
+    if (changed) {
+      cutListeningSpan();
+      localSpeedSets++;
+    }
+    // Saved with the book it was set for, read before the engine's await: an adoption landing
+    // in it would take the save (and this book's speed would go unsaved).
     void persist();
+    // Not while the engine holds another book (`engineHoldsOtherBook`: the car's, not
+    // adopted): its speed would be that book's. The speed is the store's book's, saved with
+    // it, and the engine takes it at that book's next load (a play press reloads it).
+    if (service && !engineHoldsOtherBook()) await service.setRate(clamped);
   },
 
   setOutputVolume: async (volume) => {
@@ -3396,18 +5516,28 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
   },
 
   stop: async () => {
+    const stopped = get().nowPlaying;
     const stopping = selectBookKey(get());
+    const generation = playGeneration;
+    // A start made since (`switchBook`) that is still on its way or put its book in the
+    // store (loaded, or failed with the book shown). One that returned early (its person
+    // gone, called off) changed nothing: the stopped book is still loaded, and is unloaded.
+    const started = () =>
+      playGeneration !== generation && (startsInFlight > 0 || get().nowPlaying !== stopped);
     clearPlaybackIntent();
+    cancelOtherBookDeadline();
     stopSaveLoop();
     closeListeningSpan();
-    await persist();
-    // Another book was started while the place saved (a switch of person whose route
-    // starts the new person's book at once): it owns the engine now, and a reset would cut
-    // it off and leave the player with nothing.
-    if (selectBookKey(get()) !== stopping) return;
+    await saveForStop(stopping);
+    // A book was started while the place saved (a switch of person whose route starts the
+    // new person's book at once, the same book played again): it owns the engine now, and a
+    // reset would cut it off and leave the player with nothing. By the start, not the book
+    // shown: the same book started again is another play, and one that failed still holds
+    // what the listener asked for after the stop.
+    if (started()) return;
     invalidateProgressLists();
     if (service) await service.reset();
-    if (selectBookKey(get()) !== stopping) return;
+    if (started()) return;
     set({ nowPlaying: null, snapshot: { ...INITIAL_SNAPSHOT, rate: get().rate } });
   },
 
@@ -3428,17 +5558,10 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     // persist. `persist({ forceFinished })` captures nowPlaying synchronously before we
     // null it below, so the finished save carries the right identity even as state clears.
     clearPlaybackIntent();
+    cancelOtherBookDeadline();
     stopSaveLoop();
     sendFinish(np);
-    void persist({ forceFinished: true });
-    // Refresh the "continue listening" / "finished" lists for this book's connection,
-    // plus the book's own progress entry so a book screen mounted above the docked
-    // player (tablet/desktop) re-reads its finished state instead of staying stale. nowPlaying is
-    // nulled just below, so invalidate against the captured identity directly.
-    void queryClient.invalidateQueries({ queryKey: qk.allProgress(finished.connectionId) });
-    void queryClient.invalidateQueries({
-      queryKey: qk.progress(finished.connectionId, finished.libraryId, finished.path),
-    });
+    void persist({ forceFinished: true }).then(refreshLocalPlaces);
     set({ nowPlaying: null, snapshot: { ...INITIAL_SNAPSHOT, rate: get().rate } });
     // Tear the engine down first, THEN delete the local copy (if enabled) so the files
     // aren't in use by the player when they're removed. Fully best-effort.
@@ -3491,26 +5614,42 @@ function isPlaceTick(shown: PlaybackSnapshot, live: PlaybackSnapshot): boolean {
  * the hold ended in a move to another device's place (that place is already saved, and
  * the engine may not have reported the move yet). Ends by itself after
  * `SAVE_HOLD_MAX_MS`, flushing: by its timer, or by the next save past that deadline when
- * the timer cannot fire (see `persist`). A second hold replaces the first.
+ * the timer cannot fire (see `persist`). A second hold replaces the first, and takes over a
+ * cut it owes. A flushing release also makes the cut asked while held (`cutListeningSpanNow`:
+ * the app leaving, its server back, the page hidden), the place now trusted.
  */
 export function holdSaves(): (opts?: { flush?: boolean }) => void {
+  const cutOwed = saveHold?.cutOwed;
   if (saveHold) clearTimeout(saveHold.timer);
-  const hold = {
+  const hold: NonNullable<typeof saveHold> = {
     timer: setTimeout(() => release(), SAVE_HOLD_MAX_MS),
     expiresAt: Date.now() + SAVE_HOLD_MAX_MS,
+    ...(cutOwed ? { cutOwed } : {}),
   };
   saveHold = hold;
   function release(opts?: { flush?: boolean }) {
     if (saveHold !== hold) return; // already released, or replaced
     clearTimeout(hold.timer);
     saveHold = null;
-    if (opts?.flush ?? true) void persist();
+    if (!(opts?.flush ?? true)) return;
+    void persist();
+    if (hold.cutOwed) cutSpanOf();
   }
   return release;
 }
 
+/** Stay on a place offer is a choice of the loaded book's current place. Not a move: a move
+ * to another tab's place given up on (`lateTabSeek`) stands, since the engine goes there if it
+ * lands, and the store follows, or the floor left behind would refuse every save. */
+export function chooseLoadedPlace(): void {
+  choosePlaceHere();
+}
+
 /** The listener's own moves so far (`localMoves`). */
 export const localMoveCount = (): number => localMoves;
+
+/** When the listener last started playback here, including from the system controls. */
+export const localPlayAskedAt = (): number => playAskedAt;
 
 /** The listener told of a downloaded book's late place (`onLatePlace`). */
 let latePlaceListener: ((bookKey: string, late: LatePlace, moves: number) => unknown) | null = null;
@@ -3559,36 +5698,66 @@ export function onPickedUpAgain(listener: () => unknown): () => void {
  * Stop playback (persisting the final position) when the playing book was loaded
  * through the given connection. Books playing through another connection keep going:
  * their token stays valid. Matched by the stable connection id, so it works regardless
- * of ApiClient instances being rebuilt when the connection list changes.
+ * of ApiClient instances being rebuilt when the connection list changes, and by the id it
+ * moved from (`sameConnection`): a book loaded before another tab's identity migration
+ * renamed its connection still names the old one (`applyStored`).
  */
 export async function stopPlaybackForConnection(connectionId: string): Promise<void> {
-  if (usePlayer.getState().nowPlaying?.connectionId === connectionId)
+  const playing = usePlayer.getState().nowPlaying?.connectionId;
+  if (playing !== undefined && sameConnection(playing, connectionId))
     await usePlayer.getState().stop();
+}
+
+/**
+ * Stop playback through the connection and wait out the stop's span close, which waits its
+ * turn into the outbox (`closeSpan`): past that turn (`appendInTurn` of nothing, behind it),
+ * the outbox holds the span. Run before a removal's purges, by the removing tab
+ * (`teardownBeforeTokenRevoke`) and by a tab playing through the connection when told of it,
+ * or when a sign-in retires it (`removed-in-other-tab.ts`): done after them, the place and
+ * the span landed once they were purged.
+ */
+export async function stopPlaybackAndCloseSpan(connectionId: string): Promise<void> {
+  await stopPlaybackForConnection(connectionId);
+  await appendInTurn(connectionId, []).catch(() => undefined);
 }
 
 /**
  * The shared teardown rule for every token-revoking path (sign-out in
  * use-sign-out.ts, remove-connection in connections-section.tsx): stop playback
  * through the connection first, so the final position persists while its token is
- * still valid, then flush THIS connection's offline replay queue so its queued saves
- * land before the connection (and with it, those saves) is purged. Uses
- * `flushConnection`, not `flushQueue`: the latter no-ops while the ACTIVE server is
- * offline, which would skip this last-chance sync when removing a still-reachable
- * background connection. One helper so a new step can't be added to one path and
- * forgotten in the other. The stop's span close waits its turn into the outbox
- * (`closeSpan`), so the outbox is sent only once that turn has passed (`appendInTurn` of
- * nothing, behind it): sent at once, the send found the outbox without the span, which then
- * landed after the token was revoked and went with the connection's purge.
+ * still valid, then flush THIS connection's saves so they land before the connection
+ * (and with it, those saves) is purged (`flushConnectionSaves`). One helper so a new step
+ * can't be added to one path and forgotten in the other. The outbox is sent only once the
+ * stop's span is in it (`stopPlaybackAndCloseSpan`): sent at once, the send found the outbox
+ * without the span, which then landed after the token was revoked and went with the
+ * connection's purge. On the web, a tab playing through the connection stops and sends its
+ * own meanwhile, while the token still works (`tellOtherTabsGoing`, a bounded wait;
+ * `removed-in-other-tab.ts`).
  */
 export async function teardownBeforeTokenRevoke(connectionId: string): Promise<void> {
-  await stopPlaybackForConnection(connectionId);
-  await appendInTurn(connectionId, []).catch(() => undefined);
+  // The other tabs' wait (at least its answer window) runs beside this tab's own stop.
+  await Promise.all([stopPlaybackAndCloseSpan(connectionId), tellOtherTabsGoing(connectionId)]);
+  await flushConnectionSaves(connectionId);
+}
+
+/**
+ * Send a connection's waiting saves: its offline replay queue (`flushConnection`, not
+ * `flushQueue`: the latter no-ops while the ACTIVE server is offline, which would skip this
+ * last-chance sync when removing a still-reachable background connection), Sync v2's
+ * listening outbox, the ebook reader's queued places and the waiting bookmarks. Run before its token is revoked,
+ * by the removing tab and by another tab playing through it (`removed-in-other-tab.ts`).
+ */
+export async function flushConnectionSaves(connectionId: string): Promise<void> {
   await Promise.all([
-    flushConnection(connectionId).catch(() => undefined),
-    // Sync v2's listening outbox (the stop above closed its span).
-    flushOutbox(connectionId),
+    // A rollback can transfer held or unreachable listens into the legacy queue. Give
+    // those their last send too, once the outbox has finished with this connection.
+    flushOutbox(connectionId, { lastChance: true }).finally(() =>
+      flushConnection(connectionId, { lastChance: true }).catch(() => undefined),
+    ),
     // The ebook reader's queued places too (Bridge Phase 3b).
-    flushReadingConnection(connectionId).catch(() => undefined),
+    flushReadingConnection(connectionId, { lastChance: true }).catch(() => undefined),
+    // And the bookmarks waiting on the device for the server (fe#356).
+    sendBookmarksBeforeRemoval(connectionId),
   ]);
 }
 
@@ -3648,8 +5817,9 @@ function localSwapOf(
   }
   const dl = downloadedEntryOf(nowPlaying) ?? landed; // with the chapters it took, if any
   const local = localFromManifest(dl.manifest);
+  // The connection's client as it is now: a stream track left in the queue carries its token.
   const queue = buildBookQueue(
-    apiRef,
+    resolveClient(nowPlaying.connectionId),
     nowPlaying.libraryId,
     dl.manifest.book,
     dl.manifest.chapters ?? undefined,
@@ -3683,15 +5853,40 @@ function localSwapOf(
  * must not bring it back, nor move another book's floor. The book as committed, or null
  * when it is no longer the store's.
  */
-function commitLocalSwap(nowPlaying: NowPlaying, swap: LocalSwap): NowPlaying | null {
-  if (swapHold?.nowPlaying === nowPlaying) swapHold = null;
+function commitLocalSwap(
+  nowPlaying: NowPlaying,
+  swap: LocalSwap,
+  reloading = false,
+): NowPlaying | null {
+  releaseSwapHold(nowPlaying);
   const { nowPlaying: now, snapshot: at } = usePlayer.getState();
   if (now !== nowPlaying) return null;
-  resumeFloor = Math.max(0, resumeFloor + swap.shift);
+  if (reloading) {
+    // Retry already chose a guarded place. Its file and seconds are known in the new order.
+    resumeFloor = {
+      position: toBookPosition(swap.queue.offsets, swap.index, swap.positionInTrack),
+      trackIndex: swap.index,
+    };
+  } else {
+    const position = Math.max(0, resumeFloor.position + swap.shift);
+    const index = resumeFloor.trackIndex;
+    const file = trackIndexById(swap.queue, nowPlaying.queue.tracks[index]?.id);
+    // Within a millisecond: `shift` is a difference of sums of seconds, so it can miss the
+    // offsets' own difference in the last bits.
+    const followsFile =
+      file >= 0 &&
+      Math.abs(swap.queue.offsets[file] - nowPlaying.queue.offsets[index] - swap.shift) < 0.001;
+    resumeFloor = {
+      position,
+      trackIndex: followsFile ? file : locate(swap.queue.offsets, position, swap.index).index,
+    };
+  }
   const committed = { ...nowPlaying, cover: swap.cover ?? nowPlaying.cover, queue: swap.queue };
   // A faulted engine is still one on the download's queue (`engineFault`): the swap put it at
   // the place the store shows, and a press must still reload it there, never just resume it.
-  if (faultedBook === nowPlaying) faultedBook = committed;
+  // So is a fault an ask called off (a late refusal brings it back), and an ask still
+  // standing: the engine has not played on from it yet (`moveAsk`).
+  moveAsk(nowPlaying, committed, { trackIndex: swap.index, position: swap.positionInTrack });
   // The store's place moves onto the download's queue with it, by the file: the engine's
   // report of the download's index can be held back (a stream in `error` holds every
   // report but `playing`), and the stream's index read through the download's queue is
@@ -3736,12 +5931,17 @@ function commitLocalSwap(nowPlaying: NowPlaying, swap: LocalSwap): NowPlaying | 
 async function switchCurrentBookToLocal() {
   const state = usePlayer.getState();
   const { nowPlaying, snapshot } = state;
-  if (!nowPlaying || !apiRef) return;
+  if (!nowPlaying || !resolveClient(nowPlaying.connectionId)) return;
   // A load holding the store (a start, an adoption's reload: `loadingBook`) leaves the
   // snapshot the PREVIOUS place until it lands, and so does a start of this same book at
   // another place, which holds nothing (`startsInFlight`): the swap runs once they are
-  // over (`swapDue`).
-  if (state.loadingBook || startsInFlight > 0) {
+  // over (`swapDue`). So does one while the engine plays another book (the car's, not
+  // adopted: `otherBookReported`): a load of this book would cut that one off, and this
+  // book's own report would end its adoption deadline. Nothing of this book plays to move
+  // onto the download then: the swap waits for the engine to hold this book again (its
+  // report, `createService`, or a start's or a load's end); a play press reloads it from the
+  // download itself (`retry`), and an adoption replaces it.
+  if (ownLoadHoldsEngine() || engineHoldsOtherBook()) {
     swapDue = contentKeyOf(nowPlaying);
     return;
   }
@@ -3755,7 +5955,6 @@ async function switchCurrentBookToLocal() {
   // play left the story stopped on a Play button after a single tap (8b-1, a kid's first
   // story on an iPhone). And an engine still at `playing` with the intent gone is a pause or
   // a stop it has not reported yet (a stop saves the place first): playing on would undo it.
-  const wasPlaying = wantsPlayback;
   const svc = await ensureService();
 
   // Committed (`commitLocalSwap`) only once the engine has actually moved onto the local
@@ -3781,7 +5980,13 @@ async function switchCurrentBookToLocal() {
   // from its call, a gapless swap from its switch (the stream reports its own until then).
   const hold =
     index !== snapshot.trackIndex
-      ? { nowPlaying, trackIndex: snapshot.trackIndex, queue, live: !svc.swapTo }
+      ? {
+          nowPlaying,
+          trackIndex: snapshot.trackIndex,
+          queue,
+          live: !svc.swapTo,
+          waiting: new Set<(ready: boolean) => void>(),
+        }
       : null;
   if (hold) swapHold = hold;
   let outcome: SwapOutcome | undefined;
@@ -3804,14 +6009,15 @@ async function switchCurrentBookToLocal() {
     } else {
       // A play goes on through the load as a start's does: iOS's `load` pauses the player,
       // and that pause must read as the load's, not the listener's (`reloadAdopted`).
-      if (wasPlaying) beginPlaybackAttempt();
-      await svc.load(
-        queue.tracks,
-        index,
-        positionInTrack,
-        queue.chapterClips,
-        bookRefOf(nowPlaying),
-      );
+      if (wantsPlayback) beginPlaybackAttempt(playAskedAt, playIntent);
+      const load = () =>
+        svc.load(queue.tracks, index, positionInTrack, queue.chapterClips, bookRefOf(nowPlaying));
+      // The load puts the engine at the place afresh, as a Retry does, and an engine that
+      // measures the download's file short runs off it the same way: it is asked for the
+      // place, in the queue the store holds until the commit (which moves the ask with the
+      // place, `moveAsk`). Not a faulted book's: its fault stands, and an ask would end it.
+      const asks = usePlayer.getState().nowPlaying === nowPlaying && faultedBook !== nowPlaying;
+      await (asks ? engineMove(nowPlaying, snapshot.trackIndex, snapshot.position, load) : load());
       // Committed before the rate and the play, so the play's `playing` (and the save loop
       // it starts) reads the engine's index through the download's queue.
       const committed = commitLocalSwap(nowPlaying, swap);
@@ -3823,8 +6029,13 @@ async function switchCurrentBookToLocal() {
       if (wantsPlayback && usePlayer.getState().nowPlaying === committed) await svc.play();
     }
   } finally {
-    // A refused swap or a failed load: the hold must not outlive it.
-    if (swapHold?.nowPlaying === nowPlaying) swapHold = null;
+    // A refused swap or a failed load: the hold must not outlive it. Only this swap's own:
+    // a later swap of the same book that replaced it still moves the engine, and its hold
+    // keeps the reports of the download's index off the stream's queue until it ends.
+    if (hold && swapHold === hold) releaseSwapHold(nowPlaying);
+    // Replaced by that later swap: a tab read waiting on this one is told it is over too,
+    // not left to time out (it waits on the later hold next, `otherTabsPlace`).
+    if (hold) for (const resume of hold.waiting) resume(true);
   }
   // Again from where the listener moved to (the download is read again there, so one
   // removed meanwhile ends it).
@@ -3860,9 +6071,12 @@ async function switchCurrentBookToLocal() {
  *   speed change made then stands): `resumeFloor` is that place, so a stray low position
  *   can't be saved over it, and the bridge's snapshot is seeded (`adoptPlace`) so the next
  *   tick maps onto the right file;
- * - the intent from `playing`: a playing book starts the save loop and a listening span; a
- *   paused one saves nothing until it plays (its place is the engine's, already saved by
- *   whoever played it, and a save now would date that place as new);
+ * - the intent from `playing`: a playing book starts the save loop and a listening span; one
+ *   asked to play that still loads (the engine's last report `loading`: the car, a headset or
+ *   a resumption started it a moment ago) is that asked play, followed as a press is
+ *   (`loading`, the stall watchdog), its span and save loop from its `playing`; a paused one
+ *   saves nothing until it plays (its place is the engine's, already saved by whoever played
+ *   it, and a save now would date that place as new);
  * - the place reconcile's pick-up check (`onPickedUpAgain`): at once for a playing book,
  *   before its first save, and on the next play for a paused one, since the engine's place
  *   was never checked against the server (a car start plays its snapshot's place).
@@ -3879,6 +6093,63 @@ async function adoptLoadedBook(
   service: LoadedBook,
   reread?: () => Promise<LoadedBook | null>,
 ): Promise<boolean> {
+  // A play asked from outside that the store follows as its own book's is this other book's:
+  // the engine's reports are held from here (`engineIsAnothers`).
+  const followed = outsidePlay;
+  const loadedKey = resolvedKeyOf(service);
+  if (followed && !followed.other && contentKeyOf(followed.np) !== loadedKey) {
+    followed.other = true;
+    standWhereAsked(stoodWhenAsked());
+  } else if (!followed && pausedAsk && contentKeyOf(pausedAsk.np) !== loadedKey) {
+    // Asked to play while the store's book stood still (`pausedAsk`): no play followed, and
+    // the unnamed reports since were this book's too, their state (a `ready` of its load)
+    // included. The store's book shows paused, as it stood (or ended).
+    const stood = stoodAt(pausedAsk);
+    standWhereAsked(stood, stood?.state === 'ended' ? 'ended' : 'paused');
+  }
+  const adoption = { key: loadedKey, ownLoad: false };
+  const ownBefore = selectBookKey(usePlayer.getState());
+  adopting.push(adoption);
+  let adopted = false;
+  try {
+    adopted = await adoptNow(service, reread, adoption);
+    return adopted;
+  } finally {
+    adopting.splice(adopting.indexOf(adoption), 1);
+    // Gave up with the engine's reports naming no book and still held as this one's: the
+    // engine holds that other book all the same, and they stay held (`unnamedOther`). Not once
+    // the store holds another book than when it began (another adoption landed meanwhile), nor
+    // while a load or a start of the store's holds the engine (`ownLoadHoldsEngine`, one asked
+    // before this adoption began, so not marked `ownLoad`): the engine is that start's from
+    // its load, and held, its book's reports would never be heard.
+    const own = selectBookKey(usePlayer.getState());
+    if (
+      !adopted &&
+      !adoption.ownLoad &&
+      !ownLoadHoldsEngine() &&
+      own !== null &&
+      own === ownBefore &&
+      own !== adoption.key &&
+      !lastReportNamesBook()
+    ) {
+      unnamedOther ??= { key: own, moves: localMoves, speedSets: localSpeedSets };
+    }
+    // Gave up with the play still followed: the watchdog ends it, after its whole grace from
+    // here, so the engine's book by now (another again) can be adopted first (the car sync
+    // reads the engine once more).
+    if (!adopted && adopting.length === 0 && outsidePlay === followed && followed?.other) {
+      cancelStallWatchdog();
+      armStallWatchdog();
+    }
+  }
+}
+
+/** `adoptLoadedBook` itself, for its record in `adopting`. */
+async function adoptNow(
+  service: LoadedBook,
+  reread: (() => Promise<LoadedBook | null>) | undefined,
+  adoption: { ownLoad: boolean },
+): Promise<boolean> {
   // The service's book can name an old connection id (a play spec from a car snapshot
   // written before the identity migration): the store keeps the new one.
   let loaded = { ...service, connectionId: resolveConnectionId(service.connectionId) };
@@ -3887,7 +6158,6 @@ async function adoptLoadedBook(
   // account (`mayActFor`).
   if (!mayActFor(loaded.connectionId)) return false;
   const before = usePlayer.getState().nowPlaying;
-  const api = resolveClient(loaded.connectionId);
   let source: Awaited<ReturnType<typeof bookSourceOf>>;
   let id: string;
   let svc: PlaybackService;
@@ -3915,7 +6185,10 @@ async function adoptLoadedBook(
   const inEngineOrder = (chapters: ChaptersResponse | undefined) =>
     engineIds !== null && sameIds(specIds(bookFileSpecs(book, chapters), libraryId), engineIds);
   let otherOrder = engineIds !== null && !inEngineOrder(chapterData);
-  const served = otherOrder && local ? await serverChaptersOf(ref, api) : null;
+  // The connection's client read at each use, never one taken before an await: a re-pair
+  // meanwhile changed the token.
+  const served =
+    otherOrder && local ? await serverChaptersOf(ref, resolveClient(connectionId)) : null;
   if (reread) {
     // The engine played on while the book was read: where it is, whether it plays and at what
     // speed now (a pause, a move or a speed change made meanwhile stands), and nothing to
@@ -3928,9 +6201,12 @@ async function adoptLoadedBook(
   // Asked again: the person may have switched while the source was read.
   if (!mayActFor(loaded.connectionId)) return false;
   // Another book started (or the same one was adopted) while we read, or a start is still
-  // on its way (it switches the book after its awaits): theirs stands.
+  // on its way (it switches the book after its awaits): theirs stands. So does a reload of
+  // the store's book asked meanwhile (`retry` keeps the same `nowPlaying`): the engine read
+  // above, before that load landed, still held the book it replaces.
   const now = usePlayer.getState();
   if (now.nowPlaying !== before || now.loadingBook !== null || startsInFlight > 0) return false;
+  if (adoption.ownLoad) return false;
 
   /** The track ids of the files `chapters` hold. */
   const idsIn = (chapters: ChaptersResponse | undefined) =>
@@ -3952,6 +6228,8 @@ async function adoptLoadedBook(
     const own = idsIn(chapterData);
     if (engineIds.some((id) => servedIds.has(id) && !own.has(id))) chapterData = served;
   }
+  // After the last await: the token the connection holds now.
+  const api = resolveClient(connectionId);
   const queue = buildBookQueue(
     api,
     libraryId,
@@ -3983,12 +6261,19 @@ async function adoptLoadedBook(
     partial =
       (last !== undefined && trackIndexById(queue, last) < 0) ||
       (!!endsBefore && trackIndexById(queue, trackIdOf(libraryId, endsBefore)) < 0);
-    if (partial) partialQueues.set(queue, serverLengthOf(downloadedEntryOf(ref)?.manifest));
+    if (partial) queue.partial = { bookDuration: serverLengthOf(downloadedEntryOf(ref)?.manifest) };
   }
   // The engine's place is past the downloaded part: it stays paused at that part's end, and
   // the listener is told why (a play there would end at once).
   const pastPart = partial && !!reload?.beyond;
   const playing = loaded.playing && !pastPart;
+  // Asked to play and not playing yet (the car, a headset or a resumption started it a moment
+  // ago, and it still loads): the asked play, followed as a press of this book's (`loading`,
+  // the stall watchdog from here), not a `playing` with nothing heard and no watchdog. The
+  // engine's own last report says so (none before JS listened: then as before).
+  const asked = playing && !reload && svc.getSnapshot().state === 'loading';
+  // Reloaded or asked: it plays from its next `playing`.
+  const startsLoading = !!reload || asked;
 
   const { index: trackIndex, positionInTrack: position } = reload ?? {
     index: Math.max(0, Math.min(loaded.trackIndex, queue.tracks.length - 1)),
@@ -3996,23 +6281,23 @@ async function adoptLoadedBook(
   };
   const rate = clampRate(loaded.rate > 0 ? loaded.rate : now.rate);
   const snapshot: PlaybackSnapshot = {
-    state: playing ? (reload ? 'loading' : 'playing') : 'paused',
+    state: playing ? (startsLoading ? 'loading' : 'playing') : 'paused',
     trackIndex,
     position,
     duration: queue.tracks[trackIndex]?.duration ?? 0,
     rate,
   };
 
-  switchBook(api, { connectionId, libraryId, book, chapterData });
+  switchBook({ connectionId, libraryId, book, chapterData });
   clearPlaybackIntent();
   deviceId = id;
-  resumeFloor = toBookPosition(queue.offsets, trackIndex, position);
+  resumeFloor = { position: toBookPosition(queue.offsets, trackIndex, position), trackIndex };
   // The engine's place was never checked against the server (no resume lookup here), and it
   // can be old: a book the car started with no JS starts at the place its snapshot was built
   // with, and another device may have played on since. So the adopted book counts as picked
   // up again: a paused one on its next play (how long it has been paused is unknown), a
   // playing one at once, below (a reloaded one on its next `playing`).
-  pausedAt = playing && !reload ? null : 0;
+  pausedAt = playing && !startsLoading ? null : 0;
   svc.adoptPlace?.(snapshot);
   const nowPlaying = nowPlayingOf(loaded, book, queue, api, local);
   // Nor checked for the replay guard (fe#198): offline, a place the car started from an
@@ -4040,7 +6325,10 @@ async function adoptLoadedBook(
   // A speed outside the app's range (set by another controller while no JS listened) goes
   // back to the engine clamped, as `onRateChange` does: the store says what plays.
   if (rate !== loaded.rate) void svc.setRate(rate);
-  if (playing) {
+  if (asked) {
+    // Its `playing` opens the span and runs the pick-up check, as a press's does.
+    beginPlaybackAttempt();
+  } else if (playing) {
     wantsPlayback = true;
     // Before the first save: the place reconcile holds the saves while it asks the server,
     // so this place can't overwrite another device's newer one (last-write-wins).
@@ -4056,11 +6344,7 @@ async function adoptLoadedBook(
 /** The same book in the same file order: the service's book read again against an earlier
  * read of it. */
 function sameLoad(a: LoadedBook, b: LoadedBook): boolean {
-  return (
-    contentKey(resolveConnectionId(a.connectionId), a.libraryId, a.path) ===
-      contentKey(resolveConnectionId(b.connectionId), b.libraryId, b.path) &&
-    sameIds(a.files ?? [], b.files ?? [])
-  );
+  return resolvedKeyOf(a) === resolvedKeyOf(b) && sameIds(a.files ?? [], b.files ?? []);
 }
 
 /** How long an adoption waits for the server's chapters before it reloads the engine in the
@@ -4104,12 +6388,12 @@ async function serverChaptersOf(
  * marked unreachable too (the mark can predate the network coming back); the engine's own
  * end does not.
  */
-async function playOnPastPart(evenMarkedDown: boolean): Promise<boolean> {
+async function playOnPastPart(evenMarkedDown: boolean, askedAt = playAskedAt): Promise<boolean> {
   // One at a time: the engine re-reports its end while one asks (a press joins it). The
   // first caller alone tells the listener when it can't, so the notice comes once.
   if (playingOn) return playingOn.then(() => true);
   playOnStopped = false;
-  playingOn = playOnNow(evenMarkedDown).finally(() => {
+  playingOn = playOnNow(evenMarkedDown, askedAt).finally(() => {
     playingOn = null;
   });
   return playingOn;
@@ -4120,7 +6404,7 @@ let playingOn: Promise<boolean> | null = null;
 /** The listener paused while that asked its server (a press on its spinner): it stands. */
 let playOnStopped = false;
 
-async function playOnNow(evenMarkedDown: boolean): Promise<boolean> {
+async function playOnNow(evenMarkedDown: boolean, askedAt: number): Promise<boolean> {
   const np = usePlayer.getState().nowPlaying;
   if (!np || !endsPartial(np) || !isDeviceOnline()) return false;
   const api = resolveClient(np.connectionId);
@@ -4160,7 +6444,18 @@ async function playOnNow(evenMarkedDown: boolean): Promise<boolean> {
   // shares its offset with the next, and a position there would start past it.
   await usePlayer
     .getState()
-    .playBook(np.connectionId, np.libraryId, book, served, undefined, at + 1)
+    .playBook(
+      np.connectionId,
+      np.libraryId,
+      book,
+      served,
+      undefined,
+      at + 1,
+      undefined,
+      undefined,
+      undefined,
+      askedAt,
+    )
     .catch((err: unknown) => console.warn('[player] could not play on past the download', err));
   return true;
 }
@@ -4192,7 +6487,8 @@ type Landing = { index: number; positionInTrack: number; beyond: boolean };
  * an earlier file's length is not known (a streamed book whose files were renamed since it
  * loaded, a download whose server can't be asked), the seconds can't be read: the engine's
  * file index, at the same place in the file, within that file's length (fe#185), and short of
- * the queue's end too. */
+ * the queue's end too; where that index shares its start with earlier files, the first of
+ * them (`locate`, fe#348). */
 export function landingOf(
   queue: Pick<BookQueue, 'tracks' | 'offsets' | 'total'>,
   engineIds: string[],
@@ -4216,10 +6512,7 @@ export function landingOf(
       // That index can be another file, shorter than the place in the engine's.
       const length = queue.tracks[index]?.duration ?? 0;
       const positionInTrack = length > 0 ? Math.min(inFile, length) : inFile;
-      const known = queue.offsets[index] !== undefined && queue.total > 0;
-      return known
-        ? shortOfEnd(toBookPosition(queue.offsets, index, positionInTrack))
-        : { index, positionInTrack, beyond: false };
+      return shortOfEnd(toBookPosition(queue.offsets, index, positionInTrack));
     }
     seconds += duration;
   }
@@ -4249,14 +6542,15 @@ async function reloadAdopted(
   quietAdopted = key;
   if (playing) beginPlaybackAttempt();
   const attempts = playAttempts;
-  askEngineTo(nowPlaying, landing.index, landing.positionInTrack);
   try {
-    await svc.load(
-      nowPlaying.queue.tracks,
-      landing.index,
-      landing.positionInTrack,
-      nowPlaying.queue.chapterClips,
-      bookRefOf(nowPlaying),
+    await engineMove(nowPlaying, landing.index, landing.positionInTrack, () =>
+      svc.load(
+        nowPlaying.queue.tracks,
+        landing.index,
+        landing.positionInTrack,
+        nowPlaying.queue.chapterClips,
+        bookRefOf(nowPlaying),
+      ),
     );
   } catch (err) {
     console.warn('[player] could not reload the adopted book in its order', err);
@@ -4313,6 +6607,29 @@ usePlayer.subscribe((state, prev) => {
   else pausedAt = 0;
 });
 
+/**
+ * The loaded book's streams on its connection as it is now (a re-pair's token), in the
+ * store's queue, which a Retry, a reload and the download hot-swap load from, and in the
+ * engine (`PlaybackService.restream`). Run on each change of the connection list.
+ */
+function restreamLoaded(): void {
+  const np = usePlayer.getState().nowPlaying;
+  if (!np) return;
+  const api = resolveClient(np.connectionId);
+  const tracks = restreamQueue(np.queue, api, np.libraryId, np.path);
+  if (tracks) service?.restream?.(tracks);
+  // The book's server cover too (`nowPlayingOf`; the widget and the end of the book read
+  // it), in place as the queue (a start's and an adoption's checks compare `nowPlaying` by
+  // identity): its old token may be revoked.
+  const cover = api?.coverUrl(np.libraryId, np.path);
+  if (cover && np.cover !== cover && np.cover.split('?')[0] === cover.split('?')[0]) {
+    np.cover = cover;
+  }
+}
+useSession.subscribe((state, prev) => {
+  if (state.connections !== prev.connections) restreamLoaded();
+});
+
 /** Whether `np`'s queue streams a file its download holds (a download that landed and was
  * not swapped in). */
 function streamsDownloadedFile(np: NowPlaying): boolean {
@@ -4329,8 +6646,9 @@ function moveOntoDownload() {
 }
 
 /** Run the hot-swap that waited (`swapDue`) once no load holds the store and no start is on
- * its way, on the book it waited for (its own place in the snapshot by then). Asked at both
- * ends: the hold's release (below) and a start's end (`playBook`). */
+ * its way, on the book it waited for (its own place in the snapshot by then). Asked at the
+ * hold's release (below), a start's end (`playBook`) and each report naming the store's book
+ * taken as its place while one waits (`createService`). */
 function runDueSwap() {
   if (swapDue === null || startsInFlight > 0) return;
   const { nowPlaying, loadingBook } = usePlayer.getState();
@@ -4367,12 +6685,8 @@ export const selectBookPosition = (s: PlayerState): number =>
 export const selectCurrentChapter = (s: PlayerState): Chapter | null => {
   const np = s.nowPlaying;
   if (!np) return null;
-  // The playing file is read only for tied chapters: this runs on every position tick.
-  return chapterAt(
-    np.queue.chapters,
-    selectBookPosition(s),
-    (filePath) => filePath === fileOf(np, s.snapshot.trackIndex),
-  );
+  const playing = fileOf(np, s.snapshot.trackIndex);
+  return chapterAt(np.queue.chapters, selectBookPosition(s), (filePath) => filePath === playing);
 };
 
 /** Memo for `selectBookKey`, keyed on the `nowPlaying` OBJECT. */
@@ -4415,11 +6729,8 @@ export const selectIsTransportLive = (s: PlayerState): boolean =>
  * UI-layer end-of-book flow; nowPlaying stays populated in this state. */
 export const selectIsEnded = (s: PlayerState): boolean => s.snapshot.state === 'ended';
 
-/** The loaded book's queue ends where its download does, short of the book's end (an
- * adoption offline, D3, fe#185): reaching that end is never the book's end. */
-export const selectEndsPartial = (s: PlayerState): boolean => endsPartial(s.nowPlaying);
 /** The loaded book's length for a percent heard: the queue's, but a partial queue's is the
- * book's on its server when known (`partialQueues`), as its saves send, so the player's
+ * book's on its server when known, as its saves send, so the player's
  * percent is Home's. */
 export const selectBookLength = (s: PlayerState): number =>
-  s.nowPlaying ? partialQueues.get(s.nowPlaying.queue) || s.nowPlaying.queue.total : 0;
+  s.nowPlaying ? bookLengthOf(s.nowPlaying.queue) : 0;

@@ -1,5 +1,6 @@
-import { getItem } from '@/lib/storage';
-import { CONNECTION_ALIASES_KEY, isRecord } from '@/lib/storage-keys';
+import { getItem, getItemStrict } from '@/lib/storage';
+import { CONNECTION_ALIASES_KEY, CONNECTIONS_KEY, isRecord } from '@/lib/storage-keys';
+import type { PersistedConnection } from '@/stores/session';
 
 /**
  * The connection id: which signed-in account on which server a piece of state belongs to.
@@ -68,14 +69,15 @@ export function serverIdOf(conn: { id: string; serverId?: string }): string {
 /**
  * The connection this device already has for `userId` on the server `serverId` (matched by
  * `serverIdOf` and `user.id`, at any URL), else one saved without a numeric user id (from
- * before user ids were kept: it was the server's one connection, so it is taken to be this
- * user). Undefined for a user new to this device. The one rule the session's `setSession`
+ * before user ids were kept) under this user's username. Undefined for a user new to this
+ * device. The one rule the session's `setSession`
  * (which connection a sign-in updates), the connect flow (which person it keeps) and
  * `repairPlan` (which address it keeps) share.
  *
- * `username`: who is signing in. A connection without a user id that kept its username is
- * taken to be this user only under that name (fe#298): anyone else signing in, a reconnect
- * included, is a new connection and never takes over its downloads, places and person.
+ * `username`: who is signing in. A connection without a user id is taken to be this user only
+ * under the username it kept (`sameUser`, fe#298): one that kept none, or a caller that does
+ * not say who, proves nothing, so anyone signing in, a reconnect included, is a new
+ * connection and never takes over its token, downloads, places and person.
  */
 export function priorConnection<
   C extends {
@@ -91,10 +93,12 @@ export function priorConnection<
   );
 }
 
-/** Whether a connection saved without a user id, under `kept` (its username, if any), may be
- * `username`'s: always when either is unknown, else only under the same name. */
-function sameUser(kept: unknown, username: string | undefined): boolean {
-  return typeof kept !== 'string' || !kept || username === undefined || kept === username;
+/** Whether a connection saved without a user id, under `kept` (its username, if any), is
+ * `username`'s: only when both are known and the same. An unknown one proves nothing, so the
+ * sign-in is a connection of its own (fe#298): never another person's token on this one's
+ * books, places and profile. */
+export function sameUser(kept: unknown, username: string | undefined): boolean {
+  return typeof kept === 'string' && !!kept && username !== undefined && kept === username;
 }
 
 // --- Aliases ----------------------------------------------------------------------------
@@ -124,6 +128,11 @@ export function resolveConnectionId(id: string): string {
   // One step: a new id is never moved again, so there is no chain to follow.
   return Object.hasOwn(aliases, id) ? aliases[id] : id;
 }
+
+/** Whether `a` and `b` name one connection: the same id, or one the migration moved to the
+ * other (`resolveConnectionId`). */
+export const sameConnection = (a: string, b: string): boolean =>
+  resolveConnectionId(a) === resolveConnectionId(b);
 
 /**
  * The legacy id the migration moved `id` from, else `id` itself. The web keeps a moved
@@ -173,4 +182,27 @@ export function setIdentityMovePending(pending: boolean): void {
 /** Whether an identity move is still on its way (`setIdentityMovePending`). */
 export function identityMovePending(): boolean {
   return movePending;
+}
+
+// --- The stored connections -------------------------------------------------------------
+
+/** The ids of the connections stored on this device (`CONNECTIONS_KEY`), whichever tab of
+ * the web player signed in to them: a tab's session holds the ones it loaded, and one
+ * signed in to in another tab since is stored but not in it. Null when storage could not be
+ * read: no id is known to be gone then. */
+export async function storedConnectionIds(): Promise<Set<string> | null> {
+  let raw: unknown;
+  try {
+    raw = await getItemStrict<unknown>(CONNECTIONS_KEY);
+  } catch {
+    return null;
+  }
+  return new Set(readConnections(raw).map((c) => c.id));
+}
+
+/** The stored connections (`CONNECTIONS_KEY`) in `raw`, a record with no id skipped. */
+export function readConnections(raw: unknown): PersistedConnection[] {
+  return Array.isArray(raw)
+    ? raw.filter((c): c is PersistedConnection => isRecord(c) && typeof c.id === 'string' && !!c.id)
+    : [];
 }

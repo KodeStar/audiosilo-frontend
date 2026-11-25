@@ -8,7 +8,8 @@ import {
 import { act, renderHook, waitFor } from '@testing-library/react-native';
 import type { ReactNode } from 'react';
 
-import type { ApiClient } from '@/api/client';
+import { type ApiClient, ApiError } from '@/api/client';
+import { ServerReadError } from '@/api/server-read-error';
 import type { Capabilities, Page, ServerInfo } from '@/api/types';
 import { notifyQueriesSynchronously } from '@/testing/query-notify';
 
@@ -68,6 +69,7 @@ function makeClient() {
     })),
     clearListeningGoal: jest.fn(async () => undefined),
     myDevices: jest.fn(async () => []),
+    listApiKeys: jest.fn(async () => []),
     addresses: jest.fn(async () => ({})),
     revokeMyDevice: jest.fn(async () => ({ current: false })),
     createApiKey: jest.fn(async () => ({ id: 13, token: 'secret' })),
@@ -131,6 +133,13 @@ jest.mock('@/playback/finish-route', () => ({
   recordFinishEvent: (...a: unknown[]) => mockRecordFinish(...a),
 }));
 
+// The other tabs hear of a finish a progress edit moved (`tellFinishChangedElsewhere`).
+const mockTellElsewhere = jest.fn();
+jest.mock('@/playback/finish-delivery', () => ({
+  ...jest.requireActual('@/playback/finish-delivery'),
+  tellFinishChangedElsewhere: (...a: unknown[]) => mockTellElsewhere(...a),
+}));
+
 /* eslint-disable import/first */
 import {
   CapabilityError,
@@ -174,6 +183,7 @@ import {
   useRating,
   useRemoveCollectionItem,
   useRemoveFromQueue,
+  useApiKeys,
   useRevokeApiKey,
   useRevokeMyDevice,
   useSeriesList,
@@ -579,6 +589,7 @@ const ALL_1B = [
   'progress_edit',
   'user_stats',
   'my_devices',
+  'api_keys',
   // Phase 5 (the same gate, one more flag).
   'addresses',
 ] as const;
@@ -606,6 +617,13 @@ type QueryCase = {
 
 const queryCases: QueryCase[] = [
   { name: 'useQueue', flag: 'queue', useHook: () => useQueue(), method: 'queue', args: [] },
+  {
+    name: 'useApiKeys',
+    flag: 'api_keys',
+    useHook: () => useApiKeys(true),
+    method: 'listApiKeys',
+    args: [],
+  },
   {
     name: 'useCollections',
     flag: 'collections',
@@ -679,6 +697,16 @@ const queryCases: QueryCase[] = [
 ];
 
 describe('Phase 1b gated queries', () => {
+  it('keeps the API key list disabled for an ineligible account even when the server supports keys', async () => {
+    const { result } = await mount({ c1: { api_keys: true } }, () => ({
+      known: useCapability('api_keys'),
+      list: useApiKeys(false),
+    }));
+    await waitFor(() => expect(result.current.known).toBe(true));
+    expect(result.current.list.fetchStatus).toBe('idle');
+    expect(mockClients.c1.listApiKeys).not.toHaveBeenCalled();
+  });
+
   it.each(queryCases)(
     '$name asks nothing, even on refetch, of a server without $flag',
     async ({ flag, useHook, method }) => {
@@ -925,21 +953,30 @@ describe('a gated read while /server is held', () => {
   });
 
   // fe#271: Account shows its Signed-in devices section offline by this state, not hidden.
-  it("the caller's devices report paused too, then run by themselves", async () => {
+  it("holds the account's devices and API keys until /server can answer", async () => {
     onlineManager.setOnline(false);
     try {
-      const { result } = await mount({ c1: { my_devices: true } }, () => useMyDevices());
-      await waitFor(() => expect(result.current.isPaused).toBe(true));
+      const { result } = await mount({ c1: { my_devices: true, api_keys: true } }, () => ({
+        devices: useMyDevices(),
+        keys: useApiKeys(true),
+      }));
+      await waitFor(() =>
+        expect(result.current.devices.isPaused && result.current.keys.isPaused).toBe(true),
+      );
       expect(mockClients.c1.myDevices).not.toHaveBeenCalled();
+      expect(mockClients.c1.listApiKeys).not.toHaveBeenCalled();
       await act(async () => onlineManager.setOnline(true));
-      await waitFor(() => expect(result.current.isSuccess).toBe(true));
+      await waitFor(() =>
+        expect(result.current.devices.isSuccess && result.current.keys.isSuccess).toBe(true),
+      );
       expect(mockClients.c1.myDevices).toHaveBeenCalledTimes(1);
+      expect(mockClients.c1.listApiKeys).toHaveBeenCalledTimes(1);
     } finally {
       onlineManager.setOnline(true);
     }
   });
 
-  it("takes a failed /server read's error, and Retry asks /server again", async () => {
+  it('keeps the failed gate distinct from a resource error, and Retry asks /server again', async () => {
     const down = new Error('Network request failed');
     const { result } = await mount(
       { c1: { collections: true } },
@@ -947,7 +984,8 @@ describe('a gated read while /server is held', () => {
       () => mockClients.c1.serverInfo.mockRejectedValueOnce(down),
     );
     await waitFor(() => expect(result.current.isError).toBe(true));
-    expect(result.current.error).toBe(down);
+    expect(result.current.error).toBeInstanceOf(ServerReadError);
+    expect(result.current.error?.cause).toBe(down);
     expect(result.current.isPending).toBe(false);
     expect(mockClients.c1.collections).not.toHaveBeenCalled();
     await act(async () => {
@@ -956,6 +994,68 @@ describe('a gated read while /server is held', () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(mockClients.c1.serverInfo).toHaveBeenCalledTimes(2);
     expect(mockClients.c1.collections).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a failed /server across mounts and forwards the held refetch options', async () => {
+    const missing = new ApiError(404, 'no /server here');
+    const first = await mount(
+      { c1: { collections: true } },
+      () => useCollections(),
+      () => mockClients.c1.serverInfo.mockRejectedValue(missing),
+    );
+    await waitFor(() => expect(first.result.current.isError).toBe(true));
+    await first.unmount();
+
+    const qc = queryClients[queryClients.length - 1];
+    const again = await renderHook(() => useCollection(2, 'c1'), {
+      wrapper: ({ children }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider>,
+    });
+    expect(again.result.current.error).toBeInstanceOf(ServerReadError);
+    expect(again.result.current.error).not.toBeInstanceOf(ApiError);
+    expect(mockClients.c1.serverInfo).toHaveBeenCalledTimes(1);
+    expect(mockClients.c1.collection).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await expect(
+        again.result.current.refetch({ throwOnError: true, cancelRefetch: false }),
+      ).rejects.toMatchObject({ name: 'ServerReadError', cause: missing });
+    });
+    expect(mockClients.c1.serverInfo).toHaveBeenCalledTimes(2);
+    const next = new Error('Down again');
+    mockClients.c1.serverInfo.mockRejectedValueOnce(next);
+    await act(async () => {
+      const read = await again.result.current.refetch();
+      expect(read.isError).toBe(true);
+      expect(read.error).toMatchObject({ cause: next });
+    });
+  });
+
+  it('refreshes stale flags once and keeps them through further mounts when the refresh failed', async () => {
+    const initial = await mount({ c1: { collections: true } }, () => useCollections());
+    await waitFor(() => expect(initial.result.current.isSuccess).toBe(true));
+    await initial.unmount();
+    const qc = queryClients[queryClients.length - 1];
+    const key = qk.server('c1');
+    qc.setQueryData(key, serverWith('c1', { collections: true }), { updatedAt: 1 });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    );
+    mockClients.c1.serverInfo.mockRejectedValueOnce(new Error('network down'));
+
+    const second = await renderHook(() => useCollections(), { wrapper });
+    await waitFor(() => expect(qc.getQueryState(key)?.status).toBe('error'));
+    expect(mockClients.c1.serverInfo).toHaveBeenCalledTimes(2);
+    await second.unmount();
+    const third = await renderHook(() => useCollection(2, 'c1'), { wrapper });
+    await waitFor(() => expect(third.result.current.isSuccess).toBe(true));
+    expect(mockClients.c1.serverInfo).toHaveBeenCalledTimes(2);
+    expect(qc.getQueryState(key)?.dataUpdatedAt).toBe(1);
+
+    await act(async () => {
+      await qc.invalidateQueries({ queryKey: key });
+    });
+    expect(mockClients.c1.serverInfo).toHaveBeenCalledTimes(3);
+    expect(qc.getQueryState(key)?.status).toBe('success');
   });
 
   it('stays an ordinary pending read while /server is on its way, or for a disabled hook', async () => {
@@ -1196,6 +1296,81 @@ describe('Phase 1b mutation cache updates', () => {
     // The server cuts the spoilers=hide envelope at the saved progress; the full one isn't.
     expect(qc.getQueryState(hiddenMeta)?.isInvalidated).toBe(true);
     expect(qc.getQueryState(fullMeta)?.isInvalidated).toBe(false);
+  });
+
+  // A legacy server's finishes queued offline are edits replayed one at a time on reconnect:
+  // each refreshed the stats and goal (a wave per book) and no other tab heard of any.
+  it('a replay of finishing edits refreshes the stats and goal once and tells the other tabs', async () => {
+    const { result, qc } = await mountMutation(
+      { progress_edit: true },
+      'progress_edit',
+      useEditProgress,
+    );
+    mockTellElsewhere.mockClear();
+    const refreshes = jest.spyOn(qc, 'invalidateQueries');
+    const paths = ['A/Book', 'B/Book'];
+    onlineManager.setOnline(false);
+    try {
+      let replay: Promise<unknown> = Promise.resolve();
+      await act(async () => {
+        replay = Promise.all(
+          paths.map((path) =>
+            result.current.m.mutateAsync({ libraryId: 2, path, edit: { finished: true } }),
+          ),
+        );
+      });
+      expect(mockClients.c1.editProgress).not.toHaveBeenCalled();
+      await act(async () => onlineManager.setOnline(true));
+      await act(() => replay);
+    } finally {
+      onlineManager.setOnline(true);
+    }
+    expect(mockClients.c1.editProgress).toHaveBeenCalledTimes(2);
+    const of = (key: readonly unknown[]) =>
+      refreshes.mock.calls.filter(([f]) => JSON.stringify(f?.queryKey) === JSON.stringify(key));
+    expect(of(qk.myStatsAll('c1'))).toHaveLength(1);
+    expect(of(qk.listeningGoal('c1'))).toHaveLength(1);
+    expect(mockTellElsewhere.mock.calls).toEqual(
+      paths.map((path) => [{ connectionId: 'c1', libraryId: 2, path }]),
+    );
+  });
+
+  // The store's Undo tells the other tabs as it puts this device's record back (`undoFinish`).
+  it('an unfinishing edit refreshes the stats and goal and leaves the other tabs to the store', async () => {
+    const { result, qc } = await mountMutation(
+      { progress_edit: true },
+      'progress_edit',
+      useEditProgress,
+    );
+    mockTellElsewhere.mockClear();
+    qc.setQueryData(qk.myStats('c1', '30d'), {});
+    await act(async () => {
+      await result.current.m.mutateAsync({
+        libraryId: 2,
+        path: 'A/Book',
+        edit: { finished: false, position: 30 },
+      });
+    });
+    expect(qc.getQueryState(qk.myStats('c1', '30d'))?.isInvalidated).toBe(true);
+    expect(mockTellElsewhere).not.toHaveBeenCalled();
+  });
+
+  it("a progress edit keeps the listed row's cover_version (the echo carries none)", async () => {
+    const { result, qc } = await mountMutation(
+      { progress_edit: true },
+      'progress_edit',
+      useEditProgress,
+    );
+    const stored = row('A/Book', { position: 30 });
+    mockClients.c1.editProgress.mockResolvedValueOnce(stored as never);
+    qc.setQueryData(qk.allProgress('c1'), [row('A/Book', { position: 10, cover_version: 'cv1' })]);
+    await act(async () => {
+      await result.current.m.mutateAsync({ libraryId: 2, path: 'A/Book', edit: { position: 30 } });
+    });
+    await waitFor(() => expect(result.current.m.isSuccess).toBe(true));
+    expect(qc.getQueryData(qk.allProgress('c1'))).toEqual([{ ...stored, cover_version: 'cv1' }]);
+    // The single book's entry is the echo as it came.
+    expect(qc.getQueryData(qk.progress('c1', 2, 'A/Book'))).toEqual(stored);
   });
 
   it('clearing a finish date also refreshes the stats and goal', async () => {
@@ -1554,7 +1729,7 @@ describe('Phase 1b mutation cache updates', () => {
     expect(qc.getQueryState(qk.collection('c1', 5))?.isInvalidated).toBe(true);
   });
 
-  it('marking a book finished refreshes the stats, the goal and the spoilers=hide metadata', async () => {
+  it('enqueueing a finish leaves the server reads for its delivery', async () => {
     const { result, qc } = await mountMutation({ user_stats: true }, 'user_stats', useMarkFinished);
     qc.setQueryData(qk.myStats('c1', '30d'), {});
     qc.setQueryData(qk.listeningGoal('c1'), {});
@@ -1568,9 +1743,9 @@ describe('Phase 1b mutation cache updates', () => {
         duration: 100,
       });
     });
-    expect(qc.getQueryState(qk.myStats('c1', '30d'))?.isInvalidated).toBe(true);
-    expect(qc.getQueryState(qk.listeningGoal('c1'))?.isInvalidated).toBe(true);
-    expect(qc.getQueryState(hiddenMeta)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(qk.myStats('c1', '30d'))?.isInvalidated).toBe(false);
+    expect(qc.getQueryState(qk.listeningGoal('c1'))?.isInvalidated).toBe(false);
+    expect(qc.getQueryState(hiddenMeta)?.isInvalidated).toBe(false);
     expect(qc.getQueryState(fullMeta)?.isInvalidated).toBe(false);
   });
 
@@ -1580,7 +1755,7 @@ describe('Phase 1b mutation cache updates', () => {
       mockTakesEvent = false;
     });
 
-    it('Sync v2: the event, no PUT, the same refreshes', async () => {
+    it('Sync v2: the event without a PUT or an early list refresh', async () => {
       mockTakesEvent = true;
       mockSaveProgress.mockClear();
       const { result, qc } = await mountMutation(
@@ -1594,7 +1769,7 @@ describe('Phase 1b mutation cache updates', () => {
       });
       expect(mockRecordFinish).toHaveBeenLastCalledWith({ connectionId: 'c1', ...p });
       expect(mockSaveProgress).not.toHaveBeenCalled();
-      expect(qc.getQueryState(qk.allProgress('c1'))?.isInvalidated).toBe(true);
+      expect(qc.getQueryState(qk.allProgress('c1'))?.isInvalidated).toBe(false);
     });
 
     it('an older server: the PUT save at the end', async () => {
@@ -2100,6 +2275,19 @@ describe('aggregate capability reads', () => {
     await waitFor(() => expect(result.current.failed).toEqual([]));
     expect(result.current.caps.down?.metadata).toBe(true);
     expect(mockClients.on.serverInfo).toHaveBeenCalledTimes(1);
+  });
+
+  it('names a refused read for sign-in, never as one a retry can help', async () => {
+    const { result } = await mount({ refused: {}, down: {} }, useCapabilitiesAllRead, () => {
+      mockClients.refused.serverInfo.mockRejectedValue(new ApiError(401, 'signed out'));
+      mockClients.down.serverInfo.mockRejectedValue(new Error('offline'));
+    });
+    await waitFor(() => expect(result.current.failed).toEqual(['refused', 'down']));
+    expect(result.current.retryable).toEqual(['down']);
+    expect(result.current.refusals).toEqual([{ connectionId: 'refused', proxy: false }]);
+    const asked = mockClients.refused.serverInfo.mock.calls.length;
+    await act(async () => result.current.retry());
+    expect(mockClients.refused.serverInfo).toHaveBeenCalledTimes(asked);
   });
 
   it('keeps cached flags when a background refresh fails', async () => {

@@ -17,12 +17,16 @@
 // that can't be moved either stays in the way, unwritten, until a later save can (`stuck`).
 //
 // Thread-safe: the app's main thread and the SyncWorker may both call it; one flush runs at a time.
+// Given a `DurableWriter`, `outbox.json` and `sync-state.json` are written there, in the order the
+// changes were made (each write is queued under the lock that made its change).
 package app.audiosilo.wear.core
 
 import java.io.File
 import java.time.Instant
 import kotlin.math.max
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 
@@ -51,11 +55,149 @@ class Outbox(
   private val directory: File?,
   private val acks: AckStore,
   private val deviceId: String,
+  /**
+   * Where `outbox.json`'s writes run, and `sync-state.json`'s in order with them (an event moved to
+   * the couldn't-sync list lands there one write before it leaves the outbox, so a kill between the
+   * two sends it again, never loses it); null: on the caller's thread.
+   */
+  private val writer: DurableWriter? = null,
+  sentPlacesFile: File? = null,
   private val clock: () -> Instant = Instant::now,
 ) {
   private val lock = Any()
-  private val eventsFile = directory?.let { JsonFile(File(it, "outbox.json"), EVENTS, durable = true) }
-  private val stateFile = directory?.let { JsonFile(File(it, "sync-state.json"), SyncState.serializer()) }
+  private val eventsFile = directory?.let { JsonFile(File(it, "outbox.json"), EVENTS, durable = true, writer = writer) }
+  private val stateFile = directory?.let { JsonFile(File(it, "sync-state.json"), SyncState.serializer(), writer = writer) }
+  // The alternate directory must still accept a cut or removal while the normal writer is stuck.
+  private val sentWriter = if (sentPlacesFile != null && writer != null) DurableWriter() else null
+  private val sentFile = sentPlacesFile?.let { JsonFile(it, SentPlaces.serializer(), durable = true, writer = sentWriter) }
+  private var sentPlaces = sentFile?.read()?.upgraded()
+  // With a writer, JsonFile.write only queues and answers true: these two flags matter only for an
+  // outbox without one (the tests), where a refused write must be tried again on the next save.
+  private var sentWriteFailed = false
+  private var placeAccount: String? = null
+  private var queueWriteAccepted = true
+
+  /** The files it keeps (signing out forgets their writes). */
+  val files: List<File>
+    get() = listOfNotNull(eventsFile?.file, stateFile?.file, sentFile?.file)
+
+  /** Restore the account's cuts before its open span leaves disk or a worker can send listening. */
+  fun recoverListening(account: String, places: PlaceStore, spans: SpanRecorder) {
+    synchronized(lock) {
+      if (placeAccount == account) return
+      val queued = events
+      val cuts = SentPlace.lastIn(queued)
+      val restored = keptLocked(account).books.toMutableMap()
+      for ((key, cut) in cuts) restored.merge(key, cut, SentPlace::newer)
+      places.recoverCuts(restored.heardPlaces())
+      var carried: Pair<String, SentPlace.Heard>? = null
+      spans.recover { left ->
+        val key = left.ref.key
+        val previous = restored[key]
+        val closed = queued.firstOrNull { it.id == left.id } as? SpanEvent
+        if (closed != null && cuts[key] is SentPlace.Finished) {
+          // The book's last span, appended with its finish: its end is the book's end, where the
+          // book starts again. An older span left on disk stays forgotten, even if the clock went back.
+          val last = queued.lastOrNull { it is SpanEvent && it.heardPlace && it.ref.key == key }
+          if (last?.id == left.id) places.recover(left, closed)
+          return@recover
+        }
+        places.recover(left, closed) { place ->
+          // A span still open on disk was written after every cut the queue on disk holds (one
+          // writer, in order), even across a clock change: a cut's successor or a play after a
+          // pause. An independent sent cut may be newer if the old span's removal failed.
+          val followsQueue = closed == null && previous is SentPlace.Heard && previous == cuts[key]
+          val heard = SentPlace.Heard(place)
+          val accepted = followsQueue || previous == null || previous.newer(heard) == heard
+          if (accepted) carried = key to heard
+          accepted
+        }
+      }
+      // By id, not by count: a save that finds the stuck outbox readable again joins its events first.
+      val known = queued.mapTo(HashSet()) { it.id }
+      for ((key, cut) in SentPlace.lastIn(events.filter { it.id !in known })) {
+        val open = carried
+        if (open != null && open.first == key) {
+          // The wire event clamps its end to its start. Keep the time actually heard if the clock went back.
+          restored[key] = open.second
+        } else {
+          // A bare move can emit a heard cut without carrying a five-second place.
+          val latest = restored[key]?.newer(cut) ?: cut
+          restored[key] = latest
+          (latest as? SentPlace.Heard)?.let { places.recoverCuts(mapOf(key to it.place)) }
+        }
+      }
+      placeAccount = account
+      if (sentPlaces == null || sentPlaces?.account == account) savePlacesLocked(SentPlaces(account, restored))
+    }
+  }
+
+  /**
+   * Forget the book's place until fresh listening: its download removed (after the player closed
+   * its last span and its saved place went), or a finished server row taken at a play.
+   */
+  fun forgetPlace(ref: BookRef) {
+    synchronized(lock) {
+      val kept = keptLocked(placeAccount ?: return)
+      savePlacesLocked(kept.copy(books = kept.books + (ref.key to SentPlace.Removed)))
+    }
+    // A kill after the download is removed must see the marker, even with the normal writer stuck.
+    sentWriter?.drain()
+  }
+
+  /** Only fresh queue entries replace a marker. An upload retry never records its chunk again. */
+  private fun recordPlacesLocked(add: List<ListeningEvent>) {
+    val account = placeAccount ?: return
+    val cuts = SentPlace.lastIn(add)
+    val kept = keptLocked(account)
+    if (cuts.isEmpty()) {
+      // The queue changed all the same, so a prune waiting on the old one gives up: ask again.
+      if (kept.books.values.any { it !is SentPlace.Heard }) savePlacesLocked(kept)
+      return
+    }
+    savePlacesLocked(kept.copy(books = kept.books + cuts))
+  }
+
+  /** The account's resume record, or an empty one when the file holds another account's. */
+  private fun keptLocked(account: String) = sentPlaces?.takeIf { it.account == account } ?: SentPlaces(account)
+
+  private fun writePlacesLocked(kept: SentPlaces) {
+    if (kept == sentPlaces && !sentWriteFailed) return
+    sentPlaces = kept
+    sentWriteFailed = sentFile?.write(kept) == false
+  }
+
+  private fun savePlacesLocked(kept: SentPlaces) {
+    if (kept.books.values.all { it is SentPlace.Heard }) {
+      writePlacesLocked(kept)
+      return
+    }
+    val books = kept.books.toMutableMap()
+    val waiting = mutableSetOf<String>()
+    val queued = events
+    for (event in queued) {
+      if (event !is SpanEvent || !event.heardPlace) continue
+      val key = event.ref.key
+      waiting += key
+      val finish = books[key] as? SentPlace.Finished ?: continue
+      val at = event.time ?: continue
+      if (at > finish.through) books[key] = SentPlace.Finished(at)
+    }
+    val marked = kept.copy(books = books)
+    writePlacesLocked(marked)
+    if (stuck || !queueWriteAccepted) return
+    val needed = books.filter { (key, value) -> value is SentPlace.Heard || key in waiting }
+    if (needed.size == books.size) return
+    // A failed queue write leaves its old cuts on disk. Retire the marker only after this
+    // queue has landed, and only if neither the queue nor its resume record changed meanwhile.
+    val prune = {
+      synchronized(lock) {
+        if (events === queued && sentPlaces == marked) writePlacesLocked(marked.copy(books = needed))
+      }
+      true
+    }
+    if (writer == null || sentFile == null) prune() else writer.submit(JsonFile.writerKey(sentFile.file), prune)
+  }
 
   /**
    * The outbox file is there, but could be neither read nor moved aside (`kept`; set before
@@ -123,20 +265,20 @@ class Outbox(
    * there, joined in memory alone).
    */
   private fun restoredEvents(main: JsonFile<List<ListeningEvent>>): List<ListeningEvent> {
-    val directory = checkNotNull(main.file.parentFile)
     val current = kept(main)
     val have = (current ?: emptyList()).map { it.id }.toMutableSet()
     val older = ArrayList<ListeningEvent>()
     val joined = ArrayList<File>()
-    for (file in asideFiles(directory)) {
+    for (file in main.asides(ASIDE_PREFIX)) {
       val more = JsonFile(file, EVENTS).read() ?: continue
       older += more.filter { have.add(it.id) }
       joined += file
     }
     val events = older + (current ?: emptyList())
     if (joined.isEmpty() || stuck) return events
-    // Gone only once they are safely in the outbox (a full disk: tried again next launch).
-    if (main.save(events)) joined.forEach { it.delete() }
+    // Gone only once they are safely in the outbox. Waits for the write's first try alone: one
+    // that fails is tried again in the background, and what it joined stays for the next launch.
+    if (main.writeNow(events.ifEmpty { null })) joined.forEach { it.delete() }
     return events
   }
 
@@ -151,7 +293,7 @@ class Outbox(
         events = kept + events.filter { it.id !in have }
       }
     }
-    if (!stuck) file.save(events)
+    if (!stuck) queueWriteAccepted = file.save(events)
   }
 
   /**
@@ -165,6 +307,7 @@ class Outbox(
       if (add.isEmpty()) return
       events = events + add
       saveEventsLocked()
+      recordPlacesLocked(add)
     }
     onChange?.invoke()
   }
@@ -200,18 +343,32 @@ class Outbox(
       // Nothing waits, so nothing failed: the 15 s cut runs again (the cold-start state).
       lastFlushFailed = false
       // Never joined to another account's outbox at a later launch.
-      directory?.let { d -> asideFiles(d).forEach { it.delete() } }
+      eventsFile?.asides(ASIDE_PREFIX)?.forEach {
+        JsonFile(it, EVENTS, durable = true, writer = writer).write(null)
+      }
       // A file still in the way goes with them: the listener chose to drop what waits.
       stuck = false
       saveEventsLocked()
-      stateFile?.write(state)
+      stateFile?.write(null)
+      placeAccount = null
+      sentPlaces = null
+      sentWriteFailed = false
+      sentFile?.let { file ->
+        val key = JsonFile.writerKey(file.file)
+        sentWriter?.forget(listOf(key))
+        file.write(null)
+        // Account replacement waits on the normal writer for this removal too.
+        if (sentWriter != null) writer?.submit(key) { sentWriter.drain() }
+      }
     }
     onChange?.invoke()
   }
 
-  private fun moveToFailed(items: List<Pair<ListeningEvent, String>>) {
+  /** `generation`: the `discards` the events were sent under; a discard since makes this a no-op. */
+  private fun moveToFailed(items: List<Pair<ListeningEvent, String>>, generation: Int? = null) {
     if (items.isEmpty()) return
     synchronized(lock) {
+      if (generation != null && generation != discards) return
       val now = clock()
       val ids = items.map { it.first.id }.toSet()
       val kept = state.failed.filter { stillKept(it, now) && it.event.id !in ids }
@@ -227,7 +384,10 @@ class Outbox(
     if (ids.isEmpty()) return
     val before = events.size
     events = events.filter { it.id !in ids }
-    if (events.size != before) saveEventsLocked()
+    if (events.size != before) {
+      saveEventsLocked()
+      sentPlaces?.takeIf { it.account == placeAccount }?.let(::savePlacesLocked)
+    }
   }
 
   /**
@@ -293,7 +453,8 @@ class Outbox(
   private suspend fun flushOnce() {
     giveUpOld()
     repeat(MAX_ROUNDS) {
-      val (chunk, via) =
+      // The generation is read with the chunk: a discard in between must not send it as current.
+      val (chunk, via, generation) =
         synchronized(lock) {
           if (events.isEmpty()) {
             // Nothing waits, so nothing failed.
@@ -301,28 +462,36 @@ class Outbox(
             return
           }
           val t = transport ?: return
-          events.take(chunkSize) to t
+          Triple(events.take(chunkSize), t, discards)
         }
-      if (sendChunk(chunk, via) == Next.STOP) return
+      if (sendChunk(chunk, via, generation) == Next.STOP) return
     }
   }
 
-  private fun body(events: List<ListeningEvent>) =
+  private fun body(events: List<ListeningEvent>, takesStay: Boolean) =
     SyncRequest(
       deviceId = deviceId,
       sentAt = ISOTime.string(clock()),
-      events = asServerTakes(events, takesStay()),
+      events = asServerTakes(events, takesStay),
     )
 
   private fun discardsNow(): Int = synchronized(lock) { discards }
 
-  private suspend fun sendChunk(chunk: List<ListeningEvent>, transport: ListeningSyncTransport): Next {
-    val sentBefore = discardsNow()
+  /** `sentBefore`: the `discards` the chunk was taken under (`flushOnce`). */
+  private suspend fun sendChunk(chunk: List<ListeningEvent>, transport: ListeningSyncTransport, sentBefore: Int): Next {
     try {
-      val sentAt = clock()
-      val answer = transport.syncListening(body(chunk))
+      if (sentFile != null) withContext(Dispatchers.IO) {
+        // Either directory can protect listening before its POST. A full disk in both still
+        // sends the real event to the server. Each drain returns after the first failed try.
+        writer?.drain()
+        sentWriter?.drain()
+      }
       if (sentBefore != discardsNow()) return Next.STOP
-      apply(answer, chunk, sentAt, clock())
+      val sentAt = clock()
+      val tookStay = takesStay()
+      val answer = transport.syncListening(body(chunk, tookStay))
+      if (sentBefore != discardsNow()) return Next.STOP
+      apply(answer, chunk, sentAt, clock(), tookStay, sentBefore)
       return Next.MORE
     } catch (e: APIError) {
       if (sentBefore != discardsNow()) return Next.STOP
@@ -331,10 +500,10 @@ class Outbox(
           synchronized(lock) { chunkSize = max(1, chunk.size / 2) }
           return Next.MORE
         }
-        moveToFailed(listOf(chunk[0] to "too_large"))
+        moveToFailed(listOf(chunk[0] to "too_large"), sentBefore)
         return Next.MORE
       }
-      if (e.status == 400) return sendOneByOne(chunk, transport)
+      if (e.status == 400) return sendOneByOne(chunk, transport, sentBefore)
       // 401, 403, 404/405, 5xx: keep them for a later try.
       lastFlushFailed = true
       return Next.STOP
@@ -347,24 +516,24 @@ class Outbox(
     }
   }
 
-  private suspend fun sendOneByOne(chunk: List<ListeningEvent>, transport: ListeningSyncTransport): Next {
+  private suspend fun sendOneByOne(chunk: List<ListeningEvent>, transport: ListeningSyncTransport, sentBefore: Int): Next {
     if (chunk.size == 1) {
-      moveToFailed(listOf(chunk[0] to "invalid"))
+      moveToFailed(listOf(chunk[0] to "invalid"), sentBefore)
       return Next.MORE
     }
-    val sentBefore = discardsNow()
     for (event in chunk) {
       try {
-        val answer = transport.syncListening(body(listOf(event)))
+        val tookStay = takesStay()
+        val answer = transport.syncListening(body(listOf(event), tookStay))
         if (sentBefore != discardsNow()) return Next.STOP
-        apply(answer, listOf(event), null, null)
+        apply(answer, listOf(event), null, null, tookStay, sentBefore)
       } catch (e: APIError) {
         if (sentBefore != discardsNow()) return Next.STOP
         if (e.status != 400) {
           lastFlushFailed = true
           return Next.STOP
         }
-        moveToFailed(listOf(event to "invalid"))
+        moveToFailed(listOf(event to "invalid"), sentBefore)
       } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
       } catch (_: Exception) {
@@ -379,9 +548,18 @@ class Outbox(
   /**
    * Apply a sync answer for the events `sent`: each answered one leaves (rejected to the list), the
    * skew is measured when the request's times are known, and a row that kept this device's event
-   * has its version acknowledged.
+   * has its version acknowledged. `generation`: the `discards` it was sent under; once the account's
+   * listening is discarded (another thread, sign-out), the rest of the answer is not written, so
+   * the next account inherits none of its state or acks.
    */
-  fun apply(answer: SyncResponse, sent: List<ListeningEvent>, sentAt: Instant?, answeredAt: Instant?) {
+  fun apply(
+    answer: SyncResponse,
+    sent: List<ListeningEvent>,
+    sentAt: Instant?,
+    answeredAt: Instant?,
+    tookStay: Boolean,
+    generation: Int? = null,
+  ) {
     // The server answered: reachable, so the 15 s cuts run again.
     lastFlushFailed = false
     val results = LinkedHashMap<String, SyncResult>()
@@ -392,21 +570,27 @@ class Outbox(
       val r = results[event.id] ?: continue // no result: try again later
       if (r.status == "rejected") rejected += event to (r.reason ?: "invalid") else done += event.id
     }
-    synchronized(lock) { removeLocked(done) }
-    moveToFailed(rejected)
+    fun discarded() = generation != null && generation != discards
     synchronized(lock) {
+      if (discarded()) return
+      removeLocked(done)
+    }
+    moveToFailed(rejected, generation)
+    synchronized(lock) {
+      if (discarded()) return
       val skew =
         if (sentAt != null && answeredAt != null) ClockSkew.of(answer.serverTime, sentAt, answeredAt) else null
       state = state.copy(lastSyncAt = clock(), clockSkewMs = skew ?: state.clockSkewMs)
       stateFile?.write(state)
     }
     onChange?.invoke()
+    if (generation != null && generation != discardsNow()) return
     val rows = answer.progress ?: emptyList()
     for (row in rows) {
       if (AckRules.keptMine(row, deviceId, sent, results)) acks.ack(row.ref, row.version)
     }
     // As sent: a `stay` that went as a `jump` (the flag gone) was held by the usual rule.
-    onAnswer?.invoke(rows, AckRules.staysHeld(asServerTakes(sent, takesStay()), results))
+    onAnswer?.invoke(rows, if (tookStay) AckRules.staysHeld(sent, results) else emptySet())
   }
 
   companion object {
@@ -439,11 +623,7 @@ class Outbox(
      * Store what waits: nothing waiting removes the file (one folder sync, not a synced `[]`); a
      * missing file reads as an empty outbox at launch.
      */
-    private fun JsonFile<List<ListeningEvent>>.save(events: List<ListeningEvent>): Boolean =
-      write(events.ifEmpty { null })
-
-    private fun asideFiles(directory: File): List<File> =
-      directory.listFiles { f -> f.name.startsWith(ASIDE_PREFIX) }?.toList() ?: emptyList()
+    private fun JsonFile<List<ListeningEvent>>.save(events: List<ListeningEvent>): Boolean = write(events.ifEmpty { null })
 
     /** Whether a couldn't-sync entry is still kept (30 days). */
     private fun stillKept(f: CouldNotSync, now: Instant): Boolean = now.secondsSince(f.at) < COULD_NOT_SYNC_KEEP

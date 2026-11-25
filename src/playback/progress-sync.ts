@@ -1,15 +1,31 @@
+import { Platform } from 'react-native';
+
 import { ApiError, type ApiClient, isRefusedForGood, TimeoutError } from '@/api/client';
 import { resolveClient, sessionReady } from '@/api/connection-clients';
+import { liveClient } from '@/api/live-client';
+import { onProxyRefusalsOver } from '@/api/proxy-refusal';
+import {
+  forgetRateLimit,
+  noteRateLimit,
+  onRateLimitOver,
+  rateLimited,
+  stopsReplay,
+} from '@/api/rate-limit';
 import { isReachable, noteFailure, noteSuccess } from '@/api/reachability';
-import type { Progress } from '@/api/types';
+import type { ChaptersResponse, Progress } from '@/api/types';
 import { downloadEndsBefore } from '@/downloads/kept-offline';
-import { identityMovePending } from '@/lib/connection-id';
+import {
+  identityMovePending,
+  legacyIdOf,
+  resolveConnectionId,
+  sameConnection,
+  storedConnectionIds,
+} from '@/lib/connection-id';
 import { contentKey } from '@/lib/content-key';
-import { replayQueue, type Route } from '@/lib/queue-claims';
+import { type ClaimCheck, replayQueue, type Route } from '@/lib/queue-claims';
 import { serialQueue } from '@/lib/serial-queue';
-import { tabChannel, type TabChannel } from '@/lib/tab-channel';
 import { tabLock } from '@/lib/tab-lock';
-import { getItem, setItem, setItemStrict } from '@/lib/storage';
+import { getItem, getItemStrict, setItem, setItemStrict } from '@/lib/storage';
 import { withTimeout } from '@/lib/with-timeout';
 import {
   LISTENING_OPEN_SPAN_KEY,
@@ -21,11 +37,13 @@ import {
 import { onConnectionRemoved } from '@/stores/session';
 import { shallow } from 'zustand/shallow';
 
-import { FINISHED_TOLERANCE } from './book-queue';
+import { finishDelivered } from './finish-delivery';
+import { placeEndsBook } from './book-queue';
+import { connectionGeneration } from './connection-generation';
 import type { OutboxEntry } from './listening-outbox';
 import { type OpenSpan, storedSpans } from './open-span-doc';
 import { hasStoredSkews, readStoredSkews } from './stored-skews';
-import { type BookRef, bookRefOf } from './types';
+import { bookRefOf } from './types';
 
 // Reconnect-driven replay is wired in `provider.tsx`: when a connection recovers it runs
 // `flushConnection(cid)`, so a returning server replays exactly its own queued saves.
@@ -87,6 +105,8 @@ export type ProgressSave = {
   /** Sync v2: the other places (`device_id|updated_at`) the listener has answered (Jump or
    * Stay), so an offer never comes back. Mirror only; kept across captures. */
   answered?: string[];
+  /** Offer keys whose toast timed out. A held book may offer one again after a play or move. */
+  ignored?: string[];
   /** A server's row (`progressToSave`): `updated_at` is by its server's clock, not this
    * device's, and is compared with this device's captures through the known skew
    * (`localTimeOf`, fe#259). Mirror only; a capture never carries it. */
@@ -132,26 +152,27 @@ export type ResumeLookup =
   | { kind: 'empty' }
   | { kind: 'failed' };
 
-/** Newest of two progress records by `updated_at` (last-write-wins, same rule the
- * server uses); ties keep the first argument. */
-function timeOf(p: Progress): number {
-  const t = Date.parse(p.updated_at);
-  return Number.isNaN(t) ? 0 : t;
-}
-function newest(a: Progress | null, b: Progress | null): Progress | null {
-  if (!a) return b;
-  if (!b) return a;
-  return timeOf(b) > timeOf(a) ? b : a;
-}
-
 /** The durable mirror map (keyed by `contentKey`). */
 async function readMirrorMap(): Promise<Record<string, ProgressSave>> {
   return (await getItem<Record<string, ProgressSave>>(MIRROR_KEY)) ?? {};
 }
 
+/** `readMirrorMap` that rejects when storage could not be read, read once more first: a
+ * change that rejects is lost (a recovered span's place, whose stored span is cleared all
+ * the same; an offer's acknowledgement). */
+async function readMirrorMapStrict(): Promise<Record<string, ProgressSave>> {
+  const read = () => getItemStrict<Record<string, ProgressSave>>(MIRROR_KEY);
+  return (await read().catch(read)) ?? {};
+}
+
 /** The offline replay queue. */
 async function readQueue(): Promise<ProgressSave[]> {
   return (await getItem<ProgressSave[]>(QUEUE_KEY)) ?? [];
+}
+
+/** `readQueue` that rejects when storage could not be read (`ReplayQueue.readStrict`). */
+async function readQueueStrict(): Promise<ProgressSave[]> {
+  return (await getItemStrict<ProgressSave[]>(QUEUE_KEY)) ?? [];
 }
 
 const queueListeners = new Set<() => void>();
@@ -192,16 +213,23 @@ export function noteClockSkew(connectionId: string, skewMs: number): void {
   if (Number.isFinite(skewMs)) clockSkews.set(connectionId, skewMs);
 }
 
-/** Connections whose stored skew was looked for this launch (`knownSkew`). */
-const skewLooked = new Set<string>();
+/** The first stored skew read for a connection this launch. Concurrent checks share it. */
+const skewLooked = new Map<string, Promise<void>>();
 
 /** `connectionId`'s server clock skew for a merge (ms): this launch's measurement, else the
  * stored one (read once per connection a launch, so the first merge of a launch, before any
  * sync answer, has it too), else 0. */
-async function knownSkew(connectionId: string): Promise<number> {
-  if (!clockSkews.has(connectionId) && hasStoredSkews() && !skewLooked.has(connectionId)) {
-    skewLooked.add(connectionId);
-    await readClockSkews().catch(() => undefined);
+export async function knownSkew(connectionId: string): Promise<number> {
+  if (!clockSkews.has(connectionId) && hasStoredSkews()) {
+    let read = skewLooked.get(connectionId);
+    if (!read) {
+      read = readClockSkews().then(
+        () => undefined,
+        () => undefined,
+      );
+      skewLooked.set(connectionId, read);
+    }
+    await read;
   }
   return clockSkews.get(connectionId) ?? 0;
 }
@@ -221,14 +249,17 @@ async function readClockSkews(): Promise<Record<string, number>> {
 
 /** What waits to reach a server: the legacy queue's saves, and Sync v2's listens (the
  * outbox's `listen` events plus the open spans while their server can't be reached), all of
- * them or only `connectionId`'s. `events` counts a waiting finish or unfinish too: what
- * removing the connection would drop (`unsentListens`). */
+ * them or only `connectionId`'s (under an id the identity migration moved it from too,
+ * `sameConnection`). `events` counts a waiting finish or unfinish too: what removing the
+ * connection would drop (`unsentListens`). */
 export async function pendingSaves(
   connectionId?: string,
 ): Promise<{ saves: number; listens: number; events: number }> {
   const [queue, { outbox, spans }] = await Promise.all([readQueue(), readListeningBacklog()]);
   const mine = (e: { connectionId?: unknown } | null | undefined) =>
-    !!e && (connectionId === undefined || e.connectionId === connectionId);
+    !!e &&
+    (connectionId === undefined ||
+      (typeof e.connectionId === 'string' && sameConnection(e.connectionId, connectionId)));
   const saves = Array.isArray(queue) ? queue.filter(mine).length : 0;
   const waiting = outbox.filter(mine);
   // Listens only: a finish or unfinish waiting is not listening (fe#208).
@@ -257,15 +288,72 @@ export type InitialPlace = ResumeLookup & {
   late?: Promise<LatePlace | null>;
 };
 
+/** Place reads a start began early (`readPlaceEarly`), by book: the read, when it began, the
+ * address it went to and the connection it is of (dropped with it: `onConnectionRemoved`). */
+const earlyReads = new Map<
+  string,
+  { read: Promise<Progress | null>; at: number; baseUrl: string; connectionId: string }
+>();
+/** How long an early read stays the start's to take (`loadInitialProgress`). */
+export const EARLY_READ_MS = 15_000;
+/** Whether an early read begun `ageMs` ago may still be taken: within `EARLY_READ_MS`, and
+ * never one the device's clock dates in the future (set back since), whose wait would grow. */
+const freshEarly = (ageMs: number): boolean => ageMs >= 0 && ageMs <= EARLY_READ_MS;
+
+/**
+ * Begin a book's place read now, for the `loadInitialProgress` that follows (a downloaded
+ * book's start asks its server for its item and chapters first, `startSourceOf`: the place is
+ * read beside that, so a slow server holds the start for one wait, not one wait after the
+ * other). That lookup takes it, counting its wait from when the read began; one not taken
+ * within `EARLY_READ_MS` is dropped.
+ */
+export function readPlaceEarly(
+  api: ApiClient,
+  connectionId: string,
+  libraryId: number,
+  path: string,
+): void {
+  const now = Date.now();
+  for (const [key, early] of earlyReads) {
+    if (!freshEarly(now - early.at)) earlyReads.delete(key);
+  }
+  const read = api.getProgress(libraryId, path);
+  // Never taken (the start was called off), it must not reject unhandled.
+  read.catch(() => undefined);
+  earlyReads.set(contentKey(connectionId, libraryId, path), {
+    read,
+    at: now,
+    baseUrl: api.baseUrl,
+    connectionId,
+  });
+}
+
+/** The early read of a book (`readPlaceEarly`) made to `api`'s address and still fresh,
+ * taken (a second lookup reads afresh), with how long ago it began; else null. */
+function takeEarlyRead(
+  api: ApiClient,
+  key: string,
+): { read: Promise<Progress | null>; ageMs: number } | null {
+  const early = earlyReads.get(key);
+  if (!early) return null;
+  earlyReads.delete(key);
+  const ageMs = Date.now() - early.at;
+  return early.baseUrl === api.baseUrl && freshEarly(ageMs) ? { read: early.read, ageMs } : null;
+}
+
 /**
  * Where a book resumes: its server's row (written into the mirror) weighed against this
  * device's own records (`resumeLookupOf`). `waitMs` bounds the wait for the server (a
  * downloaded book, which starts from this device's records when its server is slow: a frozen
  * server held a car's start for the whole request timeout, past the car's own wait). Past it
  * the server is checked (`noteFailure`, as for a read that timed out), the book starts from
- * this device's records, and the read goes on (`late`): a server that answers then may hold
- * another device's newer place, which the player then moves to or offers as the place
- * reconcile does (`onLatePlace`).
+ * this device's records, and the read goes on (`late`): a server that answers then is up
+ * again (`noteSuccess`, when the connection still uses the address that answered) and its
+ * row goes into the mirror; it may hold another device's newer place, which the player then
+ * moves to or offers as the place reconcile does (`onLatePlace`). A late read that fails
+ * asks for no second check. A read the start began early is taken by a lookup with a wait
+ * (`readPlaceEarly`: a downloaded book's start); one with none (Previously on's) reads afresh,
+ * leaving it to the start that began it.
  */
 export async function loadInitialProgress(
   api: ApiClient | null,
@@ -289,9 +377,12 @@ export async function loadInitialProgress(
   // durable mirror / offline queue below - exactly the unreachable-server path.
   if (api) {
     // null = HTTP 200, no record (new book).
-    const read = api.getProgress(libraryId, path);
+    const early =
+      waitMs === undefined ? null : takeEarlyRead(api, contentKey(connectionId, libraryId, path));
+    const read = early?.read ?? api.getProgress(libraryId, path);
+    const wait = waitMs === undefined ? undefined : Math.max(0, waitMs - (early?.ageMs ?? 0));
     // Past the wait: the server is checked as for a read that timed out, and the read goes on.
-    const outOfTime = waitMs === undefined ? null : new TimeoutError(waitMs);
+    const outOfTime = wait === undefined ? null : new TimeoutError(wait);
     try {
       server = outOfTime ? await withTimeout(read, outOfTime.timeoutMs, outOfTime) : await read;
       serverOk = true;
@@ -303,7 +394,9 @@ export async function loadInitialProgress(
   }
   // Cache the authoritative server value so a later offline resume has it (keep-newest,
   // so a locally-newer offline advance isn't regressed by a stale server read).
-  if (serverOk && server) await writeMirror(progressToSave(connectionId, libraryId, path, server));
+  const mirrorRow = (row: Progress) =>
+    writeMirror(progressToSave(connectionId, libraryId, path, row));
+  if (serverOk && server) await mirrorRow(server);
   const places = await readLocalPlaces();
   const lookup = resumeLookupOf(
     serverOk ? server : undefined,
@@ -314,10 +407,26 @@ export async function loadInitialProgress(
   );
   if (!pending) return lookup;
   const mirror = places.mirror[contentKey(connectionId, libraryId, path)] ?? null;
+  // The read can answer up to the request's own timeout after it was sent: on an address the
+  // connection has left since (a home / away switch), its answer says nothing of the one it
+  // uses now (fe#147, as `noteAnswer`).
+  const at = api?.baseUrl;
+  const answered = () => {
+    const now = resolveClient(connectionId);
+    if (!now || now.baseUrl === at) noteSuccess(connectionId);
+  };
   const late = pending.then(
-    (row): LatePlace => ({ server: row, mirror }),
+    async (row): Promise<LatePlace> => {
+      // An answer after all: the server is up (the wait had it checked), and its row goes
+      // into the mirror as an answer in time does.
+      answered();
+      if (row) await mirrorRow(row).catch(() => undefined);
+      return { server: row, mirror };
+    },
     (e: unknown) => {
-      noteError(e);
+      // The wait's timeout already had the server checked: a read that then fails the same
+      // way asks for no second check. An HTTP answer still says it is up.
+      if (e instanceof ApiError) answered();
       return null;
     },
   );
@@ -331,6 +440,8 @@ export type LocalPlaces = {
   mirror: Record<string, ProgressSave>;
   queue: ProgressSave[];
   pending: Set<string>;
+  /** Books with a locally finished place waiting for its PUT or finish event. */
+  finishes?: Map<string, ProgressSave>;
   /** Each connection's server clock ahead of this device's (ms), where known. */
   skews?: Record<string, number>;
 };
@@ -345,20 +456,50 @@ export async function readLocalPlaces(): Promise<LocalPlaces> {
     readClockSkews(),
   ]);
   const pending = new Set<string>();
+  const finishes = new Map<string, ProgressSave>();
+  const places = { mirror, queue, pending, finishes, skews };
+  const keepFinish = (id: string, lib: number, path: string) => {
+    const cid = resolveConnectionId(id);
+    const legacy = legacyIdOf(cid);
+    const current = localRecords(places, cid, lib, path).local;
+    const old = legacy === cid ? null : localRecords(places, legacy, lib, path).local;
+    const skew = skews[cid] ?? skews[legacy] ?? 0;
+    const newest =
+      old && (!current || localTimeOf(old, skew) > localTimeOf(current, skew)) ? old : current;
+    if (newest?.finished) finishes.set(contentKey(cid, lib, path), newest);
+  };
+  for (const save of queue) {
+    if (save.finished) keepFinish(save.connectionId, save.libraryId, save.path);
+  }
   for (const e of outbox) {
-    if (typeof e?.connectionId === 'string' && e.event)
-      pending.add(contentKey(e.connectionId, e.event.library_id, e.event.path));
+    if (typeof e?.connectionId !== 'string' || !e.event) continue;
+    pending.add(contentKey(e.connectionId, e.event.library_id, e.event.path));
+    if (e.event.kind === 'finish') keepFinish(e.connectionId, e.event.library_id, e.event.path);
   }
   for (const span of spans) pending.add(contentKey(span.connectionId, span.libraryId, span.path));
-  return { mirror, queue, pending, skews };
+  return places;
 }
 
-/**
- * `loadInitialProgress`'s rule, pure: the newest (by `updated_at`) of the server's row, the
- * durable mirror and the offline queue's save. `server` is the server's answer when it was
- * reached (null: no record, a new book there), `undefined` when it was not: only a reached
- * server can make an unknown book `empty`; otherwise it is `failed`.
- */
+/** The device's two records, compared before conversion drops the mirror's clock marker.
+ * Ties keep the mirror (it can carry the file place and acknowledged version). */
+function localRecords(places: LocalPlaces, connectionId: string, libraryId: number, path: string) {
+  const key = contentKey(connectionId, libraryId, path);
+  const mirror = places.mirror[key] ?? null;
+  const queued =
+    places.queue.find(
+      (s) => s.connectionId === connectionId && s.libraryId === libraryId && s.path === path,
+    ) ?? null;
+  const skew = places.skews?.[connectionId] ?? 0;
+  const local =
+    queued && (!mirror || (localTimeOf(queued, skew) || 0) > (localTimeOf(mirror, skew) || 0))
+      ? queued
+      : mirror;
+  return { key, mirror, queued, local, skew };
+}
+
+/** The newest of the server's row, mirror and queued save by this device's clock. Ties
+ * prefer the server, whose row carries its version. Only a reached server can make an
+ * unknown book empty. */
 export function resumeLookupOf(
   server: Progress | null | undefined,
   places: LocalPlaces,
@@ -366,33 +507,16 @@ export function resumeLookupOf(
   libraryId: number,
   path: string,
 ): ResumeLookup {
-  const key = contentKey(connectionId, libraryId, path);
-  const mirror = places.mirror[key] ?? null;
-  const queued =
-    places.queue.find(
-      (s) => s.connectionId === connectionId && s.libraryId === libraryId && s.path === path,
-    ) ?? null;
-  const fromMirror = mirrorAsProgress(libraryId, path, mirror);
-  const fromQueue = mirrorAsProgress(libraryId, path, queued);
-  const newestLocal = newest(newest(server ?? null, fromMirror), fromQueue);
-  const best =
+  const { key, mirror, queued, local, skew } = localRecords(places, connectionId, libraryId, path);
+  const serverWins =
     server &&
-    newestLocal === fromMirror &&
-    serverFinishWins(
-      server,
-      fromMirror,
-      mirror?.ack_version,
-      places.pending.has(key) || queued !== null,
-    )
-      ? server
-      : newestLocal;
+    (!local ||
+      (serverTimeOf(server.updated_at, skew) || 0) >= (localTimeOf(local, skew) || 0) ||
+      (local === mirror &&
+        serverFinishWins(server, local, places.pending.has(key) || !!queued, skew)));
+  const best = serverWins ? server : mirrorAsProgress(libraryId, path, local);
   if (best) {
-    const filed = filePlaceOf(
-      best,
-      best === server ? null : best === fromQueue ? queued : mirror,
-      mirror,
-      places.skews?.[connectionId] ?? 0,
-    );
+    const filed = filePlaceOf(best, serverWins ? null : local, mirror, skew);
     const unchecked =
       server === undefined ||
       (server !== null &&
@@ -402,9 +526,7 @@ export function resumeLookupOf(
     return {
       kind: 'progress',
       progress: best,
-      ...(filed?.file && typeof filed.file_pos === 'number'
-        ? { file: { path: filed.file, pos: filed.file_pos } }
-        : {}),
+      ...fileFieldOf(filed),
       ...(unchecked ? { unchecked: true as const } : {}),
     };
   }
@@ -428,14 +550,13 @@ export function placeSavedAt(
   path: string,
 ): number | undefined {
   if (lookup.kind !== 'progress') return undefined;
-  const { updated_at } = lookup.progress;
-  const mirror = places.mirror[contentKey(connectionId, libraryId, path)];
-  const serverClock =
-    lookup.progress === server || (!!mirror?.server_clock && mirror.updated_at === updated_at);
-  const at = localTimeOf(
-    serverClock ? { updated_at, server_clock: true } : { updated_at },
-    places.skews?.[connectionId] ?? 0,
-  );
+  const { local, skew } = localRecords(places, connectionId, libraryId, path);
+  const at =
+    lookup.progress === server
+      ? serverTimeOf(server.updated_at, skew)
+      : local
+        ? localTimeOf(local, skew)
+        : NaN;
   return Number.isFinite(at) ? at : undefined;
 }
 
@@ -452,20 +573,19 @@ export function placeSavedAt(
  */
 function serverFinishWins(
   server: Progress,
-  mine: Progress | null,
-  ackVersion: number | undefined,
+  mine: ProgressSave,
   waiting: boolean,
+  skew: number,
 ): boolean {
-  if (!mine || waiting || !server.finished || mine.finished) return false;
-  const finishedAt = server.finished_at ? Date.parse(server.finished_at) : Number.NaN;
-  if (Number.isFinite(finishedAt) && finishedAt > timeOf(mine)) return true;
-  return server.version > (ackVersion ?? 0);
+  if (waiting || !server.finished || mine.finished) return false;
+  if (server.finished_at && serverTimeOf(server.finished_at, skew) > (localTimeOf(mine, skew) || 0))
+    return true;
+  return server.version > (mine.ack_version ?? 0);
 }
 
 /** How much older (ms) than a record a file place may be and still be that record's: the
  * server's echo of this device's place is stamped with the span's end in server time,
- * a moment after the capture that took the file place. Widened by the connection's known
- * clock skew (`holdsFilePlace`). */
+ * a moment after the capture that took the file place. Compared by this device's clock. */
 const FILE_PLACE_SLACK_MS = 5_000;
 
 /** Whether two records hold the same place (within a second). */
@@ -473,7 +593,10 @@ function samePlace(a: Pick<ProgressSave, 'position'>, b: Pick<ProgressSave, 'pos
   return Math.abs(a.position - b.position) <= 1;
 }
 
-type PlaceRecord = Pick<ProgressSave, 'position' | 'device_id' | 'finished' | 'updated_at'>;
+type PlaceRecord = Pick<
+  ProgressSave,
+  'position' | 'device_id' | 'finished' | 'updated_at' | 'server_clock'
+>;
 
 /**
  * Whether `record`'s place is the one `filed` holds a file place for: the same place, or a
@@ -484,23 +607,19 @@ type PlaceRecord = Pick<ProgressSave, 'position' | 'device_id' | 'finished' | 'u
  * device: `filed` is then older than this device's own last place (writes lost when a
  * browser was killed), and resuming at its file place would move the book back.
  *
- * `record` may be a server row (server clock) and `filed` a capture (this device's clock),
- * so the slack is widened by how far the server's clock is known to be ahead (`skewMs`,
- * from the sync answers' `server_time`): a device more than 5 s slow kept its file place
- * only by luck before (fe#208). Only that way: a server behind stamps its echo before the
- * capture anyway, and widening for it too would keep the stale file place of a mirror
- * that lost writes.
+ * Either record may be a server row kept in the mirror. Compare them on the same clock
+ * so a server ahead keeps a timely file place and a server behind drops a stale one.
  */
 function holdsFilePlace(record: PlaceRecord, filed: PlaceRecord, skewMs = 0): boolean {
   if (samePlace(record, filed)) return true;
   if (!record.device_id || record.device_id !== filed.device_id) return false;
   if (record.finished !== filed.finished) return false;
-  const recordAt = Date.parse(record.updated_at);
-  const filedAt = Date.parse(filed.updated_at);
+  const recordAt = localTimeOf(record, skewMs);
+  const filedAt = localTimeOf(filed, skewMs);
   return (
     Number.isFinite(recordAt) &&
     Number.isFinite(filedAt) &&
-    filedAt >= recordAt - FILE_PLACE_SLACK_MS - Math.max(0, skewMs)
+    filedAt >= recordAt - FILE_PLACE_SLACK_MS
   );
 }
 
@@ -518,7 +637,7 @@ function filePlaceOf(
 ): ProgressSave | null {
   if (own?.file) return own;
   if (!mirror?.file) return null;
-  return holdsFilePlace(best, mirror, skewMs) ? mirror : null;
+  return holdsFilePlace(own ?? { ...best, server_clock: true }, mirror, skewMs) ? mirror : null;
 }
 
 /** A place as a resume would play it: the record it picks (`resumeLookupOf`), with the
@@ -548,6 +667,36 @@ function resumePlaceOf(
   return lookup.kind === 'progress' ? placedOf(lookup) : null;
 }
 
+/** A record's file place (fe#188) as a `PlacedProgress` field; none without both halves. */
+function fileFieldOf(save: Pick<ProgressSave, 'file' | 'file_pos'> | null | undefined) {
+  return save?.file && typeof save.file_pos === 'number'
+    ? { file: { path: save.file, pos: save.file_pos } }
+    : {};
+}
+
+/** The displayed place for an undelivered finish, using Resume's ordering even when a
+ * newer row has already arrived. No pending finish on this book leaves its reader alone. */
+export function pendingFinishPlace(
+  places: LocalPlaces | null,
+  connectionId: string,
+  libraryId: number,
+  path: string,
+  row?: PlacedProgress | null,
+): PlacedProgress | undefined {
+  const cid = resolveConnectionId(connectionId);
+  const save = places?.finishes?.get(contentKey(cid, libraryId, path));
+  if (!save) return;
+  const server = row?.server ?? row;
+  const skew = places?.skews?.[cid] ?? places?.skews?.[save.connectionId] ?? 0;
+  if (server && serverTimeOf(server.updated_at, skew) >= localTimeOf(save, skew)) return;
+  const progress = mirrorAsProgress(libraryId, path, save)!;
+  return {
+    ...progress,
+    ...fileFieldOf(save),
+    ...(server ? { server } : {}),
+  };
+}
+
 /** A resume lookup's record with its file place; the same object when it has none. */
 function placedOf(lookup: Extract<ResumeLookup, { kind: 'progress' }>): PlacedProgress {
   return lookup.file ? { ...lookup.progress, file: lookup.file } : lookup.progress;
@@ -566,7 +715,9 @@ export function withLocalPlaces<T extends Progress & { connectionId: string }>(
   if (!places) return rows;
   let changed = false;
   const out = rows.map((row): T & PlacedProgress => {
-    const place = resumePlaceOf(row, places, row.connectionId, row.library_id, row.path);
+    const place =
+      pendingFinishPlace(places, row.connectionId, row.library_id, row.path, row) ??
+      resumePlaceOf(row, places, row.connectionId, row.library_id, row.path);
     if (!place || place === row) return row;
     changed = true;
     return { ...row, ...place };
@@ -622,6 +773,19 @@ export function positionOn(
   return place.position;
 }
 
+/** A saved place on the timeline shown by Home and Up next. Once chapters are
+ * known both its file position and the total come from the same edition. */
+export function savedTimeline(
+  place: Pick<PlacedProgress, 'position' | 'duration' | 'file'> | undefined,
+  chapters: ChaptersResponse | undefined,
+  bookDuration?: number,
+): { position: number; total: number } {
+  return {
+    position: place ? positionOn(place, chapters?.files) : 0,
+    total: chapters?.duration || place?.duration || bookDuration || 0,
+  };
+}
+
 /** A stored save (the mirror's, or one waiting in the offline queue) as a `Progress`. */
 function mirrorAsProgress(
   libraryId: number,
@@ -672,12 +836,17 @@ export function progressToSave(
  * row through it: with the server's clock S seconds ahead, a server row read back hid this
  * device's own captures for S seconds (fe#259, fe#262).
  */
-function localTimeOf(
+export function localTimeOf(
   record: Pick<ProgressSave, 'updated_at' | 'server_clock'>,
   skewMs: number,
 ): number {
   const at = Date.parse(record.updated_at);
   return record.server_clock ? at - skewMs : at;
+}
+
+/** A server row's timestamp on this device's clock, like a server row kept in the mirror. */
+export function serverTimeOf(updated_at: string, skewMs: number): number {
+  return localTimeOf({ updated_at, server_clock: true }, skewMs);
 }
 
 /** `localTimeOf` with the record's connection's known skew. */
@@ -716,7 +885,7 @@ const mirrorLock = tabLock(MIRROR_KEY);
 
 /** One write of records into the mirror (`writeMirrors`); `before`: the record of this
  * device's Mark as finished (`writeFinishedMirror`). */
-type MirrorWrite = { save: ProgressSave; before?: true };
+type MirrorWrite = { save: ProgressSave; before?: true; advanceOnly?: boolean };
 
 /** The writes waiting together for the mirror's lock, until their job starts: a write asked
  * meanwhile joins them, so the writes of one tick (and of a wait for the lock: on plain http
@@ -735,8 +904,8 @@ function withMirrorLock<T>(job: () => Promise<T>): Promise<T> {
  * fields a capture doesn't carry (`ack_version`, `answered`) are kept from the record it
  * replaces, and so is its file place when the new record holds that place without one (a
  * server row read back after this device's own save: `holdsFilePlace`). */
-export function writeMirror(save: ProgressSave): Promise<void> {
-  return writeMirrors([save]);
+export function writeMirror(save: ProgressSave, { advanceOnly = false } = {}): Promise<void> {
+  return queueMirrorWrites([{ save, advanceOnly }]);
 }
 
 /** `writeMirror` for many records at once: one read and at most one write of the mirror
@@ -794,9 +963,13 @@ async function applyMirrorWrites(writes: readonly MirrorWrite[]): Promise<void> 
   // another tab.
   const shared = writes.some((w) => w.save.finished) ? await readUndoneFinishes() : {};
   let changed = false;
-  for (const { save, before } of writes) {
+  for (const { save, before, advanceOnly } of writes) {
     const key = contentKey(save.connectionId, save.libraryId, save.path);
     const existing = map[key];
+    // Hearing more while an unsent finish was undone can advance the restored place.
+    // A different finish or a newer, further place could have arrived since the Undo.
+    if (advanceOnly && (!existing || existing.finished || existing.position >= save.position))
+      continue;
     const undone = save.finished ? latestUndo(undoneFinishes.get(key), shared[key]) : undefined;
     const skew = existing || undone !== undefined ? await knownSkew(save.connectionId) : 0;
     if (undone !== undefined && undoneBy(key, undone, save, skew)) continue;
@@ -840,31 +1013,6 @@ async function readUndoneFinishes(): Promise<Record<string, number>> {
     if (typeof at === 'number' && Number.isFinite(at)) out[key] = at;
   }
   return out;
-}
-
-/** The channel a tab tells the others of a finish it undid on (`tellUndoneElsewhere`). */
-const UNDONE_CHANNEL = 'audiosilo-undone-finish';
-let undoneTabs: TabChannel<BookRef> | null | undefined;
-/** The channel, opened on first use (null off the web). */
-const undoneChannel = () =>
-  undoneTabs === undefined ? (undoneTabs = tabChannel<BookRef>(UNDONE_CHANNEL)) : undoneTabs;
-
-/** Test-only: the channel `tellUndoneElsewhere` and `onFinishUndoneElsewhere` use. */
-export function setUndoneChannelForTests(channel: TabChannel<BookRef> | null | undefined): void {
-  undoneTabs = channel;
-}
-
-/** Tell the other tabs of the web player that this one undid `ref`'s finish (its Undo, or
- * Mark as not finished), once its mirror record went back: their pages still show the book
- * finished until they read it again. */
-export function tellUndoneElsewhere(ref: BookRef): void {
-  undoneChannel()?.post(bookRefOf(ref));
-}
-
-/** Be told of a finish another tab of the web player undid (`tellUndoneElsewhere`).
- * Returns the unsubscribe. */
-export function onFinishUndoneElsewhere(listener: (ref: BookRef) => void): () => void {
-  return undoneChannel()?.subscribe(listener) ?? (() => {});
 }
 
 /** The later of two Undo times, either unknown. */
@@ -935,6 +1083,7 @@ function mergeKept(
     out.ack_version = existing.ack_version;
   if (out.answered === undefined && existing.answered !== undefined)
     out.answered = existing.answered;
+  if (out.ignored === undefined && existing.ignored !== undefined) out.ignored = existing.ignored;
   if (
     out.file === undefined &&
     existing.file !== undefined &&
@@ -959,13 +1108,21 @@ export async function updateMirror(
   change: (save: ProgressSave) => ProgressSave | null,
   row?: Progress | null,
 ): Promise<void> {
-  await withMirrorLock(async () => {
-    const map = await readMirrorMap();
-    const key = contentKey(connectionId, libraryId, path);
-    const base = map[key] ?? (row ? progressToSave(connectionId, libraryId, path, row) : null);
-    if (!base) return;
-    const next = change(base);
-    if (next === (map[key] ?? null)) return; // unchanged (an acknowledgement already known)
+  return changeMirror(contentKey(connectionId, libraryId, path), (existing) => {
+    const base = existing ?? (row ? progressToSave(connectionId, libraryId, path, row) : null);
+    return base ? change(base) : null;
+  });
+}
+
+function changeMirror(
+  key: string,
+  change: (existing: ProgressSave | null) => ProgressSave | null,
+): Promise<void> {
+  return withMirrorLock(async () => {
+    const map = await readMirrorMapStrict();
+    const existing = map[key] ?? null;
+    const next = change(existing);
+    if (next === existing) return;
     if (next) map[key] = next;
     else delete map[key];
     await setItem(MIRROR_KEY, map);
@@ -983,7 +1140,9 @@ export async function updateMirror(
  * - only a record OLDER than the span's end moves: a place written since stands (the
  *   listener's own move, which saves at once; another tab's play; a server row read since);
  * - only FORWARD: a span ending behind the record never moves a place back;
- * - never a finished book's, and never a book with no record (nothing to bring up);
+ * - a finished record stands. A span that says something (`create`: heard, or a move)
+ *   supplies the record when none exists yet, never finished: its length is the audio's
+ *   (`OpenSpan.duration`), not the book's a save measures the end by (`bookLengthOf`);
  * - never finished at the end of a queue that ends before its book (D3): one the record
  *   was captured in (`partial`), or this device's download of the book when it lacks the
  *   book's last file (`downloadEndsBefore`), unless the span ended in that file (streamed:
@@ -992,34 +1151,44 @@ export async function updateMirror(
  *   capture carries no `partial`.
  * The record becomes this device's, with the span's file place (fe#188) or none.
  */
-export async function mirrorSpanEnd(span: OpenSpan): Promise<void> {
+export async function mirrorSpanEnd(span: OpenSpan, since: number, create: boolean): Promise<void> {
   const { pos, file, filePos } = span.to;
-  const endedAt = Date.parse(span.endedAt);
-  if (!Number.isFinite(pos) || !Number.isFinite(endedAt)) return;
-  const deviceId = await getDeviceId();
-  // Not known (the downloads registry not read): never finished there either (fe#273).
-  const shortEnd = await downloadEndsBefore(span.connectionId, span.libraryId, span.path).then(
-    (endsBefore) => endsBefore !== undefined && file !== endsBefore,
-    () => true,
-  );
-  const skew = await knownSkew(span.connectionId);
-  await updateMirror(span.connectionId, span.libraryId, span.path, (record) => {
-    if (record.finished || !(pos > record.position)) return record;
-    if (!(endedAt > localTimeOf(record, skew))) return record;
-    const { file: _file, file_pos: _filePos, server_clock: _clock, ...kept } = record;
+  const keptAt = Date.parse(span.endedAt);
+  if (!Number.isFinite(pos) || pos < 0 || !Number.isFinite(keptAt)) return;
+  // Never later than now (the clock set back since the keep): a record stamped ahead
+  // outranks every place saved after it, here and on other devices, until the clock passes.
+  const endedAt = Math.min(keptAt, Date.now());
+  const stamp = endedAt === keptAt ? span.endedAt : new Date(endedAt).toISOString();
+  const removed = () => connectionGeneration(span.connectionId) !== since;
+  if (removed()) return;
+  const [deviceId, shortEnd, skew] = await Promise.all([
+    getDeviceId(),
+    // Not known (the downloads registry not read): never finished there either (fe#273).
+    downloadEndsBefore(span.connectionId, span.libraryId, span.path).then(
+      (endsBefore) => endsBefore !== undefined && file !== endsBefore,
+      () => true,
+    ),
+    knownSkew(span.connectionId),
+  ]);
+  await changeMirror(contentKey(span.connectionId, span.libraryId, span.path), (record) => {
+    if (removed() || (!record && !create)) return record;
+    if (
+      record &&
+      (record.finished || pos <= record.position || !(endedAt > localTimeOf(record, skew)))
+    )
+      return record;
+    const { file: _file, file_pos: _filePos, server_clock: _clock, ...kept } = record ?? {};
+    const duration = record?.duration ?? (span.duration > 0 ? span.duration : 0);
     return {
+      ...bookRefOf(span),
+      ...(!record && span.baseVersion !== undefined ? { ack_version: span.baseVersion } : {}),
       ...kept,
       position: pos,
-      // A record taken in a queue ending before its book, or a download that does (D3):
-      // that end is not the book's.
-      finished:
-        !record.partial &&
-        !shortEnd &&
-        record.duration > 0 &&
-        pos >= record.duration - FINISHED_TOLERANCE,
-      playback_speed: span.speed > 0 ? span.speed : record.playback_speed,
+      duration,
+      finished: !!record && placeEndsBook(pos, duration, !!record.partial || shortEnd),
+      playback_speed: span.speed > 0 ? span.speed : (record?.playback_speed ?? 1),
       device_id: deviceId,
-      updated_at: span.endedAt,
+      updated_at: stamp,
       ...(file && Number.isFinite(filePos) ? { file, file_pos: filePos } : {}),
     };
   });
@@ -1044,7 +1213,8 @@ export function ackVersion(
   );
 }
 
-/** At most this many answered offers are kept per book (the newest). */
+/** At most this many answered offers, and as many timed-out ones, are kept per book (the
+ * newest). */
 const MAX_ANSWERED = 20;
 
 /** Answer an offer of another place (Jump, Stay, the book page's "Play from there"): the
@@ -1063,20 +1233,19 @@ export function answerOffer(
     path,
     (s) => {
       const acked = Math.max(s.ack_version ?? row.version, row.version);
-      return { ...s, ack_version: acked, answered: withAnswered(s.answered, key) };
+      return { ...s, ack_version: acked, answered: withKey(s.answered, key) };
     },
     row,
   );
 }
 
-/** `answered` with `key` noted (the newest `MAX_ANSWERED` kept). */
-function withAnswered(answered: string[] | undefined, key: string): string[] {
-  return answered?.includes(key) ? answered : [...(answered ?? []), key].slice(-MAX_ANSWERED);
+/** `keys` with `key` noted (the newest `MAX_ANSWERED` kept). */
+function withKey(keys: string[] | undefined, key: string): string[] {
+  return keys?.includes(key) ? keys : [...(keys ?? []), key].slice(-MAX_ANSWERED);
 }
 
-/** An offer nobody answered (its toast timed out): its `key` is noted so it is not offered
- * again, and nothing is acknowledged, so this device's next spans still never move the
- * other device's place back (fe#208). */
+/** Remember a timed-out offer without acknowledging it. The held-place check may show it
+ * again when the listener starts a new play or moves. */
 export function ignoreOffer(
   connectionId: string,
   libraryId: number,
@@ -1088,7 +1257,10 @@ export function ignoreOffer(
     connectionId,
     libraryId,
     path,
-    (s) => (s.answered?.includes(key) ? s : { ...s, answered: withAnswered(s.answered, key) }),
+    (s) =>
+      s.answered?.includes(key) || s.ignored?.includes(key)
+        ? s
+        : { ...s, ignored: withKey(s.ignored, key) },
     row,
   );
 }
@@ -1108,11 +1280,11 @@ export async function readMirror(
 // a place this device never checked against the server (offline, or behind another
 // device's further place) would move that further place back, with no question asked: the
 // v2.5.1 sweep saw a place go from 3570 s to 4.78 s. Such a save carries `guard`; before
-// it is PUT (live or replayed) the server's row is read, and another device's place further
-// on that the listener has not chosen to leave (Stay, `answerOffer`) holds it: it is not
-// sent and leaves the queue (this device's mirror keeps it), and the loaded book's player
-// offers that place (`onHeldSave`, the place reconcile's Jump/Stay offer). Sync v2 needs
-// none of this: the server resolves each span on its `base_version`.
+// a live PUT or replay, the guard checks the server's row. An unanswered place further on
+// holds the capture in the queue. The loaded book offers that place through `onHeldSave`.
+// The capture goes after an answer or when a fresh check permits it; one still held at the
+// final flush before sign-out, checked afresh there, is dropped, never PUT. Sync v2 resolves
+// each span on its `base_version`.
 
 /** How much further on (s) another device's place must be to hold a guarded save; the
  * place reconcile's threshold too (`MOVE_THRESHOLD_S`; auto-rewind is up to 30 s). */
@@ -1151,15 +1323,63 @@ export function onHeldSave(listener: HeldListener): () => void {
   return () => heldListeners.delete(listener);
 }
 
-/** Whether `save` may be PUT (unguarded, or its server's row does not hold it). A held one
- * is told to the listeners. Throws what reading the row throws. */
-async function guardPasses(client: ApiClient, save: ProgressSave): Promise<boolean> {
+/** Reuse a hold across both the 15 s foreground ticks and the 60 s background ticks.
+ * A PUT always needs a fresh check if the guard still applies. */
+const HELD_RECHECK_MS = 2 * 60_000;
+/** A sign-out's last flush takes only a hold read this recently (ms; the stop's own save
+ * just before it): the other device may have gone back below the save since an older one,
+ * and the save is dropped if held (`flushGroup`). Read as each save is checked, so a hold
+ * read stored while the flush waited its turn is held to it too. */
+const LAST_CHANCE_RECHECK_MS = 5_000;
+let lastHeld: { session: string; connectionId: string; row: Progress; at: number } | null = null;
+
+/** Whether `save` may be PUT. Tell the player even on a cached hold so a fresh play or move
+ * can offer that place again. An answered or nearly reached place is checked afresh before
+ * a PUT, since the other device may have moved further meanwhile. */
+async function guardPasses(
+  client: ApiClient,
+  save: ProgressSave,
+  current: () => boolean,
+  reuseMs = HELD_RECHECK_MS,
+): Promise<boolean> {
   if (!save.guard) return true;
-  const [row, mine] = await Promise.all([
-    client.getProgress(save.libraryId, save.path),
-    readMirror(save.connectionId, save.libraryId, save.path),
-  ]);
-  if (!row || !guardHolds(save, row, mine?.answered)) return true;
+  const now = Date.now();
+  const cached = lastHeld;
+  const reusable =
+    cached &&
+    cached.session === save.guard_session &&
+    cached.connectionId === save.connectionId &&
+    cached.row.library_id === save.libraryId &&
+    cached.row.path === save.path &&
+    now >= cached.at &&
+    now - cached.at < reuseMs
+      ? cached.row
+      : null;
+  // Only a cached hold needs the mirror's answer before deciding; otherwise the mirror and
+  // the server's row are read together.
+  let mine: ProgressSave | null = null;
+  let row: Progress | null = null;
+  if (reusable) {
+    mine = await readMirror(save.connectionId, save.libraryId, save.path);
+    if (!current()) return false;
+    if (guardHolds(save, reusable, mine?.answered)) row = reusable;
+  }
+  if (!row) {
+    let fresh: Progress | null;
+    if (reusable) fresh = await client.getProgress(save.libraryId, save.path);
+    else
+      [mine, fresh] = await Promise.all([
+        readMirror(save.connectionId, save.libraryId, save.path),
+        client.getProgress(save.libraryId, save.path),
+      ]);
+    if (!current()) return false;
+    if (!fresh || !guardHolds(save, fresh, mine?.answered)) return true;
+    row = fresh;
+    noteSuccess(save.connectionId);
+    if (save.guard_session) {
+      lastHeld = { session: save.guard_session, connectionId: save.connectionId, row, at: now };
+    }
+  }
   for (const listener of heldListeners) {
     try {
       listener(save, row, mine);
@@ -1197,42 +1417,75 @@ function notePut(save: ProgressSave): void {
  * the replay guard (`held`), or refused for good (`dropped`, a 4xx but a 408 or a 429). */
 export type SaveOutcome = 'saved' | 'queued' | 'held' | 'dropped';
 
+/** Send a live or replayed capture only through its own sign-in. A guard read can outlast
+ * account removal, as can the PUT itself. A guarded save is always checked first, also at a
+ * sign-out's last flush: a held one is never PUT (`flushGroup`). A finish that lands is
+ * announced (`finishDelivered`), or gathered into `delivered` for the caller to announce
+ * once (a replay's group). */
+async function putSave(
+  client: ApiClient,
+  save: ProgressSave,
+  current: () => boolean,
+  reuseMs?: number,
+  delivered?: ProgressSave[],
+): Promise<'held' | 'saved' | 'dropped'> {
+  const allowed = await guardPasses(client, save, current, reuseMs);
+  if (!current()) return 'dropped';
+  if (!allowed) return 'held';
+  await client.saveProgress(save.libraryId, save.path, putBody(save));
+  if (!current()) return 'dropped';
+  notePut(save);
+  if (save.finished) {
+    if (delivered) delivered.push(save);
+    else finishDelivered(save.connectionId, [save]);
+  }
+  noteSuccess(save.connectionId);
+  return 'saved';
+}
+
 /** Save progress now; if the network fails, queue it for later replay. version
  * is left 0 so the server reconciles by (updated_at, version). A guarded save is checked
- * first (`guardPasses`). */
-export async function saveProgress(api: ApiClient, save: ProgressSave): Promise<SaveOutcome> {
+ * first (`guardPasses`). Sent through the save's connection as it is at each request
+ * (`liveClient`; `api` only when it is not signed in now): a re-pair while the mirror was
+ * written or the guard read changed the token, and the old one is refused (401). */
+export async function saveProgress(
+  api: ApiClient,
+  save: ProgressSave,
+  { requireQueued = false }: { requireQueued?: boolean } = {},
+): Promise<SaveOutcome> {
   // Reachability is per-connection: this save's success/failure notes ONLY its own
   // server. A book keeps playing on a connection the user has navigated away from, and
   // its periodic save loop lands here without touching any other server's state.
   // Always record the latest position in the durable mirror, independent of the network
   // outcome - this is what a future resume falls back to when the server can't be reached.
+  const since = connectionGeneration(save.connectionId);
+  const current = () => connectionGeneration(save.connectionId) === since;
   await writeMirror(save);
-  // This server known to be unreachable: queue locally without hitting the network, so
-  // the periodic save loop doesn't fire a doomed request every tick while it's offline.
-  if (!isReachable(save.connectionId)) {
-    await enqueue(save);
-    return 'queued';
-  }
-  try {
-    if (!(await guardPasses(api, save))) {
-      noteSuccess(save.connectionId);
-      return 'held';
+  if (!current()) return 'dropped';
+  // This server known to be unreachable, or one that asked to wait (a 429 until its
+  // `Retry-After`, `rateLimited`): queue locally without hitting the network, so the
+  // periodic save loop doesn't fire a doomed request every tick. The queue's replay sends
+  // it once the server is back or the wait is over (`onRateLimitOver`).
+  let outcome: SaveOutcome = 'queued';
+  if (isReachable(save.connectionId) && !rateLimited(save.connectionId)) {
+    const client = liveClient(save.connectionId) ?? api;
+    try {
+      outcome = await putSave(client, save, current);
+    } catch (e) {
+      if (!current() || isRefusedForGood(e)) return 'dropped';
+      noteFailure(save.connectionId, e);
+      noteRateLimit(save.connectionId, e);
     }
-    await api.saveProgress(save.libraryId, save.path, putBody(save));
-    notePut(save);
-    noteSuccess(save.connectionId);
-    void flushQueue();
-    return 'saved';
-  } catch (e) {
-    // Auth/forbidden: don't retry forever. A 408 or a 429 (the rate limit) says "not now":
-    // queued like a failed request.
-    if (isRefusedForGood(e)) return 'dropped';
-    // No answer only asks for a check of the server (`noteFailure`): one slow save never
-    // marks a healthy server down; the check does when it gets no answer either.
-    noteFailure(save.connectionId, e);
-    await enqueue(save);
-    return 'queued';
   }
+  // A rollback removes its source events only after a successful send or durable transfer.
+  // Live saves still have the mirror if storage has no room for the queue.
+  if (!current() || outcome === 'dropped') return 'dropped';
+  const queued = updateQueuedSave(save, outcome === 'saved', current);
+  if (requireQueued && outcome !== 'saved') await queued;
+  else await queued.catch(() => undefined);
+  if (!current()) return 'dropped';
+  if (outcome === 'saved') void flushQueue();
+  return outcome;
 }
 
 /** A save as the legacy PUT's body. */
@@ -1255,61 +1508,90 @@ function putBody(save: ProgressSave) {
 // seconds and a replay can take longer.
 const withQueueLock = tabLock(QUEUE_KEY);
 
-async function enqueue(save: ProgressSave): Promise<void> {
+/** Keep the latest capture of a book. A successful live PUT retires its older queued save
+ * too, including a held save the listener has since answered with Jump or Stay. */
+async function updateQueuedSave(
+  save: ProgressSave,
+  sent: boolean,
+  current: () => boolean,
+): Promise<void> {
+  const sameBook = (s: ProgressSave) =>
+    sameConnection(s.connectionId, save.connectionId) &&
+    s.libraryId === save.libraryId &&
+    s.path === save.path;
+  // A sent save with nothing of its book queued (nearly every live tick) has nothing to
+  // retire: skip the cross-tab lock.
+  if (sent && !(await readQueue()).some(sameBook)) return;
   await withQueueLock(async () => {
-    const queue = await readQueue();
-    // Keep only the latest pending save per (connection, library, path).
-    const next = queue.filter(
-      (s) =>
-        !(
-          s.connectionId === save.connectionId &&
-          s.libraryId === save.libraryId &&
-          s.path === save.path
-        ),
-    );
-    next.push(save);
-    // Best effort, as ever: a save storage has no room for stays in the mirror only.
-    await writeQueue(next, queue.length).catch(() => undefined);
+    // The purge uses this lock too. It either runs after this write or has already
+    // invalidated the sign-in that requested it.
+    if (!current()) return;
+    const queue = await readQueueStrict();
+    // An earlier guard read can finish after a newer save queued.
+    const newer = (s: ProgressSave) => Date.parse(s.updated_at) > Date.parse(save.updated_at);
+    const next = queue.filter((s) => !sameBook(s) || newer(s));
+    if (!sent && !next.some(sameBook)) next.push(save);
+    else if (next.length === queue.length) return;
+    await writeQueue(next, queue.length);
   });
 }
 
 /**
  * Replay one connection's queued saves in order through its client. Returns the saves
  * that must stay queued (unflushed). Success/failure is noted against THIS connection's
- * own reachability (per-connection banner + probe).
+ * own reachability (per-connection banner + probe). Each request goes through the
+ * connection as it is when it is sent (`liveClient`; the route's `routed` client only when
+ * it is not signed in now, a sign-out's last flush): a re-pair during the replay changes
+ * the token, and the saves after it would go with the old one and be refused (401).
  */
 async function flushGroup(
   cid: string,
-  client: ApiClient,
+  routed: ApiClient,
   saves: ProgressSave[],
+  mine: ClaimCheck<ProgressSave>,
+  lastChance: boolean,
 ): Promise<ProgressSave[]> {
+  const since = connectionGeneration(cid);
+  const current = () => connectionGeneration(cid) === since;
+  const client = liveClient(cid) ?? routed;
   const remaining: ProgressSave[] = [];
+  // The finishes this replay landed: the lists, stats and goal read again once for them all.
+  const delivered: ProgressSave[] = [];
   // Stop the group only when the server is UNREACHABLE (no point hammering the rest of
-  // it); a per-save server error still lets the rest of the group through.
+  // it) or asked to wait (a 429: later replays wait out its `Retry-After`, `queuedRoute`); a
+  // per-save server error still lets the rest of the group through.
   let stop = false;
   for (const save of saves) {
     if (stop) {
       remaining.push(save);
       continue;
     }
+    // Another replay claimed it since (this tab's timers throttled while it sent those
+    // ahead, or a sign-out took it over), or it left the queue: not this replay's to send.
+    if (!(await mine(save))) {
+      remaining.push(save);
+      continue;
+    }
     try {
-      // A guarded save the server's row holds back leaves the queue (the mirror keeps it).
-      if (await guardPasses(client, save)) {
-        await client.saveProgress(save.libraryId, save.path, putBody(save));
-        notePut(save);
-      }
-      noteSuccess(cid);
+      // Held: it waits in the queue for the listener's answer to the offer. Not at a
+      // sign-out's last flush: unanswered, it is dropped with the mirror, never PUT. The
+      // legacy PUT is last-write-wins by `updated_at`, so it would move the other device's
+      // further place back (fe#198). Sync v2 never queues one here: its listens reach the
+      // server as events, which the server resolves against that place.
+      // Checked on a fresh read then, unless the stop's own save just read it.
+      const reuseMs = lastChance ? LAST_CHANCE_RECHECK_MS : undefined;
+      const outcome = await putSave(client, save, current, reuseMs, delivered);
+      if (outcome === 'held' && !lastChance) remaining.push(save);
     } catch (e) {
-      if (isRefusedForGood(e)) continue; // 4xx: drop, can't ever succeed (not a 408 or a 429)
+      if (!current() || isRefusedForGood(e)) continue;
       noteFailure(cid, e); // only a check marks the server down
       remaining.push(save); // keep it to retry next time
-      // An `ApiError` means the server ANSWERED (even a 500), so the failure is specific
-      // to this save - keep flushing the rest of the group past it rather than blocking
-      // every later book behind one poison entry. A non-`ApiError` is a connection/
-      // network failure: the server is unreachable, so stop and retry the group later.
-      if (!(e instanceof ApiError)) stop = true;
+      // A save's own failure lets the rest through, so one poison entry never blocks every
+      // later book; no answer or a 429 stops the group (fe#173).
+      if (stopsReplay(cid, e)) stop = true;
     }
   }
+  if (delivered.length > 0 && current()) finishDelivered(cid, delivered);
   return remaining;
 }
 
@@ -1324,16 +1606,22 @@ const withReplayTurn = serialQueue();
  * (`ReplayQueue.sent`). */
 const sentUnsettled = new Set<string>();
 
-/** `replayQueue` over the legacy queue: claimed under its lock, sent outside it. */
-function replaySaves(route: (cid: string) => Route<ApiClient>): Promise<void> {
+/** `replayQueue` over the legacy queue: claimed under its lock, sent outside it.
+ * `takeOver`: a sign-out's last send (`ReplayQueue.takeOver`). */
+function replaySaves(
+  route: (cid: string) => Route<ApiClient> | Promise<Route<ApiClient>>,
+  takeOver = false,
+): Promise<void> {
   return withReplayTurn(() =>
     replayQueue<ProgressSave, ApiClient>({
       lock: withQueueLock,
       read: readQueue,
+      readStrict: readQueueStrict,
       write: writeQueue,
       route,
-      send: flushGroup,
+      send: (cid, client, saves, mine) => flushGroup(cid, client, saves, mine, takeOver),
       sent: sentUnsettled,
+      takeOver,
     }),
   );
 }
@@ -1344,20 +1632,32 @@ function replaySaves(route: (cid: string) => Route<ApiClient>): Promise<void> {
  * can never be written to server A. Grouped by connection preserving order; the
  * groups run concurrently (they touch disjoint servers), so one dead/slow server
  * can't delay every other server's replay by its full timeout. Saves another tab is
- * replaying are left to it (`replayQueue`).
+ * replaying are left to it (`replayQueue`), and so are a connection this tab does not know
+ * (`storedRoute`). `connectionId`: that connection's alone (`routeOnly`).
  */
-export async function flushQueue(): Promise<void> {
+export async function flushQueue(connectionId?: string): Promise<void> {
   // Load-bearing guard: a flush racing session hydrate would resolve every entry's
   // client to null (the connection list is still empty) and drop the whole queue as
   // unroutable. Wait until the session is ready so entries route to a real client.
   if (!sessionReady()) return;
-  await replaySaves(queuedRoute);
+  await replaySaves(
+    connectionId === undefined ? storedRoute : routeOnly(connectionId, storedRoute),
+  );
 }
 
+// A wait the server asked for (a 429) is over, or a proxy's refusals of the connection ended
+// (`onProxyRefusalsOver`): the saves they held go now, not at the next replay. That
+// connection's only: another's are held by their own wait, or went already.
+const sendHeld = (connectionId: string) => void flushQueue(connectionId).catch(() => undefined);
+onRateLimitOver(sendHeld);
+onProxyRefusalsOver(sendHeld);
+
 /** Where a replay of a stored queue (this one, the reader's) sends a connection's saves:
- * through its client, kept while its server is known down, dropped with the connection. */
+ * through its client, kept while its server is known down or asked to wait (a 429 until its
+ * `Retry-After`, `rateLimited`), dropped with the connection. */
 export function queuedRoute(cid: string): Route<ApiClient> {
   if (!isReachable(cid)) return 'keep'; // this server known down; keep its saves queued
+  if (rateLimited(cid)) return 'keep'; // the server asked to wait; replayed once it is over
   const client = resolveClient(cid);
   // A connection removed: unroutable, drop the whole group. Not while an identity
   // move is on its way (`identityMovePending`): the id can be one the documents
@@ -1366,11 +1666,38 @@ export function queuedRoute(cid: string): Route<ApiClient> {
   return { send: client };
 }
 
-/** A replay's route of `connectionId`'s saves alone, through `client`: the rest stay. */
-export const onlyConnection =
-  (connectionId: string, client: ApiClient) =>
-  (cid: string): Route<ApiClient> =>
-    cid === connectionId ? { send: client } : 'keep';
+/**
+ * `queuedRoute` for a replay of every connection's queued saves (this queue, the reader's, the
+ * waiting bookmarks), except that on the web a connection this tab's session does not know
+ * is dropped only once it is gone from the stored connections too: one signed in to in
+ * another tab since this tab loaded is that tab's to replay (its saves, a live one waiting
+ * for its turn included; one naming the id the identity migration moved it from too), and
+ * storage that could not be read knows of no connection gone.
+ * Off the web there is no other tab: the session is every connection there is.
+ */
+export async function storedRoute(cid: string): Promise<Route<ApiClient>> {
+  const route = queuedRoute(cid);
+  if (route !== 'drop' || Platform.OS !== 'web') return route;
+  const stored = await storedConnectionIds();
+  // Under the id the save names, or the one the identity migration moved it to.
+  if (stored === null || stored.has(cid) || stored.has(resolveConnectionId(cid))) return 'keep';
+  return 'drop';
+}
+
+/** `route` for `connectionId`'s saves alone (whichever of its ids they name,
+ * `resolveConnectionId`): the rest stay. */
+export const routeOnly =
+  <R>(connectionId: string, route: (cid: string) => R) =>
+  (cid: string): R | 'keep' =>
+    sameConnection(cid, connectionId) ? route(cid) : 'keep';
+
+/** A replay's route of `connectionId`'s saves alone (`routeOnly`: whichever of its ids they
+ * name), through `client`: the rest stay. Whatever a wait its server asked (`rateLimited`): a
+ * sign-out's last chance tries them. */
+export const onlyConnection = (
+  connectionId: string,
+  client: ApiClient,
+): ((cid: string) => Route<ApiClient>) => routeOnly(connectionId, () => ({ send: client }));
 
 /**
  * Flush exactly ONE connection's queued saves through its client, regardless of that
@@ -1382,20 +1709,32 @@ export const onlyConnection =
  *    being removed may itself still be reachable). If it's genuinely unreachable the
  *    attempt fails and the saves stay queued (then get purged - an offline server's
  *    unsynced saves are unrecoverable either way).
- * Unlike `flushQueue`, it does NOT skip on `isReachable(cid)`; it always tries.
+ * Unlike `flushQueue`, it does NOT skip on `isReachable(cid)`; it always tries. A last
+ * chance (`lastChance`) also waits for another tab's claim on them, then takes over what is
+ * left (`ReplayQueue.takeOver`, the web's): signed out here, they were purged unsent.
  */
-export async function flushConnection(connectionId: string): Promise<void> {
+export async function flushConnection(
+  connectionId: string,
+  opts: { lastChance?: boolean } = {},
+): Promise<void> {
   if (!sessionReady()) return;
   const client = resolveClient(connectionId);
   if (!client) return; // already gone - nothing routable to flush
-  await replaySaves(onlyConnection(connectionId, client));
+  await replaySaves(onlyConnection(connectionId, client), opts.lastChance === true);
 }
 
 // Removing a connection orphans its scoped state (signing in again starts from the
 // server's own record), so drop its mirror records and queued saves here.
 onConnectionRemoved(async (id) => {
+  if (lastHeld && sameConnection(lastHeld.connectionId, id)) lastHeld = null;
   clockSkews.delete(id);
   skewLooked.delete(id);
+  forgetRateLimit(id);
+  // An early place read of its books is never taken by a start made once it is signed in
+  // again (a connection with no user id keeps its id for whoever signs in next).
+  for (const [key, early] of earlyReads) {
+    if (early.connectionId === id) earlyReads.delete(key);
+  }
   // The mirror and queue take independent locks and touch disjoint storage keys, so
   // purge them concurrently rather than serializing the two storage round-trips.
   await Promise.all([
@@ -1403,7 +1742,7 @@ onConnectionRemoved(async (id) => {
       const map = await readMirrorMap();
       let changed = false;
       for (const [key, save] of Object.entries(map)) {
-        if (save.connectionId === id) {
+        if (sameConnection(save.connectionId, id)) {
           delete map[key];
           changed = true;
         }
@@ -1412,7 +1751,9 @@ onConnectionRemoved(async (id) => {
     }),
     withQueueLock(async () => {
       const queue = await readQueue();
-      const next = queue.filter((s) => s.connectionId !== id);
+      // Under an id the identity migration moved it from too, as its last send and
+      // `pendingSaves` take them.
+      const next = queue.filter((s) => !sameConnection(s.connectionId, id));
       if (next.length !== queue.length) {
         await writeQueue(next, queue.length).catch(() => undefined);
       }

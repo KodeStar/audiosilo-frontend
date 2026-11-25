@@ -1,4 +1,5 @@
 import type { Book, ChaptersResponse, Progress } from '@/api/types';
+import * as deviceNetwork from '@/lib/device-online';
 
 import type { ResumeLookup } from './progress-sync';
 import type { PlaybackService, PlaybackSnapshot, PlaybackState, SwapOutcome } from './types';
@@ -13,15 +14,26 @@ let pushSnapshot: (s: PlaybackSnapshot) => void = () => {};
 /** The seek the store handed the engine for the OS media controls (`onRemoteSeek`). */
 let remoteSeek: ((positionInTrack: number) => void) | null = null;
 /** The native engine's Phase 6 handlers the store registered. */
-type TrackPlace = (trackIndex: number, positionInTrack: number) => void;
+type TrackPlace = (trackIndex: number, positionInTrack: number, checkpoint?: boolean) => void;
 let remoteMove: TrackPlace | null = null;
 let rateChange: ((rate: number) => void) | null = null;
 let silenceSaved: ((total: number) => void) | null = null;
-/** Android's word that the engine was asked to play (`onPlayAsked`). */
+/** Android's word that the engine was asked to play (`onPlayAsked`), or stopped wanting to
+ * (`onPauseAsked`). */
 let playAsked: (() => void) | null = null;
+let pauseAsked: (() => void) | null = null;
+/** The route switch's own load, as the store is told of it (`onOwnLoad`). */
+type OwnLoad = (trackIndex: number, positionInTrack: number, loaded: Promise<unknown>) => void;
+let ownLoad: OwnLoad | null = null;
 const mockSvc = {
   onPlayAsked: jest.fn((handler: (() => void) | null) => {
     playAsked = handler;
+  }),
+  onOwnLoad: jest.fn((handler: OwnLoad | null) => {
+    ownLoad = handler;
+  }),
+  onPauseAsked: jest.fn((handler: (() => void) | null) => {
+    pauseAsked = handler;
   }),
   onRemoteSeek: jest.fn((handler: ((positionInTrack: number) => void) | null) => {
     remoteSeek = handler;
@@ -45,6 +57,7 @@ const mockSvc = {
   setRate: jest.fn(async () => {}),
   setVolume: jest.fn(async () => {}),
   reset: jest.fn(async () => {}),
+  restream: jest.fn(),
   getSnapshot: jest.fn(() => ({ ...INITIAL })),
   subscribe: jest.fn((listener: (s: PlaybackSnapshot) => void) => {
     pushSnapshot = listener;
@@ -77,6 +90,11 @@ const mockMirrorIsNewest = jest.fn(
   async (record: Stamped, place: Stamped): Promise<boolean> =>
     Date.parse(record.updated_at) >= Date.parse(place.updated_at),
 );
+// The bookmarks waiting on the device: their last send before a removal (fe#356).
+const mockSendBookmarks = jest.fn(async (_cid: string) => {});
+jest.mock('./annotation-outbox', () => ({
+  sendBookmarksBeforeRemoval: (cid: string) => mockSendBookmarks(cid),
+}));
 jest.mock('./progress-sync', () => ({
   saveProgress: (...args: unknown[]) => mockSaveProgress(...args),
   // This device's own record between two saves (`placeLoop`).
@@ -139,6 +157,12 @@ jest.mock('@/api/connection-clients', () => ({
   resolveClient: (cid: string) => mockResolveClient(cid),
   sessionReady: jest.fn(() => true),
 }));
+// The save's client, read at each call (its own tests: `live-client.test.ts`): here the one
+// the connection resolves to when the save is made, so a test sees which client it went to.
+const mockLiveClient = jest.fn((cid: string) => mockResolveClient(cid));
+jest.mock('@/api/live-client', () => ({
+  liveClient: (cid: string) => mockLiveClient(cid),
+}));
 
 /* eslint-disable import/first */
 import { Platform } from 'react-native';
@@ -148,17 +172,24 @@ import { queryClient } from '@/api/provider';
 import { engine as downloadEngine } from '@/downloads/engine';
 import { isDeclined, useDownloads } from '@/downloads/store';
 import type { DownloadEntry, DownloadManifest } from '@/downloads/types';
+import { setConnectionAliases } from '@/lib/connection-id';
 import { resetProfilesForTests, switchProfile, useProfiles } from '@/stores/profiles';
+import * as session from '@/stores/session';
+import { useSession } from '@/stores/session';
 import { useSettings } from '@/stores/settings';
+import * as readingProgress from '@/reader/reading-progress';
 
 import { bookFileSpecs } from './book-queue';
 import { clearJumpUndo, startJumpUndo, useJumpUndo } from './jump-undo';
+import * as listeningOutbox from './listening-outbox';
 import { flushConnection, writeMirror } from './progress-sync';
 import { useSleepTimer } from './sleep-timer';
 import { useReachability } from '@/api/reachability';
 import { AutoplayBlockedError, PlaybackStartError } from './types';
 import {
+  ASK_SETTLE_MAX_MS,
   DOWNLOADED_PLACE_WAIT_MS,
+  FAULT_HOLD_MS,
   flushHistoryOnHide,
   holdSaves,
   LONG_PAUSE_MS,
@@ -167,13 +198,14 @@ import {
   selectBookKey,
   selectBookPosition,
   selectCurrentChapter,
-  selectEndsPartial,
   selectIsEnded,
   selectIsPlaying,
   selectIsTransportLive,
   stopPlaybackForConnection,
+  flushConnectionSaves,
   teardownBeforeTokenRevoke,
   initializePlayback,
+  playOnThroughStall,
   usePlayer,
   watchPageHide,
 } from './store';
@@ -527,6 +559,45 @@ describe('the periodic save while JS timers are paused (Android in the backgroun
 // same off the `loading` signal every engine emits.
 
 describe('stall watchdog promotes a stuck loading to error', () => {
+  it('a seek that lands once the watchdog surfaced the error is the place shown', async () => {
+    await startBook(makeBook(), 0);
+    pushSnapshot(snap('playing', 50));
+    await Promise.resolve();
+    pushSnapshot(snap('loading', 50));
+    await Promise.resolve();
+    // The seek waits on the stalled stream past the grace.
+    let take: () => void = () => undefined;
+    (mockSvc.seekTo as jest.Mock).mockImplementationOnce(
+      () => new Promise<void>((resolve) => (take = resolve)),
+    );
+    const seek = usePlayer.getState().seekInTrack(80);
+    await flushMicrotasks();
+    jest.advanceTimersByTime(3_000);
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot.state).toBe('error');
+    take();
+    await seek;
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'error', position: 80 });
+    await usePlayer.getState().retry();
+    expect(((mockSvc.load as jest.Mock).mock.lastCall as unknown[]).slice(1, 3)).toEqual([0, 80]);
+  });
+
+  it('a seek on a book in error rebuilds the engine at the place, never seeks its dead item', async () => {
+    await startBook(makeBook(), 0);
+    pushSnapshot(snap('playing', 50));
+    await Promise.resolve();
+    pushSnapshot(snap('loading', 50));
+    await Promise.resolve();
+    jest.advanceTimersByTime(3_000);
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot.state).toBe('error');
+    (mockSvc.seekTo as jest.Mock).mockClear();
+    await usePlayer.getState().seekInTrack(80);
+    expect(mockSvc.skipToTrack).toHaveBeenLastCalledWith(0, 80);
+    expect(mockSvc.seekTo).not.toHaveBeenCalled();
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'error', position: 80 });
+  });
+
   it("synthesizes 'error' when 'loading' outlasts the grace, halting the save loop", async () => {
     await startBook(makeBook(), 0);
     pushSnapshot(snap('playing', 50));
@@ -748,6 +819,63 @@ describe('stall watchdog promotes a stuck loading to error', () => {
     jest.mocked(mockSvc.pause).mockClear();
   }
 
+  /** Playing at 50, then a move to 80 asked to play on (`playOnThroughStall`, the web's seek
+   * done at the ask) that stalls into the watchdog's error. */
+  async function moveToPlayOnStalled() {
+    await startBook(makeBook(), 0);
+    pushSnapshot(snap('playing', 50));
+    await Promise.resolve();
+    await usePlayer.getState().seekInTrack(80);
+    playOnThroughStall();
+    pushSnapshot(snap('loading', 80));
+    await Promise.resolve();
+    jest.advanceTimersByTime(3_000);
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot.state).toBe('error');
+  }
+
+  it('a move asked to play on that stalls into the error plays on once it lands', async () => {
+    await moveToPlayOnStalled();
+    // The engine is left waiting for the move, not stopped.
+    expect(mockSvc.pause).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(9_000);
+    pushSnapshot(snap('playing', 80));
+    await Promise.resolve();
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'playing', position: 80 });
+    // Over once it plays: a later stall is stopped as ever.
+    pushSnapshot(snap('loading', 85));
+    await Promise.resolve();
+    jest.advanceTimersByTime(3_000);
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot.state).toBe('error');
+    expect(mockSvc.pause).toHaveBeenCalledTimes(1);
+  });
+
+  it('a move asked to play on that never lands is stopped once its time is up', async () => {
+    await moveToPlayOnStalled();
+    jest.advanceTimersByTime(26_000);
+    expect(mockSvc.pause).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(1_000);
+    expect(mockSvc.pause).toHaveBeenCalledTimes(1);
+    expect(usePlayer.getState().snapshot.state).toBe('error');
+  });
+
+  it('a move asked to play on is stopped at once by a pause (the sleep timer, a press)', async () => {
+    await moveToPlayOnStalled();
+    await usePlayer.getState().pause();
+    expect(mockSvc.pause).toHaveBeenCalledTimes(1);
+    // Its time running out stops nothing more.
+    jest.advanceTimersByTime(30_000);
+    expect(mockSvc.pause).toHaveBeenCalledTimes(1);
+  });
+
+  it('a move asked to play on is stopped at once when the listener moves again in the error', async () => {
+    await moveToPlayOnStalled();
+    await usePlayer.getState().seekInTrack(20);
+    expect(mockSvc.pause).toHaveBeenCalledTimes(1);
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'error', position: 20 });
+  });
+
   // The review (fe#157): a car or headset play after the error was held by it, so it could
   // hang with nothing said, or start whenever the server answered.
   it('follows a play asked from outside the app after the error like a press', async () => {
@@ -818,6 +946,19 @@ describe('stall watchdog promotes a stuck loading to error', () => {
     pushSnapshot(snap('paused', 50));
     await Promise.resolve();
     expect(usePlayer.getState().snapshot.state).toBe('error');
+    pushSnapshot(snap('playing', 50));
+    await Promise.resolve();
+    expect(usePlayer.getState().snapshot.state).toBe('playing');
+    expect(mockSvc.pause).not.toHaveBeenCalled();
+  });
+
+  // The review: Android's pause of a buffering engine reads `loading`, so the fence held a
+  // car or headset play the engine did not tell of for its whole second. The engine says it
+  // stopped wanting to play: a `playing` from there is a new play.
+  it("a playing after Android's engine stopped wanting to play is a new play", async () => {
+    await stalledIntoError();
+    pushSnapshot(snap('loading', 50));
+    pauseAsked?.();
     pushSnapshot(snap('playing', 50));
     await Promise.resolve();
     expect(usePlayer.getState().snapshot.state).toBe('playing');
@@ -1327,19 +1468,88 @@ describe('stopPlaybackForConnection (the token-revoking teardown rule)', () => {
     expect(usePlayer.getState().nowPlaying).toBeNull();
   });
 
+  // Another tab's identity migration renamed the connection after the book was loaded: the
+  // book still names the old id, and removing the connection under its new one stops it.
+  it('stops a book loaded under the id its connection moved from', async () => {
+    await usePlayer.getState().playBook('c1', 2, makeBook(), undefined, 0);
+    pushSnapshot(snap('playing', 50));
+    await Promise.resolve();
+    (mockSvc.reset as jest.Mock).mockClear();
+    setConnectionAliases({ c1: 'c1.7' });
+    try {
+      await stopPlaybackForConnection('c2');
+      expect(usePlayer.getState().nowPlaying).not.toBeNull();
+      await stopPlaybackForConnection('c1.7');
+      expect(mockSvc.reset).toHaveBeenCalled();
+      expect(usePlayer.getState().nowPlaying).toBeNull();
+    } finally {
+      setConnectionAliases({});
+    }
+  });
+
   it('teardownBeforeTokenRevoke stops playback and flushes the connection being revoked', async () => {
     await usePlayer.getState().playBook('c1', 2, makeBook(), undefined, 0);
     pushSnapshot(snap('playing', 50));
     await Promise.resolve();
 
     (mockSvc.reset as jest.Mock).mockClear();
+    const readerFlush = jest.spyOn(readingProgress, 'flushReadingConnection');
     await teardownBeforeTokenRevoke('c1');
 
     expect(mockSvc.reset).toHaveBeenCalled();
     expect(usePlayer.getState().nowPlaying).toBeNull();
+    // The reader's queued places too, as a last chance.
+    expect(readerFlush).toHaveBeenCalledWith('c1', { lastChance: true });
+    readerFlush.mockRestore();
     // Flushes THIS connection specifically (unlike flushQueue, it doesn't skip on the
-    // connection's reachability), so its queued saves land before removal purges them.
-    expect(flushConnection).toHaveBeenCalledWith('c1');
+    // connection's reachability), so its queued saves land before removal purges them: its
+    // last chance, which takes over another tab's claim on them.
+    expect(flushConnection).toHaveBeenCalledWith('c1', { lastChance: true });
+    // And gives the bookmarks waiting on the device their last send.
+    expect(mockSendBookmarks).toHaveBeenCalledWith('c1');
+  });
+
+  it('sends the legacy queue after a final outbox flush can transfer a held save', async () => {
+    let transferred!: () => void;
+    const converting = jest
+      .spyOn(listeningOutbox, 'flushOutbox')
+      .mockImplementationOnce(() => new Promise<void>((r) => (transferred = r)));
+    jest.mocked(flushConnection).mockClear();
+    try {
+      const sending = flushConnectionSaves('c1');
+      expect(converting).toHaveBeenCalledWith('c1', { lastChance: true });
+      expect(flushConnection).not.toHaveBeenCalled();
+      transferred();
+      await sending;
+      expect(flushConnection).toHaveBeenCalledWith('c1', { lastChance: true });
+    } finally {
+      converting.mockRestore();
+    }
+  });
+
+  // Web: a tab playing through the connection sends its own while the token still works,
+  // so this tab flushes only once the other tabs are done (their wait runs beside its stop).
+  it('teardownBeforeTokenRevoke flushes only once its stop and the other tabs are done', async () => {
+    await usePlayer.getState().playBook('c1', 2, makeBook(), undefined, 0);
+    pushSnapshot(snap('playing', 50));
+    await Promise.resolve();
+    (flushConnection as jest.Mock).mockClear();
+    let othersDone: () => void = () => {};
+    const told = jest
+      .spyOn(session, 'tellOtherTabsGoing')
+      .mockImplementation(() => new Promise<void>((r) => (othersDone = r)));
+    try {
+      const teardown = teardownBeforeTokenRevoke('c1');
+      await flushMicrotasks(20);
+      expect(usePlayer.getState().nowPlaying).toBeNull();
+      expect(told).toHaveBeenCalledWith('c1');
+      expect(flushConnection).not.toHaveBeenCalled();
+      othersDone();
+      await teardown;
+      expect(flushConnection).toHaveBeenCalledWith('c1', { lastChance: true });
+    } finally {
+      told.mockRestore();
+    }
   });
 
   it('leaves a book from another connection playing (its token stays valid)', async () => {
@@ -1352,6 +1562,238 @@ describe('stopPlaybackForConnection (the token-revoking teardown rule)', () => {
 
     expect(mockSvc.reset).not.toHaveBeenCalled();
     expect(usePlayer.getState().nowPlaying).not.toBeNull();
+  });
+});
+
+// --- a re-pair while a book plays, and stops that overlap --------------------
+
+describe("the connection's client at each save", () => {
+  afterEach(() => mockResolveClient.mockImplementation(() => fakeClient));
+
+  it('saves and posts the listening through the client of a re-pair made while the book plays', async () => {
+    await startBook(makeBook(), 0, 'c1');
+    pushSnapshot(snap('playing', 40));
+    // A re-pair: the connection is the same, its token (and so its client) another.
+    const repaired = { ...fakeClient, addHistory: jest.fn(async () => {}) };
+    mockResolveClient.mockImplementation(() => repaired);
+    mockSaveProgress.mockClear();
+    mockLiveClient.mockClear();
+    (fakeClient.addHistory as jest.Mock).mockClear();
+    jest.advanceTimersByTime(45_000);
+    pushSnapshot(snap('paused', 85));
+    await flushMicrotasks();
+    expect(mockSaveProgress).toHaveBeenCalledWith(
+      repaired,
+      expect.objectContaining({ connectionId: 'c1', position: 85 }),
+    );
+    expect(mockSaveProgress).not.toHaveBeenCalledWith(fakeClient, expect.anything());
+    // Through the client read again at each send (`liveClient`), not one taken up front:
+    // `saveProgress` sends only after awaits of its own (the mirror, a guard's check).
+    expect(mockLiveClient).toHaveBeenCalledWith('c1');
+    expect(repaired.addHistory).toHaveBeenCalled();
+    expect(fakeClient.addHistory).not.toHaveBeenCalled();
+  });
+});
+
+describe('a re-pair while a book is loaded', () => {
+  afterEach(() => mockResolveClient.mockImplementation(() => fakeClient));
+
+  /** The same connection on a new token: its media urls and headers carry it. */
+  const repaired = {
+    ...fakeClient,
+    coverUrl: (lib: number, path: string) => `cover:${lib}:${path}?token=new`,
+    streamUrl: (lib: number, path: string) => `stream:${lib}:${path}?token=new`,
+    authHeaders: () => ({ Authorization: 'Bearer new' }),
+  };
+
+  it("streams the book's next request with the new token, in the queue the book holds", async () => {
+    await startBook(makeBook(), 0, 'c1');
+    pushSnapshot(snap('playing', 40));
+    await flushMicrotasks();
+    const before = usePlayer.getState().nowPlaying!;
+    mockResolveClient.mockImplementation(() => repaired);
+    useSession.setState({ connections: [...useSession.getState().connections] });
+    const after = usePlayer.getState().nowPlaying!;
+    // The same book and queue (a start's and a swap's checks compare them).
+    expect(after).toBe(before);
+    expect(after.queue.tracks[0]).toMatchObject({
+      url: 'stream:2:A/Book.m4b?token=new',
+      headers: { Authorization: 'Bearer new' },
+    });
+    // The engine's next request (its next file, a transcoded seek) and a Retry's reload.
+    expect(mockSvc.restream).toHaveBeenCalledWith(after.queue.tracks);
+    (mockSvc.load as jest.Mock).mockClear();
+    await usePlayer.getState().retry();
+    expect(mockSvc.load).toHaveBeenCalledWith(
+      [expect.objectContaining({ url: 'stream:2:A/Book.m4b?token=new' })],
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+    );
+  });
+
+  it("shows the book's cover with the new token", async () => {
+    await startBook(makeBook(), 0, 'c1');
+    const before = usePlayer.getState().nowPlaying!;
+    mockResolveClient.mockImplementation(() => repaired);
+    useSession.setState({ connections: [...useSession.getState().connections] });
+    expect(usePlayer.getState().nowPlaying).toBe(before);
+    expect(usePlayer.getState().nowPlaying?.cover).toBe('cover:2:A/Book.m4b?token=new');
+  });
+
+  it('changes nothing when the connection list changes and the token does not', async () => {
+    await startBook(makeBook(), 0, 'c1');
+    const tracks = usePlayer.getState().nowPlaying!.queue.tracks;
+    (mockSvc.restream as jest.Mock).mockClear();
+    useSession.setState({ connections: [...useSession.getState().connections] });
+    expect(usePlayer.getState().nowPlaying!.queue.tracks).toBe(tracks);
+    expect(mockSvc.restream).not.toHaveBeenCalled();
+  });
+
+  it('loads a start with the token of a re-pair made while its place was looked up', async () => {
+    mockLoadInitialProgress.mockImplementationOnce(async () => {
+      mockResolveClient.mockImplementation(() => repaired);
+      return { kind: 'empty' };
+    });
+    (mockSvc.load as jest.Mock).mockClear();
+    // A resume: its place is looked up.
+    await usePlayer.getState().playBook('c1', 2, makeBook());
+    expect(mockLoadInitialProgress).toHaveBeenCalled();
+    expect(mockSvc.load).toHaveBeenCalledWith(
+      [expect.objectContaining({ url: 'stream:2:A/Book.m4b?token=new' })],
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(usePlayer.getState().nowPlaying?.cover).toBe('cover:2:A/Book.m4b?token=new');
+  });
+});
+
+describe('stops of one book that overlap', () => {
+  it('save its place once (a tab told the connection is going, then that it is gone)', async () => {
+    await startBook(makeBook(), 0, 'c1');
+    pushSnapshot(snap('playing', 40));
+    await flushMicrotasks();
+    mockSaveProgress.mockClear();
+    let saved: () => void = () => {};
+    mockSaveProgress.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (saved = () => resolve())),
+    );
+    const going = usePlayer.getState().stop();
+    await flushMicrotasks();
+    const removed = usePlayer.getState().stop();
+    await flushMicrotasks();
+    saved();
+    await Promise.all([going, removed]);
+    expect(mockSaveProgress).toHaveBeenCalledTimes(1);
+    expect(usePlayer.getState().nowPlaying).toBeNull();
+  });
+
+  it('saves again for a stop made once the first one has saved', async () => {
+    await startBook(makeBook(), 0, 'c1');
+    pushSnapshot(snap('playing', 40));
+    await flushMicrotasks();
+    mockSaveProgress.mockClear();
+    await usePlayer.getState().stop();
+    await startBook(makeBook(), 0, 'c1');
+    pushSnapshot(snap('playing', 50));
+    await flushMicrotasks();
+    mockSaveProgress.mockClear();
+    await usePlayer.getState().stop();
+    expect(mockSaveProgress).toHaveBeenCalledTimes(1);
+  });
+
+  it('saves its own place for a stop of the book started again while the first stop still saves', async () => {
+    await startBook(makeBook(), 0, 'c1');
+    pushSnapshot(snap('playing', 40));
+    await flushMicrotasks();
+    let saved: () => void = () => {};
+    mockSaveProgress.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (saved = () => resolve())),
+    );
+    const first = usePlayer.getState().stop();
+    await flushMicrotasks();
+    // The same book again while that save is still out (a slow server), heard further on.
+    await startBook(makeBook(), 0, 'c1');
+    pushSnapshot(snap('playing', 70));
+    await flushMicrotasks();
+    mockSaveProgress.mockClear();
+    const second = usePlayer.getState().stop();
+    await flushMicrotasks();
+    expect(mockSaveProgress).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ connectionId: 'c1', position: 70 }),
+    );
+    saved();
+    await Promise.all([first, second]);
+  });
+});
+
+describe('a stop whose save is still out when a start is made', () => {
+  /** Start the book, playing at 40, and stop it with its save held; returns the release. */
+  async function stopHeld(): Promise<{ stopping: Promise<void>; save: () => void }> {
+    await startBook(makeBook(), 0, 'c1');
+    pushSnapshot(snap('playing', 40));
+    await flushMicrotasks();
+    let save: () => void = () => {};
+    mockSaveProgress.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (save = () => resolve())),
+    );
+    const stopping = usePlayer.getState().stop();
+    await flushMicrotasks();
+    return { stopping, save };
+  }
+
+  it('leaves the same book started again loaded when the save lands', async () => {
+    const { stopping, save } = await stopHeld();
+    await startBook(makeBook(), 0, 'c1');
+    (mockSvc.reset as jest.Mock).mockClear();
+    save();
+    await stopping;
+    expect(mockSvc.reset).not.toHaveBeenCalled();
+    expect(usePlayer.getState().nowPlaying).toMatchObject({ connectionId: 'c1' });
+  });
+
+  it('leaves a start of the same book that failed as it is: the listener asked for it after the stop', async () => {
+    const { stopping, save } = await stopHeld();
+    (mockSvc.load as jest.Mock).mockRejectedValueOnce(new Error('no source'));
+    await expect(startBook(makeBook(), 0, 'c1')).rejects.toThrow('no source');
+    (mockSvc.reset as jest.Mock).mockClear();
+    save();
+    await stopping;
+    expect(mockSvc.reset).not.toHaveBeenCalled();
+    expect(usePlayer.getState().nowPlaying).toMatchObject({ connectionId: 'c1' });
+  });
+
+  // A start that returned before it loaded anything (its person gone, called off) took
+  // nothing from the stop: the stopped book is unloaded, not left in the engine.
+  it('still unloads the book when a start made meanwhile returned early', async () => {
+    const { stopping, save } = await stopHeld();
+    await usePlayer.getState().playBook(
+      'c1',
+      2,
+      makeBook(),
+      undefined,
+      0,
+      undefined,
+      undefined,
+      () => false,
+      () => true,
+    );
+    save();
+    await stopping;
+    expect(mockSvc.reset).toHaveBeenCalled();
+    expect(usePlayer.getState().nowPlaying).toBeNull();
+  });
+
+  it('still unloads the book when nothing was started meanwhile', async () => {
+    const { stopping, save } = await stopHeld();
+    save();
+    await stopping;
+    expect(mockSvc.reset).toHaveBeenCalled();
+    expect(usePlayer.getState().nowPlaying).toBeNull();
   });
 });
 
@@ -1853,7 +2295,7 @@ describe('a downloaded book re-ordered on its server', () => {
     pushSnapshot(snap('ended', 50, { trackIndex: 1, duration: 50 }));
     await flushMicrotasks();
     const s = usePlayer.getState();
-    expect(selectEndsPartial(s)).toBe(false);
+    expect(s.nowPlaying?.queue.partial).toBeUndefined();
     expect(selectBookPosition(s)).toBe(100);
     expect(mockSaveProgress.mock.calls.at(-1)?.[1]).toMatchObject({
       position: 100,
@@ -2009,6 +2451,49 @@ describe('the download hot-swap across file orders', () => {
     );
     // The same whole-book place, on the same timeline.
     expect(selectBookPosition(usePlayer.getState())).toBe(20);
+  });
+
+  it("measures a run held during a load onto other indexes on the store's queue (iOS)", async () => {
+    // Streaming 20 s into 2.mp3 (index 0); the download holds a file before it, so its load
+    // puts 2.mp3 at index 1, and the engine reports its own indexes until the commit.
+    await streamIn(newOrder);
+    const landLoad = holdNextLoad();
+    downloadLands(['A/Folder/a.mp3', ...newOrder]);
+    await flushMicrotasks();
+    expect(swapLoad()).toEqual({ url: urlOf('A/Folder/2.mp3'), index: 1, position: 20 });
+    // The engine measured the download's 2.mp3 short: it runs on into its 10.mp3 (index 2),
+    // ticks a second of the media apart reaching JS at once. Read against the engine's own
+    // index, the fourth would look like a move into the file at 3 s.
+    for (let p = 0; p <= 3; p++) {
+      pushSnapshot(snap('playing', p, { trackIndex: 2, duration: 30 }));
+    }
+    jest.advanceTimersByTime(FAULT_HOLD_MS);
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot).toMatchObject({
+      state: 'error',
+      trackIndex: 0,
+      position: 20,
+    });
+    landLoad();
+    await flushMicrotasks();
+  });
+
+  it("measures a run held across the swap's commit on the download's queue (iOS)", async () => {
+    await streamIn(newOrder);
+    const landLoad = holdNextLoad();
+    downloadLands(['A/Folder/a.mp3', ...newOrder]);
+    await flushMicrotasks();
+    // The engine runs off the download's 2.mp3 into its 10.mp3 (index 2) while the load is out,
+    // then the load lands and the store holds the download's queue, the run going on.
+    pushSnapshot(snap('playing', 0, { trackIndex: 2, duration: 30 }));
+    pushSnapshot(snap('playing', 1, { trackIndex: 2, duration: 30 }));
+    landLoad();
+    await flushMicrotasks();
+    // A second of the media on: no move of the listener's, read on either queue.
+    pushSnapshot(snap('playing', 2.5, { trackIndex: 2, duration: 30 }));
+    jest.advanceTimersByTime(FAULT_HOLD_MS);
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'error', position: 20 });
   });
 
   it('swaps at the same index and place when the orders match', async () => {
@@ -2807,6 +3292,7 @@ describe('plays a downloaded book whose connection is gone', () => {
   // timeout, past the car's 10 s wait, and the book loaded paused.
   it("waits on its server's place only briefly, and not at all when it is unreachable", async () => {
     seedDownloaded('c1');
+    const online = jest.spyOn(deviceNetwork, 'isDeviceOnline').mockReturnValue(true);
     try {
       await usePlayer.getState().playBook('c1', 2, makeBook(), undefined);
       expect(mockLoadInitialProgress).toHaveBeenLastCalledWith(
@@ -2826,7 +3312,39 @@ describe('plays a downloaded book whose connection is gone', () => {
         DOWNLOADED_PLACE_WAIT_MS,
       );
     } finally {
+      online.mockRestore();
       useReachability.setState({ online: {} });
+    }
+  });
+
+  // A network still unknown after the first reading's wait is not a known "no network": the
+  // place is asked within the same bound, so another device's newer place is still followed.
+  it("asks its server's place while the network is unknown, never once it is known offline", async () => {
+    seedDownloaded('c1');
+    const online = jest.spyOn(deviceNetwork, 'isDeviceOnline').mockReturnValue(undefined);
+    const first = jest.spyOn(deviceNetwork, 'waitForDeviceOnline').mockResolvedValue(undefined);
+    try {
+      await usePlayer.getState().playBook('c1', 2, makeBook(), undefined);
+      expect(first).toHaveBeenCalled();
+      expect(mockLoadInitialProgress).toHaveBeenLastCalledWith(
+        fakeClient,
+        'c1',
+        2,
+        'A/Book.m4b',
+        DOWNLOADED_PLACE_WAIT_MS,
+      );
+      first.mockResolvedValue(false);
+      await usePlayer.getState().playBook('c1', 2, makeBook(), undefined);
+      expect(mockLoadInitialProgress).toHaveBeenLastCalledWith(
+        null,
+        'c1',
+        2,
+        'A/Book.m4b',
+        DOWNLOADED_PLACE_WAIT_MS,
+      );
+    } finally {
+      online.mockRestore();
+      first.mockRestore();
     }
   });
 
@@ -2959,7 +3477,7 @@ describe('finishBook', () => {
     expect(usePlayer.getState().nowPlaying).toBeNull();
   });
 
-  it('invalidates the progress lists AND the finished book own progress key', async () => {
+  it('leaves the server reads to the acknowledgement of the finished save', async () => {
     await startBook(makeBook(), 0);
     pushSnapshot(snap('playing', 40));
     await Promise.resolve();
@@ -2968,8 +3486,8 @@ describe('finishBook', () => {
     usePlayer.getState().finishBook();
     await flushMicrotasks();
 
-    expect(invalidatedKeys()).toContainEqual(qk.allProgress('c1'));
-    expect(invalidatedKeys()).toContainEqual(qk.progress('c1', 2, 'A/Book.m4b'));
+    expect(invalidatedKeys()).not.toContainEqual(qk.allProgress('c1'));
+    expect(invalidatedKeys()).not.toContainEqual(qk.progress('c1', 2, 'A/Book.m4b'));
   });
 
   it('returns null when nothing is playing', () => {
@@ -3335,6 +3853,92 @@ describe('a book whose files have no known length', () => {
     expect(selectCurrentChapter(usePlayer.getState())?.title).toBe('Part 2');
   });
 
+  it('keeps the whole-book save floor within a file and rebases it on a forward tied-file transition', async () => {
+    const prefix = { ...chapters.files[0], rel_path: 'intro', duration: 100, seq: -1 };
+    const data = { ...chapters, files: [prefix, ...chapters.files] };
+    await usePlayer.getState().playBook('c1', 2, book, data, 300);
+    pushSnapshot(snap('playing', 220, { trackIndex: 1 }));
+    pushSnapshot(snap('paused', 220, { trackIndex: 1 }));
+    await flushMicrotasks();
+    expect(savedPositions()).toContain(320);
+    mockSaveProgress.mockClear();
+    pushSnapshot(snap('playing', 4, { trackIndex: 1 }));
+    pushSnapshot(snap('paused', 4, { trackIndex: 1 }));
+    await flushMicrotasks();
+    expect(savedPositions()).toEqual([]);
+    pushSnapshot(snap('playing', 220, { trackIndex: 1 }));
+    pushSnapshot(snap('playing', 0, { trackIndex: 2 }));
+    pushSnapshot(snap('paused', 4, { trackIndex: 2 }));
+    await flushMicrotasks();
+    expect(savedPositions()).toContain(104);
+    await usePlayer.getState().retry();
+    expect((mockSvc.load as jest.Mock).mock.lastCall.slice(1, 3)).toEqual([2, 4]);
+  });
+
+  it('rebases the save floor on a later report when the tied-file change carried no place', async () => {
+    const prefix = { ...chapters.files[0], rel_path: 'intro', duration: 100, seq: -1 };
+    const data = { ...chapters, files: [prefix, ...chapters.files] };
+    await usePlayer.getState().playBook('c1', 2, book, data, 300);
+    pushSnapshot(snap('playing', 220, { trackIndex: 1 }));
+    pushSnapshot(snap('paused', 220, { trackIndex: 1 }));
+    await flushMicrotasks();
+    mockSaveProgress.mockClear();
+    pushSnapshot(snap('playing', 220, { trackIndex: 1 }));
+    pushSnapshot(snap('playing', NaN, { trackIndex: 2 }));
+    pushSnapshot(snap('playing', 2, { trackIndex: 2 }));
+    pushSnapshot(snap('paused', 4, { trackIndex: 2 }));
+    await flushMicrotasks();
+    expect(savedPositions()).toContain(104);
+  });
+
+  it("rebases the save floor after a tied-file change still carrying the old file's place", async () => {
+    const prefix = { ...chapters.files[0], rel_path: 'intro', duration: 100, seq: -1 };
+    const data = { ...chapters, files: [prefix, ...chapters.files] };
+    await usePlayer.getState().playBook('c1', 2, book, data, 300);
+    pushSnapshot(snap('playing', 220, { trackIndex: 1 }));
+    pushSnapshot(snap('paused', 220, { trackIndex: 1 }));
+    await flushMicrotasks();
+    mockSaveProgress.mockClear();
+    pushSnapshot(snap('playing', 220, { trackIndex: 1 }));
+    pushSnapshot(snap('playing', 220, { trackIndex: 2 }));
+    pushSnapshot(snap('playing', 2, { trackIndex: 2 }));
+    pushSnapshot(snap('paused', 4, { trackIndex: 2 }));
+    await flushMicrotasks();
+    expect(savedPositions()).toContain(104);
+  });
+
+  it('Retry keeps the file that established the floor when a low snapshot names a different tied file', async () => {
+    await usePlayer.getState().playBook('c1', 2, book, chapters, 200, { path: files[1], pos: 200 });
+    pushSnapshot(snap('playing', 215, { trackIndex: 1 }));
+    pushSnapshot(snap('paused', 215, { trackIndex: 1 }));
+    await flushMicrotasks();
+    pushSnapshot(snap('error', 2, { trackIndex: 0 }));
+    await usePlayer.getState().retry();
+    expect((mockSvc.load as jest.Mock).mock.lastCall.slice(1, 3)).toEqual([1, 215]);
+  });
+
+  it("a skip on the book in error keeps the engine's length of the file", async () => {
+    await usePlayer.getState().playBook('c1', 2, book, chapters, 0);
+    pushSnapshot(snap('playing', 30, { trackIndex: 1, duration: 300 }));
+    pushSnapshot(snap('error', 30, { trackIndex: 1, duration: 300 }));
+    await flushMicrotasks();
+    await usePlayer.getState().skipSeconds(10);
+    expect(usePlayer.getState().snapshot).toMatchObject({
+      state: 'error',
+      trackIndex: 1,
+      position: 40,
+      duration: 300,
+    });
+  });
+
+  it('retries at the floor when the failed engine reports no place', async () => {
+    await usePlayer.getState().playBook('c1', 2, book, chapters, 200, { path: files[1], pos: 200 });
+    pushSnapshot(snap('error', NaN, { trackIndex: 1 }));
+    (mockSvc.load as jest.Mock).mockClear();
+    await usePlayer.getState().retry();
+    expect((mockSvc.load as jest.Mock).mock.lastCall.slice(1, 3)).toEqual([1, 200]);
+  });
+
   it('retries in the file that failed, not the first', async () => {
     await usePlayer.getState().playBook('c1', 2, book, chapters, 0);
     pushSnapshot(snap('error', 30, { trackIndex: 1 }));
@@ -3420,6 +4024,12 @@ describe('an engine that measured a file short (a VBR MP3 with no seek header)',
   const resume = (at: number) => usePlayer.getState().playBook('c1', 2, book, chapters, at);
   const savedFinished = () =>
     mockSaveProgress.mock.calls.some((c) => (c[1] as { finished: boolean }).finished);
+  const lastLoad = () => ((mockSvc.load as jest.Mock).mock.lastCall as unknown[]).slice(1, 3);
+  /** The engine ran off its 29.9 s of file 1 into file 2, and no move of the listener's came. */
+  const ranOff = () => {
+    pushSnapshot(snap('playing', 0.4, { trackIndex: 1, duration: short }));
+    jest.advanceTimersByTime(FAULT_HOLD_MS);
+  };
 
   it("reads a file's length as the server's where the engine measured it short", async () => {
     await resume(30);
@@ -3436,10 +4046,8 @@ describe('an engine that measured a file short (a VBR MP3 with no seek header)',
 
   it('a resume that lands in the next file stops there as an error, at the resumed place', async () => {
     await resume(30);
-    const [, index, position] = (mockSvc.load as jest.Mock).mock.lastCall as unknown[];
-    expect([index, position]).toEqual([0, 30]);
-    // The engine ran off its 29.9 s of file 1 into file 2.
-    pushSnapshot(snap('playing', 0.4, { trackIndex: 1, duration: short }));
+    expect(lastLoad()).toEqual([0, 30]);
+    ranOff();
     await flushMicrotasks();
     expect(usePlayer.getState().snapshot).toMatchObject({
       state: 'error',
@@ -3460,13 +4068,12 @@ describe('an engine that measured a file short (a VBR MP3 with no seek header)',
 
   it('a press on the stopped book reloads it at its place, never resumes the engine', async () => {
     await resume(30);
-    pushSnapshot(snap('playing', 0.4, { trackIndex: 1, duration: short }));
+    ranOff();
     await flushMicrotasks();
     (mockSvc.load as jest.Mock).mockClear();
     (mockSvc.play as jest.Mock).mockClear();
     await usePlayer.getState().toggle();
-    const [, index, position] = (mockSvc.load as jest.Mock).mock.lastCall as unknown[];
-    expect([index, position]).toEqual([0, 30]);
+    expect(lastLoad()).toEqual([0, 30]);
   });
 
   it('a file played on from the resumed place goes on into the next one', async () => {
@@ -3606,7 +4213,7 @@ describe('an engine that measured a file short (a VBR MP3 with no seek header)',
     expect(usePlayer.getState().snapshot.state).toBe('playing');
     // The ask still stands once the move lands: a run off the end of file 1 is caught.
     pushSnapshot(snap('playing', 123.5, { trackIndex: 0, duration: short }));
-    pushSnapshot(snap('playing', 0.4, { trackIndex: 1, duration: short }));
+    ranOff();
     await flushMicrotasks();
     expect(usePlayer.getState().snapshot).toMatchObject({ state: 'error', trackIndex: 0 });
   });
@@ -3626,15 +4233,134 @@ describe('an engine that measured a file short (a VBR MP3 with no seek header)',
 
   it('a seek on a faulted book puts the engine in the snapshot file by its index', async () => {
     await resume(30);
-    pushSnapshot(snap('playing', 0.4, { trackIndex: 1, duration: short }));
+    ranOff();
     await flushMicrotasks();
     expect(usePlayer.getState().snapshot.state).toBe('error');
     (mockSvc.seekTo as jest.Mock).mockClear();
     await usePlayer.getState().seekInTrack(60);
     expect(mockSvc.skipToTrack).toHaveBeenLastCalledWith(0, 60);
     expect(mockSvc.seekTo).not.toHaveBeenCalled();
-    await usePlayer.getState().seekInTrack(40); // no longer faulted: a plain seek
-    expect(mockSvc.seekTo).toHaveBeenLastCalledWith(40);
+    // The engine may not be where the book shows (a seek it took clamped), so the book is
+    // still faulted: the next move is put by index too.
+    await usePlayer.getState().seekInTrack(40);
+    expect(mockSvc.skipToTrack).toHaveBeenLastCalledWith(0, 40);
+    expect(mockSvc.seekTo).not.toHaveBeenCalled();
+  });
+
+  it('a move the engine refuses leaves a faulted book faulted', async () => {
+    await resume(30);
+    ranOff();
+    await flushMicrotasks();
+    (mockSvc.skipToTrack as jest.Mock).mockRejectedValueOnce(new Error('refused'));
+    await expect(usePlayer.getState().seekInTrack(60)).rejects.toThrow('refused');
+    // The engine is still where it faulted: its play is not taken, and is stopped again, and
+    // the place shown is still the one it faulted at.
+    (mockSvc.pause as jest.Mock).mockClear();
+    pushSnapshot(snap('playing', 1.4, { trackIndex: 1, duration: short }));
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot).toMatchObject({
+      state: 'error',
+      trackIndex: 0,
+      position: 30,
+    });
+    expect(mockSvc.pause).toHaveBeenCalled();
+    // And the next move still puts the engine in the snapshot's file by its index.
+    await usePlayer.getState().seekInTrack(60);
+    expect(mockSvc.skipToTrack).toHaveBeenLastCalledWith(0, 60);
+  });
+
+  it('two moves the engine refuses, the second made before the first settled, leave the fault', async () => {
+    await resume(30);
+    ranOff();
+    await flushMicrotasks();
+    let refuseFirst: (e: Error) => void = () => undefined;
+    (mockSvc.skipToTrack as jest.Mock).mockImplementationOnce(
+      () => new Promise<void>((_, reject) => (refuseFirst = reject)),
+    );
+    const first = usePlayer.getState().seekInTrack(60);
+    await flushMicrotasks();
+    (mockSvc.skipToTrack as jest.Mock).mockRejectedValueOnce(new Error('refused'));
+    await expect(usePlayer.getState().seekInTrack(40)).rejects.toThrow('refused');
+    refuseFirst(new Error('refused'));
+    await expect(first).rejects.toThrow('refused');
+    (mockSvc.pause as jest.Mock).mockClear();
+    pushSnapshot(snap('playing', 1.4, { trackIndex: 1, duration: short }));
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'error', trackIndex: 0 });
+    expect(mockSvc.pause).toHaveBeenCalled();
+  });
+
+  describe('on iOS, a remote move into a later file at a place in it', () => {
+    /** Resumed at 30 s, still buffering there; the lock screen's next chapter, 45 s into
+     * file 2: iOS tells the file at 0, then the place, and `onRemoteMove` only once the
+     * deferred seek lands. */
+    const moveIntoFile2 = async () => {
+      await resume(30);
+      pushSnapshot(snap('loading', 30, { trackIndex: 0 }));
+      pushSnapshot(snap('loading', 0, { trackIndex: 1 }));
+      pushSnapshot(snap('loading', 45, { trackIndex: 1 }));
+    };
+
+    it('waits for its deferred seek past the fault hold', async () => {
+      await moveIntoFile2();
+      jest.advanceTimersByTime(FAULT_HOLD_MS * 3); // a slow stream
+      await flushMicrotasks();
+      expect(usePlayer.getState().snapshot.state).not.toBe('error');
+      remoteMove!(1, 45);
+      pushSnapshot(snap('playing', 45.5, { trackIndex: 1 }));
+      jest.advanceTimersByTime(ASK_SETTLE_MAX_MS);
+      await flushMicrotasks();
+      expect(usePlayer.getState().snapshot).toMatchObject({
+        state: 'playing',
+        trackIndex: 1,
+        position: 45.5,
+      });
+      expect(mockSvc.pause).not.toHaveBeenCalled();
+    });
+
+    it('is a fault once no move came within the settle bound', async () => {
+      // Started playing at the asked place (no stall), not yet played on from it.
+      await resume(30);
+      pushSnapshot(snap('playing', 30.2, { trackIndex: 0 }));
+      pushSnapshot(snap('loading', 0, { trackIndex: 1 }));
+      pushSnapshot(snap('loading', 45, { trackIndex: 1 }));
+      jest.advanceTimersByTime(ASK_SETTLE_MAX_MS - 1);
+      await flushMicrotasks();
+      expect(usePlayer.getState().snapshot.state).not.toBe('error');
+      jest.advanceTimersByTime(1);
+      await flushMicrotasks();
+      expect(usePlayer.getState().snapshot).toMatchObject({
+        state: 'error',
+        trackIndex: 0,
+        position: 30,
+      });
+    });
+
+    it('a run off the asked file still stops after the fault hold', async () => {
+      await resume(30);
+      pushSnapshot(snap('playing', 0, { trackIndex: 1, duration: short }));
+      jest.advanceTimersByTime(300);
+      pushSnapshot(snap('playing', 0.3, { trackIndex: 1, duration: short }));
+      jest.advanceTimersByTime(FAULT_HOLD_MS - 300);
+      await flushMicrotasks();
+      expect(usePlayer.getState().snapshot).toMatchObject({ state: 'error', trackIndex: 0 });
+    });
+
+    it('a run off whose ticks reach JS in a burst still stops after the fault hold', async () => {
+      // JS was busy: ten seconds of the run's ticks, a second of the media apart, come at once.
+      await resume(30);
+      pushSnapshot(snap('playing', 0, { trackIndex: 1, duration: short }));
+      for (let p = 1; p <= 10; p++) {
+        pushSnapshot(snap('playing', p, { trackIndex: 1, duration: short }));
+      }
+      jest.advanceTimersByTime(FAULT_HOLD_MS);
+      await flushMicrotasks();
+      expect(usePlayer.getState().snapshot).toMatchObject({
+        state: 'error',
+        trackIndex: 0,
+        position: 30,
+      });
+    });
   });
 
   it('a seek back the engine never took stands no longer once it plays on where it was', async () => {
@@ -3690,11 +4416,8 @@ describe('an engine that measured a file short (a VBR MP3 with no seek header)',
     expect(mockSvc.pause).not.toHaveBeenCalled();
   });
 
-  it("a faulted book is still faulted on its download's files: a press reloads it", async () => {
-    await resume(30);
-    pushSnapshot(snap('playing', 0.4, { trackIndex: 1, duration: short }));
-    await flushMicrotasks();
-    expect(usePlayer.getState().snapshot.state).toBe('error');
+  /** The book's download lands: the hot-swap moves the engine onto its files. */
+  const downloadLands = () => {
     const manifest: DownloadManifest = {
       book,
       chapters,
@@ -3717,6 +4440,14 @@ describe('an engine that measured a file short (a VBR MP3 with no seek header)',
         },
       },
     });
+  };
+
+  it("a faulted book is still faulted on its download's files: a press reloads it", async () => {
+    await resume(30);
+    ranOff();
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot.state).toBe('error');
+    downloadLands();
     await flushMicrotasks();
     const urls = () =>
       ((mockSvc.load as jest.Mock).mock.lastCall?.[0] as { url: string }[]).map((t) => t.url);
@@ -3727,8 +4458,830 @@ describe('an engine that measured a file short (a VBR MP3 with no seek header)',
     expect(usePlayer.getState().snapshot).toMatchObject({ state: 'error', trackIndex: 0 });
     (mockSvc.load as jest.Mock).mockClear();
     await usePlayer.getState().toggle();
-    const [, index, position] = (mockSvc.load as jest.Mock).mock.lastCall as unknown[];
-    expect([index, position]).toEqual([0, 30]);
+    expect(lastLoad()).toEqual([0, 30]);
+  });
+
+  it("the download swap's load is an ask too: a run off the local file stops at the place", async () => {
+    await resume(30);
+    pushSnapshot(snap('playing', 30.2, { trackIndex: 0 }));
+    pushSnapshot(snap('playing', 50, { trackIndex: 0 })); // played on: no ask stands
+    downloadLands();
+    await flushMicrotasks();
+    expect(lastLoad()).toEqual([0, 50]);
+    expect(usePlayer.getState().nowPlaying?.queue.tracks[0].url).toBe('file:///dl/0.mp3');
+    // The engine measured the download's file 1 at 29.9 s as well: on into file 2.
+    ranOff();
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot).toMatchObject({
+      state: 'error',
+      trackIndex: 0,
+      position: 50,
+    });
+    (mockSvc.load as jest.Mock).mockClear();
+    await usePlayer.getState().toggle();
+    expect(lastLoad()).toEqual([0, 50]);
+  });
+
+  it("a file played on from the download swap's place goes on into the next one", async () => {
+    await resume(30);
+    pushSnapshot(snap('playing', 50, { trackIndex: 0 }));
+    downloadLands();
+    await flushMicrotasks();
+    pushSnapshot(snap('playing', 50.6, { trackIndex: 0 }));
+    pushSnapshot(snap('playing', 139, { trackIndex: 0 }));
+    pushSnapshot(snap('playing', 0.4, { trackIndex: 1 }));
+    jest.advanceTimersByTime(FAULT_HOLD_MS);
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'playing', trackIndex: 1 });
+    expect(mockSvc.pause).not.toHaveBeenCalled();
+  });
+
+  it("an ask still standing stands on the download's queue once a gapless swap commits", async () => {
+    const web = mockSvc as unknown as { swapTo?: jest.Mock };
+    web.swapTo = jest.fn(async () => 'swapped');
+    try {
+      await resume(30);
+      pushSnapshot(snap('playing', 30.2, { trackIndex: 0 }));
+      downloadLands();
+      await flushMicrotasks();
+      expect(web.swapTo).toHaveBeenCalledTimes(1);
+      expect(usePlayer.getState().nowPlaying?.queue.tracks[0].url).toBe('file:///dl/0.mp3');
+      // The resume's ask was never played on from: a run off file 1 is still the engine's.
+      ranOff();
+      await flushMicrotasks();
+      expect(usePlayer.getState().snapshot).toMatchObject({
+        state: 'error',
+        trackIndex: 0,
+        position: 30,
+      });
+    } finally {
+      delete web.swapTo;
+    }
+  });
+
+  it('a run held for a move is still decided once a gapless swap commits inside the wait', async () => {
+    const web = mockSvc as unknown as { swapTo?: jest.Mock };
+    web.swapTo = jest.fn(async () => 'swapped');
+    try {
+      await resume(30);
+      pushSnapshot(snap('playing', 0.4, { trackIndex: 1, duration: short })); // held
+      downloadLands();
+      await flushMicrotasks();
+      expect(usePlayer.getState().nowPlaying?.queue.tracks[0].url).toBe('file:///dl/0.mp3');
+      jest.advanceTimersByTime(FAULT_HOLD_MS);
+      await flushMicrotasks();
+      expect(usePlayer.getState().snapshot).toMatchObject({
+        state: 'error',
+        trackIndex: 0,
+        position: 30,
+      });
+      expect(mockSvc.pause).toHaveBeenCalled();
+    } finally {
+      delete web.swapTo;
+    }
+  });
+
+  it("a report still told as playing once the fault's pause call resolved is not the listener's play", async () => {
+    await resume(30);
+    ranOff(); // the pause call resolves at once, as a native one does, before the engine paused
+    await flushMicrotasks();
+    (mockSvc.load as jest.Mock).mockClear();
+    // The web's pause tells the place once more first; a native tick carries the last state.
+    pushSnapshot(snap('playing', 1.1, { trackIndex: 1, duration: short }));
+    await flushMicrotasks();
+    expect(mockSvc.load).not.toHaveBeenCalled();
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'error', trackIndex: 0 });
+    // Paused now: the next play is the listener's.
+    pushSnapshot(snap('paused', 1.1, { trackIndex: 1, duration: short }));
+    pushSnapshot(snap('playing', 1.1, { trackIndex: 1, duration: short }));
+    await flushMicrotasks();
+    expect(lastLoad()).toEqual([0, 30]);
+  });
+
+  it('a book the route switch loaded back on the phone is asked for: a run off it stops there', async () => {
+    await resume(30);
+    pushSnapshot(snap('playing', 50, { trackIndex: 0 })); // played on: no ask stands
+    // A Cast session ends at 80 s: the place comes back paused, then the phone loads it.
+    pushSnapshot(snap('paused', 80, { trackIndex: 0 }));
+    ownLoad!(0, 80, Promise.resolve());
+    await flushMicrotasks();
+    await usePlayer.getState().toggle();
+    ranOff();
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot).toMatchObject({
+      state: 'error',
+      trackIndex: 0,
+      position: 80,
+    });
+  });
+
+  it("the route switch's own load that fails leaves no ask, and a faulted book its fault", async () => {
+    await resume(30);
+    pushSnapshot(snap('playing', 50, { trackIndex: 0 }));
+    pushSnapshot(snap('paused', 80, { trackIndex: 0 }));
+    ownLoad!(0, 80, Promise.reject(new Error('no engine')));
+    await flushMicrotasks();
+    await usePlayer.getState().toggle();
+    pushSnapshot(snap('playing', 0.4, { trackIndex: 1 }));
+    jest.advanceTimersByTime(FAULT_HOLD_MS);
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'playing', trackIndex: 1 });
+    // Faulted: the own load is no ask (it would end the fault), and a press still reloads.
+    await resume(30);
+    ranOff();
+    await flushMicrotasks();
+    ownLoad!(1, 0.4, Promise.resolve());
+    await flushMicrotasks();
+    (mockSvc.load as jest.Mock).mockClear();
+    await usePlayer.getState().toggle();
+    expect(lastLoad()).toEqual([0, 30]);
+  });
+
+  it('the web waits for no move: a run off the asked file stops at once', async () => {
+    const os = Platform.OS;
+    Platform.OS = 'web';
+    try {
+      await resume(30);
+      // Nothing but the store's own asks changes the file there: no `onRemoteMove` can follow.
+      pushSnapshot(snap('playing', 0.4, { trackIndex: 1, duration: short }));
+      expect(usePlayer.getState().snapshot).toMatchObject({
+        state: 'error',
+        trackIndex: 0,
+        position: 30,
+      });
+      expect(mockSvc.pause).toHaveBeenCalled();
+    } finally {
+      Platform.OS = os;
+    }
+  });
+
+  it("a headset's next before the engine played on is no fault, its move told after the file", async () => {
+    await resume(30);
+    pushSnapshot(snap('loading', 30, { trackIndex: 0 })); // still buffering at the resumed place
+    // Android's module tells the move up to 300 ms after the file change.
+    pushSnapshot(snap('loading', 0, { trackIndex: 1 }));
+    jest.advanceTimersByTime(300);
+    remoteMove!(1, 0);
+    pushSnapshot(snap('playing', 0.5, { trackIndex: 1 }));
+    jest.advanceTimersByTime(FAULT_HOLD_MS);
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'playing', trackIndex: 1 });
+    expect(mockSvc.pause).not.toHaveBeenCalled();
+  });
+
+  it('a run into a later file is taken back by a report from the asked file within the wait', async () => {
+    await resume(30);
+    pushSnapshot(snap('playing', 0.2, { trackIndex: 1 })); // a late report, from before
+    pushSnapshot(snap('playing', 30.3, { trackIndex: 0 }));
+    jest.advanceTimersByTime(FAULT_HOLD_MS);
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'playing', trackIndex: 0 });
+    expect(mockSvc.pause).not.toHaveBeenCalled();
+  });
+
+  it('a move back that runs off a short measure into the file the store showed is a fault', async () => {
+    await resume(lengths[0] + 10);
+    pushSnapshot(snap('playing', 11, { trackIndex: 1 }));
+    pushSnapshot(snap('playing', 14, { trackIndex: 1 }));
+    await usePlayer.getState().skipSeconds(-30); // back into file 1, at 123.42 s
+    // File 1 measured at 29.9 s: the engine runs on into file 2, the file the store shows.
+    pushSnapshot(snap('playing', 0.3, { trackIndex: 1, duration: short }));
+    jest.advanceTimersByTime(FAULT_HOLD_MS);
+    await flushMicrotasks();
+    const { snapshot } = usePlayer.getState();
+    expect(snapshot).toMatchObject({ state: 'error', trackIndex: 0 });
+    expect(snapshot.position).toBeCloseTo(lengths[0] - 16, 6);
+  });
+
+  it('a tick sent before a seek back took never reads as having played on from it', async () => {
+    await resume(lengths[0] + 60);
+    pushSnapshot(snap('playing', 61, { trackIndex: 1 }));
+    pushSnapshot(snap('playing', 64, { trackIndex: 1 }));
+    // Back to 20 s in the last file, which the engine measured at 15 s. Its tick from 64.5 s
+    // comes in while the seek is out.
+    (mockSvc.seekTo as jest.Mock).mockImplementationOnce(async () => {
+      pushSnapshot(snap('playing', 64.5, { trackIndex: 1 }));
+    });
+    await usePlayer.getState().seekInTrack(20);
+    mockSaveProgress.mockClear();
+    pushSnapshot(snap('ended', 15, { trackIndex: 1, duration: 15 }));
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot).toMatchObject({
+      state: 'error',
+      trackIndex: 1,
+      position: 20,
+    });
+    expect(selectIsEnded(usePlayer.getState())).toBe(false);
+    expect(savedFinished()).toBe(false);
+  });
+
+  it('an end at once as a start loads is an error at once, not a spinner until the watchdog', async () => {
+    await resume(lengths[0] + 89.898);
+    pushSnapshot(snap('ended', short, { trackIndex: 1, duration: short }));
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot).toMatchObject({
+      state: 'error',
+      trackIndex: 1,
+      position: 89.898,
+    });
+    expect(savedFinished()).toBe(false);
+  });
+
+  it("an end as a start loads at a file's start is still the start's", async () => {
+    await resume(lengths[0]);
+    pushSnapshot(snap('ended', 0, { trackIndex: 1 }));
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot.state).toBe('loading');
+    expect(mockSvc.pause).not.toHaveBeenCalled();
+  });
+
+  it('a play from the lock screen once the faulted engine stopped reloads the book', async () => {
+    await resume(30);
+    let landPause!: () => void;
+    (mockSvc.pause as jest.Mock).mockImplementationOnce(
+      () => new Promise<void>((resolve) => (landPause = resolve)),
+    );
+    ranOff();
+    await flushMicrotasks();
+    (mockSvc.load as jest.Mock).mockClear();
+    // On until the fault's pause lands: paused again, nothing more.
+    pushSnapshot(snap('playing', 1.2, { trackIndex: 1, duration: short }));
+    await flushMicrotasks();
+    expect(mockSvc.load).not.toHaveBeenCalled();
+    landPause();
+    await flushMicrotasks();
+    pushSnapshot(snap('paused', 1.3, { trackIndex: 1, duration: short }));
+    // The lock screen's play: a press, which reloads the book at its place.
+    pushSnapshot(snap('playing', 1.3, { trackIndex: 1, duration: short }));
+    await flushMicrotasks();
+    expect(mockSvc.load).toHaveBeenCalledTimes(1);
+    expect(lastLoad()).toEqual([0, 30]);
+  });
+
+  it("a faulted engine done buffering before the fault's pause lands is no play of the listener's", async () => {
+    await resume(30);
+    let landPause!: () => void;
+    (mockSvc.pause as jest.Mock).mockImplementationOnce(
+      () => new Promise<void>((resolve) => (landPause = resolve)),
+    );
+    // Still buffering the next file when the wait is over: the fault is a `loading` one.
+    pushSnapshot(snap('loading', 0, { trackIndex: 1, duration: short }));
+    jest.advanceTimersByTime(FAULT_HOLD_MS);
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot.state).toBe('error');
+    (mockSvc.load as jest.Mock).mockClear();
+    pushSnapshot(snap('playing', 0.1, { trackIndex: 1, duration: short }));
+    await flushMicrotasks();
+    expect(mockSvc.load).not.toHaveBeenCalled();
+    landPause();
+    await flushMicrotasks();
+    expect(mockSvc.load).not.toHaveBeenCalled();
+  });
+
+  it('a pause during the wait never makes the later file the place', async () => {
+    await resume(30);
+    pushSnapshot(snap('playing', 0.4, { trackIndex: 1, duration: short }));
+    mockSaveProgress.mockClear();
+    await usePlayer.getState().pause();
+    pushSnapshot(snap('paused', 0.5, { trackIndex: 1, duration: short }));
+    jest.advanceTimersByTime(FAULT_HOLD_MS);
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot).toMatchObject({
+      state: 'error',
+      trackIndex: 0,
+      position: 30,
+    });
+    expect(
+      mockSaveProgress.mock.calls.some((c) => (c[1] as { file?: string }).file === files[1]),
+    ).toBe(false);
+  });
+
+  it('the next report decides a run held while the timers are paused (Android background)', async () => {
+    await resume(30);
+    pushSnapshot(snap('loading', 0, { trackIndex: 1, duration: short }));
+    expect(usePlayer.getState().snapshot.state).not.toBe('error');
+    // The hold's timer never fires; the clock goes on.
+    jest.setSystemTime(Date.now() + FAULT_HOLD_MS);
+    pushSnapshot(snap('playing', 0.2, { trackIndex: 1, duration: short }));
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot).toMatchObject({
+      state: 'error',
+      trackIndex: 0,
+      position: 30,
+    });
+    expect(mockSvc.pause).toHaveBeenCalled();
+  });
+
+  it('a seek whose call never settles is no fault once the engine has played on from it', async () => {
+    await resume(30);
+    pushSnapshot(snap('playing', 31, { trackIndex: 0 }));
+    (mockSvc.seekTo as jest.Mock).mockImplementationOnce(() => new Promise<void>(() => {}));
+    void usePlayer.getState().seekInTrack(50);
+    await flushMicrotasks();
+    jest.setSystemTime(Date.now() + ASK_SETTLE_MAX_MS);
+    pushSnapshot(snap('playing', 60, { trackIndex: 0 }));
+    pushSnapshot(snap('playing', 139, { trackIndex: 0 }));
+    pushSnapshot(snap('playing', 0.4, { trackIndex: 1 }));
+    jest.advanceTimersByTime(FAULT_HOLD_MS);
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'playing', trackIndex: 1 });
+  });
+
+  it('a lock-screen move on a faulted book is where a Retry reloads it', async () => {
+    await resume(30);
+    ranOff();
+    await flushMicrotasks();
+    remoteMove!(0, 80);
+    expect(usePlayer.getState().snapshot).toMatchObject({
+      state: 'error',
+      trackIndex: 0,
+      position: 80,
+      duration: 139.42,
+    });
+    await usePlayer.getState().retry();
+    expect(lastLoad()).toEqual([0, 80]);
+  });
+
+  it('a skip on a faulted book, then a lock-screen move, are where a Retry reloads it', async () => {
+    await resume(30);
+    ranOff();
+    await flushMicrotasks();
+    mockSaveProgress.mockClear();
+    // +30 past the engine's measure: it clamps the seek to its end and takes it, so the book
+    // is no longer faulted, only in error, and the engine's reports are held off.
+    await usePlayer.getState().skipSeconds(30);
+    pushSnapshot(snap('paused', short, { trackIndex: 0, duration: short }));
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot).toMatchObject({
+      state: 'error',
+      trackIndex: 0,
+      position: 60,
+      duration: 139.42,
+    });
+    expect(savedPositions().at(-1)).toBe(60);
+    // The lock screen's previous then moves the engine to the file's start.
+    remoteMove!(0, 0);
+    pushSnapshot(snap('paused', 0, { trackIndex: 0, duration: short }));
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot).toMatchObject({
+      state: 'error',
+      trackIndex: 0,
+      position: 0,
+    });
+    await usePlayer.getState().retry();
+    expect(lastLoad()).toEqual([0, 0]);
+  });
+
+  it('a next on a faulted book shows, saves and reloads at the next file', async () => {
+    await resume(30);
+    ranOff();
+    await flushMicrotasks();
+    mockSaveProgress.mockClear();
+    await usePlayer.getState().goToTrack(1);
+    expect(mockSvc.skipToTrack).toHaveBeenLastCalledWith(1, 0);
+    pushSnapshot(snap('paused', 0, { trackIndex: 1, duration: short }));
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot).toMatchObject({
+      state: 'error',
+      trackIndex: 1,
+      position: 0,
+      duration: 138.69,
+    });
+    // The place saved is the one shown.
+    expect(savedPositions().at(-1)).toBe(lengths[0]);
+    // A scrub there moves within the next file, put there by index (the book is in error).
+    await usePlayer.getState().seekInTrack(20);
+    expect(mockSvc.skipToTrack).toHaveBeenLastCalledWith(1, 20);
+    expect(usePlayer.getState().snapshot).toMatchObject({ trackIndex: 1, position: 20 });
+    await usePlayer.getState().retry();
+    expect(lastLoad()).toEqual([1, 20]);
+  });
+
+  it('a move on a faulted book the listener moved on from before it landed shows nothing', async () => {
+    await resume(30);
+    ranOff();
+    await flushMicrotasks();
+    let take: () => void = () => undefined;
+    (mockSvc.skipToTrack as jest.Mock).mockImplementationOnce(
+      () => new Promise<void>((resolve) => (take = resolve)),
+    );
+    const next = usePlayer.getState().goToTrack(1);
+    await flushMicrotasks();
+    // The lock screen moves on meanwhile: its place stands once the next lands.
+    remoteMove!(0, 80);
+    take();
+    await next;
+    expect(usePlayer.getState().snapshot).toMatchObject({ trackIndex: 0, position: 80 });
+  });
+
+  it('a move on a book that is not in error leaves its place to the engine', async () => {
+    await resume(30);
+    pushSnapshot(snap('paused', 30, { trackIndex: 0 }));
+    await usePlayer.getState().goToTrack(1);
+    // Nothing reported yet: the snapshot is still the engine's last place.
+    expect(usePlayer.getState().snapshot).toMatchObject({ trackIndex: 0, position: 30 });
+    pushSnapshot(snap('paused', 0, { trackIndex: 1 }));
+    expect(usePlayer.getState().snapshot).toMatchObject({ trackIndex: 1, position: 0 });
+  });
+
+  it('a play press on a book in error after a clamped skip reloads at the place shown', async () => {
+    await resume(30);
+    ranOff();
+    await flushMicrotasks();
+    // The engine takes the skip clamped at its short measure; the book shows 60.
+    await usePlayer.getState().skipSeconds(30);
+    pushSnapshot(snap('paused', short, { trackIndex: 0, duration: short }));
+    await flushMicrotasks();
+    (mockSvc.load as jest.Mock).mockClear();
+    // Play (the Up next card, the command palette), not Retry: never the engine from its end.
+    await usePlayer.getState().toggle();
+    expect(lastLoad()).toEqual([0, 60]);
+  });
+
+  it('a lock-screen play on a book in error after a clamped skip reloads at the place shown', async () => {
+    await resume(30);
+    ranOff();
+    await flushMicrotasks();
+    await usePlayer.getState().skipSeconds(30);
+    pushSnapshot(snap('paused', short, { trackIndex: 0, duration: short }));
+    await flushMicrotasks();
+    (mockSvc.load as jest.Mock).mockClear();
+    (mockSvc.pause as jest.Mock).mockClear();
+    // The engine plays from its clamped end by itself: paused, and reloaded where the book
+    // shows, never a run on into the next file.
+    pushSnapshot(snap('playing', short, { trackIndex: 0, duration: short }));
+    await flushMicrotasks();
+    expect(mockSvc.pause).toHaveBeenCalled();
+    expect(lastLoad()).toEqual([0, 60]);
+  });
+
+  it("a late play report from before the fault's pause landed is not the place after a move", async () => {
+    await resume(30);
+    ranOff(); // the pause call resolves at once, before the engine paused
+    await flushMicrotasks();
+    await usePlayer.getState().skipSeconds(30);
+    expect(usePlayer.getState().snapshot).toMatchObject({ trackIndex: 0, position: 60 });
+    (mockSvc.load as jest.Mock).mockClear();
+    (mockSvc.pause as jest.Mock).mockClear();
+    // A tick of the engine still playing on where it faulted: paused again, the place kept.
+    pushSnapshot(snap('playing', 1.0, { trackIndex: 1, duration: short }));
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot).toMatchObject({
+      state: 'error',
+      trackIndex: 0,
+      position: 60,
+    });
+    expect(mockSvc.pause).toHaveBeenCalled();
+    expect(mockSvc.load).not.toHaveBeenCalled();
+  });
+
+  it("a Cast checkpoint of a book in error is not the book's place", async () => {
+    await resume(30);
+    pushSnapshot(snap('playing', 34, { trackIndex: 0 }));
+    pushSnapshot(snap('error', 34, { trackIndex: 0 }));
+    await flushMicrotasks();
+    remoteMove!(0, 80, true);
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'error', position: 34 });
+  });
+
+  it("a Cast checkpoint of a faulted book's place is not the book's place", async () => {
+    await resume(30);
+    ranOff();
+    await flushMicrotasks();
+    mockSaveProgress.mockClear();
+    remoteMove!(1, 0.4, true);
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot).toMatchObject({
+      state: 'error',
+      trackIndex: 0,
+      position: 30,
+    });
+    expect(mockSaveProgress).not.toHaveBeenCalled();
+    await usePlayer.getState().retry();
+    expect(lastLoad()).toEqual([0, 30]);
+  });
+
+  it('a Cast checkpoint during the wait for a move does not call the fault off', async () => {
+    await resume(30);
+    pushSnapshot(snap('playing', 0.4, { trackIndex: 1, duration: short }));
+    remoteMove!(1, 0.4, true);
+    jest.advanceTimersByTime(FAULT_HOLD_MS);
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot).toMatchObject({
+      state: 'error',
+      trackIndex: 0,
+      position: 30,
+    });
+  });
+
+  it('a start whose load fails leaves a later start of the same book its place and its play', async () => {
+    let failFirst!: (e: Error) => void;
+    (mockSvc.load as jest.Mock).mockImplementationOnce(
+      () => new Promise<void>((_, reject) => (failFirst = reject)),
+    );
+    const first = resume(30).catch(() => undefined);
+    await flushMicrotasks(30);
+    await resume(100); // a chapter tap while the first load is out
+    failFirst(new Error('superseded'));
+    await first;
+    expect(usePlayer.getState().snapshot.state).not.toBe('error');
+    pushSnapshot(snap('playing', 100.4, { trackIndex: 0 }));
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'playing', position: 100.4 });
+  });
+
+  it('a start whose load fails shows the place it asked for, in its error state', async () => {
+    (mockSvc.load as jest.Mock).mockRejectedValueOnce(new Error('no engine'));
+    await expect(resume(lengths[0] + 40)).rejects.toThrow('no engine');
+    const { snapshot } = usePlayer.getState();
+    expect(snapshot).toMatchObject({ state: 'error', trackIndex: 1, duration: 138.69 });
+    expect(snapshot.position).toBeCloseTo(40, 6);
+    await usePlayer.getState().retry();
+    const [index, position] = lastLoad() as number[];
+    expect(index).toBe(1);
+    expect(position).toBeCloseTo(40, 6);
+  });
+
+  describe("a place past the engine's own measure of its file (a VBR MP3's seek header)", () => {
+    /** Playing 10.5 s into file 1, which the engine measures at 29.9 s. */
+    const playingInFile1 = async () => {
+      await resume(10);
+      pushSnapshot(snap('playing', 10.5, { trackIndex: 0, duration: short }));
+    };
+    /** The engine takes the next seek clamped at its measure, and tells that place inside the
+     * call (Media3's masked seek), `state` as it is. */
+    const clampsNextSeek = (state: PlaybackState) =>
+      (mockSvc.seekTo as jest.Mock).mockImplementationOnce(async () => {
+        pushSnapshot(snap(state, short + 0.03, { trackIndex: 0, duration: short }));
+      });
+
+    it('a paused scrub there is an error at once, at the place asked for', async () => {
+      await playingInFile1();
+      await usePlayer.getState().pause();
+      pushSnapshot(snap('paused', 11, { trackIndex: 0, duration: short }));
+      clampsNextSeek('paused');
+      await usePlayer.getState().seekInTrack(60);
+      await flushMicrotasks();
+      // Never the engine's clamped 29.9 s with no error.
+      expect(usePlayer.getState().snapshot).toMatchObject({
+        state: 'error',
+        trackIndex: 0,
+        position: 60,
+        duration: 139.42,
+      });
+      // A press plays nothing from there: no reload, no play.
+      (mockSvc.load as jest.Mock).mockClear();
+      (mockSvc.play as jest.Mock).mockClear();
+      await usePlayer.getState().toggle();
+      expect(mockSvc.load).not.toHaveBeenCalled();
+      expect(mockSvc.play).not.toHaveBeenCalled();
+      expect(usePlayer.getState().snapshot).toMatchObject({ state: 'error', position: 60 });
+    });
+
+    it('a playing scrub there stops at its clamped report, before a run into the next file', async () => {
+      await playingInFile1();
+      clampsNextSeek('playing');
+      (mockSvc.pause as jest.Mock).mockClear();
+      await usePlayer.getState().seekInTrack(60);
+      // At once: the clamped place never shows, and no wait for a run into file 2.
+      expect(usePlayer.getState().snapshot).toMatchObject({
+        state: 'error',
+        trackIndex: 0,
+        position: 60,
+      });
+      expect(mockSvc.pause).toHaveBeenCalled();
+      // The engine's run on before its pause lands is not taken.
+      pushSnapshot(snap('playing', 0.3, { trackIndex: 1, duration: short }));
+      await flushMicrotasks();
+      expect(usePlayer.getState().snapshot).toMatchObject({ state: 'error', position: 60 });
+      expect(savedPositions().every((p) => p <= 60)).toBe(true);
+    });
+
+    it('a landing at the asked place inside the measure is no fault', async () => {
+      await playingInFile1();
+      (mockSvc.seekTo as jest.Mock).mockImplementationOnce(async () => {
+        pushSnapshot(snap('playing', 29.5, { trackIndex: 0, duration: short }));
+      });
+      await usePlayer.getState().seekInTrack(29.5);
+      expect(usePlayer.getState().snapshot).toMatchObject({ state: 'playing', position: 29.5 });
+    });
+
+    it('a reload of a book faulted there plays nothing, a play from the lock screen neither', async () => {
+      await playingInFile1();
+      // Not known before: the engine takes the seek and runs off its measure into file 2.
+      await usePlayer.getState().seekInTrack(60);
+      ranOff();
+      await flushMicrotasks();
+      expect(usePlayer.getState().snapshot).toMatchObject({ state: 'error', position: 60 });
+      (mockSvc.load as jest.Mock).mockClear();
+      (mockSvc.play as jest.Mock).mockClear();
+      // Play and Retry: the engine would clamp at its measure and play into file 2 again.
+      await usePlayer.getState().toggle();
+      await usePlayer.getState().retry();
+      expect(mockSvc.load).not.toHaveBeenCalled();
+      expect(mockSvc.play).not.toHaveBeenCalled();
+      // The lock screen's play starts the engine by itself: paused again, not reloaded.
+      (mockSvc.pause as jest.Mock).mockClear();
+      pushSnapshot(snap('playing', short, { trackIndex: 0, duration: short }));
+      await flushMicrotasks();
+      expect(mockSvc.pause).toHaveBeenCalled();
+      expect(mockSvc.load).not.toHaveBeenCalled();
+      expect(usePlayer.getState().snapshot).toMatchObject({ state: 'error', position: 60 });
+      // Moved back inside the measure, a press reloads there and plays.
+      await usePlayer.getState().seekInTrack(20);
+      await usePlayer.getState().toggle();
+      expect(lastLoad()).toEqual([0, 20]);
+      expect(mockSvc.play).toHaveBeenCalled();
+    });
+
+    it("a jump from a fault's place is undone back to it, never to the clamped place", async () => {
+      const stop = startJumpUndo();
+      try {
+        await playingInFile1();
+        jest.advanceTimersByTime(4_000); // past the jump undo's settle window
+        pushSnapshot(snap('playing', 14.5, { trackIndex: 0, duration: short }));
+        clampsNextSeek('playing');
+        await usePlayer.getState().seekInTrack(100);
+        await flushMicrotasks();
+        // Then, a moment later, the listener goes back to the start of the book.
+        jest.advanceTimersByTime(2_000);
+        await usePlayer.getState().seekBook(0);
+        await flushMicrotasks();
+        expect(useJumpUndo.getState().jump?.from).toBe(100);
+      } finally {
+        stop();
+        clearJumpUndo();
+      }
+    });
+  });
+
+  it('a Retry while a move on a book in error is still out reloads at that move', async () => {
+    await resume(30);
+    ranOff();
+    await flushMicrotasks();
+    // Android rebuilds the engine for a move on a book in error, up to a second.
+    let land!: () => void;
+    (mockSvc.skipToTrack as jest.Mock).mockImplementationOnce(
+      () => new Promise<void>((resolve) => (land = resolve)),
+    );
+    const moving = usePlayer.getState().seekBook(lengths[0] + 10);
+    await flushMicrotasks();
+    (mockSvc.load as jest.Mock).mockClear();
+    await usePlayer.getState().retry();
+    expect(lastLoad()).toEqual([1, 10]);
+    land();
+    await moving;
+  });
+
+  it('a move made before a fault, taken late, leaves a later move that calls the fault off', async () => {
+    await resume(30);
+    pushSnapshot(snap('playing', 30.4, { trackIndex: 0, duration: short }));
+    // A seek whose call settles late: the engine runs off its measure meanwhile.
+    let takeFirst!: () => void;
+    (mockSvc.seekTo as jest.Mock).mockImplementationOnce(
+      () => new Promise<void>((resolve) => (takeFirst = resolve)),
+    );
+    const first = usePlayer.getState().seekInTrack(40);
+    await flushMicrotasks();
+    ranOff();
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'error', position: 40 });
+    // A move on the faulted book, then the first seek's call settles, then the move is
+    // refused: the first seek was taken before the fault, so the engine is still where it
+    // faulted, and the fault stands again.
+    let refuse!: (e: Error) => void;
+    (mockSvc.skipToTrack as jest.Mock).mockImplementationOnce(
+      () => new Promise<void>((_, reject) => (refuse = reject)),
+    );
+    const second = usePlayer.getState().seekInTrack(20);
+    await flushMicrotasks();
+    takeFirst();
+    await first;
+    refuse(new Error('refused'));
+    await expect(second).rejects.toThrow('refused');
+    (mockSvc.pause as jest.Mock).mockClear();
+    pushSnapshot(snap('playing', 1.4, { trackIndex: 1, duration: short }));
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'error', trackIndex: 0 });
+    expect(mockSvc.pause).toHaveBeenCalled();
+  });
+
+  it('on iOS, a run off at 2x whose tick came late still stops after the fault hold', async () => {
+    await resume(30);
+    await usePlayer.getState().setRate(2);
+    // A second of the media apart, the last delivered 0.75 s late: 2.5 s of media at 2x.
+    for (const p of [0, 1, 2, 4.5]) {
+      pushSnapshot(snap('playing', p, { trackIndex: 1, duration: short, rate: 2 }));
+    }
+    jest.advanceTimersByTime(FAULT_HOLD_MS);
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot).toMatchObject({
+      state: 'error',
+      trackIndex: 0,
+      position: 30,
+    });
+  });
+
+  it("a paused move into another file never takes that file's length for the one it left (Android)", async () => {
+    await resume(10);
+    // File 1 measured in full (139.42 s), file 2 short (29.9 s).
+    pushSnapshot(snap('playing', 10.5, { trackIndex: 0, duration: 139.42 }));
+    await usePlayer.getState().pause();
+    pushSnapshot(snap('paused', 11, { trackIndex: 0, duration: 139.42 }));
+    // Media3 tells a paused move's place, with the new file's length, before its file change:
+    // the tick names its file.
+    (mockSvc.skipToTrack as jest.Mock).mockImplementationOnce(async () => {
+      pushSnapshot(snap('paused', 5, { trackIndex: 1, duration: short }));
+    });
+    await usePlayer.getState().seekBook(lengths[0] + 5);
+    pushSnapshot(snap('paused', 5, { trackIndex: 1, duration: short }));
+    // A paused scrub past file 2's measure faults there.
+    (mockSvc.seekTo as jest.Mock).mockImplementationOnce(async () => {
+      pushSnapshot(snap('paused', short + 0.03, { trackIndex: 1, duration: short }));
+    });
+    await usePlayer.getState().seekInTrack(60);
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot).toMatchObject({
+      state: 'error',
+      trackIndex: 1,
+      position: 60,
+    });
+    // Back in file 1 at 100 s, inside its own measure: a press plays there.
+    await usePlayer.getState().seekBook(100);
+    await flushMicrotasks();
+    (mockSvc.load as jest.Mock).mockClear();
+    await usePlayer.getState().toggle();
+    expect(lastLoad()).toEqual([0, 100]);
+  });
+
+  // fe#351: Media3 tells a paused move into another file at its clamped place, naming that file.
+  it('a paused move into another file past its measure is an error at once, and a press plays nothing', async () => {
+    await resume(10);
+    pushSnapshot(snap('playing', 10.5, { trackIndex: 0, duration: 139.42 }));
+    await usePlayer.getState().pause();
+    pushSnapshot(snap('paused', 11, { trackIndex: 0, duration: 139.42 }));
+    (mockSvc.skipToTrack as jest.Mock).mockImplementationOnce(async () => {
+      pushSnapshot(snap('paused', short, { trackIndex: 1, duration: short }));
+    });
+    await usePlayer.getState().seekBook(lengths[0] + 60);
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot).toMatchObject({
+      state: 'error',
+      trackIndex: 1,
+      position: 60,
+      duration: lengths[1],
+    });
+    // The clamp is the engine's measure of file 2: a press reloads nothing past it.
+    (mockSvc.load as jest.Mock).mockClear();
+    (mockSvc.play as jest.Mock).mockClear();
+    await usePlayer.getState().toggle();
+    expect(mockSvc.load).not.toHaveBeenCalled();
+    expect(mockSvc.play).not.toHaveBeenCalled();
+  });
+
+  it("a reload's own report of the server's length never replaces the engine's measure", async () => {
+    await resume(10);
+    pushSnapshot(snap('playing', 10.5, { trackIndex: 0, duration: short }));
+    // The stream fails; a press reloads at 10.5, inside the measure. The native service tells
+    // the load with the server's length, in the same file, before the call resolves.
+    pushSnapshot(snap('error', 10.5, { trackIndex: 0, duration: 0 }));
+    (mockSvc.load as jest.Mock).mockImplementationOnce(async () => {
+      pushSnapshot(snap('ready', 10.5, { trackIndex: 0, duration: lengths[0] }));
+    });
+    await usePlayer.getState().toggle();
+    expect(lastLoad()).toEqual([0, 10.5]);
+    // It fails again before a tick; the listener scrubs past the engine's measure.
+    pushSnapshot(snap('error', 10.5, { trackIndex: 0, duration: 0 }));
+    await flushMicrotasks();
+    await usePlayer.getState().seekInTrack(60);
+    await flushMicrotasks();
+    (mockSvc.load as jest.Mock).mockClear();
+    // Still the engine's 29.9 s: nothing is reloaded there to play into file 2.
+    await usePlayer.getState().toggle();
+    expect(mockSvc.load).not.toHaveBeenCalled();
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'error', position: 60 });
+  });
+
+  it("a book faulted on the phone's measure reloads on a Cast receiver, which measures its own", async () => {
+    await resume(10);
+    pushSnapshot(snap('playing', 10.5, { trackIndex: 0, duration: short }));
+    await usePlayer.getState().pause();
+    pushSnapshot(snap('paused', 11, { trackIndex: 0, duration: short }));
+    (mockSvc.seekTo as jest.Mock).mockImplementationOnce(async () => {
+      pushSnapshot(snap('paused', short + 0.03, { trackIndex: 0, duration: short }));
+    });
+    await usePlayer.getState().seekInTrack(60);
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'error', position: 60 });
+    const cast = mockSvc as unknown as { isCasting?: () => boolean };
+    cast.isCasting = () => true;
+    try {
+      (mockSvc.load as jest.Mock).mockClear();
+      await usePlayer.getState().toggle();
+      expect(lastLoad()).toEqual([0, 60]);
+    } finally {
+      delete cast.isCasting;
+    }
   });
 });
 
@@ -4082,6 +5635,20 @@ describe('Smart Speed and Voice Boost', () => {
     expect(silenceSaved).not.toBeNull();
     silenceSaved!(12.5);
     expect(mockNoteSilenceSaved).toHaveBeenCalledWith(12.5, 'c1:2:A/Book.m4b');
+  });
+
+  // A tick of another book the engine plays (the car started it, not adopted yet) is none of
+  // the playing book's time saved.
+  it("counts another book's silence total on no book", async () => {
+    await startBook(makeBook(), 10);
+    const svc = mockSvc as PlaybackService & { reportedBook?: () => unknown };
+    svc.reportedBook = () => ({ connectionId: 'c1', libraryId: 2, path: 'Another' });
+    try {
+      silenceSaved!(14);
+      expect(mockNoteSilenceSaved).toHaveBeenLastCalledWith(14, null);
+    } finally {
+      delete svc.reportedBook;
+    }
   });
 
   it('saves the counts when playback halts', async () => {

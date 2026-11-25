@@ -1,4 +1,5 @@
 import { ApiError } from '@/api/client';
+import { ServerReadError } from '@/api/server-read-error';
 
 import { useDeviceOnline } from './device-online';
 
@@ -50,7 +51,8 @@ export function useUnreadQuery(query: {
 }): UnreadState {
   const deviceOnline = useDeviceOnline();
   if (query.data !== undefined) return null;
-  if (query.error instanceof ApiError) return 'failed';
+  const error = query.error instanceof ServerReadError ? query.error.cause : query.error;
+  if (error instanceof ApiError) return 'failed';
   return offlineState({ waiting: query.isPaused, failed: !!query.error, deviceOnline });
 }
 
@@ -65,6 +67,17 @@ export function useKeptOffline(query: { data: unknown; isPaused: boolean; error:
   if (query.data === undefined || query.error instanceof ApiError) return false;
   const failed = !!query.error;
   return offlineState({ waiting: query.isPaused, failed, deviceOnline }) === 'offline';
+}
+
+/**
+ * A read behind a surface with server actions (a dialog's estimate, a list to add to): the
+ * kept answer shows offline, but the actions still need a connection. `unread` is
+ * `useUnreadQuery`; `offline` is true while the device has no network or the read waits
+ * for one, so the surface disables its actions and says why (fe#271).
+ */
+export function useDialogRead(query: Parameters<typeof useUnreadQuery>[0]) {
+  const online = useDeviceOnline();
+  return { unread: useUnreadQuery(query), offline: !online || query.isPaused };
 }
 
 /**

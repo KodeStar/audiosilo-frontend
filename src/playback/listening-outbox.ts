@@ -2,6 +2,9 @@ import { Platform } from 'react-native';
 
 import { ApiError, type ApiClient } from '@/api/client';
 import { resolveClient, sessionReady } from '@/api/connection-clients';
+import { liveClient } from '@/api/live-client';
+import { onProxyRefusalsOver } from '@/api/proxy-refusal';
+import { noteRateLimit, onRateLimitOver, rateLimited } from '@/api/rate-limit';
 import { cachedCapability, qk } from '@/api/hooks';
 import { queryClient } from '@/api/provider';
 import { isReachable, noteFailure, noteSuccess } from '@/api/reachability';
@@ -16,11 +19,12 @@ import type {
   Progress,
 } from '@/api/types';
 import { downloadBookLength } from '@/downloads/kept-offline';
+import { resolveConnectionId, sameConnection } from '@/lib/connection-id';
 import { contentKey } from '@/lib/content-key';
 import { randomUUID } from '@/lib/random';
 import { getItem, getItemStrict, setItem, setItemStrict } from '@/lib/storage';
 import { onStoredChange } from '@/lib/tab-channel';
-import { hasWebLocks, tabLock } from '@/lib/tab-lock';
+import { hasWebLocks, holdWebLock, queryWebLocks, sharedWebLock, tabLock } from '@/lib/tab-lock';
 import {
   isRecord,
   LISTENING_OPEN_SPAN_KEY as OPEN_SPAN_KEY,
@@ -29,6 +33,8 @@ import {
 } from '@/lib/storage-keys';
 import { onConnectionRemoved } from '@/stores/session';
 
+import { finishDelivered } from './finish-delivery';
+import { captureConnectionGenerations, connectionGeneration } from './connection-generation';
 import { isPos, type OpenSpan, type SpanEnd, type StoredSpan, storedSpans } from './open-span-doc';
 import {
   ackVersion,
@@ -42,6 +48,7 @@ import {
   saveProgress,
 } from './progress-sync';
 import { wallClockSeconds } from './rate';
+import { cutPlayingSpan } from './span-cut';
 import { provideStoredSkews } from './stored-skews';
 
 export type { OpenSpan, SpanEnd } from './open-span-doc';
@@ -75,7 +82,7 @@ export type { OpenSpan, SpanEnd } from './open-span-doc';
  * refused alone is moved to the list. An event older than 90 days is moved to the list
  * unsent (`too_old`, `giveUpOld`). A 404/405 that the server's own `/server` confirms (no
  * `listening_sync`) means it was rolled back to one without the route: the connection's
- * outbox becomes one legacy save per book (`legacySavesOf`) and the player saves by PUT from
+ * outbox becomes one legacy save per book (`legacySaveOf`) and the player saves by PUT from
  * then on (`usesListeningSync`).
  */
 
@@ -294,6 +301,7 @@ async function readOutbox(): Promise<OutboxEntry[]> {
       outboxCache = [...stored, ...(outboxCache ?? []).filter((e) => !have.has(e.event.id))];
       outboxRead = true;
     }
+    pruneReached(outboxCache);
   } catch {
     outboxCache ??= [];
   }
@@ -316,6 +324,7 @@ async function writeOutbox(next: OutboxEntry[]): Promise<boolean> {
       stored = false;
     }
   }
+  if (stored) pruneReached(next);
   notify();
   return stored;
 }
@@ -378,26 +387,23 @@ async function appendEntries(
       return;
     const queue = await readOutbox();
     const have = new Set(queue.map((e) => e.event.id));
-    const add = entries.filter((e) => !have.has(e.event.id));
-    if (add.length === 0) return;
-    const next = [...queue];
-    for (const entry of add) {
-      const at = before ? before(next, entry) : -1;
-      next.splice(at < 0 ? next.length : at, 0, entry);
+    const add = entries.filter(
+      ({ event }) => !have.has(event.id) && !queued.get(event.id)?.acknowledged,
+    );
+    if (add.length > 0) {
+      const next = [...queue];
+      for (const entry of add) {
+        const at = before ? before(next, entry) : -1;
+        next.splice(at < 0 ? next.length : at, 0, entry);
+      }
+      await writeOutbox(next);
     }
-    await writeOutbox(next);
+    // From here a reply claims the stored finish. Until publication a pagehide can
+    // still send its waiting copy, even while the write is in progress.
+    for (const { event } of entries) {
+      if (event.kind !== 'listen') queued.delete(event.id);
+    }
   });
-}
-
-/** How many times each connection was removed (signed out) this launch: an event made
- * before a removal and appended after it would outlive the purge and be sent once the same
- * account signs in again (the same connection id). A caller that awaits between making an
- * event and appending it reads this first and passes it on (`since`). */
-const removals = new Map<string, number>();
-
-/** `connectionId`'s sign-in, as the number of its removals this launch (`since`). */
-export function connectionGeneration(connectionId: string): number {
-  return removals.get(connectionId) ?? 0;
 }
 
 /**
@@ -429,8 +435,9 @@ export async function appendInTurn(
           if (base === undefined) return;
           for (const event of events) {
             // Still waiting (in its place in the order: a key set again keeps it).
-            if (!queued.has(event.id) || (event.base_version ?? 0) >= base) continue;
-            queued.set(event.id, { connectionId, event: { ...event, base_version: base } });
+            const waiting = queued.get(event.id);
+            if (!waiting || (event.base_version ?? 0) >= base) continue;
+            waiting.event = { ...event, base_version: base };
           }
         });
     }
@@ -444,6 +451,14 @@ export async function appendInTurn(
     if (left > 0) appendsInTurn.set(connectionId, left);
     else appendsInTurn.delete(connectionId);
   }
+}
+
+/** Run `op` in the outbox's turn for `connectionId`: after every close (`closeSpan`) and
+ * append in turn (`appendInTurn`) asked before it, before any asked after it. An offer
+ * answered by a move acknowledges its row there, once the span it ends is in the outbox
+ * (`answerAfterSpan` in store.ts). */
+export function afterInTurn(connectionId: string, op: () => Promise<void>): Promise<void> {
+  return inTurn(connectionId, [], op);
 }
 
 /** Run `op` in its turn (`spanOps`, after a crashed tab's span is recovered), with `events`
@@ -472,12 +487,64 @@ export async function outboxEvents(connectionId?: string): Promise<OutboxEntry[]
     : queue.filter((e) => e.connectionId === connectionId);
 }
 
-async function removeEvents(ids: Set<string>): Promise<void> {
-  if (ids.size === 0) return;
-  await withOutboxLock(async () => {
+/** A listen the history views show as waiting: a queued event or a previewed span. */
+export type WaitingListen = { connectionId: string; event: ListeningSpanEvent };
+
+/** The history views may show a recent span left on disk before its owner is
+ * known to have gone away. Only preview offline listening another document kept.
+ * Recovery alone can close it, and its queued event supersedes the preview. */
+export async function waitingListens(): Promise<WaitingListen[]> {
+  const [queue, spans] = await Promise.all([
+    outboxEvents(),
+    Platform.OS === 'web' ? readSpans() : [],
+  ]);
+  const waiting = queue.flatMap(({ connectionId, event }): WaitingListen[] =>
+    event?.kind === 'listen' ? [{ connectionId, event }] : [],
+  );
+  const candidates = spans.filter(
+    (s) => s.owner !== tabId && !looksReachable(s.connectionId) && spanHeard(s),
+  );
+  if (!candidates.length) return waiting;
+  const locks = await queryWebLocks();
+  const key = (cid: string, id: string) => `${cid}\n${id}`;
+  const ids = new Set(waiting.map(({ connectionId, event }) => key(connectionId, event.id)));
+  for (const span of candidates) {
+    if (span.owner && locks?.has(spanOwnerLock(span.owner))) continue;
+    const event = spanToEvent(
+      span,
+      span.id ?? `stored-${span.startedAt}-${span.libraryId}-${span.path}`,
+    );
+    const id = key(span.connectionId, event.id);
+    if (ids.has(id)) continue;
+    waiting.push({ connectionId: span.connectionId, event });
+    ids.add(id);
+  }
+  return waiting;
+}
+
+/** Return the IDs this reply took, so concurrent replies publish a finish once. A
+ * keepalive can also take a finish still waiting for its append turn. */
+async function removeEvents(ids: Set<string>, takeWaitingFinishes = false): Promise<Set<string>> {
+  const removed = new Set<string>();
+  if (ids.size === 0) return removed;
+  return withOutboxLock(async () => {
     const queue = await readOutbox();
-    const next = queue.filter((e) => !ids.has(e.event.id));
+    const next = queue.filter(({ event }) => {
+      if (!ids.has(event.id)) return true;
+      removed.add(event.id);
+      return false;
+    });
+    if (takeWaitingFinishes) {
+      for (const id of ids) {
+        const waiting = queued.get(id);
+        if (waiting && waiting.event.kind !== 'listen' && !waiting.acknowledged) {
+          waiting.acknowledged = true;
+          removed.add(id);
+        }
+      }
+    }
     if (next.length !== queue.length) await writeOutbox(next);
+    return removed;
   });
 }
 
@@ -487,10 +554,42 @@ async function removeEvents(ids: Set<string>): Promise<void> {
  * span's write never cross, and two tabs never write over each other's span. */
 const spanOps = tabLock(OPEN_SPAN_KEY);
 let recovery: Promise<void> | null = null;
-/** Whether this tab (the app: this launch) has a span of its own stored: a close clears it. */
-let openSpanStored = false;
 /** Who this tab is (the app: this launch), for the spans it stores. */
 let tabId = randomUUID();
+const OWNER_KEY = 'audiosilo.openSpanOwner';
+const spanOwnerLock = (id: string) => `audiosilo-open-span:${id}`;
+/** Set while this document has a stored span. A close releases its Web Lock. */
+let releaseSpanOwner: (() => void) | null = null;
+
+function clearSpanOwner() {
+  releaseSpanOwner?.();
+  releaseSpanOwner = null;
+}
+
+function tabSession(): Storage | null {
+  try {
+    return Platform.OS === 'web' ? (globalThis.sessionStorage ?? null) : null;
+  } catch {
+    return null;
+  }
+}
+const ownerSession = tabSession();
+
+/** A new or duplicated tab may inherit sessionStorage. A live document keeps its own
+ * span lock. On plain HTTP only a reload can claim the previous document's span. */
+async function previousOwner(spans: StoredSpan[]): Promise<string | null> {
+  try {
+    const owner = ownerSession?.getItem(OWNER_KEY);
+    if (!owner || !spans.some((s) => s.owner === owner)) return null;
+    const locks = await queryWebLocks();
+    if (locks) return locks.has(spanOwnerLock(owner)) ? null : owner;
+    const [nav] = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[];
+    return nav?.type === 'reload' ? owner : null;
+  } catch {
+    return null;
+  }
+}
+
 /** A span stored by another tab within this long is that tab's, still playing (it stores
  * its span every 5 s while it plays); one older was left by a tab that closed or crashed. */
 export const LIVE_SPAN_MS = 30_000;
@@ -534,20 +633,35 @@ function leftBehind(span: StoredSpan, now: number): boolean {
  * one's book up to where it ended (`mirrorSpanEnd`). Run inside `spanOps`. Returns whether a
  * live span of another tab is still stored (`live`), and the connections whose spans were
  * closed (`swept`). */
-async function closeLeftBehind(): Promise<{ live: boolean; swept: string[] }> {
+async function closeLeftBehind(
+  launch: boolean,
+  generationAt: (connectionId: string) => number,
+): Promise<{ live: boolean; swept: string[] }> {
   const spans = await readSpans();
   const now = Date.now();
-  const left = spans.filter((s) => leftBehind(s, now));
+  const previous = launch ? await previousOwner(spans) : null;
+  const left = spans.filter(
+    (s) => (previous !== null && s.owner === previous) || leftBehind(s, now),
+  );
   for (const s of left) {
     const closed = bare(s);
-    await appendClosed(closed);
+    const since = generationAt(s.connectionId);
+    await appendClosed(closed, undefined, since);
     // The mirror is written less often than the span is kept: its record of the book is
     // brought up to where the span ended (never back, never over a newer record).
-    await mirrorSpanEnd(closed).catch(() => undefined);
+    await mirrorSpanEnd(closed, since, spanSaysSomething(closed)).catch(() => undefined);
   }
   if (left.length > 0) {
     await writeSpans(spans.filter((s) => !left.includes(s)));
     notify(); // an offline span counted while stored is now an event
+  }
+  if (launch) {
+    // Rotate only after recovery, so a second reload during the sweep can still finish it.
+    try {
+      ownerSession?.setItem(OWNER_KEY, tabId);
+    } catch {
+      // Storage unavailable: the usual stale-span sweep still applies.
+    }
   }
   return {
     live: spans.some((s) => s.owner !== tabId && !left.includes(s)),
@@ -559,12 +673,15 @@ async function closeLeftBehind(): Promise<{ live: boolean; swept: string[] }> {
  * the tab that left them is gone, so no send of its own follows (fe#211: the events waited
  * for this tab's next span to close). While another tab's live span is still stored, look
  * again once it would be stale. */
-function sweepLeftBehind(): Promise<void> {
-  return spanOps(closeLeftBehind).then(({ live, swept }) => {
+function sweepLeftBehind(launch = false, willSend?: (cid: string) => boolean): Promise<void> {
+  const generations = captureConnectionGenerations();
+  return spanOps(() => closeLeftBehind(launch, generations)).then(({ live, swept }) => {
     if (live) checkAgainLater();
     // Not waited for: a flush waits on the launch's recovery, which is this sweep. The web
     // only: the app's one sweep is its launch's, which sends every outbox next.
-    if (Platform.OS === 'web' && sessionReady()) for (const cid of swept) void flushOutbox(cid);
+    if (Platform.OS === 'web' && sessionReady()) {
+      for (const cid of swept) if (!willSend?.(cid)) void flushOutbox(cid);
+    }
   });
 }
 
@@ -581,10 +698,11 @@ function checkAgainLater(): void {
  * Close a span a kill left open (a stored open span, at its last stored values) into the
  * outbox. Once per launch, before this launch's first span is written: every span write
  * waits on it. On the web a span another tab is still playing is left to it (looked at
- * again once it would be stale).
+ * again once it would be stale). `willSend`: the connections the launch's first caller sends
+ * next, which the recovery leaves to it; a later caller joins the recovery as it is.
  */
-export function recoverOpenSpan(): Promise<void> {
-  recovery ??= sweepLeftBehind().catch((e: unknown) =>
+export function recoverOpenSpan(willSend?: (cid: string) => boolean): Promise<void> {
+  recovery ??= sweepLeftBehind(true, willSend).catch((e: unknown) =>
     console.warn('[listening] could not recover the open span', e),
   );
   return recovery;
@@ -608,7 +726,7 @@ function asStored(span: OpenSpan): OpenSpan {
  * (this tab's keeps stood still for `LIVE_SPAN_MS`: the computer slept, the tab was frozen)
  * and closed it into an event at the copy's values, under its id. */
 function takenFrom(spans: StoredSpan[], span: OpenSpan): OpenSpan | null {
-  if (!openSpanStored || span.id === undefined || lastStored?.id !== span.id) return null;
+  if (!releaseSpanOwner || span.id === undefined || lastStored?.id !== span.id) return null;
   return spans.some((s) => s.owner === tabId) ? null : lastStored;
 }
 
@@ -639,9 +757,10 @@ export async function storeOpenSpan(span: OpenSpan | null): Promise<OpenSpan | n
     await writeSpans(kept ? [...others, { ...kept, owner: tabId, keptAt: Date.now() }] : others);
     lastStored = kept;
     // The pending count changes only when a span comes or goes, not with each rewrite.
-    const was = openSpanStored;
-    openSpanStored = kept !== null;
-    if (was !== openSpanStored) notify();
+    const wasStored = !!releaseSpanOwner;
+    if (kept) releaseSpanOwner ??= holdWebLock(spanOwnerLock(tabId));
+    else clearSpanOwner();
+    if (wasStored !== !!kept) notify();
     return taken ? kept : null;
   });
 }
@@ -680,13 +799,13 @@ async function closeInto(
   since?: number,
 ): Promise<void> {
   const current = asStored(span);
-  const taken = openSpanStored ? takenFrom(await readSpans(), current) : null;
+  const taken = releaseSpanOwner ? takenFrom(await readSpans(), current) : null;
   const closing = taken ? goingOnFrom(current, taken) : current;
   await appendClosed(closing, closing === span ? event : undefined, since);
   if (wentOn && (wentOn.from === span.id || wentOn.span.id === span.id)) wentOn = null;
-  if (!openSpanStored) return;
+  if (!releaseSpanOwner) return;
   await writeSpans((await readSpans()).filter((s) => s.owner !== tabId));
-  openSpanStored = false;
+  clearSpanOwner();
   lastStored = null;
   notify();
 }
@@ -716,7 +835,7 @@ export function waitingInTurn(connectionId: string): boolean {
  * turn, by event id, in the order they came. The web's `pagehide` sends them too: one queued
  * behind a lock may never run once the page is going (a `localStorage` lease waits on a
  * timer, which an unloading page never fires). */
-const queued = new Map<string, OutboxEntry>();
+const queued = new Map<string, OutboxEntry & { acknowledged?: true }>();
 
 /** This tab's stored open span (tests), else the first one stored. */
 export async function storedOpenSpan(): Promise<OpenSpan | null> {
@@ -857,17 +976,17 @@ const chunkSizes = new Map<string, number>();
 /** Events whose request is out now from this tab, to the end of its answer (`sending`): a
  * withdrawal waits for it. Another tab's are read from the stored outbox (`OutboxEntry.out`). */
 const sendingNow = new Map<string, Promise<unknown>>();
-/** Events taken back here (`withdrawFinish`): a chunk read before still holding one drops
- * it. One another tab took back is gone from the stored outbox (`markOut`). */
-const withdrawn = new Set<string>();
-/** Finish events a request carried while their server looked reachable and that got no
- * answer: the request may have arrived and only its answer been lost, so the server may
- * hold them (`carried`). This launch's only (an Undo is a toast of the launch that
- * marked the book). Never forgotten on an answer: an answered finish has left the outbox, so
- * nothing reads its mark, and one put back after a failed edit still takes the edit. This
- * tab's own; on the web the stored entry says it too (`OutboxEntry.maybeReached`), for the
- * tab whose Undo it is. */
+/** A request with no answer may have delivered its finish. Keep this tab's knowledge
+ * while its event waits, even if storage refused its mark. */
 const maybeReached = new Set<string>();
+
+function pruneReached(queue: OutboxEntry[]): void {
+  if (maybeReached.size === 0) return;
+  const waiting = new Set(queue.map((entry) => entry.event.id));
+  for (const id of maybeReached) {
+    if (!waiting.has(id) && !queued.has(id)) maybeReached.delete(id);
+  }
+}
 
 /** Whether a request to `connectionId`'s server can be expected to leave this device: the
  * server is not marked down, and the browser is not offline (it sends nothing then). */
@@ -920,11 +1039,27 @@ const NONE: ReadonlySet<string> = new Set();
 const marksOf = (entry: OutboxEntry): Record<string, number> =>
   isRecord(entry.out) ? entry.out : {};
 
-/** Whether a request carrying `entry` is out (in any tab) by its stored marks. A mark that
- * stands further ahead than any is written for (the clock set back since) has run out too:
- * read as live, an Undo would wait on it until the clock caught up. */
-const isOut = (entry: OutboxEntry, now: number) =>
-  Object.values(marksOf(entry)).some((until) => until > now && until - now <= OUT_MARK_MS);
+/** The Web Lock a tab holds while a request of its carrying a finish is out
+ * (`holdOutMark`): its `out` marks stand that long whatever their time says (`isOut`). */
+const outLockName = (tab: string) => `audiosilo-out:${tab}`;
+
+/** Hold this tab's `outLockName` until the returned release (shared by its requests out at
+ * once). A hidden tab's timers are throttled, the request's timeout too: a request can be
+ * out past `OUT_MARK_MS`, and an Undo that read its mark as run out took its edit while the
+ * finish could still land after it. The browser frees a closed tab's lock. Nothing is held
+ * without Web Locks (native, plain http): the time stands alone. A new `tabId` (tests) takes
+ * a new one. */
+let holdOutMark = sharedWebLock(outLockName(tabId));
+
+/** Whether a request carrying `entry` is out (in any tab) by its stored marks: one whose time
+ * stands, or whose tab holds its lock (`live`, the Web Locks held now; null where no tab can
+ * tell). A mark that stands further ahead than any is written for (the clock set back since)
+ * has run out too: read as live, an Undo would wait on it until the clock caught up. */
+const isOut = (entry: OutboxEntry, now: number, live: ReadonlySet<string> | null = null) =>
+  Object.entries(marksOf(entry)).some(
+    ([tab, until]) =>
+      (until > now && until - now <= OUT_MARK_MS) || live?.has(outLockName(tab)) === true,
+  );
 
 /** `entry` marked as out from this tab until `until` (beside any other tab's mark). */
 const markedOut = (entry: OutboxEntry, until: number): OutboxEntry => ({
@@ -960,6 +1095,12 @@ function markOut(ids: string[]): Promise<ReadonlySet<string>> {
  */
 function markSettled(ids: string[], lost: string[]): Promise<void> {
   if (ids.length === 0) return Promise.resolve();
+  // The answer normally removed every finish and its mark together. Confirm that from
+  // storage before skipping the lock: a queued storage event can leave our cache behind.
+  if (!outboxCache?.some((e) => ids.includes(e.event.id))) {
+    const stored = storedOutboxNow();
+    if (stored && !stored.entries.some((e) => ids.includes(e.event.id))) return Promise.resolve();
+  }
   return withOutboxLock(async () => {
     const queue = await readOutbox();
     let changed = false;
@@ -986,7 +1127,7 @@ function markSettled(ids: string[], lost: string[]): Promise<void> {
  * runs: in this tab's memory (`sendingNow`) and, for a finish on the web, in the stored
  * outbox (`markOut`), so a withdrawal in this tab or another either took an event back
  * first or finds it out and waits. The memory mark is set with no wait after the last
- * check of `withdrawn`.
+ * check of this tab's queue.
  */
 async function sending<T>(
   chunk: OutboxEntry[],
@@ -995,8 +1136,17 @@ async function sending<T>(
   const marked = sharedAcrossTabs()
     ? chunk.filter((e) => e.event.kind === 'finish').map((e) => e.event.id)
     : [];
+  // Asked before the mark is written, held until it is taken off.
+  const releaseOut = marked.length > 0 ? holdOutMark() : () => {};
   const gone = marked.length > 0 ? await markOut(marked) : NONE;
-  const live = chunk.filter((e) => !withdrawn.has(e.event.id) && !gone.has(e.event.id));
+  // A withdrawal in this tab already published its new queue. Recheck synchronously
+  // before sending, including on native where there is no shared mark.
+  const waiting = chunk.some((e) => e.event.kind === 'finish')
+    ? new Set(outboxCache?.map((e) => e.event.id))
+    : null;
+  const live = chunk.filter(
+    (e) => e.event.kind !== 'finish' || (waiting?.has(e.event.id) && !gone.has(e.event.id)),
+  );
   const leaving = finishesLeaving(live);
   const run = send(live);
   // Settled once its marks are: a withdrawal that waited reads them next.
@@ -1015,6 +1165,7 @@ async function sending<T>(
   } finally {
     await settled;
     release();
+    releaseOut();
   }
 }
 
@@ -1119,9 +1270,11 @@ export async function withdrawFinish(
       const queue = await readOutbox();
       const mine = queue.filter(isMine);
       const now = Date.now();
+      // Asked only when a mark is there to read.
+      const live = mine.some((e) => e.out) ? await queryWebLocks() : null;
       // Out from this tab (its request's own end is waited for), or by the stored mark
       // from another tab, whose answer shows as a change of the stored outbox.
-      const out = mine.filter((e) => sendingNow.has(e.event.id) || isOut(e, now));
+      const out = mine.filter((e) => sendingNow.has(e.event.id) || isOut(e, now, live));
       if (out.length > 0) {
         for (const e of out) waitedFor.add(e.event.id);
         const here = out.find((e) => sendingNow.has(e.event.id));
@@ -1131,17 +1284,21 @@ export async function withdrawFinish(
       }
       if (mine.some(carried) && !looksReachable(connectionId)) return { down: true as const };
       if (mine.length === 0) return null;
-      // Before the write: a send that read the outbox before this leaves them out.
-      for (const e of mine) withdrawn.add(e.event.id);
+      // Capture any memory-only mark before a successful removal prunes it. An edit
+      // that fails must put a possibly delivered finish back with that knowledge.
+      const removed = mine.map((entry): Taken => ({
+        entry: {
+          connectionId,
+          event: entry.event,
+          ...(carried(entry) ? { maybeReached: true } : {}),
+        },
+        after: new Set(queue.slice(0, queue.indexOf(entry)).map((e) => e.event.id)),
+      }));
       if (!(await writeOutbox(queue.filter((e) => !isMine(e))))) {
-        for (const e of mine) withdrawn.delete(e.event.id);
         await writeOutbox(queue);
         throw new Error('the outbox could not store the withdrawal');
       }
-      for (const entry of mine) {
-        const at = queue.indexOf(entry);
-        taken.push({ entry, after: new Set(queue.slice(0, at).map((e) => e.event.id)) });
-      }
+      taken.push(...removed);
       return null;
     });
     if (!wait) break;
@@ -1154,23 +1311,18 @@ export async function withdrawFinish(
   // One a request carried may be on the server, which looked reachable as it was taken
   // (else nothing was: `unreachable`), so the Undo takes its edit. Not asked again here: the
   // server marked down since, the Undo was done on this device alone (fe#258).
-  const held = taken.some((t) => carried(t.entry));
+  const held = taken.some(({ entry }) => entry.maybeReached);
   return {
     unsent: taken.length > 0 && !answered && !held,
     restore: async () => {
       if (taken.length === 0) return;
-      for (const t of taken) withdrawn.delete(t.entry.event.id);
       const after = new Map(taken.map((t) => [t.entry.event.id, t.after]));
       // Back where it was, ahead of what came after it then and since (listens made after
       // the Mark, an unfinish and a restart): put back at the end it finished the book
       // again over them. Without a send's mark; what the server may hold stays marked for
       // every tab.
       await appendEntries(
-        taken.map(({ entry: { event, maybeReached: reached, out } }) => ({
-          connectionId,
-          event,
-          ...(reached || out ? { maybeReached: true as const } : {}),
-        })),
+        taken.map(({ entry }) => entry),
         since,
         (queue, entry) => {
           const ahead = after.get(entry.event.id) ?? new Set<string>();
@@ -1182,11 +1334,43 @@ export async function withdrawFinish(
   };
 }
 
+/** Connections making their last send (`flushOutbox`'s `lastChance`), under their id now
+ * (`resolveConnectionId`), by how many such calls are still out: a flush already running for
+ * another caller goes round again under it, and one call ending never takes the bypass from
+ * another still waiting (a removal asked twice, a flush begun just as the first ended). */
+const lastChance = new Map<string, number>();
+
+/** Flush `connectionId`'s outbox and every other id its waiting events are stored under: one
+ * the identity migration moved it from (`sameConnection`, as the legacy queue's last send
+ * routes its saves), each flushed under the id it names. */
+async function flushEveryId(connectionId: string): Promise<void> {
+  const queue = await outboxEvents().catch((): OutboxEntry[] => []);
+  const ids = new Set([connectionId]);
+  for (const e of queue) if (sameConnection(e.connectionId, connectionId)) ids.add(e.connectionId);
+  await Promise.all([...ids].map((cid) => flushOutbox(cid)));
+}
+
 /**
  * Send a connection's outbox. One flush at a time per connection: a call while one runs
  * makes it go round once more when it ends (a sync that left more goes on by itself).
+ * `lastChance`: the connection's sign-out or removal is making its last send, which tries
+ * the events whatever wait its server asked (a 429), as the legacy queue's does
+ * (`onlyConnection`), those under an id the identity migration moved it from too: the purge
+ * after it drops what is left, under either id (`onConnectionRemoved`).
  */
-export function flushOutbox(connectionId: string): Promise<void> {
+export function flushOutbox(
+  connectionId: string,
+  opts: { lastChance?: boolean } = {},
+): Promise<void> {
+  if (opts.lastChance) {
+    const id = resolveConnectionId(connectionId);
+    lastChance.set(id, (lastChance.get(id) ?? 0) + 1);
+    return flushEveryId(connectionId).finally(() => {
+      const left = (lastChance.get(id) ?? 1) - 1;
+      if (left > 0) lastChance.set(id, left);
+      else lastChance.delete(id);
+    });
+  }
   const running = inFlight.get(connectionId);
   if (running) {
     flushAgain.add(connectionId);
@@ -1252,11 +1436,13 @@ export async function resendMismatched(): Promise<void> {
 export async function flushAllOutboxes(): Promise<void> {
   if (!sessionReady()) return;
   const recovered = recovery !== null;
-  await recoverOpenSpan();
+  const willSend = () => true;
+  await recoverOpenSpan(willSend);
   await resendMismatched().catch(() => undefined);
   // The web: another tab's span may have been left since (that tab closed or crashed). The
   // launch's first call has just looked (the recovery).
-  if (Platform.OS === 'web' && recovered) await sweepLeftBehind().catch(() => undefined);
+  if (Platform.OS === 'web' && recovered)
+    await sweepLeftBehind(false, willSend).catch(() => undefined);
   const ids = new Set((await currentOutbox()).map((e) => e.connectionId));
   await Promise.all([...ids].map((cid) => flushOutbox(cid)));
 }
@@ -1266,10 +1452,14 @@ export async function flushAllOutboxes(): Promise<void> {
  * (sign-out and removing a server confirm when any is left): its events, a waiting finish
  * or unfinish too, since removal drops them all. A span another tab left (closed before its
  * close landed) goes into the outbox first, so it is sent or counted, not dropped unseen.
+ * So does the span playing through it (`cutPlayingSpan`, a span opening where it ended).
  */
 export async function unsentListens(connectionId: string): Promise<number> {
-  await sweepLeftBehind().catch(() => undefined);
-  if (isReachable(connectionId)) await flushOutbox(connectionId);
+  await sweepLeftBehind(false, (id) => sameConnection(id, connectionId)).catch(() => undefined);
+  cutPlayingSpan(connectionId);
+  // Behind its close's turn (`closeSpan`), as a sign-out's stop waits it out.
+  await appendInTurn(connectionId, []).catch(() => undefined);
+  if (isReachable(connectionId)) await flushOutbox(connectionId, { lastChance: true });
   return (await pendingSaves(connectionId)).events;
 }
 
@@ -1288,8 +1478,15 @@ const MAX_ROUNDS = 50;
 
 async function flushOnce(connectionId: string): Promise<void> {
   if (!sessionReady()) return;
-  await recoverOpenSpan();
-  const client = resolveClient(connectionId);
+  // Only this id's: a span recovered under the id the identity migration moved it from is no
+  // event this flush sends (`outboxEvents` reads this id alone), so the recovery sends it.
+  await recoverOpenSpan((id) => id === connectionId);
+  // The server asked to wait (a 429 until its `Retry-After`): the events stay, and go once
+  // the wait is over (`onRateLimitOver`, below). Not a sign-out's last chance.
+  if (rateLimited(connectionId) && !lastChance.has(resolveConnectionId(connectionId))) return;
+  // Read again at each round's send (`liveClient`): a re-pair during the flush changes the
+  // token, and a round sent with the old one is refused (401).
+  const client = liveClient(connectionId);
   // A connection gone: its events are purged with it (`onConnectionRemoved`).
   if (!client) return;
   await giveUpOld(connectionId);
@@ -1331,6 +1528,7 @@ type Next = 'more' | 'stop';
  * event sent alone (a batch refused as a whole, its events then taken one by one).
  */
 function tookSync(connectionId: string): void {
+  noteSuccess(connectionId);
   rolledBack.delete(connectionId);
   if (cachedCapability(connectionId, 'listening_sync') === false) {
     keepServerFlag(connectionId, 'listening_sync');
@@ -1342,21 +1540,25 @@ async function sendChunk(
   client: ApiClient,
   chunk: OutboxEntry[],
 ): Promise<Next> {
+  const since = connectionGeneration(connectionId);
+  let attempted = chunk;
   try {
     const deviceId = await getDeviceId();
     return await sending<Next>(chunk, async (live) => {
+      attempted = live;
       if (live.length === 0) return 'more';
       const sentAt = Date.now();
-      const answer = await client.syncListening(
-        syncBody(
-          connectionId,
-          live.map((e) => e.event),
-          deviceId,
-        ),
+      const body = syncBody(
+        connectionId,
+        live.map((e) => e.event),
+        deviceId,
       );
-      noteSuccess(connectionId);
+      const answer = await client.syncListening(body);
       tookSync(connectionId);
-      await applyAnswer(connectionId, live, answer, { sentAt, answeredAt: Date.now() });
+      await applyAnswer(connectionId, live, body.events, answer, {
+        sentAt,
+        answeredAt: Date.now(),
+      });
       return 'more';
     });
   } catch (e) {
@@ -1366,23 +1568,34 @@ async function sendChunk(
       return 'stop';
     }
     if (e.status === 404 || e.status === 405) {
-      await rollBack(connectionId, client);
+      if (connectionGeneration(connectionId) === since) await rollBack(connectionId, client, since);
       return 'stop';
     }
     if (e.status === 413 || e.code === 'too_many_events') {
-      if (chunk.length > 1) {
-        chunkSizes.set(connectionId, Math.max(1, Math.floor(chunk.length / 2)));
+      if (attempted.length > 1) {
+        chunkSizes.set(connectionId, Math.max(1, Math.floor(attempted.length / 2)));
         return 'more';
       }
       // One event alone is still too big: the server can never take it.
-      await moveToFailed(connectionId, [{ event: chunk[0].event, reason: 'too_large' }]);
+      await moveToFailed(connectionId, [{ event: attempted[0].event, reason: 'too_large' }]);
       return 'more';
     }
-    if (e.status === 400) return sendOneByOne(connectionId, client, chunk);
-    // 401 (the client has flagged the sign-in), 403, 5xx: keep them for a later try.
+    if (e.status === 400) return sendOneByOne(connectionId, client, attempted);
+    // A 429 (the rate limit) is the connection's: its flushes, and the legacy queue's
+    // replays and live saves, wait out its `Retry-After` (`rateLimited`). 401 (the client
+    // has flagged the sign-in), 403, 5xx: keep them for a later try.
+    noteRateLimit(connectionId, e);
     return 'stop';
   }
 }
+
+// A wait the server asked for (a 429) is over, or a proxy's refusals of the connection ended
+// (`onProxyRefusalsOver`): the events they held go now, not at the next replay. Told the
+// connection's id now (`resolveConnectionId`), which held the events of an id the identity
+// migration moved it from too: those go as well, under the id they name.
+const sendHeld = (connectionId: string) => void flushEveryId(connectionId).catch(() => undefined);
+onRateLimitOver(sendHeld);
+onProxyRefusalsOver(sendHeld);
 
 /** A 400 on a batch: each event alone, once; one still refused alone can never be sent,
  * but a `stay` (a server rolled back under a stale cached `listening_stay`, whose decoder
@@ -1427,24 +1640,27 @@ async function sendAlone(
     const deviceId = await getDeviceId();
     await sending([entry], async (live) => {
       if (live.length === 0) return;
-      const answer = await client.syncListening(syncBody(connectionId, [entry.event], deviceId));
+      const body = syncBody(connectionId, [entry.event], deviceId);
+      const answer = await client.syncListening(body);
       tookSync(connectionId);
-      await applyAnswer(connectionId, [entry], answer);
+      await applyAnswer(connectionId, [entry], body.events, answer);
     });
     return 'sent';
   } catch (e) {
     if (e instanceof ApiError && e.status === 400) return 'refused';
     if (!(e instanceof ApiError)) noteFailure(connectionId, e);
+    noteRateLimit(connectionId, e);
     return 'stop';
   }
 }
 
-/** Told of every sync answer's progress rows (the place reconcile's offer check), and of
- * the books (`contentKey`s) whose Stay from this device the answer held (`staysHeld`). */
+/** A book whose stored place the server kept over a listen or an explicit Stay from here. */
+export type HeldListen = 'listen' | 'stay';
+/** Told of every sync answer's rows and which books' listens they held. */
 type AnswerListener = (
   connectionId: string,
   rows: Progress[],
-  staysHeld: ReadonlySet<string>,
+  held: ReadonlyMap<string, HeldListen>,
 ) => void;
 const answerListeners = new Set<AnswerListener>();
 
@@ -1473,19 +1689,27 @@ export function keptMine(
 }
 
 /**
- * This device's Stays the answer held (pure): a `stay` the server kept the stored row over
- * (`diverged`, `kept: stored`), another device's Stay holding it (CROSS-REPO section 25 "Stay
- * wins", S2). Their books' kept place is offered again at once (`offerLoadedPlace`).
+ * Books whose stored place the server kept over a listen in this request. A resume or
+ * continue behind an unseen row can come back `resume_behind` instead of diverged. A
+ * held Stay takes precedence over another held span of the same book in the batch.
  */
-export function staysHeld(
+export function heldListens(
+  connectionId: string,
   sent: ListeningEvent[],
   results: Map<string, ListeningSyncResult>,
-): ListeningEvent[] {
-  return sent.filter((e) => {
-    if (e.kind !== 'listen' || e.start !== 'stay') return false;
+): Map<string, HeldListen> {
+  const held = new Map<string, HeldListen>();
+  for (const e of sent) {
     const r = results.get(e.id);
-    return r?.status === 'diverged' && r.kept === 'stored';
-  });
+    if (e.kind !== 'listen' || !r) continue;
+    const heldHere =
+      (r.status === 'diverged' && r.kept === 'stored') ||
+      (r.status === 'not_applied' && r.reason === 'resume_behind');
+    if (!heldHere) continue;
+    const key = contentKey(connectionId, e.library_id, e.path);
+    if (held.get(key) !== 'stay') held.set(key, e.start === 'stay' ? 'stay' : 'listen');
+  }
+  return held;
 }
 
 /**
@@ -1506,6 +1730,7 @@ export function clockSkewOf(
 async function applyAnswer(
   connectionId: string,
   sent: OutboxEntry[],
+  events: ListeningEvent[],
   answer: ListeningSyncResponse,
   timing?: { sentAt: number; answeredAt: number },
 ) {
@@ -1518,7 +1743,7 @@ async function applyAnswer(
     if (r.status === 'rejected') rejected.push({ event, reason: r.reason ?? 'invalid' });
     else done.add(event.id);
   }
-  await removeEvents(done);
+  const removed = await removeEvents(done, true);
   await moveToFailed(connectionId, rejected);
   const skew = timing && clockSkewOf(answer.server_time, timing.sentAt, timing.answeredAt);
   if (skew !== undefined) noteClockSkew(connectionId, skew);
@@ -1530,10 +1755,13 @@ async function applyAnswer(
 
   const rows = answer.progress ?? [];
   const deviceId = await getDeviceId();
-  const events = sent.map((e) => e.event);
   for (const row of rows) {
     if (keptMine(row, deviceId, events, results)) {
-      await ackVersion(connectionId, row.library_id, row.path, row.version, row);
+      // A mirror that could not be read is left as it is (`updateMirror` rejects); the rest
+      // of the answer still lands.
+      await ackVersion(connectionId, row.library_id, row.path, row.version, row).catch(
+        () => undefined,
+      );
     }
     // The book's cached progress is the place Resume plays (`bookPlace`, fe#211), as its
     // own read answers (`fetchBookProgress`): a row the server kept over this device's
@@ -1541,62 +1769,66 @@ async function applyAnswer(
     const place = await bookPlace(row, connectionId, row.library_id, row.path).catch(() => null);
     queryClient.setQueryData(qk.progress(connectionId, row.library_id, row.path), place ?? row);
   }
+  const finished = new Map<string, { libraryId: number; path: string }>();
+  for (const event of events) {
+    if ((event.kind === 'finish' || event.kind === 'unfinish') && removed.has(event.id)) {
+      finished.set(contentKey(connectionId, event.library_id, event.path), {
+        libraryId: event.library_id,
+        path: event.path,
+      });
+    }
+  }
+  if (finished.size) finishDelivered(connectionId, [...finished.values()]);
   if (events.some((e) => e.kind === 'listen')) {
     void queryClient.invalidateQueries({ queryKey: qk.historyAll(connectionId) });
   }
   // As sent: a `stay` that went as a `jump` (the flag gone) was held by the usual rule.
-  const held = new Set(
-    staysHeld(eventsForServer(connectionId, events), results).map((e) =>
-      contentKey(connectionId, e.library_id, e.path),
-    ),
-  );
+  const held = heldListens(connectionId, events, results);
   for (const listener of answerListeners) listener(connectionId, rows, held);
 }
 
 // --- The rollback ----------------------------------------------------------------------
 
 /**
- * The outbox as legacy saves, one per book (pure): the newest listen's end as the place,
- * finished when the newest finish-state change is a `finish` that is not older than it.
+ * One book's events as a legacy save. A cut continues at the preceding span's end.
+ * It carries a deliberate move through that play, even if the spans were appended out of order.
  */
-export function legacySavesOf(
-  connectionId: string,
-  entries: OutboxEntry[],
-  deviceId: string,
-): ProgressSave[] {
-  type Book = { listen?: ListeningSpanEvent; state?: ListeningFinishEvent };
-  const books = new Map<string, Book>();
-  for (const { event } of entries) {
-    const key = `${event.library_id}\u0000${event.path}`;
-    const book = books.get(key) ?? {};
+export function legacySaveOf(entries: OutboxEntry[], deviceId: string): ProgressSave | null {
+  let listen: ListeningSpanEvent | undefined;
+  let chosen = false;
+  let state: ListeningFinishEvent | undefined;
+  const ordered = [...entries].sort((a, b) => eventTime(a.event) - eventTime(b.event));
+  for (const { event } of ordered) {
     if (event.kind === 'listen') {
-      if (!book.listen || event.ended_at >= book.listen.ended_at) book.listen = event;
-    } else if (!book.state || event.at >= book.state.at) {
-      book.state = event;
+      chosen =
+        event.start === 'continue'
+          ? chosen && listen?.to_pos === event.from_pos && listen.to_file === event.from_file
+          : MOVE_STARTS.has(event.start);
+      listen = event;
+    } else {
+      state = event;
     }
-    books.set(key, book);
   }
-  const saves: ProgressSave[] = [];
-  for (const { listen, state } of books.values()) {
-    const ref = listen ?? state;
-    if (!ref) continue;
-    const finished = state?.kind === 'finish' && (!listen || state.at >= listen.ended_at);
-    const duration = listen?.duration ?? 0;
-    const listenedAt = listen?.ended_at ?? '';
-    const at = state && state.at > listenedAt ? state.at : listenedAt;
-    saves.push({
-      connectionId,
-      libraryId: ref.library_id,
-      path: ref.path,
-      position: finished && duration > 0 ? duration : (listen?.to_pos ?? 0),
-      duration,
-      finished,
-      playback_speed: listen?.playback_speed ?? 1,
-      device_id: deviceId,
-      updated_at: at,
-    });
-  }
-  return saves.filter((s) => s.position > 0 || s.finished || !!s.updated_at);
+  const ref = listen ?? state;
+  if (!ref) return null;
+  const finished = state?.kind === 'finish' && (!listen || state.at >= listen.ended_at);
+  const duration = listen?.duration ?? 0;
+  const listenedAt = listen?.ended_at ?? '';
+  const at = state && state.at > listenedAt ? state.at : listenedAt;
+  const position = finished && duration > 0 ? duration : (listen?.to_pos ?? 0);
+  if (!at && !finished && !(position > 0)) return null;
+  return {
+    connectionId: entries[0].connectionId,
+    libraryId: ref.library_id,
+    path: ref.path,
+    position,
+    duration,
+    finished,
+    playback_speed: listen?.playback_speed ?? 1,
+    device_id: deviceId,
+    updated_at: at,
+    ...(!finished && !chosen ? { guard: true } : {}),
+  };
 }
 
 /**
@@ -1617,12 +1849,14 @@ async function withFinishedPlace(save: ProgressSave): Promise<ProgressSave> {
   };
 }
 
-/** Drop a connection's events from the outbox; returns them. */
+/** Drop a connection's events from the outbox, those under an id the identity migration
+ * moved it from too (`sameConnection`, as its last send takes them); returns them. */
 function takeConnection(connectionId: string): Promise<OutboxEntry[]> {
+  const ofIt = (e: OutboxEntry) => sameConnection(e.connectionId, connectionId);
   return withOutboxLock(async () => {
     const queue = await readOutbox();
-    const mine = queue.filter((e) => e.connectionId === connectionId);
-    if (mine.length > 0) await writeOutbox(queue.filter((e) => e.connectionId !== connectionId));
+    const mine = queue.filter(ofIt);
+    if (mine.length > 0) await writeOutbox(queue.filter((e) => !ofIt(e)));
     return mine;
   });
 }
@@ -1632,26 +1866,41 @@ function takeConnection(connectionId: string): Promise<OutboxEntry[]> {
  * answering without `listening_sync` (anything else answering at the address, a home
  * address another host holds on this network, keeps the outbox for a later send). The
  * events go as legacy saves, then leave the outbox (a kill between sends them again).
- * Each carries the replay guard (fe#198): no server ever resolved those spans against its
- * row, and a last-write-wins PUT of them could move another device's further place back.
+ * The replay guard checks an ordinary listen against another device's further place.
+ * A held save transfers to the legacy queue before the original events leave the outbox.
  */
-async function rollBack(connectionId: string, client: ApiClient): Promise<void> {
+async function rollBack(connectionId: string, client: ApiClient, since: number): Promise<void> {
   const info = await client.serverInfo().catch(() => null);
-  if (!info || info.capabilities?.listening_sync) return;
+  if (!info || info.capabilities?.listening_sync || connectionGeneration(connectionId) !== since)
+    return;
   // Its answer is the connection's `/server` from now on, kept for the next launch too;
-  // another server's (a reset one) is no answer about this connection's route.
-  if (!keepServerAnswer(connectionId, info)) return;
+  // another server's (a reset one), or one from an address the connection has left, is no
+  // answer about this connection's route.
+  if (!keepServerAnswer(connectionId, info, client.baseUrl)) return;
   rolledBack.add(connectionId);
   const mine = await outboxEvents(connectionId);
   const deviceId = await getDeviceId();
-  // Out as a send (`sending`): an Undo's withdrawal waits for these PUTs, or took its
-  // finish back first (fe#208).
-  await sending(mine, async (live) => {
-    for (const save of legacySavesOf(connectionId, live, deviceId)) {
-      await saveProgress(client, { ...(await withFinishedPlace(save)), guard: true });
-    }
-    await removeEvents(new Set(live.map((e) => e.event.id)));
-  });
+  const books = new Map<string, OutboxEntry[]>();
+  for (const entry of mine) {
+    const key = contentKey(connectionId, entry.event.library_id, entry.event.path);
+    const group = books.get(key);
+    if (group) group.push(entry);
+    else books.set(key, [entry]);
+  }
+  // Mark only the book about to be PUT. A later book's finish can still be withdrawn
+  // while earlier PUTs are out, and sending rechecks it before computing that book's save.
+  for (const entries of books.values()) {
+    await sending(entries, async (live) => {
+      const save = legacySaveOf(live, deviceId);
+      if (save) {
+        const place = await withFinishedPlace(save);
+        if (connectionGeneration(connectionId) !== since) return;
+        await saveProgress(client, place, { requireQueued: true });
+      }
+      if (connectionGeneration(connectionId) !== since) return;
+      await removeEvents(new Set(live.map((e) => e.event.id)));
+    });
+  }
 }
 
 // --- The web page going ------------------------------------------------------------------
@@ -1672,7 +1921,7 @@ export function sendOnPageHide(extra: OutboxEntry[], deviceId: string): void {
   const stored = waiting.some((e) => e.event.kind === 'finish') ? storedOutboxNow() : null;
   const storedIds = stored && new Set(stored.entries.map((e) => e.event.id));
   for (const entry of waiting) {
-    if (seen.has(entry.event.id)) continue;
+    if (seen.has(entry.event.id) || queued.get(entry.event.id)?.acknowledged) continue;
     // A finish another tab took back a moment ago (its Undo), before this tab's copy heard.
     // Not one still waiting its turn here (`queued`): it was never stored to be taken back.
     if (
@@ -1697,16 +1946,14 @@ export function sendOnPageHide(extra: OutboxEntry[], deviceId: string): void {
     const leaving = finishesLeaving(fit);
     for (const id of leaving) maybeReached.add(id);
     if (stored && leaving.length > 0) markOutNow(stored.storage, leaving);
+    const body = syncBody(
+      cid,
+      fit.map((e) => e.event),
+      deviceId,
+    );
     const settled = client
-      .syncListening(
-        syncBody(
-          cid,
-          fit.map((e) => e.event),
-          deviceId,
-        ),
-        { keepalive: true },
-      )
-      .then((answer) => applyAnswer(cid, fit, answer))
+      .syncListening(body, { keepalive: true })
+      .then((answer) => applyAnswer(cid, fit, body.events, answer))
       .catch(() => undefined);
     // Out from this tab until it ends, as a flush's request is (`sending`): a page that
     // was only hidden comes back (the back-forward cache) with the request still out, and
@@ -1790,8 +2037,6 @@ export function onOutboxChange(listener: () => void): () => void {
 // Removing a connection orphans its listening (signing in again starts from the server's
 // record), like its queued saves: drop its events, its open span and its sync state.
 onConnectionRemoved(async (id) => {
-  // First, before any await: what was made for this sign-in is not appended from here.
-  removals.set(id, connectionGeneration(id) + 1);
   chunkSizes.delete(id);
   rolledBack.delete(id);
   await Promise.all([
@@ -1801,7 +2046,7 @@ onConnectionRemoved(async (id) => {
       const kept = spans.filter((s) => s.connectionId !== id);
       if (kept.length === spans.length) return;
       await writeSpans(kept);
-      if (!kept.some((s) => s.owner === tabId)) openSpanStored = false;
+      if (!kept.some((s) => s.owner === tabId)) clearSpanOwner();
     }),
     updateState(id, () => null),
   ]);
@@ -1813,21 +2058,21 @@ export function resetOutboxForTests(): void {
   outboxRead = false;
   outboxUnsaved = false;
   recovery = null;
-  openSpanStored = false;
+  clearSpanOwner();
   lastStored = null;
   wentOn = null;
   queued.clear();
   appendsInTurn.clear();
-  removals.clear();
   tabId = randomUUID();
+  holdOutMark = sharedWebLock(outLockName(tabId));
   if (staleCheck) clearTimeout(staleCheck);
   staleCheck = null;
   rolledBack.clear();
   chunkSizes.clear();
   sendingNow.clear();
-  withdrawn.clear();
   maybeReached.clear();
   inFlight.clear();
   flushAgain.clear();
+  lastChance.clear();
   answerListeners.clear();
 }

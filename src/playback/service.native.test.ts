@@ -117,6 +117,19 @@ describe('the native engine, Phase 6 events', () => {
     expect(handler).toHaveBeenCalledTimes(1);
   });
 
+  it('tells the store when Android stops wanting to play, before the state', async () => {
+    const svc = await setUp();
+    const handler = jest.fn();
+    svc.onPauseAsked!(handler);
+    send('onState', { state: 'loading', playWhenReady: true });
+    expect(handler).not.toHaveBeenCalled();
+    // A pause of a buffering engine still reads `loading`.
+    send('onState', { state: 'loading', playWhenReady: false });
+    expect(handler).toHaveBeenCalledTimes(1);
+    send('onState', { state: 'paused', playWhenReady: false });
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+
   it('tells no ask without a playWhenReady to compare (iOS, an older binary, the first state)', async () => {
     const svc = await setUp();
     const handler = jest.fn();
@@ -129,11 +142,14 @@ describe('the native engine, Phase 6 events', () => {
 });
 
 describe("the native engine's load", () => {
-  it('names the book to a Phase 6 binary', async () => {
+  it('names the book to a Phase 6 binary, tagged with the load', async () => {
     const svc = await setUp(true);
     await svc.load(tracks, 1, 10, [], book);
     expect((mockModule.load as jest.Mock).mock.calls[0]).toHaveLength(5);
-    expect((mockModule.load as jest.Mock).mock.calls[0][4]).toEqual(book);
+    expect((mockModule.load as jest.Mock).mock.calls[0][4]).toEqual({
+      ...book,
+      load: expect.any(Number),
+    });
   });
 
   it('keeps to four arguments on an older binary (more would throw there)', async () => {
@@ -153,6 +169,291 @@ describe("the native engine's load", () => {
     };
     await svc.configure(config);
     expect(mockModule.setConfig).toHaveBeenCalledWith(config);
+  });
+});
+
+// The engine's reports name their book (`BookReport`), so the store can drop another book's.
+describe('the book a report names', () => {
+  const other = { connectionId: 'c1', libraryId: 2, path: 'B' };
+
+  it('is the one each report names, before its listeners hear it', async () => {
+    const svc = await setUp();
+    const named: unknown[] = [];
+    svc.subscribe(() => named.push(svc.reportedBook!()));
+    const playAsked = jest.fn(() => named.push(svc.reportedBook!()));
+    svc.onPlayAsked!(playAsked);
+    const moved = jest.fn(() => named.push(svc.reportedBook!()));
+    svc.onRemoteMove!(moved);
+    const rate = jest.fn(() => named.push(svc.reportedBook!()));
+    svc.onRateChange!(rate);
+    send('onState', { state: 'paused', playWhenReady: false, book });
+    send('onState', { state: 'loading', playWhenReady: true, book: other });
+    send('onProgress', { position: 3, duration: 100, book });
+    send('onTrackChange', { index: 1, book: other });
+    send('onRemoteMove', { trackIndex: 1, position: 4, book });
+    send('onRateChange', { rate: 1.5, book: other });
+    // paused(book); playAsked + loading(other); tick(book); file(other); move + place(book);
+    // speed(other) + its snapshot.
+    expect(named).toEqual([book, other, other, book, other, book, book, other, other]);
+  });
+
+  it('is none for a report that names none (an older binary) or a malformed one', async () => {
+    const svc = await setUp();
+    send('onState', { state: 'paused', book });
+    send('onProgress', { position: 3, duration: 100 });
+    expect(svc.reportedBook!()).toBeNull();
+    send('onState', { state: 'paused', book: { connectionId: 'c1', path: 'A' } });
+    expect(svc.reportedBook!()).toBeNull();
+  });
+
+  it("is the loaded book's once a load lands, and none after a reset", async () => {
+    const svc = await setUp();
+    mockModule.reset = jest.fn(async () => {});
+    send('onState', { state: 'playing', book: other });
+    const named: unknown[] = [];
+    svc.subscribe(() => named.push(svc.reportedBook!()));
+    await svc.load(tracks, 0, 0, [], book);
+    expect(named).toEqual([book]);
+    await svc.reset();
+    expect(svc.reportedBook!()).toBeNull();
+    // An older binary is never told the book: its load names none.
+    const old = await setUp(false);
+    await old.load(tracks, 0, 0, [], book);
+    expect(old.reportedBook!()).toBeNull();
+  });
+
+  // FE-ANDROID-4 (b): a report of the book a load replaced, sent before the load and heard
+  // after it landed, named that book again, so the store read it as the car's book and the
+  // app's Pause left the engine playing.
+  it('drops a late report of the book a load replaced, until a report names another', async () => {
+    const svc = await setUp();
+    send('onState', { state: 'playing', book: other });
+    const heard: [string | undefined, string, number][] = [];
+    svc.subscribe((s) => heard.push([svc.reportedBook!()?.path, s.state, s.position]));
+    const moved = jest.fn();
+    svc.onRemoteMove!(moved);
+    const rate = jest.fn();
+    svc.onRateChange!(rate);
+    await svc.load(tracks, 0, 0, [], book);
+    send('onProgress', { position: 40, duration: 100, book: other });
+    send('onState', { state: 'paused', playWhenReady: false, book: other });
+    send('onTrackChange', { index: 1, book: other });
+    send('onRemoteMove', { trackIndex: 1, position: 4, book: other });
+    send('onRateChange', { rate: 2, book: other });
+    expect(svc.reportedBook!()).toEqual(book);
+    expect(moved).not.toHaveBeenCalled();
+    expect(rate).not.toHaveBeenCalled();
+    // A report with no book (malformed) passes as before and keeps the watch.
+    send('onProgress', { position: 1, duration: 100 });
+    send('onProgress', { position: 41, duration: 100, book: other });
+    // The loaded book's own report ends it: the book named after it is a new play (the car).
+    send('onState', { state: 'playing', book });
+    send('onState', { state: 'playing', book: other });
+    expect(heard).toEqual([
+      ['A', 'ready', 0],
+      [undefined, 'ready', 1],
+      ['A', 'playing', 1],
+      ['B', 'playing', 1],
+    ]);
+  });
+
+  it('keeps dropping late reports of the replaced book across a reload of the loaded one', async () => {
+    const svc = await setUp();
+    send('onState', { state: 'playing', book: other });
+    await svc.load(tracks, 0, 0, [], book);
+    // The same book again before any report named it (a swap onto its download).
+    await svc.load(tracks, 0, 5, [], book);
+    send('onProgress', { position: 40, duration: 100, book: other });
+    expect(svc.reportedBook!()).toEqual(book);
+    expect(svc.getSnapshot().position).toBe(5);
+  });
+
+  it("takes the replaced book's reports once the app loads that book again", async () => {
+    const svc = await setUp();
+    send('onState', { state: 'playing', book: other });
+    await svc.load(tracks, 0, 0, [], book);
+    // A report naming no book (an idle after a reset of the queue) names nothing new.
+    send('onProgress', { position: 1, duration: 100 });
+    await svc.load(tracks, 0, 0, [], other);
+    send('onProgress', { position: 40, duration: 100, book: other });
+    expect(svc.reportedBook!()).toEqual(other);
+    expect(svc.getSnapshot().position).toBe(40);
+  });
+
+  // FE-ANDROID-5: one slot of the book a load replaced. On A, then B, then A again, the last
+  // load of A ended the watch for A, and B's late reports (sent before it, heard after) passed
+  // as another book's, read by the store as the car's. Every load is tagged (`load`), and a
+  // report of a load a later one superseded is dropped.
+  it('drops a late report of a superseded load, by its load tag, on A then B then A', async () => {
+    const svc = await setUp();
+    const loads = () =>
+      (mockModule.load as jest.Mock).mock.calls.map((c) => (c[4] as { load: number }).load);
+    await svc.load(tracks, 0, 0, [], book);
+    await svc.load(tracks, 0, 0, [], other);
+    await svc.load(tracks, 0, 7, [], book);
+    const [a1, b, a2] = loads();
+    expect(a1).toBeLessThan(b);
+    expect(b).toBeLessThan(a2);
+    const heard: [string | undefined, string, number][] = [];
+    svc.subscribe((s) => heard.push([svc.reportedBook!()?.path, s.state, s.position]));
+    const moved = jest.fn();
+    svc.onRemoteMove!(moved);
+    send('onTrackChange', { index: 0, book: other, load: b });
+    send('onState', { state: 'playing', book: other, load: b });
+    send('onProgress', { position: 40, duration: 100, book: other, load: b });
+    send('onRemoteMove', { trackIndex: 0, position: 41, book: other, load: b });
+    // The first load of A is superseded too.
+    send('onProgress', { position: 90, duration: 100, book, load: a1 });
+    expect(svc.reportedBook!()).toEqual(book);
+    expect(moved).not.toHaveBeenCalled();
+    expect(heard).toEqual([]);
+    // The last load's own reports are taken.
+    send('onState', { state: 'playing', book, load: a2 });
+    send('onProgress', { position: 8, duration: 100, book, load: a2 });
+    expect(heard).toEqual([
+      ['A', 'playing', 7],
+      ['A', 'playing', 8],
+    ]);
+    // A report with no tag (a queue the car's service loaded itself) names its book as before.
+    send('onState', { state: 'playing', book: other });
+    expect(svc.reportedBook!()).toEqual(other);
+  });
+
+  it('takes an untagged report as before, and one with a tag past its own loads', async () => {
+    const svc = await setUp();
+    await svc.load(tracks, 0, 0, [], book);
+    const a = ((mockModule.load as jest.Mock).mock.calls[0][4] as { load: number }).load;
+    // An untagged report of the loaded book (an older binary) is taken.
+    send('onProgress', { position: 3, duration: 100, book });
+    expect(svc.getSnapshot().position).toBe(3);
+    // A tag past every load of this run (an earlier run's, the clock set back since) can't be
+    // told from this run's: taken as untagged.
+    send('onProgress', { position: 4, duration: 100, book, load: a + 1_000 });
+    expect(svc.getSnapshot().position).toBe(4);
+  });
+
+  // The queue an earlier run of the JS left in the engine (Android: the service played on, and
+  // this run adopted it) carries that run's tag, below every one of this run's. Its reports are
+  // the engine's until this run loads or resets; a late one heard after that named the same
+  // book the load did (an adopted book loaded again in another file order, or at a chapter),
+  // so nothing dropped it and its place was read as the new queue's.
+  it("takes an earlier run's queue until this run loads, and drops its late reports after", async () => {
+    const svc = await setUp();
+    send('onState', { state: 'playing', book, load: 1 });
+    send('onProgress', { position: 30, duration: 100, book, load: 1 });
+    expect(svc.reportedBook!()).toEqual(book);
+    expect(svc.getSnapshot()).toMatchObject({ state: 'playing', position: 30 });
+    // A load that fails leaves that queue in the engine: still taken.
+    (mockModule.load as jest.Mock).mockRejectedValueOnce(new Error('no'));
+    await expect(svc.load(tracks, 0, 0, [], book)).rejects.toThrow('no');
+    send('onProgress', { position: 31, duration: 100, book, load: 1 });
+    expect(svc.getSnapshot().position).toBe(31);
+    // The same book loaded again: the old queue's late tick is dropped.
+    await svc.load(tracks, 1, 5, [], book);
+    send('onProgress', { position: 32, duration: 100, trackIndex: 0, book, load: 1 });
+    expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 5 });
+  });
+
+  it('takes a superseded load’s reports again once the load after it failed', async () => {
+    const svc = await setUp();
+    await svc.load(tracks, 0, 0, [], book);
+    const a = ((mockModule.load as jest.Mock).mock.calls[0][4] as { load: number }).load;
+    (mockModule.load as jest.Mock).mockRejectedValueOnce(new Error('no'));
+    await expect(svc.load(tracks, 0, 0, [], other)).rejects.toThrow('no');
+    send('onProgress', { position: 40, duration: 100, book, load: a });
+    expect(svc.getSnapshot().position).toBe(40);
+  });
+
+  // Two loads out at once that both fail, the first one first: the floor goes back past both,
+  // never to the first one's tag (every report of the load the engine still holds would be
+  // dropped as superseded).
+  it('takes the standing load’s reports again once two overlapping loads after it failed', async () => {
+    const svc = await setUp();
+    await svc.load(tracks, 0, 0, [], book);
+    const a = ((mockModule.load as jest.Mock).mock.calls[0][4] as { load: number }).load;
+    const rejects: ((err: Error) => void)[] = [];
+    const pending = () =>
+      new Promise<void>((_, reject) => {
+        rejects.push(reject);
+      });
+    (mockModule.load as jest.Mock).mockImplementationOnce(pending).mockImplementationOnce(pending);
+    const b = svc.load(tracks, 0, 0, [], other);
+    const c = svc.load(tracks, 0, 0, [], book);
+    rejects[0](new Error('no'));
+    await expect(b).rejects.toThrow('no');
+    rejects[1](new Error('no'));
+    await expect(c).rejects.toThrow('no');
+    send('onProgress', { position: 40, duration: 100, book, load: a });
+    expect(svc.getSnapshot().position).toBe(40);
+  });
+
+  // A reset supersedes the load before it as a later load does: a report of that queue sent
+  // before the reset and heard after it was taken as the place and state of an engine that
+  // holds nothing.
+  it('drops a late report of the load a reset unloaded', async () => {
+    const svc = await setUp();
+    mockModule.reset = jest.fn(async () => {});
+    await svc.load(tracks, 0, 0, [], book);
+    const a = ((mockModule.load as jest.Mock).mock.calls[0][4] as { load: number }).load;
+    await svc.reset();
+    send('onState', { state: 'playing', book, load: a });
+    send('onProgress', { position: 40, duration: 100, book, load: a });
+    expect(svc.reportedBook!()).toBeNull();
+    expect(svc.getSnapshot()).toMatchObject({ state: 'idle', position: 0 });
+    // The engine's own word after the reset names no book and carries no tag: taken.
+    send('onState', { state: 'idle' });
+    expect(svc.getSnapshot().state).toBe('idle');
+    // And the next load's reports are its own.
+    await svc.load(tracks, 0, 5, [], book);
+    const b = ((mockModule.load as jest.Mock).mock.calls[1][4] as { load: number }).load;
+    send('onProgress', { position: 90, duration: 100, book, load: a });
+    expect(svc.getSnapshot().position).toBe(5);
+    send('onProgress', { position: 6, duration: 100, book, load: b });
+    expect(svc.getSnapshot().position).toBe(6);
+  });
+
+  it('takes the loaded queue’s reports again once a reset failed', async () => {
+    const svc = await setUp();
+    mockModule.reset = jest.fn(async () => {
+      throw new Error('no');
+    });
+    await svc.load(tracks, 0, 0, [], book);
+    const a = ((mockModule.load as jest.Mock).mock.calls[0][4] as { load: number }).load;
+    await expect(svc.reset()).rejects.toThrow('no');
+    send('onProgress', { position: 40, duration: 100, book, load: a });
+    expect(svc.getSnapshot().position).toBe(40);
+  });
+
+  it("keeps a report of the engine's book when the load failed", async () => {
+    const svc = await setUp();
+    send('onState', { state: 'playing', book: other });
+    (mockModule.load as jest.Mock).mockRejectedValueOnce(new Error('no'));
+    await expect(svc.load(tracks, 0, 0, [], book)).rejects.toThrow('no');
+    send('onProgress', { position: 40, duration: 100, book: other });
+    expect(svc.reportedBook!()).toEqual(other);
+    expect(svc.getSnapshot().position).toBe(40);
+  });
+
+  it("drops a tick held for its move when another book's report comes", async () => {
+    jest.useFakeTimers();
+    try {
+      const svc = await setUp();
+      const heard: [string | undefined, number][] = [];
+      svc.subscribe((s) => heard.push([svc.reportedBook!()?.path, s.position]));
+      send('onState', { state: 'playing', book });
+      send('onProgress', { position: 10, duration: 100, book });
+      jest.advanceTimersByTime(1_000);
+      send('onProgress', { position: 70, duration: 100, book }); // held for its move
+      send('onProgress', { position: 5, duration: 100, book: other });
+      jest.advanceTimersByTime(1_000);
+      expect(heard).toEqual([
+        ['A', 0],
+        ['A', 10],
+        ['B', 5],
+      ]);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
 
@@ -326,6 +627,25 @@ describe('a progress tick that jumped while playing', () => {
     expect(heard()).toEqual([11, 80, 80.2]);
   });
 
+  // fe#351: held, the engine's clamped place (a VBR file it measures short) was replaced by the
+  // asked one as the call resolved, and the store heard of the clamp only as the engine ran on
+  // into the next file.
+  it('takes a tick at once while its own seek is out, the clamped place too', async () => {
+    const { svc, heard } = await playing();
+    (mockModule as Record<string, unknown>).seekTo = jest.fn(async () => {
+      send('onProgress', { position: 90, duration: 90 }); // clamped at its measure
+    });
+    await svc.seekTo(95);
+    expect(heard()).toEqual([11, 90, 95]);
+    // Measured from the call's place after it: a later jump is held again.
+    jest.advanceTimersByTime(1_000);
+    send('onProgress', { position: 30, duration: 100 });
+    expect(heard()).toEqual([11, 90, 95, 30]);
+    jest.advanceTimersByTime(1_000);
+    send('onProgress', { position: 80, duration: 100 });
+    expect(heard()).toEqual([11, 90, 95, 30]);
+  });
+
   it('takes a held tick before the file changes (iOS: the change comes first)', async () => {
     const { svc, heard } = await playing();
     send('onProgress', { position: 70, duration: 100 });
@@ -347,10 +667,44 @@ describe('a progress tick that jumped while playing', () => {
     expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 0.3, duration: 200 });
   });
 
+  // fe#351: told with the old file's length, any report before the new file's first tick (a
+  // stall at the file change) gave the store that length as the engine's measure of the new file.
+  it('tells a new file with no length until its own tick, never the old file’s', async () => {
+    const { svc } = await nearTheEnd();
+    const lengths: [number, number][] = [];
+    svc.subscribe((s) => lengths.push([s.trackIndex, s.duration]));
+    send('onTrackChange', { index: 1 });
+    send('onState', { state: 'loading' }); // the new file stalls before its first tick
+    expect(lengths).toEqual([
+      [1, 0],
+      [1, 0],
+    ]);
+    send('onProgress', { position: 0.3, duration: 200, trackIndex: 1 });
+    expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, duration: 200 });
+  });
+
   it('keeps the place on iOS when a rebuild tells the file it is already in', async () => {
-    const { places } = await heardPlaces();
+    const { svc, places } = await heardPlaces();
     send('onTrackChange', { index: 0 });
     expect(places).toEqual([[0, 11]]);
+    // The same file: its length stands.
+    expect(svc.getSnapshot().duration).toBe(100);
+  });
+
+  // A call that never settles would leave every later tick taken at once, no jump held.
+  it('holds a jump again once its own seek has been out too long', async () => {
+    const { svc, heard } = await playing();
+    (mockModule as Record<string, unknown>).seekTo = jest.fn(() => new Promise<void>(() => {}));
+    void svc.seekTo(80);
+    jest.advanceTimersByTime(1_000);
+    send('onProgress', { position: 12, duration: 100 });
+    jest.advanceTimersByTime(10_000);
+    send('onProgress', { position: 22, duration: 100 });
+    expect(heard()).toEqual([11, 12, 22]);
+    // The lock screen's scrub, its report still to come: held for it, as with no seek out.
+    jest.advanceTimersByTime(1_000);
+    send('onProgress', { position: 70, duration: 100 });
+    expect(heard()).toEqual([11, 12, 22]);
   });
 
   describe('on Android, where the new file’s tick comes before its change', () => {
@@ -361,14 +715,15 @@ describe('a progress tick that jumped while playing', () => {
       Platform.OS = 'ios';
     });
 
-    /** The new file's tick, then its change: a move into file 1, its report still to come. */
+    /** The new file's tick, naming it, then its change: a move into file 1, its report still
+     * to come. */
     function moveIntoFile1(position: number) {
-      send('onProgress', { position, duration: 250 });
+      send('onProgress', { position, duration: 250, trackIndex: 1 });
       send('onTrackChange', { index: 1 });
     }
-    /** File 1's first tick (held, a jump back), then its change: a run-on from `nearTheEnd`. */
+    /** File 1's first tick, then its change: a run-on from `nearTheEnd`. */
     function runOnIntoFile1() {
-      send('onProgress', { position: 0.05, duration: 200 });
+      send('onProgress', { position: 0.05, duration: 200, trackIndex: 1 });
       send('onTrackChange', { index: 1 });
     }
 
@@ -427,6 +782,58 @@ describe('a progress tick that jumped while playing', () => {
       runOnIntoFile1();
       expect(places).toEqual([[1, 0.05]]);
       expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 0.05, duration: 200 });
+    });
+
+    // fe#351: told under the old file, a paused move's place past the new file's measure read
+    // as the old file's, so no fault, and its length was kept for the wrong file.
+    it('takes a paused tick naming another file at once, its place and length that file’s', async () => {
+      const svc = await setUp();
+      const places: [number, number, number][] = [];
+      svc.subscribe((s) => places.push([s.trackIndex, s.position, s.duration]));
+      send('onState', { state: 'paused' });
+      send('onProgress', { position: 11, duration: 100, trackIndex: 0 });
+      send('onProgress', { position: 600, duration: 600, trackIndex: 1 });
+      send('onTrackChange', { index: 1 });
+      expect(places).toEqual([
+        [0, 0, 0],
+        [0, 11, 100],
+        [1, 600, 600],
+      ]);
+    });
+
+    it('holds a tick naming another file that playing does not explain, told with its file', async () => {
+      const { places } = await heardPlaces();
+      send('onProgress', { position: 3, duration: 250, trackIndex: 1 });
+      expect(places).toEqual([]);
+      jest.advanceTimersByTime(600);
+      send('onTrackChange', { index: 1 }); // after the wait: told already
+      expect(places).toEqual([[1, 3]]);
+    });
+
+    it('tells a file change no tick told under the new file, its place to follow', async () => {
+      const { svc, places } = await heardPlaces();
+      send('onTrackChange', { index: 1 });
+      expect(places).toEqual([[1, 11]]);
+      // No length of its own yet: never the one of the file it left.
+      expect(svc.getSnapshot().duration).toBe(0);
+      jest.advanceTimersByTime(1_000);
+      send('onProgress', { position: 1, duration: 200, trackIndex: 1 });
+      expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 1, duration: 200 });
+    });
+
+    it('takes its own move’s tick into another file at once, while the call is out', async () => {
+      const { svc, places } = await heardPlaces();
+      Object.assign(mockModule, {
+        skipToTrack: jest.fn(async () => {
+          send('onProgress', { position: 40, duration: 250, trackIndex: 1 });
+          send('onTrackChange', { index: 1 });
+        }),
+      });
+      await svc.skipToTrack(1, 40);
+      expect(places).toEqual([
+        [1, 40],
+        [1, 40],
+      ]);
     });
 
     it('saves a pause right after a run-on in the new file, never at the old one’s end', async () => {

@@ -84,6 +84,14 @@ export type Capabilities = {
    * treat missing as false, never send a `label` (such a server rejects the unknown field
    * with a 400) and never call the routes it gates. */
   annotations?: boolean;
+  /** Whether the bookmark POST takes an optional `client_id` (a UUID the device chose, in
+   * its hyphenated form) and makes it at most once per user: the same `client_id` posted
+   * again answers 200 with the bookmark it already holds (201 for a new one), and the
+   * bookmark's JSON carries it ({@link Bookmark.client_id}). The bookmark outbox keeps one
+   * per waiting bookmark, so a replay after a lost answer just posts again
+   * (`annotation-outbox.ts`). Absent on older servers: treat missing as false and never
+   * send `client_id` (such a server rejects the unknown field with a 400). */
+  bookmark_client_id?: boolean;
   /** Whether the server tells the player its home and away addresses
    * ({@link ServerAddresses}): on the pairing payload and its links, the exchange and
    * login answers, and `GET /addresses` (player redesign Phase 5). Absent on older
@@ -142,6 +150,12 @@ export type Capabilities = {
    * `POST /podcasts/opml/import` (the module's) and `GET /podcasts/opml/export` (core).
    * Absent on older servers: treat missing as false and offer neither. */
   podcast_opml?: boolean;
+  /** Whether a listener may dismiss their own failed or cancelled follow request (v2.7.0,
+   * fe#126): `DELETE /podcasts/requests/{id}`, not the module's (it works with podcasts
+   * off). Absent on older servers: treat missing as false and offer no Dismiss. It also
+   * marks a server whose `POST /podcasts/follow` takes `title` (the same change; an older
+   * one refuses the field with a 400): `useFollowPodcastByUrl` sends it only then. */
+  podcast_request_dismiss?: boolean;
   /** Whether the server has the ebook reader (Bridge Phase 3b): a book's `ebook`
    * ({@link BookEbook}), its bytes at `GET /libraries/{id}/ebook` (the `Authorization`
    * header only, never `?token=`) and the caller's place in it at
@@ -204,6 +218,13 @@ export type Capabilities = {
    * is on, false otherwise. Absent on older servers. The player reads the fields themselves
    * (absent means one recording per work, as before), so nothing waits on the flag. */
   other_recordings?: boolean;
+  /** Whether the server marks every 401 of its own with `X-AudioSilo-Unauthorized`
+   * (WS-401-MARK, `UNAUTHORIZED_HEADER` in `client.ts`). True: a 401 without the mark is not
+   * the server's, whatever its body and whatever headers the request carried, so something
+   * in front of it answering in the server's own shape signs nobody out
+   * (`unauthorizedOrigin`). Absent on older servers, and while a connection's `/server` is
+   * not known: a 401 in the server's exact body is still its own. */
+  unauthorized_mark?: boolean;
 };
 
 /** A server's two addresses (capability `addresses`). Either may be absent. `home` is
@@ -278,6 +299,9 @@ export type User = {
   last_seen_at?: string;
 };
 
+/** The JSON body of a server error. A pending episode fetch also carries its status. */
+export type ApiErrorResponse = { error: string; code?: string; fetch?: PodcastFetchStatus };
+
 /** Response of /auth/exchange and /auth/login. The token is the session secret;
  * `server_id` is the paired server's stable identity (with `user.id`, the connection id:
  * `connectionIdOf`). */
@@ -337,6 +361,14 @@ export type PairingPayload = {
   addresses?: ServerAddresses;
 };
 
+/** Response of POST /auth/password on a server since server#285 (v2.7.0): how many of the
+ * account's own other devices the change signed out (0 for a first password). Never anything
+ * of another person's: a household member signed out with them is not counted. An older
+ * server answers 204 with no body, which `setPassword` returns as undefined. */
+export type PasswordChange = {
+  signed_out: number;
+};
+
 /** A user-minted, named API key for headless integrations (dashboards, cron). The
  * key acts as its owner; there are no scopes in v1 and keys don't expire - revoke
  * is the lifecycle. Only metadata is ever listed; the plaintext secret is returned
@@ -349,6 +381,8 @@ export type ApiKey = {
   /** RFC3339 timestamp of the key's last use, or null if never used. */
   last_seen: string | null;
 };
+
+export type ApiKeysResponse = { api_keys: ApiKey[] | null };
 
 /** Response of POST /auth/tokens: the plaintext secret (shown to the user once and
  * never again) plus the new key's metadata. */
@@ -379,6 +413,8 @@ export type Library = {
   sort_order: number;
 };
 
+export type LibrariesResponse = { libraries: Library[] };
+
 /** One entry in the filesystem (hybrid) browse view. */
 export type FsEntry = {
   name: string;
@@ -396,6 +432,10 @@ export type FsEntry = {
   /** The end of a range position (an omnibus of 1-3), as on a `Book`. */
   series_index_end?: number;
   duration?: number;
+  /** The book's `Book.cover_version` (the cover URL's cache buster) on an indexed book
+   * entry; absent otherwise and on older servers. Mirrored for wire parity: the player's
+   * folder rows draw no cover. */
+  cover_version?: string;
   /** Per-folder detection override ("book" | "collection"); empty when auto-detected.
    * An admin-console concern - the player browses read-only - but mirrored for completeness. */
   override?: string;
@@ -646,6 +686,8 @@ export type BookSort = 'author' | 'title' | 'recent';
  * once the list is exhausted. */
 export type BookPage = { books: Book[]; next_cursor?: string };
 
+export type BooksResponse = { books: Book[] };
+
 /** One series of GET /libraries/{id}/series/books (capability `series_books`): exactly
  * the page `GET /libraries/{id}/books?series=<name>&memberships=1&limit=N` would return
  * (default sort; `books` is `[]` for none), so `next_cursor` (absent once exhausted)
@@ -671,6 +713,12 @@ export type PersonCount = { name: string; books: number; duration: number };
  * only books inside the caller's share scope. */
 export type PeopleList = { people: PersonCount[]; unknown: number };
 
+export type PeopleResponse = {
+  authors?: PersonCount[] | null;
+  narrators?: PersonCount[] | null;
+  unknown?: number;
+};
+
 /** One series a book is in, with its position there (0 = none). A range (books 1-3)
  * is `position` 1 with `position_end` 3; `position_end` is absent for a single
  * position, and from older servers. */
@@ -691,6 +739,8 @@ export type SeriesCount = {
    * capability `series_memberships`); 0 without memberships, absent on older servers. */
   extra_books?: number;
 };
+
+export type SeriesListResponse = { series: SeriesCount[] | null };
 
 /** Response of GET /libraries/{id}/next (capability `next_book`): what to play
  * after a book. `source` names the step that produced `next` (or that decided
@@ -842,6 +892,8 @@ export type BookMetaWork = {
    * servers. */
   generated_description?: BookMetaGeneratedDescription;
 };
+
+export type MetaWorkResponse = { work: BookMetaWork };
 
 /** What of a work came from this server's own generated files (see
  * {@link BookMetaWork.generated}). `generated_at` is RFC 3339. `description` is Bridge
@@ -1015,7 +1067,18 @@ export type Progress = {
    * row (`listening_sync` servers). Kept on the row until a device that saw it carries on
    * (or Jumps there), so the device that never saw the sync answer can still offer it. */
   other_place?: ListeningOtherPlace;
+  /** The book's `Book.cover_version` (the cover URL's cache buster). Sent on
+   * GET /me/progress rows whose path is an indexed book only: absent on a single
+   * book's progress, a save's echo, a sync answer and on older servers. Never sent
+   * back: the server ignores it on a PUT. */
+  cover_version?: string;
 };
+
+export type ProgressSavedResponse = { progress: Progress };
+
+export type ProgressResponse = { progress: Progress | null };
+
+export type ProgressListResponse = { progress: Progress[] | null };
 
 /** A listening place the server did not keep (Sync v2): the losing side of a diverged
  * event, in whole-book seconds on the server's timeline. */
@@ -1171,6 +1234,8 @@ export type ReadingProgress = {
   updated_at: string;
 };
 
+export type ReadingProgressResponse = { reading_progress: ReadingProgress | null };
+
 /** Body of PUT /libraries/{id}/reading-progress. `base_version` is the stored `version`
  * this device last saw (0 for none): a save from another device than the stored row's,
  * made on an older version, is diverged, and the server keeps the further place of the
@@ -1212,8 +1277,14 @@ export type Bookmark = {
    * Sent by a server with `annotations` (always, `''` included); absent on older
    * servers. */
   label?: string;
+  /** The device's id for the bookmark, when its POST sent one (capability
+   * `bookmark_client_id`): the bookmark outbox's key for a bookmark it already sent.
+   * Absent otherwise, and on older servers. */
+  client_id?: string;
   created_at: string;
 };
+
+export type BookmarksResponse = { bookmarks: Bookmark[] };
 
 /** The bookmark labels this player knows: the five a listener picks, and `fell_asleep`,
  * the sleep timer's automatic bookmark. The server checks only a label's shape (see
@@ -1237,6 +1308,8 @@ export type Note = {
   updated_at: string;
 };
 
+export type NotesResponse = { notes: Note[] };
+
 /** Body of PATCH /notes/{id} (capability `annotations`, owner only): absent fields are
  * left as they are, at least one is required. `body` is at most 10000 characters;
  * `position` (seconds on the whole-book timeline) is finite and >= 0. The edit moves
@@ -1259,8 +1332,13 @@ export type Favourite = {
   /** The end of a range position (an omnibus of 1-3), as on a `Book`. */
   series_index_end?: number;
   duration: number;
+  /** The book's `Book.cover_version` (the cover URL's cache buster) when `is_book`;
+   * absent otherwise and on older servers. */
+  cover_version?: string;
   created_at: string;
 };
+
+export type FavouritesResponse = { favourites: Favourite[] | null };
 
 /** A recorded listening span (positions over a time range). */
 export type History = {
@@ -1273,6 +1351,8 @@ export type History = {
   ended_at: string;
 };
 
+export type HistoryResponse = { history: History[] | null };
+
 // --- Across books (player redesign Phase 4, capability `annotations`) -----------
 // The caller's own rows over every book they can still open, newest first, one keyset
 // page at a time. A row whose path is outside the caller's CURRENT access is left out
@@ -1284,6 +1364,8 @@ export type History = {
  * absent on the last one. An older server never sends `next_cursor`, so its answer is
  * exactly one page. Pass `next_cursor` back as {@link PageQuery.cursor}. */
 export type Page<T> = { items: T[]; next_cursor?: string };
+
+export type PageResponse<K extends string, T> = Record<K, T[] | null> & { next_cursor?: string };
 
 /** Paging of the across-books lists. `limit` is 1-500 (the server's default 100, a
  * larger value is clamped); `cursor` is a previous page's opaque `next_cursor` (a
@@ -1320,6 +1402,8 @@ export type BookListEntry = BookRef & {
 /** One entry of the caller's Up next queue (capability `queue`), in queue order. */
 export type QueueEntry = BookListEntry;
 
+export type QueueResponse = { queue: QueueEntry[] };
+
 /** One item of a collection (capability `collections`), in collection order. */
 export type CollectionItem = BookListEntry;
 
@@ -1345,6 +1429,10 @@ export type Collection = {
   updated_at: string;
 };
 
+export type CollectionResponse = { collection: Collection };
+
+export type CollectionsResponse = { collections: Collection[] };
+
 /** Response of GET /me/collections/{id} (and of the items writes): the collection and
  * its items in order, filtered by the caller's current access. */
 export type CollectionDetail = { collection: Collection; items: CollectionItem[] };
@@ -1360,6 +1448,8 @@ export type CollectionPatch = { name?: string; description?: string };
  * non-demo, not the caller. */
 export type ShareTarget = UserRef;
 
+export type ShareTargetsResponse = { users: ShareTarget[] };
+
 /** A rating value: a whole number of stars. */
 export type RatingValue = 1 | 2 | 3 | 4 | 5;
 
@@ -1373,9 +1463,15 @@ export type Rating = BookRef & {
   updated_at: string;
 };
 
+export type RatingSavedResponse = { rating: Rating };
+
+export type RatingResponse = { rating: Rating | null };
+
 /** One row of GET /me/ratings: the rating plus the book in the list shape when the
  * path is indexed. */
 export type RatedBook = Rating & { book?: Book };
+
+export type RatingsResponse = { ratings: RatedBook[] };
 
 /** The `range` of the personal stats routes: the last 7/30/90 days, the last year
  * (`1y`), this calendar year (`year`, answered as its `YYYY`), or a calendar year
@@ -1466,6 +1562,8 @@ export type UserStats = StatsPeriod & {
   clients: StatsClient[];
 };
 
+export type UserStatsResponse = { stats: UserStats };
+
 /** Response of GET /me/listening (capability `user_stats`): the caller's listening
  * day by day and nothing else. Streaks are the client's to compute from `days`. */
 export type MyListening = StatsPeriod & { days: ListeningDay[] };
@@ -1490,6 +1588,11 @@ export type HouseListeningState = 'playing' | 'paused' | 'recent';
 /** One other person on the server who shares, on their newest book (capability
  * `household`). Never carries a device, an address, an app or a token. */
 export type HouseListeningRow = {
+  /** True when this listener's grant does not reach the row's book (a disc folder of a
+   * book outside their grant, a book no longer indexed): show the local cover, ask for
+   * no art and open nothing. Sent only when true; absent on older servers, so treat
+   * missing as false. */
+  outside_grant?: boolean;
   user_id: number;
   username: string;
   library_id: number;
@@ -1510,6 +1613,9 @@ export type HouseListeningRow = {
   chapter_index: number | null;
   /** The newest save, fixed-width UTC milliseconds (`2026-10-09T19:59:30.000Z`). */
   updated_at: string;
+  /** The book's `Book.cover_version` (the cover URL's cache buster) when the row's path
+   * is an indexed book; absent otherwise and on older servers. */
+  cover_version?: string;
 };
 
 /** Response of GET /household/listening (capability `household`). Reciprocal:
@@ -1535,8 +1641,8 @@ export type MyDevice = {
   client: ClientInfo | null;
   created_at: string;
   last_seen: string | null;
-  /** The address of the token's newest request (`''` before any). */
-  last_ip: string;
+  /** The address of the token's newest request (`''` before any). Omitted from cached rows. */
+  last_ip?: string;
   /** Whether this is the token making the request (this device). */
   current: boolean;
   /** The caller's household members signed in on this device (made here, still live):
@@ -1544,6 +1650,8 @@ export type MyDevice = {
    * `household_members`; absent on older servers and on a member's own device rows. */
   member_sign_ins?: { id: number; name: string }[];
 };
+
+export type MyDevicesResponse = { devices: MyDevice[] };
 
 /** Response of DELETE /me/devices/{id}: `current` is true when the caller signed out
  * the very token it used, which is dead from then on (sign out locally). */
@@ -2047,6 +2155,8 @@ export type PodcastShow = {
   retention?: { mode: string; keep: number; days: number };
 };
 
+export type PodcastShowsResponse = { shows: PodcastShow[] | null };
+
 /** A follow-by-URL request in flight (Bridge Phase 2d-2 shows them; listed by
  * `GET /me/podcasts` already). */
 export type PodcastRequest = {
@@ -2054,6 +2164,10 @@ export type PodcastRequest = {
   library_id: number | null;
   state: string;
   feed: string;
+  /** The show's name as the directory or the imported list gave it (v2.7.0, fe#126): null
+   * for a follow by address, a private feed, or a request from before; absent on older
+   * servers. */
+  title?: string | null;
   private: boolean;
   show_path: string | null;
   error: PodcastError | null;

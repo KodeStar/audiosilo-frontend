@@ -2,6 +2,9 @@ import { fireEvent, render, screen } from '@testing-library/react-native';
 
 import type { Book, PeopleList } from '@/api/types';
 import { settleFlashList } from '@/testing/flash-list';
+import { seriesBook } from '@/testing/series-fixtures';
+
+import type { ProgressLookup } from './series-model';
 
 const mockPush = jest.fn();
 const mockSetParams = jest.fn();
@@ -36,8 +39,7 @@ jest.mock('@/stores/session', () => ({
   useConnectionName: (id: string) => (id === 'home' ? 'Home Library' : ''),
 }));
 let mockCaps: Record<string, boolean | undefined> = {};
-let mockProgressOf: (cid: string, libraryId: number, path: string) => object | undefined = () =>
-  undefined;
+let mockProgressOf: ProgressLookup = () => undefined;
 let mockSeries: {
   isPending: boolean;
   isPaused?: boolean;
@@ -62,10 +64,13 @@ jest.mock('@/api/hooks', () => ({
   useLibraryBooks: () => ({ data: undefined }),
   useSeriesList: () => ({ isPaused: false, error: null, ...mockSeries }),
   useAllLibraryBooks: () => mockBooks,
-  useProgressLookup: () => ({ progressOf: mockProgressOf, isLoading: false }),
+  useProgressLookup: () => ({ progressOf: mockProgressOf }),
 }));
 
 /* eslint-disable import/first */
+import { ICON_DATA } from '@/components/ui/icon-data';
+import { colors } from '@/theme/tokens';
+import { ScopedThemeColors } from '@/theme/use-theme-colors';
 import { GhostCover } from '@/components/library/ghost-cover';
 import { SeriesMode } from '@/components/library/modes/series-mode';
 
@@ -102,6 +107,18 @@ describe('Spine', () => {
     );
     await fireEvent.press(screen.getByRole('button', { name: `Book 1, ${title}` }));
     expect(onPress).toHaveBeenCalled();
+  });
+
+  it('draws the finished check with the foreground for a dark success fill', async () => {
+    await render(
+      <ScopedThemeColors theme="dark">
+        <Spine title="Dune" width={30} height={180} scale={1} variant="book" finished />
+      </ScopedThemeColors>,
+    );
+    const checks = screen.root?.queryAll((node) => node.props.d === ICON_DATA.check.path);
+    expect(checks?.map((node) => node.props.fill.payload)).toEqual([
+      parseInt(`ff${colors.dark.successForeground.slice(1)}`, 16),
+    ]);
   });
 
   it('is decoration without a press (the mini shelves)', async () => {
@@ -285,21 +302,8 @@ describe('SeriesMode', () => {
     // Four works, the first held in two recordings (server#241): /series counts five
     // recordings, the card four books, each finished.
     let id = 0;
-    const book = (title: string, index: number): Book => ({
-      id: ++id,
-      library_id: 1,
-      rel_path: `Corey/Expanse/${title}`,
-      is_folder: true,
-      title,
-      author: 'James S. A. Corey',
-      series: 'The Expanse',
-      series_index: index,
-      narrator: 'Jefferson Mays',
-      duration: 36_000,
-      format: 'm4b',
-      size: 1,
-      work_id: `w${index}`,
-    });
+    const book = (title: string, index: number): Book =>
+      seriesBook(title, index, { id: ++id, work_id: `w${index}` });
     const books = [
       book('Leviathan Wakes', 1),
       book('Leviathan Wakes (full cast)', 1),

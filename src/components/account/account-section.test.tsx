@@ -1,6 +1,7 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 
-import type { Capabilities, MyDevice, ServerAddresses, User } from '@/api/types';
+import type { ApiKey, Capabilities, MyDevice, ServerAddresses, User } from '@/api/types';
+import { mocksChanged } from '@/testing/mock-hooks';
 import { mountWithPortal } from '@/testing/render-overlay';
 
 // Each server's /server answer, by connection id (undefined: not known yet).
@@ -12,13 +13,21 @@ let mockVersion = '2.6.0';
 // A /server read with no answer kept: held for the network (an offline cold launch),
 // failed, or being asked again (pending, its error cleared, as React Query does it).
 let mockServerRead: 'held' | 'failed' | 'asking' | null = null;
+let mockDeviceOnline = true;
+let mockKeys: ApiKey[] = [];
+jest.mock('@/lib/device-online', () => ({
+  ...jest.requireActual('@/lib/device-online'),
+  useDeviceOnline: () => mockDeviceOnline,
+}));
 const mockServerError = new Error('Network request failed');
 const mockRevoke = jest.fn();
 jest.mock('@/api/hooks', () => {
   const { CapabilityError } = jest.requireActual('@/api/hooks');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { mockedHook } = require('@/testing/mock-hooks');
   return {
     CapabilityError,
-    useServerInfo: (cid: string) => {
+    useServerInfo: mockedHook((cid: string) => {
       const read = mockCaps[cid] ? null : mockServerRead;
       return {
         data: mockCaps[cid] ? { version: mockVersion, capabilities: mockCaps[cid] } : undefined,
@@ -27,10 +36,10 @@ jest.mock('@/api/hooks', () => {
         // Asked again after it failed: the count stays, the error is cleared.
         errorUpdateCount: read === 'failed' || read === 'asking' ? 1 : 0,
       };
-    },
+    }),
     // The real hook never asks a server without the flag: its query stays pending.
     // While /server is held, it takes that read's state (`useCapabilityQuery`).
-    useMyDevices: (cid: string) => {
+    useMyDevices: mockedHook((cid: string) => {
       if (mockCaps[cid]?.my_devices)
         return { data: mockDevices[cid], isPending: false, isError: false, isSuccess: true };
       const read = mockCaps[cid] ? null : mockServerRead;
@@ -42,14 +51,19 @@ jest.mock('@/api/hooks', () => {
         isError: read === 'failed',
         isSuccess: false,
       };
-    },
+    }),
     useRevokeMyDevice: () => ({ mutateAsync: mockRevoke, isPending: false }),
     useReadMyDevicesAgain: () => async () => undefined,
     // Gated like the real hook: nothing without the flag.
-    useServerAddresses: (cid: string) => ({
+    useServerAddresses: mockedHook((cid: string) => ({
       data: mockCaps[cid]?.addresses ? mockAddresses[cid] : undefined,
-    }),
-    useApiKeys: (enabled: boolean) => ({ data: enabled ? [] : undefined, isLoading: false }),
+    })),
+    useApiKeys: mockedHook((enabled: boolean, cid: string) => ({
+      data: enabled && mockCaps[cid]?.api_keys ? mockKeys : undefined,
+      isPending: !mockCaps[cid]?.api_keys,
+      isPaused: mockServerRead === 'held',
+      error: mockServerRead === 'failed' ? mockServerError : null,
+    })),
     useCreateApiKey: () => ({ mutateAsync: jest.fn(), isPending: false }),
     useRevokeApiKey: () => ({ mutate: jest.fn() }),
   };
@@ -81,6 +95,7 @@ let mockSession: {
   defaultConnectionId: string | null;
   setConnectionUser: jest.Mock;
   removeConnection: jest.Mock;
+  proxySets: Record<string, unknown>;
 };
 jest.mock('@/stores/session', () => ({
   useSession: (selector: (s: unknown) => unknown) => selector(mockSession),
@@ -136,6 +151,8 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockVersion = '2.6.0';
   mockServerRead = null;
+  mockDeviceOnline = true;
+  mockKeys = [];
   Platform.OS = 'ios';
   useAddressRoute.setState({ picks: {} });
   mockAddresses = {};
@@ -160,6 +177,7 @@ beforeEach(() => {
     defaultConnectionId: 'c1',
     setConnectionUser: jest.fn(async () => {}),
     removeConnection: jest.fn(async () => {}),
+    proxySets: {},
   };
 });
 
@@ -213,18 +231,29 @@ describe('AccountSection: at home and away', () => {
     expect(screen.queryByText('In use')).toBeNull();
   });
 
-  // fe#271: offline with no /server answer kept, the device's own copy still shows.
-  it('shows the kept addresses while /server waits for the network', async () => {
+  it('shows the kept addresses offline when the last server answer advertises them', async () => {
+    mockDeviceOnline = false;
     mockSession.connections[0].addresses = { home: HOME, away: AWAY };
-    mockCaps.c1 = undefined;
+    mockCaps.c1 = { addresses: true };
     mockServerRead = 'held';
     await mountWithPortal(<AccountSection connectionId="c1" />);
     expect(screen.getByTestId('addresses-card')).toBeTruthy();
     expect(screen.getByLabelText(`Home address: ${HOME}`)).toBeTruthy();
   });
 
-  // fe#271: /server failed with a network and nothing kept: the device's copy shows too.
-  it('shows the kept addresses when /server failed', async () => {
+  it.each(['held', 'failed'] as const)(
+    'hides saved addresses offline while /server is %s with no known flag',
+    async (read) => {
+      mockDeviceOnline = false;
+      mockSession.connections[0].addresses = { home: HOME, away: AWAY };
+      mockCaps.c1 = undefined;
+      mockServerRead = read;
+      await mountWithPortal(<AccountSection connectionId="c1" />);
+      expect(screen.queryByTestId('addresses-card')).toBeNull();
+    },
+  );
+
+  it('shows the saved addresses when the device has a network but the server cannot be reached', async () => {
     mockSession.connections[0].addresses = { home: HOME, away: AWAY };
     mockCaps.c1 = undefined;
     mockServerRead = 'failed';
@@ -277,13 +306,30 @@ describe('AccountSection', () => {
     expect(screen.queryByText('Personal API keys')).toBeNull();
   });
 
+  it.each([
+    ['Create API key', 'Create an API key'],
+    ['Revoke Dashboard', 'Revoke Dashboard?'],
+  ])('dismisses %s when /server loses its confirmed capability', async (button, title) => {
+    mockKeys = [{ id: 1, label: 'Dashboard', created_at: '2026-11-01', last_seen: null }];
+    await mountWithPortal(<AccountSection connectionId="c1" />);
+    await fireEvent.press(screen.getByRole('button', { name: button }));
+    expect(screen.getByText(title)).toBeTruthy();
+    mockCaps.c1 = undefined;
+    mockServerRead = 'held';
+    await mocksChanged();
+    expect(screen.queryByText(title)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Create API key' })).toBeNull();
+  });
+
   // fe#271: an offline cold launch with no /server answer kept hid the whole section.
-  it('shows the devices section offline while /server waits for the network', async () => {
+  it('shows devices and API keys as offline while /server waits for the network', async () => {
     mockCaps.c1 = undefined;
     mockServerRead = 'held';
     await mountWithPortal(<AccountSection connectionId="c1" />);
     expect(screen.getByText('Signed-in devices')).toBeTruthy();
-    expect(screen.getByText("You're offline")).toBeTruthy();
+    expect(screen.getByText('Personal API keys')).toBeTruthy();
+    expect(screen.getAllByText("You're offline")).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: 'Create API key' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
   });
 
@@ -296,27 +342,24 @@ describe('AccountSection', () => {
     expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
   });
 
-  // fe#271: the section's own reader asks a failed /server again as it mounts, which puts
-  // the read back to pending; the section unmounted, came back when it failed, and asked
-  // again, twice a second for good.
+  // A retry makes the failed read pending again while it waits for its answer.
   it('keeps the devices section while a failed /server is asked again', async () => {
     mockCaps.c1 = undefined;
     mockServerRead = 'failed';
-    // A plain render, so a rerender keeps the page mounted (and its state).
-    const view = await render(<AccountSection connectionId="c1" />);
+    // The page stays mounted (and keeps its state) while the read changes under it.
+    await render(<AccountSection connectionId="c1" />);
     expect(screen.getByText('Signed-in devices')).toBeTruthy();
     mockServerRead = 'asking';
-    await view.rerender(<AccountSection connectionId="c1" />);
+    await mocksChanged();
     expect(screen.getByText('Signed-in devices')).toBeTruthy();
     // It answers: the section follows the flag from then on.
     mockServerRead = null;
     mockCaps.c1 = { my_devices: false };
-    await view.rerender(<AccountSection connectionId="c1" />);
+    await mocksChanged();
     expect(screen.queryByText('Signed-in devices')).toBeNull();
   });
 
-  // Opened on a /server read that failed elsewhere: the page's own reader asks it again as it
-  // mounts, and the section shows from the first render, not once that fails too.
+  // The page can also open while another screen's retry is in flight.
   it('shows the devices section while a /server that failed before is asked again', async () => {
     mockCaps.c1 = undefined;
     mockServerRead = 'asking';
@@ -334,16 +377,39 @@ describe('AccountSection', () => {
     expect(screen.queryByTestId('proxy-headers-card')).toBeNull();
   });
 
-  it('shows a demo account the proxy headers its sign-in came through (fe#167)', async () => {
+  it('shows a demo account the proxy headers kept for its address (fe#167)', async () => {
     mockSession.connections[0].user = user({ is_demo: true, role: 'user' });
-    (mockSession.connections[0] as Conn & { proxyHeaders?: unknown }).proxyHeaders = {
-      origin: 'https://books.example.com',
-      headers: [{ name: 'X-Proxy', value: 'proxy-secret' }],
+    mockSession.proxySets = {
+      'https://books.example': {
+        origin: 'https://books.example',
+        headers: [{ name: 'X-Proxy', value: 'proxy-secret' }],
+      },
     };
     await mountWithPortal(<AccountSection connectionId="c1" />);
     expect(screen.getByTestId('proxy-headers-card')).toBeTruthy();
     expect(screen.queryByText('proxy-secret')).toBeNull();
   });
+
+  // fe#295: the set is its address's, shared by everyone on the device: a demo or a kid's
+  // account can't remove it for a full account that signs in through it.
+  it.each([
+    ['a demo', { is_demo: true }],
+    ["a kid's", { member_kind: 'kid' as const, has_password: false }],
+  ])(
+    'hides the proxy headers from %s account while a full account here uses them',
+    async (_, limited) => {
+      mockSession.connections[0].user = user({ ...limited, role: 'user' });
+      mockSession.connections[1].serverUrl = 'https://books.example';
+      mockSession.proxySets = {
+        'https://books.example': {
+          origin: 'https://books.example',
+          headers: [{ name: 'X-Proxy', value: 'proxy-secret' }],
+        },
+      };
+      await mountWithPortal(<AccountSection connectionId="c1" />);
+      expect(screen.queryByTestId('proxy-headers-card')).toBeNull();
+    },
+  );
 
   it("hides API keys and pairing from a kid's account, which can't have either", async () => {
     mockSession.connections[0].user = user({
@@ -448,6 +514,26 @@ describe('AccountSection', () => {
     expect(teardownBeforeTokenRevoke).toHaveBeenCalledWith('c1');
     expect(mockLogout).toHaveBeenCalled();
     expect(mockRevoke).not.toHaveBeenCalled();
+  });
+
+  // The last send of the connection's saves can wait up to 30 s for another tab's.
+  it('shows the sign-out as working, and takes no second press, while the teardown runs', async () => {
+    let finish!: () => void;
+    (teardownBeforeTokenRevoke as jest.Mock).mockImplementationOnce(
+      () => new Promise<void>((resolve) => (finish = resolve)),
+    );
+    await mountWithPortal(<AccountSection connectionId="c1" />);
+    const button = () => screen.getByRole('button', { name: 'Sign out of Hearthside' });
+    expect(button()).not.toBeBusy();
+    await fireEvent.press(button());
+    await waitFor(() => expect(button()).toBeBusy());
+    expect(button()).toBeDisabled();
+    expect(mockSession.removeConnection).not.toHaveBeenCalled();
+    await act(async () => {
+      finish();
+    });
+    await waitFor(() => expect(mockSession.removeConnection).toHaveBeenCalledWith('c1'));
+    await waitFor(() => expect(button()).not.toBeBusy());
   });
 
   it("offers a password-less user the password editor before they're stranded", async () => {

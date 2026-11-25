@@ -41,15 +41,12 @@ const mockStop = jest.fn();
 jest.mock('@/playback/store', () => {
   const { create } = jest.requireActual('zustand');
   return {
-    FINISHED_TOLERANCE: 5,
     selectBookPosition: (s: { position: number }) => s.position,
-    selectEndsPartial: (s: { endsPartial?: boolean }) => !!s.endsPartial,
     usePlayer: create(() => ({
       nowPlaying: null,
       snapshot: { state: 'idle' },
       rate: 1,
       position: 0,
-      endsPartial: false,
       finishBook: () => mockFinishBook(),
       stop: () => mockStop(),
     })),
@@ -245,7 +242,6 @@ beforeEach(() => {
     snapshot: { state: 'idle' },
     rate: 1,
     position: 0,
-    endsPartial: false,
   });
   useAutoPlayHold.setState({ key: null });
 });
@@ -265,7 +261,7 @@ describe('EndCredits', () => {
     expect(screen.getByText('2 days')).toBeTruthy();
     expect(screen.getByText('1.25×')).toBeTruthy();
     expect(screen.getByText('Up next · from your queue')).toBeTruthy();
-    expect(screen.getByText('Project Hail Mary')).toBeTruthy();
+    expect(screen.getByText('Project Hail Mary').props.numberOfLines).toBe(2);
     expect(screen.getByText('16h 6m · Streams from Hearthside')).toBeTruthy();
     expect(mockHistory).toHaveBeenCalledWith(1, PATH, 500);
   });
@@ -303,6 +299,11 @@ describe('EndCredits', () => {
         expect(classes(tile)).toContain('w-full');
       }
       expect(screen.getByText('Time listened').props.numberOfLines).toBeUndefined();
+      expect(screen.getByText('Project Hail Mary').props.numberOfLines).toBeUndefined();
+      expect(screen.getByText('Up next · from your queue').props.numberOfLines).toBeUndefined();
+      expect(
+        screen.getByText('16h 6m · Streams from Hearthside').props.numberOfLines,
+      ).toBeUndefined();
     } finally {
       await setFontScale(1);
     }
@@ -544,10 +545,14 @@ describe('EndCredits', () => {
     ] satisfies QueueEntry[]);
     // Its queue is the downloaded part: the place at its end is not the book's end.
     setPlayer({
-      nowPlaying: { connectionId: 'c1', libraryId: 1, path: PATH, queue: { total: 1000 } },
+      nowPlaying: {
+        connectionId: 'c1',
+        libraryId: 1,
+        path: PATH,
+        queue: { total: 1000, partial: { bookDuration: 3000 } },
+      },
       snapshot: { state: 'paused' },
       position: 1000,
-      endsPartial: true,
     });
     await mount();
     await fireEvent.press(screen.getByText('Play now'));
@@ -750,6 +755,34 @@ describe('EndCredits', () => {
     expect(screen.queryByText(formatReleaseDate('2010-08-31'))).toBeNull();
     // No publisher of the server's own: the recording's.
     expect(screen.getByText('Macmillan')).toBeTruthy();
+  });
+
+  it.each([
+    ['https://meta.example/work?id=w1', true],
+    ['javascript:alert(1)', false],
+    ['', false],
+  ])("links the community credit to the work's page %j only when http(s)", async (url, link) => {
+    mockCaps = { ...mockCaps, metadata: true };
+    mockMeta = {
+      matched: true,
+      work: {
+        id: 'w1',
+        title: 'The Way of Kings',
+        attribution: {
+          credit: 'AudioSilo Meta contributors',
+          license: 'CC BY-SA 4.0',
+          license_url: 'https://creativecommons.org/licenses/by-sa/4.0/',
+          source_url: url,
+        },
+      },
+      recording: { id: 'r1', narrators: [] },
+    };
+    await mount();
+    await fireEvent.press(screen.getByText('Credits'));
+    expect(screen.getByText('AudioSilo Meta contributors · CC BY-SA 4.0')).toBeTruthy();
+    expect(
+      screen.queryAllByRole('link', { name: 'AudioSilo Meta contributors · CC BY-SA 4.0' }),
+    ).toHaveLength(link ? 1 : 0);
   });
 
   it("shows the server's own publisher before the recording's, as the book page does", async () => {

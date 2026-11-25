@@ -1,6 +1,7 @@
 import { Platform } from 'react-native';
 
 import type { ListeningEvent, ListeningSyncRequest } from '@/api/types';
+import { fakeWebLocks } from '@/testing/fake-web-locks';
 import { fakeBrowser, type FakeTab, sleep, until } from '@/testing/fake-browser';
 
 // The listening outbox across the tabs of the web player (fe#123, fe#211): each tab is its
@@ -16,13 +17,18 @@ let mockClient: { syncListening: jest.Mock; serverInfo: jest.Mock; saveProgress:
 /** Whether the server looks reachable (to every tab). */
 let mockReachable = true;
 /** Held open by a test, a send waits here between reading its chunk and going out. */
-let mockBeforeSend: Promise<void> | null = null;
+let mockBeforeSend: (() => Promise<void>) | null = null;
 
 jest.mock('@/lib/storage', () => {
   // The web's storage is the browser's `localStorage`: each tab's copy reads and writes its
   // own tab's, so a write tells the OTHER tabs.
   const { tabStorage } = jest.requireActual('@/testing/fake-browser');
   return { ...jest.requireActual('@/lib/storage'), ...tabStorage(mockTab.localStorage) };
+});
+jest.mock('@/lib/tab-channel', () => {
+  const actual = jest.requireActual('@/lib/tab-channel');
+  const tab = mockTab;
+  return { ...actual, tabChannel: (name: string) => actual.tabChannel(name, tab) };
 });
 jest.mock('@/api/reachability', () => ({
   isReachable: () => mockReachable,
@@ -42,6 +48,7 @@ jest.mock('@/api/hooks', () => ({
     server: (cid: string) => ['server', cid],
   },
 }));
+jest.mock('@/api/server-snapshots', () => ({ keepServerAnswer: () => true }));
 jest.mock('@/api/provider', () => ({
   queryClient: { setQueryData: jest.fn(), invalidateQueries: jest.fn(async () => {}) },
 }));
@@ -49,7 +56,7 @@ jest.mock('./progress-sync', () => ({
   ...jest.requireActual('./progress-sync'),
   // The last wait before a chunk goes out (`sendChunk`).
   getDeviceId: async () => {
-    await mockBeforeSend;
+    await mockBeforeSend?.();
     return 'dev-1';
   },
 }));
@@ -79,18 +86,24 @@ type Tab = ReturnType<typeof openTab>;
 
 /** Open a tab of `browser`: its own copy of the outbox, with a client that answers
  * `applied` until the test says otherwise (`sync`). */
-function openTab(browser: ReturnType<typeof fakeBrowser>) {
+function openTab(
+  browser: ReturnType<typeof fakeBrowser>,
+  session = fakeBrowser().tab().localStorage,
+) {
   const tab = browser.tab();
   const client = {
     syncListening: jest.fn(applied),
     serverInfo: jest.fn(async () => ({ capabilities: { listening_sync: true } })),
     saveProgress: jest.fn(async () => ({})),
+    getProgress: jest.fn(async () => null),
   };
   mockTab = tab;
   mockClient = client;
   // The outbox follows the other tabs through the window's `storage` events.
   const g = globalThis as Record<string, unknown>;
   const before = { add: g.addEventListener, remove: g.removeEventListener };
+  const originalSession = Object.getOwnPropertyDescriptor(g, 'sessionStorage');
+  Object.defineProperty(g, 'sessionStorage', { configurable: true, value: session });
   g.addEventListener = tab.addEventListener;
   g.removeEventListener = tab.removeEventListener;
   let outbox!: typeof import('./listening-outbox');
@@ -98,16 +111,20 @@ function openTab(browser: ReturnType<typeof fakeBrowser>) {
   try {
     jest.isolateModules(() => {
       /* eslint-disable @typescript-eslint/no-require-imports */
+      require('react-native').Platform.OS = 'web';
       outbox = require('./listening-outbox') as typeof import('./listening-outbox');
       api = require('@/api/client') as typeof import('@/api/client');
       /* eslint-enable @typescript-eslint/no-require-imports */
     });
   } finally {
+    if (originalSession) Object.defineProperty(g, 'sessionStorage', originalSession);
+    else Reflect.deleteProperty(g, 'sessionStorage');
     g.addEventListener = before.add;
     g.removeEventListener = before.remove;
   }
   return {
     ...outbox,
+    session,
     tab,
     client,
     /** Answer this tab's sends with `fn` from here on. */
@@ -151,6 +168,17 @@ function gate<T = void>() {
   return { promise, resolve, reject };
 }
 
+/** Hold the next send after its chunk is read: `ready` once it waits, `release` lets it go. */
+function holdNextSend() {
+  const ready = gate();
+  const hold = gate();
+  mockBeforeSend = () => {
+    ready.resolve();
+    return hold.promise;
+  };
+  return { ready: ready.promise, release: () => hold.resolve() };
+}
+
 type Stored = { connectionId: string; event: ListeningEvent } & Record<string, unknown>;
 
 let browser: ReturnType<typeof fakeBrowser>;
@@ -181,10 +209,32 @@ beforeEach(() => {
 afterEach(async () => {
   // Every send over before the file's modules go.
   mockBeforeSend = null;
-  for (const tab of [a, b]) await tab.flushOutbox('c1');
+  for (const tab of [a, b]) {
+    await tab.flushOutbox('c1');
+    tab.resetOutboxForTests();
+  }
 });
 
 describe("an Undo in one tab and another tab's send (withdrawFinish across tabs)", () => {
+  it('removes the finish and its send mark in the same lock round on acknowledgement', async () => {
+    const original = Object.getOwnPropertyDescriptor(navigator, 'locks');
+    const locks = fakeWebLocks();
+    const requests = jest.spyOn(locks, 'request');
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: locks });
+    try {
+      await a.appendEvents('c1', [finish('f')]);
+      requests.mockClear();
+      await a.flushOutbox('c1');
+      expect(a.sent()).toEqual([['f']]);
+      expect(storedIds()).toEqual([]);
+      // Mark before sending, then remove on the answer. No third round to unmark.
+      expect(requests.mock.calls.filter(([name]) => name === OUTBOX)).toHaveLength(2);
+    } finally {
+      if (original) Object.defineProperty(navigator, 'locks', original);
+      else Reflect.deleteProperty(navigator, 'locks');
+    }
+  });
+
   it("waits for a finish another tab's request carries: answered there, the Undo needs its edit", async () => {
     await a.appendEvents('c1', [finish('f')]);
     const answer = gate();
@@ -209,6 +259,33 @@ describe("an Undo in one tab and another tab's send (withdrawFinish across tabs)
     expect(taken.unsent).toBe(false);
     expect(storedIds()).toEqual([]);
     expect(a.client.syncListening).not.toHaveBeenCalled();
+  });
+
+  // A hidden tab's timers are throttled, its request's timeout too: the request was still
+  // out once its mark's time ran out, and the Undo took the finish back from under it.
+  it("waits for another tab's request past its mark's time while that tab holds its lock", async () => {
+    await a.appendEvents('c1', [finish('f')]);
+    const answer = gate();
+    b.sync(after(answer, applied));
+    const flushing = b.flushOutbox('c1');
+    await until(() => b.client.syncListening.mock.calls.length === 1, "B's request");
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
+    let done = false;
+    try {
+      const withdrawing = a.withdrawFinish('c1', 3, 'Author/Book').then((w) => {
+        done = true;
+        return w;
+      });
+      await sleep(60);
+      expect(done).toBe(false);
+      expect(storedIds()).toEqual(['f']);
+      answer.resolve();
+      const [, taken] = await Promise.all([flushing, withdrawing]);
+      expect(taken.unsent).toBe(false);
+      expect(storedIds()).toEqual([]);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("another tab's request got no answer: taken back, and the server may hold it", async () => {
@@ -263,17 +340,75 @@ describe("an Undo in one tab and another tab's send (withdrawFinish across tabs)
   it('a send another tab starts after the withdrawal leaves the finish out', async () => {
     await a.appendEvents('c1', [listen('a'), finish('f')]);
     // B has read its chunk (both events) and is about to send it.
-    const hold = gate();
-    mockBeforeSend = hold.promise;
+    const send = holdNextSend();
     const flushing = b.flushOutbox('c1');
-    await sleep(30);
+    await send.ready;
     mockBeforeSend = null; // only B's send waits on it
     const taken = await a.withdrawFinish('c1', 3, 'Author/Book');
     expect(taken.unsent).toBe(true);
-    hold.resolve();
+    send.release();
     await flushing;
     // Sent after the Undo's edit, it would have finished the book again.
     expect(b.sent()).toEqual([['a']]);
+    expect(storedIds()).toEqual([]);
+  });
+
+  it.each([
+    [413, 'too_large'],
+    [400, 'invalid'],
+  ] as const)(
+    'handles a %i for the single event left after another tab withdrew the finish',
+    async (status, reason) => {
+      await a.appendEvents('c1', [finish('f'), listen('listen')]);
+      const send = holdNextSend();
+      b.sync(async () => {
+        throw b.refusal(status);
+      });
+      const flushing = b.flushOutbox('c1');
+      try {
+        await send.ready;
+        await a.withdrawFinish('c1', 3, 'Author/Book');
+      } finally {
+        send.release();
+        await flushing;
+      }
+      expect(b.sent()).toEqual([['listen']]);
+      expect((await b.syncStateOf('c1')).failed?.map((f) => [f.event.id, f.reason])).toEqual([
+        ['listen', reason],
+      ]);
+      expect(storedIds()).toEqual([]);
+    },
+  );
+
+  it("rechecks a later book's withdrawn finish after a slow legacy PUT", async () => {
+    await a.appendEvents('c1', [finish('first', 'Other/Book'), listen('span'), finish('second')]);
+    b.sync(async () => {
+      throw b.refusal(405);
+    });
+    b.client.serverInfo.mockResolvedValue({ capabilities: { listening_sync: false } });
+    const hold = gate();
+    b.client.saveProgress.mockImplementationOnce(async () => {
+      await hold.promise;
+      return {};
+    });
+    const flushing = b.flushOutbox('c1');
+    const clock = jest.spyOn(Date, 'now');
+    try {
+      await until(() => b.client.saveProgress.mock.calls.length === 1, 'the first legacy PUT');
+      clock.mockReturnValue(Date.now() + 60_000);
+      expect(stored().find((e) => e.event.id === 'second')).not.toHaveProperty('out');
+      expect((await a.withdrawFinish('c1', 3, 'Author/Book')).unsent).toBe(true);
+    } finally {
+      hold.resolve();
+      await flushing;
+      clock.mockRestore();
+    }
+    expect(b.client.saveProgress).toHaveBeenCalledTimes(2);
+    expect(b.client.saveProgress).toHaveBeenLastCalledWith(
+      3,
+      'Author/Book',
+      expect.objectContaining({ position: 40, finished: false }),
+    );
     expect(storedIds()).toEqual([]);
   });
 
@@ -396,6 +531,156 @@ describe('a page that is going (sendOnPageHide) and an Undo in another tab', () 
 });
 
 describe('a tab that sweeps the span another tab left sends it (fe#211)', () => {
+  const keptSpan = () => ({
+    connectionId: 'c1',
+    libraryId: 3,
+    path: 'Author/Book',
+    id: 'crashed',
+    from: { pos: 110 },
+    to: { pos: 115 },
+    duration: 1000,
+    speed: 1,
+    start: 'resume' as const,
+    startedAt: new Date(Date.now() - 5000).toISOString(),
+    endedAt: new Date().toISOString(),
+  });
+
+  it('previews an offline listen during the ownership grace period without closing it', async () => {
+    const kept = keptSpan();
+    // A crashed document left its record but holds no owner lock. This tab has
+    // another sessionStorage, so launch recovery leaves the recent span alone.
+    browser.data.set(OPEN_SPAN, JSON.stringify([{ ...kept, owner: 'gone', keptAt: Date.now() }]));
+    await b.recoverOpenSpan();
+    expect(await b.waitingListens()).toEqual([]);
+    // On a cold offline reload the browser knows before the server has been probed.
+    const flag = Object.getOwnPropertyDescriptor(navigator, 'onLine');
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+    try {
+      expect(await b.waitingListens()).toHaveLength(1);
+    } finally {
+      if (flag) Object.defineProperty(navigator, 'onLine', flag);
+      else Reflect.deleteProperty(navigator, 'onLine');
+    }
+    mockReachable = false;
+    const waiting = await b.waitingListens();
+    expect(waiting).toHaveLength(1);
+    expect(waiting[0]).toMatchObject({
+      connectionId: kept.connectionId,
+      event: { id: kept.id, to_pos: kept.to.pos },
+    });
+    expect(await b.outboxEvents()).toEqual([]);
+    await a.appendEvents(kept.connectionId, [a.spanToEvent(kept)]);
+    expect(await b.waitingListens()).toEqual(waiting);
+    expect(await a.storedOpenSpan()).toMatchObject({ id: kept.id });
+    browser.data.delete(OPEN_SPAN);
+  });
+
+  it('a reloaded tab recovers its recent span once and leaves a live tab playing', async () => {
+    const nav = globalThis.navigator;
+    const original = Object.getOwnPropertyDescriptor(nav, 'locks');
+    const locks = fakeWebLocks();
+    Object.defineProperty(nav, 'locks', { configurable: true, value: locks });
+    const tabs = [a, b];
+    try {
+      const kept = keptSpan();
+      await a.storeOpenSpan(kept);
+      await b.storeOpenSpan({ ...kept, id: 'live', path: 'Author/Other' });
+      const owner = a.session.getItem('audiosilo.openSpanOwner')!;
+      expect(owner).toEqual(expect.any(String));
+      expect(locks.names()).toContain(`audiosilo-open-span:${owner}`);
+      mockReachable = false;
+      expect(await b.waitingListens()).toEqual([]);
+      mockReachable = true;
+      // A duplicated tab inherits the owner's sessionStorage while its original is playing.
+      const copy = fakeBrowser().tab().localStorage;
+      copy.setItem('audiosilo.openSpanOwner', owner);
+      const duplicate = openTab(browser, copy);
+      tabs.push(duplicate);
+      await duplicate.recoverOpenSpan();
+      expect(duplicate.sent()).toEqual([]);
+      expect(await a.storedOpenSpan()).toMatchObject({ id: 'crashed' });
+      locks.close(`audiosilo-open-span:${owner}`); // the crashed document is gone
+      const reloaded = openTab(browser, a.session);
+      tabs.push(reloaded);
+      await Promise.all([reloaded.recoverOpenSpan(), reloaded.recoverOpenSpan()]);
+      expect(JSON.parse(browser.data.get(OPEN_SPAN)!)).toEqual([
+        expect.objectContaining({ id: 'live' }),
+      ]);
+      await until(() => reloaded.sent().length === 1, 'the reloaded tab to send its span');
+      expect(reloaded.sent()).toEqual([['crashed']]);
+      expect(await b.storedOpenSpan()).toMatchObject({ id: 'live' });
+      await until(() => storedIds().length === 0, 'the recovered span to be acknowledged');
+      expect(JSON.parse(browser.data.get('audiosilo.progressMirror')!)).toMatchObject({
+        'c1:3:Author/Book': { position: 115, updated_at: kept.endedAt },
+      });
+    } finally {
+      await b.storeOpenSpan(null);
+      for (const tab of tabs) tab.resetOutboxForTests();
+      if (original) Object.defineProperty(nav, 'locks', original);
+      else Reflect.deleteProperty(nav, 'locks');
+    }
+  });
+
+  it.each(['reload', 'navigate'] as const)(
+    'without Web Locks, a %s handles a recent inherited span',
+    async (type) => {
+      const nav = globalThis.navigator;
+      const locks = Object.getOwnPropertyDescriptor(nav, 'locks');
+      const entries = Object.getOwnPropertyDescriptor(performance, 'getEntriesByType');
+      Object.defineProperty(nav, 'locks', { configurable: true, value: undefined });
+      Object.defineProperty(performance, 'getEntriesByType', {
+        configurable: true,
+        value: () => [{ type }],
+      });
+      const kept = { ...keptSpan(), owner: 'old-document', keptAt: Date.now() };
+      browser.data.set(OPEN_SPAN, JSON.stringify([kept]));
+      a.session.setItem('audiosilo.openSpanOwner', kept.owner);
+      try {
+        await a.recoverOpenSpan();
+        if (type === 'reload') {
+          await until(() => a.sent().length > 0, 'the recent span to be sent');
+          expect(a.sent()).toEqual([[kept.id]]);
+          await until(() => storedIds().length === 0, 'the recovered span to be acknowledged');
+        } else {
+          expect(await a.storedOpenSpan()).toMatchObject({ id: kept.id });
+          expect(a.sent()).toEqual([]);
+        }
+      } finally {
+        browser.data.delete(OPEN_SPAN);
+        a.resetOutboxForTests();
+        if (locks) Object.defineProperty(nav, 'locks', locks);
+        else Reflect.deleteProperty(nav, 'locks');
+        if (entries) Object.defineProperty(performance, 'getEntriesByType', entries);
+        else Reflect.deleteProperty(performance, 'getEntriesByType');
+      }
+    },
+  );
+
+  it.each(['launch', 'foreground', 'one connection', 'sign-out'] as const)(
+    '%s sends a swept span once even when the server refuses it',
+    async (when) => {
+      if (when === 'foreground') await a.recoverOpenSpan();
+      browser.data.set(
+        OPEN_SPAN,
+        JSON.stringify([
+          {
+            ...keptSpan(),
+            owner: 'gone',
+            keptAt: Date.now() - a.LIVE_SPAN_MS - 1,
+          },
+        ]),
+      );
+      a.sync(async () => {
+        throw a.refusal(503);
+      });
+      if (when === 'sign-out') await a.unsentListens('c1');
+      else if (when === 'one connection') await a.flushOutbox('c1');
+      else await a.flushAllOutboxes();
+      expect(a.sent()).toEqual([['crashed']]);
+      expect(storedIds()).toEqual(['crashed']);
+    },
+  );
+
   it('at once, with no span of its own to close', async () => {
     const left = {
       connectionId: 'c1',

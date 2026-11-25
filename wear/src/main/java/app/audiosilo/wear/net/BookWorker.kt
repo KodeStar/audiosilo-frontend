@@ -21,10 +21,10 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import app.audiosilo.wear.AppModel
+import app.audiosilo.wear.AudioSiloApp
 import app.audiosilo.wear.R
 import app.audiosilo.wear.core.AddressPicker
 import app.audiosilo.wear.core.BookDownload
@@ -39,7 +39,8 @@ import kotlinx.coroutines.withContext
 
 class BookWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
   override suspend fun doWork(): Result {
-    val libraryId = inputData.getInt(KEY_LIBRARY, -1)
+    // A Long since ids went past 32 bits (fe#285); work an older build queued holds an Int.
+    val libraryId = (inputData.keyValueMap[KEY_LIBRARY] as? Number)?.toLong() ?: -1L
     val path = inputData.getString(KEY_PATH) ?: return Result.success()
     val ref = BookRef(libraryId, path)
     val model = AppModel.get(applicationContext)
@@ -84,7 +85,7 @@ class BookWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
       }
     } finally {
       wifi?.close()
-      // Stage moves publish themselves (AppModel's `stages`); a failed index write (`saved`) does not.
+      // Stage moves and `saved` flips publish themselves (AppModel's `news`); this is the run's end.
       model.publishState()
     }
   }
@@ -154,24 +155,27 @@ class BookWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
      * phone's connection, or Try again).
      */
     fun enqueue(context: Context, ref: BookRef, restart: Boolean = false) {
-      val request =
-        OneTimeWorkRequestBuilder<BookWorker>()
-          .setInputData(workDataOf(KEY_LIBRARY to ref.libraryId, KEY_PATH to ref.path))
-          .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-          .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
-          .addTag(TAG)
-          .build()
-      WorkManager.getInstance(context)
-        .enqueueUniqueWork(workName(ref), if (restart) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, request)
+      val name = workName(ref)
+      AudioSiloApp.submitWork(context, name) { wm ->
+        val request =
+          OneTimeWorkRequestBuilder<BookWorker>()
+            .setInputData(workDataOf(KEY_LIBRARY to ref.libraryId, KEY_PATH to ref.path))
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
+            .addTag(TAG)
+            .build()
+        wm.enqueueUniqueWork(name, if (restart) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, request)
+      }
     }
 
     fun cancel(context: Context, ref: BookRef) {
-      WorkManager.getInstance(context).cancelUniqueWork(workName(ref))
+      val name = workName(ref)
+      AudioSiloApp.submitWork(context, name, cancel = true) { it.cancelUniqueWork(name) }
     }
 
     /** The account was left: no book of it goes on. */
     fun cancelAll(context: Context) {
-      WorkManager.getInstance(context).cancelAllWorkByTag(TAG)
+      AudioSiloApp.submitWork(context, TAG, dropPrefix = "book:") { it.cancelAllWorkByTag(TAG) }
     }
   }
 }

@@ -14,9 +14,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Assume.assumeFalse
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class OutboxTest {
   private lateinit var clock: TestClock
@@ -33,6 +36,299 @@ class OutboxTest {
   private val ref = BookRef(3, "Author/Book")
 
   private fun failures(o: Outbox) = o.couldNotSync().map { listOf(it.event.id, it.reason) }
+
+  private fun restore(
+    box: Outbox,
+    account: String = "a",
+    places: PlaceStore = PlaceStore(null),
+    store: MemorySpanStore = MemorySpanStore(),
+  ): PlaceStore {
+    box.recoverListening(account, places, SpanRecorder(store, acks, emit = box::append))
+    return places
+  }
+
+  @get:Rule val folder = TemporaryFolder()
+
+  private val sentFile get() = File(folder.root, "no_backup/sent-places.json")
+
+  private fun launch(writer: DurableWriter? = null) =
+    Outbox(folder.root, acks, DEVICE_ID, writer, sentFile) { clock.now }
+
+  private fun sentBooks() = JsonFile(sentFile, SentPlaces.serializer()).read()!!.books
+
+  @Test
+  fun removingABookForgetsOnlyItsPlaceUntilItsListeningIsAnswered() = runBlocking {
+    val old = listen("old")
+    val other = listen("keep", path = "Another book")
+    val first = launch()
+    restore(first)
+    first.append(listOf(old, other))
+    first.forgetPlace(ref)
+
+    val next = launch()
+    val places = restore(next)
+    assertNull(places.place(ref))
+    assertEquals(16800.0, places.place(other.ref)!!.position, 0.0)
+    val server = FakeTransport()
+    next.flush(server)
+    assertEquals(listOf(old, other), server.bodies.single().events)
+    assertEquals(setOf(other.ref.key), sentBooks().keys)
+    next.discardAll()
+    assertFalse(sentFile.exists())
+    assertNull(restore(launch()).place(other.ref))
+  }
+
+  @Test
+  fun withRealWritersTheMarkerRetiresAfterTheQueueLandsAndSignOutRemovesTheFile() = runBlocking {
+    val old = listen("old")
+    val other = listen("keep", path = "Another book")
+    val writer = DurableWriter()
+    val box = launch(writer)
+    restore(box)
+    box.append(listOf(old, other))
+    box.forgetPlace(ref)
+    assertEquals(SentPlace.Removed, sentBooks()[ref.key])
+    box.flush(FakeTransport())
+    assertTrue(box.events.isEmpty())
+    // The next POST waits for both writers, so the retired marker is on disk by then.
+    box.append(listOf(listen("more", path = "Another book")))
+    box.flush(FakeTransport())
+    assertEquals(setOf(other.ref.key), sentBooks().keys)
+    assertNull(restore(launch()).place(ref))
+
+    box.discardAll()
+    assertTrue(writer.drain())
+    assertFalse(sentFile.exists())
+  }
+
+  // A marker retires once the queue it was checked against lands. An append with no cut (an
+  // `unfinish`) changes that queue too, so it is checked again rather than left on disk.
+  @Test
+  fun anAppendWithoutACutStillRetiresAMarkerWaitingOnTheWriter() = runBlocking {
+    var release: Runnable? = null
+    val writer = DurableWriter(retryAfter = { _, retry -> release = retry })
+    var held = true
+    writer.submit { !held }
+    assertFalse(writer.drain())
+    val box = launch(writer)
+    restore(box)
+    box.forgetPlace(ref)
+    assertEquals(SentPlace.Removed, sentBooks()[ref.key])
+    box.append(listOf(FinishEvent("unfinish", "unfinish", ref.libraryId, "Another book", "2026-10-25T07:40:00Z")))
+    held = false
+    release!!.run()
+    assertTrue(writer.drain())
+    // A POST nobody answers waits for both writers and changes nothing else.
+    box.flush(FakeTransport { throw java.io.IOException("offline") })
+    assertEquals(emptySet<String>(), sentBooks().keys)
+  }
+
+  @Test
+  fun onlyFreshHearingReplacesARemovalEvenIfTheOldCutIsAnsweredLate() {
+    val box = launch()
+    restore(box)
+    val old = listen("old") as SpanEvent
+    box.append(listOf(old))
+    box.forgetPlace(ref)
+    val empty = old.copy(id = "loaded", fromPos = 100.0, toPos = 100.2)
+    val unfinish = FinishEvent("unfinish", "unfinish", ref.libraryId, ref.path, old.endedAt)
+    box.append(listOf(unfinish, empty))
+    assertNull(restore(launch()).place(ref))
+
+    // A deliberate move on the new download counts, even with the clock set back.
+    val move = old.copy(id = "move", start = ListeningStart.MOVED_BACK, fromPos = 40.0, toPos = 40.0,
+      endedAt = "2026-10-25T07:30:00Z")
+    box.append(listOf(move))
+    box.apply(SyncResponse(results = listOf(SyncResult(old.id, "applied"))), listOf(old), null, null, tookStay = false)
+    val next = launch()
+    assertEquals(listOf(unfinish, empty, move), next.events)
+    assertEquals(40.0, restore(next).place(ref)!!.position, 0.0)
+  }
+
+  @Test
+  fun aFinishAnsweredFirstStillCoversTheOlderCutAfterAClockChange() = runBlocking {
+    val old = listen("old", endedAt = "2026-10-25T07:35:00Z")
+    val other = listen("other", path = "Another book")
+    val finish = FinishEvent("finish", "finish", ref.libraryId, ref.path, "2026-10-25T07:34:00Z")
+    val first = launch()
+    restore(first)
+    first.append(listOf(old, other, finish))
+    first.apply(SyncResponse(results = listOf(SyncResult(finish.id, "applied"))), listOf(finish), null, null, tookStay = false)
+
+    val next = launch()
+    val places = restore(next)
+    assertNull(places.place(ref))
+    assertEquals(16800.0, places.place(other.ref)!!.position, 0.0)
+    assertEquals(listOf(old, other), next.events)
+    next.flush(FakeTransport())
+    assertEquals(setOf(other.ref.key), sentBooks().keys)
+
+    val replay = (listen("replay", endedAt = "2026-10-25T07:40:00Z", start = ListeningStart.RESTART) as SpanEvent)
+      .copy(fromPos = 0.0, toPos = 15.0)
+    next.append(listOf(replay))
+    next.flush(FakeTransport())
+    assertEquals(15.0, restore(launch()).place(ref)!!.position, 0.0)
+  }
+
+  @Test
+  fun aFailedQueueWriteKeepsTheMarkerOverTheLastQueueOnDisk() = runBlocking {
+    val old = listen("old")
+    val other = listen("keep", path = "Another book")
+    val writer = DurableWriter(retryAfter = { _, _ -> })
+    val first = launch(writer)
+    restore(first)
+    first.append(listOf(old, other))
+    assertTrue(writer.drain())
+    // Hold the ordinary writer before the upload answer can rewrite the outbox.
+    writer.submit { false }
+    assertFalse(writer.drain())
+    first.forgetPlace(ref)
+    val server = FakeTransport()
+    first.flush(server)
+    assertEquals(listOf(old, other), server.bodies.single().events)
+    assertTrue(first.events.isEmpty())
+
+    val next = launch()
+    val places = restore(next)
+    assertEquals(listOf(old, other), next.events)
+    assertNull(places.place(ref))
+    assertEquals(16800.0, places.place(other.ref)!!.position, 0.0)
+    next.flush(FakeTransport())
+    assertEquals(setOf(other.ref.key), sentBooks().keys)
+  }
+
+  @Test
+  fun aLegacyCutsOnlyCheckpointMergesWithTheQueuedFinishForItsAccount() {
+    val old = listen("old") as SpanEvent
+    val other = old.copy(id = "other", path = "Another book")
+    sentFile.parentFile.mkdirs()
+    sentFile.writeText("""{"account":"a","cuts":[${Wire.json.encodeToString(old)},${Wire.json.encodeToString(other)}]}""")
+    val finish = FinishEvent("end", "finish", ref.libraryId, ref.path, old.endedAt)
+    outbox(folder.root).append(listOf(finish))
+    assertNull(restore(launch(), "b").place(other.ref))
+    val restored = restore(launch())
+    assertNull(restored.place(ref))
+    assertEquals(other.toPos, restored.place(other.ref)!!.position, 0.0)
+  }
+
+  @Test
+  fun anOfflineRelaunchRecoversASentCutThatNeverReachedTheListeningFiles() = runBlocking {
+    val dir = tempDir()
+    try {
+      val cut = (listen("cut") as SpanEvent).copy(fromPos = 625.48, toPos = 640.73)
+      val normal = File(dir, "files").apply { writeText("unwritable directory") }
+      val fallback = File(dir, "no_backup/sent-places.json")
+      fun open() =
+        Outbox(normal, acks, DEVICE_ID, DurableWriter(retryAfter = { _, _ -> }), fallback) { clock.now }
+      val first = open()
+      restore(first)
+      first.append(listOf(cut))
+      val server = FakeTransport()
+      first.flush(server)
+      assertEquals(listOf(cut), server.bodies.single().events)
+      assertTrue(first.events.isEmpty())
+
+      assertNull(restore(open(), "b").place(ref))
+
+      // The old open span is sent again under its original id. Its duplicate cannot replace
+      // the newer checkpoint, even when the launch has no network afterwards.
+      val second = open()
+      val oldAt = iso("2026-10-25T07:32:00Z")
+      val old = OpenSpan(ref.libraryId, ref.path, SpanEnd(550.0, null, null), SpanEnd(571.945, null, null), 1800.0, 1.0,
+        oldAt.minusSeconds(20), oldAt, ListeningStart.RESUME, 25, "old")
+      val store = MemorySpanStore().apply { save(old) }
+      restore(second, store = store)
+      second.flush(FakeTransport { answer(it, status = { e -> SyncResult(e.id, "duplicate") }) })
+      val places = restore(open())
+      assertEquals(640.73, Resume.plan(places.place(ref), null, DEVICE_ID, 25, 1800.0).position, 0.0)
+    } finally {
+      dir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun aLaterPlayThatNeverMovedDoesNotHideTheSentCutFromTheFallback() = runBlocking {
+    val dir = tempDir()
+    try {
+      val normal = File(dir, "files").apply { writeText("unwritable directory") }
+      val fallback = File(dir, "no_backup/sent-places.json")
+      fun open() = Outbox(normal, acks, DEVICE_ID, DurableWriter(retryAfter = { _, _ -> }), fallback) { clock.now }
+      val heard = (listen("heard", endedAt = "2026-10-25T07:30:00Z") as SpanEvent).copy(fromPos = 625.48, toPos = 640.73)
+      // The next play opened at a place loaded from another device and stopped before it moved.
+      val unmoved = (listen("unmoved", endedAt = "2026-10-25T07:40:00Z") as SpanEvent).copy(fromPos = 100.0, toPos = 100.0)
+      val box = open()
+      restore(box)
+      box.append(listOf(heard))
+      box.flush(FakeTransport())
+      box.append(listOf(unmoved))
+      box.flush(FakeTransport())
+      val places = PlaceStore(null)
+      val relaunched = open()
+      relaunched.recoverListening("a", places, SpanRecorder(MemorySpanStore(), acks, emit = relaunched::append))
+      assertEquals(640.73, places.place(ref)!!.position, 0.0)
+    } finally {
+      dir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun aCutIsSentWhenNeitherDirectoryCanKeepItsPlace() = runBlocking {
+    val dir = tempDir()
+    try {
+      val normal = File(dir, "files").apply { writeText("") }
+      val fallback = File(dir, "no_backup").apply { writeText("") }
+      val o = Outbox(normal, acks, DEVICE_ID, DurableWriter(retryAfter = { _, _ -> }),
+        File(fallback, "sent-places.json")) { clock.now }
+      restore(o)
+      val cut = listen("a")
+      o.append(listOf(cut))
+      val server = FakeTransport()
+      o.flush(server)
+      // A kill could lose what only memory holds. The server keeps it.
+      assertEquals(listOf(cut), server.bodies.single().events)
+      assertTrue(o.events.isEmpty())
+    } finally {
+      dir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun launchUsesTheNewerOutboxSeekEvenWhenItMovedBack() {
+    val dir = tempDir()
+    try {
+      val seek = (listen("rewind", start = ListeningStart.MOVED_BACK) as SpanEvent).copy(
+        fromPos = 300.0, toPos = 300.0, toFile = "b.mp3", toFilePos = 20.0,
+      )
+      outbox(dir).append(listOf(seek))
+      val places = PlaceStore(File(dir, "places.json"))
+      places.set(ref, LocalPlace(640.73, at = seek.time!!.minusSeconds(1)))
+      val box = outbox(dir)
+      box.recoverListening("a", places, SpanRecorder(MemorySpanStore(), acks, emit = box::append))
+      assertEquals(LocalPlace(300.0, "b.mp3", 20.0, seek.time!!, 1.0), places.place(ref))
+    } finally {
+      dir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun launchTakesTheLaterQueuedSeekWhenTheClockWasSetBackBetweenThem() {
+    val dir = tempDir()
+    try {
+      val heard = (listen("heard", endedAt = "2026-10-25T07:40:00.000Z") as SpanEvent).copy(fromPos = 600.0, toPos = 640.0)
+      // The wall clock went back five minutes, then the listener moved back while paused.
+      val rewind = (listen("rewind", endedAt = "2026-10-25T07:35:00.000Z", start = ListeningStart.MOVED_BACK) as SpanEvent)
+        .copy(fromPos = 300.0, toPos = 300.0)
+      outbox(dir).append(listOf(heard, rewind))
+      val places = PlaceStore(File(dir, "places.json"))
+      // The rewind's own place landed: the older heard cut must not replace it.
+      places.set(ref, LocalPlace(300.0, at = rewind.time!!))
+      val box = outbox(dir)
+      box.recoverListening("a", places, SpanRecorder(MemorySpanStore(), acks, emit = box::append))
+      assertEquals(300.0, places.place(ref)!!.position, 0.0)
+    } finally {
+      dir.deleteRecursively()
+    }
+  }
 
   // Stay wins (row 9c-2): a queued `stay` goes as a `jump` once the server lacks
   // `listening_stay`, as it is otherwise; the stored event keeps its start and id.
@@ -202,6 +498,20 @@ class OutboxTest {
   }
 
   @Test
+  fun anAnswerStillBeingAppliedWhenTheAccountLeavesWritesNothingForTheNextOne() = runBlocking {
+    val o = outbox()
+    o.append(listOf(listen("a")))
+    var answered = false
+    // Sign-out wakes on the emptied outbox (onChange) and discards while the worker's answer
+    // is still being applied on its own thread.
+    o.onChange = { if (o.events.isEmpty() && !answered) { answered = true; o.discardAll(); acks.clear() } }
+    o.onAnswer = { _, _ -> fail("the old account's rows reached the next one") }
+    o.flush(FakeTransport { answer(it, progress = listOf(row(version = 42))) })
+    assertTrue(answered)
+    assertNull(acks.ackVersion(ref))
+  }
+
+  @Test
   fun acknowledgesARowThatKeptThisDevicesEvent() = runBlocking {
     val o = outbox()
     o.append(listOf(listen("a")))
@@ -223,6 +533,7 @@ class OutboxTest {
     o.onAnswer = { _, h -> held = h }
     o.flush(
       FakeTransport { body ->
+        o.takesStay = { false }
         answer(body, status = { e -> if (e.id == "b") null else SyncResult(e.id, "diverged", kept = "stored") })
       }
     )
@@ -237,8 +548,29 @@ class OutboxTest {
     o.takesStay = { false }
     var held = setOf(BookRef(0, ""))
     o.onAnswer = { _, h -> held = h }
-    o.flush(FakeTransport { body -> answer(body, status = { e -> SyncResult(e.id, "diverged", kept = "stored") }) })
+    o.flush(FakeTransport { body ->
+      o.takesStay = { true }
+      answer(body, status = { e -> SyncResult(e.id, "diverged", kept = "stored") })
+    })
     assertEquals(emptySet<BookRef>(), held)
+  }
+
+  @Test
+  fun eachRetryJudgesAHeldStayByItsOwnRequest() = runBlocking {
+    val o = outbox()
+    val a = listen("a", start = ListeningStart.STAY)
+    val b = listen("b", path = "Other", start = ListeningStart.STAY)
+    o.append(listOf(a, b))
+    var takes = false
+    o.takesStay = { takes }
+    val held = mutableListOf<Set<BookRef>>()
+    o.onAnswer = { _, books -> held.add(books) }
+    o.flush(FakeTransport { body ->
+      takes = !takes
+      if (body.events.size > 1) throw APIError(400)
+      answer(body, status = { e -> SyncResult(e.id, "diverged", kept = "stored") })
+    })
+    assertEquals(listOf(setOf(a.ref), emptySet()), held)
   }
 
   @Test
@@ -422,7 +754,6 @@ class OutboxTest {
     o.onAnswer = { _, _ -> told = true }
     t.reply(answer(t.bodies[0], progress = listOf(row(version = 9))))
     flush.join()
-    assertNull(o.state.lastSyncAt)
     assertNull(o.state.clockSkewMs)
     assertNull(acks.ackVersion(ref))
     assertFalse(told)
@@ -503,7 +834,7 @@ class OutboxTest {
       assumeFalse(dir.canWrite())
       val o = outbox(dir)
       o.append(listOf(listen("first")))
-      o.apply(answer(SyncRequest(DEVICE_ID, events = o.events)), o.events, null, null)
+      o.apply(answer(SyncRequest(DEVICE_ID, events = o.events)), o.events, null, null, tookStay = false)
       assertTrue(o.events.isEmpty())
       assertEquals("not this build's format", main.readText())
       dir.setWritable(true)

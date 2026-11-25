@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react-native';
+import { fireEvent, render, screen } from '@testing-library/react-native';
 import { useState } from 'react';
 
 import type {
@@ -86,15 +86,11 @@ beforeEach(() => {
 });
 
 async function mount(ui: React.ReactElement) {
-  await act(async () => {
-    render(ui);
-  });
+  await render(ui);
 }
 
 async function press(label: string) {
-  await act(async () => {
-    fireEvent.press(screen.getByText(label));
-  });
+  await fireEvent.press(screen.getByText(label));
 }
 
 const characters: BookMetaCharacter[] = [
@@ -408,6 +404,13 @@ const fetched = (over: Partial<BookMetaWork>): BookMetaWork => ({
   ...over,
 });
 
+const twoTowersCredit = {
+  credit: 'AudioSilo Meta community contributors',
+  license: 'CC BY-SA 4.0',
+  license_url: 'https://creativecommons.org/licenses/by-sa/4.0/',
+  source_url: 'https://meta.audiosilo.app/work?id=book-two',
+};
+
 describe('previous books (Recaps tab)', () => {
   it('lists the earlier books closed, and fetches one only when it is opened', async () => {
     await mount(
@@ -479,6 +482,26 @@ describe('previous books (Recaps tab)', () => {
     expect(screen.queryByText('Early on.')).toBeNull();
   });
 
+  // A previous book's recap is its work's community content: credited to that work.
+  it("credits an earlier book's recap to that book's own work", async () => {
+    mockUseMetaWork.mockReturnValue({
+      data: fetched({
+        recaps: [{ through: { chapter: 20 }, scope: 'book', text: 'Nearly all of it.' }],
+        attribution: twoTowersCredit,
+      }),
+      isError: false,
+    });
+    await mount(
+      <RecapsTab recaps={[]} progress={{ chapter: 0, finished: false }} previousBooks={previous} />,
+    );
+    expect(screen.queryByText(/Community notes from/)).toBeNull();
+    await press('The Two Towers');
+    expect(screen.getByText('Nearly all of it.')).toBeTruthy();
+    expect(screen.getByText(/Community notes from/)).toBeTruthy();
+    await fireEvent.press(screen.getByRole('link', { name: /opens the source page/ }));
+    expect(mockOpenExternal).toHaveBeenCalledWith(twoTowersCredit.source_url);
+  });
+
   it('shows a quiet note plus the meta link when the work has no recap at all', async () => {
     mockUseMetaWork.mockReturnValue({ data: fetched({}), isError: false });
     await mount(
@@ -489,8 +512,22 @@ describe('previous books (Recaps tab)', () => {
     expect(screen.getByText('View on AudioSilo Meta')).toBeTruthy();
   });
 
+  it('explains a previous book waiting for the network when opened', async () => {
+    mockUseMetaWork.mockReturnValue({ isPaused: true });
+    await mount(
+      <RecapsTab recaps={[]} progress={{ chapter: 0, finished: false }} previousBooks={previous} />,
+    );
+    await press('The Two Towers');
+    expect(screen.getByText(/offline.*community details/i)).toBeTruthy();
+    expect(screen.queryByText('View on AudioSilo Meta')).toBeNull();
+  });
+
   it('degrades quietly when the fetch fails (old server / meta service down)', async () => {
-    mockUseMetaWork.mockReturnValue({ data: undefined, isError: true });
+    mockUseMetaWork.mockReturnValue({
+      data: undefined,
+      isError: true,
+      error: new Error('unavailable'),
+    });
     await mount(
       <RecapsTab recaps={[]} progress={{ chapter: 0, finished: false }} previousBooks={previous} />,
     );
@@ -530,6 +567,26 @@ describe('previous books (Characters tab)', () => {
     expect(screen.queryByText('Sneaky.')).toBeNull();
     await press('Gollum');
     expect(screen.getByText('Sneaky.')).toBeTruthy();
+  });
+
+  it("credits an earlier book's cast to that book's own work", async () => {
+    mockUseMetaWork.mockReturnValue({
+      data: fetched({
+        characters: [{ id: 'gollum', name: 'Gollum', role: 'minor', reveal: { chapter: 4 } }],
+        attribution: twoTowersCredit,
+      }),
+      isError: false,
+    });
+    await mount(
+      <CharactersTab
+        characters={[]}
+        progress={{ chapter: 0, finished: false }}
+        previousBooks={previous}
+      />,
+    );
+    await press('The Two Towers');
+    expect(screen.getByText('Gollum')).toBeTruthy();
+    expect(screen.getByText(/Community notes from/)).toBeTruthy();
   });
 
   it('shows a quiet note when the earlier book has no cast', async () => {

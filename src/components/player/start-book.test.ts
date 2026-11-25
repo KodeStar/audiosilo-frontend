@@ -7,8 +7,12 @@ jest.mock('@/api/provider', () =>
   require('@/testing/api-provider-mock').apiProviderMock({}),
 );
 // The device's network and its server's reachability; a test turns either off.
-let mockDeviceOnline = true;
-jest.mock('@/lib/device-online', () => ({ isDeviceOnline: () => mockDeviceOnline }));
+let mockDeviceOnline: boolean | undefined = true;
+const mockFirstNetwork = jest.fn<Promise<boolean | undefined>, []>();
+jest.mock('@/lib/device-online', () => ({
+  isDeviceOnline: () => mockDeviceOnline,
+  waitForDeviceOnline: () => mockFirstNetwork(),
+}));
 let mockReachable = true;
 jest.mock('@/api/reachability', () => ({ isReachable: () => mockReachable }));
 const mockPlayBook = jest.fn();
@@ -20,6 +24,14 @@ let mockEngineState = 'playing';
 jest.mock('@/playback/store', () => ({
   usePlayer: {
     getState: () => ({
+      // The loaded book as `selectIsLoaded` reads it: the key's connection, library and path.
+      nowPlaying: mockLoadedKey
+        ? {
+            connectionId: mockLoadedKey.split(':')[0],
+            libraryId: Number(mockLoadedKey.split(':')[1]),
+            path: mockLoadedKey.split(':').slice(2).join(':'),
+          }
+        : null,
       playBook: (...a: unknown[]) => mockPlayBook(...a),
       setRate: (r: number) => mockSetRate(r),
       toggle: () => mockToggle(),
@@ -28,6 +40,13 @@ jest.mock('@/playback/store', () => ({
   },
   selectBookKey: () => mockLoadedKey,
   selectIsTransportLive: () => mockEngineState === 'playing',
+}));
+
+// The place read a downloaded book's start begins beside its item and chapters.
+const mockReadEarly = jest.fn();
+jest.mock('@/playback/progress-sync', () => ({
+  ...jest.requireActual('@/playback/progress-sync'),
+  readPlaceEarly: (...a: unknown[]) => mockReadEarly(...a),
 }));
 
 const mockDrop = jest.fn();
@@ -96,6 +115,7 @@ beforeEach(() => {
   mockLoadedKey = null;
   mockEngineState = 'playing';
   mockDrop.mockReset().mockResolvedValue(undefined);
+  mockReadEarly.mockReset();
   mockRequestFetch.mockReset();
   mockCancelUnless.mockReset();
   mockCancelOf.mockReset();
@@ -140,6 +160,7 @@ describe('startBookInPlace', () => {
       undefined,
       undefined,
       undefined,
+      expect.any(Number),
     );
     // The resume lookup restores the saved speed itself.
     expect(mockSetRate).not.toHaveBeenCalled();
@@ -219,6 +240,7 @@ describe('startBookInPlace', () => {
       1.25,
       undefined,
       undefined,
+      expect.any(Number),
     );
     // Not a second speed change once the book is already playing (an audible flip).
     expect(mockSetRate).not.toHaveBeenCalled();
@@ -236,6 +258,7 @@ describe('startBookInPlace', () => {
       undefined,
       undefined,
       undefined,
+      expect.any(Number),
     );
   });
 
@@ -263,6 +286,7 @@ describe('startBookInPlace', () => {
       undefined,
       undefined,
       undefined,
+      expect.any(Number),
     );
   });
 
@@ -280,6 +304,7 @@ describe('startBookInPlace', () => {
       undefined,
       undefined,
       undefined,
+      expect.any(Number),
     );
   });
 
@@ -297,6 +322,7 @@ describe('startBookInPlace', () => {
       undefined,
       undefined,
       undefined,
+      expect.any(Number),
     );
 
     queryClient.clear();
@@ -316,9 +342,88 @@ describe('startBookInPlace', () => {
         undefined,
         undefined,
         undefined,
+        expect.any(Number),
       );
     } finally {
       jest.useRealTimers();
+    }
+  });
+
+  // FE-ANDROID-3: on a frozen server a car's start of a downloaded book waited for its item
+  // and chapters, then for its place: two waits of 3 s. The place is read beside them.
+  it("reads a downloaded book's place beside its item and chapters, in the one wait", async () => {
+    useDownloads.setState({ entries: { [`c1:2:${target.path}`]: downloadedEntry() } });
+    mockItem.mockImplementationOnce(() => new Promise(() => {}));
+    jest.useFakeTimers();
+    try {
+      const starting = startBookInPlace(target);
+      await Promise.resolve();
+      // Asked at once, before the item and chapters answer (they never do here).
+      expect(mockReadEarly).toHaveBeenCalledWith(mockClient, 'c1', 2, target.path);
+      expect(mockPlayBook).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(FRESH_SOURCE_WAIT_MS);
+      await expect(starting).resolves.toBe(true);
+      expect(mockReadEarly).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('reads no place early for a streamed book, a start at a given place, or with no one to ask', async () => {
+    await startBookInPlace(target);
+    expect(mockReadEarly).not.toHaveBeenCalled();
+    useDownloads.setState({ entries: { [`c1:2:${target.path}`]: downloadedEntry() } });
+    await startBookInPlace(target, { position: 30 });
+    await startBookInPlace(target, { track: 1 });
+    expect(mockReadEarly).not.toHaveBeenCalled();
+    try {
+      mockReachable = false;
+      await startBookInPlace(target);
+      expect(mockReadEarly).not.toHaveBeenCalled();
+    } finally {
+      mockReachable = true;
+    }
+  });
+
+  it('chooses the manifest on a cold offline car start and abandons the wait if another book starts', async () => {
+    useDownloads.setState({ entries: { [`c1:2:${target.path}`]: downloadedEntry() } });
+    mockDeviceOnline = undefined;
+    try {
+      mockFirstNetwork.mockResolvedValueOnce(false);
+      await expect(startBookInPlace(target)).resolves.toBe(true);
+      expect(mockPlayBook.mock.calls[0][2].title).toBe('From the download');
+      expect(mockReadEarly).not.toHaveBeenCalled();
+      expect(mockItem).not.toHaveBeenCalled();
+      let answer!: (online: boolean) => void;
+      mockFirstNetwork.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            answer = resolve;
+          }),
+      );
+      const waiting = startBookInPlace(target);
+      await startBookInPlace({ ...target, path: 'Other' });
+      answer(true);
+      await expect(waiting).resolves.toBe(false);
+      expect(mockPlayBook).toHaveBeenCalledTimes(2);
+    } finally {
+      mockDeviceOnline = true;
+    }
+  });
+
+  // The store still asks the place while the network is unknown: begun here, its wait runs
+  // beside the start instead of after it (a car's 10 s for a start).
+  it('reads the place early from the download while the network stays unknown', async () => {
+    useDownloads.setState({ entries: { [`c1:2:${target.path}`]: downloadedEntry() } });
+    mockDeviceOnline = undefined;
+    try {
+      mockFirstNetwork.mockResolvedValueOnce(undefined);
+      await expect(startBookInPlace(target)).resolves.toBe(true);
+      expect(mockPlayBook.mock.calls[0][2].title).toBe('From the download');
+      expect(mockItem).not.toHaveBeenCalled();
+      expect(mockReadEarly).toHaveBeenCalledWith(mockClient, 'c1', 2, target.path);
+    } finally {
+      mockDeviceOnline = true;
     }
   });
 
@@ -339,11 +444,11 @@ describe('startBookInPlace', () => {
     try {
       mockDeviceOnline = false;
       await expect(startBookInPlace(target)).resolves.toBe(true);
-      expect(mockPlayBook).toHaveBeenLastCalledWith(...fromDownload);
+      expect(mockPlayBook).toHaveBeenLastCalledWith(...fromDownload, expect.any(Number));
       mockDeviceOnline = true;
       mockReachable = false;
       await expect(startBookInPlace(target)).resolves.toBe(true);
-      expect(mockPlayBook).toHaveBeenLastCalledWith(...fromDownload);
+      expect(mockPlayBook).toHaveBeenLastCalledWith(...fromDownload, expect.any(Number));
       expect(mockItem).not.toHaveBeenCalled();
       expect(mockChapters).not.toHaveBeenCalled();
     } finally {
@@ -464,7 +569,12 @@ describe('startBookInPlace, a podcast episode', () => {
     mockItem.mockResolvedValue(episode(false));
     await expect(startBookInPlace(target, { position: 30 })).resolves.toBe(true);
     expect(mockPlayBook).not.toHaveBeenCalled();
-    expect(mockRequestFetch).toHaveBeenCalledWith(target, episode(false), { position: 30 });
+    expect(mockRequestFetch).toHaveBeenCalledWith(
+      target,
+      episode(false),
+      { position: 30 },
+      { askedAt: expect.any(Number) },
+    );
     // It leaves Up next when the fetch starts it (`fetched`), not before.
     expect(mockDrop).not.toHaveBeenCalled();
   });
@@ -475,7 +585,12 @@ describe('startBookInPlace, a podcast episode', () => {
     mockItem.mockResolvedValue(episode(false));
     const wanted = () => true;
     await expect(startBookInPlace(target, {}, { wanted })).resolves.toBe(true);
-    expect(mockRequestFetch).toHaveBeenCalledWith(target, episode(false), {}, { wanted });
+    expect(mockRequestFetch).toHaveBeenCalledWith(
+      target,
+      episode(false),
+      {},
+      { wanted, askedAt: expect.any(Number) },
+    );
   });
 
   it('plays a downloaded episode at once', async () => {

@@ -240,12 +240,62 @@ describe('startJumpUndo', () => {
     stop();
   });
 
+  // Decided scope: any same-book swap onto other book seconds drops a live chip, not only a
+  // reordered Retry. A download landing with other file lengths moves every later file, so
+  // the chip's whole-book "from" would undo to another place in the new queue.
+  it('drops a live chip when a swap puts the files at other book seconds', () => {
+    const queueOf = (offsets: number[]) =>
+      ({
+        ...BOOK,
+        queue: { ...BOOK.queue, tracks: [{ id: '1:f0' }, { id: '1:f1' }], offsets },
+      }) as MockNowPlaying;
+    const env = load();
+    const stop = env.undo.startJumpUndo();
+    env.loadBook(queueOf([0, 3000]));
+    env.report('loading', 0);
+    env.report('playing', 1000);
+    env.settled();
+    env.report('playing', 1003);
+    env.report('playing', 4000);
+    expect(env.jump()).toMatchObject({ from: 1003 });
+    // The same files at the same seconds (a fresh queue object): the chip stays.
+    env.loadBook(queueOf([0, 3000]));
+    expect(env.jump()).toMatchObject({ from: 1003 });
+    // The download measured the first file longer: 4000 is now another place.
+    env.loadBook(queueOf([0, 3600]));
+    expect(env.jump()).toBeNull();
+    stop();
+  });
+
   it('ignores a retry that reloads where it was', () => {
     const { report, jump, stop } = playingAt(1000);
     report('error', 1003);
     jest.advanceTimersByTime(20_000);
     report('loading', 0);
     report('loading', 1003);
+    report('playing', 1003);
+    expect(jump()).toBeNull();
+    stop();
+  });
+
+  it("takes a fault's error place as settled: a move from there is undone back to it", () => {
+    const { player, report, jump, stop } = playingAt(1000);
+    // A scrub the engine could not play: the error shows the place asked for (the store's
+    // fault), a jump from where it played.
+    player.setFaultPlace(true);
+    report('error', 1890);
+    expect(jump()?.from).toBe(1003);
+    jest.advanceTimersByTime(COALESCE_MS + 1);
+    // A move on the book in error (shown in its error state): back to the fault's place.
+    report('error', 0);
+    expect(jump()?.from).toBe(1890);
+    stop();
+  });
+
+  it("never takes another error's place: a failed resume lookup's 0 is no place", () => {
+    const { report, jump, stop } = playingAt(1000);
+    report('error', 0);
+    jest.advanceTimersByTime(COALESCE_MS + 1);
     report('playing', 1003);
     expect(jump()).toBeNull();
     stop();
@@ -306,6 +356,44 @@ describe('startJumpUndo', () => {
     expect(jump()).not.toBeNull();
     jest.advanceTimersByTime(1);
     expect(jump()).toBeNull();
+    stop();
+  });
+
+  it('keeps the chip while the jump stalls, and lives ten seconds from where it lands', () => {
+    // The web reports a seek's place at the ask; the stream then stalls into an error (the
+    // stall watchdog) and the move lands long after the chip's first ten seconds.
+    const { report, jump, stop } = playingAt(1000);
+    report('playing', 4000);
+    report('loading', 4000);
+    jest.advanceTimersByTime(3000);
+    report('error', 4000);
+    jest.advanceTimersByTime(20_000);
+    expect(jump()).toMatchObject({ from: 1003, bookKey: 'srv:1:a/book' });
+    report('playing', 4000.2);
+    expect(jump()!.until).toBe(Date.now() + UNDO_WINDOW_MS);
+    jest.advanceTimersByTime(UNDO_WINDOW_MS - 1);
+    expect(jump()?.from).toBe(1003);
+    jest.advanceTimersByTime(1);
+    expect(jump()).toBeNull();
+    stop();
+  });
+
+  it("runs its ten seconds out at the book's end: nothing more lands there", () => {
+    const { report, jump, stop } = playingAt(1000);
+    report('playing', 4000);
+    report('ended', 4000);
+    jest.advanceTimersByTime(UNDO_WINDOW_MS);
+    expect(jump()).toBeNull();
+    stop();
+  });
+
+  it('undoes a jump still waiting to land', () => {
+    const { report, undo, seekBook, stop } = playingAt(1000);
+    report('playing', 4000);
+    report('loading', 4000);
+    jest.advanceTimersByTime(UNDO_WINDOW_MS + 5000);
+    expect(undo.undoJump()).toBe(1003);
+    expect(seekBook).toHaveBeenCalledWith(1003);
     stop();
   });
 
@@ -455,6 +543,18 @@ describe('the heartbeat runs only away from the foreground', () => {
     // Nothing to report (still paused). A minute later, a drag 25 minutes ahead by mistake.
     jest.setSystemTime(Date.now() + 60_000);
     report('paused', 1003 + 1500);
+    expect(jump()?.from).toBe(1003);
+    stop();
+  });
+
+  it('offers Undo for the place a paused tab follows after a long suspension', () => {
+    const { player, report, jump, stop, go } = withAppState('active');
+    report('paused', 1003);
+    go('background');
+    jest.spyOn(player, 'followsOtherTab').mockReturnValue(true);
+    jest.setSystemTime(Date.now() + 3600_000);
+    go('active');
+    report('paused', 1500);
     expect(jump()?.from).toBe(1003);
     stop();
   });

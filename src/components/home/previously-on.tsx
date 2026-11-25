@@ -27,6 +27,7 @@ import { bookTitle } from '@/lib/paths';
 import { useNow } from '@/lib/use-now';
 import { cn } from '@/lib/utils';
 import { loadInitialProgress } from '@/playback/progress-sync';
+import { spanRecovered } from '@/playback/span-recovery';
 import { usePlayer } from '@/playback/store';
 import { ScopedThemeColors } from '@/theme/use-theme-colors';
 
@@ -67,6 +68,7 @@ function savedAt(place: { updated_at: string }): number {
  */
 export async function resumeWithOverlap(at: BookAt, saved: SavedPlace): Promise<boolean> {
   const { connectionId, libraryId, path } = at;
+  await spanRecovered();
   const lookup = await loadInitialProgress(
     resolveClient(connectionId),
     connectionId,
@@ -180,7 +182,7 @@ function PreviouslyOnBody({ at, saved }: { at: BookAt; saved?: SourcedProgress }
               connectionId={connectionId}
               libraryId={libraryId}
               path={path}
-              coverVersion={book?.cover_version}
+              coverVersion={saved.cover_version ?? book?.cover_version}
               width={96}
               title={title}
               author={book?.author}
@@ -207,7 +209,7 @@ function PreviouslyOnBody({ at, saved }: { at: BookAt; saved?: SourcedProgress }
             </View>
             <Text
               variant="display"
-              className="text-[22px] web:text-[length:min(1.375rem,44px)] leading-[26px] web:leading-[length:min(1.625rem,52px)] md:text-[24px] web:md:text-[length:min(1.5rem,48px)]"
+              className="text-display-22 leading-display-26 md:text-display-24"
             >
               {left}
             </Text>

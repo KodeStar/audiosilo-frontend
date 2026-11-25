@@ -14,6 +14,7 @@ import type {
   User,
 } from '@/api/types';
 import type { LayoutClass } from '@/lib/layout';
+import { setFontScale } from '@/testing/font-scale';
 import { mountWithPortal } from '@/testing/render-overlay';
 
 // The book page over stand-ins for its data (the hooks), the player (the shared store
@@ -56,6 +57,7 @@ const mockBookArgs = jest.fn();
 let mockChapters: ChaptersResponse | undefined;
 let mockProgress: Progress | null = null;
 let mockMeta: BookMeta | undefined;
+let mockMetaPaused = false;
 let mockCaps: Record<string, boolean> = {};
 let mockBridge: { version: string; features: string[] } | undefined;
 let mockJobs: BridgeJob[] = [];
@@ -99,7 +101,7 @@ jest.mock('@/api/hooks', () => ({
       : { data: undefined, isSuccess: false },
   useBookMeta: (...args: unknown[]) => {
     mockMetaArgs(...args);
-    return { data: mockMeta };
+    return { data: mockMeta, isPaused: mockMetaPaused };
   },
   useBookProgress: (...args: unknown[]) => {
     mockProgressArgs(...args);
@@ -299,6 +301,7 @@ beforeEach(() => {
   mockChapters = CHAPTERS;
   mockProgress = null;
   mockMeta = undefined;
+  mockMetaPaused = false;
   mockCaps = {};
   mockBridge = undefined;
   mockJobs = [];
@@ -473,6 +476,16 @@ describe('a book that is not in the library', () => {
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
   });
 
+  // A proxy in front of the server turned the read away (fe#295): it says nothing of the
+  // book, and Retry gets past once the proxy headers are fixed.
+  it("never reads a proxy's 403 as not in the library", async () => {
+    mockBook = undefined;
+    mockBookError = new ApiError(403, 'Forbidden', undefined, undefined, true);
+    await mountAt('desktop');
+    expect(screen.queryByText("This book isn't in the library")).toBeNull();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+  });
+
   it.each([
     ['a library id that is not a number', { libraryId: 'abc', path: 'Author/Book' }],
     ['no path', { libraryId: '1' }],
@@ -588,6 +601,33 @@ describe('book page primary action', () => {
     expect(screen.queryByText('Listen')).toBeNull();
   });
 
+  it('highlights the playing file when the chapter offsets tie', async () => {
+    const files = ['p1', 'p2'].map((rel_path, seq) => ({
+      ...CHAPTERS.files[0],
+      rel_path,
+      seq,
+      duration: 0,
+    }));
+    const chapters = files.map((f, i) => ({
+      ...CHAPTERS.chapters[i],
+      file_path: f.rel_path,
+      start: 0,
+      book_offset: 0,
+    }));
+    mockChapters = { ...CHAPTERS, files, chapters };
+    // The player names p2. Its chapter number in the partial queue can differ from the page's.
+    player.patch({
+      nowPlaying: {
+        ...THIS_BOOK,
+        queue: { total: 3000, chapters: [{ ...chapters[1], index: 0 }] },
+      },
+      bookPosition: 15,
+      snapshot: { ...player.usePlayer.getState().snapshot, state: 'paused' },
+    });
+    await mountAt('desktop');
+    expect(screen.getByRole('button', { name: 'Resume chapter 2' })).toBeTruthy();
+  });
+
   it('says Pause while this book plays, and never restarts it', async () => {
     mockProgress = progressAt(1500);
     player.patch({
@@ -653,6 +693,15 @@ describe('book page tabs', () => {
 });
 
 describe('book page aside', () => {
+  it("keeps the book's description and explains why its community details are missing offline", async () => {
+    mockCaps = { metadata: true };
+    mockMetaPaused = true;
+    mockBook = { ...BOOK, description: 'Description from the library' };
+    await mountAt('desktop');
+    expect(screen.getByText('Description from the library')).toBeTruthy();
+    expect(screen.getByText(/offline.*community details/i)).toBeTruthy();
+  });
+
   it('asks the In the house card about this book', async () => {
     await mountAt('desktop');
     expect(screen.getByText('In the house: 1/Author/Book')).toBeTruthy();
@@ -809,12 +858,16 @@ describe('book page chapters tab', () => {
     const target = { connectionId: 'home', libraryId: 1, path: 'Author/Book' };
     await mountAt('desktop');
     await fireEvent.press(screen.getByRole('button', { name: /^Honor Is Dead/ }));
-    expect(mockStartBook).toHaveBeenLastCalledWith(target, { at: { position: 2000 } });
+    expect(mockStartBook).toHaveBeenLastCalledWith(target, {
+      at: { position: 2000, file: { path: 'Author/Book/book.m4b', pos: 2000 } },
+    });
 
     player.patch({ nowPlaying: THIS_BOOK as never });
     await mountAt('phone');
     await fireEvent.press(screen.getByRole('button', { name: /^Stormblessed/ }));
-    expect(mockStartBook).toHaveBeenLastCalledWith(target, { at: { position: 1000 } });
+    expect(mockStartBook).toHaveBeenLastCalledWith(target, {
+      at: { position: 1000, file: { path: 'Author/Book/book.m4b', pos: 1000 } },
+    });
     expect(mockPlayBook).not.toHaveBeenCalled();
   });
 
@@ -872,10 +925,27 @@ describe('book page details tab', () => {
   it('lists the files with an about-kbps bitrate and the path the progress keys on', async () => {
     mockParams = { ...mockParams, tab: 'details' };
     await mountAt('desktop', 1376);
-    expect(screen.getByText('book.m4b')).toBeTruthy();
+    expect(screen.getByText('book.m4b').props.numberOfLines).toBe(2);
     expect(screen.getByText('about 80 kbps')).toBeTruthy();
     expect(screen.getByText('Path on Hearthside')).toBeTruthy();
     expect(screen.getByText('Author/Book')).toBeTruthy();
+  });
+
+  it('gives the filename its own uncapped row at large text sizes even on a wide page', async () => {
+    const name = 'Volume one - The collected short stories - Side A.m4b';
+    mockParams = { ...mockParams, tab: 'details' };
+    mockChapters = {
+      ...CHAPTERS,
+      files: [{ ...CHAPTERS.files[0], rel_path: `Author/Book/${name}` }],
+    };
+    try {
+      await setFontScale(3.1);
+      await mountAt('desktop', 1376);
+      expect(screen.getByText(name).props.numberOfLines).toBeUndefined();
+      expect(screen.getByText(/ · about 80 kbps · /)).toBeTruthy();
+    } finally {
+      await setFontScale(1);
+    }
   });
 
   it('says converted for this browser on web when the server transcodes it', async () => {
@@ -1323,5 +1393,52 @@ describe('book page Bridge (generated characters and recaps)', () => {
     await fireEvent.press(screen.getByTestId('book-tab-characters'));
     expect(screen.queryByTestId('generated-mark')).toBeNull();
     expect(screen.getByText(/Community notes from/)).toBeTruthy();
+  });
+
+  // server#218: everything of this book's was generated here, but the earlier books below
+  // are the community's, so the generated parts wear their own marks rather than one
+  // heading the whole panel. A work whose content was all generated carries no
+  // `attribution`, and the earlier books' rows each carry their own work's credit.
+  it("marks the generated parts above the earlier books' community ones", async () => {
+    mockCaps = { metadata: true };
+    mockBook = { ...BOOK, asin: 'B0', series_index: 2 };
+    mockMeta = {
+      matched: true,
+      work: {
+        id: 'w',
+        title: 'Words of Radiance',
+        authors: [],
+        language: 'en',
+        characters,
+        recaps,
+        generated: { characters: true, recaps: true, recap_summary: false },
+      },
+      series: [
+        {
+          id: 'stormlight',
+          name: 'The Stormlight Archive',
+          position: '2',
+          works: [
+            {
+              id: 'twok',
+              title: 'The Way of Kings',
+              position: '1',
+              authors: [],
+              web_url: 'https://meta.audiosilo.app/work?id=twok',
+            },
+          ],
+        },
+      ],
+      web_url: 'https://meta.audiosilo.app/work?id=w',
+    };
+    await mountAt('desktop');
+    await fireEvent.press(screen.getByTestId('book-tab-recaps'));
+    expect(screen.getByText('Previous books')).toBeTruthy();
+    expect(screen.getByTestId('recaps-generated-mark')).toBeTruthy();
+    expect(screen.queryByTestId('generated-mark')).toBeNull();
+    expect(screen.queryByText(/Community notes from/)).toBeNull();
+    await fireEvent.press(screen.getByTestId('book-tab-characters'));
+    expect(screen.getByTestId('generated-mark')).toBeTruthy();
+    expect(screen.queryByText(/Community notes from/)).toBeNull();
   });
 });

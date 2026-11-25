@@ -98,13 +98,30 @@ enum ChapterNav {
   static let AT_START: Double = 0.01
 
   /// The index of the chapter at `position` (the first before every chapter); nil with none.
-  static func index(_ chapters: [Chapter], _ position: Double) -> Int? {
+  /// In `file` (the playing one) when it has a chapter there; equal starts go by `winsTie`.
+  static func index(_ chapters: [Chapter], _ position: Double, file: String? = nil) -> Int? {
     guard !chapters.isEmpty else { return nil }
-    var current = 0
-    for (i, ch) in chapters.enumerated() {
-      if position + AT_START >= ch.bookOffset { current = i } else { break }
+    var current: Int?
+    var own: Int?
+    func takes(_ ch: Chapter, over at: Int?) -> Bool {
+      guard let at else { return true }
+      let best = chapters[at]
+      return ch.bookOffset > best.bookOffset || (ch.bookOffset == best.bookOffset && winsTie(ch, best))
     }
-    return current
+    for (i, ch) in chapters.enumerated() where ch.bookOffset <= position + AT_START {
+      if takes(ch, over: current) { current = i }
+      if ch.filePath == file && takes(ch, over: own) { own = i }
+    }
+    return own ?? current ?? 0
+  }
+
+  /// Markers at one start (the phone's `tiedMarkerWins`): the first in book file order (an
+  /// unknown file after every known one); within one file a marker with length over one of
+  /// none (a duplicated marker before the real chapter); else list order.
+  static func winsTie(_ a: Chapter, _ b: Chapter) -> Bool {
+    let fa = a.fileIndex < 0 ? Int.max : a.fileIndex
+    let fb = b.fileIndex < 0 ? Int.max : b.fileIndex
+    return fa < fb || (fa == fb && a.end - a.start > 0 && !(b.end - b.start > 0))
   }
 
   /// Previous chapter: this one's start when more than 3 s in, else the one before's (0 before
@@ -125,6 +142,42 @@ enum ChapterNav {
   static func next(_ chapters: [Chapter], _ position: Double) -> Double? {
     chapters.first { $0.bookOffset > position + NEXT_SLACK }?.bookOffset
   }
+
+  /// Previous (-1) or next (+1) from the playing place (`at`: the file and seconds into it), nil
+  /// with no chapters or past the last. By whole-book seconds (`previous`, `next`) unless files
+  /// share a start (a file of unknown length: its seconds run past the next file's start, so
+  /// they do not order the chapters); then in file order, as the phone's `stepInFileOrder`: next
+  /// is the first chapter `NEXT_SLACK` ahead, previous restarts the current chapter (one begun in
+  /// an earlier file always) and within its first 3 s goes to the one before, else the book's start.
+  static func step(_ t: Timeline, _ dir: Int, position: Double,
+                   at: (index: Int, positionInTrack: Double)) -> ChapterStop? {
+    let o = t.offsets
+    guard !t.chapters.isEmpty else { return nil }
+    guard o.indices.contains(at.index), o.indices.dropFirst().contains(where: { o[$0] == o[$0 - 1] }) else {
+      return (dir < 0 ? previous(t.chapters, position) : next(t.chapters, position)).map { ChapterStop(position: $0) }
+    }
+    let stops = t.chapters.filter { o.indices.contains($0.fileIndex) }
+      .sorted { ($0.fileIndex, $0.start) < ($1.fileIndex, $1.start) }
+    func after(_ c: Chapter, _ index: Int, _ pos: Double) -> Bool {
+      c.fileIndex > index || (c.fileIndex == index && c.start > pos)
+    }
+    func stop(_ c: Chapter) -> ChapterStop { ChapterStop(position: c.bookOffset, file: c.filePath, filePos: c.start) }
+    if dir > 0 { return stops.first { after($0, at.index, at.positionInTrack + NEXT_SLACK) }.map(stop) }
+    let bookStart = ChapterStop(position: 0, file: t.files[0].path, filePos: 0)
+    guard let current = stops.last(where: { !after($0, at.index, at.positionInTrack + AT_START) }) else {
+      return bookStart
+    }
+    if current.fileIndex < at.index || at.positionInTrack - current.start > RESTART_THRESHOLD { return stop(current) }
+    return stops.last { after(current, $0.fileIndex, $0.start + AT_START) }.map(stop) ?? bookStart
+  }
+}
+
+/// Where a chapter move lands: whole-book seconds and, among files sharing a start, the file and
+/// seconds into it (nil: the place goes by the whole-book seconds).
+struct ChapterStop: Equatable {
+  var position: Double
+  var file: String?
+  var filePos: Double?
 }
 
 /// What Now Playing shows: the chapter's title and times within it (the whole book's without chapters).
@@ -136,15 +189,15 @@ struct NowPlayingTimes: Equatable {
 
   /// The chapter at `position` and the times within it (`ChapterNav.title` names one without a
   /// title), else the whole book.
-  static func of(chapters: [Chapter], position: Double, total: Double, bookTitle: String) -> NowPlayingTimes {
-    guard let i = ChapterNav.index(chapters, position) else {
+  static func of(chapters: [Chapter], position: Double, total: Double, bookTitle: String, file: String? = nil) -> NowPlayingTimes {
+    guard let i = ChapterNav.index(chapters, position, file: file) else {
       return NowPlayingTimes(chapterIndex: nil, title: bookTitle, elapsed: max(0, position), duration: max(0, total))
     }
     let ch = chapters[i]
     // A chapter runs to the next one's start; the last to its own end, else the book's.
     let end: Double
-    if i + 1 < chapters.count {
-      end = chapters[i + 1].bookOffset
+    if let next = chapters.dropFirst(i + 1).first(where: { $0.bookOffset > ch.bookOffset }) {
+      end = next.bookOffset
     } else {
       end = chapterEndPosition(ch) > ch.bookOffset ? chapterEndPosition(ch) : total
     }
@@ -169,6 +222,23 @@ extension LocalPlace {
   init(_ end: SpanEnd, at: Date, speed: Double? = nil) {
     self.init(position: end.pos, file: end.file, filePos: end.filePos, at: at, speed: speed)
   }
+
+  static func newer(_ kept: LocalPlace, _ cut: LocalPlace) -> LocalPlace {
+    cut.at > kept.at ? cut : kept
+  }
+
+  /// A cut this watch sent, dated on the watch's clock so a later local seek still wins.
+  static func fromRow(_ row: ProgressRow, clockSkewMs: Double) -> LocalPlace? {
+    ISOTime.parse(row.updatedAt).map {
+      LocalPlace(position: row.position, at: $0.addingTimeInterval(-clockSkewMs.rounded(.towardZero) / 1000),
+                 speed: row.playbackSpeed)
+    }
+  }
+}
+
+extension SpanEvent {
+  /// A play's span that never moved carries the loaded place, not one this watch heard.
+  var heardPlace: Bool { start != .resume || abs(toPos - fromPos) >= Spans.EMPTY_SPAN }
 }
 
 /// Where a book starts when it is loaded, and how its first span begins.
@@ -185,18 +255,18 @@ struct ResumePlan: Equatable {
 }
 
 enum Resume {
-  /// Pull before play (CROSS-REPO section 25): the watch's own place unless the server holds a
-  /// newer one from another device at a version this watch has not seen; the server's when the
-  /// watch has none. A place at the end (or a finished row taken) starts again from 0 with an
-  /// `unfinish` and a `restart` span. A place the watch keeps over the row may still be offered
+  /// Pull before play (CROSS-REPO section 25): take a newer place from another device at an unseen
+  /// version, or this watch's newer cut at or above its acknowledged version. Take the server's
+  /// place when the watch has none. A place at the end (or a finished row taken) starts again
+  /// from 0 with an `unfinish` and a `restart` span. A place the watch keeps over the row may still be offered
   /// (`Offers.offerOf`). `waiting`: the book has events still to send (this watch's own unfinish
   /// may be among them, so the server's finished row is not news).
   static func plan(local: LocalPlace?, row: ProgressRow?, deviceId: String, ackVersion: Int?, total: Double,
-                   waiting: Bool = false) -> ResumePlan
+                   waiting: Bool = false, clockSkewMs: Double = 0) -> ResumePlan
   {
     var take: ResumePlan
-    if let row, shouldTake(row, local: local, deviceId: deviceId, ackVersion: ackVersion)
-      || finishWins(row, local: local, ackVersion: ackVersion, waiting: waiting)
+    if let row, shouldTake(row, local: local, deviceId: deviceId, ackVersion: ackVersion, clockSkewMs: clockSkewMs)
+      || finishWins(row, local: local, ackVersion: ackVersion, waiting: waiting, clockSkewMs: clockSkewMs)
     {
       take = ResumePlan(position: row.position, file: nil, filePos: nil, start: .resume, unfinish: false, tookRow: true)
       if row.finished { return restart(tookRow: true) }
@@ -222,21 +292,37 @@ enum Resume {
     return take
   }
 
-  private static func shouldTake(_ row: ProgressRow, local: LocalPlace?, deviceId: String, ackVersion: Int?) -> Bool {
+  private static func shouldTake(_ row: ProgressRow, local: LocalPlace?, deviceId: String, ackVersion: Int?,
+                                 clockSkewMs: Double) -> Bool {
     guard let local else { return true }
-    guard let device = row.deviceId, !device.isEmpty, device != deviceId else { return false }
-    guard row.version > (ackVersion ?? 0), let updated = ISOTime.parse(row.updatedAt) else { return false }
-    return updated > local.at
+    guard let device = row.deviceId, !device.isEmpty else { return false }
+    if device == deviceId {
+      // A finished row follows finishWins. Compare the server's cut on the watch's clock: its ack
+      // can survive a failed place write, so the ack alone says nothing about which place survived.
+      guard let sent = LocalPlace.fromRow(row, clockSkewMs: clockSkewMs) else { return false }
+      return !row.finished && row.position != local.position && row.version >= (ackVersion ?? 0) && sent.at > local.at
+    }
+    guard let updated = ISOTime.parse(row.updatedAt) else { return false }
+    return row.version > (ackVersion ?? 0) && onWatchClock(updated, clockSkewMs) > local.at
   }
 
   /// The phone's `serverFinishWins`: the server's finished row beats a newer place here when the
   /// finish is newer than that place, or at a version this watch never acknowledged (another
   /// device's finish, which the place here only did not know of). A finish is a state the server
-  /// orders on its own, so the book starts again rather than resuming the old place.
-  private static func finishWins(_ row: ProgressRow, local: LocalPlace?, ackVersion: Int?, waiting: Bool) -> Bool {
+  /// orders on its own, so the book starts again rather than resuming the old place. The finish
+  /// is compared on the watch's clock, as the phone compares it on its own (`serverTimeOf`).
+  private static func finishWins(_ row: ProgressRow, local: LocalPlace?, ackVersion: Int?, waiting: Bool,
+                                 clockSkewMs: Double) -> Bool {
     guard let local, !waiting, row.finished else { return false }
-    if let finished = row.finishedAt.flatMap(ISOTime.parse), finished > local.at { return true }
+    if let finished = row.finishedAt.flatMap(ISOTime.parse), onWatchClock(finished, clockSkewMs) > local.at {
+      return true
+    }
     return row.version > (ackVersion ?? 0)
+  }
+
+  /// A server time on the watch's clock (`LocalPlace.fromRow`'s shift).
+  private static func onWatchClock(_ serverTime: Date, _ clockSkewMs: Double) -> Date {
+    serverTime.addingTimeInterval(-clockSkewMs.rounded(.towardZero) / 1000)
   }
 
   /// The speed saved for the book `plan` resumes: the row's when it was taken, else this watch's
@@ -269,6 +355,15 @@ final class PlaceStore {
   }
 
   func place(_ ref: BookRef) -> LocalPlace? { places[ref.key] }
+
+  /// A cut can reach the outbox before its place lands. A later local move or speed change stands.
+  /// Wear's `recoverCuts`, given each book's last heard cut already.
+  func recoverCuts(_ cuts: [String: LocalPlace]) {
+    let restored = places.merging(cuts, uniquingKeysWith: LocalPlace.newer)
+    guard restored != places else { return }
+    places = restored
+    file?.write(places)
+  }
 
   func set(_ ref: BookRef, _ place: LocalPlace) {
     guard place.position.isFinite else { return }

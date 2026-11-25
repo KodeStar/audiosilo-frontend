@@ -123,14 +123,35 @@ object ChapterNav {
    */
   const val AT_START: Double = 0.01
 
-  /** The index of the chapter at `position` (the first before every chapter); null with none. */
-  fun index(chapters: List<Chapter>, position: Double): Int? {
+  /**
+   * The index of the chapter at `position` (the first before every chapter); null with none. In
+   * `file` (the playing one) when it has a chapter there; equal starts go by `winsTie`.
+   */
+  fun index(chapters: List<Chapter>, position: Double, file: String? = null): Int? {
     if (chapters.isEmpty()) return null
-    var current = 0
-    for ((i, ch) in chapters.withIndex()) {
-      if (position + AT_START >= ch.bookOffset) current = i else break
+    var current: Int? = null
+    var own: Int? = null
+    fun takes(ch: Chapter, over: Int?): Boolean {
+      val best = over?.let { chapters[it] } ?: return true
+      return ch.bookOffset > best.bookOffset || (ch.bookOffset == best.bookOffset && winsTie(ch, best))
     }
-    return current
+    for ((i, ch) in chapters.withIndex()) {
+      if (!(ch.bookOffset <= position + AT_START)) continue
+      if (takes(ch, current)) current = i
+      if (ch.filePath == file && takes(ch, own)) own = i
+    }
+    return own ?: current ?: 0
+  }
+
+  /**
+   * Markers at one start (the phone's `tiedMarkerWins`): the first in book file order (an unknown
+   * file after every known one); within one file a marker with length over one of none (a
+   * duplicated marker before the real chapter); else list order.
+   */
+  fun winsTie(a: Chapter, b: Chapter): Boolean {
+    val fa = if (a.fileIndex < 0) Int.MAX_VALUE else a.fileIndex
+    val fb = if (b.fileIndex < 0) Int.MAX_VALUE else b.fileIndex
+    return fa < fb || (fa == fb && a.end - a.start > 0 && !(b.end - b.start > 0))
   }
 
   /**
@@ -150,7 +171,37 @@ object ChapterNav {
   /** Next chapter's start: the first more than `NEXT_SLACK` ahead, null at the last one. */
   fun next(chapters: List<Chapter>, position: Double): Double? =
     chapters.firstOrNull { it.bookOffset > position + NEXT_SLACK }?.bookOffset
+
+  /**
+   * Previous (-1) or next (+1) from the playing place (`at`: the file and seconds into it), null
+   * with no chapters or past the last. By whole-book seconds (`previous`, `next`) unless files
+   * share a start (a file of unknown length: its seconds run past the next file's start, so they
+   * do not order the chapters); then in file order, as the phone's `stepInFileOrder`: next is the
+   * first chapter `NEXT_SLACK` ahead, previous restarts the current chapter (one begun in an
+   * earlier file always) and within its first 3 s goes to the one before, else the book's start.
+   */
+  fun step(t: Timeline, dir: Int, position: Double, at: Located): ChapterStop? {
+    val o = t.offsets
+    if (t.chapters.isEmpty()) return null
+    if (at.index !in o.indices || (1 until o.size).none { o[it] == o[it - 1] }) {
+      return (if (dir < 0) previous(t.chapters, position) else next(t.chapters, position))?.let { ChapterStop(it) }
+    }
+    val stops = t.chapters.filter { it.fileIndex in o.indices }.sortedWith(compareBy({ it.fileIndex }, { it.start }))
+    fun after(c: Chapter, index: Int, pos: Double) = c.fileIndex > index || (c.fileIndex == index && c.start > pos)
+    fun stop(c: Chapter) = ChapterStop(c.bookOffset, c.filePath, c.start)
+    if (dir > 0) return stops.firstOrNull { after(it, at.index, at.positionInTrack + NEXT_SLACK) }?.let(::stop)
+    val bookStart = ChapterStop(0.0, t.files[0].path, 0.0)
+    val current = stops.lastOrNull { !after(it, at.index, at.positionInTrack + AT_START) } ?: return bookStart
+    if (current.fileIndex < at.index || at.positionInTrack - current.start > RESTART_THRESHOLD) return stop(current)
+    return stops.lastOrNull { after(current, it.fileIndex, it.start + AT_START) }?.let(::stop) ?: bookStart
+  }
 }
+
+/**
+ * Where a chapter move lands: whole-book seconds and, among files sharing a start, the file and
+ * seconds into it (null: the place goes by the whole-book seconds).
+ */
+data class ChapterStop(val position: Double, val file: String? = null, val filePos: Double? = null)
 
 /** What Now Playing shows: the chapter's title and times within it (the whole book's without chapters). */
 data class NowPlayingTimes(
@@ -164,16 +215,15 @@ data class NowPlayingTimes(
      * The chapter at `position` and the times within it (`ChapterNav.title` names one without a
      * title), else the whole book.
      */
-    fun of(chapters: List<Chapter>, position: Double, total: Double, bookTitle: String): NowPlayingTimes {
+    fun of(chapters: List<Chapter>, position: Double, total: Double, bookTitle: String, file: String? = null): NowPlayingTimes {
       val i =
-        ChapterNav.index(chapters, position)
+        ChapterNav.index(chapters, position, file)
           ?: return NowPlayingTimes(null, bookTitle, max(0.0, position), max(0.0, total))
       val ch = chapters[i]
       // A chapter runs to the next one's start; the last to its own end, else the book's.
       val end =
-        if (i + 1 < chapters.size) {
-          chapters[i + 1].bookOffset
-        } else if (chapterEndPosition(ch) > ch.bookOffset) {
+        chapters.asSequence().drop(i + 1).firstOrNull { it.bookOffset > ch.bookOffset }?.bookOffset ?:
+        if (chapterEndPosition(ch) > ch.bookOffset) {
           chapterEndPosition(ch)
         } else {
           total
@@ -199,6 +249,10 @@ data class LocalPlace(
   companion object {
     fun of(end: SpanEnd, at: Instant, speed: Double? = null) =
       LocalPlace(end.pos, end.file, end.filePos, at, speed)
+
+    /** A cut this watch sent, dated on the watch's clock so a later local seek still wins. */
+    fun fromRow(row: ProgressRow, clockSkewMs: Double): LocalPlace? =
+      ISOTime.parse(row.updatedAt)?.let { LocalPlace(row.position, at = it.minusMillis(clockSkewMs.toLong()), speed = row.playbackSpeed) }
   }
 }
 
@@ -219,9 +273,9 @@ data class ResumePlan(
 
 object Resume {
   /**
-   * Pull before play (CROSS-REPO section 25): the watch's own place unless the server holds a newer
-   * one from another device at a version this watch has not seen; the server's when the watch has
-   * none. A place at the end (or a finished row taken) starts again from 0 with an `unfinish` and a
+   * Pull before play (CROSS-REPO section 25): use the newest place this watch heard, including a
+   * cut the server received while local writes failed. Another device's newer place is taken at
+   * an unseen version. A place at the end (or a finished row taken) starts again with an `unfinish` and a
    * `restart` span. A place the watch keeps over the row may still be offered (`Offers.offerOf`).
    * `waiting`: the book has events still to send (this watch's own unfinish may be among them, so
    * the server's finished row is not news).
@@ -233,11 +287,12 @@ object Resume {
     ackVersion: Int?,
     total: Double,
     waiting: Boolean = false,
+    clockSkewMs: Double = 0.0,
   ): ResumePlan {
     var take: ResumePlan
     if (
       row != null &&
-        (shouldTake(row, local, deviceId, ackVersion) || finishWins(row, local, ackVersion, waiting))
+        (shouldTake(row, local, deviceId, ackVersion, clockSkewMs) || finishWins(row, local, ackVersion, waiting, clockSkewMs))
     ) {
       take = ResumePlan(row.position, null, null, ListeningStart.RESUME, unfinish = false, tookRow = true)
       if (row.finished) return restart(tookRow = true)
@@ -260,27 +315,42 @@ object Resume {
     return take
   }
 
-  private fun shouldTake(row: ProgressRow, local: LocalPlace?, deviceId: String, ackVersion: Int?): Boolean {
+  private fun shouldTake(row: ProgressRow, local: LocalPlace?, deviceId: String, ackVersion: Int?, clockSkewMs: Double): Boolean {
     if (local == null) return true
     val device = row.deviceId
-    if (device.isNullOrEmpty() || device == deviceId) return false
-    if (row.version <= (ackVersion ?: 0)) return false
+    if (device.isNullOrEmpty()) return false
+    if (device == deviceId) {
+      // A finished row follows finishWins, including its pending unfinish check. Keep this
+      // watch's file at an equal place. An ack alone says nothing about which place survived.
+      val sent = LocalPlace.fromRow(row, clockSkewMs) ?: return false
+      return !row.finished && row.position != local.position && row.version >= (ackVersion ?: 0) && sent.at > local.at
+    }
     val updated = ISOTime.parse(row.updatedAt) ?: return false
-    return updated > local.at
+    return row.version > (ackVersion ?: 0) && onWatchClock(updated, clockSkewMs) > local.at
   }
 
   /**
    * The phone's `serverFinishWins`: the server's finished row beats a newer place here when the
    * finish is newer than that place, or at a version this watch never acknowledged (another
    * device's finish, which the place here only did not know of). A finish is a state the server
-   * orders on its own, so the book starts again rather than resuming the old place.
+   * orders on its own, so the book starts again rather than resuming the old place. The finish is
+   * compared on the watch's clock, as the phone compares it on its own (`serverTimeOf`).
    */
-  private fun finishWins(row: ProgressRow, local: LocalPlace?, ackVersion: Int?, waiting: Boolean): Boolean {
+  private fun finishWins(
+    row: ProgressRow,
+    local: LocalPlace?,
+    ackVersion: Int?,
+    waiting: Boolean,
+    clockSkewMs: Double,
+  ): Boolean {
     if (local == null || waiting || !row.finished) return false
     val finished = row.finishedAt?.let(ISOTime::parse)
-    if (finished != null && finished > local.at) return true
+    if (finished != null && onWatchClock(finished, clockSkewMs) > local.at) return true
     return row.version > (ackVersion ?: 0)
   }
+
+  /** A server time on the watch's clock (`LocalPlace.fromRow`'s shift). */
+  private fun onWatchClock(serverTime: Instant, clockSkewMs: Double): Instant = serverTime.minusMillis(clockSkewMs.toLong())
 
   /**
    * The speed saved for the book `plan` resumes: the row's when it was taken, else this watch's
@@ -293,9 +363,12 @@ object Resume {
     ResumePlan(0.0, null, null, ListeningStart.RESTART, unfinish = true, tookRow = tookRow)
 }
 
-/** The places this watch played to, per book (`places.json`). Thread-safe. */
-class PlaceStore(file: File?) {
-  private val file = file?.let { JsonFile(it, SERIALIZER, durable = true) }
+/**
+ * The places this watch played to, per book (`places.json`). Thread-safe. Given a `DurableWriter`,
+ * the file is written there, each write queued under the lock that made its change.
+ */
+class PlaceStore(file: File?, writer: DurableWriter? = null) {
+  private val file = file?.let { JsonFile(it, SERIALIZER, durable = true, writer = writer) }
   private var places: Map<String, LocalPlace> = this.file?.read() ?: emptyMap()
 
   @Synchronized fun place(ref: BookRef): LocalPlace? = places[ref.key]
@@ -313,24 +386,40 @@ class PlaceStore(file: File?) {
 
   /**
    * The place an open span a kill left carries (`SpanRecorder.recover`), over the saved one. Its
-   * newest end is its own event's when `events` (the outbox) holds it: the kill came after the close
+   * newest end is its own event's when `closed` is already in the outbox: the kill came after the close
    * kept the event and before the span file changed (a cut's next span, a pause's removal); else
    * its last keep. Taken only when that is a place heard: it moved a second or more from where the
    * span opened (`Spans.EMPTY_SPAN`, so a player settling a hair off the place it was given is no
-   * listening), or the span opened where the one before it ended (`fromHeard`: a cut's, a kill
-   * between the cut's span write and its place write). A play's span that never moved carries the
-   * loaded place, stamped later than it was heard; a move's carries its target, which the move
-   * saved itself.
+   * listening), or the span's `from` is a place in its own right (`fromHeard`: where the one before
+   * it ended, a cut's, or a playing move's target; a kill between that span's write and its place
+   * write). A play's span that never moved carries the loaded place, stamped later than it was
+   * heard.
    * Never by the clock: while a span is open its book's place is saved only as it opens (a cut, a
    * seek), so the span the kill left is the newer, and a wall clock set back since would hide it.
+   * `accepts` (the outbox's rule) can still refuse it: a removal or finish marker, or a sent cut
+   * kept apart from the queue and newer than the span.
    */
   @Synchronized
-  fun recover(span: OpenSpan, events: List<ListeningEvent> = emptyList()) {
-    val closed = events.firstOrNull { it.id == span.id } as? SpanEvent
+  fun recover(span: OpenSpan, closed: SpanEvent? = null, accepts: (LocalPlace) -> Boolean = { true }) {
     val to = closed?.let { SpanEnd(it.toPos, it.toFile, it.toFilePos) } ?: span.to
     val at = closed?.let { ISOTime.parse(it.endedAt) } ?: span.endedAt
     if (!span.fromHeard && abs(to.pos - span.from.pos) < Spans.EMPTY_SPAN) return
-    set(span.ref, LocalPlace.of(to, at, span.speed))
+    val place = LocalPlace.of(to, at, span.speed)
+    if (accepts(place)) set(span.ref, place)
+  }
+
+  /**
+   * A cut can reach the outbox or the server before its place lands. Newer local seeks stand.
+   * The outbox has already merged its queue with the account's sent places and markers.
+   */
+  @Synchronized
+  fun recoverCuts(cuts: Map<String, LocalPlace>) {
+    val updated = places.toMutableMap()
+    for ((key, cut) in cuts) updated.merge(key, cut) { kept, new -> if (new.at > kept.at) new else kept }
+    if (updated != places) {
+      places = updated
+      file?.write(places)
+    }
   }
 
   @Synchronized
@@ -349,3 +438,7 @@ class PlaceStore(file: File?) {
     val SERIALIZER = MapSerializer(String.serializer(), LocalPlace.serializer())
   }
 }
+
+/** A play's span that never moved carries the loaded place, not one this watch heard. */
+internal val SpanEvent.heardPlace: Boolean
+  get() = start != ListeningStart.RESUME || abs(toPos - fromPos) >= Spans.EMPTY_SPAN

@@ -25,18 +25,40 @@ jest.mock('@/lib/layout', () => ({
 // The loaded book (none unless a test says) and its live place.
 let mockNowPlaying: object | null = null;
 let mockLive = 0;
+let mockTrack = 0;
 jest.mock('@/playback/store', () => ({
   usePlayer: (sel: (s: object) => unknown) =>
-    sel({ nowPlaying: mockNowPlaying, rate: 1, snapshot: { state: 'paused' } }),
+    sel({
+      nowPlaying: mockNowPlaying,
+      rate: 1,
+      snapshot: { state: 'paused', trackIndex: mockTrack },
+    }),
   selectBookPosition: () => mockLive,
   selectIsPlaying: () => false,
 }));
 jest.mock('@/api/provider', () => ({
-  useOptionalApi: () => ({ coverUrl: () => 'https://s/cover', authHeaders: () => ({}) }),
+  useOptionalApi: () => ({
+    coverUrl: (_lib: number, path: string, o?: { version?: string }) =>
+      `https://s/cover?path=${path}${o?.version ? `&v=${o.version}` : ''}`,
+    authHeaders: () => ({}),
+  }),
   useApis: () => [],
   useApiRegistry: () => ({ clients: new Map(), connections: [] }),
   ConnectionScope: ({ children }: { children: unknown }) => children,
 }));
+
+// The cover's image URL (the real Cover still renders).
+let mockCoverUri: string | undefined;
+jest.mock('@/components/ui/cover', () => {
+  const actual = jest.requireActual('@/components/ui/cover');
+  return {
+    ...actual,
+    Cover: (p: { source?: string | { uri?: string } | null }) => {
+      mockCoverUri = typeof p.source === 'string' ? p.source : (p.source?.uri ?? undefined);
+      return actual.Cover(p);
+    },
+  };
+});
 
 // The second chapter's title (the one the listener is in).
 let mockSecondTitle = 'Holden';
@@ -150,11 +172,21 @@ beforeEach(() => {
   mockFiles = [];
   mockNowPlaying = null;
   mockLive = 0;
+  mockTrack = 0;
   mockPush.mockClear();
   mockDeviceOnline = true;
 });
 
 describe('NowCard', () => {
+  it("versions the cover URL by the progress row's cover_version", async () => {
+    mockCoverUri = undefined;
+    await render(<NowCard at={at} playable saved={{ ...saved, cover_version: 'nv1' }} />);
+    expect(mockCoverUri).toMatch(/[?&]v=nv1$/);
+    // A row from an older server (and a book without one) asks without a version.
+    await render(<NowCard at={at} playable saved={saved} />);
+    expect(mockCoverUri).not.toMatch(/[?&]v=/);
+  });
+
   // v2.5.1 PLAYER-02: offline, Resume on a book that isn't downloaded went nowhere.
   it("says a book isn't downloaded, instead of a Resume that can't start, offline", async () => {
     mockDeviceOnline = false;
@@ -242,6 +274,7 @@ describe('NowCard', () => {
       queue: {
         total: 4000,
         syntheticChapters: false,
+        offsets: [0],
         chapters: [
           { title: 'Bobbie', book_offset: 0 },
           { title: 'Prologue', book_offset: 2000 },
@@ -253,6 +286,35 @@ describe('NowCard', () => {
     expect(screen.getByText('Chapter 2 of 2')).toBeTruthy();
     expect(screen.getByText('Prologue')).toBeTruthy();
     expect(screen.getByRole('image', { name: '65% through the book' })).toBeTruthy();
+  });
+
+  it('names the chapter in the playing file among chapters sharing a start', async () => {
+    // Two files of unknown length: both chapters start at book second 0.
+    const chapter = (title: string, file: number) => ({
+      title,
+      book_offset: 0,
+      file_index: file,
+      file_path: `f${file}`,
+      start: 0,
+      end: 1000,
+    });
+    mockNowPlaying = {
+      connectionId: at.connectionId,
+      libraryId: at.libraryId,
+      path: at.path,
+      queue: {
+        total: 4000,
+        syntheticChapters: false,
+        offsets: [0, 0],
+        tracks: [{ id: `${at.libraryId}:f0` }, { id: `${at.libraryId}:f1` }],
+        chapters: [chapter('Bobbie', 0), chapter('Prologue', 1)],
+      },
+    };
+    mockTrack = 1;
+    mockLive = 600;
+    await render(<NowCard at={at} playable saved={saved} />);
+    expect(screen.getByText('Chapter 2 of 2')).toBeTruthy();
+    expect(screen.getByText('Prologue')).toBeTruthy();
   });
 
   // Bridge 2d-1: an episode is no book.

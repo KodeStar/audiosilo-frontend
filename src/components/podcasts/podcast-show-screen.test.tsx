@@ -155,6 +155,17 @@ describe('PodcastShowScreen', () => {
     }
   });
 
+  // A proxy's own 403 (fe#295) never reached the server: it says nothing of the link.
+  it("offers Retry, never a bad link, when a proxy's own 403 turned the show list away", async () => {
+    const { ApiError } = jest.requireActual('@/api/client');
+    mockShows = undefined;
+    mockShowsError = new ApiError(403, 'Forbidden', undefined, undefined, true);
+    await mountWithPortal(<PodcastShowScreen />);
+    expect(screen.queryByText("This link doesn't point to anything here.")).toBeNull();
+    expect(screen.getByText("Couldn't load this show.")).toBeTruthy();
+    expect(screen.getByText('Retry')).toBeTruthy();
+  });
+
   it('offers Retry when the show list failed for another reason', async () => {
     const { ApiError } = jest.requireActual('@/api/client');
     mockShows = undefined;
@@ -246,6 +257,32 @@ describe('PodcastShowScreen', () => {
     expect(screen.getByTestId('podcast-secret-missing')).toBeTruthy();
     expect(screen.getByText(/private address is missing/)).toBeTruthy();
     expect(screen.queryByTestId('podcast-last-check-failed')).toBeNull();
+  });
+
+  // fe#358: "Follow it again" is only for a follower who may follow; anyone else reads the
+  // failed check.
+  it.each([
+    ['does not follow the show', {}, { following: false }],
+    ["is a kid's account", { member_kind: 'kid' }, {}],
+    ['is the demo', { is_demo: true }, {}],
+  ])('says only that the check failed to a listener who %s', async (_who, user, over) => {
+    signIn(user);
+    mockShows = [
+      podcastShow({
+        private: true,
+        ...over,
+        status: {
+          last_checked: null,
+          last_success: null,
+          next_check: null,
+          error: { code: 'feed_secret_missing', message: 'secret gone' },
+          secret_missing: true,
+        },
+      }),
+    ];
+    await mountWithPortal(<PodcastShowScreen />);
+    expect(screen.queryByTestId('podcast-secret-missing')).toBeNull();
+    expect(screen.getByTestId('podcast-last-check-failed')).toBeTruthy();
   });
 
   it('keeps the failed check while the server does not flag a missing address (older servers)', async () => {

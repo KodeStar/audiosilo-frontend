@@ -85,7 +85,11 @@ final class AudioEngine: NSObject {
   /// app's lifetime; without removal a recreated engine leaks its predecessor's handlers
   /// (they linger as [weak self] no-ops on the shared center). Paired with their command.
   private var commandTargets: [(command: MPRemoteCommand, target: Any)] = []
-  private let send: (String, [String: Any]) -> Void
+  private let emit: (String, [String: Any]) -> Void
+  /// The transport reports, which name the loaded book (`send`).
+  private static let bookReports: Set<String> = [
+    "onState", "onProgress", "onTrackChange", "onRemoteMove", "onRateChange",
+  ]
 
   /// The loaded book's chapter clips (the same ones Android plays as clipped items). Active
   /// with 2+ clips; otherwise every path below keeps the whole-file behaviour.
@@ -107,7 +111,7 @@ final class AudioEngine: NSObject {
   init(send: @escaping (String, [String: Any]) -> Void) {
     // Every onState also tells the CarPlay templates (`.audiosiloPlayerDidChange`, the one
     // engine -> CarPlay notification; the play state is read back from the engine).
-    self.send = { name, body in
+    self.emit = { name, body in
       send(name, body)
       if name == "onState" { AudioEngine.postPlayerDidChange() }
     }
@@ -118,6 +122,18 @@ final class AudioEngine: NSObject {
     observeNotifications()
     startProgressTimer()
     AudioEngine.shared = self
+  }
+
+  /// An event to JS. A transport report (`bookReports`) names the book it is of (`book`, when
+  /// `load` named one: JS's `BookReport`, which says why), and the tag of that load (`load`,
+  /// when JS gave one), so JS drops a report of a load a later one superseded.
+  private func send(_ name: String, _ body: [String: Any]) {
+    var body = body
+    if Self.bookReports.contains(name), let b = loadedBook {
+      body["book"] = b.event
+      if let tag = book?.load { body["load"] = tag }
+    }
+    emit(name, body)
   }
 
   // MARK: Session
@@ -149,7 +165,9 @@ final class AudioEngine: NSObject {
   private func makeItem(_ t: TrackRecord) -> AVPlayerItem? {
     guard let url = URL(string: t.url) else { return nil }
     let asset: AVURLAsset
-    if let headers = t.headers, !headers.isEmpty {
+    // Only what may go to the track's own origin: a proxy header never over plain http
+    // (`AuthScope`, fe#295).
+    if let headers = AuthScope.headers(for: url, from: t.headers, scope: url) {
       // "AVURLAssetHTTPHeaderFieldsKey" is the undocumented/unofficial AVFoundation
       // option for injecting request headers (no public symbol exists). It is the
       // mechanism we rely on for the Authorization header on streams; if Apple ever
@@ -333,7 +351,12 @@ final class AudioEngine: NSObject {
     }
     failureObs = item.observe(\.status, options: [.new]) { [weak self] item, _ in
       guard let self = self, !self.rebuilding, item.status == .failed else { return }
-      DispatchQueue.main.async { self.send("onState", ["state": "loading"]) }
+      // Still the current item on main: a load landed in between names its own book in
+      // `send`, and this item's failure is not of it.
+      DispatchQueue.main.async {
+        guard !self.rebuilding, item === self.player.currentItem else { return }
+        self.send("onState", ["state": "loading"])
+      }
     }
   }
 
@@ -405,10 +428,22 @@ final class AudioEngine: NSObject {
 
   /// Seek within the current file. `remote` = the lock screen, a headset or CarPlay asked
   /// (never the JS API): `onRemoteMove` goes out once the seek has landed, after its
-  /// `onProgress`.
-  func seek(to seconds: Double, remote: Bool = false) {
+  /// `onProgress`. `landed`: run then too, superseded or not (the JS `seekTo` resolves on it,
+  /// fe#351, so no tick from before the seek reaches JS after it).
+  func seek(to seconds: Double, remote: Bool = false, landed: (() -> Void)? = nil) {
+    guard let item = player.currentItem else { landed?(); return }
+    // The JS API's seek on an item still waiting for its deferred start seek, or not ready
+    // yet: AVPlayer drops it (its completion may wait on a stream that never readies), and the
+    // start seek would land over it. A rebuild at the place owns that deferral, as
+    // `moveRemotely`'s does, and tells the place at once: the move has landed.
+    if !remote, pendingSeek > 0 || item.status == .unknown {
+      skip(to: currentIndex, position: seconds)
+      landed?()
+      return
+    }
     player.seek(to: CMTime(seconds: max(0, seconds), preferredTimescale: 1000)) { [weak self] finished in
       onMain {
+        defer { landed?() }
         guard let self = self else { return }
         self.sendProgress(self.player.currentTime().seconds)
         self.updateNowPlayingInfo()
@@ -505,8 +540,10 @@ final class AudioEngine: NSObject {
   /// Whether the engine is playing or about to (a start waiting for its deferred seek).
   var isPlaying: Bool { player.timeControlStatus != .paused || wantsPlay }
 
+  /// `onProgress` with the file it is in (`trackIndex`), as Android's tells it: JS reads the
+  /// place and the length as that file's whatever order the events reach it in.
   private func sendProgress(_ position: Double) {
-    send("onProgress", ["position": position, "duration": currentDuration()])
+    send("onProgress", ["position": position, "duration": currentDuration(), "trackIndex": currentIndex])
   }
 
   /// `onRemoteMove` with where the engine now is (file index + seconds in that file).
@@ -528,11 +565,7 @@ final class AudioEngine: NSObject {
     {
       body["relPath"] = String(id[id.index(after: colon)...])
     }
-    if let b = loadedBook {
-      body["connectionId"] = b.connectionId
-      body["libraryId"] = b.libraryId
-      body["path"] = b.path
-    }
+    if let b = loadedBook { body.merge(b.event) { $1 } }
     send("onRemoteBookmark", body)
   }
 
@@ -605,6 +638,13 @@ final class AudioEngine: NSObject {
             self.pendingSeek == 0,
             let item = self.player.currentItem,
             item.status == .readyToPlay else { return }
+      // The player is already on the next file, and the hop to main that names it
+      // (`observePlayer`) has not run yet: this tick would tell the new file's place and
+      // length under the old file's index (`sendProgress`). The file change is told first; the
+      // next tick is the new file's.
+      if let playing = self.queued.first(where: { $0.item === item }), playing.index != self.currentIndex {
+        return
+      }
       let pos = time.seconds.isFinite ? time.seconds : 0
       self.sendProgress(pos)
       self.updateNowPlayingElapsed(pos)
@@ -808,7 +848,7 @@ final class AudioEngine: NSObject {
     info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = rate
     MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     syncPlaybackState()
-    loadArtwork(t.artwork, headers: t.headers)
+    loadArtwork(t.artwork, headers: t.headers, track: URL(string: t.url))
   }
 
   /// Tell Now Playing whether we play. On a device iOS ignores this (it reads the audio
@@ -852,11 +892,17 @@ final class AudioEngine: NSObject {
     Self.postPlayerDidChange()
   }
 
-  private func loadArtwork(_ urlString: String?, headers: [String: String]?) {
+  /// The cover for Now Playing. The track's headers go with it only when the cover is on the
+  /// track's own origin (`AuthScope`, fe#295): a cover on another host gets none.
+  private func loadArtwork(_ urlString: String?, headers: [String: String]?, track: URL?) {
     guard let urlString = urlString, let url = URL(string: urlString), artworkURL != urlString else { return }
     artworkURL = urlString
     var req = URLRequest(url: url)
-    headers?.forEach { req.setValue($1, forHTTPHeaderField: $0) }
+    if let track = track {
+      AuthScope.headers(for: url, from: headers, scope: track)?.forEach {
+        req.setValue($1, forHTTPHeaderField: $0)
+      }
+    }
     URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
       guard let self = self, let data = data, let image = UIImage(data: data) else { return }
       let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }

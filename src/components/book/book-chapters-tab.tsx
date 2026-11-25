@@ -22,6 +22,7 @@ import { FOCUS_RING_CLASS, Text } from '@/components/ui/text';
 import { chapterLabel } from '@/lib/chapter-label';
 import { formatClock, formatDuration } from '@/lib/format';
 import { percentHeard } from '@/lib/progress-view';
+import { quietly } from '@/lib/quietly';
 import { cn } from '@/lib/utils';
 import { prettifyChapterTitle } from '@/playback/prettify-title';
 import { selectBookPosition, usePlayer } from '@/playback/store';
@@ -126,6 +127,8 @@ export function BookChaptersTab({
     () => list.rows.map((r) => rowLabel(r, list.kind, t)),
     [list.rows, list.kind, t],
   );
+  // The timeline's hover names the row a place is in, as the rows mark it.
+  const rowAtSecond = (seconds: number) => rowAt(list.rows, seconds);
   // Every row is behind a finished listener.
   const current = finished ? list.rows.length : currentRow;
   // The rows holding a bookmark (one in the book: never past its end).
@@ -143,6 +146,9 @@ export function BookChaptersTab({
     <View className="gap-4">
       {total > 0 ? (
         <WholeBook
+          // A row index is a timeline run only while every row has a start on it.
+          current={currentRow >= 0 && starts.length > 0 ? currentRow : undefined}
+          chapterAtSecond={rowAtSecond}
           starts={starts}
           titles={labels}
           total={total}
@@ -203,6 +209,8 @@ function rowLabel(row: ListRow, kind: ChapterList['kind'], t: TFunction): string
  * drag seeks it; any other book draws its saved place, and a tap starts it there.
  */
 function WholeBook({
+  current,
+  chapterAtSecond,
   starts,
   titles,
   total,
@@ -213,6 +221,8 @@ function WholeBook({
   episode,
   onJump,
 }: {
+  current?: number;
+  chapterAtSecond: (seconds: number) => number;
   starts: number[];
   titles: string[];
   total: number;
@@ -232,7 +242,7 @@ function WholeBook({
   const position = live >= 0 ? live : savedPosition;
   const onSeek = (p: number) => {
     const at = scrubTarget(p, total);
-    if (loaded) void seekBook(at);
+    if (loaded) quietly(seekBook(at));
     else onJump({ position: at });
   };
   const onStep = (dir: 1 | -1) => {
@@ -268,6 +278,8 @@ function WholeBook({
       </View>
       <View>
         <BookTimeline
+          current={current}
+          chapterAtSecond={chapterAtSecond}
           starts={starts}
           total={total}
           position={position}

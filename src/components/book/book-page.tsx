@@ -76,7 +76,8 @@ import { usePageTitle } from '@/lib/use-page-title';
 import { cn } from '@/lib/utils';
 import { useNeedsWebTranscode } from '@/playback/transcode-capability';
 import { serverRowOf } from '@/playback/progress-sync';
-import { selectIsTransportLive, usePlayer } from '@/playback/store';
+import { bookFileSpecs } from '@/playback/book-queue';
+import { selectCurrentChapter, selectIsTransportLive, usePlayer } from '@/playback/store';
 import { useBookTimeSaved } from '@/playback/time-saved';
 import { useLibraryName } from '@/stores/library-names';
 import { useSeriesOrderings } from '@/stores/series-orderings';
@@ -266,7 +267,9 @@ function BookPage() {
   // Asked by the book's own path, as every other surface asks (and as a finished Bridge job
   // reads it again).
   const bookMetaEnabled = metaEnabledFor(useCapability('metadata', cid), book);
-  const { data: meta } = useBookMeta(libraryId, relPath, bookMetaEnabled);
+  const metaQuery = useBookMeta(libraryId, relPath, bookMetaEnabled);
+  const meta = metaQuery.data;
+  const metaUnread = useUnreadQuery(metaQuery);
   // What About's text and the Characters and Recaps tabs render: the matched work, or an
   // unmatched book's content generated on this server (the rails, the AudioSilo Meta links
   // and About's recording facts stay matched-only).
@@ -368,7 +371,13 @@ function BookPage() {
   }, [metaMatched, orderingPicks]);
 
   const chapters = useMemo(() => chapterData?.chapters ?? [], [chapterData]);
-  const files = useMemo(() => chapterData?.files ?? [], [chapterData]);
+  const files = useMemo(
+    () =>
+      book
+        ? bookFileSpecs(book, chapterData).map((f) => ({ rel_path: f.path, duration: f.duration }))
+        : [],
+    [book, chapterData],
+  );
   // The whole-book offset of every chapter, recomputed from the cumulative file durations
   // (the server's `book_offset` is unreliable): the spoiler gate and the rows.
   const chapterStarts = useMemo(() => chapterStartsOf(chapters, files), [chapters, files]);
@@ -388,7 +397,17 @@ function BookPage() {
   const started = loaded || status === 'progress' || (listeningPosition ?? 0) > 0;
   const position = finished ? total : (resumePosition ?? 0);
   // The row the listener is in (none marked before the start or once finished).
-  const current = started && !finished ? rowAt(list.rows, position) : -1;
+  const liveChapter = usePlayer((s) =>
+    loaded && !s.loadingBook && list.kind === 'chapters' ? selectCurrentChapter(s) : null,
+  );
+  const current =
+    !started || finished
+      ? -1
+      : rowAt(
+          list.rows,
+          position,
+          liveChapter ? { path: liveChapter.file_path, pos: liveChapter.start } : progress?.file,
+        );
   // On the same place as the hero's: the saved one as Resume plays it.
   const timeLeft = useBookTimeLeft(book ? target : null, progress, total);
 
@@ -484,7 +503,8 @@ function BookPage() {
   // Counts where they are already in hand (no extra request for a count).
   const counts: Partial<Record<BookTab, number>> = {
     chapters: list.rows.length || undefined,
-    bookmarks: annotations.bookmarks?.length,
+    // With the ones still waiting on this device, as the tab lists them (their pins: fe#356).
+    bookmarks: annotations.bookmarks ? annotations.pins.bookmarks.length : undefined,
     notes: annotations.notes?.length,
     characters:
       metaCharacters.length > 0 ? splitCharacters(metaCharacters, gate).visible.length : undefined,
@@ -556,6 +576,7 @@ function BookPage() {
       book={book}
       connectionId={cid}
       meta={metaMatched}
+      metaOffline={bookMetaEnabled && metaUnread === 'offline'}
       work={metaWork}
       listening={listening}
       className={layout.columns === 1 ? 'mb-7' : undefined}

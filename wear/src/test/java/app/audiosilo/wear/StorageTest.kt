@@ -2,7 +2,18 @@
 // the device id, and the file names.
 package app.audiosilo.wear
 
+import app.audiosilo.wear.core.Account
+import app.audiosilo.wear.core.AckStore
 import app.audiosilo.wear.core.BookRef
+import app.audiosilo.wear.core.DownloadIndex
+import app.audiosilo.wear.core.FileSpanStore
+import app.audiosilo.wear.core.JsonFile
+import app.audiosilo.wear.core.ListeningStart
+import app.audiosilo.wear.core.LocalPlace
+import app.audiosilo.wear.core.Outbox
+import app.audiosilo.wear.core.PlaceStore
+import app.audiosilo.wear.core.SpanEvent
+import app.audiosilo.wear.core.SpanRecorder
 import app.audiosilo.wear.storage.DeviceIdentity
 import app.audiosilo.wear.storage.Files
 import app.audiosilo.wear.storage.KeystoreCipher
@@ -10,6 +21,7 @@ import app.audiosilo.wear.storage.TokenCipher
 import app.audiosilo.wear.storage.TokenStore
 import java.io.File
 import java.nio.file.Files as NioFiles
+import java.time.Instant
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import org.junit.After
@@ -49,6 +61,39 @@ class TokenStoreTest {
     assertNull(store.token())
     assertFalse(file.exists())
     assertTrue("deleting nothing is fine", store.setToken(null))
+  }
+
+  @Test
+  fun aNewTokenIsInstalledOnlyOnceTheOwnerCanBeKeptOnDisk() {
+    val account = Account("server", "Home", 1, "reader", "https://home.invalid", signedInAt = Instant.EPOCH)
+    val accountFile = JsonFile(File(dir, "account.json"), Account.serializer())
+    val store = TokenStore(File(dir, "session.bin"), PlainCipher())
+    val blocked = File(dir, ".account.json.tmp").apply { mkdir() }
+    assertFalse(store.startSession(account, accountFile, "new token"))
+    assertNull(store.token())
+    blocked.delete()
+    assertTrue(store.startSession(account, accountFile, "new token"))
+    assertEquals(account, accountFile.read())
+    assertEquals("new token", store.token())
+  }
+
+  @Test
+  fun signingOutSurvivesARelaunchWhenTheAccountAndTokenCannotBeUnlinked() {
+    fun undeletable(name: String) = object : File(dir, name) {
+      override fun delete() = false
+    }
+    val metadata = undeletable("account.json").apply { writeText("previous account") }
+    val session = undeletable("session.bin")
+    val cipher = PlainCipher()
+    val store = TokenStore(session, cipher)
+    assertTrue(store.setToken("old token"))
+    assertTrue(store.beginSignOut())
+    assertFalse(metadata.delete())
+    assertFalse(store.setToken(null))
+    val relaunched = TokenStore(session, cipher)
+    assertTrue("continue removing the old listening, even though the old metadata survived", relaunched.signOutPending)
+    assertNull(relaunched.token())
+    assertFalse("a missing token can still be repaired by its owner", TokenStore(File(dir, "missing"), cipher).signOutPending)
   }
 
   @Test
@@ -125,10 +170,11 @@ class FilesTest {
   }
 
   @Test
-  fun everythingButTheTokenAndIdLivesUnderFiles() {
+  fun theTokenDeviceIdAndSentPlacesHaveNoBackupPaths() {
     val f = Files(File("/data/files"), File("/data/no_backup"))
     assertEquals(File("/data/no_backup/session.bin"), f.session)
     assertEquals(File("/data/no_backup/device-id"), f.deviceIdFile)
+    assertEquals(File("/data/no_backup/sent-places.json"), f.sentPlaces)
     assertEquals(File("/data/files/downloads.json"), f.downloadsIndex)
     assertTrue(f.item(BookRef(1, "A/B")).path.startsWith("/data/files/items/"))
   }
@@ -142,6 +188,47 @@ class FilesTest {
       assertNull(Files(File(dir, "missing/files"), dir).freeBytes())
     } finally {
       dir.deleteRecursively()
+    }
+  }
+}
+
+class DownloadedPlaceTest {
+  @Test
+  fun removingThenDownloadingAgainRecoversOnlyTheNewListening() {
+    val root = NioFiles.createTempDirectory("wear-download").toFile()
+    try {
+      val files = Files(File(root, "files"), File(root, "no_backup"))
+      val ref = BookRef(1, "Author/Book")
+      val now = Instant.parse("2026-11-22T12:00:00Z")
+      val acks = AckStore(files.acks)
+      fun launch(): Pair<Outbox, PlaceStore> {
+        val outbox = Outbox(files.root, acks, "watch", sentPlacesFile = files.sentPlaces)
+        val places = PlaceStore(files.places)
+        val spans = SpanRecorder(FileSpanStore(files.openSpan, files.openSpanMove), acks, emit = outbox::append)
+        outbox.recoverListening("account", places, spans)
+        return outbox to places
+      }
+      val index = DownloadIndex(files.downloadsIndex)
+      index.enqueue(ref, "Book", null, now)
+      val (outbox, places) = launch()
+      val cut = SpanEvent("last", libraryId = ref.libraryId, path = ref.path, fromPos = 10.0, toPos = 25.0,
+        startedAt = now.minusSeconds(15).toString(), endedAt = now.toString(), start = ListeningStart.RESUME)
+      forgetDownloadedPlace(ref, places, outbox) {
+        outbox.append(listOf(cut))
+        places.set(ref, LocalPlace(cut.toPos, at = now))
+      }
+      index.remove(ref)
+
+      val (again, restored) = launch()
+      assertNull(restored.place(ref))
+      assertEquals(listOf(cut), again.events)
+      assertTrue(index.enqueue(ref, "Book", null, now.plusSeconds(1)))
+      assertNull(restored.place(ref))
+      val replay = cut.copy(id = "replay", fromPos = 0.0, toPos = 8.0, endedAt = now.plusSeconds(9).toString())
+      again.append(listOf(replay))
+      assertEquals(8.0, launch().second.place(ref)!!.position, 0.0)
+    } finally {
+      root.deleteRecursively()
     }
   }
 }

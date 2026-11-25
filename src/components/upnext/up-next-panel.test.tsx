@@ -1,5 +1,7 @@
 import { fireEvent, render, renderHook, screen } from '@testing-library/react-native';
 
+import { ApiError } from '@/api/client';
+import { ServerReadError } from '@/api/server-read-error';
 import type { Book, QueueEntry } from '@/api/types';
 import { setFontScale } from '@/testing/font-scale';
 import { expectNativeTarget } from '@/testing/touch-target';
@@ -11,6 +13,15 @@ jest.mock('react-native-gesture-handler', () => ({
 jest.mock('@/components/library/book-cover', () => ({ BookCover: () => null }));
 jest.mock('@/theme/theme-provider', () => ({ useTheme: () => ({ scheme: 'light' }) }));
 jest.mock('@/api/hooks', () => ({
+  useChapters: () => ({
+    data: {
+      duration: 101,
+      files: [
+        { rel_path: 'a', duration: 50, seq: 0 },
+        { rel_path: 'b', duration: 51, seq: 1 },
+      ],
+    },
+  }),
   useSavedProgress: () => undefined,
   useBook: (_lib: number, path: string) => ({ data: { title: `Title of ${path}` } }),
   useKnownBook: (_lib: number, path: string) => ({ title: `Title of ${path}` }),
@@ -88,6 +99,16 @@ describe('UpNextPanel', () => {
     expect(d.refetch).toHaveBeenCalled();
   });
 
+  it('shows a proxy refusal on the server check without offering a queue Retry', async () => {
+    const error = new ServerReadError(new ApiError(403, 'forbidden', undefined, undefined, true));
+    await render(
+      <UpNextPanel cid="c" data={data({ entries: undefined, unread: 'failed', error })} />,
+    );
+    expect(screen.getByText(/sign-in proxy for Home Library turned this device away/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull();
+  });
+
   // frontend#124: a refused session is the sign-in state, never a Retry.
   it('asks to sign in again, with no Retry, when the session was refused', async () => {
     useSession.setState({
@@ -122,6 +143,20 @@ describe('UpNextPanel', () => {
     );
     expect(screen.getByText('Kept')).toBeTruthy();
     expect(screen.getByText(/Couldn't refresh Up next/)).toBeTruthy();
+  });
+
+  it.each<[string, Partial<Data>]>([
+    ['unread', { entries: undefined, unread: 'offline' }],
+    ['kept', { entries: [entry('Kept')], keptOffline: true }],
+  ])('offers Reconnect for a signed-out server with an offline %s queue', async (_, queue) => {
+    useSession.setState({
+      connections: [{ id: 'c', name: 'Home Library', needsReconnect: 'auth' }] as never,
+    });
+    await render(<UpNextPanel cid="c" data={data(queue)} />);
+    expect(screen.getByText('Sign in again to Home Library')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Reconnect' })).toBeTruthy();
+    expect(screen.queryByText(/You're offline/)).toBeNull();
+    if (queue.entries) expect(screen.getByText('Kept')).toBeTruthy();
   });
 
   // fe#271: offline, a kept list said "Couldn't refresh" with a Retry that cannot work.
@@ -162,7 +197,11 @@ describe('UpNextPanel', () => {
         data={data({
           suggestions: [
             { kind: 'next', ref: { library_id: 1, path: 'S/2' }, series: 'Saga' },
-            { kind: 'progress', ref: { library_id: 1, path: 'P' }, percent: 40 },
+            {
+              kind: 'progress',
+              ref: { library_id: 1, path: 'P' },
+              place: { position: 55, duration: 100, file: { path: 'b', pos: 5 } },
+            },
             { kind: 'ghost', title: 'Book Three', position: '3', workId: 'w3' },
           ],
         })}
@@ -170,12 +209,12 @@ describe('UpNextPanel', () => {
     );
     expect(screen.getByText('Continue the series and more')).toBeTruthy();
     expect(screen.getByText('Next in Saga')).toBeTruthy();
-    expect(screen.getByText('40% · continue')).toBeTruthy();
+    expect(screen.getByText('54% · continue')).toBeTruthy();
     await fireEvent.press(screen.getByRole('button', { name: 'Add Title of S/2 to Up next' }));
     expect(mockQueue).toHaveBeenCalledWith(1, 'S/2');
     // No book is loaded, so there is no library to open the series in.
     expect(screen.getByText("Book Three isn't on Home Library")).toBeTruthy();
-    await fireEvent.press(screen.getByRole('button', { name: 'Title of P, 40% · continue' }));
+    await fireEvent.press(screen.getByRole('button', { name: 'Title of P, 54% · continue' }));
     expect(onNavigate).toHaveBeenCalled();
     expect(mockPush).toHaveBeenCalled();
   });

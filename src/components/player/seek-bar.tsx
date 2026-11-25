@@ -9,11 +9,12 @@ import { Icon } from '@/components/ui/icon';
 import { FOCUS_RING_CLASS, Text } from '@/components/ui/text';
 import { useSliderControl } from '@/components/ui/use-slider-control';
 import { formatClock, formatDuration, formatWallClock } from '@/lib/format';
+import { quietly } from '@/lib/quietly';
 import { linesFor, scaleCapped, useFontScale, useLargeText } from '@/lib/text-scale';
 import { useNow } from '@/lib/use-now';
 import { cn } from '@/lib/utils';
 import { selectBookKey, usePlayer } from '@/playback/store';
-import { timeLeft } from '@/playback/time-left';
+import { timeLeft, wholeSecondsLeft } from '@/playback/time-left';
 import { useSettings } from '@/stores/settings';
 import { tabularNums } from '@/theme/tabular-nums';
 import { useThemeColors } from '@/theme/use-theme-colors';
@@ -288,7 +289,7 @@ export function SeekBar({
               {formatClock(tipSeconds)}
             </Text>
             <Text
-              className="font-sans text-[11px] web:text-[0.6875rem] text-primary-foreground/70"
+              className="font-sans text-[11px] web:text-[0.6875rem] text-primary-muted-foreground"
               style={tabularNums}
               numberOfLines={1}
             >
@@ -339,7 +340,6 @@ export const SeekTimes = memo(function SeekTimes({
 }) {
   const { t } = useTranslation();
   const now = useNow(15_000);
-  const remaining = Math.max(0, length - elapsed);
   // Time left to the segment's end at the speed: the app's one speed rule.
   const wall = timeLeft(elapsed, length, rate)?.seconds ?? 0;
   const time = formatDuration(wall);
@@ -360,7 +360,7 @@ export const SeekTimes = memo(function SeekTimes({
         {time ? t(SEGMENT_LEFT[kind], { time, clock }) : ''}
       </Text>
       <Text variant="caption" style={tabularNums}>
-        -{formatClock(remaining)}
+        -{formatClock(wholeSecondsLeft(length - elapsed))}
       </Text>
     </View>
   );
@@ -380,12 +380,16 @@ export function PlayerSeekBar({
   hoverTip,
   timesHidden = false,
   bars,
+  scale: controlsScale,
 }: {
   bookmarks?: readonly number[];
   onTip?: (showing: boolean) => void;
   hoverTip?: boolean;
   timesHidden?: boolean;
   bars?: number;
+  /** The transport's control scale (`controlScale`), so the band grows with it; the text
+   * scale when not given. */
+  scale?: number;
 }) {
   const { t } = useTranslation();
   const bookKey = usePlayer(selectBookKey);
@@ -402,7 +406,8 @@ export function PlayerSeekBar({
     onSeek,
     bookmarks: inSegment,
   } = usePlayingSegment(bookmarks, { hold: scrub !== null });
-  const scale = useFontScale();
+  const fontScale = useFontScale();
+  const scale = controlsScale ?? fontScale;
   if (!bookKey) return null;
 
   return (
@@ -417,7 +422,7 @@ export function PlayerSeekBar({
         textureKey={seekTextureKey(bookKey, segment.perTrack ? -1 - trackIndex : segment.start)}
         bookmarks={inSegment}
         bookOffset={segment.perTrack ? undefined : segment.start}
-        onStep={(dir) => void skipSeconds(dir === 1 ? skipForward : -skipBackward)}
+        onStep={(dir) => quietly(skipSeconds(dir === 1 ? skipForward : -skipBackward))}
         accessibilityLabel={t(SEGMENT_LABEL[kind])}
         bars={bars}
         scale={scale}

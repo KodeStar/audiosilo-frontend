@@ -8,7 +8,8 @@ import { BookEndedRoute, startBookEndWatch } from '@/components/player/book-ende
 import { CompanionRevealListener } from '@/components/player/companion/reveal-listener';
 import { ShakeToExtendListener } from '@/components/player/shake-to-extend-listener';
 import { startKeepAhead } from '@/downloads/keep-ahead-controller';
-import { startChapterRefresh, startReadalongRefresh } from '@/downloads/store';
+import { startChapterRefresh, startItemRefresh } from '@/downloads/store';
+import { startBookmarkSync } from '@/playback/annotation-outbox';
 import { startAutoSleep } from '@/playback/auto-sleep-controller';
 import { startDriftWatch } from '@/playback/drift-controller';
 import { startJumpUndo } from '@/playback/jump-undo';
@@ -17,7 +18,8 @@ import { startOtherTabNotice } from '@/playback/other-tab-notice';
 import { startPartialDownloadNotice } from '@/playback/partial-download-notice';
 import { startPlaceReconcile } from '@/playback/place-reconcile';
 import { startQueueReplays } from '@/playback/queue-replays';
-import { startUndoneElsewhere } from '@/playback/undone-elsewhere';
+import { startRemovedInOtherTab } from '@/playback/removed-in-other-tab';
+import { startFinishChangesElsewhere } from '@/playback/finish-changes-elsewhere';
 import { startWidgetSync } from '@/widgets/widget-sync';
 
 /**
@@ -43,9 +45,10 @@ export function startRootServices({ late = false }: { late?: boolean } = {}): ()
     // A downloaded book takes the server's changed chapters (a rescan, community chapters)
     // whenever they arrive online, while its audio files are unchanged; see the store.
     startChapterRefresh(),
-    // A downloaded book keeps its read-along map in step: fetched again once it is made
-    // again, dropped once the server has none ready; see the store.
-    startReadalongRefresh(),
+    // A downloaded book follows the server's `/item` answers: its read-along map fetched
+    // again once it is made again, dropped once the server has none ready, and the
+    // community work it is matched to (fe#290); see the store.
+    startItemRefresh(),
     // Undo jump: remembers where the listener was after any jump of more than a minute
     // (scrub, chapter tap, lock-screen seek...) for the "Back to 17:26:50" chip. Watches the
     // player's snapshots, so it must run whatever is on screen; see the module.
@@ -57,16 +60,20 @@ export function startRootServices({ late = false }: { late?: boolean } = {}): ()
     // Sync v2 (`listening_sync`): sends the listening outbox at launch, on reconnect and in
     // the foreground, and cuts the playing span when the app leaves; see the module.
     startListeningSync(),
+    // Bookmarks made while their server couldn't take them wait on the device and are sent
+    // at launch, on reconnect, in the foreground and when the browser is back online.
+    startBookmarkSync(),
     // The stored offline queues (progress saves, the reader's places) are replayed when the
     // app is picked up again, so a replay that died with its tab is not left waiting for
     // the next save; see the module.
     startQueueReplays(),
-    // Web: "Playing in another tab", when this tab paused because another one began
-    // playing (one tab plays at a time per connection); see the module.
+    // Web tabs follow the shared place and tell the listener when another tab took over.
     startOtherTabNotice(),
-    // Web: a finish another tab undid is read again here, so this tab's pages stop showing
-    // the book finished; see the module.
-    startUndoneElsewhere(),
+    // Web: when another tab delivers or undoes a finish, read this tab's lists again.
+    startFinishChangesElsewhere(),
+    // Web: a connection another tab removed stops playing here too, before this tab purges
+    // what it holds of it (and a stale identity a sign-in retires, anywhere); see the module.
+    startRemovedInOtherTab(),
     // "The rest of this book isn't downloaded", when the player paused at the end of a
     // download that lacks the rest of its book (D3, fe#185); see the module.
     startPartialDownloadNotice(),

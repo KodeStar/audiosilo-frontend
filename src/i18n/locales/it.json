@@ -131,6 +131,7 @@
         "set": "Impostata",
         "notSet": "Non impostata",
         "current": "Password attuale",
+        "currentWrong": "Questa non è la tua password attuale.",
         "currentPlaceholder": "La tua password attuale",
         "new": "Nuova password",
         "newPlaceholder": "Almeno {{min}} caratteri",
@@ -210,6 +211,7 @@
     "connections": {
       "manage": "Gestisci {{name}}",
       "signedOut": "Accesso terminato",
+      "serverReset": "Server reimpostato",
       "remove": "Rimuovi {{name}}",
       "add": "Aggiungi un server",
       "removeConfirm": {
@@ -220,7 +222,9 @@
         "signOut": "In questo modo questo dispositivo esce da {{name}}. I tuoi ascolti restano sul server: accedi di nuovo per ritrovarli qui.",
         "last": "È l'unico server su questo dispositivo, quindi AudioSilo torna al primo passaggio.",
         "unsynced_one": "{{count}} ascolto non è stato sincronizzato con {{name}} e andrà perso.",
-        "unsynced_other": "{{count}} ascolti non sono stati sincronizzati con {{name}} e andranno persi."
+        "unsynced_other": "{{count}} ascolti non sono stati sincronizzati con {{name}} e andranno persi.",
+        "unsyncedBookmarks_one": "{{count}} segnalibro non è stato sincronizzato con {{name}} e andrà perso.",
+        "unsyncedBookmarks_other": "{{count}} segnalibri non sono stati sincronizzati con {{name}} e andranno persi."
       }
     },
     "signOut": {
@@ -234,7 +238,9 @@
       "downloadsWarning_other": "Disconnettendoti verranno eliminati anche {{count}} libri scaricati da questo server su questo dispositivo.",
       "unsyncedTitle": "Ascolti non sincronizzati",
       "unsynced_one": "{{count}} ascolto non è stato sincronizzato con {{server}}. Disconnettere comunque?",
-      "unsynced_other": "{{count}} ascolti non sono stati sincronizzati con {{server}}. Disconnettere comunque?"
+      "unsynced_other": "{{count}} ascolti non sono stati sincronizzati con {{server}}. Disconnettere comunque?",
+      "unsyncedAnyTitle": "Non ancora sincronizzato",
+      "anyway": "Disconnettere comunque?"
     },
     "switcher": "Server",
     "none": "Accedi a un server per vederne l'account.",
@@ -255,6 +261,8 @@
       "doneChanged": "Password cambiata",
       "doneBody": "Gli altri tuoi dispositivi restano connessi.",
       "doneSignedOut": "Gli altri tuoi dispositivi sono stati disconnessi. Questo resta connesso.",
+      "doneSignedOutCount_one": "Disconnesso da {{count}} altro dispositivo. Questo resta connesso.",
+      "doneSignedOutCount_other": "Disconnesso da altri {{count}} dispositivi. Questo resta connesso.",
       "doneThisDevice": "Questo dispositivo resta connesso.",
       "bodyMember": "{{owner}} ha creato questo account, quindi non ha ancora una password. Impostane una per accedere in autonomia da un nuovo dispositivo.",
       "bodyKid": "Un account per bambini non ha password. {{owner}} lo collega su un nuovo dispositivo.",
@@ -418,7 +426,8 @@
       "addNote": "Aggiungi nota",
       "loadFailed": "Impossibile caricare i tuoi segnalibri",
       "emptyHintWeb": "Premi B durante l'ascolto, oppure tocca il segnalibro nel lettore.",
-      "emptyHintNative": "Tocca il segnalibro nel lettore durante l'ascolto."
+      "emptyHintNative": "Tocca il segnalibro nel lettore durante l'ascolto.",
+      "waiting": "In attesa di sincronizzazione"
     },
     "note": {
       "title": "Nota",
@@ -480,11 +489,17 @@
       "errors": {
         "wait_one": "Troppi tentativi da questa rete. Riprova tra {{count}} minuto.",
         "wait_other": "Troppi tentativi da questa rete. Riprova tra {{count}} minuti.",
+        "waitSeconds_one": "Troppi tentativi da questa rete. Riprova tra {{count}} secondo.",
+        "waitSeconds_other": "Troppi tentativi da questa rete. Riprova tra {{count}} secondi.",
+        "waitOver": "Troppi tentativi da questa rete. Ora puoi riprovare.",
         "badCode": "Questo codice di invito non ha funzionato. Controllalo o chiedi un nuovo invito al tuo amministratore.",
         "usedInvite": "Questo invito non può aggiungere un altro dispositivo: è esaurito o scaduto. Chiedi un nuovo invito al tuo amministratore.",
+        "inviteMayBeUsedByThisDevice": "Questo dispositivo potrebbe aver già usato l’invito. Accedi con la tua password o chiedi un nuovo invito al tuo amministratore.",
+        "inviteUsedByThisDevice": "Questo dispositivo ha già usato l’invito. Accedi con la tua password o chiedi un nuovo invito al tuo amministratore.",
         "inviteUsed": "Questo invito è già stato usato su tutti i dispositivi consentiti. Chiedi un nuovo invito al tuo amministratore.",
         "inviteExpired": "Questo invito è scaduto. Chiedi un nuovo invito al tuo amministratore.",
         "badPassword": "Il nome utente o la password sono sbagliati. Controllali e riprova.",
+        "proxyRefused": "Il proxy di accesso del server ha respinto questo dispositivo. Controlla le intestazioni proxy per questo indirizzo e riprova.",
         "disabled": "Il tuo account su questo server è disattivato. Chiedi al tuo amministratore di riattivarlo.",
         "enterCode": "Inserisci il codice di invito del tuo amministratore.",
         "enterUsername": "Inserisci il tuo nome utente.",
@@ -503,7 +518,8 @@
         "needsUpdate": "Questo server va aggiornato prima di poter aggiungere qualcuno dalla modalità bambini con il single sign-on, quindi l'accesso non è stato conservato. Aggiorna il server o accedi in un altro modo.",
         "failed": "L'accesso non è stato completato. Accedi di nuovo.",
         "reachRetry": "Impossibile raggiungere il server per completare l'accesso. Controlla la connessione e riprova.",
-        "failedRetry": "Il server non è riuscito a completare l'accesso. Riprova."
+        "failedRetry": "Il server non è riuscito a completare l'accesso. Riprova.",
+        "waitOver": "Troppi tentativi da questa rete. Ora puoi accedere di nuovo."
       },
       "tryAgain": "Riprova"
     },
@@ -526,6 +542,7 @@
       "hint": "Controlla come è scritto e che il server sia online. Un indirizzo di casa come 192.168.1.20:8080 funziona solo sulla stessa rete del server.",
       "homeHint": "È un indirizzo della rete di casa, quindi risponde solo sulla stessa rete del server. Controlla che questo dispositivo sia su quella rete, e come è scritto.",
       "selfSignedHint": "Se il server usa un proprio certificato (autofirmato), aggiornalo oppure, sulla rete di casa, inserisci il suo indirizzo senza https://.",
+      "wrongApi": "L’API di AudioSilo deve essere raggiungibile all’indirizzo del server, in /api/v1/server. Verifica l’indirizzo e le impostazioni del proxy.",
       "errorTitle": "Il server ha risposto con un errore",
       "errorBody": "Messaggio: {{message}}"
     },
@@ -538,7 +555,13 @@
       "openLink": "Apri il link",
       "appOnly": "Questo link è per un altro server e si apre solo nell'app AudioSilo. Aprilo sul tuo telefono o tablet."
     },
-    "memberNotReady": "Questo dispositivo non può ancora farle accedere. Riprova tra un momento."
+    "memberNotReady": "Questo dispositivo non può ancora farle accedere. Riprova tra un momento.",
+    "getApp": {
+      "title": "Scarica l'app AudioSilo",
+      "appStore": "App Store",
+      "googlePlay": "Google Play",
+      "apk": "Android senza Google Play? Scarica l'APK"
+    }
   },
   "onboarding": {
     "step": "Passaggio {{step}} di {{count}}",
@@ -869,7 +892,8 @@
     },
     "favourite": {
       "remove": "Rimuovi dai preferiti",
-      "add": "Aggiungi ai preferiti"
+      "add": "Aggiungi ai preferiti",
+      "failed": "Impossibile aggiornare i tuoi preferiti. Riprova."
     },
     "download": {
       "unavailable": "Download non disponibili",
@@ -1016,6 +1040,7 @@
       "markedFinished": "Segnato come finito",
       "markedUnfinished": "Segnato come non finito",
       "markingFinished": "Segno come finito...",
+      "markingUnfinished": "Segno come non finito...",
       "undoUnreachable": "Impossibile annullare finché il server non è raggiungibile. Riprova quando torna disponibile.",
       "unfinishUnreachable": "Impossibile segnare come non finito finché il server non è raggiungibile. Riprova quando torna disponibile.",
       "downloading": "Download per l’ascolto offline",
@@ -1067,7 +1092,8 @@
         "title": "Condividi {{name}}",
         "hint": "Possono vederla ma non modificarla, e ognuno vede solo i libri che può aprire.",
         "none": "Su questo server non c’è ancora nessun altro con cui condividerla.",
-        "error": "Impossibile caricare le persone di questo server"
+        "error": "Impossibile caricare le persone di questo server",
+        "offline": "Sei offline. Riconnettiti per salvare le modifiche alla condivisione."
       },
       "deleteConfirm": {
         "title": "Eliminare {{name}}?",
@@ -1089,8 +1115,10 @@
       },
       "addTo": {
         "title": "Aggiungi a una raccolta",
-        "none": "Non hai ancora raccolte. Creane una qui."
-      }
+        "none": "Non hai ancora raccolte. Creane una qui.",
+        "readFailed": "Impossibile caricare {{name}}."
+      },
+      "offline": "Sei offline. Riconnettiti per modificare le raccolte."
     }
   },
   "downloads": {
@@ -1382,7 +1410,8 @@
         "antagonist": "Antagonista",
         "supporting": "Secondario",
         "minor": "Minore"
-      }
+      },
+      "offline": "Sei offline. I dettagli della community su questo libro verranno caricati quando ti riconnetti."
     },
     "page": {
       "crumbs": "Dove si trova questo libro",
@@ -1536,7 +1565,8 @@
       "queuedSome_one": "{{count}} libro su {{total}} in coda. Gli altri non è stato possibile metterli in coda.",
       "queuedSome_other": "{{count}} libri su {{total}} in coda. Gli altri non è stato possibile metterli in coda.",
       "queuedRestFailed": "Questo libro non è ancora in coda. Premi di nuovo Genera per mettere in coda gli altri.",
-      "queueFailed": "Impossibile metterlo in coda. Non è stato avviato nulla."
+      "queueFailed": "Impossibile metterlo in coda. Non è stato avviato nulla.",
+      "offline": "Sei offline. Riconnettiti per mettere in coda questa attività."
     },
     "readalong": {
       "make": "Crea lettura sincronizzata",
@@ -1615,6 +1645,7 @@
       "ebook": "Non è stato possibile leggere l'ebook.",
       "core": "Il libro ha prima bisogno di una scheda su AudioSilo Meta.",
       "contrib": "Il contributo non è configurato nel Bridge.",
+      "share": "In attesa di confermare che questo libro vada ancora condiviso. Fino ad allora non viene condiviso nient'altro.",
       "changed": "I file del libro sono cambiati durante la lettura.",
       "review": "I controlli non sono riusciti a confermare i risultati.",
       "other": "Serve che una persona ci dia un'occhiata."
@@ -1639,7 +1670,9 @@
       "label": "Segnalibri",
       "empty": "Ancora nessun segnalibro.",
       "added": "Segnalibro aggiunto",
-      "addFailed": "Impossibile aggiungere il segnalibro"
+      "addFailed": "Impossibile aggiungere il segnalibro",
+      "queued": "Segnalibro tenuto su questo dispositivo",
+      "queuedHint": "{{time}} · Si sincronizza quando il server torna disponibile"
     },
     "history": {
       "empty": "Ancora nessuna cronologia."
@@ -1822,6 +1855,7 @@
       "history": "Cronologia",
       "attribution": "Note della community di {{credit}}",
       "licence": "Licenza: {{licence}}",
+      "creditSource": "{{credit}}, apre la pagina di origine",
       "hideAgain": "Nascondili di nuovo",
       "spoilersShown": "Spoiler visibili",
       "justMet": "Appena incontrato",
@@ -1888,7 +1922,8 @@
       "stay": "Resta"
     },
     "otherTab": {
-      "title": "In riproduzione in un'altra scheda"
+      "title": "La riproduzione è iniziata in un’altra scheda",
+      "castPauseFailed": "Impossibile mettere in pausa il dispositivo Cast. Usa i suoi comandi per metterlo in pausa."
     },
     "partialDownload": {
       "title": "Il resto di questo libro non è scaricato"
@@ -1911,7 +1946,8 @@
       "hint": "Il tuo accesso a {{name}} è terminato, quindi non può mostrare qui i tuoi libri. Non si è perso nulla.",
       "titleReset": "{{name}} è stato reimpostato",
       "hintReset": "Associa di nuovo questo dispositivo a {{name}} per vedere qui i tuoi libri."
-    }
+    },
+    "signInAgainTo": "Accedi di nuovo a {{name}}"
   },
   "nav": {
     "home": "Home",
@@ -1980,7 +2016,6 @@
     },
     "home": "Home di AudioSilo",
     "offline": "Offline · i download si riproducono",
-    "offlinePlain": "Offline",
     "notAnswering": "{{name}} non risponde",
     "serverMore_one": "{{name}} + un altro",
     "serverMore_other": "{{name}} + altri {{count}}",
@@ -2374,11 +2409,14 @@
     "title": "Intestazioni del proxy",
     "body": "Per un server dietro un proxy di accesso (Cloudflare Access, Authentik, Authelia e simili): intestazioni che questo dispositivo invia con le richieste a uno degli indirizzi https del server.",
     "sentTo": "Inviate con le richieste a {{origin}}.",
+    "shared": "Chiunque acceda a questo indirizzo da questo dispositivo le usa. Restano finché non vengono modificate o rimosse qui, anche se qualcuno esce.",
     "httpsOnly": "Le intestazioni del proxy richiedono un indirizzo https, e questo dispositivo raggiunge il server via HTTP semplice. Collegati tramite un indirizzo https per aggiungerle.",
     "toggle": "Intestazioni del proxy",
-    "connectBody": "Per un server dietro un proxy di accesso: le intestazioni che richiede (per esempio un token di servizio di Cloudflare Access). Vengono inviate con le richieste a {{origin}} e restano con il tuo accesso su questo dispositivo. Aggiungile prima di continuare o di scansionare il codice.",
+    "connectBody": "Per un server dietro un proxy di accesso: le intestazioni che richiede (per esempio un token di servizio di Cloudflare Access). Vengono inviate con le richieste a {{origin}} e restano su questo dispositivo per quell'indirizzo. Aggiungile prima di continuare o di scansionare il codice.",
     "connectNoAddress": "Inserisci prima l'indirizzo https del server: le intestazioni vengono inviate con le richieste a quell'indirizzo.",
     "connectHttp": "Le intestazioni del proxy richiedono l'indirizzo https:// del server. Inseriscilo per aggiungerle.",
+    "held_one": "{{count}} intestazione proxy viene inviata con le richieste a {{origin}}.",
+    "held_other": "{{count}} intestazioni proxy vengono inviate con le richieste a {{origin}}.",
     "name": "Nome dell'intestazione",
     "namePlaceholder": "CF-Access-Client-Id",
     "value": "Valore",
@@ -2403,7 +2441,17 @@
       "reserved": "L'app invia già {{name}} da sola.",
       "duplicate": "{{name}} è già nell'elenco.",
       "value": "Inserisci un valore su una sola riga."
-    }
+    },
+    "refusedBanner": "Il proxy di accesso di {{name}} ha respinto questo dispositivo: aggiorna le intestazioni proxy in Account",
+    "refusedBannerPair": "Il proxy di accesso di {{name}} ha respinto questo dispositivo: aggiorna le intestazioni proxy in Account, oppure chiedi a un adulto di abbinare di nuovo questo dispositivo",
+    "refusedBannerHint": "Apre l'account di questo server",
+    "refusedAskGrownUp": "Il proxy di accesso di {{name}} ha respinto questo dispositivo: chiedi a un adulto di aggiornare le intestazioni proxy",
+    "refusedAskGrownUpPair": "Il proxy di accesso di {{name}} ha respinto questo dispositivo: chiedi a un adulto di aggiornare le intestazioni proxy o di abbinare di nuovo questo dispositivo",
+    "refusedPlain": "Il proxy di accesso di {{name}} ha respinto questo dispositivo",
+    "askGrownUp": "Chiedi a un adulto di aggiornare le intestazioni proxy.",
+    "askGrownUpPair": "Chiedi a un adulto di aggiornare le intestazioni proxy o di abbinare di nuovo questo dispositivo.",
+    "signInAgainBody": "Se le intestazioni proxy sono corrette, il tuo accesso a {{name}} potrebbe essere scaduto: accedi di nuovo.",
+    "refusedRetry": "Il proxy di accesso di {{name}} ha respinto questo dispositivo. Non si perde nulla: riprova quando il proxy lo lascia passare."
   },
   "year": {
     "eyebrow": "Il tuo anno di ascolto",
@@ -2613,6 +2661,7 @@
       "switchLabel": "Condividi con la casa cosa sto ascoltando su {{server}}",
       "body": "Il tuo libro attuale compare nella pagina Home delle altre persone su {{server}} che condividono anche il loro. Disattivato per impostazione predefinita.",
       "saving": "Salvataggio",
+      "waiting": "In attesa di sincronizzazione",
       "loadFailed": "Impossibile caricare questa impostazione.",
       "failed": "Impossibile cambiare la condivisione su {{server}}",
       "failedBody": "Non è cambiato nulla. Controlla la connessione e riprova.",
@@ -3047,7 +3096,9 @@
         "identity_changed": "Questo episodio è cambiato nel suo feed. Apri il programma per ritrovarlo.",
         "signed_out": "Sei disconnesso da questo server. Accedi di nuovo, poi riprova.",
         "no_access": "Questo account non ha accesso a questo episodio.",
-        "other": "Qualcosa è andato storto durante il download. Riprova più tardi."
+        "proxy_refused": "Il proxy di accesso del server ha respinto questo dispositivo. Aggiorna le intestazioni proxy in Account, poi riprova.",
+        "other": "Qualcosa è andato storto durante il download. Riprova più tardi.",
+        "show_unreadable": "Il tuo server non riesce a leggere la cartella di questo programma, quindi non può scaricare episodi. Chiedi a chi gestisce il tuo server di controllare i permessi della cartella."
       }
     },
     "find": {
@@ -3080,7 +3131,8 @@
         "following": "Seguito",
         "openShow": "Apri il programma",
         "searchAgain": "Cerca di nuovo",
-        "loading": "Ricerca in corso..."
+        "loading": "Ricerca in corso...",
+        "lastResults": "Sono visualizzati gli ultimi risultati per «{{query}}»."
       },
       "provider": {
         "itunes": "Apple Podcasts",
@@ -3129,8 +3181,12 @@
         "tooLong": "Questo indirizzo è troppo lungo.",
         "following": "Segui {{title}}.",
         "adding": "Il programma è in aggiunta. Comparirà in Programmi quando è pronto.",
-        "followingPublic": "Segui {{title}}. Era già in questa libreria come feed pubblico, quindi non è privato."
-      }
+        "followingPublic": "Segui {{title}}. Era già in questa libreria come feed pubblico, quindi non è privato.",
+        "failed": "Impossibile aggiungere il programma.",
+        "cancelled": "L'aggiunta del programma è stata annullata."
+      },
+      "offline": "Sei offline. Riconnettiti per cercare o aggiungere programmi.",
+      "accessFailed": "Impossibile verificare se puoi aggiungere programmi."
     },
     "requests": {
       "title": "Programmi in aggiunta",
@@ -3154,8 +3210,12 @@
         "denied": "Il feed ha rifiutato la richiesta. Forse richiede l'accesso.",
         "localAddress": "Questo indirizzo è su una rete locale. Chi gestisce il tuo server può consentirlo.",
         "tooLarge": "Questo feed è troppo grande.",
-        "feedError": "Il server del feed ha risposto con un errore. Riprova più tardi."
-      }
+        "feedError": "Il server del feed ha risposto con un errore. Riprova più tardi.",
+        "redirectLoop": "L'indirizzo del feed reindirizza troppe volte.",
+        "interrupted": "L'aggiunta si è interrotta. Segui di nuovo il feed per riprovare."
+      },
+      "dismissLabel": "Rimuovi {{title}}",
+      "dismissFailed": "Non è stato possibile rimuoverlo. Riprova."
     },
     "import": {
       "intro": "Porta qui i programmi che segui in un'altra app di podcast. Esporta lì un file OPML, poi sceglilo qui. Le liste lunghe vengono aggiunte a gruppi di cinque.",
@@ -3188,7 +3248,9 @@
       "fail": {
         "notOpml": "Questo file non è una lista OPML.",
         "tooLarge": "Questa lista è troppo grande da importare.",
-        "other": "Impossibile importare la lista. Riprova."
+        "other": "Impossibile importare la lista. Riprova.",
+        "noAnswer": "Il tuo server non ha risposto in tempo, ma potrebbe ancora aggiungere i programmi della lista. Guarda in Programmi tra qualche minuto, oppure riprova: i programmi già aggiunti vengono saltati.",
+        "serverTimeout": "Il tuo server si è fermato prima della fine della lista. I programmi già aggiunti restano. Riprova per aggiungere gli altri."
       },
       "row": {
         "followed": "Seguito",
@@ -3228,7 +3290,11 @@
       "asked": "Controllo chiesto al server",
       "recently": "Controllato meno di un minuto fa. Riprova tra poco.",
       "cantNow": "Il tuo server non può controllare i feed al momento. Riprova più tardi.",
-      "failed": "Impossibile controllare questo programma. Riprova."
+      "failed": "Impossibile controllare questo programma. Riprova.",
+      "noNew": "Nessun nuovo episodio",
+      "found_one": "{{count}} nuovo episodio",
+      "found_other": "{{count}} nuovi episodi",
+      "lastChecked": "Controllato {{when}}"
     }
   },
   "reader": {
@@ -3237,13 +3303,17 @@
     "contents": "Indice",
     "smaller": "Testo più piccolo",
     "larger": "Testo più grande",
+    "settings": "Impostazioni di lettura",
     "theme": {
-      "label": "Colori della pagina: {{theme}}",
       "heading": "Colori della pagina",
       "follow": "Come l'app",
       "light": "Chiaro",
       "dark": "Scuro",
       "black": "Nero"
+    },
+    "topBar": {
+      "heading": "Barra superiore",
+      "autoHide": "Nascondi durante la lettura"
     },
     "previous": "Pagina precedente",
     "next": "Pagina successiva",

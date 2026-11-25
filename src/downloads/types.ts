@@ -3,7 +3,8 @@ import type { Book, ChaptersResponse } from '@/api/types';
 export type DownloadStatus = 'queued' | 'downloading' | 'downloaded' | 'error';
 
 /** A downloaded audio file: the book-relative path mapped to its local file:// uri.
- * `bytes` is what was written (absent on entries saved before it was recorded). */
+ * `bytes` is what the file came to (the size the book lists when the engine reported none;
+ * absent on entries saved before it was recorded). */
 export type DownloadedFile = { relPath: string; localUri: string; bytes?: number };
 
 /** Why a download stopped (`classifyDownloadError`), so the UI can say what went wrong
@@ -37,6 +38,11 @@ export type DownloadFailure = {
   status?: number;
   /** With `serverFetch`: the server's code for why (absent when it said none). */
   code?: string;
+  /** An episode whose fetch had failed on its server, ended (`signedOut`, `noAccess`, or
+   * `interrupted` by a launch with no client) before the listener's Retry of it got through
+   * (`DownloadEntry.serverFetch.refetch`): the next Retry asks the server to fetch it again
+   * (POST, past its cool-down), as Retry on the `serverFetch` failure would have (fe#280). */
+  refetch?: true;
   /** The share of the book (0..1) whose files finished before it stopped: they stay on
    * the device (across a restart, while every one of them is still there), and a retry
    * skips them. */
@@ -81,7 +87,7 @@ export type DownloadManifest = {
   /** The `generated_at` of the book's read-along map, kept beside `book.epub`
    * (`readalong.json`, Bridge Phase 3c, read by name) so the companion's Text tab follows
    * the narration offline: a book whose server answers another one (made again) fetches it
-   * again (`startReadalongRefresh`), and `book` names it. Only with `ebookUri`; absent when
+   * again (`startItemRefresh`), and `book` names it. Only with `ebookUri`; absent when
    * the book has none (or a stale one), when it could not be fetched (optional, like the
    * ebook) and on downloads made before it existed. */
   readalongGeneratedAt?: string;
@@ -124,8 +130,11 @@ export type DownloadManifest = {
    * saved every couple of seconds while a download runs, stays small. Absent on
    * downloads made before it existed (they are filled in once, in the background). `job`:
    * the finished Bridge job the copy was last kept again for (`refreshKeptMeta`), so a
-   * later launch that meets the same job does not keep it once more. */
-  meta?: { savedAt: string; job?: number };
+   * later launch that meets the same job does not keep it once more. `rematched`: `book`
+   * named a new work after the copy was kept (`adoptMatch`); gone with the next copy kept,
+   * and until then a launch reads a copy not naming that work again (the keep asked for at
+   * the time did not land). */
+  meta?: { savedAt: string; job?: number; rematched?: true };
 };
 
 export type DownloadEntry = {
@@ -140,7 +149,8 @@ export type DownloadEntry = {
   progress: number;
   /** Bytes written so far (approximate while in flight). */
   bytes: number;
-  /** Total bytes when known (sum of file sizes), else 0. */
+  /** Total bytes when known, else 0: while in flight the sizes the book lists (each file's
+   * replaced by what it came to as it lands), once finished the bytes the download holds. */
   totalBytes: number;
   error?: string;
   /** The classified reason for an `error` status (absent on older saved entries). */
@@ -151,8 +161,10 @@ export type DownloadEntry = {
    * (`episode-ready.ts`, status `queued`, off the one-at-a-time queue): how far the server's
    * fetch is (`percent` once it knows the size). Gone once it goes on the queue or fails;
    * a launch keeps a saved one and waits again (`reviveEntry`, the store's
-   * `resumeEpisodeWaits`). */
-  serverFetch?: { percent: number | null };
+   * `resumeEpisodeWaits`). `refetch`: the wait is the listener's Retry of a failed fetch and
+   * its POST (which skips the server's cool-down) has not been answered yet; saved, so a
+   * restart inside the cool-down asks the same and never fails on it again (fe#280). */
+  serverFetch?: { percent: number | null; refetch?: true };
   manifest: DownloadManifest;
 };
 
@@ -178,7 +190,8 @@ export interface DownloadEngine {
   readonly supported: boolean;
   /** Download `url` into the book's directory as `fileName`; returns the local uri.
    * `headers` go with the request only (the ebook's Authorization: its route takes no
-   * `?token=`), never stored. */
+   * `?token=`), never stored. `onProgress`'s last report is the whole file's bytes (the
+   * store keeps it as the file's size). */
   downloadFile(
     connectionId: string,
     libraryId: number,

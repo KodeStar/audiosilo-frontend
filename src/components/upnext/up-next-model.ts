@@ -1,5 +1,7 @@
 import type { BookRef, NextBook, Progress, QueueEntry } from '@/api/types';
+import { sameConnection } from '@/lib/connection-id';
 import type { ShortcutKey } from '@/lib/keyboard';
+import type { PlacedProgress } from '@/playback/progress-sync';
 import { percentHeard } from '@/lib/progress-view';
 import { railPositionLabel } from '@/lib/series-position';
 import { entryHolds } from '@/playback/up-next-resolver';
@@ -124,9 +126,12 @@ export function parseDragPayload(raw: string | null | undefined): BookDragPayloa
   return null;
 }
 
-/** Whether a dragged book can go on the queue shown: only one of the same server. */
+/** Whether a dragged book can go on the queue shown: only one of the same connection
+ * (`sameConnection`: the loaded book's card may name the id it was renamed from). */
 export function canDrop(payload: BookDragPayload, queueConnection: string) {
-  return payload.connectionId === queueConnection ? ('ok' as const) : ('other-server' as const);
+  return sameConnection(payload.connectionId, queueConnection)
+    ? ('ok' as const)
+    : ('other-server' as const);
 }
 
 /** The listener's saved place in each book of one server, keyed like the queue. */
@@ -170,7 +175,14 @@ export function queuedSeconds(entries: readonly QueueEntry[], progress: Progress
 /** One "Continue the series and more" row. */
 export type Suggestion =
   | { kind: 'next'; ref: BookRef; series: string }
-  | { kind: 'progress'; ref: BookRef; percent: number }
+  /** `coverVersion`: the progress row's `cover_version` (the cover URL's cache buster),
+   * when its server sends one. */
+  | {
+      kind: 'progress';
+      ref: BookRef;
+      place: Pick<PlacedProgress, 'position' | 'duration' | 'file'>;
+      coverVersion?: string;
+    }
   | { kind: 'ghost'; title: string; position: string; workId: string };
 
 /** Whether `a` and `b` name one book: the same path, or one a part path (a disc folder, a
@@ -203,8 +215,8 @@ export function pickSuggestions({
   queued: readonly QueueEntry[];
   /** This server's saved progress, newest first. */
   inProgress: readonly Pick<
-    Progress,
-    'library_id' | 'path' | 'position' | 'duration' | 'finished'
+    PlacedProgress,
+    'library_id' | 'path' | 'position' | 'duration' | 'finished' | 'cover_version' | 'file'
   >[];
   limit?: number;
 }): Suggestion[] {
@@ -217,7 +229,7 @@ export function pickSuggestions({
     seen.has(entryKey(ref)) || queued.some((q) => entryHolds(q, ref.library_id, ref.path));
   const taken = (ref: BookRef) => listed(ref) || own.some((b) => sameBook(b, ref));
   // The server's next sent with its `book` is a book of its own: inside the loaded or shown
-  // book's folder (a book nested in another's) it is no part of that one, as `loadedHolding`
+  // book's folder (a book nested in another's) it is no part of that one, as `dropStartedBook`
   // reads `book` too. Only its own path, or a part path under it, names it.
   const nextTaken = (ref: BookRef) =>
     next?.book ? listed(ref) || own.some((b) => entryHolds(ref, b.library_id, b.path)) : taken(ref);
@@ -240,11 +252,11 @@ export function pickSuggestions({
   for (const p of inProgress) {
     if (out.length >= room) break;
     if (p.finished || p.position <= 0 || taken(p)) continue;
-    const state = entryState(p);
     out.push({
       kind: 'progress',
       ref: { library_id: p.library_id, path: p.path },
-      percent: state.kind === 'progress' ? state.percent : 0,
+      place: { position: p.position, duration: p.duration, file: p.file },
+      coverVersion: p.cover_version,
     });
     seen.add(entryKey(p));
   }

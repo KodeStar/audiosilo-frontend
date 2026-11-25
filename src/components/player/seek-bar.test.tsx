@@ -53,6 +53,7 @@ import { usePlayer } from '@/playback/store';
 import { useSettings } from '@/stores/settings';
 
 import { PlayerSeekBar, SeekBar, seekBarHeight, SeekTimes, seekTextureKey } from './seek-bar';
+import { controlScale } from './transport-controls';
 /* eslint-enable import/first */
 
 const player = usePlayer as unknown as UseBoundStore<StoreApi<MockPlayer>>;
@@ -178,7 +179,9 @@ describe('SeekBar', () => {
     expect(screen.getByTestId('seek-bars-hovered')).toBeTruthy();
     // Three quarters of 1:17:48.
     expect(screen.getByText('58:21')).toBeTruthy();
-    expect(screen.getByText('Click to jump')).toBeTruthy();
+    expect(screen.getByText('Click to jump').props.className).toContain(
+      'text-primary-muted-foreground',
+    );
     await fireEvent(slider, 'pointerLeave');
     expect(screen.queryByTestId('seek-bars-hovered')).toBeNull();
   });
@@ -271,6 +274,17 @@ describe('SeekTimes', () => {
     expect(screen.getByText(/^3m left in the chapter · ends /)).toBeTruthy();
   });
 
+  // fe#197: the countdown and the words round a time left the same way (`wholeSecondsLeft`),
+  // so 59.6 s left reads "-1:00" beside "1m left", never "-0:59".
+  it('rounds the countdown as the words do', async () => {
+    await render(<SeekTimes elapsed={0} length={59.6} rate={1} />);
+    expect(screen.getByText('-1:00')).toBeTruthy();
+    expect(screen.getByText(/^1m left in the chapter · ends /)).toBeTruthy();
+    await render(<SeekTimes elapsed={10} length={69.4} rate={1} />);
+    expect(screen.getByText('-0:59')).toBeTruthy();
+    expect(screen.getByText(/^59s left in the chapter · ends /)).toBeTruthy();
+  });
+
   it('says file for a book without a whole-book timeline', async () => {
     await render(<SeekTimes elapsed={0} length={600} rate={1} kind="file" />);
     expect(screen.getByText(/^10m left in the file · ends /)).toBeTruthy();
@@ -301,6 +315,13 @@ describe('PlayerSeekBar', () => {
       seekInTrack: jest.fn(),
       skipSeconds: jest.fn(),
     });
+  });
+
+  it('fits the waveform height with the transport in a narrow player at large text', async () => {
+    await render(<PlayerSeekBar scale={controlScale('md', 2, 280)} />);
+    expect(screen.getByRole('adjustable')).toHaveStyle({ height: 58 });
+    await screen.rerender(<PlayerSeekBar scale={controlScale('md', 2, 600)} />);
+    expect(screen.getByRole('adjustable')).toHaveStyle({ height: 80 });
   });
 
   it('is the current chapter, seeking in the whole book', async () => {

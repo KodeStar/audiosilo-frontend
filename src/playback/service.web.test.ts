@@ -1,4 +1,5 @@
 import {
+  ARTWORK_FETCH_MS,
   createPlaybackService,
   freshUrl,
   isSwapReady,
@@ -325,6 +326,25 @@ describe('WebPlaybackService (transcoded tracks)', () => {
     expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 50, duration: 500 });
   });
 
+  // A re-pair while the book plays: the old token may be revoked, so the engine's next
+  // request (a seek of the transcoded stream, the next file) goes with the new one.
+  it('sends its next requests with the addresses a restream gives the same queue', async () => {
+    const withNew = (t: PlaybackTrack) => ({ ...t, url: t.url.replace('token=k', 'token=n') });
+    await startPlaying(100);
+    svc.restream?.(transcodedTracks.map(withNew));
+    await svc.seekTo(300);
+    expect(el().src).toBe(`${STREAM.replace('token=k', 'token=n')}&t=300`);
+    await svc.skipToTrack(1, 0);
+    expect(el().src).toBe(STREAM2.replace('token=k', 'token=n'));
+  });
+
+  it('ignores a restream of another queue', async () => {
+    await startPlaying(100);
+    svc.restream?.(directTracks);
+    await svc.skipToTrack(1, 0);
+    expect(el().src).toBe(STREAM2);
+  });
+
   it('a load (the store retry path) reloads at the track-absolute position', async () => {
     await startPlaying(100);
     el().currentTime = 20;
@@ -333,24 +353,42 @@ describe('WebPlaybackService (transcoded tracks)', () => {
     expect(el().src).toBe(`${STREAM}&t=120`);
   });
 
-  it('auto-rewind on resume re-requests further back', async () => {
-    await svc.configure({
-      autoRewindMax: 30,
-      jumpForward: 30,
-      jumpBackward: 15,
-      smartSpeed: false,
-      voiceBoost: false,
-    });
-    await startPlaying(200);
-    el().currentTime = 10;
-    el().emit('timeupdate'); // at 210
-    await svc.pause();
-    now += 8_000; // paused 8s -> rewind 8s
-    await svc.play();
-    expect(el().src).toBe(`${STREAM}&t=202`);
-    el().emit('loadedmetadata');
-    expect(el().paused).toBe(false);
-  });
+  it.each([
+    { transcoded: true, shared: false },
+    { transcoded: true, shared: true },
+    { transcoded: false, shared: true },
+  ])(
+    'resumes with the pause age of this place (transcoded $transcoded, shared $shared)',
+    async ({ transcoded, shared }) => {
+      await svc.configure({
+        autoRewindMax: 30,
+        jumpForward: 30,
+        jumpBackward: 15,
+        smartSpeed: false,
+        voiceBoost: false,
+      });
+      await svc.load(transcoded ? transcodedTracks : directTracks, 0, 200);
+      el().emit('loadedmetadata');
+      await svc.play();
+      el().emit('playing');
+      el().currentTime = transcoded ? 10 : 210;
+      el().emit('timeupdate');
+      await svc.pause();
+      now += 8_000;
+      if (shared) {
+        await svc.seekTo(300);
+        svc.forgetPauseAge!();
+      }
+      await svc.play();
+      if (transcoded) {
+        expect(el().src).toBe(`${STREAM}&t=${shared ? 300 : 202}`);
+        el().emit('loadedmetadata');
+      } else {
+        expect(el().currentTime).toBe(300);
+      }
+      expect(el().paused).toBe(false);
+    },
+  );
 
   it('a short pause resumes the same connection', async () => {
     await startPlaying(200);
@@ -370,6 +408,189 @@ describe('WebPlaybackService (transcoded tracks)', () => {
     now += 10 * 60_000;
     await svc.play();
     expect(el().src).toBe(`${STREAM}&t=230`);
+  });
+
+  // A book loaded and left unplayed holds a transcode nobody reads, which the server's idle
+  // end (or a proxy) can drop: its first play asks again, as after a long pause.
+  it('a load left unplayed a long time re-requests on its first play', async () => {
+    await svc.load(transcodedTracks, 0, 250);
+    el().emit('loadedmetadata');
+    now += 10 * 60_000;
+    await svc.play();
+    expect(el().src).toBe(`${STREAM}&t=250`);
+    expect(svc.getSnapshot().state).toBe('loading');
+    const plays = el().plays;
+    el().emit('loadedmetadata');
+    expect(el().plays).toBe(plays + 1);
+  });
+
+  it('a load played soon reads the stream it already asked for', async () => {
+    await svc.load(transcodedTracks, 0, 250);
+    const a = el();
+    a.emit('loadedmetadata');
+    const loads = a.loads;
+    now += 5_000;
+    await svc.play();
+    expect(a.loads).toBe(loads);
+    expect(a.paused).toBe(false);
+  });
+
+  // No gesture yet (a book opened by a link): the browser refuses the first play, and the
+  // load it was for stays unread.
+  it('a first play the browser refused leaves the load unread for a play long after', async () => {
+    await svc.load(transcodedTracks, 0, 250);
+    el().emit('loadedmetadata');
+    jest
+      .spyOn(FakeAudio.prototype, 'play')
+      .mockRejectedValueOnce(Object.assign(new Error('refused'), { name: 'NotAllowedError' }));
+    await expect(svc.play()).rejects.toBeInstanceOf(AutoplayBlockedError);
+    now += 10 * 60_000;
+    await svc.play();
+    expect(el().src).toBe(`${STREAM}&t=250`);
+    expect(svc.getSnapshot().state).toBe('loading');
+  });
+
+  // An OS interruption or a headset unplugged pauses the element without `pause()`.
+  it('a pause the element made itself, left a long time, re-requests on play', async () => {
+    await startPlaying(200);
+    el().currentTime = 30;
+    el().emit('timeupdate'); // at 230
+    el().pause();
+    now += 10 * 60_000;
+    await svc.play();
+    expect(el().src).toBe(`${STREAM}&t=230`);
+  });
+
+  it('a pause the element made and undid itself leaves a later short pause alone', async () => {
+    await startPlaying(200);
+    const a = el();
+    const src = a.src;
+    a.pause();
+    now += 10 * 60_000;
+    // The browser resumes it (audio focus back after a transient loss).
+    void a.play();
+    a.emit('playing');
+    await svc.pause();
+    now += 5_000;
+    await svc.play();
+    expect(el()).toBe(a);
+    expect(a.src).toBe(src);
+    expect(a.paused).toBe(false);
+  });
+
+  // The interruption lands in the start window: a play is out, 'playing' not yet reported.
+  it('a pause the element made before a play began, left a long time, re-requests on play', async () => {
+    await svc.load(transcodedTracks, 0, 200);
+    el().emit('loadedmetadata');
+    await svc.play(); // asked, still buffering: no 'playing' yet
+    el().pause();
+    expect(svc.getSnapshot().state).toBe('paused');
+    now += 10 * 60_000;
+    await svc.play();
+    expect(el().src).toBe(`${STREAM}&t=200`);
+    expect(svc.getSnapshot().state).toBe('loading');
+  });
+
+  // A play that never started reads nothing: the clock runs on from the load through it.
+  it('a play that never started and a pause leave the load unread from the load', async () => {
+    await svc.load(transcodedTracks, 0, 250);
+    el().emit('loadedmetadata');
+    const loads = el().loads;
+    now += 29_000;
+    await svc.play(); // asked, still buffering: no 'playing'
+    await svc.pause();
+    now += 29_000; // 58 s since the load, 29 s since the pause
+    await svc.play();
+    expect(el().loads).toBe(loads + 1);
+    expect(el().src).toBe(`${STREAM}&t=250`);
+  });
+
+  it('an autoplaying load that never played is unread from the load', async () => {
+    await startPlaying(200);
+    await svc.seekTo(600); // reloads, meaning to play on
+    el().emit('loadedmetadata'); // plays on metadata; no 'playing' yet
+    now += 29_000;
+    await svc.pause();
+    now += 2_000; // 31 s since the load, 2 s since the pause
+    const loads = el().loads;
+    await svc.play();
+    expect(el().loads).toBe(loads + 1);
+  });
+
+  it('a pause the element made in the start window ends the play intent', async () => {
+    await svc.load(transcodedTracks, 0, 200);
+    el().emit('loadedmetadata');
+    await svc.play(); // asked, still buffering: no 'playing' yet
+    el().pause(); // an OS interruption
+    const plays = el().plays;
+    await svc.seekTo(400);
+    el().emit('loadedmetadata');
+    expect(el().src).toBe(`${STREAM}&t=400`);
+    expect(el().plays).toBe(plays); // the seek does not start the book
+    await svc.skipToTrack(1, 0);
+    el().emit('loadedmetadata');
+    expect(el().src).toBe(STREAM2);
+    expect(el().plays).toBe(plays); // nor does a skip
+  });
+
+  // Firefox (and a 'pause' queued just before the src changed) fires one while the new load
+  // waits on its metadata: the browser's own, never the listener's.
+  it("a 'pause' while an autoplaying load waits on its metadata keeps its autoplay", async () => {
+    await startPlaying(100);
+    const a = el();
+    const plays = a.plays;
+    await svc.seekTo(600); // reloads, meaning to play on
+    expect(a.paused).toBe(true); // the load algorithm paused it
+    a.emit('pause');
+    a.emit('loadedmetadata');
+    expect(a.plays).toBe(plays + 1);
+    expect(a.paused).toBe(false);
+  });
+
+  it('a pause the element made after a play inside a load ends that load autoplay', async () => {
+    await svc.load(transcodedTracks, 0, 200);
+    const a = el();
+    await svc.play(); // asked before the metadata: the element plays from here
+    a.pause(); // an OS interruption, still before the metadata
+    const plays = a.plays;
+    a.emit('loadedmetadata');
+    expect(a.plays).toBe(plays); // the load does not start the book after it
+    expect(a.paused).toBe(true);
+  });
+
+  it("a 'pause' that lands after a play went out keeps the play intent", async () => {
+    await svc.load(transcodedTracks, 0, 200);
+    el().emit('loadedmetadata');
+    await svc.play(); // the element is no longer paused
+    el().emit('pause'); // a stale one, queued before the play
+    const plays = el().plays;
+    await svc.seekTo(400);
+    el().emit('loadedmetadata');
+    expect(el().plays).toBe(plays + 1);
+  });
+
+  it('the same pause while a seek reloads the stream under a playing book', async () => {
+    await startPlaying(200);
+    await svc.seekTo(600);
+    el().emit('loadedmetadata'); // plays on metadata; no 'playing' yet
+    const loads = el().loads;
+    el().pause();
+    now += 10 * 60_000;
+    await svc.play();
+    expect(el().loads).toBe(loads + 1);
+    expect(el().src).toBe(`${STREAM}&t=600`);
+  });
+
+  it('a seek before the first play, left a long time, asks again from there', async () => {
+    await svc.load(transcodedTracks, 0, 100);
+    el().emit('loadedmetadata');
+    await svc.seekTo(40);
+    el().emit('loadedmetadata');
+    const loads = el().loads;
+    now += 10 * 60_000;
+    await svc.play();
+    expect(el().loads).toBe(loads + 1);
+    expect(el().src).toBe(`${STREAM}&t=40`);
   });
 
   it('an early end reloads where it stopped; a real end advances', async () => {
@@ -928,6 +1149,33 @@ describe('WebPlaybackService Media Session (transcoded tracks)', () => {
     expect(el().src).toBe(`${STREAM}&t=700`);
   });
 
+  it('signals only a Media Session play, before the element plays', async () => {
+    const svc = createPlaybackService();
+    await svc.load(transcodedTracks, 0, 0);
+    const signalled = jest.fn(() => expect(el().paused).toBe(true));
+    svc.onRemotePlay!(signalled);
+    await svc.play();
+    expect(signalled).not.toHaveBeenCalled();
+    await svc.pause();
+    (handlers.get('play') as () => void)();
+    expect(signalled).toHaveBeenCalledTimes(1);
+    expect(el().paused).toBe(false);
+  });
+
+  it('cancels a refused OS play and a press on the OS pause control', async () => {
+    const svc = createPlaybackService();
+    await svc.load(transcodedTracks, 0, 0);
+    const cancelled = jest.fn();
+    svc.onPauseAsked!(cancelled);
+    jest.spyOn(el(), 'play').mockRejectedValueOnce({ name: 'NotAllowedError' });
+    (handlers.get('play') as () => void)();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(cancelled).toHaveBeenCalledTimes(1);
+    expect(svc.getSnapshot().state).toBe('paused');
+    (handlers.get('pause') as () => void)();
+    expect(cancelled).toHaveBeenCalledTimes(2);
+  });
+
   it('sends the OS seeks through the store when it listens', async () => {
     const svc = createPlaybackService();
     const storeSeek = jest.fn();
@@ -1024,7 +1272,11 @@ describe('WebPlaybackService Media Session artwork', () => {
     await svc.load(withCover(COVER), 0, 0);
     expect(artwork()).toEqual([]); // not the plain URL while it loads
     await settle();
-    expect(fetchMock).toHaveBeenCalledWith(COVER, { mode: 'cors', credentials: 'omit' });
+    expect(fetchMock).toHaveBeenCalledWith(COVER, {
+      mode: 'cors',
+      credentials: 'omit',
+      signal: expect.any(AbortSignal),
+    });
     expect(artwork()).toEqual(['blob:p/1']);
     // The next file keeps the same cover: no second fetch.
     await svc.skipToTrack(1);
@@ -1057,6 +1309,33 @@ describe('WebPlaybackService Media Session artwork', () => {
     expect(artwork()).toEqual(['blob:p/1']); // the second book's, created first
     expect(created).toEqual(['blob:p/1', 'blob:p/2']);
     expect(revoked).toEqual(['blob:p/2']); // the late first cover, never shown
+  });
+
+  // fe#358: a cover that hangs falls back to its plain URL, and one another cover replaced
+  // is no longer fetched.
+  it('gives up on a cover that hangs, and stops the one another cover replaced', async () => {
+    jest.useFakeTimers();
+    try {
+      const signals: AbortSignal[] = [];
+      fetchMock.mockImplementation(
+        (_src: string, init: { signal: AbortSignal }) =>
+          new Promise((_, reject) => {
+            signals.push(init.signal);
+            init.signal.addEventListener('abort', () => reject(new Error('aborted')));
+          }),
+      );
+      const svc = createPlaybackService();
+      await svc.load(withCover(COVER), 0, 0);
+      await svc.load(withCover(`${COVER}2`), 0, 0);
+      expect(signals[0].aborted).toBe(true);
+      expect(signals[1].aborted).toBe(false);
+      jest.advanceTimersByTime(ARTWORK_FETCH_MS);
+      await settle();
+      expect(signals[1].aborted).toBe(true);
+      expect(artwork()).toEqual([`${COVER}2`]);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("keeps the page's own cover as its URL, and falls back to it when a fetch fails", async () => {

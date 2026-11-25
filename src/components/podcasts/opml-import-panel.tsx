@@ -10,6 +10,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { RowSurface } from '@/components/ui/row-surface';
 import { Text } from '@/components/ui/text';
+import { isDeviceOnline, useDeviceOnline } from '@/lib/device-online';
 import { useNow } from '@/lib/use-now';
 import { tabularNums } from '@/theme/tabular-nums';
 
@@ -21,7 +22,9 @@ import {
   importRowReasonKey,
   liveImportRows,
   stillAdding,
+  withEndedRequests,
 } from './find-shows-model';
+import { importRowLabel } from './opml-feeds';
 import { pickOpml } from './opml-pick';
 import {
   canRetryImport,
@@ -99,24 +102,28 @@ export function OpmlImportPanel({
   libraryId: number;
 }) {
   const { t } = useTranslation();
+  const online = useDeviceOnline();
   const { state, problem } = opml;
   const running = !!state && isRunning(state.status);
+  // The network is read again when the file comes back: the picker can stay open while it
+  // drops, and an upload started then fails unsent. The offline line already says why.
   const choose = () =>
     void pickOpml().then(
       (file) => {
-        if (file) opml.start(file);
+        if (file && isDeviceOnline() !== false) opml.start(file);
       },
       () => opml.unreadable(),
     );
   return (
     <View testID="opml-import" className="gap-4">
       <Text variant="body">{t('podcasts.import.intro')}</Text>
+      {!online ? <Text variant="muted">{t('podcasts.find.offline')}</Text> : null}
       <Button
         variant={state ? 'outline' : 'default'}
         icon="inbox"
         title={state || problem ? t('podcasts.import.chooseAnother') : t('podcasts.import.choose')}
         onPress={choose}
-        disabled={running}
+        disabled={!online || running}
         className="self-start"
         testID="opml-choose"
       />
@@ -132,6 +139,7 @@ export function OpmlImportPanel({
           state={state}
           opml={opml}
           running={running}
+          online={online}
         />
       ) : null}
     </View>
@@ -144,24 +152,39 @@ function ImportProgress({
   state,
   opml,
   running,
+  online,
 }: {
   connectionId: string;
   libraryId: number;
   state: WaveState;
   opml: OpmlImport;
   running: boolean;
+  /** `useDeviceOnline()`: Try again and a row's retry wait for the network. */
+  online: boolean;
 }) {
   const { t } = useTranslation();
   const focused = useIsFocused();
   const { data: requests } = useFollowRequests(libraryId, { active: focused }, connectionId);
-  const { fileName, retries, canRetryRow, retryRow, stop: onStop, retry: onRetry } = opml;
+  const {
+    fileName,
+    titles,
+    ended,
+    retries,
+    canRetryRow,
+    retryRow,
+    stop: onStop,
+    retry: onRetry,
+  } = opml;
+  // A row's request dismissed since it ended (another section's list, another device) is
+  // read as it ended, not as the queued row the import answered (fe#126).
+  const known = useMemo(() => withEndedRequests(requests, ended), [requests, ended]);
   const rows = useMemo(
-    () => liveImportRows(withRetries(state.rows, retries), requests),
-    [state.rows, retries, requests],
+    () => liveImportRows(withRetries(state.rows, retries), known),
+    [state.rows, retries, known],
   );
   const numbers = useMemo(() => entryNumbers(rows), [rows]);
   const { settled, total } = importProgress(rows);
-  const retryable = canRetryImport(state);
+  const retryable = online && canRetryImport(state);
   return (
     <View className="gap-3">
       <View className="gap-1" accessibilityLiveRegion="polite">
@@ -205,15 +228,16 @@ function ImportProgress({
             <ImportRow
               key={row.outline_index}
               row={row}
+              title={titles?.get(row.outline_index) ?? null}
               number={i + 1}
               duplicateOf={
                 row.duplicate_of === null
                   ? null
                   : (numbers.get(row.duplicate_of) ?? row.duplicate_of)
               }
-              reasonKey={importRowReasonKey(row, requests)}
+              reasonKey={importRowReasonKey(row, known)}
               busy={retries[row.outline_index]?.kind === 'busy'}
-              onRetry={canRetryRow(row) ? retryRow : undefined}
+              onRetry={online && canRetryRow(row) ? retryRow : undefined}
             />
           ))}
         </View>
@@ -246,6 +270,7 @@ function StatusText({ status, rows }: { status: WaveStatus; rows: readonly OpmlI
 
 const ImportRow = memo(function ImportRow({
   row,
+  title,
   number,
   duplicateOf,
   reasonKey,
@@ -253,6 +278,8 @@ const ImportRow = memo(function ImportRow({
   onRetry,
 }: {
   row: OpmlImportRow;
+  /** The list's own name for it (`outlineTitles`), when it has one. */
+  title: string | null;
   /** Its place in the list as shown (`entryNumbers`). */
   number: number;
   /** A duplicate's earlier entry, numbered the same way. */
@@ -267,7 +294,7 @@ const ImportRow = memo(function ImportRow({
   const { t } = useTranslation();
   // The server marks a list's private feeds; a row with no usable feed has none to mark.
   const hasFeed = row.feed !== null && row.status !== 'invalid' && row.status !== 'duplicate';
-  const label = row.path ?? row.feed;
+  const label = importRowLabel(row, title);
   return (
     <RowSurface
       testID={`opml-row-${row.outline_index}`}

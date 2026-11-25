@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
@@ -52,6 +53,9 @@ class BookRecord : Record {
   @Field var connectionId: String = ""
   @Field var libraryId: Double = 0.0
   @Field var path: String = ""
+  /** This load's tag (JS's `LoadTag`), carried back on the queue's reports; absent from an
+   * older JS bundle. */
+  @Field var load: Double? = null
 }
 
 class ConfigRecord : Record {
@@ -107,36 +111,39 @@ class AudiosiloPlayerModule : Module() {
 
   /** A remote move the service reported, emitted once the controller's own position caught up
    * (its next discontinuity), so `onRemoteMove` follows the `onProgress` that shows it. */
-  private var pendingRemoteMove: Pair<Int, Double>? = null
+  private var pendingRemoteMove: RemoteMove? = null
   private val remoteMoveFallback = Runnable { flushRemoteMove() }
+
+  /** The JS seeks waiting for the controller to report their new place (fe#351). */
+  private val landings = MoveLandings(
+    schedule = { r, ms -> handler.postDelayed(r, ms) },
+    cancel = { r -> handler.removeCallbacks(r) },
+  )
 
   @Volatile private var observingBookmarks = false
   @Volatile private var observingCar = false
   @Volatile private var observingCarConnection = false
 
   private val sink = object : PlayerEventSink {
-    override fun remoteMove(fileIndex: Int, position: Double) {
-      pendingRemoteMove = Pair(fileIndex, position)
+    override fun remoteMove(fileIndex: Int, position: Double, book: BookRef?, load: Double?) {
+      pendingRemoteMove = RemoteMove(fileIndex, position, book, load)
       handler.removeCallbacks(remoteMoveFallback)
       handler.postDelayed(remoteMoveFallback, REMOTE_MOVE_FALLBACK_MS)
     }
 
-    override fun rateChange(rate: Double) {
-      sendEvent("onRateChange", mapOf("rate" to rate))
+    override fun rateChange(rate: Double, book: BookRef?, load: Double?) {
+      sendEvent("onRateChange", rateChangeEvent(rate, book, load))
     }
 
     override fun remoteBookmark(fileIndex: Int, position: Double, book: BookRef?, relPath: String?) {
       val place: Map<String, Any> = mapOf("trackIndex" to fileIndex, "position" to position) +
         (relPath?.let { mapOf("relPath" to it) } ?: emptyMap())
-      val named: Map<String, Any> = book?.let {
-        mapOf("connectionId" to it.connectionId, "libraryId" to it.libraryId.toDouble(), "path" to it.path)
-      } ?: emptyMap()
-      sendEvent("onRemoteBookmark", place + named)
+      sendEvent("onRemoteBookmark", place + (book?.toEvent() ?: emptyMap()))
     }
 
-    override fun playerFailed() {
+    override fun playerFailed(book: BookRef?, load: Double?) {
       // The service has just stopped it wanting to play (`onEngineFailed`).
-      sendEvent("onState", mapOf("state" to "error", "playWhenReady" to false))
+      sendEvent("onState", failedStateEvent(book, load))
     }
 
     override fun carConnection(connected: Boolean) {
@@ -250,9 +257,15 @@ class AudiosiloPlayerModule : Module() {
       }
     }
 
-    AsyncFunction("load") { tracks: List<TrackRecord>, startIndex: Int, position: Double, chapters: List<ChapterRecord>?, book: BookRecord? ->
+    // `load`, `seekTo` and `skipToTrack` resolve once the move took (fe#351): the store counts
+    // its ask as landed then. JS and this module always ship together (no over-the-air
+    // updates), so no older binary that resolves sooner is ever asked.
+    //
+    // Resolves once the controller holds the new queue at its place (`setMediaItems` sets it at
+    // once): every progress sample sent from then on is the new queue's.
+    AsyncFunction("load") { tracks: List<TrackRecord>, startIndex: Int, position: Double, chapters: List<ChapterRecord>?, book: BookRecord?, promise: Promise ->
       handler.post {
-        val c = controller ?: return@post
+        val c = controller ?: return@post promise.resolve(null)
         // A remote move not reported yet belongs to the queue this load replaces.
         dropRemoteMove()
         // Every streamed track in a book shares the same auth header, for its server.
@@ -270,7 +283,7 @@ class AudiosiloPlayerModule : Module() {
         val clips = chapters.orEmpty().map { ClipSpec(it.fileIndex, it.startInFile, it.endInFile, it.title) }
         val ref = book?.takeIf { it.connectionId.isNotEmpty() && it.path.isNotEmpty() }
           ?.let { BookRef(it.connectionId, it.libraryId.toLong(), it.path) }
-        val queue = MediaItems.buildQueue(specs, clips, ref, startIndex, position)
+        val queue = MediaItems.buildQueue(specs, clips, ref, startIndex, position, load = book?.load)
         // The old queue goes before the new one prepares (fe#202): setting a new queue on a
         // prepared player keeps the old items' extractors (a long m4b's sample tables, two at
         // a chapter boundary) alive while the new ones load, a heap peak a small device can't
@@ -293,6 +306,7 @@ class AudiosiloPlayerModule : Module() {
         c.setMediaItems(queue.items, queue.index, queue.positionMs)
         c.prepare()
         emitTrackChange(startIndex) // emit the FILE index the JS store expects
+        promise.resolve(null)
       }
     }
 
@@ -306,32 +320,31 @@ class AudiosiloPlayerModule : Module() {
       handler.post { controller?.pause() }
     }
 
-    AsyncFunction("seekTo") { seconds: Double ->
+    // The two moves resolve once the controller reported the new place ([MoveLandings]).
+    AsyncFunction("seekTo") { seconds: Double, promise: Promise ->
       // `seconds` is file-relative (the store's per-track position). In chapter mode it
       // maps to (clip item, clip-relative position).
-      handler.post {
-        val c = controller ?: return@post
+      moveOnMain(promise) { c ->
         val map = timelineMap
         if (map.clipped) {
           val fileIndex = map.itemToFile(c.currentMediaItemIndex, 0L).first
           val (idx, ms) = map.fileToItem(fileIndex, seconds)
-          c.seekTo(idx, ms)
+          MoveLandings.Target(idx, ms)
         } else {
-          c.seekTo((seconds * 1000).toLong())
+          MoveLandings.Target(c.currentMediaItemIndex, (seconds * 1000).toLong())
         }
       }
     }
 
-    AsyncFunction("skipToTrack") { index: Int, seconds: Double ->
+    AsyncFunction("skipToTrack") { index: Int, seconds: Double, promise: Promise ->
       // `index` is a FILE index; map it to the clip item that starts that file/position.
-      handler.post {
-        val c = controller ?: return@post
+      moveOnMain(promise) { c ->
         val map = timelineMap
         if (map.clipped) {
           val (idx, ms) = map.fileToItem(index, seconds)
-          c.seekTo(idx, ms)
+          MoveLandings.Target(idx, ms)
         } else {
-          c.seekTo(index, (seconds * 1000).toLong())
+          MoveLandings.Target(index, (seconds * 1000).toLong())
         }
       }
     }
@@ -560,6 +573,10 @@ class AudiosiloPlayerModule : Module() {
         if (reason == Player.DISCONTINUITY_REASON_SILENCE_SKIP || replacing) return
         emitProgress()
         flushRemoteMove()
+        // A JS seek resolves only now, its new place sent first; only its own seek does.
+        if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+          landings.landed(newPosition.mediaItemIndex, newPosition.positionMs)
+        }
       }
       override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
         if (replacing) return
@@ -572,6 +589,29 @@ class AudiosiloPlayerModule : Module() {
     })
   }
 
+  /** Seek the controller on the main thread to the place [target] gives for it, resolving
+   * [promise] once the seek landed ([MoveLandings]). A seek the controller never took, or one
+   * that threw (logged here, never thrown on the main thread), rejects (`ERR_MOVE_NOT_TAKEN`),
+   * and so does a move with no controller to make it (`ERR_NO_CONTROLLER`: not connected yet,
+   * or released): the store reads either as refused, the engine still where it was. */
+  private fun moveOnMain(promise: Promise, target: (MediaController) -> MoveLandings.Target) {
+    handler.post {
+      val c = controller
+        ?: return@post promise.reject("ERR_NO_CONTROLLER", "The player is not connected", null)
+      val failed = landings.run(
+        { taken ->
+          if (taken) {
+            promise.resolve(null)
+          } else {
+            promise.reject("ERR_MOVE_NOT_TAKEN", "The player did not take the move", null)
+          }
+        },
+        { MoveLandings.Target(c.currentMediaItemIndex, c.currentPosition) },
+      ) { target(c).also { c.seekTo(it.item, it.positionMs) } }
+      if (failed != null) Log.w(TAG, "A seek failed", failed)
+    }
+  }
+
   private fun dropRemoteMove() {
     handler.removeCallbacks(remoteMoveFallback)
     pendingRemoteMove = null
@@ -581,7 +621,15 @@ class AudiosiloPlayerModule : Module() {
     handler.removeCallbacks(remoteMoveFallback)
     val move = pendingRemoteMove ?: return
     pendingRemoteMove = null
-    sendEvent("onRemoteMove", mapOf("trackIndex" to move.first, "position" to move.second))
+    sendEvent("onRemoteMove", move.toEvent())
+  }
+
+  /** The book a controller event's report is of, and the load tag: the controller's current
+   * item's ([reportedBook]). The service's reports (a remote move, a speed, a failure) name its
+   * own. */
+  private fun reported(): Map<String, Any> {
+    val item = controller?.currentMediaItem
+    return reportedBook(MediaItems.bookOf(item), MediaItems.loadOf(item))
   }
 
   private fun emitState() {
@@ -594,31 +642,33 @@ class AudiosiloPlayerModule : Module() {
     }
     // playWhenReady: JS follows a play asked from outside the app (the car, a headset) after
     // playback stopped in error, whose state alone (`loading`) it holds (fe#157).
-    sendEvent("onState", mapOf("state" to state, "playWhenReady" to c.playWhenReady))
+    sendEvent("onState", mapOf("state" to state, "playWhenReady" to c.playWhenReady) + reported())
   }
 
   private fun emitTrackChange(index: Int) {
     if (index >= 0 && index != lastTrackIndex) {
       lastTrackIndex = index
-      sendEvent("onTrackChange", mapOf("index" to index))
+      sendEvent("onTrackChange", mapOf("index" to index) + reported())
     }
   }
 
-  /** Emit one progress sample (file-relative position + FILE duration + Smart Speed's saved
-   * seconds). Safe to call in any state; driven by the play-time loop and by
-   * onPositionDiscontinuity (paused seeks). */
+  /** Emit one progress sample (the FILE index, file-relative position + FILE duration + Smart
+   * Speed's saved seconds). Safe to call in any state; driven by the play-time loop and by
+   * onPositionDiscontinuity (paused seeks). Clips: the engine's clip position is translated
+   * back to the file's ([TimelineMap.sample]), so the JS store's file-based timeline math is
+   * unchanged. */
   private fun emitProgress() {
     val c = controller ?: return
     if (c.mediaItemCount == 0) return
-    val map = timelineMap
-    val item = c.currentMediaItemIndex
-    // Clips: translate the engine's clip position back to a file-relative position + the FILE
-    // duration, so the JS store's file-based timeline math is unchanged.
-    val position = if (map.clipped) map.itemToFile(item, c.currentPosition).second else c.currentPosition / 1000.0
-    val duration = if (!map.clipped && c.duration > 0) c.duration / 1000.0 else map.fileDurationAt(item)
+    val tick = timelineMap.sample(c.currentMediaItemIndex, c.currentPosition, c.duration)
     sendEvent(
       "onProgress",
-      mapOf("position" to position, "duration" to duration, "silenceSaved" to AudioEffects.silenceSavedSeconds),
+      mapOf(
+        "position" to tick.position,
+        "duration" to tick.duration,
+        "trackIndex" to tick.fileIndex,
+        "silenceSaved" to AudioEffects.silenceSavedSeconds,
+      ) + reported(),
     )
   }
 
@@ -661,5 +711,6 @@ class AudiosiloPlayerModule : Module() {
     /** A remote move is emitted at the controller's next discontinuity, or after this if
      * none comes (the service already moved; never lose the event). */
     const val REMOTE_MOVE_FALLBACK_MS = 300L
+    private const val TAG = "AudiosiloPlayer"
   }
 }

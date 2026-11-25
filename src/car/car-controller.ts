@@ -1,7 +1,7 @@
 import type { FetchQueryOptions, QueryKey } from '@tanstack/react-query';
 import { Platform } from 'react-native';
 
-import { ApiError } from '@/api/client';
+import { isRefusedForGood } from '@/api/client';
 import { resolveClient, sessionReady } from '@/api/connection-clients';
 import {
   addBookmark,
@@ -65,6 +65,7 @@ import { onForeground } from '@/lib/when-active';
 import {
   type BookQueue,
   buildBookQueue,
+  fileOf,
   toBookPosition,
   trackIdOf,
   trackIndexById,
@@ -73,7 +74,13 @@ import { bookSourceOf, downloadedSourceOf } from '@/playback/book-source';
 import { listenerSettings } from '@/playback/listener-settings';
 import { noteInteraction } from '@/playback/last-interaction';
 import { placeSavedAt, readLocalPlaces, resumeLookupOf } from '@/playback/progress-sync';
+import { spanRecovered } from '@/playback/span-recovery';
 import {
+  engineHoldsOtherBook,
+  engineOtherBook,
+  followsOutsidePlay,
+  onOtherBookReported,
+  pendingBookConfirmation,
   selectBookKey,
   selectBookPosition,
   selectIsPlaying,
@@ -98,7 +105,10 @@ import {
 import { type Connection, sessionHydrateFailed, useSession } from '@/stores/session';
 import { useSettings } from '@/stores/settings';
 
-import type { PendingBookmark } from '../../modules/audiosilo-player/src/AudiosiloPlayer.types';
+import type {
+  LoadedBook,
+  PendingBookmark,
+} from '../../modules/audiosilo-player/src/AudiosiloPlayer.types';
 
 import { artworkName, artworkOnDisk, artworkUri, ensureArtwork, pruneArtwork } from './car-artwork';
 import {
@@ -110,6 +120,7 @@ import {
   kidsCarBooks,
   parseCarItemId,
   playSpec,
+  type PausedCarPlace,
   type CarBook,
   type CarItemContext,
   type CarPlaySpec,
@@ -543,6 +554,9 @@ async function playSpecs(
   const out = new Map<string, CarPlaySpec | undefined>();
   const next: typeof specs = new Map();
   if (downloaded.length > 0) {
+    // Where a resume plays from: after a kill, the span it left recovered first, as
+    // `playBook` waits for it (a while at most).
+    await spanRecovered();
     const places = await readLocalPlaces();
     const { virtualChapterInterval } = useSettings.getState();
     const { defaultRate } = listenerSettings();
@@ -624,13 +638,21 @@ function livePlaceOf(player: PlayerState): LivePlace | null {
 }
 
 /** Where the loaded book was paused (its content key, place and speed). */
-type PausedPlace = { key: string; place: { position: number; rate: number } };
+type PausedPlace = { key: string; place: PausedCarPlace };
 
 /** The live place of a loaded book that is paused and settled (no load of the store's under
  * way), else null: only then is the live place the one the pause saves. */
 function pausedPlaceOf(player: PlayerState, live: LivePlace | null): PausedPlace | null {
   if (!live || player.loadingBook || player.snapshot.state !== 'paused') return null;
-  return { key: contentKeyOf(live.ref), place: { position: live.position, rate: live.rate } };
+  const path = player.nowPlaying && fileOf(player.nowPlaying, player.snapshot.trackIndex);
+  return {
+    key: contentKeyOf(live.ref),
+    place: {
+      position: live.position,
+      rate: live.rate,
+      ...(path ? { file: { path, pos: player.snapshot.position } } : {}),
+    },
+  };
 }
 
 /**
@@ -718,11 +740,13 @@ let loadedHere = false;
 
 /**
  * The book a playback resumption starts (Android; the snapshot's `resume`, both the full and
- * the minimal one's): the loaded book while it is neither stopped nor finished (`live`); with
- * none loaded yet in this runtime, the book offered before (`RESUMABLE_KEY`) while it is still
- * the person listening's, and kids mode is as it was (a book offered before kids mode was
- * turned on may not be on the kids shelf). Never the newest Continue listening row: a book
- * stopped or finished here stays stopped at a headset's play.
+ * the minimal one's): the book the engine plays when the store has not adopted it
+ * (`engineOtherBook`: the car's, whether the store's book shows paused or finished), which is
+ * the one heard and so the one resumed; else the loaded book while it is neither stopped nor
+ * finished (`live`); with none loaded yet in this runtime, the book offered before
+ * (`RESUMABLE_KEY`) while it is still the person listening's, and kids mode is as it was (a
+ * book offered before kids mode was turned on may not be on the kids shelf). Never the newest
+ * Continue listening row: a book stopped or finished here stays stopped at a headset's play.
  */
 async function resumableBook(player: PlayerState, live: LivePlace | null): Promise<BookRef | null> {
   if (player.nowPlaying) loadedHere = true;
@@ -732,6 +756,9 @@ async function resumableBook(player: PlayerState, live: LivePlace | null): Promi
       ? { ...stored, connectionId: resolveConnectionId(stored.connectionId) }
       : null;
   }
+  // Another person's book is never named: the car sync stops it (`checkLoadedBook`).
+  const heard = engineOtherBook();
+  if (heard && mayActFor(heard.connectionId)) return heard;
   if (live) return live.ref;
   const kept = loadedHere ? null : resumableRef;
   return kept && !!kept.kids === !!activeProfile()?.kids && mayActFor(kept.connectionId)
@@ -874,7 +901,9 @@ async function buildAndWrite(reads: ReadMode): Promise<void> {
       artwork.set(key, local);
       continue;
     }
-    const name = artworkName(key, b.book?.cover_version);
+    // The progress row's own version (GET /me/progress), else the book's.
+    const version = b.progress?.cover_version ?? b.book?.cover_version;
+    const name = artworkName(key, version);
     names.add(name);
     if (onDisk.has(name)) {
       artwork.set(key, artworkUri(name));
@@ -887,7 +916,7 @@ async function buildAndWrite(reads: ReadMode): Promise<void> {
     const url = sizes
       ? client.coverUrl(b.ref.libraryId, b.ref.path, {
           size: COVER_SIZE,
-          version: b.book?.cover_version,
+          version,
         })
       : client.coverUrl(b.ref.libraryId, b.ref.path);
     missing.set(key, { name, url, headers: client.proxyHeadersFor(url) });
@@ -1045,7 +1074,8 @@ function writeForResumption(): void {
   void write(true);
 }
 
-/** Android: the listener paused, stopped, moved a paused book or changed book. With a car
+/** Android: the listener paused, stopped, moved a paused book or changed book, or the book
+ * the engine plays unadopted began playing or came to its end (`onOtherBookReported`). With a car
  * connected, the full snapshot as soon as the gap allows; with one met before but none
  * connected, the full one at once (`writeForResumption`), so the one native keeps for a
  * resumption names that book at that place; else the resumable one, at once
@@ -1273,7 +1303,9 @@ async function addCarBookmark(b: CarBookmark): Promise<CarBookmark | null> {
     await addBookmark(b.connectionId, b.libraryId, b.path, position);
     return null;
   } catch (err) {
-    if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+    // Refused for good only: a proxy's own 401 or 403 (fe#295), a 408 or a 429 never reached
+    // the server's answer about the bookmark, so it is kept and tried again.
+    if (isRefusedForGood(err)) {
       console.warn('[car] the server refused a bookmark', err);
       return null;
     }
@@ -1386,6 +1418,9 @@ function onBookmarkPressed(
 // --- Adopting -------------------------------------------------------------------------------
 
 let checking: Promise<void> | null = null;
+/** The engine changed while a check was running (`checkServiceChange`): that check may have
+ * read the engine before the change, so the engine is read again once it ends. */
+let checkAgain = false;
 
 /**
  * Android: when the playback service holds a book the player store doesn't (the car started
@@ -1407,6 +1442,7 @@ function checkLoadedBook(gaveWay?: BookRef): Promise<void> {
       await bootstrapPlayback();
       const asked = usePlayer.getState();
       if (asked.loadingBook) return;
+      const confirm = pendingBookConfirmation();
       const loaded = await carNative.getLoadedBook();
       if (!loaded) return;
       // Another person's book (a play spec of an older snapshot that native started with no
@@ -1422,13 +1458,26 @@ function checkLoadedBook(gaveWay?: BookRef): Promise<void> {
         return;
       }
       const named = !!player.nowPlaying && contentKeyOf(player.nowPlaying) === contentKeyOf(loaded);
-      if (named && (!gaveWay || contentKeyOf(gaveWay) === contentKeyOf(loaded))) return;
+      if (named && (!gaveWay || contentKeyOf(gaveWay) === contentKeyOf(loaded))) {
+        // The store's own book: a hold of its unnamed reports that waits for this read takes
+        // the read's place (`pendingBookConfirmation`), unless the engine plays the book in
+        // another file order, adopted below.
+        if (confirm?.(loaded) !== 'adopt') return;
+      }
       // Read again once the book's source is read (the engine plays on meanwhile).
-      if (await player.adoptLoaded(loaded, () => carNative.getLoadedBook())) request(true);
-      else if (refused(loaded)) {
+      if (await player.adoptLoaded(loaded, () => carNative.getLoadedBook())) {
+        request(true);
+        return;
+      }
+      const current = await carNative.getLoadedBook();
+      if (refused(loaded)) {
         // The person switched while the adoption read the book: stop it if still loaded.
-        const current = await carNative.getLoadedBook();
         if (current && refused(current)) await carNative.stopPlayback?.();
+      } else if (current && !sameLoad(current, loaded)) {
+        // The engine holds another book (or file order) than the one the adoption read and
+        // gave up on. No change of the store's may ever say so (it holds the engine's reports
+        // of an outside play's book until that is adopted), so the engine is read again.
+        checkAgain = true;
       }
     } catch (err) {
       console.warn('[car] adopting the loaded book failed', err);
@@ -1438,8 +1487,27 @@ function checkLoadedBook(gaveWay?: BookRef): Promise<void> {
     // set for good and every later check returned it without asking native again.
   })().finally(() => {
     checking = null;
+    if (checkAgain) {
+      checkAgain = false;
+      void checkLoadedBook();
+    }
   });
   return checking;
+}
+
+/** Two reads of the engine's book that name the same book in the same file order. */
+const sameLoad = (a: LoadedBook, b: LoadedBook): boolean =>
+  contentKeyOf(a) === contentKeyOf(b) && (a.files ?? []).join('\n') === (b.files ?? []).join('\n');
+
+/**
+ * The engine may hold another book now (`mayBeServiceChange`): checked. A check already
+ * running may have read the engine before this change (its adoption reads the book for
+ * seconds, and gives up when the engine holds another by then), and joining it would ask
+ * nothing of the book the engine holds now: the engine is read again once that check ends.
+ */
+function checkServiceChange(): void {
+  if (checking) checkAgain = true;
+  else void checkLoadedBook();
 }
 
 type PlayerState = ReturnType<typeof usePlayer.getState>;
@@ -1448,13 +1516,26 @@ type PlayerState = ReturnType<typeof usePlayer.getState>;
  * Whether an engine change may be the playback service's own (Android: the car, or a
  * resumption, loaded another queue under the book the store holds): the engine moved to
  * another file, or started playing, on the same loaded book with no book of the store's
- * loading. The store's own changes ask nothing: its book switch (a new `nowPlaying`), its
- * load (`loadingBook` set, or just cleared), its stop or finish (no book), a pause or a
- * stall.
+ * loading; or, after playback stopped in `error`, was asked to play from outside the app
+ * (`loading`: the store follows it as a press, `followsOutsidePlay`), which may be another
+ * book the service started, adopted at once as that play rather than paused by the store's
+ * watchdog when it takes longer than its grace to start. The store's own changes ask nothing:
+ * its book switch (a new `nowPlaying`), its load (`loadingBook` set, or just cleared), its
+ * stop or finish (no book), a pause or a stall, its own Retry or play after playback stopped
+ * (the same `error` to `loading` turn, with no play followed from outside). An engine whose
+ * reports name their book (`reportedBook`) tells of another book's changes apart, the store
+ * holding none of them (`onOtherBookReported`); the changes here are then its own book's
+ * (another queue of it), or any book's from an older binary, whose reports name none.
  */
 function mayBeServiceChange(s: PlayerState, prev: PlayerState): boolean {
   if (Platform.OS !== 'android' || !s.nowPlaying || s.nowPlaying !== prev.nowPlaying) return false;
   if (s.loadingBook || prev.loadingBook) return false;
+  if (s.snapshot.state === 'loading' && prev.snapshot.state === 'error' && followsOutsidePlay()) {
+    return true;
+  }
+  // While the engine holds another book the snapshot takes none of its reports: a move there
+  // is the app's own (`listenerMove`), and that book tells its own news (`onOtherBookReported`).
+  if (engineHoldsOtherBook()) return false;
   return (
     s.snapshot.trackIndex !== prev.snapshot.trackIndex ||
     (s.snapshot.state === 'playing' && prev.snapshot.state !== 'playing')
@@ -1468,7 +1549,9 @@ function pausedMove(s: PlayerState, prev: PlayerState): boolean {
     !!s.nowPlaying &&
     s.snapshot.state === 'paused' &&
     prev.snapshot.state === 'paused' &&
-    (Math.abs(selectBookPosition(s) - selectBookPosition(prev)) >= 1 || s.rate !== prev.rate)
+    (s.snapshot.trackIndex !== prev.snapshot.trackIndex ||
+      Math.abs(selectBookPosition(s) - selectBookPosition(prev)) >= 1 ||
+      s.rate !== prev.rate)
   );
 }
 
@@ -1555,7 +1638,19 @@ export function startCarSync(): () => void {
         // another device's place picked up) or another book: what a resumption plays.
         placeChanged();
       }
-      if (mayBeServiceChange(s, prev)) void checkLoadedBook();
+      if (mayBeServiceChange(s, prev)) checkServiceChange();
+    }),
+    // The engine reports another book than the store's (the store holds none of it): the
+    // service may have started it (Android). Begun playing, it is the book a resumption
+    // starts (`resumableBook`) whether or not it is adopted, and whatever the store's book
+    // shows (paused or finished, nothing of the store's changes): the snapshot names it now.
+    // Played to its end, there is nothing to adopt, and it is that book no longer: the
+    // snapshot that named it is written again, or a headset's play after a kill would start it
+    // once more.
+    onOtherBookReported((news) => {
+      if (Platform.OS !== 'android') return;
+      if (news !== 'ended') checkServiceChange();
+      if (news !== 'moved') placeChanged();
     }),
     useDownloads.subscribe((s, prev) => {
       if (s.entries === prev.entries) return;
@@ -1648,6 +1743,7 @@ function teardown() {
   if (timer) clearTimeout(timer);
   timer = null;
   again = null;
+  checkAgain = false;
   resumptionAgain = false;
   kidsShelfSeen.clear();
   setCarConnected(false);

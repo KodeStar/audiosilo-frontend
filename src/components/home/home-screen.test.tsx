@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen } from '@testing-library/react-native';
 
 import { settleFlashList } from '@/testing/flash-list';
+import { mocksChanged } from '@/testing/mock-hooks';
 
 const mockPush = jest.fn();
 jest.mock('expo-router', () => ({
@@ -20,10 +21,6 @@ jest.mock('@/downloads/store', () => ({
     pick({ supported: mockCanDownload }),
 }));
 jest.mock('@/playback/progress-sync', () => ({ flushQueue: jest.fn(async () => undefined) }));
-// This device's own places over the list (`use-local-places.test.tsx`): none here.
-jest.mock('@/playback/use-local-places', () => ({
-  useWithLocalPlaces: (rows: unknown) => rows,
-}));
 // Which books can start here (online, or downloaded); every one unless a test says.
 let mockPlayable: (at: { path: string }) => boolean = () => true;
 jest.mock('./use-playable-here', () => ({
@@ -52,10 +49,41 @@ jest.mock('@/stores/session', () => ({
   onConnectionRemoved: () => () => {},
 }));
 jest.mock('@/api/provider', () => ({
-  useOptionalApi: () => ({ coverUrl: () => 'https://s/cover', authHeaders: () => ({}) }),
+  useOptionalApi: () => ({
+    coverUrl: (_lib: number, path: string, o?: { version?: string }) =>
+      `https://s/cover?path=${path}${o?.version ? `&v=${o.version}` : ''}`,
+    authHeaders: () => ({}),
+  }),
   useApis: () => [],
   ConnectionScope: ({ children }: { children: unknown }) => children,
 }));
+
+// Each cover's image URL, by its label (the real Cover still renders).
+const mockCoverUris = new Map<string, string | undefined>();
+jest.mock('@/components/ui/cover', () => {
+  const actual = jest.requireActual('@/components/ui/cover');
+  return {
+    ...actual,
+    Cover: (p: { source?: string | { uri?: string } | null; label?: string }) => {
+      if (p.label)
+        mockCoverUris.set(p.label, typeof p.source === 'string' ? p.source : p.source?.uri);
+      return actual.Cover(p);
+    },
+  };
+});
+// Each mount of This week, the real card still rendering.
+const mockWeekMounts = jest.fn();
+jest.mock('./this-week-card', () => {
+  const actual = jest.requireActual('./this-week-card');
+  const { createElement, useEffect } = jest.requireActual('react');
+  return {
+    ThisWeekCard: (p: { className?: string }) => {
+      useEffect(() => mockWeekMounts(), []);
+      return createElement(actual.ThisWeekCard, p);
+    },
+  };
+});
+let mockFavourites: unknown[] = [];
 
 type Progress = {
   connectionId: string;
@@ -120,9 +148,10 @@ jest.mock('@/api/hooks', () => ({
     unreadError: mockProgress.error,
     ...mockProgress,
   }),
-  useLibrariesAll: () => ({ groups: mockGroups }),
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  useLibrariesAll: require('@/testing/mock-hooks').mockedHook(() => ({ groups: mockGroups })),
   useRecentAll: () => ({ unreadError: mockRecent.error, ...mockRecent }),
-  useFavouritesAll: () => ({ favourites: [] }),
+  useFavouritesAll: () => ({ favourites: mockFavourites }),
   useBook: () => ({ data: undefined }),
   useKnownBook: () => undefined,
   useMyListening: () => ({
@@ -154,10 +183,11 @@ let mockNext: { answers: unknown[]; supported: boolean | undefined; isLoading: b
 };
 const mockCandidates = jest.fn();
 jest.mock('./use-next-in-series', () => ({
-  useNextInSeries: (candidates: unknown) => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  useNextInSeries: require('@/testing/mock-hooks').mockedHook((candidates: unknown) => {
     mockCandidates(candidates);
     return mockNext;
-  },
+  }),
 }));
 // A tile's actions menu has its own tests.
 jest.mock('@/components/library/tile-actions', () => ({ TileActions: () => null }));
@@ -199,13 +229,17 @@ jest.mock('@/components/upcoming/upcoming-rail', () => ({
 // Which modules are on (Bridge Phase 2a): `useActiveModules` has its own suite.
 let mockModulesOn: Record<string, boolean> = {};
 const mockUseActiveModules = jest.fn();
-jest.mock('@/modules/registry', () => ({
-  ...jest.requireActual('@/modules/registry'),
-  useActiveModules: (list: readonly { id: string }[]) => {
-    mockUseActiveModules();
-    return list.filter((m) => mockModulesOn[m.id]);
-  },
-}));
+jest.mock('@/modules/registry', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { mockedHook } = require('@/testing/mock-hooks');
+  return {
+    ...jest.requireActual('@/modules/registry'),
+    useActiveModules: mockedHook((list: readonly { id: string }[]) => {
+      mockUseActiveModules();
+      return list.filter((m) => mockModulesOn[m.id]);
+    }),
+  };
+});
 
 /* eslint-disable import/first */
 import { useState } from 'react';
@@ -239,8 +273,11 @@ const started = (path: string, updated: string): Progress => ({
 });
 
 beforeEach(() => {
+  mockFavourites = [];
+  mockCoverUris.clear();
   mockModulesOn = {};
   mockUseActiveModules.mockClear();
+  mockWeekMounts.mockClear();
   mockCaps = {};
   mockProgress = { progress: [], isLoading: false, error: null };
   mockDeviceOnline = true;
@@ -293,6 +330,28 @@ describe('HomeScreen', () => {
     mockPlayable = () => false;
     await mountHome();
     expect(screen.getByText('Now card: Newest (not here)')).toBeTruthy();
+  });
+
+  it("versions a favourite's cover URL by its cover_version", async () => {
+    const fav = (path: string, title: string, cover_version?: string) => ({
+      connectionId: 'a',
+      connectionName: 'A',
+      library_id: 1,
+      path,
+      is_book: true,
+      title,
+      author: 'Ann',
+      series: '',
+      series_index: 0,
+      duration: 100,
+      created_at: '2026-10-01T00:00:00Z',
+      cover_version,
+    });
+    mockFavourites = [fav('F/One', 'Fav One', 'fv1'), fav('F/Two', 'Fav Two')];
+    await mountHome();
+    expect(mockCoverUris.get('Fav One')).toBe('https://s/cover?path=F/One&v=fv1');
+    // A favourite from an older server (no cover_version) asks without one.
+    expect(mockCoverUris.get('Fav Two')).toBe('https://s/cover?path=F/Two');
   });
 
   it('places Listening in the house with the signed-in servers', async () => {
@@ -543,7 +602,7 @@ describe('HomeScreen', () => {
     expect(screen.getByRole('image', { name: '3 of 24 books finished this year' })).toBeTruthy();
   });
 
-  it('stacks This week under the Now card when the page column is too narrow for both', async () => {
+  it('stacks This week under the Now card when the column is too narrow for both, never remounting it', async () => {
     mockCaps = { user_stats: true };
     mockProgress.progress = [started('Book', '2026-10-04T00:00:00Z')];
     await mountHome();
@@ -558,6 +617,8 @@ describe('HomeScreen', () => {
       nativeEvent: { layout: { width: 1200, height: 900 } },
     });
     expect(screen.getByTestId('home-hero-beside')).toBeTruthy();
+    // Mounted once through both moves: a remount would cancel the stats reads in flight.
+    expect(mockWeekMounts).toHaveBeenCalledTimes(1);
   });
 
   it('suggests the next book in a series, saying why', async () => {
@@ -674,19 +735,17 @@ describe("HomeScreen's module rails (Bridge Phase 2a)", () => {
       homeRails: () => HookedRail({ name: '2' }),
     } as unknown as PlayerModule;
     const modules = [one, two];
-    const client = new QueryClient();
-    const tree = () => (
-      <QueryClientProvider client={client}>
-        <HomeScreen modules={modules} />
-      </QueryClientProvider>
-    );
     mockModulesOn = { contributions: true };
-    await render(tree());
+    await render(
+      <QueryClientProvider client={new QueryClient()}>
+        <HomeScreen modules={modules} />
+      </QueryClientProvider>,
+    );
     await settleFlashList();
     expect(screen.getByText('Hooked rail 1')).toBeTruthy();
     expect(screen.queryByText('Hooked rail 2')).toBeNull();
     mockModulesOn = { contributions: true, other: true };
-    await screen.rerender(tree());
+    await mocksChanged();
     expect(screen.getByText('Hooked rail 2')).toBeTruthy();
   });
 });
@@ -751,9 +810,8 @@ describe("HomeScreen's book shelves leave episodes out", () => {
       started('Book', '2026-10-04T00:00:00Z'),
       { ...started('Done', '2026-10-03T00:00:00Z'), finished: true, position: 1000 },
     ];
-    const client = new QueryClient();
-    const view = await render(
-      <QueryClientProvider client={client}>
+    await render(
+      <QueryClientProvider client={new QueryClient()}>
         <HomeScreen />
       </QueryClientProvider>,
     );
@@ -770,11 +828,7 @@ describe("HomeScreen's book shelves leave episodes out", () => {
 
     mockGroups = [{ connectionId: 'a', libraries: [{ id: 1, kind: 'books' }], status: 'ready' }];
     mockNext = { answers: [], supported: true, isLoading: false };
-    await view.rerender(
-      <QueryClientProvider client={client}>
-        <HomeScreen />
-      </QueryClientProvider>,
-    );
+    await mocksChanged();
     await settleFlashList();
     expect(screen.getByText('Smart shelves')).toBeTruthy();
     expect(screen.getByRole('button', { name: /^Done/ })).toBeTruthy();

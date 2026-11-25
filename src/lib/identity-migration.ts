@@ -6,6 +6,7 @@ import {
   connectionIdOf,
   isLegacyConnectionId,
   parseAliases,
+  readConnections,
   serverIdOf,
   setConnectionAliases,
   usableUserId,
@@ -17,6 +18,7 @@ import { deleteSecure, getSecure, setSecure } from '@/lib/secure-store';
 import { copyProxyHeaders, forgetProxyHeaders } from '@/lib/proxy-headers-store';
 import { moveCalendarLink } from '@/lib/upcoming-calendar';
 import {
+  ANNOTATION_OUTBOX_KEY,
   CAR_BOOKMARKS_KEY,
   CAR_SNAPSHOT_WRITTEN_KEY,
   CONNECTION_ALIASES_KEY,
@@ -99,6 +101,7 @@ export const ID_DOCUMENTS = {
   listeningSync: LISTENING_SYNC_KEY,
   offlineServers: OFFLINE_SERVERS_KEY,
   carBookmarks: CAR_BOOKMARKS_KEY,
+  annotationOutbox: ANNOTATION_OUTBOX_KEY,
   librarySelection: LIBRARY_SELECTION_KEY,
   timeSaved: TIME_SAVED_KEY,
   driftOffs: DRIFT_STORAGE_KEY,
@@ -166,12 +169,6 @@ function parse(raw: string | null | undefined): unknown {
   } catch {
     return null; // corrupt: left as it is (its own store's parser drops it)
   }
-}
-
-function readConnections(raw: unknown): PersistedConnection[] {
-  return Array.isArray(raw)
-    ? raw.filter((c): c is PersistedConnection => isRecord(c) && typeof c.id === 'string' && !!c.id)
-    : [];
 }
 
 /** The moves to make: the stored plan of a run cut short, plus each legacy connection with a
@@ -276,6 +273,8 @@ export const rewrite = {
   listeningSync: byConnectionId,
   offlineServers: byConnectionId,
   carBookmarks: connectionList,
+  // The bookmarks waiting for their server (fe#356): an array, each with a `connectionId`.
+  annotationOutbox: connectionList,
   librarySelection(plan: Plan, doc: unknown): unknown {
     if (!isRecord(doc) || !isRecord(doc.selection)) return doc;
     return { ...doc, selection: withConnectionId(plan, doc.selection) };

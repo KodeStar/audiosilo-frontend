@@ -1,9 +1,17 @@
 import { AppState } from 'react-native';
 import { create } from 'zustand';
 
+import { quietly } from '@/lib/quietly';
 import { ticker } from '@/lib/ticker';
 
-import { selectBookKey, selectBookPosition, usePlayer } from './store';
+import { type BookQueue, sameTrackOrder } from './book-queue';
+import {
+  followsOtherTab,
+  selectBookKey,
+  selectBookPosition,
+  showsFaultPlace,
+  usePlayer,
+} from './store';
 
 /**
  * Undo jump (STYLEGUIDE section 8, "Undo jump chip"): after ANY jump of more than a
@@ -26,9 +34,15 @@ import { selectBookKey, selectBookPosition, usePlayer } from './store';
  *   it (an engine can report its start position in more than one step).
  * - Retry / reload and buffering: only SETTLED states (`playing`, `paused`) are sampled.
  *   While the engine is `loading`, `ready`, `error`... the last settled sample is kept,
- *   and a reload resumes where it was.
+ *   and a reload resumes where it was. Except a faulted book's `error`
+ *   (`showsFaultPlace`): it shows the place asked for, or a move made on the book in error,
+ *   never the engine's (clamped at a file it measured short), so it is sampled like a
+ *   `paused`, and a jump from there is undone back to it. A failed resume lookup's `error`
+ *   at 0 is no such place.
  * - The downloads hot-swap (`switchCurrentBookToLocal`): same book, same position (it keeps
- *   the engine's file order; only a download holding other files can move the place).
+ *   the engine's file order; only a download holding other files can move the place). A
+ *   swap or a Retry onto a queue in another order or with other offsets re-samples from
+ *   scratch and drops a live chip: its whole-book "from" means another place there.
  * - The app coming back after iOS suspended JS: while the previous sample was playing,
  *   anything up to (elapsed wall time x rate) is natural, so an hour of background
  *   listening is an hour of allowance. If JS was not running at all (the heartbeat below
@@ -40,6 +54,11 @@ import { selectBookKey, selectBookPosition, usePlayer } from './store';
  *   not active and a book is loaded; in the foreground nothing wakes up once a second, and
  *   a stalled heartbeat is noticed as the app comes back.
  * - The undo itself: `undoJump` marks its landing, which is then not recorded.
+ *
+ * The chip's ten seconds run once the book plays or stands at its new place: a jump the
+ * engine reports at the ask (the web's seek) and that then buffers, stalls into an error or
+ * waits on a slow move keeps its chip, which counts its ten seconds again from the book's
+ * next settled sample (`expiry`), so the way back is still offered once it lands.
  *
  * Known limits, on purpose: a seek in the first `SETTLE_MS` after a book starts makes no
  * chip; a jump that happens while JS is suspended and lands within the playback
@@ -128,6 +147,8 @@ export function selectUndoFor(bookKey: string | null) {
     s.jump && bookKey !== null && s.jump.bookKey === bookKey ? s.jump : null;
 }
 
+/** The live undo's ten seconds; null with an undo live while its book has not settled since
+ * (loading, buffering, an error): kept until its next settled sample starts them again. */
 let expiry: ReturnType<typeof setTimeout> | null = null;
 /** Where `undoJump` is taking the listener, so its own seek isn't recorded as a jump. */
 let undoLanding: { bookKey: string; position: number; until: number } | null = null;
@@ -179,14 +200,15 @@ function recordJump(bookKey: string, from: number, to: number, now: number): voi
 export function undoJump(): number | null {
   const player = usePlayer.getState();
   const jump = selectUndoFor(selectBookKey(player))(useJumpUndo.getState());
-  if (!jump || Date.now() > jump.until) return null;
+  // Past its ten seconds, unless it waits for its book to settle (no `expiry`).
+  if (!jump || (expiry !== null && Date.now() > jump.until)) return null;
   undoLanding = {
     bookKey: jump.bookKey,
     position: jump.from,
     until: Date.now() + UNDO_LANDING_WINDOW_MS,
   };
   clearJumpUndo();
-  void player.seekBook(jump.from);
+  quietly(player.seekBook(jump.from));
   return jump.from;
 }
 
@@ -196,6 +218,7 @@ export function undoJump(): number | null {
  */
 export function startJumpUndo(): () => void {
   let bookKey: string | null = null;
+  let queue: BookQueue | undefined;
   /** The last settled sample, with when it was taken. */
   let baseline: (JumpSample & { at: number; rate: number }) | null = null;
   /** The snapshot current when the book changed: the old engine state, never sampled. */
@@ -228,6 +251,21 @@ export function startJumpUndo(): () => void {
 
   const onState = (s: ReturnType<typeof usePlayer.getState>) => {
     const key = selectBookKey(s);
+    const next = s.nowPlaying?.queue;
+    if (
+      key === bookKey &&
+      queue &&
+      next &&
+      next !== queue &&
+      (!sameTrackOrder(queue.tracks, next.tracks) ||
+        queue.offsets.some((offset, i) => offset !== next.offsets[i]))
+    ) {
+      // Retry can put the same file at different book seconds. Sample afresh in that order.
+      baseline = null;
+      undoLanding = null;
+      if (useJumpUndo.getState().jump) clearJumpUndo();
+    }
+    queue = next;
     if (key !== bookKey) {
       bookKey = key;
       baseline = null;
@@ -249,10 +287,25 @@ export function startJumpUndo(): () => void {
       return;
     }
     const { state } = s.snapshot;
-    if (state !== 'playing' && state !== 'paused') return; // keep the last settled sample
+    // Keep the last settled sample.
+    const settledState =
+      state === 'playing' || state === 'paused' || (state === 'error' && showsFaultPlace());
+    const live = useJumpUndo.getState().jump;
+    if (!settledState) {
+      // The chip waits for the book to settle: still moving (loading) or stalled (an error).
+      // Not at the book's end or a load at rest: nothing more lands there.
+      if ((state === 'loading' || state === 'error') && live?.bookKey === key && expiry) {
+        clearTimeout(expiry);
+        expiry = null;
+      }
+      return;
+    }
+    // Settled at last: the waiting chip's ten seconds start now.
+    if (live && !expiry) setJump({ ...live, until: Date.now() + UNDO_WINDOW_MS });
 
     const now = Date.now();
-    const unobserved = now <= suspendedUntil || (!foreground() && stalled(now));
+    const unobserved =
+      (now <= suspendedUntil || (!foreground() && stalled(now))) && !followsOtherTab();
     suspendedUntil = 0;
     lastAlive = now;
     const sample = {

@@ -1,8 +1,9 @@
 import { ApiError, TimeoutError } from '@/api/client';
 import type { PeopleList, Progress, ServerAddresses } from '@/api/types';
-import { priorConnection, serverIdOf } from '@/lib/connection-id';
+import { priorConnection, sameUser, serverIdOf } from '@/lib/connection-id';
 import type { KnownServer } from '@/lib/known-servers';
 import { normalizeUrl, type PairingScan } from '@/lib/pairing';
+import { type ProxyHeaders, proxyOriginChoices, type ProxySets } from '@/lib/proxy-headers';
 import {
   type AddressedConnection,
   isOwnAddress,
@@ -103,6 +104,67 @@ export function repairPlan(input: {
 }
 
 /**
+ * Whether a sign-in started by the reconnect banner for `reconnectId` (the in-memory hand-off,
+ * never a link's) still re-pairs that connection, decided once the server answered by WHO
+ * answered and as whom (fe#298), not by the reconnect alone:
+ * - the connection's own server (the same `server_id`): yes, through any of its addresses.
+ *   Whose connection the sign-in then updates is `priorConnection`'s (the person who signed
+ *   in): another person on the same server is a connection of their own, and the
+ *   reconnect's stays as it was.
+ * - another `server_id`: only as that server reset, reached through the connection's paired
+ *   or away address (`scanReconnect`'s rule: never one it only knows as its home address,
+ *   where another box can answer on another network) and signed in to as the same person
+ *   (`sameUser`: the username the connection kept, when both are known). Then the reset
+ *   server's connection takes its place.
+ * Anything else is no reconnect (undefined): a connection of its own, which retires nothing
+ * on the reconnect's account and takes none of its addresses.
+ */
+export function reconnectFor(
+  reconnectId: string | undefined,
+  answer: { serverId: string; username?: string; base: string },
+  connections: readonly RepairConnection[],
+): string | undefined {
+  const target = reconnectId ? connections.find((c) => c.id === reconnectId) : undefined;
+  if (!target) return undefined;
+  if (serverIdOf(target) === answer.serverId) return target.id;
+  const reset =
+    scanReconnect(target.id, answer.base, connections) !== undefined &&
+    sameUser(target.user?.username, answer.username);
+  return reset ? target.id : undefined;
+}
+
+/**
+ * The proxy header sets (fe#295) that go with a remembered server the listener forgets: the
+ * ones kept for its addresses (`entry`) that nobody reaches any more, neither a signed-in
+ * connection nor another remembered server (`others`). A set outlives every sign-out so that
+ * signing in again needs no typing; once its server is forgotten too, nothing on the device
+ * would show it or remove it (the Account card needs a connection).
+ */
+export function proxyOriginsToForget(
+  entry: Pick<KnownServer, 'serverUrl' | 'addresses'>,
+  sets: ProxySets,
+  others: readonly Pick<KnownServer, 'serverUrl' | 'addresses'>[],
+): string[] {
+  return proxyOriginChoices(entry).filter((o) => !!unusedProxySet(o, sets, others));
+}
+
+/**
+ * The set kept for `origin` (fe#295) when no signed-in connection reaches that address, null
+ * otherwise: the one the connect screen shows and can remove. A set outlives every sign-out,
+ * so once nobody is signed in through it the Account page (which needs a connection) no
+ * longer shows it. One someone is signed in through is theirs to manage there, never here.
+ */
+export function unusedProxySet(
+  origin: string | null,
+  sets: ProxySets,
+  connections: readonly Pick<KnownServer, 'serverUrl' | 'addresses'>[],
+): ProxyHeaders | null {
+  const set = origin ? sets[origin] : undefined;
+  if (!origin || !set) return null;
+  return connections.some((c) => proxyOriginChoices(c).includes(origin)) ? null : set;
+}
+
+/**
  * The connection a code scanned from a reconnect's sign-in step re-pairs: the reconnect's
  * (`reconnectId`), when the code is for that connection's paired address or its away
  * address (`base`: the pairing or invite code's server), as a sign-in typed there is. A
@@ -165,32 +227,8 @@ export function httpFallback(typed: string): string | null {
 }
 
 /**
- * Ask `attempt` at `primary`; when that fails without a server answering (not an
- * `ApiError`) and `fallback(error)` names another address, ask there once. Resolves the
- * answer and the address that gave it. A failure at the fallback that isn't its server's
- * own answer reports the primary's error, which says what the listener asked for.
- */
-export async function withFallback<T>(
-  primary: string,
-  attempt: (base: string) => Promise<T>,
-  fallback: (error: unknown) => string | null | Promise<string | null>,
-): Promise<{ answer: T; base: string }> {
-  try {
-    return { answer: await attempt(primary), base: primary };
-  } catch (e) {
-    const alt = e instanceof ApiError ? null : await fallback(e);
-    if (!alt) throw e;
-    try {
-      return { answer: await attempt(alt), base: alt };
-    } catch (e2) {
-      throw e2 instanceof ApiError ? e2 : e;
-    }
-  }
-}
-
-/**
- * Where to exchange a pairing link's token when its base could not connect (`withFallback`
- * keeps a server's own answer from getting here): its `home` address, or null to give up.
+ * Where to exchange a pairing link's token when its base could not connect during
+ * discovery: its `home` address, or null to give up.
  * A server on its own (self-signed) certificate, which the device can't trust, also
  * answers plain http to home-network devices on the same port, and its links carry that
  * as `home=http://<host:port>` with its `sid=<server_id>`. The token would cross the
@@ -261,9 +299,7 @@ export function reconnectAddress(
       serverUrl: entry.serverUrl,
       addresses: entry.addresses,
     },
-    // A remembered server is no connection (`id` is its server_id, never a connection id):
-    // its home probe carries what the connect flow's other probes do (`connectProxyHeaders`).
-    (url) => probe(url),
+    probe,
   );
 }
 

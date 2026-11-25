@@ -6,8 +6,9 @@ import { useCapability } from '@/api/hooks';
 import type { Chapter, Progress } from '@/api/types';
 import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
-import { describePlace, offerOf, type PlaceOffer } from '@/playback/place-reconcile';
+import { describePlace, offerOf, type PlaceOffer, settledOffers } from '@/playback/place-reconcile';
 import { answerOffer, getDeviceId, type ProgressSave, readMirror } from '@/playback/progress-sync';
+import { answerAfterSpan } from '@/playback/store';
 import { tabularNums } from '@/theme/tabular-nums';
 
 type Target = { connectionId: string; libraryId: number; path: string };
@@ -40,7 +41,7 @@ export function useListeningOffer(
   }, [connectionId, libraryId, path, version, row?.other_place?.updated_at]);
   if (!mine || !row) return null;
   const from = here ?? mine.mirror?.position ?? row.position;
-  return offerOf(row, mine.deviceId, mine.mirror?.ack_version, from, mine.mirror?.answered);
+  return offerOf(row, mine.deviceId, mine.mirror?.ack_version, from, settledOffers(mine.mirror));
 }
 
 /**
@@ -72,8 +73,15 @@ export function ListeningOfferLine({
   const play = () => {
     setAnswered(offer.key);
     const { connectionId, libraryId, path } = target;
-    void answerOffer(connectionId, libraryId, path, row, offer.key).then(() =>
-      onPlay(offer.position),
+    // After the span this book still has open closes (`answerAfterSpan`): what was heard
+    // before the answer is not sent on the row's version. The play is its move, made before
+    // anything of the place left is stored.
+    void answerAfterSpan(
+      target,
+      () =>
+        // A mirror that could not be read is left as it is: the play still goes.
+        answerOffer(connectionId, libraryId, path, row, offer.key).catch(() => undefined),
+      () => onPlay(offer.position),
     );
   };
   return (

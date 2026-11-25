@@ -1,7 +1,7 @@
 import { router } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { isNotInLibraryError } from '@/api/client';
@@ -16,8 +16,10 @@ import { dismissBookmarkToast } from '@/components/player/player-shortcuts';
 import { EpisodeFetchPanel } from '@/components/podcasts/episode-fetch-panel';
 import { Spinner } from '@/components/ui/spinner';
 import { useIsDownloaded } from '@/downloads/store';
+import { sameConnection } from '@/lib/connection-id';
 import { contentKey } from '@/lib/content-key';
 import { bookTitle, idParam, segmentsToPath } from '@/lib/paths';
+import { quietly } from '@/lib/quietly';
 import { useRouteParams } from '@/lib/route-params';
 import { usePageTitle } from '@/lib/use-page-title';
 import {
@@ -28,6 +30,7 @@ import {
   useEpisodeFetch,
 } from '@/playback/episode-fetch';
 import { isAbsentEpisode } from '@/playback/episode-fetch-rules';
+import { takePlayerPress } from '@/playback/playing-claim';
 import { usePlayer } from '@/playback/store';
 
 export default function PlayerScreen() {
@@ -38,12 +41,16 @@ export default function PlayerScreen() {
     path: pathParam,
     position,
     track,
+    file,
+    filePos,
   } = useRouteParams<{
     connection?: string;
     libraryId?: string;
     path?: string | string[];
     position?: string;
     track?: string;
+    file?: string;
+    filePos?: string;
   }>();
   // The route-connection rule (`useRouteConnection`): an old id (a widget's or Live
   // Activity's link) resolves; an unknown connection or another person's (Phase 8: switch
@@ -91,6 +98,16 @@ export default function PlayerScreen() {
   // target still starts. The end of a book is not such a target: the credits start the
   // next book in place (`advanceTo`) and only then show it here, already playing.
   const startedKeyRef = useRef<string | null>(null);
+  const pressRef = useRef<{ key: string; askedAt: number } | null>(null);
+  useEffect(() => {
+    if (Platform.OS !== 'web' || !routeNamesBook || gated) {
+      pressRef.current = null;
+      return;
+    }
+    const key = contentKey(cid, libraryId, path);
+    if (pressRef.current?.key !== key)
+      pressRef.current = { key, askedAt: takePlayerPress(cid, key) };
+  }, [cid, libraryId, path, routeNamesBook, gated]);
   // Closing the player takes its "Bookmark added" toast along (fe#197 PLAYER-13).
   useEffect(() => dismissBookmarkToast, []);
   // The route's jump (`?position=` / `?track=`: a chapter, file, bookmark or history tap)
@@ -109,7 +126,8 @@ export default function PlayerScreen() {
   const routeKey = book ? contentKey(cid, libraryId, book.rel_path) : null;
   const routePlaying =
     routeKey !== null &&
-    nowPlaying?.connectionId === cid &&
+    nowPlaying !== null &&
+    sameConnection(nowPlaying.connectionId, cid) &&
     nowPlaying.libraryId === libraryId &&
     nowPlaying.path === book?.rel_path;
   // The route's book once it has played here (set during render, React's pattern for state
@@ -136,21 +154,24 @@ export default function PlayerScreen() {
     // Keyed on the book's canonical rel_path (playBook stores that as nowPlaying.path,
     // which can differ from the decoded route param).
     const key = `${cid}|${libraryId}|${book.rel_path}`;
-    const jumpKey = `${key}|${position ?? ''}|${track ?? ''}`;
+    // Below 0 is kept: bad metadata can start a chapter there, and its file still names the
+    // place (`filePlaceIn` holds it to the file's start).
+    const fileSeconds = Number(filePos);
+    const filePlace =
+      file && filePos && Number.isFinite(fileSeconds)
+        ? { path: file, pos: fileSeconds }
+        : undefined;
+    const jumpKey = JSON.stringify([key, position, track, filePlace]);
     // Compare against the book's canonical rel_path - playBook stores that as
     // nowPlaying.path, which can differ from the decoded route param. Using the
     // route param here made the guard never match for some paths, re-invoking
     // playBook every render (hammering getProgress + restarting playback).
-    if (
-      nowPlaying?.connectionId === cid &&
-      nowPlaying?.libraryId === libraryId &&
-      nowPlaying?.path === book.rel_path
-    ) {
+    if (routePlaying) {
       startedKeyRef.current = key; // this target is handled; don't auto-start it again
       if (jumpedKeyRef.current === jumpKey) return; // this jump is already done
       jumpedKeyRef.current = jumpKey;
-      if (hasPos) void seekBook(posParam);
-      else if (hasTrack) void goToTrack(trackParam);
+      if (filePlace || hasPos) quietly(seekBook(hasPos ? posParam : 0, filePlace));
+      else if (hasTrack) quietly(goToTrack(trackParam));
       return;
     }
     // Already auto-started this exact target (nowPlaying has since been cleared, e.g. by
@@ -166,10 +187,16 @@ export default function PlayerScreen() {
     jumpedKeyRef.current = jumpKey;
     const startAt = hasPos ? posParam : undefined;
     if (!onDevice && needsEpisodeFetch(book, podcastFetch)) {
-      requestEpisodeFetch({ connectionId: cid, libraryId, path: book.rel_path }, book, {
-        position: startAt,
-        track: hasTrack ? trackParam : undefined,
-      });
+      requestEpisodeFetch(
+        { connectionId: cid, libraryId, path: book.rel_path },
+        book,
+        {
+          position: startAt,
+          ...(filePlace ? { file: filePlace } : {}),
+          track: hasTrack ? trackParam : undefined,
+        },
+        { askedAt: pressRef.current?.askedAt },
+      );
       return;
     }
     // Played here: a fetch of anything else ends (the last tap wins), and so does one of
@@ -181,7 +208,18 @@ export default function PlayerScreen() {
     // once it started, so a start that failed keeps its place in the queue, and says why.
     void usePlayer
       .getState()
-      .playBook(cid, libraryId, book, chapterData, startAt, hasTrack ? trackParam : undefined)
+      .playBook(
+        cid,
+        libraryId,
+        book,
+        chapterData,
+        startAt,
+        filePlace ?? (hasTrack ? trackParam : undefined),
+        undefined,
+        undefined,
+        undefined,
+        pressRef.current?.askedAt,
+      )
       .then(() => dropStartedBook(cid, libraryId, book.rel_path, path))
       .catch((err) => playFailedToast(err));
   }, [
@@ -193,7 +231,10 @@ export default function PlayerScreen() {
     path,
     position,
     track,
+    file,
+    filePos,
     nowPlaying,
+    routePlaying,
     seekBook,
     goToTrack,
     gated,

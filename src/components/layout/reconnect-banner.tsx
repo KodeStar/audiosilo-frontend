@@ -4,6 +4,7 @@ import { Pressable } from 'react-native';
 
 import { effectiveUrl } from '@/api/address-route';
 import { holdReconnect } from '@/components/connect/invite-handoff';
+import { Button, type ButtonProps } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
 import { currentNavState, focusedRoute } from '@/lib/root-stack';
@@ -15,19 +16,22 @@ import { useThemeColors } from '@/theme/use-theme-colors';
 /** The brand strip a reconnect line sits on (the banner, kids mode's signed-out line). */
 export const RECONNECT_STRIP_CLASS = 'border-l-4 border-l-brand bg-brand/10';
 
+/** The shell's slim bars' layout under the header (this banner, `ProxyRefusedBanner`). */
+export const BANNER_STRIP_CLASS = 'flex-row items-center gap-2 border-b border-b-border px-3 py-2';
+
 /** The connect flow's sign-in step, as the router names it (`src/app/connect/sign-in.tsx`). */
 const SIGN_IN_ROUTE = 'sign-in';
 
 /** The reconnect on its way (`reconnectConnection`), so a second tap joins it. */
-let reconnecting: Promise<void> | null = null;
+let reconnecting: { id: string; done: Promise<void> } | null = null;
 
 /** How long a pushed sign-in step can take to show on the stack. expo-router only queues a
  * push and applies it in a later render (a transition, which a tap interrupts), so for a
  * moment the stack says nothing of the step on its way. Bounded: a push that never lands
  * cannot hold Reconnect back. */
 const PUSH_LANDS_MS = 1000;
-/** When the sign-in step was last pushed (`Date.now()`), or null. */
-let pushedAt: number | null = null;
+/** Which reconnect last opened a sign-in step, and when. */
+let pushed: { id: string; at: number } | null = null;
 
 /** Start the reconnect flow for `conn`: the sign-in step for its server, through the
  * address the connection uses NOW (`effectiveUrl`; away from home that is its away
@@ -35,25 +39,37 @@ let pushedAt: number | null = null;
  * Signing in keeps the connection's own `serverUrl` (`repairPlan`). The connection it
  * re-pairs is handed over in memory (`holdReconnect`). One at a time: a double tap while
  * one is on its way, while its pushed step has yet to reach the stack, or once that step is
- * on screen, pushes no second step. */
+ * on screen, pushes no second step. A tap on another server takes over: its step replaces
+ * the one on screen or landing. */
 export function reconnectConnection(conn: Connection): Promise<void> {
+  if (reconnecting?.id === conn.id) return reconnecting.done;
   const state = currentNavState();
-  if (focusedRoute(state)?.name === SIGN_IN_ROUTE) return Promise.resolve();
-  // Only against a stack that can be read: with none there is no push to wait for.
-  if (state && pushedAt !== null && Date.now() - pushedAt < PUSH_LANDS_MS) return Promise.resolve();
-  reconnecting ??= startReconnect(conn).finally(() => {
-    reconnecting = null;
-  });
-  return reconnecting;
-}
-
-async function startReconnect(conn: Connection): Promise<void> {
+  const onSignIn = focusedRoute(state)?.name === SIGN_IN_ROUTE;
+  const landing = !!state && !!pushed && Date.now() - pushed.at < PUSH_LANDS_MS;
+  if (
+    !reconnecting &&
+    ((onSignIn && !pushed) || ((onSignIn || landing) && pushed?.id === conn.id))
+  ) {
+    return Promise.resolve();
+  }
   const server = effectiveUrl(conn);
-  await useSession.getState().setPendingServerUrl(server);
-  // Which connection the sign-in re-pairs goes in memory, never in the route (fe#298).
-  holdReconnect(server, conn.id);
-  router.push({ pathname: '/connect/sign-in', params: { serverName: conn.name } });
-  pushedAt = Date.now();
+  const done = useSession
+    .getState()
+    .setPendingServerUrl(server)
+    .then(() => {
+      // A tap on another server while this address was being set owns the handoff.
+      if (reconnecting?.done !== done) return;
+      holdReconnect(server, conn.id);
+      const step = { pathname: '/connect/sign-in' as const, params: { serverName: conn.name } };
+      if (onSignIn || landing) router.replace(step);
+      else router.push(step);
+      pushed = { id: conn.id, at: Date.now() };
+    })
+    .finally(() => {
+      if (reconnecting?.done === done) reconnecting = null;
+    });
+  reconnecting = { id: conn.id, done };
+  return done;
 }
 
 /**
@@ -97,11 +113,7 @@ export function ReconnectBanner({ className }: { className?: string } = {}) {
       accessibilityRole="button"
       accessibilityHint={t('reconnect.banner.hint')}
       onPress={() => void reconnectConnection(conn)}
-      className={cn(
-        'flex-row items-center gap-2 border-b border-b-border px-3 py-2 active:opacity-80',
-        RECONNECT_STRIP_CLASS,
-        className,
-      )}
+      className={cn(BANNER_STRIP_CLASS, 'active:opacity-80', RECONNECT_STRIP_CLASS, className)}
     >
       <Icon name="server" size={13} color={themed.brand} />
       <Text variant="caption" className="flex-1 text-brand-ink">
@@ -110,5 +122,25 @@ export function ReconnectBanner({ className }: { className?: string } = {}) {
       </Text>
       <Icon name="chevron-right" size={13} color={themed.brand} />
     </Pressable>
+  );
+}
+
+/** "Sign in again" for `conn` beside a proxy's refusal (`ProxyRefusedBanner`, the Account
+ * page's Proxy headers card): this banner's flow (`reconnectConnection`), named for its
+ * server in words that start with the label shown (`reconnect.signInAgainTo`), so a voice
+ * command of the label finds it. A server known to mark its 401s has every unmarked one read as a refusal
+ * (WS-401-MARK), so a real revoke behind a proxy that drops the mark is answered here. */
+export function SignInAgainButton({
+  conn,
+  ...style
+}: { conn: Connection } & Pick<ButtonProps, 'variant' | 'size' | 'className'>) {
+  const { t } = useTranslation();
+  return (
+    <Button
+      {...style}
+      title={t('profiles.signIn.action')}
+      accessibilityLabel={t('reconnect.signInAgainTo', { name: conn.name })}
+      onPress={() => void reconnectConnection(conn)}
+    />
   );
 }

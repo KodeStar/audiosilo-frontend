@@ -131,6 +131,7 @@
         "set": "Festgelegt",
         "notSet": "Nicht festgelegt",
         "current": "Aktuelles Passwort",
+        "currentWrong": "Das ist nicht dein aktuelles Passwort.",
         "currentPlaceholder": "Dein aktuelles Passwort",
         "new": "Neues Passwort",
         "newPlaceholder": "Mindestens {{min}} Zeichen",
@@ -210,6 +211,7 @@
     "connections": {
       "manage": "{{name}} verwalten",
       "signedOut": "Abgemeldet",
+      "serverReset": "Server zurückgesetzt",
       "remove": "{{name}} entfernen",
       "add": "Server hinzufügen",
       "removeConfirm": {
@@ -220,7 +222,9 @@
         "signOut": "Dadurch wird dieses Gerät von {{name}} abgemeldet. Dein Hörfortschritt bleibt auf dem Server: Melde dich wieder an, um ihn hier zurückzubekommen.",
         "last": "Es ist der einzige Server auf diesem Gerät, daher kehrt AudioSilo zum ersten Schritt zurück.",
         "unsynced_one": "{{count}} Hörsitzung wurde noch nicht mit {{name}} synchronisiert und geht verloren.",
-        "unsynced_other": "{{count}} Hörsitzungen wurden noch nicht mit {{name}} synchronisiert und gehen verloren."
+        "unsynced_other": "{{count}} Hörsitzungen wurden noch nicht mit {{name}} synchronisiert und gehen verloren.",
+        "unsyncedBookmarks_one": "{{count}} Lesezeichen wurde noch nicht mit {{name}} synchronisiert und geht verloren.",
+        "unsyncedBookmarks_other": "{{count}} Lesezeichen wurden noch nicht mit {{name}} synchronisiert und gehen verloren."
       }
     },
     "signOut": {
@@ -234,7 +238,9 @@
       "downloadsWarning_other": "Beim Abmelden werden außerdem {{count}} von diesem Server auf dieses Gerät heruntergeladene Bücher gelöscht.",
       "unsyncedTitle": "Nicht synchronisiertes Hören",
       "unsynced_one": "{{count}} Hörsitzung wurde noch nicht mit {{server}} synchronisiert. Trotzdem abmelden?",
-      "unsynced_other": "{{count}} Hörsitzungen wurden noch nicht mit {{server}} synchronisiert. Trotzdem abmelden?"
+      "unsynced_other": "{{count}} Hörsitzungen wurden noch nicht mit {{server}} synchronisiert. Trotzdem abmelden?",
+      "unsyncedAnyTitle": "Noch nicht synchronisiert",
+      "anyway": "Trotzdem abmelden?"
     },
     "switcher": "Server",
     "none": "Melde dich bei einem Server an, um sein Konto zu sehen.",
@@ -255,6 +261,8 @@
       "doneChanged": "Passwort geändert",
       "doneBody": "Deine anderen Geräte bleiben angemeldet.",
       "doneSignedOut": "Deine anderen Geräte sind abgemeldet. Dieses bleibt angemeldet.",
+      "doneSignedOutCount_one": "Auf {{count}} anderen Gerät abgemeldet. Dieses bleibt angemeldet.",
+      "doneSignedOutCount_other": "Auf {{count}} anderen Geräten abgemeldet. Dieses bleibt angemeldet.",
       "doneThisDevice": "Dieses Gerät bleibt angemeldet.",
       "bodyMember": "{{owner}} hat dieses Konto eingerichtet, daher hat es noch kein Passwort. Leg eines fest, um dich selbst auf einem neuen Gerät anzumelden.",
       "bodyKid": "Ein Kinderkonto hat kein Passwort. {{owner}} meldet es auf einem neuen Gerät an.",
@@ -418,7 +426,8 @@
       "addNote": "Notiz hinzufügen",
       "loadFailed": "Deine Lesezeichen konnten nicht geladen werden",
       "emptyHintWeb": "Drücke beim Hören B oder tippe im Player auf das Lesezeichen.",
-      "emptyHintNative": "Tippe beim Hören im Player auf das Lesezeichen."
+      "emptyHintNative": "Tippe beim Hören im Player auf das Lesezeichen.",
+      "waiting": "Wartet auf Synchronisierung"
     },
     "note": {
       "title": "Notiz",
@@ -480,11 +489,17 @@
       "errors": {
         "wait_one": "Zu viele Versuche aus diesem Netzwerk. Versuch es in {{count}} Minute noch einmal.",
         "wait_other": "Zu viele Versuche aus diesem Netzwerk. Versuch es in {{count}} Minuten noch einmal.",
+        "waitSeconds_one": "Zu viele Versuche aus diesem Netzwerk. Versuch es in {{count}} Sekunde noch einmal.",
+        "waitSeconds_other": "Zu viele Versuche aus diesem Netzwerk. Versuch es in {{count}} Sekunden noch einmal.",
+        "waitOver": "Zu viele Versuche aus diesem Netzwerk. Du kannst es jetzt noch einmal versuchen.",
         "badCode": "Dieser Einladungscode hat nicht funktioniert. Prüfe ihn oder bitte deinen Admin um eine neue Einladung.",
         "usedInvite": "Diese Einladung kann kein weiteres Gerät hinzufügen: Sie ist aufgebraucht oder abgelaufen. Bitte deinen Admin um eine neue Einladung.",
+        "inviteMayBeUsedByThisDevice": "Möglicherweise hat dieses Gerät die Einladung bereits verwendet. Melde dich mit deinem Passwort an oder bitte deinen Admin um eine neue Einladung.",
+        "inviteUsedByThisDevice": "Dieses Gerät hat die Einladung bereits verwendet. Melde dich mit deinem Passwort an oder bitte deinen Admin um eine neue Einladung.",
         "inviteUsed": "Diese Einladung wurde schon auf allen erlaubten Geräten benutzt. Bitte deinen Admin um eine neue Einladung.",
         "inviteExpired": "Diese Einladung ist abgelaufen. Bitte deinen Admin um eine neue Einladung.",
         "badPassword": "Benutzername oder Passwort ist falsch. Prüfe beides und versuch es noch einmal.",
+        "proxyRefused": "Der Anmelde-Proxy des Servers hat dieses Gerät abgewiesen. Prüfe die Proxy-Header für diese Adresse und versuch es noch einmal.",
         "disabled": "Dein Konto auf diesem Server ist ausgeschaltet. Bitte deinen Admin, es wieder einzuschalten.",
         "enterCode": "Gib den Einladungscode von deinem Admin ein.",
         "enterUsername": "Gib deinen Benutzernamen ein.",
@@ -503,7 +518,8 @@
         "needsUpdate": "Dieser Server muss aktualisiert werden, bevor im Kindermodus jemand per Single Sign-on hinzugefügt werden kann. Die Anmeldung wurde daher nicht gespeichert. Aktualisiere den Server oder melde dich auf andere Weise an.",
         "failed": "Die Anmeldung wurde nicht abgeschlossen. Melde dich erneut an.",
         "reachRetry": "Der Server war nicht erreichbar, um die Anmeldung abzuschließen. Prüfe deine Verbindung und versuch es noch einmal.",
-        "failedRetry": "Der Server konnte die Anmeldung nicht abschließen. Versuch es noch einmal."
+        "failedRetry": "Der Server konnte die Anmeldung nicht abschließen. Versuch es noch einmal.",
+        "waitOver": "Zu viele Versuche aus diesem Netzwerk. Du kannst dich jetzt erneut anmelden."
       },
       "tryAgain": "Erneut versuchen"
     },
@@ -526,6 +542,7 @@
       "hint": "Prüfe die Schreibweise und ob der Server läuft. Eine Heimadresse wie 192.168.1.20:8080 funktioniert nur im selben Netzwerk wie der Server.",
       "homeHint": "Das ist eine Adresse im Heimnetz, sie antwortet nur im selben Netzwerk wie der Server. Prüfe, ob dieses Gerät in diesem Netzwerk ist, und die Schreibweise.",
       "selfSignedHint": "Wenn der Server ein eigenes (selbstsigniertes) Zertifikat nutzt, aktualisiere ihn oder gib im Heimnetz seine Adresse ohne https:// ein.",
+      "wrongApi": "Unter der Serveradresse muss die AudioSilo-API unter /api/v1/server erreichbar sein. Prüfe die Adresse und die Proxy-Einstellungen.",
       "errorTitle": "Der Server hat mit einem Fehler geantwortet",
       "errorBody": "Meldung: {{message}}"
     },
@@ -538,7 +555,13 @@
       "openLink": "Link öffnen",
       "appOnly": "Dieser Link ist für einen anderen Server und öffnet sich nur in der AudioSilo-App. Öffne ihn auf deinem Smartphone oder Tablet."
     },
-    "memberNotReady": "Dieses Gerät kann die Person noch nicht anmelden. Versuche es gleich noch einmal."
+    "memberNotReady": "Dieses Gerät kann die Person noch nicht anmelden. Versuche es gleich noch einmal.",
+    "getApp": {
+      "title": "Hol dir die AudioSilo-App",
+      "appStore": "App Store",
+      "googlePlay": "Google Play",
+      "apk": "Android ohne Google Play? Lade die APK herunter"
+    }
   },
   "onboarding": {
     "step": "Schritt {{step}} von {{count}}",
@@ -869,7 +892,8 @@
     },
     "favourite": {
       "remove": "Aus Favoriten entfernen",
-      "add": "Zu Favoriten hinzufügen"
+      "add": "Zu Favoriten hinzufügen",
+      "failed": "Deine Favoriten konnten nicht aktualisiert werden. Versuche es erneut."
     },
     "download": {
       "unavailable": "Downloads nicht verfügbar",
@@ -1016,6 +1040,7 @@
       "markedFinished": "Als abgeschlossen markiert",
       "markedUnfinished": "Als nicht abgeschlossen markiert",
       "markingFinished": "Wird als abgeschlossen markiert...",
+      "markingUnfinished": "Wird als nicht abgeschlossen markiert...",
       "undoUnreachable": "Rückgängig geht nicht, solange der Server nicht erreichbar ist. Versuche es noch einmal, sobald er wieder da ist.",
       "unfinishUnreachable": "Kann nicht als nicht abgeschlossen markiert werden, solange der Server nicht erreichbar ist. Versuche es noch einmal, sobald er wieder da ist.",
       "downloading": "Wird für offline heruntergeladen",
@@ -1067,7 +1092,8 @@
         "title": "{{name}} teilen",
         "hint": "Sie können die Sammlung sehen, aber nicht ändern, und jede Person sieht nur die Bücher, die sie öffnen kann.",
         "none": "Auf diesem Server gibt es noch niemanden zum Teilen.",
-        "error": "Die Personen auf diesem Server konnten nicht geladen werden"
+        "error": "Die Personen auf diesem Server konnten nicht geladen werden",
+        "offline": "Du bist offline. Verbinde dich wieder, um die Freigaben zu speichern."
       },
       "deleteConfirm": {
         "title": "{{name}} löschen?",
@@ -1089,8 +1115,10 @@
       },
       "addTo": {
         "title": "Zu Sammlung hinzufügen",
-        "none": "Du hast noch keine Sammlungen. Lege hier eine an."
-      }
+        "none": "Du hast noch keine Sammlungen. Lege hier eine an.",
+        "readFailed": "„{{name}}“ konnte nicht geladen werden."
+      },
+      "offline": "Du bist offline. Verbinde dich wieder, um Sammlungen zu ändern."
     }
   },
   "downloads": {
@@ -1382,7 +1410,8 @@
         "antagonist": "Antagonist",
         "supporting": "Nebenfigur",
         "minor": "Randfigur"
-      }
+      },
+      "offline": "Du bist offline. Die Community-Infos zu diesem Buch werden geladen, sobald du wieder online bist."
     },
     "page": {
       "crumbs": "Wo dieses Buch liegt",
@@ -1536,7 +1565,8 @@
       "queuedSome_one": "{{count}} von {{total}} Büchern eingereiht. Der Rest ließ sich nicht einreihen.",
       "queuedSome_other": "{{count}} von {{total}} Büchern eingereiht. Der Rest ließ sich nicht einreihen.",
       "queuedRestFailed": "Dieses Buch ist noch nicht eingereiht. Tippe noch einmal auf Erstellen, um den Rest einzureihen.",
-      "queueFailed": "Konnte nicht eingereiht werden. Es wurde nichts gestartet."
+      "queueFailed": "Konnte nicht eingereiht werden. Es wurde nichts gestartet.",
+      "offline": "Du bist offline. Verbinde dich wieder, um diesen Auftrag in die Warteschlange zu stellen."
     },
     "readalong": {
       "make": "Mitlesen erstellen",
@@ -1615,6 +1645,7 @@
       "ebook": "Das E-Book konnte nicht gelesen werden.",
       "core": "Das Buch braucht zuerst einen Eintrag auf AudioSilo Meta.",
       "contrib": "Beitragen ist in der Bridge nicht eingerichtet.",
+      "share": "Wartet auf die Bestätigung, dass dieses Buch noch geteilt werden soll. Bis dahin wird nichts weiter geteilt.",
       "changed": "Die Dateien des Buchs haben sich beim Lesen geändert.",
       "review": "Die Prüfungen konnten die Ergebnisse nicht klären.",
       "other": "Ein Mensch muss es sich ansehen."
@@ -1639,7 +1670,9 @@
       "label": "Lesezeichen",
       "empty": "Noch keine Lesezeichen.",
       "added": "Lesezeichen hinzugefügt",
-      "addFailed": "Lesezeichen konnte nicht hinzugefügt werden"
+      "addFailed": "Lesezeichen konnte nicht hinzugefügt werden",
+      "queued": "Lesezeichen auf diesem Gerät behalten",
+      "queuedHint": "{{time}} · Wird synchronisiert, sobald der Server wieder da ist"
     },
     "history": {
       "empty": "Noch kein Verlauf."
@@ -1822,6 +1855,7 @@
       "history": "Verlauf",
       "attribution": "Community-Notizen von {{credit}}",
       "licence": "Lizenz: {{licence}}",
+      "creditSource": "{{credit}}, öffnet die Quellseite",
       "hideAgain": "Wieder ausblenden",
       "spoilersShown": "Spoiler sichtbar",
       "justMet": "Gerade kennengelernt",
@@ -1888,7 +1922,8 @@
       "stay": "Bleiben"
     },
     "otherTab": {
-      "title": "Wiedergabe in einem anderen Tab"
+      "title": "Die Wiedergabe wurde in einem anderen Tab gestartet",
+      "castPauseFailed": "Das Cast-Gerät ließ sich nicht pausieren. Pausiere die Wiedergabe am Gerät."
     },
     "partialDownload": {
       "title": "Der Rest dieses Buchs ist nicht heruntergeladen"
@@ -1911,7 +1946,8 @@
       "hint": "Deine Anmeldung bei {{name}} ist beendet, darum kann es deine Bücher hier nicht zeigen. Nichts ist verloren.",
       "titleReset": "{{name}} wurde zurückgesetzt",
       "hintReset": "Kopple dieses Gerät erneut mit {{name}}, um deine Bücher hier zu sehen."
-    }
+    },
+    "signInAgainTo": "Wieder anmelden bei {{name}}"
   },
   "nav": {
     "home": "Start",
@@ -1980,7 +2016,6 @@
     },
     "home": "AudioSilo-Startseite",
     "offline": "Offline · Downloads spielen",
-    "offlinePlain": "Offline",
     "notAnswering": "{{name}} antwortet nicht",
     "serverMore_one": "{{name}} + {{count}} weiterer",
     "serverMore_other": "{{name}} + {{count}} weitere",
@@ -2374,11 +2409,14 @@
     "title": "Proxy-Header",
     "body": "Für einen Server hinter einem Anmelde-Proxy (Cloudflare Access, Authentik, Authelia und ähnliche): Header, die dieses Gerät bei Anfragen an eine der HTTPS-Adressen des Servers sendet.",
     "sentTo": "Wird bei Anfragen an {{origin}} gesendet.",
+    "shared": "Alle, die sich auf diesem Gerät über diese Adresse anmelden, nutzen sie. Sie bleiben, bis sie hier geändert oder entfernt werden, auch wenn sich jemand abmeldet.",
     "httpsOnly": "Proxy-Header brauchen eine HTTPS-Adresse, und dieses Gerät erreicht den Server über einfaches HTTP. Verbinde dich über eine HTTPS-Adresse, um sie hinzuzufügen.",
     "toggle": "Proxy-Header",
-    "connectBody": "Für einen Server hinter einem Anmelde-Proxy: die Header, die er verlangt (zum Beispiel ein Cloudflare-Access-Diensttoken). Sie werden bei Anfragen an {{origin}} gesendet und mit deiner Anmeldung auf diesem Gerät gespeichert. Füge sie hinzu, bevor du fortfährst oder den Code scannst.",
+    "connectBody": "Für einen Server hinter einem Anmelde-Proxy: die Header, die er verlangt (zum Beispiel ein Cloudflare-Access-Diensttoken). Sie werden bei Anfragen an {{origin}} gesendet und auf diesem Gerät für diese Adresse gespeichert. Füge sie hinzu, bevor du fortfährst oder den Code scannst.",
     "connectNoAddress": "Gib zuerst die HTTPS-Adresse des Servers ein: Die Header werden bei Anfragen an diese Adresse gesendet.",
     "connectHttp": "Proxy-Header brauchen die https://-Adresse des Servers. Gib sie ein, um sie hinzuzufügen.",
+    "held_one": "{{count}} Proxy-Header wird bei Anfragen an {{origin}} gesendet.",
+    "held_other": "{{count}} Proxy-Header werden bei Anfragen an {{origin}} gesendet.",
     "name": "Header-Name",
     "namePlaceholder": "CF-Access-Client-Id",
     "value": "Wert",
@@ -2403,7 +2441,17 @@
       "reserved": "Die App sendet {{name}} selbst.",
       "duplicate": "{{name}} ist schon in der Liste.",
       "value": "Gib einen Wert in einer Zeile ein."
-    }
+    },
+    "refusedBanner": "Der Anmelde-Proxy für {{name}} hat dieses Gerät abgewiesen: Aktualisiere die Proxy-Header unter Konto",
+    "refusedBannerPair": "Der Anmelde-Proxy für {{name}} hat dieses Gerät abgewiesen: Aktualisiere die Proxy-Header unter Konto oder bitte einen Erwachsenen, dieses Gerät neu zu koppeln",
+    "refusedBannerHint": "Öffnet das Konto für diesen Server",
+    "refusedAskGrownUp": "Der Anmelde-Proxy für {{name}} hat dieses Gerät abgewiesen: Bitte einen Erwachsenen, die Proxy-Header zu aktualisieren",
+    "refusedAskGrownUpPair": "Der Anmelde-Proxy für {{name}} hat dieses Gerät abgewiesen: Bitte einen Erwachsenen, die Proxy-Header zu aktualisieren oder dieses Gerät neu zu koppeln",
+    "refusedPlain": "Der Anmelde-Proxy für {{name}} hat dieses Gerät abgewiesen",
+    "askGrownUp": "Bitte einen Erwachsenen, die Proxy-Header zu aktualisieren.",
+    "askGrownUpPair": "Bitte einen Erwachsenen, die Proxy-Header zu aktualisieren oder dieses Gerät neu zu koppeln.",
+    "signInAgainBody": "Wenn die Proxy-Header stimmen, ist deine Anmeldung bei {{name}} vielleicht abgelaufen: Melde dich wieder an.",
+    "refusedRetry": "Der Anmelde-Proxy für {{name}} hat dieses Gerät abgewiesen. Nichts geht verloren: Versuch es noch einmal, sobald der Proxy es durchlässt."
   },
   "year": {
     "eyebrow": "Dein Hörjahr",
@@ -2613,6 +2661,7 @@
       "switchLabel": "Auf {{server}} mit dem Haus teilen, was ich höre",
       "body": "Dein aktuelles Buch erscheint auf der Startseite der anderen auf {{server}}, die ihres ebenfalls teilen. Standardmäßig aus.",
       "saving": "Wird gespeichert",
+      "waiting": "Wartet auf Synchronisierung",
       "loadFailed": "Diese Einstellung konnte nicht geladen werden.",
       "failed": "Teilen auf {{server}} konnte nicht geändert werden",
       "failedBody": "Nichts wurde geändert. Prüfe die Verbindung und versuche es erneut.",
@@ -3047,7 +3096,9 @@
         "identity_changed": "Diese Episode hat sich in ihrem Feed geändert. Öffne die Sendung, um sie wiederzufinden.",
         "signed_out": "Du bist von diesem Server abgemeldet. Melde dich wieder an und versuche es dann erneut.",
         "no_access": "Dieses Konto hat keinen Zugriff auf diese Folge.",
-        "other": "Beim Holen ist etwas schiefgegangen. Versuch es später noch einmal."
+        "proxy_refused": "Der Anmelde-Proxy des Servers hat dieses Gerät abgewiesen. Aktualisiere die Proxy-Header unter Konto und versuche es dann erneut.",
+        "other": "Beim Holen ist etwas schiefgegangen. Versuch es später noch einmal.",
+        "show_unreadable": "Dein Server kann den Ordner dieser Sendung nicht lesen und deshalb keine Episoden holen. Bitte die Person, die deinen Server betreibt, die Berechtigungen des Ordners zu prüfen."
       }
     },
     "find": {
@@ -3080,7 +3131,8 @@
         "following": "Gefolgt",
         "openShow": "Sendung öffnen",
         "searchAgain": "Erneut suchen",
-        "loading": "Suche läuft..."
+        "loading": "Suche läuft...",
+        "lastResults": "Die letzten Ergebnisse für „{{query}}“ werden angezeigt."
       },
       "provider": {
         "itunes": "Apple Podcasts",
@@ -3129,8 +3181,12 @@
         "tooLong": "Diese Adresse ist zu lang.",
         "following": "Du folgst {{title}}.",
         "adding": "Die Sendung wird hinzugefügt. Sie erscheint unter Sendungen, sobald sie bereit ist.",
-        "followingPublic": "Du folgst {{title}}. Die Sendung war schon als öffentlicher Feed in dieser Bibliothek, darum ist sie nicht privat."
-      }
+        "followingPublic": "Du folgst {{title}}. Die Sendung war schon als öffentlicher Feed in dieser Bibliothek, darum ist sie nicht privat.",
+        "failed": "Die Sendung konnte nicht hinzugefügt werden.",
+        "cancelled": "Das Hinzufügen der Sendung wurde abgebrochen."
+      },
+      "offline": "Du bist offline. Verbinde dich wieder, um Sendungen zu suchen oder hinzuzufügen.",
+      "accessFailed": "Es konnte nicht geprüft werden, ob du Sendungen hinzufügen kannst."
     },
     "requests": {
       "title": "Sendungen, die hinzugefügt werden",
@@ -3154,8 +3210,12 @@
         "denied": "Der Feed hat die Anfrage abgelehnt. Vielleicht braucht er eine Anmeldung.",
         "localAddress": "Diese Adresse liegt in einem lokalen Netzwerk. Die Person, die deinen Server betreibt, kann sie erlauben.",
         "tooLarge": "Dieser Feed ist zu groß.",
-        "feedError": "Der Server des Feeds hat mit einem Fehler geantwortet. Versuch es später noch einmal."
-      }
+        "feedError": "Der Server des Feeds hat mit einem Fehler geantwortet. Versuch es später noch einmal.",
+        "redirectLoop": "Die Adresse des Feeds leitet zu oft weiter.",
+        "interrupted": "Das Hinzufügen wurde unterbrochen. Folge dem Feed noch einmal, um es erneut zu versuchen."
+      },
+      "dismissLabel": "{{title}} ausblenden",
+      "dismissFailed": "Das hat nicht geklappt. Versuch es noch einmal."
     },
     "import": {
       "intro": "Hol dir die Sendungen, denen du in einer anderen Podcast-App folgst. Exportiere dort eine OPML-Datei und wähle sie hier aus. Lange Listen werden in Fünfergruppen hinzugefügt.",
@@ -3188,7 +3248,9 @@
       "fail": {
         "notOpml": "Diese Datei ist keine OPML-Liste.",
         "tooLarge": "Diese Liste ist zu groß zum Importieren.",
-        "other": "Der Import hat nicht geklappt. Versuch es noch einmal."
+        "other": "Der Import hat nicht geklappt. Versuch es noch einmal.",
+        "noAnswer": "Dein Server hat nicht rechtzeitig geantwortet, fügt die Sendungen der Liste aber vielleicht noch hinzu. Sieh in ein paar Minuten unter Sendungen nach oder versuch es noch einmal: Bereits hinzugefügte Sendungen werden übersprungen.",
+        "serverTimeout": "Dein Server hat vor dem Ende der Liste aufgehört. Bereits hinzugefügte Sendungen bleiben. Versuch es noch einmal, um den Rest hinzuzufügen."
       },
       "row": {
         "followed": "Gefolgt",
@@ -3228,7 +3290,11 @@
       "asked": "Server um Prüfung gebeten",
       "recently": "Vor weniger als einer Minute geprüft. Versuch es gleich noch einmal.",
       "cantNow": "Dein Server kann Feeds gerade nicht prüfen. Versuch es später noch einmal.",
-      "failed": "Diese Sendung konnte nicht geprüft werden. Versuch es noch einmal."
+      "failed": "Diese Sendung konnte nicht geprüft werden. Versuch es noch einmal.",
+      "noNew": "Keine neuen Episoden",
+      "found_one": "{{count}} neue Episode",
+      "found_other": "{{count}} neue Episoden",
+      "lastChecked": "Geprüft {{when}}"
     }
   },
   "reader": {
@@ -3237,13 +3303,17 @@
     "contents": "Inhalt",
     "smaller": "Kleinere Schrift",
     "larger": "Größere Schrift",
+    "settings": "Leseeinstellungen",
     "theme": {
-      "label": "Seitenfarben: {{theme}}",
       "heading": "Seitenfarben",
       "follow": "Wie die App",
       "light": "Hell",
       "dark": "Dunkel",
       "black": "Schwarz"
+    },
+    "topBar": {
+      "heading": "Obere Leiste",
+      "autoHide": "Beim Lesen ausblenden"
     },
     "previous": "Vorherige Seite",
     "next": "Nächste Seite",

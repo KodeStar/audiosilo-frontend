@@ -33,6 +33,9 @@ export const LISTENING_OPEN_SPAN_KEY = 'audiosilo.listeningOpenSpan';
 /** Per connection id: when its outbox last synced, the events it couldn't sync and its
  * server's clock skew (`clockSkewMs`). */
 export const LISTENING_SYNC_KEY = 'audiosilo.listeningSync';
+/** The bookmarks made while their server couldn't take them (`src/playback/annotation-outbox.ts`):
+ * an array, oldest first, each with a `connectionId`. */
+export const ANNOTATION_OUTBOX_KEY = 'audiosilo.annotationOutbox';
 /** Each connection's last `/server` answer, keyed by connection id: kept on every answer
  * and seeded at launch (`src/api/server-snapshots.ts`), so a launch that can't reach a
  * server still knows what it serves. */
@@ -55,6 +58,10 @@ export const TIME_SAVED_KEY = 'audiosilo.timeSaved';
 export const DRIFT_STORAGE_KEY = 'audiosilo.driftOffs';
 /** What the phone sent its watch (`src/watch/watch-ledger.ts`): by watch, then by account. */
 export const WATCH_LEDGER_KEY = 'audiosilo.watchLedger';
+/** The `librivox.fetch` jobs the root's watcher follows
+ * (`src/components/librivox/fetch-watcher.tsx`): an array, each with its connection id
+ * (`cid`), job id, when it was first watched and, while its Bridge is away, since when. */
+export const LIBRIVOX_WATCHES_KEY = 'audiosilo.librivoxWatches';
 /** `{ [legacyId]: newId }`, recorded by the identity migration (never wiped by a reset). */
 export const CONNECTION_ALIASES_KEY = 'audiosilo.connectionAliases';
 /** The profiles document (`src/stores/profiles.ts`; the identity migration writes the first). */

@@ -1,9 +1,14 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Platform } from 'react-native';
 
 import { ApiClient, ApiError, TimeoutError } from '@/api/client';
 import { resolveClient, sessionReady } from '@/api/connection-clients';
+import { onProxyRefusalsOver } from '@/api/proxy-refusal';
+import { forgetRateLimit, RATE_LIMIT_HOLD_S } from '@/api/rate-limit';
 import * as reachability from '@/api/reachability';
 import type { Progress } from '@/api/types';
+import { setConnectionAliases } from '@/lib/connection-id';
+import { CONNECTIONS_KEY } from '@/lib/storage-keys';
 import { onConnectionRemoved } from '@/stores/session';
 
 import {
@@ -22,9 +27,11 @@ import {
   positionOn,
   withLocalPlaces,
   noteClockSkew,
+  knownSkew,
   noteUndoneFinish,
-  onFinishUndoneElsewhere,
   pendingSaveCount,
+  pendingSaves,
+  routeOnly,
   type LocalPlaces,
   type PlacedProgress,
   progressToSave,
@@ -35,12 +42,13 @@ import {
   resumeLookupOf,
   saveProgress,
   serverRowOf,
-  setUndoneChannelForTests,
-  tellUndoneElsewhere,
   updateMirror,
   writeFinishedMirror,
   writeMirror,
+  readPlaceEarly,
+  EARLY_READ_MS,
 } from '@/playback/progress-sync';
+import { onFinishDelivered } from './finish-delivery';
 import { provideStoredSkews } from '@/playback/stored-skews';
 
 // babel-jest hoists jest.mock above the imports, so the module under test sees the
@@ -61,6 +69,9 @@ jest.mock('@/api/connection-clients', () => ({
   sessionReady: jest.fn(() => true),
 }));
 
+// The queues each register a replay for a proxy's refusals ending (captured below).
+jest.mock('@/api/proxy-refusal', () => ({ onProxyRefusalsOver: jest.fn(() => () => {}) }));
+
 // progress-sync registers an onConnectionRemoved purge at import time.
 jest.mock('@/stores/session', () => ({
   onConnectionRemoved: jest.fn(() => () => {}),
@@ -69,11 +80,18 @@ jest.mock('@/stores/session', () => ({
 const QUEUE_KEY = 'audiosilo.progressQueue';
 const MIRROR_KEY = 'audiosilo.progressMirror';
 
-// The purge callback progress-sync registered at import (captured before any
-// clearAllMocks wipes the mock's call log).
-const removalCleanup = (onConnectionRemoved as jest.Mock).mock.calls[0]?.[0] as (
-  id: string,
-) => Promise<void>;
+// A proxy's refusals of a connection ended: the listeners registered at import (captured
+// before any clearAllMocks wipes the mock's call log).
+const proxyOverListeners = (onProxyRefusalsOver as jest.Mock).mock.calls.map(
+  ([fn]) => fn as (cid: string) => void,
+);
+const proxyRefusalsOver = (cid: string) => proxyOverListeners.forEach((fn) => fn(cid));
+
+// Run the removal callbacks registered at import as the session does, before a new sign-in.
+const purges = (onConnectionRemoved as jest.Mock).mock.calls.map(
+  ([fn]) => fn as (id: string) => void | Promise<void>,
+);
+const removalCleanup = (id: string) => Promise.all(purges.map((fn) => fn(id)));
 
 const save: ProgressSave = {
   connectionId: 'c1',
@@ -92,8 +110,12 @@ function fakeApi(saveImpl: () => Promise<void>): ApiClient {
 }
 
 /** An api whose getProgress resolves to the given value (null = no record) or rejects. */
-function fakeGetApi(getImpl: () => Promise<Progress | null>): ApiClient {
+function fakeGetApi(
+  getImpl: () => Promise<Progress | null>,
+  baseUrl = 'http://home.lan:8080',
+): ApiClient {
   return {
+    baseUrl,
     getProgress: jest.fn(getImpl),
     saveProgress: jest.fn(async () => {}),
   } as unknown as ApiClient;
@@ -136,6 +158,8 @@ function routeClients(map: Record<string, ApiClient | null>) {
 describe('progress-sync', () => {
   beforeEach(async () => {
     await AsyncStorage.clear();
+    // A 429's wait is the connection's, held in memory: none carried from another test.
+    forgetRateLimit('c1');
     jest.clearAllMocks();
     reachable.mockReset().mockReturnValue(true);
     // clearAllMocks wipes call logs but keeps implementations; reset the seam mocks
@@ -153,6 +177,24 @@ describe('progress-sync', () => {
       expect.objectContaining({ position: 10 }),
     );
     expect(reachability.noteSuccess).toHaveBeenCalled();
+  });
+
+  // An older server's decodeJSON refuses unknown fields (a 400), so a save built from a
+  // /me/progress row (which now carries `cover_version`) must PUT only the input's fields.
+  it('PUTs only the progress input fields, whatever the save was built from', async () => {
+    const api = fakeApi(() => Promise.resolve());
+    const fromRow = { ...save, cover_version: 'v7', file: 'A/Book/01.mp3', file_pos: 3 };
+    await saveProgress(api, fromRow as typeof save);
+    const body = (api.saveProgress as jest.Mock).mock.calls[0][2];
+    expect(Object.keys(body).sort()).toEqual([
+      'device_id',
+      'duration',
+      'finished',
+      'playback_speed',
+      'position',
+      'updated_at',
+      'version',
+    ]);
   });
 
   it('queues offline without hitting the network', async () => {
@@ -203,13 +245,163 @@ describe('progress-sync', () => {
       await flushQueue();
       expect(await readQueue()).toHaveLength(1);
 
+      // A 429's wait is the connection's, whatever client the next replay is built
+      // (`resolveClient` builds one per call): it goes once the wait is over.
       const ok = fakeApi(() => Promise.resolve());
       routeClients({ c1: ok });
-      await flushQueue();
+      const now = jest.spyOn(Date, 'now');
+      try {
+        if (status === 429) {
+          await flushQueue();
+          expect(ok.saveProgress).not.toHaveBeenCalled();
+          now.mockReturnValue(Date.now() + RATE_LIMIT_HOLD_S * 1000);
+        }
+        await flushQueue();
+      } finally {
+        now.mockRestore();
+      }
       expect(ok.saveProgress).toHaveBeenCalledTimes(1);
       expect(await readQueue()).toHaveLength(0);
     },
   );
+
+  it('holds the connection from a live save answered 429: its replay waits too', async () => {
+    const limited = fakeApi(() => Promise.reject(new ApiError(429, 'slow down', undefined, 60)));
+    await expect(saveProgress(limited, save)).resolves.toBe('queued');
+    const ok = fakeApi(() => Promise.resolve());
+    routeClients({ c1: ok });
+    const now = jest.spyOn(Date, 'now');
+    try {
+      await flushQueue();
+      expect(ok.saveProgress).not.toHaveBeenCalled();
+      expect(await readQueue()).toHaveLength(1);
+      now.mockReturnValue(Date.now() + 61_000);
+      await flushQueue();
+    } finally {
+      now.mockRestore();
+    }
+    expect(ok.saveProgress).toHaveBeenCalledTimes(1);
+    expect(await readQueue()).toHaveLength(0);
+  });
+
+  // A 429 is the connection's, not one save's: the replay stops there and waits out the
+  // Retry-After, instead of sending every other queued book into the same limit (fe#173).
+  it('stops a replay at a 429 and sends nothing more until its Retry-After is over', async () => {
+    reachable.mockReturnValue(false);
+    const offline = fakeApi(() => Promise.resolve());
+    await saveProgress(offline, { ...save, path: 'A/one' });
+    await saveProgress(offline, { ...save, path: 'A/two' });
+    reachable.mockReturnValue(true);
+    let answer: () => Promise<void> = () =>
+      Promise.reject(new ApiError(429, 'slow down', undefined, 60));
+    const api = fakeApi(() => answer());
+    routeClients({ c1: api });
+    const now = jest.spyOn(Date, 'now');
+    try {
+      await flushQueue();
+      expect(api.saveProgress).toHaveBeenCalledTimes(1);
+      expect(await readQueue()).toHaveLength(2);
+      // Within the wait: nothing is sent.
+      answer = () => Promise.resolve();
+      await flushQueue();
+      expect(api.saveProgress).toHaveBeenCalledTimes(1);
+      // The wait is over: both go.
+      const later = Date.now() + 61_000;
+      now.mockReturnValue(later);
+      await flushQueue();
+      expect(api.saveProgress).toHaveBeenCalledTimes(3);
+      expect(await readQueue()).toHaveLength(0);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('holds a 429 for the connection whatever client a replay is built, but a sign-out tries', async () => {
+    reachable.mockReturnValue(false);
+    await saveProgress(
+      fakeApi(() => Promise.resolve()),
+      save,
+    );
+    reachable.mockReturnValue(true);
+    routeClients({
+      c1: fakeApi(() => Promise.reject(new ApiError(429, 'slow down', undefined, 60))),
+    });
+    await flushQueue();
+    // `resolveClient` builds a client per call: the next replay's is another one.
+    const next = fakeApi(() => Promise.resolve());
+    routeClients({ c1: next });
+    await flushQueue();
+    expect(next.saveProgress).not.toHaveBeenCalled();
+    expect(await readQueue()).toHaveLength(1);
+    // Signing out (`teardownBeforeTokenRevoke`): the queued saves' last chance.
+    await flushConnection('c1');
+    expect(next.saveProgress).toHaveBeenCalledTimes(1);
+    expect(await readQueue()).toHaveLength(0);
+  });
+
+  // A live save sent into a wait the server asked for would only be refused again: it is
+  // queued, and the replay at the wait's end sends it.
+  it('queues a live save while its connection waits out a 429, and sends it once the wait is over', async () => {
+    const limited = fakeApi(() => Promise.reject(new ApiError(429, 'slow down', undefined, 60)));
+    await expect(saveProgress(limited, save)).resolves.toBe('queued');
+    const ok = fakeApi(() => Promise.resolve());
+    routeClients({ c1: ok });
+    const now = jest.spyOn(Date, 'now');
+    try {
+      await expect(saveProgress(ok, { ...save, position: 20 })).resolves.toBe('queued');
+      expect(ok.saveProgress).not.toHaveBeenCalled();
+      expect(await readQueue()).toEqual([expect.objectContaining({ position: 20 })]);
+      now.mockReturnValue(Date.now() + 61_000);
+      await expect(saveProgress(ok, { ...save, position: 30 })).resolves.toBe('saved');
+    } finally {
+      now.mockRestore();
+    }
+    expect(ok.saveProgress).toHaveBeenCalledWith(
+      1,
+      'A/Book',
+      expect.objectContaining({ position: 30 }),
+    );
+  });
+
+  // A re-pair while the save waited (the mirror's write, the guard's read): the PUT goes
+  // with the token the connection holds then, never the one it held when the save began.
+  it("sends a live save through the connection's client at the PUT, not the one it was given", async () => {
+    const old = fakeGetApi(async () => {
+      routeClients({ c1: fresh });
+      return null;
+    });
+    const fresh = fakeApi(() => Promise.resolve());
+    routeClients({ c1: old });
+    await expect(saveProgress(old, { ...save, guard: true })).resolves.toBe('saved');
+    expect(old.getProgress).toHaveBeenCalledTimes(1);
+    expect(old.saveProgress).not.toHaveBeenCalled();
+    expect(fresh.saveProgress).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends a live save through the client it was given when the connection is not signed in', async () => {
+    const api = fakeApi(() => Promise.resolve());
+    await expect(saveProgress(api, save)).resolves.toBe('saved');
+    expect(api.saveProgress).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends each replayed save through the connection as it is then (a re-pair mid-replay)', async () => {
+    reachable.mockReturnValue(false);
+    const offline = fakeApi(() => Promise.resolve());
+    await saveProgress(offline, { ...save, path: 'A/one' });
+    await saveProgress(offline, { ...save, path: 'A/two' });
+    reachable.mockReturnValue(true);
+    const fresh = fakeApi(() => Promise.resolve());
+    const old = fakeApi(async () => {
+      routeClients({ c1: fresh });
+    });
+    routeClients({ c1: old });
+    await flushQueue();
+    expect(old.saveProgress).toHaveBeenCalledTimes(1);
+    expect(old.saveProgress).toHaveBeenCalledWith(1, 'A/one', expect.anything());
+    expect(fresh.saveProgress).toHaveBeenCalledTimes(1);
+    expect(fresh.saveProgress).toHaveBeenCalledWith(1, 'A/two', expect.anything());
+    expect(await readQueue()).toHaveLength(0);
+  });
 
   it('enqueues on a connection error, then replays it on the next flush', async () => {
     const failing = fakeApi(() => Promise.reject(new Error('network down')));
@@ -420,6 +612,64 @@ describe('progress-sync', () => {
     expect(await readQueue()).toEqual([expect.objectContaining({ connectionId: 'c1' })]);
   });
 
+  it('announces a queued finish only when its legacy PUT lands', async () => {
+    const delivered = jest.fn();
+    const stop = onFinishDelivered(delivered);
+    const api = fakeApi(() => Promise.resolve());
+    const finish = { ...save, finished: true, position: save.duration };
+    routeClients({ c1: api });
+    try {
+      reachable.mockReturnValue(false);
+      await expect(saveProgress(api, finish)).resolves.toBe('queued');
+      expect(delivered).not.toHaveBeenCalled();
+      reachable.mockReturnValue(true);
+      await flushQueue('c1');
+      await flushQueue('c1');
+      expect(delivered).toHaveBeenCalledTimes(1);
+      expect(delivered).toHaveBeenCalledWith('c1', [expect.objectContaining({ path: save.path })]);
+    } finally {
+      stop();
+    }
+  });
+
+  it('announces the finishes one replay lands together, once', async () => {
+    const delivered = jest.fn();
+    const stop = onFinishDelivered(delivered);
+    const api = fakeApi(() => Promise.resolve());
+    const finish = { ...save, finished: true, position: save.duration };
+    const other = { ...finish, path: 'Other/Book' };
+    routeClients({ c1: api });
+    try {
+      reachable.mockReturnValue(false);
+      await saveProgress(api, finish);
+      await saveProgress(api, other);
+      reachable.mockReturnValue(true);
+      await flushQueue('c1');
+      expect(delivered).toHaveBeenCalledTimes(1);
+      expect(delivered).toHaveBeenCalledWith('c1', [
+        expect.objectContaining({ path: save.path }),
+        expect.objectContaining({ path: 'Other/Book' }),
+      ]);
+    } finally {
+      stop();
+    }
+  });
+
+  it('a capture after a no-edit Undo only advances the restored place', async () => {
+    const prior = { ...save, position: 40 };
+    await writeMirror(prior);
+    const heard = { ...save, position: 50, updated_at: '2999-04-02T00:00:00Z' };
+    await writeMirror(heard, { advanceOnly: true });
+    await writeMirror({ ...heard, position: 12 }, { advanceOnly: true });
+    expect((await readMirrorOf(save.connectionId, save.libraryId, save.path))?.position).toBe(50);
+    await writeMirror({ ...heard, finished: true });
+    await writeMirror({ ...heard, position: 60 }, { advanceOnly: true });
+    expect(await readMirrorOf(save.connectionId, save.libraryId, save.path)).toMatchObject({
+      position: 50,
+      finished: true,
+    });
+  });
+
   // fe#197: the sync pills read the queue again as it is written, so a drain takes them down.
   it('tells onQueueChange when a save is queued and when a replay drains it', async () => {
     const changes = jest.fn();
@@ -565,6 +815,62 @@ describe('progress-sync', () => {
       expect(reachability.noteFailure).toHaveBeenCalledWith('c1', expect.any(TimeoutError));
       await jest.advanceTimersByTimeAsync(12_000);
       await expect(r.late).resolves.toBeNull();
+      // The review: and its late failure asked for a second check of the same server.
+      expect(reachability.noteFailure).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  // The review: a server answering after the wait stayed marked as checked (the wait's
+  // `noteFailure`), and its row never reached the mirror a later offline start reads.
+  it('loadInitialProgress: a late answer says the server is up and writes its row to the mirror', async () => {
+    let answer: (p: Progress | null) => void = () => {};
+    const slow = {
+      getProgress: jest.fn(() => new Promise<Progress | null>((resolve) => (answer = resolve))),
+    } as unknown as ApiClient;
+    jest.useFakeTimers();
+    try {
+      const lookup = loadInitialProgress(slow, 'c1', 1, 'A/Book', 3_000);
+      await jest.advanceTimersByTimeAsync(3_000);
+      const r = await lookup;
+      expect(reachability.noteSuccess).not.toHaveBeenCalled();
+      answer(
+        makeProgress({ position: 400, device_id: 'other', updated_at: '2026-01-02T00:00:00Z' }),
+      );
+      await expect(r.late).resolves.toMatchObject({ server: { position: 400 } });
+      expect(reachability.noteSuccess).toHaveBeenCalledWith('c1');
+      expect(await readMirrorOf('c1', 1, 'A/Book')).toMatchObject({
+        position: 400,
+        device_id: 'other',
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  // The review: the late answer said the server was up whatever address had answered, up to
+  // the request's timeout after it was sent. One on an address the connection has left since
+  // (a home / away switch) says nothing of the address it uses now (fe#147).
+  it('loadInitialProgress: a late answer on an address the connection has left says nothing of the server', async () => {
+    let answer: (p: Progress | null) => void = () => {};
+    const slow = {
+      baseUrl: 'http://home.lan:8080',
+      getProgress: jest.fn(() => new Promise<Progress | null>((resolve) => (answer = resolve))),
+    } as unknown as ApiClient;
+    mockResolveClient.mockImplementation(() => ({ baseUrl: 'https://away.example' }));
+    jest.useFakeTimers();
+    try {
+      const lookup = loadInitialProgress(slow, 'c1', 1, 'A/Book', 3_000);
+      await jest.advanceTimersByTimeAsync(3_000);
+      const r = await lookup;
+      answer(
+        makeProgress({ position: 400, device_id: 'other', updated_at: '2026-01-02T00:00:00Z' }),
+      );
+      // Its row is the server's all the same: told, and kept.
+      await expect(r.late).resolves.toMatchObject({ server: { position: 400 } });
+      expect(reachability.noteSuccess).not.toHaveBeenCalled();
+      expect(await readMirrorOf('c1', 1, 'A/Book')).toMatchObject({ position: 400 });
     } finally {
       jest.useRealTimers();
     }
@@ -600,6 +906,102 @@ describe('progress-sync', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  // FE-ANDROID-3: a downloaded book's car start waited 3 s for its item and chapters, then
+  // 3 s more for its place, on a frozen server: one wait, not two.
+  it('loadInitialProgress: takes the early read, its wait counted from when that read began', async () => {
+    await saveProgress(
+      fakeApi(() => Promise.resolve()),
+      { ...save, position: 75 },
+    );
+    const frozen = fakeGetApi(() => new Promise<Progress | null>(() => {}));
+    jest.useFakeTimers();
+    try {
+      readPlaceEarly(frozen, 'c1', 1, 'A/Book');
+      // The start's item and chapters held it 2.5 s: half a second of the wait is left.
+      await jest.advanceTimersByTimeAsync(2_500);
+      let done = false;
+      const lookup = loadInitialProgress(frozen, 'c1', 1, 'A/Book', 3_000).then((r) => {
+        done = true;
+        return r;
+      });
+      await jest.advanceTimersByTimeAsync(499);
+      expect(done).toBe(false);
+      await jest.advanceTimersByTimeAsync(1);
+      await expect(lookup).resolves.toMatchObject({ kind: 'progress', unchecked: true });
+      // One read in all: the early one, going on as the late place.
+      expect(frozen.getProgress).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('loadInitialProgress: an early read that answered is the place, with no wait at all', async () => {
+    const api = fakeGetApi(async () => makeProgress({ position: 60 }));
+    jest.useFakeTimers();
+    try {
+      readPlaceEarly(api, 'c1', 1, 'A/Book');
+      await jest.advanceTimersByTimeAsync(5_000);
+      const r = await loadInitialProgress(api, 'c1', 1, 'A/Book', 3_000);
+      expect(r).toEqual({ kind: 'progress', progress: expect.objectContaining({ position: 60 }) });
+      expect(api.getProgress).toHaveBeenCalledTimes(1);
+      // Taken once: the next lookup reads afresh.
+      await loadInitialProgress(api, 'c1', 1, 'A/Book', 3_000);
+      expect(api.getProgress).toHaveBeenCalledTimes(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('loadInitialProgress: never takes an early read of another address, or one gone stale', async () => {
+    const home = fakeGetApi(async () => makeProgress({ position: 10 }));
+    const away = fakeGetApi(async () => makeProgress({ position: 20 }), 'https://away.example');
+    readPlaceEarly(home, 'c1', 1, 'A/Book');
+    const r = await loadInitialProgress(away, 'c1', 1, 'A/Book', 3_000);
+    expect(r).toMatchObject({ progress: { position: 20 } });
+    jest.useFakeTimers();
+    try {
+      readPlaceEarly(home, 'c1', 1, 'A/Book');
+      await jest.advanceTimersByTimeAsync(EARLY_READ_MS + 1);
+      await loadInitialProgress(home, 'c1', 1, 'A/Book', 3_000);
+      expect(home.getProgress).toHaveBeenCalledTimes(3);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('loadInitialProgress: a lookup with no wait leaves the early read to its start; a clock set back drops it', async () => {
+    const api = fakeGetApi(async () => makeProgress({ position: 10 }));
+    readPlaceEarly(api, 'c1', 1, 'A/Book');
+    // Previously on's lookup (no wait) reads afresh, the early read left for the start.
+    await loadInitialProgress(api, 'c1', 1, 'A/Book');
+    expect(api.getProgress).toHaveBeenCalledTimes(2);
+    await loadInitialProgress(api, 'c1', 1, 'A/Book', 3_000);
+    expect(api.getProgress).toHaveBeenCalledTimes(2);
+    jest.useFakeTimers();
+    try {
+      readPlaceEarly(api, 'c1', 1, 'A/Book');
+      // The device's clock set back a minute: the read reads as begun in the future.
+      jest.setSystemTime(Date.now() - 60_000);
+      await loadInitialProgress(api, 'c1', 1, 'A/Book', 3_000);
+      expect(api.getProgress).toHaveBeenCalledTimes(4);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  // A connection signed out before the start took its read: whoever signs in to it next (one
+  // with no user id keeps its id) never starts from the read made for the one before.
+  it('loadInitialProgress: an early read is dropped with its connection, another one’s kept', async () => {
+    const api = fakeGetApi(async () => makeProgress({ position: 10 }));
+    readPlaceEarly(api, 'c1', 1, 'A/Book');
+    readPlaceEarly(api, 'c2', 1, 'A/Book');
+    await removalCleanup('c1');
+    await loadInitialProgress(api, 'c1', 1, 'A/Book', 3_000);
+    expect(api.getProgress).toHaveBeenCalledTimes(3);
+    await loadInitialProgress(api, 'c2', 1, 'A/Book', 3_000);
+    expect(api.getProgress).toHaveBeenCalledTimes(3);
   });
 
   it("loadInitialProgress: a server answering inside the wait is the server's place", async () => {
@@ -852,6 +1254,54 @@ describe('readLocalPlaces / resumeLookupOf', () => {
   });
 
   const at = (updated_at: string, position: number) => ({ ...save, updated_at, position });
+
+  it('chooses live and mirrored server rows against captures on the device clock, including ties', () => {
+    const local = at('2026-01-02T00:00:10Z', 75);
+    const row = makeProgress({ position: 150, updated_at: '2026-01-02T00:00:20Z' });
+    const places: LocalPlaces = {
+      mirror: { 'c1:1:A/Book': local },
+      queue: [],
+      pending: new Set(),
+      skews: { c1: 20_000 },
+    };
+    const lookup = () => resumeLookupOf(row, places, 'c1', 1, 'A/Book');
+    expect(lookup()).toMatchObject({ progress: { position: 75 }, unchecked: true });
+    places.skews = { c1: 10_000 };
+    expect(lookup()).toMatchObject({ progress: row });
+    places.skews = { c1: -20_000 };
+    places.mirror['c1:1:A/Book'] = at('2026-01-02T00:00:30Z', 75);
+    expect(lookup()).toMatchObject({ progress: row });
+
+    // The mirror holds the server's row. A queued capture with the same raw timestamp
+    // still took place later here, and the car gets that capture's device time.
+    places.mirror['c1:1:A/Book'] = progressToSave('c1', 1, 'A/Book', row);
+    places.queue = [at(row.updated_at, 90)];
+    places.skews = { c1: 20_000 };
+    const queued = resumeLookupOf(undefined, places, 'c1', 1, 'A/Book');
+    expect(queued).toMatchObject({ progress: { position: 90 } });
+    expect(placeSavedAt(queued, undefined, places, 'c1', 1, 'A/Book')).toBe(
+      Date.parse(row.updated_at),
+    );
+  });
+
+  it('compares a previously acknowledged finish with the local restart on the same clock', () => {
+    const row = makeProgress({
+      finished: true,
+      version: 5,
+      updated_at: '2026-01-02T00:00:20Z',
+      finished_at: '2026-01-02T00:00:19Z',
+    });
+    const mine = { ...at('2026-01-02T00:00:05Z', 20), ack_version: 5 };
+    const places = {
+      mirror: { 'c1:1:A/Book': mine },
+      queue: [],
+      pending: new Set<string>(),
+      skews: { c1: 20_000 },
+    };
+    expect(resumeLookupOf(row, places, 'c1', 1, 'A/Book')).toMatchObject({
+      progress: { finished: false, position: 20 },
+    });
+  });
 
   it('resolves each book from the mirror and the queue read once', async () => {
     await AsyncStorage.setItem(
@@ -1202,7 +1652,7 @@ describe('the file place (fe#188) and the Sync v2 mirror fields', () => {
       expect(resumeLookupOf(echo, await readLocalPlaces(), 'c1', 1, 'A/Book')).toMatchObject({
         file: { path: 'A/Book/02.mp3', pos: 600 },
       });
-      await writeMirror({ ...save, position: 4100, updated_at: '2026-01-02T00:00:22Z' });
+      await writeMirror(progressToSave('c1', 1, 'A/Book', echo));
       expect(await readMirrorOf('c1', 1, 'A/Book')).toMatchObject({ file: 'A/Book/02.mp3' });
     });
 
@@ -1214,6 +1664,21 @@ describe('the file place (fe#188) and the Sync v2 mirror fields', () => {
       expect(resumeLookupOf(echo, await readLocalPlaces(), 'c1', 1, 'A/Book')).not.toHaveProperty(
         'file',
       );
+    });
+
+    it('drops a stale file place when a slow server stamps its newer row before the capture', async () => {
+      await AsyncStorage.setItem(MIRROR_KEY, JSON.stringify({ 'c1:1:A/Book': filed }));
+      noteClockSkew('c1', -20_000);
+      const row = { ...echo, updated_at: '2026-01-01T23:59:55Z' }; // 00:00:15 here
+      const lookup = await loadInitialProgress(
+        fakeGetApi(async () => row),
+        'c1',
+        1,
+        'A/Book',
+      );
+      expect(lookup).toMatchObject({ progress: row });
+      expect(lookup).not.toHaveProperty('file');
+      expect(await readMirrorOf('c1', 1, 'A/Book')).not.toHaveProperty('file');
     });
 
     it('a cold launch merges with the stored skew before any sync answer', async () => {
@@ -1229,6 +1694,24 @@ describe('the file place (fe#188) and the Sync v2 mirror fields', () => {
       );
       expect(r).toMatchObject({ file: { path: 'A/Book/02.mp3', pos: 600 } });
       expect(await readMirrorOf(cid, 1, 'A/Book')).toMatchObject({ file: 'A/Book/02.mp3' });
+    });
+
+    it('concurrent cold checks both await the same stored skew', async () => {
+      const cid = 'c-concurrent-skew';
+      let release!: (values: Record<string, number>) => void;
+      const read = jest.fn(
+        () => new Promise<Record<string, number>>((resolve) => (release = resolve)),
+      );
+      provideStoredSkews(read);
+      try {
+        const first = knownSkew(cid);
+        const second = knownSkew(cid);
+        release({ [cid]: 20_000 });
+        expect(await Promise.all([first, second])).toEqual([20_000, 20_000]);
+        expect(read).toHaveBeenCalledTimes(1);
+      } finally {
+        provideStoredSkews(async () => stored);
+      }
     });
 
     // fe#259: keep-newest compared the server's stamp with this device's, so with the
@@ -1319,8 +1802,12 @@ describe('the file place (fe#188) and the Sync v2 mirror fields', () => {
     await ignoreOffer('c1', 1, 'A/Book', row, 'watch|a');
     expect(await readMirrorOf('c1', 1, 'A/Book')).toMatchObject({
       ack_version: 3,
-      answered: ['watch|a'],
+      ignored: ['watch|a'],
     });
+    await writeMirror({ ...save, updated_at: '2026-02-01T00:00:00Z' });
+    const mirror = await readMirrorOf('c1', 1, 'A/Book');
+    expect(mirror?.ignored).toEqual(['watch|a']);
+    expect(mirror?.answered).toBeUndefined();
   });
 
   it('ackVersion never lowers; it creates the record from the row when none exists', async () => {
@@ -1510,20 +1997,20 @@ describe('the replay guard on the legacy PUT path (fe#198)', () => {
     await expect(saveProgress(api, guarded)).resolves.toBe('held');
     expect(api.saveProgress).not.toHaveBeenCalled();
     expect(held).toEqual([[guarded, ahead]]);
-    expect(await readQueue()).toEqual([]);
+    expect(await readQueue()).toEqual([guarded]);
     const mirrored = await readMirrorOf('c1', 1, 'A/Book');
     expect(mirrored).toMatchObject({ position: 4.78 });
     expect(mirrored).not.toHaveProperty('guard'); // never kept in the mirror
   });
 
-  it('a listener that throws leaves the save held, not queued as a failure', async () => {
+  it('a listener that throws leaves the save held for a later choice', async () => {
     const stop = onHeldSave(() => {
       throw new Error('listener broke');
     });
     try {
       const api = serverWith(ahead);
       await expect(saveProgress(api, guarded)).resolves.toBe('held');
-      expect(await readQueue()).toEqual([]);
+      expect(await readQueue()).toEqual([guarded]);
     } finally {
       stop();
     }
@@ -1545,6 +2032,148 @@ describe('the replay guard on the legacy PUT path (fe#198)', () => {
     const api = serverWith(ahead);
     await expect(saveProgress(api, guarded)).resolves.toBe('saved');
     expect(api.saveProgress).toHaveBeenCalled();
+  });
+
+  it('reuses a hold across foreground and background saves, then checks again after two minutes', async () => {
+    const session = { ...guarded, guard_session: 'still-playing' };
+    const api = serverWith(ahead);
+    const now = jest.spyOn(Date, 'now');
+    const start = Date.now();
+    try {
+      now.mockReturnValue(start);
+      await expect(saveProgress(api, session)).resolves.toBe('held');
+      now.mockReturnValue(start + 15_000);
+      const later = { ...session, position: 18 };
+      await expect(saveProgress(api, later)).resolves.toBe('held');
+      expect(api.getProgress).toHaveBeenCalledTimes(1);
+      expect(held).toEqual([
+        [session, ahead],
+        [later, ahead],
+      ]);
+      now.mockReturnValue(start + 60_000);
+      await expect(saveProgress(api, later)).resolves.toBe('held');
+      expect(api.getProgress).toHaveBeenCalledTimes(1);
+      // The other device has since restarted.
+      api.getProgress.mockResolvedValue(null);
+      now.mockReturnValue(start + 120_000);
+      await expect(saveProgress(api, later)).resolves.toBe('saved');
+      expect(api.getProgress).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('checks again when catching up or answering: the other device may have moved on', async () => {
+    const session = { ...guarded, guard_session: 'catching-up' };
+    const api = serverWith(ahead);
+    await expect(saveProgress(api, session)).resolves.toBe('held');
+    const further = {
+      ...ahead,
+      position: ahead.position + 100,
+      updated_at: '2026-01-01T02:00:00Z',
+    };
+    api.getProgress.mockResolvedValue(further);
+    await expect(saveProgress(api, { ...session, position: ahead.position })).resolves.toBe('held');
+    expect(api.saveProgress).not.toHaveBeenCalled();
+    await answerOffer('c1', 1, 'A/Book', further, `${further.device_id}|${further.updated_at}`);
+    await expect(saveProgress(api, session)).resolves.toBe('saved');
+    expect(api.getProgress).toHaveBeenCalledTimes(3);
+  });
+
+  it('a fresh session looks up the book even while the previous session is held', async () => {
+    const api = serverWith(ahead);
+    await saveProgress(api, { ...guarded, guard_session: 'first-play' });
+    api.getProgress.mockResolvedValue(null);
+    await expect(saveProgress(api, { ...guarded, guard_session: 'next-play' })).resolves.toBe(
+      'saved',
+    );
+    expect(api.getProgress).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['held', 'clear'] as const)(
+    'drops a %s guard answer after sign-out, even for a strict rollback transfer',
+    async (answer) => {
+      const requested = Promise.withResolvers<void>();
+      const response = Promise.withResolvers<Progress | null>();
+      const api = serverWith(() => {
+        requested.resolve();
+        return response.promise;
+      });
+      setConnectionAliases({ legacy: 'c1' });
+      try {
+        const saving = saveProgress(
+          api,
+          { ...guarded, connectionId: 'legacy' },
+          { requireQueued: true },
+        );
+        await requested.promise;
+        await removalCleanup('c1');
+        const next = serverWith(null);
+        routeClients({ legacy: next, c1: next });
+        response.resolve(answer === 'held' ? ahead : null);
+        await expect(saving).resolves.toBe('dropped');
+        expect(await readQueue()).toEqual([]);
+        expect(await readMirrorOf('legacy', 1, 'A/Book')).toBeNull();
+        expect(held).toEqual([]);
+        expect(next.saveProgress).not.toHaveBeenCalled();
+        expect(api.saveProgress).not.toHaveBeenCalled();
+      } finally {
+        setConnectionAliases({});
+      }
+    },
+  );
+
+  it.each(['success', 'failure'] as const)(
+    "a late PUT %s cannot change the next sign-in's queue",
+    async (answer) => {
+      const requested = Promise.withResolvers<void>();
+      const response = Promise.withResolvers<void>();
+      const api = fakeApi(() => {
+        requested.resolve();
+        return response.promise;
+      });
+      const saving = saveProgress(api, save);
+      await requested.promise;
+      await removalCleanup('c1');
+      // The new account's clock was set back, so the old capture would replace or retire
+      // this one if the queue update were based on timestamps alone.
+      const next = { ...save, position: 95, updated_at: '2025-12-31T23:59:00Z' };
+      reachable.mockReturnValue(false);
+      await expect(saveProgress(api, next)).resolves.toBe('queued');
+      if (answer === 'success') response.resolve();
+      else response.reject(new Error('unreachable'));
+      await expect(saving).resolves.toBe('dropped');
+      expect(await readQueue()).toEqual([next]);
+      expect(reachability.noteFailure).not.toHaveBeenCalled();
+    },
+  );
+
+  it('an explicit live save retires an older held capture before replay', async () => {
+    const api = serverWith(ahead);
+    routeClients({ c1: api });
+    await expect(saveProgress(api, guarded)).resolves.toBe('held');
+    const chosen = { ...save, updated_at: '2026-01-01T00:01:00Z' };
+    await expect(saveProgress(api, chosen)).resolves.toBe('saved');
+    await flushConnection('c1', { lastChance: true });
+    expect(api.saveProgress).toHaveBeenCalledTimes(1);
+    expect(await readQueue()).toEqual([]);
+  });
+
+  it('a rollback that cannot store a held save knows to keep its events', async () => {
+    const storage = AsyncStorage.setItem as jest.Mock;
+    const write = storage.getMockImplementation()!;
+    storage.mockImplementation((key: string, value: string) => {
+      if (key === QUEUE_KEY) throw new Error('storage full');
+      return write(key, value);
+    });
+    try {
+      await expect(
+        saveProgress(serverWith(ahead), guarded, { requireQueued: true }),
+      ).rejects.toThrow('storage full');
+      expect(await readQueue()).toEqual([]);
+    } finally {
+      storage.mockImplementation(write);
+    }
   });
 
   it('an unguarded save (its start was known) is PUT without a read, as before', async () => {
@@ -1570,14 +2199,115 @@ describe('the replay guard on the legacy PUT path (fe#198)', () => {
   });
 
   describe('a replay (the queue)', () => {
-    it('an unknown-start save against a far-ahead server: no PUT, it leaves the queue, the place is offered', async () => {
+    it('keeps an unknown-start save queued and offers the further place', async () => {
       await AsyncStorage.setItem(QUEUE_KEY, JSON.stringify([guarded]));
       const api = serverWith(ahead);
       routeClients({ c1: api });
       await flushQueue();
       expect(api.saveProgress).not.toHaveBeenCalled();
-      expect(await readQueue()).toEqual([]);
+      expect(await readQueue()).toEqual([guarded]);
       expect(held).toEqual([[guarded, ahead]]);
+    });
+
+    it("drops a held capture at the sign-out's last flush, never PUT unguarded", async () => {
+      const api = serverWith(ahead);
+      routeClients({ c1: api });
+      const newer = { ...guarded, updated_at: '2026-01-01T00:03:00Z', position: 44 };
+      await saveProgress(api, newer);
+      // An older capture reaches the queue late. The latest one is kept.
+      await saveProgress(api, guarded);
+      await flushConnection('c1');
+      expect(api.saveProgress).not.toHaveBeenCalled();
+      expect(await readQueue()).toEqual([newer]);
+      // Unanswered at sign-out: the legacy PUT would move the other device's further place
+      // back (last-write-wins by updated_at), so it goes nowhere.
+      api.getProgress.mockClear();
+      await flushConnection('c1', { lastChance: true });
+      expect(api.getProgress).toHaveBeenCalledTimes(1);
+      expect(api.saveProgress).not.toHaveBeenCalled();
+      expect(await readQueue()).toEqual([]);
+      await removalCleanup('c1');
+      expect(await readMirrorOf('c1', 1, 'A/Book')).toBeNull();
+      // Nor does it reach whoever signs in next under that connection id.
+      const next = serverWith(null);
+      routeClients({ c1: next });
+      await flushQueue();
+      expect(next.saveProgress).not.toHaveBeenCalled();
+    });
+
+    it("sends a queued guarded capture at the last flush once the server's row lets it", async () => {
+      let row: Progress = ahead;
+      const api = serverWith(async () => row);
+      routeClients({ c1: api });
+      await saveProgress(api, guarded);
+      expect(await readQueue()).toEqual([guarded]);
+      // The other device's place is no further on any more (it moved back, or was reset).
+      row = { ...ahead, position: 2 };
+      await flushConnection('c1', { lastChance: true });
+      expect(api.saveProgress).toHaveBeenCalledTimes(1);
+      expect(api.saveProgress).toHaveBeenCalledWith(
+        1,
+        'A/Book',
+        expect.objectContaining({ position: guarded.position, updated_at: guarded.updated_at }),
+      );
+      expect(await readQueue()).toEqual([]);
+    });
+
+    it('reads the row afresh at the last flush, not a hold read before the other device went back', async () => {
+      const session = { ...guarded, guard_session: 'offer-unanswered' };
+      let row: Progress = ahead;
+      const api = serverWith(async () => row);
+      routeClients({ c1: api });
+      const now = jest.spyOn(Date, 'now');
+      const start = Date.now();
+      try {
+        now.mockReturnValue(start);
+        await expect(saveProgress(api, session)).resolves.toBe('held');
+        // Under a minute later (the hold is still reused by a tick) the other device has gone
+        // back below this capture, and the listener signs out.
+        row = { ...ahead, position: 2 };
+        now.mockReturnValue(start + 55_000);
+        api.getProgress.mockClear();
+        await flushConnection('c1', { lastChance: true });
+        expect(api.getProgress).toHaveBeenCalledTimes(1);
+        expect(api.saveProgress).toHaveBeenCalledTimes(1);
+        expect(api.saveProgress).toHaveBeenCalledWith(
+          1,
+          'A/Book',
+          expect.objectContaining({ position: session.position, updated_at: session.updated_at }),
+        );
+        expect(await readQueue()).toEqual([]);
+      } finally {
+        now.mockRestore();
+      }
+    });
+
+    it("reuses a hold read moments ago at the last flush (the stop's own save): one read", async () => {
+      const session = { ...guarded, guard_session: 'stopped-just-now' };
+      const api = serverWith(ahead);
+      routeClients({ c1: api });
+      await expect(saveProgress(api, session)).resolves.toBe('held');
+      await flushConnection('c1', { lastChance: true });
+      expect(api.getProgress).toHaveBeenCalledTimes(1);
+      expect(api.saveProgress).not.toHaveBeenCalled();
+      expect(await readQueue()).toEqual([]);
+    });
+
+    it('keeps a held capture whose guard read gets no answer at the last flush, unsent', async () => {
+      let fail = false;
+      const api = serverWith(async () => {
+        if (fail) throw new TypeError('Failed to fetch');
+        return ahead;
+      });
+      routeClients({ c1: api });
+      await saveProgress(api, guarded);
+      fail = true;
+      await flushConnection('c1', { lastChance: true });
+      expect(api.saveProgress).not.toHaveBeenCalled();
+      // Left for the purge (an unreachable server's unsynced saves go with the sign-in).
+      expect(await readQueue()).toEqual([guarded]);
+      await removalCleanup('c1');
+      expect(await readQueue()).toEqual([]);
     });
 
     it('a known-start save still replays (no guard, no read)', async () => {
@@ -1848,6 +2578,99 @@ describe('the legacy queue across tabs', () => {
     expect(await readQueue()).toEqual([newer]);
   });
 
+  // This tab's timers throttled past its claim, or a sign-out's last send in another tab: the
+  // second save is that replay's to send, and here it went twice.
+  it('does not send a save another replay claimed while the one ahead of it was out', async () => {
+    await AsyncStorage.setItem(QUEUE_KEY, JSON.stringify([save, queued]));
+    const { api, answer } = slowApi();
+    routeClients({ c1: api });
+    const flushing = flushQueue();
+    await tick();
+    expect(api.saveProgress).toHaveBeenCalledTimes(1);
+    const other = { id: 'other', until: Date.now() + 60_000 };
+    await AsyncStorage.setItem(
+      QUEUE_KEY,
+      JSON.stringify(
+        (await readQueue()).map((s) => (s.path === queued.path ? { ...s, claim: other } : s)),
+      ),
+    );
+    answer();
+    await flushing;
+    expect(api.saveProgress).toHaveBeenCalledTimes(1);
+    expect(await readQueue()).toEqual([{ ...queued, claim: other }]);
+  });
+
+  // Signed out here, a save another tab's replay had claimed was left to it and purged unsent.
+  describe("a sign-out's last-chance flush and another tab's claim", () => {
+    const claimed = { ...save, claim: { id: 'other', until: Date.now() + 60_000 } };
+    let os: typeof Platform.OS;
+    beforeEach(async () => {
+      os = Platform.OS;
+      claimed.claim.until = Date.now() + 60_000;
+      await AsyncStorage.setItem(QUEUE_KEY, JSON.stringify([claimed]));
+    });
+    afterEach(() => {
+      Platform.OS = os;
+    });
+
+    it('takes the claim over on the web; a reconnect leaves it', async () => {
+      Platform.OS = 'web';
+      const api = fakeApi(async () => {});
+      routeClients({ c1: api });
+      await flushConnection('c1');
+      expect(api.saveProgress).not.toHaveBeenCalled();
+      await flushConnection('c1', { lastChance: true });
+      expect(api.saveProgress).toHaveBeenCalledTimes(1);
+      expect(await readQueue()).toEqual([]);
+    });
+
+    // Off the web the app is one process: a claim no replay of this launch is sending was
+    // left by a run killed mid-replay, and kept, the save went with the purge unsent.
+    it('sends off the web one an earlier launch left claimed; a reconnect leaves it', async () => {
+      const api = fakeApi(async () => {});
+      routeClients({ c1: api });
+      await flushConnection('c1');
+      expect(api.saveProgress).not.toHaveBeenCalled();
+      await flushConnection('c1', { lastChance: true });
+      expect(api.saveProgress).toHaveBeenCalledTimes(1);
+      expect(await readQueue()).toEqual([]);
+    });
+  });
+
+  // Off the web, a claim left by a replay of this launch that ended (its settle not stored) is
+  // free to the last send: kept for its time, the purge took the save unsent.
+  it("sends off the web a save this launch's replay left claimed when storage refused its settle", async () => {
+    await AsyncStorage.setItem(QUEUE_KEY, JSON.stringify([save]));
+    const sendSave = jest
+      .fn<Promise<void>, []>()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValue(undefined);
+    const api = fakeApi(sendSave);
+    routeClients({ c1: api });
+    const setItem = AsyncStorage.setItem as jest.Mock;
+    const write = setItem.getMockImplementation()!;
+    // The claim's write goes through, the settle's (taking the claim off) is refused.
+    let queueWrites = 0;
+    setItem.mockImplementation(async (key: string, value: string) => {
+      if (key === QUEUE_KEY && ++queueWrites === 2) throw new Error('quota');
+      return write(key, value);
+    });
+    try {
+      await flushConnection('c1');
+    } finally {
+      setItem.mockImplementation(write);
+    }
+    expect(queueWrites).toBe(2);
+    expect(api.saveProgress).toHaveBeenCalledTimes(1);
+    expect((await readQueue())[0]).toMatchObject({ path: save.path, claim: expect.anything() });
+    // Signed out at once, the claim still standing by its time.
+    await flushConnection('c1', { lastChance: true });
+    expect(api.saveProgress).toHaveBeenCalledTimes(2);
+    expect(await readQueue()).toEqual([]);
+    await removalCleanup('c1');
+    expect(await readQueue()).toEqual([]);
+  });
+
   it("a sign-out's last-chance flush waits for this tab's replay that is out", async () => {
     await AsyncStorage.setItem(QUEUE_KEY, JSON.stringify([save]));
     const { api, answer } = slowApi();
@@ -1863,6 +2686,50 @@ describe('the legacy queue across tabs', () => {
     await Promise.all([flushing, lastChance]);
     expect(api.saveProgress).toHaveBeenCalledTimes(1);
     expect(await readQueue()).toEqual([]);
+  });
+
+  // The check before the second save could not read the queue (`getItem` gave it as empty):
+  // kept, it had no later replay, and the connection's purge took it unsent. Off the web too.
+  describe('storage the check before a send cannot read', () => {
+    /** A replay with the first save out, the next read of the queue failing once. */
+    async function unreadableAtCheck(replay: () => Promise<void>) {
+      await AsyncStorage.setItem(QUEUE_KEY, JSON.stringify([save, queued]));
+      const { api, answer } = slowApi();
+      routeClients({ c1: api });
+      const flushing = replay();
+      await tick();
+      expect(api.saveProgress).toHaveBeenCalledTimes(1);
+      const getItem = AsyncStorage.getItem as jest.Mock;
+      const read = getItem.getMockImplementation()!;
+      let failed = false;
+      getItem.mockImplementation(async (key: string) => {
+        if (key === QUEUE_KEY && !failed) {
+          failed = true;
+          throw new Error('unreadable');
+        }
+        return read(key);
+      });
+      try {
+        answer();
+        await flushing;
+      } finally {
+        getItem.mockImplementation(read);
+      }
+      expect(failed).toBe(true);
+      return api;
+    }
+
+    it("a sign-out's last-chance flush sends the save", async () => {
+      const api = await unreadableAtCheck(() => flushConnection('c1', { lastChance: true }));
+      expect(api.saveProgress).toHaveBeenCalledTimes(2);
+      expect(await readQueue()).toEqual([]);
+    });
+
+    it('a replay keeps it for the next one', async () => {
+      const api = await unreadableAtCheck(() => flushQueue());
+      expect(api.saveProgress).toHaveBeenCalledTimes(1);
+      expect(await readQueue()).toEqual([queued]);
+    });
   });
 });
 
@@ -1887,7 +2754,7 @@ describe('the place before a finish (writeFinishedMirror)', () => {
     // The server's row for the finish read back: not this device's Mark, so the record no
     // longer carries the place (carried on, an old finish's place would stand for every
     // later one). The Undo in the tab that marked it keeps that place itself, outside the
-    // mirror (`placeBefore` in the store), so it still goes back to the file place.
+    // mirror (with its Undo toast), so it still goes back to the file place.
     await writeMirror({ ...finish, updated_at: '2026-01-02T00:00:01Z', server_clock: true });
     expect(await readMirrorOf('c1', 1, 'A/Book')).not.toHaveProperty('before');
   });
@@ -1951,41 +2818,153 @@ describe('mirror writes asked together', () => {
   });
 });
 
-// fe#258's follow-up: after an Undo in one tab, another tab kept showing the book finished
-// ("Listen again") until clicked. The undoing tab tells the others on a tab channel.
-describe('a finish undone in another tab', () => {
-  afterEach(() => setUndoneChannelForTests(undefined));
-
-  it('is posted on the channel and heard by its subscribers', () => {
-    const listeners = new Set<(ref: unknown) => void>();
-    const posted: unknown[] = [];
-    setUndoneChannelForTests({
-      post: (message) => {
-        posted.push(message);
-        for (const l of listeners) l(message);
-      },
-      subscribe: (listener) => {
-        listeners.add(listener as (ref: unknown) => void);
-        return () => listeners.delete(listener as (ref: unknown) => void);
-      },
-    });
-    const told: unknown[] = [];
-    const stop = onFinishUndoneElsewhere((ref) => told.push(ref));
-    const ref = { connectionId: 'c1', libraryId: 4, path: 'Author/Book: Two' };
-    tellUndoneElsewhere({ ...ref, position: 12 } as typeof ref);
-    // Only the book goes out.
-    expect(posted).toEqual([ref]);
-    expect(told).toEqual([ref]);
-    stop();
-    tellUndoneElsewhere(ref);
-    expect(told).toHaveLength(1);
+describe('which connections a replay of the legacy queue sends', () => {
+  beforeEach(async () => {
+    await AsyncStorage.clear();
+    for (const id of ['c1', 'c2']) forgetRateLimit(id);
+    jest.clearAllMocks();
+    reachable.mockReset().mockReturnValue(true);
+    mockResolveClient.mockReset().mockReturnValue(null);
+    mockSessionReady.mockReset().mockReturnValue(true);
   });
 
-  it('is nothing without a channel (off the web)', () => {
-    setUndoneChannelForTests(null);
-    expect(() =>
-      tellUndoneElsewhere({ connectionId: 'c1', libraryId: 1, path: 'A' }),
-    ).not.toThrow();
-    expect(typeof onFinishUndoneElsewhere(() => {})).toBe('function');
+  // The session of a web tab holds the connections it loaded: one signed in to in another tab
+  // since is stored, not in it, and this tab's replay dropped its saves as gone.
+  describe('on the web', () => {
+    let os: typeof Platform.OS;
+    beforeEach(() => {
+      os = Platform.OS;
+      Platform.OS = 'web';
+    });
+    afterEach(() => {
+      Platform.OS = os;
+    });
+
+    it('leaves the saves of a connection another tab is signed in to', async () => {
+      await AsyncStorage.setItem(CONNECTIONS_KEY, JSON.stringify([{ id: 'c1' }]));
+      await AsyncStorage.setItem(QUEUE_KEY, JSON.stringify([save]));
+      await flushQueue();
+      expect(await readQueue()).toEqual([save]);
+    });
+
+    it('keeps them when the stored connections cannot be read', async () => {
+      await AsyncStorage.setItem(QUEUE_KEY, JSON.stringify([save]));
+      const getItem = AsyncStorage.getItem as jest.Mock;
+      const read = getItem.getMockImplementation()!;
+      getItem.mockImplementation(async (key: string) => {
+        if (key === CONNECTIONS_KEY) throw new Error('unreadable');
+        return read(key);
+      });
+      try {
+        await flushQueue();
+      } finally {
+        getItem.mockImplementation(read);
+      }
+      expect(await readQueue()).toEqual([save]);
+    });
+
+    it('drops them once no tab is signed in to it', async () => {
+      await AsyncStorage.setItem(CONNECTIONS_KEY, JSON.stringify([{ id: 'c2' }]));
+      await AsyncStorage.setItem(QUEUE_KEY, JSON.stringify([save]));
+      await flushQueue();
+      expect(await readQueue()).toEqual([]);
+    });
+  });
+
+  it('drops a connection the app does not know off the web, though it is stored', async () => {
+    await AsyncStorage.setItem(CONNECTIONS_KEY, JSON.stringify([{ id: 'c1' }]));
+    await AsyncStorage.setItem(QUEUE_KEY, JSON.stringify([save]));
+    await flushQueue();
+    expect(await readQueue()).toEqual([]);
+  });
+
+  // A queued save can still name the id the identity migration moved its connection from.
+  describe('a save naming the id its connection moved from', () => {
+    const moved = { ...save, connectionId: 'legacy' };
+    beforeEach(() => setConnectionAliases({ legacy: 'c1' }));
+    afterEach(() => setConnectionAliases({}));
+
+    it('is the connection’s own to a route of that connection alone', () => {
+      const route = routeOnly('c1', (cid) => cid);
+      expect(route('c1')).toBe('c1');
+      expect(route('legacy')).toBe('legacy');
+      expect(route('c2')).toBe('keep');
+      expect(routeOnly('legacy', (cid) => cid)('c1')).toBe('c1');
+    });
+
+    // Left by the sign-out's last flush, the purge kept it (it names another id) and the
+    // next replay dropped it unsent, its connection gone.
+    it('goes with a flush of its connection', async () => {
+      await AsyncStorage.setItem(QUEUE_KEY, JSON.stringify([moved]));
+      const api = fakeApi(async () => {});
+      routeClients({ c1: api, legacy: api });
+      await flushConnection('c1', { lastChance: true });
+      expect(api.saveProgress).toHaveBeenCalledTimes(1);
+      expect(await readQueue()).toEqual([]);
+    });
+
+    // Counted at sign-out and tried by its last send, but the purge matched the id alone:
+    // one its last send could not land stayed queued under a connection that was gone.
+    it('is counted and purged with its connection', async () => {
+      const other = { ...save, connectionId: 'c2', path: 'B/Other' };
+      await AsyncStorage.setItem(QUEUE_KEY, JSON.stringify([moved, other]));
+      expect((await pendingSaves('c1')).saves).toBe(1);
+      await removalCleanup('c1');
+      expect(await readQueue()).toEqual([other]);
+    });
+
+    it('on the web, is kept while another tab is signed in to the connection', async () => {
+      const os = Platform.OS;
+      Platform.OS = 'web';
+      try {
+        await AsyncStorage.setItem(CONNECTIONS_KEY, JSON.stringify([{ id: 'c1' }]));
+        await AsyncStorage.setItem(QUEUE_KEY, JSON.stringify([moved]));
+        await flushQueue();
+        expect(await readQueue()).toEqual([moved]);
+        await AsyncStorage.setItem(CONNECTIONS_KEY, JSON.stringify([]));
+        await flushQueue();
+        expect(await readQueue()).toEqual([]);
+      } finally {
+        Platform.OS = os;
+      }
+    });
+  });
+
+  // A proxy turning the device away (fe#295) holds the saves; the server's own answer ends
+  // the episode, and that connection's saves go then, not at the next replay.
+  it('replays only the connection whose proxy refusals ended', async () => {
+    const refusing = fakeApi(() =>
+      Promise.reject(new ApiError(403, 'Forbidden', undefined, undefined, true)),
+    );
+    await expect(saveProgress(refusing, save)).resolves.toBe('queued');
+    const other = { ...save, connectionId: 'c2', path: 'B/Other' };
+    await AsyncStorage.setItem(QUEUE_KEY, JSON.stringify([...(await readQueue()), other]));
+    const one = fakeApi(async () => {});
+    const two = fakeApi(async () => {});
+    routeClients({ c1: one, c2: two });
+    proxyRefusalsOver('c1');
+    for (let i = 0; i < 60 && (await readQueue()).length > 1; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(one.saveProgress).toHaveBeenCalledTimes(1);
+    expect(two.saveProgress).not.toHaveBeenCalled();
+    expect(await readQueue()).toEqual([other]);
+  });
+
+  // Every connection's queue went at a hold's end, not only the one it held.
+  it('replays only the connection whose 429 wait is over', async () => {
+    const limited = fakeApi(() => Promise.reject(new ApiError(429, 'slow down', undefined, 1)));
+    await expect(saveProgress(limited, save)).resolves.toBe('queued');
+    const other = { ...save, connectionId: 'c2', path: 'B/Other' };
+    await AsyncStorage.setItem(QUEUE_KEY, JSON.stringify([...(await readQueue()), other]));
+    const one = fakeApi(async () => {});
+    const two = fakeApi(async () => {});
+    routeClients({ c1: one, c2: two });
+    for (let i = 0; i < 60 && (await readQueue()).length > 1; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    expect(one.saveProgress).toHaveBeenCalledTimes(1);
+    expect(two.saveProgress).not.toHaveBeenCalled();
+    expect(await readQueue()).toEqual([other]);
   });
 });

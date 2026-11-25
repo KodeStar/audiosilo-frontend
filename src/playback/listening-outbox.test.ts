@@ -20,6 +20,8 @@ jest.mock('@/api/connection-clients', () => ({
   sessionReady: jest.fn(() => true),
 }));
 jest.mock('@/stores/session', () => ({ onConnectionRemoved: jest.fn(() => () => {}) }));
+// The queues each register a replay for a proxy's refusals ending (captured below).
+jest.mock('@/api/proxy-refusal', () => ({ onProxyRefusalsOver: jest.fn(() => () => {}) }));
 let mockCaps: Record<string, unknown> | undefined;
 jest.mock('@/api/hooks', () => ({
   cachedCapability: (_cid: string, flag: string) => (mockCaps ? !!mockCaps[flag] : undefined),
@@ -45,16 +47,22 @@ jest.mock('@/api/server-snapshots', () => ({
 /* eslint-disable import/first */
 import { resolveClient } from '@/api/connection-clients';
 import { queryClient } from '@/api/provider';
+import { onProxyRefusalsOver } from '@/api/proxy-refusal';
+import { forgetRateLimit, noteRateLimit, rateLimited } from '@/api/rate-limit';
 import * as reachability from '@/api/reachability';
 import { keepServerAnswer, keepServerFlag } from '@/api/server-snapshots';
 import { setDownloadEndCheck, setDownloadLengthCheck } from '@/downloads/kept-offline';
+import { setConnectionAliases } from '@/lib/connection-id';
+import { PROGRESS_MIRROR_KEY } from '@/lib/storage-keys';
 import { onConnectionRemoved } from '@/stores/session';
+import { until } from '@/testing/fake-browser';
 
+import { onFinishDelivered, setFinishChannelForTests } from './finish-delivery';
+import { connectionGeneration } from './connection-generation';
 import {
   appendEvents,
   appendInTurn,
   clockSkewOf,
-  connectionGeneration,
   closeSpan,
   eventIsFinite,
   COULD_NOT_SYNC_KEEP_MS,
@@ -66,7 +74,7 @@ import {
   LIVE_SPAN_MS,
   MAX_EVENT_SPAN_MS,
   keptMine,
-  legacySavesOf,
+  legacySaveOf,
   type OpenSpan,
   outboxEvents,
   recoverOpenSpan,
@@ -77,7 +85,7 @@ import {
   spanIsBareMove,
   spanSaysSomething,
   spanToEvent,
-  staysHeld,
+  heldListens,
   storedOpenSpan,
   storeOpenSpan,
   onOutboxChange,
@@ -93,6 +101,7 @@ import {
 import {
   ackVersion,
   getDeviceId,
+  flushConnection,
   noteClockSkew,
   pendingSaves,
   type ProgressSave,
@@ -101,7 +110,15 @@ import {
   resumeLookupOf,
   writeMirror,
 } from './progress-sync';
+import { provideSpanCut } from './span-cut';
 /* eslint-enable import/first */
+
+// A proxy's refusals of a connection ended: the listeners registered at import (captured
+// before any clearAllMocks wipes the mock's call log).
+const proxyOverListeners = (onProxyRefusalsOver as jest.Mock).mock.calls.map(
+  ([fn]) => fn as (cid: string) => void,
+);
+const proxyRefusalsOver = (cid: string) => proxyOverListeners.forEach((fn) => fn(cid));
 
 const OUTBOX = 'audiosilo.listeningOutbox';
 const OPEN_SPAN = 'audiosilo.listeningOpenSpan';
@@ -149,6 +166,7 @@ function client(
   serverInfo: () => Promise<unknown> = async () => ({ capabilities: {} }),
 ) {
   const c = {
+    baseUrl: 'https://server',
     syncListening: jest.fn(sync),
     saveProgress: jest.fn(async () => ({})),
     getProgress: jest.fn(async (): Promise<unknown> => null),
@@ -162,6 +180,9 @@ function client(
 
 const sent = (c: { syncListening: jest.Mock }) =>
   c.syncListening.mock.calls.map((call) => call[0] as ListeningSyncRequest);
+
+beforeAll(() => setFinishChannelForTests(null));
+afterAll(() => setFinishChannelForTests(undefined));
 
 beforeEach(async () => {
   await AsyncStorage.clear();
@@ -520,16 +541,112 @@ describe("a recovered span brings this device's record of the place up to its en
     expect(await record()).toEqual(further);
   });
 
-  it('leaves a finished book, and a book with no record', async () => {
+  it('leaves a finished book', async () => {
     const done = capture({ position: 300, finished: true });
     await writeMirror(done);
     await relaunch();
     expect(await record()).toEqual(done);
+  });
 
-    await AsyncStorage.clear();
-    await relaunch();
-    expect(await record()).toBeNull();
+  it('creates the first mirror at the recovered file place for an offline resume', async () => {
+    const left = span();
+    await relaunch(left);
+    expect(await record()).toEqual({
+      connectionId: 'c1',
+      libraryId: 3,
+      path: left.path,
+      position: left.to.pos,
+      file: left.to.file,
+      file_pos: left.to.filePos,
+      duration: left.duration,
+      finished: false,
+      playback_speed: left.speed,
+      updated_at: left.endedAt,
+      device_id: await getDeviceId(),
+      ack_version: left.baseVersion,
+    });
+    expect(resumeLookupOf(undefined, await readLocalPlaces(), 'c1', 3, left.path)).toMatchObject({
+      kind: 'progress',
+      file: { path: left.to.file, pos: left.to.filePos },
+    });
     expect(await outboxEvents('c1')).toHaveLength(1);
+  });
+
+  it('creates no first mirror from a span that heard nothing', async () => {
+    // A span begun again where the engine was as an offer's answer landed (`answerAfterSpan`):
+    // kept before the move reached the engine, it is no word on the place.
+    const at = { pos: 16800, file: 'Author/Book/05.mp3', filePos: 1203.9 };
+    const now = '2026-10-25T07:33:30.000Z';
+    await relaunch(span({ from: at, to: at, startedAt: now, endedAt: now, start: 'continue' }));
+    expect(await record()).toBeNull();
+    expect(await outboxEvents('c1')).toEqual([]);
+  });
+
+  it('never stamps the record later than now (the clock set back since the keep)', async () => {
+    await writeMirror(capture());
+    const ahead = new Date(Date.now() + 3_600_000).toISOString();
+    await relaunch(span({ endedAt: ahead }));
+    const moved = await record();
+    expect(moved).toMatchObject({ position: 16800 });
+    expect(Date.parse(moved!.updated_at)).toBeLessThanOrEqual(Date.now());
+  });
+
+  it('reads the mirror once more when a read fails, so the recovered place still lands', async () => {
+    await writeMirror(capture());
+    const getItem = AsyncStorage.getItem as jest.Mock;
+    const read = getItem.getMockImplementation()!;
+    // Armed as the recovery asks the downloads registry, just before it changes the mirror.
+    let failNext = false;
+    let failed = false;
+    setDownloadEndCheck(async () => {
+      failNext = true;
+      return undefined;
+    });
+    getItem.mockImplementation((key: string) => {
+      if (key === PROGRESS_MIRROR_KEY && failNext) {
+        failNext = false;
+        failed = true;
+        return Promise.reject(new Error('busy'));
+      }
+      return read(key);
+    });
+    try {
+      await relaunch();
+    } finally {
+      getItem.mockImplementation(read);
+      setDownloadEndCheck(async () => undefined);
+    }
+    expect(failed).toBe(true);
+    expect(await record()).toMatchObject({ position: 16800 });
+  });
+
+  it('never creates a finished first mirror: the span measures the audio, not the book', async () => {
+    // Within 5 s of the audio's end, where a book whose chapters run past it is not finished.
+    await relaunch(span({ to: { pos: 61198, file: 'Author/Book/05.mp3', filePos: 3000 } }));
+    expect(await record()).toMatchObject({ position: 61198, finished: false });
+  });
+
+  it('a removal during recovery clears the old listen and leaves no mirror for the next sign-in', async () => {
+    let reading!: () => void;
+    let finishRead!: () => void;
+    const started = new Promise<void>((resolve) => (reading = resolve));
+    const ready = new Promise<void>((resolve) => (finishRead = resolve));
+    setDownloadEndCheck(async () => {
+      reading();
+      await ready;
+      return undefined;
+    });
+    try {
+      const recovering = relaunch();
+      await started;
+      const removing = Promise.all(purges.map((purge) => purge('c1')));
+      finishRead();
+      await Promise.all([recovering, removing]);
+      expect(await record()).toBeNull();
+      expect(await outboxEvents('c1')).toEqual([]);
+    } finally {
+      setDownloadEndCheck(async () => undefined);
+    }
   });
 
   it('drops the file place of the older capture when the span has none', async () => {
@@ -673,6 +790,176 @@ describe('flushOutbox', () => {
     expect(await outboxEvents('c1')).toEqual([]);
   });
 
+  it("sends each round with the connection's client then (a re-pair mid-flush: its new token)", async () => {
+    await appendEvents(
+      'c1',
+      Array.from({ length: 450 }, (_, i) => listen(`e${i}`)),
+    );
+    let repaired: ReturnType<typeof client> | null = null;
+    const before = client(async (body) => {
+      // The re-pair lands while the first round is out: the connection's client is another.
+      repaired ??= client(async (later) => answer(later));
+      return answer(body);
+    });
+    await flushOutbox('c1');
+    expect(sent(before).map((b) => b.events.length)).toEqual([200]);
+    expect(sent(repaired!).map((b) => b.events.length)).toEqual([200, 50]);
+    expect(await outboxEvents('c1')).toEqual([]);
+  });
+
+  // The server's rate limit is the connection's (fe#173): its events wait out the 429's
+  // `Retry-After`, rather than going again with every later save, then go by themselves.
+  it("holds the connection's events through a 429's Retry-After, then sends them", async () => {
+    await appendEvents('c1', [listen('a')]);
+    let limited = true;
+    const c = client(async (body) => {
+      if (limited) throw new ApiError(429, 'slow down', undefined, 60);
+      return answer(body);
+    });
+    jest.useFakeTimers({ now: new Date('2026-10-25T08:00:00.000Z') });
+    try {
+      await flushOutbox('c1');
+      expect(c.syncListening).toHaveBeenCalledTimes(1);
+      expect(rateLimited('c1')).toBe(true);
+      limited = false;
+      // A save during the wait sends nothing.
+      await flushOutbox('c1');
+      expect(c.syncListening).toHaveBeenCalledTimes(1);
+      expect(await outboxEvents('c1')).toHaveLength(1);
+      // The wait is over: the events held go without another save to send them.
+      await jest.advanceTimersByTimeAsync(60_000);
+      for (let i = 0; i < 50 && c.syncListening.mock.calls.length < 2; i++) {
+        await jest.advanceTimersByTimeAsync(10);
+      }
+      expect(c.syncListening).toHaveBeenCalledTimes(2);
+      await flushOutbox('c1');
+      expect(await outboxEvents('c1')).toEqual([]);
+    } finally {
+      jest.useRealTimers();
+      forgetRateLimit('c1');
+    }
+  });
+
+  // A proxy turning the device away (fe#295) holds the events; the server's own answer ends
+  // the episode, and they go then, under every id they name, not at the next save.
+  it("sends the events a proxy's refusals held once the episode ends", async () => {
+    setConnectionAliases({ legacy: 'c1' });
+    await appendEvents('c1', [listen('a')]);
+    await appendEvents('legacy', [listen('b')]);
+    let refusing = true;
+    const c = client(async (body) => {
+      if (refusing) throw new ApiError(403, 'Forbidden', undefined, undefined, true);
+      return answer(body);
+    });
+    (resolveClient as jest.Mock).mockImplementation((cid: string) =>
+      cid === 'c1' || cid === 'legacy' ? (c as unknown as ApiClient) : null,
+    );
+    try {
+      await flushOutbox('c1');
+      expect(c.syncListening).toHaveBeenCalled();
+      expect(await outboxEvents('c1')).toHaveLength(1);
+      refusing = false;
+      c.syncListening.mockClear();
+      proxyRefusalsOver('c1');
+      for (let i = 0; i < 50 && c.syncListening.mock.calls.length < 2; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(c.syncListening).toHaveBeenCalledTimes(2);
+      expect(await outboxEvents('c1')).toEqual([]);
+      expect(await outboxEvents('legacy')).toEqual([]);
+    } finally {
+      setConnectionAliases({});
+    }
+  });
+
+  // The wait is held under the connection's id now: events still naming the id the identity
+  // migration moved it from were held by it, and went with nothing at its end.
+  it("sends a moved connection's events under its old id when the wait is over", async () => {
+    setConnectionAliases({ legacy: 'c1' });
+    await appendEvents('legacy', [listen('a')]);
+    let limited = true;
+    const c = client(async (body) => {
+      if (limited) throw new ApiError(429, 'slow down', undefined, 60);
+      return answer(body);
+    });
+    (resolveClient as jest.Mock).mockImplementation((cid: string) =>
+      cid === 'c1' || cid === 'legacy' ? (c as unknown as ApiClient) : null,
+    );
+    jest.useFakeTimers({ now: new Date('2026-10-25T08:00:00.000Z') });
+    try {
+      await flushOutbox('legacy');
+      expect(c.syncListening).toHaveBeenCalledTimes(1);
+      expect(rateLimited('c1')).toBe(true);
+      limited = false;
+      await jest.advanceTimersByTimeAsync(60_000);
+      for (let i = 0; i < 50 && c.syncListening.mock.calls.length < 2; i++) {
+        await jest.advanceTimersByTimeAsync(10);
+      }
+      expect(c.syncListening).toHaveBeenCalledTimes(2);
+      expect(await outboxEvents('legacy')).toEqual([]);
+    } finally {
+      jest.useRealTimers();
+      setConnectionAliases({});
+      forgetRateLimit('c1');
+    }
+  });
+
+  // A sign-out's last send and the purge after it: events still naming the id the identity
+  // migration moved the connection from were neither sent nor purged, left for good.
+  describe("a moved connection's events under its old id at sign-out", () => {
+    beforeEach(() => setConnectionAliases({ legacy: 'c1' }));
+    afterEach(() => {
+      setConnectionAliases({});
+      forgetRateLimit('c1');
+    });
+
+    it('sends them in the last send, during a 429 too', async () => {
+      await appendEvents('legacy', [listen('a')]);
+      await appendEvents('c1', [listen('b')]);
+      await appendEvents('c2', [listen('x')]);
+      const c = client(async (body) => answer(body));
+      (resolveClient as jest.Mock).mockImplementation((cid: string) =>
+        cid === 'c1' || cid === 'legacy' ? (c as unknown as ApiClient) : null,
+      );
+      noteRateLimit('c1', new ApiError(429, 'slow down', undefined, 60));
+      expect(await unsentListens('c1')).toBe(0);
+      expect(
+        sent(c)
+          .flatMap((r) => r.events.map((e) => e.id))
+          .sort(),
+      ).toEqual(['a', 'b']);
+      expect((await outboxEvents()).map((e) => e.event.id)).toEqual(['x']);
+    });
+
+    it('counts them as unsent, then purges them with the rest', async () => {
+      await appendEvents('legacy', [listen('a')]);
+      await appendEvents('c2', [listen('x')]);
+      (reachability.isReachable as jest.Mock).mockReturnValue(false);
+      expect(await unsentListens('c1')).toBe(1);
+      for (const purge of purges) await purge('c1');
+      expect((await outboxEvents()).map((e) => e.event.id)).toEqual(['x']);
+    });
+  });
+
+  it('holds the connection after a 429 on an event sent alone', async () => {
+    await appendEvents('c1', [listen('a'), listen('b')]);
+    let calls = 0;
+    client(async () => {
+      calls++;
+      throw calls === 1
+        ? new ApiError(400, 'invalid request')
+        : new ApiError(429, 'slow down', undefined, 60);
+    });
+    try {
+      await flushOutbox('c1');
+      expect(calls).toBe(2);
+      expect(rateLimited('c1')).toBe(true);
+      expect(await outboxEvents('c1')).toHaveLength(2);
+    } finally {
+      forgetRateLimit('c1');
+    }
+  });
+
   it('halves the chunk on a 413 or too_many_events', async () => {
     await appendEvents(
       'c1',
@@ -705,6 +992,7 @@ describe('flushOutbox', () => {
       ['bad'],
       ['also-good'],
     ]);
+    expect(jest.mocked(reachability.noteSuccess).mock.calls).toEqual([['c1'], ['c1']]);
     expect(await outboxEvents('c1')).toEqual([]);
     const state = await syncStateOf('c1');
     expect(state.failed?.map((f) => [f.event.id, f.reason])).toEqual([['bad', 'invalid']]);
@@ -841,6 +1129,41 @@ describe('flushOutbox', () => {
     expect((await readMirror('c1', 3, 'Author/Book'))?.ack_version).toBe(42);
   });
 
+  it('a mirror that cannot be read leaves the rest of the answer to land', async () => {
+    const deviceId = await getDeviceId();
+    await appendEvents('c1', [listen('a')]);
+    const row: Progress = {
+      library_id: 3,
+      path: 'Author/Book',
+      position: 16800,
+      duration: 61200,
+      finished: false,
+      playback_speed: 1.2,
+      version: 42,
+      device_id: deviceId,
+      updated_at: '2026-10-25T07:33:30.000Z',
+    };
+    client(async (body) => answer(body, () => ({ status: 'applied' }), [row]));
+    const told: unknown[] = [];
+    const stop = onSyncAnswer((_cid, rows) => told.push(rows));
+    const getItem = AsyncStorage.getItem as jest.Mock;
+    const read = getItem.getMockImplementation()!;
+    getItem.mockImplementation((key: string) =>
+      key === PROGRESS_MIRROR_KEY ? Promise.reject(new Error('unreadable')) : read(key),
+    );
+    try {
+      await flushOutbox('c1');
+    } finally {
+      getItem.mockImplementation(read);
+      stop();
+    }
+    expect(queryClient.setQueryData).toHaveBeenCalledWith(
+      ['progress', 'c1', 3, 'Author/Book'],
+      row,
+    );
+    expect(told).toEqual([[row]]);
+  });
+
   it("caches this device's newer place, with the row, when the server kept another device's (fe#211)", async () => {
     const deviceId = await getDeviceId();
     // This device resumed behind another device's further place, and played on since.
@@ -867,9 +1190,10 @@ describe('flushOutbox', () => {
       device_id: 'tablet',
       updated_at: '2026-10-25T07:33:30.000Z',
     };
-    client(async (body) =>
-      answer(body, () => ({ status: 'not_applied', reason: 'resume_behind' }), [row]),
-    );
+    client(async (body) => ({
+      ...answer(body, () => ({ status: 'not_applied', reason: 'resume_behind' }), [row]),
+      server_time: body.sent_at,
+    }));
     await flushOutbox('c1');
     // Where Resume plays, as the book's own read answers, never the row alone.
     expect(queryClient.setQueryData).toHaveBeenCalledWith(
@@ -928,6 +1252,31 @@ describe('flushOutbox', () => {
   });
 
   // fe#208: an Undo's progress edit must not be followed by the finish it undoes.
+  it('only a reply for the queued finish refreshes its book, once per batch', async () => {
+    const delivered = jest.fn();
+    const stop = onFinishDelivered(delivered);
+    const finish = (id: string) => ({
+      id,
+      kind: 'finish' as const,
+      library_id: 3,
+      path: 'Author/Book',
+      at: new Date().toISOString(),
+    });
+    const c = client(async (body) => answer(body, () => ({ status: 'duplicate' })));
+    c.syncListening.mockRejectedValueOnce(new Error('offline'));
+    try {
+      await appendEvents('c1', [finish('one'), finish('two')]);
+      await flushOutbox('c1');
+      expect(delivered).not.toHaveBeenCalled();
+      await flushOutbox('c1');
+      expect(c.syncListening).toHaveBeenCalledTimes(2);
+      expect(delivered).toHaveBeenCalledTimes(1);
+      expect(delivered).toHaveBeenCalledWith('c1', [{ libraryId: 3, path: 'Author/Book' }]);
+    } finally {
+      stop();
+    }
+  });
+
   describe("withdrawFinish (before an Undo's edit)", () => {
     const finish = (id: string, path = 'Author/Book') =>
       ({
@@ -938,6 +1287,66 @@ describe('flushOutbox', () => {
         at: '2026-10-25T08:00:00.000Z',
       }) as ListeningEvent;
     const tick = () => new Promise((r) => setTimeout(r, 0));
+
+    it.each([true, false])(
+      'publishes a finish once when flush and keepalive overlap (keepalive first: %s)',
+      async (keepaliveFirst) => {
+        await appendEvents('c1', [finish('f')]);
+        const replies = new Map<boolean, () => void>();
+        const c = client(async (body, opts) => {
+          const keepalive = !!opts?.keepalive;
+          await new Promise<void>((resolve) => replies.set(keepalive, resolve));
+          return answer(body, () => ({
+            status: keepalive === keepaliveFirst ? 'applied' : 'duplicate',
+          }));
+        });
+        const delivered = jest.fn();
+        const stop = onFinishDelivered(delivered);
+        const answers = jest.fn();
+        const stopAnswers = onSyncAnswer(answers);
+        try {
+          const flushing = flushOutbox('c1');
+          while (c.syncListening.mock.calls.length === 0) await tick();
+          sendOnPageHide([], 'dev');
+          replies.get(keepaliveFirst)!();
+          await until(() => answers.mock.calls.length === 1, 'the first reply');
+          replies.get(!keepaliveFirst)!();
+          await flushing;
+          await until(() => answers.mock.calls.length === 2, 'both replies');
+          expect(delivered.mock.calls).toEqual([['c1', [{ libraryId: 3, path: 'Author/Book' }]]]);
+        } finally {
+          stop();
+          stopAnswers();
+        }
+      },
+    );
+
+    it('publishes a keepalive finish answered before its append and leaves no duplicate to send', async () => {
+      await recoverOpenSpan();
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const c = client(async (body) => answer(body));
+      const delivered = jest.fn();
+      const stop = onFinishDelivered(delivered);
+      const appending = appendInTurn('c1', [finish('f')], () => held.then(() => 1));
+      try {
+        sendOnPageHide([], 'dev');
+        await until(() => delivered.mock.calls.length === 1, 'the keepalive reply');
+        sendOnPageHide([], 'dev');
+        release();
+        await appending;
+        await flushOutbox('c1');
+        expect(c.syncListening).toHaveBeenCalledTimes(1);
+        expect(delivered.mock.calls).toEqual([['c1', [{ libraryId: 3, path: 'Author/Book' }]]]);
+        expect(await outboxEvents('c1')).toEqual([]);
+      } finally {
+        release();
+        await appending;
+        stop();
+      }
+    });
 
     it("takes the book's waiting finish back (only it); the restore sends it after all", async () => {
       await appendEvents('c1', [listen('a'), finish('f'), finish('g', 'Other/Book')]);
@@ -954,6 +1363,27 @@ describe('flushOutbox', () => {
           .at(-1)
           ?.events.map((e) => e.id),
       ).toEqual(['f']);
+    });
+
+    it("rechecks this launch's withdrawn finish even when its chunk was already read", async () => {
+      await appendEvents('c1', [listen('listen'), finish('f')]);
+      const c = client(async (body) => answer(body));
+      const sync = jest.requireActual<typeof import('./progress-sync')>('./progress-sync');
+      let release!: (id: string) => void;
+      const held = new Promise<string>((resolve) => {
+        release = resolve;
+      });
+      const device = jest.spyOn(sync, 'getDeviceId').mockImplementationOnce(() => held);
+      const flushing = flushOutbox('c1');
+      try {
+        while (device.mock.calls.length === 0) await tick();
+        expect((await withdrawFinish('c1', 3, 'Author/Book')).unsent).toBe(true);
+      } finally {
+        release('dev-1');
+        await flushing;
+        device.mockRestore();
+      }
+      expect(sent(c).map((body) => body.events.map((event) => event.id))).toEqual([['listen']]);
     });
 
     it('a finish being sent is waited for: the withdrawal ends after its answer', async () => {
@@ -1057,6 +1487,25 @@ describe('flushOutbox', () => {
       expect(await outboxEvents('c1')).toEqual([]);
     });
 
+    it('a failed edit restores a memory-marked finish with its delivery history', async () => {
+      await appendEvents('c1', [finish('f')]);
+      const c = client(async () => {
+        throw new TimeoutError(15000);
+      });
+      await flushOutbox('c1');
+      const taken = await withdrawFinish('c1', 3, 'Author/Book');
+      c.syncListening.mockRejectedValue(new ApiError(503, 'busy'));
+      await taken.restore();
+      await flushOutbox('c1');
+      expect(await outboxEvents('c1')).toEqual([
+        expect.objectContaining({
+          maybeReached: true,
+          event: expect.objectContaining({ id: 'f' }),
+        }),
+      ]);
+      expect((await withdrawFinish('c1', 3, 'Author/Book')).unsent).toBe(false);
+    });
+
     // Asked again after the take, a server marked down in between made the Undo one of this
     // device alone, over a finish the server may hold (fe#258).
     it('a carried finish taken while its server looked reachable still takes the edit', async () => {
@@ -1075,19 +1524,8 @@ describe('flushOutbox', () => {
       }
     });
 
-    it('a gateway that gave up waiting (504) is no answer from the server either', async () => {
-      await appendEvents('c1', [finish('f')]);
-      client(async () => {
-        throw new ApiError(504, 'gateway timeout');
-      });
-      await flushOutbox('c1');
-      expect((await withdrawFinish('c1', 3, 'Author/Book')).unsent).toBe(false);
-    });
-
-    // A proxy whose server broke off after storing the batch (502, Cloudflare's 520), a
-    // Cloudflare timeout (524), and a 2xx whose body could not be read (an `ApiError` with
-    // its status).
-    it.each([502, 520, 524, 200])(
+    // A gateway lost the server, or a 2xx body could not be read.
+    it.each([502, 504, 520, 524, 200])(
       'a %i is no answer from the server either: it may hold the finish',
       async (status) => {
         await appendEvents('c1', [finish('f')]);
@@ -1189,10 +1627,10 @@ describe('flushOutbox', () => {
       expect(c.syncListening).toHaveBeenCalledTimes(1);
     });
 
-    it('a finish the server refused (an HTTP error is its answer) is unsent', async () => {
+    it.each([500, 503, 521, 522, 523])('a finish refused with %i is unsent', async (status) => {
       await appendEvents('c1', [finish('f')]);
       client(async () => {
-        throw new ApiError(503, 'unavailable');
+        throw new ApiError(status, 'refused');
       });
       await flushOutbox('c1');
       const taken = await withdrawFinish('c1', 3, 'Author/Book');
@@ -1324,7 +1762,7 @@ describe('flushOutbox', () => {
     // From now on this connection saves by PUT, and the answer that said so is the
     // connection's `/server` (in the cache and kept for the next launch).
     expect(usesListeningSync('c1')).toBe(false);
-    expect(keepServerAnswer).toHaveBeenCalledWith('c1', { capabilities: {} });
+    expect(keepServerAnswer).toHaveBeenCalledWith('c1', { capabilities: {} }, 'https://server');
   });
 
   it("a rolled-back Mark as finished (no listen) is PUT at the book's end with its length", async () => {
@@ -1368,7 +1806,7 @@ describe('flushOutbox', () => {
     expect(await outboxEvents('c1')).toEqual([]);
   });
 
-  it("a rolled-back listen is held by another device's further place (the replay guard)", async () => {
+  it('transfers a held rollback save to the legacy queue and sends it once the guard passes', async () => {
     await appendEvents('c1', [listen('a')]);
     const c = client(async () => {
       throw new ApiError(404, 'not found');
@@ -1387,7 +1825,85 @@ describe('flushOutbox', () => {
     expect(c.getProgress).toHaveBeenCalledWith(3, 'Author/Book');
     expect(c.saveProgress).not.toHaveBeenCalled();
     expect(await outboxEvents('c1')).toEqual([]);
+    expect((await pendingSaves('c1')).saves).toBe(1);
+
+    c.getProgress.mockResolvedValue(null);
+    await flushConnection('c1');
+    expect(c.saveProgress).toHaveBeenCalledWith(
+      3,
+      'Author/Book',
+      expect.objectContaining({ position: 16800 }),
+    );
+    expect((await pendingSaves('c1')).saves).toBe(0);
   });
+
+  it("a late rollback confirmation cannot transfer the next sign-in's events", async () => {
+    await appendEvents('c1', [listen('old-sign-in')]);
+    const confirming = Promise.withResolvers<void>();
+    const confirmed = Promise.withResolvers<unknown>();
+    const c = client(
+      async () => {
+        throw new ApiError(405, 'no route');
+      },
+      () => {
+        confirming.resolve();
+        return confirmed.promise;
+      },
+    );
+    const sending = flushOutbox('c1');
+    await confirming.promise;
+    await Promise.all(purges.map((purge) => purge('c1')));
+    await appendEvents('c1', [listen('new-sign-in')]);
+    confirmed.resolve({ capabilities: {} });
+    await sending;
+    expect(await outboxEvents('c1')).toEqual([
+      { connectionId: 'c1', event: listen('new-sign-in') },
+    ]);
+    expect(c.saveProgress).not.toHaveBeenCalled();
+    expect(keepServerAnswer).not.toHaveBeenCalled();
+    expect((await pendingSaves('c1')).saves).toBe(0);
+  });
+
+  it('retains the original rollback events when the held save could not be stored', async () => {
+    await appendEvents('c1', [listen('a')]);
+    const c = client(async () => {
+      throw new ApiError(405, 'no route');
+    });
+    c.getProgress.mockResolvedValue({ device_id: 'other', position: 20000 });
+    const setItem = jest.mocked(AsyncStorage.setItem);
+    const write = setItem.getMockImplementation()!;
+    setItem.mockImplementation(async (key, value) => {
+      if (key === 'audiosilo.progressQueue') throw new Error('quota');
+      return write(key, value);
+    });
+    try {
+      await flushOutbox('c1');
+      expect(c.saveProgress).not.toHaveBeenCalled();
+      expect((await outboxEvents('c1')).map((e) => e.event.id)).toEqual(['a']);
+      expect((await pendingSaves('c1')).saves).toBe(0);
+    } finally {
+      setItem.mockImplementation(write);
+    }
+  });
+
+  it.each(['jump', 'moved_back', 'restart', 'stay'] as const)(
+    'rolls a %s back to a PUT of the chosen place without checking the guard',
+    async (start) => {
+      await appendEvents('c1', [listen('move', { start, to_pos: 0 })]);
+      const c = client(async () => {
+        throw new ApiError(405, 'no route');
+      });
+      c.getProgress.mockResolvedValue({ device_id: 'other', position: 20000 });
+      await flushOutbox('c1');
+      expect(c.getProgress).not.toHaveBeenCalled();
+      expect(c.saveProgress).toHaveBeenCalledWith(
+        3,
+        'Author/Book',
+        expect.objectContaining({ position: 0, finished: false }),
+      );
+      expect(await outboxEvents('c1')).toEqual([]);
+    },
+  );
 
   it('unsentListens sends once more while reachable, else only counts', async () => {
     await appendEvents('c1', [listen('a')]);
@@ -1397,6 +1913,106 @@ describe('flushOutbox', () => {
     expect(c.syncListening).not.toHaveBeenCalled();
     (reachability.isReachable as jest.Mock).mockReturnValue(true);
     expect(await unsentListens('c1')).toBe(0);
+  });
+
+  // A sign-out's last chance: what a 429's wait held is tried once more, as the legacy
+  // queue's last chance does, before the events are purged with the connection.
+  it('unsentListens tries the events a 429 holds', async () => {
+    await appendEvents('c1', [listen('a')]);
+    const c = client(async (body) => answer(body));
+    noteRateLimit('c1', new ApiError(429, 'slow down', undefined, 60));
+    try {
+      await flushOutbox('c1');
+      expect(c.syncListening).not.toHaveBeenCalled();
+      expect(await unsentListens('c1')).toBe(0);
+      expect(c.syncListening).toHaveBeenCalledTimes(1);
+    } finally {
+      forgetRateLimit('c1');
+    }
+  });
+
+  // A sign-out during a 429's wait still sends the playing span, and its stop's close.
+  it('a sign-out during a 429 sends the playing span once, then the close of its stop', async () => {
+    await appendEvents('c1', [listen('held')]);
+    const c = client(async (body) => answer(body));
+    noteRateLimit('c1', new ApiError(429, 'slow down', undefined, 60));
+    const cuts: string[] = [];
+    provideSpanCut((cid) => {
+      cuts.push(cid);
+      void closeSpan(span({ from: { pos: 100 }, to: { pos: 200 } }));
+    });
+    try {
+      expect(await unsentListens('c1')).toBe(0);
+      expect(cuts).toEqual(['c1']);
+      expect(sent(c).map((b) => b.events.map((e) => e.kind === 'listen' && e.from_pos))).toEqual([
+        [14400, 100],
+      ]);
+      // The sign-out's stop closes what played since the cut: an ordinary flush still waits
+      // out the 429, the teardown's last send (`flushConnectionSaves`) does not.
+      await closeSpan(span({ from: { pos: 200 }, to: { pos: 230 } }));
+      await flushOutbox('c1');
+      expect(c.syncListening).toHaveBeenCalledTimes(1);
+      await flushOutbox('c1', { lastChance: true });
+      expect(sent(c).map((b) => b.events.map((e) => e.kind === 'listen' && e.from_pos))).toEqual([
+        [14400, 100],
+        [200],
+      ]);
+      expect(await outboxEvents('c1')).toEqual([]);
+      expect(rateLimited('c1')).toBe(true);
+    } finally {
+      provideSpanCut(null);
+      forgetRateLimit('c1');
+    }
+  });
+
+  // Two last sends overlapping on one connection: the first ending never takes the wait's
+  // bypass from the second, begun as the first's flush ended.
+  it("a last send begun as another ends still goes during a 429's wait", async () => {
+    await appendEvents('c1', [listen('held')]);
+    const c = client(async () => {
+      throw new ApiError(429, 'slow down', undefined, 60);
+    });
+    noteRateLimit('c1', new ApiError(429, 'slow down', undefined, 60));
+    try {
+      let second: Promise<void> | undefined;
+      let before = 0;
+      const running = flushOutbox('c1');
+      // Runs as the flush ends, before the first last send's own end.
+      void running.then(() => {
+        before = c.syncListening.mock.calls.length;
+        second = flushOutbox('c1', { lastChance: true });
+      });
+      await flushOutbox('c1', { lastChance: true });
+      await second;
+      expect(before).toBeGreaterThan(0);
+      // The second's own flush sent too, not held by the 429 its first answered.
+      expect(c.syncListening).toHaveBeenCalledTimes(before + 1);
+    } finally {
+      forgetRateLimit('c1');
+    }
+  });
+
+  // What the last send could not deliver is in the count the confirm names, the playing
+  // span's listening too, not purged unseen.
+  it('unsentListens counts the playing span when the last send fails', async () => {
+    await appendEvents('c1', [listen('held')]);
+    const c = client(async () => {
+      throw new ApiError(429, 'slow down', undefined, 60);
+    });
+    noteRateLimit('c1', new ApiError(429, 'slow down', undefined, 60));
+    provideSpanCut(() => void closeSpan(span({ from: { pos: 100 }, to: { pos: 200 } })));
+    try {
+      expect(await unsentListens('c1')).toBe(2);
+      expect(c.syncListening).toHaveBeenCalledTimes(1);
+      expect(sent(c)[0].events).toHaveLength(2);
+      // Unreachable, nothing is tried, and a span cut then is counted too.
+      (reachability.isReachable as jest.Mock).mockReturnValue(false);
+      expect(await unsentListens('c1')).toBe(3);
+      expect(c.syncListening).toHaveBeenCalledTimes(1);
+    } finally {
+      provideSpanCut(null);
+      forgetRateLimit('c1');
+    }
   });
 });
 
@@ -1504,18 +2120,21 @@ describe('a queued stay to a server without listening_stay (row 9c-2)', () => {
     expect(state.failed?.[0].event).toMatchObject({ start: 'stay' });
   });
 
-  it('held as the jump it went as, it is no held Stay (the usual 10 minutes apply)', async () => {
+  it('reports the held listen as sent even if the Stay capability changes before the answer', async () => {
     const told: string[][] = [];
-    const stop = onSyncAnswer((_cid, _rows, held) => told.push([...held]));
+    const stop = onSyncAnswer((_cid, _rows, held) => told.push([...held.values()]));
     try {
       await appendEvents('c1', [stay()]);
-      client(async (body) => answer(body, () => ({ status: 'diverged', kept: 'stored' })));
+      client(async (body) => {
+        mockCaps = { listening_sync: true, listening_stay: !mockCaps?.listening_stay };
+        return answer(body, () => ({ status: 'diverged', kept: 'stored' }));
+      });
       mockCaps = { listening_sync: true };
       await flushOutbox('c1');
       await appendEvents('c1', [stay('s2')]);
       mockCaps = { listening_sync: true, listening_stay: true };
       await flushOutbox('c1');
-      expect(told.map((keys) => keys.length)).toEqual([0, 1]);
+      expect(told).toEqual([['listen'], ['stay']]);
     } finally {
       stop();
     }
@@ -1620,7 +2239,7 @@ describe("a connection's listening_sync across launches", () => {
       async () => info,
     );
     await flushOutbox('c1');
-    expect(keepServerAnswer).toHaveBeenCalledWith('c1', info);
+    expect(keepServerAnswer).toHaveBeenCalledWith('c1', info, 'https://server');
   });
 
   it('a 404 from a server that was reset rolls nothing back (fe#270)', async () => {
@@ -1655,39 +2274,52 @@ async function settleState() {
   for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
 }
 
-describe('legacySavesOf', () => {
-  it('the newest listen end per book; finished only by a finish not older than it', () => {
-    const later = listen('b', {
-      to_pos: 20000,
-      ended_at: '2026-10-25T09:00:00.000Z',
-    } as Partial<ListeningEvent>);
-    const unfinish = {
-      id: 'u',
-      kind: 'unfinish',
+describe('legacySaveOf', () => {
+  const saveOf = (events: ListeningEvent[]) =>
+    legacySaveOf(
+      events.map((event) => ({ connectionId: 'c1', event })),
+      'dev',
+    );
+
+  it('takes the newest listen end over an older finish', () => {
+    const later = listen('b', { to_pos: 20000, ended_at: '2026-10-25T09:00:00.000Z' });
+    const finish: ListeningEvent = {
+      id: 'f',
+      kind: 'finish',
       library_id: 3,
       path: 'Author/Book',
       at: '2026-10-25T08:30:00.000Z',
-    } as ListeningEvent;
-    const other = listen('c', { path: 'Other/Book', to_pos: 50 } as Partial<ListeningEvent>);
-    const saves = legacySavesOf(
-      'c1',
-      [listen('a'), unfinish, later, other].map((event) => ({ connectionId: 'c1', event })),
-      'dev',
-    );
-    expect(saves).toEqual([
-      {
-        connectionId: 'c1',
-        libraryId: 3,
-        path: 'Author/Book',
-        position: 20000,
-        duration: 61200,
-        finished: false,
-        playback_speed: 1.2,
-        device_id: 'dev',
-        updated_at: '2026-10-25T09:00:00.000Z',
-      },
-      expect.objectContaining({ path: 'Other/Book', position: 50, finished: false }),
-    ]);
+    };
+    expect(saveOf([later, finish, listen('a')])).toEqual({
+      connectionId: 'c1',
+      libraryId: 3,
+      path: 'Author/Book',
+      position: 20000,
+      duration: 61200,
+      finished: false,
+      playback_speed: 1.2,
+      device_id: 'dev',
+      updated_at: '2026-10-25T09:00:00.000Z',
+      guard: true,
+    });
+  });
+
+  it('guards a continuation according to the most recent play or move, even if an older span was appended last', () => {
+    const move = listen('move', { start: 'jump' });
+    const resume = listen('resume', { start: 'resume', ended_at: '2026-10-25T08:00:00.000Z' });
+    const cut = listen('cut', {
+      start: 'continue',
+      from_pos: 16800,
+      from_file: 'Author/Book/05.mp3',
+      ended_at: '2026-10-25T09:00:00.000Z',
+      to_pos: 16805,
+    });
+    expect(saveOf([cut, move])).toMatchObject({ position: 16805 });
+    expect(saveOf([cut, move])).not.toHaveProperty('guard');
+    expect(saveOf([resume, cut, move])).toMatchObject({ position: 16805, guard: true });
+    expect(saveOf([cut])).toMatchObject({ position: 16805, guard: true });
+    const unrelated = listen('other', { start: 'continue', ended_at: '2026-10-25T10:00:00.000Z' });
+    expect(saveOf([move, unrelated])).toMatchObject({ guard: true });
   });
 });
 
@@ -1711,21 +2343,28 @@ describe('keptMine (the ack rule)', () => {
 
 // Stay wins (row 9c-2): a `stay` the server kept the stored row over (another device's Stay
 // holds it) is named, so the player offers the kept place at once.
-describe('staysHeld', () => {
-  it('names only a stay the server answered diverged, kept: stored', () => {
+describe('heldListens', () => {
+  it('names the held books once, with precedence for a Stay in the batch', () => {
     const sent = [
       listen('a', { start: 'stay' }),
       listen('b', { start: 'jump' }),
-      listen('c', { start: 'stay' }),
-      listen('d', { start: 'stay' }),
+      listen('c', { path: 'Else', start: 'stay' }),
+      listen('d', { path: 'Else', start: 'stay' }),
+      listen('e', { path: 'Third', start: 'continue' }),
+      listen('f', { path: 'Older', start: 'resume' }),
     ];
     const results = new Map<string, ListeningSyncResult>([
       ['a', { id: 'a', status: 'diverged', kept: 'stored' }],
       ['b', { id: 'b', status: 'diverged', kept: 'stored' }],
       ['c', { id: 'c', status: 'diverged', kept: 'event' }],
       ['d', { id: 'd', status: 'applied' }],
+      ['e', { id: 'e', status: 'not_applied', reason: 'resume_behind' }],
+      ['f', { id: 'f', status: 'not_applied', reason: 'older' }],
     ]);
-    expect(staysHeld(sent, results).map((e) => e.id)).toEqual(['a']);
+    expect([...heldListens('c1', sent, results)]).toEqual([
+      ['c1:3:Author/Book', 'stay'],
+      ['c1:3:Third', 'listen'],
+    ]);
   });
 });
 

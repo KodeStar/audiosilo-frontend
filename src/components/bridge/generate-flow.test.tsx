@@ -1,6 +1,6 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react-native';
-import { AppState } from 'react-native';
+import { AppState, Text } from 'react-native';
 
 import type { BridgeEstimate, BridgeJob, BridgeJobRequest, ServerInfo, User } from '@/api/types';
 
@@ -35,6 +35,12 @@ jest.mock('@/components/ui/toast', () => ({ toast: (t: unknown) => mockToast(t) 
 // The status polls while its screen is focused; these mount it with no navigator.
 jest.mock('expo-router', () => ({ useIsFocused: () => true }));
 
+const mockReconnect = jest.fn();
+jest.mock('@/components/layout/reconnect-banner', () => ({
+  ...jest.requireActual('@/components/layout/reconnect-banner'),
+  reconnectConnection: (c: unknown) => mockReconnect(c),
+}));
+
 /* eslint-disable import/first */
 import { ApiError } from '@/api/client';
 import { qk } from '@/api/hooks';
@@ -48,7 +54,7 @@ import type { GenerateContent } from './bridge-model';
 import { GenerateCovered } from './generate-covered';
 import { GenerateOffer } from './generate-offer';
 import { GenerateStatus } from './generate-status';
-import type { GenerateModel } from './use-generate';
+import { type GenerateModel, useGenerate } from './use-generate';
 /* eslint-enable import/first */
 
 notifyQueriesSynchronously();
@@ -172,7 +178,114 @@ describe('the covered line', () => {
   });
 });
 
+/** The book page's part of it (`book-page.tsx`): the offer's label, the job's status, and
+ * the covered line in the status's place. */
+function BookPageGenerate({ content }: { content: GenerateContent }) {
+  const model = useGenerate({ target: TARGET, content, metaKnown: true });
+  return (
+    <>
+      {model.offer ? <Text testID={`offer-${model.offer}`}>{model.offer}</Text> : null}
+      <GenerateStatus model={model} />
+      {model.covered ? <GenerateCovered onOpen={jest.fn()} /> : null}
+    </>
+  );
+}
+
+async function mountPage(content: GenerateContent) {
+  const qc = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
+  queryClients.push(qc);
+  await mountWithPortal(
+    <QueryClientProvider client={qc}>
+      <BookPageGenerate content={content} />
+    </QueryClientProvider>,
+  );
+  return qc;
+}
+
+// server#218: the book page's label and line, against the console's.
+describe("the book page's label and covered line", () => {
+  const covered = { characters: [{}], recaps: [{}] };
+
+  it('shows the covered line, not an old failure with Try again, once the community has both', async () => {
+    mockBridgeJobs.mockResolvedValue([
+      bridgeJob({ state: 'failed', path: TARGET.path, error: 'agent output failed validation' }),
+    ]);
+    await mountPage(covered);
+    expect(await screen.findByTestId('generate-covered')).toBeTruthy();
+    expect(screen.queryByTestId('generate-status')).toBeNull();
+    expect(screen.queryByTestId('generate-retry')).toBeNull();
+  });
+
+  it('still shows the failure, with Try again, while the community lacks either', async () => {
+    mockBridgeJobs.mockResolvedValue([
+      bridgeJob({ state: 'failed', path: TARGET.path, error: 'agent output failed validation' }),
+    ]);
+    await mountPage({ characters: [{}] });
+    expect(await screen.findByTestId('generate-retry')).toBeTruthy();
+    expect(screen.queryByTestId('generate-covered')).toBeNull();
+  });
+
+  it('shows an open job over the covered line (it can be cancelled)', async () => {
+    mockBridgeJobs.mockResolvedValue([bridgeJob({ state: 'running', path: TARGET.path })]);
+    await mountPage(covered);
+    expect(await screen.findByTestId('generate-cancel')).toBeTruthy();
+    expect(screen.queryByTestId('generate-covered')).toBeNull();
+  });
+
+  it.each([
+    // [case, content, label]: Regenerate only while generated content shows.
+    [
+      'generated recaps shown',
+      { characters: [{}], recaps: [{}], generated: { recaps: true } },
+      'regenerate',
+    ],
+    // A file the community masks never reaches /meta, so nothing is marked.
+    ['masked generated characters', { characters: [{}] }, 'generate'],
+    // A generated summary alone is no recaps.
+    [
+      'a generated summary alone',
+      { recaps: [], generated: { recaps: true, recap_summary: true } },
+      'generate',
+    ],
+  ] as const)('labels the action from what shows: %s', async (_label, content, offer) => {
+    await mountPage(content);
+    expect(await screen.findByTestId(`offer-${offer}`)).toBeTruthy();
+  });
+});
+
 describe('the confirmation', () => {
+  it.each([false, true])(
+    'holds confirmation offline and recovers on reconnect (cached estimate: %s)',
+    async (cached) => {
+      await mount();
+      const action = await screen.findByTestId('generate-action');
+      if (cached) {
+        await fireEvent.press(action);
+        await screen.findByTestId('generate-estimate');
+        await fireEvent.press(screen.getByRole('button', { name: 'Cancel' }));
+      }
+      try {
+        await act(() => onlineManager.setOnline(false));
+        await fireEvent.press(screen.getByTestId('generate-action'));
+        expect(
+          await screen.findByText("You're offline. Reconnect to queue this job."),
+        ).toBeTruthy();
+        expect(!!screen.queryByTestId('generate-estimate')).toBe(cached);
+        const confirm = screen.getByTestId('generate-confirm');
+        expect(confirm).toBeDisabled();
+        expect(screen.queryByText('Retry')).toBeNull();
+        expect(mockQueue).not.toHaveBeenCalled();
+        await act(() => onlineManager.setOnline(true));
+        await waitFor(() => expect(screen.getByTestId('generate-confirm')).toBeEnabled());
+        expect(mockQueue).not.toHaveBeenCalled();
+      } finally {
+        await act(() => onlineManager.setOnline(true));
+      }
+    },
+  );
+
   it('shows the estimate, then queues the earlier books first, in order, then this one', async () => {
     await mount();
     await fireEvent.press(await screen.findByTestId('generate-action'));
@@ -508,6 +621,56 @@ describe('the status while a job runs', () => {
     expect(screen.queryByText('Open the console to fix it.')).toBeNull();
   });
 
+  // The server counts a short outage of the agent container as a park that resumes by
+  // itself (transientParks): with no time to name, it says so, not "open the console".
+  it('says a job waiting for the agent carries on by itself', async () => {
+    mockBridgeJobs.mockResolvedValue([
+      bridgeJob({
+        state: 'needs_attention',
+        progress: { step: 'synthesizing', park: { code: 'agent_unavailable' } },
+      }),
+    ]);
+    await mount();
+    expect(await screen.findByText("The AI agent isn't available.")).toBeTruthy();
+    expect(screen.getByText('It carries on by itself.')).toBeTruthy();
+    expect(screen.queryByText('Open the console to fix it.')).toBeNull();
+  });
+
+  // A refused credential reads the same but waits for a person to replace it.
+  it('sends a refused agent credential to the console', async () => {
+    mockBridgeJobs.mockResolvedValue([
+      bridgeJob({
+        state: 'needs_attention',
+        progress: { step: 'synthesizing', park: { code: 'agent_credential_refused' } },
+      }),
+    ]);
+    await mount();
+    expect(await screen.findByText("The AI agent isn't available.")).toBeTruthy();
+    expect(screen.getByText('Open the console to fix it.')).toBeTruthy();
+    expect(screen.queryByText('It carries on by itself.')).toBeNull();
+  });
+
+  // The Bridge couldn't ask the server whether the book is still to be shared: it asks
+  // again by itself and carries on once the server answers, so nothing to fix.
+  it('says a job waiting to confirm its share carries on by itself', async () => {
+    mockBridgeJobs.mockResolvedValue([
+      bridgeJob({
+        state: 'needs_attention',
+        progress: {
+          step: 'contributing',
+          park: { code: 'share_unconfirmed', hint: 'the server could not be reached' },
+        },
+      }),
+    ]);
+    await mount();
+    expect(
+      await screen.findByText(
+        'Waiting to confirm this book is still to be shared. Nothing more is shared until then.',
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText('It carries on by itself.')).toBeTruthy();
+  });
+
   // A spent monthly budget resumes when the month turns: a bare time would read as today.
   it('names the day a park resumes by itself when that is not today', async () => {
     const later = new Date(Date.now() + 3 * 24 * 3600_000);
@@ -575,5 +738,20 @@ describe('the status while a job runs', () => {
     await fireEvent.press(screen.getByTestId('generate-retry'));
     await waitFor(() => expect(mockQueue).toHaveBeenCalledTimes(1));
     expect(mockQueue.mock.calls[0][0]).toMatchObject({ path: 'Saga/Book 3' });
+  });
+});
+
+// A revoked token: `/server` answers anyone, so only the estimate's own read is refused.
+// Its Retry could never work: Reconnect closes the confirmation, then opens the sign-in.
+describe("the estimate's 401", () => {
+  it('offers Reconnect, closing the confirmation first', async () => {
+    mockEstimate.mockRejectedValue(new ApiError(401, 'unauthorized'));
+    await mount();
+    await fireEvent.press(await screen.findByTestId('generate-action'));
+    expect(await screen.findByText('Sign in again to Hearthside')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    await fireEvent.press(screen.getByRole('button', { name: 'Reconnect' }));
+    expect(screen.queryByTestId('generate-confirm')).toBeNull();
+    expect(mockReconnect).toHaveBeenCalledWith(expect.objectContaining({ id: 'c1' }));
   });
 });

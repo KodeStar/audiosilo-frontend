@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 
 // The full player route (`src/app/player.tsx`): when it starts its book and when it jumps
@@ -72,7 +73,7 @@ jest.mock('@/playback/store', () => {
   return {
     usePlayer: create(() => ({
       nowPlaying: null,
-      seekBook: (position: number) => mockSeekBook(position),
+      seekBook: (...args: unknown[]) => mockSeekBook(...args),
       goToTrack: (index: number) => mockGoToTrack(index),
       playBook: (...a: unknown[]) => mockPlayBook(...a),
     })),
@@ -82,10 +83,13 @@ jest.mock('@/playback/store', () => {
 /* eslint-disable import/first */
 import { ApiError } from '@/api/client';
 import PlayerScreen from '@/app/player';
+import { setConnectionAliases } from '@/lib/connection-id';
+import { rememberPlayerPress, resetTabClaimsForTests } from '@/playback/playing-claim';
 import { useEpisodeFetch } from '@/playback/episode-fetch';
 import { usePlayer } from '@/playback/store';
 import { resetProfilesForTests, useProfiles } from '@/stores/profiles';
 import { useSession } from '@/stores/session';
+import { fakeBrowser } from '@/testing/fake-browser';
 /* eslint-enable import/first */
 
 type Loaded = { connectionId: string; libraryId: number; path: string } | null;
@@ -98,7 +102,7 @@ const setNowPlaying = (nowPlaying: Loaded) =>
   });
 
 /** The route's params: this book, plus the jump. */
-const routeTo = (jump: { position?: string; track?: string }) => {
+const routeTo = (jump: { position?: string; track?: string; file?: string; filePos?: string }) => {
   mockParams = { connection: 'c', libraryId: '1', path: 'Author/Book', ...jump };
 };
 
@@ -135,6 +139,21 @@ describe('the player route', () => {
     expect(mockPlayBook).not.toHaveBeenCalled();
   });
 
+  // Another tab's identity migration renamed the connection (`old` -> `c`) after this tab
+  // loaded the book: it is the route's book still, so it is jumped in, never started again.
+  it('jumps in a book loaded under the id its connection was renamed from', async () => {
+    setConnectionAliases({ old: 'c' });
+    try {
+      setNowPlaying({ ...THIS_BOOK, connectionId: 'old' });
+      routeTo({ position: '600' });
+      await render(<PlayerScreen />);
+      expect(mockSeekBook.mock.calls).toEqual([[600]]);
+      expect(mockPlayBook).not.toHaveBeenCalled();
+    } finally {
+      setConnectionAliases({});
+    }
+  });
+
   // fe#197 PLAYER-13: the "Bookmark added" toast goes with the player.
   it('takes the bookmark toast down when it closes', async () => {
     setNowPlaying(THIS_BOOK);
@@ -154,6 +173,25 @@ describe('the player route', () => {
     expect(mockSeekBook.mock.calls).toEqual([[600], [900]]);
   });
 
+  it('carries a chapter file and its in-file seconds through a cold start and a later jump', async () => {
+    routeTo({ position: '87', file: 'p/2', filePos: '17.5' });
+    const r = await render(<PlayerScreen />);
+    expect(mockPlayBook.mock.calls.map((call) => call.slice(0, 6))).toEqual([
+      ['c', 1, mockBook, mockChapters, 87, { path: 'p/2', pos: 17.5 }],
+    ]);
+    await act(async () => setNowPlaying(THIS_BOOK));
+    routeTo({ position: '87', file: 'p/1', filePos: '17.5' });
+    await r.rerender(<PlayerScreen />);
+    expect(mockSeekBook.mock.calls).toEqual([[87, { path: 'p/1', pos: 17.5 }]]);
+  });
+
+  it("keeps a chapter's file when bad metadata starts it below 0", async () => {
+    setNowPlaying(THIS_BOOK);
+    routeTo({ position: '0', file: 'p/2', filePos: '-2' });
+    await render(<PlayerScreen />);
+    expect(mockSeekBook.mock.calls).toEqual([[0, { path: 'p/2', pos: -2 }]]);
+  });
+
   it('goes to its track once in the same way', async () => {
     setNowPlaying(THIS_BOOK);
     routeTo({ track: '3' });
@@ -163,10 +201,40 @@ describe('the player route', () => {
     expect(mockSeekBook).not.toHaveBeenCalled();
   });
 
+  it('dates a web start from its press before the route mounts and loads its book', async () => {
+    const os = Platform.OS;
+    const Channel = globalThis.BroadcastChannel;
+    const clock = jest.spyOn(Date, 'now');
+    try {
+      Platform.OS = 'web';
+      globalThis.BroadcastChannel = fakeBrowser({ broadcast: true }).tab()
+        .BroadcastChannel as typeof BroadcastChannel;
+      resetTabClaimsForTests();
+      clock.mockReturnValue(1000);
+      rememberPlayerPress('c', 'c:1:Author/Book');
+      clock.mockReturnValue(2000);
+      routeTo({});
+      mockBookQuery = { isLoading: true };
+      const screen = await render(<PlayerScreen />);
+      expect(mockPlayBook).not.toHaveBeenCalled();
+      mockBookQuery = null;
+      clock.mockReturnValue(3000);
+      await screen.rerender(<PlayerScreen />);
+      expect(mockPlayBook.mock.calls[0][9]).toBe(1000);
+    } finally {
+      clock.mockRestore();
+      resetTabClaimsForTests();
+      globalThis.BroadcastChannel = Channel;
+      Platform.OS = os;
+    }
+  });
+
   it('starts a book that is not playing at its position, then never jumps there again', async () => {
     routeTo({ position: '600' });
     await render(<PlayerScreen />);
-    expect(mockPlayBook.mock.calls).toEqual([['c', 1, mockBook, mockChapters, 600, undefined]]);
+    expect(mockPlayBook.mock.calls.map((call) => call.slice(0, 6))).toEqual([
+      ['c', 1, mockBook, mockChapters, 600, undefined],
+    ]);
     // The book you're on leaves Up next (PLAYER-04), once, after its start.
     await waitFor(() =>
       expect(mockDrop.mock.calls).toEqual([['c', 1, 'Author/Book', 'Author/Book']]),
@@ -218,6 +286,7 @@ describe('the player route', () => {
           { connectionId: 'c', libraryId: 1, path: 'Author/Book' },
           episodeBook,
           { position: 30, track: undefined },
+          { askedAt: undefined },
         ],
       ]);
       await act(async () =>
