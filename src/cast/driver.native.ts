@@ -60,7 +60,8 @@ function remoteOf(client: RemoteMediaClient): CastRemote {
     stop: () => client.stop(),
     // getMediaStatus reads the last receiver message. Ask the receiver for a sample first.
     readStatus: () => {
-      const now = Date.now();
+      // Monotonic: a wall clock set back would keep a lost request "fresh" for good.
+      const now = performance.now();
       if (!reading || now - reading.at > STALE_READ_MS) {
         const done = client
           .requestStatus()

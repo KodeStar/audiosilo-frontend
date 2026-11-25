@@ -81,6 +81,37 @@ describe('the native Cast driver on a binary with it', () => {
     }
   });
 
+  it('gives up a hung status request after 10 s even when the wall clock was set back', async () => {
+    jest.useFakeTimers();
+    const session = jest
+      .spyOn(GoogleCast.getSessionManager(), 'getCurrentCastSession')
+      .mockResolvedValue({ getCastDevice: async () => ({ friendlyName: 'TV' }) } as CastSession);
+    const requestStatus = jest.fn(() => new Promise<void>(() => {}));
+    Object.assign(RemoteMediaClient.prototype, {
+      requestStatus,
+      getMediaStatus: async () => ({ playerState: 'playing', streamPosition: 1 }),
+    });
+    try {
+      const cast = await castDriver.current();
+      const first = cast!.remote.readStatus();
+      jest.advanceTimersByTime(1_500);
+      await expect(first).resolves.toBeNull();
+      // The device clock goes back a minute while the request stays unanswered.
+      jest.setSystemTime(Date.now() - 60_000);
+      jest.advanceTimersByTime(10_000);
+      const second = cast!.remote.readStatus();
+      jest.advanceTimersByTime(1_500);
+      await expect(second).resolves.toBeNull();
+      expect(requestStatus).toHaveBeenCalledTimes(2);
+    } finally {
+      jest.useRealTimers();
+      session.mockRestore();
+      for (const name of ['requestStatus', 'getMediaStatus']) {
+        Reflect.deleteProperty(RemoteMediaClient.prototype, name);
+      }
+    }
+  });
+
   it('is supported on iOS', async () => {
     Platform.OS = 'ios';
     await expect(castDriver.supported()).resolves.toBe(true);
