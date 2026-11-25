@@ -4898,7 +4898,9 @@ on first need). NOT device-verified (no Cast device yet).
   for the media a queue of ours replaces is read again at the first tick after (`foreignHeld`), so
   another sender's load at the same moment is still seen.
 - **Receiver progress and timeouts.** A progress tick requests a bounded receiver status.
-  Native reads `streamPosition` after `requestStatus`. Web reads `currentTime` after `getStatus`.
+  Native reads `streamPosition` after `requestStatus`, one request at a time: a read that times
+  out (1.5 s) leaves the SDK call in flight, and later reads wait on it (a new request only after
+  `STALE_READ_MS`, 10 s), so a hung getter never piles requests up. Web reads `currentTime` after `getStatus`.
   Saved places and listening spans use these reported positions. When the receiver changes files,
   the span on the file it left ends at its last reported place.
   A receiver that reports PLAYING with frozen time, keeps buffering, or stays idle between

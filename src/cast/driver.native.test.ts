@@ -54,6 +54,33 @@ describe('the native Cast driver on a binary with it', () => {
     }
   });
 
+  it('sends no second status request while one is unanswered (a hung SDK call)', async () => {
+    jest.useFakeTimers();
+    const session = jest
+      .spyOn(GoogleCast.getSessionManager(), 'getCurrentCastSession')
+      .mockResolvedValue({ getCastDevice: async () => ({ friendlyName: 'TV' }) } as CastSession);
+    const requestStatus = jest.fn(() => new Promise<void>(() => {}));
+    Object.assign(RemoteMediaClient.prototype, {
+      requestStatus,
+      getMediaStatus: async () => ({ playerState: 'playing', streamPosition: 1 }),
+    });
+    try {
+      const cast = await castDriver.current();
+      for (let i = 0; i < 3; i++) {
+        const read = cast!.remote.readStatus();
+        jest.advanceTimersByTime(1_500);
+        await expect(read).resolves.toBeNull();
+      }
+      expect(requestStatus).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+      session.mockRestore();
+      for (const name of ['requestStatus', 'getMediaStatus']) {
+        Reflect.deleteProperty(RemoteMediaClient.prototype, name);
+      }
+    }
+  });
+
   it('is supported on iOS', async () => {
     Platform.OS = 'ios';
     await expect(castDriver.supported()).resolves.toBe(true);

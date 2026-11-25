@@ -8,7 +8,16 @@ import GoogleCast, {
 } from 'react-native-google-cast';
 
 import { fromSdkStatus, nativeLoadRequest, type SdkStatus } from './sdk-shapes';
-import { type CastDriver, type CastRemote, type CastSessionEvent, READ_TIMEOUT_MS } from './types';
+import {
+  type CastDriver,
+  type CastMediaStatus,
+  type CastRemote,
+  type CastSessionEvent,
+  READ_TIMEOUT_MS,
+} from './types';
+
+/** How long (ms) a status request with no answer yet is shared by the reads after it. */
+const STALE_READ_MS = 10_000;
 
 /** Does this binary have the Cast module? The JS bundle can be newer than the installed binary
  * (a store build that predates casting): then there is no `RNGCCastContext`, and every call
@@ -37,6 +46,11 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
  * Status comes from its events (`onMediaStatusUpdated`, `onMediaProgressUpdated`), which the
  * library's docs prefer over its getters on Android. */
 function remoteOf(client: RemoteMediaClient): CastRemote {
+  // One status request on its way at a time: the service reads on each progress tick, and a
+  // native call that never answers (react-native-google-cast #577) must not have another
+  // stacked behind it every time a read times out. One older than `STALE_READ_MS` is given
+  // up, so a single lost answer does not blind the session for good.
+  let reading: { done: Promise<CastMediaStatus | null>; at: number } | null = null;
   return {
     load: (request) => client.loadMedia(nativeLoadRequest(request) as MediaLoadRequest),
     play: () => client.play(),
@@ -45,14 +59,20 @@ function remoteOf(client: RemoteMediaClient): CastRemote {
     setRate: (rate) => client.setPlaybackRate(rate),
     stop: () => client.stop(),
     // getMediaStatus reads the last receiver message. Ask the receiver for a sample first.
-    readStatus: () =>
-      withTimeout(
-        client
+    readStatus: () => {
+      const now = Date.now();
+      if (!reading || now - reading.at > STALE_READ_MS) {
+        const done = client
           .requestStatus()
           .then(() => client.getMediaStatus())
-          .then((s) => fromSdkStatus(s as SdkStatus | null)),
-        READ_TIMEOUT_MS,
-      ),
+          .then((s) => fromSdkStatus(s as SdkStatus | null))
+          .finally(() => {
+            if (reading?.done === done) reading = null;
+          });
+        reading = { done, at: now };
+      }
+      return withTimeout(reading.done, READ_TIMEOUT_MS);
+    },
     onStatus: (handler) => {
       const sub = client.onMediaStatusUpdated((s: MediaStatus | null) =>
         handler(fromSdkStatus(s as SdkStatus | null)),
