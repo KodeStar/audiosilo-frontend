@@ -597,8 +597,7 @@ export class CastPlaybackService implements PlaybackService {
         // meanwhile (`needsReload`), it has no media a play reaches: the place is loaded again.
         if (seq === this.loadSeq && this.playOn()) {
           if (this.needsReload) {
-            const at = this.reloadPlace();
-            void this.sendQueue(at.trackIndex, at.position, true).catch(() => undefined);
+            void this.reloadPlaying().catch(() => undefined);
           } else {
             void this.remote.play().catch(() => undefined);
           }
@@ -635,8 +634,7 @@ export class CastPlaybackService implements PlaybackService {
       return;
     }
     if (this.needsReload && this.loaded) {
-      const at = this.reloadPlace();
-      await this.sendQueue(at.trackIndex, at.position, true);
+      await this.reloadPlaying();
       return;
     }
     // The receiver is on a later file it went on to from a stalled one (`skippingStalled`): a play
@@ -869,6 +867,13 @@ export class CastPlaybackService implements PlaybackService {
    * book is: `refusedPlace`), else the snapshot's. */
   private reloadPlace(): { trackIndex: number; position: number } {
     return this.pendingIntent() ?? this.snapshot;
+  }
+
+  /** Load the queue again at `reloadPlace`, playing: a play to a receiver stopped there
+   * (`needsReload`) would reach no media. */
+  private async reloadPlaying() {
+    const at = this.reloadPlace();
+    await this.sendQueue(at.trackIndex, at.position, true);
   }
 
   /** Our book is off the receiver (stopped from elsewhere, an early end not reloaded, an error
@@ -1818,8 +1823,8 @@ export class CastPlaybackService implements PlaybackService {
       // statuses hidden a while longer (`skippingRefused`).
       if (loaded && !read && !this.ofReplacedQueue(status, loaded)) {
         // Keeping the later file it played meanwhile (`refuseQueue`): a stop there is its place.
-        const was = this.refusedQueue;
-        const played = was?.seq === this.queueSeq ? was.played : undefined;
+        const played =
+          this.refusedQueue?.seq === this.queueSeq ? this.refusedQueue.played : undefined;
         this.refusedQueue = { seq: this.queueSeq, at: this.now(), played };
       }
       return;
