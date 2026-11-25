@@ -687,6 +687,24 @@ describe('CastPlaybackService', () => {
       expect(t.svc.getSnapshot().state).toBe('playing');
     });
 
+    it('a first play rejected as the receiver drops its media reloads playing with a new token', async () => {
+      const m = minting();
+      const t = setup({ prepare: m.prepare });
+      await t.svc.load(TRACKS, 0, 20, [], BOOK);
+      // The evicted token's queue: the receiver rejects the play, and its status read meets the
+      // receiver's pushed "no media" on the way.
+      jest.mocked(t.remote.play).mockRejectedValueOnce(new Error('No media selected'));
+      jest.mocked(t.remote.readStatus).mockImplementationOnce(async () => {
+        t.status(null);
+        return null;
+      });
+      await t.svc.play();
+      await flush();
+      expect(m.asks).toEqual([undefined, true]);
+      expect(t.remote.loads.at(-1)).toMatchObject({ startIndex: 0, startTime: 20, autoplay: true });
+      expect(t.svc.getSnapshot().state).toBe('playing');
+    });
+
     it("a Retry of a book the receiver played keeps a later error the listener's to retry", async () => {
       const t = setup({ prepare: failingMint });
       const unplayable = jest.fn();

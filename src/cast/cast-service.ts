@@ -610,7 +610,7 @@ export class CastPlaybackService implements PlaybackService {
   }
 
   async play() {
-    this.asks++;
+    const ask = ++this.asks;
     this.playIntent = true;
     this.command(true);
     // A queue of ours on its way (or the token minted for it): it goes out playing, or is
@@ -654,6 +654,10 @@ export class CastPlaybackService implements PlaybackService {
       const status = await this.read(false);
       if (superseded()) return;
       if (!status && this.remintDue()) {
+        // This play stands over the receiver's pushed `null` the read can answer with
+        // (`stopped` took the play intent then): the fresh token's load goes out playing,
+        // unless a play or pause was asked since.
+        if (ask === this.asks) this.playIntent = true;
         this.reloadFresh(this.snapshot.trackIndex, this.snapshot.position);
         return;
       }

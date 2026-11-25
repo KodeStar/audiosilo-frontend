@@ -4838,7 +4838,9 @@ on first need). NOT device-verified (no Cast device yet).
   loaded keeps the receiver's having played it (`bookPlayed`): its Retry refused to the end, or a
   later error, shows the error for another Retry, still casting. The hand-back ends the session even when the phone
   took another load meanwhile (`returnUnplayable`). A Play rejected on the old queue during handover
-  lets its replacement load finish. A receiver refused mid-play stops
+  lets its replacement load finish; with no status to be had (the read can meet the receiver's
+  pushed "no media", which takes the play intent), it reloads with a fresh token, playing unless
+  a play or pause was asked since. A receiver refused mid-play stops
   on the file the book is on (buffering, or idle with no reason before its end, by
   `EARLY_END_SLACK_S`, 10 s, as a file's real audio can end that much short of its probed length:
   `stall`), then goes
