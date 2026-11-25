@@ -837,6 +837,50 @@ describe('CastPlaybackService', () => {
       });
     });
 
+    it('a refused load whose receiver was stopped sends no reload over a newer queue sent since', async () => {
+      const m = minting();
+      const t = setup({ prepare: m.prepare });
+      const first = holdLoad(t);
+      const loading = t.svc.load(TRACKS, 1, 0, [], BOOK);
+      await flush();
+      void t.svc.play();
+      const refuseAndStop = () => {
+        t.status({ playerState: 'idle', idleReason: 'error', contentId: t.url(1) });
+        t.status({ playerState: 'playing', contentId: t.url(2), position: 0.2 });
+        t.status({
+          playerState: 'idle',
+          idleReason: 'cancelled',
+          contentId: t.url(2),
+          position: 0,
+        });
+      };
+      refuseAndStop();
+      const second = holdLoad(t);
+      first();
+      await flush();
+      refuseAndStop();
+      // The refusal's read is slow; a skip goes out meanwhile, and its answer is slow too.
+      let readDone: () => void = () => {};
+      jest.mocked(t.remote.readStatus).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            readDone = () => resolve(null);
+          }),
+      );
+      second();
+      await flush();
+      const skip = holdLoad(t);
+      const skipping = t.svc.skipToTrack(0, 5);
+      await flush();
+      readDone();
+      await loading;
+      await flush();
+      expect(t.remote.loads).toHaveLength(3);
+      expect(t.remote.loads.at(-1)).toMatchObject({ startIndex: 0, startTime: 5, autoplay: true });
+      skip();
+      await skipping;
+    });
+
     it('a load answered before the receiver tried its file: the file it skips on to is no place, and it plays on once reloaded', async () => {
       // Android answers a queue load at once. Resume at Part 2 0:20 with an ended token: the
       // receiver is refused Part 2, says it is idle on Part 3 between items, then the error.
