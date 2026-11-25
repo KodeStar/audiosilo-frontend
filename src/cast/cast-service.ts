@@ -1811,7 +1811,10 @@ export class CastPlaybackService implements PlaybackService {
       // one read (the SDK's last, maybe that queue's). Each error while it skips on keeps its
       // statuses hidden a while longer (`skippingRefused`).
       if (loaded && !read && !this.ofReplacedQueue(status, loaded)) {
-        this.refusedQueue = { seq: this.queueSeq, at: this.now() };
+        // Keeping the later file it played meanwhile (`refuseQueue`): a stop there is its place.
+        const was = this.refusedQueue;
+        const played = was?.seq === this.queueSeq ? was.played : undefined;
+        this.refusedQueue = { seq: this.queueSeq, at: this.now(), played };
       }
       return;
     }

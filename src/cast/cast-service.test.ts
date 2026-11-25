@@ -4734,4 +4734,36 @@ describe('November TV captures', () => {
     await t.svc.play();
     expect(t.remote.loads.at(-1)).toMatchObject({ startIndex: 2, startTime: 0.2, autoplay: true });
   });
+
+  it('keeps the item the fresh queue played through a later error before its load answered', async () => {
+    const t = setup();
+    await t.svc.load(TRACKS, 0, 595, [], BOOK);
+    t.status({ customIndex: 0, position: 599 });
+    t.status({ customIndex: 0, playerState: 'idle', idleReason: 'finished' });
+    const answer = holdLoad(t);
+    const refused = {
+      customIndex: 1,
+      playerState: 'idle',
+      idleReason: 'error',
+      loadingItemId: 27,
+    } as const;
+    t.status(refused);
+    await flush();
+    t.status({ customIndex: 2, currentItemId: 27, playerState: 'buffering' });
+    t.status({ customIndex: 2, currentItemId: 27, position: 0.2 });
+    // The receiver says the first file's error again after it played the next.
+    t.status(refused);
+    const stop = {
+      currentItemId: 27,
+      playerState: 'idle',
+      idleReason: 'cancelled',
+      position: 0,
+      rate: 1,
+    } as const;
+    t.status(stop);
+    jest.mocked(t.remote.readStatus).mockResolvedValue(stop);
+    answer();
+    await flush();
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 2, position: 0.2, state: 'paused' });
+  });
 });
