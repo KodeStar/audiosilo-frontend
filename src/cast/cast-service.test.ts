@@ -569,6 +569,18 @@ describe('CastPlaybackService', () => {
       expect(t.remote.loads).toHaveLength(2);
       expect(t.remote.loads.at(-1)).toMatchObject({ startIndex: 2, autoplay: true });
     });
+
+    it('seen playing long enough ago to have reached the end unseen: the book ended', async () => {
+      const t = setup();
+      await t.svc.load(TRACKS, 2, 0, [], BOOK);
+      await t.svc.play();
+      t.status({ playerState: 'playing', contentId: t.url(2), position: 300 });
+      // An iPhone suspended with the TV playing on: the next word is the book's end, at 0.
+      t.tick(400_000);
+      t.status({ playerState: 'idle', idleReason: 'finished', contentId: t.url(2), position: 0 });
+      expect(t.svc.getSnapshot()).toMatchObject({ state: 'ended', trackIndex: 2, position: 600 });
+      expect(t.remote.loads).toHaveLength(1);
+    });
   });
 
   describe('a cast token the server ended (its per-person cap, fe#158)', () => {

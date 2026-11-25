@@ -4937,7 +4937,8 @@ on first need). NOT device-verified (no Cast device yet).
 - **Transcoded streams** can't seek on the receiver: a seek or a jump to another file reloads
   the queue from there (`&t=`, the offset added back to every place read); an idle `finished`
   before the last file's end is a stream that died (`isEarlyTranscodeEnd`), reloaded at the
-  place, never the book's end. A file's `finished` said at 0 keeps the snapshot's position
+  place, never the book's end (unless the phone last saw it playing long enough before to have
+  reached the end unseen, an iPhone suspended through it: then it is the book's end). A file's `finished` said at 0 keeps the snapshot's position
   (`idleAtZero`, as every idle that reports no place), never a move back to the file's start;
   an idle that says a time on the book's file stopped there (an error after the receiver was
   silently refused while the phone's ticks counted on), the place and the reload's, never a

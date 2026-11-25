@@ -1981,7 +1981,12 @@ export class CastPlaybackService implements PlaybackService {
     const seen = this.seen?.trackIndex === trackIndex ? this.seen : null;
     const age = seen ? this.now() - seen.at : Infinity;
     const place = Math.min(reported > 0 ? reported : (seen?.position ?? 0), duration);
-    if (!isEarlyTranscodeEnd(place, duration, this.earlyEndRetryAt)) return false;
+    // Seen playing long enough ago to have played on to the end unseen (an iPhone suspended
+    // through it): its `finished` is the book's end. The time since only decides that; an
+    // early end keeps the receiver's own last place.
+    const reach = seen?.playing ? seen.position + (age / 1000) * seen.rate : place;
+    const ended = Math.min(Math.max(place, reach), duration);
+    if (!isEarlyTranscodeEnd(ended, duration, this.earlyEndRetryAt)) return false;
     this.earlyEndRetryAt = place;
     // Played on by the play intent (a book seen buffering may be meant to play); not seen
     // just now, the place may long be passed.
