@@ -801,6 +801,42 @@ describe('CastPlaybackService', () => {
       expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 1 });
     });
 
+    it('a play asked while a refused load was out reloads the place it stopped on, not a bare play', async () => {
+      const m = minting();
+      const t = setup({ prepare: m.prepare });
+      const first = holdLoad(t);
+      const loading = t.svc.load(TRACKS, 1, 0, [], BOOK);
+      await flush();
+      void t.svc.play();
+      // Each queue is refused Part 2, plays Part 3 a moment and is stopped there (the TV remote).
+      const refuseAndStop = () => {
+        t.status({ playerState: 'idle', idleReason: 'error', contentId: t.url(1) });
+        t.status({ playerState: 'playing', contentId: t.url(2), position: 0.2 });
+        t.status({
+          playerState: 'idle',
+          idleReason: 'cancelled',
+          contentId: t.url(2),
+          position: 0,
+        });
+      };
+      refuseAndStop();
+      const second = holdLoad(t);
+      first();
+      await flush();
+      expect(t.url(0)).toContain('token=CAST1');
+      refuseAndStop();
+      second();
+      await loading;
+      await flush();
+      expect(t.remote.play).not.toHaveBeenCalled();
+      expect(t.remote.loads).toHaveLength(3);
+      expect(t.remote.loads.at(-1)).toMatchObject({
+        startIndex: 2,
+        startTime: 0.2,
+        autoplay: true,
+      });
+    });
+
     it('a load answered before the receiver tried its file: the file it skips on to is no place, and it plays on once reloaded', async () => {
       // Android answers a queue load at once. Resume at Part 2 0:20 with an ended token: the
       // receiver is refused Part 2, says it is idle on Part 3 between items, then the error.

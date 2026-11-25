@@ -593,9 +593,15 @@ export class CastPlaybackService implements PlaybackService {
         if (placed === this.statusPlaces) ready();
         // A play asked for while the queue was on its way (`play` holds it back) still
         // reaches the receiver, which holds this book: no queue sent again plays it here
-        // (`playOn`: the play intent, a load's own boolean since it set it).
+        // (`playOn`: the play intent, a load's own boolean since it set it). Stopped there
+        // meanwhile (`needsReload`), it has no media a play reaches: the place is loaded again.
         if (seq === this.loadSeq && this.playOn()) {
-          void this.remote.play().catch(() => undefined);
+          if (this.needsReload) {
+            const at = this.reloadPlace();
+            void this.sendQueue(at.trackIndex, at.position, true).catch(() => undefined);
+          } else {
+            void this.remote.play().catch(() => undefined);
+          }
         }
         return;
       }
