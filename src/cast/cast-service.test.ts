@@ -2707,6 +2707,35 @@ describe('CastPlaybackService', () => {
         expect(t.svc.getSnapshot()).toMatchObject({ state: 'paused', trackIndex: 2 });
       });
 
+      it('a paused file jump refused while the receiver plays a later file pauses it there', async () => {
+        const m = minting();
+        const t = setup({ prepare: m.prepare });
+        await t.svc.load(TRACKS, 0, 100, [], BOOK);
+        await t.svc.play();
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 100 });
+        await t.svc.pause();
+        t.status({ playerState: 'paused', contentId: t.url(0), position: 100 });
+        t.tick(20_000);
+        // Both sends of Part 2 are refused, and the receiver's queue plays on into Part 3.
+        (t.remote.load as jest.Mock).mockImplementation(async (req: CastQueueLoad) => {
+          t.remote.loads.push(req);
+          t.status({ playerState: 'idle', idleReason: 'error', contentId: req.items[1].url });
+        });
+        jest.mocked(t.remote.readStatus).mockImplementation(async () => ({
+          playerState: 'playing',
+          contentId: t.url(2),
+          position: 1,
+          rate: 1,
+        }));
+        const pauses = jest.mocked(t.remote.pause).mock.calls.length;
+        await expect(t.svc.skipToTrack(1, 0)).rejects.toThrow('LOAD_REFUSED');
+        await flush();
+        expect(m.asks).toEqual([undefined, true]);
+        expect(t.remote.pause).toHaveBeenCalledTimes(pauses + 1);
+        t.status({ playerState: 'paused', contentId: t.url(2), position: 1.2 });
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'paused', trackIndex: 2 });
+      });
+
       it('a stop from the TV remote while it skips on pauses the book at the stalled place', async () => {
         const t = setup();
         await t.svc.load(TRACKS, 0, 0, [], BOOK);

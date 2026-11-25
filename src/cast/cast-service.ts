@@ -344,6 +344,9 @@ export class CastPlaybackService implements PlaybackService {
    * `buffering` or `loading` while it takes a seek or a load, whichever play state it ends
    * in. */
   private playIntent: boolean | null = null;
+  /** Bumped by every play this phone asks for (`play`): a refused queue meant paused pauses the
+   * later file the receiver went on to only when none came since (`pauseIfPlaysOn`). */
+  private playAsks = 0;
   /** Where this phone means the receiver to be (`Intent`); null when nothing was asked (an
    * adopted session the receiver named no file for, or after a reset). */
   private intended: Intent | null = null;
@@ -592,6 +595,7 @@ export class CastPlaybackService implements PlaybackService {
   }
 
   async play() {
+    this.playAsks++;
     this.playIntent = true;
     this.command(true);
     // A queue of ours on its way (or the token minted for it): it goes out playing, or is
@@ -1536,13 +1540,48 @@ export class CastPlaybackService implements PlaybackService {
       return await this.sendQueueOnce(index, position, autoplay, fresh);
     } catch (err) {
       // Not sent again once the session ends (`ending`): a mint on its way as it did still answers.
-      if (!(await this.freshToken()) || this.ending) throw this.onRefused(err);
+      if (!(await this.freshToken()) || this.ending) throw this.sendFailed(err, autoplay);
       // Still the session's first book: a mint slower than a move's window chains on nothing
       // (`intend`), and the receiver's place is no better known than before.
       return this.sendQueueOnce(index, position, autoplay, fresh).catch((again: unknown) => {
-        throw this.onRefused(again);
+        throw this.sendFailed(again, autoplay);
       });
     }
+  }
+
+  /** `onRefused` for a queue `sendQueue` gave up on, meant paused or playing by the play intent as
+   * it stood then (`autoplay` for a session no word came for): a paused one the receiver refused
+   * on its way to a later file it plays is paused there (`pauseIfPlaysOn`). Returns `err`. */
+  private sendFailed(err: unknown, autoplay: boolean): unknown {
+    // Before the refusal's reads, which can take the later file's autoplay for a play.
+    const wanted = this.playIntent ?? autoplay;
+    this.onRefused(err);
+    if (!wanted && err instanceof ReceiverRefused) void this.pauseIfPlaysOn(err, false);
+    return err;
+  }
+
+  /** Whether the receiver holds the book after refusing queue `refused` (`holdsBook`). When it
+   * does on a later file it went on to, that file's own autoplay starts it whatever the queue
+   * asked: a queue meant paused (`wanted` false: this phone's pause, a pause on the TV, a load)
+   * pauses it there, never left playing through that pause. Not once a play was asked since
+   * (`playAsks`), nor for a newer queue or book. */
+  private async pauseIfPlaysOn(refused: ReceiverRefused, wanted: boolean): Promise<boolean> {
+    const seq = this.loadSeq;
+    const plays = this.playAsks;
+    const held = await this.holdsBook(refused);
+    if (
+      held &&
+      !wanted &&
+      plays === this.playAsks &&
+      seq === this.loadSeq &&
+      refused.queue === this.queueSeq &&
+      !this.ending
+    ) {
+      this.playIntent = false;
+      this.command(false);
+      void this.remote.pause().catch(() => undefined);
+    }
+    return held;
   }
 
   /** A load that failed: when the receiver erred on it (`ReceiverRefused`) it may have gone on
@@ -2176,17 +2215,9 @@ export class CastPlaybackService implements PlaybackService {
           // autoplay for the receiver's own play.
           const wanted = this.playIntent ?? playing;
           this.onRefused(err);
-          if (await this.holdsBook(err)) {
-            // The receiver went on to a later file it can play, whose own autoplay starts it
-            // whatever the refused queue asked: a reload meant paused (this phone's pause, a
-            // pause on the TV) pauses it there, never left playing through that pause.
-            if (!wanted && seq === this.loadSeq && !this.ending) {
-              this.playIntent = false;
-              this.command(false);
-              void this.remote.pause().catch(() => undefined);
-            }
-            return;
-          }
+          // The receiver went on to a later file it can play: a reload meant paused (this
+          // phone's pause, a pause on the TV) pauses it there (`pauseIfPlaysOn`).
+          if (await this.pauseIfPlaysOn(err, wanted)) return;
         }
         if (seq === this.loadSeq && !this.ending) failed();
       })

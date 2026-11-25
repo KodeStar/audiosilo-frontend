@@ -4853,9 +4853,11 @@ on first need). NOT device-verified (no Cast device yet).
   phone's or the TV remote's once the receiver said its pause and before any error (`stalledReloadWord`), shows it
   `playing` and loads it playing, as `reloadFresh` does); with no token to be had it stops the
   receiver's media (once: its `paused` after the stop is no new pause), and the book waits paused where it stalled until the next
-  play loads it again (an error when this phone's play came meanwhile). A reload meant paused
-  (`pauseStalled`, `reloadHeld` or `reloadFresh` while paused) that is refused while the receiver
-  goes on to a later file pauses the receiver there, never playing on through the pause. A later file the receiver
+  play loads it again (an error when this phone's play came meanwhile). A queue meant paused
+  (`pauseStalled`, `reloadHeld` or `reloadFresh` while paused, a load, or a file jump or transcoded
+  seek while paused) that is refused while the receiver goes on to a later file pauses the
+  receiver there, never playing on through the pause, unless a play was asked since
+  (`pauseIfPlaysOn`). A later file the receiver
   plays for real (`playsThere`: more than 2 s in, and no further than the time since it got there;
   the TV remote's next while it buffered) is followed once that window ends (`holdLapsed`, ticks
   or not); after a refused queue's retry, its first status there at the time of the file it left
