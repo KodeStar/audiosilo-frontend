@@ -467,8 +467,14 @@ describe('casting a book the TV stalls on or refuses', () => {
     await flush();
     expect(rx.loads).toHaveLength(2);
     rx.status(refused);
+    // Buffering Part 3 on a slow network for longer than the store's 3 s stall grace: shown
+    // playing (a buffer the receiver plays through), never paused by the watchdog.
     rx.status({ customIndex: 2, playerState: 'buffering', position: 0 });
-    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'loading', trackIndex: 2 });
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'playing', trackIndex: 2 });
+    jest.advanceTimersByTime(4_000);
+    await flush();
+    expect(usePlayer.getState().snapshot.state).toBe('playing');
+    expect(rx.remote.pause).not.toHaveBeenCalled();
     rx.status({ customIndex: 2, position: 0 });
     expect(usePlayer.getState().snapshot).toMatchObject({ state: 'playing', trackIndex: 2 });
     await usePlayer.getState().toggle();

@@ -1982,7 +1982,12 @@ export class CastPlaybackService implements PlaybackService {
     // The book's real end settles it as a pause does (the store reads it so): a seek or a file
     // jump after it loads the place paused.
     if (state === 'ended' && this.loadsInFlight === 0) this.playIntent = false;
-    if (afterRefusal && status.playerState === 'buffering') state = 'loading';
+    // The file a refused receiver went on to, buffering: `playing` for a book meant to play, as
+    // through any buffer (`castState`), or the store's 3 s stall watchdog would pause a cast
+    // about to play on a slow network; the stuck window bounds it (`watchStuck`).
+    if (afterRefusal && status.playerState === 'buffering') {
+      state = this.playOn() ? 'playing' : 'loading';
+    }
     if (state === 'error' && loaded) {
       // Only as the error arrives: one already shown is the listener's to retry (the receiver
       // says it again on every status read, as when the app comes back, and each would mint).

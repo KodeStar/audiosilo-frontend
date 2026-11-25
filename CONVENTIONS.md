@@ -4832,7 +4832,8 @@ on first need). NOT device-verified (no Cast device yet).
   until it lands, a status of the receiver on its way (`onItsWay`: buffering or loading on a later
   file, idle with no reason on any other) is no place either. After the one fresh-token retry, a book stays on the receiver while
   it loads or plays another file of the book. The phone follows that file's controls and place,
-  including a stop followed by Play. An exhausted first load hands the place back paused, whether
+  including a stop followed by Play; its buffering there shows `playing` for a book meant to play
+  (else `loading`), so the store's 3 s stall watchdog never pauses it on a slow network. An exhausted first load hands the place back paused, whether
   the SDK acknowledged or rejected the queue, and so does a Retry refused to the end (the store
   never starts the phone's engine for it) of a book the receiver never played. A load of the book
   loaded keeps the receiver's having played it (`bookPlayed`): its Retry refused to the end, or a
