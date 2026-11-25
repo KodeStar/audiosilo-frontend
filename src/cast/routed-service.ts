@@ -301,8 +301,10 @@ export class RoutedPlaybackService implements PlaybackService {
     const failed = this.onCastFailed;
     const load = this.lastLoad;
     await this.endCast(cast);
-    if (this.castSession() || this.lastLoad !== load) return;
-    await this.local.pause().catch(() => undefined);
+    if (this.castSession()) return;
+    // A book started meanwhile is the listener's, left as it is; the session still ends, or
+    // it stayed connected with the route on the phone.
+    if (this.lastLoad === load) await this.local.pause().catch(() => undefined);
     if (!this.castSession()) failed?.(err);
   }
 

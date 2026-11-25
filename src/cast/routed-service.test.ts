@@ -475,6 +475,27 @@ describe('RoutedPlaybackService', () => {
     expect(t.router.castRoute()).toBeNull();
   });
 
+  it('ends the session for a book the receiver cannot play, its download remembered meanwhile', async () => {
+    const t = setup();
+    const cast = fakeCast();
+    let unplayable: (() => void) | null = null;
+    cast.onUnplayable = (h) => {
+      unplayable = h;
+    };
+    await t.router.beginCast(cast as unknown as CastPlaybackService);
+    await t.router.load(TRACKS, 1, 7, [], BOOK);
+    const failed = jest.fn();
+    t.router.onCastFailed = failed;
+    const localTracks = TRACKS.map((tr) => ({ ...tr, url: `file:///dl/${tr.id}` }));
+    (t.local.load as jest.Mock).mockImplementationOnce(async () => {
+      t.router.rememberLoad({ tracks: localTracks, chapters: [], book: BOOK });
+    });
+    unplayable!();
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    expect(t.router.castRoute()).toBeNull();
+    expect(failed).toHaveBeenCalled();
+  });
+
   it('plays the download remembered while a book could not be cast mid-session', async () => {
     const t = setup();
     const cast = fakeCast();
