@@ -4765,8 +4765,8 @@ on first need). NOT device-verified (no Cast device yet).
   (`castState`: an idle with no reason after `playing`, never a play button; bounded, below), or the store's 3 s
   stall watchdog would call the mint and the load a dead stream; a reload the receiver neither
   answers within `LOAD_ANSWER_MS` nor lands goes `loading` then, `unanswered`, and is that
-  watchdog's to end with a Retry, as does one it answered and then said nothing of, not a status
-  from a read or an event, for `LOAD_ANSWER_MS` after: `heard`).
+  watchdog's to end with a Retry, as does one it answered and then neither landed (a status read
+  or sent) nor sent any status event for `LOAD_ANSWER_MS` after (`heard` counts events only).
   An error shown (no mint due) is
   shown at the place the phone means, not the later file the receiver skipped on to, and leaves the
   book off the receiver (`stopped`: paused, and the next play or seek loads it again there). The
