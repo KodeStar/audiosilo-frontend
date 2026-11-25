@@ -114,6 +114,18 @@ describe('fromSdkStatus', () => {
     expect(fromSdkStatus({ playerState: 'weird' })?.playerState).toBe('idle');
   });
 
+  it('reads the idle reason only on an idle status (Android keeps the last one on every status)', () => {
+    // An extended LOADING (no state through the bridge), then playing: the `cancelled` of a stop
+    // long ago is no word on either.
+    expect(fromSdkStatus({ playerState: null, idleReason: 'cancelled' })).toMatchObject({
+      playerState: 'idle',
+      idleReason: null,
+    });
+    expect(fromSdkStatus({ playerState: 'playing', idleReason: 'error' })?.idleReason).toBeNull();
+    expect(fromSdkStatus({ playerState: 'loading', idleReason: 'error' })?.idleReason).toBeNull();
+    expect(fromSdkStatus({ playerState: 'idle', idleReason: 'error' })?.idleReason).toBe('error');
+  });
+
   it("ignores custom data that isn't ours", () => {
     const s = fromSdkStatus({ playerState: 'paused', mediaInfo: { customData: { foo: 1 } } });
     expect(s?.book).toBeNull();

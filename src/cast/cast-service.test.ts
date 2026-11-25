@@ -3,6 +3,7 @@ import type { PlaybackSnapshot, PlaybackTrack } from '@/playback/types';
 import { buildCastItems } from './cast-media';
 import type { PrepareCast } from './cast-prepare';
 import { CastPlaybackService, castState, REMINT_EVERY_MS } from './cast-service';
+import { fromSdkStatus, type SdkStatus } from './sdk-shapes';
 import type { CastMediaStatus, CastQueueLoad, CastRemote } from './types';
 
 const BOOK = { connectionId: 'srv.3', libraryId: 2, path: 'A/B' };
@@ -738,6 +739,66 @@ describe('CastPlaybackService', () => {
       expect(t.url(1)).toContain('token=CAST1');
       // Still playing while it reloads: a `loading` would trip the store's 3 s stall watchdog.
       expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 1, position: 42 });
+    });
+
+    it("a file boundary refused on Android plays on: an earlier stop's idle reason is no word on it", async () => {
+      // The Android SDK reads an idle reason only from an IDLE status and keeps it on every
+      // status after. The book was stopped from the TV once (`CANCELLED`), cast again, and plays:
+      // at Part 1's end the receiver's extended LOADING of Part 2 (no state, through the bridge)
+      // still carries that `cancelled`, then Part 2 is refused.
+      const m = minting();
+      const t = setup({ prepare: m.prepare });
+      const android = (s: SdkStatus) => t.status(fromSdkStatus(s));
+      await t.svc.load(TRACKS, 0, 0, [], BOOK);
+      await t.svc.play();
+      android({
+        playerState: 'playing',
+        idleReason: 'cancelled',
+        mediaInfo: { contentId: t.url(0) },
+        streamPosition: 590,
+      });
+      t.tick(9_500);
+      t.progress();
+      android({
+        playerState: null,
+        idleReason: 'cancelled',
+        mediaInfo: { contentId: t.url(1) },
+        streamPosition: 0,
+        loadingItemId: 5,
+      });
+      android({
+        playerState: 'idle',
+        idleReason: 'error',
+        mediaInfo: { contentId: t.url(1) },
+        streamPosition: 0,
+      });
+      await flush();
+      expect(m.asks).toEqual([undefined, true]);
+      expect(t.remote.loads.at(-1)).toMatchObject({ startIndex: 1, startTime: 0, autoplay: true });
+      // The reload's own LOADING still carries the refusal's `error`: no refusal of the reload.
+      android({
+        playerState: null,
+        idleReason: 'error',
+        mediaInfo: { contentId: t.url(1) },
+        streamPosition: 0,
+      });
+      android({
+        playerState: 'buffering',
+        idleReason: 'error',
+        mediaInfo: { contentId: t.url(1) },
+        streamPosition: 0,
+      });
+      android({
+        playerState: 'playing',
+        idleReason: 'error',
+        mediaInfo: { contentId: t.url(1) },
+        streamPosition: 0.5,
+      });
+      await flush();
+      expect(t.remote.loads).toHaveLength(2);
+      expect(t.remote.stop).not.toHaveBeenCalled();
+      expect(t.remote.pause).not.toHaveBeenCalled();
+      expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 1 });
     });
 
     it('a load answered before the receiver tried its file: the file it skips on to is no place, and it plays on once reloaded', async () => {

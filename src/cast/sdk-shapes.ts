@@ -140,11 +140,16 @@ export type SdkStatus = {
 };
 
 /** Read an SDK status as ours (null: no media). The state and reason arrive in any case
- * (the native bridges send lower case, the web SDK upper case). */
+ * (the native bridges send lower case, the web SDK upper case). The idle reason is read only
+ * on an idle status: the Android SDK parses it only then and keeps the last one on every
+ * status after, so a receiver loading a file (its extended LOADING state, which
+ * react-native-google-cast reports as no state) would otherwise still say the `cancelled` or
+ * `error` of a queue it ended long ago: a stop from elsewhere or a refusal, on a book playing
+ * on. */
 export function fromSdkStatus(s: SdkStatus | null | undefined): CastMediaStatus | null {
   if (!s) return null;
   const state = (s.playerState ?? '').toLowerCase();
-  const reason = (s.idleReason ?? '').toLowerCase();
+  const reason = state === 'idle' ? (s.idleReason ?? '').toLowerCase() : '';
   const custom = s.mediaInfo?.customData as Json | null | undefined;
   const ids = (s.queueItems ?? [])
     .map((i) => i.itemId)
