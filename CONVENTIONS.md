@@ -4833,7 +4833,9 @@ on first need). NOT device-verified (no Cast device yet).
   file, idle with no reason on any other) is no place either. After the one fresh-token retry, a book stays on the receiver while
   it loads or plays another file of the book. The phone follows that file's controls and place,
   including a stop followed by Play. An exhausted first load hands the place back paused, whether
-  the SDK acknowledged or rejected the queue. A Play rejected on the old queue during handover
+  the SDK acknowledged or rejected the queue, and so does a Retry refused to the end (the store
+  never starts the phone's engine for it); the hand-back ends the session even when the phone
+  took another load meanwhile (`returnUnplayable`). A Play rejected on the old queue during handover
   lets its replacement load finish. A receiver refused mid-play stops
   on the file the book is on (buffering, or idle with no reason before its end, by
   `EARLY_END_SLACK_S`, 10 s, as a file's real audio can end that much short of its probed length:

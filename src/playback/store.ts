@@ -4799,9 +4799,10 @@ async function createService(): Promise<PlaybackService> {
     // own reports, naming none on such an engine, would be held and its place never saved).
     ownLoadTakesEngine();
     const { nowPlaying: np, loadingBook, snapshot } = usePlayer.getState();
-    // A cast hand-back is a pause even if the original start is still waiting for the
-    // receiver. That attempt must never start the newly restored phone engine.
-    if (np && startsInFlight > 0) {
+    // A cast hand-back is a pause even if the original start (or a Retry, which no
+    // `startsInFlight` counts) is still waiting for the receiver. That attempt must never
+    // start the newly restored phone engine.
+    if (np && (startsInFlight > 0 || startingPlayback)) {
       yieldedAttempt = playAttempts;
       clearPlaybackIntent();
       usePlayer.setState({

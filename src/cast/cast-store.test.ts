@@ -486,6 +486,22 @@ describe('casting a book the TV stalls on or refuses', () => {
     await router.endCast();
   });
 
+  it('leaves a book paused locally when a Retry on the receiver is refused to the end', async () => {
+    await usePlayer.getState().playBook('c1', 2, book, chapters, 25);
+    const rx = fakeReceiver();
+    const router = currentRouter()!;
+    await router.beginCast(rx.cast);
+    rx.status({ customIndex: 0, position: 26 });
+    jest.mocked(rx.remote.load).mockImplementation(async () => rx.status(refused));
+    jest.mocked(rx.remote.readStatus).mockResolvedValue(refused);
+    const localPlays = mockLocal.play.mock.calls.length;
+    await usePlayer.getState().retry();
+    await flush();
+    expect(router.isCasting()).toBe(false);
+    expect(mockLocal.play).toHaveBeenCalledTimes(localPlays);
+    expect(usePlayer.getState().snapshot.state).toBe('paused');
+  });
+
   it('leaves a new book paused locally when both cast loads were refused in flight', async () => {
     await initializePlayback();
     const rx = fakeReceiver();
