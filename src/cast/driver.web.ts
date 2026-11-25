@@ -2,13 +2,14 @@
 import { withTimeout } from '@/lib/with-timeout';
 
 import { itemCustomData, fromSdkStatus, type SdkStatus } from './sdk-shapes';
-import type {
-  CastDriver,
-  CastItem,
-  CastMediaStatus,
-  CastQueueLoad,
-  CastRemote,
-  CastSessionEvent,
+import {
+  type CastDriver,
+  type CastItem,
+  type CastMediaStatus,
+  type CastQueueLoad,
+  type CastRemote,
+  type CastSessionEvent,
+  READ_TIMEOUT_MS,
 } from './types';
 import { loadCastSender, webCastSupported, type SenderWindow } from './web-sender';
 
@@ -205,7 +206,7 @@ function remoteOf(session: CafSession, g: CastGlobals): CastRemote {
       try {
         await withTimeout(
           call((ok, err) => m.getStatus(null, ok, err)),
-          1500,
+          READ_TIMEOUT_MS,
           'Cast status timed out',
         );
         return m === media() ? statusOf(m) : null;

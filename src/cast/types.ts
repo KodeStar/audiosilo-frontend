@@ -7,6 +7,11 @@ import type { BookRef } from '@/playback/types';
  * glue) is shared and tested against fakes.
  */
 
+/** How long (ms) a status read waits before it counts as none: the Android SDK's getters can
+ * hang (react-native-google-cast #577), and a final read must never hold up handing the book
+ * back. */
+export const READ_TIMEOUT_MS = 1_500;
+
 /** One file of a book as the receiver plays it. `index` is its track index in the store's
  * queue (sent in the item's `customData` so the status can name it back). */
 export type CastItem = {

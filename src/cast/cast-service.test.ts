@@ -27,7 +27,7 @@ async function flush() {
 
 function fakeRemote() {
   let statusHandler: ((s: CastMediaStatus | null) => void) | null = null;
-  let progressHandler: ((p: number) => void) | null = null;
+  let progressHandler: (() => void) | null = null;
   const loads: CastQueueLoad[] = [];
   const remote: CastRemote & { loads: CastQueueLoad[] } = {
     loads,
@@ -57,7 +57,9 @@ function fakeRemote() {
     remote,
     status: (s: Partial<CastMediaStatus> | null) =>
       statusHandler?.(s ? { playerState: 'playing', position: 0, rate: 1, ...s } : null),
-    progress: (p: number) => progressHandler?.(p),
+    // An SDK tick. `_sdkEstimate` is the position the SDK would show then: the service never
+    // takes it (only a receiver status is a place), so a test passes it to say what it ignores.
+    progress: (_sdkEstimate?: number) => progressHandler?.(),
   };
 }
 

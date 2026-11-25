@@ -330,13 +330,24 @@ describe('the store, casting through the route switch', () => {
   });
 });
 
-describe('casting a book the TV refuses at startup', () => {
-  beforeEach(() => jest.useFakeTimers());
+describe('casting a book the TV stalls on or refuses', () => {
+  /** The receiver's refusal of the book's first file: IDLE ERROR at 0. */
+  const refused = {
+    customIndex: 0,
+    position: 0,
+    rate: 1,
+    playerState: 'idle',
+    idleReason: 'error',
+  } as const;
+
+  beforeEach(async () => {
+    jest.useFakeTimers();
+    await currentRouter()?.endCast();
+    await usePlayer.getState().stop();
+  });
   afterEach(() => jest.useRealTimers());
 
   it('finishes the one fresh load when Play on the evicted token rejects', async () => {
-    await currentRouter()?.endCast();
-    await usePlayer.getState().stop();
     await usePlayer.getState().playBook('c1', 2, book, chapters, 25);
     const cache = createCastTokenCache();
     const expiry = new Date(Date.now() + 86_400_000).toISOString();
@@ -392,19 +403,10 @@ describe('casting a book the TV refuses at startup', () => {
   });
 
   it('hands a book refused after both load acknowledgements back paused', async () => {
-    await currentRouter()?.endCast();
-    await usePlayer.getState().stop();
     await usePlayer.getState().playBook('c1', 2, book, chapters, 25);
     const rx = fakeReceiver();
     const router = currentRouter()!;
     await router.beginCast(rx.cast);
-    const refused = {
-      customIndex: 0,
-      position: 0,
-      rate: 1,
-      playerState: 'idle',
-      idleReason: 'error',
-    } as const;
     jest.mocked(rx.remote.readStatus).mockResolvedValue(refused);
     rx.status(refused);
     await flush();
@@ -416,13 +418,8 @@ describe('casting a book the TV refuses at startup', () => {
     expect(mockLocal.getSnapshot()).toMatchObject({ position: 25 });
     expect(usePlayer.getState().snapshot).toMatchObject({ state: 'paused', position: 25 });
   });
-});
 
-it('shows Retry at the last reported place about 63 seconds into a silent cast stall', async () => {
-  jest.useFakeTimers();
-  try {
-    await currentRouter()?.endCast();
-    await usePlayer.getState().stop();
+  it('shows Retry at the last reported place about 63 seconds into a silent cast stall', async () => {
     await usePlayer.getState().playBook('c1', 2, book, chapters, 60);
     const rx = fakeReceiver();
     const router = currentRouter()!;
@@ -446,16 +443,9 @@ it('shows Retry at the last reported place about 63 seconds into a silent cast s
       expect((save as { position: number }).position).toBeLessThanOrEqual(69.59);
     }
     await router.endCast();
-  } finally {
-    jest.useRealTimers();
-  }
-});
+  });
 
-it('keeps the store and receiver controls on the playable item after a boundary refusal', async () => {
-  jest.useFakeTimers();
-  try {
-    await currentRouter()?.endCast();
-    await usePlayer.getState().stop();
+  it('keeps the store and receiver controls on the playable item after a boundary refusal', async () => {
     const three = {
       ...chapters,
       duration: 300,
@@ -494,27 +484,13 @@ it('keeps the store and receiver controls on the playable item after a boundary 
     await usePlayer.getState().toggle();
     expect(rx.loads.at(-1)).toMatchObject({ startIndex: 2, startTime: 0.2, autoplay: true });
     await router.endCast();
-  } finally {
-    jest.useRealTimers();
-  }
-});
+  });
 
-it('leaves a new book paused locally when both cast loads were refused in flight', async () => {
-  jest.useFakeTimers();
-  try {
-    await currentRouter()?.endCast();
-    await usePlayer.getState().stop();
+  it('leaves a new book paused locally when both cast loads were refused in flight', async () => {
     await initializePlayback();
     const rx = fakeReceiver();
     const router = currentRouter()!;
     await router.beginCast(rx.cast);
-    const refused = {
-      customIndex: 0,
-      position: 0,
-      rate: 1,
-      playerState: 'idle',
-      idleReason: 'error',
-    } as const;
     jest.mocked(rx.remote.load).mockImplementation(async () => rx.status(refused));
     jest.mocked(rx.remote.readStatus).mockResolvedValue(refused);
     const localPlays = mockLocal.play.mock.calls.length;
@@ -525,7 +501,5 @@ it('leaves a new book paused locally when both cast loads were refused in flight
     expect(usePlayer.getState().snapshot).toMatchObject({ state: 'paused', position: 25 });
     await usePlayer.getState().toggle();
     expect(mockLocal.play).toHaveBeenCalledTimes(localPlays + 1);
-  } finally {
-    jest.useRealTimers();
-  }
+  });
 });

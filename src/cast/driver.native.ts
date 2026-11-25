@@ -8,11 +8,7 @@ import GoogleCast, {
 } from 'react-native-google-cast';
 
 import { fromSdkStatus, nativeLoadRequest, type SdkStatus } from './sdk-shapes';
-import type { CastDriver, CastRemote, CastSessionEvent } from './types';
-
-/** A status read gets this long (ms): the Android SDK's getters can hang (react-native-google-
- * cast #577), and a final read must never hold up handing the book back. */
-const READ_TIMEOUT_MS = 1_500;
+import { type CastDriver, type CastRemote, type CastSessionEvent, READ_TIMEOUT_MS } from './types';
 
 /** Does this binary have the Cast module? The JS bundle can be newer than the installed binary
  * (a store build that predates casting): then there is no `RNGCCastContext`, and every call

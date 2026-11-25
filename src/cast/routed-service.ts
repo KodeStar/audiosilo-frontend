@@ -221,9 +221,9 @@ export class RoutedPlaybackService implements PlaybackService {
     this.handingBack = null;
     /** This session is still the route (not mid-switch, not replaced or ended). */
     const live = () => this.mode === 'cast' && this.cast === cast;
-    cast.onUnplayable = () => {
+    cast.onUnplayable(() => {
       void this.returnUnplayable(cast, new UnplayableCastBook('LOAD_REFUSED'));
-    };
+    });
     this.castUnsub = cast.subscribe((s) => {
       if (live()) this.forward(s);
     });
@@ -454,7 +454,7 @@ export class RoutedPlaybackService implements PlaybackService {
     this.castUnsub = null;
     this.cast?.onRemoteMove(null);
     this.cast?.onRateChange(null);
-    if (this.cast) this.cast.onUnplayable = null;
+    this.cast?.onUnplayable(null);
     this.cast?.detach();
     this.cast = null;
   }

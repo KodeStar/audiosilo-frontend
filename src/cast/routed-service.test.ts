@@ -105,6 +105,7 @@ function fakeCast() {
   const engine = fakeEngine('cast') as Fake & {
     detach: jest.Mock;
     refresh: jest.Mock;
+    onUnplayable: (handler: (() => void) | null) => void;
     loadedBook: () => BookRef | null;
     loadedQueue: () => {
       tracks: PlaybackTrack[];
@@ -114,6 +115,7 @@ function fakeCast() {
   };
   engine.detach = jest.fn();
   engine.refresh = jest.fn(async () => {});
+  engine.onUnplayable = () => {};
   // The queue of its last load (the receiver's), none after a reset since.
   engine.loadedQueue = () => {
     const load = engine.load as jest.Mock;
