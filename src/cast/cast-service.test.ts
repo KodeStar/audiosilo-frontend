@@ -249,6 +249,55 @@ describe('CastPlaybackService', () => {
     expect(t.remote.loads.at(-1)).toMatchObject({ startIndex: 1, startTime: 590, autoplay: true });
   });
 
+  it("reads an adopted queue by file once a reload's fresh token is minted and not sent", async () => {
+    let release = () => {};
+    const prepare: PrepareCast = async (tracks, book, opts) => {
+      if (opts?.freshToken) await new Promise<void>((r) => (release = r));
+      return { items: buildCastItems(tracks, book, urls, false) };
+    };
+    const t = setup({ prepare });
+    const ids = [1, 2, 0].map((i) => urls.streamUrl(2, `A/B/0${i}.mp3`).replace('CAST', 'OLD'));
+    const queue = { book: BOOK, queueItemIds: [50, 51, 52], queueContentIds: ids };
+    t.svc.adoptPlace({ state: 'playing', trackIndex: 1, position: 14, duration: 600, rate: 1 });
+    await t.svc.adoptQueue(TRACKS, BOOK, {
+      ...queue,
+      playerState: 'playing',
+      rate: 1,
+      position: 14,
+      customIndex: 0,
+      currentItemId: 50,
+      contentId: ids[0],
+    });
+    // The receiver is refused its file: the queue is to load again with a fresh token.
+    t.status({
+      ...queue,
+      playerState: 'idle',
+      idleReason: 'error',
+      customIndex: 0,
+      currentItemId: 50,
+      contentId: ids[0],
+      position: 14,
+    });
+    await flush();
+    // The session ends while the token is minted: the fresh queue is never sent, and the
+    // receiver still plays the adopted one, in its own order.
+    const ending = t.svc.refresh({ final: true });
+    release();
+    await ending;
+    await flush();
+    expect(t.remote.loads).toHaveLength(0);
+    // Once the reload's asked place has lapsed, the receiver's word is the place again.
+    t.tick(8_000);
+    t.status({
+      book: BOOK,
+      playerState: 'paused',
+      contentId: ids[1],
+      customIndex: 1,
+      position: 40,
+    });
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 2, position: 40 });
+  });
+
   it('an adopted session follows the receiver into the next file despite its older token', async () => {
     const t = setup();
     const at = (i: number) => `https://h/stream?path=A/B/0${i}.mp3&token=OLD`;
