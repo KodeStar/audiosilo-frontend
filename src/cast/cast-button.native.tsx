@@ -65,7 +65,8 @@ function ShownCastButton(props: CastButtonProps) {
   );
 }
 
-/** How often (ms) iOS asks whether discovery has started while it has not (`useSdkButtonDraws`). */
+/** How often (ms) the button's discovery is read again while it hides only for want of word
+ * (`useSdkButtonDraws`): iOS, whether discovery has started; Android, the devices listed. */
 const DISCOVERY_CHECK_MS = 2_000;
 
 /** Reads whether the SDK's discovery runs into `onRead`; a read that fails tells nothing. */
@@ -75,23 +76,41 @@ function readDiscoveryRunning(onRead: (running: boolean) => void): void {
     .then(onRead, () => undefined);
 }
 
+/** Reads how many Cast devices Android's media router lists into `onRead`; a read that fails
+ * tells nothing. */
+function readDevices(onRead: (devices: number) => void): void {
+  GoogleCast.getDiscoveryManager()
+    .getDevices()
+    .then(
+      (list) => onRead(list?.length ?? 0),
+      () => undefined,
+    );
+}
+
 /**
  * Whether the SDK's Cast button draws its icon now (`sdkButtonDraws`): the SDK's cast state
- * as it changes and, on iOS, whether discovery runs. Discovery starting (the button's first
- * tap) has no event of its own, so while the button draws only because it has not started,
- * iOS asks again every `DISCOVERY_CHECK_MS`. A read that fails or never answers (Android's
- * getters can hang) leaves the button drawn, as it always was.
+ * as it changes and, on iOS, whether discovery runs; on Android, the devices the media router
+ * lists (`onDevicesUpdated`), since the cast state can lag them. Discovery starting (iOS: the
+ * button's first tap) has no event of its own, nor (Android) does a route the router had
+ * before the listener, so while the button hides only for want of that word it is read again
+ * every `DISCOVERY_CHECK_MS`. A read that fails or never answers (Android's getters can hang)
+ * leaves the button as the cast state says.
  */
 function useSdkButtonDraws(): boolean {
   const [state, setState] = useState<string | null>(null);
   const [running, setRunning] = useState<boolean | null>(null);
+  const [devices, setDevices] = useState<number | null>(null);
   const ios = Platform.OS === 'ios';
+  const android = Platform.OS === 'android';
   useEffect(() => {
     let live = true;
     // A change the listener told is newer than a first read that lands after it.
     let heard = false;
     const readRunning = () => {
       if (ios) readDiscoveryRunning((r) => live && setRunning(r));
+    };
+    const readListed = () => {
+      if (android) readDevices((n) => live && setDevices(n));
     };
     GoogleCast.getCastState().then(
       (s) => {
@@ -100,29 +119,39 @@ function useSdkButtonDraws(): boolean {
       () => undefined,
     );
     readRunning();
-    const sub = GoogleCast.onCastStateChanged((s) => {
-      heard = true;
-      setState(s);
-      readRunning();
-    });
+    readListed();
+    const subs = [
+      GoogleCast.onCastStateChanged((s) => {
+        heard = true;
+        setState(s);
+        readRunning();
+        readListed();
+      }),
+    ];
+    if (android) {
+      subs.push(
+        GoogleCast.getDiscoveryManager().onDevicesUpdated((list) => setDevices(list.length)),
+      );
+    }
     return () => {
       live = false;
-      sub.remove();
+      for (const sub of subs) sub.remove();
     };
-  }, [ios]);
-  const waiting = ios && state === 'noDevicesAvailable' && running === false;
+  }, [ios, android]);
+  const waiting = state === 'noDevicesAvailable' && (ios ? running === false : android && !devices);
   useEffect(() => {
     if (!waiting) return;
     let live = true;
     const timer = setInterval(() => {
-      readDiscoveryRunning((r) => live && setRunning(r));
+      if (ios) readDiscoveryRunning((r) => live && setRunning(r));
+      else readDevices((n) => live && setDevices(n));
     }, DISCOVERY_CHECK_MS);
     return () => {
       live = false;
       clearInterval(timer);
     };
-  }, [waiting]);
-  return sdkButtonDraws(state, Platform.OS, running);
+  }, [waiting, ios]);
+  return sdkButtonDraws(state, Platform.OS, running, devices);
 }
 
 const styles = StyleSheet.create({ compact: { width: 44, height: 44, margin: -4 } });

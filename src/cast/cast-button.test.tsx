@@ -91,20 +91,60 @@ describe('the native Cast button', () => {
     const os = Platform.OS;
     let changed: (state: CastState) => void = () => undefined;
     let running = true;
+    let listed: { deviceId: string }[] = [];
+    let devicesUpdated: (devices: { deviceId: string }[]) => void = () => undefined;
     beforeEach(() => {
       jest.spyOn(GoogleCast, 'getCastState').mockResolvedValue(CastState.NO_DEVICES_AVAILABLE);
       jest.spyOn(GoogleCast, 'onCastStateChanged').mockImplementation((l) => {
         changed = l;
         return { remove() {} };
       });
-      jest
-        .spyOn(GoogleCast.getDiscoveryManager(), 'isRunning')
-        .mockImplementation(async () => running);
+      const discovery = GoogleCast.getDiscoveryManager();
+      jest.spyOn(discovery, 'isRunning').mockImplementation(async () => running);
+      jest.spyOn(discovery, 'getDevices').mockImplementation(async () => listed as never);
+      jest.spyOn(discovery, 'onDevicesUpdated').mockImplementation((l) => {
+        devicesUpdated = l as typeof devicesUpdated;
+        return { remove() {} } as never;
+      });
     });
     afterEach(() => {
       Platform.OS = os;
       running = true;
+      listed = [];
       jest.restoreAllMocks();
+    });
+
+    // FE-CAST-4: Play services had the receivers published before the app asked, so the SDK's
+    // state never left `noDevicesAvailable` while the media router listed them.
+    it('shows on Android while the media router lists Cast devices the state has not caught', async () => {
+      Platform.OS = 'android';
+      listed = [{ deviceId: 'tv' }, { deviceId: 'speaker' }];
+      await render(<NativeCastButton testID="cast" />);
+      await act(async () => {});
+      expect(screen.getByTestId('sdk-cast-button')).toBeTruthy();
+      // The devices go: so does the button.
+      await act(async () => devicesUpdated([]));
+      expect(screen.queryByTestId('cast')).toBeNull();
+    });
+
+    it('comes back on Android when a device is listed later, by event or a read again', async () => {
+      Platform.OS = 'android';
+      jest.useFakeTimers();
+      try {
+        await render(<NativeCastButton testID="cast" />);
+        await act(async () => {});
+        expect(screen.queryByTestId('cast')).toBeNull();
+        await act(async () => devicesUpdated([{ deviceId: 'tv' }]));
+        expect(screen.getByTestId('sdk-cast-button')).toBeTruthy();
+        await act(async () => devicesUpdated([]));
+        expect(screen.queryByTestId('cast')).toBeNull();
+        // A route the router had with no event for it: read again while the button hides.
+        listed = [{ deviceId: 'tv' }];
+        await act(() => jest.advanceTimersByTimeAsync(2_000));
+        expect(screen.getByTestId('sdk-cast-button')).toBeTruthy();
+      } finally {
+        jest.useRealTimers();
+      }
     });
 
     it('leaves no empty slot, and comes back when a device is found', async () => {
