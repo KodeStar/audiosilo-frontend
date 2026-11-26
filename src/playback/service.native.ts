@@ -46,6 +46,9 @@ type HeldTick = {
   timer: ReturnType<typeof setTimeout>;
 };
 
+/** A load that landed (`tag`): the book its reports name and the place it put the engine at. */
+type Landing = { tag: number; named: BookRef | null; place: Partial<PlaybackSnapshot> };
+
 /** Does the installed binary know the car-era module surface (`load`'s 5th `book` argument
  * among it)? The JS bundle can be newer than the binary (a shipped store build lags), and
  * an Expo function called with more arguments than it declares THROWS ("received 5
@@ -76,6 +79,9 @@ class NativePlaybackService implements PlaybackService {
   private remoteMove: RemoteMoveHandler | null = null;
   /** Last load whose own remote move reached JS before its load acknowledgement. */
   private movedLoad = 0;
+  /** A load that landed while a later load or reset was out (`load`): its book and place,
+   * told should every later one fail (`loadFailed`), as the engine still holds its queue. */
+  private heldLanding: Landing | null = null;
   private rateChange: ((rate: number) => void) | null = null;
   private silenceSaved: ((totalSeconds: number) => void) | null = null;
   private landed: (() => void) | null = null;
@@ -179,14 +185,26 @@ class NativePlaybackService implements PlaybackService {
     this.loadFloor = tag;
     return tag;
   }
-  /** That load failed: it stands no more, and the floor is the latest one that does. */
+  /** That load failed: it stands no more, and the floor is the latest one that does. A load
+   * that landed while this one was out is the engine's again: its place is told now. */
   private loadFailed(tag: number) {
     this.standing = this.standing.filter((t) => t !== tag);
     this.loadFloor = this.standing[this.standing.length - 1] ?? 0;
+    const held = this.heldLanding;
+    if (held && held.tag === this.loadFloor) {
+      this.heldLanding = null;
+      this.land(held);
+    }
   }
   /** That load landed: every one asked before it is superseded for good, failed or not. */
   private loadLanded(tag: number) {
     this.standing = this.standing.filter((t) => t >= tag);
+    if (this.heldLanding && this.heldLanding.tag < tag) this.heldLanding = null;
+  }
+  /** The engine holds a landed load's queue: the report is its book's, at its place. */
+  private land({ named, place }: Landing) {
+    this.named = named;
+    this.update(place);
   }
   /** Is `load` a tag the floor measures: one of this run's loads, or of an earlier run's (below
    * `loadBase`, so below every load of this run)? Not one past this run's latest (a clock set
@@ -448,17 +466,27 @@ class NativePlaybackService implements PlaybackService {
     }
     this.loadLanded(tag);
     // A remote move in this queue may reach JS before the load's promise. Its file and
-    // place are already in the snapshot. A later load or reset also owns its own place.
-    if (tag !== this.loadFloor || this.movedLoad === tag) return;
+    // place are already in the snapshot.
+    if (this.movedLoad === tag) return;
     // The engine holds this queue now: the report below is its book's, as the engine's own
     // reports name it from here.
-    this.named = told ? bookRefOf(told) : null;
-    this.update({
-      trackIndex: startIndex,
-      position: positionInTrack,
-      duration: tracks[startIndex]?.duration ?? 0,
-      state: 'ready',
-    });
+    const landing: Landing = {
+      tag,
+      named: told ? bookRefOf(told) : null,
+      place: {
+        trackIndex: startIndex,
+        position: positionInTrack,
+        duration: tracks[startIndex]?.duration ?? 0,
+        state: 'ready',
+      },
+    };
+    // A later load or reset owns the place while it is out (its reports can reach JS before
+    // this answer): this one is told only should that one fail (`loadFailed`).
+    if (tag !== this.loadFloor) {
+      this.heldLanding = landing;
+      return;
+    }
+    this.land(landing);
   }
 
   loadGeneration() {
