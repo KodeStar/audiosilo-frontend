@@ -152,8 +152,8 @@ function fakeReceiver(prepare?: PrepareCast) {
     cast,
     remote,
     loads,
-    status: (s: Partial<CastMediaStatus>) =>
-      onStatus?.({ playerState: 'playing', position: 0, rate: 1, ...s }),
+    status: (s: Partial<CastMediaStatus> | null) =>
+      onStatus?.(s && { playerState: 'playing', position: 0, rate: 1, ...s }),
   };
 }
 
@@ -585,7 +585,7 @@ describe('a cast book refused twice through the store (FE-CAST-3 r1a, r1b)', () 
     const tv = androidReceiver({
       remote: rx.remote,
       loads: rx.loads,
-      status: (s) => rx.status(s as CastMediaStatus),
+      status: (s) => rx.status(s),
       tick: (ms) => jest.advanceTimersByTime(ms),
     });
     const router = currentRouter()!;

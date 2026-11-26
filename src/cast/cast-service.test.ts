@@ -2832,6 +2832,91 @@ describe('CastPlaybackService', () => {
       });
     });
 
+    describe('a null status (FE-CAST-4 R1, R2)', () => {
+      it("the SDK's null before a refused queue's last error keeps the play intent", async () => {
+        const m = minting();
+        const t = setup({ prepare: m.prepare });
+        await t.svc.load(TRACKS, 0, 300, [], BOOK);
+        await t.svc.play();
+        // The trail of every failing device run: playing, the receiver walks the refused queue
+        // (`idle f1 i1>2`, `idle f2 i2>3`), the SDK says no media, then the error 60 ms later.
+        for (let i = 0; i <= 6; i++) {
+          t.status({
+            playerState: 'playing',
+            contentId: t.url(0),
+            currentItemId: 1,
+            position: 300 + 10 * i,
+          });
+          t.tick(10_000);
+        }
+        t.status({
+          playerState: 'idle',
+          contentId: t.url(1),
+          currentItemId: 1,
+          loadingItemId: 2,
+          position: 360.2,
+        });
+        t.status({
+          playerState: 'idle',
+          contentId: t.url(2),
+          currentItemId: 2,
+          loadingItemId: 3,
+          position: 0,
+        });
+        t.status(null);
+        t.tick(60);
+        jest.advanceTimersByTime(60);
+        t.status({ playerState: 'idle', idleReason: 'error', currentItemId: 0, position: 0 });
+        await flush();
+        expect(m.asks).toEqual([undefined, true]);
+        expect(t.remote.loads.at(-1)).toMatchObject({ startIndex: 0, autoplay: true });
+        expect(t.remote.loads.at(-1)!.startTime).toBeCloseTo(360, 0);
+        expect(t.svc.getSnapshot().state).toBe('playing');
+        // The held stop never lands on the reload.
+        jest.advanceTimersByTime(5_000);
+        await flush();
+        expect(t.svc.getSnapshot().state).toBe('playing');
+        expect(t.remote.pause).not.toHaveBeenCalled();
+      });
+
+      it('a null that stays null is a stop from elsewhere: the book pauses, a play reloads it', async () => {
+        const t = setup();
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 40 });
+        t.tick(10_000);
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 50 });
+        t.status(null);
+        jest.advanceTimersByTime(999);
+        expect(t.svc.getSnapshot().state).toBe('playing');
+        jest.advanceTimersByTime(1);
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'paused', position: 50 });
+        // Its play intent is gone: a seek loads the place paused.
+        await t.svc.seekTo(70);
+        expect(t.remote.loads.at(-1)).toMatchObject({
+          startIndex: 0,
+          startTime: 70,
+          autoplay: false,
+        });
+      });
+
+      it('a play right after a null reloads the book playing, and the held stop stands down', async () => {
+        const t = setup();
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 40 });
+        t.status(null);
+        await t.svc.play();
+        expect(t.remote.loads.at(-1)).toMatchObject({
+          startIndex: 0,
+          startTime: 40,
+          autoplay: true,
+        });
+        jest.advanceTimersByTime(1_000);
+        expect(t.svc.getSnapshot().state).not.toBe('paused');
+      });
+    });
+
     describe('a receiver refused mid-play', () => {
       /** Playing Part 1 at 300, the receiver is refused its next range and stops there
        * (`stuck`), then goes on through the later files, refused those too (a few seconds

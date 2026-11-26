@@ -74,11 +74,15 @@ export function androidReceiver(rx: FakeReceiver) {
       }
     },
     /** Its token is ended mid-file at `at`: it errs there and walks the rest of the queue to
-     * IDLE ERROR, every file refused with the same token. */
+     * IDLE ERROR, every file refused with the same token. The SDK reports that last IDLE ERROR
+     * (the queue's media gone) first as no status, then, 20 to 105 ms later, as the error
+     * (FE-CAST-4 R1, R2). */
     async refuse(at: number) {
       const [a, b, c] = ids;
       send({ state: 'IDLE', reason: 'ERROR', item: a, loading: b, time: at, extLoading: true });
       send({ state: 'IDLE', reason: 'ERROR', item: b, loading: c, time: 0, extLoading: true });
+      rx.status(null);
+      rx.tick(60);
       send({ state: 'IDLE', reason: 'ERROR', item: c, time: 0 });
       await flush();
       await flush();
