@@ -1563,6 +1563,9 @@ export class CastPlaybackService implements PlaybackService {
       }).catch(() => null);
       if (!fresh || seq !== this.loadSeq || this.loaded !== loaded) return false;
       fresh.chapters = loaded.chapters;
+      // The receiver still plays the adopted queue until the reload sends this one
+      // (`sendQueueOnce` drops the mapping then): its statuses read by file meanwhile.
+      fresh.adopted = loaded.adopted;
       this.loaded = fresh;
       return true;
     } finally {
