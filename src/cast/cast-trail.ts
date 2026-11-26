@@ -60,15 +60,16 @@ export class CastTrail {
     if (this.ring.length > RING) this.ring.shift();
   }
 
-  /** Write `what`, with the events noted since the last line. */
-  flush(what: string): void {
+  /** Write `what`, with the events noted since the last line. `renew`: the line opens a new
+   * `wroteWithin` window (a follow-up line, as a stop's, does not). */
+  flush(what: string, renew = true): void {
     if (!sink) return;
     const before = this.ring
       .map((n) => `+${n.at} ${n.event}${n.count > 1 ? ` x${n.count}` : ''}`)
       .join(' | ');
     castTrailLine(`+${this.elapsed()} ${what}${before ? ` <- ${before}` : ''}`);
     this.ring = [];
-    this.flushedAt = this.now();
+    if (renew) this.flushedAt = this.now();
   }
 
   /** Was a line written in the last `ms`? (What follows a refusal is worth writing too.) */

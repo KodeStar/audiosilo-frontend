@@ -2773,10 +2773,41 @@ describe('CastPlaybackService', () => {
             /reload landed playing, intent true <- .*mint \| .*minted \| .*send load f0@100\.0 autoplay=true/,
           );
           expect(lines.join('\n')).not.toMatch(/token|https?:|A\/B/);
-          // A stop soon after is part of the story (a reload stopped just after it landed).
+          // A stop soon after is part of the story (a reload stopped after it landed).
+          t.tick(60_000);
           await t.svc.reset();
           expect(lines).toHaveLength(3);
           expect(lines[2]).toMatch(/send stop <- .*ask reset/);
+          // That stop's line opens no window of its own: once the refusal's has passed, a stop
+          // is a healthy one again.
+          await t.svc.load(TRACKS, 0, 0, [], BOOK);
+          t.tick(61_000);
+          await t.svc.reset();
+          expect(t.remote.stop).toHaveBeenCalledTimes(2);
+          expect(lines).toHaveLength(3);
+        } finally {
+          setCastTrailSink(null);
+        }
+      });
+
+      it('writes a reload landed only on the file it asked for', async () => {
+        const lines: string[] = [];
+        setCastTrailSink((line) => lines.push(line));
+        try {
+          const m = minting();
+          const t = setup({ prepare: m.prepare });
+          const rx = android(t);
+          await t.svc.load(TRACKS, 0, 0, [], BOOK);
+          await t.svc.play();
+          await rx.land(0);
+          await rx.refuse(100);
+          // A settled status on a later file comes first (the replaced queue's media, as the SDK
+          // still names it): no landing of the reload.
+          t.status({ playerState: 'paused', contentId: t.url(2), position: 0 });
+          expect(lines).toHaveLength(1);
+          await rx.land(100);
+          expect(lines).toHaveLength(2);
+          expect(lines[1]).toMatch(/reload landed playing, intent \w+ <- .*status paused f2 /);
         } finally {
           setCastTrailSink(null);
         }

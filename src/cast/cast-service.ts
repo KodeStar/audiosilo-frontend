@@ -306,8 +306,13 @@ function tracedRemote(remote: CastRemote, trail: CastTrail): CastRemote {
       trail.note('send pause');
       return remote.pause();
     },
+    seek: (position) => {
+      trail.note(`send seek @${at1(position)}`);
+      return remote.seek(position);
+    },
     stop: () => {
-      if (trail.wroteWithin(STOP_WRITTEN_MS)) trail.flush('send stop');
+      // Not a line of its own to keep the window open: only what led to the stop does.
+      if (trail.wroteWithin(STOP_WRITTEN_MS)) trail.flush('send stop', false);
       else trail.note('send stop');
       return remote.stop();
     },
@@ -490,9 +495,9 @@ export class CastPlaybackService implements PlaybackService {
   private ending = false;
   /** What this session heard and did lately, written out around a refusal (`CastTrail`). */
   private readonly trail: CastTrail;
-  /** A reload sent with a new token (`reload`, its queue's `queueSeq`) whose landing the trail
-   * has not written yet. */
-  private trailedReload: number | null = null;
+  /** A reload sent with a new token (`reload`: its queue's `queueSeq` and the file it asked
+   * for) whose landing the trail has not written yet. */
+  private trailedReload: { queue: number; trackIndex: number } | null = null;
   private readonly remote: CastRemote;
 
   constructor(
@@ -518,11 +523,15 @@ export class CastPlaybackService implements PlaybackService {
   }
 
   /** Note a status in the trail; the first settled one of a reload sent with a new token
-   * (`trailedReload`) writes the trail out: how the reload landed. */
+   * (`trailedReload`) on the file it asked for writes the trail out: how the reload landed. A
+   * settled status on another file (the replaced queue's later file the receiver skipped on to,
+   * another sender's media) is no landing of it. */
   private traceStatus(status: CastMediaStatus | null, index: number | null, read: boolean) {
     const { event, key } = trailStatus(status, index, read);
     this.trail.note(event, key);
-    if (this.trailedReload !== this.queueSeq || !status || !isSettled(status)) return;
+    const reload = this.trailedReload;
+    if (reload?.queue !== this.queueSeq || !status || !isSettled(status)) return;
+    if (index !== reload.trackIndex) return;
     this.trailedReload = null;
     this.trail.flush(`reload landed ${status.playerState}, intent ${this.playIntent}`);
   }
@@ -2344,8 +2353,13 @@ export class CastPlaybackService implements PlaybackService {
       // The store's play of a book whose load answered before the receiver erred comes while
       // the token is minted: `sendQueueOnce` sends by the play intent as it is then.
       // Its landing writes the trail out (`traceStatus`): the queue it sends is the next one.
-      this.trailedReload = this.queueSeq + 1;
-      if (!(await this.sendQueueOnce(trackIndex, place, playing))) return;
+      const trailed = { queue: this.queueSeq + 1, trackIndex };
+      this.trailedReload = trailed;
+      if (!(await this.sendQueueOnce(trackIndex, place, playing))) {
+        // None sent (nothing loaded): no later queue's landing is this reload's.
+        if (this.trailedReload === trailed) this.trailedReload = null;
+        return;
+      }
       // Nor, once it is gone, is the receiver's word on that load waited for.
       if (seq !== this.loadSeq || this.ending) return;
       if (!(this.playIntent ?? playing)) {
