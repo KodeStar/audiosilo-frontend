@@ -6634,11 +6634,14 @@ async function reloadAdopted(
       ),
     );
     // Android may have kept playWhenReady. Clear that engine-only play and apply the
-    // pause before releasing a waiting download to load the queue again.
+    // pause before releasing a waiting download to load the queue again. The load landed:
+    // a pause refused is no failed reload (the book is not shown errored for it).
     if (current() && !stillWanted()) {
       if (wantsPlayback) pauseFenceUntil = Date.now() + STALL_PAUSE_FENCE_MS;
       clearPlaybackIntent();
-      await svc.pause();
+      await svc.pause().catch((err: unknown) => {
+        console.warn('[player] could not pause the reloaded adopted book', err);
+      });
     }
   } catch (err) {
     console.warn('[player] could not reload the adopted book in its order', err);

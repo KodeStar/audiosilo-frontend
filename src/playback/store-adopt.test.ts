@@ -1712,6 +1712,28 @@ describe('adoptLoaded', () => {
       expect(mockSvc.play).not.toHaveBeenCalled();
     });
 
+    it('keeps a landed reload whose pause the engine refuses', async () => {
+      useDownloads.setState({ entries: { 'c1:2:B': downloadedUneven() } });
+      serverAnswers(new TypeError('Network request failed'));
+      (mockSvc.pause as jest.Mock).mockRejectedValueOnce(new Error('no controller'));
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        expect(
+          await usePlayer
+            .getState()
+            .adoptLoaded(
+              engine(['B/2.mp3', 'B/1.mp3'], { trackIndex: 0, position: 30, playing: false }),
+            ),
+        ).toBe(true);
+      } finally {
+        warn.mockRestore();
+      }
+      expect(mockSvc.load).toHaveBeenCalledTimes(1);
+      expect(mockSvc.pause).toHaveBeenCalled();
+      expect(usePlayer.getState()).toMatchObject({ loadingBook: null });
+      expect(usePlayer.getState().snapshot.state).not.toBe('error');
+    });
+
     it("holds a reloaded place through the download hot-swap's new book object, until a move", async () => {
       mockResolveClient.mockReturnValue(null);
       useDownloads.setState({ entries: { 'c1:2:B': downloadedUneven() } });
