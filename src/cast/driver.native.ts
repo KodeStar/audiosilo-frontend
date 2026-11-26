@@ -7,6 +7,8 @@ import GoogleCast, {
   RemoteMediaClient,
 } from 'react-native-google-cast';
 
+import { withTimeout as rejectAfter } from '@/lib/with-timeout';
+
 import { fromSdkStatus, nativeLoadRequest, type SdkStatus } from './sdk-shapes';
 import {
   type CastDriver,
@@ -18,6 +20,10 @@ import {
 
 /** How long (ms) a status request with no answer yet is shared by the reads after it. */
 const STALE_READ_MS = 10_000;
+/** How long (ms) the Play services check waits for its answer (`supported`): the library asks
+ * on the UI thread, which a cold start can keep busy for seconds. No answer by then is not
+ * known yet, and is asked again (`startCastSync`). */
+const SUPPORT_READ_TIMEOUT_MS = 5_000;
 
 /** Does this binary have the Cast module? The JS bundle can be newer than the installed binary
  * (a store build that predates casting): then there is no `RNGCCastContext`, and every call
@@ -40,6 +46,27 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
       },
     );
   });
+}
+
+/** The Play services check on its way (`supported`), one at a time: asked again while the UI
+ * thread is still busy, it waits on the same answer instead of queueing another call behind it.
+ * Dropped once it settles, and given up once older than `STALE_READ_MS` (an answer that never
+ * comes must not hide the Cast button for good). */
+let playServicesCheck: { done: Promise<PlayServicesState | null>; at: number } | null = null;
+
+function askPlayServices(): Promise<PlayServicesState | null> {
+  // Monotonic: a wall clock set back would keep a lost check "fresh" for good.
+  const now = performance.now();
+  if (playServicesCheck && now - playServicesCheck.at < STALE_READ_MS) {
+    return playServicesCheck.done;
+  }
+  const check = { done: GoogleCast.getPlayServicesState(), at: now };
+  playServicesCheck = check;
+  const drop = () => {
+    if (playServicesCheck === check) playServicesCheck = null;
+  };
+  check.done.then(drop, drop);
+  return check.done;
 }
 
 /** One connected session's controls over react-native-google-cast's `RemoteMediaClient`.
@@ -114,9 +141,14 @@ export const castDriver: CastDriver = {
     if (!moduleInBinary()) return false;
     if (Platform.OS !== 'android') return true;
     // A device without Google Play services (or with a broken one) can't cast; the library
-    // already guards its own init there, so this only hides the button.
-    const state = await withTimeout(GoogleCast.getPlayServicesState(), READ_TIMEOUT_MS);
-    return state === PlayServicesState.SUCCESS;
+    // already guards its own init there, so this only hides the button. Only an answer says
+    // so (one the library has no name for, null, included): none in time is not known yet.
+    try {
+      const state = await rejectAfter(askPlayServices(), SUPPORT_READ_TIMEOUT_MS, 'unanswered');
+      return state === PlayServicesState.SUCCESS;
+    } catch {
+      return null;
+    }
   },
 
   async init() {

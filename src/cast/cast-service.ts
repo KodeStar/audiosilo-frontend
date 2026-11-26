@@ -23,6 +23,7 @@ import {
   streamIdentity,
 } from './cast-media';
 import type { PrepareCast } from './cast-prepare';
+import { CastTrail } from './cast-trail';
 import type { CastItem, CastMediaStatus, CastRemote } from './types';
 
 /** How long (ms) a move the JS asked for may take to show in the receiver's status before
@@ -263,6 +264,63 @@ function isForeign(status: CastMediaStatus, loaded: Loaded): boolean {
   return !loaded.urls.some((u) => streamIdentity(u) === id);
 }
 
+/** A place for the trail: seconds, one decimal. */
+const at1 = (seconds: number) => (Number.isFinite(seconds) ? seconds.toFixed(1) : '?');
+
+/** A receiver status for the trail (`CastTrail`): its state and reason, file and queue item ids,
+ * then its time, never its URL. `read`: a status read, not one the receiver sent. The `key`
+ * leaves out the time and whether it was read, so a playing status on every tick (and the
+ * read after it) is counted, not repeated. */
+function trailStatus(
+  status: CastMediaStatus | null,
+  index: number | null,
+  read: boolean,
+): { event: string; key: string } {
+  const by = read ? 'read' : 'status';
+  if (!status) return { event: `${by} none`, key: 'none' };
+  const reason = status.idleReason ? `/${status.idleReason}` : '';
+  const loading = status.loadingItemId ? `>${status.loadingItemId}` : '';
+  const key = `${status.playerState}${reason} f${index ?? '?'} i${status.currentItemId ?? '?'}${loading}`;
+  return { event: `${by} ${key} @${at1(status.position)}`, key };
+}
+
+/** How long (ms) after a written trail line a stop is written out too: what follows a refusal
+ * (a reload stopped soon after it landed) is part of its story; a healthy cast's stops are not. */
+const STOP_WRITTEN_MS = 120_000;
+
+/** `remote`, each command sent to the receiver noted in `trail`; a stop soon after a written
+ * line is written out at once (the receiver's media ended by this phone, the end of the trail
+ * of whatever led to it). */
+function tracedRemote(remote: CastRemote, trail: CastTrail): CastRemote {
+  return {
+    ...remote,
+    load: (request) => {
+      trail.note(
+        `send load f${request.startIndex}@${at1(request.startTime)} autoplay=${request.autoplay}`,
+      );
+      return remote.load(request);
+    },
+    play: () => {
+      trail.note('send play');
+      return remote.play();
+    },
+    pause: () => {
+      trail.note('send pause');
+      return remote.pause();
+    },
+    seek: (position) => {
+      trail.note(`send seek @${at1(position)}`);
+      return remote.seek(position);
+    },
+    stop: () => {
+      // Not a line of its own to keep the window open: only what led to the stop does.
+      if (trail.wroteWithin(STOP_WRITTEN_MS)) trail.flush('send stop', false);
+      else trail.note('send stop');
+      return remote.stop();
+    },
+  };
+}
+
 /**
  * Casting as a playback route (decision 7: not a second player). Implements the same
  * `PlaybackService` the local engines do, over one connected session's `CastRemote`, so the
@@ -345,7 +403,7 @@ export class CastPlaybackService implements PlaybackService {
    * known. A queue sent again plays by it (`playOn`): the receiver's status reads
    * `buffering` or `loading` while it takes a seek or a load, whichever play state it ends
    * in. */
-  private playIntent: boolean | null = null;
+  private intentValue: boolean | null = null;
   /** Bumped by every play or pause this phone asks for (`play`, `pause`): a refused queue meant
    * paused pauses the later file the receiver went on to only when none came since
    * (`pauseIfPlaysOn`), as does a pause the receiver rejected (`pauseOwed`). */
@@ -437,16 +495,47 @@ export class CastPlaybackService implements PlaybackService {
   /** The session is ending (`refresh`'s `final` read): no status read from then on mints a token
    * or loads a queue (`reload`, `endedEarly`); the book goes back to the phone where it is. */
   private ending = false;
+  /** What this session heard and did lately, written out around a refusal (`CastTrail`). */
+  private readonly trail: CastTrail;
+  /** A reload sent with a new token (`reload`: its queue's `queueSeq` and the file it asked
+   * for) whose landing the trail has not written yet. */
+  private trailedReload: { queue: number; trackIndex: number } | null = null;
+  private readonly remote: CastRemote;
 
   constructor(
-    private readonly remote: CastRemote,
+    remote: CastRemote,
     private readonly prepare: PrepareCast,
     private readonly now: () => number = () => performance.now(),
   ) {
+    this.trail = new CastTrail(now);
+    this.remote = tracedRemote(remote, this.trail);
     this.unsubs.push(
       remote.onStatus((s) => this.onStatus(s)),
       remote.onProgress(() => this.onProgress()),
     );
+  }
+
+  private get playIntent(): boolean | null {
+    return this.intentValue;
+  }
+
+  private set playIntent(value: boolean | null) {
+    if (value !== this.intentValue) this.trail.note(`intent ${value}`);
+    this.intentValue = value;
+  }
+
+  /** Note a status in the trail; the first settled one of a reload sent with a new token
+   * (`trailedReload`) on the file it asked for writes the trail out: how the reload landed. A
+   * settled status on another file (the replaced queue's later file the receiver skipped on to,
+   * another sender's media) is no landing of it. */
+  private traceStatus(status: CastMediaStatus | null, index: number | null, read: boolean) {
+    const { event, key } = trailStatus(status, index, read);
+    this.trail.note(event, key);
+    const reload = this.trailedReload;
+    if (reload?.queue !== this.queueSeq || !status || !isSettled(status)) return;
+    if (index !== reload.trackIndex) return;
+    this.trailedReload = null;
+    this.trail.flush(`reload landed ${status.playerState}, intent ${this.playIntent}`);
   }
 
   /** Stop listening to the remote (the session ended). */
@@ -546,6 +635,7 @@ export class CastPlaybackService implements PlaybackService {
     book?: BookRef,
   ) {
     if (!book) throw new Error('A cast needs the book it is loading');
+    this.trail.note(`ask load f${startIndex}@${at1(positionInTrack)}`);
     const seq = ++this.loadSeq;
     this.earlyEndRetryAt = null;
     // A load of the book loaded (the store's Retry of it) keeps the receiver's having played it:
@@ -623,6 +713,7 @@ export class CastPlaybackService implements PlaybackService {
   }
 
   async play() {
+    this.trail.note('ask play');
     const ask = ++this.asks;
     this.playIntent = true;
     this.command(true);
@@ -679,6 +770,7 @@ export class CastPlaybackService implements PlaybackService {
   }
 
   async pause() {
+    this.trail.note('ask pause');
     const ask = ++this.asks;
     this.playIntent = false;
     this.command(false);
@@ -702,6 +794,7 @@ export class CastPlaybackService implements PlaybackService {
   }
 
   async seekTo(positionInTrack: number) {
+    this.trail.note(`ask seek @${at1(positionInTrack)}`);
     this.earlyEndRetryAt = null;
     if (this.foreignMedia) {
       // Ours waits for the next play, which loads it back at this place (`needsReload`).
@@ -729,6 +822,7 @@ export class CastPlaybackService implements PlaybackService {
   }
 
   async skipToTrack(index: number, positionInTrack = 0) {
+    this.trail.note(`ask skip f${index}@${at1(positionInTrack)}`);
     if (!this.loaded) return;
     this.earlyEndRetryAt = null;
     if (this.foreignMedia) {
@@ -769,6 +863,7 @@ export class CastPlaybackService implements PlaybackService {
   }
 
   async reset() {
+    this.trail.note('ask reset');
     this.clearTimers();
     this.reloading = null;
     this.loadSeq++;
@@ -888,6 +983,7 @@ export class CastPlaybackService implements PlaybackService {
    * shown, or paused while the receiver skipped on from a stalled file with no new token to load
    * it again: `pauseStalled`): it waits paused, and the next play loads it again. */
   private stopped() {
+    this.trail.note('stopped');
     this.needsReload = true;
     this.playIntent = false;
   }
@@ -1549,7 +1645,11 @@ export class CastPlaybackService implements PlaybackService {
 
   private async mintFresh(): Promise<boolean> {
     const loaded = this.loaded;
-    if (!loaded || this.ending || !this.remintDue()) return false;
+    if (!loaded || this.ending || !this.remintDue()) {
+      this.trail.note('mint not due');
+      return false;
+    }
+    this.trail.note('mint');
     const book = castBookKey(loaded.book);
     const now = this.now();
     for (const [key, r] of this.reminted)
@@ -1561,6 +1661,7 @@ export class CastPlaybackService implements PlaybackService {
       const fresh = await this.prepareLoaded(loaded.tracks, loaded.book, {
         freshToken: true,
       }).catch(() => null);
+      this.trail.note(fresh ? 'minted' : 'mint failed');
       if (!fresh || seq !== this.loadSeq || this.loaded !== loaded) return false;
       fresh.chapters = loaded.chapters;
       // The receiver still plays the adopted queue until the reload sends this one
@@ -1789,6 +1890,9 @@ export class CastPlaybackService implements PlaybackService {
       this.lastReceived = status;
     }
     this.lastWord = status;
+    const loaded = this.loaded;
+    const index = status && loaded ? castTrackIndex(status, loaded.urls, loaded.adopted) : null;
+    this.traceStatus(status, index, read);
     if (!status) {
       // No media on the receiver: whatever was playing was stopped from elsewhere.
       if (this.loaded && this.loadsInFlight === 0) {
@@ -1799,7 +1903,6 @@ export class CastPlaybackService implements PlaybackService {
       }
       return;
     }
-    const loaded = this.loaded;
     if (this.foreignMedia) return;
     if (loaded && isForeign(status, loaded)) {
       // Our own load's earlier statuses can still name the book it replaces: while it is in
@@ -1822,7 +1925,6 @@ export class CastPlaybackService implements PlaybackService {
       this.update({ state: 'paused' });
       return;
     }
-    const index = loaded ? castTrackIndex(status, loaded.urls, loaded.adopted) : null;
     // An identified file absent from the rebuilt book has no place on its timeline: the book
     // keeps the place last read. A pause or a stop there (the TV's, or this phone's) still
     // shows, and the book waits paused at its place: the receiver's media is not the book's,
@@ -2147,6 +2249,9 @@ export class CastPlaybackService implements PlaybackService {
   private reloadFresh(index: number, reported: number, erred = true) {
     // For a session no word came for yet (`playOn`), as it was before the error.
     const playing = this.playOn();
+    this.trail.flush(
+      `refused f${index}@${at1(reported)} intent ${this.playIntent} shown ${this.snapshot.state}: reload ${playing ? 'playing' : 'paused'}`,
+    );
     // A book meant to play stays `playing` while the receiver takes the reload, as through its
     // buffering (`castState`): a `loading` would have the store's 3 s stall watchdog call the
     // mint and the load a dead stream.
@@ -2178,6 +2283,7 @@ export class CastPlaybackService implements PlaybackService {
    */
   private pauseStalled(asked = false) {
     if (!this.stall?.skip) return;
+    this.trail.note(asked ? 'pause stalled (asked)' : 'pause stalled (receiver)');
     this.playIntent = false;
     // A reload of it failed and stopped the receiver's media (`stopped`): a `paused` there since
     // (the receiver's answer to this phone's pause) is no new pause, nor is another stop due.
@@ -2257,6 +2363,8 @@ export class CastPlaybackService implements PlaybackService {
     const failed = () => {
       if (seq !== this.loadSeq) return;
       const wanted = this.playIntent ?? playing;
+      this.trailedReload = null;
+      this.trail.flush(`reload failed, wanted ${wanted ? 'playing' : 'paused'}`);
       this.stopped();
       fail(wanted);
     };
@@ -2270,7 +2378,14 @@ export class CastPlaybackService implements PlaybackService {
       }
       // The store's play of a book whose load answered before the receiver erred comes while
       // the token is minted: `sendQueueOnce` sends by the play intent as it is then.
-      if (!(await this.sendQueueOnce(trackIndex, place, playing))) return;
+      // Its landing writes the trail out (`traceStatus`): the queue it sends is the next one.
+      const trailed = { queue: this.queueSeq + 1, trackIndex };
+      this.trailedReload = trailed;
+      if (!(await this.sendQueueOnce(trackIndex, place, playing))) {
+        // None sent (nothing loaded): no later queue's landing is this reload's.
+        if (this.trailedReload === trailed) this.trailedReload = null;
+        return;
+      }
       // Nor, once it is gone, is the receiver's word on that load waited for.
       if (seq !== this.loadSeq || this.ending) return;
       if (!(this.playIntent ?? playing)) {
@@ -2302,6 +2417,7 @@ export class CastPlaybackService implements PlaybackService {
       .catch(async (err: unknown) => {
         if (seq !== this.loadSeq || this.ending) return;
         if (err instanceof ReceiverRefused) {
+          this.trail.note('reload refused');
           // As it stood when the reload failed: the refusal's read can take the later file's
           // autoplay for the receiver's own play.
           const wanted = this.playIntent ?? playing;
@@ -2447,6 +2563,9 @@ export class CastPlaybackService implements PlaybackService {
     if (!at || this.loadsInFlight > 0) return;
     this.clearHoldTimer();
     const playing = this.playOn();
+    this.trail.flush(
+      `held file refused f${at.trackIndex}@${at1(at.position)} intent ${this.playIntent}: reload ${playing ? 'playing' : 'paused'}`,
+    );
     this.heldReload = this.reload(at, playing, playing ? 'playing' : 'loading', (wanted) => {
       void this.remote.stop().catch(() => undefined);
       this.erredQueue = this.queueSeq;
@@ -2523,6 +2642,7 @@ export class CastPlaybackService implements PlaybackService {
       this.snapshot.duration,
     );
     this.stopped();
+    this.trail.flush(`error shown f${at.trackIndex}@${at1(at.position)}`);
     this.erredQueue = this.queueSeq;
     if (named) this.statusPlaces++;
     this.place({ state: this.failedState(), ...at }, false);

@@ -87,6 +87,7 @@ import type { PrepareCast } from './cast-prepare';
 import { createCastTokenCache } from './cast-token';
 import { buildCastItems } from './cast-media';
 import { CastPlaybackService } from './cast-service';
+import { androidReceiver } from '@/testing/android-cast-receiver';
 import { currentRouter } from './routed-service';
 import type { CastMediaStatus, CastQueueLoad, CastRemote } from './types';
 /* eslint-enable import/first */
@@ -543,5 +544,65 @@ describe('casting a book the TV stalls on or refuses', () => {
     expect(usePlayer.getState().snapshot).toMatchObject({ state: 'paused', position: 25 });
     await usePlayer.getState().toggle();
     expect(mockLocal.play).toHaveBeenCalledTimes(localPlays + 1);
+  });
+});
+
+describe('a cast book refused twice through the store (FE-CAST-3 r1a, r1b)', () => {
+  beforeEach(async () => {
+    jest.useFakeTimers();
+    await currentRouter()?.endCast();
+    await usePlayer.getState().stop();
+  });
+  afterEach(() => jest.useRealTimers());
+
+  it('reloads playing the second time as the first, four minutes later', async () => {
+    const files = [0, 1, 2].map((seq) => ({
+      rel_path: `B/${seq + 1}.mp3`,
+      seq,
+      duration: 900,
+      format: 'mp3',
+      size: 1,
+    }));
+    await usePlayer
+      .getState()
+      .playBook('c1', 2, { ...book, duration: 2700 }, { ...chapters, duration: 2700, files }, 100);
+    await flush();
+    let minted = 0;
+    const rx = fakeReceiver(async (tracks, ref, opts) => {
+      if (opts?.freshToken) minted++;
+      return {
+        items: buildCastItems(
+          tracks,
+          ref,
+          {
+            streamUrl: (lib, path) => `https://h/${lib}/${path}?token=CAST${minted}`,
+            coverUrl: () => `https://h/cover?token=CAST${minted}`,
+          },
+          false,
+        ),
+      };
+    });
+    const tv = androidReceiver({
+      remote: rx.remote,
+      loads: rx.loads,
+      status: (s) => rx.status(s as CastMediaStatus),
+      tick: (ms) => jest.advanceTimersByTime(ms),
+    });
+    const router = currentRouter()!;
+    await router.beginCast(rx.cast);
+    await flush();
+    await tv.land(100);
+    await tv.playFor(100, 20_000);
+    for (const at of [120, 360]) {
+      await tv.refuse(at);
+      expect(rx.loads.at(-1)).toMatchObject({ startIndex: 0, startTime: at, autoplay: true });
+      await tv.land(at);
+      expect(usePlayer.getState().snapshot).toMatchObject({ state: 'playing', position: at });
+      await tv.playFor(at, 240_000);
+    }
+    expect(minted).toBe(2);
+    expect(rx.remote.pause).not.toHaveBeenCalled();
+    expect(rx.remote.stop).not.toHaveBeenCalled();
+    await router.endCast();
   });
 });
