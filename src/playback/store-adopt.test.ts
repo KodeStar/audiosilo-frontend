@@ -706,6 +706,25 @@ describe('adoptLoaded', () => {
       mockResolveClient.mockReturnValue(fakeClient);
     });
 
+    it("adopts the receiver's file and timeline when the download orders them differently", async () => {
+      useDownloads.setState({ entries: { 'c1:2:B': downloadedUneven() } });
+      serverAnswers(uneven);
+      mockSvc.isCasting.mockReturnValue(true);
+      try {
+        await usePlayer.getState().adoptLoaded({
+          ...engine(['B/2.mp3', 'B/1.mp3'], { trackIndex: 1, position: 21, playing: false }),
+          currentFile: 'B/2.mp3',
+        });
+        const state = usePlayer.getState();
+        expect(state.nowPlaying?.queue.tracks.map((t) => t.id)).toEqual(['2:B/2.mp3', '2:B/1.mp3']);
+        expect(state.nowPlaying?.queue.offsets).toEqual([0, 60]);
+        expect(state.snapshot).toMatchObject({ trackIndex: 0, position: 21 });
+        expect(mockSvc.load).not.toHaveBeenCalled();
+      } finally {
+        mockSvc.isCasting.mockReturnValue(false);
+      }
+    });
+
     it('changes nothing when the service reports no order (iOS, Cast, older binaries)', async () => {
       useDownloads.setState({ entries: { 'c1:2:B': downloadedUneven() } });
       await usePlayer.getState().adoptLoaded(loadedB({ trackIndex: 1, position: 30 }));
@@ -821,6 +840,35 @@ describe('adoptLoaded', () => {
         stop();
       }
     });
+
+    it.each([false, true])(
+      'swaps a download after an adoption reload (engine played: %s)',
+      async (autoplay) => {
+        mockFetchQuery.mockImplementation(async (opts: unknown) =>
+          (opts as { queryKey: unknown[] }).queryKey[0] === 'item' ? twoFileBook : uneven,
+        );
+        const held = heldLoad();
+        const adopting = usePlayer
+          .getState()
+          .adoptLoaded(
+            engine(['B/2.mp3', 'B/1.mp3'], { trackIndex: 0, position: 30, playing: false }),
+          );
+        await untilCalled(mockSvc.load as jest.Mock);
+        expect(usePlayer.getState().loadingBook).toBe('c1:2:B');
+        if (autoplay) pushSnapshot(snap('playing', 1, 30));
+        useDownloads.setState({ entries: { 'c1:2:B': downloadedUneven() } });
+        await flushMicrotasks();
+        expect(mockSvc.load).toHaveBeenCalledTimes(1);
+        held.land();
+        expect(await adopting).toBe(true);
+        await flushMicrotasks();
+        expect(mockSvc.load).toHaveBeenCalledTimes(2);
+        expect((mockSvc.load as jest.Mock).mock.lastCall.slice(1, 3)).toEqual([1, 30]);
+        expect(usePlayer.getState().nowPlaying?.queue.tracks[1].url).toBe('file:///d/2.mp3');
+        expect(mockSvc.pause).toHaveBeenCalled();
+        expect(mockSvc.play).not.toHaveBeenCalled();
+      },
+    );
 
     it('saves nothing of a paused reload whose engine reports playing during its load', async () => {
       mockResolveClient.mockReturnValue(null);

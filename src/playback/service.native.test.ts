@@ -65,6 +65,22 @@ describe('the native engine, Phase 6 events', () => {
     expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 42 });
   });
 
+  it('preserves a tagged remote move that landed before its load resolved', async () => {
+    const svc = await setUp();
+    const loading = Promise.withResolvers<void>();
+    (mockModule.load as jest.Mock).mockReturnValueOnce(loading.promise);
+    const load = svc.load(tracks, 0, 20, [], book);
+    const tag = (mockModule.load as jest.Mock).mock.calls[0][4].load;
+    expect(svc.loadGeneration?.()).toBe(tag);
+    const moved = jest.fn();
+    svc.onRemoteMove!(moved);
+    send('onRemoteMove', { book, load: tag, trackIndex: 1, position: 4 });
+    loading.resolve();
+    await load;
+    expect(moved).toHaveBeenCalledWith(1, 4, undefined, tag);
+    expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 4 });
+  });
+
   it('passes the OS speed on, in the snapshot too', async () => {
     const svc = await setUp();
     const handler = jest.fn();

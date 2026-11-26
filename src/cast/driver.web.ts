@@ -30,7 +30,7 @@ type ChromeMedia = {
   loadingItemId?: number | null;
   playbackRate?: number;
   mediaSessionId?: number;
-  items?: { itemId?: number }[] | null;
+  items?: { itemId?: number; media?: { contentId?: string; contentUrl?: string } }[] | null;
   media?: { contentId?: string; contentUrl?: string; customData?: unknown } | null;
   currentTime?: number;
   getStatus(req: null, ok: () => void, err: (e: unknown) => void): void;
@@ -150,7 +150,7 @@ function statusOf(m: ChromeMedia | null): CastMediaStatus | null {
     loadingItemId: m.loadingItemId,
     playbackRate: m.playbackRate,
     streamPosition: m.currentTime,
-    queueItems: m.items,
+    queueItems: m.items?.map((i) => ({ itemId: i.itemId, mediaInfo: i.media })),
     mediaInfo: m.media,
   } as SdkStatus);
 }

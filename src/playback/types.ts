@@ -151,6 +151,14 @@ export function clampVolume(volume: number): number {
   return Math.min(1, Math.max(0, volume));
 }
 
+/** A native move can name the load whose file indexes it uses. */
+export type RemoteMoveHandler = (
+  trackIndex: number,
+  positionInTrack: number,
+  checkpoint?: boolean,
+  load?: number,
+) => void;
+
 /** How `PlaybackService.swapTo` ended (see there). */
 export type SwapOutcome = 'swapped' | 'moved' | 'refused';
 
@@ -173,17 +181,19 @@ export interface PlaybackService {
     chapters?: PlaybackChapter[],
     book?: BookRef,
   ): Promise<void>;
+  /** Tag assigned synchronously to the latest native load. Used to match a remote move
+   * to the particular queue the download swap is installing. */
+  loadGeneration?(): number | undefined;
   /**
    * Swap the queue to a new source as gaplessly as possible: keep the current
    * source playing until the new one is buffered and ready at `positionInTrack`,
    * then switch. Used to move a streaming book onto its just-downloaded local files
    * without an audible gap. Optional - callers fall back to `load` + `play`.
    *
-   * Resolves `'swapped'` if the swap happened. Otherwise what was playing stands, where it
-   * is: `'moved'` when a seek or a move to another file of the same queue was made while
-   * the new source buffered (it was buffered at the place before, so the caller may swap
-   * again from the new place), `'refused'` when the local source can't be served or never
-   * became playable, or a load or a reset was made meanwhile.
+   * Resolves `'swapped'` when the local copy takes over. It follows playback and seeks
+   * within the same file while it buffers. A file change, a seek that needs a different
+   * mapping, or a Cast transition returns `'moved'` so the caller can retry at the new
+   * place. An unusable copy, a stop or a replacement book returns `'refused'`.
    *
    * `onSwitch` is called as the engine switches, before its first report from the new
    * source: every report until then is still the original source's, in its own track order.
@@ -267,9 +277,7 @@ export interface PlaybackService {
    * the OS asks). `checkpoint`: no move at all, the engine's place told so the store saves it
    * now (Cast, as iOS suspends the app: `RoutedService.checkpoint`).
    */
-  onRemoteMove?(
-    handler: ((trackIndex: number, positionInTrack: number, checkpoint?: boolean) => void) | null,
-  ): void;
+  onRemoteMove?(handler: RemoteMoveHandler | null): void;
   /** Native: the OS changed the speed (CarPlay's rate button, iOS's rate command, an
    * Android controller) and the engine already applied it. Optional. */
   onRateChange?(handler: ((rate: number) => void) | null): void;
@@ -338,6 +346,9 @@ export interface PlaybackService {
   /** Whether playback is on a Cast receiver, or on its way there (the route switch). A
    * receiver streams the book from the server whatever the phone holds. */
   isCasting?(): boolean;
+  /** Run the local swap from the returned book's place once hand-back finishes. A download
+   * in the receiver's order can already be remembered while the receiver has the route. */
+  deferLocalSwap?(sameOrder: boolean, resume: () => void): boolean;
   /**
    * Native: the book the engine's last report named (the module's `BookReport`), else null.
    * Valid inside the service's listeners, for the report being handled. The store drops a

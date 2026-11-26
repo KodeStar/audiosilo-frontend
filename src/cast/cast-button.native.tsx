@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Platform, StyleSheet, View } from 'react-native';
+import { NativeModules, Platform, StyleSheet, View } from 'react-native';
 import GoogleCast, { CastButton as SdkCastButton } from 'react-native-google-cast';
 
 import { pillClass } from '@/components/player/control-pill';
@@ -65,23 +65,7 @@ function ShownCastButton(props: CastButtonProps) {
   );
 }
 
-/** How often (ms) iOS asks whether discovery has started while it has not (`useSdkButtonDraws`). */
-const DISCOVERY_CHECK_MS = 2_000;
-
-/** Reads whether the SDK's discovery runs into `onRead`; a read that fails tells nothing. */
-function readDiscoveryRunning(onRead: (running: boolean) => void): void {
-  GoogleCast.getDiscoveryManager()
-    .isRunning()
-    .then(onRead, () => undefined);
-}
-
-/**
- * Whether the SDK's Cast button draws its icon now (`sdkButtonDraws`): the SDK's cast state
- * as it changes and, on iOS, whether discovery runs. Discovery starting (the button's first
- * tap) has no event of its own, so while the button draws only because it has not started,
- * iOS asks again every `DISCOVERY_CHECK_MS`. A read that fails or never answers (Android's
- * getters can hang) leaves the button drawn, as it always was.
- */
+/** The SDK reports both discovery starting and changes to the devices it found. */
 function useSdkButtonDraws(): boolean {
   const [state, setState] = useState<string | null>(null);
   const [running, setRunning] = useState<boolean | null>(null);
@@ -90,9 +74,18 @@ function useSdkButtonDraws(): boolean {
     let live = true;
     // A change the listener told is newer than a first read that lands after it.
     let heard = false;
+    let read = 0;
+    const discovery = ios ? GoogleCast.getDiscoveryManager() : null;
     const readRunning = () => {
-      if (ios) readDiscoveryRunning((r) => live && setRunning(r));
+      const seq = ++read;
+      void discovery?.isRunning().then(
+        (r) => {
+          if (live && read === seq) setRunning(r);
+        },
+        () => undefined,
+      );
     };
+    const devices = discovery?.onDevicesUpdated(readRunning);
     GoogleCast.getCastState().then(
       (s) => {
         if (live && !heard) setState(s ?? null);
@@ -108,18 +101,42 @@ function useSdkButtonDraws(): boolean {
     return () => {
       live = false;
       sub.remove();
+      devices?.remove();
     };
   }, [ios]);
-  const waiting = ios && state === 'noDevicesAvailable' && running === false;
+  // Older iOS binaries only publish a device list after it changes. Once discovery
+  // starts with an empty list, back off the reads until a state or device event arrives.
+  const waiting =
+    ios &&
+    !NativeModules.RNGCDiscoveryManager?.reportsDiscoveryStart &&
+    state === 'noDevicesAvailable' &&
+    running === false;
   useEffect(() => {
     if (!waiting) return;
     let live = true;
-    const timer = setInterval(() => {
-      readDiscoveryRunning((r) => live && setRunning(r));
-    }, DISCOVERY_CHECK_MS);
+    let delay = 2_000;
+    let timer: ReturnType<typeof setTimeout>;
+    const schedule = () => {
+      timer = setTimeout(() => {
+        void GoogleCast.getDiscoveryManager()
+          .isRunning()
+          .then(
+            (active) => {
+              if (!live) return;
+              if (active) setRunning(true);
+              else schedule();
+            },
+            () => {
+              if (live) schedule();
+            },
+          );
+      }, delay);
+      delay = Math.min(delay * 2, 60_000);
+    };
+    schedule();
     return () => {
       live = false;
-      clearInterval(timer);
+      clearTimeout(timer);
     };
   }, [waiting]);
   return sdkButtonDraws(state, Platform.OS, running);

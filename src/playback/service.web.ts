@@ -25,6 +25,8 @@ import {
   transcodeUrlAt,
 } from './transcode';
 
+const SWAP_SEEK_TOLERANCE = 1.5;
+
 /**
  * Whether a buffered <audio> element is ready to be swapped in for the gapless
  * offline swap: it can play through (`readyState >= HAVE_FUTURE_DATA`, i.e. 3) AND
@@ -33,7 +35,7 @@ import {
  * Pure and exported so the readiness rule is unit-testable without the DOM.
  */
 export function isSwapReady(readyState: number, currentTime: number, target: number): boolean {
-  return readyState >= 3 && Math.abs(currentTime - (target || 0)) < 1.5;
+  return readyState >= 3 && Math.abs(currentTime - (target || 0)) < SWAP_SEEK_TOLERANCE;
 }
 
 /**
@@ -627,62 +629,88 @@ class WebPlaybackService implements PlaybackService {
     // (A local copy is never transcoded, so `source` is the plain url at offset 0;
     // sourceFor keeps the rule in one place should that ever change.)
     const source = sourceFor(track, positionInTrack);
-    const target = positionInTrack - source.offset; // where the element's playhead must be
     const pending = this.createAudio();
     pending.crossOrigin = crossOriginFor(source.url);
     pending.src = source.url;
     this.applyRate(pending);
-    // A `load` or a `reset` while the copy buffers (`queueSeq`) leaves nothing to switch
-    // from (another book started, the book stopped, a cast took the route). A seek
-    // (`seekSeq`) or a move to another file (`loadSeq` alone; a transcoded seek is one)
-    // leaves the copy at the place the listener left: switched in, it would undo the move.
     const queues = this.queueSeq;
     const seq = this.loadSeq;
     const seeks = this.seekSeq;
-    const ready = await new Promise<boolean>((resolve) => {
-      let settled = false;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const done = (ok: boolean) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        pending.removeEventListener('loadedmetadata', onLoaded);
-        pending.removeEventListener('canplay', onReady);
-        pending.removeEventListener('seeked', onReady);
-        pending.removeEventListener('error', onError);
-        resolve(ok);
-      };
-      const onLoaded = () => {
-        if (track.transcoded) return; // already starts at the target
-        try {
-          pending.currentTime = target || 0;
-        } catch {
-          // can't seek yet; the readiness check below retries via `seeked`
-        }
-      };
-      // Ready once it can play AND the playhead is at the seek target.
-      const onReady = () => {
-        if (isSwapReady(pending.readyState, pending.currentTime, target)) done(true);
-      };
-      const onError = () => done(false);
-      pending.addEventListener('loadedmetadata', onLoaded);
-      pending.addEventListener('canplay', onReady);
-      pending.addEventListener('seeked', onReady);
-      pending.addEventListener('error', onError);
-      pending.load();
-      timer = setTimeout(() => done(false), 8000); // never hang; a slow load counts as a failed swap
-    });
-
-    // The local source never became playable - discard it and keep streaming rather
-    // than cutting the live element over to a dead one. So too when anything above moved:
-    // what plays now (or nothing) stands, where it is.
-    if (!ready || queues !== this.queueSeq) {
-      this.discard(pending);
-      return 'refused';
-    }
-    if (seq !== this.loadSeq || seeks !== this.seekSeq) {
-      this.discard(pending);
-      return 'moved';
+    const initialFile = this.index;
+    const sameFile = track.id === this.current()?.id;
+    const livePosition = () =>
+      this.audio && this.placing !== this.audio
+        ? this.positionOf(this.audio)
+        : this.snapshot.position;
+    const beganAt = livePosition();
+    // For a missing file the store supplied a place on the download's timeline. Advance
+    // that place by the seconds actually played. A seek then needs the store to map again.
+    const movedFile = () =>
+      this.index !== initialFile || (!sameFile && (seq !== this.loadSeq || seeks !== this.seekSeq));
+    const target = () => {
+      const live = livePosition();
+      return Math.max(0, (sameFile ? live : positionInTrack + live - beganAt) - source.offset);
+    };
+    const deadline = Date.now() + 8_000;
+    let placedAt = positionInTrack - source.offset;
+    let placedSeek = seeks;
+    let placedLoad = seq;
+    let first = true;
+    for (;;) {
+      const ready = await new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => done(false), Math.max(0, deadline - Date.now()));
+        const done = (ok: boolean) => {
+          clearTimeout(timer);
+          pending.removeEventListener('loadedmetadata', onLoaded);
+          pending.removeEventListener('canplay', onReady);
+          pending.removeEventListener('seeked', onReady);
+          pending.removeEventListener('error', onError);
+          resolve(ok);
+        };
+        const place = (at: number) => {
+          try {
+            if (pending.currentTime !== at) pending.currentTime = at;
+            placedAt = at;
+            placedSeek = this.seekSeq;
+            placedLoad = this.loadSeq;
+          } catch {
+            // Metadata may still be unavailable. The next readiness event retries.
+          }
+        };
+        const onLoaded = () => place(target());
+        const onReady = () => {
+          if (queues !== this.queueSeq || movedFile()) return done(false);
+          const at = target();
+          if (
+            placedSeek !== this.seekSeq ||
+            placedLoad !== this.loadSeq ||
+            Math.abs(placedAt - at) > 0.25 ||
+            Math.abs(pending.currentTime - at) >= SWAP_SEEK_TOLERANCE
+          )
+            place(at);
+          if (
+            placedSeek === this.seekSeq &&
+            placedLoad === this.loadSeq &&
+            !pending.seeking &&
+            isSwapReady(pending.readyState, pending.currentTime, at)
+          )
+            done(true);
+        };
+        const onError = () => done(false);
+        pending.addEventListener('loadedmetadata', onLoaded);
+        pending.addEventListener('canplay', onReady);
+        pending.addEventListener('seeked', onReady);
+        pending.addEventListener('error', onError);
+        if (first) pending.load();
+        else onReady();
+      });
+      if (!ready || queues !== this.queueSeq || movedFile()) {
+        this.discard(pending);
+        return queues === this.queueSeq && movedFile() ? 'moved' : 'refused';
+      }
+      // A seek between the event and this continuation also gets the same buffered copy.
+      if (placedSeek === this.seekSeq && placedLoad === this.loadSeq) break;
+      first = false;
     }
     // A speed or a volume (the sleep timer's fade) set while it buffered reached only the
     // old element (`setRate`, `setVolume`).
@@ -712,7 +740,7 @@ class WebPlaybackService implements PlaybackService {
     onSwitch?.();
     this.update({
       trackIndex: startIndex,
-      position: positionInTrack,
+      position: pending.currentTime + source.offset,
       duration:
         track.duration ??
         (!track.transcoded && Number.isFinite(pending.duration) ? pending.duration : 0),

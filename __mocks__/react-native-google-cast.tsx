@@ -15,7 +15,7 @@ const sessionManager = {
   endCurrentSession: async () => {},
 };
 
-const discoveryManager = { isRunning: async () => true };
+const discoveryManager = { isRunning: async () => true, onDevicesUpdated: () => ({ remove() {} }) };
 
 const CastContext = {
   getSessionManager: () => sessionManager,

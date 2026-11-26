@@ -222,13 +222,59 @@ export function castUrlIndex(contentId: string, sentUrls: string[]): number {
   return sentUrls.findIndex((u) => transcodeUrlAt(u, 0) === want);
 }
 
+type ReceiverQueue = Pick<CastMediaStatus, 'queueContentIds' | 'queueItemIds'>;
+
+/** The current item's URL, including statuses that name only its receiver-assigned id. */
+export function receiverContentId(status: CastMediaStatus, adopted?: ReceiverQueue): string | null {
+  if (status.contentId) return status.contentId;
+  const item = status.currentItemId;
+  const slotIn = (queue: ReceiverQueue) =>
+    item == null ? -1 : (queue.queueItemIds?.indexOf(item) ?? -1);
+  const slot = slotIn(status);
+  const prior = adopted ? slotIn(adopted) : -1;
+  const index = status.customIndex ?? -1;
+  return (
+    status.queueContentIds?.[slot >= 0 ? slot : index] ??
+    adopted?.queueContentIds?.[prior >= 0 ? prior : index] ??
+    null
+  );
+}
+
+/** Library-relative file carried in an AudioSilo stream URL. */
+export function castFilePath(url: string | null): string | null {
+  const path = url?.match(/[?&]path=([^&#]+)/)?.[1];
+  if (!path) return null;
+  try {
+    return decodeURIComponent(path.replace(/\+/g, ' '));
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Which track the receiver is on, from its status: the current item's own `contentId` (its
  * URL, matched against what was sent: a transcoded item's `&t=` is ignored), else the
  * index we put in the item's `customData`, else the current item's place among the queue's
  * item ids (the receiver keeps the order it was given). Null when none of these says.
  */
-export function castTrackIndex(status: CastMediaStatus, sentUrls: string[]): number | null {
+export function castTrackIndex(
+  status: CastMediaStatus,
+  sentUrls: string[],
+  adopted?: ReceiverQueue,
+): number | null {
+  if (adopted) {
+    // The app rebuilt these URLs after relaunch. The receiver still has the old address,
+    // token and order. Only an item with no identity needs its numeric index.
+    const url = receiverContentId(status, adopted);
+    if (url) {
+      const file = castFilePath(url);
+      const identity = streamIdentity(url);
+      const i = sentUrls.findIndex((sent) =>
+        file ? castFilePath(sent) === file : streamIdentity(sent) === identity,
+      );
+      return i >= 0 ? i : null;
+    }
+  }
   if (status.contentId) {
     const i = castUrlIndex(status.contentId, sentUrls);
     if (i >= 0) return i;

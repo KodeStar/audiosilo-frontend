@@ -7,6 +7,7 @@ import type {
   PlaybackService,
   PlaybackSnapshot,
   PlaybackTrack,
+  RemoteMoveHandler,
 } from '@/playback/types';
 
 import { type CastPlaybackService, UnplayableCastBook } from './cast-service';
@@ -91,8 +92,8 @@ export class RoutedPlaybackService implements PlaybackService {
   /** The hand-back of a session that ended, while it runs (a load the end interrupted
    * waits for it: `load`). */
   private ending: Promise<void> | null = null;
-  private remoteMove:
-    ((trackIndex: number, positionInTrack: number, checkpoint?: boolean) => void) | null = null;
+  private remoteMove: RemoteMoveHandler | null = null;
+  private deferredSwap: (() => void) | null = null;
   private rateChange: ((rate: number) => void) | null = null;
   private landed: (() => void) | null = null;
   private playAsked: (() => void) | null = null;
@@ -114,8 +115,8 @@ export class RoutedPlaybackService implements PlaybackService {
     local.subscribe((s) => {
       if (this.mode === 'local') this.forward(s);
     });
-    local.onRemoteMove?.((trackIndex, position) => {
-      if (this.mode === 'local') this.remoteMove?.(trackIndex, position);
+    local.onRemoteMove?.((...move) => {
+      if (this.mode === 'local') this.remoteMove?.(...move);
     });
     local.onRateChange?.((rate) => {
       if (this.mode === 'local') this.rateChange?.(rate);
@@ -149,8 +150,15 @@ export class RoutedPlaybackService implements PlaybackService {
           this.lastLoad = load;
           return 'swapped';
         }
+        const generation = this.generation;
+        const before = this.lastLoad;
         const outcome = await swap(tracks, startIndex, positionInTrack, chapters, book, onSwitch);
-        if (outcome === 'swapped') this.lastLoad = load;
+        // A session reset the local element while it buffered. Re-evaluate the download
+        // on the current route, even if the session has already handed this book back.
+        if (generation !== this.generation) {
+          return before && before === this.lastLoad ? 'moved' : 'refused';
+        }
+        if (outcome === 'swapped' && before === this.lastLoad) this.lastLoad = load;
         return outcome;
       };
     }
@@ -279,7 +287,8 @@ export class RoutedPlaybackService implements PlaybackService {
       // the store's hot-swap sees a cast route): the phone plays its own copy then.
       const mine = this.lastLoad && sameBookLoad(this.lastLoad, load) ? this.lastLoad : load;
       await this.loadLocal(mine, place);
-      this.mode = 'local';
+      if (generation !== this.generation) return;
+      this.resumeLocalRoute();
       this.onCastFailed?.(err);
     }
   }
@@ -355,7 +364,7 @@ export class RoutedPlaybackService implements PlaybackService {
         if (this.handingBack === naming) this.handingBack = null;
       }
     }
-    if (generation === this.generation) this.mode = 'local';
+    if (generation === this.generation) this.resumeLocalRoute();
   }
 
   /** A session is waiting to become the route. A play that must stay on the phone ends it
@@ -448,6 +457,19 @@ export class RoutedPlaybackService implements PlaybackService {
    * whatever the phone holds. */
   isCasting(): boolean {
     return this.cast !== null;
+  }
+
+  deferLocalSwap(sameOrder: boolean, resume: () => void): boolean {
+    if (this.mode === 'local' || (this.cast && sameOrder)) return false;
+    this.deferredSwap = resume;
+    return true;
+  }
+
+  private resumeLocalRoute() {
+    this.mode = 'local';
+    const swap = this.deferredSwap;
+    this.deferredSwap = null;
+    swap?.();
   }
 
   private dropCast() {
@@ -563,10 +585,15 @@ export class RoutedPlaybackService implements PlaybackService {
       this.mode = 'local';
       const here = this.lastLoad ?? mine;
       await this.local.load(here.tracks, startIndex, positionInTrack, here.chapters, here.book);
+      if (this.lastLoad === here && !this.cast) this.resumeLocalRoute();
       this.onCastFailed?.(err);
     } finally {
       if (this.pending?.load === mine) this.pending = null;
     }
+  }
+
+  loadGeneration() {
+    return this.mode === 'local' ? this.local.loadGeneration?.() : undefined;
   }
 
   forgetPauseAge() {
@@ -606,6 +633,7 @@ export class RoutedPlaybackService implements PlaybackService {
   async reset() {
     this.generation++;
     this.lastLoad = null;
+    this.deferredSwap = null;
     this.pending = null;
     // A handover can still have a remote load in flight while route() is local.
     this.mode = this.cast ? 'cast' : 'local';
@@ -623,9 +651,7 @@ export class RoutedPlaybackService implements PlaybackService {
   onRemoteSeek(handler: ((positionInTrack: number) => void) | null) {
     this.local.onRemoteSeek?.(handler);
   }
-  onRemoteMove(
-    handler: ((trackIndex: number, positionInTrack: number, checkpoint?: boolean) => void) | null,
-  ) {
+  onRemoteMove(handler: RemoteMoveHandler | null) {
     this.remoteMove = handler;
   }
   onRateChange(handler: ((rate: number) => void) | null) {

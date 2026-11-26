@@ -276,6 +276,36 @@ describe('startCastSync', () => {
     stop();
   });
 
+  it('adopts the file named by the receiver item even when its old index differs', async () => {
+    routed(localEngine());
+    const driver = fakeDriver();
+    const rx = remote();
+    const url = (file: string) =>
+      'https://receiver/api/v1/libraries/2/stream?path=' + encodeURIComponent(file);
+    jest.mocked(rx.readStatus).mockResolvedValue({
+      playerState: 'paused',
+      position: 17,
+      rate: 1,
+      customIndex: 1,
+      currentItemId: 42,
+      queueItemIds: [42, 67],
+      queueContentIds: [url('A/B 2.mp3'), url('A/B 1.mp3')],
+      book: { connectionId: 'c', libraryId: 2, path: 'A' },
+    });
+    const stop = startCastSync({ driver });
+    await flush();
+    driver.fire({ type: 'resumed', remote: rx });
+    await flush();
+    expect(mockAdopt).toHaveBeenCalledWith(
+      expect.objectContaining({
+        files: ['A/B 2.mp3', 'A/B 1.mp3'],
+        currentFile: 'A/B 2.mp3',
+        position: 17,
+      }),
+    );
+    stop();
+  });
+
   it('finding 11: adoption adds the transcode starting offset to receiver time', async () => {
     routed(localEngine());
     const driver = fakeDriver();
@@ -286,7 +316,7 @@ describe('startCastSync', () => {
       rate: 1,
       customIndex: 0,
       book: { connectionId: 'srv.1', libraryId: 2, path: 'B' },
-      contentId: 'https://h/stream?transcode=1&t=1800',
+      contentId: 'https://h/stream?path=B.mp3&transcode=1&t=1800',
     });
     const stop = startCastSync({ driver, prepare: async () => ({ items: [] }) });
     await flush();

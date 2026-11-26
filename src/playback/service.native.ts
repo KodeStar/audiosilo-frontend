@@ -17,6 +17,7 @@ import {
   type PlaybackService,
   type PlaybackSnapshot,
   type PlaybackTrack,
+  type RemoteMoveHandler,
   toNativeTrack,
 } from './types';
 
@@ -72,7 +73,9 @@ class NativePlaybackService implements PlaybackService {
   private listeners = new Set<(s: PlaybackSnapshot) => void>();
   private subscriptions: EventSubscription[] = [];
   private setupDone = false;
-  private remoteMove: ((trackIndex: number, positionInTrack: number) => void) | null = null;
+  private remoteMove: RemoteMoveHandler | null = null;
+  /** Last load whose own remote move reached JS before its load acknowledgement. */
+  private movedLoad = 0;
   private rateChange: ((rate: number) => void) | null = null;
   private silenceSaved: ((totalSeconds: number) => void) | null = null;
   private landed: (() => void) | null = null;
@@ -379,7 +382,12 @@ class NativePlaybackService implements PlaybackService {
         this.dropHeld();
         this.setPlace({ trackIndex, position, duration }, Date.now());
         try {
-          this.remoteMove?.(trackIndex, position);
+          if (this.loadFloor > 0 && load === this.loadFloor && this.named) {
+            this.movedLoad = this.loadFloor;
+            this.remoteMove?.(trackIndex, position, undefined, this.loadFloor);
+          } else {
+            this.remoteMove?.(trackIndex, position);
+          }
         } finally {
           this.emit();
         }
@@ -439,6 +447,9 @@ class NativePlaybackService implements PlaybackService {
       throw err;
     }
     this.loadLanded(tag);
+    // A remote move in this queue may reach JS before the load's promise. Its file and
+    // place are already in the snapshot. A later load or reset also owns its own place.
+    if (tag !== this.loadFloor || this.movedLoad === tag) return;
     // The engine holds this queue now: the report below is its book's, as the engine's own
     // reports name it from here.
     this.named = told ? bookRefOf(told) : null;
@@ -448,6 +459,10 @@ class NativePlaybackService implements PlaybackService {
       duration: tracks[startIndex]?.duration ?? 0,
       state: 'ready',
     });
+  }
+
+  loadGeneration() {
+    return this.loadFloor;
   }
 
   async play() {
@@ -529,7 +544,7 @@ class NativePlaybackService implements PlaybackService {
   async showRoutePicker() {
     return AudiosiloPlayer.showRoutePicker();
   }
-  onRemoteMove(handler: ((trackIndex: number, positionInTrack: number) => void) | null) {
+  onRemoteMove(handler: RemoteMoveHandler | null) {
     this.remoteMove = handler;
   }
   onRateChange(handler: ((rate: number) => void) | null) {

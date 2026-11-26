@@ -14,6 +14,7 @@ import {
 
 import {
   castStreamOffset,
+  receiverContentId,
   castTrackIndex,
   castUrlIndex,
   isUnaskedJump,
@@ -153,6 +154,7 @@ type Loaded = {
   items: CastItem[];
   /** The URLs sent, by track index (a transcoded item's `&t=` included). */
   urls: string[];
+  adopted?: Pick<CastMediaStatus, 'queueItemIds' | 'queueContentIds'>;
   /** Per track: the file position the receiver's time 0 stands for (a transcoded item
    * requested mid-file; 0 otherwise). */
   offsets: number[];
@@ -505,10 +507,14 @@ export class CastPlaybackService implements PlaybackService {
     if (seq !== this.loadSeq) return;
     // A transcoded item the receiver was given mid-file counts from its `&t=`: without that
     // offset every place read from the receiver would be that far early (and saved so).
-    const index = status ? castTrackIndex(status, loaded.urls) : null;
+    loaded.adopted = {
+      queueItemIds: status?.queueItemIds,
+      queueContentIds: status?.queueContentIds,
+    };
+    const index = status ? castTrackIndex(status, loaded.urls, loaded.adopted) : null;
     this.intended = null;
     if (status && index !== null) {
-      loaded.offsets[index] = castStreamOffset(status);
+      loaded.offsets[index] = castStreamOffset({ ...status, contentId: receiverContentId(status) });
       const position = Number.isFinite(status.position) ? status.position : 0;
       this.intend(index, position + loaded.offsets[index], { landed: true });
     }
@@ -1697,6 +1703,7 @@ export class CastPlaybackService implements PlaybackService {
     const i = Math.max(0, Math.min(index, loaded.items.length - 1));
     const start = itemStartingAt(loaded.items[i], position);
     const items = loaded.items.map((it, n) => (n === i ? start.item : it));
+    loaded.adopted = undefined;
     loaded.urls = items.map((it) => it.url);
     loaded.offsets = items.map((_, n) => (n === i ? start.offset : 0));
     this.askMove();
@@ -1812,7 +1819,9 @@ export class CastPlaybackService implements PlaybackService {
       this.update({ state: 'paused' });
       return;
     }
-    const index = loaded ? castTrackIndex(status, loaded.urls) : null;
+    const index = loaded ? castTrackIndex(status, loaded.urls, loaded.adopted) : null;
+    // An identified file absent from the rebuilt book has no place on its timeline.
+    if (loaded?.adopted && index === null && receiverContentId(status, loaded.adopted)) return;
     if (!read) {
       this.noteReplacedGone(status, index);
       this.stalledReloadWord(status);

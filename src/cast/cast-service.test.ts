@@ -204,6 +204,30 @@ describe('CastPlaybackService', () => {
     expect(t.moves).toEqual([]);
   });
 
+  it('maps a resumed queue item by its old content ID on later sparse reports', async () => {
+    const t = setup();
+    const ids = [1, 2, 0].map((i) => urls.streamUrl(2, `A/B/0${i}.mp3`).replace('CAST', 'OLD'));
+    await t.svc.adoptQueue(TRACKS, BOOK, {
+      playerState: 'playing',
+      rate: 1,
+      position: 14,
+      book: BOOK,
+      customIndex: 0,
+      currentItemId: 50,
+      queueItemIds: [50, 51, 52],
+      queueContentIds: ids,
+    });
+    t.status({ book: BOOK, currentItemId: 51, customIndex: 1, position: 23 });
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 2, position: 23 });
+    t.status({
+      book: BOOK,
+      customIndex: 0,
+      contentId: urls.streamUrl(2, 'absent.mp3'),
+      position: 77,
+    });
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 2, position: 23 });
+  });
+
   it('an adopted session follows the receiver into the next file despite its older token', async () => {
     const t = setup();
     const at = (i: number) => `https://h/stream?path=A/B/0${i}.mp3&token=OLD`;

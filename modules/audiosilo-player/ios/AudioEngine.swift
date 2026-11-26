@@ -444,7 +444,8 @@ final class AudioEngine: NSObject {
     player.seek(to: CMTime(seconds: max(0, seconds), preferredTimescale: 1000)) { [weak self] finished in
       onMain {
         defer { landed?() }
-        guard let self = self else { return }
+        // A seek completion queued before a load still belongs to its original item.
+        guard let self = self, item === self.player.currentItem else { return }
         self.sendProgress(self.player.currentTime().seconds)
         self.updateNowPlayingInfo()
         // A superseded seek (finished == false) didn't land: the newer one reports.

@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react-native';
-import { Platform } from 'react-native';
+import { NativeModules, Platform } from 'react-native';
 import GoogleCast, { CastState } from 'react-native-google-cast';
 
 import type { CastButtonModel } from './cast-button-model';
@@ -90,6 +90,7 @@ describe('the native Cast button', () => {
   describe('with no Cast device found (the SDK hides its button)', () => {
     const os = Platform.OS;
     let changed: (state: CastState) => void = () => undefined;
+    const previousDiscovery = NativeModules.RNGCDiscoveryManager;
     let running = true;
     beforeEach(() => {
       jest.spyOn(GoogleCast, 'getCastState').mockResolvedValue(CastState.NO_DEVICES_AVAILABLE);
@@ -102,6 +103,7 @@ describe('the native Cast button', () => {
         .mockImplementation(async () => running);
     });
     afterEach(() => {
+      NativeModules.RNGCDiscoveryManager = previousDiscovery;
       Platform.OS = os;
       running = true;
       jest.restoreAllMocks();
@@ -121,13 +123,46 @@ describe('the native Cast button', () => {
       running = false;
       jest.useFakeTimers();
       try {
+        NativeModules.RNGCDiscoveryManager = { reportsDiscoveryStart: true };
+        let devicesUpdated = () => {};
+        jest
+          .spyOn(GoogleCast.getDiscoveryManager(), 'onDevicesUpdated')
+          .mockImplementation((listener) => {
+            devicesUpdated = () => listener([]);
+            return { remove() {} };
+          });
         await render(<NativeCastButton testID="cast" />);
         await act(async () => {});
         expect(screen.getByTestId('sdk-cast-button')).toBeTruthy();
-        // Tapped: discovery runs and finds nothing (no event says so: asked again).
+        const manager = GoogleCast.getDiscoveryManager();
+        await act(() => jest.advanceTimersByTimeAsync(60_000));
+        expect(manager.isRunning).toHaveBeenCalledTimes(1);
+        // The SDK's first tap starts discovery with an empty list.
         running = true;
-        await act(() => jest.advanceTimersByTimeAsync(2_000));
+        await act(async () => devicesUpdated());
         expect(screen.queryByTestId('cast')).toBeNull();
+        await act(async () => changed(CastState.NOT_CONNECTED));
+        expect(screen.getByTestId('sdk-cast-button')).toBeTruthy();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('backs off on an older iOS binary and still shows a newly discovered device', async () => {
+      Platform.OS = 'ios';
+      NativeModules.RNGCDiscoveryManager = {};
+      running = false;
+      jest.useFakeTimers();
+      try {
+        await render(<NativeCastButton testID="cast" />);
+        const reads = GoogleCast.getDiscoveryManager().isRunning;
+        await act(() => jest.advanceTimersByTimeAsync(6_000));
+        expect(reads).toHaveBeenCalledTimes(3);
+        running = true;
+        await act(() => jest.advanceTimersByTimeAsync(8_000));
+        expect(screen.queryByTestId('cast')).toBeNull();
+        await act(async () => changed(CastState.NOT_CONNECTED));
+        expect(screen.getByTestId('sdk-cast-button')).toBeTruthy();
       } finally {
         jest.useRealTimers();
       }

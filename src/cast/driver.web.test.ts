@@ -141,6 +141,10 @@ it('reads the web receiver time after GET_STATUS while estimated time runs ahead
   const media = {
     playerState: 'PLAYING',
     currentTime: 0,
+    items: [
+      { itemId: 23, media: { contentId: 'stream-2' } },
+      { itemId: 25, media: { contentId: 'stream-1' } },
+    ],
     getEstimatedTime: jest.fn(() => 121),
     getStatus: jest.fn((_req, ok: () => void) => {
       media.currentTime = 69.59;
@@ -150,7 +154,10 @@ it('reads the web receiver time after GET_STATUS while estimated time runs ahead
   };
   sender.setMedia(media);
   const cast = await driver.current();
-  expect((await cast!.remote.readStatus())?.position).toBe(69.59);
+  expect(await cast!.remote.readStatus()).toMatchObject({
+    position: 69.59,
+    queueContentIds: ['stream-2', 'stream-1'],
+  });
   expect(media.getStatus).toHaveBeenCalledTimes(1);
   expect(media.getEstimatedTime).not.toHaveBeenCalled();
 });
