@@ -585,7 +585,7 @@ describe('a cast book refused twice through the store (FE-CAST-3 r1a, r1b)', () 
     const tv = androidReceiver({
       remote: rx.remote,
       loads: rx.loads,
-      status: (s) => rx.status(s),
+      status: rx.status,
       tick: (ms) => jest.advanceTimersByTime(ms),
     });
     const router = currentRouter()!;

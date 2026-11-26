@@ -1948,13 +1948,13 @@ export class CastPlaybackService implements PlaybackService {
       this.update({ state: 'paused' });
       return;
     }
-    // A status of our book after a null one: the receiver's own word on what ended (a refused
-    // queue's last error), not a stop from elsewhere.
-    if (!read && this.heldStop) {
-      this.clearHeldStop();
-      this.trail.note('stop not taken');
-    }
     if (!read) {
+      // A status of our book after a null one: the receiver's own word on what ended (a refused
+      // queue's last error), not a stop from elsewhere.
+      if (this.heldStop) {
+        this.clearHeldStop();
+        this.trail.note('stop not taken');
+      }
       this.noteReplacedGone(status, index);
       this.stalledReloadWord(status);
     }

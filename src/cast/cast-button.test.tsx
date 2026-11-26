@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react-native';
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import GoogleCast, { CastState } from 'react-native-google-cast';
 
 import type { CastButtonModel } from './cast-button-model';
@@ -154,6 +154,32 @@ describe('the native Cast button', () => {
       expect(screen.queryByTestId('cast')).toBeNull();
       await act(async () => changed(CastState.NOT_CONNECTED));
       expect(screen.getByTestId('sdk-cast-button')).toBeTruthy();
+    });
+
+    it('stops reading the Android devices after its window, and reads again on return', async () => {
+      Platform.OS = 'android';
+      let appChange: (state: string) => void = () => undefined;
+      jest.spyOn(AppState, 'addEventListener').mockImplementation((_type, l) => {
+        appChange = l as typeof appChange;
+        return { remove() {} } as never;
+      });
+      const getDevices = GoogleCast.getDiscoveryManager().getDevices as jest.Mock;
+      jest.useFakeTimers();
+      try {
+        await render(<NativeCastButton testID="cast" />);
+        await act(() => jest.advanceTimersByTimeAsync(60_000));
+        const reads = getDevices.mock.calls.length;
+        expect(reads).toBe(16); // at mount, then 15 more
+        await act(() => jest.advanceTimersByTimeAsync(60_000));
+        expect(getDevices).toHaveBeenCalledTimes(reads);
+        expect(screen.queryByTestId('cast')).toBeNull();
+        // Back in the foreground with the TV now listed.
+        listed = [{ deviceId: 'tv' }];
+        await act(async () => appChange('active'));
+        expect(screen.getByTestId('sdk-cast-button')).toBeTruthy();
+      } finally {
+        jest.useRealTimers();
+      }
     });
 
     it('stays on iOS until discovery runs (its first tap starts it), then goes', async () => {
