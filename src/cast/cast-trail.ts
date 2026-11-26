@@ -29,46 +29,54 @@ export function castTrailLine(line: string): void {
 /** How many of a session's latest events a written line carries. */
 const RING = 30;
 
+/** One noted event, counted while the same thing is noted again in a row (`key`). */
+type Noted = { at: number; event: string; key: string; count: number };
+
 /**
  * One cast session's latest events, kept in a short ring (`note`) and written out as one line
  * (`flush`) when something worth explaining happens, so a healthy cast writes nothing and a
- * refusal comes with what led to it. The same event noted again in a row (a status read on
- * every tick) is counted, not repeated. Times are ms since the session began.
+ * refusal comes with what led to it. An event noted again in a row under the same `key` (a
+ * playing status on every tick, its place moved on) is counted, the latest kept. Times are ms
+ * since the session began.
  */
 export class CastTrail {
-  private ring: string[] = [];
-  private last: string | null = null;
-  private repeats = 0;
+  private ring: Noted[] = [];
+  private flushedAt: number | null = null;
   private readonly start: number;
 
   constructor(private readonly now: () => number) {
     this.start = now();
   }
 
-  note(event: string): void {
+  note(event: string, key = event): void {
     if (!sink) return;
-    if (event === this.last) {
-      this.repeats++;
-      this.ring[this.ring.length - 1] = `${this.stamp()} ${event} x${this.repeats + 1}`;
+    const last = this.ring.at(-1);
+    if (last?.key === key) {
+      last.event = event;
+      last.count++;
       return;
     }
-    this.last = event;
-    this.repeats = 0;
-    this.ring.push(`${this.stamp()} ${event}`);
+    this.ring.push({ at: this.elapsed(), event, key, count: 1 });
     if (this.ring.length > RING) this.ring.shift();
   }
 
   /** Write `what`, with the events noted since the last line. */
   flush(what: string): void {
     if (!sink) return;
-    const before = this.ring.length > 0 ? ` <- ${this.ring.join(' | ')}` : '';
-    castTrailLine(`${this.stamp()} ${what}${before}`);
+    const before = this.ring
+      .map((n) => `+${n.at} ${n.event}${n.count > 1 ? ` x${n.count}` : ''}`)
+      .join(' | ');
+    castTrailLine(`+${this.elapsed()} ${what}${before ? ` <- ${before}` : ''}`);
     this.ring = [];
-    this.last = null;
-    this.repeats = 0;
+    this.flushedAt = this.now();
   }
 
-  private stamp(): string {
-    return `+${Math.round(this.now() - this.start)}`;
+  /** Was a line written in the last `ms`? (What follows a refusal is worth writing too.) */
+  wroteWithin(ms: number): boolean {
+    return this.flushedAt !== null && this.now() - this.flushedAt < ms;
+  }
+
+  private elapsed(): number {
+    return Math.round(this.now() - this.start);
   }
 }

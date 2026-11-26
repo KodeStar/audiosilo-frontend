@@ -265,25 +265,33 @@ function isForeign(status: CastMediaStatus, loaded: Loaded): boolean {
 /** A place for the trail: seconds, one decimal. */
 const at1 = (seconds: number) => (Number.isFinite(seconds) ? seconds.toFixed(1) : '?');
 
-/** A receiver status for the trail (`CastTrail`): its state and reason, file, time and queue
- * item ids, never its URL. `read`: a status read, not one the receiver sent. */
-function trailStatus(status: CastMediaStatus | null, index: number | null, read: boolean): string {
+/** A receiver status for the trail (`CastTrail`): its state and reason, file and queue item ids,
+ * then its time, never its URL. `read`: a status read, not one the receiver sent. The `key`
+ * leaves out the time and whether it was read, so a playing status on every tick (and the
+ * read after it) is counted, not repeated. */
+function trailStatus(
+  status: CastMediaStatus | null,
+  index: number | null,
+  read: boolean,
+): { event: string; key: string } {
   const by = read ? 'read' : 'status';
-  if (!status) return `${by} none`;
+  if (!status) return { event: `${by} none`, key: 'none' };
   const reason = status.idleReason ? `/${status.idleReason}` : '';
   const loading = status.loadingItemId ? `>${status.loadingItemId}` : '';
-  return `${by} ${status.playerState}${reason} f${index ?? '?'}@${at1(status.position)} i${status.currentItemId ?? '?'}${loading}`;
+  const key = `${status.playerState}${reason} f${index ?? '?'} i${status.currentItemId ?? '?'}${loading}`;
+  return { event: `${by} ${key} @${at1(status.position)}`, key };
 }
 
-/** `remote`, each command sent to the receiver noted in `trail`; a stop is written out at once
- * (the receiver's media ended by this phone, the end of the trail of whatever led to it). */
+/** How long (ms) after a written trail line a stop is written out too: what follows a refusal
+ * (a reload stopped soon after it landed) is part of its story; a healthy cast's stops are not. */
+const STOP_WRITTEN_MS = 120_000;
+
+/** `remote`, each command sent to the receiver noted in `trail`; a stop soon after a written
+ * line is written out at once (the receiver's media ended by this phone, the end of the trail
+ * of whatever led to it). */
 function tracedRemote(remote: CastRemote, trail: CastTrail): CastRemote {
   return {
-    seek: (position) => remote.seek(position),
-    setRate: (rate) => remote.setRate(rate),
-    readStatus: () => remote.readStatus(),
-    onStatus: (handler) => remote.onStatus(handler),
-    onProgress: (handler) => remote.onProgress(handler),
+    ...remote,
     load: (request) => {
       trail.note(
         `send load f${request.startIndex}@${at1(request.startTime)} autoplay=${request.autoplay}`,
@@ -299,7 +307,8 @@ function tracedRemote(remote: CastRemote, trail: CastTrail): CastRemote {
       return remote.pause();
     },
     stop: () => {
-      trail.flush('send stop');
+      if (trail.wroteWithin(STOP_WRITTEN_MS)) trail.flush('send stop');
+      else trail.note('send stop');
       return remote.stop();
     },
   };
@@ -510,10 +519,9 @@ export class CastPlaybackService implements PlaybackService {
 
   /** Note a status in the trail; the first settled one of a reload sent with a new token
    * (`trailedReload`) writes the trail out: how the reload landed. */
-  private traceStatus(status: CastMediaStatus | null, read: boolean) {
-    const loaded = this.loaded;
-    const index = status && loaded ? castTrackIndex(status, loaded.urls) : null;
-    this.trail.note(trailStatus(status, index, read));
+  private traceStatus(status: CastMediaStatus | null, index: number | null, read: boolean) {
+    const { event, key } = trailStatus(status, index, read);
+    this.trail.note(event, key);
     if (this.trailedReload !== this.queueSeq || !status || !isSettled(status)) return;
     this.trailedReload = null;
     this.trail.flush(`reload landed ${status.playerState}, intent ${this.playIntent}`);
@@ -1863,7 +1871,9 @@ export class CastPlaybackService implements PlaybackService {
       this.lastReceived = status;
     }
     this.lastWord = status;
-    this.traceStatus(status, read);
+    const loaded = this.loaded;
+    const index = status && loaded ? castTrackIndex(status, loaded.urls) : null;
+    this.traceStatus(status, index, read);
     if (!status) {
       // No media on the receiver: whatever was playing was stopped from elsewhere.
       if (this.loaded && this.loadsInFlight === 0) {
@@ -1874,7 +1884,6 @@ export class CastPlaybackService implements PlaybackService {
       }
       return;
     }
-    const loaded = this.loaded;
     if (this.foreignMedia) return;
     if (loaded && isForeign(status, loaded)) {
       // Our own load's earlier statuses can still name the book it replaces: while it is in
@@ -1897,7 +1906,6 @@ export class CastPlaybackService implements PlaybackService {
       this.update({ state: 'paused' });
       return;
     }
-    const index = loaded ? castTrackIndex(status, loaded.urls) : null;
     if (!read) {
       this.noteReplacedGone(status, index);
       this.stalledReloadWord(status);

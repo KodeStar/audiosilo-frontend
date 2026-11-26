@@ -2768,11 +2768,33 @@ describe('CastPlaybackService', () => {
           expect(lines[0]).toMatch(
             /^\[cast\] \+\d+ refused f0@100\.0 intent true shown playing: reload playing <- /,
           );
-          expect(lines[0]).toContain('status idle/error f0@0.0 i3');
+          expect(lines[0]).toContain('status idle/error f0 i3 @0.0');
           expect(lines[1]).toMatch(
             /reload landed playing, intent true <- .*mint \| .*minted \| .*send load f0@100\.0 autoplay=true/,
           );
           expect(lines.join('\n')).not.toMatch(/token|https?:|A\/B/);
+          // A stop soon after is part of the story (a reload stopped just after it landed).
+          await t.svc.reset();
+          expect(lines).toHaveLength(3);
+          expect(lines[2]).toMatch(/send stop <- .*ask reset/);
+        } finally {
+          setCastTrailSink(null);
+        }
+      });
+
+      it("writes nothing for a healthy cast's stop", async () => {
+        const lines: string[] = [];
+        setCastTrailSink((line) => lines.push(line));
+        try {
+          const t = setup();
+          const rx = android(t);
+          await t.svc.load(TRACKS, 0, 0, [], BOOK);
+          await t.svc.play();
+          await rx.land(0);
+          await rx.playFor(0, 30_000);
+          await t.svc.reset();
+          expect(t.remote.stop).toHaveBeenCalled();
+          expect(lines).toEqual([]);
         } finally {
           setCastTrailSink(null);
         }
