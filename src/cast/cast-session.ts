@@ -222,7 +222,12 @@ export function startCastSync(
       return;
     }
     support = 'known';
-    castTrailLine(`support ${supported}`);
+    // The answer to a check that went unanswered first, or an Android device's "can't cast" (the
+    // reason its Cast button is hidden): a launch that can cast and was told in time writes
+    // nothing.
+    if (retries > 0 || (!supported && Platform.OS === 'android')) {
+      castTrailLine(`support ${supported}`);
+    }
     useCast.setState({ supported });
     if (supported) await begin();
   };
