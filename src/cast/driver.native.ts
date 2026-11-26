@@ -55,10 +55,12 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
 let playServicesCheck: { done: Promise<PlayServicesState | null>; at: number } | null = null;
 
 function askPlayServices(): Promise<PlayServicesState | null> {
-  if (playServicesCheck && Date.now() - playServicesCheck.at < STALE_READ_MS) {
+  // Monotonic: a wall clock set back would keep a lost check "fresh" for good.
+  const now = performance.now();
+  if (playServicesCheck && now - playServicesCheck.at < STALE_READ_MS) {
     return playServicesCheck.done;
   }
-  const check = { done: GoogleCast.getPlayServicesState(), at: Date.now() };
+  const check = { done: GoogleCast.getPlayServicesState(), at: now };
   playServicesCheck = check;
   const drop = () => {
     if (playServicesCheck === check) playServicesCheck = null;
