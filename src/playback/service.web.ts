@@ -652,7 +652,6 @@ class WebPlaybackService implements PlaybackService {
       return Math.max(0, (sameFile ? live : positionInTrack + live - beganAt) - source.offset);
     };
     const deadline = Date.now() + 8_000;
-    let placedAt = positionInTrack - source.offset;
     let placedSeek = seeks;
     let placedLoad = seq;
     let first = true;
@@ -670,7 +669,6 @@ class WebPlaybackService implements PlaybackService {
         const place = (at: number) => {
           try {
             if (pending.currentTime !== at) pending.currentTime = at;
-            placedAt = at;
             placedSeek = this.seekSeq;
             placedLoad = this.loadSeq;
           } catch {
@@ -681,10 +679,11 @@ class WebPlaybackService implements PlaybackService {
         const onReady = () => {
           if (queues !== this.queueSeq || movedFile()) return done(false);
           const at = target();
+          // Within the takeover tolerance the copy is left to buffer: seeking it again
+          // for every second the stream plays would restart its buffering each time.
           if (
             placedSeek !== this.seekSeq ||
             placedLoad !== this.loadSeq ||
-            Math.abs(placedAt - at) > 0.25 ||
             Math.abs(pending.currentTime - at) >= SWAP_SEEK_TOLERANCE
           )
             place(at);
