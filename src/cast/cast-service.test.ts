@@ -3,6 +3,8 @@ import type { PlaybackSnapshot, PlaybackTrack } from '@/playback/types';
 import { buildCastItems } from './cast-media';
 import type { PrepareCast } from './cast-prepare';
 import { CastPlaybackService, castState, REMINT_EVERY_MS } from './cast-service';
+import { createCastTokenCache } from './cast-token';
+import { androidReceiver } from '@/testing/android-cast-receiver';
 import { fromSdkStatus, type SdkStatus } from './sdk-shapes';
 import type { CastMediaStatus, CastQueueLoad, CastRemote } from './types';
 
@@ -2664,6 +2666,88 @@ describe('CastPlaybackService', () => {
       await flush();
       expect(t.svc.getSnapshot().state).toBe('error');
       expect(t.remote.loads).toHaveLength(1);
+    });
+
+    describe('a book refused again later (device runs FE-CAST-3 r1b-r1d, r2b, r2c, r1f)', () => {
+      /** The fake receiver of `setup` as the Android SDK reports it (`androidReceiver`). */
+      const android = (t: ReturnType<typeof setup>) =>
+        androidReceiver({
+          remote: t.remote,
+          loads: t.remote.loads,
+          status: (st) => t.status(st),
+          progress: () => t.progress(),
+          tick: t.tick,
+        });
+
+      it('reloads playing each time, a minute and more apart, in one session', async () => {
+        const m = minting();
+        const t = setup({ prepare: m.prepare });
+        const rx = android(t);
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        await rx.land(0);
+        await rx.playFor(0, 100_000);
+        for (const at of [100, 400]) {
+          await rx.refuse(at);
+          expect(t.remote.loads.at(-1)).toMatchObject({
+            startIndex: 0,
+            startTime: at,
+            autoplay: true,
+          });
+          await rx.land(at);
+          expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 0 });
+          await rx.playFor(at, 240_000);
+        }
+        expect(m.asks).toEqual([undefined, true, true]);
+        expect(t.remote.stop).not.toHaveBeenCalled();
+        expect(t.remote.pause).not.toHaveBeenCalled();
+      });
+
+      it('reloads playing in a later session of the book, cast with the token minted in the first', async () => {
+        const cache = createCastTokenCache();
+        let minted = 0;
+        const source = {
+          castToken: jest.fn(async () => ({
+            token: `CAST${minted++}`,
+            expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+          })),
+        };
+        const prepare: PrepareCast = async (tracks, book, opts) => {
+          const token = await cache.get(source, book.connectionId, book.libraryId, book.path, {
+            fresh: opts?.freshToken,
+          });
+          return {
+            items: buildCastItems(
+              tracks,
+              book,
+              {
+                streamUrl: (_l: number, path: string) =>
+                  `https://h/stream?path=${path}&token=${token}`,
+                coverUrl: () => `https://h/cover?token=${token}`,
+              },
+              false,
+            ),
+          };
+        };
+        for (const session of [1, 2]) {
+          const t = setup({ prepare });
+          const rx = android(t);
+          await t.svc.load(TRACKS, 0, 100, [], BOOK);
+          await t.svc.play();
+          await rx.land(100);
+          await rx.playFor(100, 70_000);
+          await rx.refuse(170);
+          expect(t.remote.loads.at(-1)).toMatchObject({ startTime: 170, autoplay: true });
+          expect(t.url(0)).toContain(`token=CAST${session}`);
+          await rx.land(170);
+          expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', position: 170 });
+          expect(t.remote.stop).not.toHaveBeenCalled();
+          expect(t.remote.pause).not.toHaveBeenCalled();
+          t.svc.detach();
+          jest.advanceTimersByTime(70_000);
+        }
+        expect(source.castToken).toHaveBeenCalledTimes(3);
+      });
     });
 
     describe('a receiver refused mid-play', () => {
