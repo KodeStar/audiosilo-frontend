@@ -99,8 +99,9 @@ export type CastSessionEvent =
 export interface CastDriver {
   /** Whether casting can work on this device at all (the native module is in this binary
    * and, on Android, Google Play services are there; the web: Chromium in a secure
-   * context). Never loads anything. */
-  supported(): Promise<boolean>;
+   * context). Never loads anything. Null: not known yet (Play services gave no answer in
+   * time, or the check failed), to be read again (`startCastSync`), never a "no". */
+  supported(): Promise<boolean | null>;
   /** Make the SDK ready (the web loads the sender script here, once). Resolves whether it
    * is. */
   init(): Promise<boolean>;

@@ -18,6 +18,10 @@ import {
 
 /** How long (ms) a status request with no answer yet is shared by the reads after it. */
 const STALE_READ_MS = 10_000;
+/** How long (ms) the Play services check waits for its answer (`supported`): the library asks
+ * on the UI thread, which a cold start can keep busy for seconds. No answer by then is not
+ * known yet, and is asked again (`startCastSync`). */
+const SUPPORT_READ_TIMEOUT_MS = 5_000;
 
 /** Does this binary have the Cast module? The JS bundle can be newer than the installed binary
  * (a store build that predates casting): then there is no `RNGCCastContext`, and every call
@@ -26,9 +30,10 @@ function moduleInBinary(): boolean {
   return NativeModules.RNGCCastContext != null && NativeModules.RNGCRemoteMediaClient != null;
 }
 
-function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
+/** `p`'s answer, or `unanswered` when it rejects or gives none within `ms`. */
+function answerWithin<T, U>(p: Promise<T>, ms: number, unanswered: U): Promise<T | U> {
   return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(null), ms);
+    const timer = setTimeout(() => resolve(unanswered), ms);
     p.then(
       (v) => {
         clearTimeout(timer);
@@ -36,10 +41,14 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
       },
       () => {
         clearTimeout(timer);
-        resolve(null);
+        resolve(unanswered);
       },
     );
   });
+}
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
+  return answerWithin(p, ms, null);
 }
 
 /** One connected session's controls over react-native-google-cast's `RemoteMediaClient`.
@@ -114,8 +123,15 @@ export const castDriver: CastDriver = {
     if (!moduleInBinary()) return false;
     if (Platform.OS !== 'android') return true;
     // A device without Google Play services (or with a broken one) can't cast; the library
-    // already guards its own init there, so this only hides the button.
-    const state = await withTimeout(GoogleCast.getPlayServicesState(), READ_TIMEOUT_MS);
+    // already guards its own init there, so this only hides the button. Only an answer says
+    // so (one the library has no name for, null, included): none in time is not known yet.
+    const unknown = Symbol('unanswered');
+    const state = await answerWithin(
+      GoogleCast.getPlayServicesState(),
+      SUPPORT_READ_TIMEOUT_MS,
+      unknown,
+    );
+    if (state === unknown) return null;
     return state === PlayServicesState.SUCCESS;
   },
 

@@ -127,6 +127,27 @@ describe('the native Cast driver on a binary with it', () => {
     spy.mockRestore();
   });
 
+  it('on Android, a Play services check with no answer in time, or one that fails, is not known yet', async () => {
+    Platform.OS = 'android';
+    jest.useFakeTimers();
+    const spy = jest.spyOn(GoogleCast, 'getPlayServicesState');
+    try {
+      // The library answers on the UI thread, which a cold start can keep busy.
+      spy.mockReturnValueOnce(new Promise(() => {}));
+      const slow = castDriver.supported();
+      jest.advanceTimersByTime(5_000);
+      await expect(slow).resolves.toBeNull();
+      spy.mockRejectedValueOnce(new Error('no binder'));
+      await expect(castDriver.supported()).resolves.toBeNull();
+      // An answer the library has no name for is still an answer: not Play services' success.
+      spy.mockResolvedValueOnce(null as never);
+      await expect(castDriver.supported()).resolves.toBe(false);
+    } finally {
+      spy.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
   it("S-3: a start reported after its session ended is dropped (never a stale 'connected')", async () => {
     const on: Record<string, (...a: unknown[]) => void> = {};
     const sm = GoogleCast.getSessionManager() as unknown as Record<string, unknown>;
