@@ -4905,8 +4905,8 @@ on first need). NOT device-verified (no Cast device yet).
   another sender's load at the same moment is still seen.
 - **iOS discovery.** The Cast bridge publishes its device list when discovery starts, even
   when that list is empty. The pill reads discovery on mount and on SDK changes. Cast state
-  shows the pill again as soon as a device is available. On older iOS binaries that lack
-  the start notification, the interval between reads doubles up to one minute.
+  shows the pill again as soon as a device is available. There is no poll: the patch ships
+  in the binary this JS runs on (no `expo-updates`).
 - **Receiver progress and timeouts.** A progress tick requests a bounded receiver status.
   Native reads `streamPosition` after `requestStatus`, one request at a time: a read that times
   out (1.5 s) leaves the SDK call in flight, and later reads wait on it (a new request only after

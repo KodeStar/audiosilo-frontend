@@ -132,11 +132,7 @@ index 612a876..27381d3 100644
 diff --git a/node_modules/react-native-google-cast/ios/RNGoogleCast/api/RNGCDiscoveryManager.m b/node_modules/react-native-google-cast/ios/RNGoogleCast/api/RNGCDiscoveryManager.m
 --- a/node_modules/react-native-google-cast/ios/RNGoogleCast/api/RNGCDiscoveryManager.m
 +++ b/node_modules/react-native-google-cast/ios/RNGoogleCast/api/RNGCDiscoveryManager.m
-@@ -18,2 +18,3 @@
-     @"DEVICES_UPDATED" : DEVICES_UPDATED,
-+    @"reportsDiscoveryStart" : @YES,
-   };
-@@ -53,2 +54,8 @@
+@@ -53,2 +53,8 @@
    });
 +}
 +

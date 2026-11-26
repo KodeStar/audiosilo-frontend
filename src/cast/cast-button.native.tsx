@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { NativeModules, Platform, StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 import GoogleCast, { CastButton as SdkCastButton } from 'react-native-google-cast';
 
 import { pillClass } from '@/components/player/control-pill';
@@ -65,7 +65,13 @@ function ShownCastButton(props: CastButtonProps) {
   );
 }
 
-/** The SDK reports both discovery starting and changes to the devices it found. */
+/**
+ * Whether the SDK's Cast button draws its icon now (`sdkButtonDraws`): the SDK's cast state
+ * as it changes and, on iOS, whether discovery runs, read again on each device list the SDK
+ * publishes (the patched iOS bridge also publishes one when discovery starts, the button's
+ * first tap, so no poll is needed). A read that fails or never answers (Android's getters
+ * can hang) leaves the button drawn, as it always was.
+ */
 function useSdkButtonDraws(): boolean {
   const [state, setState] = useState<string | null>(null);
   const [running, setRunning] = useState<boolean | null>(null);
@@ -104,41 +110,6 @@ function useSdkButtonDraws(): boolean {
       devices?.remove();
     };
   }, [ios]);
-  // Older iOS binaries only publish a device list after it changes. Once discovery
-  // starts with an empty list, back off the reads until a state or device event arrives.
-  const waiting =
-    ios &&
-    !NativeModules.RNGCDiscoveryManager?.reportsDiscoveryStart &&
-    state === 'noDevicesAvailable' &&
-    running === false;
-  useEffect(() => {
-    if (!waiting) return;
-    let live = true;
-    let delay = 2_000;
-    let timer: ReturnType<typeof setTimeout>;
-    const schedule = () => {
-      timer = setTimeout(() => {
-        void GoogleCast.getDiscoveryManager()
-          .isRunning()
-          .then(
-            (active) => {
-              if (!live) return;
-              if (active) setRunning(true);
-              else schedule();
-            },
-            () => {
-              if (live) schedule();
-            },
-          );
-      }, delay);
-      delay = Math.min(delay * 2, 60_000);
-    };
-    schedule();
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
-  }, [waiting]);
   return sdkButtonDraws(state, Platform.OS, running);
 }
 
