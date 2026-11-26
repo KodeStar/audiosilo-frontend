@@ -361,7 +361,7 @@ export class CastPlaybackService implements PlaybackService {
   private needsReload = false;
   /** A null status's stop, held `NULL_SETTLE_MS` for a word of ours that says what ended
    * (`holdStop`). */
-  private heldStop: ReturnType<typeof setTimeout> | null = null;
+  private heldStop: { timer: ReturnType<typeof setTimeout>; queue: number } | null = null;
   /** The receiver has played some of this book since load. A failed first load goes back
    * to the phone once the receiver has exhausted its queue and its one fresh token. */
   private bookPlayed = false;
@@ -993,15 +993,23 @@ export class CastPlaybackService implements PlaybackService {
 
   /** A null status with our book loaded: the stop from elsewhere it reads as (`stopped`, the
    * book shown paused) is taken `NULL_SETTLE_MS` later, unless a status of our book came
-   * meanwhile (`onStatus`), or this phone asked for a play or pause or sent a queue since: each
-   * says what the book does from then on. */
+   * meanwhile (`onStatus`), or this phone asked for a play or sent a queue since: each says what
+   * the book does from then on. A pause asked meanwhile reaches no media (the receiver rejects
+   * it), so the stop still lands and shows the book paused. A null after a queue sent since the
+   * hold began holds afresh, for that queue. */
   private holdStop() {
-    if (this.heldStop) return;
+    if (this.heldStop?.queue === this.queueSeq) return;
+    this.clearHeldStop();
     const ask = this.asks;
     const queue = this.queueSeq;
-    this.heldStop = setTimeout(() => {
+    const timer = setTimeout(() => {
       this.heldStop = null;
-      if (!this.loaded || this.loadsInFlight > 0 || ask !== this.asks || queue !== this.queueSeq) {
+      if (
+        !this.loaded ||
+        this.loadsInFlight > 0 ||
+        queue !== this.queueSeq ||
+        (ask !== this.asks && this.playIntent !== false)
+      ) {
         return;
       }
       this.stopped();
@@ -1009,10 +1017,11 @@ export class CastPlaybackService implements PlaybackService {
         this.update({ state: 'paused' });
       }
     }, NULL_SETTLE_MS);
+    this.heldStop = { timer, queue };
   }
 
   private clearHeldStop() {
-    if (this.heldStop) clearTimeout(this.heldStop);
+    if (this.heldStop) clearTimeout(this.heldStop.timer);
     this.heldStop = null;
   }
 

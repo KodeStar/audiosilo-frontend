@@ -2915,6 +2915,34 @@ describe('CastPlaybackService', () => {
         jest.advanceTimersByTime(1_000);
         expect(t.svc.getSnapshot().state).not.toBe('paused');
       });
+
+      it('a pause asked while a null is held still lands the stop, the book shown paused', async () => {
+        const t = setup();
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 40 });
+        t.status(null);
+        // The receiver has no media: the pause reaches none and no status follows it.
+        (t.remote.pause as jest.Mock).mockRejectedValueOnce(new Error('no media'));
+        await expect(t.svc.pause()).rejects.toThrow('no media');
+        jest.advanceTimersByTime(1_000);
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'paused', position: 40 });
+      });
+
+      it('a second null after a reload holds afresh, and stops the book if it stays', async () => {
+        const t = setup();
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 40 });
+        t.status(null);
+        jest.advanceTimersByTime(500);
+        await t.svc.play(); // reloads the book, playing
+        t.status(null);
+        jest.advanceTimersByTime(999);
+        expect(t.svc.getSnapshot().state).not.toBe('paused');
+        jest.advanceTimersByTime(1);
+        expect(t.svc.getSnapshot().state).toBe('paused');
+      });
     });
 
     describe('a receiver refused mid-play', () => {
