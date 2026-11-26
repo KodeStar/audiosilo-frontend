@@ -167,6 +167,21 @@ describe('RoutedPlaybackService', () => {
     expect(await swap).toBe('moved');
   });
 
+  it('remembers a copy swapped in after a re-pair restreamed the book while it buffered', async () => {
+    const copy = Promise.withResolvers<'swapped'>();
+    const t = setup({ swapTo: () => copy.promise });
+    await playingLocally(t);
+    const downloaded = TRACKS.map((track) => ({ ...track, url: 'file:///download/' + track.id }));
+    const swap = t.router.swapTo!(downloaded, 1, 120, [], BOOK);
+    t.router.restream(TRACKS.map((track) => ({ ...track, url: track.url + '?token=new' })));
+    copy.resolve('swapped');
+    expect(await swap).toBe('swapped');
+    // A session that begins now hands over the download, not the restreamed stream.
+    const cast = fakeCast();
+    await t.router.beginCast(cast as unknown as CastPlaybackService);
+    expect((cast.load as jest.Mock).mock.lastCall[0]).toBe(downloaded);
+  });
+
   it('remembers the copy interrupted by a Cast start and hands it back paused at the TV place', async () => {
     const copy = Promise.withResolvers<'refused'>();
     const t = setup({ swapTo: () => copy.promise });

@@ -155,10 +155,10 @@ export class RoutedPlaybackService implements PlaybackService {
         const outcome = await swap(tracks, startIndex, positionInTrack, chapters, book, onSwitch);
         // A session reset the local element while it buffered. Re-evaluate the download
         // on the current route, even if the session has already handed this book back.
-        if (generation !== this.generation) {
-          return before && before === this.lastLoad ? 'moved' : 'refused';
-        }
-        if (outcome === 'swapped' && before === this.lastLoad) this.lastLoad = load;
+        // By the book, not the object: a re-pair's `restream` replaces it meanwhile.
+        const sameBook = sameBookLoad(before, this.lastLoad);
+        if (generation !== this.generation) return sameBook ? 'moved' : 'refused';
+        if (outcome === 'swapped' && sameBook) this.lastLoad = load;
         return outcome;
       };
     }
