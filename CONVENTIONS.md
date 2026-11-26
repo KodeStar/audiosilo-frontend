@@ -5711,7 +5711,9 @@ are asked, at most 10,000 rows.
   (fe#134). A Cast adoption identifies the current file and the receiver queue by the stream
   paths in their content IDs. A complete order of known files supplies the track and chapter
   timeline. Sparse statuses can still name the current item by its receiver-assigned ID.
-  Older statuses with no content ID keep the numeric index fallback. The
+  Older statuses with no content ID keep the numeric index fallback. A status naming a file
+  the rebuilt book lacks moves no place; a pause or a stop there leaves the book paused at
+  its place, and the next play or seek loads it again there (`CastPlaybackService.onStatus`). The
   chapters carry the order (every queue over a download orders its files by them and finds each by
   path); `manifest.files` itself never moves, since a file's name on disk is the index it was saved under
   (`fileName`; `relocateEntry` keeps each saved file's own name at every launch, `storedIndex`). A place saved on the old

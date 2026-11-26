@@ -1823,8 +1823,22 @@ export class CastPlaybackService implements PlaybackService {
       return;
     }
     const index = loaded ? castTrackIndex(status, loaded.urls, loaded.adopted) : null;
-    // An identified file absent from the rebuilt book has no place on its timeline.
-    if (loaded?.adopted && index === null && receiverContentId(status, loaded.adopted)) return;
+    // An identified file absent from the rebuilt book has no place on its timeline: the book
+    // keeps the place last read. A pause or a stop there (the TV's, or this phone's) still
+    // shows, and the book waits paused at its place: the receiver's media is not the book's,
+    // so the next play or seek loads it again there (`stopped`).
+    if (loaded?.adopted && index === null && receiverContentId(status, loaded.adopted)) {
+      const stops =
+        this.loadsInFlight === 0 &&
+        (status.playerState === 'idle'
+          ? !!status.idleReason
+          : status.playerState === 'paused' && this.intentWord(false));
+      if (stops) {
+        this.stopped();
+        if (this.snapshot.state !== 'paused') this.update({ state: 'paused' });
+      }
+      return;
+    }
     if (!read) {
       this.noteReplacedGone(status, index);
       this.stalledReloadWord(status);

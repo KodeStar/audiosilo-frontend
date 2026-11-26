@@ -228,6 +228,27 @@ describe('CastPlaybackService', () => {
     expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 2, position: 23 });
   });
 
+  it('takes a pause on a file the adopted book lacks, at its place, and reloads it on play', async () => {
+    const t = setup();
+    const old = (path: string) => urls.streamUrl(2, path).replace('CAST', 'OLD');
+    t.svc.adoptPlace({ state: 'playing', trackIndex: 1, position: 590, duration: 600, rate: 1 });
+    await t.svc.adoptQueue(TRACKS, BOOK, {
+      playerState: 'playing',
+      rate: 1,
+      position: 590,
+      book: BOOK,
+      contentId: old('A/B/01.mp3'),
+    });
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, state: 'playing' });
+    const absent = { book: BOOK, contentId: old('A/B/absent.mp3'), position: 12 };
+    t.status(absent);
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 590, state: 'playing' });
+    t.status({ ...absent, playerState: 'paused' });
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 590, state: 'paused' });
+    await t.svc.play();
+    expect(t.remote.loads.at(-1)).toMatchObject({ startIndex: 1, startTime: 590, autoplay: true });
+  });
+
   it('an adopted session follows the receiver into the next file despite its older token', async () => {
     const t = setup();
     const at = (i: number) => `https://h/stream?path=A/B/0${i}.mp3&token=OLD`;
