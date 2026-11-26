@@ -6253,9 +6253,9 @@ async function adoptNow(
   let otherOrder = engineIds !== null && !inEngineOrder(chapterData);
   // The connection's client read at each use, never one taken before an await: a re-pair
   // meanwhile changed the token.
-  const paths = bookFileSpecs(book, chapterData).map((file) => file.path);
+  const paths = new Set(bookFileSpecs(book, chapterData).map((file) => file.path));
   const needChapters = loaded.currentFile
-    ? [loaded.currentFile, ...(loaded.files ?? [])].some((path) => !paths.includes(path))
+    ? [loaded.currentFile, ...(loaded.files ?? [])].some((path) => !paths.has(path))
     : otherOrder;
   const served =
     needChapters && local ? await serverChaptersOf(ref, resolveClient(connectionId)) : null;

@@ -306,6 +306,33 @@ describe('startCastSync', () => {
     stop();
   });
 
+  it('keeps a receiver queue that names no current file out of the adopted order', async () => {
+    routed(localEngine());
+    const driver = fakeDriver();
+    const rx = remote();
+    const url = (file: string) =>
+      'https://receiver/api/v1/libraries/2/stream?path=' + encodeURIComponent(file);
+    jest.mocked(rx.readStatus).mockResolvedValue({
+      playerState: 'paused',
+      position: 17,
+      rate: 1,
+      customIndex: null,
+      currentItemId: null,
+      queueItemIds: [42, 67],
+      queueContentIds: [url('A/B 2.mp3'), url('A/B 3.mp3')],
+      book: { connectionId: 'c', libraryId: 2, path: 'A' },
+    });
+    const stop = startCastSync({ driver });
+    await flush();
+    driver.fire({ type: 'resumed', remote: rx });
+    await flush();
+    expect(mockAdopt).toHaveBeenCalledTimes(1);
+    const [adopted] = (mockAdopt.mock.calls as unknown as [object][])[0];
+    expect(adopted).not.toHaveProperty('files');
+    expect(adopted).not.toHaveProperty('currentFile');
+    stop();
+  });
+
   it('finding 11: adoption adds the transcode starting offset to receiver time', async () => {
     routed(localEngine());
     const driver = fakeDriver();

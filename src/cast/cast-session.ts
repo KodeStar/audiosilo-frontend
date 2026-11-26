@@ -58,7 +58,11 @@ async function adoptReceiverBook(
   const adopted = await usePlayer.getState().adoptLoaded({
     ...book,
     ...(currentFile ? { currentFile } : {}),
-    ...(files?.length && files.every((file): file is string => file !== null) ? { files } : {}),
+    // The receiver's order only with its current file: without it the list (often just the
+    // items the receiver caches) would read as the engine's whole order (`adoptLoaded`).
+    ...(currentFile && files?.length && files.every((file): file is string => file !== null)
+      ? { files }
+      : {}),
     trackIndex: status.customIndex ?? (slot >= 0 ? slot : 0),
     position:
       (Number.isFinite(status.position) ? status.position : 0) + castStreamOffset(contentId),
