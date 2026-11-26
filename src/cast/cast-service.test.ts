@@ -4,6 +4,7 @@ import { buildCastItems } from './cast-media';
 import type { PrepareCast } from './cast-prepare';
 import { CastPlaybackService, castState, REMINT_EVERY_MS } from './cast-service';
 import { createCastTokenCache } from './cast-token';
+import { setCastTrailSink } from './cast-trail';
 import { androidReceiver } from '@/testing/android-cast-receiver';
 import { fromSdkStatus, type SdkStatus } from './sdk-shapes';
 import type { CastMediaStatus, CastQueueLoad, CastRemote } from './types';
@@ -2747,6 +2748,34 @@ describe('CastPlaybackService', () => {
           jest.advanceTimersByTime(70_000);
         }
         expect(source.castToken).toHaveBeenCalledTimes(3);
+      });
+
+      it('writes the refusal, the mint, the reload it sent and how it landed to the trail, no URL', async () => {
+        const lines: string[] = [];
+        setCastTrailSink((line) => lines.push(line));
+        try {
+          const m = minting();
+          const t = setup({ prepare: m.prepare });
+          const rx = android(t);
+          await t.svc.load(TRACKS, 0, 0, [], BOOK);
+          await t.svc.play();
+          await rx.land(0);
+          await rx.playFor(0, 100_000);
+          expect(lines).toEqual([]);
+          await rx.refuse(100);
+          await rx.land(100);
+          expect(lines).toHaveLength(2);
+          expect(lines[0]).toMatch(
+            /^\[cast\] \+\d+ refused f0@100\.0 intent true shown playing: reload playing <- /,
+          );
+          expect(lines[0]).toContain('status idle/error f0@0.0 i3');
+          expect(lines[1]).toMatch(
+            /reload landed playing, intent true <- .*mint \| .*minted \| .*send load f0@100\.0 autoplay=true/,
+          );
+          expect(lines.join('\n')).not.toMatch(/token|https?:|A\/B/);
+        } finally {
+          setCastTrailSink(null);
+        }
       });
     });
 
