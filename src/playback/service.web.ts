@@ -655,9 +655,16 @@ class WebPlaybackService implements PlaybackService {
     let placedSeek = seeks;
     let placedLoad = seq;
     let first = true;
+    let timedOut = false;
     for (;;) {
       const ready = await new Promise<boolean>((resolve) => {
-        const timer = setTimeout(() => done(false), Math.max(0, deadline - Date.now()));
+        const timer = setTimeout(
+          () => {
+            timedOut = true;
+            done(false);
+          },
+          Math.max(0, deadline - Date.now()),
+        );
         const done = (ok: boolean) => {
           clearTimeout(timer);
           pending.removeEventListener('loadedmetadata', onLoaded);
@@ -705,7 +712,12 @@ class WebPlaybackService implements PlaybackService {
       });
       if (!ready || queues !== this.queueSeq || movedFile()) {
         this.discard(pending);
-        return queues === this.queueSeq && movedFile() ? 'moved' : 'refused';
+        if (queues !== this.queueSeq) return 'refused';
+        // A move of the stream the copy followed (a same-file seek, an auto-rewind, a
+        // transcoded reload) can leave it short of the deadline: retried from there, as a
+        // move to another file is. Playing on alone never asks again.
+        const followedMove = timedOut && (seeks !== this.seekSeq || seq !== this.loadSeq);
+        return movedFile() || followedMove ? 'moved' : 'refused';
       }
       // A seek between the event and this continuation also gets the same buffered copy.
       if (placedSeek === this.seekSeq && placedLoad === this.loadSeq) break;

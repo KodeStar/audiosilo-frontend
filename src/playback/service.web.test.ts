@@ -815,6 +815,25 @@ describe('WebPlaybackService file boundaries (direct tracks)', () => {
       expect(streaming.src).toBe(FILE1);
     });
 
+    it('asks again from a seek the copy was still following at the deadline', async () => {
+      await startPlaying(0);
+      const swap = svc.swapTo!(local, 0, 30);
+      const pending = el();
+      pending.emit('loadedmetadata');
+      await svc.seekTo(45);
+      jest.advanceTimersByTime(8_000);
+      expect(await swap).toBe('moved');
+      expect(pending.src).toBe('');
+    });
+
+    it('refuses a copy still buffering at the deadline when nothing moved', async () => {
+      await startPlaying(0);
+      const swap = svc.swapTo!(local, 0, 30);
+      el().emit('loadedmetadata');
+      jest.advanceTimersByTime(8_000);
+      expect(await swap).toBe('refused');
+    });
+
     it('tells the switch before its first report in the new order, and never a refusal', async () => {
       await startPlaying(0);
       const seen: (number | 'switch')[] = [];
