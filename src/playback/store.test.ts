@@ -2,7 +2,13 @@ import type { Book, ChaptersResponse, Progress } from '@/api/types';
 import * as deviceNetwork from '@/lib/device-online';
 
 import type { ResumeLookup } from './progress-sync';
-import type { PlaybackService, PlaybackSnapshot, PlaybackState, SwapOutcome } from './types';
+import type {
+  PlaybackService,
+  PlaybackSnapshot,
+  PlaybackState,
+  RemoteMoveHandler,
+  SwapOutcome,
+} from './types';
 
 // --- Mocks -----------------------------------------------------------------
 // The store talks to the playback engine only through createPlaybackService()
@@ -14,13 +20,7 @@ let pushSnapshot: (s: PlaybackSnapshot) => void = () => {};
 /** The seek the store handed the engine for the OS media controls (`onRemoteSeek`). */
 let remoteSeek: ((positionInTrack: number) => void) | null = null;
 /** The native engine's Phase 6 handlers the store registered. */
-type TrackPlace = (
-  trackIndex: number,
-  positionInTrack: number,
-  checkpoint?: boolean,
-  load?: number,
-) => void;
-let remoteMove: TrackPlace | null = null;
+let remoteMove: RemoteMoveHandler | null = null;
 let rateChange: ((rate: number) => void) | null = null;
 let silenceSaved: ((total: number) => void) | null = null;
 /** Android's word that the engine was asked to play (`onPlayAsked`), or stopped wanting to
@@ -44,7 +44,7 @@ const mockSvc = {
   onRemoteSeek: jest.fn((handler: ((positionInTrack: number) => void) | null) => {
     remoteSeek = handler;
   }),
-  onRemoteMove: jest.fn((handler: TrackPlace | null) => {
+  onRemoteMove: jest.fn((handler: RemoteMoveHandler | null) => {
     remoteMove = handler;
   }),
   onRateChange: jest.fn((handler: ((rate: number) => void) | null) => {

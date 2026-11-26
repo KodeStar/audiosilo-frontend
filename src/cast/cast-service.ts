@@ -514,7 +514,7 @@ export class CastPlaybackService implements PlaybackService {
     const index = status ? castTrackIndex(status, loaded.urls, loaded.adopted) : null;
     this.intended = null;
     if (status && index !== null) {
-      loaded.offsets[index] = castStreamOffset({ ...status, contentId: receiverContentId(status) });
+      loaded.offsets[index] = castStreamOffset(receiverContentId(status));
       const position = Number.isFinite(status.position) ? status.position : 0;
       this.intend(index, position + loaded.offsets[index], { landed: true });
     }

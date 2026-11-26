@@ -6621,6 +6621,8 @@ async function reloadAdopted(
   quietAdopted = key;
   if (playing) beginPlaybackAttempt();
   const attempts = playAttempts;
+  // The adopted play, or one the listener asked for meanwhile and still wants.
+  const stillWanted = () => playing || (playAttempts !== attempts && wantsPlayback);
   try {
     await engineMove(nowPlaying, landing.index, landing.positionInTrack, () =>
       svc.load(
@@ -6633,7 +6635,7 @@ async function reloadAdopted(
     );
     // Android may have kept playWhenReady. Clear that engine-only play and apply the
     // pause before releasing a waiting download to load the queue again.
-    if (current() && !playing && !(playAttempts !== attempts && wantsPlayback)) {
+    if (current() && !stillWanted()) {
       if (wantsPlayback) pauseFenceUntil = Date.now() + STALL_PAUSE_FENCE_MS;
       clearPlaybackIntent();
       await svc.pause();
@@ -6666,7 +6668,7 @@ async function reloadAdopted(
   // Never before the load: a start made while it was out could load first, and this load
   // would then replace that start's book in the engine.
   // A play the listener asked for meanwhile (still wanted) stands like the adopted one.
-  const wanted = playing || (playAttempts !== attempts && wantsPlayback);
+  const wanted = stillWanted();
   await svc.setRate(rate);
   // Paused while it loaded (or given up by the stall watchdog): that stands.
   if (wanted && current() && wantsPlayback) {

@@ -224,14 +224,18 @@ export function castUrlIndex(contentId: string, sentUrls: string[]): number {
 
 type ReceiverQueue = Pick<CastMediaStatus, 'queueContentIds' | 'queueItemIds'>;
 
+/** The current item's place in a receiver queue's item ids (`queue`, the status's own by
+ * default); -1 when the status names no item or the queue does not hold it. */
+export function receiverSlot(status: CastMediaStatus, queue: ReceiverQueue = status): number {
+  const item = status.currentItemId;
+  return item == null ? -1 : (queue.queueItemIds?.indexOf(item) ?? -1);
+}
+
 /** The current item's URL, including statuses that name only its receiver-assigned id. */
 export function receiverContentId(status: CastMediaStatus, adopted?: ReceiverQueue): string | null {
   if (status.contentId) return status.contentId;
-  const item = status.currentItemId;
-  const slotIn = (queue: ReceiverQueue) =>
-    item == null ? -1 : (queue.queueItemIds?.indexOf(item) ?? -1);
-  const slot = slotIn(status);
-  const prior = adopted ? slotIn(adopted) : -1;
+  const slot = receiverSlot(status);
+  const prior = adopted ? receiverSlot(status, adopted) : -1;
   const index = status.customIndex ?? -1;
   return (
     status.queueContentIds?.[slot >= 0 ? slot : index] ??
@@ -268,7 +272,7 @@ export function castTrackIndex(
     const url = receiverContentId(status, adopted);
     if (url) {
       const file = castFilePath(url);
-      const identity = streamIdentity(url);
+      const identity = file ? null : streamIdentity(url);
       const i = sentUrls.findIndex((sent) =>
         file ? castFilePath(sent) === file : streamIdentity(sent) === identity,
       );
@@ -286,11 +290,8 @@ export function castTrackIndex(
   ) {
     return status.customIndex;
   }
-  if (status.currentItemId != null && status.queueItemIds && status.queueItemIds.length > 0) {
-    const i = status.queueItemIds.indexOf(status.currentItemId);
-    if (i >= 0 && i < sentUrls.length) return i;
-  }
-  return null;
+  const slot = receiverSlot(status);
+  return slot >= 0 && slot < sentUrls.length ? slot : null;
 }
 
 /**
@@ -348,11 +349,11 @@ export function isUnaskedJump(
 /** Where in its file a transcoded item's receiver clock starts (its URL's `&t=`,
  * `itemStartingAt`); 0 for a direct stream. A session resumed after a relaunch reads it
  * back from the receiver, since the app no longer knows what it sent. */
-export function castStreamOffset(status: CastMediaStatus): number {
+export function castStreamOffset(contentId: string | null | undefined): number {
   // Split by hand like `transcodeUrlAt`: React Native's `URL` has no working `searchParams`.
-  const q = status.contentId?.indexOf('?') ?? -1;
+  const q = contentId?.indexOf('?') ?? -1;
   if (q < 0) return 0;
-  const params = status.contentId!.slice(q + 1).split('&');
+  const params = contentId!.slice(q + 1).split('&');
   if (!params.includes('transcode=1')) return 0;
   const t = Number(params.find((p) => p.startsWith('t='))?.slice(2));
   return Number.isFinite(t) && t > 0 ? t : 0;

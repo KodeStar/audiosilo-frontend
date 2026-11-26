@@ -7,7 +7,7 @@ import { initializePlayback, usePlayer } from '@/playback/store';
 import { bookRefOf } from '@/playback/types';
 import { onConnectionRemoved } from '@/stores/session';
 
-import { castFilePath, castStreamOffset, receiverContentId } from './cast-media';
+import { castFilePath, castStreamOffset, receiverContentId, receiverSlot } from './cast-media';
 import { CastBlockedError, type PrepareCast, prepareCast } from './cast-prepare';
 import { CastPlaybackService } from './cast-service';
 import { castTokens } from './cast-token';
@@ -53,8 +53,7 @@ async function adoptReceiverBook(
   const currentFile = castFilePath(contentId);
   if (contentId && !currentFile) return;
   const files = status.queueContentIds?.map(castFilePath);
-  const slot =
-    status.currentItemId == null ? -1 : (status.queueItemIds?.indexOf(status.currentItemId) ?? -1);
+  const slot = receiverSlot(status);
   const playing = status.playerState === 'playing' || status.playerState === 'buffering';
   const adopted = await usePlayer.getState().adoptLoaded({
     ...book,
@@ -62,8 +61,7 @@ async function adoptReceiverBook(
     ...(files?.length && files.every((file): file is string => file !== null) ? { files } : {}),
     trackIndex: status.customIndex ?? (slot >= 0 ? slot : 0),
     position:
-      (Number.isFinite(status.position) ? status.position : 0) +
-      castStreamOffset({ ...status, contentId }),
+      (Number.isFinite(status.position) ? status.position : 0) + castStreamOffset(contentId),
     rate: status.rate,
     playing,
   });
