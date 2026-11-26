@@ -77,6 +77,12 @@ const LOAD_ANSWER_MS = 20_000;
  * reload just short of the end only plays it out. A file left with no error is told by
  * `EARLY_END_SLACK_S` instead (`endedThere`). */
 const END_SLACK_S = 2;
+/** How long (ms) the receiver's "no media" (a null status) waits before it counts as a stop from
+ * elsewhere (`heldStop`). The Android SDK reports the last word of a queue the receiver was
+ * refused to its end (IDLE ERROR, no media) first as no status, then as that idle error 20 to
+ * 105 ms later (FE-CAST-4 R1, R2): taken as a stop at once, it dropped the play intent the
+ * error's reload plays on by (`reloadFresh`), and the reload landed paused. */
+const NULL_SETTLE_MS = 1_000;
 
 /** How often (ms) at most the receiver's queue is loaded again with a newly minted cast token
  * after the receiver was refused (`freshToken`), for each book, while the last token minted
@@ -355,6 +361,9 @@ export class CastPlaybackService implements PlaybackService {
   private queueSeq = 0;
   /** The receiver has no media of ours (stopped from elsewhere): the next play reloads. */
   private needsReload = false;
+  /** A null status's stop, held `NULL_SETTLE_MS` for a word of ours that says what ended
+   * (`holdStop`). */
+  private heldStop: { timer: ReturnType<typeof setTimeout>; queue: number } | null = null;
   /** The receiver has played some of this book since load. A failed first load goes back
    * to the phone once the receiver has exhausted its queue and its one fresh token. */
   private bookPlayed = false;
@@ -757,9 +766,9 @@ export class CastPlaybackService implements PlaybackService {
       const status = await this.read(false);
       if (superseded()) return;
       if (!status && this.remintDue()) {
-        // This play stands over the receiver's pushed `null` the read can answer with
-        // (`stopped` took the play intent then): the fresh token's load goes out playing,
-        // unless a play or pause was asked since.
+        // This play stands over the receiver's pushed `null` the read can answer with (its
+        // stop, `holdStop`): the fresh token's load goes out playing, unless a play or pause
+        // was asked since.
         if (ask === this.asks) this.playIntent = true;
         this.reloadFresh(this.snapshot.trackIndex, this.snapshot.position);
         return;
@@ -986,6 +995,40 @@ export class CastPlaybackService implements PlaybackService {
     this.trail.note('stopped');
     this.needsReload = true;
     this.playIntent = false;
+  }
+
+  /** A null status with our book loaded: the stop from elsewhere it reads as (`stopped`, the
+   * book shown paused) is taken `NULL_SETTLE_MS` later, unless a status of our book came
+   * meanwhile (`onStatus`), or this phone asked for a play or sent a queue since: each says what
+   * the book does from then on. A pause asked meanwhile reaches no media (the receiver rejects
+   * it), so the stop still lands and shows the book paused. A null after a queue sent since the
+   * hold began holds afresh, for that queue. */
+  private holdStop() {
+    if (this.heldStop?.queue === this.queueSeq) return;
+    this.clearHeldStop();
+    const ask = this.asks;
+    const queue = this.queueSeq;
+    const timer = setTimeout(() => {
+      this.heldStop = null;
+      if (
+        !this.loaded ||
+        this.loadsInFlight > 0 ||
+        queue !== this.queueSeq ||
+        (ask !== this.asks && this.playIntent !== false)
+      ) {
+        return;
+      }
+      this.stopped();
+      if (this.snapshot.state !== 'idle' && this.snapshot.state !== 'ended') {
+        this.update({ state: 'paused' });
+      }
+    }, NULL_SETTLE_MS);
+    this.heldStop = { timer, queue };
+  }
+
+  private clearHeldStop() {
+    if (this.heldStop) clearTimeout(this.heldStop.timer);
+    this.heldStop = null;
   }
 
   private askMove() {
@@ -1894,12 +1937,11 @@ export class CastPlaybackService implements PlaybackService {
     const index = status && loaded ? castTrackIndex(status, loaded.urls, loaded.adopted) : null;
     this.traceStatus(status, index, read);
     if (!status) {
-      // No media on the receiver: whatever was playing was stopped from elsewhere.
+      // No media on the receiver: a play reaches none from now. Whatever was playing was
+      // stopped from elsewhere, unless a word of ours follows (`holdStop`).
       if (this.loaded && this.loadsInFlight === 0) {
-        this.stopped();
-        if (this.snapshot.state !== 'idle' && this.snapshot.state !== 'ended') {
-          this.update({ state: 'paused' });
-        }
+        this.needsReload = true;
+        this.holdStop();
       }
       return;
     }
@@ -1942,6 +1984,12 @@ export class CastPlaybackService implements PlaybackService {
       return;
     }
     if (!read) {
+      // A status of our book after a null one: the receiver's own word on what ended (a refused
+      // queue's last error), not a stop from elsewhere.
+      if (this.heldStop) {
+        this.clearHeldStop();
+        this.trail.note('stop not taken');
+      }
       this.noteReplacedGone(status, index);
       this.stalledReloadWord(status);
     }
@@ -2485,6 +2533,7 @@ export class CastPlaybackService implements PlaybackService {
     this.clearAnswerTimer();
     this.clearHoldTimer();
     this.clearStuck();
+    this.clearHeldStop();
   }
 
   /** The book goes back to the phone paused at `position` on file `trackIndex`, the receiver's

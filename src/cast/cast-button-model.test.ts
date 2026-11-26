@@ -87,6 +87,13 @@ describe('sdkButtonDraws', () => {
     expect(sdkButtonDraws('noDevicesAvailable', 'ios', true)).toBe(false);
   });
 
+  // FE-CAST-4: the state can stay `noDevicesAvailable` while the media router lists devices.
+  it('draws on Android while the media router lists a Cast device, whatever the state', () => {
+    expect(sdkButtonDraws('noDevicesAvailable', 'android', null, 2)).toBe(true);
+    expect(sdkButtonDraws('noDevicesAvailable', 'android', null, 0)).toBe(false);
+    expect(sdkButtonDraws('noDevicesAvailable', 'ios', true, 2)).toBe(false);
+  });
+
   it('draws on iOS before discovery has run, so its first tap can start it', () => {
     expect(sdkButtonDraws('noDevicesAvailable', 'ios', false)).toBe(true);
     expect(sdkButtonDraws('noDevicesAvailable', 'ios', null)).toBe(true);

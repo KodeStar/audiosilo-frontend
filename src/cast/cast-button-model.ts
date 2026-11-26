@@ -67,13 +67,18 @@ export function castButtonModel(input: {
  * back after airplane mode); the slot goes with it. On iOS the button still draws before
  * discovery has ever run (discovery starts on its first tap, which asks for local network
  * access: `iosStartDiscoveryAfterFirstTapOnCastButton`), so there it hides only while
- * discovery runs (`discoveryRunning`). Unknown (a state not read yet) draws, as before.
+ * discovery runs (`discoveryRunning`). On Android the SDK's state can stay `noDevicesAvailable`
+ * while the media router lists Cast devices (Play services had published them before the app
+ * asked, so no change reached the SDK, FE-CAST-4): it draws while that list has any
+ * (`devices`, unknown: none). Unknown (a state not read yet) draws, as before.
  */
 export function sdkButtonDraws(
   state: string | null | undefined,
   os: string,
   discoveryRunning: boolean | null,
+  devices: number | null = null,
 ): boolean {
   if (state !== 'noDevicesAvailable') return true;
-  return os === 'ios' && discoveryRunning !== true;
+  if (os === 'ios') return discoveryRunning !== true;
+  return os === 'android' && (devices ?? 0) > 0;
 }

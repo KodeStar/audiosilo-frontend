@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react-native';
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import GoogleCast, { CastState } from 'react-native-google-cast';
 
 import type { CastButtonModel } from './cast-button-model';
@@ -91,20 +91,76 @@ describe('the native Cast button', () => {
     const os = Platform.OS;
     let changed: (state: CastState) => void = () => undefined;
     let running = true;
+    let listed: { deviceId: string }[] = [];
+    let devicesUpdated: (devices: { deviceId: string }[]) => void = () => undefined;
     beforeEach(() => {
       jest.spyOn(GoogleCast, 'getCastState').mockResolvedValue(CastState.NO_DEVICES_AVAILABLE);
       jest.spyOn(GoogleCast, 'onCastStateChanged').mockImplementation((l) => {
         changed = l;
         return { remove() {} };
       });
-      jest
-        .spyOn(GoogleCast.getDiscoveryManager(), 'isRunning')
-        .mockImplementation(async () => running);
+      const discovery = GoogleCast.getDiscoveryManager();
+      jest.spyOn(discovery, 'isRunning').mockImplementation(async () => running);
+      jest.spyOn(discovery, 'getDevices').mockImplementation(async () => listed as never);
+      jest.spyOn(discovery, 'onDevicesUpdated').mockImplementation((l) => {
+        devicesUpdated = l as typeof devicesUpdated;
+        return { remove() {} } as never;
+      });
     });
     afterEach(() => {
       Platform.OS = os;
       running = true;
+      listed = [];
       jest.restoreAllMocks();
+    });
+
+    // FE-CAST-4: Play services had the receivers published before the app asked, so the SDK's
+    // state never left `noDevicesAvailable` while the media router listed them.
+    it('shows on Android while the media router lists Cast devices the state has not caught', async () => {
+      Platform.OS = 'android';
+      listed = [{ deviceId: 'tv' }, { deviceId: 'speaker' }];
+      await render(<NativeCastButton testID="cast" />);
+      await act(async () => {});
+      expect(screen.getByTestId('sdk-cast-button')).toBeTruthy();
+      // The devices go: so does the button.
+      await act(async () => devicesUpdated([]));
+      expect(screen.queryByTestId('cast')).toBeNull();
+    });
+
+    it('comes back on Android when a device is listed later, by event or a read again', async () => {
+      Platform.OS = 'android';
+      jest.useFakeTimers();
+      try {
+        await render(<NativeCastButton testID="cast" />);
+        await act(async () => {});
+        expect(screen.queryByTestId('cast')).toBeNull();
+        await act(async () => devicesUpdated([{ deviceId: 'tv' }]));
+        expect(screen.getByTestId('sdk-cast-button')).toBeTruthy();
+        await act(async () => devicesUpdated([]));
+        expect(screen.queryByTestId('cast')).toBeNull();
+        // A route the router had with no event for it: read again while the button hides.
+        listed = [{ deviceId: 'tv' }];
+        await act(() => jest.advanceTimersByTimeAsync(2_000));
+        expect(screen.getByTestId('sdk-cast-button')).toBeTruthy();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('hides on Android when a listed device goes with no event, by a read again', async () => {
+      Platform.OS = 'android';
+      listed = [{ deviceId: 'tv' }];
+      jest.useFakeTimers();
+      try {
+        await render(<NativeCastButton testID="cast" />);
+        await act(async () => {});
+        expect(screen.getByTestId('sdk-cast-button')).toBeTruthy();
+        listed = [];
+        await act(() => jest.advanceTimersByTimeAsync(2_000));
+        expect(screen.queryByTestId('cast')).toBeNull();
+      } finally {
+        jest.useRealTimers();
+      }
     });
 
     it('leaves no empty slot, and comes back when a device is found', async () => {
@@ -114,6 +170,32 @@ describe('the native Cast button', () => {
       expect(screen.queryByTestId('cast')).toBeNull();
       await act(async () => changed(CastState.NOT_CONNECTED));
       expect(screen.getByTestId('sdk-cast-button')).toBeTruthy();
+    });
+
+    it('stops reading the Android devices after its window, and reads again on return', async () => {
+      Platform.OS = 'android';
+      let appChange: (state: string) => void = () => undefined;
+      jest.spyOn(AppState, 'addEventListener').mockImplementation((_type, l) => {
+        appChange = l as typeof appChange;
+        return { remove() {} } as never;
+      });
+      const getDevices = GoogleCast.getDiscoveryManager().getDevices as jest.Mock;
+      jest.useFakeTimers();
+      try {
+        await render(<NativeCastButton testID="cast" />);
+        await act(() => jest.advanceTimersByTimeAsync(60_000));
+        const reads = getDevices.mock.calls.length;
+        expect(reads).toBe(16); // at mount, then 15 more
+        await act(() => jest.advanceTimersByTimeAsync(60_000));
+        expect(getDevices).toHaveBeenCalledTimes(reads);
+        expect(screen.queryByTestId('cast')).toBeNull();
+        // Back in the foreground with the TV now listed.
+        listed = [{ deviceId: 'tv' }];
+        await act(async () => appChange('active'));
+        expect(screen.getByTestId('sdk-cast-button')).toBeTruthy();
+      } finally {
+        jest.useRealTimers();
+      }
     });
 
     it('stays on iOS until discovery runs (its first tap starts it), then goes', async () => {
