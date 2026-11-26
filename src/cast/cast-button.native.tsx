@@ -65,7 +65,7 @@ function ShownCastButton(props: CastButtonProps) {
   );
 }
 
-/** How often (ms) the button's discovery is read again while it hides only for want of word
+/** How often (ms) the button's discovery is read again while the cast state alone can't tell
  * (`useSdkButtonDraws`): iOS, whether discovery has started; Android, the devices listed. */
 const DISCOVERY_CHECK_MS = 2_000;
 /** How many times Android reads the devices again (`DISCOVERY_CHECK_MS` apart) after the button
@@ -95,9 +95,10 @@ function readDiscovery(
  * lists (`onDevicesUpdated`), since the cast state can lag them. Neither has a sure event:
  * discovery starting (iOS: the button's first tap) has none, and the library's device listener
  * (Android) is attached only on an `onHostResume` that a cold start may have passed already. So
- * while the button hides only for want of that word (`enabled`: the SDK's button would show)
- * it is read again every `DISCOVERY_CHECK_MS`, on Android `ANDROID_DEVICE_READS` times after
- * mount and after each return to the foreground. A read that fails or never answers
+ * while the button hangs on that word (`enabled`: the SDK's button would show) it is read again
+ * every `DISCOVERY_CHECK_MS`: on iOS while it has not started, on Android (devices listed or
+ * not, since they can go with no event too) `ANDROID_DEVICE_READS` times after mount and after
+ * each return to the foreground. A read that fails or never answers
  * (Android's getters can hang) leaves the button as the cast state says.
  */
 function useSdkButtonDraws(enabled: boolean): boolean {
@@ -144,8 +145,9 @@ function useSdkButtonDraws(enabled: boolean): boolean {
       appSub?.remove();
     };
   }, [ios, android]);
-  const waiting =
-    enabled && state === 'noDevicesAvailable' && (ios ? running === false : android && !devices);
+  // Android reads on whatever the last read said: a device that went with no event (the
+  // listener a cold start may lack) must take the button with it.
+  const waiting = enabled && state === 'noDevicesAvailable' && (ios ? running === false : android);
   useEffect(() => {
     if (!waiting) return;
     let live = true;

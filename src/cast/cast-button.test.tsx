@@ -147,6 +147,22 @@ describe('the native Cast button', () => {
       }
     });
 
+    it('hides on Android when a listed device goes with no event, by a read again', async () => {
+      Platform.OS = 'android';
+      listed = [{ deviceId: 'tv' }];
+      jest.useFakeTimers();
+      try {
+        await render(<NativeCastButton testID="cast" />);
+        await act(async () => {});
+        expect(screen.getByTestId('sdk-cast-button')).toBeTruthy();
+        listed = [];
+        await act(() => jest.advanceTimersByTimeAsync(2_000));
+        expect(screen.queryByTestId('cast')).toBeNull();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it('leaves no empty slot, and comes back when a device is found', async () => {
       Platform.OS = 'android';
       await render(<NativeCastButton testID="cast" />);
