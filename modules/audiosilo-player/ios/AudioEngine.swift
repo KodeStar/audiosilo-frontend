@@ -444,8 +444,15 @@ final class AudioEngine: NSObject {
     player.seek(to: CMTime(seconds: max(0, seconds), preferredTimescale: 1000)) { [weak self] finished in
       onMain {
         defer { landed?() }
-        // A seek completion queued before a load still belongs to its original item.
-        guard let self = self, item === self.player.currentItem else { return }
+        // A seek completion queued before a load (or a rebuild) is the replaced queue's: its
+        // move is not the new queue's. One whose item ran on into the next file meanwhile (a
+        // remote seek that landed at the file's end) is still this queue's move, told where
+        // the engine is now: only once the hop that names that file has run (`observePlayer`),
+        // as the progress timer waits for it, and never off the queue's end (no item).
+        guard let self = self, self.queued.contains(where: { $0.item === item }),
+              let cur = self.player.currentItem,
+              self.queued.first(where: { $0.item === cur })?.index == self.currentIndex
+        else { return }
         self.sendProgress(self.player.currentTime().seconds)
         self.updateNowPlayingInfo()
         // A superseded seek (finished == false) didn't land: the newer one reports.
