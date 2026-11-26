@@ -116,7 +116,6 @@ describe('startCastSync', () => {
       jest.advanceTimersByTime(SUPPORT_RETRY_MS[0]);
       await flush();
       expect(driver.supported).toHaveBeenCalledTimes(2);
-      jest.mocked(driver.supported).mockRejectedValueOnce(new Error('no binder'));
       jest.advanceTimersByTime(SUPPORT_RETRY_MS[1]);
       await flush();
       expect(driver.supported).toHaveBeenCalledTimes(3);
@@ -149,6 +148,38 @@ describe('startCastSync', () => {
       jest.advanceTimersByTime(SUPPORT_RETRY_MS[0]);
       await flush();
       expect(driver.supported).toHaveBeenCalledTimes(2);
+      stop();
+    });
+
+    it('stops the timer once the waits run out, and asks again only as the app comes back', async () => {
+      const driver = fakeDriver(null);
+      const stop = startCastSync({ driver });
+      await flush();
+      for (const wait of SUPPORT_RETRY_MS) {
+        jest.advanceTimersByTime(wait);
+        await flush();
+      }
+      expect(driver.supported).toHaveBeenCalledTimes(SUPPORT_RETRY_MS.length + 1);
+      jest.advanceTimersByTime(600_000);
+      await flush();
+      expect(driver.supported).toHaveBeenCalledTimes(SUPPORT_RETRY_MS.length + 1);
+      jest.mocked(driver.supported).mockResolvedValue(true);
+      appState.becomes('active');
+      await flush();
+      expect(useCast.getState().supported).toBe(true);
+      stop();
+    });
+
+    it('a driver that throws is a "no", not asked again', async () => {
+      const driver = fakeDriver(null);
+      jest.mocked(driver.supported).mockRejectedValueOnce(new Error('no sender'));
+      const stop = startCastSync({ driver });
+      await flush();
+      expect(useCast.getState().supported).toBe(false);
+      jest.advanceTimersByTime(600_000);
+      appState.becomes('active');
+      await flush();
+      expect(driver.supported).toHaveBeenCalledTimes(1);
       stop();
     });
 

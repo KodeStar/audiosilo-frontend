@@ -7,6 +7,8 @@ import GoogleCast, {
   RemoteMediaClient,
 } from 'react-native-google-cast';
 
+import { withTimeout as rejectAfter } from '@/lib/with-timeout';
+
 import { fromSdkStatus, nativeLoadRequest, type SdkStatus } from './sdk-shapes';
 import {
   type CastDriver,
@@ -30,10 +32,9 @@ function moduleInBinary(): boolean {
   return NativeModules.RNGCCastContext != null && NativeModules.RNGCRemoteMediaClient != null;
 }
 
-/** `p`'s answer, or `unanswered` when it rejects or gives none within `ms`. */
-function answerWithin<T, U>(p: Promise<T>, ms: number, unanswered: U): Promise<T | U> {
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
   return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(unanswered), ms);
+    const timer = setTimeout(() => resolve(null), ms);
     p.then(
       (v) => {
         clearTimeout(timer);
@@ -41,14 +42,29 @@ function answerWithin<T, U>(p: Promise<T>, ms: number, unanswered: U): Promise<T
       },
       () => {
         clearTimeout(timer);
-        resolve(unanswered);
+        resolve(null);
       },
     );
   });
 }
 
-function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
-  return answerWithin(p, ms, null);
+/** The Play services check on its way (`supported`), one at a time: asked again while the UI
+ * thread is still busy, it waits on the same answer instead of queueing another call behind it.
+ * Dropped once it settles, and given up once older than `STALE_READ_MS` (an answer that never
+ * comes must not hide the Cast button for good). */
+let playServicesCheck: { done: Promise<PlayServicesState | null>; at: number } | null = null;
+
+function askPlayServices(): Promise<PlayServicesState | null> {
+  if (playServicesCheck && Date.now() - playServicesCheck.at < STALE_READ_MS) {
+    return playServicesCheck.done;
+  }
+  const check = { done: GoogleCast.getPlayServicesState(), at: Date.now() };
+  playServicesCheck = check;
+  const drop = () => {
+    if (playServicesCheck === check) playServicesCheck = null;
+  };
+  check.done.then(drop, drop);
+  return check.done;
 }
 
 /** One connected session's controls over react-native-google-cast's `RemoteMediaClient`.
@@ -125,14 +141,12 @@ export const castDriver: CastDriver = {
     // A device without Google Play services (or with a broken one) can't cast; the library
     // already guards its own init there, so this only hides the button. Only an answer says
     // so (one the library has no name for, null, included): none in time is not known yet.
-    const unknown = Symbol('unanswered');
-    const state = await answerWithin(
-      GoogleCast.getPlayServicesState(),
-      SUPPORT_READ_TIMEOUT_MS,
-      unknown,
-    );
-    if (state === unknown) return null;
-    return state === PlayServicesState.SUCCESS;
+    try {
+      const state = await rejectAfter(askPlayServices(), SUPPORT_READ_TIMEOUT_MS, 'unanswered');
+      return state === PlayServicesState.SUCCESS;
+    } catch {
+      return null;
+    }
   },
 
   async init() {

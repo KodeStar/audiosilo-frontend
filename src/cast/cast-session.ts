@@ -18,7 +18,8 @@ import { currentRouter, type RoutedPlaybackService, whenRouter } from './routed-
 import type { CastDriver, CastRemote, CastSessionEvent } from './types';
 
 /** How long (ms) to wait before asking again whether this device can cast, after each check
- * that gave no answer (`startCastSync`); the last wait repeats. */
+ * that gave no answer (`startCastSync`); after the last, it is asked as the app comes to the
+ * foreground only. */
 export const SUPPORT_RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
 
 /** Tell the listener a book could not go to the receiver (it stays on this device). */
@@ -199,29 +200,28 @@ export function startCastSync(
   };
 
   // Whether this device can cast, asked until it is known: a check with no answer in time (Play
-  // services answer on Android's UI thread, which a cold start can keep busy) or one that
-  // failed is asked again, `SUPPORT_RETRY_MS` apart and whenever the app comes to the
-  // foreground, never taken as a "no" that would hide the Cast button until a restart. Only a
-  // real answer settles it.
-  let known = false;
-  let asking = false;
+  // services answer on Android's UI thread, which a cold start can keep busy) is asked again,
+  // `SUPPORT_RETRY_MS` apart, then whenever the app comes to the foreground, never taken as a
+  // "no" that would hide the Cast button until a restart. Only a real answer settles it (a
+  // driver that throws: no).
+  let support: 'unknown' | 'asking' | 'known' = 'unknown';
   let retries = 0;
   let retry: ReturnType<typeof setTimeout> | null = null;
   const askSupport = async () => {
-    if (stopped || known || asking) return;
-    asking = true;
+    if (stopped || support !== 'unknown') return;
+    support = 'asking';
     if (retry) clearTimeout(retry);
     retry = null;
-    const supported = await driver.supported().catch(() => null);
-    asking = false;
-    if (stopped || known) return;
+    const supported = await driver.supported().catch(() => false);
+    if (stopped) return;
     if (supported === null) {
-      const wait = SUPPORT_RETRY_MS[Math.min(retries++, SUPPORT_RETRY_MS.length - 1)];
-      castTrailLine(`support not known, asked again in ${wait} ms`);
-      retry = setTimeout(() => void askSupport(), wait);
+      support = 'unknown';
+      const wait = SUPPORT_RETRY_MS[retries++];
+      castTrailLine(`support not known, asked again ${wait ? `in ${wait} ms` : 'on foreground'}`);
+      if (wait) retry = setTimeout(() => void askSupport(), wait);
       return;
     }
-    known = true;
+    support = 'known';
     castTrailLine(`support ${supported}`);
     useCast.setState({ supported });
     if (supported) await begin();
