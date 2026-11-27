@@ -359,8 +359,9 @@ final class WatchAudioEngine: NSObject, ObservableObject {
     playback = .activating
     Task {
       let refused = await activateSession()
-      // Paused or stopped while the session was asked for: this play is over.
-      guard token == startToken else { return }
+      // Paused or stopped while the session was asked for: this play is over. So is one the
+      // speaker sheet's yes already started (`confirmSpeaker` during a remote play's activation).
+      guard token == startToken, playback == .activating else { return }
       playback = .paused
       guard refused == nil else {
         if output == nil { problem = refused }
