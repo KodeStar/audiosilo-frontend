@@ -479,7 +479,8 @@ final class WatchAudioEngine: NSObject, ObservableObject {
   /// `file`, `filePos`: the file the place is in and the seconds into it, when the caller names one.
   func seek(to target: Double, reason: ListeningStart? = nil, file: String? = nil, filePos: Double? = nil,
             acknowledge: () -> Void = {}) {
-    guard let b = book else { return }
+    // No move: an offer's answer is still acknowledged (Wear's `seek`).
+    guard let b = book else { return acknowledge() }
     let to = Skips.target(position: target, by: 0, total: b.timeline.total)
     // Among files sharing the place's start (lengths unknown) a skip or scrub stays in the
     // playing one; a chapter names its own.
@@ -488,13 +489,24 @@ final class WatchAudioEngine: NSObject, ObservableObject {
     // Previous at the book's start: nothing moves, so no span and no newer time on the place.
     let from = spanEnd()
     // The engine's place alone is not enough: a seek still in flight reads as where it left.
-    if reason == nil, Spans.movesNowhere(from: from, to: target), abs(position - to) < ChapterNav.AT_START { return }
+    if reason == nil, Spans.movesNowhere(from: from, to: target), abs(position - to) < ChapterNav.AT_START {
+      return acknowledge()
+    }
+    // Read once: a rebuild below turns a playing book into a starting one until its audio advances.
+    let wasPlaying = playing
+    let keepPlace = { if let target { self.places.set(b.ref, LocalPlace(target, at: Date(), speed: self.rate)) } }
     // Moved back into a book that played to its end: it is finished on the server and a listen
     // never unfinishes, so the next play sends the `unfinish` (its reason stays the move's).
     if ended { spans.prepareStart(spans.nextStart, unfinish: true) }
-    spans.move(b.playing, to: target, from: from, reason: reason, playing: playing, speed: rate, acknowledge: acknowledge)
+    // Paused, the place is kept before the move's own event, as Wear's `SpanRecorder.move` keeps
+    // it: a kill between the two never leaves the watch resuming behind a move the server has.
+    // Playing, it is kept once the move's span has replaced the closed one in its file.
+    spans.move(b.playing, to: target, from: from, reason: reason, playing: wasPlaying, speed: rate) {
+      acknowledge()
+      if !wasPlaying { keepPlace() }
+    }
     ended = false
-    if playing, let w = where_(), w.index == place.index, pendingSeek == nil, player.currentItem?.status == .readyToPlay {
+    if wasPlaying, let w = where_(), w.index == place.index, pendingSeek == nil, player.currentItem?.status == .readyToPlay {
       player.seek(to: CMTime(seconds: place.positionInTrack, preferredTimescale: 1000), toleranceBefore: .zero,
                   toleranceAfter: .zero)
     } else {
@@ -503,9 +515,10 @@ final class WatchAudioEngine: NSObject, ObservableObject {
     }
     position = to
     // A chapter timer's stop crossed while paused has nothing left to stop: the next play must
-    // not end at once on it (the phone's `fire`).
-    if !playing, let s = sleep, s.due(position: to) { sleep = nil }
-    if let target { places.set(b.ref, LocalPlace(target, at: Date(), speed: rate)) }
+    // not end at once on it (the phone's `fire`). Playing, it fires once the audio plays on,
+    // whichever file the move landed in.
+    if !wasPlaying, let s = sleep, s.due(position: to) { sleep = nil }
+    if wasPlaying { keepPlace() }
     lastKeep = Date()
     lastCut = Date()
     lastAdvance = Date()

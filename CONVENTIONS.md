@@ -3213,8 +3213,11 @@ media GETs only.
     stored only when no move took it: a copy at the old place stamped after the answer,
     recovered after a kill before the move's own span was stored, moved this device's record
     back there over the row just answered. The move goes on the row's (`decide` makes it only
-    if the book and the listener's moves are as they were). Both watches use the same order in `SpanRecorder.move`. Jump writes the
-    acknowledgement after the move has recorded its place.
+    if the book and the listener's moves are as they were). Both watches use the same order in
+    `SpanRecorder.move` (close, acknowledge in memory, then the move's span or event) and keep
+    the target as the place in the same order: paused, before the move's event; playing, once
+    the move's span is stored. Jump writes the acknowledgement after the move has recorded its
+    place.
   - *Storage* (all connection-scoped, in `SCOPED_STORAGE_KEYS` and the identity migration, purged
     with the connection): `audiosilo.listeningOutbox` (closed events with their `connectionId`,
     immutable once there; a `finish` entry also carries its sends' marks, see *Across tabs*),
