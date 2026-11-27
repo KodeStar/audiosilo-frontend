@@ -63,7 +63,8 @@ final class WatchAudioEngine: NSObject, ObservableObject {
 
   private let spans: SpanRecorder
   private let places: PlaceStore
-  private let player = AVQueuePlayer()
+  /// Replaced only after a media services reset (`mediaServicesReset`).
+  private var player = AVQueuePlayer()
   /// The queue's items, in order; `items[0]` is file `firstIndex`.
   private var items: [AVPlayerItem] = []
   private var firstIndex = 0
@@ -110,13 +111,7 @@ final class WatchAudioEngine: NSObject, ObservableObject {
     self.places = places
     rate = PlaybackSpeed.book(saved: nil, defaultRate: UserDefaults.standard.double(forKey: Self.speedKey))
     super.init()
-    player.actionAtItemEnd = .advance
-    player.automaticallyWaitsToMinimizeStalling = false
-    timeObserver = player.addPeriodicTimeObserver(
-      forInterval: CMTime(seconds: Self.TICK, preferredTimescale: 600), queue: .main
-    ) { [weak self] _ in
-      MainActor.assumeIsolated { self?.tick() }
-    }
+    attachPlayer()
     // On the main queue: AVPlayerItem may post its notifications on another thread, where
     // `MainActor.assumeIsolated` would trap.
     let nc = NotificationCenter.default
@@ -133,13 +128,44 @@ final class WatchAudioEngine: NSObject, ObservableObject {
       nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] n in
         MainActor.assumeIsolated { self?.routeChanged(n) }
       },
+      nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) {
+        [weak self] _ in
+        MainActor.assumeIsolated { self?.mediaServicesReset() }
+      },
     ]
+    setUpRemoteCommands()
+  }
+
+  /// Set up `player`: at launch, and the new one a media services reset needs.
+  private func attachPlayer() {
+    player.actionAtItemEnd = .advance
+    player.automaticallyWaitsToMinimizeStalling = false
+    player.defaultRate = Float(rate)
+    timeObserver = player.addPeriodicTimeObserver(
+      forInterval: CMTime(seconds: Self.TICK, preferredTimescale: 600), queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.tick() }
+    }
     // The system can pause the player itself (the app suspended, headphones gone): a pause
     // like any other, so the span closes where the audio stopped.
     controlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
       DispatchQueue.main.async { MainActor.assumeIsolated { self?.controlChanged() } }
     }
-    setUpRemoteCommands()
+  }
+
+  /// The system's media services restarted: the player and its items went with them (they are
+  /// made again), and nothing resumes by itself. A play stops where its audio last moved and asks
+  /// for another Play, which builds a new queue from the place; a paused book keeps its message.
+  private func mediaServicesReset() {
+    interruption.held()
+    let wanted = playback.wantsAudio || playback == .activating
+    let message = problem
+    fail(.audioStart)
+    if !wanted { problem = message }
+    if let timeObserver { player.removeTimeObserver(timeObserver) }
+    controlObservation = nil
+    player = AVQueuePlayer()
+    attachPlayer()
   }
 
   /// Read here, not as observed: a rebuild pauses the player and starts it again in one go, and
