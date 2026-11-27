@@ -177,6 +177,7 @@ const PHASE_TONE: Partial<Record<WatchRowPhase, string>> = {
   'send-failed': 'text-destructive',
   'remove-failed': 'text-destructive',
   stale: 'text-warning',
+  'remove-unconfirmed': 'text-warning',
   'remove-refused': 'text-warning',
 };
 
