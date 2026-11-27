@@ -720,14 +720,16 @@ final class WatchAudioEngine: NSObject, ObservableObject {
     let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
     guard raw.flatMap(AVAudioSession.RouteChangeReason.init(rawValue:)) == .oldDeviceUnavailable else {
       if let output = resumeOutput, !canResume(on: output) { hold(stoppedAt: lastAdvance) }
-      if playing { lastExternalOutput = externalOutput }
+      // Also while starting: the output it lands on is the one an interruption's end must find.
+      if playback.wantsAudio { lastExternalOutput = externalOutput }
       return
     }
     startRefusal.explained(at: .now)
     // The player may have stopped for it already (`controlChanged`): then an interruption beginning
     // within the slack of that pause must not take it for its own and resume the book. Paused by an
-    // interruption under way, its end must not play the book either (fe#320).
-    hold(stoppedAt: lastAdvance)
+    // interruption under way, its end must not play the book either (fe#320). A play still asking
+    // for the session goes on: its activation reads the route that is left.
+    if playback.wantsAudio { hold(stoppedAt: lastAdvance) } else { interruption.held() }
   }
 
   // MARK: - The session
