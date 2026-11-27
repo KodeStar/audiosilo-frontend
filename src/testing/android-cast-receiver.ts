@@ -69,30 +69,42 @@ export function androidReceiver(rx: FakeReceiver) {
   const flush = async () => {
     for (let i = 0; i < 20; i++) await Promise.resolve();
   };
+  const settle = async () => {
+    await flush();
+    await flush();
+  };
   /** The SDK's report of a queue's last IDLE ERROR (its media gone): no status, then, 20 to 105
    * ms later, the error naming item 0 and no media (FE-CAST-4 R1, R2; FE-CAST-5 r1a-r1f). */
-  const endQueue = () => {
+  const sendQueueEnd = () => {
     rx.status(null);
     rx.tick(17);
     send({ state: 'IDLE', reason: 'ERROR', item: 0, time: 0, media: null });
+  };
+  /** The last queue's first status: idle, loading its start file. */
+  const sendFirst = () => {
+    const start = rx.loads.at(-1)!.startIndex;
+    send({ state: 'IDLE', item: ids[start], time: 0, media: start, extLoading: true });
+    return { start, item: ids[start] };
   };
   return {
     /** The next load is answered only with its queue's first status (`land`). */
     holdAnswer() {
       holdNext = true;
     },
+    /** The last queue's first status alone, answering no held load. */
+    async firstStatus() {
+      sendFirst();
+      await settle();
+    },
     /** The receiver lands the last queue's start file at `at` and plays it. Its first status
      * answers a held load (`holdAnswer`), which the phone takes before the rest. */
     async land(at: number) {
-      const start = rx.loads.at(-1)!.startIndex;
-      const item = ids[start];
-      send({ state: 'IDLE', item, time: 0, media: start, extLoading: true });
+      const { start, item } = sendFirst();
       const answered = answer;
       answer = null;
       if (answered) {
         answered();
-        await flush();
-        await flush();
+        await settle();
       }
       send({ state: 'BUFFERING', item, time: 0 });
       send({ state: 'PLAYING', item, time: at, media: start });
@@ -117,14 +129,12 @@ export function androidReceiver(rx: FakeReceiver) {
       rx.status(null);
       rx.tick(60);
       send({ state: 'IDLE', reason: 'ERROR', item: c, time: 0 });
-      await flush();
-      await flush();
+      await settle();
     },
-    /** The queue's end as the SDK reports it (`endQueue`), with nothing before it. */
+    /** The queue's end as the SDK reports it (`sendQueueEnd`), with nothing before it. */
     async endQueue() {
-      endQueue();
-      await flush();
-      await flush();
+      sendQueueEnd();
+      await settle();
     },
     /**
      * The first refusal of a fresh cast session on the Pixel (FE-CAST-5 r1a, r1f): erred at
@@ -135,7 +145,7 @@ export function androidReceiver(rx: FakeReceiver) {
      */
     async refuseCarried(at: number) {
       const [a, b, c] = ids;
-      holdNext = true;
+      this.holdAnswer();
       send({
         state: 'IDLE',
         reason: 'ERROR',
@@ -157,12 +167,9 @@ export function androidReceiver(rx: FakeReceiver) {
         media: 2,
         extLoading: true,
       });
-      await flush();
-      await flush();
+      await settle();
       rx.tick(50);
-      endQueue();
-      await flush();
-      await flush();
+      await this.endQueue();
     },
   };
 }

@@ -98,6 +98,17 @@ function setup(opts: { transcode?: boolean; prepare?: PrepareCast } = {}) {
   };
 }
 
+/** The fake receiver of `setup` as the Android SDK reports it (`androidReceiver`). */
+function android(t: ReturnType<typeof setup>) {
+  return androidReceiver({
+    remote: t.remote,
+    loads: t.remote.loads,
+    status: (st) => t.status(st),
+    progress: () => t.progress(),
+    tick: t.tick,
+  });
+}
+
 /** Hold the receiver's answer to the next load: it is recorded at once, and resolves when the
  * returned function is called. */
 function holdLoad(t: ReturnType<typeof setup>): () => void {
@@ -2672,16 +2683,6 @@ describe('CastPlaybackService', () => {
     });
 
     describe('a book refused again later (device runs FE-CAST-3 r1b-r1d, r2b, r2c, r1f)', () => {
-      /** The fake receiver of `setup` as the Android SDK reports it (`androidReceiver`). */
-      const android = (t: ReturnType<typeof setup>) =>
-        androidReceiver({
-          remote: t.remote,
-          loads: t.remote.loads,
-          status: (st) => t.status(st),
-          progress: () => t.progress(),
-          tick: t.tick,
-        });
-
       it('reloads playing each time, a minute and more apart, in one session', async () => {
         const m = minting();
         const t = setup({ prepare: m.prepare });
@@ -2948,26 +2949,23 @@ describe('CastPlaybackService', () => {
     });
 
     describe('the old queue still ending as a reload goes out (FE-CAST-5 r1a, r1f)', () => {
-      const android = (t: ReturnType<typeof setup>) =>
-        androidReceiver({
-          remote: t.remote,
-          loads: t.remote.loads,
-          status: (st) => t.status(st),
-          progress: () => t.progress(),
-          tick: t.tick,
-        });
+      /** Long Run's first file cast at 60, landed and playing for 30 s on the Android model. */
+      async function castPlaying() {
+        const m = minting();
+        const t = setup({ prepare: m.prepare });
+        const rx = android(t);
+        await t.svc.load(TRACKS, 0, 60, [], BOOK);
+        await t.svc.play();
+        await rx.land(60);
+        await rx.playFor(60, 30_000);
+        return { m, t, rx };
+      }
 
       it('a refusal with the next file shown playing a moment reloads once the queue ended, and plays on', async () => {
         const lines: string[] = [];
         setCastTrailSink((line) => lines.push(line));
         try {
-          const m = minting();
-          const t = setup({ prepare: m.prepare });
-          const rx = android(t);
-          await t.svc.load(TRACKS, 0, 60, [], BOOK);
-          await t.svc.play();
-          await rx.land(60);
-          await rx.playFor(60, 30_000);
+          const { m, t, rx } = await castPlaying();
           await rx.refuseCarried(94.1);
           // One mint, after the queue's last error, the reload at the refused place, playing.
           expect(m.asks).toEqual([undefined, true]);
@@ -2995,13 +2993,7 @@ describe('CastPlaybackService', () => {
       });
 
       it("the old queue's end heard after a queue of ours went out is no refusal of it", async () => {
-        const m = minting();
-        const t = setup({ prepare: m.prepare });
-        const rx = android(t);
-        await t.svc.load(TRACKS, 0, 60, [], BOOK);
-        await t.svc.play();
-        await rx.land(60);
-        await rx.playFor(60, 30_000);
+        const { m, t, rx } = await castPlaying();
         // A chapter in file 1 is tapped as the old queue's token is refused: its end (no status,
         // then its last error, no item, no media) comes before the new queue's first status.
         rx.holdAnswer();
@@ -3021,17 +3013,12 @@ describe('CastPlaybackService', () => {
       });
 
       it("the new queue's own refusal after its first status is still one", async () => {
-        const m = minting();
-        const t = setup({ prepare: m.prepare });
-        const rx = android(t);
-        await t.svc.load(TRACKS, 0, 60, [], BOOK);
-        await t.svc.play();
-        await rx.land(60);
+        const { m, t, rx } = await castPlaying();
         rx.holdAnswer();
         const skip = t.svc.skipToTrack(1, 20);
         await flush();
         // The new queue's first status (item 4), then its end: refused, sent again with a new token.
-        t.status({ playerState: 'idle', currentItemId: 4, contentId: t.url(1), position: 0 });
+        await rx.firstStatus();
         await rx.endQueue();
         expect(m.asks).toEqual([undefined]);
         await rx.land(20);
