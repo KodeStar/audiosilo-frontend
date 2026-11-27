@@ -2,7 +2,6 @@ import { isRecord } from '@/lib/storage-keys';
 
 import {
   accountOnWatch,
-  deliveredRemovePhase,
   type WatchBook,
   type WatchStatus,
   type WatchTransfer,
@@ -89,8 +88,12 @@ export function parseLedgerRow(raw: unknown): LedgerRow | null {
 }
 
 /** Whether the row's Remove is still under way (no answer, within the hold limit). */
-const removing = (row: LedgerRow, now: number) =>
+const removing = (row: LedgerRow, now: number): row is LedgerRow & { remove_at: number } =>
   row.remove_at !== undefined && now - row.remove_at < WATCH_HOLD_MS;
+
+/** How long a delivered Remove may go unconfirmed before the row suggests trying again: an old
+ * watch may have lost the request before it could act on it. */
+export const REMOVE_RETRY_MS = 10 * 60_000;
 
 /** When the row's Remove was first asked (`remove_asked_at` is kept only for one asked again). */
 const firstRemoveAt = (row: LedgerRow) => row.remove_asked_at ?? row.remove_at;
@@ -327,10 +330,11 @@ function removePhase(
 ): WatchRowPhase | null {
   if (!row) return null;
   if (row.remove_refused) return 'remove-refused';
-  if (row.remove_at === undefined || !removing(row, now)) return null;
+  if (!removing(row, now)) return null;
   const sent = transferOf(transfers, 'remove', account, row);
   if (sent?.failed || row.remove_failed) return 'remove-failed';
-  return sent ? 'removing-undelivered' : deliveredRemovePhase(row.remove_at, now);
+  if (sent) return 'removing-undelivered';
+  return now - row.remove_at >= REMOVE_RETRY_MS ? 'remove-unconfirmed' : 'removing';
 }
 
 /** Where a row the watch does not list stands. */

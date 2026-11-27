@@ -17,5 +17,5 @@ export function useWatchDownloadLink() {
     // watch and at are this tab root's only params. setParams would leave both keys in the URL.
     if (focused && incoming) navigation.replaceParams({});
   }, [focused, incoming, navigation]);
-  return focused ? (incoming ?? visit) : null;
+  return visit;
 }

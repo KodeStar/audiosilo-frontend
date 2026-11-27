@@ -1,5 +1,6 @@
 import { renderRouter } from 'expo-router/testing-library';
 import { screen } from '@testing-library/react-native';
+import type { ComponentType } from 'react';
 import { Text } from 'react-native';
 
 import { useWatchDownloadLink } from '@/components/downloads/use-watch-download-link';
@@ -22,8 +23,8 @@ import {
 // section, never a second copy of it pushed on the Me stack or on another tab. Settings is
 // a page pushed on the current tab.
 
-const mount = (initialUrl: string) =>
-  renderRouter(realRouteTree(), { initialUrl }) as unknown as Promise<unknown>;
+const mount = (initialUrl: string, routes: Record<string, ComponentType> = {}) =>
+  renderRouter({ ...realRouteTree(), ...routes }, { initialUrl }) as unknown as Promise<unknown>;
 
 it('opens the hub from another tab on its root, keeping that tab as it was', async () => {
   await mount('/library');
@@ -124,10 +125,7 @@ function WatchLinkScreen() {
 }
 
 const mountWatchLink = (initialUrl: string) =>
-  renderRouter(
-    { ...realRouteTree(), '(app)/(offline)/downloads': WatchLinkScreen },
-    { initialUrl },
-  ) as unknown as Promise<unknown>;
+  mount(initialUrl, { '(app)/(offline)/downloads': WatchLinkScreen });
 
 it('consumes each Downloads link on its own tab and holds its account only for the visit', async () => {
   await mountWatchLink('/library');
