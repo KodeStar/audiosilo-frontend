@@ -4502,7 +4502,8 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   decision 9): `Outbox.backgroundBody`/`applyBackground`, `ClockSkew.clockOffset`,
   `BackgroundSync`, `AddressPicker.unattended`, `RenditionPlan.keepsTransfer`, `StartRefusal`
   (AVFoundation's interruption and route-change timing; Wear reads Media3's reasons, `SystemPause`);
-  Wear's `SyncSchedule` says when a send runs instead. `PlaybackAttempt` is ported with its tests,
+  Wear's `SyncSchedule` says when a send runs instead. `TitleRefresh` is not ported yet: Wear
+  reads `/item` only for a book it has no cache for, so it has no retag to take. `PlaybackAttempt` is ported with its tests,
   its `PlaybackFailure` read from Media3's error codes (mirrored as constants; `:wear`'s
   PlaybackTest checks them against Media3). Wear's own, also pure: `Downloads.kt` (the account,
   the item cache, the downloads index, Continue listening's rows), `BookDownload` (one book's
