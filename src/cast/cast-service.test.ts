@@ -3012,6 +3012,29 @@ describe('CastPlaybackService', () => {
         expect(t.remote.stop).not.toHaveBeenCalled();
       });
 
+      it('the old queue erring on through its later items after a queue of ours went out is no refusal of it', async () => {
+        const { m, t, rx } = await castPlaying();
+        rx.holdAnswer();
+        const skip = t.svc.skipToTrack(1, 20);
+        await flush();
+        // The old queue (items 1-3, only item 1 named so far) errs on item 2, loading item 3,
+        // then ends: still its own items, none of the new queue's.
+        t.status({
+          playerState: 'idle',
+          idleReason: 'error',
+          contentId: t.url(1),
+          currentItemId: 2,
+          loadingItemId: 3,
+          position: 0,
+        });
+        await rx.endQueue();
+        await rx.land(20);
+        await skip;
+        expect(m.asks).toEqual([undefined]);
+        expect(t.remote.loads).toHaveLength(2);
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 1 });
+      });
+
       it("the new queue's own refusal after its first status is still one", async () => {
         const { m, t, rx } = await castPlaying();
         rx.holdAnswer();

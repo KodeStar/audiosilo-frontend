@@ -145,7 +145,7 @@ export function androidReceiver(rx: FakeReceiver) {
      */
     async refuseCarried(at: number) {
       const [a, b, c] = ids;
-      this.holdAnswer();
+      holdNext = true;
       send({
         state: 'IDLE',
         reason: 'ERROR',
@@ -169,7 +169,8 @@ export function androidReceiver(rx: FakeReceiver) {
       });
       await settle();
       rx.tick(50);
-      await this.endQueue();
+      sendQueueEnd();
+      await settle();
     },
   };
 }

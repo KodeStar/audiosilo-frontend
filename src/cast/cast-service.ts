@@ -408,13 +408,16 @@ export class CastPlaybackService implements PlaybackService {
   /** The mint on its way (`freshToken`) and the queue it is for, which a second refused send
    * of that queue waits on too. */
   private minting: { loaded: Loaded; done: Promise<boolean> } | null = null;
-  /** The highest receiver queue item id a status named (`currentItemId`, `loadingItemId`), null
+  /** The highest receiver queue item id a status named (`currentItemId`, `loadingItemId`), 0
    * before any: the receiver numbers each queue's items above every earlier one. */
-  private topItem: number | null = null;
+  private topItem = 0;
+  /** The highest item id a status named or listed (`queueItemIds` too): the items of the queue
+   * the receiver is on, which it can still go on through after a queue of ours replaces it. */
+  private listedItem = 0;
   /** The queue last sent (`queueSeq`) and the highest item id heard before it went out
-   * (`topItem` then), until its load answers: while no status since named an item above it, the
-   * statuses are the queue it replaces still ending (`ofEarlierQueue`). Null when no item id was
-   * known as it went out. */
+   * (`listedItem` then), until its load answers: while no status since named an item above it,
+   * the statuses are the queue it replaces still ending (`ofEarlierQueue`). Null when no item id
+   * was known as it went out. */
   private earlierItems: { queue: number; top: number } | null = null;
   /** Whether the book should be playing: the latest settled word from either side, this
    * phone's command (`play`; `pause` or a `load`, which is sent paused) or the receiver's
@@ -1489,18 +1492,19 @@ export class CastPlaybackService implements PlaybackService {
 
   /** Whether the status just sent (`noteItems` took its ids), while the last queue's load is in
    * flight, is of the queue it replaces, still ending: no status since that queue went out named
-   * an item above the highest heard before (`earlierItems`; the Android SDK's last error of a
-   * queue names item 0 and no media), so none of the queue's own has come yet. The receiver sends a queue's statuses after
-   * the last of the one it replaces, so none of those is this load's refusal. */
+   * an item above the highest known before (`earlierItems`; the Android SDK's last error of a
+   * queue names item 0 and no media), so none of the queue's own has come yet. The receiver
+   * sends a queue's statuses after the last of the one it replaces, so none of those is this
+   * load's refusal. */
   private ofEarlierQueue(): boolean {
     const earlier = this.earlierItems;
-    return earlier?.queue === this.queueSeq && (this.topItem ?? 0) <= earlier.top;
+    return earlier?.queue === this.queueSeq && this.topItem <= earlier.top;
   }
 
-  /** Note the receiver's item ids in a status it sent (`topItem`). */
+  /** Note the receiver's item ids in a status it sent (`topItem`, `listedItem`). */
   private noteItems(status: CastMediaStatus) {
-    const top = Math.max(status.currentItemId ?? 0, status.loadingItemId ?? 0);
-    if (top > 0) this.topItem = Math.max(this.topItem ?? 0, top);
+    this.topItem = Math.max(this.topItem, status.currentItemId ?? 0, status.loadingItemId ?? 0);
+    this.listedItem = Math.max(this.listedItem, this.topItem, ...(status.queueItemIds ?? []));
   }
 
   /** A status while a load of ours is in flight that names the meant file playing or paused
@@ -1874,7 +1878,7 @@ export class CastPlaybackService implements PlaybackService {
     const loaded = this.loaded;
     if (!loaded) return false;
     const q = ++this.queueSeq;
-    this.earlierItems = this.topItem === null ? null : { queue: q, top: this.topItem };
+    this.earlierItems = this.listedItem > 0 ? { queue: q, top: this.listedItem } : null;
     this.foreignMedia = false;
     const i = Math.max(0, Math.min(index, loaded.items.length - 1));
     const start = itemStartingAt(loaded.items[i], position);
