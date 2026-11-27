@@ -4168,9 +4168,10 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   the book paused (`InterruptionResume.held`, fe#320). In either order of `began` and the
   system's pause, automatic resume needs `shouldResume`, the same external output and no active
   call reported by CallKit. On the speaker the listener taps Play again. The engine checks the
-  route again after activation and when the queue starts. A media services reset stops a play
-  where its audio last moved, asks for another Play and makes a new player; that Play builds a
-  new queue from the place. Pausing
+  route again after activation, on a route change while that resume starts (one that no longer
+  matches stops it and lets the session go) and when the queue starts. A media services reset
+  stops a play where its audio last moved, asks for another Play and makes a new player; that
+  Play builds a new queue from the place. Pausing
   while a play still asks for the session ends that play; headphones gone or an interruption
   beginning then do not: its activation reads the route that is left. A file that fails stops the book at the
   last known place, its span ending where the audio last moved, the one further on when its turn

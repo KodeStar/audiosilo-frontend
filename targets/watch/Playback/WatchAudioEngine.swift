@@ -722,7 +722,12 @@ final class WatchAudioEngine: NSObject, ObservableObject {
   private func routeChanged(_ note: Notification) {
     let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
     guard raw.flatMap(AVAudioSession.RouteChangeReason.init(rawValue:)) == .oldDeviceUnavailable else {
-      if let output = resumeOutput, !canResume(on: output) { hold(stoppedAt: lastAdvance) }
+      // An automatic resume whose output went (or a call began) stops and lets the session go, as
+      // `startPlayer` does.
+      if let output = resumeOutput, !canResume(on: output) {
+        hold(stoppedAt: lastAdvance)
+        declineSpeaker()
+      }
       // Also while starting: the output it lands on is the one an interruption's end must find.
       if playback.wantsAudio { lastExternalOutput = externalOutput }
       return
