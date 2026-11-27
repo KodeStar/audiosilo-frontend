@@ -4161,7 +4161,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   clock set back meanwhile cannot drop the message, and the stamps (`refusedAt`, the system's pause)
   are a monotonic clock's (`StartRefusal.Stamp`, fe#320), so a clock step within the slack can't
   read Siri's pause as a failed start. Headphones gone (`oldDeviceUnavailable`, one
-  route-change observer) pause a play, also one whose queue still settles (it would start on
+  route-change observer, or an interruption whose reason is `routeDisconnected`) pause a play,
+  also one whose queue still settles (it would start on
   whatever route is left when it lands), and nothing resumes it, in either order of the route
   change and the system's pause (`systemPausedAt` is cleared), also while an interruption holds
   the book paused (`InterruptionResume.held`, fe#320). In either order of `began` and the

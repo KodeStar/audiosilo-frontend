@@ -697,6 +697,14 @@ final class WatchAudioEngine: NSObject, ObservableObject {
       // Either order: the system may have paused the player just before this arrives.
       let now = StartRefusal.Stamp.now
       startRefusal.explained(at: now)
+      // Headphones gone, said as an interruption (`routeDisconnected`, watchOS 10): a pause nothing
+      // resumes, as `routeChanged` makes it, or the end would play the book when they come back.
+      let reason = (note.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt)
+        .flatMap(AVAudioSession.InterruptionReason.init(rawValue:))
+      if reason == .routeDisconnected {
+        hold(stoppedAt: lastAdvance)
+        return
+      }
       interruption.began(playing: playback.wantsAudio, at: now)
       cancelStart()
       pause(stoppedAt: nil)
