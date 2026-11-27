@@ -38,7 +38,16 @@ let mockFocused = true;
 const mockReplaceParams = jest.fn((p: typeof mockParams) => {
   mockParams = p;
 });
-const mockNavigation = { replaceParams: mockReplaceParams };
+let mockTabBlur: (() => void) | undefined;
+const mockNavigation = {
+  replaceParams: mockReplaceParams,
+  getParent: () => ({
+    addListener: (_event: 'blur', cb: () => void) => {
+      mockTabBlur = cb;
+      return () => {};
+    },
+  }),
+};
 jest.mock('expo-router', () => ({
   ...jest.requireActual('expo-router'),
   useIsFocused: () => mockFocused,
@@ -478,10 +487,15 @@ describe('WatchSection', () => {
       expect(mockReplaceParams).toHaveBeenCalledWith({});
       expect(mockParams.watch).toBeUndefined();
 
+      // A page pushed over Downloads and closed again: still the linked account.
       mockFocused = false;
       await act(async () => useWatchStore.setState({ status: { ...base } }));
       mockFocused = true;
       await act(async () => useWatchStore.setState({ status: { ...base } }));
+      expect(screen.getByText(/signed in to another account/)).toBeTruthy();
+
+      // The tab left: back on the default account.
+      await act(async () => mockTabBlur?.());
       expect(screen.queryByText(/signed in to another account/)).toBeNull();
     });
 

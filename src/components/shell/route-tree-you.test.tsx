@@ -5,8 +5,8 @@ import { Text } from 'react-native';
 
 import { useWatchDownloadLink } from '@/components/downloads/use-watch-download-link';
 
-import { openDownloads, openJournal, openSettings, openYou } from '@/lib/open';
-import { playerHref } from '@/lib/paths';
+import { openDownloads, openJournal, openSettings, openYou, pushInShell } from '@/lib/open';
+import { accountHref, playerHref } from '@/lib/paths';
 import { popTabToRoot, pressActiveTab } from '@/lib/root-stack';
 import {
   nav,
@@ -148,6 +148,16 @@ it('consumes each Downloads link on its own tab and holds its account only for t
   await nav(() => navigationRef.dispatch({ type: 'JUMP_TO', payload: { name: '(home)' } }));
   await nav(() => navigationRef.dispatch({ type: 'JUMP_TO', payload: { name: '(offline)' } }));
   expect(screen.getByText('Default account')).toBeTruthy();
+  expect(routeInfo().pathnameWithParams).toBe('/downloads');
+});
+
+it('keeps the linked account across a page opened over Downloads and back', async () => {
+  await mountWatchLink('/library');
+  await nav(() => openDownloads('two.9'));
+  await nav(() => pushInShell(accountHref('two.9')));
+  expect(tabStack('(offline)')).toEqual(['downloads', 'account']);
+  await nav(() => router.back());
+  expect(screen.getByText('two.9')).toBeTruthy();
   expect(routeInfo().pathnameWithParams).toBe('/downloads');
 });
 
