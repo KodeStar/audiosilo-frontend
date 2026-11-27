@@ -2438,13 +2438,15 @@ export class CastPlaybackService implements PlaybackService {
       fail(wanted);
     };
     void (async () => {
-      if (!(await this.freshToken())) return failed();
+      const minted = await this.freshToken();
       // The session ended (`ending`) while the token was minted (a mint already on its way as
-      // the last read came): nothing is sent to the receiver it leaves, the book paused there.
+      // the last read came, or dropped as the listener stopped casting): nothing is sent to the
+      // receiver it leaves and no failure is told, the book paused there.
       if (this.ending) {
         if (seq === this.loadSeq) this.parkPaused(trackIndex, place, duration);
         return;
       }
+      if (!minted) return failed();
       // The store's play of a book whose load answered before the receiver erred comes while
       // the token is minted: `sendQueueOnce` sends by the play intent as it is then.
       // Its landing writes the trail out (`traceStatus`): the queue it sends is the next one.

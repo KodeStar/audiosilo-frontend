@@ -593,14 +593,16 @@ describe('CastPlaybackService', () => {
     function minting({ hold = false } = {}) {
       let minted = 0;
       let unhold: () => void = () => {};
+      let drop: () => void = () => {};
       const asks: (boolean | undefined)[] = [];
       const prepare: PrepareCast = async (tracks, book, opts) => {
         asks.push(opts?.freshToken);
         if (opts?.freshToken) {
           minted++;
           if (hold) {
-            await new Promise<void>((resolve) => {
+            await new Promise<void>((resolve, reject) => {
               unhold = resolve;
+              drop = () => reject(new Error('aborted'));
             });
           }
         }
@@ -618,7 +620,7 @@ describe('CastPlaybackService', () => {
           ),
         };
       };
-      return { prepare, asks, release: () => unhold() };
+      return { prepare, asks, release: () => unhold(), drop: () => drop() };
     }
 
     /** A prepare whose mint fails (the server unreachable): the cached token's URLs only. */
@@ -4753,6 +4755,29 @@ describe('CastPlaybackService', () => {
           trackIndex: 0,
           position: 100,
         });
+      });
+
+      it('a held mint the session ends with never shows the reload failed: the book waits paused (FE-CAST-5 item 4)', async () => {
+        const m = minting({ hold: true });
+        const t = setup({ prepare: m.prepare });
+        await t.svc.load(TRACKS, 2, 0, [], BOOK);
+        await t.svc.play();
+        t.status({ playerState: 'playing', contentId: t.url(2), position: 90 });
+        t.status({ playerState: 'idle', idleReason: 'error', contentId: t.url(2), position: 90 });
+        await flush();
+        expect(m.asks).toEqual([undefined, true]);
+        // Stop casting while the mint is held: the session's last read, then the mint is dropped.
+        reads(t, null);
+        await t.svc.refresh({ final: true });
+        m.drop();
+        await flush();
+        expect(t.remote.loads).toHaveLength(1);
+        expect(t.svc.getSnapshot()).toMatchObject({
+          state: 'paused',
+          trackIndex: 2,
+          position: 90,
+        });
+        expect(t.snaps.map((s) => s.state)).not.toContain('error');
       });
 
       it('a reload of ours ends the wait on a stuck receiver: its own buffer waits a minute', async () => {
