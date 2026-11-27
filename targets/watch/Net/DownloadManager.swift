@@ -25,9 +25,9 @@ struct ItemCache: Codable, Equatable {
     let file = JSONFile<ItemCache>(url: Files.item(ref))
     switch file.load() {
     case .value(var kept):
-      guard kept.book.title != item.title || kept.book.author != item.author else { return }
-      kept.book.title = item.title
-      kept.book.author = item.author
+      guard let next = TitleRefresh.of(title: kept.book.title, author: kept.book.author, fresh: item) else { return }
+      kept.book.title = next.title
+      kept.book.author = next.author
       file.write(kept)
     case .missing:
       file.write(ItemCache(book: item))
@@ -188,6 +188,17 @@ final class DownloadManager: ObservableObject {
   }
 
   func record(_ ref: BookRef) -> DownloadRecord? { records.first { $0.ref == ref } }
+
+  /// A fresh read's title and author for the book's record (Continue listening's daily read and
+  /// Refresh, fe#217), so On this watch, the next play and the phone's list follow a retag too.
+  /// Its files, state and place stay as they are; an unchanged title writes nothing.
+  func refreshTitle(_ ref: BookRef, from item: Book) {
+    guard let r = record(ref), let next = TitleRefresh.of(title: r.title, author: r.author, fresh: item) else { return }
+    update(r.id) { rec in
+      rec.title = next.title
+      rec.author = next.author
+    }
+  }
 
   private func update(_ key: String, _ change: (inout DownloadRecord) -> Void) {
     guard let i = records.firstIndex(where: { $0.id == key }) else { return }

@@ -4440,8 +4440,10 @@ downloads and talks to the server directly; the phone only hands it a pairing to
     (`ContinueOrder.status`, ported to Wear). A Continue row keeps the server's row whole
     (`ContinueRow.progress`, the place an offline first play opens at) beside its title, read again
     from `/item` once a day and on Refresh, the reads at once; a failed read keeps the title shown,
-    and the item cache takes only a new title and author (`ItemCache.refreshTitle`), never its
-    files, chapters or place. A `continue.json` of flat rows from before 2.7.0 still decodes.
+    and the item cache and a download's record take only a changed title and author
+    (`TitleRefresh.of`, a blank title keeps the shown one; `ItemCache.refreshTitle`,
+    `DownloadManager.refreshTitle`, so On this watch, the next play and the phone's list follow a
+    retag), never its files, chapters or place. A `continue.json` of flat rows from before 2.7.0 still decodes.
     "Preparing on the server" says the wrist can go
     down because the server's encode runs under its own lifetime (`renditionsOfBook` queues every
     file under `baseCtx`, `FileCache.Queue`), while the watch polls and starts files only in the

@@ -12,6 +12,10 @@ final class ContinueListening: ObservableObject {
   /// Why the last refresh failed ("" when it did not).
   @Published private(set) var problem = ""
 
+  /// Told of each fresh item read, after the item cache took its title: a download's record
+  /// takes it too (`DownloadManager.refreshTitle`).
+  var onItemRead: ((BookRef, Book) -> Void)?
+
   private let file = JSONFile<[ContinueRow]>(url: Files.continueRows)
   /// Bumped by each refresh and by `clear`: an answer an older one was waiting for (an account
   /// since signed out or replaced, or just an older read) is dropped.
@@ -41,6 +45,7 @@ final class ContinueListening: ObservableObject {
         var row: ContinueRow
         if let book = fresh[p.ref] {
           ItemCache.refreshTitle(p.ref, from: book)
+          onItemRead?(p.ref, book)
           row = ContinueRow(progress: p, book: book, readAt: now)
         } else {
           // A failed read keeps the title shown, so a wrist raise offline never blanks it.

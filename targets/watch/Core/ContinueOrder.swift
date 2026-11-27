@@ -20,6 +20,17 @@ enum ContinueOrder {
   }
 }
 
+/// A fresh `/item` read's title and author for a copy the watch keeps (the item cache, a
+/// download's record), after a server retag (fe#217): the server's word, but a blank title keeps
+/// the one shown. Nil when neither changed, so an unchanged read writes nothing.
+enum TitleRefresh {
+  static func of(title: String, author: String?, fresh: Book) -> (title: String, author: String?)? {
+    let named = fresh.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? title : fresh.title
+    guard named != title || fresh.author != author else { return nil }
+    return (named, fresh.author)
+  }
+}
+
 /// Continue listening adds display metadata to the server's place. Keeping the place whole
 /// also preserves its version, speed and device for a first play offline.
 struct ContinueRow: Codable, Equatable, Identifiable {

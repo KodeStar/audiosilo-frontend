@@ -37,6 +37,29 @@ final class WatchScreenTests: XCTestCase {
     XCTAssertEqual(ContinueRow(progress: progress, book: book, readAt: nil).title, "Folder")
   }
 
+  func testARetaggedTitleReachesAKeptCopyOnlyWhenItChanged() {
+    var fresh = makeBook()
+    // Unchanged: nothing to write.
+    XCTAssertNil(TitleRefresh.of(title: "T", author: "A", fresh: fresh))
+    fresh.title = "New"
+    XCTAssertEqual(TitleRefresh.of(title: "T", author: "A", fresh: fresh)?.title, "New")
+    XCTAssertEqual(TitleRefresh.of(title: "T", author: "A", fresh: fresh)?.author, "A")
+    // A changed author alone, or one the server dropped, is the server's word.
+    fresh.title = "T"
+    fresh.author = "B"
+    XCTAssertEqual(TitleRefresh.of(title: "T", author: "A", fresh: fresh)?.author, "B")
+    fresh.author = nil
+    let dropped = TitleRefresh.of(title: "T", author: "A", fresh: fresh)
+    XCTAssertNotNil(dropped)
+    XCTAssertNil(dropped?.author)
+    // A blank title keeps the one shown, and on its own changes nothing.
+    fresh.title = "  "
+    fresh.author = "A"
+    XCTAssertNil(TitleRefresh.of(title: "T", author: "A", fresh: fresh))
+    fresh.author = "B"
+    XCTAssertEqual(TitleRefresh.of(title: "T", author: "A", fresh: fresh)?.title, "T")
+  }
+
   func testNewProgressKeepsCachedMetadataWhenAnItemReadFails() {
     var progress = ProgressRow(libraryId: 1, path: "Author/A", position: 5, duration: 0,
                                finished: false, version: 2, updatedAt: "first")
