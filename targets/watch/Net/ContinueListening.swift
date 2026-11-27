@@ -32,24 +32,23 @@ final class ContinueListening: ObservableObject {
     defer { if mine == generation { loading = false } }
     do {
       let all = try await api.allProgress()
-      var next: [ContinueRow] = []
-      for p in ContinueOrder.inProgress(all, limit: Self.LIMIT) {
-        guard mine == generation else { return }
-        let previous = rows.first { $0.ref == p.ref }
-        var metadata = previous
-        if refreshTitles || previous?.needsMetadata(at: Date()) != false {
-          let fresh = try? await api.item(p.ref)
-          guard mine == generation else { return }
-          if let fresh {
-            Self.cacheMetadata(fresh, for: p.ref)
-            metadata = ContinueRow(progress: p, book: fresh, readAt: Date())
-          }
-        }
-        var row = metadata ?? ContinueRow(progress: p, book: ItemCache.load(p.ref)?.book, readAt: nil)
-        row.updateProgress(p)
-        next.append(row)
-      }
+      let wanted = ContinueOrder.inProgress(all, limit: Self.LIMIT)
+      let now = Date()
+      let due = wanted.filter { p in refreshTitles || rows.first { $0.ref == p.ref }?.needsMetadata(at: now) != false }
+      let fresh = await Self.items(due.map(\.ref), api)
       guard mine == generation else { return }
+      let next = wanted.map { p in
+        var row: ContinueRow
+        if let book = fresh[p.ref] {
+          ItemCache.refreshTitle(p.ref, from: book)
+          row = ContinueRow(progress: p, book: book, readAt: now)
+        } else {
+          // A failed read keeps the title shown, so a wrist raise offline never blanks it.
+          row = rows.first { $0.ref == p.ref } ?? ContinueRow(progress: p, book: ItemCache.load(p.ref)?.book, readAt: nil)
+          row.updateProgress(p)
+        }
+        return row
+      }
       rows = next
       problem = ""
       file.write(next)
@@ -62,17 +61,13 @@ final class ContinueListening: ObservableObject {
     }
   }
 
-  private static func cacheMetadata(_ book: Book, for ref: BookRef) {
-    // Read after the request. A download may have saved chapters and a place while it was in flight.
-    let cache = JSONFile<ItemCache>(url: Files.item(ref))
-    switch cache.load() {
-    case .value(var kept):
-      kept.book.refreshDisplayMetadata(from: book)
-      cache.write(kept)
-    case .missing:
-      cache.write(ItemCache(book: book))
-    case .unreadable, .corrupt:
-      break
+  /// The items for `refs`, read at once; one that fails is left out.
+  private static func items(_ refs: [BookRef], _ api: APIClient) async -> [BookRef: Book] {
+    await withTaskGroup(of: (BookRef, Book?).self) { group in
+      for ref in refs { group.addTask { (ref, try? await api.item(ref)) } }
+      var out: [BookRef: Book] = [:]
+      for await (ref, book) in group { out[ref] = book }
+      return out
     }
   }
 

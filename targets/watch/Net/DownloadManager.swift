@@ -17,6 +17,24 @@ struct ItemCache: Codable, Equatable {
 
   static func load(_ ref: BookRef) -> ItemCache? { JSONFile<ItemCache>(url: Files.item(ref)).read() }
   func save(_ ref: BookRef) { JSONFile<ItemCache>(url: Files.item(ref)).write(self) }
+  /// Take a fresh read's title and author, keeping the downloaded files, chapter offsets and
+  /// server place: the audio on the watch is still the one they describe after a server retag.
+  /// Read after the request, as a download may have saved chapters and a place meanwhile; a cache
+  /// that cannot be read is left alone.
+  static func refreshTitle(_ ref: BookRef, from item: Book) {
+    let file = JSONFile<ItemCache>(url: Files.item(ref))
+    switch file.load() {
+    case .value(var kept):
+      guard kept.book.title != item.title || kept.book.author != item.author else { return }
+      kept.book.title = item.title
+      kept.book.author = item.author
+      file.write(kept)
+    case .missing:
+      file.write(ItemCache(book: item))
+    case .unreadable, .corrupt:
+      break
+    }
+  }
   var timeline: Timeline { Timeline(book: book, chapters: chapters) }
 }
 

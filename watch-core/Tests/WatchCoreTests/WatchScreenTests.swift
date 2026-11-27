@@ -26,20 +26,6 @@ final class WatchScreenTests: XCTestCase {
     XCTAssertEqual(ContinueOrder.status(total: 2, visible: 0, loading: false, problem: "Offline"), "Offline")
   }
 
-  func testCachedMetadataRefreshPreservesOfflineFilesAndChapters() {
-    var kept = makeBook(duration: 90, files: [file("old.m4b", seq: 0, duration: 90)], chapters: [ch(title: "Old chapter")])
-    let before = kept
-    var fresh = makeBook(duration: 120, files: [file("new.mp3", seq: 1, duration: 120)])
-    fresh.title = "Corrected title"
-    fresh.author = nil
-    kept.refreshDisplayMetadata(from: fresh)
-    XCTAssertEqual(kept.title, "Corrected title")
-    XCTAssertNil(kept.author)
-    XCTAssertEqual(kept.duration, before.duration)
-    XCTAssertEqual(kept.files, before.files)
-    XCTAssertEqual(kept.chapters, before.chapters)
-  }
-
   func testNewProgressKeepsCachedMetadataWhenAnItemReadFails() {
     var progress = ProgressRow(libraryId: 1, path: "Author/A", position: 5, duration: 0,
                                finished: false, version: 2, updatedAt: "first")

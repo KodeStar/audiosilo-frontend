@@ -32,7 +32,8 @@ struct ContinueRow: Codable, Equatable, Identifiable {
   /// A wrist raise can use today's metadata. Refresh always asks for the title again.
   func needsMetadata(at now: Date) -> Bool {
     guard let metadataReadAt else { return true }
-    return !(0..<(24 * 60 * 60)).contains(now.timeIntervalSince(metadataReadAt))
+    let age = now.timeIntervalSince(metadataReadAt)
+    return age < 0 || age >= 24 * 60 * 60
   }
 
   init(progress: ProgressRow, book: Book?, readAt: Date?) {
@@ -67,13 +68,5 @@ struct ContinueRow: Codable, Equatable, Identifiable {
         version: old.decodeIfPresent(Int.self, forKey: .version) ?? 0, deviceId: old.decodeIfPresent(String.self, forKey: .deviceId),
         updatedAt: old.decode(String.self, forKey: .updatedAt))
     }
-  }
-}
-
-extension Book {
-  /// The downloaded audio still has its original files and chapter offsets after a server retag.
-  mutating func refreshDisplayMetadata(from item: Book) {
-    title = item.title
-    author = item.author
   }
 }
