@@ -476,6 +476,12 @@ export function watchCardStatus(
   return status.state?.signed_in ? 'other-account' : 'setup';
 }
 
+/** Once a delivered Remove has gone ten minutes without confirmation, offer a retry. An old
+ * watch may have lost the request before it could act on it. */
+export function deliveredRemovePhase(at: number, now: number): 'removing' | 'remove-unconfirmed' {
+  return now - at >= 10 * 60_000 ? 'remove-unconfirmed' : 'removing';
+}
+
 /** The texts that name the watch or say what it does by itself, by their Apple Watch key. A Wear
  * OS watch is "your watch" ("Wear OS watch" where a name is needed), never "Apple Watch", and it
  * takes what the phone sends with the app closed (its listener service wakes it), so it is never
@@ -488,6 +494,7 @@ const WEAR_WORDING = {
   'library.bookActions.sentToWatchPair': 'library.bookActions.sentToWatchPairWear',
   'downloads.watch.title': 'downloads.watch.titleWear',
   'downloads.watch.phase.delivered': 'downloads.watch.phase.deliveredWear',
+  'downloads.watch.phase.remove-unconfirmed': 'downloads.watch.phase.removingWear',
   'downloads.watch.phase.removing': 'downloads.watch.phase.removingWear',
 } as const;
 

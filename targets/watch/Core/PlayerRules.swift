@@ -187,6 +187,11 @@ struct NowPlayingTimes: Equatable {
   var elapsed: Double
   var duration: Double
 
+  /// A distinct chapter name goes above the book title. A whole-book chapter often repeats it.
+  func heading(for bookTitle: String) -> String? {
+    chapterIndex != nil && title != bookTitle ? title : nil
+  }
+
   /// The chapter at `position` and the times within it (`ChapterNav.title` names one without a
   /// title), else the whole book.
   static func of(chapters: [Chapter], position: Double, total: Double, bookTitle: String, file: String? = nil) -> NowPlayingTimes {

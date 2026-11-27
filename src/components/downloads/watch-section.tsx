@@ -17,7 +17,6 @@ import { formatCount } from '@/lib/format';
 import { useLayout } from '@/lib/layout';
 import { pushInShell } from '@/lib/open';
 import { accountHref } from '@/lib/paths';
-import { useRouteParams } from '@/lib/route-params';
 import { useNow } from '@/lib/use-now';
 import { cn } from '@/lib/utils';
 import { useProfileConnections } from '@/stores/profiles';
@@ -45,6 +44,7 @@ import {
 import { useWatchStore } from '@/watch/watch-store';
 
 import { COVER, RowAction, RowFrame, SectionHead, sizeMeta } from './download-rows';
+import { useWatchDownloadLink } from './use-watch-download-link';
 
 /** Whose books the section shows: the connection named by a link here (the Send to watch toast, the
  * account card) while the person holds it, else their default one. */
@@ -71,32 +71,30 @@ function useSectionConnection(linked: string | undefined): Connection | null {
 export function WatchSection({ onReveal }: { onReveal: (y: number) => void }) {
   const { t } = useTranslation();
   const watch = useWatchStatus();
-  const params = useRouteParams<{ watch?: string; at?: string }>();
-  const linked = typeof params.watch === 'string' ? params.watch : undefined;
-  const connection = useSectionConnection(linked);
+  const visit = useWatchDownloadLink();
+  const connection = useSectionConnection(visit?.watch);
   const pairUntil = useWatchStore((s) => (connection ? s.pairUntil[connection.id] : undefined));
   const ledger = useWatchLedger((s) => s.ledger);
   const visible = !!connection && watchSectionVisible(watch, connection.user);
   // Send again only where the server still makes what a watch plays, as Send to watch asks.
   const serves = serverServesWatch(useServerInfo(connection?.id).data?.renditions);
-  // A sent row stops claiming progress after 7 days, with nothing else to say so: no hurry, each
-  // tick builds the rows anew. A pair on its way is what the minute is for, as on the account card.
-  const now = useNow(pairUntil === undefined ? 3_600_000 : 60_000, visible);
+  const sentRows = connection ? ledgerRows(ledger, watch.watchId, watchAccountOf(connection)) : [];
+  const timed = pairUntil !== undefined || sentRows.some((r) => r.remove_at !== undefined);
+  const now = useNow(timed ? 60_000 : 3_600_000, visible);
   const [removing, setRemoving] = useState<WatchRow | null>(null);
   const [y, setY] = useState<number | null>(null);
-  const link = linked ? `${linked}:${params.at}` : null;
-  const revealed = useRef<string | null>(null);
+  const revealed = useRef<typeof visit>(null);
 
   useEffect(() => {
-    if (!link || y === null || revealed.current === link) return;
-    revealed.current = link;
+    if (!visible || !visit || y === null || revealed.current === visit) return;
+    revealed.current = visit;
     onReveal(y);
-  }, [link, y, onReveal]);
+  }, [visible, visit, y, onReveal]);
 
   if (!connection || !visible) return null;
 
   const account = watchAccountOf(connection);
-  const rows = watchRows(ledgerRows(ledger, watch.watchId, account), account, watch, now);
+  const rows = watchRows(sentRows, account, watch, now);
   const status = watchCardStatus(watch, connection, pairUntil, now);
 
   return (
@@ -255,6 +253,8 @@ const WatchBookRow = memo(
             </Text>
             {row.waiting ? (
               <Text variant="caption">{t(`downloads.watch.waiting.${row.waiting}`)}</Text>
+            ) : row.detail?.kind === 'files' && row.detail.ready === 0 ? (
+              <Text variant="caption">{t('downloads.watch.preparingQueueHint')}</Text>
             ) : null}
           </>
         }

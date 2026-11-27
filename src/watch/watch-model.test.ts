@@ -6,6 +6,7 @@ import {
   buildBookMessage,
   buildPairMessage,
   buildRemoveMessage,
+  deliveredRemovePhase,
   NO_WATCH,
   pairAfterSignIn,
   parseTransfers,
@@ -508,6 +509,15 @@ describe('sent_at', () => {
       buildBookMessage(connection, 3, book, 2000),
     );
   });
+});
+
+it('allows ten minutes from the latest Remove before the Apple Watch row suggests retrying', () => {
+  expect(deliveredRemovePhase(1, 600_000)).toBe('removing');
+  const phase = deliveredRemovePhase(1, 600_001);
+  expect(phase).toBe('remove-unconfirmed');
+  expect(watchWording('wear', `downloads.watch.phase.${phase}`)).toBe(
+    'downloads.watch.phase.removingWear',
+  );
 });
 
 describe('watch kind and wording', () => {

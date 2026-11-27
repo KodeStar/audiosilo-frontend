@@ -2,6 +2,7 @@ import { isRecord } from '@/lib/storage-keys';
 
 import {
   accountOnWatch,
+  deliveredRemovePhase,
   type WatchBook,
   type WatchStatus,
   type WatchTransfer,
@@ -252,6 +253,7 @@ export type WatchRowPhase =
   | 'removing-undelivered'
   /** Delivered; the watch app has to open to carry it out. */
   | 'removing'
+  | 'remove-unconfirmed'
   /** The system could not deliver it. */
   | 'remove-failed'
   /** The watch is on another account or signed out, so it did not. */
@@ -325,10 +327,10 @@ function removePhase(
 ): WatchRowPhase | null {
   if (!row) return null;
   if (row.remove_refused) return 'remove-refused';
-  if (!removing(row, now)) return null;
+  if (row.remove_at === undefined || !removing(row, now)) return null;
   const sent = transferOf(transfers, 'remove', account, row);
   if (sent?.failed || row.remove_failed) return 'remove-failed';
-  return sent ? 'removing-undelivered' : 'removing';
+  return sent ? 'removing-undelivered' : deliveredRemovePhase(row.remove_at, now);
 }
 
 /** Where a row the watch does not list stands. */

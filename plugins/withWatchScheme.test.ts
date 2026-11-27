@@ -1,43 +1,46 @@
-/* eslint-disable @typescript-eslint/no-require-imports -- config plugins are CommonJS */
-const withWatchScheme = require('./withWatchScheme');
-/* eslint-enable @typescript-eslint/no-require-imports */
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { XcodeProject } from '@bacons/xcode';
 
-type Section = Record<string, unknown>;
-const project = (section: Section) => ({ pbxNativeTargetSection: () => section });
+/* eslint-disable-next-line @typescript-eslint/no-require-imports -- config plugins are CommonJS */
+const { writeWatchScheme } = require('./withWatchScheme');
 
 describe('withWatchScheme', () => {
-  it('finds the watch target and its product among the native targets', () => {
-    const section = {
-      '13B07F861A680F5B00A75B9A': { name: 'AudioSilo', productReference_comment: 'AudioSilo.app' },
-      '13B07F861A680F5B00A75B9A_comment': 'AudioSilo',
-      XXAB12XX: { name: '"AudioSiloWatch"', productReference_comment: 'AudioSiloWatch.app' },
-      XXAB12XX_comment: 'AudioSiloWatch',
-    };
-    expect(withWatchScheme.findWatchTarget(project(section))).toEqual({
-      targetId: 'XXAB12XX',
-      productName: 'AudioSiloWatch.app',
-    });
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'watch-scheme-'));
   });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it('finds nothing when the watch target is missing (the scheme is then not written)', () => {
-    const section = {
-      '13B07F861A680F5B00A75B9A': { name: 'AudioSilo' },
-      '13B07F861A680F5B00A75B9A_comment': 'AudioSilo',
-    };
-    expect(withWatchScheme.findWatchTarget(project(section))).toBeNull();
-  });
+  function project(withWatch: boolean) {
+    const targets = withWatch ? ['PHONE', 'WATCH'] : ['PHONE'];
+    return new XcodeProject(join(dir, 'AudioSilo.xcodeproj', 'project.pbxproj'), {
+      rootObject: 'ROOT',
+      objects: {
+        ROOT: { isa: 'PBXProject', targets },
+        PHONE: { isa: 'PBXNativeTarget', name: 'AudioSilo' },
+        WATCH: { isa: 'PBXNativeTarget', name: 'AudioSiloWatch', productReference: 'PRODUCT' },
+        PRODUCT: { isa: 'PBXFileReference', path: 'AudioSiloWatch.app' },
+      },
+    } as ConstructorParameters<typeof XcodeProject>[1]);
+  }
 
-  it('builds, runs and profiles only the watch target', () => {
-    const xml: string = withWatchScheme.watchScheme({
-      targetId: 'XXAB12XX',
-      productName: 'AudioSiloWatch.app',
-      container: 'AudioSilo.xcodeproj',
-    });
-    // One build entry plus the run and profile runnables, all the watch app.
+  it('writes one shared scheme that builds, launches and profiles only the watch', () => {
+    const p = project(true);
+    writeWatchScheme(p);
+    const xml = readFileSync(join(p.getSharedSchemesDir(), 'AudioSiloWatch.xcscheme'), 'utf8');
     expect(xml.match(/<BuildableReference/g)).toHaveLength(3);
-    expect(xml.match(/BlueprintIdentifier = "XXAB12XX"/g)).toHaveLength(3);
-    expect(xml).toContain('BuildableName = "AudioSiloWatch.app"');
-    expect(xml).toContain('ReferencedContainer = "container:AudioSilo.xcodeproj"');
+    expect(xml.match(/BlueprintIdentifier = "WATCH"/g)).toHaveLength(3);
+    expect(xml.match(/BuildableName = "AudioSiloWatch.app"/g)).toHaveLength(3);
+    expect(xml.match(/ReferencedContainer = "container:AudioSilo.xcodeproj"/g)).toHaveLength(3);
+    expect(xml).toContain('buildForArchiving = "YES"');
     expect(xml).not.toContain('"AudioSilo.app"');
+  });
+
+  it('skips a project without a watch target', () => {
+    const p = project(false);
+    writeWatchScheme(p);
+    expect(p.getSchemes()).toEqual([]);
   });
 });

@@ -1294,9 +1294,11 @@
         "removing-undelivered": "Removing once your watch is in reach",
         "removing": "Removing. Open AudioSilo on your watch to finish.",
         "removingWear": "Removing from your watch",
+        "remove-unconfirmed": "Removal hasn't been confirmed. Tap Remove to try again.",
         "remove-failed": "Couldn't reach your watch to remove this. Try again.",
         "remove-refused": "Not removed: your watch isn't signed in to this account."
       },
+      "preparingQueueHint": "If your server is preparing another book, this one waits its turn.",
       "waiting": {
         "connection": "Your watch is waiting for a connection",
         "server": "Waiting for your server"
