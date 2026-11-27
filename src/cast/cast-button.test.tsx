@@ -189,10 +189,23 @@ describe('the native Cast button', () => {
         await act(() => jest.advanceTimersByTimeAsync(60_000));
         expect(getDevices).toHaveBeenCalledTimes(reads);
         expect(screen.queryByTestId('cast')).toBeNull();
-        // Back in the foreground with the TV now listed.
+        // Back in the foreground: a fresh window, one at a time however often it returns.
+        await act(async () => appChange('background'));
+        await act(async () => appChange('active'));
+        await act(async () => appChange('background'));
+        await act(async () => appChange('active'));
+        await act(() => jest.advanceTimersByTimeAsync(60_000));
+        expect(getDevices).toHaveBeenCalledTimes(reads + 2 + 15);
+        // With the TV now listed.
         listed = [{ deviceId: 'tv' }];
+        await act(async () => appChange('background'));
         await act(async () => appChange('active'));
         expect(screen.getByTestId('sdk-cast-button')).toBeTruthy();
+        // Gone with the button: no read outlives it.
+        const before = getDevices.mock.calls.length;
+        await screen.unmount();
+        await act(() => jest.advanceTimersByTimeAsync(60_000));
+        expect(getDevices).toHaveBeenCalledTimes(before);
       } finally {
         jest.useRealTimers();
       }
