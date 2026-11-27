@@ -7,7 +7,11 @@ function writeWatchScheme(project) {
   const watch = project.rootObject.props.targets.find(
     (target) => PBXNativeTarget.is(target) && target.props.name === 'AudioSiloWatch',
   );
-  if (watch) project.saveScheme(project.createSchemeForTarget(watch));
+  if (!watch) return;
+  const scheme = project.createSchemeForTarget(watch);
+  // As Xcode 26 writes it, so Xcode does not offer to upgrade the scheme.
+  scheme.props.lastUpgradeVersion = '2600';
+  project.saveScheme(scheme);
 }
 
 module.exports = (config) =>

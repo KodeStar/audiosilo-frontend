@@ -35,6 +35,7 @@ describe('withWatchScheme', () => {
     expect(xml.match(/BuildableName = "AudioSiloWatch.app"/g)).toHaveLength(3);
     expect(xml.match(/ReferencedContainer = "container:AudioSilo.xcodeproj"/g)).toHaveLength(3);
     expect(xml).toContain('buildForArchiving = "YES"');
+    expect(xml).toContain('LastUpgradeVersion = "2600"');
     expect(xml).not.toContain('"AudioSilo.app"');
   });
 
