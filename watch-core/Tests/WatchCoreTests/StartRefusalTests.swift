@@ -62,6 +62,15 @@ final class InterruptionResumeTests: XCTestCase {
     XCTAssertFalse(i.ended(shouldResume: true), "asked once")
   }
 
+  func testAutomaticResumeNeedsTheOriginalExternalOutputAndNoActiveCall() {
+    XCTAssertTrue(InterruptionResume.allowsResume(from: "buds", on: "buds", callActive: false))
+    XCTAssertFalse(InterruptionResume.allowsResume(from: "buds", on: "buds", callActive: true))
+    XCTAssertFalse(InterruptionResume.allowsResume(from: nil, on: nil, callActive: false), "speaker during a phone call")
+    XCTAssertFalse(InterruptionResume.allowsResume(from: "buds", on: nil, callActive: false), "route lost during activation")
+    XCTAssertFalse(InterruptionResume.allowsResume(from: "buds", on: "other", callActive: false))
+    XCTAssertFalse(InterruptionResume.allowsResume(from: nil, on: "buds", callActive: false))
+  }
+
   func testAnEndWithoutShouldResumeStaysPaused() {
     var i = InterruptionResume()
     i.began(playing: true, at: at(0))
@@ -98,5 +107,24 @@ final class InterruptionResumeTests: XCTestCase {
     i.held()
     i.began(playing: false, at: at(0.5))
     XCTAssertFalse(i.ended(shouldResume: true), "the pause was the headphones', not Siri's")
+  }
+}
+
+final class WatchPlaybackStateTests: XCTestCase {
+  func testStartingStaysCancellableUntilTheLandedAudioAdvances() {
+    let start = at(40)
+    let waiting = WatchPlaybackState.starting(from: start)
+    XCTAssertTrue(waiting.starting)
+    XCTAssertTrue(waiting.wantsAudio)
+    XCTAssertNil(waiting.heard(from: start, running: true))
+    XCTAssertNil(waiting.heard(from: at(41), running: false))
+    XCTAssertNil(waiting.heard(from: at(39), running: true))
+    XCTAssertEqual(waiting.heard(from: at(40.5), running: true), start)
+    XCTAssertEqual(waiting.heard(from: at(40, "next.mp3", 0), running: true), start)
+    for state in [WatchPlaybackState.paused, .activating, .starting(from: nil), .playing] {
+      XCTAssertNil(state.heard(from: at(50), running: true))
+    }
+    XCTAssertFalse(WatchPlaybackState.paused.wantsAudio)
+    XCTAssertFalse(WatchPlaybackState.playing.starting)
   }
 }

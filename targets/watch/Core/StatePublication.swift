@@ -10,6 +10,14 @@ struct StatePublication: Sendable {
   /// The one the session last took, this launch.
   private var handedOver: WatchState?
 
+  private var lastRefusalCode: Int?
+
+  /// Report a refusal once while it repeats. The latest state stays due for the next retry.
+  mutating func shouldLogRefusal(code: Int) -> Bool {
+    defer { lastRefusalCode = code }
+    return code != lastRefusalCode
+  }
+
   /// What to send now, nil when the session already holds the latest (or there is none yet).
   var due: WatchState? { latest == handedOver ? nil : latest }
 
@@ -24,5 +32,6 @@ struct StatePublication: Sendable {
   /// The session took `state`.
   mutating func tookIt(_ state: WatchState) {
     handedOver = state
+    lastRefusalCode = nil
   }
 }

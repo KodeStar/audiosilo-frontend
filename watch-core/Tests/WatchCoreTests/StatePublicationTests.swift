@@ -32,6 +32,18 @@ final class StatePublicationTests: XCTestCase {
     XCTAssertNil(p.due)
   }
 
+  func testRepeatedContextRefusalsLogOnceAndStillRetry() {
+    var p = StatePublication()
+    p.update(state())
+    XCTAssertTrue(p.shouldLogRefusal(code: 7018))
+    XCTAssertFalse(p.shouldLogRefusal(code: 7018))
+    XCTAssertTrue(p.shouldLogRefusal(code: 7009))
+    XCTAssertEqual(p.due, state())
+    p.tookIt(state())
+    p.update(state(unsent: 1))
+    XCTAssertTrue(p.shouldLogRefusal(code: 7009))
+  }
+
   func testAChangeIsOwedAndTheLatestWins() {
     var p = StatePublication()
     p.update(state(unsent: 1))

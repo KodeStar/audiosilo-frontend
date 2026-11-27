@@ -13,6 +13,7 @@
 // change and on going to the background; and is kept every 5 s. The rules are Core's
 // (SpanRecorder, PlayerRules, SleepTimer); this file carries them out.
 import AVFoundation
+import CallKit
 import Foundation
 import MediaPlayer
 
@@ -34,7 +35,7 @@ final class WatchAudioEngine: NSObject, ObservableObject {
   /// A play after this long paused is a book picked up again: another device may have moved its
   /// place on (the phone's `LONG_PAUSE_MS`).
   static let PICKED_UP_AFTER: TimeInterval = 60
-  /// A downloaded file not ready to play after this long while playing is not coming (`watchSettling`).
+  /// A downloaded file not ready to play after this long while playing is not coming (`watchStart`).
   private static let SETTLE_LIMIT: TimeInterval = 30
   /// How long after a queue lands its player's status is read again (`landed`).
   private static let LANDED_RECHECK: TimeInterval = 1
@@ -44,9 +45,9 @@ final class WatchAudioEngine: NSObject, ObservableObject {
   private static let speakerKey = "watch.speakerConfirmed"
 
   @Published private(set) var book: LoadedBook?
-  @Published private(set) var playing = false
-  /// Starting: the session is being activated (the route picker may be up).
-  @Published private(set) var starting = false
+  @Published private var playback = WatchPlaybackState.paused
+  var playing: Bool { playback == .playing }
+  var starting: Bool { playback.starting }
   @Published private(set) var position: Double = 0
   @Published private(set) var rate: Double
   @Published private(set) var sleep: SleepTimer?
@@ -91,8 +92,10 @@ final class WatchAudioEngine: NSObject, ObservableObject {
   private var startToken = 0
   /// Deadlines and delayed status reads belong to one uninterrupted play of this queue.
   private var playbackAttempt = PlaybackAttempt()
-  /// Cleared when audio first moves, so a refused start says to retry without calling a file damaged.
-  private var awaitingAudio = false
+  private let calls = CXCallObserver()
+  private var lastExternalOutput: String?
+  /// The external output an automatic resume must still have when the queue starts.
+  private var resumeOutput: String?
   /// A refused start's message, held for an interruption's slack (`showRefusal`).
   private var startRefusal = StartRefusal()
   /// When the place last moved while playing (where a late-noticed stop ends its span).
@@ -143,11 +146,11 @@ final class WatchAudioEngine: NSObject, ObservableObject {
   /// paused on purpose then, and `landed` reads it again. Stopped before its audio moved, the start
   /// was refused, and its message waits (`StartRefusal`).
   private func controlChanged() {
-    guard playing, !settling, player.currentItem != nil, player.timeControlStatus == .paused, player.rate == 0
+    guard playback.wantsAudio, !settling, player.currentItem != nil, player.timeControlStatus == .paused, player.rate == 0
     else { return }
     let now = StartRefusal.Stamp.now
     interruption.systemPaused(at: now)
-    let refusedStart = awaitingAudio
+    let refusedStart = starting
     pause(stoppedAt: lastAdvance)
     if refusedStart {
       startRefusal.refused(at: now)
@@ -222,6 +225,7 @@ final class WatchAudioEngine: NSObject, ObservableObject {
     ended = false
     seekAsked = false
     settling = true
+    if playback.wantsAudio { playback = .starting(from: nil) }
     player.pause()
     player.removeAllItems()
     items = b.urls[index...].map { url in
@@ -237,7 +241,7 @@ final class WatchAudioEngine: NSObject, ObservableObject {
         DispatchQueue.main.async { MainActor.assumeIsolated { self?.itemStatus(item) } }
       }
     }
-    if playing { watchSettling() }
+    if playback.wantsAudio { watchStart() }
   }
 
   /// The first item is ready and at its place: the player starts only now, so the audio begins
@@ -246,7 +250,7 @@ final class WatchAudioEngine: NSObject, ObservableObject {
   private func landed() {
     guard settling else { return }
     settling = false
-    guard playing else { return }
+    guard playback.wantsAudio else { return }
     startPlayer()
     recheckStart()
   }
@@ -261,14 +265,14 @@ final class WatchAudioEngine: NSObject, ObservableObject {
     }
   }
 
-  /// A queue that never lands (no status, no seek answer) can be retried. A resumed play gets
-  /// a fresh deadline even when the first item is unchanged.
-  private func watchSettling() {
+  /// A play that never lands or never advances gets a retry. Each new attempt has its own deadline.
+  private func watchStart() {
     let token = playbackAttempt.generation
     DispatchQueue.main.asyncAfter(deadline: .now() + Self.SETTLE_LIMIT) { [weak self] in
       MainActor.assumeIsolated {
-        guard let self, self.playbackAttempt.timedOut(token, settling: self.settling, playing: self.playing) else { return }
-        self.fail(.settling)
+        guard let self, self.playbackAttempt.timedOut(token, settling: self.settling || self.starting,
+                                                     playing: self.playback.wantsAudio) else { return }
+        self.fail(self.settling ? .settling : .audioStart)
       }
     }
   }
@@ -307,7 +311,8 @@ final class WatchAudioEngine: NSObject, ObservableObject {
   // MARK: - Transport
 
   /// Play: the session first (the route picker may show), the speaker asked about once.
-  func play() {
+  func play(resumingOn output: String? = nil) {
+    if let output, !canResume(on: output) { return }
     guard let b = book, !playing, !starting else { return }
     problem = nil
     startRefusal.reset()
@@ -324,63 +329,63 @@ final class WatchAudioEngine: NSObject, ObservableObject {
     }
     startToken += 1
     let token = startToken
-    starting = true
+    playback = .activating
     Task {
       let refused = await activateSession()
       // Paused or stopped while the session was asked for: this play is over.
       guard token == startToken else { return }
-      starting = false
-      problem = refused ?? problem
-      guard refused == nil, book != nil else { return }
+      playback = .paused
+      guard refused == nil else {
+        if output == nil { problem = refused }
+        return
+      }
+      if let output, !canResume(on: output) {
+        declineSpeaker()
+        return
+      }
       if onBuiltInSpeaker() && !UserDefaults.standard.bool(forKey: Self.speakerKey) {
         speakerPrompt = true
         return
       }
-      startPlaying()
+      startPlaying(resumingOn: output)
     }
   }
 
   /// The listener said yes to the watch's speaker (once, kept).
   func confirmSpeaker() {
+    guard speakerPrompt else { return }
     UserDefaults.standard.set(true, forKey: Self.speakerKey)
     speakerPrompt = false
     startPlaying()
   }
 
   func declineSpeaker() {
+    guard !playback.wantsAudio else { return }
     speakerPrompt = false
     try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
   }
 
-  private func startPlaying() {
+  private func startPlaying(resumingOn output: String? = nil) {
     // No queue: a file failed while the session was asked for, and `problem` says so.
-    guard let b = book, !playing, !items.isEmpty else { return }
-    if let s = sleep {
-      sleep = s.resumed(at: Date())
-    }
-    let now = Date()
-    let pickedUp = pausedAt.map { now.timeIntervalSince($0) >= Self.PICKED_UP_AFTER } ?? false
-    pausedAt = nil
+    guard book != nil, !playback.wantsAudio, !items.isEmpty else { return }
+    lastExternalOutput = externalOutput
+    resumeOutput = output
     playbackAttempt.advance()
-    playing = true
-    // A queue still settling starts when it lands.
-    if settling {
-      watchSettling()
-    } else {
+    playback = .starting(from: nil)
+    watchStart()
+    if !settling {
       startPlayer()
       recheckStart()
     }
-    lastTick = now
-    lastKeep = now
-    lastCut = now
-    lastAdvance = now
-    if let at = spanEnd() { spans.open(b.playing, at: at, speed: rate) }
-    refreshTimes(force: true)
-    if pickedUp { onPickedUp?() }
   }
 
   private func startPlayer() {
-    awaitingAudio = true
+    if let output = resumeOutput, !canResume(on: output) {
+      hold(stoppedAt: nil)
+      declineSpeaker()
+      return
+    }
+    playback = .starting(from: spanEnd())
     player.defaultRate = Float(rate)
     player.play()
     player.rate = Float(rate)
@@ -389,7 +394,8 @@ final class WatchAudioEngine: NSObject, ObservableObject {
   /// A `play` still asking for the session goes no further.
   private func cancelStart() {
     startToken += 1
-    starting = false
+    if playback == .activating { playback = .paused }
+    speakerPrompt = false
   }
 
   /// The listener's pause (also what stops a play still starting).
@@ -404,10 +410,12 @@ final class WatchAudioEngine: NSObject, ObservableObject {
 
   private func pause(stoppedAt: Date?) {
     playbackAttempt.advance()
-    awaitingAudio = false
-    guard playing else { return }
+    resumeOutput = nil
+    guard playback.wantsAudio else { return }
+    let wasPlaying = playing
+    playback = .paused
     player.pause()
-    playing = false
+    guard wasPlaying || spans.span != nil else { return }
     pausedAt = stoppedAt ?? Date()
     spans.close(at: spanEnd(), stoppedAt: stoppedAt)
     savePlace(at: stoppedAt)
@@ -441,7 +449,8 @@ final class WatchAudioEngine: NSObject, ObservableObject {
 
   /// Move to `target` (whole-book seconds). `reason` nil: a jump, or moved back when behind.
   /// `file`, `filePos`: the file the place is in and the seconds into it, when the caller names one.
-  func seek(to target: Double, reason: ListeningStart? = nil, file: String? = nil, filePos: Double? = nil) {
+  func seek(to target: Double, reason: ListeningStart? = nil, file: String? = nil, filePos: Double? = nil,
+            acknowledge: () -> Void = {}) {
     guard let b = book else { return }
     let to = Skips.target(position: target, by: 0, total: b.timeline.total)
     // Among files sharing the place's start (lengths unknown) a skip or scrub stays in the
@@ -455,9 +464,9 @@ final class WatchAudioEngine: NSObject, ObservableObject {
     // Moved back into a book that played to its end: it is finished on the server and a listen
     // never unfinishes, so the next play sends the `unfinish` (its reason stays the move's).
     if ended { spans.prepareStart(spans.nextStart, unfinish: true) }
-    spans.move(b.playing, to: target, from: from, reason: reason, playing: playing, speed: rate)
+    spans.move(b.playing, to: target, from: from, reason: reason, playing: playing, speed: rate, acknowledge: acknowledge)
     ended = false
-    if let w = where_(), w.index == place.index, pendingSeek == nil, player.currentItem?.status == .readyToPlay {
+    if playing, let w = where_(), w.index == place.index, pendingSeek == nil, player.currentItem?.status == .readyToPlay {
       player.seek(to: CMTime(seconds: place.positionInTrack, preferredTimescale: 1000), toleranceBefore: .zero,
                   toleranceAfter: .zero)
     } else {
@@ -501,7 +510,7 @@ final class WatchAudioEngine: NSObject, ObservableObject {
     rate = next
     UserDefaults.standard.set(next, forKey: Self.speedKey)
     player.defaultRate = Float(next)
-    if playing && !settling { player.rate = Float(next) }
+    if playback.wantsAudio && !settling { player.rate = Float(next) }
     // The book's own from now on. Its place's time stays: the place did not move.
     if let b = book, var kept = places.place(b.ref) {
       kept.speed = next
@@ -536,22 +545,34 @@ final class WatchAudioEngine: NSObject, ObservableObject {
 
   // MARK: - Ticks
 
+  private func audioBegan(_ b: LoadedBook, from origin: SpanEnd, now: Date) {
+    playback = .playing
+    resumeOutput = nil
+    lastKeep = now
+    lastCut = now
+    lastAdvance = now
+    sleep = sleep?.resumed(at: now)
+    spans.open(b.playing, at: origin, speed: rate)
+    if let pausedAt, now.timeIntervalSince(pausedAt) >= Self.PICKED_UP_AFTER { onPickedUp?() }
+    pausedAt = nil
+  }
+
   private func tick() {
     guard let b = book else { return }
     let now = Date()
-    let wall = now.timeIntervalSince(lastTick)
+    var wall = now.timeIntervalSince(lastTick)
     lastTick = now
-    if let w = where_() {
-      let p = b.timeline.bookPosition(index: w.index, positionInTrack: w.positionInTrack)
-      if p.isFinite {
-        if playing && p != position {
-          lastAdvance = now
-          awaitingAudio = false
-        }
-        position = p
+    var began = false
+    if let w = where_(), let current = b.timeline.spanEnd(index: w.index, positionInTrack: w.positionInTrack) {
+      if !settling, let origin = playback.heard(from: current, running: player.timeControlStatus == .playing) {
+        audioBegan(b, from: origin, now: now)
+        began = true
+        wall = 0
       }
+      if playing && position != current.pos { lastAdvance = now }
+      position = current.pos
     }
-    refreshTimes(force: false)
+    refreshTimes(force: began)
     guard playing else { return }
     if var s = sleep {
       s.played(wall)
@@ -587,8 +608,13 @@ final class WatchAudioEngine: NSObject, ObservableObject {
     let last = b.timeline.files.count - 1
     let lastDuration = b.timeline.files[last].duration
     let end = b.timeline.spanEnd(index: last, positionInTrack: lastDuration > 0 ? lastDuration : item.currentTime().seconds)
+    // The last fraction of a file can finish before the first periodic tick.
+    if let end, let origin = playback.heard(from: end, running: true) {
+      audioBegan(b, from: origin, now: Date())
+    }
     interruption.held()
-    playing = false
+    cancelStart()
+    playback = .paused
     ended = true
     spans.finish(b.playing, at: end)
     position = b.timeline.total
@@ -630,10 +656,11 @@ final class WatchAudioEngine: NSObject, ObservableObject {
       // Either order: the system may have paused the player just before this arrives.
       let now = StartRefusal.Stamp.now
       startRefusal.explained(at: now)
-      interruption.began(playing: playing, at: now)
+      interruption.began(playing: playback.wantsAudio, at: now)
+      cancelStart()
       pause(stoppedAt: nil)
     case .ended:
-      if interruption.ended(shouldResume: resume) { play() }
+      if interruption.ended(shouldResume: resume), let output = lastExternalOutput { play(resumingOn: output) }
     @unknown default: break
     }
   }
@@ -642,12 +669,16 @@ final class WatchAudioEngine: NSObject, ObservableObject {
   /// (`landed` would start it on whatever route is left), and explain a start refused just before.
   private func routeChanged(_ note: Notification) {
     let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
-    guard raw.flatMap(AVAudioSession.RouteChangeReason.init(rawValue:)) == .oldDeviceUnavailable else { return }
+    guard raw.flatMap(AVAudioSession.RouteChangeReason.init(rawValue:)) == .oldDeviceUnavailable else {
+      if let output = resumeOutput, !canResume(on: output) { hold(stoppedAt: lastAdvance) }
+      if playing { lastExternalOutput = externalOutput }
+      return
+    }
     startRefusal.explained(at: .now)
     // The player may have stopped for it already (`controlChanged`): then an interruption beginning
     // within the slack of that pause must not take it for its own and resume the book. Paused by an
     // interruption under way, its end must not play the book either (fe#320).
-    if playing { hold(stoppedAt: lastAdvance) } else { interruption.held() }
+    hold(stoppedAt: lastAdvance)
   }
 
   // MARK: - The session
@@ -667,6 +698,18 @@ final class WatchAudioEngine: NSObject, ObservableObject {
       DispatchQueue.main.asyncAfter(deadline: .now() + 60) { once.run { c.resume(returning: false) } }
     }
     return ok ? nil : "Choose where to listen (headphones or the watch speaker), then play again."
+  }
+
+  /// An empty route during activation, or one containing the watch speaker, needs a manual Play.
+  private var externalOutput: String? {
+    let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+    guard outputs.count == 1, let port = outputs.first,
+          port.portType != .builtInSpeaker, port.portType != .builtInReceiver else { return nil }
+    return port.uid
+  }
+
+  private func canResume(on output: String) -> Bool {
+    InterruptionResume.allowsResume(from: output, on: externalOutput, callActive: calls.calls.contains { !$0.hasEnded })
   }
 
   private func onBuiltInSpeaker() -> Bool {

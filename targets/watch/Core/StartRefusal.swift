@@ -9,6 +9,35 @@
 // failed start, one set back would take a late `began` for that pause.
 import Foundation
 
+/// A play request stays cancellable through session activation, queue settlement and the first
+/// advancing player time. Only that last transition opens a listening span.
+enum WatchPlaybackState: Equatable {
+  case paused, activating, starting(from: SpanEnd?), playing
+
+  var starting: Bool {
+    switch self {
+    case .activating, .starting: return true
+    default: return false
+    }
+  }
+
+  var wantsAudio: Bool {
+    switch self {
+    case .starting, .playing: return true
+    default: return false
+    }
+  }
+
+  /// The queue landed before recording the origin. A seek during startup lands a new queue.
+  func heard(from current: SpanEnd, running: Bool) -> SpanEnd? {
+    guard running, case .starting(let origin?) = self else { return nil }
+    if current.file == origin.file, let from = origin.filePos, let to = current.filePos {
+      return to > from ? origin : nil
+    }
+    return current.file != origin.file || current.pos > origin.pos ? origin : nil
+  }
+}
+
 struct StartRefusal {
   /// When something happened, by a clock the user's or the network's time never moves.
   typealias Stamp = ContinuousClock.Instant
@@ -49,7 +78,7 @@ struct StartRefusal {
 /// Whether an interruption's end plays the book again (WatchAudioEngine `interrupted`,
 /// `controlChanged`, `routeChanged`, `hold`). It plays on when it was playing as the interruption
 /// began, or the system paused it within the slack before (`began` can come after that pause), and
-/// the end says `shouldResume`. A pause nothing resumes by itself (the listener's, headphones gone,
+/// the end says `shouldResume`, on the route `allowsResume` checks. A pause nothing resumes by itself (the listener's, headphones gone,
 /// the book's end) ends that: headphones gone while an interruption holds the book paused too
 /// (fe#320), or its end would play the book on whatever route is left.
 struct InterruptionResume {
@@ -64,6 +93,13 @@ struct InterruptionResume {
   /// An interruption began (Siri, a call), the book `playing` or not.
   mutating func began(playing: Bool, at now: StartRefusal.Stamp) {
     pending = playing || StartRefusal.withinSlack(of: systemPausedAt, at: now)
+  }
+
+  /// A call answered on the phone can release the watch session while the call continues.
+  /// Check the same external output both before and after session activation.
+  static func allowsResume(from previous: String?, on current: String?, callActive: Bool) -> Bool {
+    guard let previous, !previous.isEmpty else { return false }
+    return !callActive && current == previous
   }
 
   /// The interruption ended: whether the book plays again. Asked once.

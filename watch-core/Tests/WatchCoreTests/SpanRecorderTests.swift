@@ -90,6 +90,36 @@ final class SpanRecorderTests: XCTestCase {
     XCTAssertNil(store.stored)
   }
 
+  func testJumpClosesOnTheOldVersionAndSavesTheAnswerAfterTheMove() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: url) }
+    acks = AckStore(url: url)
+    acks.ack(folder, version: 41)
+    let r = recorder()
+    r.open(book, at: at(10), speed: 1)
+    clock.advance(20)
+    let offered = row(lib: folder.libraryId, path: folder.path, version: 44, device: "other")
+    r.move(book, to: at(80), from: at(30), reason: .jump, playing: true, speed: 1) {
+      XCTAssertEqual(self.listens.map(\.baseVersion), [41])
+      self.acks.answerOffer(folder, row: offered, key: "other|t", save: false)
+    }
+    XCTAssertEqual(store.stored?.from, at(80))
+    XCTAssertEqual(store.stored?.baseVersion, 44)
+    XCTAssertEqual(AckStore(url: url).ackVersion(folder), 41)
+    acks.save()
+    XCTAssertEqual(AckStore(url: url).answered(folder), ["other|t"])
+    clock.advance(5)
+    r.close(at: at(85))
+    XCTAssertEqual(listens.map(\.baseVersion), [41, 44])
+
+    let later = row(lib: folder.libraryId, path: folder.path, version: 52, device: "other")
+    r.move(book, to: at(20), from: at(85), reason: .jump, playing: false, speed: 1) {
+      self.acks.answerOffer(folder, row: later, key: "other|u", save: false)
+    }
+    XCTAssertEqual(listens.last?.baseVersion, 52)
+    XCTAssertEqual(listens.last?.fromPos, 20)
+  }
+
   func testAPlayToAPauseIsOneSpanWithBothFilePlaces() {
     acks.ack(folder, version: 41)
     let r = recorder()

@@ -3213,8 +3213,8 @@ media GETs only.
     stored only when no move took it: a copy at the old place stamped after the answer,
     recovered after a kill before the move's own span was stored, moved this device's record
     back there over the row just answered. The move goes on the row's (`decide` makes it only
-    if the book and the listener's moves are as they were). The Wear OS app does the same (`SpanRecorder.move`'s `acknowledge`); the Apple Watch
-    still acknowledges before the move.
+    if the book and the listener's moves are as they were). Both watches use the same order in `SpanRecorder.move`. Jump writes the
+    acknowledgement after the move has recorded its place.
   - *Storage* (all connection-scoped, in `SCOPED_STORAGE_KEYS` and the identity migration, purged
     with the connection): `audiosilo.listeningOutbox` (closed events with their `connectionId`,
     immutable once there; a `finish` entry also carries its sends' marks, see *Across tabs*),
@@ -4034,7 +4034,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   whatever it says (not before what is kept has been read: the first unlock, then the download
   index), then on a change, and counts as sent only when `updateApplicationContext` took it
   (`Core/StatePublication.swift`): a refusal goes again at activation, `becameActive`, a
-  reachability or companion change, or with the next changed state, never on a timer. It carries
+  reachability or companion change, or with the next changed state, never on a timer. The watch logs
+  the error domain and code once per repeated refusal, and logs a new refusal after a successful send. It carries
   a `launch_id`, new at each launch (optional, the phone ignores it): the session drops a context
   identical to the last it took, so a phone app installed again would otherwise hear nothing until
   the state changed (fe#219). An activation that failed is not retried by the system:
@@ -4144,7 +4145,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   item not ready, `AVQueuePlayer` drops to rate 0 by itself for some ms, which read as a stop halted
   a chapter hop across files. The status is read again a second after landing (a pause the system
   made while settling shows nothing), and a queue playing that has not landed after 30 s stops the
-  book with retry guidance, its span ending where the audio last moved. The deadline and delayed
+  book with retry guidance. On a new play the control shows its starting spinner until the landed
+  audio advances. That first advance opens the listening span. A start that stays silent times
+  out with retry guidance. The deadline and delayed
   status recheck carry a playback generation (`Core/PlaybackAttempt.swift`): a pause, resume or
   rebuilt queue invalidates them, and each resumed play gets its own full settling interval.
   Audio-session and start refusals also ask for another Play; only confirmed file-format or parse
@@ -4158,8 +4161,10 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   route-change observer) pause a play, also one whose queue still settles (it would start on
   whatever route is left when it lands), and nothing resumes it, in either order of the route
   change and the system's pause (`systemPausedAt` is cleared), also while an interruption holds
-  the book paused: its end does not play it (`InterruptionResume.held`, fe#320). An interruption resumes
-  in either order of `began` and the system's pause. Pausing
+  the book paused (`InterruptionResume.held`, fe#320). In either order of `began` and the
+  system's pause, automatic resume needs `shouldResume`, the same external output and no active
+  call reported by CallKit. On the speaker the listener taps Play again. The engine checks the
+  route again after activation and when the queue starts. Pausing
   while a play still asks for the session ends that play. A file that fails stops the book at the
   last known place, its span ending where the audio last moved, the one further on when its turn
   comes (`AVQueuePlayer` would skip it silently), and Play tries it again. A place is kept only as
@@ -4235,7 +4240,10 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   (`mergeAddresses`, the phone's `refreshAddresses`). A launch for a background wake is not in
   the foreground until the scene says so (`inForeground`, `DownloadManager.active`: no polling),
   and a wake for the phone's messages (`.backgroundTask(.watchConnectivity)`) stays up until they
-  are delivered and handled. A wake's wait gives up after 20 s (`BackgroundWake`).
+  are delivered and handled. With time left in the 20 s connectivity wake, a ready watch asks
+  its server to prepare queued books at the unattended address. A pending or ready file in the
+  answer changes the queued row to preparing, a failed file reports failure. Metadata reads,
+  rendition polling and new transfers use the normal foreground download run.
 - **Signing out and replacing the account** (decision 9, `Core/AccountRules.swift`): the player
   stops first (its span closes into the outbox), then both are blocked while events wait, unless
   the listener taps Discard (a confirmation); Sync now is offered beside it. A blocked replace
@@ -4262,8 +4270,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   `held-books.json`: 20 books, 7 days; the file also holds the `remove`s not handled yet, and a
   pre-2.7.0 file, the books alone as an array, still reads) and queued through the Download button's path once its account
   is ready and its server has said it serves the watch; its row goes only once a record not failed is
-  safely in the download index. One that ages out, goes over the cap or whose account the
-  listener refused (Keep this account) is given up on and kept 7 more days. `watch-state` has no
+  safely in the download index. Both watches count only books still waiting for an account
+  toward the cap. Age and overflow keep a failed row for 7 more days. Keep this account
+  removes the refused account's rows immediately. `watch-state` has no
   account per book, so a row goes there (`queued`, then `failed`) only under its own account, and the
   watch's own screens show all of them. Leaving an account (sign-out, a replace that succeeded)
   deletes its rows, given up on or not, so no titles of it stay on the watch's screens; a blocked or

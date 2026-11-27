@@ -5,10 +5,12 @@
 // the watch's own URLSession through it. Activated at launch, before any message can arrive, and
 // again on coming to the foreground if that failed (`retryState`).
 import Foundation
+import OSLog
 import WatchConnectivity
 
 final class PhoneLink: NSObject, WCSessionDelegate, @unchecked Sendable {
   static let shared = PhoneLink()
+  private let log = Logger(subsystem: "app.audiosilo.watch", category: "WatchConnectivity")
   /// How long a wake for the phone's messages waits for the session to hand them over.
   static let WAKE_LIMIT: TimeInterval = 20
 
@@ -34,21 +36,20 @@ final class PhoneLink: NSObject, WCSessionDelegate, @unchecked Sendable {
 
   /// A wake for the phone's messages (`backgroundTask(.watchConnectivity)`): until the session
   /// holds no more of them, `WAKE_LIMIT` at most.
-  func contentDelivered() async {
+  func contentDelivered(until deadline: ContinuousClock.Instant) async {
     guard WCSession.isSupported() else { return }
     let s = WCSession.default
-    let giveUpAt = Date().addingTimeInterval(Self.WAKE_LIMIT)
-    while Date() < giveUpAt, s.activationState != .activated || s.hasContentPending {
+    while !Task.isCancelled, .now < deadline, s.activationState != .activated || s.hasContentPending {
       try? await Task.sleep(for: .milliseconds(200))
     }
   }
 
   /// Send the watch's state to the phone (the latest wins; sent once the session is active).
+  @MainActor
   func publish(_ state: WatchState) {
-    DispatchQueue.main.async {
-      guard self.publication.update(state) else { return }
-      self.sendState()
-    }
+    // Hand off the accepted prepare before the connectivity wake returns.
+    guard publication.update(state) else { return }
+    sendState()
   }
 
   /// A natural moment for a state the session has not taken yet: its activation, a return to the
@@ -75,7 +76,10 @@ final class PhoneLink: NSObject, WCSessionDelegate, @unchecked Sendable {
       try WCSession.default.updateApplicationContext(PhoneMessages.encode(state))
       publication.tookIt(state)
     } catch {
-      // Still due: `retryState` tries again.
+      let failure = error as NSError
+      if publication.shouldLogRefusal(code: failure.code) {
+        log.error("Watch state context refused (\(failure.domain, privacy: .public) \(failure.code)). Will retry.")
+      }
     }
   }
 
