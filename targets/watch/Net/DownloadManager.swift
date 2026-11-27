@@ -233,9 +233,10 @@ final class DownloadManager: ObservableObject {
 
   /// The server answered the phone wake's prepare request for this queued copy.
   func applyWakePreparation(_ r: DownloadRecord, state: WatchStateBook.State) {
-    update(r.id) {
-      $0.state = state
-      if state == .failed { $0.message = RenditionPlan.message(.failed(retryAfter: nil)) }
+    if state == .failed {
+      fail(r.id, RenditionPlan.message(.failed(retryAfter: nil)) ?? "")
+    } else {
+      update(r.id) { $0.state = state }
     }
   }
 

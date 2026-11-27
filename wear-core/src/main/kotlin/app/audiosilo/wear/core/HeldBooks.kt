@@ -89,8 +89,9 @@ class HeldBooks(file: File?) {
   }
 
   /**
-   * The watch has left this account (sign-out, a replace that succeeded): all its rows go, given up
-   * on or not. Never for a sign-in that is blocked or failed: those can still end here.
+   * The watch has left this account (sign-out, a replace that succeeded) or the listener refused it
+   * (Keep this account): all its rows go, given up on or not. Never for a sign-in that is blocked or
+   * failed: those can still end here. `removing` holds refs only, in memory, so it keeps no titles.
    */
   @Synchronized
   fun forget(accountId: String?, now: Instant) {
@@ -139,7 +140,7 @@ class HeldBooks(file: File?) {
         )
       }
 
-  /** Apply the age and the caps, and write only a real change. */
+  /** Apply the age and the given-up cap (the waiting cap is [due]'s); write only a real change. */
   private fun commit(next: List<HeldBook>, now: Instant) {
     val aged =
       next.mapNotNull { row ->

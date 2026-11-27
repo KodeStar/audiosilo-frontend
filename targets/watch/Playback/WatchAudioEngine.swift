@@ -92,7 +92,8 @@ final class WatchAudioEngine: NSObject, ObservableObject {
   private var startToken = 0
   /// Deadlines and delayed status reads belong to one uninterrupted play of this queue.
   private var playbackAttempt = PlaybackAttempt()
-  private let calls = CXCallObserver()
+  /// Only read when an interruption may resume, so a wake that never plays builds none.
+  private lazy var calls = CXCallObserver()
   private var lastExternalOutput: String?
   /// The external output an automatic resume must still have when the queue starts.
   private var resumeOutput: String?

@@ -328,11 +328,17 @@ final class AppModel: ObservableObject {
   /// to the home address, whatever the pick: the system may send it on another network, where
   /// nothing runs the `server_id` probe first (a home-only server syncs in the foreground).
   private func uploadInBackground() {
-    guard canSync, let a = account, let token = Keychain.token(),
-      let base = AddressPicker.unattended(serverURL: a.serverURL, addresses: a.addresses),
-      let body = outbox.backgroundBody()
+    guard canSync, let a = account, let api = unattendedClient(a), let body = outbox.backgroundBody()
     else { return }
-    SyncUploader.shared.enqueue(body, api: APIClient(base: base, token: token), accountId: a.accountId)
+    SyncUploader.shared.enqueue(body, api: api, accountId: a.accountId)
+  }
+
+  /// The client for work the watch does in the background: never the home address.
+  private func unattendedClient(_ a: Account) -> APIClient? {
+    guard let token = Keychain.token(),
+      let base = AddressPicker.unattended(serverURL: a.serverURL, addresses: a.addresses)
+    else { return nil }
+    return APIClient(base: base, token: token)
   }
 
   /// A background upload's answer (a later wake, or while running): applied like a foreground one.
@@ -461,13 +467,13 @@ final class AppModel: ObservableObject {
   /// Jump: move to the offered place (acknowledging the row).
   func jump(_ p: OfferPrompt) {
     offerPrompt = nil
-    guard engine.loadedBook == p.ref else {
-      acks.answerOffer(p.ref, row: p.row, key: p.offer.key)
-      return
+    let acknowledge = { self.acks.answerOffer(p.ref, row: p.row, key: p.offer.key, save: false) }
+    if engine.loadedBook == p.ref {
+      engine.seek(to: p.offer.position, reason: .jump, acknowledge: acknowledge)
+    } else {
+      acknowledge()
     }
-    engine.seek(to: p.offer.position, reason: .jump) {
-      self.acks.answerOffer(p.ref, row: p.row, key: p.offer.key, save: false)
-    }
+    // Written once the move has recorded its span and place.
     acks.save()
   }
 
@@ -535,10 +541,8 @@ final class AppModel: ObservableObject {
   func preparePhoneBooks(until deadline: ContinuousClock.Instant) async {
     await messagesHandled()
     guard !inForeground, loaded, downloads.loaded, phase == .ready, server?.supportsWatch == true,
-          let a = account, let token = Keychain.token(),
-          let base = AddressPicker.unattended(serverURL: a.serverURL, addresses: a.addresses)
+          let a = account, let api = unattendedClient(a)
     else { return }
-    let api = APIClient(base: base, token: token)
     await PhoneBookWake.prepare(downloads.records.filter { $0.state == .queued }, until: deadline,
       isQueued: { r in
         guard !self.inForeground, self.phase == .ready, self.pendingReplace != .switching, self.account == a,

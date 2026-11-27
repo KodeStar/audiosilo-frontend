@@ -175,8 +175,10 @@ final class HeldBooks {
     return settled
   }
 
-  /// Leaving or explicitly refusing an account also forgets its pending remove tickets,
-  /// which can hold a snapshot of a book's title.
+  /// The watch has left this account (sign-out, a replace that succeeded) or the listener refused
+  /// it (Keep this account): all its rows go, given up on or not, and its pending `remove` tickets,
+  /// which can hold a snapshot of a book's title. Never for a sign-in that is blocked or failed:
+  /// those can still end here.
   func forget(accountId: String?, now: Date) {
     commit(books.filter { $0.book.accountId != accountId },
            removes: removes.filter { $0.message.accountId != accountId }, now: now)
@@ -231,7 +233,7 @@ final class HeldBooks {
     }
   }
 
-  /// Apply the age and the caps, and write only a real change.
+  /// Apply the age and the given-up cap (the waiting cap is `due`'s), and write only a real change.
   private func commit(_ next: [HeldBook], now: Date) {
     commit(next, removes: removes, now: now)
   }
