@@ -24,6 +24,17 @@ final class WatchScreenTests: XCTestCase {
     XCTAssertEqual(ContinueOrder.status(total: 0, visible: 0, loading: true, problem: ""), "Loading")
     XCTAssertEqual(ContinueOrder.status(total: 0, visible: 0, loading: false, problem: ""), "Nothing in progress")
     XCTAssertEqual(ContinueOrder.status(total: 2, visible: 0, loading: false, problem: "Offline"), "Offline")
+    // A refresh under way after a failed one: an empty list says Loading, rows keep the problem.
+    XCTAssertEqual(ContinueOrder.status(total: 0, visible: 0, loading: true, problem: "Offline"), "Loading")
+    XCTAssertEqual(ContinueOrder.status(total: 2, visible: 2, loading: true, problem: "Offline"), "Offline")
+  }
+
+  func testABlankTitleFallsBackToTheFolderName() {
+    let progress = ProgressRow(libraryId: 1, path: "Author/Folder", position: 5, duration: 10,
+                               finished: false, version: 1, updatedAt: "now")
+    var book = makeBook(duration: 10)
+    book.title = "  "
+    XCTAssertEqual(ContinueRow(progress: progress, book: book, readAt: nil).title, "Folder")
   }
 
   func testNewProgressKeepsCachedMetadataWhenAnItemReadFails() {

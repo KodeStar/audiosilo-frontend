@@ -3,11 +3,14 @@
 import Foundation
 
 enum ContinueOrder {
+  /// The note above Continue listening's rows, nil with rows to show. An empty list says it is
+  /// loading before a failed refresh's problem, as a refresh is already under way.
   static func status(total: Int, visible: Int, loading: Bool, problem: String) -> String? {
+    if total == 0 && loading { return "Loading" }
     if !problem.isEmpty { return problem }
     if visible > 0 { return nil }
     if total > 0 { return "Your books in progress are listed under On the way." }
-    return loading ? "Loading" : "Nothing in progress"
+    return "Nothing in progress"
   }
 
   static func inProgress(_ all: [ProgressRow], limit: Int) -> [ProgressRow] {
@@ -39,7 +42,9 @@ struct ContinueRow: Codable, Equatable, Identifiable {
   init(progress: ProgressRow, book: Book?, readAt: Date?) {
     self.progress = progress
     if progress.duration <= 0 { self.progress.duration = book?.duration ?? 0 }
-    title = book?.title ?? (progress.path as NSString).lastPathComponent
+    // A blank title reads as none (Wear's ContinueRows.build): the folder name, never an empty row.
+    let named = book?.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? book?.title : nil
+    title = named ?? (progress.path as NSString).lastPathComponent
     author = book?.author
     metadataReadAt = readAt
   }
