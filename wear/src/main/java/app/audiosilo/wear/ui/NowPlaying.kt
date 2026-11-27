@@ -62,9 +62,10 @@ fun NowPlayingScreen(model: AppModel, start: Job?, onChapters: () -> Unit, onSpe
       }
       return@ListScreen
     }
+    val chapterTitle = s.times?.heading(book.title)
     item {
       Text(
-        s.times?.title ?: book.title,
+        chapterTitle ?: book.title,
         style = MaterialTheme.typography.titleMedium,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
@@ -72,7 +73,7 @@ fun NowPlayingScreen(model: AppModel, start: Job?, onChapters: () -> Unit, onSpe
         modifier = Modifier.fillMaxWidth(),
       )
     }
-    if (s.times?.chapterIndex != null) item { Note(book.title, center = true) }
+    if (chapterTitle != null) item { Note(book.title, center = true) }
     val t = s.times
     if (t != null && t.duration > 0) {
       item { LinearProgressIndicator(progress = { (t.elapsed / t.duration).toFloat().coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth()) }
@@ -92,7 +93,7 @@ fun NowPlayingScreen(model: AppModel, start: Job?, onChapters: () -> Unit, onSpe
         }
       }
     }
-    if (book.timeline.chapters.isNotEmpty()) {
+    if (book.timeline.hasChapterChoices) {
       item {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           FilledTonalIconButton(onClick = { engine.previousChapter() }) { Icon(Glyphs.previous, contentDescription = "Previous chapter") }
@@ -101,7 +102,7 @@ fun NowPlayingScreen(model: AppModel, start: Job?, onChapters: () -> Unit, onSpe
       }
     }
     s.problem?.let { item { Note(it) } }
-    if (book.timeline.chapters.isNotEmpty()) {
+    if (book.timeline.hasChapterChoices) {
       item { FilledTonalButton(onClick = onChapters, modifier = Modifier.fillMaxWidth(), label = { Text("Chapters") }) }
     }
     item { FilledTonalButton(onClick = onSpeed, modifier = Modifier.fillMaxWidth(), label = { Text("Speed ${PlaybackSpeed.label(s.rate)}") }) }
