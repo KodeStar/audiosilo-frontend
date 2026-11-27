@@ -68,6 +68,9 @@ final class WatchAudioEngine: NSObject, ObservableObject {
   /// The queue's items, in order; `items[0]` is file `firstIndex`.
   private var items: [AVPlayerItem] = []
   private var firstIndex = 0
+  /// The file a media services reset's dead queue was playing: among files sharing the place's
+  /// start (lengths unknown), the place stays in it until a queue is built again (`located`).
+  private var droppedFile: Int?
   private var pendingSeek: Double?
   /// The deferred seek was asked for (an item's status can be delivered twice).
   private var seekAsked = false
@@ -158,6 +161,7 @@ final class WatchAudioEngine: NSObject, ObservableObject {
   /// for another Play, which builds a new queue from the place; a paused book keeps its message.
   private func mediaServicesReset() {
     interruption.held()
+    droppedFile = player.currentItem.flatMap { items.firstIndex(of: $0) }.map { firstIndex + $0 }
     let wanted = playback.wantsAudio || playback == .activating
     let message = problem
     fail(.audioStart)
@@ -213,8 +217,13 @@ final class WatchAudioEngine: NSObject, ObservableObject {
   /// The place now as a span end (nil when the engine reports nothing that is a number).
   private func spanEnd() -> SpanEnd? {
     guard let b = book else { return nil }
-    let w = where_() ?? b.timeline.locate(position)
+    let w = where_() ?? located(b)
     return b.timeline.spanEnd(index: w.index, positionInTrack: w.positionInTrack)
+  }
+
+  /// The place by `position` alone (no queue, or the player reports none).
+  private func located(_ b: LoadedBook) -> (index: Int, positionInTrack: Double) {
+    b.timeline.locate(position, prefer: droppedFile)
   }
 
   /// Kept only as the book plays or moves, with the time that happened (`at`, else now): a place
@@ -247,6 +256,7 @@ final class WatchAudioEngine: NSObject, ObservableObject {
   /// Replace the queue with the files from `index` on, `seconds` into the first.
   private func rebuild(from index: Int, at seconds: Double) {
     guard let b = book, b.urls.indices.contains(index) else { return }
+    droppedFile = nil
     playbackAttempt.advance()
     statusObservations = []
     ended = false
@@ -351,7 +361,7 @@ final class WatchAudioEngine: NSObject, ObservableObject {
     } else if player.items().isEmpty {
       // The queue emptied short of the end (a file failed): try again from the place, a plain
       // resume (never a restart, which the server would apply as a move to 0).
-      let place = b.timeline.locate(position)
+      let place = located(b)
       rebuild(from: place.index, at: place.positionInTrack)
     }
     startToken += 1
@@ -464,6 +474,7 @@ final class WatchAudioEngine: NSObject, ObservableObject {
     statusObservations = []
     player.removeAllItems()
     items = []
+    droppedFile = nil
     pendingSeek = nil
     settling = false
     ended = false
@@ -484,7 +495,8 @@ final class WatchAudioEngine: NSObject, ObservableObject {
     let to = Skips.target(position: target, by: 0, total: b.timeline.total)
     // Among files sharing the place's start (lengths unknown) a skip or scrub stays in the
     // playing one; a chapter names its own.
-    let place = b.timeline.resumePlace(position: to, file: file, filePos: filePos, prefer: where_()?.index)
+    let place = b.timeline.resumePlace(position: to, file: file, filePos: filePos,
+                                       prefer: where_()?.index ?? droppedFile)
     let target = b.timeline.spanEnd(index: place.index, positionInTrack: place.positionInTrack)
     // Previous at the book's start: nothing moves, so no span and no newer time on the place.
     let from = spanEnd()
@@ -541,7 +553,7 @@ final class WatchAudioEngine: NSObject, ObservableObject {
 
   private func chapterStep(_ dir: Int) -> ChapterStop? {
     guard let b = book else { return nil }
-    return ChapterNav.step(b.timeline, dir, position: position, at: where_() ?? b.timeline.locate(position))
+    return ChapterNav.step(b.timeline, dir, position: position, at: where_() ?? located(b))
   }
 
   func setRate(_ r: Double) {
