@@ -2945,6 +2945,100 @@ describe('CastPlaybackService', () => {
       });
     });
 
+    describe('the old queue still ending as a reload goes out (FE-CAST-5 r1a, r1f)', () => {
+      const android = (t: ReturnType<typeof setup>) =>
+        androidReceiver({
+          remote: t.remote,
+          loads: t.remote.loads,
+          status: (st) => t.status(st),
+          progress: () => t.progress(),
+          tick: t.tick,
+        });
+
+      it('a refusal with the next file shown playing a moment reloads once the queue ended, and plays on', async () => {
+        const lines: string[] = [];
+        setCastTrailSink((line) => lines.push(line));
+        try {
+          const m = minting();
+          const t = setup({ prepare: m.prepare });
+          const rx = android(t);
+          await t.svc.load(TRACKS, 0, 60, [], BOOK);
+          await t.svc.play();
+          await rx.land(60);
+          await rx.playFor(60, 30_000);
+          await rx.refuseCarried(94.1);
+          // One mint, after the queue's last error, the reload at the refused place, playing.
+          expect(m.asks).toEqual([undefined, true]);
+          expect(t.remote.loads).toHaveLength(2);
+          expect(t.remote.loads[1]).toMatchObject({ startIndex: 0, autoplay: true });
+          expect(t.remote.loads[1].startTime).toBeCloseTo(94.1, 1);
+          await rx.land(94.1);
+          expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 0 });
+          jest.advanceTimersByTime(5_000);
+          await flush();
+          expect(t.svc.getSnapshot().state).toBe('playing');
+          expect(t.remote.stop).not.toHaveBeenCalled();
+          expect(t.remote.pause).not.toHaveBeenCalled();
+          expect(lines).toHaveLength(2);
+          expect(lines[0]).toMatch(
+            /^\[cast\] \+\d+ refused f0@94\.1 intent true .*: reload playing <- /,
+          );
+          expect(lines[0]).toMatch(
+            /status playing f1 i2 @94\.1 \| .*status idle f2 i2>3 @0\.0 \| .*status none \| .*status idle\/error f\? i0 @0\.0 \| .*stop not taken$/,
+          );
+          expect(lines[1]).toMatch(/reload landed playing, intent true <- .*mint \| .*minted/);
+        } finally {
+          setCastTrailSink(null);
+        }
+      });
+
+      it("the old queue's end heard after a queue of ours went out is no refusal of it", async () => {
+        const m = minting();
+        const t = setup({ prepare: m.prepare });
+        const rx = android(t);
+        await t.svc.load(TRACKS, 0, 60, [], BOOK);
+        await t.svc.play();
+        await rx.land(60);
+        await rx.playFor(60, 30_000);
+        // A chapter in file 1 is tapped as the old queue's token is refused: its end (no status,
+        // then its last error, no item, no media) comes before the new queue's first status.
+        rx.holdAnswer();
+        const skip = t.svc.skipToTrack(1, 20);
+        await flush();
+        expect(t.remote.loads).toHaveLength(2);
+        await rx.endQueue();
+        await rx.land(20);
+        await skip;
+        expect(m.asks).toEqual([undefined]);
+        expect(t.remote.loads).toHaveLength(2);
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 1 });
+        jest.advanceTimersByTime(5_000);
+        await flush();
+        expect(t.svc.getSnapshot().state).toBe('playing');
+        expect(t.remote.stop).not.toHaveBeenCalled();
+      });
+
+      it("the new queue's own refusal after its first status is still one", async () => {
+        const m = minting();
+        const t = setup({ prepare: m.prepare });
+        const rx = android(t);
+        await t.svc.load(TRACKS, 0, 60, [], BOOK);
+        await t.svc.play();
+        await rx.land(60);
+        rx.holdAnswer();
+        const skip = t.svc.skipToTrack(1, 20);
+        await flush();
+        // The new queue's first status (item 4), then its end: refused, sent again with a new token.
+        t.status({ playerState: 'idle', currentItemId: 4, contentId: t.url(1), position: 0 });
+        await rx.endQueue();
+        expect(m.asks).toEqual([undefined]);
+        await rx.land(20);
+        await skip;
+        expect(m.asks).toEqual([undefined, true]);
+        expect(t.remote.loads).toHaveLength(3);
+      });
+    });
+
     describe('a receiver refused mid-play', () => {
       /** Playing Part 1 at 300, the receiver is refused its next range and stops there
        * (`stuck`), then goes on through the later files, refused those too (a few seconds

@@ -23,9 +23,18 @@ export function androidReceiver(rx: FakeReceiver) {
   let sdk: SdkStatus = {};
   let nextItem = 1;
   let ids: number[] = [];
+  // A load answered only with its queue's first status (`land`), as the SDK answers one, once
+  // `holdAnswer` asked for it; else at once.
+  let holdNext = false;
+  let answer: (() => void) | null = null;
   jest.mocked(rx.remote.load).mockImplementation(async (req: CastQueueLoad) => {
     rx.loads.push(req);
     ids = req.items.map(() => nextItem++);
+    if (!holdNext) return;
+    holdNext = false;
+    await new Promise<void>((resolve) => {
+      answer = resolve;
+    });
   });
   jest.mocked(rx.remote.readStatus).mockImplementation(async () => fromSdkStatus(sdk));
   const send = (msg: {
@@ -34,7 +43,8 @@ export function androidReceiver(rx: FakeReceiver) {
     item: number;
     loading?: number;
     time: number;
-    media?: number;
+    /** The file the status names (null: no media); kept from the last when absent. */
+    media?: number | null;
     extLoading?: boolean;
   }) => {
     const urls = rx.loads.at(-1)!.items.map((i) => i.url);
@@ -48,7 +58,9 @@ export function androidReceiver(rx: FakeReceiver) {
       mediaInfo:
         msg.media === undefined
           ? sdk.mediaInfo
-          : { contentId: urls[msg.media], customData: { index: msg.media } },
+          : msg.media === null
+            ? null
+            : { contentId: urls[msg.media], customData: { index: msg.media } },
       queueItems: ids.map((itemId) => ({ itemId })),
     };
     rx.status(fromSdkStatus(sdk));
@@ -57,12 +69,33 @@ export function androidReceiver(rx: FakeReceiver) {
   const flush = async () => {
     for (let i = 0; i < 20; i++) await Promise.resolve();
   };
+  /** The SDK's report of a queue's last IDLE ERROR (its media gone): no status, then, 20 to 105
+   * ms later, the error naming item 0 and no media (FE-CAST-4 R1, R2; FE-CAST-5 r1a-r1f). */
+  const endQueue = () => {
+    rx.status(null);
+    rx.tick(17);
+    send({ state: 'IDLE', reason: 'ERROR', item: 0, time: 0, media: null });
+  };
   return {
-    /** The receiver lands the last queue's first file at `at` and plays it. */
+    /** The next load is answered only with its queue's first status (`land`). */
+    holdAnswer() {
+      holdNext = true;
+    },
+    /** The receiver lands the last queue's start file at `at` and plays it. Its first status
+     * answers a held load (`holdAnswer`), which the phone takes before the rest. */
     async land(at: number) {
-      send({ state: 'IDLE', item: ids[0], time: 0, media: 0, extLoading: true });
-      send({ state: 'BUFFERING', item: ids[0], time: 0 });
-      send({ state: 'PLAYING', item: ids[0], time: at, media: 0 });
+      const start = rx.loads.at(-1)!.startIndex;
+      const item = ids[start];
+      send({ state: 'IDLE', item, time: 0, media: start, extLoading: true });
+      const answered = answer;
+      answer = null;
+      if (answered) {
+        answered();
+        await flush();
+        await flush();
+      }
+      send({ state: 'BUFFERING', item, time: 0 });
+      send({ state: 'PLAYING', item, time: at, media: start });
       await flush();
     },
     /** It plays on from `from` for `ms`, a status every 10 s. */
@@ -84,6 +117,50 @@ export function androidReceiver(rx: FakeReceiver) {
       rx.status(null);
       rx.tick(60);
       send({ state: 'IDLE', reason: 'ERROR', item: c, time: 0 });
+      await flush();
+      await flush();
+    },
+    /** The queue's end as the SDK reports it (`endQueue`), with nothing before it. */
+    async endQueue() {
+      endQueue();
+      await flush();
+      await flush();
+    },
+    /**
+     * The first refusal of a fresh cast session on the Pixel (FE-CAST-5 r1a, r1f): erred at
+     * `at`, the receiver names the next file, says it plays there at that time for a moment
+     * (`playing f1 i2`), errs on it too and loads the third, which it is refused as well. The
+     * phone acts on that (the next load is answered only by `land`), and then the queue's end
+     * comes (`endQueue`).
+     */
+    async refuseCarried(at: number) {
+      const [a, b, c] = ids;
+      holdNext = true;
+      send({
+        state: 'IDLE',
+        reason: 'ERROR',
+        item: a,
+        loading: b,
+        time: at,
+        media: 1,
+        extLoading: true,
+      });
+      rx.tick(50);
+      send({ state: 'PLAYING', item: b, time: at, media: 1 });
+      rx.tick(40);
+      send({
+        state: 'IDLE',
+        reason: 'ERROR',
+        item: b,
+        loading: c,
+        time: 0,
+        media: 2,
+        extLoading: true,
+      });
+      await flush();
+      await flush();
+      rx.tick(50);
+      endQueue();
       await flush();
       await flush();
     },
