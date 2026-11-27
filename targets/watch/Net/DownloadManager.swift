@@ -422,8 +422,10 @@ final class DownloadManager: ObservableObject {
         cache.save(ref)
         let timeline = cache.timeline
         update(key) { rec in
-          rec.title = book.title.isEmpty ? rec.title : book.title
-          rec.author = book.author ?? rec.author
+          if let next = TitleRefresh.of(title: rec.title, author: rec.author, fresh: book) {
+            rec.title = next.title
+            rec.author = next.author
+          }
           rec.files = timeline.files.enumerated().map { i, f in
             DownloadedFile(path: f.path, local: String(format: "%03d.m4a", i), bytes: nil, done: false,
                            duration: f.duration)
