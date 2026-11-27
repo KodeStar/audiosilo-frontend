@@ -699,14 +699,17 @@ final class WatchAudioEngine: NSObject, ObservableObject {
       startRefusal.explained(at: now)
       // Headphones gone, said as an interruption (`routeDisconnected`, watchOS 10): a pause nothing
       // resumes, as `routeChanged` makes it, or the end would play the book when they come back.
+      // As there, a play still asking for the session goes on: its activation reads what is left.
       let reason = (note.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt)
         .flatMap(AVAudioSession.InterruptionReason.init(rawValue:))
       if reason == .routeDisconnected {
-        hold(stoppedAt: lastAdvance)
+        if playback.wantsAudio { hold(stoppedAt: lastAdvance) } else { interruption.held() }
         return
       }
       interruption.began(playing: playback.wantsAudio, at: now)
-      cancelStart()
+      // Not a play still activating: cancelled here it would leave the session active with no
+      // message, and its end would not play it (it never wanted audio yet).
+      if playback != .activating { cancelStart() }
       pause(stoppedAt: nil)
     case .ended:
       if interruption.ended(shouldResume: resume), let output = lastExternalOutput { play(resumingOn: output) }

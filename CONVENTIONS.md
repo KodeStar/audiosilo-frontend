@@ -4171,7 +4171,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   route again after activation and when the queue starts. A media services reset stops a play
   where its audio last moved, asks for another Play and makes a new player; that Play builds a
   new queue from the place. Pausing
-  while a play still asks for the session ends that play. A file that fails stops the book at the
+  while a play still asks for the session ends that play; headphones gone or an interruption
+  beginning then do not: its activation reads the route that is left. A file that fails stops the book at the
   last known place, its span ending where the audio last moved, the one further on when its turn
   comes (`AVQueuePlayer` would skip it silently), and Play tries it again. A place is kept only as
   the book plays or moves, stamped when that happened (`stoppedAt` for a late-noticed stop): a
