@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Platform, StyleSheet, View } from 'react-native';
 import GoogleCast, { CastButton as SdkCastButton } from 'react-native-google-cast';
@@ -83,14 +83,17 @@ const ANDROID_DEVICE_READS = 15;
  * can go with no event, so while the button hangs on that word (`enabled`: the SDK's button
  * would show and the state says none) Android reads the devices at once, then every
  * `DISCOVERY_CHECK_MS`, `ANDROID_DEVICE_READS` times, and again after each return to the
- * foreground. A read
- * that fails or never answers (Android's getters can hang) leaves the button as the cast
- * state says.
+ * foreground. The newest word on the devices wins: a read that answers after a later read or
+ * an event already did (Android's getters can hang) is dropped. A read that fails or never
+ * answers leaves the button as the cast state says.
  */
 function useSdkButtonDraws(enabled: boolean): boolean {
   const [state, setState] = useState<string | null>(null);
   const [running, setRunning] = useState<boolean | null>(null);
   const [devices, setDevices] = useState<number | null>(null);
+  // Android's word on the devices, in the order asked (`asked`) and the newest one applied
+  // (`told`), shared by the listener and the reads.
+  const devicesWord = useRef({ asked: 0, told: 0 });
   const ios = Platform.OS === 'ios';
   useEffect(() => {
     let live = true;
@@ -120,8 +123,15 @@ function useSdkButtonDraws(enabled: boolean): boolean {
       setState(s);
       readRunning();
     });
+    const word = devicesWord.current;
     const devicesSub = discovery.onDevicesUpdated(
-      ios ? readRunning : (list) => live && setDevices(list.length),
+      ios
+        ? readRunning
+        : (list) => {
+            if (!live) return;
+            word.told = ++word.asked;
+            setDevices(list?.length ?? 0);
+          },
     );
     return () => {
       live = false;
@@ -136,19 +146,25 @@ function useSdkButtonDraws(enabled: boolean): boolean {
     if (!waiting) return;
     let live = true;
     let timer: ReturnType<typeof setInterval> | undefined;
-    const read = () =>
-      GoogleCast.getDiscoveryManager()
-        .getDevices()
-        .then(
-          (list) => live && setDevices(list?.length ?? 0),
-          () => undefined,
-        );
+    const discovery = GoogleCast.getDiscoveryManager();
+    const word = devicesWord.current;
+    const read = () => {
+      const ticket = ++word.asked;
+      discovery.getDevices().then(
+        (list) => {
+          if (!live || ticket < word.told) return;
+          word.told = ticket;
+          setDevices(list?.length ?? 0);
+        },
+        () => undefined,
+      );
+    };
     const readWindow = () => {
       clearInterval(timer);
       let reads = 0;
-      void read();
+      read();
       timer = setInterval(() => {
-        void read();
+        read();
         if (++reads >= ANDROID_DEVICE_READS) clearInterval(timer);
       }, DISCOVERY_CHECK_MS);
     };

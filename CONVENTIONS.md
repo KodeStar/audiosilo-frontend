@@ -4907,6 +4907,14 @@ on first need). NOT device-verified (no Cast device yet).
   when that list is empty. The pill reads discovery on mount and on SDK changes. Cast state
   shows the pill again as soon as a device is available. There is no poll: the patch ships
   in the binary this JS runs on (no `expo-updates`).
+- **Android devices.** The SDK's state can stay `noDevicesAvailable` while the media router
+  lists Cast devices, so the pill also draws while that list has any (`sdkButtonDraws`'s
+  `devices`). It follows `onDevicesUpdated`, but the library attaches that listener only on an
+  `onHostResume` a cold start may have passed, `startDiscovery` does nothing on SDK 4.9.1, and
+  a device can go with no event. So while the pill waits on `noDevicesAvailable` it reads
+  `getDevices` at once, then 15 times 2 s apart, and again after each real return to the
+  foreground (`onForeground`), one window at a time. The newest word wins: a read answering
+  after a later read or event is dropped.
 - **Receiver progress and timeouts.** A progress tick requests a bounded receiver status.
   Native reads `streamPosition` after `requestStatus`, one request at a time: a read that times
   out (1.5 s) leaves the SDK call in flight, and later reads wait on it (a new request only after
