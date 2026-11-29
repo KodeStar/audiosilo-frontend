@@ -218,6 +218,173 @@ describe('CastPlaybackService', () => {
     expect(t.moves).toEqual([]);
   });
 
+  it('maps a resumed queue item by its old content ID on later sparse reports', async () => {
+    const t = setup();
+    const ids = [1, 2, 0].map((i) => urls.streamUrl(2, `A/B/0${i}.mp3`).replace('CAST', 'OLD'));
+    await t.svc.adoptQueue(TRACKS, BOOK, {
+      playerState: 'playing',
+      rate: 1,
+      position: 14,
+      book: BOOK,
+      customIndex: 0,
+      currentItemId: 50,
+      queueItemIds: [50, 51, 52],
+      queueContentIds: ids,
+    });
+    t.status({ book: BOOK, currentItemId: 51, customIndex: 1, position: 23 });
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 2, position: 23 });
+    t.status({
+      book: BOOK,
+      customIndex: 0,
+      contentId: urls.streamUrl(2, 'absent.mp3'),
+      position: 77,
+    });
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 2, position: 23 });
+  });
+
+  it('takes a pause on a file the adopted book lacks, at its place, and reloads it on play', async () => {
+    const t = setup();
+    const old = (path: string) => urls.streamUrl(2, path).replace('CAST', 'OLD');
+    t.svc.adoptPlace({ state: 'playing', trackIndex: 1, position: 590, duration: 600, rate: 1 });
+    await t.svc.adoptQueue(TRACKS, BOOK, {
+      playerState: 'playing',
+      rate: 1,
+      position: 590,
+      book: BOOK,
+      contentId: old('A/B/01.mp3'),
+    });
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, state: 'playing' });
+    const absent = { book: BOOK, contentId: old('A/B/absent.mp3'), position: 12 };
+    t.status(absent);
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 590, state: 'playing' });
+    t.status({ ...absent, playerState: 'paused' });
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 590, state: 'paused' });
+    await t.svc.play();
+    expect(t.remote.loads.at(-1)).toMatchObject({ startIndex: 1, startTime: 590, autoplay: true });
+  });
+
+  it('takes no stop from an error on a file the adopted book lacks while the receiver loads the next', async () => {
+    const t = setup();
+    const old = (path: string) => urls.streamUrl(2, path).replace('CAST', 'OLD');
+    t.svc.adoptPlace({ state: 'playing', trackIndex: 1, position: 590, duration: 600, rate: 1 });
+    await t.svc.adoptQueue(TRACKS, BOOK, {
+      playerState: 'playing',
+      rate: 1,
+      position: 590,
+      book: BOOK,
+      contentId: old('A/B/01.mp3'),
+    });
+    // The Android SDK's refusal mid-queue: idle on an error, loading the next item.
+    t.status({
+      book: BOOK,
+      contentId: old('A/B/absent.mp3'),
+      playerState: 'idle',
+      idleReason: 'error',
+      loadingItemId: 7,
+    });
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 590, state: 'playing' });
+  });
+
+  it('stands the held stop down for a status on a file the adopted book lacks', async () => {
+    const t = setup();
+    const old = (path: string) => urls.streamUrl(2, path).replace('CAST', 'OLD');
+    t.svc.adoptPlace({ state: 'playing', trackIndex: 1, position: 590, duration: 600, rate: 1 });
+    await t.svc.adoptQueue(TRACKS, BOOK, {
+      playerState: 'playing',
+      rate: 1,
+      position: 590,
+      book: BOOK,
+      contentId: old('A/B/01.mp3'),
+    });
+    t.status(null);
+    // The receiver plays on, into a file the rebuilt book lacks: no stop from elsewhere.
+    t.status({
+      book: BOOK,
+      contentId: old('A/B/absent.mp3'),
+      playerState: 'playing',
+      position: 3,
+    });
+    jest.advanceTimersByTime(5_000);
+    await flush();
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 590, state: 'playing' });
+  });
+
+  it('fences the adopted queue by the item ids it was adopted with', async () => {
+    const t = setup();
+    t.svc.adoptPlace({ state: 'playing', trackIndex: 1, position: 14, duration: 600, rate: 1 });
+    await t.svc.adoptQueue(TRACKS, BOOK, {
+      playerState: 'playing',
+      rate: 1,
+      position: 14,
+      book: BOOK,
+      customIndex: 1,
+      currentItemId: 51,
+      queueItemIds: [50, 51, 52],
+    });
+    let finish = () => {};
+    (t.remote.load as jest.Mock).mockImplementationOnce(async (req: CastQueueLoad) => {
+      t.remote.loads.push(req);
+      await new Promise<void>((r) => (finish = r));
+    });
+    const skip = t.svc.skipToTrack(2);
+    await flush();
+    // The adopted queue's last error (item 0, no media) after the skip went out: not its refusal.
+    t.status(null);
+    t.status({ playerState: 'idle', idleReason: 'error', currentItemId: 0, queueItemIds: [50] });
+    finish();
+    await skip;
+    expect(t.remote.loads).toHaveLength(1);
+  });
+
+  it("reads an adopted queue by file once a reload's fresh token is minted and not sent", async () => {
+    let release = () => {};
+    const prepare: PrepareCast = async (tracks, book, opts) => {
+      if (opts?.freshToken) await new Promise<void>((r) => (release = r));
+      return { items: buildCastItems(tracks, book, urls, false) };
+    };
+    const t = setup({ prepare });
+    const ids = [1, 2, 0].map((i) => urls.streamUrl(2, `A/B/0${i}.mp3`).replace('CAST', 'OLD'));
+    const queue = { book: BOOK, queueItemIds: [50, 51, 52], queueContentIds: ids };
+    t.svc.adoptPlace({ state: 'playing', trackIndex: 1, position: 14, duration: 600, rate: 1 });
+    await t.svc.adoptQueue(TRACKS, BOOK, {
+      ...queue,
+      playerState: 'playing',
+      rate: 1,
+      position: 14,
+      customIndex: 0,
+      currentItemId: 50,
+      contentId: ids[0],
+    });
+    // The receiver is refused its file: the queue is to load again with a fresh token.
+    t.status({
+      ...queue,
+      playerState: 'idle',
+      idleReason: 'error',
+      customIndex: 0,
+      currentItemId: 50,
+      contentId: ids[0],
+      position: 14,
+    });
+    await flush();
+    // The session ends while the token is minted: the fresh queue is never sent, and the
+    // receiver still plays the adopted one, in its own order.
+    const ending = t.svc.refresh({ final: true });
+    release();
+    await ending;
+    await flush();
+    expect(t.remote.loads).toHaveLength(0);
+    // Once the reload's asked place has lapsed, the receiver's word is the place again.
+    t.tick(8_000);
+    t.status({
+      book: BOOK,
+      playerState: 'paused',
+      contentId: ids[1],
+      customIndex: 1,
+      position: 40,
+    });
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 2, position: 40 });
+  });
+
   it('an adopted session follows the receiver into the next file despite its older token', async () => {
     const t = setup();
     const at = (i: number) => `https://h/stream?path=A/B/0${i}.mp3&token=OLD`;

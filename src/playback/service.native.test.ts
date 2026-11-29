@@ -65,6 +65,41 @@ describe('the native engine, Phase 6 events', () => {
     expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 42 });
   });
 
+  it('preserves a tagged remote move that landed before its load resolved', async () => {
+    const svc = await setUp();
+    const loading = Promise.withResolvers<void>();
+    (mockModule.load as jest.Mock).mockReturnValueOnce(loading.promise);
+    const load = svc.load(tracks, 0, 20, [], book);
+    const tag = (mockModule.load as jest.Mock).mock.calls[0][4].load;
+    expect(svc.loadGeneration?.()).toBe(tag);
+    const moved = jest.fn();
+    svc.onRemoteMove!(moved);
+    send('onRemoteMove', { book, load: tag, trackIndex: 1, position: 4 });
+    loading.resolve();
+    await load;
+    expect(moved).toHaveBeenCalledWith(1, 4, undefined, tag);
+    expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 4 });
+  });
+
+  it("tells a load's place once the later load out while it landed fails", async () => {
+    const svc = await setUp();
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    (mockModule.load as jest.Mock)
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const a = svc.load(tracks, 1, 30, [], book);
+    const b = svc.load(tracks, 0, 5, [], { ...book, path: 'B' });
+    first.resolve();
+    await a;
+    // The later load owns the place while it is out.
+    expect(svc.getSnapshot()).toMatchObject({ trackIndex: 0, position: 0 });
+    second.reject(new Error('no'));
+    await expect(b).rejects.toThrow('no');
+    expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 30, state: 'ready' });
+    expect(svc.reportedBook?.()).toEqual(book);
+  });
+
   it('passes the OS speed on, in the snapshot too', async () => {
     const svc = await setUp();
     const handler = jest.fn();

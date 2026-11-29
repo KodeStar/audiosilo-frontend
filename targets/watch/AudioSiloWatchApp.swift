@@ -39,8 +39,9 @@ struct AudioSiloWatchApp: App {
     .backgroundTask(.watchConnectivity) {
       // A message from the phone woke the app: stay up until it is delivered and handled (a
       // `pair` signs in over the network).
-      await PhoneLink.shared.contentDelivered()
-      await AppModel.shared.messagesHandled()
+      let deadline = ContinuousClock.now.advanced(by: .seconds(PhoneLink.WAKE_LIMIT))
+      await PhoneLink.shared.contentDelivered(until: deadline)
+      await AppModel.shared.preparePhoneBooks(until: deadline)
     }
     .backgroundTask(.appRefresh(AppModel.refreshTask)) {
       // Decision 10's best-effort refresh: send what waits.

@@ -922,7 +922,7 @@ class AppModel private constructor(private val context: Context) {
 
   /** Keep this account: the blocked pair message is dropped, and its books can't come now. */
   fun keepAccount() {
-    pendingPair?.let { held.giveUp(it.accountId, Instant.now()) }
+    pendingPair?.let { held.forget(it.accountId, Instant.now()) }
     pendingPair = null
     _pendingReplace.value = null
     publishState()

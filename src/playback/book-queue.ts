@@ -271,6 +271,7 @@ export function buildBookQueue(
   local?: { files: Map<string, string>; artwork?: string },
   virtualChapterInterval: number = DEFAULT_VIRTUAL_CHAPTER_INTERVAL,
   transcode = false,
+  receiverFiles?: string[],
 ): BookQueue {
   // Native engines authenticate via headers; web embeds the token in the URL. No client
   // (offline downloaded book) => no headers needed, since every track is a local file.
@@ -278,7 +279,23 @@ export function buildBookQueue(
   const artwork = local?.artwork ?? api?.coverUrl(libraryId, book.rel_path);
 
   const rawChapters = chapterData?.chapters ?? book.chapters ?? [];
-  const specs = bookFileSpecs(book, chapterData);
+  const original = bookFileSpecs(book, chapterData);
+  let specs = original;
+  // A receiver can report just its cached items. Rebuild the timeline only when every
+  // file is known. Sparse reports still identify the current track by its own path.
+  if (
+    receiverFiles?.length === original.length &&
+    receiverFiles.some((p, i) => p !== original[i].path)
+  ) {
+    const byPath = new Map(original.map((spec) => [spec.path, spec]));
+    const ordered = receiverFiles.map((path) => byPath.get(path));
+    if (
+      ordered.every((spec): spec is FileSpec => !!spec) &&
+      new Set(ordered).size === original.length
+    ) {
+      specs = ordered;
+    }
+  }
 
   const tracks: PlaybackTrack[] = specs.map((s) => {
     const localUri = local?.files.get(s.path);
@@ -313,7 +330,10 @@ export function buildBookQueue(
   // unreliable for some on-demand indexed books (comes back 0 for every
   // chapter), which otherwise makes chapter detection resolve to the last one.
   const chapters: Chapter[] = rawChapters.map((ch) => {
-    const file = fileIndexOf(specs, ch);
+    const file =
+      specs === original
+        ? fileIndexOf(specs, ch)
+        : specs.indexOf(original[fileIndexOf(original, ch)]);
     return {
       ...ch,
       file_index: file,
@@ -321,6 +341,13 @@ export function buildBookQueue(
       book_offset: toBookPosition(offsets, file, ch.start),
     };
   });
+
+  if (specs !== original) {
+    chapters.sort((a, b) => a.file_index - b.file_index || a.start - b.start);
+    chapters.forEach((ch, index) => {
+      ch.index = index;
+    });
+  }
 
   // total: prefer the book duration, else the summed file durations, else the
   // furthest chapter end on the book timeline (handles duration === 0 metadata).

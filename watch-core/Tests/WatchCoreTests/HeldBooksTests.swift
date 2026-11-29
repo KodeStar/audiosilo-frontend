@@ -93,14 +93,37 @@ final class HeldBooksTests: XCTestCase {
     XCTAssertEqual(held.due(accountId: B, ready: true, now: t0.addingTimeInterval(HeldBooks.MAX_AGE)), [])
   }
 
-  func testGivingUpTouchesOnlyThatAccount() {
-    let held = HeldBooks(url: nil)
+  func testKeepThisAccountForgetsTheRefusedTitlesAcrossLaunches() throws {
+    let url = try tempURL()
+    let held = HeldBooks(url: url)
     held.hold(bookA(), now: t0)
     held.hold(bookB(), now: t0)
-    held.giveUp(accountId: A, now: t0)
-    XCTAssertEqual(held.books.map(\.waiting), [false, true])
-    XCTAssertEqual(held.due(accountId: A, ready: true, now: t0), [], "a book given up on is not released")
-    XCTAssertEqual(held.due(accountId: B, ready: true, now: t0), [bookB()])
+    held.hold(bookB("B/Expired"), now: t0.addingTimeInterval(-HeldBooks.MAX_AGE))
+    _ = held.noteRemove(RemoveMessage(serverId: "srv-b", userId: 2, ref: bookB().ref), now: t0)
+    held.forget(accountId: B, now: t0)
+    let again = HeldBooks(url: url)
+    XCTAssertEqual(again.books.map(\.book), [bookA()])
+    XCTAssertTrue(again.removes.isEmpty)
+    XCTAssertTrue(again.stateRows(accountId: B).isEmpty)
+  }
+
+  func testOnChangeSeesCommittedRowsAndTicketsOnlyWhenTheyChange() throws {
+    let url = try tempURL()
+    let held = HeldBooks(url: url)
+    var changes = 0
+    held.onChange = {
+      changes += 1
+      let saved = HeldBooks(url: url)
+      XCTAssertEqual(saved.books, held.books)
+      XCTAssertEqual(saved.removes, held.removes)
+    }
+    held.hold(bookA(), now: t0)
+    held.hold(bookA(), now: t0)
+    let ticket = held.noteRemove(removeA(), now: t0)
+    held.settle(accountId: A, onWatch: [bookA().ref], now: t0)
+    XCTAssertEqual(changes, 2)
+    held.finishRemove(ticket, accountId: A, now: t0)
+    XCTAssertEqual(changes, 4)
   }
 
   func testLeavingAnAccountDeletesItsRowsWaitingOrGivenUpOn() {
@@ -137,8 +160,8 @@ final class HeldBooksTests: XCTestCase {
 
   func testAGivenUpBookIsForgottenAfterItsKeep() {
     let held = HeldBooks(url: nil)
-    held.hold(bookA(), now: t0)
-    held.giveUp(accountId: A, now: t0)
+    held.hold(bookA(), now: t0.addingTimeInterval(-HeldBooks.MAX_AGE))
+    held.settle(accountId: nil, onWatch: [], now: t0)
     held.settle(accountId: nil, onWatch: [], now: t0.addingTimeInterval(HeldBooks.GAVE_UP_KEEP - 1))
     XCTAssertEqual(held.books.count, 1)
     held.settle(accountId: nil, onWatch: [], now: t0.addingTimeInterval(HeldBooks.GAVE_UP_KEEP))
@@ -152,6 +175,7 @@ final class HeldBooksTests: XCTestCase {
     for i in 0..<HeldBooks.MAX_BOOKS { held.hold(bookA("A/\(i)"), now: t0.addingTimeInterval(Double(i))) }
     XCTAssertTrue(held.books.allSatisfy(\.waiting))
     held.hold(bookA("A/new"), now: t0.addingTimeInterval(100))
+    XCTAssertTrue(held.due(accountId: A, ready: false, now: t0.addingTimeInterval(100)).isEmpty)
     let waiting = held.books.filter(\.waiting)
     XCTAssertEqual(waiting.count, HeldBooks.MAX_BOOKS)
     XCTAssertFalse(waiting.contains { $0.book.ref.path == "A/0" })
@@ -160,12 +184,24 @@ final class HeldBooksTests: XCTestCase {
     XCTAssertEqual(failed.map(\.ref.path), ["A/0"])
   }
 
+  func testAReleasableBookAtTheCapDoesNotDisplaceAWaitingBook() throws {
+    let url = try tempURL()
+    let held = HeldBooks(url: url)
+    for i in 0..<HeldBooks.MAX_BOOKS { held.hold(bookB("B/\(i)"), now: t0) }
+    held.hold(bookA(), now: t0)
+    let afterKill = HeldBooks(url: url)
+    XCTAssertEqual(afterKill.due(accountId: A, ready: true, now: t0), [bookA()])
+    afterKill.settle(accountId: A, onWatch: [bookA().ref], now: t0)
+    XCTAssertEqual(afterKill.books.filter(\.waiting).count, HeldBooks.MAX_BOOKS)
+    XCTAssertEqual(afterKill.books.first?.book, bookB("B/0"))
+  }
+
   func testBooksGivenUpOnAreCappedTooOldestFirst() {
     let held = HeldBooks(url: nil)
     for i in 0..<(HeldBooks.MAX_BOOKS + 1) {
       let at = t0.addingTimeInterval(Double(i))
-      held.hold(bookA("A/\(i)"), now: at)
-      held.giveUp(accountId: A, now: at)
+      held.hold(bookA("A/\(i)"), now: at.addingTimeInterval(-HeldBooks.MAX_AGE))
+      held.settle(accountId: nil, onWatch: [], now: at)
     }
     XCTAssertEqual(held.books.count, HeldBooks.MAX_BOOKS)
     XCTAssertFalse(held.books.contains { $0.book.ref.path == "A/0" })
@@ -186,8 +222,8 @@ final class HeldBooksTests: XCTestCase {
 
   func testAGivenUpBookSentAgainWaitsAgain() {
     let held = HeldBooks(url: nil)
-    held.hold(bookA(), now: t0)
-    held.giveUp(accountId: A, now: t0)
+    held.hold(bookA(), now: t0.addingTimeInterval(-HeldBooks.MAX_AGE))
+    held.settle(accountId: nil, onWatch: [], now: t0)
     held.hold(bookA(), now: t0.addingTimeInterval(10))
     XCTAssertEqual(held.books.map(\.waiting), [true])
     XCTAssertEqual(held.stateRows(accountId: A).map(\.state), [.queued])
@@ -195,8 +231,8 @@ final class HeldBooksTests: XCTestCase {
 
   func testABookAlreadyOnTheWatchIsNoLongerHeldOrReported() {
     let held = HeldBooks(url: nil)
-    held.hold(bookA(), now: t0)
-    held.giveUp(accountId: A, now: t0)
+    held.hold(bookA(), now: t0.addingTimeInterval(-HeldBooks.MAX_AGE))
+    held.settle(accountId: nil, onWatch: [], now: t0)
     // Downloaded another way (the watch's own button, or sent again once ready).
     held.settle(accountId: A, onWatch: [bookA().ref], now: t0)
     XCTAssertEqual(held.stateRows(accountId: A), [])
@@ -209,7 +245,7 @@ final class HeldBooksTests: XCTestCase {
     held.hold(bookA(), now: t0)
     XCTAssertEqual(held.stateRows(accountId: A),
                    [WatchStateBook(ref: bookA().ref, title: "One", state: .queued, bytes: nil, addedAt: t0)])
-    held.giveUp(accountId: A, now: t0)
+    held.settle(accountId: nil, onWatch: [], now: t0.addingTimeInterval(HeldBooks.MAX_AGE))
     XCTAssertEqual(held.stateRows(accountId: A),
                    [WatchStateBook(ref: bookA().ref, title: "One", state: .failed, bytes: nil, addedAt: t0)])
   }
@@ -225,8 +261,8 @@ final class HeldBooksTests: XCTestCase {
 
   func testTheRowsFitTheMessageWithNoNewField() throws {
     let held = HeldBooks(url: nil)
-    held.hold(bookA(), now: t0)
-    held.giveUp(accountId: A, now: t0)
+    held.hold(bookA(), now: t0.addingTimeInterval(-HeldBooks.MAX_AGE))
+    held.settle(accountId: nil, onWatch: [], now: t0)
     let state = WatchState(signedIn: true, serverId: "srv-a", userId: 1, appVersion: "2.6.0",
                            books: held.stateRows(accountId: A), unsentEvents: 0, couldntSync: 0, lastSyncAt: nil)
     let books = try XCTUnwrap(PhoneMessages.encode(state)["books"] as? [[String: Any]])
@@ -246,9 +282,7 @@ final class HeldBooksTests: XCTestCase {
 
   func testSettlingHandsBackTheBooksAskedForAgainForACopyAlreadyHere() {
     let held = HeldBooks(url: nil)
-    held.hold(bookA(), now: t0)
-    held.hold(bookA("A/GivenUp"), now: t0)
-    held.giveUp(accountId: A, now: t0)
+    held.hold(bookA("A/GivenUp"), now: t0.addingTimeInterval(-HeldBooks.MAX_AGE))
     held.hold(bookA(), now: t0)
     let settled = held.settle(accountId: A, onWatch: [bookA().ref, bookA("A/GivenUp").ref], now: t0)
     XCTAssertEqual(settled, [bookA()], "only one still waiting: a book given up on was not asked for now")
@@ -261,8 +295,8 @@ final class HeldBooksTests: XCTestCase {
     let url = try tempURL()
     let held = HeldBooks(url: url)
     held.hold(bookA(), now: t0)
-    held.hold(bookB(), now: t0.addingTimeInterval(5))
-    held.giveUp(accountId: B, now: t0.addingTimeInterval(6))
+    held.hold(bookB(), now: t0.addingTimeInterval(6 - HeldBooks.MAX_AGE))
+    held.settle(accountId: nil, onWatch: [], now: t0.addingTimeInterval(6))
     let again = HeldBooks(url: url)
     XCTAssertEqual(again.books, held.books)
     XCTAssertEqual(again.books[0].book.author, "Ann")
@@ -319,10 +353,14 @@ final class HeldBooksTests: XCTestCase {
     held.hold(bookA("A/New"), now: t0)
     let later = held.noteRemove(RemoveMessage(serverId: "srv-a", userId: 1, ref: BookRef(libraryId: 1, path: "A/Other")),
                                 now: t0)
+    var changes = 0
+    held.onChange = { changes += 1 }
     held.reload()
+    XCTAssertEqual(changes, 0)
     try unlock(url)
     XCTAssertEqual(try Data(contentsOf: url), before, "never written over while locked")
     held.reload()
+    XCTAssertEqual(changes, 1, "the merged rows are published once")
     XCTAssertEqual(held.books.map(\.book.ref.path), ["A/Kept", "A/New"])
     XCTAssertEqual(Set(held.takeLeftoverRemoves().map(\.id)), [earlier.id, later.id])
     XCTAssertEqual(HeldBooks(url: url).books.map(\.book.ref.path), ["A/Kept", "A/New"], "kept on disk")
@@ -388,8 +426,8 @@ final class HeldBooksTests: XCTestCase {
 
   func testRemoveClearsARowGivenUpOn() {
     let held = HeldBooks(url: nil)
-    held.hold(bookA(), now: t0)
-    held.giveUp(accountId: A, now: t0)
+    held.hold(bookA(), now: t0.addingTimeInterval(-HeldBooks.MAX_AGE))
+    held.settle(accountId: nil, onWatch: [], now: t0)
     XCTAssertEqual(held.stateRows(accountId: A).map(\.state), [.failed])
     XCTAssertTrue(held.finishRemove(held.noteRemove(removeA(), now: t0), accountId: A, now: t0))
     XCTAssertEqual(held.stateRows(accountId: A), [])

@@ -90,7 +90,7 @@ describe('fromSdkStatus', () => {
       currentItemId: 7,
       playbackRate: 1.5,
       streamPosition: 12.5,
-      queueItems: [{ itemId: 6 }, { itemId: 7 }],
+      queueItems: [{ itemId: 6, mediaInfo: { contentId: 'u0' } }, { itemId: 7 }],
       mediaInfo: { contentId: 'u1', customData: { index: 1, ...BOOK } },
     });
     expect(s).toEqual({
@@ -100,6 +100,7 @@ describe('fromSdkStatus', () => {
       customIndex: 1,
       currentItemId: 7,
       queueItemIds: [6, 7],
+      queueContentIds: ['u0', null],
       position: 12.5,
       rate: 1.5,
       book: BOOK,

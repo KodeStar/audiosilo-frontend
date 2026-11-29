@@ -131,7 +131,12 @@ export type SdkStatus = {
   loadingItemId?: number | null;
   playbackRate?: number | null;
   streamPosition?: number | null;
-  queueItems?: { itemId?: number | null }[] | null;
+  queueItems?:
+    | {
+        itemId?: number | null;
+        mediaInfo?: { contentId?: string | null; contentUrl?: string | null } | null;
+      }[]
+    | null;
   mediaInfo?: {
     contentId?: string | null;
     contentUrl?: string | null;
@@ -151,9 +156,8 @@ export function fromSdkStatus(s: SdkStatus | null | undefined): CastMediaStatus 
   const state = (s.playerState ?? '').toLowerCase();
   const reason = state === 'idle' ? (s.idleReason ?? '').toLowerCase() : '';
   const custom = s.mediaInfo?.customData as Json | null | undefined;
-  const ids = (s.queueItems ?? [])
-    .map((i) => i.itemId)
-    .filter((id): id is number => typeof id === 'number');
+  const ids = s.queueItems?.map((i) => i.itemId ?? null);
+  const urls = s.queueItems?.map((i) => i.mediaInfo?.contentUrl || i.mediaInfo?.contentId || null);
   return {
     playerState: (PLAYER_STATES.has(state) ? state : 'idle') as CastPlayerState,
     idleReason: IDLE_REASONS.has(reason) ? (reason as CastIdleReason) : null,
@@ -161,7 +165,8 @@ export function fromSdkStatus(s: SdkStatus | null | undefined): CastMediaStatus 
     customIndex: typeof custom?.index === 'number' ? custom.index : null,
     currentItemId: typeof s.currentItemId === 'number' ? s.currentItemId : null,
     loadingItemId: s.loadingItemId,
-    queueItemIds: ids.length > 0 ? ids : undefined,
+    queueItemIds: ids?.some((id) => id !== null) ? ids : undefined,
+    queueContentIds: urls?.some(Boolean) ? urls : undefined,
     position: Number.isFinite(s.streamPosition) ? (s.streamPosition as number) : NaN,
     rate: s.playbackRate && s.playbackRate > 0 ? s.playbackRate : 1,
     book: bookOfCustomData(custom),

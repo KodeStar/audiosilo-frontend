@@ -260,6 +260,15 @@ final class DownloadManager: ObservableObject {
     save(notify: false)
   }
 
+  /// The server answered the phone wake's prepare request for this queued copy.
+  func applyWakePreparation(_ r: DownloadRecord, state: WatchStateBook.State) {
+    if state == .failed {
+      fail(r.id, RenditionPlan.message(.failed(retryAfter: nil)) ?? "")
+    } else {
+      update(r.id) { $0.state = state }
+    }
+  }
+
   /// The app came to the foreground (or signed in): carry on with every book not done.
   func resumeAll() {
     active = true

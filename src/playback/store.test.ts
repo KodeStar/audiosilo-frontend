@@ -2,7 +2,13 @@ import type { Book, ChaptersResponse, Progress } from '@/api/types';
 import * as deviceNetwork from '@/lib/device-online';
 
 import type { ResumeLookup } from './progress-sync';
-import type { PlaybackService, PlaybackSnapshot, PlaybackState, SwapOutcome } from './types';
+import type {
+  PlaybackService,
+  PlaybackSnapshot,
+  PlaybackState,
+  RemoteMoveHandler,
+  SwapOutcome,
+} from './types';
 
 // --- Mocks -----------------------------------------------------------------
 // The store talks to the playback engine only through createPlaybackService()
@@ -14,8 +20,7 @@ let pushSnapshot: (s: PlaybackSnapshot) => void = () => {};
 /** The seek the store handed the engine for the OS media controls (`onRemoteSeek`). */
 let remoteSeek: ((positionInTrack: number) => void) | null = null;
 /** The native engine's Phase 6 handlers the store registered. */
-type TrackPlace = (trackIndex: number, positionInTrack: number, checkpoint?: boolean) => void;
-let remoteMove: TrackPlace | null = null;
+let remoteMove: RemoteMoveHandler | null = null;
 let rateChange: ((rate: number) => void) | null = null;
 let silenceSaved: ((total: number) => void) | null = null;
 /** Android's word that the engine was asked to play (`onPlayAsked`), or stopped wanting to
@@ -26,6 +31,7 @@ let pauseAsked: (() => void) | null = null;
 type OwnLoad = (trackIndex: number, positionInTrack: number, loaded: Promise<unknown>) => void;
 let ownLoad: OwnLoad | null = null;
 const mockSvc = {
+  loadGeneration: () => 123,
   onPlayAsked: jest.fn((handler: (() => void) | null) => {
     playAsked = handler;
   }),
@@ -38,7 +44,7 @@ const mockSvc = {
   onRemoteSeek: jest.fn((handler: ((positionInTrack: number) => void) | null) => {
     remoteSeek = handler;
   }),
-  onRemoteMove: jest.fn((handler: TrackPlace | null) => {
+  onRemoteMove: jest.fn((handler: RemoteMoveHandler | null) => {
     remoteMove = handler;
   }),
   onRateChange: jest.fn((handler: ((rate: number) => void) | null) => {
@@ -2644,6 +2650,25 @@ describe('the download hot-swap across file orders', () => {
   /** The download holds one more file, first: every file of the stream one index later. */
   const withExtra = ['A/Folder/c.mp3', ...newOrder];
 
+  it.each([true, false])(
+    'takes a tagged headset move in download order (starting file changes index: %s)',
+    async (changesIndex) => {
+      await streamIn(newOrder, { file: newOrder[1], at: 20, paused: true });
+      const land = holdNextLoad();
+      const files = changesIndex ? withExtra : [withExtra[0], newOrder[1], newOrder[0]];
+      downloadLands(files);
+      await flushMicrotasks();
+      // The new first file exists only in the download. Moving back into it lowers the floor.
+      remoteMove!(0, 7, undefined, 123);
+      pushSnapshot(snap('paused', 7, { trackIndex: 0, duration: 50 }));
+      land();
+      await flushMicrotasks();
+      expect(queueUrls()).toEqual(files.map(urlOf));
+      expect(selectBookPosition(usePlayer.getState())).toBe(7);
+      expect(savedPositions()).toContain(7);
+    },
+  );
+
   it('saves a stop made while the swap loads', async () => {
     await streamIn(newOrder);
     const land = holdNextLoad();
@@ -2930,6 +2955,30 @@ describe('the download hot-swap across file orders', () => {
       expect(queueUrls()).toEqual(newOrder.map(urlOf));
       // The receiver's index still reads as 10.mp3.
       expect(selectBookPosition(usePlayer.getState())).toBe(80);
+    });
+
+    it('swaps the download with extra files at the place returned by the receiver', async () => {
+      const routed = mockSvc as typeof mockSvc & Pick<PlaybackService, 'deferLocalSwap'>;
+      let back: (() => void) | undefined;
+      routed.deferLocalSwap = (sameOrder, resume) => {
+        if (!cast.isCasting?.() || sameOrder) return false;
+        back = resume;
+        return true;
+      };
+      try {
+        await streamIn(newOrder, { paused: true });
+        downloadLands(withExtra);
+        await flushMicrotasks();
+        expect(mockSvc.load).not.toHaveBeenCalled();
+        pushSnapshot(snap('paused', 14, { trackIndex: 1, duration: 30 }));
+        cast.isCasting = () => false;
+        back?.();
+        await flushMicrotasks();
+        expect(queueUrls()).toEqual(withExtra.map(urlOf));
+        expect(swapLoad()).toEqual({ url: urlOf(newOrder[1]), index: 2, position: 14 });
+      } finally {
+        delete routed.deferLocalSwap;
+      }
     });
 
     it('leaves the queue alone for a download holding other files than the receiver plays', async () => {

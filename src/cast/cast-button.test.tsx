@@ -163,6 +163,20 @@ describe('the native Cast button', () => {
       }
     });
 
+    it('drops an Android device read that answers after a newer event', async () => {
+      Platform.OS = 'android';
+      let answer: (list: { deviceId: string }[]) => void = () => undefined;
+      jest
+        .spyOn(GoogleCast.getDiscoveryManager(), 'getDevices')
+        .mockImplementationOnce(() => new Promise((resolve) => (answer = resolve as never)));
+      await render(<NativeCastButton testID="cast" />);
+      await act(async () => devicesUpdated([{ deviceId: 'tv' }]));
+      expect(screen.getByTestId('sdk-cast-button')).toBeTruthy();
+      // The read asked before the event (a getter that hung) says none: it is older news.
+      await act(async () => answer([]));
+      expect(screen.getByTestId('sdk-cast-button')).toBeTruthy();
+    });
+
     it('leaves no empty slot, and comes back when a device is found', async () => {
       Platform.OS = 'android';
       await render(<NativeCastButton testID="cast" />);
@@ -175,10 +189,17 @@ describe('the native Cast button', () => {
     it('stops reading the Android devices after its window, and reads again on return', async () => {
       Platform.OS = 'android';
       let appChange: (state: string) => void = () => undefined;
+      const removed = jest.fn();
       jest.spyOn(AppState, 'addEventListener').mockImplementation((_type, l) => {
         appChange = l as typeof appChange;
-        return { remove() {} } as never;
+        return { remove: () => removed('app') } as never;
       });
+      jest.spyOn(GoogleCast, 'onCastStateChanged').mockImplementation(() => ({
+        remove: () => removed('state'),
+      }));
+      jest
+        .spyOn(GoogleCast.getDiscoveryManager(), 'onDevicesUpdated')
+        .mockImplementation(() => ({ remove: () => removed('devices') }) as never);
       const getDevices = GoogleCast.getDiscoveryManager().getDevices as jest.Mock;
       jest.useFakeTimers();
       try {
@@ -189,10 +210,28 @@ describe('the native Cast button', () => {
         await act(() => jest.advanceTimersByTimeAsync(60_000));
         expect(getDevices).toHaveBeenCalledTimes(reads);
         expect(screen.queryByTestId('cast')).toBeNull();
-        // Back in the foreground with the TV now listed.
+        // Back in the foreground: a fresh window, one at a time however often it returns.
+        await act(async () => appChange('background'));
+        await act(async () => appChange('active'));
+        await act(async () => appChange('background'));
+        await act(async () => appChange('active'));
+        await act(() => jest.advanceTimersByTimeAsync(60_000));
+        expect(getDevices).toHaveBeenCalledTimes(reads + 2 + 15);
+        // With the TV now listed.
         listed = [{ deviceId: 'tv' }];
+        await act(async () => appChange('background'));
         await act(async () => appChange('active'));
         expect(screen.getByTestId('sdk-cast-button')).toBeTruthy();
+        // Gone with the button: no read outlives it.
+        const before = getDevices.mock.calls.length;
+        await screen.unmount();
+        await act(() => jest.advanceTimersByTimeAsync(60_000));
+        expect(getDevices).toHaveBeenCalledTimes(before);
+        expect(removed.mock.calls.map(([what]) => what).sort()).toEqual([
+          'app',
+          'devices',
+          'state',
+        ]);
       } finally {
         jest.useRealTimers();
       }
@@ -206,10 +245,15 @@ describe('the native Cast button', () => {
         await render(<NativeCastButton testID="cast" />);
         await act(async () => {});
         expect(screen.getByTestId('sdk-cast-button')).toBeTruthy();
-        // Tapped: discovery runs and finds nothing (no event says so: asked again).
+        const manager = GoogleCast.getDiscoveryManager();
+        await act(() => jest.advanceTimersByTimeAsync(60_000));
+        expect(manager.isRunning).toHaveBeenCalledTimes(1);
+        // The SDK's first tap starts discovery with an empty list.
         running = true;
-        await act(() => jest.advanceTimersByTimeAsync(2_000));
+        await act(async () => devicesUpdated([]));
         expect(screen.queryByTestId('cast')).toBeNull();
+        await act(async () => changed(CastState.NOT_CONNECTED));
+        expect(screen.getByTestId('sdk-cast-button')).toBeTruthy();
       } finally {
         jest.useRealTimers();
       }

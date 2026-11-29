@@ -631,3 +631,52 @@ final class BackgroundWakeTests: XCTestCase {
     await second.value
   }
 }
+
+@MainActor
+final class PhoneBookWakeTests: XCTestCase {
+  private func answer(_ states: String...) -> RenditionsAnswer {
+    RenditionsAnswer(kind: "watch", files: states.enumerated().map { RenditionFile(path: "\($0.offset)", state: $0.element) })
+  }
+
+  func testWakeReportsWhatTheServerActuallyQueued() {
+    XCTAssertEqual(PhoneBookWake.state(after: answer()), .queued)
+    XCTAssertEqual(PhoneBookWake.state(after: answer("missing")), .queued)
+    XCTAssertEqual(PhoneBookWake.state(after: answer("pending", "missing")), .preparing)
+    XCTAssertEqual(PhoneBookWake.state(after: answer("ready")), .preparing)
+    XCTAssertEqual(PhoneBookWake.state(after: answer("ready", "failed")), .failed)
+  }
+
+  func testOnlyAcceptedCopiesStillQueuedArePublishedAsPreparing() async {
+    var queued = Set([1, 2, 3])
+    var requests: [Int] = []
+    var preparing: [Int] = []
+    await PhoneBookWake.prepare([1, 2, 3, 4], until: .now.advanced(by: .seconds(10)),
+      isQueued: { queued.contains($0) }, request: { copy in
+        requests.append(copy)
+        if copy == 1 { throw URLError(.notConnectedToInternet) }
+        if copy == 2 { queued.remove(copy) }
+        return self.answer("pending")
+      }, received: { copy, state in
+        XCTAssertEqual(state, .preparing)
+        preparing.append(copy)
+      })
+    XCTAssertEqual(requests, [1, 2, 3])
+    XCTAssertEqual(preparing, [3])
+  }
+
+  func testExpiredWakeDoesNotStartOrPublishWork() async {
+    await PhoneBookWake.prepare([1], until: .now, isQueued: { _ in true },
+      request: { _ in XCTFail("expired"); return self.answer() }, received: { _, _ in XCTFail("never accepted") })
+  }
+
+  func testExpirationCancelsAnOutstandingPrepareAndLeavesTheRestQueued() async {
+    var requests: [Int] = []
+    await PhoneBookWake.prepare([1, 2], until: .now.advanced(by: .milliseconds(100)),
+      isQueued: { _ in true }, request: { copy in
+        requests.append(copy)
+        try await Task.sleep(for: .seconds(30))
+        return self.answer("pending")
+      }, received: { _, _ in XCTFail("cancelled") })
+    XCTAssertEqual(requests, [1])
+  }
+}
