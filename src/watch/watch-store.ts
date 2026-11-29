@@ -152,18 +152,17 @@ export function forgetPair(connectionId: string): void {
 }
 
 // Removal cleanups run after the connection has left the session. Remember a legacy id's
-// numeric user so removing it cannot cancel another user's pair on the same server.
+// numeric user so removing it cannot cancel another user's pair on the same server, and so its
+// password stamp (kept by account, `forgetPair`) goes with it on every platform.
 const legacyAccounts = new Map<string, string>();
-if (watchLink.cancelPair) {
+
+if (watchLink.supported) {
   useSession.subscribe((state, before) => {
     if (state.connections === before.connections) return;
     for (const c of before.connections) {
       if (isLegacyConnectionId(c.id)) legacyAccounts.set(c.id, watchAccountOf(c));
     }
   });
-}
-
-if (watchLink.supported) {
   onConnectionRemoved(async (id) => {
     const account = legacyAccounts.get(id) ?? id;
     legacyAccounts.delete(id);
