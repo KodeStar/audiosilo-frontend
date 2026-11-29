@@ -1510,7 +1510,9 @@ export class CastPlaybackService implements PlaybackService {
   /** Note the receiver's item ids in a status it sent (`topItem`, `listedItem`). */
   private noteItems(status: CastMediaStatus) {
     this.topItem = Math.max(this.topItem, status.currentItemId ?? 0, status.loadingItemId ?? 0);
-    this.listedItem = Math.max(this.listedItem, this.topItem, ...(status.queueItemIds ?? []));
+    let listed = Math.max(this.listedItem, this.topItem);
+    for (const id of status.queueItemIds ?? []) if (id !== null && id > listed) listed = id;
+    this.listedItem = listed;
   }
 
   /** A status while a load of ours is in flight that names the meant file playing or paused
@@ -1935,7 +1937,7 @@ export class CastPlaybackService implements PlaybackService {
       }
       if (q !== this.queueSeq) return false;
       // The receiver answers a load with the queue's own status: none after it is an earlier one's.
-      if (heard && this.earlierItems?.queue === q) this.earlierItems = null;
+      if (heard) this.earlierItems = null;
       // Its statuses stay ignored while it is sent again with a new token (the mint is a round
       // trip, while the receiver plays on into later files): `onRefused` lifts it on a failure.
       if (this.refusedQueue?.seq === q) throw new ReceiverRefused(q);
@@ -2045,9 +2047,10 @@ export class CastPlaybackService implements PlaybackService {
       // `ofEarlierQueue`: the Android SDK's last error of a queue names no media), nor one read
       // (the SDK's last, maybe that queue's). Each error while it skips on keeps its statuses
       // hidden a while longer (`skippingRefused`).
-      if (!read && this.ofEarlierQueue()) {
+      if (read) return;
+      if (this.ofEarlierQueue()) {
         this.trail.note('of the queue before');
-      } else if (loaded && !read && !this.ofReplacedQueue(status, loaded)) {
+      } else if (loaded && !this.ofReplacedQueue(status, loaded)) {
         // Keeping the later file it played meanwhile (`refuseQueue`): a stop there is its place.
         const played =
           this.refusedQueue?.seq === this.queueSeq ? this.refusedQueue.played : undefined;
