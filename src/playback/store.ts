@@ -2638,14 +2638,12 @@ let atPartialEnd = false;
  * listener's own next from the lock screen, a headset or the car, whose file change Android
  * reports before `onRemoteMove`.
  *
- * `held`: before that, the engine reported a later file (since `since`). That is the listener's
+ * `held`: before that, the engine reported a later file. That is the listener's
  * own next as often (a headset press soon after a paused scrub or while it buffered), which
  * Android tells up to 300 ms after the file change, so the fault waits `FAULT_HOLD_MS` for that
  * `onRemoteMove`, the engine's reports held back meanwhile. `report`: the latest as the engine
  * sent it, which decides it when no other comes in time (`timer`, at `until`; `due` once it
- * fired); `seen`, the same report read onto the store's queue (`throughSwap`), which the next
- * one is measured from (`heldMove`). `until` moves out to `ASK_SETTLE_MAX_MS` once a report
- * places the engine where no run off the asked file reaches.
+ * fired).
  *
  * `before`: the file of the ask this one took the place of while that still stood (else -1),
  * whose move the engine may report yet. `elsewhere`: the engine's first report from another
@@ -2661,9 +2659,7 @@ type EngineAsk = {
   faultShown: boolean;
   playing: boolean;
   held: {
-    since: number;
     report: PlaybackSnapshot;
-    seen: PlaybackSnapshot;
     timer: ReturnType<typeof setTimeout> | null;
     due: boolean;
     until: number;
@@ -2686,28 +2682,6 @@ export const FAULT_HOLD_MS = 600;
  * the file; a Cast receiver's move is told before its place, `cast-service.ts`), so a later
  * file under a standing ask is a run off it, paused at once, not 600 ms into the wrong file. */
 const faultHoldMs = () => (Platform.OS === 'web' ? 0 : FAULT_HOLD_MS);
-/** How far one report of a run into a later file can be past the one before it
- * (`EngineAsk.held`, `runOnStep`): iOS tells the new file at 0, then ticks a second of the
- * media's own time apart (whatever the speed), each tick telling the media's time as it is
- * delivered: one delivered late (a busy main thread) is past its beat by the lateness times the
- * speed. A second of lateness is allowed at any speed (2 s of media at 1x, 4 s at 3x). */
-const RUN_ON_TICK_S = 1;
-const RUN_ON_LATE_S = 1;
-/** The step `heldMove` allows at speed `rate`. */
-const runOnStep = (rate: number): number =>
-  RUN_ON_TICK_S + RUN_ON_LATE_S * Math.max(1, Number.isFinite(rate) ? rate : 1);
-/** Does `s`, a report of a later file, place the engine past what a run into that file
- * explains, from `last`, the run's report before it (null for its first)? Only a remote move
- * does so, a lock-screen, headset or car move into a later file at a non-zero place, and iOS
- * tells that move with its file and place at once, the move first (`rebuildQueue`), which ends
- * the ask before the file is reported: this binary's iOS move does not reach this. Android
- * tells the move within 300 ms whatever the place. Measured by the engine's own clock, the place from report to report,
- * never by when the reports reach JS: a run's ticks queued while JS was busy come in a burst. */
-function heldMove(s: PlaybackSnapshot, last: PlaybackSnapshot | null): boolean {
-  if (Platform.OS !== 'ios') return false;
-  const from = last?.trackIndex === s.trackIndex ? last.position : 0;
-  return s.position - from > runOnStep(Math.max(s.rate, usePlayer.getState().rate));
-}
 /** The book whose engine faulted (`engineFault`): its reports are dropped, and a play the
  * engine makes by itself is paused again, until the store asks it for a place again.
  * `faultPause`: the fault's pause, one record per fault. It has landed once its call resolved
@@ -3096,11 +3070,6 @@ function moveAsk(from: NowPlaying, to: NowPlaying, lost: { trackIndex: number; p
   ask.before = ask.before >= 0 ? onto(ask.before) : -1;
   const seen = ask.elsewhere ? onto(ask.elsewhere.trackIndex) : -1;
   ask.elsewhere = ask.elsewhere && seen >= 0 ? { ...ask.elsewhere, trackIndex: seen } : null;
-  // A held run's last report, read onto `to` as the next one will be (`heldMove`); -1 for a
-  // file `to` lacks, measured as a new file's first report.
-  if (ask.held) {
-    ask.held.seen = { ...ask.held.seen, trackIndex: onto(ask.held.seen.trackIndex) };
-  }
 }
 
 /**
@@ -3188,21 +3157,12 @@ function engineFault(
     (asked.held !== null || wantsPlayback || startingPlayback);
   if (rolled) {
     const now = Date.now();
-    // The run's report before this one, on the store's queue as `s` is (`holdFault` keeps the
-    // engine's own to decide it with), none for its first.
-    const last = asked.held?.seen ?? null;
-    const held = asked.held ?? {
-      since: now,
+    const held = (asked.held ??= {
       report: s,
-      seen: s,
       timer: null,
       due: false,
       until: now + faultHoldMs(),
-    };
-    held.seen = s;
-    asked.held = held;
-    // A move's deferred seek may land as late as any engine move settles.
-    if (heldMove(s, last)) held.until = held.since + ASK_SETTLE_MAX_MS;
+    });
     if (!held.due && now < held.until) return 'hold';
   } else if (!short && !clamped) {
     // Not a run off the asked file after all: a run held for one is called off.
@@ -4694,8 +4654,8 @@ async function createService(): Promise<PlaybackService> {
     const held = ask?.held;
     if (!ask || !held) return;
     held.report = raw;
-    // Armed afresh on each report: a later one may have moved `until` out.
-    if (held.timer) clearTimeout(held.timer);
+    // Armed once: the wait's end is fixed (`until`), and the latest report is read then.
+    if (held.timer) return;
     held.timer = setTimeout(
       () => {
         if (askedPlace !== ask || ask.held !== held) return;

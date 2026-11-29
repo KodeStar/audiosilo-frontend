@@ -2716,14 +2716,9 @@ media GETs only.
   start shows its spinner is one too, from an ask inside its file, at once (not the stall
   watchdog's error later). On the native engines the later file waits `FAULT_HOLD_MS` first,
   its reports held back: a headset or car next soon after a paused scrub or while buffering
-  reaches the store the same way, Android tells its `onRemoteMove` up to 300 ms after the file
-  change, and iOS sends the file and the move as two events (a move into a later file at a
-  place in it, which iOS reports at once but tells as a move only when its deferred seek
-  lands, waits up to `ASK_SETTLE_MAX_MS`: `heldMove`, which reads it from the place jumping between
-  two reports, never from when they reach JS, so a burst of a run's queued ticks is no move;
-  each measured on the store's queue, as the hot-swap's load reads it (`EngineAsk.held.seen`),
-  and allowing a tick a second late at any speed, `runOnStep`); that move, or a report back in
-  the asked file, calls the fault off (a pause meanwhile does not). The web waits for nothing
+  reaches the store the same way, and Android tells its `onRemoteMove` up to 300 ms after the
+  file change (iOS tells the move first, which ends the ask before its file comes); that move,
+  or a report back in the asked file, calls the fault off (a pause meanwhile does not). The web waits for nothing
   (`faultHoldMs`): only the store's own asks change the file there. Before
   the ask lands, neither is a report still in the file the store last showed (a progress tick
   or a Cast status from before a move back landed) or in the file of an ask this one replaced
