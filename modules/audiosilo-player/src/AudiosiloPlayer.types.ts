@@ -112,6 +112,8 @@ export type LoadedBook = BookRef & {
    * `trackIndex` counts in it (fe#134). Absent when the service could not tell (a queue whose
    * ids it cannot read) and on iOS, and from binaries that predate it. */
   files?: string[];
+  /** The current receiver item's library-relative file when adopting Cast media. */
+  currentFile?: string;
 };
 
 /** Android: a bookmark pressed while no JS was running. */

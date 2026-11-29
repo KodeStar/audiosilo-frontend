@@ -741,18 +741,16 @@ describe('WebPlaybackService file boundaries (direct tracks)', () => {
       expect(svc.getSnapshot().trackIndex).toBe(1);
     });
 
-    it('keeps the stream where a seek made meanwhile put it', async () => {
+    it('re-seeks the buffered copy after a same-file seek', async () => {
       await startPlaying(0);
       const streaming = el();
       const swap = svc.swapTo!(local, 0, 30);
       const pending = el();
       await svc.seekTo(45);
       ready(pending);
-      // The copy was buffered at the place before the seek: switched in, it would undo it.
-      expect(await swap).toBe('moved');
-      expect(pending.src).toBe('');
-      expect(pending.plays).toBe(0);
-      expect(streaming.currentTime).toBe(45);
+      expect(await swap).toBe('swapped');
+      expect(pending.currentTime).toBe(45);
+      expect(streaming.src).toBe('');
       expect(svc.getSnapshot().position).toBe(45);
     });
 
@@ -773,9 +771,9 @@ describe('WebPlaybackService file boundaries (direct tracks)', () => {
       jest.advanceTimersByTime(5_000);
       await svc.play(); // rewinds the stream in place
       ready(pending);
-      expect(await swap).toBe('moved');
-      expect(pending.plays).toBe(0);
-      expect(streaming.currentTime).toBeLessThan(30);
+      expect(await swap).toBe('swapped');
+      expect(pending.currentTime).toBeLessThan(30);
+      expect(pending.currentTime).toBeGreaterThan(0);
     });
 
     it('keeps the stream on a file the listener moved to meanwhile, as a move', async () => {
@@ -790,6 +788,22 @@ describe('WebPlaybackService file boundaries (direct tracks)', () => {
       expect(streaming.src).toBe(FILE2);
     });
 
+    it('catches up with the stream when the copy takes seconds to buffer', async () => {
+      await startPlaying(0);
+      const streaming = el();
+      streaming.currentTime = 30;
+      const swap = svc.swapTo!(local, 0, 30);
+      const pending = el();
+      pending.emit('loadedmetadata');
+      streaming.currentTime = 36;
+      pending.readyState = 4;
+      pending.emit('canplay');
+      pending.emit('seeked');
+      expect(await swap).toBe('swapped');
+      expect(pending.currentTime).toBe(36);
+      expect(svc.getSnapshot().position).toBe(36);
+    });
+
     it('refuses a copy that never becomes playable', async () => {
       await startPlaying(0);
       const streaming = el();
@@ -799,6 +813,25 @@ describe('WebPlaybackService file boundaries (direct tracks)', () => {
       expect(await swap).toBe('refused');
       expect(pending.src).toBe('');
       expect(streaming.src).toBe(FILE1);
+    });
+
+    it('asks again from a seek the copy was still following at the deadline', async () => {
+      await startPlaying(0);
+      const swap = svc.swapTo!(local, 0, 30);
+      const pending = el();
+      pending.emit('loadedmetadata');
+      await svc.seekTo(45);
+      jest.advanceTimersByTime(8_000);
+      expect(await swap).toBe('moved');
+      expect(pending.src).toBe('');
+    });
+
+    it('refuses a copy still buffering at the deadline when nothing moved', async () => {
+      await startPlaying(0);
+      const swap = svc.swapTo!(local, 0, 30);
+      el().emit('loadedmetadata');
+      jest.advanceTimersByTime(8_000);
+      expect(await swap).toBe('refused');
     });
 
     it('tells the switch before its first report in the new order, and never a refusal', async () => {
@@ -818,7 +851,7 @@ describe('WebPlaybackService file boundaries (direct tracks)', () => {
       seen.length = 0;
       const refused = svc.swapTo!(local, 0, 30, undefined, undefined, onSwitch);
       const dropped = el();
-      await svc.seekTo(45);
+      await svc.skipToTrack(0, 45);
       ready(dropped);
       expect(await refused).toBe('moved');
       expect(seen).not.toContain('switch');

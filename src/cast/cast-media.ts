@@ -222,13 +222,63 @@ export function castUrlIndex(contentId: string, sentUrls: string[]): number {
   return sentUrls.findIndex((u) => transcodeUrlAt(u, 0) === want);
 }
 
+type ReceiverQueue = Pick<CastMediaStatus, 'queueContentIds' | 'queueItemIds'>;
+
+/** The current item's place in a receiver queue's item ids (`queue`, the status's own by
+ * default); -1 when the status names no item or the queue does not hold it. */
+export function receiverSlot(status: CastMediaStatus, queue: ReceiverQueue = status): number {
+  const item = status.currentItemId;
+  return item == null ? -1 : (queue.queueItemIds?.indexOf(item) ?? -1);
+}
+
+/** The current item's URL, including statuses that name only its receiver-assigned id. */
+export function receiverContentId(status: CastMediaStatus, adopted?: ReceiverQueue): string | null {
+  if (status.contentId) return status.contentId;
+  const slot = receiverSlot(status);
+  const prior = adopted ? receiverSlot(status, adopted) : -1;
+  const index = status.customIndex ?? -1;
+  return (
+    status.queueContentIds?.[slot >= 0 ? slot : index] ??
+    adopted?.queueContentIds?.[prior >= 0 ? prior : index] ??
+    null
+  );
+}
+
+/** Library-relative file carried in an AudioSilo stream URL. */
+export function castFilePath(url: string | null): string | null {
+  const path = url?.match(/[?&]path=([^&#]+)/)?.[1];
+  if (!path) return null;
+  try {
+    return decodeURIComponent(path.replace(/\+/g, ' '));
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Which track the receiver is on, from its status: the current item's own `contentId` (its
  * URL, matched against what was sent: a transcoded item's `&t=` is ignored), else the
  * index we put in the item's `customData`, else the current item's place among the queue's
  * item ids (the receiver keeps the order it was given). Null when none of these says.
  */
-export function castTrackIndex(status: CastMediaStatus, sentUrls: string[]): number | null {
+export function castTrackIndex(
+  status: CastMediaStatus,
+  sentUrls: string[],
+  adopted?: ReceiverQueue,
+): number | null {
+  if (adopted) {
+    // The app rebuilt these URLs after relaunch. The receiver still has the old address,
+    // token and order. Only an item with no identity needs its numeric index.
+    const url = receiverContentId(status, adopted);
+    if (url) {
+      const file = castFilePath(url);
+      const identity = file ? null : streamIdentity(url);
+      const i = sentUrls.findIndex((sent) =>
+        file ? castFilePath(sent) === file : streamIdentity(sent) === identity,
+      );
+      return i >= 0 ? i : null;
+    }
+  }
   if (status.contentId) {
     const i = castUrlIndex(status.contentId, sentUrls);
     if (i >= 0) return i;
@@ -240,11 +290,8 @@ export function castTrackIndex(status: CastMediaStatus, sentUrls: string[]): num
   ) {
     return status.customIndex;
   }
-  if (status.currentItemId != null && status.queueItemIds && status.queueItemIds.length > 0) {
-    const i = status.queueItemIds.indexOf(status.currentItemId);
-    if (i >= 0 && i < sentUrls.length) return i;
-  }
-  return null;
+  const slot = receiverSlot(status);
+  return slot >= 0 && slot < sentUrls.length ? slot : null;
 }
 
 /**
@@ -302,11 +349,11 @@ export function isUnaskedJump(
 /** Where in its file a transcoded item's receiver clock starts (its URL's `&t=`,
  * `itemStartingAt`); 0 for a direct stream. A session resumed after a relaunch reads it
  * back from the receiver, since the app no longer knows what it sent. */
-export function castStreamOffset(status: CastMediaStatus): number {
+export function castStreamOffset(contentId: string | null | undefined): number {
   // Split by hand like `transcodeUrlAt`: React Native's `URL` has no working `searchParams`.
-  const q = status.contentId?.indexOf('?') ?? -1;
+  const q = contentId?.indexOf('?') ?? -1;
   if (q < 0) return 0;
-  const params = status.contentId!.slice(q + 1).split('&');
+  const params = contentId!.slice(q + 1).split('&');
   if (!params.includes('transcode=1')) return 0;
   const t = Number(params.find((p) => p.startsWith('t='))?.slice(2));
   return Number.isFinite(t) && t > 0 ? t : 0;

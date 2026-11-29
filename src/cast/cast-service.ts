@@ -14,6 +14,7 @@ import {
 
 import {
   castStreamOffset,
+  receiverContentId,
   castTrackIndex,
   castUrlIndex,
   isUnaskedJump,
@@ -160,6 +161,7 @@ type Loaded = {
   items: CastItem[];
   /** The URLs sent, by track index (a transcoded item's `&t=` included). */
   urls: string[];
+  adopted?: Pick<CastMediaStatus, 'queueItemIds' | 'queueContentIds'>;
   /** Per track: the file position the receiver's time 0 stands for (a transcoded item
    * requested mid-file; 0 otherwise). */
   offsets: number[];
@@ -618,12 +620,19 @@ export class CastPlaybackService implements PlaybackService {
     const loaded = await this.prepareLoaded(tracks, book);
     // A book loaded (or a reset) while this one prepared owns the receiver now.
     if (seq !== this.loadSeq) return;
+    // The adopted queue's item ids, read before any was pushed: the first queue of ours fences
+    // that queue's last statuses by them (`earlierItems`, `ofEarlierQueue`).
+    if (status) this.noteItems(status);
     // A transcoded item the receiver was given mid-file counts from its `&t=`: without that
     // offset every place read from the receiver would be that far early (and saved so).
-    const index = status ? castTrackIndex(status, loaded.urls) : null;
+    loaded.adopted = {
+      queueItemIds: status?.queueItemIds,
+      queueContentIds: status?.queueContentIds,
+    };
+    const index = status ? castTrackIndex(status, loaded.urls, loaded.adopted) : null;
     this.intended = null;
     if (status && index !== null) {
-      loaded.offsets[index] = castStreamOffset(status);
+      loaded.offsets[index] = castStreamOffset(receiverContentId(status));
       const position = Number.isFinite(status.position) ? status.position : 0;
       this.intend(index, position + loaded.offsets[index], { landed: true });
     }
@@ -1504,7 +1513,9 @@ export class CastPlaybackService implements PlaybackService {
   /** Note the receiver's item ids in a status it sent (`topItem`, `listedItem`). */
   private noteItems(status: CastMediaStatus) {
     this.topItem = Math.max(this.topItem, status.currentItemId ?? 0, status.loadingItemId ?? 0);
-    this.listedItem = Math.max(this.listedItem, this.topItem, ...(status.queueItemIds ?? []));
+    let listed = Math.max(this.listedItem, this.topItem);
+    for (const id of status.queueItemIds ?? []) if (id !== null && id > listed) listed = id;
+    this.listedItem = listed;
   }
 
   /** A status while a load of ours is in flight that names the meant file playing or paused
@@ -1742,6 +1753,9 @@ export class CastPlaybackService implements PlaybackService {
       this.trail.note(fresh ? 'minted' : 'mint failed');
       if (!fresh || seq !== this.loadSeq || this.loaded !== loaded) return false;
       fresh.chapters = loaded.chapters;
+      // The receiver still plays the adopted queue until the reload sends this one
+      // (`sendQueueOnce` drops the mapping then): its statuses read by file meanwhile.
+      fresh.adopted = loaded.adopted;
       this.loaded = fresh;
       return true;
     } finally {
@@ -1883,6 +1897,7 @@ export class CastPlaybackService implements PlaybackService {
     const i = Math.max(0, Math.min(index, loaded.items.length - 1));
     const start = itemStartingAt(loaded.items[i], position);
     const items = loaded.items.map((it, n) => (n === i ? start.item : it));
+    loaded.adopted = undefined;
     loaded.urls = items.map((it) => it.url);
     loaded.offsets = items.map((_, n) => (n === i ? start.offset : 0));
     this.askMove();
@@ -1925,7 +1940,7 @@ export class CastPlaybackService implements PlaybackService {
       }
       if (q !== this.queueSeq) return false;
       // The receiver answers a load with the queue's own status: none after it is an earlier one's.
-      if (heard && this.earlierItems?.queue === q) this.earlierItems = null;
+      if (heard) this.earlierItems = null;
       // Its statuses stay ignored while it is sent again with a new token (the mint is a round
       // trip, while the receiver plays on into later files): `onRefused` lifts it on a failure.
       if (this.refusedQueue?.seq === q) throw new ReceiverRefused(q);
@@ -1969,7 +1984,7 @@ export class CastPlaybackService implements PlaybackService {
     }
     this.lastWord = status;
     const loaded = this.loaded;
-    const index = status && loaded ? castTrackIndex(status, loaded.urls) : null;
+    const index = status && loaded ? castTrackIndex(status, loaded.urls, loaded.adopted) : null;
     this.traceStatus(status, index, read);
     if (!status) {
       // No media on the receiver: a play reaches none from now. Whatever was playing was
@@ -2012,6 +2027,23 @@ export class CastPlaybackService implements PlaybackService {
       this.noteReplacedGone(status, index);
       this.stalledReloadWord(status);
     }
+    // An identified file absent from the rebuilt book has no place on its timeline: the book
+    // keeps the place last read. A pause or a stop there (the TV's, or this phone's) still
+    // shows, and the book waits paused at its place: the receiver's media is not the book's,
+    // so the next play or seek loads it again there (`stopped`). Not its error on the way to the
+    // next file (`loadingItemId`, the Android SDK's refusal mid-queue): the receiver walks on.
+    if (loaded?.adopted && index === null && receiverContentId(status, loaded.adopted)) {
+      const stops =
+        this.loadsInFlight === 0 &&
+        (status.playerState === 'idle'
+          ? !!status.idleReason && !status.loadingItemId
+          : status.playerState === 'paused' && this.intentWord(false));
+      if (stops) {
+        this.stopped();
+        if (this.snapshot.state !== 'paused') this.update({ state: 'paused' });
+      }
+      return;
+    }
     if (status.playerState === 'idle' && status.idleReason === 'error' && this.loadsInFlight > 0) {
       // Refused while a load of ours is in flight (or a mint for one): that load is sent again
       // with a new token (`sendQueue`), whatever later file the receiver skips on to meanwhile.
@@ -2019,9 +2051,10 @@ export class CastPlaybackService implements PlaybackService {
       // `ofEarlierQueue`: the Android SDK's last error of a queue names no media), nor one read
       // (the SDK's last, maybe that queue's). Each error while it skips on keeps its statuses
       // hidden a while longer (`skippingRefused`).
-      if (!read && this.ofEarlierQueue()) {
+      if (read) return;
+      if (this.ofEarlierQueue()) {
         this.trail.note('of the queue before');
-      } else if (loaded && !read && !this.ofReplacedQueue(status, loaded)) {
+      } else if (loaded && !this.ofReplacedQueue(status, loaded)) {
         // Keeping the later file it played meanwhile (`refuseQueue`): a stop there is its place.
         const played =
           this.refusedQueue?.seq === this.queueSeq ? this.refusedQueue.played : undefined;

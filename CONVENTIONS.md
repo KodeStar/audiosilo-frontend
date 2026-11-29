@@ -2521,10 +2521,10 @@ media GETs only.
   the store's place), so a stop, the sleep timer and jump undo read the playing file's place.
   Only once the engine is on the download: a load from its call, a gapless swap from its
   switch (`swapTo`'s `onSwitch`; while the copy buffers the web engine goes on reporting the
-  stream, in the stream's order); `persist` and `onRemoteMove` still refuse a place at
-  another index of that book until the download's queue is committed, which on a load is
-  before the rate and the play. The commit moves the store's snapshot onto the download's
-  index by file too (a stream in `error` holds back the engine's own report). So does a move to another tab's place still out (`moveLateTabSeek`): its saves stay held and its deadline still holds the book at the shared place for Retry. A download
+  stream, in the stream's order). A remote move tagged with the current native load commits
+  the download's queue before the move lowers the resume floor. An untagged move at another
+  index keeps the existing hold until commit. The commit moves the store's snapshot onto
+  the download's index by file too (a stream in `error` holds back the engine's own report). So does a move to another tab's place still out (`moveLateTabSeek`): its saves stay held and its deadline still holds the book at the shared place for Retry. A download
   landing while a load holds the store (`loadingBook`: a start, an adoption's reload) or a
   start is on its way (`startsInFlight`: one of the book already loaded holds nothing, and
   one that has not made its book the store's yet is seen by nothing) swaps once they are
@@ -2538,22 +2538,17 @@ media GETs only.
   not reported yet stands (`beginPlaybackAttempt`, so iOS's pause at `load` reads as the
   load's; one that never leaves `playing` ends at the stall watchdog), then sets the store's
   speed as it is then and plays while the intent stands: a pause, a speed set or a play
-  asked for during the load stands. Casting, only a download in the receiver's order is
-  remembered (`rememberLoad`) and committed; one holding other files changes nothing, and
-  the next start uses it (the route's own `swapTo` refuses one too while a session is handed
-  back, as it does a copy of a book no longer loaded). A Cast handover the receiver refuses
-  reloads that remembered copy on the phone
-  (`RoutedPlaybackService.beginCast`), as does a start it refuses mid-session (`load`). The
-  web engine's `swapTo` reads its own intent after the copy has buffered (up to 8 s), not
-  before: a pause made meanwhile stands (the listener's, or the tab giving way to another
-  tab's play), a speed or a volume set meanwhile is applied to the copy, and a load, a reset,
-  a move to another file (`loadSeq` moved) or a seek (`seekSeq`) meanwhile discards the copy
-  and refuses the swap: the copy was buffered at the place before it. A refusal for a seek or
-  a move (`'moved'`) is swapped again from the new place, after every such refusal, while
-  the book is still the store's and its download complete (each needs a real move of the
-  stream: the listener's, the stream's own advance to its next file or a transcoded
-  early-end reload, or a one-off move the store makes; never the swap's own, so it ends); a
-  `'refused'` copy is never retried. A stream in `error` refuses a gapless swap, so **Retry
+  asked for during the load stands. A paused Android adoption applies its pause before a
+  waiting download can reload the engine.
+  While casting, a copy in receiver order is remembered for hand-back. A copy with other
+  files waits for the local hand-back load, then the store maps the returned file and place
+  onto the download. A Cast start that interrupts web buffering rechecks the download on
+  the current route, including when the session has already ended. A refused handover can
+  return the download too.
+  The web copy follows the live playhead while it buffers, including same-file seeks and
+  auto-rewind. It takes the current speed, volume and play intent when it switches.
+  A file change retries with the new file. An unplayable copy, stop or replacement book
+  ends the attempt. A stream in `error` refuses a gapless swap, so **Retry
   takes a download that landed meanwhile** (fe#278, `retry`): its reload moves the store
   onto the download's queue first (`localSwapOf`, `commitLocalSwap`, the swap's own plan and
   commit), at the same file and place in it, in whatever order the download plays (nothing
@@ -4927,6 +4922,18 @@ on first need). NOT device-verified (no Cast device yet).
   already shows, a play while it plays, waits for nothing). Another book's status taken
   for the media a queue of ours replaces is read again at the first tick after (`foreignHeld`), so
   another sender's load at the same moment is still seen.
+- **iOS discovery.** The Cast bridge publishes its device list when discovery starts, even
+  when that list is empty. The pill reads discovery on mount and on SDK changes. Cast state
+  shows the pill again as soon as a device is available. There is no poll: the patch ships
+  in the binary this JS runs on (no `expo-updates`).
+- **Android devices.** The SDK's state can stay `noDevicesAvailable` while the media router
+  lists Cast devices, so the pill also draws while that list has any (`sdkButtonDraws`'s
+  `devices`). It follows `onDevicesUpdated`, but the library attaches that listener only on an
+  `onHostResume` a cold start may have passed, `startDiscovery` does nothing on SDK 4.9.1, and
+  a device can go with no event. So while the pill waits on `noDevicesAvailable` it reads
+  `getDevices` at once, then 15 times 2 s apart, and again after each real return to the
+  foreground (`onForeground`), one window at a time. The newest word wins: a read answering
+  after a later read or event is dropped.
 - **Receiver progress and timeouts.** A progress tick requests a bounded receiver status.
   Native reads `streamPosition` after `requestStatus`, one request at a time: a read that times
   out (1.5 s) leaves the SDK call in flight, and later reads wait on it (a new request only after
@@ -5728,7 +5735,12 @@ are asked, at most 10,000 rows.
   Android's no-JS car start keep the manifest's order until an online start plays the new
   one; `adoptLoaded` reads the engine's own order (`LoadedBook.files`) and takes the server's
   chapters only when they are exactly that order, else reloads the engine in the manifest's
-  (fe#134; the Cast receiver adoption still maps its track index through the manifest). The
+  (fe#134). A Cast adoption identifies the current file and the receiver queue by the stream
+  paths in their content IDs. A complete order of known files supplies the track and chapter
+  timeline. Sparse statuses can still name the current item by its receiver-assigned ID.
+  Older statuses with no content ID keep the numeric index fallback. A status naming a file
+  the rebuilt book lacks moves no place; a pause or a stop there leaves the book paused at
+  its place, and the next play or seek loads it again there (`CastPlaybackService.onStatus`). The
   chapters carry the order (every queue over a download orders its files by them and finds each by
   path); `manifest.files` itself never moves, since a file's name on disk is the index it was saved under
   (`fileName`; `relocateEntry` keeps each saved file's own name at every launch, `storedIndex`). A place saved on the old

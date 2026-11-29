@@ -205,8 +205,7 @@ describe('castTrackIndex', () => {
 });
 
 describe('castStreamOffset', () => {
-  const at = (contentId: string | null) =>
-    castStreamOffset({ playerState: 'playing', position: 0, rate: 1, contentId });
+  const at = castStreamOffset;
   it("reads a transcoded item's start, and nothing else", () => {
     expect(at('https://h/stream?path=a.m4b&transcode=1&token=x&t=1800.5')).toBe(1800.5);
     expect(at('https://h/stream?path=a.m4b&transcode=1&token=x')).toBe(0);

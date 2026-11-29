@@ -667,13 +667,17 @@ const SAVE_HOLD_MAX_MS = 5_000;
  * while a gapless swap (`swapTo`) goes on reporting the stream, in the stream's order, until
  * it switches. A place at another index of that book is still refused meanwhile: by
  * `persist`, one the stream moved to while the copy buffered or the mapping put on another
- * file (the download's engine moved on), and by `onRemoteMove`, whose index is the engine's
- * own, never mapped. Released at the commit, or when the swap is refused or fails.
+ * file (the download's engine moved on), and by an untagged remote move. A move tagged
+ * with the active native load commits its queue before the store takes the move.
  */
 let swapHold: {
   nowPlaying: NowPlaying;
-  trackIndex: number;
+  /** The streaming index when the swap moves it. A tagged move can also reach a
+   * differently ordered queue whose starting file stayed at the same index. */
+  trackIndex: number | null;
+  load?: number;
   queue: BookQueue;
+  commit: () => NowPlaying | null;
   live: boolean;
   waiting: Set<(ready: boolean) => void>;
 } | null = null;
@@ -689,7 +693,10 @@ let swapHold: {
  */
 let quietAdopted: string | null = null;
 const heldBySwap = (np: NowPlaying, trackIndex: number) =>
-  swapHold !== null && swapHold.nowPlaying === np && trackIndex !== swapHold.trackIndex;
+  swapHold !== null &&
+  swapHold.nowPlaying === np &&
+  swapHold.trackIndex !== null &&
+  trackIndex !== swapHold.trackIndex;
 /** The engine and store agree on file indexes again (on a refusal both still stream). */
 function releaseSwapHold(np: NowPlaying) {
   const hold = swapHold;
@@ -750,7 +757,7 @@ function ontoQueue(
  */
 function throughSwap(s: PlaybackSnapshot, prev: PlaybackSnapshot): PlaybackSnapshot {
   const hold = swapHold;
-  if (!hold || !hold.live || s.trackIndex === hold.trackIndex) return s;
+  if (!hold || !hold.live || hold.trackIndex === null || s.trackIndex === hold.trackIndex) return s;
   const np = usePlayer.getState().nowPlaying;
   if (np !== hold.nowPlaying) return s;
   return ontoQueue(s, hold.queue, np.queue, {
@@ -4717,14 +4724,27 @@ async function createService(): Promise<PlaybackService> {
   // receiver's moves come the same way, `cast-service.ts`). That is the
   // listener's own move: it lowers the floor (a scrub back past the slip tolerance would
   // otherwise never save) and counts for the place reconcile, which then stands back.
-  const onRemoteMove = (trackIndex: number, positionInTrack: number, checkpoint?: boolean) => {
-    const { nowPlaying: np, loadingBook } = usePlayer.getState();
+  const onRemoteMove = (
+    trackIndex: number,
+    positionInTrack: number,
+    checkpoint?: boolean,
+    load?: number,
+  ) => {
+    const state = usePlayer.getState();
+    let np = state.nowPlaying;
     // A move reported while a book loads is the PREVIOUS queue's (a native move reported a
     // moment late): mapped through the new book's queue it would lower its floor to, and
     // save, a place that book never had. So is one at the download's index while the
     // hot-swap moves the playing file (`swapHold`).
     // And so is a move of another book the engine holds (`heldForAnother`).
-    if (loadingBook || heldForAnother() || (np && heldBySwap(np, trackIndex))) return;
+    if (state.loadingBook || heldForAnother()) return;
+    // Native only forwards the current load's tag. A move on its queue proves the
+    // download has landed, even when the load's promise is still on its way to JS.
+    if (load !== undefined && swapHold && swapHold.nowPlaying === np) {
+      if (load !== swapHold.load) return;
+      np = swapHold.commit();
+    }
+    if (np && heldBySwap(np, trackIndex)) return;
     // As iOS suspends, save the receiver's snapshot without choosing a place or
     // interrupting a seek (a seek still landing saves its target: no save may come after
     // this one). A faulted engine or a held run into a later file has no place.
@@ -4769,7 +4789,7 @@ async function createService(): Promise<PlaybackService> {
     // save, cut or keep in between ends the span there, fe#211): the save waits for it.
     void Promise.resolve().then(() => persist());
   };
-  svc.onRemoteMove?.((index, position, checkpoint) => {
+  svc.onRemoteMove?.((index, position, checkpoint, load) => {
     // A move on a queue held unnamed (its name lost, or never given) waits for a read begun
     // after it, even if one is in flight: once that read confirms the store's book, it
     // counts as the listener's move (its floor and its listening event), else it is the
@@ -4778,7 +4798,7 @@ async function createService(): Promise<PlaybackService> {
       checkUnnamed(true);
       return;
     }
-    onRemoteMove(index, position, checkpoint);
+    onRemoteMove(index, position, checkpoint, load);
   });
   // Native: a place the engine held back for its move landed with none told, after playing
   // stopped (fe#211). The save made as it stopped (`haltAndPersist`) has the place before
@@ -5949,14 +5969,9 @@ function commitLocalSwap(
  * sequence, skipping files. Only a download holding other files moves the listener: to
  * the same file when it has it, else to the same whole-book place.
  *
- * A web swap refused because the stream moved while the copy buffered (`'moved'`: the copy
- * sat at the place before) runs again from the new place, each time, while the same book is
- * still the store's and its download complete. Every such refusal needs a real move of the
- * stream: the listener's seek, skip or auto-rewinding play, the stream's own advance to its
- * next file or a transcoded stream's early-end reload (both move it on through the book),
- * or a one-off move the store makes (the pick-up's place, another tab's): none comes from
- * the swap itself, so it ends. A stop, a reset, another book or a copy that never became
- * playable (`'refused'`) is not retried.
+ * The web copy follows the stream within the same file. A move that needs a different
+ * file or a Cast transition retries from the place and route the listener reached.
+ * A stop, a replacement book or a copy that never became playable ends the attempt.
  */
 async function switchCurrentBookToLocal() {
   const state = usePlayer.getState();
@@ -5990,12 +6005,20 @@ async function switchCurrentBookToLocal() {
   // Committed (`commitLocalSwap`) only once the engine has actually moved onto the local
   // files.
 
+  if (usePlayer.getState().nowPlaying !== nowPlaying) return;
+  if (
+    svc.deferLocalSwap?.(sameOrder, () => {
+      if (usePlayer.getState().nowPlaying === nowPlaying) moveOntoDownload();
+    })
+  )
+    return;
+
   if (svc.isCasting?.()) {
     // Casting: the receiver streams the book from the server whatever the phone holds (a
     // cast builds server URLs from the tracks' paths), so a reload would only interrupt
     // it. The route keeps the phone's copy for when the book comes back to the phone. The
     // receiver's track indices read through the store's queue, so only a download in the
-    // order it plays is taken; the next start uses one holding other files.
+    // order it plays is taken. Other file sets wait for hand-back above.
     if (!sameOrder) return;
     svc.rememberLoad?.({
       tracks: queue.tracks,
@@ -6008,12 +6031,16 @@ async function switchCurrentBookToLocal() {
 
   // The engine reports the download's track index before its swap or load returns: a load
   // from its call, a gapless swap from its switch (the stream reports its own until then).
-  const hold =
-    index !== snapshot.trackIndex
+  let committed: NowPlaying | null = null;
+  const commit = () => (committed ??= commitLocalSwap(nowPlaying, swap));
+  const movesIndex = index !== snapshot.trackIndex;
+  const hold: typeof swapHold =
+    movesIndex || (!sameOrder && !svc.swapTo)
       ? {
           nowPlaying,
-          trackIndex: snapshot.trackIndex,
+          trackIndex: movesIndex ? snapshot.trackIndex : null,
           queue,
+          commit,
           live: !svc.swapTo,
           waiting: new Set<(ready: boolean) => void>(),
         }
@@ -6040,8 +6067,17 @@ async function switchCurrentBookToLocal() {
       // A play goes on through the load as a start's does: iOS's `load` pauses the player,
       // and that pause must read as the load's, not the listener's (`reloadAdopted`).
       if (wantsPlayback) beginPlaybackAttempt(playAskedAt, playIntent);
-      const load = () =>
-        svc.load(queue.tracks, index, positionInTrack, queue.chapterClips, bookRefOf(nowPlaying));
+      const load = () => {
+        const loading = svc.load(
+          queue.tracks,
+          index,
+          positionInTrack,
+          queue.chapterClips,
+          bookRefOf(nowPlaying),
+        );
+        if (hold) hold.load = svc.loadGeneration?.();
+        return loading;
+      };
       // The load puts the engine at the place afresh, as a Retry does, and an engine that
       // measures the download's file short runs off it the same way: it is asked for the
       // place, in the queue the store holds until the commit (which moves the ask with the
@@ -6050,13 +6086,13 @@ async function switchCurrentBookToLocal() {
       await (asks ? engineMove(nowPlaying, snapshot.trackIndex, snapshot.position, load) : load());
       // Committed before the rate and the play, so the play's `playing` (and the save loop
       // it starts) reads the engine's index through the download's queue.
-      const committed = commitLocalSwap(nowPlaying, swap);
-      if (!committed) return;
+      const landed = commit();
+      if (!landed || usePlayer.getState().nowPlaying !== landed) return;
       // The speed and the intent as they stand now: a speed set or a pause made while the
       // load was out reached the engine before it landed, and stands. So does a play asked
       // for while a paused book's load was out: iOS's `load` paused it again.
       await svc.setRate(usePlayer.getState().rate);
-      if (wantsPlayback && usePlayer.getState().nowPlaying === committed) await svc.play();
+      if (wantsPlayback && usePlayer.getState().nowPlaying === landed) await svc.play();
     }
   } finally {
     // A refused swap or a failed load: the hold must not outlive it. Only this swap's own:
@@ -6217,8 +6253,12 @@ async function adoptNow(
   let otherOrder = engineIds !== null && !inEngineOrder(chapterData);
   // The connection's client read at each use, never one taken before an await: a re-pair
   // meanwhile changed the token.
+  const paths = new Set(bookFileSpecs(book, chapterData).map((file) => file.path));
+  const needChapters = loaded.currentFile
+    ? [loaded.currentFile, ...(loaded.files ?? [])].some((path) => !paths.has(path))
+    : otherOrder;
   const served =
-    otherOrder && local ? await serverChaptersOf(ref, resolveClient(connectionId)) : null;
+    needChapters && local ? await serverChaptersOf(ref, resolveClient(connectionId)) : null;
   if (reread) {
     // The engine played on while the book was read: where it is, whether it plays and at what
     // speed now (a pause, a move or a speed change made meanwhile stands), and nothing to
@@ -6242,7 +6282,9 @@ async function adoptNow(
   const idsIn = (chapters: ChaptersResponse | undefined) =>
     new Set(specIds(bookFileSpecs(book, chapters), libraryId));
   const servedIds = served ? idsIn(served) : null;
-  if (served && inEngineOrder(served)) {
+  if (served && loaded.currentFile && servedIds?.has(trackIdOf(libraryId, loaded.currentFile))) {
+    chapterData = served;
+  } else if (served && inEngineOrder(served)) {
     // The engine plays the server's order: the queue is built from those chapters, as the lost
     // start built it (the download's files, streaming any it lacks), and the download takes
     // them when it holds those files (`adoptStartedChapters`). Nothing is reloaded.
@@ -6267,7 +6309,14 @@ async function adoptNow(
     chapterData,
     local,
     useSettings.getState().virtualChapterInterval,
+    false,
+    loaded.currentFile ? loaded.files : undefined,
   );
+  const receiverIndex = loaded.currentFile
+    ? trackIndexById(queue, trackIdOf(libraryId, loaded.currentFile))
+    : null;
+  if (loaded.currentFile && (!svc.isCasting?.() || receiverIndex === -1)) return false;
+
   // Still another order (offline, no answer, the server's in another order or with other
   // files than the engine's): the engine is reloaded in the queue's order at the same file
   // and in-file place, or, for a file the queue lacks, at the same whole-book place. Not
@@ -6285,7 +6334,7 @@ async function adoptNow(
   // ends early by the fact a server answer kept (`endsBefore`), as `playBook` reads it.
   let partial = false;
   if (local && !served) {
-    if (loaded.files?.length) noteDownloadEnd(ref, loaded.files);
+    if (loaded.files?.length && !loaded.currentFile) noteDownloadEnd(ref, loaded.files);
     const last = engineIds?.[engineIds.length - 1];
     const endsBefore = downloadedEntryOf(ref)?.manifest.endsBefore;
     partial =
@@ -6306,7 +6355,7 @@ async function adoptNow(
   const startsLoading = !!reload || asked;
 
   const { index: trackIndex, positionInTrack: position } = reload ?? {
-    index: Math.max(0, Math.min(loaded.trackIndex, queue.tracks.length - 1)),
+    index: receiverIndex ?? Math.max(0, Math.min(loaded.trackIndex, queue.tracks.length - 1)),
     positionInTrack: Math.max(0, loaded.position),
   };
   const rate = clampRate(loaded.rate > 0 ? loaded.rate : now.rate);
@@ -6572,6 +6621,8 @@ async function reloadAdopted(
   quietAdopted = key;
   if (playing) beginPlaybackAttempt();
   const attempts = playAttempts;
+  // The adopted play, or one the listener asked for meanwhile and still wants.
+  const stillWanted = () => playing || (playAttempts !== attempts && wantsPlayback);
   try {
     await engineMove(nowPlaying, landing.index, landing.positionInTrack, () =>
       svc.load(
@@ -6582,6 +6633,16 @@ async function reloadAdopted(
         bookRefOf(nowPlaying),
       ),
     );
+    // Android may have kept playWhenReady. Clear that engine-only play and apply the
+    // pause before releasing a waiting download to load the queue again. The load landed:
+    // a pause refused is no failed reload (the book is not shown errored for it).
+    if (current() && !stillWanted()) {
+      if (wantsPlayback) pauseFenceUntil = Date.now() + STALL_PAUSE_FENCE_MS;
+      clearPlaybackIntent();
+      await svc.pause().catch((err: unknown) => {
+        console.warn('[player] could not pause the reloaded adopted book', err);
+      });
+    }
   } catch (err) {
     console.warn('[player] could not reload the adopted book in its order', err);
     if (swapDue === key) swapDue = null; // no place landed to swap from
@@ -6610,8 +6671,7 @@ async function reloadAdopted(
   // Never before the load: a start made while it was out could load first, and this load
   // would then replace that start's book in the engine.
   // A play the listener asked for meanwhile (still wanted) stands like the adopted one.
-  const wanted = playing || (playAttempts !== attempts && wantsPlayback);
-  if (!wanted) await svc.pause();
+  const wanted = stillWanted();
   await svc.setRate(rate);
   // Paused while it loaded (or given up by the stall watchdog): that stands.
   if (wanted && current() && wantsPlayback) {

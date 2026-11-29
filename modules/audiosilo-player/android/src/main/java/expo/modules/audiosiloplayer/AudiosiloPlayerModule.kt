@@ -572,7 +572,10 @@ class AudiosiloPlayerModule : Module() {
         // sample per skip would just wake JS for nothing.
         if (reason == Player.DISCONTINUITY_REASON_SILENCE_SKIP || replacing) return
         emitProgress()
-        flushRemoteMove()
+        // A late discontinuity of the previous queue cannot confirm a tagged move.
+        // Its own discontinuity or the bounded fallback will publish that move.
+        val tag = pendingRemoteMove?.load
+        if (tag == null || tag == MediaItems.loadOf(newPosition.mediaItem)) flushRemoteMove()
         // A JS seek resolves only now, its new place sent first; only its own seek does.
         if (reason == Player.DISCONTINUITY_REASON_SEEK) {
           landings.landed(newPosition.mediaItemIndex, newPosition.positionMs)

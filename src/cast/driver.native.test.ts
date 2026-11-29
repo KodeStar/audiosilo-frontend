@@ -37,7 +37,11 @@ describe('the native Cast driver on a binary with it', () => {
       .mockResolvedValue({ getCastDevice: async () => ({ friendlyName: 'TV' }) } as CastSession);
     const requestStatus = jest.fn(async () => {});
     const getStreamPosition = jest.fn(async () => 900);
-    const sample = { playerState: 'playing', streamPosition: 69.59 };
+    const sample = {
+      playerState: 'playing',
+      streamPosition: 69.59,
+      queueItems: [{ itemId: 44 }, { itemId: 45, mediaInfo: { contentId: 'part-a' } }],
+    };
     Object.assign(RemoteMediaClient.prototype, {
       requestStatus,
       getStreamPosition,
@@ -45,7 +49,10 @@ describe('the native Cast driver on a binary with it', () => {
     });
     try {
       const cast = await castDriver.current();
-      expect((await cast!.remote.readStatus())?.position).toBe(69.59);
+      expect(await cast!.remote.readStatus()).toMatchObject({
+        position: 69.59,
+        queueContentIds: [null, 'part-a'],
+      });
       sample.streamPosition = 70.5;
       expect((await cast!.remote.readStatus())?.position).toBe(70.5);
       expect(requestStatus).toHaveBeenCalledTimes(2);

@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AppState, Platform, StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 import GoogleCast, { CastButton as SdkCastButton } from 'react-native-google-cast';
 
 import { pillClass } from '@/components/player/control-pill';
+import { onForeground } from '@/lib/when-active';
 import { useThemeColors } from '@/theme/use-theme-colors';
 
 import {
@@ -65,109 +66,116 @@ function ShownCastButton(props: CastButtonProps) {
   );
 }
 
-/** How often (ms) the button's discovery is read again while the cast state alone can't tell
- * (`useSdkButtonDraws`): iOS, whether discovery has started; Android, the devices listed. */
+/** How often (ms) Android reads the listed devices again (`useSdkButtonDraws`). */
 const DISCOVERY_CHECK_MS = 2_000;
 /** How many times Android reads the devices again (`DISCOVERY_CHECK_MS` apart) after the button
- * mounts or the app comes to the foreground: on a phone with no Cast device the button hides
+ * starts waiting or the app comes to the foreground: on a phone with no Cast device the button hides
  * for good, and the read is a hop to the UI thread. */
 const ANDROID_DEVICE_READS = 15;
 
-/** Reads the SDK's discovery: on iOS whether it runs (`onRunning`), on Android how many Cast
- * devices the media router lists (`onDevices`). A read that fails tells nothing. */
-function readDiscovery(
-  ios: boolean,
-  onRunning: (running: boolean) => void,
-  onDevices: (devices: number) => void,
-): void {
-  const discovery = GoogleCast.getDiscoveryManager();
-  if (ios) discovery.isRunning().then(onRunning, () => undefined);
-  else
-    discovery.getDevices().then(
-      (list) => onDevices(list?.length ?? 0),
-      () => undefined,
-    );
-}
-
 /**
  * Whether the SDK's Cast button draws its icon now (`sdkButtonDraws`): the SDK's cast state
- * as it changes and, on iOS, whether discovery runs; on Android, the devices the media router
- * lists (`onDevicesUpdated`), since the cast state can lag them. Neither has a sure event:
- * discovery starting (iOS: the button's first tap) has none, and the library's device listener
- * (Android) is attached only on an `onHostResume` that a cold start may have passed already. So
- * while the button hangs on that word (`enabled`: the SDK's button would show) it is read again
- * every `DISCOVERY_CHECK_MS`: on iOS while it has not started, on Android (devices listed or
- * not, since they can go with no event too) `ANDROID_DEVICE_READS` times after mount and after
- * each return to the foreground. A read that fails or never answers
- * (Android's getters can hang) leaves the button as the cast state says.
+ * as it changes and, on iOS, whether discovery runs, read again on each device list the SDK
+ * publishes (the patched iOS bridge also publishes one when discovery starts, the button's
+ * first tap, so no poll is needed). On Android the cast state can lag the devices the media
+ * router lists, so the button also follows them (`onDevicesUpdated`). The library attaches
+ * that listener only on an `onHostResume` a cold start may have passed already, and a device
+ * can go with no event, so while the button hangs on that word (`enabled`: the SDK's button
+ * would show and the state says none) Android reads the devices at once, then every
+ * `DISCOVERY_CHECK_MS`, `ANDROID_DEVICE_READS` times, and again after each return to the
+ * foreground. The newest word on the devices wins: a read that answers after a later read or
+ * an event already did (Android's getters can hang) is dropped. A read that fails or never
+ * answers leaves the button as the cast state says.
  */
 function useSdkButtonDraws(enabled: boolean): boolean {
   const [state, setState] = useState<string | null>(null);
   const [running, setRunning] = useState<boolean | null>(null);
   const [devices, setDevices] = useState<number | null>(null);
-  const [woken, setWoken] = useState(0);
+  // Android's word on the devices, in the order asked (`asked`) and the newest one applied
+  // (`told`), shared by the listener and the reads.
+  const devicesWord = useRef({ asked: 0, told: 0 });
   const ios = Platform.OS === 'ios';
-  const android = Platform.OS === 'android';
   useEffect(() => {
     let live = true;
     // A change the listener told is newer than a first read that lands after it.
     let heard = false;
-    const read = () =>
-      readDiscovery(
-        ios,
-        (r) => live && setRunning(r),
-        (n) => live && setDevices(n),
+    let read = 0;
+    const discovery = GoogleCast.getDiscoveryManager();
+    const readRunning = () => {
+      if (!ios) return;
+      const seq = ++read;
+      discovery.isRunning().then(
+        (r) => {
+          if (live && read === seq) setRunning(r);
+        },
+        () => undefined,
       );
+    };
     GoogleCast.getCastState().then(
       (s) => {
         if (live && !heard) setState(s ?? null);
       },
       () => undefined,
     );
-    read();
+    readRunning();
     const stateSub = GoogleCast.onCastStateChanged((s) => {
       heard = true;
       setState(s);
-      read();
+      readRunning();
     });
-    const devicesSub = android
-      ? GoogleCast.getDiscoveryManager().onDevicesUpdated((list) => setDevices(list.length))
-      : null;
-    const appSub = android
-      ? AppState.addEventListener('change', (app) => {
-          if (app === 'active') setWoken((n) => n + 1);
-        })
-      : null;
+    const word = devicesWord.current;
+    const devicesSub = discovery.onDevicesUpdated(
+      ios
+        ? readRunning
+        : (list) => {
+            if (!live) return;
+            word.told = ++word.asked;
+            setDevices(list?.length ?? 0);
+          },
+    );
     return () => {
       live = false;
       stateSub.remove();
-      devicesSub?.remove();
-      appSub?.remove();
+      devicesSub.remove();
     };
-  }, [ios, android]);
-  // Android reads on whatever the last read said: a device that went with no event (the
-  // listener a cold start may lack) must take the button with it.
-  const waiting = enabled && state === 'noDevicesAvailable' && (ios ? running === false : android);
+  }, [ios]);
+  // Android reads whether or not devices are listed: one can go with no event (the listener
+  // a cold start may lack), and the button must go with it.
+  const waiting = !ios && enabled && state === 'noDevicesAvailable';
   useEffect(() => {
     if (!waiting) return;
     let live = true;
-    let reads = 0;
-    const read = () =>
-      readDiscovery(
-        ios,
-        (r) => live && setRunning(r),
-        (n) => live && setDevices(n),
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const discovery = GoogleCast.getDiscoveryManager();
+    const word = devicesWord.current;
+    const read = () => {
+      const ticket = ++word.asked;
+      discovery.getDevices().then(
+        (list) => {
+          if (!live || ticket < word.told) return;
+          word.told = ticket;
+          setDevices(list?.length ?? 0);
+        },
+        () => undefined,
       );
-    if (woken > 0) read();
-    const timer = setInterval(() => {
+    };
+    const readWindow = () => {
+      clearInterval(timer);
+      let reads = 0;
       read();
-      if (!ios && ++reads >= ANDROID_DEVICE_READS) clearInterval(timer);
-    }, DISCOVERY_CHECK_MS);
+      timer = setInterval(() => {
+        read();
+        if (++reads >= ANDROID_DEVICE_READS) clearInterval(timer);
+      }, DISCOVERY_CHECK_MS);
+    };
+    readWindow();
+    const stopForeground = onForeground(readWindow);
     return () => {
       live = false;
       clearInterval(timer);
+      stopForeground();
     };
-  }, [waiting, ios, woken]);
+  }, [waiting]);
   return sdkButtonDraws(state, Platform.OS, running, devices);
 }
 

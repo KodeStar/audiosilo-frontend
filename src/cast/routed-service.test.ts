@@ -156,6 +156,67 @@ async function playingLocally(t: ReturnType<typeof setup>) {
 describe('RoutedPlaybackService', () => {
   afterEach(() => forgetRouter());
 
+  it('retries a buffering download interrupted by a Cast session even if hand-back already ended', async () => {
+    const copy = Promise.withResolvers<'refused'>();
+    const t = setup({ swapTo: () => copy.promise });
+    await playingLocally(t);
+    const swap = t.router.swapTo!(TRACKS, 1, 120, [], BOOK);
+    await t.router.beginCast(fakeCast() as unknown as CastPlaybackService);
+    await t.router.endCast();
+    copy.resolve('refused');
+    expect(await swap).toBe('moved');
+  });
+
+  it('remembers a copy swapped in after a re-pair restreamed the book while it buffered', async () => {
+    const copy = Promise.withResolvers<'swapped'>();
+    const t = setup({ swapTo: () => copy.promise });
+    await playingLocally(t);
+    const downloaded = TRACKS.map((track) => ({ ...track, url: 'file:///download/' + track.id }));
+    const swap = t.router.swapTo!(downloaded, 1, 120, [], BOOK);
+    t.router.restream(TRACKS.map((track) => ({ ...track, url: track.url + '?token=new' })));
+    copy.resolve('swapped');
+    expect(await swap).toBe('swapped');
+    // A session that begins now hands over the download, not the restreamed stream.
+    const cast = fakeCast();
+    await t.router.beginCast(cast as unknown as CastPlaybackService);
+    expect((cast.load as jest.Mock).mock.lastCall[0]).toBe(downloaded);
+  });
+
+  it('remembers the copy interrupted by a Cast start and hands it back paused at the TV place', async () => {
+    const copy = Promise.withResolvers<'refused'>();
+    const t = setup({ swapTo: () => copy.promise });
+    await playingLocally(t);
+    const downloaded = TRACKS.map((track) => ({ ...track, url: 'file:///download/' + track.id }));
+    const swap = t.router.swapTo!(downloaded, 1, 120, [], BOOK);
+    const cast = fakeCast();
+    await t.router.beginCast(cast as unknown as CastPlaybackService);
+    copy.resolve('refused');
+    expect(await swap).toBe('moved');
+    expect(await t.router.swapTo!(downloaded, 1, 120, [], BOOK)).toBe('swapped');
+    cast.emit({ state: 'paused', trackIndex: 0, position: 55 });
+    await t.router.endCast();
+    expect(t.local.load).toHaveBeenLastCalledWith(downloaded, 0, 55, [], BOOK);
+    expect(t.local.play).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases a deferred download only after the local hand-back load lands', async () => {
+    const t = setup();
+    await playingLocally(t);
+    const cast = fakeCast();
+    await t.router.beginCast(cast as unknown as CastPlaybackService);
+    const resume = jest.fn();
+    expect(t.router.deferLocalSwap(false, resume)).toBe(true);
+    cast.emit({ trackIndex: 0, position: 72, state: 'paused' });
+    const landing = Promise.withResolvers<void>();
+    jest.mocked(t.local.load).mockReturnValueOnce(landing.promise);
+    const ending = t.router.endCast();
+    expect(resume).not.toHaveBeenCalled();
+    landing.resolve();
+    await ending;
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(t.router.getSnapshot()).toMatchObject({ trackIndex: 0, position: 72, state: 'paused' });
+  });
+
   it('finding 8: reset cancels a Cast handover awaiting its load', async () => {
     const t = setup();
     await playingLocally(t);

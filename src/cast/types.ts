@@ -57,7 +57,9 @@ export type CastMediaStatus = {
   currentItemId?: number | null;
   loadingItemId?: number | null;
   /** The queue's item ids in order, when the status carries them. */
-  queueItemIds?: number[];
+  queueItemIds?: (number | null)[];
+  /** Media URLs by receiver queue slot. Missing entries retain their slot. */
+  queueContentIds?: (string | null)[];
   /** Seconds into the current item, as the receiver counts them. */
   position: number;
   rate: number;
