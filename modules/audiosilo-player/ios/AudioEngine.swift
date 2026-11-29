@@ -305,7 +305,9 @@ final class AudioEngine: NSObject {
         self.pendingSeek = 0
         let remote = self.remoteMovePending
         self.remoteMovePending = false
-        guard self.synchronizeCurrentIndex() else { return }
+        // Off the queue's end: nothing left to start (a play waiting for it would otherwise
+        // keep `isPlaying` true on an ended queue).
+        guard self.synchronizeCurrentIndex() else { self.wantsPlay = false; return }
         self.publishLanding(remote: remote && finished,
                             fileChanged: remote || self.player.currentItem !== item)
         if self.wantsPlay {
