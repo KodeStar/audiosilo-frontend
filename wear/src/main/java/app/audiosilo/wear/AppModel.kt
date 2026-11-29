@@ -1005,6 +1005,8 @@ class AppModel private constructor(private val context: Context) {
     pair?.let { settlePair(it, refused = true) }
     _phase.value = Phase.Setup(SetupStatus.Waiting)
     publishState()
+    // As Keep this account: the withheld receipt goes now, not at the next sweep.
+    if (pair != null) PhoneLink.refresh(context)
     return true
   }
 
