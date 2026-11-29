@@ -190,7 +190,7 @@ class DownloadIndex(file: File?, private val newFolder: () -> String = { java.ut
 
   val records: StateFlow<List<DownloadRecord>> = flow.asStateFlow()
 
-  /** False when the last write failed (a full disk): `records` would not survive a kill. */
+  /** False when the last write failed (a full disk) or the index is not `loaded`: `records` would not survive a kill. */
   @Volatile
   var saved: Boolean = loaded
     private set
@@ -202,9 +202,10 @@ class DownloadIndex(file: File?, private val newFolder: () -> String = { java.ut
 
   /**
    * Bumped once a change moves what `watch-state` is made of, after both parts are set: a stage
-   * moving, a Send again advancing a book's request time, or `saved` flipping (fe#285), which
-   * settles the phone's held books or keeps them with no stage moving (a full disk filling up while
-   * bytes land, or space coming back), so the phone hears of it then, not when the book's run ends.
+   * moving, a Send again advancing a book's request time, `saved` flipping (fe#285), which settles
+   * the phone's held books or keeps them with no stage moving (a full disk filling up while bytes
+   * land, or space coming back), so the phone hears of it then, not when the book's run ends, or
+   * the index read at last (`reload`).
    */
   val news: StateFlow<Int> = newsFlow.asStateFlow()
 
@@ -235,7 +236,10 @@ class DownloadIndex(file: File?, private val newFolder: () -> String = { java.ut
       val records = if (discardOnRead) flow.value else (disk + flow.value).distinctBy { it.ref }
       discardOnRead = false
       loaded = true
+      val before = newsFlow.value
       publish(records, records == disk || index.write(records.ifEmpty { null }))
+      // `watch-state` waits for this read (AppModel.publishState): news now, even with nothing changed.
+      if (newsFlow.value == before) newsFlow.value += 1
       true
     }
 

@@ -283,6 +283,28 @@ class JsonFileTest {
     assertEquals(since, DownloadIndex(main).records.value)
   }
 
+  // `watch-state` waits for the read (AppModel.publishState), so the read is news even when the
+  // books and `saved` read as before it: an account left over an index that can't be removed.
+  @Test
+  fun aLateReadIsNewsEvenWithNothingChanged() {
+    val main = File(dir, "downloads.json")
+    DownloadIndex(main).enqueue(BookRef(1, "a"), "old A", null, instantAt(0.0))
+    dir.setWritable(false)
+    try {
+      assumeFalse(dir.canWrite())
+      val index = DownloadIndex(main)
+      index.removeAll()
+      assertFalse(index.loaded)
+      val news = index.news.value
+      assertTrue(index.reload())
+      assertFalse("still in place", index.saved)
+      assertTrue(index.records.value.isEmpty())
+      assertEquals(news + 1, index.news.value)
+    } finally {
+      dir.setWritable(true)
+    }
+  }
+
   // One that can't be moved aside either is not loaded yet: nothing is written over it, the books
   // are in memory alone (`saved` false), and it is moved aside by the next read that can.
   @Test
