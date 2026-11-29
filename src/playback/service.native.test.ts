@@ -737,6 +737,30 @@ describe('a progress tick that jumped while playing', () => {
     expect(places).toEqual([[1, 25]]);
   });
 
+  // iOS tells a remote move that rebuilds into another file at once: the move, then its file
+  // and target. The start seek's landing, after a slow stream readies, is a tick of that place,
+  // never a second move, and nothing in between takes the place back to the file it left.
+  it('takes an iOS remote rebuild at its chosen place at once, its landing as a tick', async () => {
+    const { svc, places } = await heardPlaces();
+    const moved = jest.fn(() => expect(places).toEqual([]));
+    svc.onRemoteMove!(moved);
+    send('onRemoteMove', { trackIndex: 1, position: 25, duration: 200 });
+    send('onTrackChange', { index: 1, duration: 200 });
+    send('onProgress', { trackIndex: 1, position: 25, duration: 200 });
+    send('onState', { state: 'loading' }); // the play waits for the start seek
+    expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 25, duration: 200 });
+    jest.advanceTimersByTime(3_000);
+    send('onProgress', { trackIndex: 1, position: 25.02, duration: 200 }); // landed
+    expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 25.02 });
+    send('onState', { state: 'playing' });
+    jest.advanceTimersByTime(1_000);
+    send('onProgress', { trackIndex: 1, position: 26, duration: 200 });
+    expect(moved).toHaveBeenCalledTimes(1);
+    expect(moved).toHaveBeenCalledWith(1, 25);
+    expect(places.every(([file]) => file === 1)).toBe(true);
+    expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 26, duration: 200 });
+  });
+
   it('takes the iOS file duration on natural advance before its first tick', async () => {
     const { svc } = await nearTheEnd();
     send('onTrackChange', { index: 1n, duration: 200 });

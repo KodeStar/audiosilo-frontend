@@ -64,10 +64,11 @@ export type ProgressEvent = {
 export type TrackChangeEvent = { index: number; duration?: number; position?: number } & BookReport;
 
 /** The engine moved because of something OUTSIDE the JS API (the lock screen or notification
- * scrubber and buttons, a headset, CarPlay, Android Auto, their chapter lists), sent once the move
- * landed, before progress or a file change publishes it, in FILE coordinates. iOS includes the
- * destination file's duration. Excludes JS moves, auto-rewind, Smart speed's silence skips
- * and natural file advances. */
+ * scrubber and buttons, a headset, CarPlay, Android Auto, their chapter lists), sent before
+ * progress or a file change publishes it, in FILE coordinates: once a seek in the file landed,
+ * and at once (at the chosen file and target) for an iOS move that rebuilds the queue, whose
+ * landing follows as progress only. iOS includes the destination file's duration. Excludes JS
+ * moves, auto-rewind, Smart speed's silence skips and natural file advances. */
 export type RemoteMoveEvent = {
   trackIndex: number;
   position: number;

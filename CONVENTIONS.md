@@ -2294,12 +2294,15 @@ media GETs only.
 - **Remote moves vs the resume floor.** The `resumeFloor` save guard (below) lowers only for a
   deliberate move, and the lock screen, a headset, CarPlay and Android Auto (their chapter lists
   too) move the engine without the JS asking. The module reports those as `onRemoteMove
-  {trackIndex, position, duration?}`, in file coordinates, **once the move has landed and before
-  anything publishes the destination**: the move, then its `onTrackChange`, then its
-  `onProgress`. iOS holds the progress timer and the file change while a remote seek or
-  rebuild is out (`remoteMovePending`, the latest seek only, `seekGeneration`), and a JS
-  `seekTo` made meanwhile lands in the file JS was last told of, dropping the move that never
-  landed (`publishedIndex`). Android's service has already moved: the module holds its
+  {trackIndex, position, duration?}`, in file coordinates, **before anything publishes the
+  destination**: the move, then its `onTrackChange`, then its `onProgress`. iOS tells a move that
+  rebuilds the queue (another file, or an item not ready) at once, at the chosen file and target
+  (so a stream that never readies, a download hot-swap or a kill during the wait keeps the
+  chosen place); its deferred start seek's landing is progress only, never a second move. A remote seek in the ready item is told once it lands: iOS holds the
+  progress timer and the file change meanwhile (`remoteMovePending`, the latest seek only,
+  `seekGeneration`). A JS `seekTo` lands in the file JS was last told of (`publishedIndex`): the
+  chosen file once a rebuild told it, the file before a seek that ran on into the next one,
+  whose move is then dropped. Android's service has already moved: the module holds its
   controller's samples (`RemoteMoveReports`) until the seek discontinuity at the move's place
   confirms it, else 300 ms (each held move its own wait), then sends what it held; a JS move
   drops any move still held and lands in the file JS was last told of, as on iOS

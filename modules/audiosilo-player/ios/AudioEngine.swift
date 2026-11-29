@@ -100,9 +100,11 @@ final class AudioEngine: NSObject {
   /// The clip Now Playing currently shows (nil in whole-file mode). Changes post
   /// `.audiosiloPlayerDidChange`.
   private(set) var nowPlayingClip: Int?
-  /// Only the latest seek may publish a landing. A remote seek also holds back file and
-  /// progress reports until JS has heard what caused the change.
+  /// Only the latest seek may publish a landing.
   private var seekGeneration = 0
+  /// A remote seek in the loaded item is out (`seek(to:remote:)`): the progress timer and a
+  /// natural file change wait for its landing, which tells the move first. A remote rebuild
+  /// never sets it: it tells its move at once (`rebuildQueue`).
   private var remoteMovePending = false
   /// The file JS was last told the engine is in (`onProgress`, `onTrackChange`,
   /// `onRemoteMove`). A remote move still held back can have left it (`seek(to:)`).
@@ -234,8 +236,11 @@ final class AudioEngine: NSObject {
   /// Rebuild the player queue starting at `startIndex`. AVQueuePlayer plays its
   /// remaining items gaplessly; arbitrary skips rebuild from the target index.
   ///
-  /// `remote`: a lock-screen / headset / CarPlay move. `onRemoteMove` goes out once the target
-  /// has landed: at once for a 0 target (no deferred seek), else when the deferred seek lands.
+  /// `remote`: a lock-screen / headset / CarPlay move. JS hears it at once, at the chosen file
+  /// and target (`currentPosition` is the deferred start seek's target), before that file and
+  /// place: a stream that never readies, a download hot-swap or a kill during the wait keeps the
+  /// chosen place, not the one before the move. The deferred seek's landing then tells only
+  /// the place it landed at (`performPendingSeek`).
   private func rebuildQueue(from startIndex: Int, position: Double, remote: Bool = false) {
     rebuilding = true
     wantsPlay = false
@@ -265,17 +270,12 @@ final class AudioEngine: NSObject {
     // for streaming assets - which made resume play the book from 0.
     pendingSeek = max(0, position)
     applyPendingSeek()
-    // A non-zero target is told once its deferred seek lands (performPendingSeek), or once its
-    // item fails first (observeItemFailure). Set after `applyPendingSeek`, which drops a target
-    // it has no item for.
-    remoteMovePending = remote && pendingSeek > 0
-    let deferred = remoteMovePending
     reassertRateWhenReady()
-    observeItemFailure()
     rebuilding = false
     updateNowPlayingInfo()
-    if deferred { return }
     publishLanding(remote: remote, fileChanged: true)
+    // After the move is told: an item already failed reports `loading` at once.
+    observeItemFailure()
   }
 
   /// Apply the queued start position once the current item can honor it. If it's
@@ -302,17 +302,16 @@ final class AudioEngine: NSObject {
     guard pendingSeek > 0 else { return }
     let target = pendingSeek
     let generation = seekGeneration
-    item.seek(to: CMTime(seconds: target, preferredTimescale: 1000)) { [weak self] finished in
+    item.seek(to: CMTime(seconds: target, preferredTimescale: 1000)) { [weak self] _ in
       onMain {
         guard let self, self.seekGeneration == generation else { return }
         self.pendingSeek = 0
-        let remote = self.remoteMovePending
-        self.remoteMovePending = false
         // Off the queue's end: nothing left to start (a play waiting for it would otherwise
         // keep `isPlaying` true on an ended queue).
         guard self.synchronizeCurrentIndex() else { self.wantsPlay = false; return }
-        self.publishLanding(remote: remote && finished,
-                            fileChanged: remote || self.player.currentItem !== item)
+        // The rebuild told its file and target, and a remote one its move (`rebuildQueue`):
+        // the landing is the place only, and the file when the seek ran on into the next one.
+        self.publishLanding(remote: false, fileChanged: self.player.currentItem !== item)
         if self.wantsPlay {
           self.wantsPlay = false
           self.player.rate = self.rate
@@ -352,7 +351,6 @@ final class AudioEngine: NSObject {
     failureObs = nil
     guard let item = player.currentItem else { return }
     if item.status == .failed {
-      publishUnlandedRemoteMove()
       send("onState", ["state": "loading"])
       return
     }
@@ -362,19 +360,9 @@ final class AudioEngine: NSObject {
       // `send`, and this item's failure is not of it.
       DispatchQueue.main.async {
         guard !self.rebuilding, item === self.player.currentItem else { return }
-        self.publishUnlandedRemoteMove()
         self.send("onState", ["state": "loading"])
       }
     }
-  }
-
-  /// A remote rebuild whose item failed before its start seek could land: the seek never
-  /// will, so JS hears the chosen place now (`currentPosition` is the target), before the
-  /// failure, and a Retry reloads there rather than at the place before the move.
-  private func publishUnlandedRemoteMove() {
-    guard remoteMovePending, pendingSeek > 0 else { return }
-    remoteMovePending = false
-    publishLanding(remote: true, fileChanged: true)
   }
 
   /// Shared handler for both mid-item trouble notifications: `failedToPlayToEndTime`
@@ -445,14 +433,15 @@ final class AudioEngine: NSObject {
 
   /// Seek within the current file. `remote` = the lock screen, a headset or CarPlay asked
   /// (never the JS API): `onRemoteMove` goes out once the seek has landed, before its
-  /// `onProgress`. `landed`: run then too, superseded or not (the JS `seekTo` resolves on it,
+  /// `onProgress` (a seek that rebuilds instead tells it at once, `rebuildQueue`). `landed`: run then too, superseded or not (the JS `seekTo` resolves on it,
   /// fe#351, so no tick from before the seek reaches JS after it).
   func seek(to seconds: Double, remote: Bool = false, landed: (() -> Void)? = nil) {
     guard let item = player.currentItem else { landed?(); return }
-    // JS asks for a place in the file it was last told of. A remote move not published yet (a
-    // rebuild into another file waiting for its start seek, a seek that ran on into the next
-    // file) has left that file: the newer ask wins, in the file JS meant, and the move that
-    // never landed is dropped (Android drops a move it still holds the same way).
+    // JS asks for a place in the file it was last told of. A remote seek not published yet that
+    // ran on into the next file has left that file: the newer ask wins, in the file JS meant,
+    // and the move that never landed is dropped (Android drops a move it still holds the same
+    // way). A remote rebuild told its file at once, so a seek while its start seek waits lands
+    // in that file (below).
     // The item the player is in: `currentIndex` lags a natural advance until its hop to main
     // runs (`observePlayer`), and a seek now would move the next file's item.
     let playing = queued.first(where: { $0.item === item })?.index ?? currentIndex
@@ -491,8 +480,8 @@ final class AudioEngine: NSObject {
     seek(to: currentPosition() + delta, remote: true)
   }
 
-  /// Jump to a file at a position. `remote`: see `seek(to:remote:)`; a non-zero target lands
-  /// only once the rebuilt item is ready, so the event waits for the deferred seek.
+  /// Jump to a file at a position. `remote`: see `seek(to:remote:)`; the move and its target are
+  /// told at once, and a non-zero target's landing follows as progress (`rebuildQueue`).
   func skip(to index: Int, position: Double, remote: Bool = false) {
     guard index >= 0, index < tracks.count else { return }
     let wasPlaying = isPlaying

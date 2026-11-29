@@ -1590,8 +1590,8 @@ describe('with listening_sync', () => {
     );
   });
 
-  // iOS: a lock-screen previous while playing rebuilds into another file; the play waits
-  // for the start seek (`loading`, which closes the span) and the move comes once it lands.
+  // iOS: a lock-screen scrub back in the file while playing a stream: the play buffers for
+  // the seek (`loading`, which closes the span) and the move comes once the seek lands.
   it('a remote move back while the play buffers for it is moved_back', async () => {
     await start();
     pushSnapshot(snap('playing', 1, 10));
@@ -1599,12 +1599,38 @@ describe('with listening_sync', () => {
     pushSnapshot(snap('playing', 1, 20));
     pushSnapshot(snap('loading', 1, 20));
     await settle();
-    remoteMove(0, 30);
-    pushSnapshot(snap('loading', 0, 30));
-    pushSnapshot(snap('playing', 0, 30));
-    pushSnapshot(snap('paused', 0, 33));
+    remoteMove(1, 5);
+    pushSnapshot(snap('loading', 1, 5));
+    pushSnapshot(snap('playing', 1, 5));
+    pushSnapshot(snap('paused', 1, 8));
     await settle();
     expect(mockClosed.map((s) => s.start)).toEqual(['resume', 'moved_back']);
+    expect(mockAppended.map((e) => e.kind === 'listen' && e.start)).not.toContain('jump');
+  });
+
+  // iOS: a lock-screen previous into an earlier file while playing rebuilds there and tells
+  // the move at once, before its file and place, and before the play buffers for the start
+  // seek; that seek's landing is only a place. The move back is told once.
+  it('a remote move back into another file, told before its rebuild buffers, is one move', async () => {
+    await start();
+    pushSnapshot(snap('playing', 1, 10));
+    await settle();
+    pushSnapshot(snap('playing', 1, 20));
+    await settle();
+    remoteMove(0, 30);
+    pushSnapshot(snap('playing', 0, 30));
+    pushSnapshot(snap('loading', 0, 30));
+    await settle();
+    pushSnapshot(snap('playing', 0, 30.02)); // the start seek landed
+    pushSnapshot(snap('paused', 0, 33));
+    await settle();
+    // The move's own span (at the target until the play buffered), then the play from there,
+    // which carries the move's reason (`carriesMove`); never a second move from the landing.
+    expect(mockClosed.map((s) => s.start)).toEqual(['resume', 'moved_back', 'moved_back']);
+    expect(mockClosed.slice(1).map((s) => [s.from.pos, s.to.pos])).toEqual([
+      [30, 30],
+      [30.02, 33],
+    ]);
     expect(mockAppended.map((e) => e.kind === 'listen' && e.start)).not.toContain('jump');
   });
 

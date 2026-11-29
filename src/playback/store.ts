@@ -1534,7 +1534,9 @@ const MAX_SPAN_MS = 60 * 60_000;
 let span: OpenSpan | null = null;
 /** The loaded book whose play a buffer interrupted (its span closed, the store's state
  * `loading` since): the engine tells a remote move before its place (fe#211), so the
- * snapshot still shows where the play was when the move comes (`onRemoteMove`). */
+ * snapshot still shows where the play was when the move comes (`onRemoteMove`): an iOS
+ * lock-screen seek in the file lands only once the stream has it, and the play can buffer
+ * first. */
 let bufferedPlay: NowPlaying | null = null;
 /** Why the next span begins: a book started or resumed (`resume`), a move (`jump`,
  * `moved_back`), starting again (`restart`), a Stay while playing (`stay`). Back to `resume`
@@ -2676,8 +2678,8 @@ const PLAYING_PAST = 0.5;
 export const ASK_SETTLE_MAX_MS = 10_000;
 /** How long a run into a later file waits for its `onRemoteMove` before it is a fault
  * (`EngineAsk.held`): Android's module sends the move at most 300 ms after the file change, the
- * same wait as the native service's for a jumped tick (`LANDING_HOLD_MS`), and iOS tells the
- * file and the move in two events, the file first. Not on the web (`faultHoldMs`). */
+ * same wait as the native service's for a jumped tick (`LANDING_HOLD_MS`). iOS tells the move
+ * first (fe#211), which ends the ask before its file comes. Not on the web (`faultHoldMs`). */
 export const FAULT_HOLD_MS = 600;
 /** The wait this platform needs. None on the web: nothing there moves the engine into another
  * file but the store's own asks (Media Session has no track handlers and its scrubber stays in
@@ -2695,11 +2697,11 @@ const RUN_ON_LATE_S = 1;
 const runOnStep = (rate: number): number =>
   RUN_ON_TICK_S + RUN_ON_LATE_S * Math.max(1, Number.isFinite(rate) ? rate : 1);
 /** Does `s`, a report of a later file, place the engine past what a run into that file
- * explains, from `last`, the run's report before it (null for its first)? Only iOS's remote
- * move does so: a lock-screen, headset or car move into a later file at a non-zero place tells
- * the file and that place at once, and `onRemoteMove` only once the deferred seek lands, which
- * on a slow stream is longer than `FAULT_HOLD_MS`. Android tells the move within 300 ms
- * whatever the place. Measured by the engine's own clock, the place from report to report,
+ * explains, from `last`, the run's report before it (null for its first)? Only a remote move
+ * does so, a lock-screen, headset or car move into a later file at a non-zero place, and iOS
+ * tells that move with its file and place at once, the move first (`rebuildQueue`), which ends
+ * the ask before the file is reported: this binary's iOS move does not reach this. Android
+ * tells the move within 300 ms whatever the place. Measured by the engine's own clock, the place from report to report,
  * never by when the reports reach JS: a run's ticks queued while JS was busy come in a burst. */
 function heldMove(s: PlaybackSnapshot, last: PlaybackSnapshot | null): boolean {
   if (Platform.OS !== 'ios') return false;
@@ -4784,8 +4786,8 @@ async function createService(): Promise<PlaybackService> {
     }
     // The engine has moved already: the span ends where it was last seen (paused, where it
     // was is not known, so no move is taken for one that moves nowhere). A play buffering
-    // for the move (iOS waits for a rebuild's start seek after a `loading` that closed the
-    // span) is where the snapshot shows it, so a move back reads as one.
+    // for the move (an iOS seek in the file waits for the stream after a `loading` that
+    // closed the span) is where the snapshot shows it, so a move back reads as one.
     if (np) {
       const from = span?.to ?? (bufferedPlay === np ? engineEnd() : null);
       moveListeningSpan(endAt(np, trackIndex, positionInTrack), { from });
