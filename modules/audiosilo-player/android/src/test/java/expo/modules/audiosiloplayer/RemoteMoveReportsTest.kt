@@ -44,17 +44,31 @@ class RemoteMoveReportsTest {
     assertFalse(moves.pending)
   }
 
-  @Test fun theSecondLandingWaitsForItsOwnDiscontinuityOrTheOriginalDeadline() {
+  @Test fun theSecondLandingWaitsForItsOwnDiscontinuityOrItsOwnDeadline() {
     moves.add(next)
-    val deadline = timer!!
     moves.add(previous)
     moves.landed(1, 0.0, book, 1.0)
     assertEquals(listOf(next), reported)
     assertTrue(moves.pending)
-    deadline.run()
+    timer!!.run()
     moves.landed(0, 25.0, book, 1.0)
     assertEquals(listOf(next, previous), reported)
     assertFalse(moves.pending)
+  }
+
+  // Next, then Previous just before Next's wait runs out, the controller coalescing both into
+  // one discontinuity: Previous is still held then, and no sample from before it goes out.
+  @Test fun aMoveAddedLateInTheWaitIsNotFlushedWithTheFirst() {
+    moves.add(next)
+    moves.add(previous)
+    timer!!.run() // Next's wait ran out
+    assertEquals(listOf<Any>(next), events)
+    assertTrue(moves.pending)
+    assertTrue(timer != null)
+    moves.landed(0, 25.0, book, 1.0)
+    assertEquals(listOf<Any>(next, previous), events)
+    assertFalse(moves.pending)
+    assertNull(timer)
   }
 
   @Test fun aMoveNoDiscontinuityConfirmsIsReportedThenTheHeldSamplesAreSent() {
