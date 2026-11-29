@@ -347,12 +347,11 @@ class JsonFile<T>(
 
   /** What is stored: none, a value, a file that can't be read, or one that does not decode. */
   fun load(): JsonLoad<T> {
-    if (!file.exists()) return if (gone()) JsonLoad.Missing else JsonLoad.Unreadable
     val text =
       try {
         file.readText(Charsets.UTF_8)
       } catch (_: Exception) {
-        return JsonLoad.Unreadable
+        return if (gone()) JsonLoad.Missing else JsonLoad.Unreadable
       }
     return try {
       JsonLoad.Value(FORMAT.decodeFromString(serializer, text))
