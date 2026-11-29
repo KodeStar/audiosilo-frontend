@@ -261,18 +261,15 @@ final class AudioEngine: NSObject {
     // created AVPlayerItem before .readyToPlay is silently dropped - especially
     // for streaming assets - which made resume play the book from 0.
     pendingSeek = max(0, position)
-    remoteMovePending = remote
-    let deferred = pendingSeek > 0
+    // A non-zero target is told once its deferred seek lands (performPendingSeek).
+    remoteMovePending = remote && pendingSeek > 0
     applyPendingSeek()
     reassertRateWhenReady()
     observeItemFailure()
     rebuilding = false
     updateNowPlayingInfo()
-    if remote && deferred { return }
-    remoteMovePending = false
-    if remote { reportRemoteLanding() }
-    sendTrackChange()
-    sendProgress(currentPosition())
+    if remoteMovePending { return }
+    publishLanding(remote: remote, fileChanged: true)
   }
 
   /// Apply the queued start position once the current item can honor it. If it's
@@ -306,9 +303,8 @@ final class AudioEngine: NSObject {
         let remote = self.remoteMovePending
         self.remoteMovePending = false
         guard self.synchronizeCurrentIndex() else { return }
-        if remote && finished { self.reportRemoteLanding() }
-        if remote || self.player.currentItem !== item { self.sendTrackChange() }
-        self.sendProgress(self.currentPosition())
+        self.publishLanding(remote: remote && finished,
+                            fileChanged: remote || self.player.currentItem !== item)
         if self.wantsPlay {
           self.wantsPlay = false
           self.player.rate = self.rate
@@ -453,9 +449,7 @@ final class AudioEngine: NSObject {
         // callback runs. Read that item's index and time together.
         self.remoteMovePending = false
         guard self.synchronizeCurrentIndex() else { return }
-        if remote && finished { self.reportRemoteLanding() }
-        if self.currentIndex != fromIndex { self.sendTrackChange() }
-        self.sendProgress(self.currentPosition())
+        self.publishLanding(remote: remote && finished, fileChanged: self.currentIndex != fromIndex)
         self.updateNowPlayingInfo()
       }
     }
@@ -551,8 +545,17 @@ final class AudioEngine: NSObject {
 
   /// `onProgress` with the file it is in (`trackIndex`), as Android's tells it: JS reads the
   /// place and the length as that file's whatever order the events reach it in.
-  private func sendProgress(_ position: Double) {
-    send("onProgress", ["position": position, "duration": currentDuration(), "trackIndex": currentIndex])
+  private func sendProgress() {
+    send("onProgress", ["position": currentPosition(), "duration": currentDuration(),
+                        "trackIndex": currentIndex])
+  }
+
+  /// Where a move landed, in the order JS reads it: the remote move first (its cause), then
+  /// the file change, then the place.
+  private func publishLanding(remote: Bool, fileChanged: Bool) {
+    if remote { reportRemoteLanding() }
+    if fileChanged { sendTrackChange() }
+    sendProgress()
   }
 
   /// Read the file from the queue that owns the player's current time.
@@ -665,9 +668,8 @@ final class AudioEngine: NSObject {
       if let playing = self.queued.first(where: { $0.item === item }), playing.index != self.currentIndex {
         return
       }
-      let pos = self.currentPosition()
-      self.sendProgress(pos)
-      self.updateNowPlayingElapsed(pos)
+      self.sendProgress()
+      self.updateNowPlayingElapsed(self.currentPosition())
     }
   }
 
