@@ -33,6 +33,12 @@ const LANDING_BACK_S = 1;
  * completion, which waits on a stalled stream. */
 const OWN_MOVE_MAX_MS = 10_000;
 
+/** The file a native event names, or undefined when it names none. */
+function fileIndexOf(value: number | bigint | null | undefined): number | undefined {
+  const file = nativeNumber(value, -1);
+  return Number.isInteger(file) && file >= 0 ? file : undefined;
+}
+
 /** A progress tick whose place jumped while playing, held back (`LANDING_HOLD_MS`) since
  * `since`, from the last tick taken before it (`from`). `trackIndex`: the file it is in, when
  * the engine named it in the tick or a subsequent file change. */
@@ -376,8 +382,7 @@ class NativePlaybackService implements PlaybackService {
       AudiosiloPlayer.addListener('onProgress', (tick) => {
         const { position, duration, silenceSaved, book, load } = tick;
         if (!this.name(book, load)) return;
-        const file = nativeNumber(tick.trackIndex, -1);
-        this.progress(position, duration, Number.isInteger(file) && file >= 0 ? file : undefined);
+        this.progress(position, duration, fileIndexOf(tick.trackIndex));
         // Absent on binaries older than Smart Speed.
         if (typeof silenceSaved === 'number' && Number.isFinite(silenceSaved)) {
           this.silenceSaved?.(silenceSaved);
@@ -385,8 +390,8 @@ class NativePlaybackService implements PlaybackService {
       }),
       AudiosiloPlayer.addListener('onTrackChange', ({ index, duration, position, book, load }) => {
         if (!this.name(book, load)) return;
-        const file = nativeNumber(index, -1);
-        if (Number.isInteger(file) && file >= 0) this.fileChanged(file, duration, position);
+        const file = fileIndexOf(index);
+        if (file !== undefined) this.fileChanged(file, duration, position);
       }),
       // The engine already moved (the lock screen, a headset, the car): the store hears of
       // the move first, its landed place (this snapshot's, `getSnapshot`) right after, so its
@@ -397,8 +402,8 @@ class NativePlaybackService implements PlaybackService {
       AudiosiloPlayer.addListener(
         'onRemoteMove',
         ({ trackIndex: index, position, duration, book, load }) => {
-          const trackIndex = nativeNumber(index, -1);
-          if (!Number.isInteger(trackIndex) || trackIndex < 0 || !Number.isFinite(position)) return;
+          const trackIndex = fileIndexOf(index);
+          if (trackIndex === undefined || !Number.isFinite(position)) return;
           if (!this.name(book, load)) return;
           // Ordered native reports can arrive before the destination has sent its first tick.
           // Older binaries put its length in the held tick, sometimes without a file index.
