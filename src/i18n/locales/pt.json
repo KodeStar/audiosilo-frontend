@@ -1294,9 +1294,11 @@
         "removing-undelivered": "Será removido quando o teu relógio estiver ao alcance",
         "removing": "A remover. Abre o AudioSilo no teu relógio para terminar.",
         "removingWear": "A remover do teu relógio",
+        "remove-unconfirmed": "A remoção ainda não foi confirmada. Toca em Remover para tentar novamente.",
         "remove-failed": "Não foi possível contactar o teu relógio para o remover. Tenta de novo.",
         "remove-refused": "Não removido: o teu relógio não tem sessão iniciada nesta conta."
       },
+      "preparingQueueHint": "Se o teu servidor estiver a preparar outro livro, este espera pela sua vez.",
       "waiting": {
         "connection": "O teu relógio está à espera de uma ligação",
         "server": "À espera do teu servidor"

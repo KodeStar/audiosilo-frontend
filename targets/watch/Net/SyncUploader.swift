@@ -1,5 +1,5 @@
 // Sending the outbox (Sync v2). In the foreground `Outbox.flush` posts through `APIClient`
-// (the transport below). In the background (decision 10) one snapshot of the outbox, built with
+// (the same request as the background upload). In the background (decision 10) one snapshot of the outbox, built with
 // `clock_offset` instead of `sent_at`, goes to a background URLSession upload: the system sends
 // it when a network appears, without the app open, and its answer arrives on a later wake,
 // where it is applied like a foreground one (`Outbox.applyBackground`). Replays are safe: the
@@ -37,10 +37,9 @@ final class SyncUploader: NSObject, URLSessionDataDelegate, @unchecked Sendable 
   /// Hand `body` to the system for `api`'s server, replacing any upload not yet answered.
   func enqueue(_ body: SyncRequest, api: APIClient, accountId: String) {
     guard let tagText = BackgroundSync.describe(SyncUploadTag(accountId: accountId, events: body.events)),
-      let data = try? Wire.encoder.encode(body),
-      var request = try? api.request("POST", "/me/listening/sync")
+      var request = try? api.listeningSyncRequest(body), let data = request.httpBody
     else { return }
-    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    request.httpBody = nil
     // A background upload goes from a file; each snapshot has its own (the system copies it),
     // numbered in order, so a callback can tell it was overtaken and never deletes a newer body.
     lock.lock()

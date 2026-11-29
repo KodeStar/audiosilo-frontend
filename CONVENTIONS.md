@@ -4121,8 +4121,10 @@ downloads and talks to the server directly; the phone only hands it a pairing to
 - **The watch scheme** (`plugins/withWatchScheme.js`, a finalized mod): apple-targets makes no
   scheme, and the one Xcode makes up also builds the iPhone app, so every pod compiled for
   watchOS and failed. The plugin writes a shared `AudioSiloWatch` scheme with only the watch
-  target. Build: `npx expo prebuild -p ios --clean`, then
-  `xcodebuild -workspace ios/AudioSilo.xcworkspace -scheme AudioSiloWatch -sdk watchsimulator build`.
+  target, through `@bacons/xcode`'s `createSchemeForTarget` (a devDependency pinned to the version
+  apple-targets uses, with `LastUpgradeVersion` 2600 as Xcode 26 writes it). Build: `npx expo prebuild -p ios --no-install`, then
+  `xcodebuild -project ios/AudioSilo.xcodeproj -scheme AudioSiloWatch -destination 'generic/platform=watchOS Simulator' build`
+  (the phone scheme takes `-destination` only, never `-sdk iphonesimulator`).
   `targets/watch/Assets.xcassets` is regenerated from the config's `icon` at prebuild (prettier
   ignores it).
 - **The player** (`Playback/WatchAudioEngine.swift`): one `AVQueuePlayer` over the book's
@@ -4132,7 +4134,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   picker shows when needed); the built-in speaker plays only after a one-time yes (decision 11,
   `watch.speakerConfirmed` in UserDefaults). Speed, skips (15 / 30), chapter moves, Now Playing
   times, the resume rule and the sleep timer are Core (`PlayerRules.swift`, `SleepTimer.swift`):
-  the engine carries them out. Beside the bar both figures are audio time and add up to the
+  the engine carries them out. A book of one chapter has no chapter buttons or Chapters list
+  (`Timeline.hasChapterChoices`), and a chapter's name goes above the book's only when it differs
+  from it (`NowPlayingTimes.heading`); Wear OS does the same. Beside the bar both figures are audio time and add up to the
   chapter (`Skips.figures`, the phone's seek bar); away from 1x one more line says the wall-clock
   time left in the phone's phrase (`Skips.wallClockLine`, `formatTimeLeft`), and at 1x nothing does. A book keeps its own speed (`PlaybackSpeed.book`, the phone's
   `bookSpeed`: the row's when its place was taken, else this watch's own, else the speed last
@@ -4359,7 +4363,11 @@ downloads and talks to the server directly; the phone only hands it a pairing to
     set-up, signed in as and what waits; the books are in Downloads (a link), and the Send to watch
     toast links there too (`openDownloads`, `?watch=<connection id>`: not `?connection=`, which
     scopes content, and this page is every server's; `&at=` tells one link from the next, so each
-    scrolls to the section; both are the tab's `rootParams`, or the focus clears them).
+    scrolls to the section; both are the tab's `rootParams`, or the focus clears them). The
+    section takes both off the route as it arrives (`useWatchDownloadLink`, `replaceParams({})`)
+    and holds the linked account until the tab's route blurs (another tab, or a page over the
+    whole shell; a page pushed on the tab, Open account, comes back to it); the next visit shows
+    the default account.
   - **The watch in Downloads (W3c, `src/watch/watch-rows.ts`, `watch-ledger.ts`,
     `components/downloads/watch-section.tsx`).** The watch only says what it holds now, and
     `transferUserInfo` answers nothing, so the phone keeps a ledger (`audiosilo.watchLedger`) by
@@ -4369,7 +4377,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
     leaving this one; with no id there is no ledger, only what the watch lists. `watch-state` wins
     over the ledger and is shown only for the account it names (it has no account per book). The
     snapshot's `outstanding` holds the undelivered `book`s and `remove`s, never a `pair` (it holds a
-    token), which tells "not delivered yet" from "delivered, open AudioSilo on your watch"; one the
+    token), which tells "not delivered yet" from "delivered, open AudioSilo on your watch" (a
+    delivered `remove` still unanswered 10 minutes on, `REMOVE_RETRY_MS`, says it is unconfirmed and
+    offers Remove again: `remove-unconfirmed`, a Remove asked again restarts the wait); one the
     system reports failed stays listed (`failed`) for the run, and the ledger row keeps it
     (`send_failed`, `remove_failed`, cleared by the next send or Remove), or after a restart it would
     read as delivered. A transfer the link cancelled itself (a `pair` replaced, a `book` or `remove`
@@ -4427,7 +4437,15 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   - **Home on the watch** lists what is held, queued, preparing or downloading (On the way) above On
     this watch and Continue listening, so a sent book is in plain sight; a book downloading says
     its files and percent ("Downloading 3 of 10 files · 45%", `DownloadManager.percents`). A book shows once: Continue
-    listening leaves out what On the way lists. "Preparing on the server" says the wrist can go
+    listening leaves out what On the way lists, and says so when that leaves it empty
+    (`ContinueOrder.status`, ported to Wear). A Continue row keeps the server's row whole
+    (`ContinueRow.progress`, the place an offline first play opens at) beside its title, read again
+    from `/item` once a day and on Refresh, the reads at once; a failed read keeps the title shown,
+    and the item cache and a download's record take only a changed title and author
+    (`TitleRefresh.of`, a blank title keeps the shown one; `ItemCache.refreshTitle`,
+    `DownloadManager.refreshTitle`, so On this watch, the next play and the phone's list follow a
+    retag), never its files, chapters or place. A `continue.json` of flat rows from before 2.7.0 still decodes.
+    "Preparing on the server" says the wrist can go
     down because the server's encode runs under its own lifetime (`renditionsOfBook` queues every
     file under `baseCtx`, `FileCache.Queue`), while the watch polls and starts files only in the
     foreground, so the download itself waits for the app.
@@ -4485,7 +4503,8 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   decision 9): `Outbox.backgroundBody`/`applyBackground`, `ClockSkew.clockOffset`,
   `BackgroundSync`, `AddressPicker.unattended`, `RenditionPlan.keepsTransfer`, `StartRefusal`
   (AVFoundation's interruption and route-change timing; Wear reads Media3's reasons, `SystemPause`);
-  Wear's `SyncSchedule` says when a send runs instead. `PlaybackAttempt` is ported with its tests,
+  Wear's `SyncSchedule` says when a send runs instead. `TitleRefresh` is not ported yet: Wear
+  reads `/item` only for a book it has no cache for, so it has no retag to take. `PlaybackAttempt` is ported with its tests,
   its `PlaybackFailure` read from Media3's error codes (mirrored as constants; `:wear`'s
   PlaybackTest checks them against Media3). Wear's own, also pure: `Downloads.kt` (the account,
   the item cache, the downloads index, Continue listening's rows), `BookDownload` (one book's

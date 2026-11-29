@@ -1294,9 +1294,11 @@
         "removing-undelivered": "Wird entfernt, sobald deine Uhr in Reichweite ist",
         "removing": "Wird entfernt. Öffne AudioSilo auf deiner Uhr, um es abzuschließen.",
         "removingWear": "Wird von deiner Uhr entfernt",
+        "remove-unconfirmed": "Das Entfernen wurde noch nicht bestätigt. Tippe auf Entfernen, um es erneut zu versuchen.",
         "remove-failed": "Deine Uhr war zum Entfernen nicht erreichbar. Versuche es erneut.",
         "remove-refused": "Nicht entfernt: Deine Uhr ist nicht bei diesem Konto angemeldet."
       },
+      "preparingQueueHint": "Wenn dein Server gerade ein anderes Buch vorbereitet, wartet dieses Buch, bis es an der Reihe ist.",
       "waiting": {
         "connection": "Deine Uhr wartet auf eine Verbindung",
         "server": "Wartet auf deinen Server"

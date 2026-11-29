@@ -144,9 +144,13 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
     try Self.check(response, data)
   }
 
-  /// `POST /me/listening/sync` (foreground; SyncUploader does the background upload).
+  /// The same JSON request goes directly in the foreground or from a file in the background.
+  func listeningSyncRequest(_ body: SyncRequest) throws -> URLRequest {
+    try request("POST", "/me/listening/sync", body: json(body))
+  }
+
   func syncListening(_ body: SyncRequest) async throws -> SyncResponse {
-    try await send(request("POST", "/me/listening/sync", body: json(body)))
+    try await send(listeningSyncRequest(body))
   }
 
   /// Ask `url` who it is with NO token: its `server_id`, else nil. Never throws.
