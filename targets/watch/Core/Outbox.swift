@@ -154,8 +154,7 @@ final class Outbox {
   private static let ASIDE_PREFIX = "outbox-unread-"
 
   private static func asideFiles(in directory: URL) -> [URL] {
-    let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-    return names.filter { $0.hasPrefix(ASIDE_PREFIX) }.map(directory.appendingPathComponent)
+    JSONFile<[ListeningEvent]>.asideFiles(prefix: ASIDE_PREFIX, in: directory)
   }
 
   /// The outbox file's events, nil with none that reads. One there that can't be read (damaged, or

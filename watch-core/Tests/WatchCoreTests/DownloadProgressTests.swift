@@ -104,17 +104,12 @@ final class DownloadProbeTests: XCTestCase {
     XCTAssertNil(DownloadProbe(state: .ready, waiting: nil, allHanded: true))
   }
 
-  @MainActor
-  func testTwoWaitingBooksAndATransferShareOneProbeAndNoBooksMakeNone() async {
-    for online in [false, true] {
-      var probes = 0
-      var results: [String: Bool] = [:]
-      for copies in [[], ["waiting", "also waiting", "in flight"]] {
-        await DownloadProbe.check(copies, reachable: { probes += 1; return online },
-                                  apply: { results[$0] = $1 })
-      }
-      XCTAssertEqual(probes, 1)
-      XCTAssertEqual(results, ["waiting": online, "also waiting": online, "in flight": online])
-    }
+  func testAWaitBacksOffPerMissedCheckWhileTransfersAreWatchedEveryThirtySeconds() {
+    XCTAssertEqual((0...4).map { DownloadProbe.delay(waiting: true, missed: $0) }, [10, 20, 40, 60, 60])
+    XCTAssertEqual(DownloadProbe.delay(waiting: false, missed: 3), 30)
+    XCTAssertEqual(DownloadProbe.missed(2, online: false, waiting: true), 3)
+    // An answer, or no book waiting on the connection, starts the back-off again.
+    XCTAssertEqual(DownloadProbe.missed(2, online: true, waiting: true), 0)
+    XCTAssertEqual(DownloadProbe.missed(2, online: false, waiting: false), 0)
   }
 }

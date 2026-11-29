@@ -134,14 +134,18 @@ enum DownloadProbe: Equatable {
     return self == .retry ? .retry : .keepTransferring
   }
 
-  /// Check once for the copies present when the request began. The caller checks each copy is
-  /// still current before applying the answer.
-  @MainActor
-  static func check<Copy>(_ copies: [Copy], reachable: () async -> Bool,
-                          apply: (Copy, Bool) -> Void) async {
-    guard !copies.isEmpty, !Task.isCancelled else { return }
-    let online = await reachable()
-    guard !Task.isCancelled else { return }
-    for copy in copies { apply(copy, online) }
+  /// Seconds between checks while every book only has transfers outstanding.
+  static let TRANSFER_INTERVAL: TimeInterval = 30
+
+  /// Seconds before the next check: the connection's back-off while a book waits on it
+  /// (`DownloadWait.retryDelay`), otherwise the slower watch over transfers.
+  static func delay(waiting: Bool, missed: Int) -> TimeInterval {
+    waiting ? DownloadWait.retryDelay(attempt: missed) : TRANSFER_INTERVAL
+  }
+
+  /// Checks in a row that found no answer while a book waited on the connection. Any other
+  /// outcome starts the back-off again.
+  static func missed(_ missed: Int, online: Bool, waiting: Bool) -> Int {
+    !online && waiting ? missed + 1 : 0
   }
 }

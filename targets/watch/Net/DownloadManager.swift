@@ -185,8 +185,7 @@ final class DownloadManager: ObservableObject {
       }
     }
     // Retry an interrupted cleanup on later launches as long as the set-aside index exists.
-    if let files = try? FileManager.default.contentsOfDirectory(atPath: Files.root.path),
-       files.contains(where: { $0.hasPrefix(Self.ASIDE_PREFIX) && $0.hasSuffix(".json") }) {
+    if !JSONFile<[DownloadRecord]>.asideFiles(prefix: Self.ASIDE_PREFIX, in: Files.root).isEmpty {
       DownloadIndexJoin.removeOrphans(in: Files.downloads, keeping: Set(records.map(\.folder)))
     }
     indexSaved = records == kept || index.write(records)
@@ -385,8 +384,8 @@ final class DownloadManager: ObservableObject {
     runs[key] = nil
   }
 
-  /// Start a book's run (`after` seconds from now: a refusal's wait, or a wait on the connection),
-  /// unless it has one.
+  /// Start a book's run (`after` seconds from now: a `rendition_pending` refusal's wait), unless
+  /// it has one.
   private func process(_ key: String, after wait: TimeInterval = 0) {
     guard loaded, active, working[key] == nil else { return }
     let run = UUID()
@@ -681,26 +680,27 @@ final class DownloadManager: ObservableObject {
     let copies = records.filter { probeWork($0) != nil }
     guard !copies.isEmpty else { missedProbes = 0; return }
     let waiting = copies.contains { DownloadWait(message: $0.message) == .connection }
-    let delay = waiting ? DownloadWait.retryDelay(attempt: missedProbes) : 30
+    let delay = DownloadProbe.delay(waiting: waiting, missed: missedProbes)
     probe = Task {
       try? await Task.sleep(for: .seconds(delay))
       guard !Task.isCancelled else { return }
-      if let base = client()?.base, let owner = account() {
-        let copies = records.filter { probeWork($0) != nil }
-        await DownloadProbe.check(copies, reachable: {
-          let online = await APIClient.probeServerId(base) == owner.serverId
-          if !Task.isCancelled { missedProbes = !online && waiting ? min(missedProbes + 1, 3) : 0 }
-          return online
-        }, apply: { before, online in
-          guard account()?.accountId == owner.accountId, client()?.base == base,
-                let r = record(before.ref), r.folder == before.folder,
-                let work = probeWork(r) else { return }
-          switch work.action(online: online) {
-          case .wait: waitOnConnection(r.id)
-          case .retry: process(r.id) // Recheck the address and keep usable transfers.
-          case .keepTransferring: break
+      let copies = records.filter { probeWork($0) != nil }
+      if !copies.isEmpty, let base = client()?.base, let owner = account() {
+        // One request for every book, read against the account and address it was made for.
+        let online = await APIClient.probeServerId(base) == owner.serverId
+        guard !Task.isCancelled else { return }
+        missedProbes = DownloadProbe.missed(missedProbes, online: online, waiting: waiting)
+        if account()?.accountId == owner.accountId, client()?.base == base {
+          for before in copies {
+            guard let r = record(before.ref), r.folder == before.folder,
+                  let work = probeWork(r) else { continue }
+            switch work.action(online: online) {
+            case .wait: waitOnConnection(r.id)
+            case .retry: process(r.id) // Recheck the address and keep usable transfers.
+            case .keepTransferring: break
+            }
           }
-        })
+        }
       }
       guard !Task.isCancelled else { return }
       probe = nil

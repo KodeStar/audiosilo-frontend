@@ -62,6 +62,12 @@ struct JSONFile<T: Codable> {
     return (try? FileManager.default.moveItem(at: url, to: aside)) != nil
   }
 
+  /// The files `moveAside(prefix:)` left in `directory`.
+  static func asideFiles(prefix: String, in directory: URL) -> [URL] {
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+    return names.filter { $0.hasPrefix(prefix) }.map(directory.appendingPathComponent)
+  }
+
   /// Store `value` (nil removes the file). Readable after the first unlock, so a background
   /// wake on a locked watch can still write. False when it could not be stored.
   @discardableResult
