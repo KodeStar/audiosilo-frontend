@@ -88,6 +88,11 @@ async function mintAndSendPair(
     passwordEpoch,
   );
   await watchLink.sendPair(message).catch(refused);
+  if (pairEpoch(connection.id) !== pairing.epoch) {
+    // The link took this pair in place of any other account's undelivered one, and cancels this
+    // one in turn (a password change or removal, `cancelPair`): none is on its way now.
+    useWatchStore.setState({ pairUntil: {}, lastPair: undefined });
+  }
   checkEpoch(connection, pairing.epoch);
   notePairSent(connection.id, expiresAt, message.pair_id, passwordEpoch);
 }

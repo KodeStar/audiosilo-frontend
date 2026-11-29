@@ -335,6 +335,15 @@ describe('sendBookToWatch', () => {
       expect(mockSendBook).toHaveBeenCalledTimes(1);
     });
 
+    it("drops another account's pair once a forgotten one has gone out over it", async () => {
+      await setUpWatch(api, other);
+      // Forgotten after the link took it: the link cancelled the other's undelivered pair for it.
+      mockSendPair.mockImplementationOnce(async () => forgetPair(connection.id));
+      await expect(setUpWatch(api, connection)).rejects.toBeInstanceOf(WatchSendError);
+      expect(useWatchStore.getState().pairUntil).toEqual({});
+      expect(useWatchStore.getState().lastPair).toBeUndefined();
+    });
+
     it("keeps another account's pair when a forgotten mint never goes out over it", async () => {
       await setUpWatch(api, other);
       let answer = (_p: PairingPayload) => {};
