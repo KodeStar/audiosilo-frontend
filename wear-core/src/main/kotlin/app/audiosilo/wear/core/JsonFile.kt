@@ -347,7 +347,7 @@ class JsonFile<T>(
 
   /** What is stored: none, a value, a file that can't be read, or one that does not decode. */
   fun load(): JsonLoad<T> {
-    if (!file.exists()) return JsonLoad.Missing
+    if (!file.exists()) return if (gone()) JsonLoad.Missing else JsonLoad.Unreadable
     val text =
       try {
         file.readText(Charsets.UTF_8)
@@ -371,7 +371,14 @@ class JsonFile<T>(
    * `moveAside` for a file that must not be written over: true once it is out of the way (moved,
    * or gone meanwhile), false while it is still there, when nothing may be written in its place.
    */
-  fun setAside(prefix: String): Boolean = moveAside(prefix) || !file.exists()
+  fun setAside(prefix: String): Boolean = moveAside(prefix) || gone()
+
+  /**
+   * Whether the file is surely not there. `File.exists` is false too when its folder can't be
+   * searched (an I/O error, a folder not open yet), where the file may well be. A file where its
+   * folder should be holds none.
+   */
+  private fun gone(): Boolean = Files.notExists(file.toPath()) || file.absoluteFile.parentFile?.isFile == true
 
   /** The files `moveAside(prefix)` left beside this one. */
   fun asides(prefix: String): List<File> =
@@ -405,7 +412,7 @@ class JsonFile<T>(
       val removed = file.delete()
       if (removed && durable) synced(file)
       // False when it is still there (the outbox's join keeps what it would have dropped).
-      return removed || !file.exists()
+      return removed || gone()
     }
     return try {
       atomicWrite(file, FORMAT.encodeToString(serializer, value).toByteArray(Charsets.UTF_8), durable)

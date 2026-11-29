@@ -5,7 +5,6 @@
 package app.audiosilo.wear.core
 
 import java.io.File
-import java.nio.file.Files
 import java.time.Instant
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -226,11 +225,8 @@ class DownloadIndex(file: File?, private val newFolder: () -> String = { java.ut
             if (!index.moveAside(ASIDE_PREFIX)) return false
             emptyList()
           }
-          JsonLoad.Missing -> {
-            // File.exists() also returns false when the parent directory cannot be searched yet.
-            if (!Files.notExists(index.file.toPath())) return false
-            emptyList()
-          }
+          // Surely missing: a folder that can't be searched yet loads as Unreadable.
+          JsonLoad.Missing -> emptyList()
           is JsonLoad.Value -> kept.value
         }
       val records = if (discardOnRead) flow.value else (disk + flow.value).distinctBy { it.ref }
@@ -326,7 +322,7 @@ class DownloadIndex(file: File?, private val newFolder: () -> String = { java.ut
    */
   fun removeAll(files: () -> Unit = {}) {
     synchronized(lock) {
-      val cleared = file?.let { it.file.delete() || Files.notExists(it.file.toPath()) } ?: true
+      val cleared = file?.write(null) ?: true
       discardOnRead = !cleared
       loaded = cleared
       publish(emptyList(), cleared)

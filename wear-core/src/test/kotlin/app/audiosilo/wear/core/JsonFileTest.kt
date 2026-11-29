@@ -136,6 +136,24 @@ class JsonFileTest {
     assertNull(file.read())
   }
 
+  // A folder that can't be searched hides its file from File.exists: none of these may read it as gone.
+  @Test
+  fun aFileInAFolderThatCannotBeSearchedIsNeverTakenForGone() {
+    val parent = File(dir, "private").apply { mkdir() }
+    val file = JsonFile(File(parent, "doc.json"), ListSerializer(String.serializer()))
+    assertTrue(file.write(listOf("one")))
+    parent.setExecutable(false)
+    try {
+      assumeFalse(parent.canExecute())
+      assertEquals(JsonLoad.Unreadable, file.load())
+      assertFalse("not removed, so not stored", file.write(null))
+      assertFalse("still in the way", file.setAside("doc-aside-"))
+    } finally {
+      parent.setExecutable(true)
+    }
+    assertEquals(JsonLoad.Value(listOf("one")), file.load())
+  }
+
   @Test
   fun moveAsideKeepsTheFileBesideIt() {
     val file = JsonFile(File(dir, "downloads.json"), ListSerializer(String.serializer()))
@@ -214,6 +232,24 @@ class JsonFileTest {
     } finally {
       parent.setExecutable(true)
     }
+  }
+
+  @Test
+  fun removingTheLastRecordWhileTheFolderCannotBeSearchedIsNotSaved() {
+    val parent = File(dir, "private").apply { mkdir() }
+    val main = File(parent, "downloads.json")
+    val ref = BookRef(1, "a")
+    val index = DownloadIndex(main)
+    index.enqueue(ref, "kept", null, instantAt(0.0))
+    parent.setExecutable(false)
+    try {
+      assumeFalse(parent.canExecute())
+      index.remove(ref)
+      assertFalse("the old index is still there", index.saved)
+    } finally {
+      parent.setExecutable(true)
+    }
+    assertEquals(listOf(ref), DownloadIndex(main).records.value.map { it.ref })
   }
 
   @Test
