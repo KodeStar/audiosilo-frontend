@@ -4435,10 +4435,12 @@ downloads and talks to the server directly; the phone only hands it a pairing to
     `remove` takes only a copy added no later than it was asked (`RemoveMessage.covers`, the held
     row too), so asking again never takes a copy that came back since. Wear OS orders by `asked_at`
     in place of `sent_at` where present (`removeApplies`; Try again counts as queued then,
-    `DownloadIndex.enqueue`), and sends no `added_at`: the phone can't learn there that a copy came
-    back, so a Remove asked again over a listed copy with no `added_at` carries the time of that
-    tap, never the first one's (which would not take a copy queued since, with the row left saying
-    "removing"). `watch-state`
+    `DownloadIndex.enqueue`), and since 2.7.0 sends `added_at` too (the record's `queuedAt`, a
+    Send for a copy already there moving it on once saved, `DownloadIndex.noteAsked`; a held row's
+    `asked_at`, else `sent_at`, else its arrival). Over a listed copy with no `added_at` (a Wear OS
+    watch before 2.7.0) the phone can't learn that a copy came back, so a Remove asked again there
+    carries the time of that tap, never the first one's (which would not take a copy queued since,
+    with the row left saying "removing"). `watch-state`
     books carry `added_at`: a Remove whose book was added after it is over, and a listed copy from
     before the row's last Send (by over a second: the round trip can lose a millisecond; never on a
     row the watch has listed since that Send, which took its copy as the one sent), or with a
@@ -4652,9 +4654,18 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   again once the files made room); a kill between the record and the files
   leaves a folder no record names, which the next launch drops (`dropOrphans`, off the main thread).
   Not at a launch whose index could not be read, and not while one set aside
-  (`downloads-unread-*.json`) is still there: it is never joined back, so the index written since
-  reads cleanly without the books that one named, and their folders stay rather than go as
-  orphans. Leaving the account removes them and it (`DownloadIndex.removeAll`); nothing else does.
+  (`downloads-unread-*.json`, a corrupt one) is still there: it is never joined back, so the index
+  written since reads cleanly without the books that one named, and their folders stay rather than
+  go as orphans. Leaving the account removes them and it (`DownloadIndex.removeAll`); nothing else
+  does. An index that can't be read is left in place, not set aside: until `DownloadIndex.reload`
+  reads it (each change, `becameActive`, a `BookWorker` run, which retries until then) nothing is
+  written over it, `watch-state` waits, and what was queued meanwhile joins it with the index's copy
+  first (Swift's `DownloadIndexJoin`); an index first read after `removeAll` holds the books of the
+  account that left, and is dropped. A by-hand removal then takes only the record queued meanwhile
+  and its folder (`removeDownload`: the item and place under its ref may be the index's copy), a
+  Remove from the phone waits unacknowledged for the next sweep, and sign-out retries an index it
+  could not delete on the durable writer, ahead of the account and session removals, so a launch
+  before it lands signs out again.
 - **Storage (decision 11)**: `TokenStore` seals the token with a non-exportable Keystore
   AES-GCM key (`audiosilo.session`), ciphertext and `device_id` in `noBackupFilesDir`;
   `allowBackup=false` and `data_extraction_rules.xml` exclude every domain. `device_name` is
@@ -4672,7 +4683,8 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   deletes its own item on a match; the watch reads all its `/to/` items at each start, skips one
   its receipt names, ignores DELETED there, and drops a receipt once its item is gone. A
   `remove` older than the download it would remove is ignored (by `asked_at` where the phone sent
-  one, else `sent_at`). `watch-state` at
+  one, else `sent_at`; a Send still held beside the copy counts too), and one that comes while the
+  download index can't be read gets no receipt, so the next sweep takes it. `watch-state` at
   `/audiosilo/v1/watch-state`. No `state-please`. The app advertises `audiosilo_wear_app`
   (`res/values/wear.xml`), which only Play services reads, by name: `res/raw/audiosilo_wear_keep.xml`
   keeps it through release resource shrinking (a `tools:keep` on a values file's root is dropped at

@@ -36,14 +36,25 @@ data class HeldBook(
 }
 
 /** A `remove` from when it arrived until its turn: the row it found then, if any. */
-data class RemoveTicket(val message: RemoveMessage, val row: HeldBook?)
+data class RemoveTicket(val message: RemoveMessage, val row: HeldBook?) {
+  /**
+   * Whether this `remove` takes `record`'s copy. A Send still waiting beside it (its time not on
+   * the record yet: a full disk keeps `settle` from saving it) speaks for that copy, so one asked
+   * after the `remove` keeps it, as `finishRemove` keeps its row.
+   */
+  fun takes(record: DownloadRecord): Boolean {
+    val asked = row?.takeIf { it.waiting }?.book?.orderedAt
+    val addedAt = if (asked != null && asked > record.queuedAt) asked else record.queuedAt
+    return PhoneMessages.removeApplies(message, addedAt)
+  }
+}
 
 /** Thread-safe. */
 class HeldBooks(file: File?) {
   private val file = file?.let { JsonFile(it, ListSerializer(HeldBook.serializer())) }
 
   /** In the order they arrived. */
-  var books: List<HeldBook> = this.file?.read() ?: emptyList()
+  var books: List<HeldBook> = emptyList()
     @Synchronized get
     private set
 
@@ -52,6 +63,54 @@ class HeldBooks(file: File?) {
    * go with it, and the phone's row offers Remove again.
    */
   private val removing = ArrayList<BookRef>()
+
+  /**
+   * The file is there but could not be read (an I/O error, its folder not open yet): nothing is
+   * written over it until `reload` has read it, so what arrives meanwhile is in memory alone.
+   */
+  private var unread = false
+
+  /** The accounts `forget` dropped while the file was unread: their rows in it go when it is read. */
+  private val forgotten = HashSet<String?>()
+
+  /** Read (or there is none to read): until then `books` holds only what arrived since. */
+  val loaded: Boolean
+    @Synchronized get() = !unread
+
+  init {
+    read()
+  }
+
+  /**
+   * Read the file again after a start that could not: what it keeps joins what arrived meanwhile
+   * (which wins: a book sent again replaces its row), less the accounts forgotten meanwhile, and
+   * that is written when it differs. True once read.
+   */
+  @Synchronized
+  fun reload(): Boolean {
+    if (!unread) return true
+    val kept = read() ?: return false
+    if (books != kept) file?.write(books.ifEmpty { null })
+    return true
+  }
+
+  /** Join the file's rows into `books`; what the file kept, null when it can't be read yet. */
+  private fun read(): List<HeldBook>? {
+    val kept =
+      when (val load = file?.load()) {
+        JsonLoad.Unreadable -> {
+          unread = true
+          return null
+        }
+        is JsonLoad.Value -> load.value
+        else -> emptyList() // none, or damaged: started afresh
+      }
+    unread = false
+    val mine = books.map { it.id }.toSet()
+    books = kept.filter { it.id !in mine && it.book.accountId !in forgotten } + books
+    forgotten.clear()
+    return kept
+  }
 
   /** Keep a book until it is on the watch. Sent again, it replaces its earlier row and waits afresh. */
   @Synchronized
@@ -79,13 +138,16 @@ class HeldBooks(file: File?) {
 
   /**
    * Age what is here and forget what `accountId` now has on the watch (`onWatch`, whichever way it
-   * got there: nothing is left to hold, or to report as not delivered).
+   * got there). A waiting Send stays held until its newer request time is saved on the copy.
    */
   @Synchronized
-  fun settle(accountId: String?, onWatch: List<BookRef>, now: Instant) {
+  fun settle(accountId: String?, onWatch: List<BookRef>, now: Instant, noteAsked: (BookMessage) -> Boolean = { true }) {
     if (books.isEmpty()) return
     val here = onWatch.toSet() - removing.toSet()
-    commit(books.filter { !(it.book.accountId == accountId && it.book.ref in here) }, now)
+    val remaining = books.filterNot { row ->
+      row.book.accountId == accountId && row.book.ref in here && (!row.waiting || noteAsked(row.book))
+    }
+    commit(remaining, now)
   }
 
   /**
@@ -95,6 +157,7 @@ class HeldBooks(file: File?) {
    */
   @Synchronized
   fun forget(accountId: String?, now: Instant) {
+    if (unread) forgotten += accountId
     commit(books.filter { it.book.accountId != accountId }, now)
   }
 
@@ -109,7 +172,7 @@ class HeldBooks(file: File?) {
   /**
    * A `remove`'s turn, with the watch signed in to `accountId`: true when the book goes too, which
    * `takeBook` sees to. Its own account only: signed out or on another account nothing changes. The
-   * row it found goes, waiting or given up on; one sent again since has another `heldAt`, and stays.
+   * row it found goes if covered. A book asked for later or held again since stays.
    * The ticket closes only after `takeBook`: stopping a playing book publishes with its record still
    * here, and that must settle no row.
    */
@@ -118,7 +181,9 @@ class HeldBooks(file: File?) {
     try {
       if (ticket.message.accountId != accountId) return false
       val row = ticket.row
-      if (row != null) commit(books.filter { !(it.id == row.id && it.heldAt == row.heldAt) }, now)
+      if (row != null && PhoneMessages.removeApplies(ticket.message, row.book.orderedAt)) {
+        commit(books.filterNot { it.id == row.id && it.heldAt == row.heldAt }, now)
+      }
       takeBook()
       return true
     } finally {
@@ -137,10 +202,14 @@ class HeldBooks(file: File?) {
           it.book.title,
           if (it.waiting) WatchStateBook.State.QUEUED else WatchStateBook.State.FAILED,
           null,
+          it.book.orderedAt ?: it.heldAt,
         )
       }
 
-  /** Apply the age and the given-up cap (the waiting cap is [due]'s); write only a real change. */
+  /**
+   * Apply the age and the given-up cap (the waiting cap is [due]'s); write only a real change, and
+   * never over a file not read yet.
+   */
   private fun commit(next: List<HeldBook>, now: Instant) {
     val aged =
       next.mapNotNull { row ->
@@ -156,7 +225,7 @@ class HeldBooks(file: File?) {
     val rows = aged.filter { it.id !in dropped }
     if (rows == books) return
     books = rows
-    file?.write(rows.ifEmpty { null })
+    if (!unread) file?.write(rows.ifEmpty { null })
   }
 
   companion object {
