@@ -12,7 +12,14 @@ class RemoteMoveReportsTest {
   private val previous = RemoteMove(0, 25.0, book, 1.0)
   private val reported = mutableListOf<RemoteMove>()
   private var timer: Runnable? = null
-  private val moves = RemoteMoveReports(reported::add, { r, _ -> timer = r }, { timer = null })
+  /** The reports in order, the samples sent after a timed-out wait as "sample". */
+  private val events = mutableListOf<Any>()
+  private val moves = RemoteMoveReports(
+    { reported.add(it); events.add(it) },
+    { r, _ -> timer = r },
+    { timer = null },
+    { events.add("sample") },
+  )
 
   @Test fun aChapterMoveNearTheFileBoundaryIsReportedBeforeSamplesResume() {
     moves.add(next)
@@ -50,12 +57,31 @@ class RemoteMoveReportsTest {
     assertFalse(moves.pending)
   }
 
+  @Test fun aMoveNoDiscontinuityConfirmsIsReportedThenTheHeldSamplesAreSent() {
+    moves.add(next)
+    val deadline = timer!!
+    moves.landed(1, 9.0, book, 1.0) // not this move's place: the samples stay held
+    assertTrue(events.isEmpty())
+    deadline.run()
+    // The file change and the paused place were held back while the move waited: sent now,
+    // after the move, as no discontinuity may follow.
+    assertEquals(listOf<Any>(next, "sample"), events)
+    assertFalse(moves.pending)
+  }
+
+  @Test fun aConfirmedMoveLeavesItsSamplesToTheDiscontinuity() {
+    moves.add(next)
+    moves.landed(1, 0.0, book, 1.0)
+    moves.flush() // a JS move superseding nothing
+    assertEquals(listOf<Any>(next), events)
+  }
+
   @Test fun replacingTheQueueDiscardsUnreportedMoves() {
     moves.add(next)
     val deadline = timer!!
     moves.clear()
     deadline.run()
-    assertTrue(reported.isEmpty())
+    assertTrue(events.isEmpty())
     assertFalse(moves.pending)
   }
 }

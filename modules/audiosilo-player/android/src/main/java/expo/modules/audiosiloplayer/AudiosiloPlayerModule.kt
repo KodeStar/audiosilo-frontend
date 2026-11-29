@@ -113,6 +113,10 @@ class AudiosiloPlayerModule : Module() {
     report = { sendEvent("onRemoteMove", it.toEvent()) },
     schedule = { r, ms -> handler.postDelayed(r, ms) },
     cancel = { handler.removeCallbacks(it) },
+    timedOut = {
+      emitProgress()
+      controller?.let { emitTrackChange(it) }
+    },
   )
 
   /** The JS seeks waiting for the controller to report their new place (fe#351). */

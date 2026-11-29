@@ -9,9 +9,16 @@ internal class RemoteMoveReports(
   private val report: (RemoteMove) -> Unit,
   private val schedule: (Runnable, Long) -> Unit,
   private val cancel: (Runnable) -> Unit,
+  /** After the fallback reported moves no discontinuity confirmed: the samples held back
+   * meanwhile (a file change, a paused place) are sent now, as none may follow. */
+  private val timedOut: () -> Unit = {},
 ) {
   private val moves = ArrayDeque<RemoteMove>()
-  private val fallback = Runnable { flush() }
+  private val fallback = Runnable {
+    if (!pending) return@Runnable
+    flush()
+    timedOut()
+  }
   val pending: Boolean get() = moves.isNotEmpty()
 
   fun add(move: RemoteMove) {
