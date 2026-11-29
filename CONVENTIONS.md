@@ -2297,38 +2297,37 @@ media GETs only.
   {trackIndex, position, duration?}`, in file coordinates, **before anything publishes the
   destination**: the move, then its `onTrackChange`, then its `onProgress`. iOS tells a move that
   rebuilds the queue (another file, or an item not ready) at once, at the chosen file and target
-  (so a stream that never readies, a download hot-swap or a kill during the wait keeps the
-  chosen place); its deferred start seek's landing is progress only, never a second move. A remote seek in the ready item is told once it lands: iOS holds the
-  progress timer and the file change meanwhile (`remoteMovePending`, the latest seek only,
-  `seekGeneration`). A JS `seekTo` lands in the file JS was last told of (`publishedIndex`): the
-  chosen file once a rebuild told it, the file before a seek that ran on into the next one,
-  whose move is then dropped. Android's service has already moved: the module holds its
-  controller's samples (`RemoteMoveReports`) until the seek discontinuity at the move's place
-  confirms it, else 300 ms (each held move its own wait), then sends what it held; a JS move
-  drops any move still held and lands in the file JS was last told of, as on iOS
-  (`RemoteMoveReports.supersede`). `service.native.ts` tells the store of the move before its
-  listeners take the landed place (fe#211). For a binary that sends the place first, a tick that jumped while playing (in
-  one file, past what playing explains, or a second back; never a play's first tick, a resume's
-  auto-rewind) is held up to 600 ms for its move, which replaces it, and is taken after that
-  when none comes (the engine's own move). So no save, 15 s cut or 5 s keep ends the listening
-  span at the landed place before the move is heard. A pause or the book's end leaves a held
-  tick held (taken then, it would end the span at the landed place): the save made as playing
-  stops has the place before the jump, the move's own save follows, and a held tick no move
-  replaces is told once taken (`onLanded`), which saves again. A tick naming another file
-  (`onProgress.trackIndex`) is held the same way unless playing explains it (a run on from the
-  file's end); paused, it is the new file's at once. A tick while the app's own `seekTo` or
-  `skipToTrack` is out (for up to 10 s: a call that never settles holds nothing off for good) is
-  never held (no `onRemoteMove` follows it): held, the call's place would
-  replace it as the call resolved, so a seek the engine took clamped at a short measure read as
-  landed while playing (fe#351). The store's handler (`userMoved`) lowers
-  the floor to it, counts it in `localMoves` (a place reconcile in flight stands back) and
-  persists once the landed place is in the snapshot (a microtask later). Without it a lock-screen
-  scrub back past the 60 s tolerance never saved. Never sent for JS-asked moves (`seekTo`,
-  `skipToTrack`, `load`), auto-rewind, Smart speed's skips or a file running on into the next.
-  `onRateChange` (iOS's rate command, CarPlay's rate button, an Android controller; already
-  applied) sets `rate` (clamped; only an out-of-range speed goes back to the engine) and
-  persists. The web has neither: its Media Session seeks go through the store (`onRemoteSeek`)
-  before the element moves.
+  (so a stream that never readies, a download hot-swap or a kill during the wait keeps the chosen
+  place); its deferred start seek's landing is progress only, never a second move. A remote seek
+  in the ready item is told once it lands: iOS holds the progress timer and the file change
+  meanwhile (`remoteMovePending`, the latest seek only, `seekGeneration`). A JS `seekTo` lands in
+  the file JS was last told of (`publishedIndex`): the chosen file once a rebuild told it, the
+  file before a seek that ran on into the next one, whose move is then dropped. Android's service
+  has already moved: the module holds its controller's samples (`RemoteMoveReports`) until the
+  seek discontinuity at the move's place confirms it, else 300 ms (each held move its own wait),
+  then sends what it held; a JS move drops any move still held and lands in the file JS was last
+  told of, as on iOS (`RemoteMoveReports.supersede`). `service.native.ts` tells the store of the
+  move before its listeners take the landed place (fe#211). For a binary that sends the place
+  first, a tick that jumped while playing (in one file, past what playing explains, or a second
+  back; never a play's first tick, a resume's auto-rewind) is held up to 600 ms for its move,
+  which replaces it, and is taken after that when none comes (the engine's own move). So no save,
+  15 s cut or 5 s keep ends the listening span at the landed place before the move is heard. A
+  pause or the book's end leaves a held tick held (taken then, it would end the span at the landed
+  place): the save made as playing stops has the place before the jump, the move's own save
+  follows, and a held tick no move replaces is told once taken (`onLanded`), which saves again. A
+  tick naming another file (`onProgress.trackIndex`) is held the same way unless playing explains
+  it (a run on from the file's end); paused, it is the new file's at once. A tick while the app's
+  own `seekTo` or `skipToTrack` is out (for up to 10 s: a call that never settles holds nothing
+  off for good) is never held (no `onRemoteMove` follows it): held, the call's place would replace
+  it as the call resolved, so a seek the engine took clamped at a short measure read as landed
+  while playing (fe#351). The store's handler (`userMoved`) lowers the floor to it, counts it in
+  `localMoves` (a place reconcile in flight stands back) and persists once the landed place is in
+  the snapshot (a microtask later). Without it a lock-screen scrub back past the 60 s tolerance
+  never saved. Never sent for JS-asked moves (`seekTo`, `skipToTrack`, `load`), auto-rewind, Smart
+  speed's skips or a file running on into the next. `onRateChange` (iOS's rate command, CarPlay's
+  rate button, an Android controller; already applied) sets `rate` (clamped; only an out-of-range
+  speed goes back to the engine) and persists. The web has neither: its Media Session seeks go
+  through the store (`onRemoteSeek`) before the element moves.
 - **The iOS engine is split into files** (`modules/audiosilo-player/ios/`, read their comments
   before touching them): `AudiosiloPlayerModule.swift` is only the Expo module definition;
   `AudioEngine.swift` is the engine (one per module, `AudioEngine.shared` for CarPlay);
