@@ -113,3 +113,35 @@ enum DownloadWait: String, CaseIterable, Equatable, Sendable {
     return min(most, first * Double(1 << min(max(attempt, 0), 3)))
   }
 }
+
+/// Books without a foreground rendition request share one reachability check. A whole set of
+/// outstanding transfers only needs monitoring. A broken transfer or an unanswered preparation
+/// needs its own rendition request once the connection comes back.
+enum DownloadProbe: Equatable {
+  case transferring, retry
+
+  init?(state: WatchStateBook.State, waiting: DownloadWait?, allHanded: Bool) {
+    guard state.onTheWay else { return nil }
+    if waiting == .connection { self = .retry }
+    else if state == .downloading && allHanded { self = .transferring }
+    else { return nil }
+  }
+
+  enum Action { case wait, retry, keepTransferring }
+
+  func action(online: Bool) -> Action {
+    if !online { return .wait }
+    return self == .retry ? .retry : .keepTransferring
+  }
+
+  /// Check once for the copies present when the request began. The caller checks each copy is
+  /// still current before applying the answer.
+  @MainActor
+  static func check<Copy>(_ copies: [Copy], reachable: () async -> Bool,
+                          apply: (Copy, Bool) -> Void) async {
+    guard !copies.isEmpty, !Task.isCancelled else { return }
+    let online = await reachable()
+    guard !Task.isCancelled else { return }
+    for copy in copies { apply(copy, online) }
+  }
+}

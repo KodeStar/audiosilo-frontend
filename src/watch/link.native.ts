@@ -33,6 +33,9 @@ export const watchLink: WatchLink = native
         native.addListener('watchState', (snapshot) => listener(statusOf(snapshot)));
       },
       sendPair: (message) => native.sendPair(message),
+      ...(native.cancelPair
+        ? { cancelPair: async (account: string) => native.cancelPair?.(account) }
+        : {}),
       sendBook: (message) => native.sendBook(message),
       sendRemove: (message) => native.sendRemove(message),
       ...(native.openInstallOnWatch

@@ -88,3 +88,33 @@ final class DownloadProgressTests: XCTestCase {
     XCTAssertEqual(DownloadWait.retryDelay(attempt: 1000), 60)
   }
 }
+
+final class DownloadProbeTests: XCTestCase {
+  func testTransfersAreMonitoredWhileBrokenFilesAndUnansweredPreparationNeedARetry() {
+    XCTAssertEqual(DownloadProbe(state: .downloading, waiting: nil, allHanded: true), .transferring)
+    XCTAssertEqual(DownloadProbe(state: .downloading, waiting: .connection, allHanded: true), .retry)
+    XCTAssertEqual(DownloadProbe.transferring.action(online: false), .wait)
+    XCTAssertEqual(DownloadProbe.transferring.action(online: true), .keepTransferring)
+    XCTAssertEqual(DownloadProbe.retry.action(online: false), .wait)
+    XCTAssertEqual(DownloadProbe.retry.action(online: true), .retry)
+    XCTAssertEqual(DownloadProbe(state: .downloading, waiting: .connection, allHanded: false), .retry)
+    XCTAssertEqual(DownloadProbe(state: .preparing, waiting: .connection, allHanded: false), .retry)
+    XCTAssertNil(DownloadProbe(state: .preparing, waiting: .server, allHanded: false))
+    XCTAssertNil(DownloadProbe(state: .failed, waiting: .connection, allHanded: true))
+    XCTAssertNil(DownloadProbe(state: .ready, waiting: nil, allHanded: true))
+  }
+
+  @MainActor
+  func testTwoWaitingBooksAndATransferShareOneProbeAndNoBooksMakeNone() async {
+    for online in [false, true] {
+      var probes = 0
+      var results: [String: Bool] = [:]
+      for copies in [[], ["waiting", "also waiting", "in flight"]] {
+        await DownloadProbe.check(copies, reachable: { probes += 1; return online },
+                                  apply: { results[$0] = $1 })
+      }
+      XCTAssertEqual(probes, 1)
+      XCTAssertEqual(results, ["waiting": online, "also waiting": online, "in flight": online])
+    }
+  }
+}

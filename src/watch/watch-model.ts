@@ -2,6 +2,7 @@ import type { Book, PairingPayload, ServerAddresses, User } from '@/api/types';
 import { isKidAccount } from '@/lib/account';
 import { connectionIdOf, serverIdOf, usableUserId } from '@/lib/connection-id';
 import { mergeAddresses } from '@/lib/server-address';
+import { randomUUID } from '@/lib/random';
 import { serverDisplayName } from '@/lib/server-display-name';
 import { isRecord } from '@/lib/storage-keys';
 
@@ -41,6 +42,9 @@ type PairMessage = {
   server_url: string;
   addresses: ServerAddresses;
   pairing_token: string;
+  /** Safe to echo in a refusal. The pairing token never comes back in watch-state. */
+  pair_id: string;
+  password_epoch?: string;
   /** RFC 3339. Past it the watch tries nothing and asks to send again. */
   expires_at: string;
   phone_name: string;
@@ -105,6 +109,8 @@ export type WatchBook = {
  * at each launch so WatchConnectivity never drops its first state as unchanged; it is not read. */
 export type WatchState = {
   signed_in: boolean;
+  rejected_pair_id?: string;
+  password_epoch?: string;
   server_id?: string;
   user_id?: number;
   books: WatchBook[];
@@ -161,6 +167,8 @@ export type WatchLink = {
   subscribe: (listener: (status: WatchStatus) => void) => void;
   /** Answers once the pair is ahead of anything sent after it. */
   sendPair: (message: PairMessage) => Promise<void>;
+  /** Cancel the undelivered pair for the canonical watch account. */
+  cancelPair?: (account: string) => Promise<void>;
   sendBook: (message: BookMessage) => Promise<void>;
   sendRemove: (message: RemoveMessage) => Promise<void>;
   /** Wear OS only: open AudioSilo's Play listing on the watch. */
@@ -204,6 +212,7 @@ export function buildPairMessage(
   expiresAt: number,
   connections: readonly WatchConnection[] = [connection],
   now: number = Date.now(),
+  passwordEpoch?: string,
 ): PairMessage {
   return {
     v: WATCH_MESSAGE_VERSION,
@@ -216,6 +225,8 @@ export function buildPairMessage(
     server_url: connection.serverUrl,
     addresses: mergeAddresses(connection.addresses, payload.addresses) ?? {},
     pairing_token: payload.pairing_token,
+    pair_id: randomUUID(),
+    ...(passwordEpoch ? { password_epoch: passwordEpoch } : {}),
     expires_at: rfc3339(expiresAt),
     phone_name: phoneName,
     sent_at: rfc3339(now),
@@ -318,6 +329,8 @@ export function parseWatchState(raw: unknown): WatchState | null {
   }
   return {
     signed_in: raw.signed_in === true,
+    rejected_pair_id: str(raw.rejected_pair_id),
+    password_epoch: str(raw.password_epoch),
     server_id: str(raw.server_id),
     user_id: num(raw.user_id),
     books,
@@ -404,12 +417,18 @@ export function bookPairStep(
   connection: WatchAccount & Pick<WatchConnection, 'id'>,
   pairUntil: Readonly<Record<string, number>>,
   now: number,
+  passwordEpoch?: string,
 ): { step: 'none' | 'pair' } | { step: 'busy'; connectionId: string } {
   const other = Object.entries(pairUntil).find(
     ([id, until]) => id !== connection.id && now < until,
   );
   if (other) return { step: 'busy', connectionId: other[0] };
-  if (signedInHere(state, connection)) return { step: 'none' };
+  if (
+    signedInHere(state, connection) &&
+    (!passwordEpoch || state?.password_epoch === passwordEpoch)
+  ) {
+    return { step: 'none' };
+  }
   const until = pairUntil[connection.id];
   return { step: until === undefined || until - now <= PAIR_REUSE_MARGIN_MS ? 'pair' : 'none' };
 }

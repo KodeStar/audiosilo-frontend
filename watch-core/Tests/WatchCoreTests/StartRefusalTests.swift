@@ -71,6 +71,28 @@ final class InterruptionResumeTests: XCTestCase {
     XCTAssertFalse(InterruptionResume.allowsResume(from: nil, on: "buds", callActive: false))
   }
 
+  func testNestedInterruptionsResumeOnceAfterBothAllowIt() {
+    for innerAllows in [true, false] {
+      for outerAllows in [true, false] {
+        var i = InterruptionResume()
+        i.began(playing: true, at: at(0))
+        i.began(playing: false, at: at(3))
+        XCTAssertFalse(i.ended(shouldResume: innerAllows))
+        XCTAssertEqual(i.ended(shouldResume: outerAllows), innerAllows && outerAllows)
+        XCTAssertFalse(i.ended(shouldResume: true))
+      }
+    }
+  }
+
+  func testAHoldDuringNestedInterruptionsCancelsResume() {
+    var i = InterruptionResume()
+    i.began(playing: true, at: at(0))
+    i.began(playing: false, at: at(3))
+    i.held()
+    XCTAssertFalse(i.ended(shouldResume: true))
+    XCTAssertFalse(i.ended(shouldResume: true))
+  }
+
   func testAnEndWithoutShouldResumeStaysPaused() {
     var i = InterruptionResume()
     i.began(playing: true, at: at(0))

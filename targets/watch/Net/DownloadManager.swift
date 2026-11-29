@@ -113,14 +113,14 @@ final class DownloadManager: ObservableObject {
   /// books it holds are that account's: dropped when it reads, never joined (fe#323). In memory
   /// only, so `removeAll` removes the index itself when it can.
   private var clearOnRead = false
-  /// The files this launch handed to the background session (`DownloadTaskTag.key`).
+  private var deferred = DeferredDownloadEvents()
+  /// The files handed to or found in the background session (`DownloadTaskTag.key`).
   private var handedOff: Set<String> = []
 
   private let index = JSONFile<[DownloadRecord]>(url: Files.downloadsIndex)
   /// The client for the account's current address, nil when signed out.
   var client: () -> APIClient? = { nil }
-  /// The account's home address, nil when it has none.
-  var homeAddress: () -> String? = { nil }
+  var account: () -> Account? = { nil }
   /// Told whenever the list changes (watch-state).
   var onChange: (() -> Void)?
   /// Removing the book that is playing stops it first and closes its span.
@@ -138,8 +138,9 @@ final class DownloadManager: ObservableObject {
   private var fractions: [String: [String: Double]] = [:]
   /// The files the server last said were ready, by book key (the phone's "n of m files").
   private var serverReady: [String: Set<String>] = [:]
-  /// How many tries in a row found no answer, by book key: the next one waits longer.
-  private var retryAttempts: [String: Int] = [:]
+  /// One tokenless reachability check for all idle downloads while the watch app is open.
+  private var probe: Task<Void, Never>?
+  private var missedProbes = 0
   /// The files whose transfer broke since the server last answered, by book key: until each is
   /// handed over again (or lands), another file landing is no sign the connection is back.
   private var broken: [String: Set<String>] = [:]
@@ -171,6 +172,7 @@ final class DownloadManager: ObservableObject {
       guard index.moveAside(prefix: Self.ASIDE_PREFIX) else { return }
     case .missing: break
     }
+    let owners = clearOnRead ? [] : Set(kept.map(\.id))
     loaded = true
     clearOnRead = false
     for r in dropped {
@@ -182,9 +184,16 @@ final class DownloadManager: ObservableObject {
         discard(r)
       }
     }
+    // Retry an interrupted cleanup on later launches as long as the set-aside index exists.
+    if let files = try? FileManager.default.contentsOfDirectory(atPath: Files.root.path),
+       files.contains(where: { $0.hasPrefix(Self.ASIDE_PREFIX) && $0.hasSuffix(".json") }) {
+      DownloadIndexJoin.removeOrphans(in: Files.downloads, keeping: Set(records.map(\.folder)))
+    }
     indexSaved = records == kept || index.write(records)
+    for event in deferred.take(ownedBy: owners) { handle(event) }
     for r in records { refreshPercent(r.id) }
     onChange?()
+    if active { resumeAll() }
   }
 
   func record(_ ref: BookRef) -> DownloadRecord? { records.first { $0.ref == ref } }
@@ -272,8 +281,9 @@ final class DownloadManager: ObservableObject {
   /// The app came to the foreground (or signed in): carry on with every book not done.
   func resumeAll() {
     active = true
-    sweepStaging(olderThan: Self.STAGING_KEEP)
-    for r in records where r.wantsWork { process(r.id) }
+    if loaded { sweepStaging(olderThan: Self.STAGING_KEEP) }
+    for r in records where r.wantsWork && DownloadWait(message: r.message) != .connection { process(r.id) }
+    scheduleProbe()
   }
 
   /// The app went to the background: the polling stops (the background session goes on).
@@ -282,7 +292,7 @@ final class DownloadManager: ObservableObject {
     for t in working.values { t.cancel() }
     working = [:]
     runs = [:]
-    retryAttempts = [:]
+    stopProbe()
   }
 
   /// Remove a book from the watch (its files, its record, its tasks).
@@ -297,7 +307,6 @@ final class DownloadManager: ObservableObject {
   /// Everything of a book on the watch but its record: its run, its tasks, its files, its item cache.
   private func discard(_ r: DownloadRecord) {
     stopWork(r.id)
-    retryAttempts[r.id] = nil
     broken[r.id] = nil
     BackgroundDownloads.shared.cancel(book: r.id)
     // A cancelled task brings no event: forget its hand-off and resume data here, or the same
@@ -320,9 +329,11 @@ final class DownloadManager: ObservableObject {
   /// every folder, so a kill before it reads brings none of it back. One that can't be removed
   /// either is dropped once it reads (`reload`).
   func removeAll() {
+    stopProbe()
     for r in records { remove(r.ref) }
     BackgroundDownloads.shared.cancelAll()
     if !loaded {
+      _ = deferred.take(ownedBy: [])
       clearOnRead = true
       index.write(nil)
       // What is in the directory, not the directory: it is made once, kept out of the backup.
@@ -341,6 +352,7 @@ final class DownloadManager: ObservableObject {
   /// its book as signed out. The runs start again, and hand those files over with the token kept now
   /// (in the background there is no run: at the next foreground, `resumeAll`).
   func tokenReplaced() async {
+    stopProbe()
     for key in Array(working.keys) { stopWork(key) }
     for tag in await BackgroundDownloads.shared.cancel(notSending: client()?.authorization) {
       // A cancelled task brings no event (as in `startFile`).
@@ -376,7 +388,7 @@ final class DownloadManager: ObservableObject {
   /// Start a book's run (`after` seconds from now: a refusal's wait, or a wait on the connection),
   /// unless it has one.
   private func process(_ key: String, after wait: TimeInterval = 0) {
-    guard active, working[key] == nil else { return }
+    guard loaded, active, working[key] == nil else { return }
     let run = UUID()
     runs[key] = run
     working[key] = Task { [weak self] in
@@ -388,8 +400,7 @@ final class DownloadManager: ObservableObject {
       guard let self, self.runs[key] == run else { return }
       self.working[key] = nil
       self.runs[key] = nil
-      // No answer, or a transfer broke after the run's last answer: ask again in a while.
-      self.retryIfWaiting(key)
+      self.scheduleProbe()
     }
   }
 
@@ -443,6 +454,7 @@ final class DownloadManager: ObservableObject {
         }
       }
       var answer = try await current().prepareRenditions(ref)
+      try Task.checkCancellation()
       guard checkSpace(key, answer) else { return }
       while !Task.isCancelled {
         serverAnswered(key)
@@ -452,6 +464,7 @@ final class DownloadManager: ObservableObject {
         if !step.ready.isEmpty {
           // What the session carries now, a previous launch's transfers too: never handed twice.
           let inFlight = await BackgroundDownloads.shared.inFlight()
+          try Task.checkCancellation()
           let api = try current()
           for f in step.ready { startFile(key, f, api: api, inFlight: inFlight) }
         }
@@ -531,8 +544,12 @@ final class DownloadManager: ObservableObject {
       let keeps = RenditionPlan.keepsTransfer(
         url: task.originalRequest?.url?.absoluteString, authorization: task.originalRequest?.value(forHTTPHeaderField: auth),
         wantedURL: request.url?.absoluteString, wantedAuthorization: request.value(forHTTPHeaderField: auth),
-        home: homeAddress())
-      if keeps { return }
+        home: account()?.addresses?.home)
+      if keeps {
+        handedOff.insert(tag.key)
+        if r.state != .downloading { update(key) { $0.state = .downloading } }
+        return
+      }
       // A plain cancel brings no event (the delegate reads it as removed by hand).
       task.cancel()
       handedOff.remove(tag.key)
@@ -556,9 +573,11 @@ final class DownloadManager: ObservableObject {
   // MARK: - The background session's events
 
   private func handle(_ e: DownloadEvent) {
-    // After the first unlock the index reads, whether or not the app has caught up yet; before it
-    // the event finds no record and is dropped.
-    if !loaded { reload() }
+    if !loaded {
+      deferred.hold(e)
+      reload()
+      return
+    }
     switch e {
     case .finished(let tag, let staged):
       handedOff.remove(tag.key)
@@ -587,7 +606,6 @@ final class DownloadManager: ObservableObject {
           if whole { $0.endWait(.landed) }
           $0.readyIfDone()
         }
-        if whole { retryAttempts[tag.book] = nil }
       } catch {
         try? FileManager.default.removeItem(at: staged)
         fail(tag.book, "The watch could not keep a file of this book.")
@@ -600,9 +618,7 @@ final class DownloadManager: ObservableObject {
         // Not ready after all (`rendition_pending`): poll again, after the server's wait (the
         // next answer can say ready at once, and refuse again). Until then it is not one of the
         // files ready, nor with the session (its bytes are noted again when it is handed over).
-        // The server answered: the next wait on the connection starts from the shortest delay.
         stopWork(tag.book)
-        retryAttempts[tag.book] = nil
         serverReady[tag.book]?.remove(tag.path)
         update(tag.book) { r in
           r.state = .preparing
@@ -632,36 +648,64 @@ final class DownloadManager: ObservableObject {
 
   // MARK: - How far a book has come (watch-state, Home)
 
-  /// The server answered the book's renditions request: a wait the row named is over, and the
-  /// next wait on the connection starts again from the shortest delay.
+  /// The server answered this book's renditions request. The run can hand broken files over again.
   private func serverAnswered(_ key: String) {
-    retryAttempts[key] = nil
     // This run hands over again the files whose transfer broke.
     broken[key] = nil
     guard let r = records.first(where: { $0.id == key }), DownloadWait(message: r.message) != nil else { return }
     update(key) { $0.endWait(.answered) }
   }
 
-  /// No answer, or a transfer broke: the book waits on the connection and, while the app is in
-  /// front, asks again in a while (each try that finds no answer waits longer,
-  /// `DownloadWait.retryDelay`; in the background, at the next foreground). A run already going
-  /// asks the server itself, and hands over again the files whose transfer broke.
   private func waitOnConnection(_ key: String) {
-    guard let r = records.first(where: { $0.id == key }) else { return }
+    guard let r = records.first(where: { $0.id == key }), r.wantsWork else { return }
     if r.message != DownloadWait.connection.message { update(key) { $0.message = DownloadWait.connection.message } }
-    guard active, working[key] == nil else { return }
-    let attempt = retryAttempts[key, default: 0]
-    retryAttempts[key] = attempt + 1
-    process(key, after: DownloadWait.retryDelay(attempt: attempt))
+    scheduleProbe()
   }
 
-  /// A run ended (its own entries cleared): when the book still waits on the connection (it found
-  /// no answer, or a transfer broke after its last one), ask again in a while. Not signed out.
-  private func retryIfWaiting(_ key: String) {
-    guard let r = records.first(where: { $0.id == key }), r.wantsWork,
-          DownloadWait(message: r.message) == .connection, client() != nil
-    else { return }
-    waitOnConnection(key)
+  private func probeWork(_ r: DownloadRecord) -> DownloadProbe? {
+    guard working[r.id] == nil else { return nil }
+    let allHanded = !r.files.isEmpty && r.files.allSatisfy {
+      $0.done || handedOff.contains(DownloadTaskTag(book: r.id, path: $0.path).key)
+    }
+    return DownloadProbe(state: r.state, waiting: DownloadWait(message: r.message), allHanded: allHanded)
+  }
+
+  private func stopProbe() {
+    probe?.cancel()
+    probe = nil
+    missedProbes = 0
+  }
+
+  private func scheduleProbe() {
+    guard loaded, active, probe == nil, client() != nil else { return }
+    let copies = records.filter { probeWork($0) != nil }
+    guard !copies.isEmpty else { missedProbes = 0; return }
+    let waiting = copies.contains { DownloadWait(message: $0.message) == .connection }
+    let delay = waiting ? DownloadWait.retryDelay(attempt: missedProbes) : 30
+    probe = Task {
+      try? await Task.sleep(for: .seconds(delay))
+      guard !Task.isCancelled else { return }
+      if let base = client()?.base, let owner = account() {
+        let copies = records.filter { probeWork($0) != nil }
+        await DownloadProbe.check(copies, reachable: {
+          let online = await APIClient.probeServerId(base) == owner.serverId
+          if !Task.isCancelled { missedProbes = !online && waiting ? min(missedProbes + 1, 3) : 0 }
+          return online
+        }, apply: { before, online in
+          guard account()?.accountId == owner.accountId, client()?.base == base,
+                let r = record(before.ref), r.folder == before.folder,
+                let work = probeWork(r) else { return }
+          switch work.action(online: online) {
+          case .wait: waitOnConnection(r.id)
+          case .retry: process(r.id) // Recheck the address and keep usable transfers.
+          case .keepTransferring: break
+          }
+        })
+      }
+      guard !Task.isCancelled else { return }
+      probe = nil
+      scheduleProbe()
+    }
   }
 
   /// The files the server has ready now; told to the phone when they change.
