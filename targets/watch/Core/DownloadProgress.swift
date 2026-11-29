@@ -145,6 +145,13 @@ enum DownloadProbe: Equatable {
     return waiting ? DownloadWait.retryDelay(attempt: missed) : TRANSFER_INTERVAL
   }
 
+  /// Whether a check already scheduled gives way to a new one: only for a book waiting on the
+  /// connection, back in front (a lowered wrist never paused the old one, which sleeps out its
+  /// back-off) or under a check that watched transfers alone (30 s, not the wait's 10 s).
+  static func replaces(scheduledWaiting: Bool, waiting: Bool, resuming: Bool) -> Bool {
+    waiting && (resuming || !scheduledWaiting)
+  }
+
   /// Checks in a row that found no answer while a book waited on the connection. Any other
   /// outcome starts the back-off again.
   static func missed(_ missed: Int, online: Bool, waiting: Bool) -> Int {

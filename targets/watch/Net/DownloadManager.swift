@@ -141,6 +141,8 @@ final class DownloadManager: ObservableObject {
   /// One tokenless reachability check for all idle downloads while the watch app is open.
   private var probe: Task<Void, Never>?
   private var missedProbes = 0
+  /// Whether the scheduled `probe` is for a book waiting on the connection (`DownloadProbe.replaces`).
+  private var probeWaiting = false
   /// The files whose transfer broke since the server last answered, by book key: until each is
   /// handed over again (or lands), another file landing is no sign the connection is back.
   private var broken: [String: Set<String>] = [:]
@@ -676,11 +678,17 @@ final class DownloadManager: ObservableObject {
   }
 
   private func scheduleProbe(resuming: Bool = false) {
-    guard loaded, active, probe == nil, client() != nil else { return }
+    guard loaded, active, client() != nil else { return }
     let copies = records.filter { probeWork($0) != nil }
-    guard !copies.isEmpty else { missedProbes = 0; return }
     let waiting = copies.contains { DownloadWait(message: $0.message) == .connection }
+    if probe != nil {
+      guard DownloadProbe.replaces(scheduledWaiting: probeWaiting, waiting: waiting, resuming: resuming) else { return }
+      probe?.cancel()
+      probe = nil
+    }
+    guard !copies.isEmpty else { missedProbes = 0; return }
     let delay = DownloadProbe.delay(waiting: waiting, missed: missedProbes, resuming: resuming)
+    probeWaiting = waiting
     probe = Task {
       try? await Task.sleep(for: .seconds(delay))
       guard !Task.isCancelled else { return }

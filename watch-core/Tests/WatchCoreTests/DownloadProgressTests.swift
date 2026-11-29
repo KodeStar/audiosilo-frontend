@@ -115,4 +115,16 @@ final class DownloadProbeTests: XCTestCase {
     XCTAssertEqual(DownloadProbe.missed(2, online: true, waiting: true), 0)
     XCTAssertEqual(DownloadProbe.missed(2, online: false, waiting: false), 0)
   }
+
+  // A check already asleep gives way only to a book waiting on the connection: back in front (a
+  // lowered wrist never paused it), or when it watched transfers alone and slept 30 s, not 10 s.
+  func testABookWaitingOnTheConnectionReplacesACheckThatWouldMakeItWait() {
+    XCTAssertTrue(DownloadProbe.replaces(scheduledWaiting: true, waiting: true, resuming: true))
+    XCTAssertTrue(DownloadProbe.replaces(scheduledWaiting: false, waiting: true, resuming: false))
+    XCTAssertTrue(DownloadProbe.replaces(scheduledWaiting: false, waiting: true, resuming: true))
+    // Its back-off stands between returns to the front, and transfers keep their 30 s rhythm.
+    XCTAssertFalse(DownloadProbe.replaces(scheduledWaiting: true, waiting: true, resuming: false))
+    XCTAssertFalse(DownloadProbe.replaces(scheduledWaiting: false, waiting: false, resuming: true))
+    XCTAssertFalse(DownloadProbe.replaces(scheduledWaiting: true, waiting: false, resuming: false))
+  }
 }
