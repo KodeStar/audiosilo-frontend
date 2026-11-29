@@ -79,6 +79,7 @@ jest.mock('react-native-reanimated', () => {
     useSharedValue: <V>(init: V) =>
       require('react').useState(() => {
         const sv = {
+          _isReanimatedSharedValue: true,
           value: init,
           get: () => sv.value,
           set: (next: unknown) => {
@@ -87,10 +88,16 @@ jest.mock('react-native-reanimated', () => {
         };
         return sv;
       })[0],
+    // Gesture Handler 3 reads shared-value config and composes UI-thread handlers.
+    // Its Jest controller delivers events on JS.
+    isSharedValue: (v: { _isReanimatedSharedValue?: boolean } | null | undefined) =>
+      v?._isReanimatedSharedValue === true,
+    useComposedEventHandler: () => undefined,
     // A module-level shared value (the skeletons' shared shimmer clock).
-    makeMutable: <V>(init: V) => ({ value: init }),
+    makeMutable: <V>(init: V) => ({ value: init, _isReanimatedSharedValue: true }),
     useAnimatedStyle: (fn: () => unknown) => (typeof fn === 'function' ? fn() : {}),
     useDerivedValue: (fn: () => unknown) => ({
+      _isReanimatedSharedValue: true,
       value: typeof fn === 'function' ? fn() : undefined,
     }),
     useReducedMotion: jest.fn(() => false),

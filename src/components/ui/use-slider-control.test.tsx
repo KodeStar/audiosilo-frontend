@@ -4,23 +4,18 @@ import { View } from 'react-native';
 import {
   GestureDetector,
   GestureHandlerRootView,
+  type ComposedGesture,
+  type PanGesture,
+  type TapGesture,
   PointerType,
   State,
 } from 'react-native-gesture-handler';
-import { fireGestureHandler } from 'react-native-gesture-handler/jest-utils';
+import {
+  createGestureController,
+  fireGestureHandler,
+} from 'react-native-gesture-handler/jest-utils';
 
 import { useSliderControl } from './use-slider-control';
-
-// The real detector, driven by gesture-handler's own `fireGestureHandler`: the events
-// reach the callbacks through its JS event receiver, with the state machine (BEGAN,
-// ACTIVE, then END, CANCELLED or FAILED) that decides `onEnd`'s `success`. The detector
-// also asks Reanimated for `useEvent` (its UI-thread receiver, unused here), which the
-// shared reanimated mock in jest.setup.ts does not have.
-Object.assign(jest.requireMock('react-native-reanimated'), { useEvent: () => undefined });
-
-type Gesture = Parameters<typeof fireGestureHandler>[0];
-type Config = Record<string, unknown>;
-type Composed = { toGestureArray: () => (Gesture & { config: Config })[] };
 
 /** 0..100 on a 200-point track: a value is half the x it lands on. */
 const WIDTH = 200;
@@ -29,7 +24,7 @@ function Harness({
   onGesture,
   ...callbacks
 }: {
-  onGesture: (gesture: Composed) => void;
+  onGesture: (gesture: ComposedGesture) => void;
   onValueCommit: (v: number) => void;
   onPreview: (v: number | null) => void;
 }) {
@@ -40,7 +35,7 @@ function Harness({
     accessibilityLabel: 'Position',
     ...callbacks,
   });
-  useEffect(() => onGesture(control.gesture as unknown as Composed), [control.gesture, onGesture]);
+  useEffect(() => onGesture(control.gesture), [control.gesture, onGesture]);
   // gesture-handler 3's detector refuses to mount outside the root view.
   return (
     <GestureHandlerRootView>
@@ -52,7 +47,7 @@ function Harness({
 }
 
 async function mount() {
-  const onGesture = jest.fn();
+  const onGesture = jest.fn<void, [ComposedGesture]>();
   const onValueCommit = jest.fn();
   const onPreview = jest.fn();
   await render(
@@ -61,7 +56,9 @@ async function mount() {
   await fireEvent(screen.getByRole('adjustable'), 'layout', {
     nativeEvent: { layout: { width: WIDTH, height: 44 } },
   });
-  const [pan, tap] = (onGesture.mock.lastCall![0] as Composed).toGestureArray();
+  const gesture = onGesture.mock.lastCall![0];
+  expect(gesture.type).toBe('RaceGesture');
+  const [pan, tap] = gesture.gestures as [PanGesture, TapGesture];
   return { pan, tap, onValueCommit, onPreview };
 }
 
@@ -113,20 +110,17 @@ describe('useSliderControl gestures', () => {
   });
 
   it('maps a release against the track as it is then, once (a relayout mid-drag, fe#244)', async () => {
-    // `fireGestureHandler` plays a whole gesture, so the relayout goes between the pan's
-    // own callbacks: pressed on the 200-point track...
     const { pan, onValueCommit } = await mount();
-    const h = (pan as unknown as { handlers: Record<string, (...a: unknown[]) => void> }).handlers;
+    const drag = createGestureController(pan);
     const at = (x: number) => ({ x, pointerType: PointerType.MOUSE });
-    h.onBegin(at(20));
-    h.onUpdate(at(40));
-    // ...laid out at 100 while the button is down...
+    drag.begin(at(20));
+    drag.activate(at(40));
+    // The track shrinks while the button is down.
     await fireEvent(screen.getByRole('adjustable'), 'layout', {
       nativeEvent: { layout: { width: 100, height: 44 } },
     });
-    h.onEnd(at(50), true);
-    h.onFinalize(at(50), true);
-    // ...so the release at x 50 is half of the new 100: one seek, nothing from the press.
+    drag.end(at(50));
+    // Releasing at the new midpoint seeks once.
     expect(onValueCommit.mock.calls).toEqual([[50]]);
   });
 

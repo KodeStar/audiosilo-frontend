@@ -1,12 +1,14 @@
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import { Platform } from 'react-native';
+import {
+  createGestureController,
+  getByGestureTestId,
+} from 'react-native-gesture-handler/jest-utils';
 
 import type { Book, QueueEntry } from '@/api/types';
 import * as textScale from '@/lib/text-scale';
 import { expectNativeTarget } from '@/testing/touch-target';
 
-// The drag is gesture-handler + reanimated on the UI thread; this suite covers the
-// keyboard and screen-reader paths, so the detector just renders.
 jest.mock('react-native-gesture-handler', () => ({
   ...jest.requireActual('react-native-gesture-handler'),
   GestureDetector: ({ children }: { children: React.ReactNode }) => children,
@@ -141,6 +143,34 @@ describe('QueueList', () => {
     expect(String(screen.getByTestId('upnext-actions-0').props.className)).not.toContain(
       'absolute',
     );
+  });
+
+  it.each(['ios', 'web'] as const)('reorders on release of the grip on %s', async (os) => {
+    Platform.OS = os;
+    const { onMove } = await setup();
+    const [firstRow] = screen.container.queryAll((node) => node.props.role === 'listitem');
+    await fireEvent(firstRow, 'layout', {
+      nativeEvent: { layout: { height: 50 } },
+    });
+    const id = 'upnext-reorder-0';
+    expect(getByGestureTestId(id).config.activateAfterLongPress).toBe(
+      os === 'web' ? undefined : 180,
+    );
+    const pan = createGestureController(id);
+    await act(async () => {
+      pan.begin();
+      pan.fail(); // Scrolling took over before the grip activated.
+    });
+    expect(onMove).not.toHaveBeenCalled();
+    await act(async () => {
+      pan.begin();
+      pan.activate();
+      pan.update({ translationY: 80 });
+    });
+    expect(onMove).not.toHaveBeenCalled();
+    await act(async () => pan.end());
+    expect(onMove.mock.calls).toEqual([[entries[0], 2]]);
+    expect(titles()).toEqual(['Beta', 'Gamma', 'Alpha']);
   });
 
   it('moves a row with the arrow keys on its grip (web), showing the new order at once', async () => {

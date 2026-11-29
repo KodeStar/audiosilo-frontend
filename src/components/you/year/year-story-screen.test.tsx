@@ -4,20 +4,18 @@
 
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import { Platform } from 'react-native';
+import {
+  createGestureController,
+  getByGestureTestId,
+} from 'react-native-gesture-handler/jest-utils';
 
 import type { UserStats } from '@/api/types';
 
 import { yearStats } from './year-fixture';
 
-// Gestures run on the UI thread (no jest runtime for that): the detector just renders and
-// records its gesture, so a test can call the pull's handler directly.
-const mockGestures: { handlers: { onEnd?: (e: { translationY: number }) => void } }[] = [];
 jest.mock('react-native-gesture-handler', () => ({
   ...jest.requireActual('react-native-gesture-handler'),
-  GestureDetector: ({ children, gesture }: { children: React.ReactNode; gesture: never }) => {
-    mockGestures.push(gesture);
-    return children;
-  },
+  GestureDetector: ({ children }: { children: React.ReactNode }) => children,
 }));
 const mockRouter = { canGoBack: jest.fn(() => true), back: jest.fn(), dismissTo: jest.fn() };
 jest.mock('expo-router', () => ({
@@ -114,10 +112,23 @@ describe('YearStoryScreen', () => {
 
   it('closes on a pull down, not a short one', async () => {
     await render(<YearStoryScreen />);
-    const pull = mockGestures.at(-1)!;
-    await act(async () => pull.handlers.onEnd?.({ translationY: 40 }));
+    const gesture = getByGestureTestId('year-story-pull');
+    expect(gesture.config).toMatchObject({
+      activeOffsetYEnd: 24,
+      failOffsetXStart: -24,
+      failOffsetXEnd: 24,
+      runOnJS: true,
+    });
+    const pull = createGestureController('year-story-pull');
+    const release = (translationY: number) =>
+      act(async () => {
+        pull.begin();
+        pull.activate();
+        pull.end({ translationY });
+      });
+    await release(120);
     expect(mockRouter.back).not.toHaveBeenCalled();
-    await act(async () => pull.handlers.onEnd?.({ translationY: 200 }));
+    await release(121);
     expect(mockRouter.back).toHaveBeenCalled();
   });
 

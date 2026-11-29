@@ -1,9 +1,8 @@
 import { router } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Platform, Pressable, useWindowDimensions, View } from 'react-native';
-import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useCid } from '@/api/provider';
@@ -68,17 +67,15 @@ export function YearStoryScreen(params: {
       : { ...yearStateCopy(story, t), titled: story.status === 'offline' };
 
   useGlobalShortcut(true, (e) => e.key === 'Escape', closeStory);
-  const pull = useMemo(
-    () =>
-      Gesture.Pan()
-        .runOnJS(true)
-        .activeOffsetY(24)
-        .failOffsetX([-24, 24])
-        .onEnd((e) => {
-          if (e.translationY > CLOSE_PULL) closeStory();
-        }),
-    [],
-  );
+  const pull = usePanGesture({
+    testID: 'year-story-pull',
+    runOnJS: true,
+    activeOffsetY: 24,
+    failOffsetX: [-24, 24],
+    onDeactivate: (e) => {
+      if (e.translationY > CLOSE_PULL) closeStory();
+    },
+  });
 
   return (
     <GestureDetector gesture={pull}>
