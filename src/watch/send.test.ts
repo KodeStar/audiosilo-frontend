@@ -344,6 +344,19 @@ describe('sendBookToWatch', () => {
       expect(useWatchStore.getState().lastPair).toBeUndefined();
     });
 
+    it("drops another account's pair when the link rejects a forgotten one waiting for its reply", async () => {
+      await setUpWatch(api, other);
+      // The link cancelled the other's undelivered pair, then this one while the watch had yet to
+      // reply (`cancelPair`), which rejects the send.
+      mockSendPair.mockImplementationOnce(async () => {
+        forgetPair(connection.id);
+        throw new Error('ERR_PAIR_CANCELLED');
+      });
+      await expect(setUpWatch(api, connection)).rejects.toBeInstanceOf(WatchSendError);
+      expect(useWatchStore.getState().pairUntil).toEqual({});
+      expect(useWatchStore.getState().lastPair).toBeUndefined();
+    });
+
     it("keeps another account's pair when a forgotten mint never goes out over it", async () => {
       await setUpWatch(api, other);
       let answer = (_p: PairingPayload) => {};
