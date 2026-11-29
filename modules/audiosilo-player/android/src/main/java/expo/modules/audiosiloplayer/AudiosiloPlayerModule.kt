@@ -574,7 +574,8 @@ class AudiosiloPlayerModule : Module() {
         // only happen while playing, when the 1 s loop already reports the position, so a
         // sample per skip would just wake JS for nothing.
         if (reason == Player.DISCONTINUITY_REASON_SILENCE_SKIP || replacing) return
-        if (reason == Player.DISCONTINUITY_REASON_SEEK && remoteMoves.pending) {
+        val held = remoteMoves.pending
+        if (reason == Player.DISCONTINUITY_REASON_SEEK && held) {
           val item = newPosition.mediaItem
           val (file, position) = TimelineMap.toFile(
             MediaItems.entryOf(item), newPosition.mediaItemIndex, newPosition.positionMs,
@@ -582,6 +583,9 @@ class AudiosiloPlayerModule : Module() {
           remoteMoves.landed(file, position, MediaItems.bookOf(item), MediaItems.loadOf(item))
         }
         emitProgress()
+        // A file change held back with the moves (its transition came while one waited) goes
+        // out now they are all told; deduped when the progress above was in the same file.
+        if (held) emitTrackChange(c)
         // A JS seek resolves only now, its new place sent first; only its own seek does.
         if (reason == Player.DISCONTINUITY_REASON_SEEK) {
           landings.landed(newPosition.mediaItemIndex, newPosition.positionMs)
