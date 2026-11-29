@@ -264,14 +264,17 @@ final class AudioEngine: NSObject {
     // created AVPlayerItem before .readyToPlay is silently dropped - especially
     // for streaming assets - which made resume play the book from 0.
     pendingSeek = max(0, position)
-    // A non-zero target is told once its deferred seek lands (performPendingSeek).
-    remoteMovePending = remote && pendingSeek > 0
     applyPendingSeek()
+    // A non-zero target is told once its deferred seek lands (performPendingSeek), or once its
+    // item fails first (observeItemFailure). Set after `applyPendingSeek`, which drops a target
+    // it has no item for.
+    remoteMovePending = remote && pendingSeek > 0
+    let deferred = remoteMovePending
     reassertRateWhenReady()
     observeItemFailure()
     rebuilding = false
     updateNowPlayingInfo()
-    if remoteMovePending { return }
+    if deferred { return }
     publishLanding(remote: remote, fileChanged: true)
   }
 
@@ -349,6 +352,7 @@ final class AudioEngine: NSObject {
     failureObs = nil
     guard let item = player.currentItem else { return }
     if item.status == .failed {
+      publishUnlandedRemoteMove()
       send("onState", ["state": "loading"])
       return
     }
@@ -358,9 +362,19 @@ final class AudioEngine: NSObject {
       // `send`, and this item's failure is not of it.
       DispatchQueue.main.async {
         guard !self.rebuilding, item === self.player.currentItem else { return }
+        self.publishUnlandedRemoteMove()
         self.send("onState", ["state": "loading"])
       }
     }
+  }
+
+  /// A remote rebuild whose item failed before its start seek could land: the seek never
+  /// will, so JS hears the chosen place now (`currentPosition` is the target), before the
+  /// failure, and a Retry reloads there rather than at the place before the move.
+  private func publishUnlandedRemoteMove() {
+    guard remoteMovePending, pendingSeek > 0 else { return }
+    remoteMovePending = false
+    publishLanding(remote: true, fileChanged: true)
   }
 
   /// Shared handler for both mid-item trouble notifications: `failedToPlayToEndTime`
