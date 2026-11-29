@@ -1294,9 +1294,11 @@
         "removing-undelivered": "Verrà rimosso quando il tuo orologio sarà a portata",
         "removing": "Rimozione in corso. Apri AudioSilo sul tuo orologio per finire.",
         "removingWear": "Rimozione dal tuo orologio in corso",
+        "remove-unconfirmed": "La rimozione non è ancora stata confermata. Tocca Rimuovi per riprovare.",
         "remove-failed": "Impossibile raggiungere il tuo orologio per rimuoverlo. Riprova.",
         "remove-refused": "Non rimosso: il tuo orologio non ha effettuato l'accesso a questo account."
       },
+      "preparingQueueHint": "Se il tuo server sta preparando un altro libro, questo aspetta il suo turno.",
       "waiting": {
         "connection": "Il tuo orologio è in attesa di una connessione",
         "server": "In attesa del tuo server"

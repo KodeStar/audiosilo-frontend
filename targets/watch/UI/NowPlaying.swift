@@ -16,8 +16,9 @@ struct NowPlayingView: View {
     ScrollView {
       VStack(spacing: 6) {
         if let book = engine.book {
-          Text(engine.times?.title ?? book.title).font(.headline).lineLimit(2).multilineTextAlignment(.center)
-          if engine.times?.chapterIndex != nil {
+          let chapterTitle = engine.times?.heading(for: book.title)
+          Text(chapterTitle ?? book.title).font(.headline).lineLimit(2).multilineTextAlignment(.center)
+          if chapterTitle != nil {
             Text(book.title).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
           }
           if let t = engine.times, t.duration > 0 {
@@ -48,7 +49,7 @@ struct NowPlayingView: View {
               .accessibilityLabel("Forward 30 seconds")
           }
           .buttonStyle(.bordered)
-          if !book.timeline.chapters.isEmpty {
+          if book.timeline.hasChapterChoices {
             HStack {
               Button { engine.previousChapter() } label: { Image(systemName: "backward.end.fill") }
                 .accessibilityLabel("Previous chapter")
@@ -60,7 +61,7 @@ struct NowPlayingView: View {
           if let problem = engine.problem {
             Text(problem).font(.footnote).foregroundStyle(.secondary)
           }
-          if !book.timeline.chapters.isEmpty {
+          if book.timeline.hasChapterChoices {
             NavigationLink("Chapters") { ChaptersView(engine: engine) }
           }
           NavigationLink("Speed \(PlaybackSpeed.label(engine.rate))") { SpeedView(engine: engine) }

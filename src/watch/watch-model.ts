@@ -488,6 +488,7 @@ const WEAR_WORDING = {
   'library.bookActions.sentToWatchPair': 'library.bookActions.sentToWatchPairWear',
   'downloads.watch.title': 'downloads.watch.titleWear',
   'downloads.watch.phase.delivered': 'downloads.watch.phase.deliveredWear',
+  'downloads.watch.phase.remove-unconfirmed': 'downloads.watch.phase.removingWear',
   'downloads.watch.phase.removing': 'downloads.watch.phase.removingWear',
 } as const;
 

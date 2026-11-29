@@ -1,26 +1,7 @@
 // Continue listening on the watch (decision 7: no library browsing in v1): `GET /me/progress`,
 // the books started and not finished, newest first (the phone's `isInProgress` and Home's
-// order), at most 10. The rows carry no titles, so each book's `/item` is read once and kept
-// (items/, also what offline playback needs). The rows also keep each book's server place for
-// a downloaded book to open at when the pull before play gets no answer (`keptPlace`).
+// order), at most 10. Keep their titles and server places for offline use.
 import Foundation
-
-struct ContinueRow: Codable, Equatable, Identifiable {
-  var ref: BookRef
-  var title: String
-  var author: String?
-  var position: Double
-  var duration: Double
-  var updatedAt: String
-  /// The row's version and the device that wrote it, so the kept place follows Resume.plan's rule.
-  var version: Int?
-  var deviceId: String?
-  /// The book's own speed, for the same offline first play.
-  var playbackSpeed: Double?
-
-  var id: String { ref.key }
-  var fraction: Double { duration > 0 ? min(1, position / duration) : 0 }
-}
 
 @MainActor
 final class ContinueListening: ObservableObject {
@@ -30,6 +11,10 @@ final class ContinueListening: ObservableObject {
   @Published private(set) var loading = false
   /// Why the last refresh failed ("" when it did not).
   @Published private(set) var problem = ""
+
+  /// Told of each fresh item read, after the item cache took its title: a download's record
+  /// takes it too (`DownloadManager.refreshTitle`).
+  var onItemRead: ((BookRef, Book) -> Void)?
 
   private let file = JSONFile<[ContinueRow]>(url: Files.continueRows)
   /// Bumped by each refresh and by `clear`: an answer an older one was waiting for (an account
@@ -44,28 +29,31 @@ final class ContinueListening: ObservableObject {
     if let kept = file.read() { rows = kept }
   }
 
-  func refresh(_ api: APIClient) async {
+  func refresh(_ api: APIClient, refreshTitles: Bool = false) async {
     generation += 1
     let mine = generation
     loading = true
     defer { if mine == generation { loading = false } }
     do {
       let all = try await api.allProgress()
-      var next: [ContinueRow] = []
-      for p in ContinueOrder.inProgress(all, limit: Self.LIMIT) {
-        guard mine == generation else { return }
-        var book = ItemCache.load(p.ref)?.book
-        if book == nil, let fetched = try? await api.item(p.ref) {
-          guard mine == generation else { return }
-          ItemCache(book: fetched, chapters: nil).save(p.ref)
-          book = fetched
-        }
-        next.append(ContinueRow(ref: p.ref, title: book?.title ?? (p.path as NSString).lastPathComponent,
-                                author: book?.author, position: p.position,
-                                duration: p.duration > 0 ? p.duration : (book?.duration ?? 0), updatedAt: p.updatedAt,
-                                version: p.version, deviceId: p.deviceId, playbackSpeed: p.playbackSpeed))
-      }
+      let wanted = ContinueOrder.inProgress(all, limit: Self.LIMIT)
+      let now = Date()
+      let due = wanted.filter { p in refreshTitles || rows.first { $0.ref == p.ref }?.needsMetadata(at: now) != false }
+      let fresh = await Self.items(due.map(\.ref), api)
       guard mine == generation else { return }
+      let next = wanted.map { p in
+        var row: ContinueRow
+        if let book = fresh[p.ref] {
+          ItemCache.refreshTitle(p.ref, from: book)
+          onItemRead?(p.ref, book)
+          row = ContinueRow(progress: p, book: book, readAt: now)
+        } else {
+          // A failed read keeps the title shown, so a wrist raise offline never blanks it.
+          row = rows.first { $0.ref == p.ref } ?? ContinueRow(progress: p, book: ItemCache.load(p.ref)?.book, readAt: nil)
+          row.updateProgress(p)
+        }
+        return row
+      }
       rows = next
       problem = ""
       file.write(next)
@@ -78,14 +66,21 @@ final class ContinueListening: ObservableObject {
     }
   }
 
+  /// The items for `refs`, read at once; one that fails is left out.
+  private static func items(_ refs: [BookRef], _ api: APIClient) async -> [BookRef: Book] {
+    await withTaskGroup(of: (BookRef, Book?).self) { group in
+      for ref in refs { group.addTask { (ref, try? await api.item(ref)) } }
+      var out: [BookRef: Book] = [:]
+      for await (ref, book) in group { out[ref] = book }
+      return out
+    }
+  }
+
   /// The server's place for `ref` as the last refresh read it, for a downloaded book whose pull
   /// before play got no answer: offline it opens there, never at 0 under the server's place (the
   /// phone's keepServerPlace). A newer place of the watch's own still wins (Resume.plan).
   func keptPlace(_ ref: BookRef) -> ProgressRow? {
-    rows.first { $0.ref == ref }.map { r in
-      ProgressRow(libraryId: r.ref.libraryId, path: r.ref.path, position: r.position, duration: r.duration, finished: false,
-                  playbackSpeed: r.playbackSpeed, version: r.version ?? 0, deviceId: r.deviceId, updatedAt: r.updatedAt)
-    }
+    rows.first { $0.ref == ref }?.progress
   }
 
   func clear() {

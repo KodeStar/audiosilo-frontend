@@ -52,25 +52,30 @@ struct SetupView: View {
   let status: AppModel.SetupStatus
 
   var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 8) {
-        Text("AudioSilo").font(.headline)
-        switch status {
-        case .waiting:
-          Text("Open AudioSilo on your iPhone and choose Set up Apple Watch.")
-        case .signingIn:
-          HStack {
-            ProgressView()
-            Text("Signing in")
+    NavigationStack {
+      ScrollView {
+        VStack(alignment: .leading, spacing: 8) {
+          switch status {
+          case .waiting:
+            Text("Open AudioSilo on your iPhone and choose Set up Apple Watch.")
+          case .signingIn:
+            HStack {
+              ProgressView()
+              Text("Signing in")
+            }
+          case .expired:
+            Text("That sign-in has expired. Send again from your iPhone.")
+          case .failed(let message):
+            Text(message)
           }
-        case .expired:
-          Text("That sign-in has expired. Send again from your iPhone.")
-        case .failed(let message):
-          Text(message)
+          HeldBookRows()
         }
-        HeldBookRows()
+        .frame(maxWidth: .infinity, alignment: .leading)
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
+      .clipped()
+      .navigationTitle("AudioSilo")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbarBackgroundVisibility(.visible, for: .navigationBar)
     }
   }
 }
@@ -207,27 +212,24 @@ struct ContinueSection: View {
   }
 
   var body: some View {
-    if library.rows.isEmpty {
-      Text(library.loading ? "Loading" : (library.problem.isEmpty ? "Nothing in progress" : library.problem))
-        .font(.footnote).foregroundStyle(.secondary)
-    } else {
-      if !library.problem.isEmpty {
-        Text(library.problem).font(.footnote).foregroundStyle(.secondary)
-      }
-      ForEach(rows) { row in
-        VStack(alignment: .leading, spacing: 4) {
-          Text(row.title).font(.body).lineLimit(2)
-          if let author = row.author, !author.isEmpty {
-            Text(author).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
-          }
-          Text("\(Int(row.fraction * 100))% heard").font(.footnote).foregroundStyle(.secondary)
-          DownloadButton(row: row, record: downloads.record(row.ref))
+    let visibleRows = rows
+    if let status = ContinueOrder.status(total: library.rows.count, visible: visibleRows.count,
+                                         loading: library.loading, problem: library.problem) {
+      Text(status).font(.footnote).foregroundStyle(.secondary)
+    }
+    ForEach(visibleRows) { row in
+      VStack(alignment: .leading, spacing: 4) {
+        Text(row.title).font(.body).lineLimit(2)
+        if let author = row.author, !author.isEmpty {
+          Text(author).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
         }
+        Text("\(Int(row.fraction * 100))% heard").font(.footnote).foregroundStyle(.secondary)
+        DownloadButton(row: row, record: downloads.record(row.ref))
       }
     }
     Button(library.loading ? "Refreshing" : "Refresh") {
       guard let api = model.client() else { return }
-      Task { await library.refresh(api) }
+      Task { await library.refresh(api, refreshTitles: true) }
     }
     .disabled(library.loading)
   }
@@ -396,7 +398,7 @@ enum Labels {
   /// `renditionsOfBook`, media/filecache.go `Queue`); the watch polls and starts the files only in
   /// the foreground (`DownloadManager.active`), so the download waits for the app.
   static let PREPARING_HINT =
-    "This can take a few minutes. You can lower your wrist: your server keeps going, and the download starts when AudioSilo is open again."
+    "If your server is preparing another book, this one waits its turn. You can lower your wrist. Open AudioSilo again to start the download."
 
   static func state(_ s: WatchStateBook.State) -> String {
     switch s {

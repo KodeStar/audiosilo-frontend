@@ -210,6 +210,9 @@ data class NowPlayingTimes(
   val elapsed: Double,
   val duration: Double,
 ) {
+  /** A distinct chapter name goes above the book title. A whole-book chapter often repeats it. */
+  fun heading(bookTitle: String): String? = if (chapterIndex != null && title != bookTitle) title else null
+
   companion object {
     /**
      * The chapter at `position` and the times within it (`ChapterNav.title` names one without a

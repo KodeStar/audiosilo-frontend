@@ -44,6 +44,7 @@ import androidx.wear.compose.navigation.SwipeDismissableNavHost
 import androidx.wear.compose.navigation.composable
 import androidx.wear.compose.navigation.rememberSwipeDismissableNavController
 import app.audiosilo.wear.AppModel
+import app.audiosilo.wear.core.ContinueOrder
 import app.audiosilo.wear.core.ContinueRow
 import app.audiosilo.wear.core.DownloadRecord
 import app.audiosilo.wear.core.HeldBook
@@ -290,12 +291,8 @@ fun HomeScreen(
       FilledTonalButton(onClick = onThisWatch, modifier = Modifier.fillMaxWidth(), label = { Text("On this watch") })
     }
     item { ListHeader { Text("Continue listening") } }
-    if (rows.isEmpty()) {
-      item { Note(if (loading) "Loading" else problem.ifEmpty { "Nothing in progress" }) }
-    } else {
-      if (problem.isNotEmpty()) item { Note(problem) }
-      items(continueRows, key = { "c:" + it.ref.key }) { row -> ContinueItem(model, row, records.firstOrNull { it.ref == row.ref }, onPlay) }
-    }
+    ContinueOrder.status(rows.size, continueRows.size, loading, problem)?.let { status -> item { Note(status) } }
+    items(continueRows, key = { "c:" + it.ref.key }) { row -> ContinueItem(model, row, records.firstOrNull { it.ref == row.ref }, onPlay) }
     item {
       OutlinedButton(
         onClick = { scope.launch { model.client()?.let { model.library.refresh(it) } } },
