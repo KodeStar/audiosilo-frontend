@@ -4122,8 +4122,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   scheme, and the one Xcode makes up also builds the iPhone app, so every pod compiled for
   watchOS and failed. The plugin writes a shared `AudioSiloWatch` scheme with only the watch
   target, through `@bacons/xcode`'s `createSchemeForTarget` (a devDependency pinned to the version
-  apple-targets uses, with `LastUpgradeVersion` 2600 as Xcode 26 writes it). Build: `npx expo prebuild -p ios --clean`, then
-  `xcodebuild -workspace ios/AudioSilo.xcworkspace -scheme AudioSiloWatch -sdk watchsimulator build`.
+  apple-targets uses, with `LastUpgradeVersion` 2600 as Xcode 26 writes it). Build: `npx expo prebuild -p ios --no-install`, then
+  `xcodebuild -project ios/AudioSilo.xcodeproj -scheme AudioSiloWatch -destination 'generic/platform=watchOS Simulator' build`
+  (the phone scheme takes `-destination` only, never `-sdk iphonesimulator`).
   `targets/watch/Assets.xcassets` is regenerated from the config's `icon` at prebuild (prettier
   ignores it).
 - **The player** (`Playback/WatchAudioEngine.swift`): one `AVQueuePlayer` over the book's
