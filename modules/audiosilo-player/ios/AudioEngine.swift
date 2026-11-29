@@ -453,7 +453,10 @@ final class AudioEngine: NSObject {
     // rebuild into another file waiting for its start seek, a seek that ran on into the next
     // file) has left that file: the newer ask wins, in the file JS meant, and the move that
     // never landed is dropped (Android drops a move it still holds the same way).
-    if !remote, publishedIndex != currentIndex {
+    // The item the player is in: `currentIndex` lags a natural advance until its hop to main
+    // runs (`observePlayer`), and a seek now would move the next file's item.
+    let playing = queued.first(where: { $0.item === item })?.index ?? currentIndex
+    if !remote, publishedIndex != playing {
       skip(to: publishedIndex, position: seconds)
       landed?()
       return
