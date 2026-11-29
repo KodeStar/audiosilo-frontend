@@ -167,7 +167,6 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
       self.whenActivated {
         guard !settled else { return }
         guard self.isWatchAppInstalled else { return complete(.failure(.noWatch)) }
-        self.cancelForgottenPairs()
         let session = WCSession.default
         session.outstandingUserInfoTransfers.filter { Self.type(of: $0.userInfo) == "pair" }.forEach(self.cancel)
         let finish = {

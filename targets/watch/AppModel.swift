@@ -801,7 +801,9 @@ final class AppModel: ObservableObject {
   }
 
   private func rejectPair(_ pair: PairMessage) {
-    guard let id = pair.pairId else { return }
+    // Before the first unlock nothing is reported or kept (`publishState`), and the phone's hold
+    // on a pair that ran out meanwhile ended with it.
+    guard loaded, let id = pair.pairId else { return }
     rejectedPairId = id
     publishState()
   }
