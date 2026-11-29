@@ -407,9 +407,11 @@ class HeldBooksTest {
       assertEquals(emptyList<HeldBook>(), held.books)
       held.hold(bookB(), t0)
       assertFalse(held.reload())
+      assertFalse(held.loaded)
       file.setReadable(true)
       assertEquals("not written over", listOf(bookA()), HeldBooks(file).books.map { it.book })
       assertTrue(held.reload())
+      assertTrue(held.loaded)
       assertEquals(listOf(bookA(), bookB()), held.books.map { it.book })
       assertEquals("what arrived meanwhile is written", listOf(bookA(), bookB()), HeldBooks(file).books.map { it.book })
     } finally {

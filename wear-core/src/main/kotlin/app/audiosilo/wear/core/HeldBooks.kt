@@ -70,6 +70,10 @@ class HeldBooks(file: File?) {
    */
   private var unread = false
 
+  /** Read (or there is none to read): until then `books` holds only what arrived since. */
+  val loaded: Boolean
+    @Synchronized get() = !unread
+
   init {
     read()
   }

@@ -1030,7 +1030,8 @@ class AppModel private constructor(private val context: Context) {
       scope.launch { publishState() }
       return
     }
-    if (!downloads.loaded) return
+    // Held books not read yet would leave out rows the phone shows as Sent.
+    if (!downloads.loaded || !held.loaded) return
     val who = _account.value?.accountId
     // A row goes only for a record a kill can't lose (a full disk keeps it in memory alone), and
     // not for a failed one: sent again, that book still wants the retry `enqueue` gives it.
