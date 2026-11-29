@@ -128,6 +128,7 @@ export type SdkStatus = {
   playerState?: string | null;
   idleReason?: string | null;
   currentItemId?: number | null;
+  loadingItemId?: number | null;
   playbackRate?: number | null;
   streamPosition?: number | null;
   queueItems?: { itemId?: number | null }[] | null;
@@ -139,11 +140,16 @@ export type SdkStatus = {
 };
 
 /** Read an SDK status as ours (null: no media). The state and reason arrive in any case
- * (the native bridges send lower case, the web SDK upper case). */
+ * (the native bridges send lower case, the web SDK upper case). The idle reason is read only
+ * on an idle status: the Android SDK parses it only then and keeps the last one on every
+ * status after, so a receiver loading a file (its extended LOADING state, which
+ * react-native-google-cast reports as no state) would otherwise still say the `cancelled` or
+ * `error` of a queue it ended long ago: a stop from elsewhere or a refusal, on a book playing
+ * on. */
 export function fromSdkStatus(s: SdkStatus | null | undefined): CastMediaStatus | null {
   if (!s) return null;
   const state = (s.playerState ?? '').toLowerCase();
-  const reason = (s.idleReason ?? '').toLowerCase();
+  const reason = state === 'idle' ? (s.idleReason ?? '').toLowerCase() : '';
   const custom = s.mediaInfo?.customData as Json | null | undefined;
   const ids = (s.queueItems ?? [])
     .map((i) => i.itemId)
@@ -154,28 +160,10 @@ export function fromSdkStatus(s: SdkStatus | null | undefined): CastMediaStatus 
     contentId: s.mediaInfo?.contentUrl || s.mediaInfo?.contentId || null,
     customIndex: typeof custom?.index === 'number' ? custom.index : null,
     currentItemId: typeof s.currentItemId === 'number' ? s.currentItemId : null,
+    loadingItemId: s.loadingItemId,
     queueItemIds: ids.length > 0 ? ids : undefined,
     position: Number.isFinite(s.streamPosition) ? (s.streamPosition as number) : NaN,
     rate: s.playbackRate && s.playbackRate > 0 ? s.playbackRate : 1,
     book: bookOfCustomData(custom),
   };
-}
-
-/**
- * A status read with the receiver's place as of NOW. A native SDK status holds the
- * position of the receiver's last status message, and a receiver that simply plays sends
- * none (iOS asks every 10 s, Android never), so that position can be minutes or hours old;
- * the SDK's approximate stream position (`live`) is it plus the time since, at the
- * receiver's speed. Used while the media plays or buffers. A live 0 or none (a session
- * already gone) keeps the status' own.
- */
-export function withLivePosition(
-  status: CastMediaStatus | null,
-  live: number | null | undefined,
-): CastMediaStatus | null {
-  if (!status || (status.playerState !== 'playing' && status.playerState !== 'buffering')) {
-    return status;
-  }
-  if (typeof live !== 'number' || !Number.isFinite(live) || live <= 0) return status;
-  return { ...status, position: live };
 }

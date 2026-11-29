@@ -3426,3 +3426,21 @@ describe('resume by file (fe#188)', () => {
     expect([index, positionInTrack]).toEqual([0, 50]);
   });
 });
+
+it('a cast that skips a refused file tail closes each listen at a reported place', async () => {
+  mockSvc.isCasting = () => true;
+  try {
+    await start(10);
+    pushSnapshot!(snap('playing', 0, 10));
+    pushSnapshot!(snap('playing', 0, 16));
+    pushSnapshot!(snap('playing', 1, 2));
+    pushSnapshot!(snap('paused', 1, 7));
+    await settle();
+    const intervals = mockClosed.map((s) => [s.from.pos, s.to.pos]);
+    expect(intervals).toContainEqual([10, 16]);
+    expect(intervals).toContainEqual([52, 57]);
+    expect(intervals.some(([from, to]) => from <= 16 && to >= 52)).toBe(false);
+  } finally {
+    delete mockSvc.isCasting;
+  }
+});

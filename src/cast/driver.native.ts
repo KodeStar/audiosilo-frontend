@@ -7,12 +7,23 @@ import GoogleCast, {
   RemoteMediaClient,
 } from 'react-native-google-cast';
 
-import { fromSdkStatus, nativeLoadRequest, type SdkStatus, withLivePosition } from './sdk-shapes';
-import type { CastDriver, CastMediaStatus, CastRemote, CastSessionEvent } from './types';
+import { withTimeout as rejectAfter } from '@/lib/with-timeout';
 
-/** A status read gets this long (ms): the Android SDK's getters can hang (react-native-google-
- * cast #577), and a final read must never hold up handing the book back. */
-const READ_TIMEOUT_MS = 1_500;
+import { fromSdkStatus, nativeLoadRequest, type SdkStatus } from './sdk-shapes';
+import {
+  type CastDriver,
+  type CastMediaStatus,
+  type CastRemote,
+  type CastSessionEvent,
+  READ_TIMEOUT_MS,
+} from './types';
+
+/** How long (ms) a status request with no answer yet is shared by the reads after it. */
+const STALE_READ_MS = 10_000;
+/** How long (ms) the Play services check waits for its answer (`supported`): the library asks
+ * on the UI thread, which a cold start can keep busy for seconds. No answer by then is not
+ * known yet, and is asked again (`startCastSync`). */
+const SUPPORT_READ_TIMEOUT_MS = 5_000;
 
 /** Does this binary have the Cast module? The JS bundle can be newer than the installed binary
  * (a store build that predates casting): then there is no `RNGCCastContext`, and every call
@@ -37,10 +48,36 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
   });
 }
 
+/** The Play services check on its way (`supported`), one at a time: asked again while the UI
+ * thread is still busy, it waits on the same answer instead of queueing another call behind it.
+ * Dropped once it settles, and given up once older than `STALE_READ_MS` (an answer that never
+ * comes must not hide the Cast button for good). */
+let playServicesCheck: { done: Promise<PlayServicesState | null>; at: number } | null = null;
+
+function askPlayServices(): Promise<PlayServicesState | null> {
+  // Monotonic: a wall clock set back would keep a lost check "fresh" for good.
+  const now = performance.now();
+  if (playServicesCheck && now - playServicesCheck.at < STALE_READ_MS) {
+    return playServicesCheck.done;
+  }
+  const check = { done: GoogleCast.getPlayServicesState(), at: now };
+  playServicesCheck = check;
+  const drop = () => {
+    if (playServicesCheck === check) playServicesCheck = null;
+  };
+  check.done.then(drop, drop);
+  return check.done;
+}
+
 /** One connected session's controls over react-native-google-cast's `RemoteMediaClient`.
  * Status comes from its events (`onMediaStatusUpdated`, `onMediaProgressUpdated`), which the
  * library's docs prefer over its getters on Android. */
 function remoteOf(client: RemoteMediaClient): CastRemote {
+  // One status request on its way at a time: the service reads on each progress tick, and a
+  // native call that never answers (react-native-google-cast #577) must not have another
+  // stacked behind it every time a read times out. One older than `STALE_READ_MS` is given
+  // up, so a single lost answer does not blind the session for good.
+  let reading: { done: Promise<CastMediaStatus | null>; at: number } | null = null;
   return {
     load: (request) => client.loadMedia(nativeLoadRequest(request) as MediaLoadRequest),
     play: () => client.play(),
@@ -48,15 +85,21 @@ function remoteOf(client: RemoteMediaClient): CastRemote {
     seek: (position) => client.seek({ position }),
     setRate: (rate) => client.setPlaybackRate(rate),
     stop: () => client.stop(),
-    // The status' own position is where the receiver was at its last status message (it
-    // sends none while it simply plays): the place read here, which the session's last read
-    // saves and hands back to the phone, takes the SDK's live estimate (`withLivePosition`).
-    readStatus: async (): Promise<CastMediaStatus | null> => {
-      const [s, live] = await Promise.all([
-        withTimeout(client.getMediaStatus(), READ_TIMEOUT_MS),
-        withTimeout(client.getStreamPosition(), READ_TIMEOUT_MS),
-      ]);
-      return withLivePosition(fromSdkStatus(s as SdkStatus | null), live);
+    // getMediaStatus reads the last receiver message. Ask the receiver for a sample first.
+    readStatus: () => {
+      // Monotonic: a wall clock set back would keep a lost request "fresh" for good.
+      const now = performance.now();
+      if (!reading || now - reading.at > STALE_READ_MS) {
+        const done = client
+          .requestStatus()
+          .then(() => client.getMediaStatus())
+          .then((s) => fromSdkStatus(s as SdkStatus | null))
+          .finally(() => {
+            if (reading?.done === done) reading = null;
+          });
+        reading = { done, at: now };
+      }
+      return withTimeout(reading.done, READ_TIMEOUT_MS);
     },
     onStatus: (handler) => {
       const sub = client.onMediaStatusUpdated((s: MediaStatus | null) =>
@@ -65,9 +108,7 @@ function remoteOf(client: RemoteMediaClient): CastRemote {
       return () => sub.remove();
     },
     onProgress: (handler) => {
-      const sub = client.onMediaProgressUpdated((progress) => {
-        if (typeof progress === 'number' && Number.isFinite(progress)) handler(progress);
-      }, 1);
+      const sub = client.onMediaProgressUpdated(handler, 1);
       // The library starts its iOS progress timer only when a media status arrives, and a
       // session resumed after a relaunch got its status before anything listened (and a
       // receiver that simply plays sends no more): ask for one, so the ticks start now.
@@ -100,9 +141,14 @@ export const castDriver: CastDriver = {
     if (!moduleInBinary()) return false;
     if (Platform.OS !== 'android') return true;
     // A device without Google Play services (or with a broken one) can't cast; the library
-    // already guards its own init there, so this only hides the button.
-    const state = await withTimeout(GoogleCast.getPlayServicesState(), READ_TIMEOUT_MS);
-    return state === PlayServicesState.SUCCESS;
+    // already guards its own init there, so this only hides the button. Only an answer says
+    // so (one the library has no name for, null, included): none in time is not known yet.
+    try {
+      const state = await rejectAfter(askPlayServices(), SUPPORT_READ_TIMEOUT_MS, 'unanswered');
+      return state === PlayServicesState.SUCCESS;
+    } catch {
+      return null;
+    }
   },
 
   async init() {

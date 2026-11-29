@@ -11,10 +11,16 @@ import { castStreamOffset } from './cast-media';
 import { CastBlockedError, type PrepareCast, prepareCast } from './cast-prepare';
 import { CastPlaybackService } from './cast-service';
 import { castTokens } from './cast-token';
+import { castTrailLine } from './cast-trail';
 import { useCast } from './cast-state';
 import { castDriver } from './driver';
 import { currentRouter, type RoutedPlaybackService, whenRouter } from './routed-service';
 import type { CastDriver, CastRemote, CastSessionEvent } from './types';
+
+/** How long (ms) to wait before asking again whether this device can cast, after each check
+ * that gave no answer (`startCastSync`); after the last, it is asked as the app comes to the
+ * foreground only. */
+export const SUPPORT_RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
 
 /** Tell the listener a book could not go to the receiver (it stays on this device). */
 function explain(err: unknown, deviceName: string | null) {
@@ -159,7 +165,8 @@ export function startCastSync(
         ending = {
           generation,
           session,
-          read: currentRouter()?.castRoute()?.refresh() ?? Promise.resolve(),
+          // `final`: never mints a token nor loads a queue for the receiver it is leaving.
+          read: currentRouter()?.castRoute()?.refresh({ final: true }) ?? Promise.resolve(),
         };
         session = null;
         break;
@@ -182,11 +189,7 @@ export function startCastSync(
     }
   };
 
-  void (async () => {
-    const supported = await driver.supported().catch(() => false);
-    if (stopped) return;
-    useCast.setState({ supported });
-    if (!supported) return;
+  const begin = async () => {
     cleanups.push(driver.subscribe(onEvent));
     // The web loads its sender only when the Cast button needs it; native is ready now, and
     // a session may already be running (the app was relaunched while the TV played on).
@@ -194,11 +197,49 @@ export function startCastSync(
     if (!(await driver.init())) return;
     const running = await driver.current().catch(() => null);
     if (running && !stopped) void connect('resumed', running.remote, running.deviceName);
-  })();
+  };
+
+  // Whether this device can cast, asked until it is known: a check with no answer in time (Play
+  // services answer on Android's UI thread, which a cold start can keep busy) is asked again,
+  // `SUPPORT_RETRY_MS` apart, then whenever the app comes to the foreground, never taken as a
+  // "no" that would hide the Cast button until a restart. Only a real answer settles it (a
+  // driver that throws: no).
+  let support: 'unknown' | 'asking' | 'known' = 'unknown';
+  let retries = 0;
+  let retry: ReturnType<typeof setTimeout> | null = null;
+  const askSupport = async () => {
+    if (stopped || support !== 'unknown') return;
+    support = 'asking';
+    if (retry) clearTimeout(retry);
+    retry = null;
+    const supported = await driver.supported().catch(() => false);
+    if (stopped) return;
+    if (supported === null) {
+      support = 'unknown';
+      const wait = SUPPORT_RETRY_MS[retries++];
+      castTrailLine(`support not known, asked again ${wait ? `in ${wait} ms` : 'on foreground'}`);
+      if (wait) retry = setTimeout(() => void askSupport(), wait);
+      return;
+    }
+    support = 'known';
+    // The answer to a check that went unanswered first, or an Android device's "can't cast" (the
+    // reason its Cast button is hidden): a launch that can cast and was told in time writes
+    // nothing.
+    if (retries > 0 || (!supported && Platform.OS === 'android')) {
+      castTrailLine(`support ${supported}`);
+    }
+    useCast.setState({ supported });
+    if (supported) await begin();
+  };
+  void askSupport();
+  cleanups.push(() => {
+    if (retry) clearTimeout(retry);
+  });
 
   // iOS suspends the app (and with it the sender) soon after it leaves the foreground: the
   // receiver's place is saved as it goes.
   const appState = AppState.addEventListener('change', (state) => {
+    if (state === 'active') void askSupport();
     if (state === 'background' && useCast.getState().status === 'connected') {
       currentRouter()?.checkpoint();
     }
@@ -229,7 +270,7 @@ export async function endCastForCar(driver: CastDriver = castDriver): Promise<bo
   // A session still waiting to take the route (`beginningCast`) would take the car's play to
   // the TV once the phone's load landed: it is ended too.
   if (!router || (!router.isCasting() && !router.beginningCast())) return false;
-  await router.castRoute()?.refresh();
+  await router.castRoute()?.refresh({ final: true });
   await router.endCast();
   await driver.endSession(true).catch(() => undefined);
   return true;

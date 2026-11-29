@@ -160,6 +160,8 @@ struct Timeline: Equatable, Sendable {
     self.syntheticChapters = !synthetic.isEmpty
   }
 
+  var hasChapterChoices: Bool { chapters.count > 1 }
+
   /// A whole-book position as (file index, seconds into it): the first of files sharing its
   /// start, or `prefer` (the playing file) when it is one of them (the phone's `locate`).
   func locate(_ position: Double, prefer: Int? = nil) -> (index: Int, positionInTrack: Double) {

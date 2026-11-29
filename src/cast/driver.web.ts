@@ -1,12 +1,15 @@
 /// <reference lib="dom" />
+import { withTimeout } from '@/lib/with-timeout';
+
 import { itemCustomData, fromSdkStatus, type SdkStatus } from './sdk-shapes';
-import type {
-  CastDriver,
-  CastItem,
-  CastMediaStatus,
-  CastQueueLoad,
-  CastRemote,
-  CastSessionEvent,
+import {
+  type CastDriver,
+  type CastItem,
+  type CastMediaStatus,
+  type CastQueueLoad,
+  type CastRemote,
+  type CastSessionEvent,
+  READ_TIMEOUT_MS,
 } from './types';
 import { loadCastSender, webCastSupported, type SenderWindow } from './web-sender';
 
@@ -24,11 +27,13 @@ type ChromeMedia = {
   playerState?: string;
   idleReason?: string | null;
   currentItemId?: number | null;
+  loadingItemId?: number | null;
   playbackRate?: number;
   mediaSessionId?: number;
   items?: { itemId?: number }[] | null;
   media?: { contentId?: string; contentUrl?: string; customData?: unknown } | null;
-  getEstimatedTime(): number;
+  currentTime?: number;
+  getStatus(req: null, ok: () => void, err: (e: unknown) => void): void;
   play(req: null, ok: () => void, err: (e: unknown) => void): void;
   pause(req: null, ok: () => void, err: (e: unknown) => void): void;
   stop(req: null, ok: () => void, err: (e: unknown) => void): void;
@@ -142,8 +147,9 @@ function statusOf(m: ChromeMedia | null): CastMediaStatus | null {
     playerState: m.playerState,
     idleReason: m.idleReason,
     currentItemId: m.currentItemId,
+    loadingItemId: m.loadingItemId,
     playbackRate: m.playbackRate,
-    streamPosition: m.getEstimatedTime(),
+    streamPosition: m.currentTime,
     queueItems: m.items,
     mediaInfo: m.media,
   } as SdkStatus);
@@ -194,7 +200,20 @@ function remoteOf(session: CafSession, g: CastGlobals): CastRemote {
           requestId: Math.floor(Math.random() * 1e9),
         });
       }),
-    readStatus: async () => statusOf(media()),
+    async readStatus() {
+      const m = media();
+      if (!m) return null;
+      try {
+        await withTimeout(
+          call((ok, err) => m.getStatus(null, ok, err)),
+          READ_TIMEOUT_MS,
+          'Cast status timed out',
+        );
+        return m === media() ? statusOf(m) : null;
+      } catch {
+        return null;
+      }
+    },
     onStatus(handler) {
       statusHandlers.add(handler);
       return () => {
@@ -204,7 +223,7 @@ function remoteOf(session: CafSession, g: CastGlobals): CastRemote {
     onProgress(handler) {
       const timer = setInterval(() => {
         const m = media();
-        if (m && m.playerState === 'PLAYING') handler(m.getEstimatedTime());
+        if (m) handler();
       }, 1000);
       return () => clearInterval(timer);
     },

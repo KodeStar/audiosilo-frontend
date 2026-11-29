@@ -135,6 +135,7 @@ final class AppModel: ObservableObject {
     }
     held.onChange = { [weak self] in self?.publishState() }
     downloads.onChange = { [weak self] in self?.publishState() }
+    library.onItemRead = { [weak self] ref, book in self?.downloads.refreshTitle(ref, from: book) }
     outbox.onChange = { [weak self] in
       self?.syncRevision += 1
       self?.publishState()

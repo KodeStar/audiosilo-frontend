@@ -1294,9 +1294,11 @@
         "removing-undelivered": "Se quitará cuando tu reloj esté al alcance",
         "removing": "Quitándose. Abre AudioSilo en tu reloj para terminar.",
         "removingWear": "Quitándose de tu reloj",
+        "remove-unconfirmed": "Aún no se ha confirmado que se haya quitado. Toca Quitar para volver a intentarlo.",
         "remove-failed": "No se pudo contactar con tu reloj para quitarlo. Inténtalo de nuevo.",
         "remove-refused": "No se ha quitado: tu reloj no ha iniciado sesión en esta cuenta."
       },
+      "preparingQueueHint": "Si tu servidor está preparando otro libro, este espera su turno.",
       "waiting": {
         "connection": "Tu reloj está esperando una conexión",
         "server": "Esperando a tu servidor"

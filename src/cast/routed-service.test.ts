@@ -105,6 +105,7 @@ function fakeCast() {
   const engine = fakeEngine('cast') as Fake & {
     detach: jest.Mock;
     refresh: jest.Mock;
+    onUnplayable: (handler: (() => void) | null) => void;
     loadedBook: () => BookRef | null;
     loadedQueue: () => {
       tracks: PlaybackTrack[];
@@ -114,6 +115,7 @@ function fakeCast() {
   };
   engine.detach = jest.fn();
   engine.refresh = jest.fn(async () => {});
+  engine.onUnplayable = () => {};
   // The queue of its last load (the receiver's), none after a reset since.
   engine.loadedQueue = () => {
     const load = engine.load as jest.Mock;
@@ -471,6 +473,27 @@ describe('RoutedPlaybackService', () => {
     expect(t.local.calls).toEqual(['local.load(1,7)']);
     expect(failed).toHaveBeenCalled();
     expect(t.router.castRoute()).toBeNull();
+  });
+
+  it('ends the session for a book the receiver cannot play, its download remembered meanwhile', async () => {
+    const t = setup();
+    const cast = fakeCast();
+    let unplayable: (() => void) | null = null;
+    cast.onUnplayable = (h) => {
+      unplayable = h;
+    };
+    await t.router.beginCast(cast as unknown as CastPlaybackService);
+    await t.router.load(TRACKS, 1, 7, [], BOOK);
+    const failed = jest.fn();
+    t.router.onCastFailed = failed;
+    const localTracks = TRACKS.map((tr) => ({ ...tr, url: `file:///dl/${tr.id}` }));
+    (t.local.load as jest.Mock).mockImplementationOnce(async () => {
+      t.router.rememberLoad({ tracks: localTracks, chapters: [], book: BOOK });
+    });
+    unplayable!();
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    expect(t.router.castRoute()).toBeNull();
+    expect(failed).toHaveBeenCalled();
   });
 
   it('plays the download remembered while a book could not be cast mid-session', async () => {

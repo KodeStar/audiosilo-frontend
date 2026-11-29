@@ -34,6 +34,25 @@ jest.mock('@/api/provider', () => ({
 }));
 let mockParams: { watch?: string; at?: string } = {};
 jest.mock('@/lib/route-params', () => ({ useRouteParams: () => mockParams }));
+let mockFocused = true;
+const mockReplaceParams = jest.fn((p: typeof mockParams) => {
+  mockParams = p;
+});
+let mockTabBlur: (() => void) | undefined;
+const mockNavigation = {
+  replaceParams: mockReplaceParams,
+  getParent: () => ({
+    addListener: (_event: 'blur', cb: () => void) => {
+      mockTabBlur = cb;
+      return () => {};
+    },
+  }),
+};
+jest.mock('expo-router', () => ({
+  ...jest.requireActual('expo-router'),
+  useIsFocused: () => mockFocused,
+  useNavigation: () => mockNavigation,
+}));
 const mockPushInShell = jest.fn();
 jest.mock('@/lib/open', () => ({
   openDownloads: jest.fn(),
@@ -121,6 +140,8 @@ beforeEach(() => {
   jest.useFakeTimers({ now: NOW, doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
   mockLink.kind = 'apple';
   mockParams = {};
+  mockFocused = true;
+  mockReplaceParams.mockClear();
   mockLayout = 'desktop';
   mockRenditions = ['watch'];
   mockDefaultId = 'srv.7';
@@ -225,6 +246,7 @@ describe('WatchSection', () => {
       screen.getByText('Preparing on the server: 1 of 4 files ready. This can take a few minutes.'),
     ).toBeTruthy();
     expect(screen.getByText('Waiting for your server')).toBeTruthy();
+    expect(screen.getAllByText(/If your server is preparing another book/)).toHaveLength(1);
     expect(
       screen.getByText('Preparing on the server: 0 of 1 file ready. This can take a few minutes.'),
     ).toBeTruthy();
@@ -350,6 +372,21 @@ describe('WatchSection', () => {
       expect(screen.getByText('Removing. Open AudioSilo on your watch to finish.')).toBeTruthy();
     });
 
+    it('offers a retry when a delivered Remove stays unconfirmed, and restarts the wait after retry', async () => {
+      await mount({ ...base, state: listed }, [row({ seen: true, remove_at: NOW })]);
+      await act(async () => jest.advanceTimersByTime(10 * 60_000));
+      expect(
+        screen.getByText("Removal hasn't been confirmed. Tap Remove to try again."),
+      ).toBeTruthy();
+      expect(screen.queryByText(/Open AudioSilo on your watch to finish/)).toBeNull();
+      await act(async () =>
+        fireEvent.press(screen.getByLabelText('Remove Sent book from your watch')),
+      );
+      await act(async () => fireEvent.press(screen.getByText('Remove')));
+      expect(mockSendRemove).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(/Open AudioSilo on your watch to finish/)).toBeTruthy();
+    });
+
     it('goes on saying removing when the link refuses the repeat', async () => {
       mockSendRemove.mockRejectedValue(new Error('ERR_NO_WATCH'));
       await mount({ ...base, state: listed }, [row({ seen: true, remove_at: NOW - 1000 })]);
@@ -447,6 +484,19 @@ describe('WatchSection', () => {
       mockParams = { watch: 'two.9' };
       await mount(base);
       expect(screen.getByText(/signed in to another account/)).toBeTruthy();
+      expect(mockReplaceParams).toHaveBeenCalledWith({});
+      expect(mockParams.watch).toBeUndefined();
+
+      // A page pushed over Downloads and closed again: still the linked account.
+      mockFocused = false;
+      await act(async () => useWatchStore.setState({ status: { ...base } }));
+      mockFocused = true;
+      await act(async () => useWatchStore.setState({ status: { ...base } }));
+      expect(screen.getByText(/signed in to another account/)).toBeTruthy();
+
+      // The tab left: back on the default account.
+      await act(async () => mockTabBlur?.());
+      expect(screen.queryByText(/signed in to another account/)).toBeNull();
     });
 
     it('ignores a link to a connection the person does not hold', async () => {

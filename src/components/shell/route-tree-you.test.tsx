@@ -1,7 +1,12 @@
 import { renderRouter } from 'expo-router/testing-library';
+import { screen } from '@testing-library/react-native';
+import type { ComponentType } from 'react';
+import { Text } from 'react-native';
 
-import { openDownloads, openJournal, openSettings, openYou } from '@/lib/open';
-import { playerHref } from '@/lib/paths';
+import { useWatchDownloadLink } from '@/components/downloads/use-watch-download-link';
+
+import { openDownloads, openJournal, openSettings, openYou, pushInShell } from '@/lib/open';
+import { accountHref, playerHref } from '@/lib/paths';
 import { popTabToRoot, pressActiveTab } from '@/lib/root-stack';
 import {
   nav,
@@ -18,8 +23,8 @@ import {
 // section, never a second copy of it pushed on the Me stack or on another tab. Settings is
 // a page pushed on the current tab.
 
-const mount = (initialUrl: string) =>
-  renderRouter(realRouteTree(), { initialUrl }) as unknown as Promise<unknown>;
+const mount = (initialUrl: string, routes: Record<string, ComponentType> = {}) =>
+  renderRouter({ ...realRouteTree(), ...routes }, { initialUrl }) as unknown as Promise<unknown>;
 
 it('opens the hub from another tab on its root, keeping that tab as it was', async () => {
   await mount('/library');
@@ -114,23 +119,52 @@ it('opens the hub from over the full player in the one shell underneath', async 
   expect(routeInfo().params).toEqual({ section: 'journal', tab: 'bookmarks' });
 });
 
-it('opens Downloads for the watch from another tab, its link kept, each link in place', async () => {
-  // The Send to watch toast and the account card: `tabStackListeners` clears any param a root
-  // does not own as it comes into focus, so it would land with neither.
-  await mount('/library');
+function WatchLinkScreen() {
+  const link = useWatchDownloadLink();
+  return <Text>{link?.watch ?? 'Default account'}</Text>;
+}
+
+const mountWatchLink = (initialUrl: string) =>
+  mount(initialUrl, { '(app)/(offline)/downloads': WatchLinkScreen });
+
+it('consumes each Downloads link on its own tab and holds its account only for the visit', async () => {
+  await mountWatchLink('/library');
   await nav(() => router.push('/book/1?connection=c&path=x'));
   await nav(() => openDownloads('srv.7'));
-  expect(routeInfo().segments).toEqual(['(app)', '(offline)', 'downloads']);
-  expect(routeInfo().params).toMatchObject({ watch: 'srv.7', at: expect.any(String) });
+  expect(routeInfo().pathnameWithParams).toBe('/downloads');
+  expect(screen.getByText('srv.7')).toBeTruthy();
   expect(tabStack('(offline)')).toEqual(['downloads']);
   expect(tabStack('(library)')).toEqual(['library/index', 'book/[libraryId]']);
 
   await nav(() => router.push('/account?connection=c'));
   await nav(() => openDownloads('two.9'));
-  expect(routeInfo().params).toMatchObject({ watch: 'two.9' });
+  expect(screen.getByText('two.9')).toBeTruthy();
+  expect(routeInfo().pathnameWithParams).toBe('/downloads');
   expect(tabStack('(offline)')).toEqual(['downloads']);
   await nav(() => openDownloads('two.9'));
+  expect(screen.getByText('two.9')).toBeTruthy();
   expect(tabStack('(offline)')).toEqual(['downloads']);
+
+  await nav(() => navigationRef.dispatch({ type: 'JUMP_TO', payload: { name: '(home)' } }));
+  await nav(() => navigationRef.dispatch({ type: 'JUMP_TO', payload: { name: '(offline)' } }));
+  expect(screen.getByText('Default account')).toBeTruthy();
+  expect(routeInfo().pathnameWithParams).toBe('/downloads');
+});
+
+it('keeps the linked account across a page opened over Downloads and back', async () => {
+  await mountWatchLink('/library');
+  await nav(() => openDownloads('two.9'));
+  await nav(() => pushInShell(accountHref('two.9')));
+  expect(tabStack('(offline)')).toEqual(['downloads', 'account']);
+  await nav(() => router.back());
+  expect(screen.getByText('two.9')).toBeTruthy();
+  expect(routeInfo().pathnameWithParams).toBe('/downloads');
+});
+
+it('consumes a cold watch link and keeps the selected account on screen', async () => {
+  await mountWatchLink('/downloads?watch=two.9&at=1');
+  expect(screen.getByText('two.9')).toBeTruthy();
+  expect(routeInfo().pathnameWithParams).toBe('/downloads');
 });
 
 it('pushes Settings on the current tab, and only moves the pane when already there', async () => {

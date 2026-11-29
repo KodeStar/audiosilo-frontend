@@ -1294,9 +1294,11 @@
         "removing-undelivered": "Sera retiré dès que votre montre sera à portée",
         "removing": "Retrait en cours. Ouvrez AudioSilo sur votre montre pour terminer.",
         "removingWear": "Retrait de votre montre en cours",
+        "remove-unconfirmed": "La suppression reste à confirmer. Touchez Retirer pour réessayer.",
         "remove-failed": "Impossible de joindre votre montre pour le retirer. Réessayez.",
         "remove-refused": "Pas retiré : votre montre n'est pas connectée à ce compte."
       },
+      "preparingQueueHint": "Si votre serveur prépare un autre livre, celui-ci attend son tour.",
       "waiting": {
         "connection": "Votre montre attend une connexion",
         "server": "En attente de votre serveur"

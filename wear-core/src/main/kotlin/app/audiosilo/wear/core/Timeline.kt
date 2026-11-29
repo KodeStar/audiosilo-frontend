@@ -133,6 +133,10 @@ data class Timeline(
   val chapters: List<Chapter>,
   val syntheticChapters: Boolean,
 ) {
+  /** More than one chapter to move between: a single one is the whole book. */
+  val hasChapterChoices: Boolean
+    get() = chapters.size > 1
+
   /**
    * A whole-book position as (file index, seconds into it): the first of files sharing its start,
    * or `prefer` (the playing file) when it is one of them (the phone's `locate`).

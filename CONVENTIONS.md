@@ -4125,8 +4125,10 @@ downloads and talks to the server directly; the phone only hands it a pairing to
 - **The watch scheme** (`plugins/withWatchScheme.js`, a finalized mod): apple-targets makes no
   scheme, and the one Xcode makes up also builds the iPhone app, so every pod compiled for
   watchOS and failed. The plugin writes a shared `AudioSiloWatch` scheme with only the watch
-  target. Build: `npx expo prebuild -p ios --clean`, then
-  `xcodebuild -workspace ios/AudioSilo.xcworkspace -scheme AudioSiloWatch -sdk watchsimulator build`.
+  target, through `@bacons/xcode`'s `createSchemeForTarget` (a devDependency pinned to the version
+  apple-targets uses, with `LastUpgradeVersion` 2600 as Xcode 26 writes it). Build: `npx expo prebuild -p ios --no-install`, then
+  `xcodebuild -project ios/AudioSilo.xcodeproj -scheme AudioSiloWatch -destination 'generic/platform=watchOS Simulator' build`
+  (the phone scheme takes `-destination` only, never `-sdk iphonesimulator`).
   `targets/watch/Assets.xcassets` is regenerated from the config's `icon` at prebuild (prettier
   ignores it).
 - **The player** (`Playback/WatchAudioEngine.swift`): one `AVQueuePlayer` over the book's
@@ -4136,7 +4138,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   picker shows when needed); the built-in speaker plays only after a one-time yes (decision 11,
   `watch.speakerConfirmed` in UserDefaults). Speed, skips (15 / 30), chapter moves, Now Playing
   times, the resume rule and the sleep timer are Core (`PlayerRules.swift`, `SleepTimer.swift`):
-  the engine carries them out. Beside the bar both figures are audio time and add up to the
+  the engine carries them out. A book of one chapter has no chapter buttons or Chapters list
+  (`Timeline.hasChapterChoices`), and a chapter's name goes above the book's only when it differs
+  from it (`NowPlayingTimes.heading`); Wear OS does the same. Beside the bar both figures are audio time and add up to the
   chapter (`Skips.figures`, the phone's seek bar); away from 1x one more line says the wall-clock
   time left in the phone's phrase (`Skips.wallClockLine`, `formatTimeLeft`), and at 1x nothing does. A book keeps its own speed (`PlaybackSpeed.book`, the phone's
   `bookSpeed`: the row's when its place was taken, else this watch's own, else the speed last
@@ -4377,7 +4381,11 @@ downloads and talks to the server directly; the phone only hands it a pairing to
     set-up, signed in as and what waits; the books are in Downloads (a link), and the Send to watch
     toast links there too (`openDownloads`, `?watch=<connection id>`: not `?connection=`, which
     scopes content, and this page is every server's; `&at=` tells one link from the next, so each
-    scrolls to the section; both are the tab's `rootParams`, or the focus clears them).
+    scrolls to the section; both are the tab's `rootParams`, or the focus clears them). The
+    section takes both off the route as it arrives (`useWatchDownloadLink`, `replaceParams({})`)
+    and holds the linked account until the tab's route blurs (another tab, or a page over the
+    whole shell; a page pushed on the tab, Open account, comes back to it); the next visit shows
+    the default account.
   - **The watch in Downloads (W3c, `src/watch/watch-rows.ts`, `watch-ledger.ts`,
     `components/downloads/watch-section.tsx`).** The watch only says what it holds now, and
     `transferUserInfo` answers nothing, so the phone keeps a ledger (`audiosilo.watchLedger`) by
@@ -4387,7 +4395,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
     leaving this one; with no id there is no ledger, only what the watch lists. `watch-state` wins
     over the ledger and is shown only for the account it names (it has no account per book). The
     snapshot's `outstanding` holds the undelivered `book`s and `remove`s, never a `pair` (it holds a
-    token), which tells "not delivered yet" from "delivered, open AudioSilo on your watch"; one the
+    token), which tells "not delivered yet" from "delivered, open AudioSilo on your watch" (a
+    delivered `remove` still unanswered 10 minutes on, `REMOVE_RETRY_MS`, says it is unconfirmed and
+    offers Remove again: `remove-unconfirmed`, a Remove asked again restarts the wait); one the
     system reports failed stays listed (`failed`) for the run, and the ledger row keeps it
     (`send_failed`, `remove_failed`, cleared by the next send or Remove), or after a restart it would
     read as delivered. A transfer the link cancelled itself (a `pair` replaced, a `book` or `remove`
@@ -4445,7 +4455,15 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   - **Home on the watch** lists what is held, queued, preparing or downloading (On the way) above On
     this watch and Continue listening, so a sent book is in plain sight; a book downloading says
     its files and percent ("Downloading 3 of 10 files · 45%", `DownloadManager.percents`). A book shows once: Continue
-    listening leaves out what On the way lists. "Preparing on the server" says the wrist can go
+    listening leaves out what On the way lists, and says so when that leaves it empty
+    (`ContinueOrder.status`, ported to Wear). A Continue row keeps the server's row whole
+    (`ContinueRow.progress`, the place an offline first play opens at) beside its title, read again
+    from `/item` once a day and on Refresh, the reads at once; a failed read keeps the title shown,
+    and the item cache and a download's record take only a changed title and author
+    (`TitleRefresh.of`, a blank title keeps the shown one; `ItemCache.refreshTitle`,
+    `DownloadManager.refreshTitle`, so On this watch, the next play and the phone's list follow a
+    retag), never its files, chapters or place. A `continue.json` of flat rows from before 2.7.0 still decodes.
+    "Preparing on the server" says the wrist can go
     down because the server's encode runs under its own lifetime (`renditionsOfBook` queues every
     file under `baseCtx`, `FileCache.Queue`), while the watch polls and starts files only in the
     foreground, so the download itself waits for the app.
@@ -4503,7 +4521,8 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   decision 9): `Outbox.backgroundBody`/`applyBackground`, `ClockSkew.clockOffset`,
   `BackgroundSync`, `AddressPicker.unattended`, `RenditionPlan.keepsTransfer`, `StartRefusal`
   (AVFoundation's interruption and route-change timing; Wear reads Media3's reasons, `SystemPause`);
-  Wear's `SyncSchedule` says when a send runs instead. `PlaybackAttempt` is ported with its tests,
+  Wear's `SyncSchedule` says when a send runs instead. `TitleRefresh` is not ported yet: Wear
+  reads `/item` only for a book it has no cache for, so it has no retag to take. `PlaybackAttempt` is ported with its tests,
   its `PlaybackFailure` read from Media3's error codes (mirrored as constants; `:wear`'s
   PlaybackTest checks them against Media3). Wear's own, also pure: `Downloads.kt` (the account,
   the item cache, the downloads index, Continue listening's rows), `BookDownload` (one book's
@@ -4777,15 +4796,32 @@ on first need). NOT device-verified (no Cast device yet).
   queue load the receiver refuses is sent once more with a newly minted token (`freshToken`,
   `prepareCast(..., { freshToken })`, the cache's `fresh`), and a receiver that stops on an error
   mid-book is loaded again with one, playing on when it was (only as the error arrives: one already
-  shown is the listener's to retry, since the receiver says it again on every status read). The
+  shown is the listener's to retry, since the receiver says it again on every status read, though
+  the error of a queue sent since the one it was shown for is a new one, `erredQueue`; the
+  snapshot stays `playing` while it reloads, as through the receiver's buffering and between items
+  (`castState`: an idle with no reason after `playing`, never a play button; bounded, below), or the store's 3 s
+  stall watchdog would call the mint and the load a dead stream; a reload the receiver neither
+  answers within `LOAD_ANSWER_MS` nor lands goes `loading` then, `unanswered`, and is that
+  watchdog's to end with a Retry, as does one it answered and then neither landed (a status read
+  or sent) nor sent any status event for `LOAD_ANSWER_MS` after (`heard` counts events only).
+  An error shown (no mint due) is
+  shown at the place the phone means, not the later file the receiver skipped on to, and leaves the
+  book off the receiver (`stopped`: paused, and the next play or seek loads it again there). The
   Default Media Receiver skips a file it is refused and tries the next, so its error names the last
   file it tried: the reload goes to the place the phone means (`intended`: the place a load, seek or
   file jump asked for, or the next file's start once one ended, until the receiver plays or pauses
-  there; `refusedPlace`; not once the receiver played or paused on another file and the error came
+  there; `refusedPlace`; past a file it landed on while the phone watched, the next file's start only
+  when it was seen at that file's end (`ranOut`, within 2 s), else that file where it was, refused
+  mid-way; not
+  once the receiver played or paused on another file and the error came
   `ASKED_MOVE_MS` or more after the move, as it sends no status while it simply plays; a move that
   old whose landing went unseen, its `playing` said while the load was in flight, is reloaded where
-  the ticks since put it), and an error while a load of ours is in flight makes that load a refused
-  one (`ReceiverRefused`, sent again with a new token, by the play intent as it is then, and played
+  the receiver last reported it), and an error while a load of ours is in flight makes that load a refused
+  one (`ReceiverRefused`, a load that rejects after it included, and one never answered within
+  `LOAD_ANSWER_MS`, 20 s, which is otherwise taken as answered, a landing the receiver said before
+  it keeping its state, never a `ready` over its play, and the play that landing had sent is not
+  sent a second time over a pause from the TV remote since; sent again with a new token, by the
+  play intent as it is then, and played
   after if a play came while it was on its way; the files the receiver skips on to meanwhile, the
   mint included, are not the book's place, for at most `ASKED_MOVE_MS` after the error, so a load
   never answered hides nothing for good). So is one whose receiver plays or pauses a later file
@@ -4796,14 +4832,16 @@ on first need). NOT device-verified (no Cast device yet).
   `ASKED_MOVE_MS` of the move once it answered (later, a file it played unseen may have run on). Not
   the file the receiver was on when the move was asked, at or past where it was then (`Intent.from`:
   the replaced media playing on; a move asked within `ASKED_MOVE_MS` of the last one, before it
-  landed, keeps where that one left from). A session's first book (a cast started or recast,
+  landed, keeps where that one left from, from the earlier place on that file when the last one was
+  a seek the receiver may have taken unseen). A session's first book (a cast started or recast,
   `Intent.from` null) does not know where the receiver was: its media from before can be on any
   file, playing or paused, and its first status can reach the phone once the queue is on its way,
   so anything before the receiver says that media is gone (any idle but a file's `finished`, its
   `interrupted` stop included, or a status naming the asked file: `replacedGone`) is no refusal;
   once the load answered, that media's settled statuses on another file are no place and no word
-  on the play state, and its late stop (`replacedStop`: an `interrupted` on any file, or another
-  file's stop) is no place, and no reload; nor is the end of a file of it there (`replacedEnd`:
+  on the play state, and its late stop (`replacedStop`: an `interrupted` on any file within
+  `ASKED_MOVE_MS` of the queue, landed or not, or another file's stop before it landed) is no
+  place, no pause and no reload; nor is the end of a file of it there (`replacedEnd`:
   followed, it would move the place meant to the next file, and the queue's own landing would be
   taken for the old media). A status in flight naming the asked file's URL as sent,
   playing or paused, lands it, and its token counts as played. A play asked for while a queue of
@@ -4817,22 +4855,125 @@ on first need). NOT device-verified (no Cast device yet).
   suspended as the cast began, is the receiver's and is never played over): a play that
   reached the receiver while it still took the queue is lost, which left a resume after a mint
   paused at its place with the stall watchdog's "Playback stopped". Not a status or error of the queue that load replaces
-  (`ofReplacedQueue`: one naming a URL with the token before the mint), nor one read (`refresh`):
-  read before the queue was sent it is dropped, and an error read while it is on its way refuses
-  nothing. A queue sent puts the snapshot at the place it asks for at once, as a
+  (`ofReplacedQueue`: one naming a URL with the token before the mint, no place either until the
+  new queue lands; a reload after an error holds its place from the mint on), nor one read
+  (`refresh`): read before the queue was sent it is dropped, an error read while it is on its way
+  refuses nothing, and while the hold below is on it is no place (only the read for where the
+  receiver went once a queue failed is). A queue sent puts the snapshot at the place it asks for at once, as a
   local engine's file load does, and until the receiver lands it (for at most `ASKED_MOVE_MS` after
   the move, `holdingAsked`) no status or tick moves the snapshot: they are the media the queue
   replaces (its `interrupted` stop at its file's 0, a later file), and the store would save that
   place, end the listening span the move began there, raise its resume floor past the asked place
   (every save below it refused), or read a later file as the engine running off the asked one and
-  stop it there. A book's load refused so to the end still stands, at the place it asked for until a
-  status says where (the receiver holds the book, and a failed load would hand it back to the phone
-  while the receiver plays on); a seek, file jump or play refused so fails. One mint per token:
-  another only once the receiver played with the last one minted at the place the phone meant (not
-  a later file it went on to), never more than two per `REMINT_EVERY_MS` (a minute) per book
-  loaded, and one when the last never played, so a failure with another cause never mints on every
-  try (each mint can end another receiver's token); a queue refused while a mint is on its way waits
-  on that mint and is sent again after it.
+  stop it there. Once the queue answered (Android answers before the receiver tried the file),
+  until it lands, a status of the receiver on its way (`onItsWay`: buffering or loading on a later
+  file, idle with no reason on any other) is no place either. After the one fresh-token retry, a book stays on the receiver while
+  it loads or plays another file of the book. The phone follows that file's controls and place,
+  including a stop followed by Play; its buffering there shows `playing` for a book meant to play
+  (else `loading`), so the store's 3 s stall watchdog never pauses it on a slow network. An exhausted first load hands the place back paused, whether
+  the SDK acknowledged or rejected the queue, and so does a Retry refused to the end (the store
+  never starts the phone's engine for it) of a book the receiver never played. A load of the book
+  loaded keeps the receiver's having played it (`bookPlayed`): its Retry refused to the end, or a
+  later error, shows the error for another Retry, still casting. The hand-back ends the session even when the phone
+  took another load meanwhile (`returnUnplayable`). A Play rejected on the old queue during handover
+  lets its replacement load finish; with no status to be had (the read can meet the receiver's
+  pushed "no media", which takes the play intent), it reloads with a fresh token, playing unless
+  a play or pause was asked since. A receiver refused mid-play stops
+  on the file the book is on (buffering, or idle with no reason before its end, by
+  `EARLY_END_SLACK_S`, 10 s, as a file's real audio can end that much short of its probed length:
+  `stall`), then goes
+  on through the later files it is refused too (each can be retried a while) and says the error on
+  the last: those files are no place nor play state, sent or read, while the receiver stays on them
+  unsettled and for `ASKED_MOVE_MS` after the last it had not settled on (`stalledPlace`; unsettled
+  ones count for `STALL_MS`, 60 s, after the first, so about 68 s in all), and the error is the
+  stalled file's, reloaded (or shown) where it
+  was, as a stop there (the TV remote's) pauses it there. A pause meanwhile, this phone's or the TV
+  remote's (the receiver paused on the later file), loads the stalled file again there, paused,
+  with a newly minted token (`pauseStalled`; this phone's pause is sent as well, so the later file
+  stops at once rather than playing on through the mint, its `paused` there held like any status
+  there), so the play of either side resumes there (a play while the token is minted, this
+  phone's or the TV remote's once the receiver said its pause and before any error (`stalledReloadWord`), shows it
+  `playing` and loads it playing, as `reloadFresh` does); with no token to be had it stops the
+  receiver's media (once: its `paused` after the stop is no new pause), and the book waits paused where it stalled until the next
+  play loads it again (an error when this phone's play came meanwhile). A queue meant paused
+  (`pauseStalled`, `reloadHeld` or `reloadFresh` while paused, a load, or a file jump or transcoded
+  seek while paused) that is refused while the receiver goes on to a later file pauses the
+  receiver there, never playing on through the pause, unless a play or pause was asked since
+  (`pauseIfPlaysOn`). So is a pause the receiver rejected (idle on an error, `pauseOwed`) at its
+  next `playing` of the same queue, a later file it autoplayed, unless a play, pause or queue of
+  this phone's came first (`resendPause`). A later file the receiver
+  plays for real (`playsThere`: more than 2 s in, and no further than the time since it got there;
+  the TV remote's next while it buffered) is followed once that window ends (`holdLapsed`, ticks
+  or not); after a refused queue's retry, its first status there at the time of the file it left
+  (`carried`) is taken at that file's start. Its word that it was
+  refused the stalled file loads that file again where it was held, with a newly minted token,
+  playing by the play intent (`reloadHeld`; the hold stands until that queue is sent, so a seek
+  or a pause meanwhile acts on the held file, the TV remote's play or pause while the token is
+  minted is the book's (`stalledReloadWord`), and the stop of a reload that fails is the held
+  file's, never a move to the later one; with none to be had the later file is stopped and the
+  book paused there, the error shown when it was meant to play): a later file it settles playing on when it never played the stalled one
+  (`fromStart`: a file it ran on to and was refused from its start, so it is never skipped), a
+  `playing` there at the time of the file it left (the receiver carries its `currentTime` over
+  to the next item) after it was seen stuck on the stalled file, or after a run-on once it goes
+  on again to a further file (`skip.carried`; a run-on's carried `playing` alone is no refusal:
+  the TV remote's next mid-file says one too, then plays on), or a window that ends with the later file never seen playing for real
+  (`holdLapsed`, timed, after one status read; stuck buffering with no error ever). One end-of-file rule (`endedThere`): a file the receiver leaves
+  within `EARLY_END_SLACK_S` (10 s) of its end with no error ended there, so the next file reached
+  after a stall that began there (`atEnd`) is followed at once, and so is a run-on from there. A
+  file the receiver ran on to by itself (`Intent.ranOn`: the one before `finished`, or a status
+  already names the next, an idle with no reason between the two included) is the file the book
+  is on though it never played there, and its stall starts with the status that moved the book on
+  to it: a token that ended as a file did is refused the next one from its start, and the files
+  after it are held the same way, the reload going to that next file's start. When the receiver
+  left the file before more than 10 s short of its end (`shortOf`: the time its idle status
+  leaving it says, as the Android SDK names the item the receiver loads next with the time of
+  the one it left, else where the phone saw it, watching), an error before the next file plays is
+  that file's and loads it again where it was,
+  and until then the phone keeps showing that file there, held as a stall skipped on from
+  (`holdRunOn`: its ticks no place, one past 2 s into the next file reading its status, a play, a
+  seek or a pause acting on it: a play while any hold is on loads the held file again there,
+  `reloadHeld`, never playing the later one), the receiver playing on a later file for real followed at once; within 10 s
+  of the end, a later error is the next file's, reloaded from its start. One mint per token: another only once the receiver
+  played with the last one minted at the place the phone meant (not a later file it went on to; a
+  play in flight counts), never more than two per `REMINT_EVERY_MS` (a minute) for each book (two
+  books refused in turn keep their own), and one when the last never played, so a failure with
+  another cause never mints on every try (each mint can end another receiver's token); a queue
+  refused while a mint is on its way waits on that mint and is sent again after it. The play intent
+  (`playIntent`, what a reload follows) takes the receiver's `playing` or `paused` only once a book
+  of ours is loaded or adopted, and not its other state just after this phone's play or pause until
+  it said the commanded one (`intentWord`, for at most `ASKED_MOVE_MS`; a command the snapshot
+  already shows, a play while it plays, waits for nothing). Another book's status taken
+  for the media a queue of ours replaces is read again at the first tick after (`foreignHeld`), so
+  another sender's load at the same moment is still seen.
+- **Receiver progress and timeouts.** A progress tick requests a bounded receiver status.
+  Native reads `streamPosition` after `requestStatus`, one request at a time: a read that times
+  out (1.5 s) leaves the SDK call in flight, and later reads wait on it (a new request only after
+  `STALE_READ_MS`, 10 s), so a hung getter never piles requests up. Web reads `currentTime` after `getStatus`.
+  Saved places and listening spans use these reported positions. When the receiver changes files,
+  the span on the file it left ends at its last reported place.
+  A receiver that reports PLAYING with frozen time, keeps buffering, or stays idle between
+  items gets a final status read after 60 seconds without progress. The phone shows loading
+  at the receiver's place and the store offers Retry after its three-second grace period.
+  Repeated frozen reports and reason-less idle leave that grace period running. The stall is
+  the receiver's word, never missing reads: a final read that finds nothing shows loading only
+  when its last status said it buffers, loads or idles there; after a `playing`, the window
+  waits for a status at the frozen time (`lastWord`), so a sender whose reads all fail never
+  pauses a healthy cast. A hold, load
+  or reload of ours owns the state instead (`stuckOwned`), one that read began included (its
+  error reloads, shown playing while it mints), and ends the window.
+  A hold has a monotonic elapsed time limit, `HOLD_LIMIT_MS` (93 s after the receiver first went on: the window at
+  its longest plus `PLAY_HOLD_MS` for the held file's reload): past it a status of the receiver
+  settled (playing or paused) on a later file drops the hold and is the place (`holdExpiredBy`),
+  so an iPhone suspended through the window never has real listening undone by it, while its
+  error, stop or buffer there is no word that it played on and the hold still decides (the held
+  file reloads, never the last file it erred on); a read with nothing to say past the limit loads
+  nothing. A status sent while the hold's timer is more than 2 s overdue (the JS was frozen; the
+  SDK can replay what it had) is read again before the hold acts on it (`holdOverdue`). A queue of
+  ours or a hold ends the stuck wait (the receiver's statuses after begin another). The session's
+  last read (`refresh({ final: true })`: the `ending` event, `endCastForCar`; `detach` too) never
+  mints nor loads (`ending`), nor does a reload whose mint was already on its way: what would
+  reload (an error, a hold's refusal or pause, an early end) leaves the book paused at that place
+  for the phone to take back.
 - **Generations**: the cast service numbers loads (`loadSeq`) and queues (`queueSeq`), the router
   its switches (`generation`): a load, queue or handover that a newer one (or a reset) overtook
   stands back, and the receiver's rejection of a replaced queue is not a failure. The native
@@ -4844,12 +4985,22 @@ on first need). NOT device-verified (no Cast device yet).
   and, once it answered, until its place lands (for at most `ASKED_MOVE_MS`; a recast of another
   book, whose first statuses reach the phone late and, taken as another sender's, would have
   this book's own ignored), and they say the media from before is another book (`replacedGone`).
+  Another book's `interrupted` stop is never another sender's, however late: it is the last word
+  of the media a load replaced (the native status has no session id to tell it by), and theirs
+  playing would say so itself.
   On the web only the tab that started a session follows it (`sessionStorage`; other tabs leave
   the origin's session without stopping the receiver).
 - **Transcoded streams** can't seek on the receiver: a seek or a jump to another file reloads
   the queue from there (`&t=`, the offset added back to every place read); an idle `finished`
   before the last file's end is a stream that died (`isEarlyTranscodeEnd`), reloaded at the
-  place, never the book's end. Not while casting: Smart speed, Voice boost, auto-rewind and the
+  place, never the book's end (unless the phone last saw it playing long enough before to have
+  reached the end unseen, an iPhone suspended through it: then it is the book's end). A file's `finished` said at 0 keeps the snapshot's position
+  (`idleAtZero`, as every idle that reports no place), never a move back to the file's start;
+  an idle that says a time on the book's file stopped there (an error after the receiver was
+  silently refused while the phone's ticks counted on), the place and the reload's, never a
+  reported jump (nor is one naming the next file, with the time of the file it left; one on an
+  earlier file is the TV remote's previous, reported). Not
+  while casting: Smart speed, Voice boost, auto-rewind and the
   volume (the sleep timer's fade would set the TV's).
 
 **Widgets and the Live Activity (iOS only)** (`src/widgets/`, `expo-widgets` 58, whose

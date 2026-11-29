@@ -17,6 +17,24 @@ struct ItemCache: Codable, Equatable {
 
   static func load(_ ref: BookRef) -> ItemCache? { JSONFile<ItemCache>(url: Files.item(ref)).read() }
   func save(_ ref: BookRef) { JSONFile<ItemCache>(url: Files.item(ref)).write(self) }
+  /// Take a fresh read's title and author, keeping the downloaded files, chapter offsets and
+  /// server place: the audio on the watch is still the one they describe after a server retag.
+  /// Read after the request, as a download may have saved chapters and a place meanwhile; a cache
+  /// that cannot be read is left alone.
+  static func refreshTitle(_ ref: BookRef, from item: Book) {
+    let file = JSONFile<ItemCache>(url: Files.item(ref))
+    switch file.load() {
+    case .value(var kept):
+      guard let next = TitleRefresh.of(title: kept.book.title, author: kept.book.author, fresh: item) else { return }
+      kept.book.title = next.title
+      kept.book.author = next.author
+      file.write(kept)
+    case .missing:
+      file.write(ItemCache(book: item))
+    case .unreadable, .corrupt:
+      break
+    }
+  }
   var timeline: Timeline { Timeline(book: book, chapters: chapters) }
 }
 
@@ -170,6 +188,17 @@ final class DownloadManager: ObservableObject {
   }
 
   func record(_ ref: BookRef) -> DownloadRecord? { records.first { $0.ref == ref } }
+
+  /// A fresh read's title and author for the book's record (Continue listening's daily read and
+  /// Refresh, fe#217), so On this watch, the next play and the phone's list follow a retag too.
+  /// Its files, state and place stay as they are; an unchanged title writes nothing.
+  func refreshTitle(_ ref: BookRef, from item: Book) {
+    guard let r = record(ref), let next = TitleRefresh.of(title: r.title, author: r.author, fresh: item) else { return }
+    update(r.id) { rec in
+      rec.title = next.title
+      rec.author = next.author
+    }
+  }
 
   private func update(_ key: String, _ change: (inout DownloadRecord) -> Void) {
     guard let i = records.firstIndex(where: { $0.id == key }) else { return }
@@ -402,8 +431,10 @@ final class DownloadManager: ObservableObject {
         cache.save(ref)
         let timeline = cache.timeline
         update(key) { rec in
-          rec.title = book.title.isEmpty ? rec.title : book.title
-          rec.author = book.author ?? rec.author
+          if let next = TitleRefresh.of(title: rec.title, author: rec.author, fresh: book) {
+            rec.title = next.title
+            rec.author = next.author
+          }
           rec.files = timeline.files.enumerated().map { i, f in
             DownloadedFile(path: f.path, local: String(format: "%03d.m4a", i), bytes: nil, done: false,
                            duration: f.duration)

@@ -1,10 +1,11 @@
-import { parseTransfers, type WatchState, type WatchTransfer } from './watch-model';
+import { parseTransfers, type WatchState, type WatchTransfer, watchWording } from './watch-model';
 import {
   dropRow,
   type LedgerRow,
   parseLedgerRow,
   putRow,
   reconcileRows,
+  REMOVE_RETRY_MS,
   removeAskedAt,
   rowActions,
   sameDetail,
@@ -219,6 +220,18 @@ describe('watchRows: removing', () => {
 
   it('then asks for the watch app while the watch still lists it', () => {
     expect(phase(removing, on)).toBe('removing');
+  });
+
+  it('suggests trying again once a delivered Remove goes ten minutes unconfirmed', () => {
+    const row = sent({ remove_at: NOW, seen: true });
+    expect(phase(row, on, [], NOW + REMOVE_RETRY_MS - 1)).toBe('removing');
+    expect(phase(row, on, [], NOW + REMOVE_RETRY_MS)).toBe('remove-unconfirmed');
+    expect(phase(row, on, [transfer('remove')], NOW + REMOVE_RETRY_MS)).toBe(
+      'removing-undelivered',
+    );
+    expect(watchWording('wear', 'downloads.watch.phase.remove-unconfirmed')).toBe(
+      'downloads.watch.phase.removingWear',
+    );
   });
 
   it('says when the system could not deliver it', () => {
