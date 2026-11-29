@@ -1301,7 +1301,8 @@
       "preparingQueueHint": "Se o teu servidor estiver a preparar outro livro, este espera pela sua vez.",
       "waiting": {
         "connection": "O teu relógio está à espera de uma ligação",
-        "server": "À espera do teu servidor"
+        "server": "À espera do teu servidor",
+        "wifi": "À espera do Wi-Fi"
       }
     }
   },

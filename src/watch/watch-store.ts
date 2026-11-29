@@ -36,6 +36,11 @@ export const useWatchStore = create<WatchStore>(() => ({
   passwordEpochs: {},
 }));
 
+/** Whether the watch's state names pair `id` as refused or received: either settles it. */
+function pairSettled(state: WatchStatus['state'], id: string): boolean {
+  return state?.rejected_pair_id === id || state?.received_pair_id === id;
+}
+
 /** Take what the watch says. A pair for the account it says it is signed in to has landed and its
  * token is used: kept, it would read as still on its way once the watch leaves that account (a
  * book would follow it and only be held), then as having run out when it never did. */
@@ -47,8 +52,7 @@ function setStatus(status: WatchStatus): void {
     // A definitive receipt settles that attempt even if the watch has since signed out.
     if (
       (last?.watchId && status.watchId && last.watchId !== status.watchId) ||
-      (last &&
-        (status.state?.rejected_pair_id === last.id || status.state?.received_pair_id === last.id))
+      (last && pairSettled(status.state, last.id))
     ) {
       return { status, pairUntil: {}, lastPair: undefined };
     }
@@ -110,7 +114,7 @@ export function notePairSent(
   passwordEpoch?: string,
 ): void {
   useWatchStore.setState((s) =>
-    s.status.state?.rejected_pair_id === id || s.status.state?.received_pair_id === id
+    pairSettled(s.status.state, id)
       ? { pairUntil: {}, lastPair: undefined }
       : {
           pairUntil: { [connectionId]: until },

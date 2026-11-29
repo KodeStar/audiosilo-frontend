@@ -25,7 +25,7 @@ import {
   WATCH_PAIR_TTL_SECONDS,
   type WatchableBook,
 } from './watch-model';
-import { removeAskedAt, sameBook, WATCH_HOLD_MS } from './watch-rows';
+import { holdExpired, removeAskedAt, sameBook } from './watch-rows';
 import {
   notePairSent,
   pairEpoch,
@@ -210,7 +210,7 @@ async function sendBook(
     if (pair.step === 'pair') await setUpWatch(api, connection);
     checkEpoch(connection, epoch);
     const now = Date.now();
-    if (now - asked >= WATCH_HOLD_MS) throw new WatchSendError('The book request has expired');
+    if (holdExpired(asked, now)) throw new WatchSendError('The book request has expired');
     await watchLink
       .sendBook(buildBookMessage(connection, libraryId, book, now, asked))
       .catch(refused);

@@ -1301,7 +1301,8 @@
       "preparingQueueHint": "Si tu servidor está preparando otro libro, este espera su turno.",
       "waiting": {
         "connection": "Tu reloj está esperando una conexión",
-        "server": "Esperando a tu servidor"
+        "server": "Esperando a tu servidor",
+        "wifi": "Esperando al wifi"
       }
     }
   },

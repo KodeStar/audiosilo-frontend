@@ -1301,7 +1301,8 @@
       "preparingQueueHint": "If your server is preparing another book, this one waits its turn.",
       "waiting": {
         "connection": "Your watch is waiting for a connection",
-        "server": "Waiting for your server"
+        "server": "Waiting for your server",
+        "wifi": "Waiting for Wi-Fi"
       }
     }
   },
