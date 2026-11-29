@@ -738,8 +738,13 @@ class AppModel private constructor(private val context: Context) {
    */
   private fun releaseHeld() {
     // A held-books file that could not be read at launch is tried again (a no-op once read).
+    val wasRead = held.loaded
     held.reload()
-    if (held.books.isEmpty()) return
+    if (held.books.isEmpty()) {
+      // `watch-state` waited for this read (publishState): tell the phone now.
+      if (!wasRead && held.loaded) publishState()
+      return
+    }
     val ready = _phase.value == Phase.Ready && _server.value?.supportsWatch == true
     for (b in held.due(_account.value?.accountId, ready, Instant.now())) queue(b.ref, b.title, b.author, b.orderedAt)
     publishState()
@@ -1030,8 +1035,9 @@ class AppModel private constructor(private val context: Context) {
       scope.launch { publishState() }
       return
     }
-    // Held books not read yet would leave out rows the phone shows as Sent.
-    if (!downloads.loaded || !held.loaded) return
+    // Held books not read yet would leave out rows the phone shows as Sent. Tried again here (a
+    // no-op once read), so a background run's news reads them once they open.
+    if (!downloads.loaded || !held.reload()) return
     val who = _account.value?.accountId
     // A row goes only for a record a kill can't lose (a full disk keeps it in memory alone), and
     // not for a failed one: sent again, that book still wants the retry `enqueue` gives it.
