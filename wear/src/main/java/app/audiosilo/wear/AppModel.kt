@@ -95,6 +95,24 @@ internal fun forgetDownloadedPlace(ref: BookRef, places: PlaceStore, outbox: Out
   outbox.forgetPlace(ref)
 }
 
+/**
+ * Remove a book's record and folder, and with them (`forget`, then its item) what is kept under
+ * its ref. Not while the index is unread: that record is in memory alone, queued since, and the
+ * item and place under its ref may be the copy the index names, which would rejoin with no item
+ * to play. Only the record and its own fresh folder go then.
+ */
+internal fun removeDownload(ref: BookRef, downloads: DownloadIndex, files: Files, cancel: () -> Unit, forget: () -> Unit) {
+  val read = downloads.reload()
+  if (read) forget()
+  cancel()
+  // The record, then its files, under the index's lock: a run still going never makes the
+  // folder again after (`DownloadIndex.whileKept`, fe#285).
+  downloads.remove(ref) { r ->
+    files.folder(r).deleteRecursively()
+    if (read) files.item(ref).delete()
+  }
+}
+
 class AppModel private constructor(private val context: Context) {
   sealed interface SetupStatus {
     /** Nothing received yet: "Open AudioSilo on your phone". */
@@ -643,15 +661,10 @@ class AppModel private constructor(private val context: Context) {
   /** Remove a book from the watch: its work, its files, its item and its record. */
   fun removeBook(ref: BookRef) {
     downloads.record(ref) ?: return
-    // Removing the playing book stops it and closes its span first (decision 3).
-    forgetDownloadedPlace(ref, places, outbox) { if (engine.loadedBook == ref) engine.stop() }
-    if (_offerPrompt.value?.ref == ref) _offerPrompt.value = null
-    BookWorker.cancel(context, ref)
-    // The record, then its files, under the index's lock: a run still going never makes the
-    // folder again after (`DownloadIndex.whileKept`, fe#285).
-    downloads.remove(ref) { r ->
-      files.folder(r).deleteRecursively()
-      files.item(ref).delete()
+    removeDownload(ref, downloads, files, cancel = { BookWorker.cancel(context, ref) }) {
+      // Removing the playing book stops it and closes its span first (decision 3).
+      forgetDownloadedPlace(ref, places, outbox) { if (engine.loadedBook == ref) engine.stop() }
+      if (_offerPrompt.value?.ref == ref) _offerPrompt.value = null
     }
   }
 
