@@ -366,6 +366,24 @@ final class HeldBooksTests: XCTestCase {
     XCTAssertEqual(HeldBooks(url: url).books.map(\.book.ref.path), ["A/Kept", "A/New"], "kept on disk")
   }
 
+  // An account left while the file could not be read takes its rows and tickets in the file with
+  // it once it reads: none of its titles comes back, and another account's stay.
+  func testAnAccountLeftWhileLockedLosesItsRowsInTheFile() throws {
+    let url = try tempURL()
+    let kept = HeldBooks(url: url)
+    kept.hold(bookA("A/Kept"), now: t0)
+    kept.hold(bookB("B/Kept"), now: t0)
+    _ = kept.noteRemove(removeA("A/Gone"), now: t0)
+    try lock(url)
+    let held = HeldBooks(url: url)
+    held.forget(accountId: A, now: t0)
+    try unlock(url)
+    held.reload()
+    XCTAssertEqual(held.books.map(\.book.ref.path), ["B/Kept"])
+    XCTAssertEqual(held.takeLeftoverRemoves(), [])
+    XCTAssertEqual(HeldBooks(url: url).books.map(\.book.ref.path), ["B/Kept"], "gone on disk too")
+  }
+
   // Before the first unlock no file can be written, a missing one included: what arrived then is
   // written once it can be, not left in memory for a kill to lose.
   func testWhatCouldNotBeWrittenIsWrittenOnReload() throws {
