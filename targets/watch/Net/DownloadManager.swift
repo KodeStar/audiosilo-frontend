@@ -282,7 +282,7 @@ final class DownloadManager: ObservableObject {
     active = true
     if loaded { sweepStaging(olderThan: Self.STAGING_KEEP) }
     for r in records where r.wantsWork && DownloadWait(message: r.message) != .connection { process(r.id) }
-    scheduleProbe()
+    scheduleProbe(resuming: true)
   }
 
   /// The app went to the background: the polling stops (the background session goes on).
@@ -675,12 +675,12 @@ final class DownloadManager: ObservableObject {
     missedProbes = 0
   }
 
-  private func scheduleProbe() {
+  private func scheduleProbe(resuming: Bool = false) {
     guard loaded, active, probe == nil, client() != nil else { return }
     let copies = records.filter { probeWork($0) != nil }
     guard !copies.isEmpty else { missedProbes = 0; return }
     let waiting = copies.contains { DownloadWait(message: $0.message) == .connection }
-    let delay = DownloadProbe.delay(waiting: waiting, missed: missedProbes)
+    let delay = DownloadProbe.delay(waiting: waiting, missed: missedProbes, resuming: resuming)
     probe = Task {
       try? await Task.sleep(for: .seconds(delay))
       guard !Task.isCancelled else { return }

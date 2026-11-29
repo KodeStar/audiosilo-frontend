@@ -138,9 +138,11 @@ enum DownloadProbe: Equatable {
   static let TRANSFER_INTERVAL: TimeInterval = 30
 
   /// Seconds before the next check: the connection's back-off while a book waits on it
-  /// (`DownloadWait.retryDelay`), otherwise the slower watch over transfers.
-  static func delay(waiting: Bool, missed: Int) -> TimeInterval {
-    waiting ? DownloadWait.retryDelay(attempt: missed) : TRANSFER_INTERVAL
+  /// (`DownloadWait.retryDelay`), otherwise the slower watch over transfers. Coming to the
+  /// foreground (`resuming`), a book waiting on the connection is asked about at once.
+  static func delay(waiting: Bool, missed: Int, resuming: Bool = false) -> TimeInterval {
+    if waiting && resuming { return 0 }
+    return waiting ? DownloadWait.retryDelay(attempt: missed) : TRANSFER_INTERVAL
   }
 
   /// Checks in a row that found no answer while a book waited on the connection. Any other

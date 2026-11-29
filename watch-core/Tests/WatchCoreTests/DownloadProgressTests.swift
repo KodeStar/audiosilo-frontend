@@ -107,6 +107,9 @@ final class DownloadProbeTests: XCTestCase {
   func testAWaitBacksOffPerMissedCheckWhileTransfersAreWatchedEveryThirtySeconds() {
     XCTAssertEqual((0...4).map { DownloadProbe.delay(waiting: true, missed: $0) }, [10, 20, 40, 60, 60])
     XCTAssertEqual(DownloadProbe.delay(waiting: false, missed: 3), 30)
+    // Back in front, a book waiting on the connection is asked about at once; transfers are not.
+    XCTAssertEqual(DownloadProbe.delay(waiting: true, missed: 3, resuming: true), 0)
+    XCTAssertEqual(DownloadProbe.delay(waiting: false, missed: 0, resuming: true), 30)
     XCTAssertEqual(DownloadProbe.missed(2, online: false, waiting: true), 3)
     // An answer, or no book waiting on the connection, starts the back-off again.
     XCTAssertEqual(DownloadProbe.missed(2, online: true, waiting: true), 0)
