@@ -7,6 +7,11 @@ import type { BookRef } from '@/playback/types';
  * glue) is shared and tested against fakes.
  */
 
+/** How long (ms) a status read waits before it counts as none: the Android SDK's getters can
+ * hang (react-native-google-cast #577), and a final read must never hold up handing the book
+ * back. */
+export const READ_TIMEOUT_MS = 1_500;
+
 /** One file of a book as the receiver plays it. `index` is its track index in the store's
  * queue (sent in the item's `customData` so the status can name it back). */
 export type CastItem = {
@@ -50,6 +55,7 @@ export type CastMediaStatus = {
   /** `customData.index` of the current item, when the receiver echoes it. */
   customIndex?: number | null;
   currentItemId?: number | null;
+  loadingItemId?: number | null;
   /** The queue's item ids in order, when the status carries them. */
   queueItemIds?: number[];
   /** Seconds into the current item, as the receiver counts them. */
@@ -74,8 +80,8 @@ export interface CastRemote {
   readStatus(): Promise<CastMediaStatus | null>;
   /** The receiver's status whenever it changes (null: no media). Returns the unsubscribe. */
   onStatus(handler: (status: CastMediaStatus | null) => void): () => void;
-  /** The current item's position about once a second while there is media. */
-  onProgress(handler: (position: number) => void): () => void;
+  /** A tick while there is media. Only a receiver status can supply its place. */
+  onProgress(handler: () => void): () => void;
 }
 
 /** A Cast session's life, as the drivers report it. `resumed` is a session that was already
@@ -93,8 +99,9 @@ export type CastSessionEvent =
 export interface CastDriver {
   /** Whether casting can work on this device at all (the native module is in this binary
    * and, on Android, Google Play services are there; the web: Chromium in a secure
-   * context). Never loads anything. */
-  supported(): Promise<boolean>;
+   * context). Never loads anything. Null: not known yet (Play services gave no answer in
+   * time, or the check failed), to be read again (`startCastSync`), never a "no". */
+  supported(): Promise<boolean | null>;
   /** Make the SDK ready (the web loads the sender script here, once). Resolves whether it
    * is. */
   init(): Promise<boolean>;

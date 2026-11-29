@@ -1,5 +1,9 @@
 import { NativeModules, Platform } from 'react-native';
-import GoogleCast from 'react-native-google-cast';
+import GoogleCast, {
+  type CastSession,
+  PlayServicesState,
+  RemoteMediaClient,
+} from 'react-native-google-cast';
 
 import { castDriver } from './driver.native';
 
@@ -27,6 +31,91 @@ describe('the native Cast driver on a binary with it', () => {
     Platform.OS = 'ios';
   });
 
+  it('requests the receiver clock on every read even when the SDK estimate keeps advancing', async () => {
+    const session = jest
+      .spyOn(GoogleCast.getSessionManager(), 'getCurrentCastSession')
+      .mockResolvedValue({ getCastDevice: async () => ({ friendlyName: 'TV' }) } as CastSession);
+    const requestStatus = jest.fn(async () => {});
+    const getStreamPosition = jest.fn(async () => 900);
+    const sample = { playerState: 'playing', streamPosition: 69.59 };
+    Object.assign(RemoteMediaClient.prototype, {
+      requestStatus,
+      getStreamPosition,
+      getMediaStatus: async () => sample,
+    });
+    try {
+      const cast = await castDriver.current();
+      expect((await cast!.remote.readStatus())?.position).toBe(69.59);
+      sample.streamPosition = 70.5;
+      expect((await cast!.remote.readStatus())?.position).toBe(70.5);
+      expect(requestStatus).toHaveBeenCalledTimes(2);
+      expect(getStreamPosition).not.toHaveBeenCalled();
+    } finally {
+      session.mockRestore();
+      for (const name of ['requestStatus', 'getStreamPosition', 'getMediaStatus']) {
+        Reflect.deleteProperty(RemoteMediaClient.prototype, name);
+      }
+    }
+  });
+
+  it('sends no second status request while one is unanswered (a hung SDK call)', async () => {
+    jest.useFakeTimers();
+    const session = jest
+      .spyOn(GoogleCast.getSessionManager(), 'getCurrentCastSession')
+      .mockResolvedValue({ getCastDevice: async () => ({ friendlyName: 'TV' }) } as CastSession);
+    const requestStatus = jest.fn(() => new Promise<void>(() => {}));
+    Object.assign(RemoteMediaClient.prototype, {
+      requestStatus,
+      getMediaStatus: async () => ({ playerState: 'playing', streamPosition: 1 }),
+    });
+    try {
+      const cast = await castDriver.current();
+      for (let i = 0; i < 3; i++) {
+        const read = cast!.remote.readStatus();
+        jest.advanceTimersByTime(1_500);
+        await expect(read).resolves.toBeNull();
+      }
+      expect(requestStatus).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+      session.mockRestore();
+      for (const name of ['requestStatus', 'getMediaStatus']) {
+        Reflect.deleteProperty(RemoteMediaClient.prototype, name);
+      }
+    }
+  });
+
+  it('gives up a hung status request after 10 s even when the wall clock was set back', async () => {
+    jest.useFakeTimers();
+    const session = jest
+      .spyOn(GoogleCast.getSessionManager(), 'getCurrentCastSession')
+      .mockResolvedValue({ getCastDevice: async () => ({ friendlyName: 'TV' }) } as CastSession);
+    const requestStatus = jest.fn(() => new Promise<void>(() => {}));
+    Object.assign(RemoteMediaClient.prototype, {
+      requestStatus,
+      getMediaStatus: async () => ({ playerState: 'playing', streamPosition: 1 }),
+    });
+    try {
+      const cast = await castDriver.current();
+      const first = cast!.remote.readStatus();
+      jest.advanceTimersByTime(1_500);
+      await expect(first).resolves.toBeNull();
+      // The device clock goes back a minute while the request stays unanswered.
+      jest.setSystemTime(Date.now() - 60_000);
+      jest.advanceTimersByTime(10_000);
+      const second = cast!.remote.readStatus();
+      jest.advanceTimersByTime(1_500);
+      await expect(second).resolves.toBeNull();
+      expect(requestStatus).toHaveBeenCalledTimes(2);
+    } finally {
+      jest.useRealTimers();
+      session.mockRestore();
+      for (const name of ['requestStatus', 'getMediaStatus']) {
+        Reflect.deleteProperty(RemoteMediaClient.prototype, name);
+      }
+    }
+  });
+
   it('is supported on iOS', async () => {
     Platform.OS = 'ios';
     await expect(castDriver.supported()).resolves.toBe(true);
@@ -40,6 +129,43 @@ describe('the native Cast driver on a binary with it', () => {
       .mockResolvedValueOnce('missing' as never);
     await expect(castDriver.supported()).resolves.toBe(false);
     spy.mockRestore();
+  });
+
+  it('on Android, a Play services check with no answer in time, or one that fails, is not known yet', async () => {
+    Platform.OS = 'android';
+    jest.useFakeTimers();
+    const spy = jest.spyOn(GoogleCast, 'getPlayServicesState');
+    try {
+      // The library answers on the UI thread, which a cold start can keep busy.
+      let answer: (state: PlayServicesState) => void = () => {};
+      spy.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+      const slow = castDriver.supported();
+      jest.advanceTimersByTime(5_000);
+      await expect(slow).resolves.toBeNull();
+      // Asked again while that call is still on its way: it waits on the same answer.
+      const again = castDriver.supported();
+      expect(spy).toHaveBeenCalledTimes(1);
+      answer(PlayServicesState.SUCCESS);
+      await expect(again).resolves.toBe(true);
+      // Answered, the next ask is a new call; one that fails is not known yet either.
+      spy.mockRejectedValueOnce(new Error('no binder'));
+      await expect(castDriver.supported()).resolves.toBeNull();
+      expect(spy).toHaveBeenCalledTimes(2);
+      // An answer the library has no name for is still an answer: not Play services' success.
+      spy.mockResolvedValueOnce(null as never);
+      await expect(castDriver.supported()).resolves.toBe(false);
+      // A call that never answers is given up after a while, and asked afresh.
+      spy.mockReturnValueOnce(new Promise(() => {}));
+      const lost = castDriver.supported();
+      jest.advanceTimersByTime(5_000);
+      await expect(lost).resolves.toBeNull();
+      jest.advanceTimersByTime(5_000);
+      await expect(castDriver.supported()).resolves.toBe(true); // the mock reports success
+      expect(spy).toHaveBeenCalledTimes(5);
+    } finally {
+      spy.mockRestore();
+      jest.useRealTimers();
+    }
   });
 
   it("S-3: a start reported after its session ended is dropped (never a stale 'connected')", async () => {

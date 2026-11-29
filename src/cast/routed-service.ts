@@ -9,7 +9,7 @@ import type {
   PlaybackTrack,
 } from '@/playback/types';
 
-import type { CastPlaybackService } from './cast-service';
+import { type CastPlaybackService, UnplayableCastBook } from './cast-service';
 
 /** What the store last asked to load: the route switch reloads it on the other side. */
 type LastLoad = { tracks: PlaybackTrack[]; chapters?: PlaybackChapter[]; book?: BookRef };
@@ -221,6 +221,9 @@ export class RoutedPlaybackService implements PlaybackService {
     this.handingBack = null;
     /** This session is still the route (not mid-switch, not replaced or ended). */
     const live = () => this.mode === 'cast' && this.cast === cast;
+    cast.onUnplayable(() => {
+      void this.returnUnplayable(cast, new UnplayableCastBook('LOAD_REFUSED'));
+    });
     this.castUnsub = cast.subscribe((s) => {
       if (live()) this.forward(s);
     });
@@ -291,6 +294,18 @@ export class RoutedPlaybackService implements PlaybackService {
     if (session && session !== this.castSession()) return;
     this.stopBeginning();
     if (this.cast) await this.endRoute(this.cast);
+  }
+
+  private async returnUnplayable(cast: CastPlaybackService, err: UnplayableCastBook) {
+    if (this.castSession() !== cast) return;
+    const failed = this.onCastFailed;
+    const load = this.lastLoad;
+    await this.endCast(cast);
+    if (this.castSession()) return;
+    // A book started meanwhile is the listener's, left as it is; the session still ends, or
+    // it stayed connected with the route on the phone.
+    if (this.lastLoad === load) await this.local.pause().catch(() => undefined);
+    if (!this.castSession()) failed?.(err);
   }
 
   private async endRoute(cast: CastPlaybackService): Promise<void> {
@@ -441,6 +456,7 @@ export class RoutedPlaybackService implements PlaybackService {
     this.castUnsub = null;
     this.cast?.onRemoteMove(null);
     this.cast?.onRateChange(null);
+    this.cast?.onUnplayable(null);
     this.cast?.detach();
     this.cast = null;
   }
@@ -536,6 +552,10 @@ export class RoutedPlaybackService implements PlaybackService {
       if (this.cast !== cast) {
         await this.ending;
         throw err;
+      }
+      if (err instanceof UnplayableCastBook) {
+        await this.returnUnplayable(cast, err);
+        return;
       }
       // This book can't go to the receiver: it plays here, and the session is let go. From
       // the phone's own copy when one was remembered meanwhile, as a refused handover does.

@@ -19,8 +19,10 @@ jest.mock('@/stores/session', () => ({
 }));
 
 /* eslint-disable import/first */
+import { driveAppState } from '@/testing/app-state';
+
 import { CastBlockedError } from './cast-prepare';
-import { endCastForCar, startCastSync } from './cast-session';
+import { endCastForCar, startCastSync, SUPPORT_RETRY_MS } from './cast-session';
 import { useCast } from './cast-state';
 import { currentRouter, forgetRouter, routed } from './routed-service';
 import type { CastDriver, CastRemote, CastSessionEvent } from './types';
@@ -58,10 +60,12 @@ function remote(): CastRemote {
   };
 }
 
-function fakeDriver(supported = true) {
+const appState = driveAppState();
+
+function fakeDriver(supported: boolean | null = true) {
   let handler: ((e: CastSessionEvent) => void) | null = null;
   const driver: CastDriver & { fire(e: CastSessionEvent): void } = {
-    supported: async () => supported,
+    supported: jest.fn(async () => supported),
     init: jest.fn(async () => true),
     subscribe: (h) => {
       handler = h;
@@ -97,6 +101,110 @@ describe('startCastSync', () => {
     expect(useCast.getState().supported).toBe(false);
     expect(driver.init).not.toHaveBeenCalled();
     stop();
+  });
+
+  describe('a support check with no answer (Play services slow at a cold start)', () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    it('is asked again until answered, never a "no" that hides the Cast button for good', async () => {
+      const driver = fakeDriver(null);
+      const stop = startCastSync({ driver });
+      await flush();
+      expect(useCast.getState().supported).toBeNull();
+      expect(driver.init).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(SUPPORT_RETRY_MS[0]);
+      await flush();
+      expect(driver.supported).toHaveBeenCalledTimes(2);
+      jest.advanceTimersByTime(SUPPORT_RETRY_MS[1]);
+      await flush();
+      expect(driver.supported).toHaveBeenCalledTimes(3);
+      expect(useCast.getState().supported).toBeNull();
+      // Play services answer at last.
+      jest.mocked(driver.supported).mockResolvedValue(true);
+      jest.advanceTimersByTime(SUPPORT_RETRY_MS[2]);
+      await flush();
+      expect(useCast.getState().supported).toBe(true);
+      expect(driver.init).toHaveBeenCalledTimes(1);
+      // Known: asked no more.
+      jest.advanceTimersByTime(600_000);
+      appState.becomes('active');
+      await flush();
+      expect(driver.supported).toHaveBeenCalledTimes(4);
+      stop();
+    });
+
+    it('is asked again as the app comes to the foreground, without waiting out the retry', async () => {
+      const driver = fakeDriver(null);
+      const stop = startCastSync({ driver });
+      await flush();
+      jest.mocked(driver.supported).mockResolvedValue(true);
+      appState.becomes('background');
+      appState.becomes('active');
+      await flush();
+      expect(useCast.getState().supported).toBe(true);
+      expect(driver.supported).toHaveBeenCalledTimes(2);
+      // The retry it replaced asks nothing more.
+      jest.advanceTimersByTime(SUPPORT_RETRY_MS[0]);
+      await flush();
+      expect(driver.supported).toHaveBeenCalledTimes(2);
+      stop();
+    });
+
+    it('stops the timer once the waits run out, and asks again only as the app comes back', async () => {
+      const driver = fakeDriver(null);
+      const stop = startCastSync({ driver });
+      await flush();
+      for (const wait of SUPPORT_RETRY_MS) {
+        jest.advanceTimersByTime(wait);
+        await flush();
+      }
+      expect(driver.supported).toHaveBeenCalledTimes(SUPPORT_RETRY_MS.length + 1);
+      jest.advanceTimersByTime(600_000);
+      await flush();
+      expect(driver.supported).toHaveBeenCalledTimes(SUPPORT_RETRY_MS.length + 1);
+      jest.mocked(driver.supported).mockResolvedValue(true);
+      appState.becomes('active');
+      await flush();
+      expect(useCast.getState().supported).toBe(true);
+      stop();
+    });
+
+    it('a driver that throws is a "no", not asked again', async () => {
+      const driver = fakeDriver(null);
+      jest.mocked(driver.supported).mockRejectedValueOnce(new Error('no sender'));
+      const stop = startCastSync({ driver });
+      await flush();
+      expect(useCast.getState().supported).toBe(false);
+      jest.advanceTimersByTime(600_000);
+      appState.becomes('active');
+      await flush();
+      expect(driver.supported).toHaveBeenCalledTimes(1);
+      stop();
+    });
+
+    it('a real "can\'t cast" answer still hides it, and is not asked again', async () => {
+      const driver = fakeDriver(false);
+      const stop = startCastSync({ driver });
+      await flush();
+      expect(useCast.getState().supported).toBe(false);
+      jest.advanceTimersByTime(600_000);
+      appState.becomes('active');
+      await flush();
+      expect(driver.supported).toHaveBeenCalledTimes(1);
+      stop();
+    });
+
+    it('stops asking once sync stops', async () => {
+      const driver = fakeDriver(null);
+      const stop = startCastSync({ driver });
+      await flush();
+      stop();
+      jest.advanceTimersByTime(600_000);
+      appState.becomes('active');
+      await flush();
+      expect(driver.supported).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('switches the route to the receiver on a started session and back when it ends', async () => {
@@ -334,6 +442,19 @@ describe('startCastSync', () => {
     expect(refresh).toHaveBeenCalled();
     stop();
   });
+
+  it("the session's last read, as it ends, is a final one (no mint, no reload)", async () => {
+    const router = routed(localEngine());
+    const driver = fakeDriver();
+    const stop = startCastSync({ driver, prepare: async () => ({ items: [] }) });
+    await flush();
+    driver.fire({ type: 'started', remote: remote() });
+    await flush();
+    const refresh = jest.spyOn(router.castRoute()!, 'refresh');
+    driver.fire({ type: 'ending' });
+    expect(refresh).toHaveBeenCalledWith({ final: true });
+    stop();
+  });
 });
 
 describe('endCastForCar (finding 9)', () => {
@@ -354,6 +475,8 @@ describe('endCastForCar (finding 9)', () => {
     });
     await expect(endCastForCar(driver)).resolves.toBe(true);
     expect(order).toEqual(['read the place', 'hand back', 'end session (stop true)']);
+    // The last read: it never mints nor reloads for the receiver it leaves.
+    expect(cast.refresh).toHaveBeenCalledWith({ final: true });
   });
 
   it('does nothing when nothing is cast', async () => {
