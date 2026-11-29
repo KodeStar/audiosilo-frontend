@@ -128,11 +128,11 @@ enum AddressPicker {
 
   /// Exchange a pairing token (decision: the pair message's `base_url`, then `away`, then the
   /// home http address under `pairingFallback`'s rule). A server's own answer (`APIError`) at
-  /// any address ends it: the token is single use. `attempt` exchanges at a base; `isTimeout`
-  /// tells a timeout from other failures. Returns the answer and the base that gave it.
+  /// any address ends it: the token is single use. `attempt` exchanges at a base. Returns the answer
+  /// and the base that gave it.
   static func exchange<T>(
     base: String, addresses: ServerAddresses?, serverId: String,
-    attempt: (String) async throws -> T, isTimeout: (Error) -> Bool, probe: ServerIdProbe
+    attempt: (String) async throws -> T, probe: ServerIdProbe
   ) async throws -> (answer: T, base: String) {
     let firstError: URLError
     do {
@@ -146,7 +146,7 @@ enum AddressPicker {
       } catch is URLError {}
     }
     if let home = await pairingFallback(
-      base: base, home: addresses?.home, serverId: serverId, timedOut: isTimeout(firstError), probe: probe)
+      base: base, home: addresses?.home, serverId: serverId, timedOut: firstError.code == .timedOut, probe: probe)
     {
       do {
         return (try await attempt(home), home)

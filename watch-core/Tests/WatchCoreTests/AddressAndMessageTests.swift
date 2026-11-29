@@ -149,7 +149,6 @@ final class AddressPickerTests: XCTestCase {
     XCTAssertNil(mismatch)
   }
 
-
   func testExchangeTriesBaseThenAwayThenHomeAndNeverSendsTheTokenHomeBeforeTheProbe() async throws {
     var tried: [String] = []
     let log = ProbeLog([home: "srv"])
@@ -163,7 +162,7 @@ final class AddressPickerTests: XCTestCase {
         }
         throw URLError(.secureConnectionFailed)
       },
-      isTimeout: { ($0 as? URLError)?.code == .timedOut }, probe: log.probe)
+      probe: log.probe)
     XCTAssertEqual(tried, [base, "https://books.example.com", home])
     XCTAssertEqual(result.base, home)
   }
@@ -174,7 +173,7 @@ final class AddressPickerTests: XCTestCase {
       _ = try await AddressPicker.exchange(base: base, addresses: addrs, serverId: "srv", attempt: { url -> String in
         if url == self.base { throw URLError(.notConnectedToInternet) }
         throw WrongAccount()
-      }, isTimeout: { _ in false }, probe: { _ in XCTFail("definitive answer"); return nil })
+      }, probe: { _ in XCTFail("definitive answer"); return nil })
       XCTFail("exchange succeeded")
     } catch { XCTAssertTrue(error is WrongAccount) }
   }
@@ -188,7 +187,7 @@ final class AddressPickerTests: XCTestCase {
         attempt: { url -> String in
           tried.append(url)
           throw APIError(status: 401, message: "invalid pairing token")
-        }, isTimeout: { _ in false }, probe: log.probe)
+        }, probe: log.probe)
       XCTFail("should throw")
     } catch let e as APIError {
       XCTAssertEqual(e.status, 401)
@@ -206,7 +205,7 @@ final class AddressPickerTests: XCTestCase {
         attempt: { url -> String in
           tried.append(url)
           throw URLError(.timedOut)
-        }, isTimeout: { ($0 as? URLError)?.code == .timedOut }, probe: log.probe)
+        }, probe: log.probe)
       XCTFail("should throw")
     } catch {
       XCTAssertEqual((error as? URLError)?.code, .timedOut, "the base's own error is reported")

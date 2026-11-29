@@ -710,10 +710,11 @@ final class AppModel: ObservableObject {
     }
     if account == nil { phase = .setup(.signingIn) }
     /// Why it failed: on the setup screen, or on Home when it was replacing another account
-    /// (a same-account refresh fails quietly: its sign-in stands).
-    func failed(_ message: String) {
+    /// (a same-account refresh fails quietly: its sign-in stands). An answer that may still come
+    /// (`definitive` false) leaves the attempt unsettled.
+    func failed(_ message: String, definitive: Bool = true) {
       guard exchangingPair == p else { return }
-      rejectPair(p)
+      if definitive { rejectPair(p) }
       if account == nil {
         phase = .setup(.failed(message))
       } else if change == .replace {
@@ -730,7 +731,7 @@ final class AppModel: ObservableObject {
           guard s.serverId == p.serverId, s.user.id == p.userId else { throw WrongServer() }
           return s
         },
-        isTimeout: APIClient.isTimeout, probe: APIClient.probeServerId)
+        probe: APIClient.probeServerId)
       guard exchangingPair == p else {
         try? await APIClient(base: base, token: session.token).logout()
         return
@@ -797,9 +798,7 @@ final class AppModel: ObservableObject {
       failed("Another server answered. Send again from your iPhone.")
     } catch is URLError {
       guard exchangingPair == p else { return }
-      let message = "Waiting for your server to sign in."
-      if account == nil { phase = .setup(.failed(message)) }
-      else if change == .replace { pendingReplace = .failed(message) }
+      failed("Waiting for your server to sign in.", definitive: false)
       // Re-read the phone's retained pair in its turn. An older phone's transfer can retry
       // in this process too. Neither path mints a new token or extends the deadline.
       retryingPair = p
