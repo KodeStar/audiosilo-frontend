@@ -36,7 +36,18 @@ data class HeldBook(
 }
 
 /** A `remove` from when it arrived until its turn: the row it found then, if any. */
-data class RemoveTicket(val message: RemoveMessage, val row: HeldBook?)
+data class RemoveTicket(val message: RemoveMessage, val row: HeldBook?) {
+  /**
+   * Whether this `remove` takes `record`'s copy. A Send still waiting beside it (its time not on
+   * the record yet: a full disk keeps `settle` from saving it) speaks for that copy, so one asked
+   * after the `remove` keeps it, as `finishRemove` keeps its row.
+   */
+  fun takes(record: DownloadRecord): Boolean {
+    val asked = row?.takeIf { it.waiting }?.book?.orderedAt
+    val addedAt = if (asked != null && asked > record.queuedAt) asked else record.queuedAt
+    return PhoneMessages.removeApplies(message, addedAt)
+  }
+}
 
 /** Thread-safe. */
 class HeldBooks(file: File?) {

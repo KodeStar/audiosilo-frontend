@@ -42,7 +42,6 @@ import app.audiosilo.wear.core.Offers
 import app.audiosilo.wear.core.Outbox
 import app.audiosilo.wear.core.PairMessage
 import app.audiosilo.wear.core.PhoneMessage
-import app.audiosilo.wear.core.PhoneMessages
 import app.audiosilo.wear.core.PlaceOffer
 import app.audiosilo.wear.core.PlaceStore
 import app.audiosilo.wear.core.ProgressRow
@@ -725,7 +724,7 @@ class AppModel private constructor(private val context: Context) {
   private fun remove(ticket: RemoveTicket) {
     held.finishRemove(ticket, _account.value?.accountId, Instant.now()) {
       val r = downloads.record(ticket.message.ref)
-      if (r != null && PhoneMessages.removeApplies(ticket.message, r.queuedAt)) removeBook(r.ref)
+      if (r != null && ticket.takes(r)) removeBook(r.ref)
     }
     publishState()
   }

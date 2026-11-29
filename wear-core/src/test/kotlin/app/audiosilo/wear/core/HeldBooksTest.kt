@@ -304,6 +304,26 @@ class HeldBooksTest {
     assertTrue(held.books.isEmpty())
   }
 
+  // A full disk keeps a Send's time off the copy's record (`settle` saves it only once it can), so
+  // the held row speaks for that copy: a Remove asked between the two leaves both, not the row alone
+  // to download again what it just took.
+  @Test
+  fun aSendStillHeldBesideACopyKeepsItFromAnEarlierRemove() {
+    val held = HeldBooks(null)
+    val copy = DownloadRecord(bookA().ref, "One", folder = "f", state = WatchStateBook.State.READY, addedAt = t0)
+    val send = bookA().copy(askedAt = t0.plusSeconds(20))
+    held.hold(send, t0.plusSeconds(21))
+    val between = removeA().copy(askedAt = t0.plusSeconds(10))
+    val ticket = held.noteRemove(between)
+    assertFalse(ticket.takes(copy))
+    assertTrue(held.finishRemove(ticket, A, t0.plusSeconds(30)))
+    assertEquals(listOf(send), held.books.map { it.book })
+    assertTrue("asked after the Send", held.noteRemove(between.copy(askedAt = send.askedAt)).takes(copy))
+    assertTrue("no Send held", RemoveTicket(between, null).takes(copy))
+    val givenUp = HeldBook(send, t0, gaveUpAt = t0)
+    assertTrue("a Send given up on speaks for nothing", RemoveTicket(between, givenUp).takes(copy))
+  }
+
   // Across a kill
 
   @Test
