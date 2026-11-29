@@ -751,6 +751,14 @@ describe('a progress tick that jumped while playing', () => {
     expect(svc.getSnapshot()).toMatchObject({ trackIndex: 0, position: 40, duration: 100 });
   });
 
+  // A held tick from a fresh iOS item tells no length either: 0 is not the file's.
+  it('keeps a known file length when the tick held for a move in that file tells it as 0', async () => {
+    const { svc } = await playing();
+    send('onProgress', { position: 70, duration: 0 }); // a skip landed, held for its move
+    send('onRemoteMove', { trackIndex: 0, position: 70 });
+    expect(svc.getSnapshot()).toMatchObject({ trackIndex: 0, position: 70, duration: 100 });
+  });
+
   it('starts the new file at 0 on iOS, where its first tick comes after the change', async () => {
     const { svc, places } = await nearTheEnd();
     send('onTrackChange', { index: 1 });

@@ -420,7 +420,7 @@ class NativePlaybackService implements PlaybackService {
               : undefined;
           const sameFileLength =
             trackIndex === this.snapshot.trackIndex ? this.snapshot.duration : 0;
-          const length = lengthOf(duration) ?? heldLength ?? sameFileLength;
+          const length = lengthOf(duration) ?? lengthOf(heldLength) ?? sameFileLength;
           this.dropHeld();
           this.setPlace({ trackIndex, position, duration: length }, performance.now());
           try {
