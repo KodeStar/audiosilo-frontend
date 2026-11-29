@@ -12,7 +12,7 @@ class RemoteMoveReportsTest {
   private val previous = RemoteMove(0, 25.0, book, 1.0)
   private val reported = mutableListOf<RemoteMove>()
   private var timer: Runnable? = null
-  private val moves = RemoteMoveReports(reported::add, { timer = it }, { timer = null })
+  private val moves = RemoteMoveReports(reported::add, { r, _ -> timer = r }, { timer = null })
 
   @Test fun aChapterMoveNearTheFileBoundaryIsReportedBeforeSamplesResume() {
     moves.add(next)

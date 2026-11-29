@@ -111,7 +111,7 @@ class AudiosiloPlayerModule : Module() {
 
   private val remoteMoves = RemoteMoveReports(
     report = { sendEvent("onRemoteMove", it.toEvent()) },
-    schedule = { handler.postDelayed(it, 300L) },
+    schedule = { r, ms -> handler.postDelayed(r, ms) },
     cancel = { handler.removeCallbacks(it) },
   )
 
@@ -640,9 +640,15 @@ class AudiosiloPlayerModule : Module() {
     sendEvent("onState", mapOf("state" to state, "playWhenReady" to c.playWhenReady) + reported())
   }
 
+  /** The controller's place as the file's, or null while a remote move waits to be reported
+   * first ([RemoteMoveReports]) or the queue is empty. */
+  private fun currentSample(c: MediaController): TimelineMap.Sample? {
+    if (remoteMoves.pending || c.mediaItemCount == 0) return null
+    return timelineMap.sample(c.currentMediaItemIndex, c.currentPosition, c.duration)
+  }
+
   private fun emitTrackChange(c: MediaController) {
-    if (remoteMoves.pending || c.mediaItemCount == 0) return
-    val place = timelineMap.sample(c.currentMediaItemIndex, c.currentPosition, c.duration)
+    val place = currentSample(c) ?: return
     if (place.fileIndex != lastTrackIndex) {
       lastTrackIndex = place.fileIndex
       sendEvent("onTrackChange", place.trackChangeEvent() + reported())
@@ -656,8 +662,7 @@ class AudiosiloPlayerModule : Module() {
    * unchanged. */
   private fun emitProgress() {
     val c = controller ?: return
-    if (remoteMoves.pending || c.mediaItemCount == 0) return
-    val tick = timelineMap.sample(c.currentMediaItemIndex, c.currentPosition, c.duration)
+    val tick = currentSample(c) ?: return
     sendEvent(
       "onProgress",
       mapOf(

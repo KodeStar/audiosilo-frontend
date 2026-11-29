@@ -7,7 +7,7 @@ import kotlin.math.abs
  * coalesce several seeks or omit a discontinuity for a seek to its current place. */
 internal class RemoteMoveReports(
   private val report: (RemoteMove) -> Unit,
-  private val schedule: (Runnable) -> Unit,
+  private val schedule: (Runnable, Long) -> Unit,
   private val cancel: (Runnable) -> Unit,
 ) {
   private val moves = ArrayDeque<RemoteMove>()
@@ -15,7 +15,7 @@ internal class RemoteMoveReports(
   val pending: Boolean get() = moves.isNotEmpty()
 
   fun add(move: RemoteMove) {
-    if (!pending) schedule(fallback)
+    if (!pending) schedule(fallback, FALLBACK_MS)
     moves.addLast(move)
   }
 
@@ -36,5 +36,11 @@ internal class RemoteMoveReports(
   fun clear() {
     moves.clear()
     cancel(fallback)
+  }
+
+  companion object {
+    /** Reported anyway after this if the controller sends no matching discontinuity (the
+     * service already moved; never lose the event). Inside the JS hold (`LANDING_HOLD_MS`). */
+    const val FALLBACK_MS = 300L
   }
 }
