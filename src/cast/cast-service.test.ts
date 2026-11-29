@@ -263,6 +263,33 @@ describe('CastPlaybackService', () => {
     expect(t.remote.loads.at(-1)).toMatchObject({ startIndex: 1, startTime: 590, autoplay: true });
   });
 
+  it('fences the adopted queue by the item ids it was adopted with', async () => {
+    const t = setup();
+    t.svc.adoptPlace({ state: 'playing', trackIndex: 1, position: 14, duration: 600, rate: 1 });
+    await t.svc.adoptQueue(TRACKS, BOOK, {
+      playerState: 'playing',
+      rate: 1,
+      position: 14,
+      book: BOOK,
+      customIndex: 1,
+      currentItemId: 51,
+      queueItemIds: [50, 51, 52],
+    });
+    let finish = () => {};
+    (t.remote.load as jest.Mock).mockImplementationOnce(async (req: CastQueueLoad) => {
+      t.remote.loads.push(req);
+      await new Promise<void>((r) => (finish = r));
+    });
+    const skip = t.svc.skipToTrack(2);
+    await flush();
+    // The adopted queue's last error (item 0, no media) after the skip went out: not its refusal.
+    t.status(null);
+    t.status({ playerState: 'idle', idleReason: 'error', currentItemId: 0, queueItemIds: [50] });
+    finish();
+    await skip;
+    expect(t.remote.loads).toHaveLength(1);
+  });
+
   it("reads an adopted queue by file once a reload's fresh token is minted and not sent", async () => {
     let release = () => {};
     const prepare: PrepareCast = async (tracks, book, opts) => {

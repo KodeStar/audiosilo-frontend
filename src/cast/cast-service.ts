@@ -620,6 +620,9 @@ export class CastPlaybackService implements PlaybackService {
     const loaded = await this.prepareLoaded(tracks, book);
     // A book loaded (or a reset) while this one prepared owns the receiver now.
     if (seq !== this.loadSeq) return;
+    // The adopted queue's item ids, read before any was pushed: the first queue of ours fences
+    // that queue's last statuses by them (`earlierItems`, `ofEarlierQueue`).
+    if (status) this.noteItems(status);
     // A transcoded item the receiver was given mid-file counts from its `&t=`: without that
     // offset every place read from the receiver would be that far early (and saved so).
     loaded.adopted = {
