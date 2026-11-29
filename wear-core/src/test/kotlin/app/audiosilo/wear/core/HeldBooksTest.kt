@@ -11,6 +11,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Assume.assumeFalse
 import org.junit.Test
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -392,6 +393,47 @@ class HeldBooksTest {
     val file = tempFile()
     file.writeText("not json")
     assertEquals(emptyList<HeldBook>(), HeldBooks(file).books)
+  }
+
+  // Sends the phone already showed as Sent: a file that can't be read yet is kept, read later.
+  @Test
+  fun anUnreadableFileIsNeverWrittenOverAndJoinsOnceItReads() {
+    val file = tempFile()
+    HeldBooks(file).hold(bookA(), t0)
+    file.setReadable(false)
+    try {
+      assumeFalse(file.canRead())
+      val held = HeldBooks(file)
+      assertEquals(emptyList<HeldBook>(), held.books)
+      held.hold(bookB(), t0)
+      assertFalse(held.reload())
+      file.setReadable(true)
+      assertEquals("not written over", listOf(bookA()), HeldBooks(file).books.map { it.book })
+      assertTrue(held.reload())
+      assertEquals(listOf(bookA(), bookB()), held.books.map { it.book })
+      assertEquals("what arrived meanwhile is written", listOf(bookA(), bookB()), HeldBooks(file).books.map { it.book })
+    } finally {
+      file.setReadable(true)
+    }
+  }
+
+  @Test
+  fun aFolderThatCannotBeSearchedYetLosesNoHeldBook() {
+    val file = tempFile()
+    HeldBooks(file).hold(bookA(), t0)
+    val parent = file.parentFile
+    parent.setExecutable(false)
+    try {
+      assumeFalse(parent.canExecute())
+      val held = HeldBooks(file)
+      held.hold(bookB(), t0)
+      parent.setExecutable(true)
+      assertTrue(held.reload())
+      held.settle(B, listOf(bookB().ref), t0)
+      assertEquals(listOf(bookA()), HeldBooks(file).books.map { it.book })
+    } finally {
+      parent.setExecutable(true)
+    }
   }
 
   // remove

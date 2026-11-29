@@ -682,8 +682,8 @@ class AppModel private constructor(private val context: Context) {
   /**
    * One of the phone's messages (PhoneLink's entry point), handled one at a time in
    * the order they came: a `book` that follows its `pair` is handled once that sign-in is done.
-   * Returns true when the caller can acknowledge the item. A Remove against an unread index
-   * stays in the Data Layer for the next sweep.
+   * Returns true when the caller can acknowledge the item. A Remove against an unread index or
+   * held-books file stays in the Data Layer for the next sweep.
    */
   suspend fun receive(m: PhoneMessage): Boolean {
     when (m) {
@@ -696,7 +696,8 @@ class AppModel private constructor(private val context: Context) {
         serially { releaseHeld() }
       }
       is PhoneMessage.Remove -> {
-        if (!downloads.reload()) return false
+        // Its held row must be in memory: one read later would bring the book back.
+        if (!downloads.reload() || !held.reload()) return false
         val ticket = held.noteRemove(m.message)
         serially { remove(ticket) }
       }
@@ -736,6 +737,8 @@ class AppModel private constructor(private val context: Context) {
    * answered.
    */
   private fun releaseHeld() {
+    // A held-books file that could not be read at launch is tried again (a no-op once read).
+    held.reload()
     if (held.books.isEmpty()) return
     val ready = _phase.value == Phase.Ready && _server.value?.supportsWatch == true
     for (b in held.due(_account.value?.accountId, ready, Instant.now())) queue(b.ref, b.title, b.author, b.orderedAt)

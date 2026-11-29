@@ -54,7 +54,7 @@ class HeldBooks(file: File?) {
   private val file = file?.let { JsonFile(it, ListSerializer(HeldBook.serializer())) }
 
   /** In the order they arrived. */
-  var books: List<HeldBook> = this.file?.read() ?: emptyList()
+  var books: List<HeldBook> = emptyList()
     @Synchronized get
     private set
 
@@ -63,6 +63,45 @@ class HeldBooks(file: File?) {
    * go with it, and the phone's row offers Remove again.
    */
   private val removing = ArrayList<BookRef>()
+
+  /**
+   * The file is there but could not be read (an I/O error, its folder not open yet): nothing is
+   * written over it until `reload` has read it, so what arrives meanwhile is in memory alone.
+   */
+  private var unread = false
+
+  init {
+    read()
+  }
+
+  /**
+   * Read the file again after a start that could not: what it keeps joins what arrived meanwhile
+   * (which wins: a book sent again replaces its row), and that is written. True once read.
+   */
+  @Synchronized
+  fun reload(): Boolean {
+    if (!unread) return true
+    val arrived = books.isNotEmpty()
+    read()
+    if (unread) return false
+    if (arrived) file?.write(books)
+    return true
+  }
+
+  private fun read() {
+    val kept =
+      when (val load = file?.load()) {
+        JsonLoad.Unreadable -> {
+          unread = true
+          return
+        }
+        is JsonLoad.Value -> load.value
+        else -> emptyList() // none, or damaged: started afresh
+      }
+    unread = false
+    val mine = books.map { it.id }.toSet()
+    books = kept.filter { it.id !in mine } + books
+  }
 
   /** Keep a book until it is on the watch. Sent again, it replaces its earlier row and waits afresh. */
   @Synchronized
@@ -157,7 +196,10 @@ class HeldBooks(file: File?) {
         )
       }
 
-  /** Apply the age and the given-up cap (the waiting cap is [due]'s); write only a real change. */
+  /**
+   * Apply the age and the given-up cap (the waiting cap is [due]'s); write only a real change, and
+   * never over a file not read yet.
+   */
   private fun commit(next: List<HeldBook>, now: Instant) {
     val aged =
       next.mapNotNull { row ->
@@ -173,7 +215,7 @@ class HeldBooks(file: File?) {
     val rows = aged.filter { it.id !in dropped }
     if (rows == books) return
     books = rows
-    file?.write(rows.ifEmpty { null })
+    if (!unread) file?.write(rows.ifEmpty { null })
   }
 
   companion object {
