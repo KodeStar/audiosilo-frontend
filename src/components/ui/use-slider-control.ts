@@ -58,8 +58,8 @@ export type SliderControlOptions = {
  *
  * - Gesture-handler + reanimated: a tap jumps, a sideways drag scrubs (previewed through
  *   `onPreview` on the JS thread) and commits on release; a vertical swipe, or a drag
- *   something else took over, seeks nothing. A playback tick can change the callbacks
- *   mid-drag. The worklets call the latest ones through stable JS functions.
+ *   something else took over, seeks nothing. The worklets call the callbacks through
+ *   stable `useLatest` stand-ins, so an event that lands mid-drag uses the newest props.
  * - The live value reaches the UI thread in an EFFECT (`posFrac`), never during render
  *   (Reanimated warns about a shared-value write while rendering).
  * - One accessibility element: `adjustable` with min/max/now/value text through the
@@ -100,9 +100,13 @@ export function useSliderControl({
     posFrac.set(frac);
   }, [frac, posFrac]);
 
-  const commitValue = useLatest(onValueCommit);
+  const valueAt = (f: number) => min + f * (span > 0 ? span : 0);
+  const commit = useLatest((f: number) => onValueCommit(valueAt(f)));
+  const commitTap = useLatest((f: number) => {
+    const v = valueAt(f);
+    onValueCommit(snapTap ? snapTap(v) : v);
+  });
   const previewValue = useLatest((v: number | null) => onPreview?.(v));
-  const commitTap = useLatest((v: number) => onValueCommit(snapTap ? snapTap(v) : v));
   const fracAt = (x: number) => {
     'worklet';
     const w = width.get();
@@ -129,8 +133,8 @@ export function useSliderControl({
       // The scroll view or system may take over the drag. Finalize still clears the preview.
       if (e.canceled || e.pointerType === KEY_POINTER) return;
       const f = fracAt(e.x);
-      posFrac.set(f);
-      runOnJS(commitValue)(min + f * (span > 0 ? span : 0));
+      posFrac.set(f); // hold at release, no snap-back before the prop catches up
+      runOnJS(commit)(f);
     },
     onFinalize: () => {
       dragging.set(0);
@@ -145,7 +149,7 @@ export function useSliderControl({
       if (e.pointerType === KEY_POINTER) return;
       const f = fracAt(e.x);
       posFrac.set(f);
-      runOnJS(commitTap)(min + f * (span > 0 ? span : 0));
+      runOnJS(commitTap)(f);
     },
   });
   const gesture = useCompetingGestures(pan, tap);
