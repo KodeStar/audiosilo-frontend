@@ -22,7 +22,7 @@ import {
 } from './types';
 
 /** How long a progress tick whose place jumped waits for its move's `onRemoteMove`
- * (`NativePlaybackService.progress`): Android sends it at most 300 ms after the tick. */
+ * on binaries that report progress first. */
 const LANDING_HOLD_MS = 600;
 /** How far a tick must move past what playing explains to have jumped: ahead, beyond the
  * time since the last tick at the speed; back, a second. */
@@ -35,8 +35,7 @@ const OWN_MOVE_MAX_MS = 10_000;
 
 /** A progress tick whose place jumped while playing, held back (`LANDING_HOLD_MS`) since
  * `since`, from the last tick taken before it (`from`). `trackIndex`: the file it is in, when
- * not the snapshot's (the tick named another, or Android changed the file while it was held,
- * `NativePlaybackService.fileChanged`). */
+ * the engine named it in the tick or a subsequent file change. */
 type HeldTick = {
   position: number;
   duration: number;
@@ -214,10 +213,9 @@ class NativePlaybackService implements PlaybackService {
   }
 
   /**
-   * A progress tick (fe#211). A lock-screen, headset or car move lands in a tick (`onProgress`)
-   * before its `onRemoteMove`: iOS sends the two together, Android the move with the next
-   * position change or 300 ms later. Taken at once, the store's save, its 15 s cut or its 5 s
-   * keep could end the listening span at the landed place before it heard of the move, so the
+   * Older binaries can publish a remote move's destination before its cause (fe#211).
+   * Publishing that tick lets a save, the 15 s cut or the 5 s keep end the listening span
+   * at the destination before the store hears of the move, so the
    * move read as listening up to there. So a tick whose place jumped while playing (in the
    * same file, past what the time since the last tick plays at the speed, or back) waits up to
    * `LANDING_HOLD_MS` for that move, which then replaces it; a move the engine made by itself
@@ -241,7 +239,7 @@ class NativePlaybackService implements PlaybackService {
    * of the snapshot's file.
    */
   private progress(position: number, duration: number, trackIndex?: number) {
-    const now = Date.now();
+    const now = performance.now();
     // A hold past its time ends at the next tick even when its timer never fired: Android
     // pauses the JS timers in the background, and every tick would otherwise fold into the
     // hold, the store hearing none (no save, cut or keep) until the next state change.
@@ -255,7 +253,7 @@ class NativePlaybackService implements PlaybackService {
     if (this.held) {
       // A later tick while one is held: the newest place waits, on the first one's clock, in
       // the file the tick names (else the one the hold has).
-      const held = trackIndex === undefined ? this.held.trackIndex : file;
+      const held = trackIndex ?? this.held.trackIndex;
       this.held = { ...this.held, position, duration, trackIndex: held };
       return;
     }
@@ -269,7 +267,7 @@ class NativePlaybackService implements PlaybackService {
         : !this.ranOn(file, last, position, now));
     if (jumped) {
       const timer = setTimeout(() => this.releaseHeld(), LANDING_HOLD_MS);
-      this.held = { position, duration, since: now, from: last, trackIndex: file, timer };
+      this.held = { position, duration, since: now, from: last, trackIndex, timer };
       return;
     }
     this.takeTick(
@@ -288,7 +286,7 @@ class NativePlaybackService implements PlaybackService {
     const { position, duration, trackIndex } = held;
     this.takeTick(
       trackIndex === undefined ? { position, duration } : { trackIndex, position, duration },
-      Date.now(),
+      performance.now(),
     );
     if (this.snapshot.state !== 'playing') this.landed?.();
   }
@@ -310,23 +308,25 @@ class NativePlaybackService implements PlaybackService {
    * iOS tells the change before the new file's first tick: a held tick was the file it
    * leaves, taken first, and a new file starts at 0 until its tick.
    *
-   * A new file no tick told has no length until its own tick (`update`), on either platform.
+   * The change supplies the new file's duration and, on Android, its place. Older binaries
+   * supply only the index.
    */
-  private fileChanged(index: number) {
+  private fileChanged(index: number, duration?: number, position?: number) {
     const held = this.held;
     if (Platform.OS !== 'android') {
       this.releaseHeld();
       // A rebuild in the same file (a remote move, a skip) tells it too: its place stands
       // until the tick that follows.
-      this.update(
-        index === this.snapshot.trackIndex
-          ? { trackIndex: index }
-          : { trackIndex: index, position: 0 },
-      );
+      this.update({
+        trackIndex: index,
+        ...(index === this.snapshot.trackIndex ? {} : { position: 0 }),
+        ...(duration === undefined ? {} : { duration }),
+      });
     } else if (held ? held.trackIndex === index : index === this.snapshot.trackIndex) {
       return;
-    } else if (!held) {
-      this.update({ trackIndex: index });
+    } else if (position !== undefined || !held) {
+      // A transition without a tick can land partway into the new file.
+      this.update({ trackIndex: index, position: position ?? 0, duration: duration ?? 0 });
     } else if (this.ranOn(index, held.from, held.position, held.since)) {
       this.update({ trackIndex: index, position: held.position, duration: held.duration });
     } else {
@@ -383,9 +383,10 @@ class NativePlaybackService implements PlaybackService {
           this.silenceSaved?.(silenceSaved);
         }
       }),
-      AudiosiloPlayer.addListener('onTrackChange', ({ index, book, load }) => {
+      AudiosiloPlayer.addListener('onTrackChange', ({ index, duration, position, book, load }) => {
         if (!this.name(book, load)) return;
-        this.fileChanged(index);
+        const file = nativeNumber(index, -1);
+        if (Number.isInteger(file) && file >= 0) this.fileChanged(file, duration, position);
       }),
       // The engine already moved (the lock screen, a headset, the car): the store hears of
       // the move first, its landed place (this snapshot's, `getSnapshot`) right after, so its
@@ -393,23 +394,36 @@ class NativePlaybackService implements PlaybackService {
       // held for it (`progress`) is replaced, its length kept: a move into another file lands
       // in a tick with that file's length. The listeners take the place whatever the handler
       // does.
-      AudiosiloPlayer.addListener('onRemoteMove', ({ trackIndex, position, book, load }) => {
-        if (!Number.isFinite(trackIndex) || !Number.isFinite(position)) return;
-        if (!this.name(book, load)) return;
-        const duration = this.held?.duration ?? this.snapshot.duration;
-        this.dropHeld();
-        this.setPlace({ trackIndex, position, duration }, Date.now());
-        try {
-          if (this.loadFloor > 0 && load === this.loadFloor && this.named) {
-            this.movedLoad = this.loadFloor;
-            this.remoteMove?.(trackIndex, position, undefined, this.loadFloor);
-          } else {
-            this.remoteMove?.(trackIndex, position);
+      AudiosiloPlayer.addListener(
+        'onRemoteMove',
+        ({ trackIndex: index, position, duration, book, load }) => {
+          const trackIndex = nativeNumber(index, -1);
+          if (!Number.isInteger(trackIndex) || trackIndex < 0 || !Number.isFinite(position)) return;
+          if (!this.name(book, load)) return;
+          // Ordered native reports can arrive before the destination has sent its first tick.
+          // Older binaries put its length in the held tick, sometimes without a file index.
+          const held = this.held;
+          const heldLength =
+            held?.trackIndex === undefined || held.trackIndex === trackIndex
+              ? held?.duration
+              : undefined;
+          const sameFileLength =
+            trackIndex === this.snapshot.trackIndex ? this.snapshot.duration : 0;
+          const length = duration ?? heldLength ?? sameFileLength;
+          this.dropHeld();
+          this.setPlace({ trackIndex, position, duration: length }, performance.now());
+          try {
+            if (this.loadFloor > 0 && load === this.loadFloor && this.named) {
+              this.movedLoad = this.loadFloor;
+              this.remoteMove?.(trackIndex, position, undefined, this.loadFloor);
+            } else {
+              this.remoteMove?.(trackIndex, position);
+            }
+          } finally {
+            this.emit();
           }
-        } finally {
-          this.emit();
-        }
-      }),
+        },
+      ),
       AudiosiloPlayer.addListener('onRateChange', ({ rate, book, load }) => {
         if (!Number.isFinite(rate) || rate <= 0) return;
         if (!this.name(book, load)) return;
@@ -517,7 +531,7 @@ class NativePlaybackService implements PlaybackService {
   /** `call` makes the app's own move: its ticks are taken at once while it is out (`progress`). */
   private async ownMove(call: () => Promise<void>) {
     this.moving++;
-    this.movedAt = Date.now();
+    this.movedAt = performance.now();
     try {
       await call();
     } finally {

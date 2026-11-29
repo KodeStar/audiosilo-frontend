@@ -1769,11 +1769,10 @@ function keepOpenSpan() {
   const np = usePlayer.getState().nowPlaying;
   if (!np || !sameBook(kept, np)) return;
   const here = engineEnd();
-  // Never back: a native lock-screen move's landed place could reach the store before the
-  // move (`onRemoteMove`), which ends the span at its last place, `span.to`. The native
-  // service holds a tick that jumped for its move (fe#211); this stays for what that misses
-  // (a jump under its thresholds, a move told after the hold).
-  if (here && here.pos >= kept.to.pos - 1) kept.to = here;
+  // A backward seek opens its own span. A late tick from before that seek can put a
+  // keep ahead of the next trusted end. In other spans, an older native player can
+  // still send the lower position before it tells us why the listener moved.
+  if (here && (kept.start === 'moved_back' || here.pos >= kept.to.pos - 1)) kept.to = here;
   kept.endedAt = new Date().toISOString();
   void storeOpenSpan({ ...kept }).then((stored) => {
     // Another tab took its last copy (and sent it): it plays on under the new id it was

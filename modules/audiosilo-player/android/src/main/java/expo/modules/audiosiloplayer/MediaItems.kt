@@ -472,7 +472,11 @@ class TimelineMap(val entries: List<Entry>) {
 
   /** One progress tick in the store's terms: the FILE it is in, the place in that file and the
    * file's duration, in seconds. */
-  data class Sample(val fileIndex: Int, val position: Double, val duration: Double)
+  data class Sample(val fileIndex: Int, val position: Double, val duration: Double) {
+    /** An item transition can arrive without a preceding tick, including at a nonzero chapter. */
+    fun trackChangeEvent(): Map<String, Any> =
+      mapOf("index" to fileIndex, "position" to position, "duration" to duration)
+  }
 
   /** The tick for the controller at [positionMs] in item [itemIndex], whose own duration is
    * [durationMs] (not positive when unknown). The duration is the engine's own measure of the

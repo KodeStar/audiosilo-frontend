@@ -1,0 +1,40 @@
+package expo.modules.audiosiloplayer
+
+import kotlin.math.abs
+
+/** The service has already moved. Hold controller samples until its seek discontinuity
+ * catches up, then tell JS the cause before exposing the destination. A controller may
+ * coalesce several seeks or omit a discontinuity for a seek to its current place. */
+internal class RemoteMoveReports(
+  private val report: (RemoteMove) -> Unit,
+  private val schedule: (Runnable) -> Unit,
+  private val cancel: (Runnable) -> Unit,
+) {
+  private val moves = ArrayDeque<RemoteMove>()
+  private val fallback = Runnable { flush() }
+  val pending: Boolean get() = moves.isNotEmpty()
+
+  fun add(move: RemoteMove) {
+    if (!pending) schedule(fallback)
+    moves.addLast(move)
+  }
+
+  fun landed(file: Int, position: Double, book: BookRef?, load: Double?) {
+    val match = moves.indexOfFirst {
+      it.fileIndex == file && it.book == book && it.load == load &&
+        abs(it.position - position) <= MoveLandings.NEAR_MS / 1000.0
+    }
+    repeat(match + 1) { report(moves.removeFirst()) }
+    if (!pending) cancel(fallback)
+  }
+
+  fun flush() {
+    while (pending) report(moves.removeFirst())
+    cancel(fallback)
+  }
+
+  fun clear() {
+    moves.clear()
+    cancel(fallback)
+  }
+}
