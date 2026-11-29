@@ -158,9 +158,9 @@ class AddressPickerTest {
     assertNull(AddressPicker.pairingFallback(base, home, "srv", false, wrong.probe))
   }
 
-  private class TLSFailure : Exception()
+  private class TLSFailure : java.io.IOException()
 
-  private class Timeout : Exception()
+  private class Timeout : java.io.IOException()
 
   @Test
   fun exchangeTriesBaseThenAwayThenHomeAndNeverSendsTheTokenHomeBeforeTheProbe() = runBlocking {
@@ -185,6 +185,19 @@ class AddressPickerTest {
       )
     assertEquals(listOf(base, "https://books.example.com", home), tried)
     assertEquals(home, result.base)
+  }
+
+  @Test
+  fun anAnswerFromTheSecondAddressEndsRedelivery() = runBlocking {
+    val wrongAccount = IllegalStateException("wrong account")
+    try {
+      AddressPicker.exchange<String>(base, ServerAddresses(home, "https://away"), "srv",
+        attempt = { url -> if (url == base) throw TLSFailure() else throw wrongAccount },
+        isTimeout = { false }, probe = { fail("definitive answer"); null })
+      fail("exchange succeeded")
+    } catch (e: IllegalStateException) {
+      assertEquals(wrongAccount, e)
+    }
   }
 
   @Test
@@ -524,6 +537,37 @@ class PhoneMessagesTest {
     assertNull(b.author)
     assertNull(b.sentAt)
     assertNull(PhoneMessages.decode(book.with("path", "")))
+  }
+
+  @Test
+  fun receiptAndWifiWireVector() {
+    val vectors = Wire.json.parseToJsonElement(requireNotNull(javaClass.getResource("/phone-messages.json")).readText()).jsonObject
+    val raw = vectors.getValue("pair").jsonObject
+    val p = (PhoneMessages.decode(raw) as PhoneMessage.Pair).message
+    assertEquals("id:attempt", p.receiptKey)
+    assertEquals("sent:2026-11-05T11:59:59.000Z", (PhoneMessages.decode(raw.with("pair_id", null)) as PhoneMessage.Pair).message.receiptKey)
+    val row = WatchStateBook(BookRef(3, "A"), "Book", WatchStateBook.State.QUEUED, waitingForWifi = true)
+    val state = WatchState(true, p.serverId, p.userId, "2.7", listOf(row), 0, 0,
+      receivedPairId = p.pairId, rejectedPairId = "previous", passwordEpoch = p.passwordEpoch)
+    assertEquals(vectors["state"], PhoneMessages.encode(state))
+    assertEquals("", PhoneMessages.encode(state.copy(passwordEpoch = null))["password_epoch"]?.jsonPrimitive?.content)
+    assertNull(PhoneMessages.encode(state.copy(signedIn = false))["password_epoch"])
+    assertNull((PhoneMessages.decode(pair) as PhoneMessage.Pair).message.passwordEpoch)
+  }
+
+  @Test
+  fun anOldRequestIsSettledWithoutDownloadingOrRemoving() {
+    val now = iso("2026-11-12T12:00:00Z")
+    val at = "2026-11-05T12:00:00Z"
+    val fresh = "2026-11-05T12:00:01Z"
+    fun stale(m: JsonObject) = PhoneMessages.staleRequest(PhoneMessages.decode(m)!!, now)
+    assertTrue(stale(book.with("asked_at", at).with("sent_at", fresh)))
+    assertFalse(stale(book.with("asked_at", fresh)))
+    assertTrue(stale(book.with("sent_at", at)))
+    assertFalse(stale(book))
+    assertTrue(stale(remove.with("sent_at", at)))
+    assertFalse(stale(remove.with("asked_at", at).with("sent_at", fresh)))
+    assertFalse(stale(pair))
   }
 
   @Test

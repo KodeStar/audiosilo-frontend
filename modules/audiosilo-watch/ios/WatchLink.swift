@@ -34,6 +34,7 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
   private static let REPLY_WAIT: TimeInterval = 10
 
   private var waiting: [() -> Void] = []
+  private var contextExpiry: DispatchWorkItem?
   private var activating = false
   private var sendingPair: (account: String, cancel: () -> Void)?
   /// Outstanding transfers are visible only for the active watch. Remember removals for one
@@ -178,22 +179,35 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
           }
           complete(.success(()))
         }
+        var pair = message
+        var cancellations = self.pairCancellations()
+        if cancellations[account] != nil {
+          let id = pair["pair_id"] as? String ?? UUID().uuidString
+          pair["pair_id"] = id
+          cancellations[account]?.allowed.insert(id)
+          self.saveCancellations(cancellations)
+        }
+        var contextSent = false
+        if pair["pair_id"] is String {
+          do {
+            try session.updateApplicationContext(pair)
+            contextSent = true
+            self.maintainPairContext()
+          } catch {
+            // Use the ordered handoff when this session refuses an application context.
+          }
+        }
+        if !contextSent { self.clearPairContext() }
+        guard let ordinary = PairDelivery.transfer(pair, contextSent: contextSent, state: self.watchState) else {
+          return finish()
+        }
         let transfer = {
           guard !settled else { return }
-          // A fresh setup after re-adding the connection can go, including after a watch switch.
-          var queued = message
-          var cancellations = self.pairCancellations()
-          if cancellations[account] != nil {
-            let id = message["pair_id"] as? String ?? UUID().uuidString
-            queued["pair_id"] = id
-            cancellations[account]?.allowed.insert(id)
-            self.saveCancellations(cancellations)
-          }
-          session.transferUserInfo(queued)
+          session.transferUserInfo(ordinary)
           finish()
         }
         guard session.isReachable else { return transfer() }
-        session.sendMessage(message, replyHandler: { _ in
+        session.sendMessage(ordinary, replyHandler: { _ in
           DispatchQueue.main.async(execute: finish)
         }, errorHandler: { _ in
           DispatchQueue.main.async(execute: transfer)
@@ -201,6 +215,32 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.REPLY_WAIT, execute: transfer)
       }
     }
+  }
+
+  private func clearPairContext() {
+    contextExpiry?.cancel()
+    contextExpiry = nil
+    if active, Self.pairAccount(WCSession.default.applicationContext) != nil {
+      try? WCSession.default.updateApplicationContext(["v": 1, "type": "no-pair"])
+    }
+  }
+
+  /// Only the receipt for the current attempt releases it. The system's own copy survives either
+  /// process restarting. Recheck its deadline and the current watch whenever the session activates.
+  private func maintainPairContext() {
+    contextExpiry?.cancel()
+    contextExpiry = nil
+    guard active else { return }
+    let pair = WCSession.default.applicationContext
+    guard let account = Self.pairAccount(pair) else { return }
+    guard let until = PairDelivery.deadline(pair: pair, state: watchState,
+        allowed: pairCancellations()[account]?.allowed, now: Date()) else {
+      clearPairContext()
+      return
+    }
+    let expiry = DispatchWorkItem { [weak self] in self?.maintainPairContext() }
+    contextExpiry = expiry
+    DispatchQueue.main.asyncAfter(deadline: .now() + until.timeIntervalSinceNow, execute: expiry)
   }
 
   private static func pairAccount(_ message: [String: Any]) -> String? {
@@ -227,6 +267,7 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
       self.saveCancellations(cancellations)
       self.whenActivated {
         self.cancelForgottenPairs()
+        self.maintainPairContext()
         done()
       }
     }
@@ -303,6 +344,7 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
       // One that did not activate is tried again by the next question (`whenActivated`).
       self.activating = activationState == .activated
       self.cancelForgottenPairs()
+      self.maintainPairContext()
       self.drain()
       self.notify()
     }
@@ -345,6 +387,7 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
 
   func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
     DispatchQueue.main.async {
+      self.maintainPairContext()
       if let file = self.stateCopy { (applicationContext as NSDictionary).write(to: file, atomically: true) }
       self.notify()
     }

@@ -25,7 +25,7 @@ import {
   WATCH_PAIR_TTL_SECONDS,
   type WatchableBook,
 } from './watch-model';
-import { removeAskedAt, sameBook } from './watch-rows';
+import { removeAskedAt, sameBook, WATCH_HOLD_MS } from './watch-rows';
 import {
   notePairSent,
   pairEpoch,
@@ -170,13 +170,12 @@ async function sendBook(
   libraryId: number,
   book: WatchableBook,
   epoch: number,
+  asked: number,
 ): Promise<{ signInLeft: boolean }> {
   // The row appears now, whatever the sign-in ahead of it takes. Up to 5 s go by when the session
   // has yet to answer, so with no watch named yet the row waits for that.
   await ledgerRead();
   const account = watchAccountOf(connection);
-  // When Send was tapped: the row's `sent_at` and the message's `asked_at`, one time for both.
-  const asked = Date.now();
   const row = {
     library_id: libraryId,
     path: book.rel_path,
@@ -210,8 +209,10 @@ async function sendBook(
     if (pair.step === 'busy') throw busyFor(pair.connectionId);
     if (pair.step === 'pair') await setUpWatch(api, connection);
     checkEpoch(connection, epoch);
+    const now = Date.now();
+    if (now - asked >= WATCH_HOLD_MS) throw new WatchSendError('The book request has expired');
     await watchLink
-      .sendBook(buildBookMessage(connection, libraryId, book, Date.now(), asked))
+      .sendBook(buildBookMessage(connection, libraryId, book, now, asked))
       .catch(refused);
     // Read first: with the transfer in the answer, the row can't read as delivered in between.
     await refreshWatch();
@@ -236,8 +237,9 @@ export function sendBookToWatch(
   book: WatchableBook,
 ): Promise<{ signInLeft: boolean }> {
   const epoch = pairEpoch(connection.id);
+  const asked = Date.now();
   return inTurn(connection, libraryId, book.rel_path, () =>
-    sendBook(api, connection, libraryId, book, epoch),
+    sendBook(api, connection, libraryId, book, epoch, asked),
   );
 }
 

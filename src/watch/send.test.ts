@@ -163,6 +163,16 @@ describe('sendBookToWatch', () => {
     expect(order).toEqual(['pair', 'book']);
   });
 
+  it('skips an expired Send after a stalled handoff and accepts a fresh tap', async () => {
+    mockSendPair.mockImplementationOnce(async () => {
+      jest.setSystemTime(NOW + 7 * 86400_000);
+    });
+    await expect(sendBookToWatch(api, connection, 3, book)).rejects.toBeInstanceOf(WatchSendError);
+    expect(mockSendBook).not.toHaveBeenCalled();
+    await sendBookToWatch(api, connection, 3, book);
+    expect(mockSendBook).toHaveBeenCalledTimes(1);
+  });
+
   it('brings a pair to a watch signed in to another account', async () => {
     mockRead.mockResolvedValue(signedInStatus(8));
     await sendBookToWatch(api, connection, 3, book);
@@ -243,6 +253,29 @@ describe('sendBookToWatch', () => {
       answer(payload);
       await pairing;
       expect(Object.keys(useWatchStore.getState().pairUntil)).toEqual(['srv.8']);
+    });
+
+    it('waits for this setup’s receipt even if the same account was already signed in', async () => {
+      const status = signedInStatus(7);
+      await setUpWatch(api, connection);
+      const id = mockSendPair.mock.calls[0][0].pair_id;
+      for (const receipt of ['', 'earlier', id]) {
+        mockRead.mockResolvedValue({
+          ...status,
+          state: { ...status.state, signed_in: receipt !== id, received_pair_id: receipt },
+        });
+        await refreshWatch();
+        expect(!!useWatchStore.getState().pairUntil[connection.id]).toBe(receipt !== id);
+      }
+      mockSendPair.mockImplementationOnce(async (message) => {
+        mockRead.mockResolvedValue({
+          ...status,
+          state: { ...status.state, received_pair_id: message.pair_id },
+        });
+        await refreshWatch();
+      });
+      await setUpWatch(api, connection);
+      expect(useWatchStore.getState().pairUntil).toEqual({});
     });
 
     it('releases only the specific pair the watch refused, including an early receipt', async () => {

@@ -253,7 +253,13 @@ const WatchBookRow = memo(
               {phaseText(t, row)}
             </Text>
             {row.waiting ? (
-              <Text variant="caption">{t(`downloads.watch.waiting.${row.waiting}`)}</Text>
+              <Text variant="caption">
+                {t(
+                  row.waiting === 'wifi'
+                    ? 'downloads.row.waitingWifi'
+                    : `downloads.watch.waiting.${row.waiting}`,
+                )}
+              </Text>
             ) : row.detail?.kind === 'files' && row.detail.ready === 0 ? (
               <Text variant="caption">{t('downloads.watch.preparingQueueHint')}</Text>
             ) : null}

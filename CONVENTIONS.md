@@ -4329,8 +4329,18 @@ downloads and talks to the server directly; the phone only hands it a pairing to
     deletes them: it puts a receipt at `/audiosilo/v1/from/<node>/taken/<last segment>`
     (`{v:1,type:"taken",path,sent_at}`), and the phone deletes its own item only when the path and
     the `sent_at` text match what it holds (a newer send stays), from `WearLinkService` (Play
-    services wakes the app for receipts and `watch-state`) or the running app's listener, plus a
-    sweep at start. So `outstanding` is the phone's own book items still there, never `failed`
+    services wakes the app for receipts) or the running app's listener, plus a
+    sweep at start. The running app listens for state changes and reads the retained state on launch.
+    Each put or delete waits up to 5 s and a send holds the lock for up to 30 s. If the task
+    outlives the wait, later reads of the phone's items wait for its completion. JSON items allow
+    up to 32 nested containers. From the first successful capability lookup that finds a node absent,
+    the phone keeps its absence time until it returns. After 30 days absent a sweep drops the
+    phone's items for that node and ignores its old state. The same inexact alarm used for pairs
+    covers the earliest outstanding book deadline, including a confirmed absence. A receipt or a
+    successful sweep recomputes it. For a returning node both ends skip
+    book requests at least 7 days old, counting from the Send tap or the legacy send time.
+    A Remove counts from its latest send for expiry and its first tap for protecting a newer copy.
+    So `outstanding` is the phone's own book items still there, never `failed`
     (the 7-day hold ends one the watch never takes), and "delivered" means the watch app took it.
     Pairs are pruned past `expires_at` at every snapshot, send and start, and at an alarm set for the
     first pair's `expires_at` (`PairPruneReceiver`, inexact and allowed while idle). A boot or the
@@ -4339,7 +4349,7 @@ downloads and talks to the server directly; the phone only hands it a pairing to
     and `armRetry` turn it on, a sweep that leaves nothing to prune turns it off, there under the
     link's `lock` where a send arms too; `PruneAlarm` sets the alarm and the receiver under one
     lock, so the receiver is never off with an alarm set), so a phone with
-    no pair held is not woken at boot. A sweep that does not get through (the Data Layer failed or
+    no pending deadline is not woken at boot. A sweep that does not get through (the Data Layer failed or
     gave no answer in the receiver's 9 s, or the Wearable API did not answer: Play services not
     ready after a boot or an update, as a prune is due only after a pair was sent) sets a retry
     alarm, 1, 2, 4 ... 32 minutes
@@ -4354,11 +4364,17 @@ downloads and talks to the server directly; the phone only hands it a pairing to
     is a raw file of its own. The wording on Android (`watchWording`,
     `watchLink.kind`) says "your watch" or "Wear OS watch", never "Apple Watch", and never asks for the
     watch app to be opened: its listener takes what is sent.
-  - **Order is the rule of `pair` then `book`.** The watch handles messages in order and holds a
-    book for an account it does not hold yet, so `sendPair` answers only once the pair is ahead of
-    what follows (the watch replied to `sendMessage`, or it fell back to `transferUserInfo`, FIFO
-    with the books; after 10 s with no reply it transfers too: a second copy is harmless, its
-    token is single use and the watch ignores a failed sign-in again for an account it holds).
+  - **Pair delivery and receipts.** A receipt-aware Apple Watch reads the phone's latest `pair`
+    application context at activation, delivery and foreground. The phone clears the context on a
+    matching `received_pair_id`, cancellation or expiry. Until it knows the watch reads contexts,
+    it also sends the ordinary pair by `sendMessage` or ordered `transferUserInfo` (including the
+    10 s reply fallback). The ordinary copy's `pair_in_context` flag tells a new watch to handle
+    the context. If the context could not be sent, either watch takes the ordinary pair.
+    A book arriving ahead of sign-in waits in held books. On either platform, a pair that gets
+    no network answer stays pending until the next attempt or expiry. Both watches try again after
+    30 s while running. Wear reads the current DataItem again. A successful exchange, confirmed
+    existing sign-in, refusal or expiry settles the attempt. Keep this account settles it as refused.
+    A watch sends only attempt identifiers and the confirmed password stamp back to the phone.
   - **A token can run out in transit.** Each send mints a new one (`POST /auth/pair
     {"ttl_seconds":600}`), `expires_at` counts from before the request (the server truncates its own to whole
     seconds, so this can run under a second later; only the watch's exchange decides), and a new pair cancels an undelivered older one and moves the queued books
@@ -4425,8 +4441,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
     book on its way says how far it has come when the watch tells it (`watchRows`' `detail` and
     `waiting`, fe#241): preparing "n of m files ready", downloading "Downloading to your watch ·
     45%" (the watch fetches from the server itself; the phone sends no bytes, so never "sending"),
-    and what it waits for on a second line. A Wear OS watch, and an Apple Watch before 2.7.0, tells
-    none of it, so its rows keep the plain phase.
+    and what it waits for on a second line. Wear reports its Wi-Fi wait even while queued.
+    A watch omitting the detail fields shows the plain phase.
   - **`asked_at` and `added_at` (fe#219, optional both ways, still `v: 1`).** A `book` carries the
     time Send was tapped (the row's `sent_at`) and a `remove` the time Remove was, a Remove asked
     again the first one's (`removeAskedAt`, the row's `remove_asked_at`). The Apple Watch keeps a
@@ -4704,9 +4720,8 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   a book's stage moving publishes on its own, and so does the index's `saved` flipping with no
   stage moving (a full disk, or space back; fe#285): `DownloadIndex.news`, bumped once both are
   set, collected once per process.
-  It sends none of the Apple Watch's optional "how far" fields (`progress`, `files_ready`,
-  `files_total`, `waiting`, fe#241): bytes landing are no change here, so the phone's row keeps
-  the plain phase for a Wear OS watch.
+  `DownloadRecord.stateBook` adds `waiting: "wifi"` while an on-the-way book waits for Wi-Fi.
+  Starting the slower transfer or finding Wi-Fi clears the wait and publishes the change.
 - **Playback (decision 10, `playback/`)**: `PlayerEngine` (the twin of WatchAudioEngine.swift)
   owns one ExoPlayer, one MediaItem per downloaded file; speech attributes with focus handled,
   noisy handled, `setSuppressPlaybackOnUnsuitableOutput(true)` until the speaker is confirmed

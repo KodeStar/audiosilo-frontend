@@ -8,7 +8,7 @@
 // `pairingFallback`'s rule.
 package app.audiosilo.wear.core
 
-import kotlinx.coroutines.CancellationException
+import java.io.IOException
 
 /** An absolute URL's scheme, host and port (the port defaulting to the scheme's). */
 data class URLEndpoint(val scheme: String, val host: String, val port: String) {
@@ -149,35 +149,23 @@ object AddressPicker {
     isTimeout: (Throwable) -> Boolean,
     probe: ServerIdProbe,
   ): Exchanged<T> {
-    val firstError: Exception
+    val firstError: IOException
     try {
       return Exchanged(attempt(base), base)
-    } catch (e: APIError) {
-      throw e
-    } catch (e: CancellationException) {
-      throw e
-    } catch (e: Exception) {
+    } catch (e: IOException) {
       firstError = e
     }
     val away = addresses?.away
     if (away != null && !sameURL(away, base)) {
       try {
         return Exchanged(attempt(away), away)
-      } catch (e: APIError) {
-        throw e
-      } catch (e: CancellationException) {
-        throw e
-      } catch (_: Exception) {}
+      } catch (_: IOException) {}
     }
     val home = pairingFallback(base, addresses?.home, serverId, isTimeout(firstError), probe)
     if (home != null) {
       try {
         return Exchanged(attempt(home), home)
-      } catch (e: APIError) {
-        throw e
-      } catch (e: CancellationException) {
-        throw e
-      } catch (_: Exception) {}
+      } catch (_: IOException) {}
     }
     throw firstError
   }

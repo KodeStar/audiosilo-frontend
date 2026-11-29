@@ -94,6 +94,13 @@ final class AppModel: ObservableObject {
     get { UserDefaults.standard.string(forKey: "watch.rejectedPairId") }
     set { UserDefaults.standard.set(newValue, forKey: "watch.rejectedPairId") }
   }
+  private var receivedPairId: String? {
+    get { UserDefaults.standard.string(forKey: "watch.receivedPairId") }
+    set { UserDefaults.standard.set(newValue, forKey: "watch.receivedPairId") }
+  }
+  private var retryingPair: PairMessage?
+  private var pairRetry: Task<Void, Never>?
+  private var exchangingPair: PairMessage?
   /// A pair that came before the watch's first unlock, kept in memory only (its pairing token is
   /// a secret). Any wake after the unlock can take it.
   private var waitingPair: PairMessage?
@@ -545,7 +552,9 @@ final class AppModel: ObservableObject {
     case .pair(let p):
       // signIn reads the stores in its turn. A fresh pair arriving at unlock can supersede
       // the one that waited before catchUp queues a retry for it.
-      serially { await self.signIn(p) }
+      serially {
+        if self.pendingPair != p || p.expired(now: Date()) { await self.signIn(p) }
+      }
     case .book(let b):
       catchUp()
       // On disk now, not when its turn comes: a sign-in ahead of it can take a while, and the phone
@@ -639,6 +648,15 @@ final class AppModel: ObservableObject {
   /// pairingFallback's rule), keep the token in the keychain, then gate on the server.
   /// `discard`: the listener chose to drop what waits to replace the account.
   func signIn(_ p: PairMessage, discard: Bool = false) async {
+    // The phone can clear an expired context before this watch wakes. Finish the local wait
+    // even then. A cancelled or superseded context can never start another exchange.
+    let finishingExpiry = (p == retryingPair || p == pendingPair) && p.expired(now: Date())
+    guard finishingExpiry || p.canHandle(receivedId: receivedPairId, currentContextId: PhoneLink.shared.currentPairId) else { return }
+    pairRetry?.cancel()
+    pairRetry = nil
+    retryingPair = nil
+    exchangingPair = p
+    defer { exchangingPair = nil }
     let readable = catchUp()
     let now = Date()
     // A pair that can be tried stands for one that waited on the first unlock; an expired one does
@@ -685,6 +703,7 @@ final class AppModel: ObservableObject {
       // The account as it is now, not as it was: an address refresh may have landed meanwhile.
       guard let now = account, now.accountId == current.accountId else { return }
       if AccountRules.keepsToken(meUserId: meUserId, userId: p.userId) {
+        receivedPairId = p.pairId
         await keepSignIn(now, p)
         return
       }
@@ -693,6 +712,7 @@ final class AppModel: ObservableObject {
     /// Why it failed: on the setup screen, or on Home when it was replacing another account
     /// (a same-account refresh fails quietly: its sign-in stands).
     func failed(_ message: String) {
+      guard exchangingPair == p else { return }
       rejectPair(p)
       if account == nil {
         phase = .setup(.failed(message))
@@ -711,6 +731,10 @@ final class AppModel: ObservableObject {
           return s
         },
         isTimeout: APIClient.isTimeout, probe: APIClient.probeServerId)
+      guard exchangingPair == p else {
+        try? await APIClient(base: base, token: session.token).logout()
+        return
+      }
       if change == .replace {
         // Its token ends on its server too (as Sign out does): this watch forgets it now. A sign-in
         // again for the same account exchanges only without the server's word for its token (D6,
@@ -751,6 +775,7 @@ final class AppModel: ObservableObject {
           try? await ended.logout()
         }
       }
+      receivedPairId = p.pairId
       phase = .ready
       pendingReplace = nil
       publishState()
@@ -770,8 +795,24 @@ final class AppModel: ObservableObject {
       failed(e.status == 401 || e.status == 404 ? "That sign-in has expired. Send again from your iPhone." : "Your server refused the sign-in (\(e.status)).")
     } catch is WrongServer {
       failed("Another server answered. Send again from your iPhone.")
+    } catch is URLError {
+      guard exchangingPair == p else { return }
+      let message = "Waiting for your server to sign in."
+      if account == nil { phase = .setup(.failed(message)) }
+      else if change == .replace { pendingReplace = .failed(message) }
+      // Re-read the phone's retained pair in its turn. An older phone's transfer can retry
+      // in this process too. Neither path mints a new token or extends the deadline.
+      retryingPair = p
+      pairRetry = Task {
+        do { try await Task.sleep(for: .seconds(max(0, min(30, p.expiresAt.timeIntervalSinceNow)))) }
+        catch { return }
+        self.serially {
+          guard self.retryingPair == p else { return }
+          await self.signIn(p)
+        }
+      }
     } catch {
-      failed("Can't reach your server. Send again from your iPhone when the watch is online.")
+      failed("The sign-in answer could not be read. Send again from your iPhone.")
     }
   }
 
@@ -804,6 +845,7 @@ final class AppModel: ObservableObject {
     // Before the first unlock nothing is reported or kept (`publishState`), and the phone's hold
     // on a pair that ran out meanwhile ended with it.
     guard loaded, let id = pair.pairId else { return }
+    receivedPairId = id
     rejectedPairId = id
     publishState()
   }
@@ -825,6 +867,11 @@ final class AppModel: ObservableObject {
     engine.stop()
     let gate = AccountRules.signOut(unsent: outbox.unsentCount, discard: discard)
     guard gate == .allowed else { return gate }
+    pairRetry?.cancel()
+    pairRetry = nil
+    if let p = exchangingPair ?? retryingPair ?? pendingPair { rejectPair(p) }
+    retryingPair = nil
+    exchangingPair = nil
     if let api = client() { Task { try? await api.logout() } }
     forgetAccount()
     phase = .setup(.waiting)
@@ -924,7 +971,7 @@ final class AppModel: ObservableObject {
       signedIn: account != nil, serverId: account?.serverId, userId: account?.userId, appVersion: appVersion,
       books: books, unsentEvents: outbox.unsentCount, couldntSync: outbox.couldNotSync().count,
       lastSyncAt: outbox.state.lastSyncAt, launchId: Self.launchId,
-      rejectedPairId: rejectedPairId, passwordEpoch: account?.passwordEpoch))
+      receivedPairId: receivedPairId, rejectedPairId: rejectedPairId, passwordEpoch: account?.passwordEpoch))
   }
 }
 

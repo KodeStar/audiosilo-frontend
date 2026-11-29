@@ -149,8 +149,6 @@ final class AddressPickerTests: XCTestCase {
     XCTAssertNil(mismatch)
   }
 
-  struct TLSFailure: Error {}
-  struct Timeout: Error {}
 
   func testExchangeTriesBaseThenAwayThenHomeAndNeverSendsTheTokenHomeBeforeTheProbe() async throws {
     var tried: [String] = []
@@ -163,11 +161,22 @@ final class AddressPickerTests: XCTestCase {
           XCTAssertEqual(log.asked, [self.home], "home was probed (tokenless) before the token went there")
           return "session"
         }
-        throw TLSFailure()
+        throw URLError(.secureConnectionFailed)
       },
-      isTimeout: { $0 is Timeout }, probe: log.probe)
+      isTimeout: { ($0 as? URLError)?.code == .timedOut }, probe: log.probe)
     XCTAssertEqual(tried, [base, "https://books.example.com", home])
     XCTAssertEqual(result.base, home)
+  }
+
+  func testAnAnswerFromTheSecondAddressEndsRedelivery() async {
+    struct WrongAccount: Error {}
+    do {
+      _ = try await AddressPicker.exchange(base: base, addresses: addrs, serverId: "srv", attempt: { url -> String in
+        if url == self.base { throw URLError(.notConnectedToInternet) }
+        throw WrongAccount()
+      }, isTimeout: { _ in false }, probe: { _ in XCTFail("definitive answer"); return nil })
+      XCTFail("exchange succeeded")
+    } catch { XCTAssertTrue(error is WrongAccount) }
   }
 
   func testExchangeStopsAtAServersOwnAnswer() async {
@@ -196,11 +205,11 @@ final class AddressPickerTests: XCTestCase {
         base: base, addresses: ServerAddresses(home: home), serverId: "srv",
         attempt: { url -> String in
           tried.append(url)
-          throw Timeout()
-        }, isTimeout: { $0 is Timeout }, probe: log.probe)
+          throw URLError(.timedOut)
+        }, isTimeout: { ($0 as? URLError)?.code == .timedOut }, probe: log.probe)
       XCTFail("should throw")
     } catch {
-      XCTAssertTrue(error is Timeout, "the base's own error is reported")
+      XCTAssertEqual((error as? URLError)?.code, .timedOut, "the base's own error is reported")
     }
     XCTAssertEqual(tried, [base])
   }
@@ -390,6 +399,45 @@ final class PhoneMessagesTests: XCTestCase {
     badHome["addresses"] = ["home": "ftp://x"]
     guard case .pair(let p) = PhoneMessages.decode(badHome) else { return XCTFail() }
     XCTAssertNil(p.addresses.home)
+  }
+
+  func testPairHandoffAndReleaseForOldNewAndUnknownWatches() throws {
+    var message = pair
+    message["pair_id"] = "attempt"
+    let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-11-04T12:00:00Z"))
+    let state: [String: Any] = ["v": 1, "type": "watch-state", "received_pair_id": "old"]
+    for old in [nil, ["v": 1, "type": "watch-state"]] as [[String: Any]?] {
+      let fallback = try XCTUnwrap(PairDelivery.transfer(message, contextSent: true, state: old))
+      XCTAssertFalse(PairDelivery.takesTransfer(fallback))
+      XCTAssertEqual(fallback["pairing_token"] as? String, message["pairing_token"] as? String)
+    }
+    XCTAssertNil(PairDelivery.transfer(message, contextSent: true, state: state))
+    XCTAssertTrue(PairDelivery.takesTransfer(try XCTUnwrap(PairDelivery.transfer(message, contextSent: false, state: state))))
+    let until = try XCTUnwrap(PairDelivery.deadline(pair: message, state: state, allowed: nil, now: now))
+    XCTAssertNil(PairDelivery.deadline(pair: message, state: state, allowed: nil, now: until))
+    XCTAssertNil(PairDelivery.deadline(pair: message, state: state, allowed: [], now: now))
+    XCTAssertEqual(PairDelivery.deadline(pair: message, state: state, allowed: ["attempt"], now: now), until)
+    XCTAssertNil(PairDelivery.deadline(pair: message, state: state.merging(["received_pair_id": "attempt"]) { _, n in n },
+                                       allowed: nil, now: now))
+  }
+
+  func testReceiptAndWifiWireVector() throws {
+    let url = try XCTUnwrap(Bundle.module.url(forResource: "phone-messages", withExtension: "json"))
+    let vector = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: [String: Any]])
+    guard case .pair(var p) = PhoneMessages.decode(try XCTUnwrap(vector["pair"])) else { return XCTFail() }
+    XCTAssertTrue(p.canHandle(receivedId: nil, currentContextId: nil))
+    p.fromContext = true
+    XCTAssertTrue(p.canHandle(receivedId: "previous", currentContextId: "attempt"))
+    XCTAssertFalse(p.canHandle(receivedId: "attempt", currentContextId: "attempt"))
+    XCTAssertFalse(p.canHandle(receivedId: nil, currentContextId: "new"))
+    XCTAssertFalse(p.canHandle(receivedId: nil, currentContextId: nil))
+    let row = WatchStateBook(ref: BookRef(libraryId: 3, path: "A"), title: "Book", state: .queued, waiting: .wifi)
+    let state = WatchState(signedIn: true, serverId: p.serverId, userId: p.userId, appVersion: "2.7", books: [row],
+                           unsentEvents: 0, couldntSync: 0, receivedPairId: p.pairId,
+                           rejectedPairId: "previous", passwordEpoch: p.passwordEpoch)
+    XCTAssertEqual(PhoneMessages.encode(state) as NSDictionary, vector["state"] as NSDictionary?)
+    XCTAssertEqual(PhoneMessages.encode(WatchState(signedIn: false, appVersion: "2.7", books: [],
+        unsentEvents: 0, couldntSync: 0))["received_pair_id"] as? String, "")
   }
 
   func testPairRefusalAndPasswordChangeUseOnlyNonSecretIdentifiers() throws {

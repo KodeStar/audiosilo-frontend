@@ -44,14 +44,16 @@ function setStatus(status: WatchStatus): void {
   const { connections } = useSession.getState();
   useWatchStore.setState((s) => {
     const last = s.lastPair;
-    // Another watch now, or this pair refused: nothing is on its way.
+    // A definitive receipt settles that attempt even if the watch has since signed out.
     if (
       (last?.watchId && status.watchId && last.watchId !== status.watchId) ||
-      (last && status.state?.rejected_pair_id === last.id)
+      (last &&
+        (status.state?.rejected_pair_id === last.id || status.state?.received_pair_id === last.id))
     ) {
       return { status, pairUntil: {}, lastPair: undefined };
     }
-    // A legacy watch only confirms the account. New watches confirm its password stamp too.
+    if (last && status.state?.received_pair_id !== undefined) return { status };
+    // Older watches confirm the account and, on builds that echo it, its password stamp.
     const current =
       !last?.passwordEpoch ||
       handedToOlderWatch(status, last) ||
@@ -108,7 +110,7 @@ export function notePairSent(
   passwordEpoch?: string,
 ): void {
   useWatchStore.setState((s) =>
-    s.status.state?.rejected_pair_id === id
+    s.status.state?.rejected_pair_id === id || s.status.state?.received_pair_id === id
       ? { pairUntil: {}, lastPair: undefined }
       : {
           pairUntil: { [connectionId]: until },

@@ -66,6 +66,13 @@ object PhoneInbox {
     return if (TakenReceipt.settled(receipt, itemsPresent)) DataPaths.taken(node, path) else null
   }
 
+  /** No receipt until handling is definitive. A stale book is settled without applying its action. */
+  suspend fun take(item: InboxItem, message: PhoneMessage, now: java.time.Instant,
+                   receive: suspend (PhoneMessage) -> Boolean): TakenReceipt? {
+    if (!PhoneMessages.staleRequest(message, now) && !receive(message)) return null
+    return TakenReceipt.of(item.path, item.bytes)
+  }
+
   /** The `pair` first (a book that follows it is for that account), then the books, oldest send first. */
   fun ordered(node: String, items: List<InboxItem>): List<InboxItem> =
     items.sortedWith(

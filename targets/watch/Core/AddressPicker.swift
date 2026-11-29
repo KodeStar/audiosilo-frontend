@@ -134,29 +134,23 @@ enum AddressPicker {
     base: String, addresses: ServerAddresses?, serverId: String,
     attempt: (String) async throws -> T, isTimeout: (Error) -> Bool, probe: ServerIdProbe
   ) async throws -> (answer: T, base: String) {
-    var firstError: Error
+    let firstError: URLError
     do {
       return (try await attempt(base), base)
-    } catch let e as APIError {
-      throw e
-    } catch {
+    } catch let error as URLError {
       firstError = error
     }
     if let away = addresses?.away, !sameURL(away, base) {
       do {
         return (try await attempt(away), away)
-      } catch let e as APIError {
-        throw e
-      } catch {}
+      } catch is URLError {}
     }
     if let home = await pairingFallback(
       base: base, home: addresses?.home, serverId: serverId, timedOut: isTimeout(firstError), probe: probe)
     {
       do {
         return (try await attempt(home), home)
-      } catch let e as APIError {
-        throw e
-      } catch {}
+      } catch is URLError {}
     }
     throw firstError
   }

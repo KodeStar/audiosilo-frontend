@@ -26,7 +26,7 @@ class PruneAlarm(private val device: Device) {
    */
   private var armedAt: Long? = UNKNOWN
 
-  /** The alarm at `at`, the first pair's `expires_at` (null: no pair held, so none). */
+  /** Schedule the earliest deadline among the outstanding items. Null cancels the alarm. */
   @Synchronized
   fun arm(at: Long?) {
     if (at != armedAt) set(at, 0)
@@ -38,7 +38,7 @@ class PruneAlarm(private val device: Device) {
 
   /**
    * The alarm went off, or a boot dropped it: whatever its sweep finds is set again (an alarm a
-   * moment early must not leave its pair to the next start), and one that finds no pair turns the
+   * moment early must not leave its pair to the next start), and one that finds no deadline turns the
    * receiver off there, under WearLink's `lock`.
    */
   @Synchronized

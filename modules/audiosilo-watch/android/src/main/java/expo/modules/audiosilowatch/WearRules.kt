@@ -260,6 +260,45 @@ object WearRules {
       }
       .map { it.path }
 
+  private const val DAY_MS = 86_400_000L
+
+  /** First confirmed absence from the all-nodes capability list. A return starts the clock over. */
+  fun absences(known: Set<String>, capable: Set<String>, previous: Map<String, Long>, now: Long): Map<String, Long> =
+    (known - capable).associateWith { previous[it]?.coerceAtMost(now) ?: now }
+
+  private const val ABSENCE_MS = 30 * DAY_MS
+
+  fun gone(absent: Map<String, Long>, now: Long): Set<String> =
+    absent.filterValues { now - it >= ABSENCE_MS }.keys
+
+  fun staleItems(own: List<Item>, capable: Set<String>, gone: Set<String>, now: Long): List<String> =
+    own.filter { item ->
+      val node = WearPaths.addressee(item.path) ?: return@filter false
+      if (node in gone) return@filter true
+      if (node !in capable) return@filter false
+      requestExpiry(item)?.let { now >= it } == true
+    }.map { it.path }
+
+  private fun requestExpiry(item: Item): Long? {
+    val m = item.payload ?: return null
+    if (integer(m["v"]) != VERSION.toLong()) return null
+    val sent = (m["sent_at"] as? String)?.let(::epochMs)
+    val asked = when (m["type"]) {
+      "book" -> (m["asked_at"] as? String)?.let(::epochMs) ?: sent
+      "remove" -> sent
+      else -> null
+    }
+    return asked?.plus(7 * DAY_MS)
+  }
+
+  /** One alarm for the first pending deadline. A cached state alone needs no wake. */
+  fun nextPrune(own: List<Item>, absent: Map<String, Long>): Long? =
+    own.mapNotNull { item ->
+      val node = WearPaths.addressee(item.path) ?: return@mapNotNull null
+      if (item.path == WearPaths.pair(node)) item.payload?.let(::expiresAt)
+      else absent[node]?.plus(ABSENCE_MS) ?: requestExpiry(item)
+    }.minOrNull()
+
   /** How many times an alarm's sweep that did not get through is tried again (fe#285). */
   const val PRUNE_RETRIES = 6
 
@@ -269,14 +308,6 @@ object WearRules {
    * boot, Play services updating) would otherwise leave the pair until the app next starts.
    */
   fun pruneRetryDelayMs(attempt: Int): Long? = if (attempt in 1..PRUNE_RETRIES) 60_000L shl (attempt - 1) else null
-
-  /**
-   * When the first `pair` in `own` runs out (epoch ms), null with none: the time of the prune that
-   * drops it with the app idle (WearLink's alarm), so a pairing token never sits in the Data Layer
-   * past its life. A pair with no readable time is not counted: `stalePairs` drops it at once.
-   */
-  fun nextPairExpiry(own: List<Item>): Long? =
-    own.filter { pairNode(it) != null }.mapNotNull { it.payload?.let(::expiresAt) }.minOrNull()
 
   /** The watch a `pair` item is for, null for any other item. */
   private fun pairNode(item: Item): String? = WearPaths.addressee(item.path)?.takeIf { item.path == WearPaths.pair(it) }
@@ -327,7 +358,9 @@ object WearRules {
  * booleans and null.
  */
 object Json {
-  fun encode(v: Any?): String = StringBuilder().also { write(it, v) }.toString()
+  internal const val MAX_DEPTH = 32
+
+  fun encode(v: Any?): String = StringBuilder().also { write(it, v, 0) }.toString()
 
   /** A DataItem's bytes as a JSON object, null when they are not one. */
   fun decodeObject(bytes: ByteArray?): Map<String, Any?>? {
@@ -344,7 +377,7 @@ object Json {
     private var i = 0
 
     fun document(): Any? {
-      val v = value()
+      val v = value(0)
       space()
       require(i == s.length) { "trailing text" }
       return v
@@ -354,12 +387,18 @@ object Json {
       while (i < s.length && s[i] in " \t\r\n") i++
     }
 
-    private fun value(): Any? {
+    private fun value(depth: Int): Any? {
       space()
       require(i < s.length) { "end of text" }
       return when (val c = s[i]) {
-        '{' -> obj()
-        '[' -> arr()
+        '{' -> {
+          require(depth < MAX_DEPTH)
+          obj(depth + 1)
+        }
+        '[' -> {
+          require(depth < MAX_DEPTH)
+          arr(depth + 1)
+        }
         '"' -> str()
         't' -> word("true", true)
         'f' -> word("false", false)
@@ -374,7 +413,7 @@ object Json {
       return v
     }
 
-    private fun obj(): Map<String, Any?> {
+    private fun obj(depth: Int): Map<String, Any?> {
       val out = LinkedHashMap<String, Any?>()
       i++
       space()
@@ -386,7 +425,7 @@ object Json {
         space()
         require(i < s.length && s[i] == ':') { "colon expected" }
         i++
-        out[k] = value()
+        out[k] = value(depth)
         space()
         require(i < s.length) { "end of text" }
         if (s[i] == ',') {
@@ -399,13 +438,13 @@ object Json {
       }
     }
 
-    private fun arr(): List<Any?> {
+    private fun arr(depth: Int): List<Any?> {
       val out = ArrayList<Any?>()
       i++
       space()
       if (i < s.length && s[i] == ']') return out.also { i++ }
       while (true) {
-        out.add(value())
+        out.add(value(depth))
         space()
         require(i < s.length) { "end of text" }
         if (s[i] == ',') {
@@ -466,13 +505,14 @@ object Json {
     return d.toString()
   }
 
-  private fun write(sb: StringBuilder, v: Any?) {
+  private fun write(sb: StringBuilder, v: Any?, depth: Int) {
     when (v) {
       null -> sb.append("null")
       is String -> string(sb, v)
       is Boolean -> sb.append(v)
       is Number -> sb.append(number(v))
       is Map<*, *> -> {
+        require(depth < MAX_DEPTH)
         sb.append('{')
         var first = true
         for ((k, value) in v) {
@@ -480,19 +520,20 @@ object Json {
           first = false
           string(sb, k.toString())
           sb.append(':')
-          write(sb, value)
+          write(sb, value, depth + 1)
         }
         sb.append('}')
       }
       is Iterable<*> -> {
+        require(depth < MAX_DEPTH)
         sb.append('[')
         v.forEachIndexed { i, value ->
           if (i > 0) sb.append(',')
-          write(sb, value)
+          write(sb, value, depth + 1)
         }
         sb.append(']')
       }
-      is Array<*> -> write(sb, v.asList())
+      is Array<*> -> write(sb, v.asList(), depth)
       else -> string(sb, v.toString())
     }
   }

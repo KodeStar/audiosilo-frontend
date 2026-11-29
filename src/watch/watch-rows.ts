@@ -284,6 +284,7 @@ export type WatchRow = {
 /** A listed book's detail and wait for the phase its row shows. Nothing for a row that says
  * something else (a Remove on its way), or from a watch that tells none of it. */
 function howFar(book: WatchBook, phase: WatchRowPhase): Pick<WatchRow, 'detail' | 'waiting'> {
+  if (phase === 'queued' && book.waiting === 'wifi') return { waiting: 'wifi' };
   if (phase !== 'preparing' && phase !== 'downloading') return {};
   let detail: WatchRowDetail | undefined;
   if (phase === 'downloading') {

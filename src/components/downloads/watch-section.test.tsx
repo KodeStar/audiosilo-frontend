@@ -210,6 +210,14 @@ describe('WatchSection', () => {
     expect(screen.getByText('Hearthside · 1 MB')).toBeTruthy();
   });
 
+  it('shows a queued Wear download waiting for Wi-Fi', async () => {
+    await mount({
+      ...base,
+      state: here([{ library_id: 1, path: 'W', title: 'Book', state: 'queued', waiting: 'wifi' }]),
+    });
+    expect(screen.getByText('Waiting for Wi-Fi')).toBeTruthy();
+  });
+
   it('says how far a book on its way has come, and what it waits for (fe#241)', async () => {
     await mount({
       ...base,

@@ -82,7 +82,7 @@ const WATCH_BOOK_STATES = ['queued', 'preparing', 'downloading', 'ready', 'faile
 type WatchBookState = (typeof WATCH_BOOK_STATES)[number];
 
 /** What a download on its way waits for (`DownloadWait` on the watch). */
-const WATCH_WAITS = ['connection', 'server'] as const;
+const WATCH_WAITS = ['connection', 'server', 'wifi'] as const;
 export type WatchWait = (typeof WATCH_WAITS)[number];
 
 export type WatchBook = {
@@ -91,8 +91,7 @@ export type WatchBook = {
   title: string;
   state: WatchBookState;
   bytes?: number;
-  /** How far a download on its way has come (fe#241), all optional: an older watch, and a Wear OS
-   * one, says none of it. While downloading, the share of its audio on the watch (0-99, in steps
+  /** How far a download on its way has come (fe#241), all optional: older watches can omit them. While downloading, the share of its audio on the watch (0-99, in steps
    * of 5). */
   progress?: number;
   /** While preparing or downloading: how many of its files the server has ready, of how many. */
@@ -101,7 +100,7 @@ export type WatchBook = {
   /** While preparing or downloading: what it waits for. */
   waiting?: WatchWait;
   /** Epoch ms of when this copy was added: the phone's `asked_at` for a book it sent, the watch's
-   * clock for its own Download button (fe#219). An older watch, and a Wear OS one, says nothing. */
+   * clock for its own Download button (fe#219). Older watches can omit it. */
   added_at?: number;
 };
 
@@ -109,6 +108,7 @@ export type WatchBook = {
  * at each launch so WatchConnectivity never drops its first state as unchanged; it is not read. */
 export type WatchState = {
   signed_in: boolean;
+  received_pair_id?: string;
   rejected_pair_id?: string;
   password_epoch?: string;
   server_id?: string;
@@ -329,6 +329,7 @@ export function parseWatchState(raw: unknown): WatchState | null {
   }
   return {
     signed_in: raw.signed_in === true,
+    received_pair_id: str(raw.received_pair_id),
     rejected_pair_id: str(raw.rejected_pair_id),
     password_epoch: str(raw.password_epoch),
     server_id: str(raw.server_id),

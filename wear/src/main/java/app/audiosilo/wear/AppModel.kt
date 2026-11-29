@@ -62,6 +62,7 @@ import app.audiosilo.wear.net.SyncWorker
 import app.audiosilo.wear.net.WorkRequests
 import app.audiosilo.wear.playback.LoadedBook
 import app.audiosilo.wear.playback.PlayerEngine
+import app.audiosilo.wear.phone.PhoneLink
 import app.audiosilo.wear.storage.DeviceIdentity
 import app.audiosilo.wear.storage.Files
 import app.audiosilo.wear.storage.KeystoreCipher
@@ -243,6 +244,17 @@ class AppModel private constructor(private val context: Context) {
 
   /** The pair message a blocked replace waits on. */
   private var pendingPair: PairMessage? = null
+  private var unsettledPair: PairMessage? = null
+  private val receipts = context.getSharedPreferences("audiosilo.watch.pairReceipts", Context.MODE_PRIVATE)
+
+  private fun settlePair(pair: PairMessage, refused: Boolean) {
+    unsettledPair = null
+    val key = pair.receiptKey ?: return
+    val receipt = receipts.edit().putString("taken", key).putString("received_pair_id", pair.pairId)
+    if (refused && pair.pairId != null) receipt.putString("rejected_pair_id", pair.pairId)
+    receipt.apply()
+    publishState()
+  }
 
   /** The phone's messages, handled one at a time in the order they came (`receive`). */
   private val inbox = Channel<suspend () -> Unit>(Channel.UNLIMITED)
@@ -405,11 +417,12 @@ class AppModel private constructor(private val context: Context) {
    * Keep [next] as the signed-in account, saved only on a change. New addresses are picked among at
    * once, but not in the background: leaving home dropped the home pick, and no probe runs there.
    */
-  private suspend fun keep(next: Account, old: Account) {
-    if (next == old) return
-    accountFile.write(next)
+  private suspend fun keep(next: Account, old: Account): Boolean {
+    if (next == old) return true
+    if (!accountFile.write(next)) return false
     _account.value = next
     if (inForeground && next.addresses != old.addresses) router.repick(next)
+    return true
   }
 
   /**
@@ -687,7 +700,7 @@ class AppModel private constructor(private val context: Context) {
    */
   suspend fun receive(m: PhoneMessage): Boolean {
     when (m) {
-      is PhoneMessage.Pair -> serially { signIn(m.message) }
+      is PhoneMessage.Pair -> return serially { signIn(m.message) }
       is PhoneMessage.Book -> {
         // On disk now, not when its turn comes: a sign-in ahead of it can take a while, and the
         // phone has said "Sent", so a kill meanwhile must not lose it.
@@ -706,16 +719,16 @@ class AppModel private constructor(private val context: Context) {
   }
 
   /** Give `work` its turn in the inbox and wait until that turn is over. */
-  private suspend fun serially(work: suspend () -> Unit) {
-    val done = CompletableDeferred<Unit>()
-    inbox.trySend {
+  private suspend fun <T> serially(work: suspend () -> T): T {
+    val done = CompletableDeferred<T>()
+    inbox.send {
       try {
-        work()
-      } finally {
-        done.complete(Unit)
+        done.complete(work())
+      } catch (e: Exception) {
+        done.completeExceptionally(e)
       }
     }
-    done.await()
+    return done.await()
   }
 
   /**
@@ -758,7 +771,9 @@ class AppModel private constructor(private val context: Context) {
    * `expires_at` it is never tried. `discard`: the listener chose to drop what waits to replace
    * the account.
    */
-  private suspend fun signIn(p: PairMessage, discard: Boolean = false) {
+  private suspend fun signIn(p: PairMessage, discard: Boolean = false, deciding: Boolean = false): Boolean {
+    if (p.receiptKey != null && receipts.getString("taken", null) == p.receiptKey) return true
+    unsettledPair = p
     val current = _account.value
     val another = current != null && current.accountId != p.accountId
     if (p.expired(Instant.now())) {
@@ -768,15 +783,17 @@ class AppModel private constructor(private val context: Context) {
         _pendingReplace.value = PendingReplace.Failed(EXPIRED)
         pendingPair = null
       }
-      return
+      settlePair(p, refused = true)
+      return true
     }
+    if (!deciding && pendingPair == p) return false
     // The open span goes into the outbox before the rule is asked.
     if (another) engine.stop()
     val change = AccountRules.change(current?.accountId, p.accountId, outbox.unsentCount, discard)
     if (change is AccountChange.Blocked) {
       _pendingReplace.value = PendingReplace.Waiting
       pendingPair = p
-      return
+      return false
     }
     pendingPair = null
     _pendingReplace.value = if (change == AccountChange.Replace) PendingReplace.Switching else null
@@ -794,20 +811,26 @@ class AppModel private constructor(private val context: Context) {
       // Signed out or switched while it was asked: this pair is not for the watch as it is now.
       // The account as it is now, not as it was: an address refresh may have landed meanwhile.
       val now = _account.value
-      if (now == null || now.accountId != current.accountId) return
+      if (now == null || now.accountId != current.accountId) {
+        settlePair(p, refused = true)
+        return true
+      }
       if (AccountRules.keepsToken(meUserId, p.userId)) {
-        keepSignIn(now, p)
-        return
+        if (!keepSignIn(now, p)) return false
+        settlePair(p, refused = false)
+        return true
       }
     }
     if (current == null) _phase.value = Phase.Setup(SetupStatus.SigningIn)
 
-    fun failed(message: String) {
+    fun failed(message: String, definitive: Boolean = true): Boolean {
+      if (definitive) settlePair(p, refused = true)
       if (_account.value == null) {
         _phase.value = Phase.Setup(SetupStatus.Failed(message))
       } else if (change == AccountChange.Replace) {
         _pendingReplace.value = PendingReplace.Failed(message)
       }
+      return definitive
     }
 
     val deviceName = DeviceIdentity.deviceName(context)
@@ -828,14 +851,13 @@ class AppModel private constructor(private val context: Context) {
       } catch (e: CancellationException) {
         throw e
       } catch (e: APIError) {
-        failed(if (e.status == 401 || e.status == 404) EXPIRED else "Your server refused the sign-in (${e.status}).")
-        return
+        return failed(if (e.status == 401 || e.status == 404) EXPIRED else "Your server refused the sign-in (${e.status}).")
       } catch (_: WrongServer) {
-        failed("Another server answered. Send again from your phone.")
-        return
+        return failed("Another server answered. Send again from your phone.")
+      } catch (_: java.io.IOException) {
+        return failed("Waiting for your server to sign in.", definitive = false)
       } catch (_: Exception) {
-        failed("Can't reach your server. Send again from your phone when the watch is online.")
-        return
+        return failed("The sign-in answer could not be read. Send again from your phone.")
       }
     val session = exchanged.answer
     // A session the watch does not keep ends on its server too, as Sign out ends one (`leaveAccount`).
@@ -845,7 +867,8 @@ class AppModel private constructor(private val context: Context) {
     if (_account.value?.accountId != current?.accountId) {
       // Signed out or switched while it was exchanged: not for the watch as it is now.
       endSession()
-      return
+      settlePair(p, refused = true)
+      return true
     }
     val cleared =
       when {
@@ -855,9 +878,7 @@ class AppModel private constructor(private val context: Context) {
       }
     if (!cleared) {
       endSession()
-      failed("The watch could not remove the previous account's listening. Free some space and send again from your phone.")
-      publishState()
-      return
+      return failed("The watch could not remove the previous account's listening. Free some space and send again from your phone.")
     }
     val a =
       Account(
@@ -868,19 +889,19 @@ class AppModel private constructor(private val context: Context) {
         serverUrl = p.serverUrl,
         addresses = AddressPicker.merge(p.addresses, session.addresses),
         signedInAt = Instant.now(),
+        passwordEpoch = p.passwordEpoch,
       )
     if (!tokens.startSession(a, accountFile, session.token)) {
       // The token was not kept (`setToken` moves it in whole or not at all).
       endSession()
-      failed("The watch could not keep its sign-in.")
-      publishState()
-      return
+      return failed("The watch could not keep its sign-in.")
     }
     _account.value = a
     outbox.recoverListening(a.accountId, places, spans)
     router.start(if (AddressPicker.isOwn(exchanged.base, a.serverUrl, a.addresses)) exchanged.base else null)
     _phase.value = Phase.Ready
     _pendingReplace.value = null
+    settlePair(p, refused = false)
     publishState()
     if (inForeground) {
       becameActive()
@@ -890,6 +911,7 @@ class AppModel private constructor(private val context: Context) {
       router.leaveHome(a)
       checkServer()
     }
+    return true
   }
 
   /**
@@ -897,19 +919,21 @@ class AppModel private constructor(private val context: Context) {
    * new session on the server, and the phone's pairing token runs out unused. What the phone now
    * says of the account (its label, the user's name, the addresses) is taken, as a sign-in would.
    */
-  private suspend fun keepSignIn(current: Account, p: PairMessage) {
+  private suspend fun keepSignIn(current: Account, p: PairMessage): Boolean {
     val a =
       current.copy(
         serverName = p.serverName,
         userName = p.userName.ifEmpty { current.userName },
         serverUrl = p.serverUrl,
         addresses = AddressPicker.merge(current.addresses, p.addresses),
+        passwordEpoch = p.passwordEpoch ?: current.passwordEpoch,
       )
-    keep(a, old = current)
+    if (!keep(a, old = current)) return false
     // The gate is asked again, as a sign-in asks it, unless it stands: a server that was too old
     // may serve the watch now, and a book behind this pair waits for that word (`releaseHeld`).
     if (_phase.value != Phase.Ready || _server.value?.supportsWatch != true) checkServer()
     publishState()
+    return true
   }
 
   /**
@@ -919,7 +943,16 @@ class AppModel private constructor(private val context: Context) {
   fun replace(discard: Boolean) {
     inbox.trySend {
       val p = pendingPair ?: return@trySend
-      signIn(p, discard)
+      signIn(p, discard, deciding = true)
+      PhoneLink.refresh(context)
+    }
+  }
+
+  /** The phone may have pruned the pair while this watch was asleep or awaiting a decision. */
+  suspend fun finishExpiredPair() {
+    serially {
+      val p = unsettledPair
+      if (p != null && p.expired(Instant.now())) signIn(p)
     }
   }
 
@@ -930,10 +963,14 @@ class AppModel private constructor(private val context: Context) {
 
   /** Keep this account: the blocked pair message is dropped, and its books can't come now. */
   fun keepAccount() {
-    pendingPair?.let { held.forget(it.accountId, Instant.now()) }
+    pendingPair?.let {
+      held.forget(it.accountId, Instant.now())
+      settlePair(it, refused = true)
+    }
     pendingPair = null
     _pendingReplace.value = null
     publishState()
+    PhoneLink.refresh(context)
   }
 
   /**
@@ -952,8 +989,10 @@ class AppModel private constructor(private val context: Context) {
     if (!discard) yield()
     // Playback started again, or another sign-out or account switch won while the final send ran.
     if (mine != playGeneration || (!discard && outbox.unsentCount > 0)) return true
+    val pair = unsettledPair
     leaveAccount()
     if (_account.value != null) return false
+    pair?.let { settlePair(it, refused = true) }
     _phase.value = Phase.Setup(SetupStatus.Waiting)
     publishState()
     return true
@@ -1062,6 +1101,9 @@ class AppModel private constructor(private val context: Context) {
         unsentEvents = outbox.unsentCount,
         couldntSync = outbox.couldNotSync().size,
         lastSyncAt = outbox.state.lastSyncAt,
+        receivedPairId = receipts.getString("received_pair_id", null),
+        rejectedPairId = receipts.getString("rejected_pair_id", null),
+        passwordEpoch = a?.passwordEpoch,
       )
     if (statePublication.update(state)) onState?.invoke(state)
   }

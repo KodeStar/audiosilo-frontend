@@ -70,12 +70,15 @@ enum DownloadWait: String, CaseIterable, Equatable, Sendable {
   case connection
   /// The server asked for time (still encoding, or busy).
   case server
+  /// Wear OS is waiting for unmetered Wi-Fi.
+  case wifi
 
   /// The watch's own row text, kept in the record's `message`.
   var message: String {
     switch self {
     case .connection: return "Waiting for a connection"
     case .server: return "Waiting for the server"
+    case .wifi: return "Waiting for Wi-Fi"
     }
   }
 
@@ -100,7 +103,7 @@ enum DownloadWait: String, CaseIterable, Equatable, Sendable {
   func ends(by sign: Sign) -> Bool {
     switch (self, sign) {
     case (_, .answered), (.connection, .landed): return true
-    case (.server, .landed): return false
+    case (.server, .landed), (.wifi, .landed): return false
     }
   }
 
