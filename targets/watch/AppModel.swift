@@ -605,7 +605,7 @@ final class AppModel: ObservableObject {
     guard loaded, let ticket = held.removes.first(where: { $0.id == ticket.id }) else { return }
     held.finishRemove(ticket, accountId: account?.accountId, now: Date()) {
       let ref = ticket.message.ref
-      if let r = downloads.record(ref), ticket.message.covers(addedAt: r.addedAt) { downloads.remove(ref) }
+      if let r = downloads.record(ref), ticket.takes(copyAddedAt: r.addedAt) { downloads.remove(ref) }
     }
   }
 

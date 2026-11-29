@@ -36,6 +36,14 @@ struct RemoveTicket: Codable, Equatable, Identifiable, Sendable {
   /// When it arrived: one older than `HeldBooks.MAX_AGE` is dropped (the phone has stopped saying
   /// "removing" by then).
   var arrivedAt: Date
+
+  /// Whether this `remove` takes the copy added at `addedAt`. A Send still waiting beside it (its
+  /// time not on the record yet: a full disk keeps `settle` from saving it) speaks for that copy,
+  /// so one asked after the `remove` keeps it, as `finishRemove` keeps its row.
+  func takes(copyAddedAt addedAt: Date) -> Bool {
+    let asked = row.flatMap { $0.waiting ? $0.book.askedAt : nil }
+    return message.covers(addedAt: max(asked ?? addedAt, addedAt))
+  }
 }
 
 /// `held-books.json`: the books, then the `remove`s not handled yet. Before 2.7.0 it held the books

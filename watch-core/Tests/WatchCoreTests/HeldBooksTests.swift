@@ -415,6 +415,29 @@ final class HeldBooksTests: XCTestCase {
     RemoveMessage(serverId: "srv-a", userId: 1, ref: BookRef(libraryId: 1, path: path))
   }
 
+  // A full disk keeps a Send's time off the copy's record (`settle` saves it only once the index
+  // is saved), so the held row speaks for that copy: a Remove asked between the two leaves both,
+  // not the row alone to download again what it just took.
+  func testASendStillHeldBesideACopyKeepsItFromAnEarlierRemove() {
+    let held = HeldBooks(url: nil)
+    var send = bookA()
+    send.askedAt = t0.addingTimeInterval(20)
+    held.hold(send, now: t0.addingTimeInterval(21))
+    var between = removeA()
+    between.askedAt = t0.addingTimeInterval(10)
+    let ticket = held.noteRemove(between, now: t0.addingTimeInterval(22))
+    XCTAssertFalse(ticket.takes(copyAddedAt: t0), "the copy came at t0, the Send at t0+20")
+    XCTAssertTrue(held.finishRemove(ticket, accountId: A, now: t0.addingTimeInterval(30)))
+    XCTAssertEqual(held.books.map(\.book), [send], "the row stays too")
+    var after = between
+    after.askedAt = send.askedAt
+    XCTAssertTrue(held.noteRemove(after, now: t0.addingTimeInterval(31)).takes(copyAddedAt: t0), "asked after the Send")
+    XCTAssertTrue(RemoveTicket(message: between, row: nil, arrivedAt: t0).takes(copyAddedAt: t0), "no Send held")
+    let givenUp = HeldBook(book: send, heldAt: t0, gaveUpAt: t0)
+    XCTAssertTrue(RemoveTicket(message: between, row: givenUp, arrivedAt: t0).takes(copyAddedAt: t0),
+                  "a Send given up on speaks for nothing")
+  }
+
   func testRemoveForTheSignedInAccountGoesAndClearsItsRow() {
     let held = HeldBooks(url: nil)
     held.hold(bookA(), now: t0)
