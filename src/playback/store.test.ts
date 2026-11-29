@@ -4280,6 +4280,26 @@ describe('an engine that measured a file short (a VBR MP3 with no seek header)',
     expect(mockSvc.pause).not.toHaveBeenCalled();
   });
 
+  it("iOS's remote move into a later file, told before its file, waits out a slow start seek", async () => {
+    // Resumed at 30 s, still buffering there; the lock screen's next chapter, 45 s into file 2:
+    // iOS tells the move at once, then its file and target, and the start seek lands late.
+    await resume(30);
+    pushSnapshot(snap('loading', 30, { trackIndex: 0 }));
+    remoteMove!(1, 45);
+    pushSnapshot(snap('loading', 45, { trackIndex: 1 }));
+    jest.advanceTimersByTime(FAULT_HOLD_MS * 3); // a slow stream
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot).toMatchObject({
+      state: 'loading',
+      trackIndex: 1,
+      position: 45,
+    });
+    pushSnapshot(snap('playing', 45.02, { trackIndex: 1 })); // landed: a place only
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'playing', trackIndex: 1 });
+    expect(mockSvc.pause).not.toHaveBeenCalled();
+  });
+
   it('a seek on a faulted book puts the engine in the snapshot file by its index', async () => {
     await resume(30);
     ranOff();
