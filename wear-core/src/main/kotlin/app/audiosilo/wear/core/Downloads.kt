@@ -5,6 +5,7 @@
 package app.audiosilo.wear.core
 
 import java.io.File
+import java.nio.file.Files
 import java.time.Instant
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -68,7 +69,7 @@ data class DownloadRecord(
   /** Why it failed, or what it waits for. */
   val message: String? = null,
   val addedAt: StoredInstant,
-  /** The phone's `sent_at` when the phone queued it: a `remove` older than this is ignored. */
+  /** Stored as sentAt by earlier versions too. The phone's asked_at, or its legacy sent_at. */
   val sentAt: StoredInstant? = null,
   /** Q3: no unmetered Wi-Fi came within 30 s, so the row offers the phone's connection. */
   val waitingForWifi: Boolean = false,
@@ -85,7 +86,7 @@ data class DownloadRecord(
   val bytes: Long
     get() = files.mapNotNull { it.bytes }.sum()
 
-  /** When it was queued, for `PhoneMessages.removeApplies`. */
+  /** The time reported to the phone and checked against Remove, including after a Send again. */
   val queuedAt: Instant
     get() = sentAt ?: addedAt
 
@@ -93,7 +94,7 @@ data class DownloadRecord(
    * What `watch-state` says of this book: its stage, and its size only once it is ready, so bytes
    * landing mid-download are no change for the phone (StatePublication).
    */
-  fun stateBook(): WatchStateBook = WatchStateBook(ref, title, state, if (state == WatchStateBook.State.READY) bytes else null)
+  fun stateBook(): WatchStateBook = WatchStateBook(ref, title, state, if (state == WatchStateBook.State.READY) bytes else null, queuedAt)
 }
 
 /** One row of Continue listening: a book started and not finished, with its title. */
@@ -174,11 +175,13 @@ class DownloadIndex(file: File?, private val newFolder: () -> String = { java.ut
   private val file = file?.let { JsonFile(it, ListSerializer(DownloadRecord.serializer())) }
   private val lock = Any()
 
-  /**
-   * The index is there, but could be neither read nor moved aside (`restored`; set before `flow`
-   * reads it): nothing is written over it, and each commit tries the move again.
-   */
-  private var inTheWay = false
+  /** False while the index cannot be read, or a corrupt one cannot be moved aside. */
+  var loaded = file == null
+    get() = synchronized(lock) { field }
+    private set
+
+  /** The account left while its index still could not be deleted. */
+  private var discardOnRead = false
 
   /**
    * This launch read the index cleanly (it read, or there was none), so the records are every book
@@ -186,13 +189,13 @@ class DownloadIndex(file: File?, private val newFolder: () -> String = { java.ut
    * books it named are unknown, and their folders are kept.
    */
   private var readCleanly = file == null
-  private val flow = MutableStateFlow(this.file?.let(::restored) ?: emptyList())
+  private val flow = MutableStateFlow(emptyList<DownloadRecord>())
 
   val records: StateFlow<List<DownloadRecord>> = flow.asStateFlow()
 
   /** False when the last write failed (a full disk): `records` would not survive a kill. */
   @Volatile
-  var saved: Boolean = true
+  var saved: Boolean = loaded
     private set
 
   /** What `watch-state` was last told of the books: each one's stage, and `saved`. */
@@ -202,12 +205,43 @@ class DownloadIndex(file: File?, private val newFolder: () -> String = { java.ut
 
   /**
    * Bumped once a change moves what `watch-state` is made of, after both parts are set: a stage
-   * moving (queued, preparing, downloading, ready, failed; not bytes landing or a row's message),
-   * from whichever thread moved it, or `saved` flipping (fe#285), which settles the phone's held
+   * moving, a Send again advancing a book's request time, or `saved` flipping (fe#285), which settles the phone's held
    * books or keeps them with no stage moving (a full disk filling up while bytes land, or space
    * coming back), so the phone hears of it then, not when the book's run ends.
    */
   val news: StateFlow<Int> = newsFlow.asStateFlow()
+
+  init {
+    reload()
+  }
+
+  /** Retry a pending read. As in Swift's DownloadIndexJoin, disk wins ties with books queued meanwhile. */
+  fun reload(): Boolean =
+    synchronized(lock) {
+      if (loaded) return true
+      val index = checkNotNull(file)
+      val kept = index.load()
+      val disk =
+        when (kept) {
+          JsonLoad.Unreadable -> return false
+          JsonLoad.Corrupt -> {
+            if (!index.moveAside(ASIDE_PREFIX)) return false
+            emptyList()
+          }
+          JsonLoad.Missing -> {
+            // File.exists() also returns false when the parent directory cannot be searched yet.
+            if (!Files.notExists(index.file.toPath())) return false
+            emptyList()
+          }
+          is JsonLoad.Value -> kept.value
+        }
+      readCleanly = kept != JsonLoad.Corrupt
+      val records = if (discardOnRead) flow.value else (disk + flow.value).distinctBy { it.ref }
+      discardOnRead = false
+      loaded = true
+      publish(records, records == disk || index.write(records.ifEmpty { null }))
+      true
+    }
 
   fun record(ref: BookRef): DownloadRecord? = flow.value.firstOrNull { it.ref == ref }
 
@@ -219,9 +253,14 @@ class DownloadIndex(file: File?, private val newFolder: () -> String = { java.ut
    */
   fun enqueue(ref: BookRef, title: String, author: String?, now: Instant, sentAt: Instant? = null): Boolean =
     synchronized(lock) {
+      reload()
       val r = record(ref)
       if (r != null) {
-        if (r.state != WatchStateBook.State.FAILED) return false
+        if (r.state != WatchStateBook.State.FAILED) {
+          // A held Send may still be waiting for its timestamp to reach disk.
+          if (loaded && !saved) commit(flow.value)
+          return false
+        }
         commit(
           flow.value.map {
             if (it.ref == ref) it.copy(state = WatchStateBook.State.QUEUED, message = null, addedAt = now, sentAt = sentAt) else it
@@ -243,9 +282,19 @@ class DownloadIndex(file: File?, private val newFolder: () -> String = { java.ut
       true
     }
 
+  /** A Send for a copy already here. Settle the held book only once its time survives a restart. */
+  fun noteAsked(ref: BookRef, at: Instant?): Boolean =
+    synchronized(lock) {
+      val r = record(ref) ?: return false
+      if (r.state == WatchStateBook.State.FAILED) return false
+      if (at != null && at > r.queuedAt) update(ref) { it.copy(sentAt = at) }
+      saved
+    }
+
   /** Change one record; nothing when it is gone (removed meanwhile). Returns the new record. */
   fun update(ref: BookRef, change: (DownloadRecord) -> DownloadRecord): DownloadRecord? =
     synchronized(lock) {
+      reload()
       val r = record(ref) ?: return null
       val next = change(r)
       if (next != r) commit(flow.value.map { if (it.ref == ref) next else it })
@@ -262,6 +311,7 @@ class DownloadIndex(file: File?, private val newFolder: () -> String = { java.ut
    */
   fun remove(ref: BookRef, files: (DownloadRecord) -> Unit = {}): DownloadRecord? =
     synchronized(lock) {
+      reload()
       val r = record(ref) ?: return null
       commit(flow.value.filter { it.ref != ref })
       files(r)
@@ -271,12 +321,16 @@ class DownloadIndex(file: File?, private val newFolder: () -> String = { java.ut
 
   /**
    * Forget every record (the account was left), then remove their files (`files`) under the lock,
-   * and after them any index set aside as unreadable: the folders it kept from `dropOrphans` are
+   * and after them any index set aside as corrupt: the folders it kept from `dropOrphans` are
    * gone with the account, and a kill before leaves them kept, not half dropped.
    */
   fun removeAll(files: () -> Unit = {}) {
     synchronized(lock) {
-      commit(emptyList())
+      val cleared = file?.let { it.file.delete() || Files.notExists(it.file.toPath()) } ?: true
+      discardOnRead = !cleared
+      loaded = cleared
+      readCleanly = cleared
+      publish(emptyList(), cleared)
       files()
       file?.asides(ASIDE_PREFIX)?.forEach { it.delete() }
     }
@@ -311,28 +365,14 @@ class DownloadIndex(file: File?, private val newFolder: () -> String = { java.ut
     }
   }
 
-  /**
-   * The index kept. One that exists but can't be read or decoded is moved aside
-   * (`downloads-unread-*.json`, as the outbox does), never written over, and the watch starts with
-   * no books (fe#219). One that can't be moved either stays in the way (`inTheWay`).
-   */
-  private fun restored(file: JsonFile<List<DownloadRecord>>): List<DownloadRecord> =
-    when (val kept = file.load()) {
-      is JsonLoad.Value -> kept.value.also { readCleanly = true }
-      JsonLoad.Missing -> emptyList<DownloadRecord>().also { readCleanly = true }
-      JsonLoad.Unreadable,
-      JsonLoad.Corrupt -> {
-        inTheWay = !file.setAside(ASIDE_PREFIX)
-        emptyList()
-      }
-    }
-
   private fun commit(next: List<DownloadRecord>) {
-    // Never over an index still in the way: aside now if it moves, else these stay in memory alone.
-    if (inTheWay) inTheWay = file?.setAside(ASIDE_PREFIX) == false
+    publish(next, loaded && (file?.write(next.ifEmpty { null }) ?: true))
+  }
+
+  private fun publish(next: List<DownloadRecord>, onDisk: Boolean) {
     // Saved before the flow moves: a `news` collector reads `saved`, and it can run inside the
     // assignment below (on the main thread) or while a worker's write is still on.
-    saved = if (inTheWay) false else file?.write(next.ifEmpty { null }) ?: true
+    saved = onDisk
     flow.value = next
     val now = next.map { it.stateBook() } to saved
     if (now != told) {

@@ -73,13 +73,16 @@ class HeldBooks(file: File?) {
 
   /**
    * Age what is here and forget what `accountId` now has on the watch (`onWatch`, whichever way it
-   * got there: nothing is left to hold, or to report as not delivered).
+   * got there). A waiting Send stays held until its newer request time is saved on the copy.
    */
   @Synchronized
-  fun settle(accountId: String?, onWatch: List<BookRef>, now: Instant) {
+  fun settle(accountId: String?, onWatch: List<BookRef>, now: Instant, noteAsked: (BookMessage) -> Boolean = { true }) {
     if (books.isEmpty()) return
     val here = onWatch.toSet() - removing.toSet()
-    commit(books.filter { !(it.book.accountId == accountId && it.book.ref in here) }, now)
+    val remaining = books.filterNot { row ->
+      row.book.accountId == accountId && row.book.ref in here && (!row.waiting || noteAsked(row.book))
+    }
+    commit(remaining, now)
   }
 
   /**
@@ -111,7 +114,7 @@ class HeldBooks(file: File?) {
   /**
    * A `remove`'s turn, with the watch signed in to `accountId`: true when the book goes too, which
    * `takeBook` sees to. Its own account only: signed out or on another account nothing changes. The
-   * row it found goes, waiting or given up on; one sent again since has another `heldAt`, and stays.
+   * row it found goes if covered. A book asked for later or held again since stays.
    * The ticket closes only after `takeBook`: stopping a playing book publishes with its record still
    * here, and that must settle no row.
    */
@@ -120,7 +123,9 @@ class HeldBooks(file: File?) {
     try {
       if (ticket.message.accountId != accountId) return false
       val row = ticket.row
-      if (row != null) commit(books.filter { !(it.id == row.id && it.heldAt == row.heldAt) }, now)
+      if (row != null && PhoneMessages.removeApplies(ticket.message, row.book.orderedAt)) {
+        commit(books.filterNot { it.heldAt == row.heldAt && it.book == row.book }, now)
+      }
       takeBook()
       return true
     } finally {
@@ -139,6 +144,7 @@ class HeldBooks(file: File?) {
           it.book.title,
           if (it.waiting) WatchStateBook.State.QUEUED else WatchStateBook.State.FAILED,
           null,
+          it.book.orderedAt ?: it.heldAt,
         )
       }
 

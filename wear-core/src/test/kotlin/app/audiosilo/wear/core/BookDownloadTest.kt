@@ -395,6 +395,53 @@ class DownloadIndexTest {
   }
 
   @Test
+  fun aSendAgainAdvancesTheKeptCopyAndSurvivesARestart() {
+    val file = File(dir, "downloads.json")
+    val idx = DownloadIndex(file) { "f" }
+    idx.enqueue(REF, "Book", null, T0.plusSeconds(200), sentAt = T0)
+    idx.update(REF) { it.copy(state = WatchStateBook.State.READY) }
+    val original = idx.record(REF)!!
+    val later = T0.plusSeconds(10)
+    val news = idx.news.value
+    assertEquals(T0, original.stateBook().addedAt)
+    assertTrue(idx.noteAsked(REF, later))
+    assertTrue(idx.noteAsked(REF, later))
+    assertTrue(idx.noteAsked(REF, T0))
+    assertTrue(idx.noteAsked(REF, null))
+    assertEquals(news + 1, idx.news.value)
+    val copy = DownloadIndex(file).record(REF)!!
+    assertEquals(original.copy(sentAt = later), copy)
+    assertEquals(later, copy.stateBook().addedAt)
+    assertFalse(PhoneMessages.removeApplies(RemoveMessage("srv", 7, REF, sentAt = T0.plusSeconds(600), askedAt = T0), copy.queuedAt))
+  }
+
+  @Test
+  fun aSendAgainStaysHeldUntilItsTimeIsSaved() {
+    val file = File(dir, "downloads.json")
+    val idx = DownloadIndex(file)
+    idx.enqueue(REF, "Book", null, T0)
+    val heldFile = File(dir, "held.json")
+    val held = HeldBooks(heldFile)
+    val book = BookMessage("srv", 7, REF, "Book", askedAt = T0.plusSeconds(10))
+    held.hold(book, T0.plusSeconds(50))
+    val original = File(dir, "original.json")
+    assertTrue(file.renameTo(original))
+    assertTrue(file.mkdir())
+    File(file, "block").writeText("")
+    held.settle(book.accountId, listOf(REF), T0) { idx.noteAsked(it.ref, it.orderedAt) }
+    assertFalse(idx.saved)
+    assertEquals(listOf(book), HeldBooks(heldFile).books.map { it.book })
+    file.deleteRecursively()
+    assertTrue(original.renameTo(file))
+    assertFalse(idx.enqueue(REF, "Book", null, T0))
+    assertTrue(idx.saved)
+    val again = DownloadIndex(file)
+    HeldBooks(heldFile).settle(book.accountId, listOf(REF), T0) { again.noteAsked(it.ref, it.orderedAt) }
+    assertTrue(HeldBooks(heldFile).books.isEmpty())
+    assertEquals(book.askedAt, DownloadIndex(file).record(REF)!!.queuedAt)
+  }
+
+  @Test
   fun survivesAKillAndForgetsTheFileWhenEmpty() {
     val file = File(dir, "downloads.json")
     val idx = DownloadIndex(file) { "f" }

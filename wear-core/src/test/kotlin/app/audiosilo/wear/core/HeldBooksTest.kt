@@ -241,9 +241,9 @@ class HeldBooksTest {
   fun reportsQueuedThenFailedWithNoBytes() {
     val held = HeldBooks(null)
     held.hold(bookA(), t0)
-    assertEquals(listOf(WatchStateBook(bookA().ref, "One", WatchStateBook.State.QUEUED, null)), held.stateRows(A))
-    held.giveUp(A, t0)
-    assertEquals(listOf(WatchStateBook(bookA().ref, "One", WatchStateBook.State.FAILED, null)), held.stateRows(A))
+    assertEquals(listOf(WatchStateBook(bookA().ref, "One", WatchStateBook.State.QUEUED, addedAt = t0)), held.stateRows(A))
+    held.settle(null, emptyList(), t0.addingSeconds(HeldBooks.MAX_AGE))
+    assertEquals(listOf(WatchStateBook(bookA().ref, "One", WatchStateBook.State.FAILED, addedAt = t0)), held.stateRows(A))
   }
 
   // Its books read as the account the state names, so another's would be listed under the wrong one.
@@ -257,15 +257,51 @@ class HeldBooksTest {
   }
 
   @Test
-  fun theRowsFitTheMessageWithNoNewField() {
+  fun theFailedRowReportsWhenItWasAdded() {
     val held = HeldBooks(null)
-    held.hold(bookA(), t0)
-    held.giveUp(A, t0)
+    held.hold(bookA(), t0.addingSeconds(-HeldBooks.MAX_AGE))
+    held.settle(null, emptyList(), t0)
     val state = WatchState(true, "srv-a", 1, "2.6.0", held.stateRows(A), 0, 0, null)
     val books = PhoneMessages.encode(state)["books"]!!.jsonArray
     val first = books[0].jsonObject
     assertEquals("failed", first["state"]?.jsonPrimitive?.content)
-    assertEquals(setOf("library_id", "path", "title", "state"), first.keys)
+    assertEquals(setOf("library_id", "path", "title", "state", "added_at"), first.keys)
+  }
+
+  @Test
+  fun aRowReportsTheAskThenTheLegacySendThenArrival() {
+    val held = HeldBooks(null)
+    val asked = t0.minusSeconds(30)
+    val arrived = t0.plusSeconds(5)
+    held.hold(bookA().copy(askedAt = asked, sentAt = t0), t0)
+    held.hold(bookA("A/Old"), arrived)
+    held.hold(bookA("A/Wear").copy(sentAt = t0), arrived)
+    assertEquals(listOf(asked, arrived, t0), held.stateRows(A).map { it.addedAt })
+  }
+
+  @Test
+  fun onlyAWaitingSendAdvancesTheTimeOnAnExistingCopy() {
+    val held = HeldBooks(null)
+    val waiting = bookA().copy(askedAt = t0)
+    val givenUp = bookA("A/GivenUp")
+    held.hold(givenUp, t0.addingSeconds(-HeldBooks.MAX_AGE))
+    held.hold(waiting, t0)
+    val asked = mutableListOf<BookMessage>()
+    held.settle(A, listOf(waiting.ref, givenUp.ref), t0) { asked.add(it) }
+    assertEquals(listOf(waiting), asked)
+    assertTrue(held.books.isEmpty())
+  }
+
+  @Test
+  fun aRemoveAskedBeforeTheBookLeavesItsRow() {
+    val held = HeldBooks(null)
+    val book = bookA().copy(askedAt = t0.plusSeconds(10), sentAt = t0.plusSeconds(20))
+    held.hold(book, t0)
+    val earlier = removeA().copy(askedAt = t0, sentAt = t0.plusSeconds(600))
+    assertTrue(held.finishRemove(held.noteRemove(earlier), A, t0))
+    assertEquals(listOf(book), held.books.map { it.book })
+    assertTrue(held.finishRemove(held.noteRemove(earlier.copy(askedAt = book.askedAt)), A, t0))
+    assertTrue(held.books.isEmpty())
   }
 
   // Across a kill

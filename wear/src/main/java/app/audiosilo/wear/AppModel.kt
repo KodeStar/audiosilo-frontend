@@ -294,6 +294,7 @@ class AppModel private constructor(private val context: Context) {
   /** Launch and every return to the foreground. */
   fun becameActive() {
     inForeground = true
+    downloads.reload()
     releaseHeld()
     val a = _account.value ?: return
     router.startRechecks { _account.value }
@@ -669,9 +670,10 @@ class AppModel private constructor(private val context: Context) {
   /**
    * One of the phone's messages (PhoneLink's entry point), handled one at a time in
    * the order they came: a `book` that follows its `pair` is handled once that sign-in is done.
-   * Returns when this message's turn is over, so the caller can put its receipt after.
+   * Returns true when the caller can acknowledge the item. A Remove against an unread index
+   * stays in the Data Layer for the next sweep.
    */
-  suspend fun receive(m: PhoneMessage) {
+  suspend fun receive(m: PhoneMessage): Boolean {
     when (m) {
       is PhoneMessage.Pair -> serially { signIn(m.message) }
       is PhoneMessage.Book -> {
@@ -682,10 +684,12 @@ class AppModel private constructor(private val context: Context) {
         serially { releaseHeld() }
       }
       is PhoneMessage.Remove -> {
+        if (!downloads.reload()) return false
         val ticket = held.noteRemove(m.message)
         serially { remove(ticket) }
       }
     }
+    return true
   }
 
   /** Give `work` its turn in the inbox and wait until that turn is over. */
@@ -703,8 +707,7 @@ class AppModel private constructor(private val context: Context) {
 
   /**
    * A `remove`'s turn: the same path as removing by hand. Refused for any account but this one
-   * (`finishRemove`), and a `remove` older than the download it would remove is ignored (its
-   * `sent_at` before the book's).
+   * (`finishRemove`). A copy asked for after the Remove stays.
    */
   private fun remove(ticket: RemoveTicket) {
     held.finishRemove(ticket, _account.value?.accountId, Instant.now()) {
@@ -986,6 +989,12 @@ class AppModel private constructor(private val context: Context) {
     pendingPair = null
     // A failed removal keeps retrying after sign-out. A replacement token waits for the drain,
     // and a signed-out launch asks for the removals again before it can recover listening.
+    if (!downloads.saved) {
+      durable.submit(JsonFile.writerKey(files.downloadsIndex)) {
+        downloads.removeAll()
+        downloads.saved
+      }
+    }
     durable.submit(JsonFile.writerKey(files.account)) { accountFile.write(null) }
     durable.submit(JsonFile.writerKey(files.session)) { tokens.setToken(null) }
     _account.value = null
@@ -1006,18 +1015,19 @@ class AppModel private constructor(private val context: Context) {
       scope.launch { publishState() }
       return
     }
+    if (!downloads.loaded) return
     val who = _account.value?.accountId
     // A row goes only for a record a kill can't lose (a full disk keeps it in memory alone), and
     // not for a failed one: sent again, that book still wants the retry `enqueue` gives it.
     val records = downloads.records.value
     val onWatch = if (downloads.saved) records.filter { it.state != WatchStateBook.State.FAILED }.map { it.ref } else emptyList()
-    held.settle(who, onWatch, Instant.now())
+    held.settle(who, onWatch, Instant.now()) { b -> downloads.noteAsked(b.ref, b.orderedAt) }
     if (_heldBooks.value != held.books) _heldBooks.value = held.books
     val rows = held.stateRows(who)
     // One entry per book: a row kept beside its record speaks for it until it settles.
     val rowRefs = rows.map { it.ref }.toSet()
     val books =
-      records.filter { it.ref !in rowRefs }.map(DownloadRecord::stateBook) + rows
+      downloads.records.value.filter { it.ref !in rowRefs }.map(DownloadRecord::stateBook) + rows
     val a = _account.value
     val state =
       WatchState(

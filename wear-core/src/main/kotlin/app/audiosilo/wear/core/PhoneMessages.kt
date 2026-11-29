@@ -118,7 +118,7 @@ sealed interface PhoneMessage {
 }
 
 /** One book on the watch, as `watch-state` reports it. */
-data class WatchStateBook(val ref: BookRef, val title: String, val state: State, val bytes: Long? = null) {
+data class WatchStateBook(val ref: BookRef, val title: String, val state: State, val bytes: Long? = null, val addedAt: Instant? = null) {
   enum class State(val wire: String) {
     QUEUED("queued"),
     PREPARING("preparing"),
@@ -363,6 +363,7 @@ object PhoneMessages {
               put("title", b.title)
               put("state", b.state.wire)
               b.bytes?.let { put("bytes", it) }
+              b.addedAt?.let { put("added_at", ISOTime.string(it)) }
             }
           )
         }
