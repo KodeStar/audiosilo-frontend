@@ -39,6 +39,12 @@ function fileIndexOf(value: number | bigint | null | undefined): number | undefi
   return Number.isInteger(file) && file >= 0 ? file : undefined;
 }
 
+/** A file length a native event tells, or undefined when it tells none: 0 is iOS's "not
+ * known yet" (a fresh item with no server length), never the file's length. */
+function lengthOf(value: number | undefined): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
 /** A progress tick whose place jumped while playing, held back (`LANDING_HOLD_MS`) since
  * `since`, from the last tick taken before it (`from`). `trackIndex`: the file it is in, when
  * the engine named it in the tick or a subsequent file change. */
@@ -304,12 +310,10 @@ class NativePlaybackService implements PlaybackService {
    * Android (Media3) reports the new file's tick before the item change, the tick naming its
    * file (`progress`): the change is told already, by the tick taken or by the one held for
    * its move, and there is nothing more to tell. A change no tick told (an item change with no
-   * discontinuity) is the file's from here, and a tick held in another file meanwhile is read
-   * as `progress` reads a tick naming the new one: a held tick that playing explains (on from
-   * the old file's end) is a run-on, told at once with the new file; any other is a move whose
-   * report may still come (`onRemoteMove`, up to 300 ms on), told with its place, the move's or
-   * at the wait's end; until then the snapshot keeps the place before the jump, with its own
-   * file.
+   * discontinuity) carries the controller's place in the new file, which the snapshot takes.
+   * Only a binary that sends no place reads a tick held in another file meanwhile as
+   * `progress` reads a tick naming the new one: a run-on (on from the old file's end) is told
+   * at once with the new file; any other waits, with its place, for its move or the wait's end.
    *
    * iOS tells the change before the new file's first tick: a held tick was the file it
    * leaves, taken first, and a new file starts at 0 until its tick.
@@ -391,14 +395,16 @@ class NativePlaybackService implements PlaybackService {
       AudiosiloPlayer.addListener('onTrackChange', ({ index, duration, position, book, load }) => {
         if (!this.name(book, load)) return;
         const file = fileIndexOf(index);
-        if (file !== undefined) this.fileChanged(file, duration, position);
+        const place =
+          typeof position === 'number' && Number.isFinite(position) ? position : undefined;
+        if (file !== undefined) this.fileChanged(file, lengthOf(duration), place);
       }),
       // The engine already moved (the lock screen, a headset, the car): the store hears of
       // the move first, its landed place (this snapshot's, `getSnapshot`) right after, so its
       // listening span ends where the engine was, never at the landed place (fe#211). A tick
-      // held for it (`progress`) is replaced, its length kept: a move into another file lands
-      // in a tick with that file's length. The listeners take the place whatever the handler
-      // does.
+      // held for it (`progress`) is replaced, its length kept only when it is the destination
+      // file's (iOS tells that length with the move; Android's first tick after it does). The
+      // listeners take the place whatever the handler does.
       AudiosiloPlayer.addListener(
         'onRemoteMove',
         ({ trackIndex: index, position, duration, book, load }) => {
@@ -414,7 +420,7 @@ class NativePlaybackService implements PlaybackService {
               : undefined;
           const sameFileLength =
             trackIndex === this.snapshot.trackIndex ? this.snapshot.duration : 0;
-          const length = duration ?? heldLength ?? sameFileLength;
+          const length = lengthOf(duration) ?? heldLength ?? sameFileLength;
           this.dropHeld();
           this.setPlace({ trackIndex, position, duration: length }, performance.now());
           try {

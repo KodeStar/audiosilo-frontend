@@ -743,6 +743,14 @@ describe('a progress tick that jumped while playing', () => {
     expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 0, duration: 200 });
   });
 
+  // A remote move rebuilt in the same file: iOS reads 0 from a fresh item with no server length.
+  it('keeps a known file length when a move in that file tells it as 0', async () => {
+    const { svc } = await playing();
+    send('onRemoteMove', { trackIndex: 0, position: 40, duration: 0 });
+    send('onTrackChange', { index: 0, duration: 0 });
+    expect(svc.getSnapshot()).toMatchObject({ trackIndex: 0, position: 40, duration: 100 });
+  });
+
   it('starts the new file at 0 on iOS, where its first tick comes after the change', async () => {
     const { svc, places } = await nearTheEnd();
     send('onTrackChange', { index: 1 });
