@@ -106,7 +106,11 @@ export function useSliderControl({
     const v = valueAt(f);
     onValueCommit(snapTap ? snapTap(v) : v);
   });
-  const previewValue = useLatest((v: number | null) => onPreview?.(v));
+  // The value under the finger (none on an empty range), then null when the drag is over.
+  const preview = useLatest((f: number | null) => {
+    if (f === null) onPreview?.(null);
+    else if (span > 0) onPreview?.(valueAt(f));
+  });
   const fracAt = (x: number) => {
     'worklet';
     const w = width.get();
@@ -122,12 +126,12 @@ export function useSliderControl({
       if (e.pointerType === KEY_POINTER) return;
       dragging.set(1);
       dragFrac.set(fracAt(e.x));
-      if (span > 0) runOnJS(previewValue)(min + dragFrac.get() * span);
+      runOnJS(preview)(dragFrac.get());
     },
     onUpdate: (e) => {
       if (e.pointerType === KEY_POINTER) return;
       dragFrac.set(fracAt(e.x));
-      if (span > 0) runOnJS(previewValue)(min + dragFrac.get() * span);
+      runOnJS(preview)(dragFrac.get());
     },
     onDeactivate: (e) => {
       // The scroll view or system may take over the drag. Finalize still clears the preview.
@@ -138,7 +142,7 @@ export function useSliderControl({
     },
     onFinalize: () => {
       dragging.set(0);
-      runOnJS(previewValue)(null);
+      runOnJS(preview)(null);
     },
   });
   // Keep the default tap window so a deliberate, slow press-and-release still jumps.

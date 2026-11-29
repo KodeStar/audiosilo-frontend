@@ -6,6 +6,8 @@ import {
   getByGestureTestId,
 } from 'react-native-gesture-handler/jest-utils';
 
+import { builtByCompiler } from '@/testing/react-compiler';
+
 const mockTouchActions: unknown[] = [];
 jest.mock('react-native-gesture-handler', () => ({
   ...jest.requireActual('react-native-gesture-handler'),
@@ -23,6 +25,7 @@ jest.mock('react-native-gesture-handler', () => ({
 
 /* eslint-disable import/first */
 import { Slider } from './slider';
+import { useSliderControl } from './use-slider-control';
 /* eslint-enable import/first */
 
 function props(over: Partial<React.ComponentProps<typeof Slider>> = {}) {
@@ -102,7 +105,10 @@ describe('Slider', () => {
     expect(p.onValueCommit).not.toHaveBeenCalled();
   });
 
-  it('calls the latest callbacks after a playback tick mid-drag', async () => {
+  it('keeps its gestures through a playback tick mid-drag, and calls the latest callbacks', async () => {
+    // The React Compiler memoises the gesture configs; skipped, every tick would send the
+    // native handlers a new config and rebuild their UI-thread callbacks.
+    expect(builtByCompiler(useSliderControl)).toBe(true);
     const first = jest.fn();
     const latest = jest.fn();
     const onPreview = jest.fn();
@@ -112,12 +118,16 @@ describe('Slider', () => {
     await fireEvent(slider, 'layout', { nativeEvent: { layout: { width: 200, height: 44 } } });
     const panId = 'Playback position-pan';
     const tapId = 'Playback position-tap';
+    const pan = getByGestureTestId(panId);
+    const tap = getByGestureTestId(tapId);
     const drag = createGestureController(panId);
     drag.begin({ x: 20 });
     drag.activate({ x: 30 });
     await screen.rerender(
       <Slider {...base} value={61} onValueCommit={latest} onPreview={onPreview} />,
     );
+    expect(getByGestureTestId(panId)).toBe(pan);
+    expect(getByGestureTestId(tapId)).toBe(tap);
 
     drag.update({ x: 40 });
     expect(onPreview).toHaveBeenCalledWith(60);
@@ -126,5 +136,13 @@ describe('Slider', () => {
     fireGestureHandler(getByGestureTestId(tapId), [{ x: 100 }]);
     expect(latest).toHaveBeenLastCalledWith(150);
     expect(first).not.toHaveBeenCalled();
+    // A new range (the seek bar's next chapter) maps on the JS side: same gestures.
+    await screen.rerender(
+      <Slider {...base} max={600} value={61} onValueCommit={latest} onPreview={onPreview} />,
+    );
+    expect(getByGestureTestId(panId)).toBe(pan);
+    fireGestureHandler(getByGestureTestId(panId), [{ x: 20 }, { x: 60 }]);
+    expect(onPreview.mock.calls.slice(-3)).toEqual([[60], [180], [null]]);
+    expect(latest).toHaveBeenLastCalledWith(180);
   });
 });
