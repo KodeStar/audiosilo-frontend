@@ -371,7 +371,7 @@ object PhoneMessages {
       is PhoneMessage.Remove -> message.message.sentAt
       is PhoneMessage.Pair -> null
     } ?: return false
-    return requested <= now.minusSeconds(7 * 86400L)
+    return now.secondsSince(requested) >= HeldBooks.MAX_AGE
   }
 
   /** `watch-state` as JSON (the bytes of its DataItem). */

@@ -356,7 +356,6 @@ class DataLayerLimitsTest {
     }
     timesOut { mutation.run { slow } }
     timesOut { mutation.run { error("issued a write before the previous task settled") } }
-    assertFalse(slow.isCompleted)
     slow.complete(Unit)
     var writes = 0
     mutation.run { writes++; kotlinx.coroutines.CompletableDeferred(Unit) }

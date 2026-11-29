@@ -294,9 +294,9 @@ object WearRules {
   /** One alarm for the first pending deadline. A cached state alone needs no wake. */
   fun nextPrune(own: List<Item>, absent: Map<String, Long>): Long? =
     own.mapNotNull { item ->
+      if (pairNode(item) != null) return@mapNotNull item.payload?.let(::expiresAt)
       val node = WearPaths.addressee(item.path) ?: return@mapNotNull null
-      if (item.path == WearPaths.pair(node)) item.payload?.let(::expiresAt)
-      else absent[node]?.plus(ABSENCE_MS) ?: requestExpiry(item)
+      absent[node]?.plus(ABSENCE_MS) ?: requestExpiry(item)
     }.minOrNull()
 
   /** How many times an alarm's sweep that did not get through is tried again (fe#285). */

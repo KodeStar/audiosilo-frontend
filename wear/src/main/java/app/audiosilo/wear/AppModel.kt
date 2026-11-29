@@ -244,7 +244,7 @@ class AppModel private constructor(private val context: Context) {
 
   /** The pair message a blocked replace waits on. */
   private var pendingPair: PairMessage? = null
-  private var unsettledPair: PairMessage? = null
+  @Volatile private var unsettledPair: PairMessage? = null
   private val receipts = context.getSharedPreferences("audiosilo.watch.pairReceipts", Context.MODE_PRIVATE)
 
   private fun settlePair(pair: PairMessage, refused: Boolean) {
@@ -950,6 +950,8 @@ class AppModel private constructor(private val context: Context) {
 
   /** The phone may have pruned the pair while this watch was asleep or awaiting a decision. */
   suspend fun finishExpiredPair() {
+    // Most sweeps have no pair waiting: they need not queue behind the inbox's work.
+    if (unsettledPair?.expired(Instant.now()) != true) return
     serially {
       val p = unsettledPair
       if (p != null && p.expired(Instant.now())) signIn(p)
