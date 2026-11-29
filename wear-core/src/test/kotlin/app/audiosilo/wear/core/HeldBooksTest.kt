@@ -419,6 +419,28 @@ class HeldBooksTest {
     }
   }
 
+  // An account the watch left while the file could not be read: its rows in the file go on reading.
+  @Test
+  fun anAccountForgottenWhileUnreadTakesItsFileRowsOnceItReads() {
+    val file = tempFile()
+    HeldBooks(file).apply {
+      hold(bookA(), t0)
+      hold(bookB(), t0)
+    }
+    file.setReadable(false)
+    try {
+      assumeFalse(file.canRead())
+      val held = HeldBooks(file)
+      held.forget(A, t0)
+      file.setReadable(true)
+      assertTrue(held.reload())
+      assertEquals(listOf(bookB()), held.books.map { it.book })
+      assertEquals("written without them", listOf(bookB()), HeldBooks(file).books.map { it.book })
+    } finally {
+      file.setReadable(true)
+    }
+  }
+
   @Test
   fun aFolderThatCannotBeSearchedYetLosesNoHeldBook() {
     val file = tempFile()

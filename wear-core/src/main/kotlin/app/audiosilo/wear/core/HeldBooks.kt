@@ -70,6 +70,9 @@ class HeldBooks(file: File?) {
    */
   private var unread = false
 
+  /** The accounts `forget` dropped while the file was unread: their rows in it go when it is read. */
+  private val forgotten = HashSet<String?>()
+
   /** Read (or there is none to read): until then `books` holds only what arrived since. */
   val loaded: Boolean
     @Synchronized get() = !unread
@@ -80,31 +83,33 @@ class HeldBooks(file: File?) {
 
   /**
    * Read the file again after a start that could not: what it keeps joins what arrived meanwhile
-   * (which wins: a book sent again replaces its row), and that is written. True once read.
+   * (which wins: a book sent again replaces its row), less the accounts forgotten meanwhile, and
+   * that is written when it differs. True once read.
    */
   @Synchronized
   fun reload(): Boolean {
     if (!unread) return true
-    val arrived = books.isNotEmpty()
-    read()
-    if (unread) return false
-    if (arrived) file?.write(books)
+    val kept = read() ?: return false
+    if (books != kept) file?.write(books.ifEmpty { null })
     return true
   }
 
-  private fun read() {
+  /** Join the file's rows into `books`; what the file kept, null when it can't be read yet. */
+  private fun read(): List<HeldBook>? {
     val kept =
       when (val load = file?.load()) {
         JsonLoad.Unreadable -> {
           unread = true
-          return
+          return null
         }
         is JsonLoad.Value -> load.value
         else -> emptyList() // none, or damaged: started afresh
       }
     unread = false
     val mine = books.map { it.id }.toSet()
-    books = kept.filter { it.id !in mine } + books
+    books = kept.filter { it.id !in mine && it.book.accountId !in forgotten } + books
+    forgotten.clear()
+    return kept
   }
 
   /** Keep a book until it is on the watch. Sent again, it replaces its earlier row and waits afresh. */
@@ -152,6 +157,7 @@ class HeldBooks(file: File?) {
    */
   @Synchronized
   fun forget(accountId: String?, now: Instant) {
+    if (unread) forgotten += accountId
     commit(books.filter { it.book.accountId != accountId }, now)
   }
 
