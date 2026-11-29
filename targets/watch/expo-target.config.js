@@ -12,5 +12,12 @@ module.exports = () => ({
   bundleIdentifier: '.watchkitapp',
   deploymentTarget: '11.0',
   icon: '../../assets/images/icon.png',
-  frameworks: ['SwiftUI', 'AVFoundation', 'MediaPlayer', 'WatchConnectivity', 'WatchKit'],
+  frameworks: [
+    'SwiftUI',
+    'AVFoundation',
+    'CallKit',
+    'MediaPlayer',
+    'WatchConnectivity',
+    'WatchKit',
+  ],
 });

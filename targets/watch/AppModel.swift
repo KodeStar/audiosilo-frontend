@@ -133,6 +133,7 @@ final class AppModel: ObservableObject {
       self?.places.remove(ref)
       self?.outbox.forgetPlace(ref)
     }
+    held.onChange = { [weak self] in self?.publishState() }
     downloads.onChange = { [weak self] in self?.publishState() }
     library.onItemRead = { [weak self] ref, book in self?.downloads.refreshTitle(ref, from: book) }
     outbox.onChange = { [weak self] in
@@ -328,11 +329,17 @@ final class AppModel: ObservableObject {
   /// to the home address, whatever the pick: the system may send it on another network, where
   /// nothing runs the `server_id` probe first (a home-only server syncs in the foreground).
   private func uploadInBackground() {
-    guard canSync, let a = account, let token = Keychain.token(),
-      let base = AddressPicker.unattended(serverURL: a.serverURL, addresses: a.addresses),
-      let body = outbox.backgroundBody()
+    guard canSync, let a = account, let api = unattendedClient(a), let body = outbox.backgroundBody()
     else { return }
-    SyncUploader.shared.enqueue(body, api: APIClient(base: base, token: token), accountId: a.accountId)
+    SyncUploader.shared.enqueue(body, api: api, accountId: a.accountId)
+  }
+
+  /// The client for work the watch does in the background: never the home address.
+  private func unattendedClient(_ a: Account) -> APIClient? {
+    guard let token = Keychain.token(),
+      let base = AddressPicker.unattended(serverURL: a.serverURL, addresses: a.addresses)
+    else { return nil }
+    return APIClient(base: base, token: token)
   }
 
   /// A background upload's answer (a later wake, or while running): applied like a foreground one.
@@ -460,9 +467,15 @@ final class AppModel: ObservableObject {
 
   /// Jump: move to the offered place (acknowledging the row).
   func jump(_ p: OfferPrompt) {
-    acks.answerOffer(p.ref, row: p.row, key: p.offer.key)
     offerPrompt = nil
-    if engine.loadedBook == p.ref { engine.seek(to: p.offer.position, reason: .jump) }
+    let acknowledge = { self.acks.answerOffer(p.ref, row: p.row, key: p.offer.key, save: false) }
+    if engine.loadedBook == p.ref {
+      engine.seek(to: p.offer.position, reason: .jump, acknowledge: acknowledge)
+    } else {
+      acknowledge()
+    }
+    // Written once the move has recorded its span and place.
+    acks.save()
   }
 
   /// Stay: this place stands (acknowledged), sent at once as a Stay span (`stay` on a
@@ -497,7 +510,6 @@ final class AppModel: ObservableObject {
       // On disk now, not when its turn comes: a sign-in ahead of it can take a while, and the phone
       // has said "Sent", so a kill meanwhile must not lose it.
       held.hold(b, now: Date())
-      publishState()
       // Queued now if its account is ready, else it waits for that.
       serially { self.releaseHeld() }
     case .remove(let r):
@@ -517,13 +529,27 @@ final class AppModel: ObservableObject {
 
   /// Until the messages the phone has handed over are handled (a background wake for them).
   func messagesHandled() async {
-    // What the delegate hopped to the main queue joins the inbox first.
-    await Task.yield()
+    // Drain the delegate's earlier main-queue deliveries before reading the inbox tail.
+    await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
     var last: Task<Void, Never>?
     while let tail = inbox, tail != last {
       last = tail
       await tail.value
     }
+  }
+
+  /// A connectivity wake can start the server's work without keeping the watch awake to poll.
+  func preparePhoneBooks(until deadline: ContinuousClock.Instant) async {
+    await messagesHandled()
+    guard !inForeground, loaded, downloads.loaded, phase == .ready, server?.supportsWatch == true,
+          let a = account, let api = unattendedClient(a)
+    else { return }
+    await PhoneBookWake.prepare(downloads.records.filter { $0.state == .queued }, until: deadline,
+      isQueued: { r in
+        guard !self.inForeground, self.phase == .ready, self.pendingReplace != .switching, self.account == a,
+              let current = self.downloads.record(r.ref) else { return false }
+        return current.folder == r.folder && current.state == .queued
+      }, request: { try await api.prepareRenditions($0.ref) }, received: downloads.applyWakePreparation)
   }
 
   /// A `remove`'s turn: the same path as removing by hand, so the playing book stops and its span
@@ -539,7 +565,6 @@ final class AppModel: ObservableObject {
       let ref = ticket.message.ref
       if let r = downloads.record(ref), ticket.message.covers(addedAt: r.addedAt) { downloads.remove(ref) }
     }
-    publishState()
   }
 
   /// The `remove`s a kill left on disk, once an account is there to finish them (before the first
@@ -690,10 +715,9 @@ final class AppModel: ObservableObject {
         // becameActive when the listener raises the watch.
         releaseHeld()
         router.leaveHome(a)
-        Task {
-          await checkServer()
-          await backgroundRefresh()
-        }
+        // The book behind this pair can be released during the same connectivity wake.
+        await checkServer()
+        Task { await backgroundRefresh() }
       } else {
         becameActive()
       }
@@ -732,10 +756,9 @@ final class AppModel: ObservableObject {
 
   /// Keep this account: the blocked pair message is dropped, and its books can't come now.
   func keepAccount() {
-    if let p = pendingPair { held.giveUp(accountId: p.accountId, now: Date()) }
+    if let p = pendingPair { held.forget(accountId: p.accountId, now: Date()) }
     pendingPair = nil
     pendingReplace = nil
-    publishState()
   }
 
   /// Sign out (decision 9): stops the player first (its span closes), then blocked while
@@ -817,11 +840,16 @@ final class AppModel: ObservableObject {
 
   // MARK: - The phone's view of the watch
 
+  private var publishingState = false
+
   func publishState() {
     // Not before what is kept has been read (the first unlock, then the download index): "signed
     // out, no books" would be a guess, and on that word the phone drops the rows it keeps for this
     // watch. `catchUp` publishes once it has read them.
-    guard loaded, downloads.loaded else { return }
+    // Settling a row below calls held.onChange. This publication already includes it.
+    guard loaded, downloads.loaded, !publishingState else { return }
+    publishingState = true
+    defer { publishingState = false }
     let who = account?.accountId
     // A row goes only for a record a kill can't lose (a full disk keeps it in memory alone), and
     // not for a failed one: sent again, that book still wants the retry `enqueue` gives it.

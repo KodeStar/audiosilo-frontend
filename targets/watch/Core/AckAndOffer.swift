@@ -46,11 +46,16 @@ final class AckStore {
 
   /// An offer answered (Jump or Stay): the row's version acknowledged (never lowered) and the
   /// offer's key noted, the newest `MAX_ANSWERED` kept.
-  func answerOffer(_ ref: BookRef, row: ProgressRow, key: String) {
+  func answerOffer(_ ref: BookRef, row: ProgressRow, key: String, save: Bool = true) {
     var b = books[ref.key] ?? BookAck()
     b.ackVersion = max(b.ackVersion ?? row.version, row.version)
     b.answered = Array((b.answered.filter { $0 != key } + [key]).suffix(Self.MAX_ANSWERED))
     books[ref.key] = b
+    if save { self.save() }
+  }
+
+  /// A Jump writes its acknowledgement after its new span and place are recorded.
+  func save() {
     file?.write(books)
   }
 

@@ -3,7 +3,7 @@
 // sign-in failed, or for an account the watch does not hold is a normal case, and the phone has
 // already said "Sent". Each one waits here, on disk, until its account reaches ready; the phone's
 // "Send again" is the way out of a failed sign-in. One that can no longer come (too old, over the
-// cap, its account refused) is given up on and kept a while, so it is seen rather than lost
+// cap) is given up on and kept a while, so it is seen rather than lost
 // silently. An account the watch has left takes its rows with it.
 //
 // `watch-state` has no account per book: its books read as the account it names. So a row is
@@ -67,8 +67,14 @@ class HeldBooks(file: File?) {
   @Synchronized
   fun due(accountId: String?, ready: Boolean, now: Instant): List<BookMessage> {
     commit(books, now)
-    if (!ready) return emptyList()
-    return books.filter { it.waiting && it.book.accountId == accountId }.map { it.book }
+    val releasing = if (ready) accountId else null
+    // A released row still waits for a durable download record, but uses no waiting slot.
+    val waiting = books.indices.filter { books[it].waiting && books[it].book.accountId != releasing }
+    if (waiting.size > MAX_BOOKS) {
+      val excess = waiting.dropLast(MAX_BOOKS).toSet()
+      commit(books.mapIndexed { i, row -> if (i in excess) row.copy(gaveUpAt = now) else row }, now)
+    }
+    return books.filter { it.waiting && it.book.accountId == releasing }.map { it.book }
   }
 
   /**
@@ -83,21 +89,13 @@ class HeldBooks(file: File?) {
   }
 
   /**
-   * The watch has left this account (sign-out, a replace that succeeded): all its rows go, given up
-   * on or not. Never for a sign-in that is blocked or failed: those can still end here.
+   * The watch has left this account (sign-out, a replace that succeeded) or the listener refused it
+   * (Keep this account): all its rows go, given up on or not. Never for a sign-in that is blocked or
+   * failed: those can still end here. `removing` holds refs only, in memory, so it keeps no titles.
    */
   @Synchronized
   fun forget(accountId: String?, now: Instant) {
     commit(books.filter { it.book.accountId != accountId }, now)
-  }
-
-  /** The listener refused this account (Keep this account): its books can't come. */
-  @Synchronized
-  fun giveUp(accountId: String, now: Instant) {
-    commit(
-      books.map { if (it.waiting && it.book.accountId == accountId) it.copy(gaveUpAt = now) else it },
-      now,
-    )
   }
 
   /** A `remove` arrived: note it, and which row it is about, for when its turn comes. */
@@ -142,7 +140,7 @@ class HeldBooks(file: File?) {
         )
       }
 
-  /** Apply the age and the caps, and write only a real change. */
+  /** Apply the age and the given-up cap (the waiting cap is [due]'s); write only a real change. */
   private fun commit(next: List<HeldBook>, now: Instant) {
     val aged =
       next.mapNotNull { row ->
@@ -153,12 +151,9 @@ class HeldBooks(file: File?) {
           else -> row
         }
       }
-    val waitingIndices = aged.indices.filter { aged[it].waiting }
-    val overCap = waitingIndices.dropLast(MAX_BOOKS).toSet()
-    val capped = aged.mapIndexed { i, row -> if (i in overCap) row.copy(gaveUpAt = now) else row }
-    val gaveUp = capped.filter { it.gaveUpAt != null }.sortedBy { it.gaveUpAt }
+    val gaveUp = aged.filter { it.gaveUpAt != null }.sortedBy { it.gaveUpAt }
     val dropped = gaveUp.dropLast(MAX_BOOKS).map { it.id }.toSet()
-    val rows = capped.filter { it.id !in dropped }
+    val rows = aged.filter { it.id !in dropped }
     if (rows == books) return
     books = rows
     file?.write(rows.ifEmpty { null })

@@ -330,10 +330,12 @@ final class SpanRecorder {
   /// move's reason (`moved_back` when behind, else `jump`). Paused, the move is sent at once as
   /// a span of its own that moved nowhere, and the next play begins with the same reason.
   func move(_ book: PlayingBook, to target: SpanEnd?, from: SpanEnd?, reason: ListeningStart? = nil,
-            playing: Bool, speed: Double)
+            playing: Bool, speed: Double, acknowledge: () -> Void = {})
   {
     let before = from ?? span?.to
     let closed = close(at: before, clearStore: !playing || target == nil)
+    // Only the move itself goes on the version of the offer the listener accepted.
+    acknowledge()
     guard let target else { return }
     let why = reason ?? (before.map { target.pos < $0.pos - 1 } == true ? .movedBack : .jump)
     if closed != nil && playing {

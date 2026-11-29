@@ -56,6 +56,39 @@ enum BackgroundSync {
   }
 }
 
+/// Start the server's encode once per queued copy during a phone wake. Metadata, polling and
+/// transfers can carry on in the foreground. Expiration cancels any request still in flight.
+enum PhoneBookWake {
+  /// A 202 can contain only missing files if the encode queue is full.
+  static func state(after answer: RenditionsAnswer) -> WatchStateBook.State {
+    if case .failed = RenditionPlan.step(answer).action { return .failed }
+    return answer.files.contains { $0.state == "pending" || $0.state == "ready" } ? .preparing : .queued
+  }
+
+  @MainActor
+  static func prepare<Copy: Sendable>(_ copies: [Copy], until deadline: ContinuousClock.Instant,
+                                      isQueued: @escaping @MainActor (Copy) -> Bool,
+                                      request: @escaping @MainActor (Copy) async throws -> RenditionsAnswer,
+                                      received: @escaping @MainActor (Copy, WatchStateBook.State) -> Void) async {
+    guard !copies.isEmpty, .now < deadline, !Task.isCancelled else { return }
+    await withTaskGroup(of: Void.self) { group in
+      group.addTask { @MainActor in
+        for copy in copies {
+          guard !Task.isCancelled, .now < deadline else { return }
+          guard isQueued(copy) else { continue }
+          guard let answer = try? await request(copy) else { continue }
+          // A remove, account switch, foreground run or expiration may have won the race.
+          let next = state(after: answer)
+          if next != .queued, !Task.isCancelled, .now < deadline, isQueued(copy) { received(copy, next) }
+        }
+      }
+      group.addTask { try? await Task.sleep(until: deadline, clock: .continuous) }
+      await group.next()
+      group.cancelAll()
+    }
+  }
+}
+
 /// One background session's wake (`backgroundTask(.urlSession)`): `wait` resolves at
 /// `urlSessionDidFinishEvents`, also when those events came just before the wait began (a cold
 /// launch delivers them before the task's closure runs), and at the latest after its timeout, so

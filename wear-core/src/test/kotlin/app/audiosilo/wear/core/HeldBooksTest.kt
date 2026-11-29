@@ -117,14 +117,16 @@ class HeldBooksTest {
   }
 
   @Test
-  fun givingUpTouchesOnlyThatAccount() {
-    val held = HeldBooks(null)
+  fun keepingThisAccountForgetsTheRefusedTitlesAcrossLaunches() {
+    val file = tempFile()
+    val held = HeldBooks(file)
     held.hold(bookA(), t0)
     held.hold(bookB(), t0)
-    held.giveUp(A, t0)
-    assertEquals(listOf(false, true), held.books.map { it.waiting })
-    assertEquals("a book given up on is not released", emptyList<BookMessage>(), held.due(A, true, t0))
-    assertEquals(listOf(bookB()), held.due(B, true, t0))
+    held.hold(bookB("B/Expired"), t0.addingSeconds(-HeldBooks.MAX_AGE))
+    held.forget(B, t0)
+    val again = HeldBooks(file)
+    assertEquals(listOf(bookA()), again.books.map { it.book })
+    assertTrue(again.stateRows(B).isEmpty())
   }
 
   @Test
@@ -165,8 +167,8 @@ class HeldBooksTest {
   @Test
   fun aGivenUpBookIsForgottenAfterItsKeep() {
     val held = HeldBooks(null)
-    held.hold(bookA(), t0)
-    held.giveUp(A, t0)
+    held.hold(bookA(), t0.addingSeconds(-HeldBooks.MAX_AGE))
+    held.settle(null, emptyList(), t0)
     held.settle(null, emptyList(), t0.addingSeconds(HeldBooks.GAVE_UP_KEEP - 1))
     assertEquals(1, held.books.size)
     held.settle(null, emptyList(), t0.addingSeconds(HeldBooks.GAVE_UP_KEEP))
@@ -181,6 +183,7 @@ class HeldBooksTest {
     for (i in 0 until HeldBooks.MAX_BOOKS) held.hold(bookA("A/$i"), t0.addingSeconds(i.toDouble()))
     assertTrue(held.books.all { it.waiting })
     held.hold(bookA("A/new"), t0.addingSeconds(100.0))
+    assertTrue(held.due(A, false, t0.addingSeconds(100.0)).isEmpty())
     val waiting = held.books.filter { it.waiting }
     assertEquals(HeldBooks.MAX_BOOKS, waiting.size)
     assertFalse(waiting.any { it.book.ref.path == "A/0" })
@@ -190,12 +193,25 @@ class HeldBooksTest {
   }
 
   @Test
+  fun aReleasableBookAtTheCapDoesNotDisplaceAWaitingBook() {
+    val file = tempFile()
+    val held = HeldBooks(file)
+    for (i in 0 until HeldBooks.MAX_BOOKS) held.hold(bookB("B/$i"), t0)
+    held.hold(bookA(), t0)
+    val afterKill = HeldBooks(file)
+    assertEquals(listOf(bookA()), afterKill.due(A, true, t0))
+    afterKill.settle(A, listOf(bookA().ref), t0)
+    assertEquals(HeldBooks.MAX_BOOKS, afterKill.books.count { it.waiting })
+    assertEquals(bookB("B/0"), afterKill.books.first().book)
+  }
+
+  @Test
   fun booksGivenUpOnAreCappedTooOldestFirst() {
     val held = HeldBooks(null)
     for (i in 0 until HeldBooks.MAX_BOOKS + 1) {
       val at = t0.addingSeconds(i.toDouble())
-      held.hold(bookA("A/$i"), at)
-      held.giveUp(A, at)
+      held.hold(bookA("A/$i"), at.addingSeconds(-HeldBooks.MAX_AGE))
+      held.settle(null, emptyList(), at)
     }
     assertEquals(HeldBooks.MAX_BOOKS, held.books.size)
     assertFalse(held.books.any { it.book.ref.path == "A/0" })
@@ -218,8 +234,8 @@ class HeldBooksTest {
   @Test
   fun aGivenUpBookSentAgainWaitsAgain() {
     val held = HeldBooks(null)
-    held.hold(bookA(), t0)
-    held.giveUp(A, t0)
+    held.hold(bookA(), t0.addingSeconds(-HeldBooks.MAX_AGE))
+    held.settle(null, emptyList(), t0)
     held.hold(bookA(), t0.addingSeconds(10.0))
     assertEquals(listOf(true), held.books.map { it.waiting })
     assertEquals(listOf(WatchStateBook.State.QUEUED), held.stateRows(A).map { it.state })
@@ -228,8 +244,8 @@ class HeldBooksTest {
   @Test
   fun aBookAlreadyOnTheWatchIsNoLongerHeldOrReported() {
     val held = HeldBooks(null)
-    held.hold(bookA(), t0)
-    held.giveUp(A, t0)
+    held.hold(bookA(), t0.addingSeconds(-HeldBooks.MAX_AGE))
+    held.settle(null, emptyList(), t0)
     // Downloaded another way (the watch's own button, or sent again once ready).
     held.settle(A, listOf(bookA().ref), t0)
     assertEquals(emptyList<WatchStateBook>(), held.stateRows(A))
@@ -242,7 +258,7 @@ class HeldBooksTest {
     val held = HeldBooks(null)
     held.hold(bookA(), t0)
     assertEquals(listOf(WatchStateBook(bookA().ref, "One", WatchStateBook.State.QUEUED, null)), held.stateRows(A))
-    held.giveUp(A, t0)
+    held.settle(null, emptyList(), t0.addingSeconds(HeldBooks.MAX_AGE))
     assertEquals(listOf(WatchStateBook(bookA().ref, "One", WatchStateBook.State.FAILED, null)), held.stateRows(A))
   }
 
@@ -259,8 +275,8 @@ class HeldBooksTest {
   @Test
   fun theRowsFitTheMessageWithNoNewField() {
     val held = HeldBooks(null)
-    held.hold(bookA(), t0)
-    held.giveUp(A, t0)
+    held.hold(bookA(), t0.addingSeconds(-HeldBooks.MAX_AGE))
+    held.settle(null, emptyList(), t0)
     val state = WatchState(true, "srv-a", 1, "2.6.0", held.stateRows(A), 0, 0, null)
     val books = PhoneMessages.encode(state)["books"]!!.jsonArray
     val first = books[0].jsonObject
@@ -275,8 +291,8 @@ class HeldBooksTest {
     val file = tempFile()
     val held = HeldBooks(file)
     held.hold(bookA(), t0)
-    held.hold(bookB(), t0.addingSeconds(5.0))
-    held.giveUp(B, t0.addingSeconds(6.0))
+    held.hold(bookB(), t0.addingSeconds(6 - HeldBooks.MAX_AGE))
+    held.settle(null, emptyList(), t0.addingSeconds(6.0))
     val again = HeldBooks(file)
     assertEquals(held.books, again.books)
     assertEquals("Ann", again.books[0].book.author)
@@ -339,8 +355,8 @@ class HeldBooksTest {
   @Test
   fun removeClearsARowGivenUpOn() {
     val held = HeldBooks(null)
-    held.hold(bookA(), t0)
-    held.giveUp(A, t0)
+    held.hold(bookA(), t0.addingSeconds(-HeldBooks.MAX_AGE))
+    held.settle(null, emptyList(), t0)
     assertEquals(listOf(WatchStateBook.State.FAILED), held.stateRows(A).map { it.state })
     assertTrue(held.finishRemove(held.noteRemove(removeA()), A, t0))
     assertEquals(emptyList<WatchStateBook>(), held.stateRows(A))
