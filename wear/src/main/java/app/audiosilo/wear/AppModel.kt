@@ -245,10 +245,16 @@ class AppModel private constructor(private val context: Context) {
   /** The pair message a blocked replace waits on. */
   private var pendingPair: PairMessage? = null
   @Volatile private var unsettledPair: PairMessage? = null
+  /**
+   * A replace the listener confirmed with Discard whose exchange got no answer: the next attempt
+   * (PhoneLink reads the item again) keeps that choice instead of asking again.
+   */
+  @Volatile private var discardingPair: PairMessage? = null
   private val receipts = context.getSharedPreferences("audiosilo.watch.pairReceipts", Context.MODE_PRIVATE)
 
   private fun settlePair(pair: PairMessage, refused: Boolean) {
     unsettledPair = null
+    if (discardingPair == pair) discardingPair = null
     val key = pair.receiptKey ?: return
     val receipt = receipts.edit().putString("taken", key).putString("received_pair_id", pair.pairId)
     if (refused && pair.pairId != null) receipt.putString("rejected_pair_id", pair.pairId)
@@ -789,7 +795,8 @@ class AppModel private constructor(private val context: Context) {
     if (!deciding && pendingPair == p) return false
     // The open span goes into the outbox before the rule is asked.
     if (another) engine.stop()
-    val change = AccountRules.change(current?.accountId, p.accountId, outbox.unsentCount, discard)
+    val dropListening = discard || p == discardingPair
+    val change = AccountRules.change(current?.accountId, p.accountId, outbox.unsentCount, dropListening)
     if (change is AccountChange.Blocked) {
       _pendingReplace.value = PendingReplace.Waiting
       pendingPair = p
@@ -824,7 +831,7 @@ class AppModel private constructor(private val context: Context) {
     if (current == null) _phase.value = Phase.Setup(SetupStatus.SigningIn)
 
     fun failed(message: String, definitive: Boolean = true): Boolean {
-      if (definitive) settlePair(p, refused = true)
+      if (definitive) settlePair(p, refused = true) else discardingPair = p.takeIf { dropListening }
       if (_account.value == null) {
         _phase.value = Phase.Setup(SetupStatus.Failed(message))
       } else if (change == AccountChange.Replace) {

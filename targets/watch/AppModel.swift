@@ -99,6 +99,9 @@ final class AppModel: ObservableObject {
     set { UserDefaults.standard.set(newValue, forKey: "watch.receivedPairId") }
   }
   private var retryingPair: PairMessage?
+  /// A replace the listener confirmed with Discard whose exchange got no answer: its next attempt
+  /// (the retry, or the context read again) keeps that choice instead of asking again.
+  private var discardingPair: PairMessage?
   private var pairRetry: Task<Void, Never>?
   private var exchangingPair: PairMessage?
   /// A pair that came before the watch's first unlock, kept in memory only (its pairing token is
@@ -652,6 +655,7 @@ final class AppModel: ObservableObject {
     // even then. A cancelled or superseded context can never start another exchange.
     let finishingExpiry = (p == retryingPair || p == pendingPair) && p.expired(now: Date())
     guard finishingExpiry || p.canHandle(receivedId: receivedPairId, currentContextId: PhoneLink.shared.currentPairId) else { return }
+    let discard = discard || p == discardingPair
     pairRetry?.cancel()
     pairRetry = nil
     retryingPair = nil
@@ -777,6 +781,7 @@ final class AppModel: ObservableObject {
         }
       }
       receivedPairId = p.pairId
+      discardingPair = nil
       phase = .ready
       pendingReplace = nil
       publishState()
@@ -802,6 +807,7 @@ final class AppModel: ObservableObject {
       // Re-read the phone's retained pair in its turn. An older phone's transfer can retry
       // in this process too. Neither path mints a new token or extends the deadline.
       retryingPair = p
+      discardingPair = discard ? p : nil
       pairRetry = Task {
         do { try await Task.sleep(for: .seconds(max(0, min(30, p.expiresAt.timeIntervalSinceNow)))) }
         catch { return }
@@ -843,6 +849,7 @@ final class AppModel: ObservableObject {
   private func rejectPair(_ pair: PairMessage) {
     // Before the first unlock nothing is reported or kept (`publishState`), and the phone's hold
     // on a pair that ran out meanwhile ended with it.
+    if discardingPair == pair { discardingPair = nil }
     guard loaded, let id = pair.pairId else { return }
     receivedPairId = id
     rejectedPairId = id
@@ -871,6 +878,7 @@ final class AppModel: ObservableObject {
     if let p = exchangingPair ?? retryingPair ?? pendingPair { rejectPair(p) }
     retryingPair = nil
     exchangingPair = nil
+    discardingPair = nil
     if let api = client() { Task { try? await api.logout() } }
     forgetAccount()
     phase = .setup(.waiting)
