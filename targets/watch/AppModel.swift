@@ -88,9 +88,16 @@ final class AppModel: ObservableObject {
   private let offers = OfferThrottle()
   /// The pair message a blocked replace waits on.
   private var pendingPair: PairMessage?
+  /// Application context carries the latest state only. A relaunch before delivery still
+  /// reports the same refusal. This is the random attempt id, never a pairing token.
+  private var rejectedPairId: String? {
+    get { UserDefaults.standard.string(forKey: "watch.rejectedPairId") }
+    set { UserDefaults.standard.set(newValue, forKey: "watch.rejectedPairId") }
+  }
   /// A pair that came before the watch's first unlock, kept in memory only (its pairing token is
-  /// a secret, and no file can be written then), signed in with at `becameActive` (fe#216).
+  /// a secret). Any wake after the unlock can take it.
   private var waitingPair: PairMessage?
+  private var unlockCheck: Task<Void, Never>?
   /// Whether what is kept here has been read: false from a launch before the first unlock until
   /// `catchUp`. Until then `account` says nobody whoever is signed in, so nothing acts on it.
   private var loaded = false
@@ -126,7 +133,7 @@ final class AppModel: ObservableObject {
       Task { await self.reconcileLoaded() }
     }
     downloads.client = { [weak self] in self?.client() }
-    downloads.homeAddress = { [weak self] in self?.account?.addresses?.home }
+    downloads.account = { [weak self] in self?.account }
     downloads.willRemove = { [weak self] ref in
       // Removing the playing book stops it and closes its span first (decision 8).
       if self?.engine.loadedBook == ref { self?.engine.stop() }
@@ -176,7 +183,7 @@ final class AppModel: ObservableObject {
   /// Read what is kept here, once it reads: a launch before the watch's first unlock read nothing
   /// (no account, no books, no listening, the outbox set aside), and every store comes before
   /// anything acts on it. Then the books held, the `remove`s left and the phone's view. True once
-  /// read. The pair that waited is `becameActive`'s.
+  /// read. A pair that waited takes its turn in the inbox.
   @discardableResult
   private func catchUp() -> Bool {
     if loaded {
@@ -199,7 +206,41 @@ final class AppModel: ObservableObject {
     recoverListening()
     releaseHeld()
     publishState()
+    queueWaitingPair()
     return true
+  }
+
+  /// Read the message in its inbox turn so a newer sign-in already queued can supersede it.
+  private func queueWaitingPair() {
+    guard AccountRules.retryWaitingPair(readable: loaded, expiresAt: waitingPair?.expiresAt, now: Date()) else { return }
+    serially {
+      guard let pair = self.waitingPair else { return }
+      self.waitingPair = nil
+      await self.signIn(pair)
+    }
+  }
+
+  /// watchOS has no public protected-data-available notification. Check while the app has
+  /// runtime, and ask for a background refresh in case it is suspended before the unlock.
+  private func waitForUnlock(_ pair: PairMessage) {
+    waitingPair = pair
+    guard unlockCheck == nil else { return }
+    scheduleRefresh()
+    unlockCheck = Task {
+      defer { unlockCheck = nil }
+      while let pair = waitingPair, !loaded {
+        let remaining = pair.expiresAt.timeIntervalSinceNow
+        if remaining <= 0 { queueWaitingPair(); return }
+        try? await Task.sleep(for: .seconds(min(5, remaining)))
+        if waitingPair != nil { catchUp() }
+      }
+    }
+  }
+
+  /// URL session and connectivity wakes may carry no new phone message.
+  func finishWake() async {
+    catchUp()
+    await messagesHandled()
   }
 
   private func recoverListening() {
@@ -218,10 +259,7 @@ final class AppModel: ObservableObject {
   func becameActive() {
     inForeground = true
     PhoneLink.shared.retryState(activating: true)
-    if catchUp(), waitingPair != nil {
-      // Read in its turn: a newer pair queued ahead of it has taken its place (`signIn`).
-      serially { if let p = self.waitingPair { await self.signIn(p) } }
-    }
+    catchUp()
     releaseHeld()
     guard let a = account else { return }
     router.startRechecks { [weak self] in self?.account }
@@ -355,7 +393,8 @@ final class AppModel: ObservableObject {
 
   /// The best-effort refresh task (decision 10): flush, else leave the background upload.
   func backgroundRefresh() async {
-    catchUp()
+    await finishWake()
+    if waitingPair != nil { scheduleRefresh() }
     guard canSync, outbox.unsentCount > 0 else { return }
     await flush()
     if outbox.unsentCount > 0 {
@@ -365,9 +404,10 @@ final class AppModel: ObservableObject {
   }
 
   private func scheduleRefresh() {
-    guard outbox.unsentCount > 0 else { return }
+    let awaitingUnlock = waitingPair.map { !$0.expired(now: Date()) } ?? false
+    guard awaitingUnlock || outbox.unsentCount > 0 else { return }
     WKApplication.shared().scheduleBackgroundRefresh(
-      withPreferredDate: Date().addingTimeInterval(Self.REFRESH_INTERVAL),
+      withPreferredDate: Date().addingTimeInterval(awaitingUnlock ? 10 : Self.REFRESH_INTERVAL),
       userInfo: Self.refreshTask as NSString
     ) { _ in }
   }
@@ -501,18 +541,20 @@ final class AppModel: ObservableObject {
   /// a `book` that follows its `pair` (the phone sends both to a watch not signed in to that
   /// connection) is handled once that sign-in is done.
   private func receive(_ m: PhoneMessage) {
-    // The first message after the first unlock finds what is kept (before it, each waits).
-    catchUp()
     switch m {
     case .pair(let p):
+      // signIn reads the stores in its turn. A fresh pair arriving at unlock can supersede
+      // the one that waited before catchUp queues a retry for it.
       serially { await self.signIn(p) }
     case .book(let b):
+      catchUp()
       // On disk now, not when its turn comes: a sign-in ahead of it can take a while, and the phone
       // has said "Sent", so a kill meanwhile must not lose it.
       held.hold(b, now: Date())
       // Queued now if its account is ready, else it waits for that.
       serially { self.releaseHeld() }
     case .remove(let r):
+      catchUp()
       // On disk now, like a book: a kill before its turn must not lose it.
       let ticket = held.noteRemove(r, now: Date())
       serially { self.remove(ticket) }
@@ -540,7 +582,7 @@ final class AppModel: ObservableObject {
 
   /// A connectivity wake can start the server's work without keeping the watch awake to poll.
   func preparePhoneBooks(until deadline: ContinuousClock.Instant) async {
-    await messagesHandled()
+    await finishWake()
     guard !inForeground, loaded, downloads.loaded, phase == .ready, server?.supportsWatch == true,
           let a = account, let api = unattendedClient(a)
     else { return }
@@ -563,7 +605,7 @@ final class AppModel: ObservableObject {
     guard loaded, let ticket = held.removes.first(where: { $0.id == ticket.id }) else { return }
     held.finishRemove(ticket, accountId: account?.accountId, now: Date()) {
       let ref = ticket.message.ref
-      if let r = downloads.record(ref), ticket.message.covers(addedAt: r.addedAt) { downloads.remove(ref) }
+      if let r = downloads.record(ref), ticket.takes(copyAddedAt: r.addedAt) { downloads.remove(ref) }
     }
   }
 
@@ -608,6 +650,7 @@ final class AppModel: ObservableObject {
     let another = account != nil && account?.accountId != p.accountId
     // An expired pairing token is never tried, and stops nothing.
     if p.expired(now: now) {
+      rejectPair(p)
       if account == nil {
         phase = .setup(.expired)
       } else if another {
@@ -624,8 +667,8 @@ final class AppModel: ObservableObject {
                                      discard: discard, readable: readable)
     if change == .wait {
       // Before the first unlock: no account reads, so a sign-in would forget the one kept here and
-      // discard its listening. It signs in once the watch is unlocked and the app opened.
-      waitingPair = p
+      // discard its listening. Wait for readable storage.
+      waitForUnlock(p)
       return
     }
     if case .blocked = change {
@@ -650,6 +693,7 @@ final class AppModel: ObservableObject {
     /// Why it failed: on the setup screen, or on Home when it was replacing another account
     /// (a same-account refresh fails quietly: its sign-in stands).
     func failed(_ message: String) {
+      rejectPair(p)
       if account == nil {
         phase = .setup(.failed(message))
       } else if change == .replace {
@@ -692,7 +736,8 @@ final class AppModel: ObservableObject {
       let a = Account(
         serverId: p.serverId, serverName: p.serverName, userId: p.userId,
         userName: p.userName.isEmpty ? session.user.username : p.userName, serverURL: p.serverURL,
-        addresses: AddressPicker.merge(prior: p.addresses, fresh: session.addresses), signedInAt: Date())
+        addresses: AddressPicker.merge(prior: p.addresses, fresh: session.addresses), signedInAt: Date(),
+        passwordEpoch: p.passwordEpoch)
       Account.save(a)
       account = a
       outbox.restorePlaces(for: a.accountId, into: places)
@@ -737,7 +782,8 @@ final class AppModel: ObservableObject {
     let a = Account(
       serverId: current.serverId, serverName: p.serverName, userId: current.userId,
       userName: p.userName.isEmpty ? current.userName : p.userName, serverURL: p.serverURL,
-      addresses: AddressPicker.merge(prior: current.addresses, fresh: p.addresses), signedInAt: current.signedInAt)
+      addresses: AddressPicker.merge(prior: current.addresses, fresh: p.addresses), signedInAt: current.signedInAt,
+      passwordEpoch: p.passwordEpoch ?? current.passwordEpoch)
     await keep(a, over: current)
     // The gate is asked again, as a sign-in asks it, unless it stands: a server that was too old
     // may serve the watch now, and a book behind this pair waits for that word (`releaseHeld`).
@@ -754,9 +800,20 @@ final class AppModel: ObservableObject {
     }
   }
 
+  private func rejectPair(_ pair: PairMessage) {
+    // Before the first unlock nothing is reported or kept (`publishState`), and the phone's hold
+    // on a pair that ran out meanwhile ended with it.
+    guard loaded, let id = pair.pairId else { return }
+    rejectedPairId = id
+    publishState()
+  }
+
   /// Keep this account: the blocked pair message is dropped, and its books can't come now.
   func keepAccount() {
-    if let p = pendingPair { held.forget(accountId: p.accountId, now: Date()) }
+    if let p = pendingPair {
+      held.forget(accountId: p.accountId, now: Date())
+      rejectPair(p)
+    }
     pendingPair = nil
     pendingReplace = nil
   }
@@ -866,7 +923,8 @@ final class AppModel: ObservableObject {
     PhoneLink.shared.publish(WatchState(
       signedIn: account != nil, serverId: account?.serverId, userId: account?.userId, appVersion: appVersion,
       books: books, unsentEvents: outbox.unsentCount, couldntSync: outbox.couldNotSync().count,
-      lastSyncAt: outbox.state.lastSyncAt, launchId: Self.launchId))
+      lastSyncAt: outbox.state.lastSyncAt, launchId: Self.launchId,
+      rejectedPairId: rejectedPairId, passwordEpoch: account?.passwordEpoch))
   }
 }
 

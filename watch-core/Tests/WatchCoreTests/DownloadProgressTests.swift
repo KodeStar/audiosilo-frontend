@@ -88,3 +88,43 @@ final class DownloadProgressTests: XCTestCase {
     XCTAssertEqual(DownloadWait.retryDelay(attempt: 1000), 60)
   }
 }
+
+final class DownloadProbeTests: XCTestCase {
+  func testTransfersAreMonitoredWhileBrokenFilesAndUnansweredPreparationNeedARetry() {
+    XCTAssertEqual(DownloadProbe(state: .downloading, waiting: nil, allHanded: true), .transferring)
+    XCTAssertEqual(DownloadProbe(state: .downloading, waiting: .connection, allHanded: true), .retry)
+    XCTAssertEqual(DownloadProbe.transferring.action(online: false), .wait)
+    XCTAssertEqual(DownloadProbe.transferring.action(online: true), .keepTransferring)
+    XCTAssertEqual(DownloadProbe.retry.action(online: false), .wait)
+    XCTAssertEqual(DownloadProbe.retry.action(online: true), .retry)
+    XCTAssertEqual(DownloadProbe(state: .downloading, waiting: .connection, allHanded: false), .retry)
+    XCTAssertEqual(DownloadProbe(state: .preparing, waiting: .connection, allHanded: false), .retry)
+    XCTAssertNil(DownloadProbe(state: .preparing, waiting: .server, allHanded: false))
+    XCTAssertNil(DownloadProbe(state: .failed, waiting: .connection, allHanded: true))
+    XCTAssertNil(DownloadProbe(state: .ready, waiting: nil, allHanded: true))
+  }
+
+  func testAWaitBacksOffPerMissedCheckWhileTransfersAreWatchedEveryThirtySeconds() {
+    XCTAssertEqual((0...4).map { DownloadProbe.delay(waiting: true, missed: $0) }, [10, 20, 40, 60, 60])
+    XCTAssertEqual(DownloadProbe.delay(waiting: false, missed: 3), 30)
+    // Back in front, a book waiting on the connection is asked about at once; transfers are not.
+    XCTAssertEqual(DownloadProbe.delay(waiting: true, missed: 3, resuming: true), 0)
+    XCTAssertEqual(DownloadProbe.delay(waiting: false, missed: 0, resuming: true), 30)
+    XCTAssertEqual(DownloadProbe.missed(2, online: false, waiting: true), 3)
+    // An answer, or no book waiting on the connection, starts the back-off again.
+    XCTAssertEqual(DownloadProbe.missed(2, online: true, waiting: true), 0)
+    XCTAssertEqual(DownloadProbe.missed(2, online: false, waiting: false), 0)
+  }
+
+  // A check already asleep gives way only to a book waiting on the connection: back in front (a
+  // lowered wrist never paused it), or when it watched transfers alone and slept 30 s, not 10 s.
+  func testABookWaitingOnTheConnectionReplacesACheckThatWouldMakeItWait() {
+    XCTAssertTrue(DownloadProbe.replaces(scheduledWaiting: true, waiting: true, resuming: true))
+    XCTAssertTrue(DownloadProbe.replaces(scheduledWaiting: false, waiting: true, resuming: false))
+    XCTAssertTrue(DownloadProbe.replaces(scheduledWaiting: false, waiting: true, resuming: true))
+    // Its back-off stands between returns to the front, and transfers keep their 30 s rhythm.
+    XCTAssertFalse(DownloadProbe.replaces(scheduledWaiting: true, waiting: true, resuming: false))
+    XCTAssertFalse(DownloadProbe.replaces(scheduledWaiting: false, waiting: false, resuming: true))
+    XCTAssertFalse(DownloadProbe.replaces(scheduledWaiting: true, waiting: false, resuming: false))
+  }
+}

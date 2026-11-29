@@ -366,6 +366,24 @@ final class HeldBooksTests: XCTestCase {
     XCTAssertEqual(HeldBooks(url: url).books.map(\.book.ref.path), ["A/Kept", "A/New"], "kept on disk")
   }
 
+  // An account left while the file could not be read takes its rows and tickets in the file with
+  // it once it reads: none of its titles comes back, and another account's stay.
+  func testAnAccountLeftWhileLockedLosesItsRowsInTheFile() throws {
+    let url = try tempURL()
+    let kept = HeldBooks(url: url)
+    kept.hold(bookA("A/Kept"), now: t0)
+    kept.hold(bookB("B/Kept"), now: t0)
+    _ = kept.noteRemove(removeA("A/Gone"), now: t0)
+    try lock(url)
+    let held = HeldBooks(url: url)
+    held.forget(accountId: A, now: t0)
+    try unlock(url)
+    held.reload()
+    XCTAssertEqual(held.books.map(\.book.ref.path), ["B/Kept"])
+    XCTAssertEqual(held.takeLeftoverRemoves(), [])
+    XCTAssertEqual(HeldBooks(url: url).books.map(\.book.ref.path), ["B/Kept"], "gone on disk too")
+  }
+
   // Before the first unlock no file can be written, a missing one included: what arrived then is
   // written once it can be, not left in memory for a kill to lose.
   func testWhatCouldNotBeWrittenIsWrittenOnReload() throws {
@@ -413,6 +431,29 @@ final class HeldBooksTests: XCTestCase {
 
   private func removeA(_ path: String = "A/One") -> RemoveMessage {
     RemoveMessage(serverId: "srv-a", userId: 1, ref: BookRef(libraryId: 1, path: path))
+  }
+
+  // A full disk keeps a Send's time off the copy's record (`settle` saves it only once the index
+  // is saved), so the held row speaks for that copy: a Remove asked between the two leaves both,
+  // not the row alone to download again what it just took.
+  func testASendStillHeldBesideACopyKeepsItFromAnEarlierRemove() {
+    let held = HeldBooks(url: nil)
+    var send = bookA()
+    send.askedAt = t0.addingTimeInterval(20)
+    held.hold(send, now: t0.addingTimeInterval(21))
+    var between = removeA()
+    between.askedAt = t0.addingTimeInterval(10)
+    let ticket = held.noteRemove(between, now: t0.addingTimeInterval(22))
+    XCTAssertFalse(ticket.takes(copyAddedAt: t0), "the copy came at t0, the Send at t0+20")
+    XCTAssertTrue(held.finishRemove(ticket, accountId: A, now: t0.addingTimeInterval(30)))
+    XCTAssertEqual(held.books.map(\.book), [send], "the row stays too")
+    var after = between
+    after.askedAt = send.askedAt
+    XCTAssertTrue(held.noteRemove(after, now: t0.addingTimeInterval(31)).takes(copyAddedAt: t0), "asked after the Send")
+    XCTAssertTrue(RemoveTicket(message: between, row: nil, arrivedAt: t0).takes(copyAddedAt: t0), "no Send held")
+    let givenUp = HeldBook(book: send, heldAt: t0, gaveUpAt: t0)
+    XCTAssertTrue(RemoveTicket(message: between, row: givenUp, arrivedAt: t0).takes(copyAddedAt: t0),
+                  "a Send given up on speaks for nothing")
   }
 
   func testRemoveForTheSignedInAccountGoesAndClearsItsRow() {

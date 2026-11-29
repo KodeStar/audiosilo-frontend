@@ -392,6 +392,28 @@ final class PhoneMessagesTests: XCTestCase {
     XCTAssertNil(p.addresses.home)
   }
 
+  func testPairRefusalAndPasswordChangeUseOnlyNonSecretIdentifiers() throws {
+    var message = pair
+    message["pair_id"] = "attempt"
+    message["password_epoch"] = "change"
+    guard case .pair(let p) = PhoneMessages.decode(message) else { return XCTFail("missing pair") }
+    XCTAssertEqual(p.pairId, "attempt")
+    XCTAssertEqual(p.passwordEpoch, "change")
+    var s = WatchState(signedIn: true, appVersion: "2.7", books: [], unsentEvents: 0, couldntSync: 0,
+                       rejectedPairId: p.pairId, passwordEpoch: p.passwordEpoch)
+    let context = PhoneMessages.encode(s)
+    XCTAssertEqual(context["rejected_pair_id"] as? String, "attempt")
+    XCTAssertEqual(context["password_epoch"] as? String, "change")
+    XCTAssertNil(context["pairing_token"])
+    s.passwordEpoch = nil
+    XCTAssertEqual(PhoneMessages.encode(s)["password_epoch"] as? String, "")
+    s.signedIn = false
+    XCTAssertNil(PhoneMessages.encode(s)["password_epoch"])
+    guard case .pair(let old) = PhoneMessages.decode(pair) else { return XCTFail("legacy pair") }
+    XCTAssertNil(old.pairId)
+    XCTAssertNil(old.passwordEpoch)
+  }
+
   func testDecodesABookMessage() {
     let m: [String: Any] = ["v": 1, "type": "book", "server_id": "srv", "user_id": 7, "library_id": 2, "path": "A/Book", "title": "Book"]
     guard case .book(let b) = PhoneMessages.decode(m) else { return XCTFail() }

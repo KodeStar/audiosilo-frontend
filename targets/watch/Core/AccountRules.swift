@@ -44,6 +44,13 @@ enum AccountRules {
     return !incomingExpired || waitingExpired
   }
 
+  /// A locked watch may run again before the listener opens the app. Try the pair once the
+  /// keychain reads, or finish it locally when its time is up.
+  static func retryWaitingPair(readable: Bool, expiresAt: Date?, now: Date) -> Bool {
+    guard let expiresAt else { return false }
+    return readable || now >= expiresAt
+  }
+
   /// A `pair` for the account signed in here (`.sameAccount`, D6, fe#219): whether the token kept
   /// here stays. Exchanged every time, each Send again left another session on the server that
   /// nothing ever ended. It stays only on the server's own word that it signs in as the pair's

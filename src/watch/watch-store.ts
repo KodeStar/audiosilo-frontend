@@ -1,11 +1,21 @@
 import { create } from 'zustand';
 
+import { isLegacyConnectionId } from '@/lib/connection-id';
+import { randomUUID } from '@/lib/random';
+import { getItemStrict, removeItem, setItem } from '@/lib/storage';
 import { onForeground } from '@/lib/when-active';
 import { onConnectionRemoved, useSession } from '@/stores/session';
 
 import { watchLink } from './link';
 import { applyWatchStatus, followConnectionRemovals, hydrateLedger } from './watch-ledger';
-import { accountOnWatch, NO_WATCH, pairAfterSignIn, type WatchStatus } from './watch-model';
+import {
+  accountOnWatch,
+  handedToOlderWatch,
+  NO_WATCH,
+  pairAfterSignIn,
+  watchAccountOf,
+  type WatchStatus,
+} from './watch-model';
 
 type WatchStore = {
   status: WatchStatus;
@@ -14,10 +24,17 @@ type WatchStore = {
    * says it signed in with is no longer on its way. Kept for this run only: the watch's own
    * `watch-state` is what says it arrived. */
   pairUntil: Record<string, number>;
+  /** Latest native handoff. Older watches can confirm only their account, within this phone run. */
+  lastPair?: { id: string; connectionId: string; watchId: string | null; passwordEpoch?: string };
+  passwordEpochs: Record<string, string>;
 };
 
 /** The watch as this phone knows it, one per app (every book row reads it). */
-export const useWatchStore = create<WatchStore>(() => ({ status: NO_WATCH, pairUntil: {} }));
+export const useWatchStore = create<WatchStore>(() => ({
+  status: NO_WATCH,
+  pairUntil: {},
+  passwordEpochs: {},
+}));
 
 /** Take what the watch says. A pair for the account it says it is signed in to has landed and its
  * token is used: kept, it would read as still on its way once the watch leaves that account (a
@@ -25,10 +42,25 @@ export const useWatchStore = create<WatchStore>(() => ({ status: NO_WATCH, pairU
 function setStatus(status: WatchStatus): void {
   const here = accountOnWatch(status.state);
   const { connections } = useSession.getState();
-  useWatchStore.setState((s) => ({
-    status,
-    pairUntil: pairAfterSignIn(s.pairUntil, here, connections),
-  }));
+  useWatchStore.setState((s) => {
+    const last = s.lastPair;
+    // Another watch now, or this pair refused: nothing is on its way.
+    if (
+      (last?.watchId && status.watchId && last.watchId !== status.watchId) ||
+      (last && status.state?.rejected_pair_id === last.id)
+    ) {
+      return { status, pairUntil: {}, lastPair: undefined };
+    }
+    // A legacy watch only confirms the account. New watches confirm its password stamp too.
+    const current =
+      !last?.passwordEpoch ||
+      handedToOlderWatch(status, last) ||
+      status.state?.password_epoch === last.passwordEpoch;
+    return {
+      status,
+      pairUntil: current ? pairAfterSignIn(s.pairUntil, here, connections) : s.pairUntil,
+    };
+  });
   applyWatchStatus(status);
 }
 
@@ -49,8 +81,6 @@ export function startWatchLink(): void {
   if (started) return;
   started = true;
   followConnectionRemovals();
-  // A removed connection's pair is no one's to wait for.
-  onConnectionRemoved(forgetPair);
   watchLink.subscribe(setStatus);
   // Paired or installed can change while the app is away, with no event reaching it.
   onForeground(() => void refreshWatch());
@@ -70,24 +100,77 @@ export function pairEpoch(connectionId: string): number {
   return forgotten.get(connectionId) ?? 0;
 }
 
-/** A pair went out. The native link has cancelled any older one still undelivered, this
- * connection's or another's, so only this one counts. `epoch`: `pairEpoch` when it was minted; a
- * pair forgotten since (its token ended meanwhile) is not on its way, and has still cancelled the
- * older one: then none is. */
-export function notePairSent(connectionId: string, until: number, epoch: number): void {
-  const live = epoch === pairEpoch(connectionId);
-  useWatchStore.setState({ pairUntil: live ? { [connectionId]: until } : {} });
+/** A refusal can arrive over application context before the native send promise settles. */
+export function notePairSent(
+  connectionId: string,
+  until: number,
+  id: string,
+  passwordEpoch?: string,
+): void {
+  useWatchStore.setState((s) =>
+    s.status.state?.rejected_pair_id === id
+      ? { pairUntil: {}, lastPair: undefined }
+      : {
+          pairUntil: { [connectionId]: until },
+          lastPair: { id, connectionId, watchId: s.status.watchId, passwordEpoch },
+        },
+  );
 }
 
-/** The connection's pair on its way can no longer sign the watch in: its token was ended (a
- * password change ends the account's open pairing tokens on the server), or the connection went.
- * The next book brings a new one, and the card offers set up again. One still being minted or sent
- * is forgotten too, when it lands (`pairEpoch`). */
-export function forgetPair(connectionId: string): void {
+function forgetPending(connectionId: string): void {
   forgotten.set(connectionId, pairEpoch(connectionId) + 1);
-  useWatchStore.setState((s) => {
-    if (!Object.hasOwn(s.pairUntil, connectionId)) return s;
-    const { [connectionId]: _gone, ...rest } = s.pairUntil;
-    return { pairUntil: rest };
+  useWatchStore.setState((s) =>
+    Object.hasOwn(s.pairUntil, connectionId) || s.lastPair?.connectionId === connectionId
+      ? { pairUntil: {}, lastPair: undefined }
+      : s,
+  );
+}
+
+const epochKey = (account: string) => `audiosilo.watchPasswordEpoch.${account}`;
+
+/** A password change ends every watch session. Keep its random stamp across phone restarts and
+ * watch switches. Each watch echoes it only after a successful sign-in. */
+export async function passwordEpochFor(account: string): Promise<string | undefined> {
+  const current = useWatchStore.getState().passwordEpochs[account];
+  if (current) return current;
+  const saved = await getItemStrict<unknown>(epochKey(account));
+  return (
+    useWatchStore.getState().passwordEpochs[account] ??
+    (typeof saved === 'string' ? saved : undefined)
+  );
+}
+
+export function forgetPair(connectionId: string): void {
+  forgetPending(connectionId);
+  if (!watchLink.supported) return;
+  const connection = useSession.getState().connections.find((c) => c.id === connectionId);
+  const account = connection ? watchAccountOf(connection) : connectionId;
+  const epoch = randomUUID();
+  useWatchStore.setState((s) => ({ passwordEpochs: { ...s.passwordEpochs, [account]: epoch } }));
+  void setItem(epochKey(account), epoch);
+  void watchLink.cancelPair?.(account).catch(() => {});
+}
+
+// Removal cleanups run after the connection has left the session. Remember a legacy id's
+// numeric user so removing it cannot cancel another user's pair on the same server, and so its
+// password stamp (kept by account, `forgetPair`) goes with it on every platform.
+const legacyAccounts = new Map<string, string>();
+
+if (watchLink.supported) {
+  useSession.subscribe((state, before) => {
+    if (state.connections === before.connections) return;
+    for (const c of before.connections) {
+      if (isLegacyConnectionId(c.id)) legacyAccounts.set(c.id, watchAccountOf(c));
+    }
+  });
+  onConnectionRemoved(async (id) => {
+    const account = legacyAccounts.get(id) ?? id;
+    legacyAccounts.delete(id);
+    forgetPending(id);
+    useWatchStore.setState((s) => {
+      const { [account]: _gone, ...passwordEpochs } = s.passwordEpochs;
+      return { passwordEpochs };
+    });
+    await Promise.all([removeItem(epochKey(account)), watchLink.cancelPair?.(account)]);
   });
 }

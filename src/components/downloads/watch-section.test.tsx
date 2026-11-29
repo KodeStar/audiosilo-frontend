@@ -87,7 +87,10 @@ jest.mock('@/stores/profiles', () => ({
 jest.mock('@/stores/session', () => ({
   useSession: Object.assign(
     (select: (s: unknown) => unknown) => select({ defaultConnectionId: mockDefaultId }),
-    { getState: () => ({ connections: [connectionOf('srv.7', 'srv', 'Hearthside', mockUser)] }) },
+    {
+      getState: () => ({ connections: [connectionOf('srv.7', 'srv', 'Hearthside', mockUser)] }),
+      subscribe: () => () => {},
+    },
   ),
   onConnectionRemoved: () => () => {},
 }));

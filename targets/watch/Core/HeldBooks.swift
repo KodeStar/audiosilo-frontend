@@ -36,6 +36,14 @@ struct RemoveTicket: Codable, Equatable, Identifiable, Sendable {
   /// When it arrived: one older than `HeldBooks.MAX_AGE` is dropped (the phone has stopped saying
   /// "removing" by then).
   var arrivedAt: Date
+
+  /// Whether this `remove` takes the copy added at `addedAt`. A Send still waiting beside it (its
+  /// time not on the record yet: a full disk keeps `settle` from saving it) speaks for that copy,
+  /// so one asked after the `remove` keeps it, as `finishRemove` keeps its row.
+  func takes(copyAddedAt addedAt: Date) -> Bool {
+    let asked = row.flatMap { $0.waiting ? $0.book.askedAt : nil }
+    return message.covers(addedAt: max(asked ?? addedAt, addedAt))
+  }
 }
 
 /// `held-books.json`: the books, then the `remove`s not handled yet. Before 2.7.0 it held the books
@@ -84,6 +92,9 @@ final class HeldBooks {
   /// The last write failed: before the first unlock no file can be written, a missing one
   /// included, so what arrived then is in memory alone until `reload` writes it.
   private var unsaved = false
+  /// The accounts left while the file could not be read (`forget`): their rows and tickets in it
+  /// go once it reads, never joined back.
+  private var forgottenUnread: Set<String> = []
 
   /// `url` nil keeps them in memory (tests).
   init(url: URL?) {
@@ -100,7 +111,7 @@ final class HeldBooks {
   /// failed write left in memory alone is written again.
   func reload() {
     if unread {
-      let arrived = !books.isEmpty || !removes.isEmpty
+      let arrived = !books.isEmpty || !removes.isEmpty || !forgottenUnread.isEmpty
       let before = HeldFile(books: books, removes: removes)
       read()
       if arrived { save() }
@@ -123,7 +134,10 @@ final class HeldBooks {
     default: kept = nil  // none, or damaged: started afresh
     }
     unread = false
-    let keptBooks = kept?.books ?? []
+    let left = forgottenUnread
+    forgottenUnread = []
+    let keptBooks = (kept?.books ?? []).filter { !left.contains($0.book.accountId) }
+    let keptRemoves = (kept?.removes ?? []).filter { !left.contains($0.message.accountId) }
     let mine = Set(books.map(\.id))
     let noted = Set(removes.map(\.id))
     // A `remove` that came while the file could not be read found none of its rows, but the row
@@ -135,7 +149,7 @@ final class HeldBooks {
       return t
     }
     books = keptBooks.filter { !mine.contains($0.id) } + books
-    removes = (kept?.removes ?? []).filter { !noted.contains($0.id) } + came
+    removes = keptRemoves.filter { !noted.contains($0.id) } + came
     leftover = Set(removes.map(\.id))
   }
 
@@ -178,8 +192,9 @@ final class HeldBooks {
   /// The watch has left this account (sign-out, a replace that succeeded) or the listener refused
   /// it (Keep this account): all its rows go, given up on or not, and its pending `remove` tickets,
   /// which can hold a snapshot of a book's title. Never for a sign-in that is blocked or failed:
-  /// those can still end here.
+  /// those can still end here. With the file unread, its rows of the account go once it reads.
   func forget(accountId: String?, now: Date) {
+    if unread, let accountId { forgottenUnread.insert(accountId) }
     commit(books.filter { $0.book.accountId != accountId },
            removes: removes.filter { $0.message.accountId != accountId }, now: now)
   }

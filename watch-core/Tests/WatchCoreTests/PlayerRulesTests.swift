@@ -528,3 +528,14 @@ final class DebugPairTests: XCTestCase {
     XCTAssertNil(PhoneMessages.decodeJSON(#"{"v":2,"type":"pair"}"#))
   }
 }
+
+final class WaitingPairTests: XCTestCase {
+  func testAWakeCanTakeThePairAfterUnlockOrEndItAtExpiry() {
+    let now = Date()
+    let expiry = now.addingTimeInterval(600)
+    XCTAssertFalse(AccountRules.retryWaitingPair(readable: false, expiresAt: expiry, now: now))
+    XCTAssertTrue(AccountRules.retryWaitingPair(readable: true, expiresAt: expiry, now: now))
+    XCTAssertTrue(AccountRules.retryWaitingPair(readable: false, expiresAt: expiry, now: expiry))
+    XCTAssertFalse(AccountRules.retryWaitingPair(readable: true, expiresAt: nil, now: now))
+  }
+}

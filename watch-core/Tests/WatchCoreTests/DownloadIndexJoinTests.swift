@@ -35,3 +35,49 @@ final class DownloadIndexJoinTests: XCTestCase {
     XCTAssertEqual(DownloadIndexJoin.join(kept: kept, since: [Row](), forgotten: true).records, [])
   }
 }
+
+extension DownloadIndexJoinTests {
+  func testOnlyUnreferencedBookDirectoriesAreRemoved() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    let kept = UUID().uuidString, orphan = UUID().uuidString
+    for folder in [kept, orphan, ".staging", "other"] {
+      try fm.createDirectory(at: root.appendingPathComponent(folder), withIntermediateDirectories: true)
+    }
+    let link = UUID().uuidString, file = UUID().uuidString
+    try fm.createSymbolicLink(at: root.appendingPathComponent(link), withDestinationURL: root.appendingPathComponent(kept))
+    try Data().write(to: root.appendingPathComponent(file))
+    DownloadIndexJoin.removeOrphans(in: root, keeping: [kept])
+    XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: root.path)), [kept, ".staging", "other", link, file])
+  }
+
+  func testUnlockReplaysTerminalEventsInOrderOnceWithoutBufferingProgress() {
+    var pending = DeferredDownloadEvents()
+    let tag = DownloadTaskTag(book: "1|a", path: "a.m4a")
+    let staged = URL(fileURLWithPath: "/staging/copy")
+    pending.hold(.progress(tag, fraction: 0.5))
+    pending.hold(.failed(tag, resumeData: Data([1])))
+    pending.hold(.finished(tag, staged: staged))
+    let events = pending.take(ownedBy: [tag.book])
+    XCTAssertEqual(events.count, 2)
+    guard events.count == 2, case .failed(let first, let resume) = events[0],
+          case .finished(let second, let file) = events[1] else { return XCTFail("lost or reordered transfer") }
+    XCTAssertEqual(first, tag)
+    XCTAssertEqual(resume, Data([1]))
+    XCTAssertEqual(second, tag)
+    XCTAssertEqual(file, staged)
+    XCTAssertTrue(pending.take(ownedBy: [tag.book]).isEmpty)
+  }
+
+  func testASetAsideOrForgottenIndexCannotGiveItsStagedAudioToANewCopy() throws {
+    let tag = DownloadTaskTag(book: "1|same", path: "book.m4a")
+    let staged = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try Data([1]).write(to: staged)
+    var pending = DeferredDownloadEvents()
+    pending.hold(.finished(tag, staged: staged))
+    pending.hold(.failed(tag, resumeData: Data([2])))
+    XCTAssertTrue(pending.take(ownedBy: []).isEmpty)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: staged.path))
+  }
+}
