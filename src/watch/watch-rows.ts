@@ -280,7 +280,7 @@ export type WatchRow = {
   bytes?: number;
   phase: WatchRowPhase;
   detail?: WatchRowDetail;
-  /** Preparing or downloading, and held up: by what. */
+  /** Preparing or downloading, and held up: by what. Queued too when Wear waits for Wi-Fi. */
   waiting?: WatchWait;
 };
 
