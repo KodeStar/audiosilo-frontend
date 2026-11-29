@@ -10,6 +10,7 @@ import { watchLink } from './link';
 import { applyWatchStatus, followConnectionRemovals, hydrateLedger } from './watch-ledger';
 import {
   accountOnWatch,
+  handedToOlderWatch,
   NO_WATCH,
   pairAfterSignIn,
   watchAccountOf,
@@ -43,17 +44,18 @@ function setStatus(status: WatchStatus): void {
   const { connections } = useSession.getState();
   useWatchStore.setState((s) => {
     const last = s.lastPair;
-    if (last?.watchId && status.watchId && last.watchId !== status.watchId) {
-      return { status, pairUntil: {}, lastPair: undefined };
-    }
-    if (last && status.state?.rejected_pair_id === last.id) {
+    // Another watch now, or this pair refused: nothing is on its way.
+    if (
+      (last?.watchId && status.watchId && last.watchId !== status.watchId) ||
+      (last && status.state?.rejected_pair_id === last.id)
+    ) {
       return { status, pairUntil: {}, lastPair: undefined };
     }
     // A legacy watch only confirms the account. New watches confirm its password stamp too.
-    const epoch = status.state?.password_epoch;
-    const knownLegacyWatch =
-      epoch === undefined && !!status.watchId && status.watchId === last?.watchId;
-    const current = !last?.passwordEpoch || knownLegacyWatch || epoch === last.passwordEpoch;
+    const current =
+      !last?.passwordEpoch ||
+      handedToOlderWatch(status, last) ||
+      status.state?.password_epoch === last.passwordEpoch;
     return {
       status,
       pairUntil: current ? pairAfterSignIn(s.pairUntil, here, connections) : s.pairUntil,

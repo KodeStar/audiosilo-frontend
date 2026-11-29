@@ -43,6 +43,7 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
     var allowed: Set<String> = []
   }
   private static let cancellationsKey = "audiosilo.watch.cancelPairs"
+  /// The pair's token lifetime: `WATCH_PAIR_TTL_SECONDS` in src/watch/watch-model.ts.
   private static let pairLifetime: TimeInterval = 600
   /// The `book`s and `remove`s the system could not deliver, this run: it answers once and forgets
   /// them, so they would read as delivered. They stay until sent again or the watch changes.

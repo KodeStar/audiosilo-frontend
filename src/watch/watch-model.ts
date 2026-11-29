@@ -387,6 +387,31 @@ export function signedInHere(state: WatchState | null, connection: WatchAccount)
   );
 }
 
+/** Signed in here, and with the password stamp the phone holds for the account when there is one
+ * (a password change ended every earlier watch session). */
+export function signedInCurrently(
+  state: WatchState | null,
+  connection: WatchAccount,
+  passwordEpoch?: string,
+): boolean {
+  return (
+    signedInHere(state, connection) && (!passwordEpoch || state?.password_epoch === passwordEpoch)
+  );
+}
+
+/** An older watch echoes no password stamp. It is trusted only as the same watch the phone's last
+ * pair went to (`lastPair.watchId`), within this phone run. */
+export function handedToOlderWatch(
+  status: Pick<WatchStatus, 'state' | 'watchId'>,
+  lastPair: { watchId: string | null } | undefined,
+): boolean {
+  return (
+    status.state?.password_epoch === undefined &&
+    !!status.watchId &&
+    lastPair?.watchId === status.watchId
+  );
+}
+
 /** The pair on its way once the watch says it is signed in to `here` (`accountOnWatch`): none when
  * it was for that account, which has landed and used its token. Matched by account, not by key: a
  * connection still under its legacy id (the bare `server_id`) keys its pair by that id, never
@@ -423,12 +448,7 @@ export function bookPairStep(
     ([id, until]) => id !== connection.id && now < until,
   );
   if (other) return { step: 'busy', connectionId: other[0] };
-  if (
-    signedInHere(state, connection) &&
-    (!passwordEpoch || state?.password_epoch === passwordEpoch)
-  ) {
-    return { step: 'none' };
-  }
+  if (signedInCurrently(state, connection, passwordEpoch)) return { step: 'none' };
   const until = pairUntil[connection.id];
   return { step: until === undefined || until - now <= PAIR_REUSE_MARGIN_MS ? 'pair' : 'none' };
 }

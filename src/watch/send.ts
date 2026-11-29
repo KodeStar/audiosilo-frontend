@@ -19,7 +19,8 @@ import {
   buildBookMessage,
   buildPairMessage,
   buildRemoveMessage,
-  signedInHere,
+  handedToOlderWatch,
+  signedInCurrently,
   watchAccountOf,
   WATCH_PAIR_TTL_SECONDS,
   type WatchableBook,
@@ -176,17 +177,14 @@ async function sendBook(
   let watchId = useWatchStore.getState().status.watchId;
   let before = watchId ? noteSending(watchId, account, row, asked) : undefined;
   try {
-    await refreshWatch();
-    const passwordEpoch = await passwordEpochFor(account);
+    const [, passwordEpoch] = await Promise.all([refreshWatch(), passwordEpochFor(account)]);
     checkEpoch(connection, epoch);
     const { status, pairUntil, lastPair } = useWatchStore.getState();
     // A signed-in older watch cannot echo a password stamp. Trust the fresh pair handed to
     // this particular watch for this account. A phone restart rechecks it with one fresh pair.
     const legacyHandoff =
-      status.state?.password_epoch === undefined &&
-      !!status.watchId &&
-      lastPair?.watchId === status.watchId &&
-      lastPair.connectionId === connection.id &&
+      handedToOlderWatch(status, lastPair) &&
+      lastPair?.connectionId === connection.id &&
       lastPair.passwordEpoch === passwordEpoch;
     const requiredEpoch = legacyHandoff ? undefined : passwordEpoch;
     // Named for the first time, or another watch now: the row goes where the book goes.
@@ -209,11 +207,7 @@ async function sendBook(
     // Read first: with the transfer in the answer, the row can't read as delivered in between.
     await refreshWatch();
     if (watchId) noteHandedOver(watchId, account, row);
-    return {
-      signInLeft:
-        !signedInHere(status.state, connection) ||
-        (!!requiredEpoch && status.state?.password_epoch !== requiredEpoch),
-    };
+    return { signInLeft: !signedInCurrently(status.state, connection, requiredEpoch) };
   } catch (e) {
     if (watchId) restoreRow(watchId, account, row, before);
     throw e;

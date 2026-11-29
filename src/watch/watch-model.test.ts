@@ -6,6 +6,7 @@ import {
   buildBookMessage,
   buildPairMessage,
   buildRemoveMessage,
+  handedToOlderWatch,
   NO_WATCH,
   pairAfterSignIn,
   parseTransfers,
@@ -598,6 +599,16 @@ describe('password changes and pair refusals', () => {
     const renewed = { ...signedIn, password_epoch: 'change' };
     expect(bookPairStep(renewed, connection, {}, 0, 'change')).toEqual({ step: 'none' });
     expect(bookPairStep(renewed, connection, {}, 0, 'newer')).toEqual({ step: 'pair' });
+  });
+
+  it('trusts an older watch without a stamp only as the watch the last pair went to', () => {
+    const older = { state: signedIn, watchId: 'w1' };
+    expect(handedToOlderWatch(older, { watchId: 'w1' })).toBe(true);
+    expect(handedToOlderWatch(older, { watchId: 'w2' })).toBe(false);
+    expect(handedToOlderWatch(older, undefined)).toBe(false);
+    expect(handedToOlderWatch({ ...older, watchId: null }, { watchId: null })).toBe(false);
+    const stamped = { state: { ...signedIn, password_epoch: 'change' }, watchId: 'w1' };
+    expect(handedToOlderWatch(stamped, { watchId: 'w1' })).toBe(false);
   });
 
   it('reads optional refusal and sign-in fields and ignores malformed ones', () => {
