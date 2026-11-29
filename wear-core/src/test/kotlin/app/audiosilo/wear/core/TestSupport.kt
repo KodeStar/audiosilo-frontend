@@ -39,6 +39,23 @@ class MemorySpanStore : OpenSpanStore {
 /** A fresh temp directory, removed by the caller. */
 fun tempDir(): File = Files.createTempDirectory("wear-core").toFile()
 
+/**
+ * Make `file` fail to read, even when the tests run as root: it moves beside itself and a directory
+ * takes its path. Returns the step that puts it back.
+ */
+fun blockRead(file: File): () -> Unit {
+  val kept = File(file.absoluteFile.parentFile, file.name + ".kept")
+  check(file.renameTo(kept) && file.mkdir())
+  File(file, "block").writeText("")
+  return {
+    file.deleteRecursively()
+    check(kept.renameTo(file))
+  }
+}
+
+/** A corrupt download index is kept aside in `dir` (DownloadIndex's `downloads-unread-*.json`). */
+fun hasDownloadsAside(dir: File): Boolean = dir.list()!!.any { it.startsWith("downloads-unread-") }
+
 /** The open span's files in `dir`, as the app names them (Files' `open-span.json`, `open-span-move.json`). */
 fun fileSpanStore(dir: File) = FileSpanStore(File(dir, "open-span.json"), File(dir, "open-span-move.json"))
 

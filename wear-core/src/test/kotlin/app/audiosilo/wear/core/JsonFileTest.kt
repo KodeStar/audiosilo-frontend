@@ -159,19 +159,15 @@ class JsonFileTest {
     assertEquals(listOf("A/Book"), DownloadIndex(main).records.value.map { it.ref.path })
   }
 
-  // A directory at the file path gives a read error even when the tests run as root.
-  // Once the real index is back, use DownloadIndexJoinTests.swift's late-read vectors.
-  private fun unreadIndex(main: File, kept: File): DownloadIndex {
-    assertTrue(main.renameTo(kept))
-    assertTrue(main.mkdir())
-    File(main, "block").writeText("")
-    return DownloadIndex(main).also {
+  // An index that can't be read yet (`blockRead`). Once the real one is back, use
+  // DownloadIndexJoinTests.swift's late-read vectors.
+  private fun unreadIndex(main: File): DownloadIndex =
+    DownloadIndex(main).also {
       assertFalse(it.loaded)
       assertFalse(it.saved)
       assertFalse(it.reload())
       assertTrue(main.isDirectory)
     }
-  }
 
   @Test
   fun retryReadsEveryKeptCopyEvenWhenNothingWasQueued() {
@@ -189,7 +185,7 @@ class JsonFileTest {
       assertTrue(index.reload())
       assertEquals(original.records.value, index.records.value)
       assertTrue(index.saved)
-      assertFalse(dir.list()!!.any { it.startsWith("downloads-unread-") })
+      assertFalse(hasDownloadsAside(dir))
       main.setReadable(false)
       val leaving = DownloadIndex(main)
       leaving.removeAll()
@@ -236,7 +232,7 @@ class JsonFileTest {
       main.writeText(valid)
       assertTrue(index.reload())
       assertEquals(original.records.value, index.records.value)
-      assertFalse(dir.list()!!.any { it.startsWith("downloads-unread-") })
+      assertFalse(hasDownloadsAside(dir))
     } finally {
       dir.setWritable(true)
     }
@@ -245,7 +241,6 @@ class JsonFileTest {
   @Test
   fun aLateReadJoinsBooksQueuedMeanwhileWithTheDiskCopyFirst() {
     val main = File(dir, "downloads.json")
-    val kept = File(dir, "kept")
     val now = instantAt(0.0)
     val a = BookRef(1, "a")
     val b = BookRef(1, "b")
@@ -253,44 +248,43 @@ class JsonFileTest {
     val original = DownloadIndex(main)
     original.enqueue(a, "kept A", null, now)
     original.enqueue(b, "kept B", null, now)
-    val index = unreadIndex(main, kept)
+    val unblock = blockRead(main)
+    val index = unreadIndex(main)
     index.enqueue(b, "new B", null, now)
     index.enqueue(c, "new C", null, now)
     assertFalse(index.saved)
-    main.deleteRecursively()
-    assertTrue(kept.renameTo(main))
+    unblock()
     index.update(c) { it.copy(title = "updated C") }
     assertEquals(listOf(a, b, c), index.records.value.map { it.ref })
     assertEquals(original.record(b), index.record(b))
     assertEquals("updated C", index.record(c)?.title)
     assertEquals(index.records.value, DownloadIndex(main).records.value)
     assertTrue(index.saved)
-    assertFalse(dir.list()!!.any { it.startsWith("downloads-unread-") })
+    assertFalse(hasDownloadsAside(dir))
   }
 
   @Test
   fun aLateReadAfterLeavingTheAccountDropsEveryOldRecord() {
     val main = File(dir, "downloads.json")
-    val kept = File(dir, "kept")
     val now = instantAt(0.0)
     val b = BookRef(1, "b")
     val original = DownloadIndex(main)
     original.enqueue(BookRef(1, "a"), "old A", null, now)
     original.enqueue(b, "old B", null, now)
-    val index = unreadIndex(main, kept)
+    val unblock = blockRead(main)
+    val index = unreadIndex(main)
     index.removeAll()
     assertFalse(index.saved)
     index.enqueue(b, "new B", null, now)
     val since = index.records.value
-    main.deleteRecursively()
-    assertTrue(kept.renameTo(main))
+    unblock()
     assertTrue(index.reload())
     assertEquals(since, index.records.value)
     assertEquals(since, DownloadIndex(main).records.value)
   }
 
-  // One that can't be moved aside either stays in the way: nothing is written over it, the books
-  // are in memory alone (`saved` false), and it is moved once it can be.
+  // One that can't be moved aside either is not loaded yet: nothing is written over it, the books
+  // are in memory alone (`saved` false), and it is moved aside by the next read that can.
   @Test
   fun aDownloadIndexThatCantBeMovedAsideIsNeverWrittenOver() {
     val main = File(dir, "downloads.json").apply { writeText("not this build's format") }

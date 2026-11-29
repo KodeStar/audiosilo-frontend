@@ -424,15 +424,11 @@ class DownloadIndexTest {
     val held = HeldBooks(heldFile)
     val book = BookMessage("srv", 7, REF, "Book", askedAt = T0.plusSeconds(10))
     held.hold(book, T0.plusSeconds(50))
-    val original = File(dir, "original.json")
-    assertTrue(file.renameTo(original))
-    assertTrue(file.mkdir())
-    File(file, "block").writeText("")
+    val unblock = blockRead(file)
     held.settle(book.accountId, listOf(REF), T0) { idx.noteAsked(it.ref, it.orderedAt) }
     assertFalse(idx.saved)
     assertEquals(listOf(book), HeldBooks(heldFile).books.map { it.book })
-    file.deleteRecursively()
-    assertTrue(original.renameTo(file))
+    unblock()
     assertFalse(idx.enqueue(REF, "Book", null, T0))
     assertTrue(idx.saved)
     val again = DownloadIndex(file)
@@ -556,7 +552,7 @@ class DownloadIndexTest {
     assertFalse(index.exists())
     DownloadIndex(index).dropOrphans(books)
     assertEquals(listOf("folder-1", "folder-2"), books.list()!!.sorted())
-    assertTrue("kept aside", dir.list()!!.any { it.startsWith("downloads-unread-") })
+    assertTrue("kept aside", hasDownloadsAside(dir))
   }
 
   // Leaving the account removes every book and the index set aside with them, so the next
@@ -567,14 +563,14 @@ class DownloadIndexTest {
     File(books, "folder-1/000.m4a").apply { parentFile.mkdirs() }.writeText("x")
     val index = File(dir, "downloads.json").apply { writeText("{not json") }
     val unread = DownloadIndex(index)
-    assertTrue(dir.list()!!.any { it.startsWith("downloads-unread-") })
+    assertTrue(hasDownloadsAside(dir))
     var asideWhileRemoving = false
     unread.removeAll {
-      asideWhileRemoving = dir.list()!!.any { it.startsWith("downloads-unread-") }
+      asideWhileRemoving = hasDownloadsAside(dir)
       books.deleteRecursively()
     }
     assertTrue("the books go first: a kill between leaves the folders kept, not orphans", asideWhileRemoving)
-    assertFalse(dir.list()!!.any { it.startsWith("downloads-unread-") })
+    assertFalse(hasDownloadsAside(dir))
     // A kill inside a later removal leaves an orphan, and the launch drops it.
     File(books, "folder-left/000.m4a").apply { parentFile.mkdirs() }.writeText("x")
     DownloadIndex(index).dropOrphans(books)
