@@ -524,7 +524,7 @@ class DownloadIndexTest {
     assertEquals(listOf(BookRef(3, "Author/Other")), DownloadIndex(file).records.value.map { it.ref })
   }
 
-  // An index that could not be read is set aside and the watch starts with no books (fe#219), but
+  // An index that does not decode is set aside and the watch starts with no books (fe#219), but
   // that launch does not know which books the folders hold: it drops none of them. Nor does a
   // later launch, whose new index reads cleanly but says nothing of the books the one set aside
   // named: while that file is there, every folder stays. Leaving the account removes both.
