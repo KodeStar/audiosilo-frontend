@@ -135,7 +135,7 @@ class HeldBooks(file: File?) {
       if (ticket.message.accountId != accountId) return false
       val row = ticket.row
       if (row != null && PhoneMessages.removeApplies(ticket.message, row.book.orderedAt)) {
-        commit(books.filterNot { it.heldAt == row.heldAt && it.book == row.book }, now)
+        commit(books.filterNot { it.id == row.id && it.heldAt == row.heldAt }, now)
       }
       takeBook()
       return true
