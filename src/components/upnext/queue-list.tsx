@@ -221,8 +221,9 @@ function QueueRow({
       drag.dy.set(e.translationY);
       drag.to.set(dragTarget(index, e.translationY, drag.step.get(), count));
     },
-    onDeactivate: () => {
-      runOnJS(onMove)(index, drag.to.get());
+    onDeactivate: (e) => {
+      // A drag the system or a scroll took over drops nothing; finalize puts the row back.
+      if (!e.canceled) runOnJS(onMove)(index, drag.to.get());
     },
     onFinalize: (e) => {
       runOnJS(setDragging)(false);

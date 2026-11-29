@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
-import { Platform } from 'react-native';
+import { Platform, StyleSheet } from 'react-native';
 import {
   createGestureController,
   getByGestureTestId,
@@ -162,6 +162,14 @@ describe('QueueList', () => {
       pan.fail(); // Scrolling took over before the grip activated.
     });
     expect(onMove).not.toHaveBeenCalled();
+    await act(async () => {
+      pan.begin();
+      pan.activate();
+      pan.update({ translationY: 80 });
+      pan.cancel(); // The system took the lifted row's drag over: it goes back.
+    });
+    expect(onMove).not.toHaveBeenCalled();
+    expect(StyleSheet.flatten(firstRow.props.style).transform).toEqual([{ translateY: 0 }]);
     await act(async () => {
       pan.begin();
       pan.activate();
