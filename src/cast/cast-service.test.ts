@@ -98,6 +98,17 @@ function setup(opts: { transcode?: boolean; prepare?: PrepareCast } = {}) {
   };
 }
 
+/** The fake receiver of `setup` as the Android SDK reports it (`androidReceiver`). */
+function android(t: ReturnType<typeof setup>) {
+  return androidReceiver({
+    remote: t.remote,
+    loads: t.remote.loads,
+    status: (st) => t.status(st),
+    progress: () => t.progress(),
+    tick: t.tick,
+  });
+}
+
 /** Hold the receiver's answer to the next load: it is recorded at once, and resolves when the
  * returned function is called. */
 function holdLoad(t: ReturnType<typeof setup>): () => void {
@@ -687,14 +698,16 @@ describe('CastPlaybackService', () => {
     function minting({ hold = false } = {}) {
       let minted = 0;
       let unhold: () => void = () => {};
+      let drop: () => void = () => {};
       const asks: (boolean | undefined)[] = [];
       const prepare: PrepareCast = async (tracks, book, opts) => {
         asks.push(opts?.freshToken);
         if (opts?.freshToken) {
           minted++;
           if (hold) {
-            await new Promise<void>((resolve) => {
+            await new Promise<void>((resolve, reject) => {
               unhold = resolve;
+              drop = () => reject(new Error('aborted'));
             });
           }
         }
@@ -712,7 +725,7 @@ describe('CastPlaybackService', () => {
           ),
         };
       };
-      return { prepare, asks, release: () => unhold() };
+      return { prepare, asks, release: () => unhold(), drop: () => drop() };
     }
 
     /** A prepare whose mint fails (the server unreachable): the cached token's URLs only. */
@@ -2764,16 +2777,6 @@ describe('CastPlaybackService', () => {
     });
 
     describe('a book refused again later (device runs FE-CAST-3 r1b-r1d, r2b, r2c, r1f)', () => {
-      /** The fake receiver of `setup` as the Android SDK reports it (`androidReceiver`). */
-      const android = (t: ReturnType<typeof setup>) =>
-        androidReceiver({
-          remote: t.remote,
-          loads: t.remote.loads,
-          status: (st) => t.status(st),
-          progress: () => t.progress(),
-          tick: t.tick,
-        });
-
       it('reloads playing each time, a minute and more apart, in one session', async () => {
         const m = minting();
         const t = setup({ prepare: m.prepare });
@@ -3036,6 +3039,109 @@ describe('CastPlaybackService', () => {
         expect(t.svc.getSnapshot().state).not.toBe('paused');
         jest.advanceTimersByTime(1);
         expect(t.svc.getSnapshot().state).toBe('paused');
+      });
+    });
+
+    describe('the old queue still ending as a reload goes out (FE-CAST-5 r1a, r1f)', () => {
+      /** Long Run's first file cast at 60, landed and playing for 30 s on the Android model. */
+      async function castPlaying() {
+        const m = minting();
+        const t = setup({ prepare: m.prepare });
+        const rx = android(t);
+        await t.svc.load(TRACKS, 0, 60, [], BOOK);
+        await t.svc.play();
+        await rx.land(60);
+        await rx.playFor(60, 30_000);
+        return { m, t, rx };
+      }
+
+      it('a refusal with the next file shown playing a moment reloads once the queue ended, and plays on', async () => {
+        const lines: string[] = [];
+        setCastTrailSink((line) => lines.push(line));
+        try {
+          const { m, t, rx } = await castPlaying();
+          await rx.refuseCarried(94.1);
+          // One mint, after the queue's last error, the reload at the refused place, playing.
+          expect(m.asks).toEqual([undefined, true]);
+          expect(t.remote.loads).toHaveLength(2);
+          expect(t.remote.loads[1]).toMatchObject({ startIndex: 0, autoplay: true });
+          expect(t.remote.loads[1].startTime).toBeCloseTo(94.1, 1);
+          await rx.land(94.1);
+          expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 0 });
+          jest.advanceTimersByTime(5_000);
+          await flush();
+          expect(t.svc.getSnapshot().state).toBe('playing');
+          expect(t.remote.stop).not.toHaveBeenCalled();
+          expect(t.remote.pause).not.toHaveBeenCalled();
+          expect(lines).toHaveLength(2);
+          expect(lines[0]).toMatch(
+            /^\[cast\] \+\d+ refused f0@94\.1 intent true .*: reload playing <- /,
+          );
+          expect(lines[0]).toMatch(
+            /status playing f1 i2 @94\.1 \| .*status idle f2 i2>3 @0\.0 \| .*status none \| .*status idle\/error f\? i0 @0\.0 \| .*stop not taken$/,
+          );
+          expect(lines[1]).toMatch(/reload landed playing, intent true <- .*mint \| .*minted/);
+        } finally {
+          setCastTrailSink(null);
+        }
+      });
+
+      it("the old queue's end heard after a queue of ours went out is no refusal of it", async () => {
+        const { m, t, rx } = await castPlaying();
+        // A chapter in file 1 is tapped as the old queue's token is refused: its end (no status,
+        // then its last error, no item, no media) comes before the new queue's first status.
+        rx.holdAnswer();
+        const skip = t.svc.skipToTrack(1, 20);
+        await flush();
+        expect(t.remote.loads).toHaveLength(2);
+        await rx.endQueue();
+        await rx.land(20);
+        await skip;
+        expect(m.asks).toEqual([undefined]);
+        expect(t.remote.loads).toHaveLength(2);
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 1 });
+        jest.advanceTimersByTime(5_000);
+        await flush();
+        expect(t.svc.getSnapshot().state).toBe('playing');
+        expect(t.remote.stop).not.toHaveBeenCalled();
+      });
+
+      it('the old queue erring on through its later items after a queue of ours went out is no refusal of it', async () => {
+        const { m, t, rx } = await castPlaying();
+        rx.holdAnswer();
+        const skip = t.svc.skipToTrack(1, 20);
+        await flush();
+        // The old queue (items 1-3, only item 1 named so far) errs on item 2, loading item 3,
+        // then ends: still its own items, none of the new queue's.
+        t.status({
+          playerState: 'idle',
+          idleReason: 'error',
+          contentId: t.url(1),
+          currentItemId: 2,
+          loadingItemId: 3,
+          position: 0,
+        });
+        await rx.endQueue();
+        await rx.land(20);
+        await skip;
+        expect(m.asks).toEqual([undefined]);
+        expect(t.remote.loads).toHaveLength(2);
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 1 });
+      });
+
+      it("the new queue's own refusal after its first status is still one", async () => {
+        const { m, t, rx } = await castPlaying();
+        rx.holdAnswer();
+        const skip = t.svc.skipToTrack(1, 20);
+        await flush();
+        // The new queue's first status (item 4), then its end: refused, sent again with a new token.
+        await rx.firstStatus();
+        await rx.endQueue();
+        expect(m.asks).toEqual([undefined]);
+        await rx.land(20);
+        await skip;
+        expect(m.asks).toEqual([undefined, true]);
+        expect(t.remote.loads).toHaveLength(3);
       });
     });
 
@@ -4753,6 +4859,29 @@ describe('CastPlaybackService', () => {
           trackIndex: 0,
           position: 100,
         });
+      });
+
+      it('a held mint the session ends with never shows the reload failed: the book waits paused (FE-CAST-5 item 4)', async () => {
+        const m = minting({ hold: true });
+        const t = setup({ prepare: m.prepare });
+        await t.svc.load(TRACKS, 2, 0, [], BOOK);
+        await t.svc.play();
+        t.status({ playerState: 'playing', contentId: t.url(2), position: 90 });
+        t.status({ playerState: 'idle', idleReason: 'error', contentId: t.url(2), position: 90 });
+        await flush();
+        expect(m.asks).toEqual([undefined, true]);
+        // Stop casting while the mint is held: the session's last read, then the mint is dropped.
+        reads(t, null);
+        await t.svc.refresh({ final: true });
+        m.drop();
+        await flush();
+        expect(t.remote.loads).toHaveLength(1);
+        expect(t.svc.getSnapshot()).toMatchObject({
+          state: 'paused',
+          trackIndex: 2,
+          position: 90,
+        });
+        expect(t.snaps.map((s) => s.state)).not.toContain('error');
       });
 
       it('a reload of ours ends the wait on a stuck receiver: its own buffer waits a minute', async () => {
