@@ -206,8 +206,16 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
 
   private static func pairAccount(_ message: [String: Any]) -> String? {
     guard type(of: message) == "pair", let server = message["server_id"] as? String,
-          let user = message["user_id"] as? Int else { return nil }
+          let user = userId(message["user_id"]) else { return nil }
     return "\(server).\(user)"
+  }
+
+  /// A JS number reaches the module as a Swift `Double` (`as? Int` alone refuses it), a queued
+  /// transfer's as an `NSNumber`. Whole numbers only, as the watch reads them (`PhoneMessages.int`).
+  private static func userId(_ value: Any?) -> Int? {
+    if let n = value as? Int { return n }
+    if let d = value as? Double { return Int(exactly: d) }
+    return nil
   }
 
   /// Stop a delayed sendMessage fallback as well as queued transfers, including a prior launch's.
