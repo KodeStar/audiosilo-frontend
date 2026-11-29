@@ -1532,6 +1532,10 @@ const MAX_SPAN_MS = 60 * 60_000;
 
 /** The span being played, else null. */
 let span: OpenSpan | null = null;
+/** The loaded book whose play a buffer interrupted (its span closed, the store's state
+ * `loading` since): the engine tells a remote move before its place (fe#211), so the
+ * snapshot still shows where the play was when the move comes (`onRemoteMove`). */
+let bufferedPlay: NowPlaying | null = null;
 /** Why the next span begins: a book started or resumed (`resume`), a move (`jump`,
  * `moved_back`), starting again (`restart`), a Stay while playing (`stay`). Back to `resume`
  * once a span takes it. */
@@ -4598,7 +4602,8 @@ async function createService(): Promise<PlaybackService> {
     } else if (isPlayingState(prev.state) && !isPlayingState(snapshot.state)) {
       endHistory();
       // The natural end sends the finish after the last span (`sendFinish`, below).
-      if (snapshot.state !== 'ended') closeListeningSpan();
+      const closed = snapshot.state !== 'ended' ? closeListeningSpan() : null;
+      if (closed && snapshot.state === 'loading') bufferedPlay = usePlayer.getState().nowPlaying;
     }
     // Close + reopen a span when the track advances mid-playback (e.g. a
     // multi-file book auto-advancing), so each file is logged as it finishes.
@@ -4618,6 +4623,7 @@ async function createService(): Promise<PlaybackService> {
     // after pause/stop/end - including a lock-screen pause or a book that simply
     // finishes, neither of which calls stop().
     if (snapshot.state !== prev.state) {
+      if (snapshot.state !== 'loading') bufferedPlay = null;
       // A lock-screen play/pause arrives here (the engine state), not through the store
       // actions - so keep intent + the start window in sync with it.
       if (snapshot.state === 'playing') {
@@ -4777,8 +4783,13 @@ async function createService(): Promise<PlaybackService> {
       showPlace(np, trackIndex, positionInTrack, loadedFaulted());
     }
     // The engine has moved already: the span ends where it was last seen (paused, where it
-    // was is not known, so no move is taken for one that moves nowhere).
-    if (np) moveListeningSpan(endAt(np, trackIndex, positionInTrack), { from: span?.to ?? null });
+    // was is not known, so no move is taken for one that moves nowhere). A play buffering
+    // for the move (iOS waits for a rebuild's start seek after a `loading` that closed the
+    // span) is where the snapshot shows it, so a move back reads as one.
+    if (np) {
+      const from = span?.to ?? (bufferedPlay === np ? engineEnd() : null);
+      moveListeningSpan(endAt(np, trackIndex, positionInTrack), { from });
+    }
     userMoved(
       np ? toBookPosition(np.queue.offsets, trackIndex, positionInTrack) : undefined,
       trackIndex,

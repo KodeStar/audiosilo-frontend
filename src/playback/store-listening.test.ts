@@ -1590,6 +1590,24 @@ describe('with listening_sync', () => {
     );
   });
 
+  // iOS: a lock-screen previous while playing rebuilds into another file; the play waits
+  // for the start seek (`loading`, which closes the span) and the move comes once it lands.
+  it('a remote move back while the play buffers for it is moved_back', async () => {
+    await start();
+    pushSnapshot(snap('playing', 1, 10));
+    await settle();
+    pushSnapshot(snap('playing', 1, 20));
+    pushSnapshot(snap('loading', 1, 20));
+    await settle();
+    remoteMove(0, 30);
+    pushSnapshot(snap('loading', 0, 30));
+    pushSnapshot(snap('playing', 0, 30));
+    pushSnapshot(snap('paused', 0, 33));
+    await settle();
+    expect(mockClosed.map((s) => s.start)).toEqual(['resume', 'moved_back']);
+    expect(mockAppended.map((e) => e.kind === 'listen' && e.start)).not.toContain('jump');
+  });
+
   // A pause inside the native engine's wait for a jump's move: the pause saves the place
   // before the jump, and the place the engine then lands at with no move told is saved too.
   it('saves a place that lands after the pause, with no move told', async () => {
