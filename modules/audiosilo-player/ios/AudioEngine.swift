@@ -438,7 +438,7 @@ final class AudioEngine: NSObject {
     // JS asks for a place in the file it was last told of. A remote move not published yet (a
     // rebuild into another file waiting for its start seek, a seek that ran on into the next
     // file) has left that file: the newer ask wins, in the file JS meant, and the move that
-    // never landed is dropped (Android's service had already moved, so it reports its own).
+    // never landed is dropped (Android drops a move it still holds the same way).
     if !remote, publishedIndex != currentIndex {
       skip(to: publishedIndex, position: seconds)
       landed?()

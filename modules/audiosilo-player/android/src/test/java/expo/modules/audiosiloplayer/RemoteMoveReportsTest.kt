@@ -86,8 +86,21 @@ class RemoteMoveReportsTest {
   @Test fun aConfirmedMoveLeavesItsSamplesToTheDiscontinuity() {
     moves.add(next)
     moves.landed(1, 0.0, book, 1.0)
-    moves.flush() // a JS move superseding nothing
+    assertNull(moves.supersede()) // a JS move superseding nothing: the controller's file is JS's
     assertEquals(listOf<Any>(next), events)
+  }
+
+  // A JS seek within the wait of a move into another file: JS asked in the file it was told
+  // of, which the service has already left. The held move never reaches JS.
+  @Test fun aJsMoveDropsTheHeldMovesAndIsReadInTheFileJsWasToldOf() {
+    moves.published(0)
+    moves.add(next)
+    assertEquals(0, moves.supersede())
+    assertFalse(moves.pending)
+    assertNull(timer)
+    assertTrue(events.isEmpty())
+    moves.published(0)
+    assertNull(moves.supersede())
   }
 
   @Test fun replacingTheQueueDiscardsUnreportedMoves() {

@@ -327,21 +327,22 @@ class AudiosiloPlayerModule : Module() {
     AsyncFunction("seekTo") { seconds: Double, promise: Promise ->
       // `seconds` is file-relative (the store's per-track position). In chapter mode it
       // maps to (clip item, clip-relative position).
-      moveOnMain(promise) { c ->
+      // `known`: the file JS was last told of while a remote move held back has left it.
+      moveOnMain(promise) { c, known ->
         val map = timelineMap
         if (map.clipped) {
-          val fileIndex = map.itemToFile(c.currentMediaItemIndex, 0L).first
+          val fileIndex = known ?: map.itemToFile(c.currentMediaItemIndex, 0L).first
           val (idx, ms) = map.fileToItem(fileIndex, seconds)
           MoveLandings.Target(idx, ms)
         } else {
-          MoveLandings.Target(c.currentMediaItemIndex, (seconds * 1000).toLong())
+          MoveLandings.Target(known ?: c.currentMediaItemIndex, (seconds * 1000).toLong())
         }
       }
     }
 
     AsyncFunction("skipToTrack") { index: Int, seconds: Double, promise: Promise ->
       // `index` is a FILE index; map it to the clip item that starts that file/position.
-      moveOnMain(promise) { c ->
+      moveOnMain(promise) { _, _ ->
         val map = timelineMap
         if (map.clipped) {
           val (idx, ms) = map.fileToItem(index, seconds)
@@ -607,12 +608,13 @@ class AudiosiloPlayerModule : Module() {
    * that threw (logged here, never thrown on the main thread), rejects (`ERR_MOVE_NOT_TAKEN`),
    * and so does a move with no controller to make it (`ERR_NO_CONTROLLER`: not connected yet,
    * or released): the store reads either as refused, the engine still where it was. */
-  private fun moveOnMain(promise: Promise, target: (MediaController) -> MoveLandings.Target) {
+  private fun moveOnMain(promise: Promise, target: (MediaController, Int?) -> MoveLandings.Target) {
     handler.post {
       val c = controller
         ?: return@post promise.reject("ERR_NO_CONTROLLER", "The player is not connected", null)
-      // This JS move supersedes any service move still waiting for the controller.
-      remoteMoves.flush()
+      // This JS move supersedes any service move still waiting for the controller: that move
+      // is dropped, and the JS move is read in the file JS knows ([RemoteMoveReports.supersede]).
+      val known = remoteMoves.supersede()
       val failed = landings.run(
         { taken ->
           if (taken) {
@@ -622,7 +624,7 @@ class AudiosiloPlayerModule : Module() {
           }
         },
         { MoveLandings.Target(c.currentMediaItemIndex, c.currentPosition) },
-      ) { target(c).also { c.seekTo(it.item, it.positionMs) } }
+      ) { target(c, known).also { c.seekTo(it.item, it.positionMs) } }
       if (failed != null) Log.w(TAG, "A seek failed", failed)
     }
   }
@@ -659,6 +661,7 @@ class AudiosiloPlayerModule : Module() {
     val place = currentSample(c) ?: return
     if (place.fileIndex != lastTrackIndex) {
       lastTrackIndex = place.fileIndex
+      remoteMoves.published(place.fileIndex)
       sendEvent("onTrackChange", place.trackChangeEvent() + reported())
     }
   }
@@ -671,6 +674,7 @@ class AudiosiloPlayerModule : Module() {
   private fun emitProgress() {
     val c = controller ?: return
     val tick = currentSample(c) ?: return
+    remoteMoves.published(tick.fileIndex)
     sendEvent(
       "onProgress",
       mapOf(

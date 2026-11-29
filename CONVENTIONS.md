@@ -2301,8 +2301,9 @@ media GETs only.
   `seekTo` made meanwhile lands in the file JS was last told of, dropping the move that never
   landed (`publishedIndex`). Android's service has already moved: the module holds its
   controller's samples (`RemoteMoveReports`) until the seek discontinuity at the move's place
-  confirms it, else 300 ms, then sends what it held; a JS move reports any move still held
-  first. `service.native.ts` tells the store of the move before its listeners take the landed
+  confirms it, else 300 ms (each held move its own wait), then sends what it held; a JS move
+  drops any move still held and lands in the file JS was last told of, as on iOS
+  (`RemoteMoveReports.supersede`). `service.native.ts` tells the store of the move before its listeners take the landed
   place (fe#211). For a binary that sends the place first, a tick that jumped while playing (in
   one file, past what playing explains, or a second back; never a play's first tick, a resume's
   auto-rewind) is held up to 600 ms for its move, which replaces it, and is taken after that
