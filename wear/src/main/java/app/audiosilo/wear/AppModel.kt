@@ -728,9 +728,10 @@ class AppModel private constructor(private val context: Context) {
   private suspend fun <T> serially(work: suspend () -> T): T {
     val done = CompletableDeferred<T>()
     inbox.send {
+      // Every failure reaches the caller, which would otherwise wait forever, and the inbox goes on.
       try {
         done.complete(work())
-      } catch (e: Exception) {
+      } catch (e: Throwable) {
         done.completeExceptionally(e)
       }
     }
