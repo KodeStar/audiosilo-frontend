@@ -175,20 +175,17 @@ class DownloadIndex(file: File?, private val newFolder: () -> String = { java.ut
   private val file = file?.let { JsonFile(it, ListSerializer(DownloadRecord.serializer())) }
   private val lock = Any()
 
-  /** False while the index cannot be read, or a corrupt one cannot be moved aside. */
+  /**
+   * False while the index cannot be read, or a corrupt one cannot be moved aside: the books on the
+   * disk are unknown, so nothing is written over it and every book folder is kept (`dropOrphans`).
+   */
+  @Volatile
   var loaded = file == null
-    get() = synchronized(lock) { field }
     private set
 
   /** The account left while its index still could not be deleted. */
   private var discardOnRead = false
 
-  /**
-   * This launch read the index cleanly (it read, or there was none), so the records are every book
-   * on the disk (`dropOrphans`). Not after one that could not be read, moved aside or not: the
-   * books it named are unknown, and their folders are kept.
-   */
-  private var readCleanly = file == null
   private val flow = MutableStateFlow(emptyList<DownloadRecord>())
 
   val records: StateFlow<List<DownloadRecord>> = flow.asStateFlow()
@@ -205,9 +202,9 @@ class DownloadIndex(file: File?, private val newFolder: () -> String = { java.ut
 
   /**
    * Bumped once a change moves what `watch-state` is made of, after both parts are set: a stage
-   * moving, a Send again advancing a book's request time, or `saved` flipping (fe#285), which settles the phone's held
-   * books or keeps them with no stage moving (a full disk filling up while bytes land, or space
-   * coming back), so the phone hears of it then, not when the book's run ends.
+   * moving, a Send again advancing a book's request time, or `saved` flipping (fe#285), which
+   * settles the phone's held books or keeps them with no stage moving (a full disk filling up while
+   * bytes land, or space coming back), so the phone hears of it then, not when the book's run ends.
    */
   val news: StateFlow<Int> = newsFlow.asStateFlow()
 
@@ -235,7 +232,6 @@ class DownloadIndex(file: File?, private val newFolder: () -> String = { java.ut
           }
           is JsonLoad.Value -> kept.value
         }
-      readCleanly = kept != JsonLoad.Corrupt
       val records = if (discardOnRead) flow.value else (disk + flow.value).distinctBy { it.ref }
       discardOnRead = false
       loaded = true
@@ -329,7 +325,6 @@ class DownloadIndex(file: File?, private val newFolder: () -> String = { java.ut
       val cleared = file?.let { it.file.delete() || Files.notExists(it.file.toPath()) } ?: true
       discardOnRead = !cleared
       loaded = cleared
-      readCleanly = cleared
       publish(emptyList(), cleared)
       files()
       file?.asides(ASIDE_PREFIX)?.forEach { it.delete() }
@@ -350,16 +345,16 @@ class DownloadIndex(file: File?, private val newFolder: () -> String = { java.ut
 
   /**
    * Delete the book folders in `books` no record names (fe#285): a kill between a record's removal
-   * and its folder's, or a run that made its folder again before `whileKept`. Only after an index
-   * read cleanly at this launch (`readCleanly`): one that could not be read, set aside or still in
-   * the way, says nothing of which books are here, so every folder stays. And not while an index
-   * set aside at an earlier launch is still there: it is never joined back, so the index written
-   * since reads cleanly without the books that one named, and their folders would all go as
-   * orphans. Leaving the account removes it (`removeAll`), the only thing that does.
+   * and its folder's, or a run that made its folder again before `whileKept`. Only once the index is
+   * `loaded`: one not read yet says nothing of which books are here, so every folder stays. And not
+   * while a corrupt index set aside (at this launch or an earlier one) is still there: it is never
+   * joined back, so the index written since reads cleanly without the books that one named, and
+   * their folders would all go as orphans. Leaving the account removes it (`removeAll`), the only
+   * thing that does.
    */
   fun dropOrphans(books: File) {
     synchronized(lock) {
-      if (!readCleanly || file?.asides(ASIDE_PREFIX)?.isNotEmpty() == true) return
+      if (!loaded || file?.asides(ASIDE_PREFIX)?.isNotEmpty() == true) return
       val named = flow.value.map { it.folder }.toSet()
       books.listFiles()?.filter { it.isDirectory && it.name !in named }?.forEach { it.deleteRecursively() }
     }
@@ -382,7 +377,7 @@ class DownloadIndex(file: File?, private val newFolder: () -> String = { java.ut
   }
 
   private companion object {
-    /** An index that could not be read, kept beside it (wear's storage/Files.kt). */
+    /** A corrupt index, kept beside it (wear's storage/Files.kt). */
     const val ASIDE_PREFIX = "downloads-unread-"
   }
 }

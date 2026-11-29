@@ -1024,7 +1024,8 @@ class AppModel private constructor(private val context: Context) {
     held.settle(who, onWatch, Instant.now()) { b -> downloads.noteAsked(b.ref, b.orderedAt) }
     if (_heldBooks.value != held.books) _heldBooks.value = held.books
     val rows = held.stateRows(who)
-    // One entry per book: a row kept beside its record speaks for it until it settles.
+    // One entry per book: a row kept beside its record speaks for it until it settles. Read the
+    // records again: a Send settled above (`noteAsked`) can have moved a copy's time.
     val rowRefs = rows.map { it.ref }.toSet()
     val books =
       downloads.records.value.filter { it.ref !in rowRefs }.map(DownloadRecord::stateBook) + rows
