@@ -263,6 +263,52 @@ describe('CastPlaybackService', () => {
     expect(t.remote.loads.at(-1)).toMatchObject({ startIndex: 1, startTime: 590, autoplay: true });
   });
 
+  it('takes no stop from an error on a file the adopted book lacks while the receiver loads the next', async () => {
+    const t = setup();
+    const old = (path: string) => urls.streamUrl(2, path).replace('CAST', 'OLD');
+    t.svc.adoptPlace({ state: 'playing', trackIndex: 1, position: 590, duration: 600, rate: 1 });
+    await t.svc.adoptQueue(TRACKS, BOOK, {
+      playerState: 'playing',
+      rate: 1,
+      position: 590,
+      book: BOOK,
+      contentId: old('A/B/01.mp3'),
+    });
+    // The Android SDK's refusal mid-queue: idle on an error, loading the next item.
+    t.status({
+      book: BOOK,
+      contentId: old('A/B/absent.mp3'),
+      playerState: 'idle',
+      idleReason: 'error',
+      loadingItemId: 7,
+    });
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 590, state: 'playing' });
+  });
+
+  it('stands the held stop down for a status on a file the adopted book lacks', async () => {
+    const t = setup();
+    const old = (path: string) => urls.streamUrl(2, path).replace('CAST', 'OLD');
+    t.svc.adoptPlace({ state: 'playing', trackIndex: 1, position: 590, duration: 600, rate: 1 });
+    await t.svc.adoptQueue(TRACKS, BOOK, {
+      playerState: 'playing',
+      rate: 1,
+      position: 590,
+      book: BOOK,
+      contentId: old('A/B/01.mp3'),
+    });
+    t.status(null);
+    // The receiver plays on, into a file the rebuilt book lacks: no stop from elsewhere.
+    t.status({
+      book: BOOK,
+      contentId: old('A/B/absent.mp3'),
+      playerState: 'playing',
+      position: 3,
+    });
+    jest.advanceTimersByTime(5_000);
+    await flush();
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 590, state: 'playing' });
+  });
+
   it('fences the adopted queue by the item ids it was adopted with', async () => {
     const t = setup();
     t.svc.adoptPlace({ state: 'playing', trackIndex: 1, position: 14, duration: 600, rate: 1 });

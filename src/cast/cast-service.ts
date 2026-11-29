@@ -2017,22 +2017,6 @@ export class CastPlaybackService implements PlaybackService {
       this.update({ state: 'paused' });
       return;
     }
-    // An identified file absent from the rebuilt book has no place on its timeline: the book
-    // keeps the place last read. A pause or a stop there (the TV's, or this phone's) still
-    // shows, and the book waits paused at its place: the receiver's media is not the book's,
-    // so the next play or seek loads it again there (`stopped`).
-    if (loaded?.adopted && index === null && receiverContentId(status, loaded.adopted)) {
-      const stops =
-        this.loadsInFlight === 0 &&
-        (status.playerState === 'idle'
-          ? !!status.idleReason
-          : status.playerState === 'paused' && this.intentWord(false));
-      if (stops) {
-        this.stopped();
-        if (this.snapshot.state !== 'paused') this.update({ state: 'paused' });
-      }
-      return;
-    }
     if (!read) {
       // A status of our book after a null one: the receiver's own word on what ended (a refused
       // queue's last error), not a stop from elsewhere.
@@ -2042,6 +2026,23 @@ export class CastPlaybackService implements PlaybackService {
       }
       this.noteReplacedGone(status, index);
       this.stalledReloadWord(status);
+    }
+    // An identified file absent from the rebuilt book has no place on its timeline: the book
+    // keeps the place last read. A pause or a stop there (the TV's, or this phone's) still
+    // shows, and the book waits paused at its place: the receiver's media is not the book's,
+    // so the next play or seek loads it again there (`stopped`). Not its error on the way to the
+    // next file (`loadingItemId`, the Android SDK's refusal mid-queue): the receiver walks on.
+    if (loaded?.adopted && index === null && receiverContentId(status, loaded.adopted)) {
+      const stops =
+        this.loadsInFlight === 0 &&
+        (status.playerState === 'idle'
+          ? !!status.idleReason && !status.loadingItemId
+          : status.playerState === 'paused' && this.intentWord(false));
+      if (stops) {
+        this.stopped();
+        if (this.snapshot.state !== 'paused') this.update({ state: 'paused' });
+      }
+      return;
     }
     if (status.playerState === 'idle' && status.idleReason === 'error' && this.loadsInFlight > 0) {
       // Refused while a load of ours is in flight (or a mint for one): that load is sent again
