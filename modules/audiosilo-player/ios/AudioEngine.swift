@@ -104,6 +104,9 @@ final class AudioEngine: NSObject {
   /// progress reports until JS has heard what caused the change.
   private var seekGeneration = 0
   private var remoteMovePending = false
+  /// The file JS was last told the engine is in (`onProgress`, `onTrackChange`,
+  /// `onRemoteMove`). A remote move still held back can have left it (`seek(to:)`).
+  private var publishedIndex = 0
   /// Items a Voice Boost tap was requested for (see `attachVoiceBoostTaps`). Cleared with the
   /// queue on every rebuild, so an identifier is never compared against a freed item.
   private var tapRequested = Set<ObjectIdentifier>()
@@ -430,6 +433,15 @@ final class AudioEngine: NSObject {
   /// fe#351, so no tick from before the seek reaches JS after it).
   func seek(to seconds: Double, remote: Bool = false, landed: (() -> Void)? = nil) {
     guard let item = player.currentItem else { landed?(); return }
+    // JS asks for a place in the file it was last told of. A remote move not published yet (a
+    // rebuild into another file waiting for its start seek, a seek that ran on into the next
+    // file) has left that file: the newer ask wins, in the file JS meant, and the move that
+    // never landed is dropped (Android's service had already moved, so it reports its own).
+    if !remote, publishedIndex != currentIndex {
+      skip(to: publishedIndex, position: seconds)
+      landed?()
+      return
+    }
     // AVPlayer can drop a seek on an unready item, or a pending start seek can overwrite it.
     // Rebuild at the new target so readiness and completion belong to this move.
     if pendingSeek > 0 || item.status == .unknown {
@@ -520,6 +532,7 @@ final class AudioEngine: NSObject {
     clips = ChapterClips()
     nowPlayingClip = nil
     currentIndex = 0
+    publishedIndex = 0
     pausedAt = nil
     artworkURL = nil
     MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -546,6 +559,7 @@ final class AudioEngine: NSObject {
   /// `onProgress` with the file it is in (`trackIndex`), as Android's tells it: JS reads the
   /// place and the length as that file's whatever order the events reach it in.
   private func sendProgress() {
+    publishedIndex = currentIndex
     send("onProgress", ["position": currentPosition(), "duration": currentDuration(),
                         "trackIndex": currentIndex])
   }
@@ -567,10 +581,12 @@ final class AudioEngine: NSObject {
   }
 
   private func sendTrackChange() {
+    publishedIndex = currentIndex
     send("onTrackChange", ["index": currentIndex, "duration": currentDuration()])
   }
 
   private func reportRemoteLanding() {
+    publishedIndex = currentIndex
     send("onRemoteMove", ["trackIndex": currentIndex, "position": currentPosition(),
                           "duration": currentDuration()])
   }

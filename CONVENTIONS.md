@@ -2294,11 +2294,17 @@ media GETs only.
 - **Remote moves vs the resume floor.** The `resumeFloor` save guard (below) lowers only for a
   deliberate move, and the lock screen, a headset, CarPlay and Android Auto (their chapter lists
   too) move the engine without the JS asking. The module reports those as `onRemoteMove
-  {trackIndex, position}`, in file coordinates, **once the move has landed**; the landed place
-  comes in an `onProgress` just before it (iOS sends both together, Android the move with the
-  next position change or 300 ms later). `service.native.ts` tells the store of the move before
-  its listeners take the landed place (fe#211): a tick that jumped while playing (in one file,
-  past what playing explains, or a second back; never a play's first tick, a resume's
+  {trackIndex, position, duration?}`, in file coordinates, **once the move has landed and before
+  anything publishes the destination**: the move, then its `onTrackChange`, then its
+  `onProgress`. iOS holds the progress timer and the file change while a remote seek or
+  rebuild is out (`remoteMovePending`, the latest seek only, `seekGeneration`), and a JS
+  `seekTo` made meanwhile lands in the file JS was last told of, dropping the move that never
+  landed (`publishedIndex`). Android's service has already moved: the module holds its
+  controller's samples (`RemoteMoveReports`) until the seek discontinuity at the move's place
+  confirms it, else 300 ms, then sends what it held; a JS move reports any move still held
+  first. `service.native.ts` tells the store of the move before its listeners take the landed
+  place (fe#211). For a binary that sends the place first, a tick that jumped while playing (in
+  one file, past what playing explains, or a second back; never a play's first tick, a resume's
   auto-rewind) is held up to 600 ms for its move, which replaces it, and is taken after that
   when none comes (the engine's own move). So no save, 15 s cut or 5 s keep ends the listening
   span at the landed place before the move is heard. A pause or the book's end leaves a held
