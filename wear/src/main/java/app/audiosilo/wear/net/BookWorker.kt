@@ -44,6 +44,7 @@ class BookWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     val path = inputData.getString(KEY_PATH) ?: return Result.success()
     val ref = BookRef(libraryId, path)
     val model = AppModel.get(applicationContext)
+    if (!model.downloads.reload()) return Result.retry()
     val record = model.downloads.record(ref) ?: return Result.success()
     val account = model.account.value ?: return Result.success()
     val token = model.token() ?: return Result.retry()

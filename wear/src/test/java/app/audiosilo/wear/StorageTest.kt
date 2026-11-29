@@ -14,6 +14,7 @@ import app.audiosilo.wear.core.Outbox
 import app.audiosilo.wear.core.PlaceStore
 import app.audiosilo.wear.core.SpanEvent
 import app.audiosilo.wear.core.SpanRecorder
+import app.audiosilo.wear.core.WatchStateBook
 import app.audiosilo.wear.storage.DeviceIdentity
 import app.audiosilo.wear.storage.Files
 import app.audiosilo.wear.storage.KeystoreCipher
@@ -31,6 +32,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Test
 
 private class PlainCipher(val key: SecretKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()) : TokenCipher {
@@ -227,6 +229,51 @@ class DownloadedPlaceTest {
       val replay = cut.copy(id = "replay", fromPos = 0.0, toPos = 8.0, endedAt = now.plusSeconds(9).toString())
       again.append(listOf(replay))
       assertEquals(8.0, launch().second.place(ref)!!.position, 0.0)
+    } finally {
+      root.deleteRecursively()
+    }
+  }
+
+  // A Download tapped while the index can't be read queues a record in memory over a copy the index
+  // names. Removing that one takes only it: the copy's folder, item and place stay to rejoin, playable.
+  @Test
+  fun removingABookQueuedWhileTheIndexIsUnreadKeepsTheCopyTheIndexNames() {
+    val root = NioFiles.createTempDirectory("wear-unread").toFile()
+    try {
+      val files = Files(File(root, "files"), File(root, "no_backup"))
+      val ref = BookRef(1, "Author/Book")
+      val now = Instant.parse("2026-11-22T12:00:00Z")
+      val first = DownloadIndex(files.downloadsIndex)
+      first.enqueue(ref, "Book", null, now)
+      val copy = first.update(ref) { it.copy(state = WatchStateBook.State.READY) }!!
+      files.folder(copy).mkdirs()
+      files.items.mkdirs()
+      files.item(ref).writeText("{}")
+      val index = DownloadIndex(files.downloadsIndex.apply { setReadable(false) })
+      try {
+        assumeFalse(files.downloadsIndex.canRead())
+        assertTrue(index.enqueue(ref, "Book", null, now.plusSeconds(5)))
+        val queued = index.record(ref)!!
+        files.folder(queued).mkdirs()
+        var forgot = false
+        removeDownload(ref, index, files, cancel = {}) { forgot = true }
+        assertFalse("the place is the copy's", forgot)
+        assertNull(index.record(ref))
+        assertFalse(files.folder(queued).exists())
+        assertTrue(files.item(ref).isFile)
+      } finally {
+        files.downloadsIndex.setReadable(true)
+      }
+      assertTrue(index.reload())
+      assertEquals(copy, index.record(ref))
+      assertTrue(files.folder(copy).isDirectory)
+      // Read, the same removal takes the copy and all kept under its ref.
+      var forgot = false
+      removeDownload(ref, index, files, cancel = {}) { forgot = true }
+      assertTrue(forgot)
+      assertNull(index.record(ref))
+      assertFalse(files.folder(copy).exists())
+      assertFalse(files.item(ref).exists())
     } finally {
       root.deleteRecursively()
     }

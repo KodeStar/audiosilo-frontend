@@ -100,9 +100,9 @@ const firstRemoveAt = (row: LedgerRow) => row.remove_asked_at ?? row.remove_at;
 
 /** What a Remove tapped now carries as `asked_at`: the first one's time while that one is under
  * way, so asking again never takes a copy the watch added since; else now. Now too over a listed
- * `copy` that does not say when it was added (a Wear OS watch): the phone can't learn that one came
- * back (`addedSinceRemove`), the row would go on saying "removing", and the first one's time would
- * never take it. */
+ * `copy` that does not say when it was added (a Wear OS watch before 2.7.0): the phone can't learn
+ * that one came back (`addedSinceRemove`), the row would go on saying "removing", and the first
+ * one's time would never take it. */
 export function removeAskedAt(
   row: LedgerRow | undefined,
   copy: WatchBook | undefined,

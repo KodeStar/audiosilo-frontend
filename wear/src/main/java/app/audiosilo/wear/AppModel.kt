@@ -42,7 +42,6 @@ import app.audiosilo.wear.core.Offers
 import app.audiosilo.wear.core.Outbox
 import app.audiosilo.wear.core.PairMessage
 import app.audiosilo.wear.core.PhoneMessage
-import app.audiosilo.wear.core.PhoneMessages
 import app.audiosilo.wear.core.PlaceOffer
 import app.audiosilo.wear.core.PlaceStore
 import app.audiosilo.wear.core.ProgressRow
@@ -93,6 +92,24 @@ internal fun forgetDownloadedPlace(ref: BookRef, places: PlaceStore, outbox: Out
   stopIfPlaying()
   places.remove(ref)
   outbox.forgetPlace(ref)
+}
+
+/**
+ * Remove a book's record and folder, and with them (`forget`, then its item) what is kept under
+ * its ref. Not while the index is unread: that record is in memory alone, queued since, and the
+ * item and place under its ref may be the copy the index names, which would rejoin with no item
+ * to play. Only the record and its own fresh folder go then.
+ */
+internal fun removeDownload(ref: BookRef, downloads: DownloadIndex, files: Files, cancel: () -> Unit, forget: () -> Unit) {
+  val read = downloads.reload()
+  if (read) forget()
+  cancel()
+  // The record, then its files, under the index's lock: a run still going never makes the
+  // folder again after (`DownloadIndex.whileKept`, fe#285).
+  downloads.remove(ref) { r ->
+    files.folder(r).deleteRecursively()
+    if (read) files.item(ref).delete()
+  }
 }
 
 class AppModel private constructor(private val context: Context) {
@@ -294,6 +311,7 @@ class AppModel private constructor(private val context: Context) {
   /** Launch and every return to the foreground. */
   fun becameActive() {
     inForeground = true
+    downloads.reload()
     releaseHeld()
     val a = _account.value ?: return
     router.startRechecks { _account.value }
@@ -642,15 +660,10 @@ class AppModel private constructor(private val context: Context) {
   /** Remove a book from the watch: its work, its files, its item and its record. */
   fun removeBook(ref: BookRef) {
     downloads.record(ref) ?: return
-    // Removing the playing book stops it and closes its span first (decision 3).
-    forgetDownloadedPlace(ref, places, outbox) { if (engine.loadedBook == ref) engine.stop() }
-    if (_offerPrompt.value?.ref == ref) _offerPrompt.value = null
-    BookWorker.cancel(context, ref)
-    // The record, then its files, under the index's lock: a run still going never makes the
-    // folder again after (`DownloadIndex.whileKept`, fe#285).
-    downloads.remove(ref) { r ->
-      files.folder(r).deleteRecursively()
-      files.item(ref).delete()
+    removeDownload(ref, downloads, files, cancel = { BookWorker.cancel(context, ref) }) {
+      // Removing the playing book stops it and closes its span first (decision 3).
+      forgetDownloadedPlace(ref, places, outbox) { if (engine.loadedBook == ref) engine.stop() }
+      if (_offerPrompt.value?.ref == ref) _offerPrompt.value = null
     }
   }
 
@@ -669,9 +682,10 @@ class AppModel private constructor(private val context: Context) {
   /**
    * One of the phone's messages (PhoneLink's entry point), handled one at a time in
    * the order they came: a `book` that follows its `pair` is handled once that sign-in is done.
-   * Returns when this message's turn is over, so the caller can put its receipt after.
+   * Returns true when the caller can acknowledge the item. A Remove against an unread index or
+   * held-books file stays in the Data Layer for the next sweep.
    */
-  suspend fun receive(m: PhoneMessage) {
+  suspend fun receive(m: PhoneMessage): Boolean {
     when (m) {
       is PhoneMessage.Pair -> serially { signIn(m.message) }
       is PhoneMessage.Book -> {
@@ -682,10 +696,13 @@ class AppModel private constructor(private val context: Context) {
         serially { releaseHeld() }
       }
       is PhoneMessage.Remove -> {
+        // Its held row must be in memory: one read later would bring the book back.
+        if (!downloads.reload() || !held.reload()) return false
         val ticket = held.noteRemove(m.message)
         serially { remove(ticket) }
       }
     }
+    return true
   }
 
   /** Give `work` its turn in the inbox and wait until that turn is over. */
@@ -703,13 +720,12 @@ class AppModel private constructor(private val context: Context) {
 
   /**
    * A `remove`'s turn: the same path as removing by hand. Refused for any account but this one
-   * (`finishRemove`), and a `remove` older than the download it would remove is ignored (its
-   * `sent_at` before the book's).
+   * (`finishRemove`). A copy asked for after the Remove stays.
    */
   private fun remove(ticket: RemoveTicket) {
     held.finishRemove(ticket, _account.value?.accountId, Instant.now()) {
       val r = downloads.record(ticket.message.ref)
-      if (r != null && PhoneMessages.removeApplies(ticket.message, r.queuedAt)) removeBook(r.ref)
+      if (r != null && ticket.takes(r)) removeBook(r.ref)
     }
     publishState()
   }
@@ -721,7 +737,14 @@ class AppModel private constructor(private val context: Context) {
    * answered.
    */
   private fun releaseHeld() {
-    if (held.books.isEmpty()) return
+    // A held-books file that could not be read at launch is tried again (a no-op once read).
+    val wasRead = held.loaded
+    held.reload()
+    if (held.books.isEmpty()) {
+      // `watch-state` waited for this read (publishState): tell the phone now.
+      if (!wasRead && held.loaded) publishState()
+      return
+    }
     val ready = _phase.value == Phase.Ready && _server.value?.supportsWatch == true
     for (b in held.due(_account.value?.accountId, ready, Instant.now())) queue(b.ref, b.title, b.author, b.orderedAt)
     publishState()
@@ -986,6 +1009,12 @@ class AppModel private constructor(private val context: Context) {
     pendingPair = null
     // A failed removal keeps retrying after sign-out. A replacement token waits for the drain,
     // and a signed-out launch asks for the removals again before it can recover listening.
+    if (!downloads.saved) {
+      durable.submit(JsonFile.writerKey(files.downloadsIndex)) {
+        downloads.removeAll()
+        downloads.saved
+      }
+    }
     durable.submit(JsonFile.writerKey(files.account)) { accountFile.write(null) }
     durable.submit(JsonFile.writerKey(files.session)) { tokens.setToken(null) }
     _account.value = null
@@ -1006,18 +1035,22 @@ class AppModel private constructor(private val context: Context) {
       scope.launch { publishState() }
       return
     }
+    // Held books not read yet would leave out rows the phone shows as Sent. Tried again here (a
+    // no-op once read), so a background run's news reads them once they open.
+    if (!downloads.loaded || !held.reload()) return
     val who = _account.value?.accountId
     // A row goes only for a record a kill can't lose (a full disk keeps it in memory alone), and
     // not for a failed one: sent again, that book still wants the retry `enqueue` gives it.
     val records = downloads.records.value
     val onWatch = if (downloads.saved) records.filter { it.state != WatchStateBook.State.FAILED }.map { it.ref } else emptyList()
-    held.settle(who, onWatch, Instant.now())
+    held.settle(who, onWatch, Instant.now()) { b -> downloads.noteAsked(b.ref, b.orderedAt) }
     if (_heldBooks.value != held.books) _heldBooks.value = held.books
     val rows = held.stateRows(who)
-    // One entry per book: a row kept beside its record speaks for it until it settles.
+    // One entry per book: a row kept beside its record speaks for it until it settles. Read the
+    // records again: a Send settled above (`noteAsked`) can have moved a copy's time.
     val rowRefs = rows.map { it.ref }.toSet()
     val books =
-      records.filter { it.ref !in rowRefs }.map(DownloadRecord::stateBook) + rows
+      downloads.records.value.filter { it.ref !in rowRefs }.map(DownloadRecord::stateBook) + rows
     val a = _account.value
     val state =
       WatchState(

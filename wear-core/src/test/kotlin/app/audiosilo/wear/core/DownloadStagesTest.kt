@@ -66,10 +66,10 @@ class DownloadStagesTest {
     assertEquals(
       listOf(
         emptyList(),
-        listOf(WatchStateBook(REF, "Book", WatchStateBook.State.QUEUED)),
-        listOf(WatchStateBook(REF, "Book", WatchStateBook.State.PREPARING)),
-        listOf(WatchStateBook(REF, "Book", WatchStateBook.State.DOWNLOADING)),
-        listOf(WatchStateBook(REF, "Book", WatchStateBook.State.READY, 100)),
+        listOf(WatchStateBook(REF, "Book", WatchStateBook.State.QUEUED, addedAt = QUEUED_AT)),
+        listOf(WatchStateBook(REF, "Book", WatchStateBook.State.PREPARING, addedAt = QUEUED_AT)),
+        listOf(WatchStateBook(REF, "Book", WatchStateBook.State.DOWNLOADING, addedAt = QUEUED_AT)),
+        listOf(WatchStateBook(REF, "Book", WatchStateBook.State.READY, 100, addedAt = QUEUED_AT)),
         emptyList(),
       ),
       seen,
