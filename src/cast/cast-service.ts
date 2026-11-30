@@ -192,7 +192,8 @@ export function castState(
     case 'buffering':
       return ctx.prev === 'playing' ? 'playing' : 'loading';
     case 'loading':
-      return loadingOn(status) && ctx.prev === 'playing' ? 'playing' : 'loading';
+      // Between items as the idle shape below reads it: a load of ours in flight is loading.
+      return loadingOn(status) && !ctx.loading && ctx.prev === 'playing' ? 'playing' : 'loading';
     case 'idle':
     default:
       switch (status.idleReason) {

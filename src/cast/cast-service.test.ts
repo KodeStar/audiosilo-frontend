@@ -173,6 +173,15 @@ describe('castState', () => {
     // between items while playing: no play button
     expect(castState(s('idle'), { ...ctx, prev: 'playing' })).toBe('playing');
   });
+
+  it('reads the receiver between items alike in either shape (fe#483)', () => {
+    const between = (playerState: 'idle' | 'loading') =>
+      ({ ...s(playerState), loadingItemId: 4 }) as CastMediaStatus;
+    for (const shape of ['idle', 'loading'] as const) {
+      expect(castState(between(shape), { ...ctx, prev: 'playing' })).toBe('playing');
+      expect(castState(between(shape), { ...ctx, prev: 'playing', loading: true })).toBe('loading');
+    }
+  });
 });
 
 describe('CastPlaybackService', () => {
