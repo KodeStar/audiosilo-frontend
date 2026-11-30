@@ -179,10 +179,19 @@ final class AppModel: ObservableObject {
     publishState()
   }
 
-  /// The account and server kept here; nil before the watch's first unlock, when none reads.
+  /// The account and server kept here; nil before the watch's first unlock, when none reads. A
+  /// server answer an earlier build kept from another server now at the address is not the
+  /// account's (fe#552, `checkServer`'s rule): dropped, on disk too, where a background download
+  /// reads it.
   private static func readKept() -> (account: Account?, server: ServerInfo?)? {
     guard let hasToken = Keychain.hasToken() else { return nil }
-    return (hasToken ? Account.load() : nil, ServerCache.load())
+    let account = hasToken ? Account.load() : nil
+    var server = ServerCache.load()
+    if let a = account, let s = server, !AddressPicker.isThisServer(s, serverId: a.serverId) {
+      server = nil
+      ServerCache.save(nil)
+    }
+    return (account, server)
   }
 
   /// What the screens start on for what is kept.

@@ -132,6 +132,13 @@ internal fun restoredPhase(token: JsonLoad<String>, owner: JsonLoad<Account>, se
 }
 
 /**
+ * The kept `/server` answer as a launch takes it: one an earlier build kept from another server now
+ * at the address is not the account's (fe#552, `checkServer`'s rule), so it counts as missing.
+ */
+internal fun keptServerOf(owner: Account?, kept: JsonLoad<ServerInfo>): JsonLoad<ServerInfo> =
+  if (kept is JsonLoad.Value && owner != null && !AddressPicker.isThisServer(kept.value, owner.serverId)) JsonLoad.Missing else kept
+
+/**
  * Whether the listening a launch recovers from has been read (fe#505, fe#540): the places, acks
  * and sync state, the sent places, and the open span with the move a kill cut short. Until then
  * the launch waits rather than read one as empty and write over it (a lost span, a lost Removed
@@ -395,7 +402,7 @@ class AppModel private constructor(private val context: Context) {
     val storedAccount = accountFile.load()
     val owner = (storedAccount as? JsonLoad.Value)?.value
     val account = owner.takeIf { token != null }
-    val keptServer = serverFile.load()
+    val keptServer = keptServerOf(owner, serverFile.load())
     val revokeRecorded = revokeRecorded(session)
     val leaving = tokens.signOutPending || revokeRecorded || (token != null && storedAccount == JsonLoad.Missing)
     val phase = restoredPhase(session, storedAccount, keptServer)

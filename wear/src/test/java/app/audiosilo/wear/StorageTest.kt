@@ -125,6 +125,20 @@ class TokenStoreTest {
     assertEquals(AppModel.Phase.Setup(AppModel.SetupStatus.Waiting), restoredPhase(JsonLoad.Missing, owner, oldServer))
   }
 
+  // fe#552: an answer an earlier build kept from another server now at the paired URL neither puts
+  // up the too-old screen nor decides whose a 401 is after the update; the account's own stays.
+  @Test
+  fun aKeptAnswerFromAnotherServerCountsAsMissing() {
+    val owner = Account("srv", "Home", 1, "reader", "https://away.invalid", signedInAt = Instant.EPOCH)
+    val token = JsonLoad.Value("token")
+    val other = JsonLoad.Value(ServerInfo(serverId = "other", version = "2.5"))
+    assertEquals(JsonLoad.Missing, keptServerOf(owner, other))
+    assertEquals(AppModel.Phase.Ready, restoredPhase(token, JsonLoad.Value(owner), keptServerOf(owner, other)))
+    val own = JsonLoad.Value(ServerInfo(serverId = "srv", version = "2.5"))
+    assertEquals(own, keptServerOf(owner, own))
+    assertEquals(own, keptServerOf(null, own))
+  }
+
   @Test
   fun anUnsearchableSessionFolderDoesNotSignOutOrReplaceTheToken() {
     val folder = File(dir, "nb").apply { mkdir() }
