@@ -190,6 +190,20 @@ class TokenStoreTest {
   }
 
   @Test
+  fun aRequestNoKeyOpensIsDroppedUnlessItStillMarksTheSessionOnDisk() = runTest {
+    val folder = File(dir, "pending")
+    val account = Account("srv", "Home", 1, "reader", "https://away.invalid", signedInAt = Instant.EPOCH)
+    val before = PendingRevokes(folder, PlainCipher())
+    assertTrue(before.remember(account, "gone"))
+    assertTrue(before.remember(account, "current"))
+    // The Keystore key went (a new one is made): the sealed requests no longer open.
+    val rekeyed = PendingRevokes(folder, PlainCipher())
+    rekeyed.retry({ JsonLoad.Value("current") }, { throw AssertionError("no probe") }) { _, _ -> throw AssertionError("no logout") }
+    assertFalse(rekeyed.contains("gone"))
+    assertTrue("the session still on disk keeps its departure marker", rekeyed.contains("current"))
+  }
+
+  @Test
   fun eachSealIsFresh() {
     val c = PlainCipher()
     assertNotEquals(c.seal("same".toByteArray()).toList(), c.seal("same".toByteArray()).toList())

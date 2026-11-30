@@ -9,6 +9,7 @@ import app.audiosilo.wear.core.Wire
 import app.audiosilo.wear.core.sha256Hex
 import app.audiosilo.wear.net.ApiClient
 import java.io.File
+import javax.crypto.BadPaddingException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -38,14 +39,25 @@ internal class PendingRevokes(private val directory: File, private val cipher: T
     probe: suspend (String) -> String? = { ApiClient.probeServerId(it) },
     logout: suspend (String, String) -> Unit = { base, token -> ApiClient(base, token).logout() },
   ) = sending.withLock {
-    for (file in directory.listFiles().orEmpty()) {
-      if (file.extension != "bin") continue
+    for (kept in directory.listFiles().orEmpty()) {
+      if (kept.extension != "bin") continue
       try {
-        val request = Wire.json.decodeFromString(RevokeRequest.serializer(), cipher.open(file.readBytes()).decodeToString())
         // If both local sign-out markers failed, this request itself marks the departure.
         // Keep it until the old session file has been removed or replaced.
         val local = session()
-        if (local == JsonLoad.Unreadable || (local is JsonLoad.Value && local.value == request.token)) continue
+        if (local == JsonLoad.Unreadable || (local is JsonLoad.Value && kept == file(local.value))) continue
+        val request =
+          try {
+            Wire.json.decodeFromString(RevokeRequest.serializer(), cipher.open(kept.readBytes()).decodeToString())
+          } catch (_: BadPaddingException) {
+            // Sealed by a key the Keystore no longer holds, or damaged: no server can ever be told.
+            kept.delete()
+            continue
+          } catch (_: IllegalArgumentException) {
+            // Opened but not a request this build reads (SerializationException): the same.
+            kept.delete()
+            continue
+          }
         // A saved address can belong to another server when the network comes back.
         val base = request.addresses.firstOrNull { probe(it) == request.serverId } ?: continue
         try {
@@ -54,7 +66,7 @@ internal class PendingRevokes(private val directory: File, private val cipher: T
           // The first logout may have landed just before a kill or a lost response.
           if (e.status != 401 || e.message != "invalid or expired token") throw e
         }
-        file.delete()
+        kept.delete()
       } catch (e: CancellationException) {
         throw e
       } catch (_: Exception) {
