@@ -385,6 +385,19 @@ class ContinueListeningTest {
   }
 
   @Test
+  fun aDamagedItemIsReplacedByTheFreshReadSoTheBookCanPlay() = runTest {
+    val files = files()
+    val ref = BookRef(1, "A/One")
+    files.items.mkdirs()
+    files.item(ref).writeText("{not an item")
+    val list = ContinueListening(files)
+    server.enqueue(json("""{"progress":[${progressRow(ref.path, "2026-11-02T00:00:00Z")}]}"""))
+    server.enqueue(json("""{"rel_path":"A/One","title":"One","duration":100}"""))
+    list.refresh(ApiClient(server.url("/").toString(), "t"))
+    assertEquals("One", files.loadItem(ref)?.book?.title)
+  }
+
+  @Test
   fun anUnreadableContinueFileWaitsAndRestoresEvenWhenTheServerIsOffline() = runTest {
     val files = files()
     val ref = BookRef(1, "A/One")

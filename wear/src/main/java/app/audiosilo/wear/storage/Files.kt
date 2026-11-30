@@ -63,6 +63,8 @@ class Files(val root: File, val noBackup: File) : BookStorage {
 
   /**
    * A retag changes the displayed names. The audio already downloaded keeps its chapters and place.
+   * A damaged item (one that reads but does not decode) is replaced by the fresh read, as a missing
+   * one is: kept, it would stop a downloaded book from playing (`AppModel.play` needs the item).
    * `stillWanted` is asked under the lock `clearItems` takes, so a read an account left meanwhile
    * never writes its item back after the sign-out removed them.
    */
@@ -71,7 +73,7 @@ class Files(val root: File, val noBackup: File) : BookStorage {
     if (!stillWanted()) return
     val file = JsonFile(item(ref), ItemCache.serializer())
     when (val kept = file.load()) {
-      JsonLoad.Missing -> saveItem(ref, ItemCache(fresh))
+      JsonLoad.Missing, JsonLoad.Corrupt -> saveItem(ref, ItemCache(fresh))
       is JsonLoad.Value -> {
         val cache = kept.value
         TitleRefresh.of(cache.book.title, cache.book.author, fresh)?.let {
