@@ -3393,6 +3393,45 @@ describe('the open span is kept every 5 s', () => {
     expect(mockClosed.at(-1)?.to.pos).toBe(30);
   });
 
+  it('a cut long after the tick it ends at keeps counting a fast replay after a rewind', async () => {
+    await start();
+    await usePlayer.getState().setRate(2);
+    pushSnapshot(snap('playing', 0, 60));
+    await settle();
+    await usePlayer.getState().seekBook(10);
+    pushSnapshot(snap('playing', 0, 10));
+    jest.advanceTimersByTime(1_000);
+    pushSnapshot(snap('playing', 0, 12));
+    jest.advanceTimersByTime(1_500); // the next tick held back (a busy JS thread)
+    cutListeningSpanNow();
+    await settle();
+    expect(mockClosed.at(-1)?.to.pos).toBe(12);
+    jest.advanceTimersByTime(500);
+    for (const pos of [16, 18, 20]) {
+      pushSnapshot(snap('playing', 0, pos));
+      if (pos < 20) jest.advanceTimersByTime(1_000);
+    }
+    cutListeningSpanNow();
+    await settle();
+    // Counted from when 12 was heard (4 s at 2x), not from the cut: no span frozen at 12.
+    expect(mockClosed.at(-1)?.to.pos).toBe(20);
+  });
+
+  it('a seek after a refused late tick reads its reason from where the span ended', async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 40));
+    await settle();
+    await usePlayer.getState().seekBook(10);
+    pushSnapshot(snap('playing', 0, 10));
+    jest.advanceTimersByTime(2_000);
+    pushSnapshot(snap('playing', 0, 40)); // a late event from before the seek back
+    await usePlayer.getState().seekBook(30);
+    await settle();
+    expect(mockClosed.at(-1)?.to.pos).toBe(10);
+    // Forward from 10, not back from the stale 40.
+    expect(stored().at(-1)).toEqual(['jump', 30, 30]);
+  });
+
   it('resumes keeping real progress after refusing a late pre-seek position', async () => {
     await start();
     pushSnapshot(snap('playing', 0, 40));

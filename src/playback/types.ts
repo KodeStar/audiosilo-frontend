@@ -218,7 +218,8 @@ export interface PlaybackService {
   forgetPauseAge?(): void;
   play(): Promise<void>;
   pause(): Promise<void>;
-  /** Seek within the current track. */
+  /** Seek within file `trackIndex` (the current one when omitted): a service in another file
+   * moves to that one, so a scrub lands in the file it was made in. */
   seekTo(positionInTrack: number, trackIndex?: number): Promise<void>;
   skipToTrack(index: number, positionInTrack?: number): Promise<void>;
   setRate(rate: number): Promise<void>;

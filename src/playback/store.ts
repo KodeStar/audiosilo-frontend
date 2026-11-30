@@ -657,9 +657,9 @@ let saveHold: {
 const savesHeld = (): boolean => saveHold !== null && Date.now() < saveHold.expiresAt;
 const SAVE_HOLD_MAX_MS = 5_000;
 /**
- * The download hot-swap moving the playing file to another track index (a download that
- * holds other files than the stream, `switchCurrentBookToLocal`): the book, the file's
- * index in the stream's queue, and the download's queue. The engine reports the download's
+ * The download hot-swap onto another file order (a download that holds other files than the
+ * stream, `switchCurrentBookToLocal`, whether or not the playing file's index moves): the
+ * book, the file's index in the stream's queue, and the download's queue. The engine reports the download's
  * index before its swap or load returns, while the store still holds the stream's queue: the
  * engine's reports are read back through the download's queue onto the stream's
  * (`throughSwap`), so the saves, the sleep timer and jump undo keep reading the playing
@@ -746,9 +746,9 @@ function ontoQueue(
   return at >= 0 ? { ...s, trackIndex: at } : { ...s, ...lost };
 }
 /**
- * An engine report read onto the queue the store holds while the hot-swap moves the playing
- * file (`swapHold`): one at another index is the download's, so it becomes the same file's
- * index in the stream's queue, and one in a file the stream lacks keeps the store's place
+ * An engine report read onto the queue the store holds while the hot-swap holds another file
+ * order (`swapHold`): once it is live, every report is the download's, so it becomes the same
+ * file's index in the stream's queue, and one in a file the stream lacks keeps the store's place
  * (`prev`) until the commit moves it.
  */
 function throughSwap(s: PlaybackSnapshot, prev: PlaybackSnapshot): PlaybackSnapshot {
@@ -1632,7 +1632,12 @@ function openListeningSpan(at?: SpanEnd, continuingRewind = false) {
   nextStart = 'resume';
   const opened = spanAt(np, here, start, now);
   span = opened;
-  rewindSample = start === 'moved_back' || continuingRewind ? { at: Date.now(), silence: 0 } : null;
+  // A rewind's span counts from now. One a cut continues counts on from the time of the end
+  // it begins at (`tookSpanEnd`): counted from the cut, it fell behind by the time since that
+  // tick at the speed, and past the tolerance it refused every later end until a pause.
+  if (!continuingRewind) {
+    rewindSample = start === 'moved_back' ? { at: Date.now(), silence: 0 } : null;
+  }
   // A move's span (a seek, a Stay, starting again) is stored now, not at the next keep
   // (`OPEN_SPAN_KEEP_MS`): a kill in between would lose the move itself (fe#321). Behind the
   // close of the span before it (`spanOps` keeps the order), so the stored one is this.
@@ -1671,6 +1676,14 @@ function sampledSpanEnd(open: OpenSpan, here: SpanEnd | null, forwardOnly = fals
   return advance <= elapsed * open.speed + rewindSample.silence + SAME_PLACE_S ? here : open.to;
 }
 
+/** A keep or a cut took `to` as the span's end (from `from`): a rewind's guard counts on
+ * from the time that place was heard. */
+function tookSpanEnd(from: SpanEnd, to: SpanEnd) {
+  if (rewindSample && (to.pos !== from.pos || to.file !== from.file)) {
+    rewindSample = { at: lastPlaceAt, silence: 0 };
+  }
+}
+
 /**
  * Close the open span at `at` (else where the engine is, else where it was last seen) into
  * the outbox, then send. Returns the closed span (null when none was open).
@@ -1704,7 +1717,9 @@ function takeSpan(at?: SpanEnd, endedAt?: number): OpenSpan | null {
   }
   const np = usePlayer.getState().nowPlaying;
   const loaded = np !== null && sameBook(closing, np);
-  closing.to = sampledSpanEnd(closing, at ?? (loaded ? engineEnd() : null));
+  const to = sampledSpanEnd(closing, at ?? (loaded ? engineEnd() : null));
+  tookSpanEnd(closing.to, to);
+  closing.to = to;
   const now = Date.now();
   const ended = endedAt !== undefined && Number.isFinite(endedAt) ? Math.min(now, endedAt) : now;
   // Never before it began (a span cut since the other tab's claim was made).
@@ -1796,9 +1811,7 @@ function keepOpenSpan() {
   const np = usePlayer.getState().nowPlaying;
   if (!np || !sameBook(kept, np)) return;
   const here = sampledSpanEnd(kept, engineEnd(), true);
-  if (rewindSample && (here.pos !== kept.to.pos || here.file !== kept.to.file)) {
-    rewindSample = { at: lastPlaceAt, silence: 0 };
-  }
+  tookSpanEnd(kept.to, here);
   kept.to = here;
   kept.endedAt = new Date().toISOString();
   void storeOpenSpan({ ...kept }).then((stored) => {
@@ -1932,7 +1945,9 @@ function moveListeningSpan(target: SpanEnd | null, opts: { from?: SpanEnd | null
   const closed = closeListeningSpan(before ? { at: before } : {});
   // A place that is not one (NaN) moves nothing: the span just ends where it was.
   if (!target) return;
-  const reason: ListeningStart = before && target.pos < before.pos - 1 ? 'moved_back' : 'jump';
+  // From where the span ended: a late tick a rewind's span refused is not where this began.
+  const was = closed && sameBook(closed, np) ? closed.to : before;
+  const reason: ListeningStart = was && target.pos < was.pos - 1 ? 'moved_back' : 'jump';
   if ((closed || movingToTabPlace(np)) && isPlayingState(usePlayer.getState().snapshot.state)) {
     clearLateTabSeek();
     nextStart = reason;
