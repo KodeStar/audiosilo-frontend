@@ -4236,6 +4236,14 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   whether the body contained a Stay, so a later wake uses the same decision. A playing Stay,
   cut or move replaces the stored Swift span in a single write. Wear OS ports the offer and send
   rules (`SpanRecorder.kt`, `Outbox.kt`, `PlayerEngine.stay`).
+  A span never counts audio the player passed over, and never runs backwards (fe#535, both
+  watches, `Spans.passesOver` / `Spans.end`, shared cases in `span-ends.json`): a place further on
+  than the wall clock since the span was last seen allows at its speed (plus `SKIP_SLACK`, 3 s;
+  a wall clock set back says nothing) ends the span where it was last seen, and a cut or a keep
+  opens the next where the player is (AVQueuePlayer skips a failed file before its failure is
+  told, so a 15 s cut in that gap would count the failed file's rest as heard); a place behind a
+  span's start ends it where it began. On Wear a keep that cut so reads as a cut
+  (`playingTick`), and a close keeps the player's own place, not the span's end.
   The watches recover a bare move's reason after a kill: the next span, when it is that
   book's and a resume from this watch's
   own place, takes its reason (`recoveredMove`; not when `Resume.plan` took the server's row,
@@ -4282,7 +4290,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   (`mergeAddresses`, the phone's `refreshAddresses`). A launch for a background wake is not in
   the foreground until the scene says so (`inForeground`, `DownloadManager.active`: no polling),
   and a wake for the phone's messages (`.backgroundTask(.watchConnectivity)`) stays up until they
-  are delivered and handled, up to the wake's 20 s deadline. The delegate registers each handoff
+  are delivered and handled, up to the wake's 20 s deadline; a URL-session or refresh wake waits
+  for the inbox's turns up to the same 20 s from the wake's start (`finishWake(until:)`, fe#535),
+  never without a deadline. The delegate registers each handoff
   before decoding. A background pair's server capability check can release a held book while
   later inbox messages take their turns. Held books are not released while a replace signs in to
   another account; a replace that fails releases them. With time left after delivery and the check, a ready watch asks
@@ -4308,6 +4318,27 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   pair's label, user name and addresses are taken (`keepSignIn`) and its token runs out unused;
   the server gate is asked again unless it stands, so a server that was too old can take the book
   behind the pair.
+- **Whose a 401 is** (fe#499, both watches, `Core/UnauthorizedOrigin.swift` / `UnauthorizedOrigin.kt`,
+  the phone's `unauthorizedOrigin` for a request without proxy headers; shared cases in
+  `watch-core/Tests/WatchCoreTests/Fixtures/unauthorized-origin.json`, which `client.test.ts`
+  reads too): a 401 marked `X-AudioSilo-Unauthorized` is the server's; on a server whose last
+  `/server` said `unauthorized_mark` an unmarked one is a sign-in proxy's, whatever its body;
+  else the body decides (the server's JSON `error`, or the proxy's). The client carries the flag
+  (`APIClient`/`ApiClient` `marksUnauthorized`, from the kept `/server`; the Apple Watch's
+  background download reads `ServerCache`; a sign-in only for the server already read) and sets
+  `APIError.fromProxy`. A proxy's 401 never signs out: a book fails with the proxy's wording
+  (`RenditionPlan.Refusal.proxy`, `UnauthorizedOrigin.REFUSED`, Try again; not the signed-out
+  message a new token resumes), Continue listening says the same, and at sign-in it left the
+  pairing token unused (`AddressPicker.tokenUnused`), so the exchange tries the other addresses
+  and, refused at all of them, the setup screen says the proxy turned the watch away
+  (`SIGN_IN_REFUSED`, the watch can't send proxy headers).
+- **Away stands in for the paired URL** (fe#519, `AddressPicker.standIn` / `pick` /
+  `rechecks`, shared cases in `address-pick.json`): with no home address and an away address
+  that is another one, a pick asks the paired URL who it is (no token) and keeps it while it
+  answers as this server, else uses away. A sign-in through away (the base gave a captive page or
+  a 502/503/504) so stays there, at launch, at each return to the foreground and in a Wear
+  worker's own pick, and the foreground asks again every 90 s while away stands in, so the paired
+  URL is taken back once it works.
   Wear OS does the same. A sign-in with no token kept but another account's files
   left behind forgets them first, so they are never sent under the new token. The phone's messages
   are handled one at a time, in order, so a `book` after its `pair` waits for that sign-in. A book

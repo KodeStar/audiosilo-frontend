@@ -37,6 +37,19 @@ final class WatchScreenTests: XCTestCase {
     XCTAssertEqual(ContinueRow(progress: progress, book: book, readAt: nil).title, "Folder")
   }
 
+  // fe#540 S1, Wear's ContinueRows.build: a fresh read with a blank title keeps the title shown.
+  func testAFreshReadWithABlankTitleKeepsTheOneShown() {
+    let progress = ProgressRow(libraryId: 1, path: "Author/Folder", position: 5, duration: 10,
+                               finished: false, version: 1, updatedAt: "now")
+    var book = makeBook(duration: 10)
+    book.title = " "
+    XCTAssertEqual(ContinueRow(progress: progress, book: book, readAt: Date(), shown: "Shown").title, "Shown")
+    XCTAssertEqual(ContinueRow(progress: progress, book: book, readAt: Date(), shown: "  ").title, "Folder")
+    book.title = "Retagged"
+    XCTAssertEqual(ContinueRow(progress: progress, book: book, readAt: Date(), shown: "Shown").title, "Retagged",
+                   "a title the server gives is its word")
+  }
+
   func testARetaggedTitleReachesAKeptCopyOnlyWhenItChanged() {
     var fresh = makeBook()
     // Unchanged: nothing to write.

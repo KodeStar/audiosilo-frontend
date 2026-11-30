@@ -52,6 +52,7 @@ import app.audiosilo.wear.core.ServerInfo
 import app.audiosilo.wear.core.SpanRecorder
 import app.audiosilo.wear.core.StatePublication
 import app.audiosilo.wear.core.SyncSchedule
+import app.audiosilo.wear.core.UnauthorizedOrigin
 import app.audiosilo.wear.core.WatchState
 import app.audiosilo.wear.core.WatchStateBook
 import app.audiosilo.wear.core.orNull
@@ -438,7 +439,7 @@ class AppModel private constructor(private val context: Context) {
   fun client(): ApiClient? {
     val a = _account.value ?: return null
     val token = tokens.token() ?: return null
-    return ApiClient(router.base(a), token)
+    return ApiClient(router.base(a), token, marksUnauthorized = _server.value?.marksUnauthorized)
   }
 
   // Life cycle
@@ -599,7 +600,7 @@ class AppModel private constructor(private val context: Context) {
         if (inForeground) router.base(a) else AddressPicker.pick(a.serverUrl, a.addresses, a.serverId) { ApiClient.probeServerId(it) }
       // Signed out or switched while it picked: this account's token goes nowhere now.
       if (_account.value?.accountId != a.accountId) return SyncSchedule.Outcome.DONE
-      val api = ApiClient(base, token)
+      val api = ApiClient(base, token, marksUnauthorized = _server.value?.marksUnauthorized)
       _syncing.value = true
       try {
         for (round in 1..SyncSchedule.WORKER_ROUNDS) {
@@ -968,6 +969,8 @@ class AppModel private constructor(private val context: Context) {
     }
 
     val deviceName = DeviceIdentity.deviceName(context)
+    // Whose a 401 is (fe#499): known only for the server this watch already reads.
+    val marks = _server.value?.takeIf { it.serverId == p.serverId }?.marksUnauthorized
     val exchanged =
       try {
         AddressPicker.exchange(
@@ -975,7 +978,7 @@ class AppModel private constructor(private val context: Context) {
           p.addresses,
           p.serverId,
           attempt = { url ->
-            val s: AuthSession = ApiClient(url, null).exchange(p.pairingToken, deviceName)
+            val s: AuthSession = ApiClient(url, null, marksUnauthorized = marks).exchange(p.pairingToken, deviceName)
             if (s.serverId != p.serverId || s.user.id != p.userId) throw WrongServer()
             s
           },
@@ -988,6 +991,8 @@ class AppModel private constructor(private val context: Context) {
         // No answer, or a gateway's 502/503/504 (`AddressPicker.noAnswer`): the token may be unused.
         return when {
           AddressPicker.noAnswer(e) -> failed("Waiting for your server to sign in.", definitive = false)
+          // A sign-in proxy's 401 at every address: the sign-in never reached the server (fe#499).
+          e is APIError && e.fromProxy -> failed(UnauthorizedOrigin.SIGN_IN_REFUSED)
           e is APIError ->
             failed(if (e.status == 401 || e.status == 404) EXPIRED else "Your server refused the sign-in (${e.status}).")
           e is WrongServer -> failed("Another server answered. Send again from your phone.")

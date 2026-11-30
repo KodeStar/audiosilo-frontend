@@ -11,7 +11,8 @@ import WatchConnectivity
 final class PhoneLink: NSObject, WCSessionDelegate, @unchecked Sendable {
   static let shared = PhoneLink()
   private let log = Logger(subsystem: "app.audiosilo.watch", category: "WatchConnectivity")
-  /// How long a wake for the phone's messages waits for the session to hand them over.
+  /// How long a wake waits: a connectivity wake for the session to hand the phone's messages over,
+  /// a URL-session or refresh wake for the inbox's turns (`AppModel.finishWake`).
   static let WAKE_LIMIT: TimeInterval = 20
   let inbox = PhoneInbox()
 

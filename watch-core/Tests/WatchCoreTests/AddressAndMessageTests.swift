@@ -78,8 +78,36 @@ final class AddressPickerTests: XCTestCase {
     XCTAssertEqual(url, addrs.home)
     XCTAssertEqual(log.asked, ["http://192.168.0.5:8080"])
     let none = ProbeLog()
-    _ = await AddressPicker.pick(serverURL: "https://paired", addresses: ServerAddresses(away: "https://a"), serverId: "srv", probe: none.probe)
+    _ = await AddressPicker.pick(serverURL: "https://paired", addresses: ServerAddresses(away: "https://paired/"), serverId: "srv", probe: none.probe)
     XCTAssertEqual(none.asked, [])
+  }
+
+  // fe#519: a sign-in through away (the paired URL gave a captive page or a gateway error) stays
+  // there until the paired URL answers as this server again. Wear reads the same cases.
+  func testTheSharedPickCases() async throws {
+    struct Vector: Decodable {
+      var name: String
+      var serverURL: String
+      var addresses: ServerAddresses?
+      var answers: [String: String]
+      var current: String?
+      var pick: String
+      var asked: [String]
+      var rechecks: Bool
+      enum CodingKeys: String, CodingKey {
+        case name, addresses, answers, current, pick, asked, rechecks
+        case serverURL = "server_url"
+      }
+    }
+    let url = try XCTUnwrap(Bundle.module.url(forResource: "address-pick", withExtension: "json"))
+    // Not `Wire.decoder`: its snake_case conversion would rewrite the answers' URL keys.
+    for v in try JSONDecoder().decode([Vector].self, from: Data(contentsOf: url)) {
+      let log = ProbeLog(v.answers)
+      let picked = await AddressPicker.pick(serverURL: v.serverURL, addresses: v.addresses, serverId: "srv", probe: log.probe)
+      XCTAssertEqual(picked, v.pick, v.name)
+      XCTAssertEqual(log.asked, v.asked, v.name)
+      XCTAssertEqual(AddressPicker.rechecks(current: v.current, serverURL: v.serverURL, addresses: v.addresses), v.rechecks, v.name)
+    }
   }
 
   func testOwnAddresses() {
@@ -194,6 +222,32 @@ final class AddressPickerTests: XCTestCase {
     } catch { XCTFail("\(error)") }
     XCTAssertEqual(tried, [base])
     XCTAssertEqual(log.asked, [])
+  }
+
+  // fe#499: a sign-in proxy's 401 never reached the server, so the pairing token is unused: the
+  // other addresses are tried, and with none answering the proxy's refusal stands.
+  func testAProxys401AtTheBaseTriesTheOtherAddresses() async throws {
+    let proxy = APIError(status: 401, fromProxy: true)
+    XCTAssertTrue(AddressPicker.tokenUnused(proxy))
+    XCTAssertFalse(AddressPicker.tokenUnused(APIError(status: 401)), "the server's own 401 used the token")
+    var tried: [String] = []
+    let result = try await AddressPicker.exchange(
+      base: base, addresses: ServerAddresses(away: "https://away"), serverId: "srv",
+      attempt: { url -> String in
+        tried.append(url)
+        if url == self.base { throw proxy }
+        return "session"
+      }, probe: { _ in nil })
+    XCTAssertEqual(tried, [base, "https://away"])
+    XCTAssertEqual(result.base, "https://away")
+    do {
+      _ = try await AddressPicker.exchange(
+        base: base, addresses: ServerAddresses(away: "https://away"), serverId: "srv",
+        attempt: { _ -> String in throw proxy }, probe: { _ in nil })
+      XCTFail("exchange succeeded")
+    } catch let e as APIError {
+      XCTAssertTrue(e.fromProxy)
+    }
   }
 
   func testExchangeAfterATimeoutNeverTriesHome() async {
@@ -324,6 +378,47 @@ final class RenditionPlanTests: XCTestCase {
     XCTAssertEqual(RenditionPlan.refusal(APIError(status: 400, code: "bad_rendition")), .unavailable)
     XCTAssertEqual(RenditionPlan.refusal(APIError(status: 404)), .gone)
     XCTAssertEqual(RenditionPlan.refusal(APIError(status: 401)), .signedOut)
+    XCTAssertEqual(RenditionPlan.refusal(APIError(status: 401, fromProxy: true)), .proxy)
+  }
+
+  // fe#499, allowed: the server's own 401 (its mark, or its JSON body while the mark is not known)
+  // signs the watch out. Denied: a proxy's 401 never does, also in the server's exact body once
+  // the server is known to mark its 401s.
+  func testOnlyTheServersOwn401SignsOut() {
+    let serverBody = Data(#"{"error":"invalid or expired token"}"#.utf8)
+    let marked = APIError(status: 401, body: Data("<html>".utf8), retryAfterHeader: nil, markHeader: "unauthorized",
+                          marksUnauthorized: true)
+    XCTAssertEqual(RenditionPlan.refusal(marked), .signedOut)
+    let older = APIError(status: 401, body: serverBody, retryAfterHeader: nil)
+    XCTAssertEqual(RenditionPlan.refusal(older), .signedOut)
+    XCTAssertTrue(RenditionPlan.resumesWithNewToken(RenditionPlan.message(RenditionPlan.refusal(older))))
+
+    let page = APIError(status: 401, body: Data("<html>Sign in</html>".utf8), retryAfterHeader: nil)
+    XCTAssertEqual(RenditionPlan.refusal(page), .proxy)
+    let lookalike = APIError(status: 401, body: serverBody, retryAfterHeader: nil, markHeader: nil, marksUnauthorized: true)
+    XCTAssertEqual(RenditionPlan.refusal(lookalike), .proxy)
+    XCTAssertEqual(RenditionPlan.message(.proxy), UnauthorizedOrigin.REFUSED)
+    XCTAssertFalse(RenditionPlan.resumesWithNewToken(RenditionPlan.message(.proxy)))
+    XCTAssertFalse(RenditionPlan.meansNoChapters(lookalike), "a proxy's refusal is no word on the chapters")
+    // Only a 401: a proxy's page on another status keeps that status's rule.
+    XCTAssertFalse(APIError(status: 403, body: Data("<html>".utf8), retryAfterHeader: nil).fromProxy)
+  }
+
+  func testTheSharedUnauthorizedOriginCases() throws {
+    struct Vector: Decodable {
+      var name: String
+      var mark: String?
+      var body: String
+      var marks: Bool?
+      var servers: Bool
+    }
+    let url = try XCTUnwrap(Bundle.module.url(forResource: "unauthorized-origin", withExtension: "json"))
+    for v in try JSONDecoder().decode([Vector].self, from: Data(contentsOf: url)) {
+      XCTAssertEqual(UnauthorizedOrigin.isServers(mark: UnauthorizedOrigin.mark(v.mark), body: Data(v.body.utf8), marks: v.marks),
+                     v.servers, v.name)
+      let e = APIError(status: 401, body: Data(v.body.utf8), retryAfterHeader: nil, markHeader: v.mark, marksUnauthorized: v.marks)
+      XCTAssertEqual(RenditionPlan.refusal(e), v.servers ? .signedOut : .proxy, v.name)
+    }
   }
 
   func testARefusalReadsFromItsBodyAndRetryAfter() {

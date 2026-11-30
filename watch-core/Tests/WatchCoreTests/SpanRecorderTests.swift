@@ -578,6 +578,67 @@ final class SpanRecorderTests: XCTestCase {
     XCTAssertEqual(store.stored?.id, "e1", "the id is fixed at open")
   }
 
+  // fe#535: AVQueuePlayer skips a failed file at once and its failure is told a moment later. A
+  // 15 s cut landing in between must not count the failed file's rest as heard, and the stop the
+  // failure brings (at the failed file's last tick, behind the cut) must not send a span that runs
+  // backwards.
+  func testAFailedFileSkippedInsideACutIsNotHeardAndNoSpanRunsBackwards() {
+    let r = recorder()
+    r.open(book, at: at(100, "a"), speed: 1)
+    clock.advance(10)
+    r.keep(at: at(110, "a"))
+    clock.advance(0.4)
+    // The cut in the gap: the player is already at the next file's start.
+    r.tick(book, at: at(300, "b", 0), playing: true, reachable: true, speed: 1)
+    XCTAssertEqual(listens.map(\.fromPos), [100])
+    XCTAssertEqual(listens.map(\.toPos), [110], "the failed file's rest is not heard")
+    XCTAssertEqual(r.span?.from, at(300, "b", 0), "the next span begins where the player is")
+    clock.advance(0.4)
+    // The failure: a system stop at the failed file's last tick.
+    r.close(at: at(110, "a"), stoppedAt: clock.now.addingTimeInterval(-1))
+    XCTAssertEqual(listens.count, 1, "nothing heard after the skip")
+    XCTAssertTrue(listens.allSatisfy { $0.toPos >= $0.fromPos })
+  }
+
+  func testAKeepPastWhatTheClockAllowsCutsAndHearsOnFromThere() {
+    // Offline the tick does not cut for an hour: the keep starts the next span itself, so what is
+    // heard after the skip still counts.
+    let r = recorder()
+    r.open(book, at: at(10, "a"), speed: 1)
+    clock.advance(5)
+    r.keep(at: at(15, "a"))
+    clock.advance(5)
+    r.keep(at: at(200, "b", 0))
+    XCTAssertEqual(listens.map { [$0.fromPos, $0.toPos] }, [[10, 15]])
+    XCTAssertEqual(r.span?.from.pos, 200)
+    clock.advance(5)
+    r.keep(at: at(205, "b", 5))
+    clock.advance(5)
+    r.close(at: at(210, "b", 10))
+    XCTAssertEqual(listens.map { [$0.fromPos, $0.toPos] }, [[10, 15], [200, 210]])
+    XCTAssertEqual(listens.map(\.start), [.resume, .continue])
+  }
+
+  func testTheSharedSpanEndCases() throws {
+    struct Vector: Decodable {
+      var name: String
+      var from, last: SpanEnd
+      var elapsed, speed: Double
+      var at: SpanEnd?
+      var passesOver: Bool
+      var end: SpanEnd
+    }
+    let url = try XCTUnwrap(Bundle.module.url(forResource: "span-ends", withExtension: "json"))
+    let now = clock.now
+    for v in try Wire.decoder.decode([Vector].self, from: Data(contentsOf: url)) {
+      let span = OpenSpan(libraryId: 2, path: "A/Folder", from: v.from, to: v.last, duration: 1000, speed: v.speed,
+                          startedAt: now.addingTimeInterval(-60), endedAt: now.addingTimeInterval(-v.elapsed),
+                          start: .resume, baseVersion: 0, id: "v")
+      if let at = v.at { XCTAssertEqual(Spans.passesOver(span, at: at, now: now), v.passesOver, v.name) }
+      XCTAssertEqual(Spans.end(span, at: v.at, now: now), v.end, v.name)
+    }
+  }
+
   func testTheKeepNeverMovesTheSpanBack() {
     let r = recorder()
     r.open(book, at: at(1), speed: 1)

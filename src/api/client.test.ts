@@ -33,6 +33,7 @@ import {
 import type { AddMemberBody, BridgeEstimate, Listing, SidecarsGenerateResult } from '@/api/types';
 import { podcastEpisode, podcastShow, wire2b } from '@/testing/podcast-fixtures';
 import { golden2c3, goldenBytes, goldenError, goldenText } from '@/testing/podcast-fixtures-2c3';
+import unauthorizedOrigins from '../../watch-core/Tests/WatchCoreTests/Fixtures/unauthorized-origin.json';
 /* eslint-enable import/first */
 
 afterEach(() => {
@@ -4540,6 +4541,26 @@ describe("the server's 401 mark (WS-401-MARK)", () => {
 
   // Capability `unauthorized_mark`: a server known to mark its 401s never sends one without
   // the mark, so its exact body on an unmarked 401 is somebody else's.
+  // The cases both watches read too (fe#499): a request without proxy headers, as a watch sends.
+  it.each(unauthorizedOrigins)('reads whose a 401 is as the watches do: $name', async (v) => {
+    answer401(v.body, v.mark ?? undefined);
+    (Platform as { OS: string }).OS = 'ios';
+    const onAuthError = jest.fn();
+    const c = new ApiClient(
+      'https://home.example',
+      'tok',
+      undefined,
+      onAuthError,
+      undefined,
+      null,
+      undefined,
+      () => v.marks ?? undefined,
+    );
+    const e = await c.me().catch((err: unknown) => err);
+    expect(e).toMatchObject({ status: 401, fromProxy: !v.servers, fromServer: v.servers });
+    expect(onAuthError).toHaveBeenCalledTimes(v.servers ? 1 : 0);
+  });
+
   describe('a server known to mark its 401s (`unauthorized_mark`)', () => {
     /** As `client`, on a server whose marking is `known` (read when a 401 arrives). */
     function marking(base: string, known: boolean | undefined) {

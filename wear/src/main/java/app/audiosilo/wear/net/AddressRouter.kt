@@ -1,7 +1,9 @@
 // Which of the account's addresses the watch uses now (the twin of
 // targets/watch/Net/AddressRouter.swift): re-picked at launch, on coming to the foreground and
 // every 90 s while in it. Home only after a tokenless probe answered this server's id
-// (AddressPicker); else away; else the paired URL. A background worker picks for itself
+// (AddressPicker); else away; else the paired URL. With no home address, away stands in for a paired
+// URL that does not answer as this server, so a sign-in through away stays there until the paired
+// URL works again (fe#519). A background worker picks for itself
 // (`AddressPicker.pick` over its own network), so this is the foreground's pick only; a book's
 // long run keeps its own pick proven with ProvenBookServer, below.
 package app.audiosilo.wear.net
@@ -60,7 +62,10 @@ class AddressRouter(private val scope: CoroutineScope, private val probe: Server
     if (mine == generation.get()) pick.value = url
   }
 
-  /** Ask home again every `HOME_RECHECK` while in the foreground (walking in the door raises no event). */
+  /**
+   * Ask again every `HOME_RECHECK` while in the foreground (walking in the door, or the paired URL
+   * coming back, raises no event): `AddressPicker.rechecks`.
+   */
   fun startRechecks(account: () -> Account?) {
     timer?.cancel()
     timer =
@@ -68,7 +73,7 @@ class AddressRouter(private val scope: CoroutineScope, private val probe: Server
         while (isActive) {
           delay((HOME_RECHECK * 1000).toLong())
           val a = account() ?: continue
-          if (a.addresses?.home != null) repick(a)
+          if (AddressPicker.rechecks(pick.value, a.serverUrl, a.addresses)) repick(a)
         }
       }
   }

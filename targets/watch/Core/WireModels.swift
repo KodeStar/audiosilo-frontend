@@ -37,6 +37,9 @@ struct ServerCapabilities: Codable, Equatable, Sendable {
   var renditions: Bool?
   var coverSizes: Bool?
   var addresses: Bool?
+  /// The server marks every 401 of its own (WS-401-MARK): an unmarked 401 is a proxy's
+  /// (`UnauthorizedOrigin`). Absent on older servers.
+  var unauthorizedMark: Bool?
 }
 
 struct ServerInfo: Codable, Equatable, Sendable {
@@ -52,6 +55,9 @@ struct ServerInfo: Codable, Equatable, Sendable {
   var supportsWatch: Bool {
     capabilities?.listeningSync == true && (renditions ?? []).contains("watch")
   }
+
+  /// Whether the server marks its 401s (`UnauthorizedOrigin`); nil when not known.
+  var marksUnauthorized: Bool? { capabilities?.unauthorizedMark }
 }
 
 struct WireUser: Codable, Equatable, Sendable {
@@ -82,6 +88,9 @@ struct APIError: Error, Equatable, Sendable {
   var message: String?
   /// `Retry-After` in seconds, when the answer carried one.
   var retryAfter: Double?
+  /// A 401 a sign-in proxy in front of the server sent, not the server (`UnauthorizedOrigin`):
+  /// never a sign-out.
+  var fromProxy = false
 }
 
 extension APIError {
@@ -89,11 +98,15 @@ extension APIError {
   /// sleeps for in nanoseconds must fit a UInt64; the phone takes any).
   static let MAX_RETRY_AFTER: Double = 3600
 
-  /// A refused answer: its status, its JSON error body (when it parses) and its `Retry-After`.
-  init(status: Int, body: Data?, retryAfterHeader: String?) {
+  /// A refused answer: its status, its JSON error body (when it parses) and its `Retry-After`. On a
+  /// 401, whose it is (`UnauthorizedOrigin`) from the server's mark (`markHeader`) and whether the
+  /// server is known to mark its 401s (`marksUnauthorized`).
+  init(status: Int, body: Data?, retryAfterHeader: String?, markHeader: String? = nil, marksUnauthorized: Bool? = nil) {
     let parsed = body.flatMap { try? Wire.decoder.decode(APIErrorBody.self, from: $0) }
+    let fromProxy = status == 401
+      && !UnauthorizedOrigin.isServers(mark: UnauthorizedOrigin.mark(markHeader), body: body, marks: marksUnauthorized)
     self.init(status: status, code: parsed?.code, message: parsed?.error,
-              retryAfter: retryAfterHeader.flatMap(Self.retryAfterSeconds))
+              retryAfter: retryAfterHeader.flatMap(Self.retryAfterSeconds), fromProxy: fromProxy)
   }
 
   /// A `Retry-After` header in seconds when it reads as a finite, non-negative number (the

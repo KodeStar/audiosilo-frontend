@@ -1,6 +1,8 @@
 // Which of the account's addresses the watch uses now (the phone's address runner, cut down):
 // re-picked at launch, on coming to the foreground and every 90 s while in it. Home only after
 // a tokenless probe answered this server's id (AddressPicker); else away; else the paired URL.
+// With no home address, away stands in for a paired URL that does not answer as this server, so
+// a sign-in through away stays there until the paired URL works again (fe#519).
 import Foundation
 
 @MainActor
@@ -34,12 +36,15 @@ final class AddressRouter: ObservableObject {
     current = url
   }
 
-  /// Ask home again every `HOME_RECHECK` while in the foreground (walking in the door raises no event).
+  /// Ask again every `HOME_RECHECK` while in the foreground (walking in the door, or the paired URL
+  /// coming back, raises no event): `AddressPicker.rechecks`.
   func startRechecks(_ account: @escaping () -> Account?) {
     timer?.invalidate()
     timer = Timer.scheduledTimer(withTimeInterval: Self.HOME_RECHECK, repeats: true) { [weak self] _ in
       Task { @MainActor in
-        guard let self, let a = account(), a.addresses?.home != nil else { return }
+        guard let self, let a = account(),
+          AddressPicker.rechecks(current: self.current, serverURL: a.serverURL, addresses: a.addresses)
+        else { return }
         await self.repick(a)
       }
     }

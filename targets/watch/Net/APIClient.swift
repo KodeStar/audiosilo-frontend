@@ -18,6 +18,9 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
   let base: String
   private let token: String?
   private let session: URLSession
+  /// Whether the server is known to mark its 401s (its last `/server` answer's
+  /// `unauthorized_mark`; nil when not known): an unmarked 401 is then a proxy's (`APIError.fromProxy`).
+  let marksUnauthorized: Bool?
 
   static let sharedSession: URLSession = {
     let c = URLSessionConfiguration.default
@@ -29,9 +32,10 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
     return URLSession(configuration: c)
   }()
 
-  init(base: String, token: String?, session: URLSession = APIClient.sharedSession) {
+  init(base: String, token: String?, marksUnauthorized: Bool? = nil, session: URLSession = APIClient.sharedSession) {
     self.base = AddressPicker.trimSlashes(base)
     self.token = token
+    self.marksUnauthorized = marksUnauthorized
     self.session = session
   }
 
@@ -67,15 +71,18 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
 
   func send<T: Decodable>(_ r: URLRequest, as: T.Type = T.self) async throws -> T {
     let (data, response) = try await session.data(for: r)
-    try Self.check(response, data)
+    try Self.check(response, data, marksUnauthorized: marksUnauthorized)
     return try Wire.decoder.decode(T.self, from: data)
   }
 
-  /// Throw the server's answer as an `APIError` unless it is a success.
-  static func check(_ response: URLResponse, _ data: Data?) throws {
+  /// Throw the server's answer as an `APIError` unless it is a success (a 401 a proxy sent says so:
+  /// `UnauthorizedOrigin`, with `marksUnauthorized`).
+  static func check(_ response: URLResponse, _ data: Data?, marksUnauthorized: Bool? = nil) throws {
     guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
     guard !(200..<300).contains(http.statusCode) else { return }
-    throw APIError(status: http.statusCode, body: data, retryAfterHeader: http.value(forHTTPHeaderField: "Retry-After"))
+    throw APIError(status: http.statusCode, body: data, retryAfterHeader: http.value(forHTTPHeaderField: "Retry-After"),
+                   markHeader: http.value(forHTTPHeaderField: UnauthorizedOrigin.HEADER),
+                   marksUnauthorized: marksUnauthorized)
   }
 
   private func json<B: Encodable>(_ body: B) throws -> Data { try Wire.encoder.encode(body) }
@@ -143,7 +150,7 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
   /// `POST /auth/logout`: end this watch's token on the server (signing out).
   func logout() async throws {
     let (data, response) = try await session.data(for: request("POST", "/auth/logout", timeout: Self.PROBE_TIMEOUT * 2))
-    try Self.check(response, data)
+    try Self.check(response, data, marksUnauthorized: marksUnauthorized)
   }
 
   /// The same JSON request goes directly in the foreground or from a file in the background.

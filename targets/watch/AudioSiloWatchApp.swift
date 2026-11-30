@@ -32,13 +32,15 @@ struct AudioSiloWatchApp: App {
     }
     .backgroundTask(.urlSession(BackgroundDownloads.identifier)) {
       // A finished download woke the app: let the session deliver its events.
+      let deadline = ContinuousClock.now.advanced(by: .seconds(PhoneLink.WAKE_LIMIT))
       await BackgroundDownloads.shared.wake()
-      await AppModel.shared.finishWake()
+      await AppModel.shared.finishWake(until: deadline)
     }
     .backgroundTask(.urlSession(SyncUploader.identifier)) {
       // A background upload of the outbox finished: its answer is applied (AppModel).
+      let deadline = ContinuousClock.now.advanced(by: .seconds(PhoneLink.WAKE_LIMIT))
       await SyncUploader.shared.wake()
-      await AppModel.shared.finishWake()
+      await AppModel.shared.finishWake(until: deadline)
     }
     .backgroundTask(.watchConnectivity) {
       // Delivery, sign-in and preparing a book share one connectivity wake budget.

@@ -4,6 +4,7 @@
 package app.audiosilo.wear.core
 
 import java.util.UUID
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.doubleOrNull
@@ -538,6 +539,70 @@ class SpanRecorderTest {
     r.keep(at(6.0))
     assertEquals(6.0, store.stored?.to?.pos)
     assertEquals("the id is fixed at open", "e1", store.stored?.id)
+  }
+
+  // fe#535 (the Apple Watch's AVQueuePlayer skips a failed file before its failure is told; Wear
+  // keeps the rule): a cut landing in between must not count the failed file's rest as heard, and
+  // the stop at the failed file's last tick must not send a span that runs backwards.
+  @Test
+  fun aFailedFileSkippedInsideACutIsNotHeardAndNoSpanRunsBackwards() {
+    val r = recorder()
+    r.open(book, at(100.0, "a"), 1.0)
+    clock.advance(10.0)
+    r.keep(at(110.0, "a"))
+    clock.advance(0.4)
+    r.tick(book, at(300.0, "b", 0.0), playing = true, reachable = true, speed = 1.0)
+    assertEquals(listOf(100.0), listens.map { it.fromPos })
+    assertEquals("the failed file's rest is not heard", listOf(110.0), listens.map { it.toPos })
+    assertEquals("the next span begins where the player is", at(300.0, "b", 0.0), r.span?.from)
+    clock.advance(0.4)
+    r.close(at(110.0, "a"), clock.now.addingSeconds(-1.0))
+    assertEquals("nothing heard after the skip", 1, listens.size)
+    assertTrue(listens.all { it.toPos >= it.fromPos })
+    assertEquals("the place is the player's own", 110.0, kept.last().position, 0.0)
+  }
+
+  @Test
+  fun aKeepPastWhatTheClockAllowsCutsAndHearsOnFromThere() {
+    val r = recorder()
+    r.open(book, at(10.0, "a"), 1.0)
+    clock.advance(5.0)
+    r.keep(at(15.0, "a"))
+    clock.advance(5.0)
+    assertTrue("a keep that cut reads as a cut", r.playingTick(book, at(200.0, "b", 0.0), 1.0, true, false, false))
+    assertEquals(listOf(listOf(10.0, 15.0)), listens.map { listOf(it.fromPos, it.toPos) })
+    assertEquals(200.0, r.span?.from?.pos)
+    clock.advance(5.0)
+    assertFalse(r.playingTick(book, at(205.0, "b", 5.0), 1.0, true, false, false))
+    clock.advance(5.0)
+    r.close(at(210.0, "b", 10.0))
+    assertEquals(listOf(listOf(10.0, 15.0), listOf(200.0, 210.0)), listens.map { listOf(it.fromPos, it.toPos) })
+    assertEquals(listOf(ListeningStart.RESUME, ListeningStart.CONTINUE), listens.map { it.start })
+  }
+
+  @Serializable
+  private data class EndVector(
+    val name: String,
+    val from: SpanEnd,
+    val last: SpanEnd,
+    val elapsed: Double,
+    val speed: Double,
+    val at: SpanEnd? = null,
+    val passesOver: Boolean,
+    val end: SpanEnd,
+  )
+
+  @Test
+  fun theSharedSpanEndCases() {
+    val json = requireNotNull(javaClass.getResource("/span-ends.json")).readText()
+    val now = clock.now
+    // `Wire.json`: the fixture's keys are snake_case, as the Swift side's `Wire.decoder` reads them.
+    for (v in Wire.json.decodeFromString<List<EndVector>>(json)) {
+      val span = OpenSpan(2, "A/Folder", v.from, v.last, 1000.0, v.speed, now.addingSeconds(-60.0),
+        now.addingSeconds(-v.elapsed), ListeningStart.RESUME, 0, "v")
+      v.at?.let { assertEquals(v.name, v.passesOver, Spans.passesOver(span, it, now)) }
+      assertEquals(v.name, v.end, Spans.end(span, v.at, now))
+    }
   }
 
   @Test

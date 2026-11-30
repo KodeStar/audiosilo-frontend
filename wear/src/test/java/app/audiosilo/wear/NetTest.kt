@@ -17,6 +17,7 @@ import app.audiosilo.wear.core.ProgressRow
 import app.audiosilo.wear.core.RenditionsAnswer
 import app.audiosilo.wear.core.ServerAddresses
 import app.audiosilo.wear.core.SyncRequest
+import app.audiosilo.wear.core.UnauthorizedOrigin
 import app.audiosilo.wear.net.AddressRouter
 import app.audiosilo.wear.net.ApiClient
 import app.audiosilo.wear.net.ContinueListening
@@ -422,7 +423,21 @@ class ContinueListeningTest {
     server.enqueue(json("""{"progress":[${progressRow("A/One", "2026-11-02T00:00:00Z")}]}"""))
     server.enqueue(json("""{"rel_path":"A/One","title":"One","duration":100}"""))
     list.refresh(api)
-    server.enqueue(json("{}", 401))
+    // fe#499, denied: a sign-in proxy's 401 (its page, or the server's shape unmarked on a server
+    // that marks its 401s) is no sign-out.
+    server.enqueue(json("<html>Sign in</html>", 401))
+    list.refresh(api)
+    assertEquals(1, list.rows.value.size)
+    assertEquals(UnauthorizedOrigin.REFUSED, list.problem.value)
+    val marking = ApiClient(server.url("/").toString(), "t", marksUnauthorized = true)
+    server.enqueue(json("""{"error":"invalid or expired token"}""", 401))
+    list.refresh(marking)
+    assertEquals(UnauthorizedOrigin.REFUSED, list.problem.value)
+    // Allowed: the server's own 401, by its mark or (the mark not known) its JSON error.
+    server.enqueue(json("<html>rewritten</html>", 401).setHeader(UnauthorizedOrigin.HEADER, "unauthorized"))
+    list.refresh(marking)
+    assertEquals("Signed out. Set up the watch again from your phone.", list.problem.value)
+    server.enqueue(json("""{"error":"invalid or expired token"}""", 401))
     list.refresh(api)
     assertEquals(1, list.rows.value.size)
     assertEquals("Signed out. Set up the watch again from your phone.", list.problem.value)

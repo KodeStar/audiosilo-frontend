@@ -249,10 +249,12 @@ final class AppModel: ObservableObject {
     }
   }
 
-  /// URL session and refresh wakes may carry no new phone message.
-  func finishWake() async {
+  /// URL session and refresh wakes may carry no new phone message. Bounded like the phone's wake
+  /// (`PhoneLink.WAKE_LIMIT` from the wake's start, fe#535): a sign-in or server check that hangs
+  /// keeps its turn and goes on in the next run, instead of holding the wake until the system ends it.
+  func finishWake(until deadline: ContinuousClock.Instant = .now.advanced(by: .seconds(PhoneLink.WAKE_LIMIT))) async {
     catchUp()
-    await inbox.wait()
+    _ = await inbox.wait(until: deadline)
   }
 
   private func recoverListening() {
@@ -262,7 +264,7 @@ final class AppModel: ObservableObject {
   /// The client for the account's address now, with its token; nil when signed out.
   func client() -> APIClient? {
     guard let a = account, let token = Keychain.token() else { return nil }
-    return APIClient(base: router.base(for: a), token: token)
+    return APIClient(base: router.base(for: a), token: token, marksUnauthorized: server?.marksUnauthorized)
   }
 
   // MARK: - Life cycle
@@ -389,7 +391,7 @@ final class AppModel: ObservableObject {
     guard let token = Keychain.token(),
       let base = AddressPicker.unattended(serverURL: a.serverURL, addresses: a.addresses)
     else { return nil }
-    return APIClient(base: base, token: token)
+    return APIClient(base: base, token: token, marksUnauthorized: server?.marksUnauthorized)
   }
 
   /// A background upload's answer (a later wake, or while running): applied like a foreground one.
@@ -732,11 +734,14 @@ final class AppModel: ObservableObject {
     }
     struct WrongServer: Error {}
     let deviceName = WKInterfaceDevice.current().name
+    // Whose a 401 is (fe#499): known only for the server this watch already reads.
+    let marks = server?.serverId == p.serverId ? server?.marksUnauthorized : nil
     do {
       let (session, base) = try await AddressPicker.exchange(
         base: p.baseURL, addresses: p.addresses, serverId: p.serverId,
         attempt: { url -> AuthSession in
-          let s = try await APIClient(base: url, token: nil).exchange(pairingToken: p.pairingToken, deviceName: deviceName)
+          let s = try await APIClient(base: url, token: nil, marksUnauthorized: marks)
+            .exchange(pairingToken: p.pairingToken, deviceName: deviceName)
           guard s.serverId == p.serverId, s.user.id == p.userId else { throw WrongServer() }
           return s
         },
@@ -819,6 +824,9 @@ final class AppModel: ObservableObject {
           await self.signIn(p)
         }
       }
+    } catch let e as APIError where e.fromProxy {
+      // A sign-in proxy's 401 at every address: the sign-in never reached the server (fe#499).
+      failed(UnauthorizedOrigin.SIGN_IN_REFUSED)
     } catch let e as APIError {
       failed(e.status == 401 || e.status == 404 ? "That sign-in has expired. Send again from your iPhone." : "Your server refused the sign-in (\(e.status)).")
     } catch is WrongServer {

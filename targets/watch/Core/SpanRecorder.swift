@@ -59,6 +59,9 @@ enum Spans {
   static let CUT_INTERVAL: TimeInterval = 15
   /// How often the open span is stored while playing.
   static let OPEN_SPAN_KEEP: TimeInterval = 5
+  /// How much further on than the wall clock allows a player's place may be before it reads as
+  /// audio passed over, not heard (`passesOver`): a tick's lag and the player's own rounding.
+  static let SKIP_SLACK: Double = 3
 
   /// A span's start as its event claims it: its own, unless it ran longer than
   /// `MAX_EVENT_SPAN` (timers that stood still); then as long before the end as the audio it
@@ -91,6 +94,28 @@ enum Spans {
     if span.speed > 0 && span.speed <= 4 && span.speed != 1 { e.playbackSpeed = span.speed }
     e.baseVersion = span.baseVersion
     return e
+  }
+
+  /// Whether the player's place `at` is further on than a span last seen at its `to` (at its
+  /// `endedAt`) can have played by `now` at its speed: the player passed over audio nobody heard
+  /// (AVQueuePlayer skips a failed file before its failure is told, fe#535). A wall clock set
+  /// back since says nothing either way: the place is taken. Shared cases:
+  /// watch-core/Tests/WatchCoreTests/Fixtures/span-ends.json.
+  static func passesOver(_ span: OpenSpan, at: SpanEnd, now: Date) -> Bool {
+    let elapsed = now.timeIntervalSince(span.endedAt)
+    guard elapsed >= 0 else { return false }
+    let rate = span.speed.isFinite && span.speed > 0 ? span.speed : 1
+    return at.pos - span.to.pos > elapsed * rate + SKIP_SLACK
+  }
+
+  /// Where a span ends when the player says `at` (nil: where it was last seen) at `now`: `at`,
+  /// unless it passed over audio (`passesOver`: then where it was last seen), and never before the
+  /// span's start (a place behind it, a failed file's last tick after a cut moved on, ends it
+  /// where it began: a span never runs backwards).
+  static func end(_ span: OpenSpan, at: SpanEnd?, now: Date) -> SpanEnd {
+    var to = span.to
+    if let at, !passesOver(span, at: at, now: now) { to = at }
+    return to.pos < span.from.pos ? span.from : to
   }
 
   /// `max(0, x)` that keeps a NaN a NaN (Swift's `max(0, .nan)` is 0, which would send a
@@ -284,8 +309,8 @@ final class SpanRecorder {
       return nil
     }
     span = nil
-    if let at { closing.to = at }
     let now = clock()
+    closing.to = Spans.end(closing, at: at, now: now)
     closing.endedAt = max(closing.startedAt, min(now, stoppedAt ?? now))
     append(closing)
     if clearStore { store.save(nil) }
@@ -294,13 +319,17 @@ final class SpanRecorder {
     return closing
   }
 
-  /// Cut the span (close it, a span opening where it ended for `start`) while playing.
+  /// Cut the span (close it, a span opening where it ended for `start`) while playing. When the
+  /// player passed over audio (`Spans.passesOver`), the span ends where it was last seen and the
+  /// next one opens where the player is: what was passed over is never counted as heard.
   func cut(_ book: PlayingBook, at: SpanEnd?, playing: Bool, speed: Double, start: ListeningStart = .continue) {
     // None open: nothing to cut, and a Stay waiting for its span goes on waiting (`close`).
-    guard span != nil, let closed = close(at: at, clearStore: !playing), playing else { return }
+    guard let s = span else { return }
+    let skippedTo = at.flatMap { Spans.passesOver(s, at: $0, now: clock()) ? $0 : nil }
+    guard let closed = close(at: at, clearStore: !playing), playing else { return }
     // A bare move's reason is already there (`close`); a reason asked for (Stay) still wins.
     if start != .continue || !Spans.isBareMove(closed) { nextStart = start }
-    open(book, at: closed.to, speed: speed)
+    open(book, at: skippedTo ?? closed.to, speed: speed)
   }
 
   /// The 15 s tick: cut while reachable, else only once the span has run `MAX_SPAN`. Playing
@@ -316,11 +345,20 @@ final class SpanRecorder {
   }
 
   /// Bring the open span up to `at` (never back: a remote move landing first ends the span at
-  /// its last place) and store it. Every `OPEN_SPAN_KEEP` while playing.
+  /// its last place) and store it. Every `OPEN_SPAN_KEEP` while playing. A place the player
+  /// reached by passing over audio (`Spans.passesOver`) cuts the span instead: it ends where it
+  /// was last seen and the next opens at `at`, so a span offline (cut only after `MAX_SPAN`) goes
+  /// on counting what is heard from there.
   func keep(at: SpanEnd?) {
     guard var s = span else { return }
+    let now = clock()
+    if let at, Spans.passesOver(s, at: at, now: now) {
+      cut(PlayingBook(ref: s.ref, audioDuration: s.duration), at: at, playing: true, speed: s.speed)
+      return
+    }
     if let at, at.pos >= s.to.pos - 1 { s.to = at }
-    s.endedAt = clock()
+    if s.to.pos < s.from.pos { s.to = s.from }
+    s.endedAt = now
     span = s
     store.save(s)
   }

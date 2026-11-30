@@ -81,6 +81,37 @@ object Spans {
   const val STALL: Double = OPEN_SPAN_KEEP
 
   /**
+   * How much further on than the wall clock allows a player's place may be before it reads as audio
+   * passed over, not heard (`passesOver`): a tick's lag and the player's own rounding.
+   */
+  const val SKIP_SLACK: Double = 3.0
+
+  /**
+   * Whether the player's place `at` is further on than a span last seen at its `to` (at its
+   * `endedAt`) can have played by `now` at its speed: the player passed over audio nobody heard (a
+   * failed file skipped before its failure is told, fe#535). A wall clock set back since says
+   * nothing either way: the place is taken. Shared cases:
+   * watch-core/Tests/WatchCoreTests/Fixtures/span-ends.json.
+   */
+  fun passesOver(span: OpenSpan, at: SpanEnd, now: Instant): Boolean {
+    val elapsed = now.secondsSince(span.endedAt)
+    if (elapsed < 0) return false
+    val rate = if (span.speed.isFinite() && span.speed > 0) span.speed else 1.0
+    return at.pos - span.to.pos > elapsed * rate + SKIP_SLACK
+  }
+
+  /**
+   * Where a span ends when the player says `at` (null: where it was last seen) at `now`: `at`, unless
+   * it passed over audio (`passesOver`: then where it was last seen), and never before the span's
+   * start (a place behind it, a failed file's last tick after a cut moved on, ends it where it
+   * began: a span never runs backwards).
+   */
+  fun end(span: OpenSpan, at: SpanEnd?, now: Instant): SpanEnd {
+    val to = if (at != null && !passesOver(span, at, now)) at else span.to
+    return if (to.pos < span.from.pos) span.from else to
+  }
+
+  /**
    * A span's start as its event claims it: its own, unless it ran longer than `MAX_EVENT_SPAN`
    * (timers that stood still); then as long before the end as the audio it covered takes to play
    * (at least a second, at most the bound).
@@ -369,8 +400,8 @@ class SpanRecorder(
       return null
     }
     span = null
-    if (at != null) closing = closing.copy(to = at)
     val now = clock()
+    closing = closing.copy(to = Spans.end(closing, at, now))
     val stop = stoppedAt ?: now
     val ended = maxOf(closing.startedAt, minOf(now, stop))
     closing = closing.copy(endedAt = ended)
@@ -381,7 +412,8 @@ class SpanRecorder(
       // the audio stopped, not held to the span's start as its event is: a span a cut opened while
       // buffering starts after the audio last moved, and a place stamped later than it was heard
       // reads as newer than another device's.
-      keepPlace(closing.ref, LocalPlace.of(closing.to, minOf(now, stop), closing.speed))
+      // The player's own place (`at`), also where the span's end differs (`Spans.end`).
+      keepPlace(closing.ref, LocalPlace.of(at ?: closing.to, minOf(now, stop), closing.speed))
       store.save(null)
     }
     // Like a paused move: the next play begins with the same reason (`isBareMove`, `carried`).
@@ -391,7 +423,9 @@ class SpanRecorder(
 
   /**
    * Cut the span (close it, a span opening where it ended for `start`) while playing. `heardAt`:
-   * when the audio last moved (the engine's tick), where the next span ends until a keep.
+   * when the audio last moved (the engine's tick), where the next span ends until a keep. When the
+   * player passed over audio (`Spans.passesOver`), the span ends where it was last seen and the next
+   * one opens where the player is: what was passed over is never counted as heard.
    */
   fun cut(
     book: PlayingBook,
@@ -402,12 +436,13 @@ class SpanRecorder(
     heardAt: Instant? = null,
   ) {
     // None open: nothing to cut, and a Stay waiting for its span goes on waiting (`close`).
-    if (span == null) return
+    val s = span ?: return
+    val skippedTo = at?.takeIf { Spans.passesOver(s, it, clock()) }
     val closed = close(at, null, clearStore = !playing) ?: return
     if (!playing) return
     // A bare move's reason is already there (`close`); a reason asked for (Stay) still wins.
     if (start != ListeningStart.CONTINUE || !Spans.isBareMove(closed)) nextStart = start
-    open(book, closed.to, speed, fromHeard = true, heardAt = heardAt)
+    open(book, skippedTo ?: closed.to, speed, fromHeard = true, heardAt = heardAt)
   }
 
   /**
@@ -462,25 +497,35 @@ class SpanRecorder(
   ): Boolean {
     val before = span
     val cut = cutDue && tick(book, at, true, reachable, speed, heardAt)
-    if (keepDue && span === before) keep(at, heardAt)
-    return cut
+    if (!keepDue || span !== before) return cut
+    // A keep that cut (the player passed over audio, `keep`) closed a span too.
+    return keep(at, heardAt) || cut
   }
 
   /**
    * Bring the open span up to `at` (never back: a remote move landing first ends the span at its
    * last place) and store it. Every `OPEN_SPAN_KEEP` while playing. `heardAt` (Wear): when the
    * audio last moved, so a span held up by buffering ends then, not now: a kill's recovered place
-   * (`PlaceStore.recover`) is stamped when it was heard, never later.
+   * (`PlaceStore.recover`) is stamped when it was heard, never later. A place the player reached by
+   * passing over audio (`Spans.passesOver`) cuts the span instead: it ends where it was last seen and
+   * the next opens at `at`, so a span offline (cut only after `MAX_SPAN`) goes on counting what is
+   * heard from there. True when it cut.
    */
-  fun keep(at: SpanEnd?, heardAt: Instant? = null) {
-    var s = span ?: return
-    if (at != null && at.pos >= s.to.pos - 1) s = s.copy(to = at)
+  fun keep(at: SpanEnd?, heardAt: Instant? = null): Boolean {
+    var s = span ?: return false
     val now = clock()
+    if (at != null && Spans.passesOver(s, at, now)) {
+      cut(PlayingBook(s.ref, s.duration), at, true, s.speed, heardAt = heardAt)
+      return true
+    }
+    if (at != null && at.pos >= s.to.pos - 1) s = s.copy(to = at)
+    if (s.to.pos < s.from.pos) s = s.copy(to = s.from)
     s = s.copy(endedAt = minOf(heardAt ?: now, now))
     // Held by buffering nothing changed: no write to the disk for it.
-    if (s == span) return
+    if (s == span) return false
     span = s
     store.save(s)
+    return false
   }
 
   /**

@@ -1,0 +1,72 @@
+[
+  {
+    "name": "home answers as this server",
+    "server_url": "https://paired.example",
+    "addresses": { "home": "http://192.168.0.5:8080", "away": "https://away.example" },
+    "answers": { "http://192.168.0.5:8080": "srv" },
+    "current": null,
+    "pick": "http://192.168.0.5:8080",
+    "asked": ["http://192.168.0.5:8080"],
+    "rechecks": true
+  },
+  {
+    "name": "home does not answer: away",
+    "server_url": "https://paired.example",
+    "addresses": { "home": "http://192.168.0.5:8080", "away": "https://away.example" },
+    "answers": {},
+    "current": "https://away.example",
+    "pick": "https://away.example",
+    "asked": ["http://192.168.0.5:8080"],
+    "rechecks": true
+  },
+  {
+    "name": "no addresses: the paired URL, asked nothing",
+    "server_url": "https://paired.example",
+    "addresses": null,
+    "answers": {},
+    "current": null,
+    "pick": "https://paired.example",
+    "asked": [],
+    "rechecks": false
+  },
+  {
+    "name": "away is the paired URL: nothing stands in",
+    "server_url": "https://away.example",
+    "addresses": { "home": null, "away": "https://away.example/" },
+    "answers": {},
+    "current": "https://away.example",
+    "pick": "https://away.example",
+    "asked": [],
+    "rechecks": false
+  },
+  {
+    "name": "no home, the paired URL answers: it stays",
+    "server_url": "https://paired.example",
+    "addresses": { "home": null, "away": "https://away.example" },
+    "answers": { "https://paired.example": "srv" },
+    "current": "https://paired.example",
+    "pick": "https://paired.example",
+    "asked": ["https://paired.example"],
+    "rechecks": false
+  },
+  {
+    "name": "no home, the paired URL gives a captive page or a gateway error: away",
+    "server_url": "https://paired.example",
+    "addresses": { "home": null, "away": "https://away.example" },
+    "answers": {},
+    "current": "https://away.example",
+    "pick": "https://away.example",
+    "asked": ["https://paired.example"],
+    "rechecks": true
+  },
+  {
+    "name": "no home, another server at the paired URL: away",
+    "server_url": "https://paired.example",
+    "addresses": { "home": null, "away": "https://away.example" },
+    "answers": { "https://paired.example": "other" },
+    "current": "https://away.example",
+    "pick": "https://away.example",
+    "asked": ["https://paired.example"],
+    "rechecks": true
+  }
+]
