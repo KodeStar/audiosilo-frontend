@@ -38,6 +38,20 @@ enum WatchPlaybackState: Equatable {
   }
 }
 
+/// A system pause can be reported after the watch has already stopped playing.
+enum WatchPause {
+  case requested, system
+
+  @MainActor
+  func record(_ ref: BookRef, end: SpanEnd?, speed: Double, spans: SpanRecorder, places: PlaceStore,
+              lastAdvance: Date, now: Date = Date()) -> Date {
+    let stoppedAt = self == .system ? lastAdvance : now
+    spans.close(at: end, stoppedAt: stoppedAt)
+    if let end { places.set(ref, LocalPlace(end, at: stoppedAt, speed: speed)) }
+    return stoppedAt
+  }
+}
+
 struct StartRefusal {
   /// When something happened, by a clock the user's or the network's time never moves.
   typealias Stamp = ContinuousClock.Instant

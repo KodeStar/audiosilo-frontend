@@ -13,6 +13,7 @@ final class PhoneLink: NSObject, WCSessionDelegate, @unchecked Sendable {
   private let log = Logger(subsystem: "app.audiosilo.watch", category: "WatchConnectivity")
   /// How long a wake for the phone's messages waits for the session to hand them over.
   static let WAKE_LIMIT: TimeInterval = 20
+  let inbox = PhoneInbox()
 
   /// Told of every message the contract knows, on the main queue. Messages that arrive before
   /// it is set wait for it.
@@ -34,14 +35,11 @@ final class PhoneLink: NSObject, WCSessionDelegate, @unchecked Sendable {
     s.activate()
   }
 
-  /// A wake for the phone's messages (`backgroundTask(.watchConnectivity)`): until the session
-  /// holds no more of them, `WAKE_LIMIT` at most.
-  func contentDelivered(until deadline: ContinuousClock.Instant) async {
-    guard WCSession.isSupported() else { return }
+  /// The session may still have messages whose delegate calls have yet to begin.
+  var contentPending: Bool {
+    guard WCSession.isSupported() else { return false }
     let s = WCSession.default
-    while !Task.isCancelled, .now < deadline, s.activationState != .activated || s.hasContentPending {
-      try? await Task.sleep(for: .milliseconds(200))
-    }
+    return s.activationState != .activated || s.hasContentPending
   }
 
   /// Send the watch's state to the phone (the latest wins; sent once the session is active).
@@ -99,14 +97,14 @@ final class PhoneLink: NSObject, WCSessionDelegate, @unchecked Sendable {
   }
 
   func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
-    DispatchQueue.main.async { self.readPairContext() }
+    inbox.deliver { self.readPairContext() }
   }
 
   private func receive(_ dict: [String: Any]) {
     // Unknown or newer: ignored. A request a week old is not acted on (`staleRequest`).
-    guard PairDelivery.takesTransfer(dict), !PhoneMessages.staleRequest(dict, now: Date()),
-          let m = PhoneMessages.decode(dict) else { return }
-    DispatchQueue.main.async {
+    inbox.deliver {
+      guard PairDelivery.takesTransfer(dict), !PhoneMessages.staleRequest(dict, now: Date()),
+            let m = PhoneMessages.decode(dict) else { return }
       self.waiting.append(m)
       self.drain()
     }
@@ -122,7 +120,7 @@ final class PhoneLink: NSObject, WCSessionDelegate, @unchecked Sendable {
   // MARK: - WCSessionDelegate
 
   func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
-    DispatchQueue.main.async {
+    inbox.deliver {
       self.activationFailed = activationState == .notActivated
       if activationState == .activated { self.readPairContext() }
     }

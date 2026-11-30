@@ -87,7 +87,7 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
   func cancel(notSending authorization: String?) async -> [DownloadTaskTag] {
     var cancelled: [DownloadTaskTag] = []
     for task in await session.allTasks
-    where task.originalRequest?.value(forHTTPHeaderField: "Authorization") != authorization {
+    where Self.authorization(of: task) != authorization {
       task.cancel()
       if let tag = Self.tag(task) { cancelled.append(tag) }
     }
@@ -104,6 +104,10 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
     BackgroundSync.tag(task.taskDescription, as: DownloadTaskTag.self)
   }
 
+  private static func authorization(of task: URLSessionTask) -> String? {
+    task.originalRequest?.value(forHTTPHeaderField: "Authorization") ?? task.currentRequest?.value(forHTTPHeaderField: "Authorization")
+  }
+
   private func emit(_ e: DownloadEvent) {
     DispatchQueue.main.async { self.handler?(e) }
   }
@@ -115,7 +119,8 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
     let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? -1
     guard RenditionPlan.downloadSucceeded(status: status) else {
       let retry = (downloadTask.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After")
-      emit(.refused(tag, APIError(status: status, body: try? Data(contentsOf: location), retryAfterHeader: retry)))
+      let error = APIError(status: status, body: try? Data(contentsOf: location), retryAfterHeader: retry)
+      emit(.refused(tag, error, authorization: Self.authorization(of: downloadTask)))
       return
     }
     // The system deletes `location` when this returns: move it now.
@@ -125,7 +130,7 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
       try FileManager.default.moveItem(at: location, to: staged)
       emit(.finished(tag, staged: staged))
     } catch {
-      emit(.failed(tag, resumeData: nil))
+      emit(.failed(tag, resumeData: nil, authorization: Self.authorization(of: downloadTask)))
     }
   }
 
@@ -153,7 +158,8 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
     if (error as? URLError)?.code == .cancelled, (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] == nil {
       return  // removed by hand
     }
-    emit(.failed(tag, resumeData: (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data))
+    emit(.failed(tag, resumeData: (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data,
+                 authorization: Self.authorization(of: task)))
   }
 
   func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {

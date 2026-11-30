@@ -157,6 +157,29 @@ final class SpanRecorderTests: XCTestCase {
     XCTAssertEqual(ISOTime.parse(listens[2].endedAt), clock.now)
   }
 
+  func testALateInterruptionStampsTheSpanAndSavedPlaceAtTheLastAdvance() {
+    let r = recorder()
+    let places = PlaceStore(url: nil)
+    r.open(book, at: at(5), speed: 1)
+    clock.advance(20)
+    let heard = clock.now
+    clock.advance(80) // The audio stopped before the interruption notification arrived.
+    let end = at(25)
+    let paused = WatchPause.system.record(folder, end: end, speed: 1, spans: r, places: places,
+                                          lastAdvance: heard, now: clock.now)
+    XCTAssertEqual(paused, heard)
+    XCTAssertEqual(listens.first?.endedAt, ISOTime.string(heard))
+    XCTAssertEqual(places.place(folder), LocalPlace(end, at: heard, speed: 1))
+
+    // The listener's Pause still records the time of the tap.
+    r.open(book, at: end, speed: 1)
+    clock.advance(10)
+    _ = WatchPause.requested.record(folder, end: at(35), speed: 1, spans: r, places: places,
+                                    lastAdvance: clock.now.addingTimeInterval(-0.5), now: clock.now)
+    XCTAssertEqual(listens.last?.endedAt, ISOTime.string(clock.now))
+    XCTAssertEqual(places.place(folder)?.at, clock.now)
+  }
+
   func testTheTickCutsWhileReachableAndTheNextContinues() {
     let r = recorder()
     r.open(book, at: at(5), speed: 1)
