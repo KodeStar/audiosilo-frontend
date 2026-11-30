@@ -90,7 +90,7 @@ enum AddressPicker {
   /// The address that stands in for the paired URL while it does not answer as this server
   /// (fe#519): with no home address, the away address when it is another one. Nil otherwise (with
   /// a home address, `choose` already falls back to away).
-  static func standIn(serverURL: String, addresses: ServerAddresses?) -> String? {
+  private static func standIn(serverURL: String, addresses: ServerAddresses?) -> String? {
     guard addresses?.home == nil, let away = addresses?.away, !sameURL(away, serverURL) else { return nil }
     return away
   }

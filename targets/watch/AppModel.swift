@@ -289,12 +289,9 @@ final class AppModel: ObservableObject {
     let picked = router.tokenBase(for: a)
     let marks = server?.marksUnauthorized
     Task {
-      let base: String
-      if let picked {
-        base = picked
-      } else {
-        base = await AddressPicker.pick(serverURL: a.serverURL, addresses: a.addresses, serverId: a.serverId,
-                                        probe: APIClient.probeServerId)
+      let base = if let picked { picked } else {
+        await AddressPicker.pick(serverURL: a.serverURL, addresses: a.addresses, serverId: a.serverId,
+                                 probe: APIClient.probeServerId)
       }
       try? await APIClient(base: base, token: token, marksUnauthorized: marks).logout()
     }

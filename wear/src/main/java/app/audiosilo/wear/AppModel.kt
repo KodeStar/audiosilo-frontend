@@ -438,9 +438,9 @@ class AppModel private constructor(private val context: Context) {
   /**
    * The client for the account's address now, with its token; null when signed out, and while no
    * address is proven for the token yet ([AddressRouter.tokenBase]: a launch before the pick, with
-   * no home address and a different away). What a person waits on uses [provenClient].
+   * no home address and a different away). Callers use [provenClient], which waits for the pick.
    */
-  fun client(): ApiClient? {
+  private fun client(): ApiClient? {
     val a = _account.value ?: return null
     val token = tokens.token() ?: return null
     val base = router.tokenBase(a) ?: return null
@@ -1191,12 +1191,13 @@ class AppModel private constructor(private val context: Context) {
     // At the pick when it allows the token, else where a tokenless pick proves now (the router is
     // reset by then, so it is not asked).
     val picked = account?.let { router.tokenBase(it) }
+    val marks = _server.value?.marksUnauthorized
     val cleared = forgetAccount(revokeRecorded = recorded)
     if (_account.value == null) {
       if (account != null && token != null && !recorded) {
         scope.launch {
           val base = picked ?: AddressPicker.pick(account.serverUrl, account.addresses, account.serverId) { ApiClient.probeServerId(it) }
-          orNull { ApiClient(base, token).logout() }
+          orNull { ApiClient(base, token, marksUnauthorized = marks).logout() }
         }
       }
       retryRevokes()

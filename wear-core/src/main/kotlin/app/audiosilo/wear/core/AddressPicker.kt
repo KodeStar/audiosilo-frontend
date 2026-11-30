@@ -93,7 +93,7 @@ object AddressPicker {
    * with no home address, the away address when it is another one. Null otherwise (with a home
    * address, `choose` already falls back to away).
    */
-  fun standIn(serverURL: String, addresses: ServerAddresses?): String? =
+  private fun standIn(serverURL: String, addresses: ServerAddresses?): String? =
     addresses?.away?.takeIf { addresses.home == null && !sameURL(it, serverURL) }
 
   /**
