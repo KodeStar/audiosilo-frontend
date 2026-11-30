@@ -4719,8 +4719,10 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   unreadable `server.json`, a cache of `GET /server`, counts as missing and is checked again).
   The wait (session, account, places, acks or sync state unread) reads again every 5 s; after
   30 s it offers Start over (`StorageWait`, `AppModel.startOver`), which renames the files that
-  still do not read to `<name>.unreadable-<epoch ms>` in their folder (never deleted) and goes on
-  as if they were missing. A fresh pair from the phone does the same at once and signs in.
+  still do not read to `<name>.unreadable-<epoch ms>` in their folder (never deleted or written
+  over; one that reads by then goes back) and goes on
+  as if they were missing; it is offered only while a file does not read. A fresh pair from the
+  phone does the same at once and signs in.
   Continue listening retries its cached rows before refresh. The listening writer applies edits to
   acknowledgements, places and sync state in order once the original document reads.
 - **Sign-in (decision 12)**: `AppModel.receive(PhoneMessage)` (PhoneLink's entry point, and the

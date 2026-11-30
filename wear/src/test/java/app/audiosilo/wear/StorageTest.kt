@@ -493,6 +493,19 @@ class StorageWaitTest {
   }
 
   @Test
+  fun anEarlierAsideIsNeverWrittenOver() {
+    files.root.mkdirs()
+    val earlier = File(files.root, "places.json${StorageWait.SUFFIX}1").apply { writeText("earlier") }
+    unreadable(files.places)
+    val wait = waitFor()
+    assertTrue(wait.blocked())
+    assertEquals(emptyList<File>(), wait.setAside(epochMs = 1))
+    assertEquals("earlier", earlier.readText())
+    assertEquals(listOf("places.json.unreadable-1", "places.json.unreadable-2"), asides(files.root))
+    assertFalse(wait.blocked())
+  }
+
+  @Test
   fun aFileThatReadsAgainInTimeIsUsedAndNothingIsSetAside() {
     val ref = BookRef(1, "A/B")
     val place = LocalPlace(42.0, at = Instant.parse("2026-11-30T12:00:00Z"))

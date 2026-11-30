@@ -339,7 +339,8 @@ class AppModel private constructor(private val context: Context) {
           while (true) {
             delay(5_000)
             if (restoreSession()) break
-            _canStartOver.value = storageWait.stillWaiting()
+            // Only while a file does not read: a wait on a sign-out's removals has nothing to move.
+            _canStartOver.value = storageWait.stillWaiting() && storageWait.blocked()
           }
           storageRead()
         }
