@@ -3093,7 +3093,8 @@ media GETs only.
     from before a seek can still come: kept to a pause, a file the engine measured short froze
     the span's end at the place before it. A report from before a move (the store's seek or
     the listener's from outside the app, `onRemoteMove`), or from before a move it followed
-    within `ASK_SETTLE_MAX_MS`, that comes after the move settled never gets that far: within
+    within `ASK_SETTLE_MAX_MS` (from that move's target too when its seek was still out), that
+    comes after the move settled never gets that far: within
     `ASK_SETTLE_MAX_MS` of the move, one in a file a move left, near the place left, not play on
     from the snapshot's place and not a place play from the last target explains (with the
     engine's own auto-rewind on a play from a pause, noted on the play's own report, whatever

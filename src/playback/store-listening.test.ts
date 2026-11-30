@@ -3608,6 +3608,33 @@ describe('the open span is kept every 5 s', () => {
     }
   });
 
+  it('a report from the target of a seek still out when the next was asked is kept out', async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 45));
+    await settle();
+    let land!: () => void;
+    (mockSvc.seekTo as jest.Mock).mockImplementationOnce(
+      () => new Promise<void>((resolve) => (land = resolve)),
+    );
+    const first = usePlayer.getState().seekBook(35);
+    await settle();
+    const second = usePlayer.getState().seekBook(25); // asked while the first is still out
+    await settle();
+    land();
+    pushSnapshot(snap('playing', 0, 35)); // the first seek's landing
+    pushSnapshot(snap('playing', 0, 25));
+    await Promise.all([first, second]);
+    await settle();
+    jest.advanceTimersByTime(1_000);
+    pushSnapshot(snap('playing', 0, 36)); // from the first seek's target, before the second
+    await settle();
+    expect(usePlayer.getState().snapshot.position).toBe(25);
+    jest.advanceTimersByTime(1_000);
+    pushSnapshot(snap('playing', 0, 27));
+    await settle();
+    expect(usePlayer.getState().snapshot.position).toBe(27);
+  });
+
   it('a seek the engine refused leaves its reports from the place it stayed', async () => {
     await start();
     pushSnapshot(snap('playing', 0, 40));

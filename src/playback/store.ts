@@ -1868,12 +1868,13 @@ type LeftPlace = { trackIndex: number; position: number; at: number; silence: nu
 /** The last move, the store's seek (`ask`) or the listener's from outside the app (the lock
  * screen, a headset, the car, the Cast receiver: `onRemoteMove`, no ask), with its target
  * (`to`) and the places the moves made within `ASK_SETTLE_MAX_MS` of it left (`from`, the
- * oldest first, this one's last). Once the move settles a report from before it, or from
- * before a move it quickly followed, can still come (a busy JS thread), up to
- * `ASK_SETTLE_MAX_MS` after that move, as `observeSeek` allows for while a seek is out: its
- * place is kept from the snapshot, so no span, keep or save takes it (`staleSinceSeek`). Ends
- * with the seeks (`dropSeeks`; a remote move then records its own), another ask and a refused
- * call; moves onto the download's queue with the book (`moveAsk`). */
+ * oldest first, this one's last; a seek still out when one was made left its target too). Once
+ * the move settles a report from before it, or from before a move it quickly followed, can
+ * still come (a busy JS thread), up to `ASK_SETTLE_MAX_MS` after that move, as `observeSeek`
+ * allows for while a seek is out: its place is kept from the snapshot, so no span, keep or save
+ * takes it (`staleSinceSeek`). Ends with the seeks (`dropSeeks`; a remote move then records its
+ * own), another ask and a refused call; moves onto the download's queue with the book
+ * (`moveAsk`). */
 let seekLeft: {
   ask: EngineAsk | null;
   np: NowPlaying;
@@ -1884,23 +1885,30 @@ let seekLeft: {
 } | null = null;
 
 /** Record a move of `np` to `to` (the store's `ask`, else the listener's), made from `here`
- * (where the snapshot shows the engine), keeping the places the moves before it left
- * (`prior`) while a report from before them can still come. */
+ * (where the snapshot shows the engine) and from the target of a seek of the store's still out
+ * (`going`: the engine may have landed there, its report of it not in yet), keeping the places
+ * the moves before it left (`prior`) while a report from before them can still come. */
 function noteMoveLeft(
   np: NowPlaying,
   to: { trackIndex: number; position: number },
   ask: EngineAsk | null,
   prior = seekLeft,
   here: { trackIndex: number; position: number } = usePlayer.getState().snapshot,
+  going: EngineAsk | null = seekOf(np),
 ) {
   const now = Date.now();
-  const { trackIndex, position } = here;
   const before = prior?.np === np ? prior.from.filter((p) => now - p.at < ASK_SETTLE_MAX_MS) : [];
+  const leftPlace = (p: { trackIndex: number; position: number }): LeftPlace => ({
+    trackIndex: p.trackIndex,
+    position: p.position,
+    at: now,
+    silence: 0,
+  });
   seekLeft = {
     ask,
     np,
     to,
-    from: [...before, { trackIndex, position, at: now, silence: 0 }],
+    from: [...before, ...(going ? [leftPlace(going)] : []), leftPlace(here)],
     rewound: 0,
   };
 }
@@ -4950,6 +4958,7 @@ async function createService(): Promise<PlaybackService> {
     // read now, a hot-swap's commit above having moved the snapshot onto the download's queue.
     const { trackIndex: leftIndex, position: leftAt } = usePlayer.getState().snapshot;
     const prior = seekLeft;
+    const going = np ? seekOf(np) : null;
     // A faulted engine's reports, or an errored book's, are not heard (`reportsUnheard`): the
     // move's place is the one the book shows, so a Retry or a press reloads there, not at the
     // place the error was at. Not a checkpoint's, which is no move: an errored book keeps its
@@ -4966,10 +4975,14 @@ async function createService(): Promise<PlaybackService> {
     );
     dropSeeks();
     if (np) {
-      noteMoveLeft(np, { trackIndex, position: positionInTrack }, null, prior, {
-        trackIndex: leftIndex,
-        position: leftAt,
-      });
+      noteMoveLeft(
+        np,
+        { trackIndex, position: positionInTrack },
+        null,
+        prior,
+        { trackIndex: leftIndex, position: leftAt },
+        going,
+      );
     }
     // The engine tells the move before its landed place reaches the snapshot (so no
     // save, cut or keep in between ends the span there, fe#211): the save waits for it.
