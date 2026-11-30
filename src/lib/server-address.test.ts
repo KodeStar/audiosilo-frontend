@@ -1,3 +1,4 @@
+import type { ServerAddresses } from '@/api/types';
 import {
   type AddressedConnection,
   addressKind,
@@ -10,6 +11,8 @@ import {
   sameUrl,
   streamBase,
 } from '@/lib/server-address';
+
+import mergeVectors from '../../watch-core/Tests/WatchCoreTests/Fixtures/address-merge.json';
 
 const HOME = 'http://192.168.1.20:8080';
 const AWAY = 'https://books.example.com';
@@ -56,6 +59,20 @@ describe('mergeAddresses', () => {
   });
   it('drops a kept home that became the away address', () => {
     expect(mergeAddresses({ home: AWAY }, { away: AWAY })).toEqual({ away: AWAY });
+  });
+  // Both watches read the same cases (AddressPicker.merge): the server's away is its
+  // configuration, so a retired public address is never used again.
+  it.each(
+    mergeVectors as {
+      name: string;
+      prior: ServerAddresses | null;
+      fresh: ServerAddresses | null;
+      merged: ServerAddresses | null;
+    }[],
+  )('merges as the watches do: $name', (v) => {
+    expect(mergeAddresses(v.prior ?? undefined, v.fresh ?? undefined)).toEqual(
+      v.merged ?? undefined,
+    );
   });
 });
 

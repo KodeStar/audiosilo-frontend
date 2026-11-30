@@ -11,7 +11,7 @@ import { isKidAccount } from '@/lib/account';
 import { connectionIdOf, priorConnection } from '@/lib/connection-id';
 import { list as listKnownServers } from '@/lib/known-servers';
 import { bookHref, type ConnectBook } from '@/lib/paths';
-import { popTabToRoot } from '@/lib/root-stack';
+import { currentNavState, type NavRoute, popTabToRoot, stackRoutesOf } from '@/lib/root-stack';
 import { type ProxyHeaders, proxyOriginChoices, sameProxyHeaders } from '@/lib/proxy-headers';
 import { mergeAddresses } from '@/lib/server-address';
 import {
@@ -28,6 +28,7 @@ import {
 import { sessionHydrateFailed, staleIdentities, useSession } from '@/stores/session';
 
 import { isFirstConnection, reconnectFor, repairPlan } from './connect-model';
+import { endLinkTokens } from './invite-handoff';
 
 /** The "Your library is ready." route for a connection. */
 export function readyHref(connectionId: string) {
@@ -216,10 +217,35 @@ export function endConnect(connectionId: string, book?: ConnectBook, first = fal
   else if (first) {
     // Over the flow's first step only: the steps the sign-in took on the way (the sign-in
     // step, and a scan's `/connect` over it) are spent, so Back never returns to one
-    // (fe#299). A flow a link opened on a later step has none under it: that step goes.
-    if (popTabToRoot('connect')) router.push(readyHref(connectionId));
-    else router.replace(readyHref(connectionId));
+    // (fe#299). A first step that is spent itself (`firstStepSpent`) is replaced too, so the
+    // ready screen is the flow's only step and Back leaves the flow (fe#357). The web keeps
+    // the steps a pop leaves as Forward entries, so their tokens are spent too
+    // (`endLinkTokens`): Forward onto one exchanges nothing.
+    const state = currentNavState();
+    const steps = stackRoutesOf('connect', state);
+    endLinkTokens(steps.map(tokenOf).filter((token) => token !== null));
+    if (popTabToRoot('connect', state) && !firstStepSpent(steps[0])) {
+      router.push(readyHref(connectionId));
+    } else router.replace(readyHref(connectionId));
   } else leaveOnboarding();
+}
+
+/** A connect step's pairing token, as its route holds it, or null. */
+function tokenOf(step: NavRoute): string | null {
+  const token = (step.params as { token?: unknown } | undefined)?.token;
+  return typeof token === 'string' && token ? token : null;
+}
+
+/**
+ * Whether the connect flow's first step (`root`) is one Back must not return to once a
+ * sign-in has finished: any step but `/connect` itself (a link opened the flow on the sign-in
+ * step, whose code or reconnect is spent), or a pairing link's `/connect` still holding its
+ * token (a link that failed for a reason that can pass keeps it for a reload, which would
+ * exchange it again). `/connect` as the listener opened it, or once a dead link's token has
+ * left its address, still works: Back there leaves the flow (`connect/index.tsx`).
+ */
+function firstStepSpent(root: NavRoute | undefined): boolean {
+  return !!root && (root.name !== 'index' || tokenOf(root) !== null);
 }
 
 /**

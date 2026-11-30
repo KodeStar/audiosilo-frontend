@@ -19,6 +19,124 @@ final class ProbeLog {
   }
 }
 
+/// A probe that holds each ask until the test answers it.
+@MainActor
+final class HeldProbe {
+  var asked: [String] = []
+  private var waiting: [CheckedContinuation<String?, Never>] = []
+  var probe: ServerIdProbe {
+    { url in await self.ask(url) }
+  }
+
+  private func ask(_ url: String) async -> String? {
+    asked.append(url)
+    return await withCheckedContinuation { waiting.append($0) }
+  }
+
+  func answer(_ serverId: String?) {
+    for c in waiting { c.resume(returning: serverId) }
+    waiting = []
+  }
+
+  /// Until `count` asks have come.
+  func asks(_ count: Int) async {
+    while asked.count < count { await Task.yield() }
+  }
+}
+
+// fe#519, at a launch: with no home address and a different away, the token waits for the pick
+// instead of going to the paired URL before it was asked (a Refresh, the pull before play).
+@MainActor
+final class AddressPickTests: XCTestCase {
+  let paired = "https://paired.example"
+  let away = "https://away.example"
+  var addrs: ServerAddresses { ServerAddresses(home: nil, away: away) }
+
+  func testATokenAtALaunchWaitsForThePickInFlight() async {
+    let held = HeldProbe()
+    let pick = AddressPick(probe: held.probe)
+    XCTAssertNil(pick.tokenBase(serverURL: paired, addresses: addrs), "not before the paired URL was asked")
+    XCTAssertEqual(pick.base(serverURL: paired, addresses: addrs), paired, "what carries no token still asks it")
+    let launch = Task { await pick.repick(serverURL: paired, addresses: addrs, serverId: "srv") }
+    await held.asks(1)
+    let refresh = Task { await pick.proven(serverURL: paired, addresses: addrs, serverId: "srv") }
+    for _ in 0..<10 { await Task.yield() }
+    XCTAssertEqual(held.asked, [paired], "the launch's probe is joined, not asked again")
+    held.answer(nil)  // a captive page or a gateway error
+    let url = await refresh.value
+    await launch.value
+    XCTAssertEqual(url, away)
+    XCTAssertEqual(held.asked, [paired])
+  }
+
+  func testWithNoPickInFlightOneIsMadeWithNoToken() async {
+    let log = ProbeLog([paired: "srv"])
+    let pick = AddressPick(probe: log.probe)
+    let url = await pick.proven(serverURL: paired, addresses: addrs, serverId: "srv")
+    XCTAssertEqual(url, paired, "the paired URL answered as this server")
+    XCTAssertEqual(log.asked, [paired])
+    XCTAssertEqual(pick.current, paired)
+  }
+
+  func testASignInDuringThePickIsWhereTheTokenGoes() async {
+    let held = HeldProbe()
+    let pick = AddressPick(probe: held.probe)
+    let launch = Task { await pick.repick(serverURL: paired, addresses: addrs, serverId: "srv") }
+    await held.asks(1)
+    let refresh = Task { await pick.proven(serverURL: paired, addresses: addrs, serverId: "srv") }
+    for _ in 0..<10 { await Task.yield() }
+    pick.start(at: away)
+    held.answer("srv")
+    let url = await refresh.value
+    await launch.value
+    XCTAssertEqual(url, away, "the probe's older answer is dropped")
+    XCTAssertEqual(pick.current, away)
+  }
+
+  func testASignOutDuringThePickSendsNothing() async {
+    let held = HeldProbe()
+    let pick = AddressPick(probe: held.probe)
+    let launch = Task { await pick.repick(serverURL: paired, addresses: addrs, serverId: "srv") }
+    await held.asks(1)
+    let refresh = Task { await pick.proven(serverURL: paired, addresses: addrs, serverId: "srv") }
+    for _ in 0..<10 { await Task.yield() }
+    pick.reset()
+    held.answer("srv")
+    let url = await refresh.value
+    await launch.value
+    XCTAssertNil(url)
+    XCTAssertNil(pick.current)
+    XCTAssertEqual(held.asked, [paired], "no pick made for a signed-out account")
+  }
+
+  func testAWaiterGivenUpOnMakesNoPickOfItsOwn() async {
+    let held = HeldProbe()
+    let pick = AddressPick(probe: held.probe)
+    let launch = Task { await pick.repick(serverURL: paired, addresses: addrs, serverId: "srv") }
+    await held.asks(1)
+    let pull = Task { await pick.proven(serverURL: paired, addresses: addrs, serverId: "srv") }
+    for _ in 0..<10 { await Task.yield() }
+    pull.cancel()  // the pull before play's timeout
+    pick.start(at: nil)  // the launch's pick dropped
+    held.answer("srv")
+    let url = await pull.value
+    await launch.value
+    XCTAssertNil(url)
+    XCTAssertEqual(held.asked, [paired], "no probe of its own once given up on")
+  }
+
+  func testWithAHomeAddressTheTokenGoesAwayBeforeTheProbe() async {
+    let lan = "http://192.168.1.10:8080"
+    let log = ProbeLog()
+    let pick = AddressPick(probe: log.probe)
+    let both = ServerAddresses(home: lan, away: away)
+    XCTAssertEqual(pick.tokenBase(serverURL: lan, addresses: both), away)
+    let url = await pick.proven(serverURL: lan, addresses: both, serverId: "srv")
+    XCTAssertEqual(url, away)
+    XCTAssertEqual(log.asked, [], "no wait and no probe: away needs no proof")
+  }
+}
+
 final class URLEndpointTests: XCTestCase {
   func testReadsSchemeHostAndPortWithTheSchemesDefault() {
     XCTAssertEqual(URLEndpoint("HTTPS://Books.Example.com:8443/api"), URLEndpoint(scheme: "https", host: "books.example.com", port: "8443"))
@@ -78,8 +196,56 @@ final class AddressPickerTests: XCTestCase {
     XCTAssertEqual(url, addrs.home)
     XCTAssertEqual(log.asked, ["http://192.168.0.5:8080"])
     let none = ProbeLog()
-    _ = await AddressPicker.pick(serverURL: "https://paired", addresses: ServerAddresses(away: "https://a"), serverId: "srv", probe: none.probe)
+    _ = await AddressPicker.pick(serverURL: "https://paired", addresses: ServerAddresses(away: "https://paired/"), serverId: "srv", probe: none.probe)
     XCTAssertEqual(none.asked, [])
+  }
+
+  // fe#519: a sign-in through away (the paired URL gave a captive page or a gateway error) stays
+  // there until the paired URL answers as this server again. Wear reads the same cases.
+  func testTheSharedPickCases() async throws {
+    struct Vector: Decodable {
+      var name: String
+      var serverURL: String
+      var addresses: ServerAddresses?
+      var answers: [String: String]
+      var current: String?
+      var pick: String
+      var asked: [String]
+      var rechecks: Bool
+      var tokenBeforePick: String?
+      enum CodingKeys: String, CodingKey {
+        case name, addresses, answers, current, pick, asked, rechecks
+        case serverURL = "server_url"
+        case tokenBeforePick = "token_before_pick"
+      }
+    }
+    let url = try XCTUnwrap(Bundle.module.url(forResource: "address-pick", withExtension: "json"))
+    // Not `Wire.decoder`: its snake_case conversion would rewrite the answers' URL keys.
+    for v in try JSONDecoder().decode([Vector].self, from: Data(contentsOf: url)) {
+      let log = ProbeLog(v.answers)
+      let picked = await AddressPicker.pick(serverURL: v.serverURL, addresses: v.addresses, serverId: "srv", probe: log.probe)
+      XCTAssertEqual(picked, v.pick, v.name)
+      XCTAssertEqual(log.asked, v.asked, v.name)
+      XCTAssertEqual(AddressPicker.rechecks(current: v.current, serverURL: v.serverURL, addresses: v.addresses), v.rechecks, v.name)
+      XCTAssertEqual(AddressPicker.tokenBase(current: nil, serverURL: v.serverURL, addresses: v.addresses), v.tokenBeforePick, v.name)
+      XCTAssertEqual(AddressPicker.tokenBase(current: v.pick, serverURL: v.serverURL, addresses: v.addresses), v.pick, v.name)
+    }
+  }
+
+  // What a server's answer leaves of the kept addresses: the phone's `mergeAddresses`, which reads
+  // the same cases, as does Wear. The server's `away` is its configuration (absent = none): a
+  // retired public address is never used again, while an answer that says nothing keeps them.
+  func testTheSharedMergeCases() throws {
+    struct Vector: Decodable {
+      var name: String
+      var prior: ServerAddresses?
+      var fresh: ServerAddresses?
+      var merged: ServerAddresses?
+    }
+    let url = try XCTUnwrap(Bundle.module.url(forResource: "address-merge", withExtension: "json"))
+    for v in try JSONDecoder().decode([Vector].self, from: Data(contentsOf: url)) {
+      XCTAssertEqual(AddressPicker.merge(prior: v.prior, fresh: v.fresh), v.merged, v.name)
+    }
   }
 
   func testOwnAddresses() {
@@ -194,6 +360,32 @@ final class AddressPickerTests: XCTestCase {
     } catch { XCTFail("\(error)") }
     XCTAssertEqual(tried, [base])
     XCTAssertEqual(log.asked, [])
+  }
+
+  // fe#499: a sign-in proxy's 401 never reached the server, so the pairing token is unused: the
+  // other addresses are tried, and with none answering the proxy's refusal stands.
+  func testAProxys401AtTheBaseTriesTheOtherAddresses() async throws {
+    let proxy = APIError(status: 401, fromProxy: true)
+    XCTAssertTrue(AddressPicker.tokenUnused(proxy))
+    XCTAssertFalse(AddressPicker.tokenUnused(APIError(status: 401)), "the server's own 401 used the token")
+    var tried: [String] = []
+    let result = try await AddressPicker.exchange(
+      base: base, addresses: ServerAddresses(away: "https://away"), serverId: "srv",
+      attempt: { url -> String in
+        tried.append(url)
+        if url == self.base { throw proxy }
+        return "session"
+      }, probe: { _ in nil })
+    XCTAssertEqual(tried, [base, "https://away"])
+    XCTAssertEqual(result.base, "https://away")
+    do {
+      _ = try await AddressPicker.exchange(
+        base: base, addresses: ServerAddresses(away: "https://away"), serverId: "srv",
+        attempt: { _ -> String in throw proxy }, probe: { _ in nil })
+      XCTFail("exchange succeeded")
+    } catch let e as APIError {
+      XCTAssertTrue(e.fromProxy)
+    }
   }
 
   func testExchangeAfterATimeoutNeverTriesHome() async {
@@ -324,6 +516,63 @@ final class RenditionPlanTests: XCTestCase {
     XCTAssertEqual(RenditionPlan.refusal(APIError(status: 400, code: "bad_rendition")), .unavailable)
     XCTAssertEqual(RenditionPlan.refusal(APIError(status: 404)), .gone)
     XCTAssertEqual(RenditionPlan.refusal(APIError(status: 401)), .signedOut)
+    XCTAssertEqual(RenditionPlan.refusal(APIError(status: 401, fromProxy: true)), .proxy)
+  }
+
+  // fe#499, allowed: the server's own 401 (its mark, or its JSON body while the mark is not known)
+  // signs the watch out. Denied: a proxy's 401 never does, also in the server's exact body once
+  // the server is known to mark its 401s.
+  func testOnlyTheServersOwn401SignsOut() {
+    let serverBody = Data(#"{"error":"invalid or expired token"}"#.utf8)
+    let marked = APIError(status: 401, body: Data("<html>".utf8), retryAfterHeader: nil, markHeader: "unauthorized",
+                          marksUnauthorized: true)
+    XCTAssertEqual(RenditionPlan.refusal(marked), .signedOut)
+    let older = APIError(status: 401, body: serverBody, retryAfterHeader: nil)
+    XCTAssertEqual(RenditionPlan.refusal(older), .signedOut)
+    XCTAssertTrue(RenditionPlan.resumesWithNewToken(RenditionPlan.message(RenditionPlan.refusal(older))))
+
+    let page = APIError(status: 401, body: Data("<html>Sign in</html>".utf8), retryAfterHeader: nil)
+    XCTAssertEqual(RenditionPlan.refusal(page), .proxy)
+    let lookalike = APIError(status: 401, body: serverBody, retryAfterHeader: nil, markHeader: nil, marksUnauthorized: true)
+    XCTAssertEqual(RenditionPlan.refusal(lookalike), .proxy)
+    XCTAssertEqual(RenditionPlan.message(.proxy), UnauthorizedOrigin.REFUSED)
+    XCTAssertFalse(RenditionPlan.resumesWithNewToken(RenditionPlan.message(.proxy)))
+    XCTAssertFalse(RenditionPlan.meansNoChapters(lookalike), "a proxy's refusal is no word on the chapters")
+    // Only a 401: a proxy's page on another status keeps that status's rule.
+    XCTAssertFalse(APIError(status: 403, body: Data("<html>".utf8), retryAfterHeader: nil).fromProxy)
+  }
+
+  func testTheSharedUnauthorizedOriginCases() throws {
+    struct Vector: Decodable {
+      var name: String
+      var mark: String?
+      var body: String
+      var marks: Bool?
+      var servers: Bool
+    }
+    let url = try XCTUnwrap(Bundle.module.url(forResource: "unauthorized-origin", withExtension: "json"))
+    for v in try JSONDecoder().decode([Vector].self, from: Data(contentsOf: url)) {
+      XCTAssertEqual(UnauthorizedOrigin.isServers(mark: UnauthorizedOrigin.mark(v.mark), body: Data(v.body.utf8), marks: v.marks),
+                     v.servers, v.name)
+      let e = APIError(status: 401, body: Data(v.body.utf8), retryAfterHeader: nil, markHeader: v.mark, marksUnauthorized: v.marks)
+      XCTAssertEqual(RenditionPlan.refusal(e), v.servers ? .signedOut : .proxy, v.name)
+    }
+  }
+
+  func testADownloadsUnreadBodyIsTheServersUnlessItMarks() {
+    // Before the first unlock the kept body can't be read: an older server's 401 still signs out,
+    // so the book takes up again with the next token.
+    let unread = APIError.downloadRefused(status: 401, body: nil, retryAfterHeader: nil, markHeader: nil, marksUnauthorized: nil)
+    XCTAssertEqual(RenditionPlan.refusal(unread), .signedOut)
+    XCTAssertTrue(RenditionPlan.resumesWithNewToken(RenditionPlan.message(RenditionPlan.refusal(unread))))
+    XCTAssertFalse(APIError.downloadRefused(status: 401, body: nil, retryAfterHeader: nil, markHeader: nil,
+                                            marksUnauthorized: false).fromProxy)
+    // A server that marks its 401s: an unmarked one is a proxy's, read or not.
+    XCTAssertTrue(APIError.downloadRefused(status: 401, body: nil, retryAfterHeader: nil, markHeader: nil,
+                                           marksUnauthorized: true).fromProxy)
+    // A body that was read keeps the shared rule: an empty one is a proxy's.
+    XCTAssertTrue(APIError.downloadRefused(status: 401, body: Data(), retryAfterHeader: nil, markHeader: nil,
+                                           marksUnauthorized: nil).fromProxy)
   }
 
   func testARefusalReadsFromItsBodyAndRetryAfter() {

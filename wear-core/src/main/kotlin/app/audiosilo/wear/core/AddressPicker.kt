@@ -88,10 +88,48 @@ object AddressPicker {
     return fallback(serverURL, addresses)
   }
 
-  /** Pick now: probe home (when there is one, with no token), then `choose`. */
+  /**
+   * The address that stands in for the paired URL while it does not answer as this server (fe#519):
+   * with no home address, the away address when it is another one. Null otherwise (with a home
+   * address, `choose` already falls back to away).
+   */
+  private fun standIn(serverURL: String, addresses: ServerAddresses?): String? =
+    addresses?.away?.takeIf { addresses.home == null && !sameURL(it, serverURL) }
+
+  /**
+   * The address a token may go to given the pick (`current`, null before the first): the pick while
+   * it is one of the account's own; with none, `unproven`, except while away can stand in for the
+   * paired URL ([standIn]). Null then: the paired URL may be a captive page or another box, so the
+   * token waits for the pick to prove it (fe#519), at a launch as in a worker.
+   */
+  fun tokenBase(current: String?, serverURL: String, addresses: ServerAddresses?): String? {
+    if (current != null && isOwn(current, serverURL, addresses)) return current
+    if (standIn(serverURL, addresses) != null) return null
+    return unproven(serverURL, addresses)
+  }
+
+  /**
+   * Pick now: probe home (when there is one, with no token), then `choose`. With no home address but
+   * a `standIn`, the paired URL is asked who it is (with no token): it is kept while it answers as
+   * this server, else the away address is used, so a sign-in made through away when the paired URL
+   * gave a captive page or a gateway error stays there until the paired URL works again.
+   */
   suspend fun pick(serverURL: String, addresses: ServerAddresses?, serverId: String, probe: ServerIdProbe): String {
-    val home = addresses?.home ?: return serverURL
-    return choose(serverURL, addresses, serverId, probe(home))
+    val home = addresses?.home
+    if (home != null) return choose(serverURL, addresses, serverId, probe(home))
+    val away = standIn(serverURL, addresses) ?: return serverURL
+    return if (probe(serverURL) == serverId) serverURL else away
+  }
+
+  /**
+   * Whether the foreground asks the pick again every `HOME_RECHECK` (walking in the door, or the
+   * paired URL coming back, raises no event): with a home address, or while the pick (`current`) is
+   * the `standIn` for a paired URL that did not answer.
+   */
+  fun rechecks(current: String?, serverURL: String, addresses: ServerAddresses?): Boolean {
+    if (addresses?.home != null) return true
+    val away = standIn(serverURL, addresses) ?: return false
+    return current != null && sameURL(current, away)
   }
 
   /**
@@ -144,11 +182,18 @@ object AddressPicker {
   fun noAnswer(e: Throwable): Boolean = e is IOException || (e is APIError && e.status in 502..504)
 
   /**
+   * Whether a failed exchange left the pairing token unused: no answer ([noAnswer]), or a sign-in
+   * proxy in front of the server turned it away (`APIError.fromProxy`, fe#499).
+   */
+  fun tokenUnused(e: Throwable): Boolean = noAnswer(e) || (e is APIError && e.fromProxy)
+
+  /**
    * Exchange a pairing token (W4 decision 12: the pair message's `base_url`, then `away`, then the
    * home http address under `pairingFallback`'s rule). A server's own answer (`APIError`, not a
-   * gateway's, [noAnswer]) at any address ends it: the token is single use. Anything else at the
-   * base (no answer, a captive portal's page) goes on to the other addresses; at those, only no
-   * answer does. `attempt` exchanges at a base; `isTimeout` tells a timeout from other failures.
+   * gateway's, [noAnswer], nor a proxy's) at any address ends it: the token is single use. Anything
+   * else at the base (no answer, a captive portal's page, a proxy's 401) goes on to the other
+   * addresses; at those, only an answer that left the token unused does ([tokenUnused]). `attempt`
+   * exchanges at a base; `isTimeout` tells a timeout from other failures.
    * Returns the answer and the base that gave it, or throws the base's own error.
    */
   suspend fun <T> exchange(
@@ -165,7 +210,7 @@ object AddressPicker {
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
-      if (e is APIError && !noAnswer(e)) throw e
+      if (e is APIError && !tokenUnused(e)) throw e
       firstError = e
     }
     val away = addresses?.away
@@ -173,7 +218,7 @@ object AddressPicker {
       try {
         return Exchanged(attempt(away), away)
       } catch (e: Exception) {
-        if (!noAnswer(e)) throw e
+        if (!tokenUnused(e)) throw e
       }
     }
     // A gateway's 504 is a timeout too: the token may have reached the server behind it.
@@ -183,7 +228,7 @@ object AddressPicker {
       try {
         return Exchanged(attempt(home), home)
       } catch (e: Exception) {
-        if (!noAnswer(e)) throw e
+        if (!tokenUnused(e)) throw e
       }
     }
     throw firstError

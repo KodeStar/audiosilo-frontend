@@ -17,6 +17,7 @@ import app.audiosilo.wear.core.ProgressRow
 import app.audiosilo.wear.core.RenditionsAnswer
 import app.audiosilo.wear.core.ServerAddresses
 import app.audiosilo.wear.core.SyncRequest
+import app.audiosilo.wear.core.UnauthorizedOrigin
 import app.audiosilo.wear.net.AddressRouter
 import app.audiosilo.wear.net.ApiClient
 import app.audiosilo.wear.net.ContinueListening
@@ -29,6 +30,7 @@ import java.net.URLDecoder
 import java.nio.file.Files as NioFiles
 import java.time.Instant
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -245,6 +247,96 @@ class AddressRouterTest {
     assertEquals(away, router.base(account))
   }
 
+  // fe#519, at a launch: with no home address and a different away, the token waits for the pick
+  // instead of going to the paired URL before it was asked (a Refresh, the pull before play).
+  private val paired = "https://paired.example"
+  private val standIn =
+    Account("srv", "Home", 1, "ann", serverUrl = paired, addresses = ServerAddresses(away = away), signedInAt = Instant.EPOCH)
+
+  @Test
+  fun aTokenAtALaunchWaitsForThePickInFlight() = runTest {
+    val gate = kotlinx.coroutines.CompletableDeferred<String?>()
+    val asked = ArrayList<String>()
+    val router =
+      AddressRouter(this) {
+        asked += it
+        gate.await()
+      }
+    assertNull("not before the paired URL was asked", router.tokenBase(standIn))
+    assertEquals("what carries no token still asks it", paired, router.base(standIn))
+    val launch = launch { router.repick(standIn) }
+    runCurrent()
+    val refresh = async { router.proven(standIn) }
+    runCurrent()
+    assertEquals("the launch's probe is joined, not asked again", listOf(paired), asked)
+    gate.complete(null) // a captive page or a gateway error
+    assertEquals(away, refresh.await())
+    launch.join()
+    assertEquals(listOf(paired), asked)
+  }
+
+  @Test
+  fun withNoPickInFlightOneIsMadeWithNoToken() = runTest {
+    val asked = ArrayList<String>()
+    val router =
+      AddressRouter(this) {
+        asked += it
+        "srv"
+      }
+    assertEquals("the paired URL answered as this server", paired, router.proven(standIn))
+    assertEquals(listOf(paired), asked)
+    assertEquals(paired, router.current.value)
+  }
+
+  @Test
+  fun aSignInDuringThePickIsWhereTheTokenGoes() = runTest {
+    val gate = kotlinx.coroutines.CompletableDeferred<String?>()
+    val router = AddressRouter(this) { gate.await() }
+    val launch = launch { router.repick(standIn) }
+    runCurrent()
+    val refresh = async { router.proven(standIn) }
+    runCurrent()
+    router.start(away)
+    gate.complete("srv")
+    assertEquals("the probe's older answer is dropped", away, refresh.await())
+    launch.join()
+    assertEquals(away, router.current.value)
+  }
+
+  @Test
+  fun aSignOutDuringThePickSendsNothing() = runTest {
+    val gate = kotlinx.coroutines.CompletableDeferred<String?>()
+    val asked = ArrayList<String>()
+    val router =
+      AddressRouter(this) {
+        asked += it
+        gate.await()
+      }
+    val launch = launch { router.repick(standIn) }
+    runCurrent()
+    val refresh = async { router.proven(standIn) }
+    runCurrent()
+    router.reset()
+    gate.complete("srv")
+    assertNull(refresh.await())
+    launch.join()
+    assertNull(router.current.value)
+    assertEquals("no pick made for a signed-out account", listOf(paired), asked)
+  }
+
+  @Test
+  fun withAHomeAddressTheTokenGoesAwayBeforeTheProbe() = runTest {
+    var probes = 0
+    val router =
+      AddressRouter(this) {
+        probes++
+        "srv"
+      }
+    assertEquals(away, router.tokenBase(account))
+    assertEquals(away, router.proven(account))
+    assertEquals("no wait and no probe: away needs no proof", 0, probes)
+  }
+
   /** A book server that only says which address it was asked at. */
   private class AskedAt(val base: String, val asked: MutableList<String>) : BookServer {
     override suspend fun renditionStatus(ref: BookRef): RenditionsAnswer {
@@ -398,7 +490,7 @@ class ContinueListeningTest {
   }
 
   @Test
-  fun anUnreadableContinueFileWaitsAndRestoresEvenWhenTheServerIsOffline() = runTest {
+  fun anUnreadableContinueFileIsKeptWhileTheServerIsOfflineAndRestoredOnceItReads() = runTest {
     val files = files()
     val ref = BookRef(1, "A/One")
     files.continueRows.writeText("""[{"ref":{"library_id":1,"path":"A/One"},"title":"One","position":30,"duration":100,"updated_at":"then"}]""")
@@ -406,13 +498,35 @@ class ContinueListeningTest {
     files.continueRows.setReadable(false)
     val list = try {
       org.junit.Assume.assumeFalse(files.continueRows.canRead())
+      ContinueListening(files).also { it.refresh(ApiClient("http://127.0.0.1:1", "t")) }
+    } finally {
+      files.continueRows.setReadable(true)
+    }
+    assertEquals(ContinueListening.CANT_REACH, list.problem.value)
+    assertEquals(original, files.continueRows.readText())
+    assertEquals(30.0, list.keptPlace(ref)!!.position, 0.0)
+  }
+
+  // fe#540: continue.json is only a cache of /me/progress. Unreadable, it never holds Refresh back:
+  // the answer rebuilds it, as server.json is rebuilt.
+  @Test
+  fun anUnreadableContinueFileIsRebuiltByRefresh() = runTest {
+    val files = files()
+    files.continueRows.writeText("""[{"ref":{"library_id":1,"path":"A/Old"},"title":"Old","position":30,"duration":100,"updated_at":"then"}]""")
+    files.continueRows.setReadable(false)
+    val list = try {
+      org.junit.Assume.assumeFalse(files.continueRows.canRead())
+      server.enqueue(json("""{"progress":[${progressRow("A/One", "2026-11-02T00:00:00Z")}]}"""))
+      server.enqueue(json("""{"rel_path":"A/One","title":"One","duration":100}"""))
       ContinueListening(files).also { it.refresh(ApiClient(server.url("/").toString(), "t")) }
     } finally {
       files.continueRows.setReadable(true)
     }
-    assertEquals(0, server.requestCount)
-    assertEquals(original, files.continueRows.readText())
-    assertEquals(30.0, list.keptPlace(ref)!!.position, 0.0)
+    assertEquals("", list.problem.value)
+    assertEquals(listOf("One"), list.rows.value.map { it.title })
+    // Never read back over the fresh rows.
+    assertEquals(listOf("One"), ContinueListening(files).rows.value.map { it.title })
+    assertNull(list.keptPlace(BookRef(1, "A/Old")))
   }
 
   @Test
@@ -422,7 +536,21 @@ class ContinueListeningTest {
     server.enqueue(json("""{"progress":[${progressRow("A/One", "2026-11-02T00:00:00Z")}]}"""))
     server.enqueue(json("""{"rel_path":"A/One","title":"One","duration":100}"""))
     list.refresh(api)
-    server.enqueue(json("{}", 401))
+    // fe#499, denied: a sign-in proxy's 401 (its page, or the server's shape unmarked on a server
+    // that marks its 401s) is no sign-out.
+    server.enqueue(json("<html>Sign in</html>", 401))
+    list.refresh(api)
+    assertEquals(1, list.rows.value.size)
+    assertEquals(UnauthorizedOrigin.REFUSED, list.problem.value)
+    val marking = ApiClient(server.url("/").toString(), "t", marksUnauthorized = true)
+    server.enqueue(json("""{"error":"invalid or expired token"}""", 401))
+    list.refresh(marking)
+    assertEquals(UnauthorizedOrigin.REFUSED, list.problem.value)
+    // Allowed: the server's own 401, by its mark or (the mark not known) its JSON error.
+    server.enqueue(json("<html>rewritten</html>", 401).setHeader(UnauthorizedOrigin.HEADER, "unauthorized"))
+    list.refresh(marking)
+    assertEquals("Signed out. Set up the watch again from your phone.", list.problem.value)
+    server.enqueue(json("""{"error":"invalid or expired token"}""", 401))
     list.refresh(api)
     assertEquals(1, list.rows.value.size)
     assertEquals("Signed out. Set up the watch again from your phone.", list.problem.value)

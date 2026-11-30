@@ -285,6 +285,7 @@ class BookDownloadTest {
     for ((error, message) in
       listOf(
         APIError(401) to "Signed out. Set up the watch again from your phone.",
+        APIError(401, fromProxy = true) to UnauthorizedOrigin.REFUSED,
         APIError(404, "not_found") to "This book is no longer on the server.",
         APIError(422, "rendition_failed") to "A file of this book can't be made for the watch.",
         APIError(404, "rendition_unavailable") to "This server can't make books for the watch now.",

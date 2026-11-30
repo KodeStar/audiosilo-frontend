@@ -1,0 +1,82 @@
+[
+  {
+    "name": "played on in the same file",
+    "from": { "pos": 100, "file": "a", "file_pos": 100 },
+    "last": { "pos": 110, "file": "a", "file_pos": 110 },
+    "elapsed": 5,
+    "speed": 1,
+    "at": { "pos": 115, "file": "a", "file_pos": 115 },
+    "passes_over": false,
+    "end": { "pos": 115, "file": "a", "file_pos": 115 }
+  },
+  {
+    "name": "into the next file at its natural end",
+    "from": { "pos": 290, "file": "a", "file_pos": 290 },
+    "last": { "pos": 298, "file": "a", "file_pos": 298 },
+    "elapsed": 5,
+    "speed": 1,
+    "at": { "pos": 303, "file": "b", "file_pos": 3 },
+    "passes_over": false,
+    "end": { "pos": 303, "file": "b", "file_pos": 3 }
+  },
+  {
+    "name": "a failed file skipped inside a cut: ends where it was last heard",
+    "from": { "pos": 100, "file": "a", "file_pos": 100 },
+    "last": { "pos": 110, "file": "a", "file_pos": 110 },
+    "elapsed": 0.4,
+    "speed": 1,
+    "at": { "pos": 300, "file": "b", "file_pos": 0 },
+    "passes_over": true,
+    "end": { "pos": 110, "file": "a", "file_pos": 110 }
+  },
+  {
+    "name": "faster playback covers more in the same time",
+    "from": { "pos": 100, "file": "a", "file_pos": 100 },
+    "last": { "pos": 110, "file": "a", "file_pos": 110 },
+    "elapsed": 5,
+    "speed": 2,
+    "at": { "pos": 122, "file": "a", "file_pos": 122 },
+    "passes_over": false,
+    "end": { "pos": 122, "file": "a", "file_pos": 122 }
+  },
+  {
+    "name": "a wall clock set back says nothing either way: the place is taken",
+    "from": { "pos": 100, "file": "a", "file_pos": 100 },
+    "last": { "pos": 110, "file": "a", "file_pos": 110 },
+    "elapsed": -3600,
+    "speed": 1,
+    "at": { "pos": 120, "file": "a", "file_pos": 120 },
+    "passes_over": false,
+    "end": { "pos": 120, "file": "a", "file_pos": 120 }
+  },
+  {
+    "name": "a failed file's last tick after a cut opened the next file: never before its start",
+    "from": { "pos": 300, "file": "b", "file_pos": 0 },
+    "last": { "pos": 300, "file": "b", "file_pos": 0 },
+    "elapsed": 0.4,
+    "speed": 1,
+    "at": { "pos": 110, "file": "a", "file_pos": 110 },
+    "passes_over": false,
+    "end": { "pos": 300, "file": "b", "file_pos": 0 }
+  },
+  {
+    "name": "a file of unknown length starts where the one before it did: behind the span's start, where it was last seen",
+    "from": { "pos": 100, "file": "a", "file_pos": 100 },
+    "last": { "pos": 248, "file": "a", "file_pos": 248 },
+    "elapsed": 5,
+    "speed": 1,
+    "at": { "pos": 4, "file": "b", "file_pos": 4 },
+    "passes_over": false,
+    "end": { "pos": 248, "file": "a", "file_pos": 248 }
+  },
+  {
+    "name": "no place from the player: where it was last seen",
+    "from": { "pos": 100, "file": "a", "file_pos": 100 },
+    "last": { "pos": 110, "file": "a", "file_pos": 110 },
+    "elapsed": 5,
+    "speed": 1,
+    "at": null,
+    "passes_over": false,
+    "end": { "pos": 110, "file": "a", "file_pos": 110 }
+  }
+]

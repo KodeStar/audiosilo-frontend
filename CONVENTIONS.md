@@ -595,7 +595,11 @@ stores the connection with the server's name and the addresses the link (`linkAd
 answer taught, merged there once, and shows `/connect/ready?connection=` ("Your library is
 ready.") only for the device's first connection (over the flow's first screen: `endConnect` pops the
 connect stack to its root and pushes it, so Back from it never lands on the scanner or the sign-in
-step); an added server goes back with `leaveOnboarding()`. A
+step; a first step that is spent itself (any step but `/connect`, or a pairing link's `/connect`
+still holding its token) is replaced too, so Back leaves the flow, fe#357; the web keeps the steps
+that pop leaves as Forward entries, so the tokens on the run's steps are spent as it ends
+(`endLinkTokens`: digests, in memory and the tab's `sessionStorage`, so a reload keeps them) and
+a `/connect` mounted again with one opens no link, never exchanging it twice); an added server goes back with `leaveOnboarding()`. A
 link naming a book (`book=<library_id>&path=<rel_path>` + `uid`, the admin console's "Listen in
 player": `parseConnectBook`, carried on `PairingScan` as `book` + `userId` by the route and a pasted
 link alike) ends on that book instead (`endConnect`, the one ending `finishConnect` shares: a
@@ -713,7 +717,9 @@ code's address again as it pairs) and `useLinkPairing` pairs with it (`finishCon
 `reconnectId`, decided by `reconnectFor`). The book the sign-in step was heading to goes to the
 scanner as `/connect/scan`'s book params (`openScanner(reconnectId, book)`), and a scanned code
 for that step's server (`pendingServerUrl`) that names no book of its own carries it on. `/connect` decides its "nothing to add"
-bounce when it opens and when it is back on top, never while the flow is over it; `sign-in` reads
+bounce when it opens and when it is back on top, never while the flow is over it (a link's flow
+holds it once the link's param has gone only for a listener signed in as it opened, so Back from a
+first run's "Your library is ready." leaves, fe#357); `sign-in` reads
 `pendingServerUrl` once. The connect screens are full screens: `ConnectFrame` shrinks its column by
 the keyboard overlap and `ConnectInput` scrolls the focused field into view (use both for any new
 field there; Android edge to edge doesn't resize the window). The cascade panel is generated art:
@@ -4254,6 +4260,16 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   whether the body contained a Stay, so a later wake uses the same decision. A playing Stay,
   cut or move replaces the stored Swift span in a single write. Wear OS ports the offer and send
   rules (`SpanRecorder.kt`, `Outbox.kt`, `PlayerEngine.stay`).
+  A span never counts audio the player passed over, and never runs backwards (fe#535, both
+  watches, `Spans.passesOver` / `Spans.end`, shared cases in `span-ends.json`): a place further on
+  than the wall clock since the span was last seen allows at its speed (plus `SKIP_SLACK`, 3 s;
+  a wall clock set back says nothing) ends the span where it was last seen, and a cut or a keep
+  opens the next where the player is (AVQueuePlayer skips a failed file before its failure is
+  told, so a 15 s cut in that gap would count the failed file's rest as heard); a place behind a
+  span's start (a failed file's last tick after a cut moved on, or a file of unknown length, which
+  starts where the one before it did) ends it where it was last seen, never before its start, and
+  a cut still opens the next where the player is. On Wear a keep that cut so reads as a cut
+  (`playingTick`), and a close keeps the player's own place, not the span's end.
   The watches recover a bare move's reason after a kill: the next span, when it is that
   book's and a resume from this watch's
   own place, takes its reason (`recoveredMove`; not when `Resume.plan` took the server's row,
@@ -4306,11 +4322,17 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   `AddressPicker.unattended`, nil when the paired URL is the home address; the home pick, and a
   home probe still in flight, are dropped on backgrounding), so a server with only a home address
   syncs in the foreground. With no pick yet the client uses `AddressPicker.unproven`, never a home
-  address while another is known. `GET /addresses` is read at each foreground under the capability
-  (`mergeAddresses`, the phone's `refreshAddresses`). A launch for a background wake is not in
+  address while another is known, except while away stands in (next bullet: `tokenBase` is nil and
+  the token waits for the pick). `GET /addresses` is read at each foreground under the capability
+  (`mergeAddresses`, the phone's `refreshAddresses`; shared cases in `address-merge.json`, read by
+  the phone and both watches): the server's `away` is its configuration, so a server that reports
+  none drops the kept one (a retired public address never gets the token again), while an answer
+  with no `addresses` at all (an exchange on a server with none) keeps the pair's. A launch for a background wake is not in
   the foreground until the scene says so (`inForeground`, `DownloadManager.active`: no polling),
   and a wake for the phone's messages (`.backgroundTask(.watchConnectivity)`) stays up until they
-  are delivered and handled, up to the wake's 20 s deadline. The delegate registers each handoff
+  are delivered and handled, up to the wake's 20 s deadline; a URL-session or refresh wake waits
+  for the inbox's turns up to the same 20 s from the wake's start (`finishWake(until:)`, fe#535),
+  never without a deadline. The delegate registers each handoff
   before decoding. A background pair's server capability check can release a held book while
   later inbox messages take their turns. Held books are not released while a replace signs in to
   another account; a replace that fails releases them. With time left after delivery and the check, a ready watch asks
@@ -4351,6 +4373,34 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   watch's own screens show all of them. Leaving an account (sign-out, a replace that succeeded)
   deletes its rows, given up on or not, so no titles of it stay on the watch's screens; a blocked or
   failed sign-in changes nothing.
+- **Whose a 401 is** (fe#499, both watches, `Core/UnauthorizedOrigin.swift` / `UnauthorizedOrigin.kt`,
+  the phone's `unauthorizedOrigin` for a request without proxy headers; shared cases in
+  `watch-core/Tests/WatchCoreTests/Fixtures/unauthorized-origin.json`, which `client.test.ts` reads
+  too): a 401 marked `X-AudioSilo-Unauthorized` is the server's; on a server whose last `/server`
+  said `unauthorized_mark` an unmarked one is a sign-in proxy's, whatever its body; else the body
+  decides (the server's JSON `error`, or the proxy's). The client carries the flag
+  (`APIClient`/`ApiClient` `marksUnauthorized`, from the kept `/server`; the Apple Watch's
+  background download reads `ServerCache`, and a refused download whose body can't be read (before
+  the first unlock) counts as the server's unless it marks its 401s; a sign-in only for the server
+  already read) and sets `APIError.fromProxy`. A proxy's 401 never signs out: a book fails with the
+  proxy's wording (`RenditionPlan.Refusal.proxy`, `UnauthorizedOrigin.REFUSED`, Try again; not the
+  signed-out message a new token resumes), Continue listening says the same, and at sign-in it left
+  the pairing token unused (`AddressPicker.tokenUnused`), so the exchange tries the other addresses
+  and, when none of them signs in, the setup screen (Home's notice on a replace) says the proxy
+  turned the watch away (`SIGN_IN_REFUSED`, the watch can't send proxy headers).
+- **Away stands in for the paired URL** (fe#519, `AddressPicker.standIn` / `pick` /
+  `rechecks`, shared cases in `address-pick.json`): with no home address and an away address
+  that is another one, a pick asks the paired URL who it is (no token) and keeps it while it
+  answers as this server, else uses away. A sign-in through away (the base gave a captive page or
+  a 502/503/504) so stays there, at launch, at each return to the foreground, in a Wear
+  worker's own pick and in an Apple Watch background wake, and the foreground asks again every
+  90 s while away stands in, so the paired URL is taken back once it works. Until that pick is
+  made, no token goes to the paired URL (`AddressPicker.tokenBase` nil, in shared cases as
+  `token_before_pick`): `client()` is nil, and what a person or a wake waits on (Refresh, the pull
+  before play, a flush, a same-account sign-in's `GET /me`, the address refresh) goes through
+  `provenClient()`, which joins the launch's pick in flight or makes one (the paired URL asked with
+  no token, never home; Apple Watch `Core/AddressPick.swift`, Wear `AddressRouter.proven`). A
+  sign-out meanwhile sends nothing; a logout as the account is forgotten picks with no token first.
 - **The phone's side (Track W3b, `modules/audiosilo-watch`, `src/watch/`)**: a local module, iOS
   first (Android's half is the next bullet). `ios/WatchLink.swift` is the phone's only `WCSessionDelegate` (nothing else may set
   `WCSession.default.delegate`), activated by `AudiosiloWatchAppDelegateSubscriber`
@@ -4759,13 +4809,18 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   `network_security_config.xml` (the home address after the probe; decision 4).
   When the session or account file is unreadable, the watch waits to restore the account (an
   unreadable `server.json`, a cache of `GET /server`, counts as missing and is checked again).
-  The wait (session, account, places, acks or sync state unread) reads again every 5 s; after
+  The wait (session, account, places, acks, sync state, `open-span.json`, `open-span-move.json` or
+  `sent-places.json` unread, `Files.storageGate` and `listeningRead`, fe#540: one read as empty
+  would be written over, losing a span or a Removed or Finished marker; `Outbox.recoverListening`
+  recovers nothing while the sent places do not read) reads again every 5 s; after
   30 s it offers Start over (`StorageWait`, `AppModel.startOver`), which renames the files that
   still do not read to `<name>.unreadable-<epoch ms>` in their folder (never deleted or written
   over; one that reads by then goes back) and goes on
   as if they were missing; it is offered only while a file does not read. A fresh pair from the
   phone does the same at once and signs in.
-  Continue listening retries its cached rows before refresh. The listening writer applies edits to
+  Continue listening retries its cached rows before refresh; `continue.json` is only a cache of
+  `/me/progress`, so one that still does not read never holds Refresh back: the answer rebuilds it
+  and is written over it, as `server.json` is (fe#540). The listening writer applies edits to
   acknowledgements, places and sync state in order once the original document reads.
 - **Sign-in (decision 12)**: `AppModel.receive(PhoneMessage)` (PhoneLink's entry point, and the
   debug sign-in's) handles the phone's messages one at a time in order; a
@@ -4847,8 +4902,24 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   leaving, the watch seals the former session's logout request under `noBackupFilesDir/pending-revokes`.
   Launch and connectivity changes retry it after a tokenless check of the issuing server's ID.
   A successful logout or the server's confirmation that the token has expired removes the request,
-  and so does 30 days without either (`PendingRevokes.MAX_AGE_MS`, the file's write time; one
-  ahead of the clock, which was set back since, counts again from now).
+  and so does 30 days without either (`PendingRevokes.MAX_AGE_MS`). The age is monotonic within
+  the boot that wrote the request (fe#540): it carries the boot's identity (the kernel's
+  `/proc/sys/kernel/random/boot_id`, else `Settings.Global.BOOT_COUNT`: `PendingRevokes.bootId`)
+  and `elapsedRealtime`, so a wall clock behind at the write and set right since never drops it early,
+  and each pass in that boot moves the file's write time on to where the wall clock now puts the
+  write (never back: a clock set back since would make a later boot drop it early). In a later
+  boot (or with no boot identity) the age is the file's write time; one ahead of the clock (set
+  back since, or a boot not given the time yet) counts again from now, stamped
+  with this boot's identity where there is one, so the clock set right later in that boot never
+  drops it untried. A request that does not open on a pass (a read that fails, a Keystore that
+  refuses) is tried again on the next and still ages by its write time. A session the watch
+  exchanged but does not keep (the account changed meanwhile, or it could not clear the previous
+  account or keep the new token) is recorded the same way, the address that answered first, then
+  logged out once there (`PendingRevokes.endUnkept`): the request goes when that lands, else the
+  retries take it. A pair for the account on disk signs in over it only when no sign-out of it is
+  under way (`signsInOverOwner`: no emptied session and no logout recorded for the token there,
+  which then marks the sign-out as at launch), so the removals a sign-out left queued never land
+  on the new sign-in.
 - **Debug sign-in (debug builds only)**: `src/debug/.../debug/DebugSignIn.kt` reads intent
   extras on MainActivity (`debug_pair`, `debug_book`, `debug_remove`: v1 messages as JSON taken
   as if the phone sent them; `--es debug_play 1` plays the first book on the watch).
