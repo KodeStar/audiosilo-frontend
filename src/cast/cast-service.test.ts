@@ -429,6 +429,30 @@ describe('CastPlaybackService', () => {
     expect(t.remote.play).toHaveBeenCalledTimes(2);
   });
 
+  it("a landing's play rejected after the load's answer took it as sent goes again then", async () => {
+    const t = setup();
+    await t.svc.load(TRACKS, 1, 100, [], BOOK);
+    t.status({ contentId: t.url(1), customIndex: 1, position: 100, playerState: 'paused' });
+    const answer = holdLoad(t);
+    const skip = t.svc.skipToTrack(2, 0);
+    await flush();
+    await t.svc.play();
+    let reject: (err: Error) => void = () => {};
+    (t.remote.play as jest.Mock).mockImplementationOnce(
+      () => new Promise<void>((_resolve, no) => (reject = no)),
+    );
+    t.status({ contentId: t.url(2), customIndex: 2, position: 0, playerState: 'paused' });
+    await flush();
+    answer();
+    await skip;
+    await flush();
+    // The answer sent none: the landing's play was still on its way.
+    expect(t.remote.play).toHaveBeenCalledTimes(1);
+    reject(new Error('INVALID_REQUEST'));
+    await flush();
+    expect(t.remote.play).toHaveBeenCalledTimes(2);
+  });
+
   it("another book's first queue keeps no place of the book before it", async () => {
     let minted: () => void = () => {};
     const t = setup({
