@@ -3091,13 +3091,14 @@ media GETs only.
     close the next file of one with no known length, which reads as backward; a keep refuses any
     backward end), else `ASK_SETTLE_MAX_MS` from the rewind (`rewindGuard`), the time a report
     from before a seek can still come: kept to a pause, a file the engine measured short froze
-    the span's end at the place before it. After a remote rewind the guard's end relies on the
-    engine's reports coming in order. A report from before a store seek that comes after the
-    seek settled never gets that far: within `ASK_SETTLE_MAX_MS` of the ask, one in the file the
-    seek left, near the place left, not play on from the snapshot's place and not a place play
-    from the target explains (with the engine's own auto-rewind on a play from a pause), keeps
-    the snapshot's place (`staleSinceSeek`, `seekLeft`, moved onto the download's queue with
-    its ask; fe#543), so no span, keep, save or kill's resume takes it. The end's `finish` goes into the outbox behind the last span's close
+    the span's end at the place before it. A report from before a move (the store's seek or
+    the listener's from outside the app, `onRemoteMove`), or from before a move it followed
+    within `ASK_SETTLE_MAX_MS`, that comes after the move settled never gets that far: within
+    `ASK_SETTLE_MAX_MS` of the move, one in a file a move left, near the place left, not play on
+    from the snapshot's place and not a place play from the last target explains (with the
+    engine's own auto-rewind on a play from a pause), keeps the snapshot's place
+    (`staleSinceSeek`, `seekLeft`, moved onto the download's queue with the book; fe#543), so no
+    span, keep, save or kill's resume takes it. The end's `finish` goes into the outbox behind the last span's close
     (`finishAfter`, server#359: a 12 s book's finish went first and found no session to mark),
     and behind a close already on its way (the web's `paused` before `ended`): the order is
     the outbox's (`appendInTurn`: in its turn behind every close queued before it, the same

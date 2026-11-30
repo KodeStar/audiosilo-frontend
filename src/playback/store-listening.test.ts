@@ -3690,6 +3690,93 @@ describe('the open span is kept every 5 s', () => {
     expect(mockClosed.at(-1)).toMatchObject({ start: 'moved_back', to: { pos: 10 } });
   });
 
+  // A remote move's report from before it, come after a forward keep ended the rewind's guard:
+  // kept off the snapshot like a store seek's, so neither the cut nor the save takes it.
+  it("a remote rewind's late pre-move tick after a forward keep is kept out", async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 40));
+    await settle();
+    remoteMove(0, 10);
+    pushSnapshot(snap('playing', 0, 10));
+    await settle();
+    for (const pos of [11, 12, 13, 14, 15, 16]) {
+      jest.advanceTimersByTime(1_000);
+      pushSnapshot(snap('playing', 0, pos));
+      await settle();
+    }
+    expect(stored().at(-1)).toEqual(['moved_back', 10, 14]);
+    jest.advanceTimersByTime(500);
+    pushSnapshot(snap('playing', 0, 47)); // a late report from before the move
+    await settle();
+    expect(usePlayer.getState().snapshot.position).toBe(16);
+    cutListeningSpanNow();
+    await settle();
+    expect(mockClosed.at(-1)).toMatchObject({
+      start: 'moved_back',
+      from: { pos: 10 },
+      to: { pos: 16 },
+    });
+    saveLoadedPlace();
+    await settle();
+    expect(mockWriteMirror.mock.lastCall?.[0]).toMatchObject({ position: 16 });
+  });
+
+  it('a report from before the first of two quick seeks is kept out', async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 45));
+    await settle();
+    await usePlayer.getState().seekBook(35);
+    pushSnapshot(snap('playing', 0, 35));
+    await settle();
+    jest.advanceTimersByTime(500);
+    await usePlayer.getState().seekBook(25);
+    pushSnapshot(snap('playing', 0, 25));
+    await settle();
+    jest.advanceTimersByTime(1_000);
+    pushSnapshot(snap('playing', 0, 46)); // from before the seek to 35
+    await settle();
+    expect(usePlayer.getState().snapshot.position).toBe(25);
+    pushSnapshot(snap('playing', 0, 36)); // from before the seek to 25
+    await settle();
+    expect(usePlayer.getState().snapshot.position).toBe(25);
+    jest.advanceTimersByTime(1_000);
+    pushSnapshot(snap('playing', 0, 27));
+    await settle();
+    expect(usePlayer.getState().snapshot.position).toBe(27);
+  });
+
+  it.each([
+    ['a short scrub forward', 40, 43],
+    ['a short scrub back', 40, 37],
+    ['a skip forward', 40, 70],
+  ] as const)('%s from outside the app lands and plays on', async (_what, left, target) => {
+    await start();
+    pushSnapshot(snap('playing', 0, left));
+    await settle();
+    jest.advanceTimersByTime(1_000);
+    remoteMove(0, target);
+    for (const pos of [target, target + 1, target + 2]) {
+      pushSnapshot(snap('playing', 0, pos));
+      await settle();
+      expect(usePlayer.getState().snapshot.position).toBe(pos);
+      jest.advanceTimersByTime(1_000);
+    }
+  });
+
+  it('play on from the place a remote move left, the move never taken by the engine, is taken', async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 40));
+    await settle();
+    remoteMove(0, 10);
+    // The engine stayed (or came back) where it was: its reports run on from the snapshot.
+    for (const pos of [41, 42, 43]) {
+      jest.advanceTimersByTime(1_000);
+      pushSnapshot(snap('playing', 0, pos));
+      await settle();
+      expect(usePlayer.getState().snapshot.position).toBe(pos);
+    }
+  });
+
   it('resumes keeping real progress after refusing a late pre-seek position', async () => {
     await start();
     pushSnapshot(snap('playing', 0, 40));

@@ -1540,9 +1540,9 @@ let span: OpenSpan | null = null;
 // (its anchor behind the play) would otherwise refuse every end after it; so would a cut or
 // a close the next file of one with no known length, which reads as backward (a keep refuses
 // any backward end). Else it ends `ASK_SETTLE_MAX_MS` after the rewind (`rewindGuard`), by
-// when a report from before it is in. A store seek's report from before it is kept off the
-// snapshot (`staleSinceSeek`), so no span sees it; after a remote rewind (no `seekLeft`) the
-// guard's end relies on the engine's reports coming in order.
+// when a report from before it is in. A report from before a move (the store's seek or the
+// listener's from outside the app), or a move it quickly followed, is kept off the snapshot
+// (`staleSinceSeek`), so no span sees it once the guard has ended.
 let rewindSample: { at: number; to: SpanEnd; speed: number; silence: number } | null = null;
 /** The base the engine's Smart Speed total is counted from (`silenceDelta`). */
 let silenceBase: number | null = null;
@@ -1861,20 +1861,49 @@ let seekReported = false;
 const seekOf = (np: NowPlaying | null): EngineAsk | null =>
   pendingSeek?.np === np ? pendingSeek : null;
 
-/** The store's last seek (`ask`), with where the engine was when it was asked (`from`, the
- * snapshot's file and seconds) and the Smart Speed seconds skipped since (`silence`). Once the
- * seek settles a report from before it can still come (a busy JS thread), up to
- * `ASK_SETTLE_MAX_MS` after the ask, as `observeSeek` allows for while it is out: its place is
- * kept from the snapshot, so no span, keep or save takes it (`staleSinceSeek`). Ends with the
- * seeks (`dropSeeks`), another ask and a refused call; moves with its ask onto the download's
- * queue (`moveAsk`). */
+/** A place a move left: the snapshot's file and seconds when it was made (`at`), and the
+ * Smart Speed seconds skipped since. */
+type LeftPlace = { trackIndex: number; position: number; at: number; silence: number };
+
+/** The last move, the store's seek (`ask`) or the listener's from outside the app (the lock
+ * screen, a headset, the car, the Cast receiver: `onRemoteMove`, no ask), with its target
+ * (`to`) and the places the moves made within `ASK_SETTLE_MAX_MS` of it left (`from`, the
+ * oldest first, this one's last). Once the move settles a report from before it, or from
+ * before a move it quickly followed, can still come (a busy JS thread), up to
+ * `ASK_SETTLE_MAX_MS` after that move, as `observeSeek` allows for while a seek is out: its
+ * place is kept from the snapshot, so no span, keep or save takes it (`staleSinceSeek`). Ends
+ * with the seeks (`dropSeeks`; a remote move then records its own), another ask and a refused
+ * call; moves onto the download's queue with the book (`moveAsk`). */
 let seekLeft: {
-  ask: EngineAsk;
-  from: { trackIndex: number; position: number };
-  silence: number;
+  ask: EngineAsk | null;
+  np: NowPlaying;
+  to: { trackIndex: number; position: number };
+  from: LeftPlace[];
   /** Seconds behind the target a play from a pause can put the engine (its own auto-rewind). */
   rewound: number;
 } | null = null;
+
+/** Record a move of `np` to `to` (the store's `ask`, else the listener's), made from `here`
+ * (where the snapshot shows the engine), keeping the places the moves before it left
+ * (`prior`) while a report from before them can still come. */
+function noteMoveLeft(
+  np: NowPlaying,
+  to: { trackIndex: number; position: number },
+  ask: EngineAsk | null,
+  prior = seekLeft,
+  here: { trackIndex: number; position: number } = usePlayer.getState().snapshot,
+) {
+  const now = Date.now();
+  const { trackIndex, position } = here;
+  const before = prior?.np === np ? prior.from.filter((p) => now - p.at < ASK_SETTLE_MAX_MS) : [];
+  seekLeft = {
+    ask,
+    np,
+    to,
+    from: [...before, { trackIndex, position, at: now, silence: 0 }],
+    rewound: 0,
+  };
+}
 
 /** No seek is on its way any more (the engine went elsewhere, or another book is loaded). */
 function dropSeeks() {
@@ -1884,46 +1913,52 @@ function dropSeeks() {
   seekLeft = null;
 }
 
-/** Is `report` the engine's place from before the store's last seek, come after the seek
- * settled (`seekLeft`)? In the file the seek left, no further on from where it left than play
- * since explains, not play on from the place the snapshot shows (`prev`), and not a place that
- * play from the seek's target explains (behind it beyond a play's auto-rewind, or further on
- * than the time since the ask plays at the speed, with the silence skipped). */
+/** Is `report` the engine's place from before the last move, or a move it quickly followed,
+ * come after the move settled (`seekLeft`)? In a file a move left, no further on from where it
+ * left than play since explains, not play on from the place the snapshot shows (`prev`), and
+ * not a place that play from the last move's target explains (behind it beyond a play's
+ * auto-rewind, or further on than the time since that move plays at the speed, with the
+ * silence skipped). */
 function staleSinceSeek(
   np: NowPlaying | null,
   report: PlaybackSnapshot,
   prev: PlaybackSnapshot,
 ): boolean {
   const left = seekLeft;
-  if (!np || !left || left.ask.np !== np || seekOf(np)) return false;
-  const ms = Date.now() - left.ask.at;
-  if (ms >= ASK_SETTLE_MAX_MS || report.trackIndex !== left.from.trackIndex) return false;
+  if (!np || !left || left.np !== np || seekOf(np)) return false;
+  const now = Date.now();
+  const last = left.from[left.from.length - 1];
+  const ms = now - last.at;
+  if (ms >= ASK_SETTLE_MAX_MS) return false;
   const speed = Math.max(report.rate || 1, usePlayer.getState().rate);
-  const reach = playReach(ms, speed, left.silence);
-  const fromLeft = report.position - left.from.position;
-  if (!(fromLeft >= -SAME_PLACE_S && fromLeft <= reach)) return false;
+  const fromLeft = left.from.some((p) => {
+    if (report.trackIndex !== p.trackIndex || now - p.at >= ASK_SETTLE_MAX_MS) return false;
+    const on = report.position - p.position;
+    return on >= -SAME_PLACE_S && on <= playReach(now - p.at, speed, p.silence);
+  });
+  if (!fromLeft) return false;
   // The engine playing on from the place the snapshot took: further than play from the target
   // explains when it ran on into this file from one it measured short, or a speed was lowered
-  // since. A report from before the seek is that far from the place only when play from the
+  // since. A report from before the move is that far from the place only when play from the
   // target explains it too.
   const on = report.position - prev.position;
   if (
     report.trackIndex === prev.trackIndex &&
     on >= -SAME_PLACE_S &&
-    on <= playReach(Date.now() - lastPlaceAt, speed, 0)
+    on <= playReach(now - lastPlaceAt, speed, 0)
   ) {
     return false;
   }
   // A play from a pause: the engine rewinds itself up to `autoRewindMax` (no remote move says
-  // so), which can land behind the target at the place a short seek forward left.
+  // so), which can land behind the target at the place a short move forward left.
   if (isPlayingState(report.state) && !isPlayingState(prev.state)) {
     left.rewound = useSettings.getState().autoRewindMax;
   }
-  const target = endAt(np, left.ask.trackIndex, left.ask.position);
+  const target = endAt(np, left.to.trackIndex, left.to.position);
   const here = endAt(np, report.trackIndex, report.position);
   if (!target || !here) return false;
   const advance = advanceOf(target, here);
-  return advance < -SAME_PLACE_S - left.rewound || advance > reach;
+  return advance < -SAME_PLACE_S - left.rewound || advance > playReach(ms, speed, last.silence);
 }
 
 function settleSeek() {
@@ -3028,10 +3063,8 @@ function askEngineTo(
   if (faultedBook === np) calledOff = { np, from: seq };
   else if (askedPlace?.np !== np) calledOff = null;
   setAsk(ask);
-  const { trackIndex: leftIndex, position: leftAt } = usePlayer.getState().snapshot;
-  seekLeft = seek
-    ? { ask, from: { trackIndex: leftIndex, position: leftAt }, silence: 0, rewound: 0 }
-    : null;
+  if (seek) noteMoveLeft(np, { trackIndex, position }, ask);
+  else seekLeft = null;
   pendingSeek = seek ? ask : null;
   seekReported = false;
   if (seek) seekCalls.add(ask);
@@ -3193,9 +3226,21 @@ function moveAsk(from: NowPlaying, to: NowPlaying, lost: { trackIndex: number; p
   if (faultedBook === from) faultedBook = to;
   if (calledOff?.np === from) calledOff = { ...calledOff, np: to };
   moveLateTabSeek(from, to);
+  const onto = (i: number) => trackIndexById(to.queue, from.queue.tracks[i]?.id);
+  // The places the moves left go with the book (`staleSinceSeek` reads reports in `to`'s
+  // order), by their files: none that queue lacks, and none at all for a target it lacks.
+  if (seekLeft?.np === from) {
+    const target = onto(seekLeft.to.trackIndex);
+    const places = seekLeft.from
+      .map((p) => ({ ...p, trackIndex: onto(p.trackIndex) }))
+      .filter((p) => p.trackIndex >= 0);
+    seekLeft =
+      target >= 0 && places.length > 0
+        ? { ...seekLeft, np: to, to: { ...seekLeft.to, trackIndex: target }, from: places }
+        : null;
+  }
   const ask = askedPlace;
   if (ask?.np !== from) return;
-  const onto = (i: number) => trackIndexById(to.queue, from.queue.tracks[i]?.id);
   const at = onto(ask.trackIndex);
   ask.np = to;
   ask.trackIndex = at >= 0 ? at : lost.trackIndex;
@@ -3203,12 +3248,6 @@ function moveAsk(from: NowPlaying, to: NowPlaying, lost: { trackIndex: number; p
   ask.before = ask.before >= 0 ? onto(ask.before) : -1;
   const seen = ask.elsewhere ? onto(ask.elsewhere.trackIndex) : -1;
   ask.elsewhere = ask.elsewhere && seen >= 0 ? { ...ask.elsewhere, trackIndex: seen } : null;
-  // The place the seek left moves with it (`staleSinceSeek` reads reports in `to`'s order), by
-  // its file; none for a file that queue lacks.
-  if (seekLeft?.ask === ask) {
-    const was = onto(seekLeft.from.trackIndex);
-    seekLeft = was >= 0 ? { ...seekLeft, from: { ...seekLeft.from, trackIndex: was } } : null;
-  }
 }
 
 /**
@@ -4583,9 +4622,10 @@ async function createService(): Promise<PlaybackService> {
       return;
     }
     let snapshot = throughSwap(reported, prev);
-    // A report from before the store's last seek, come after the seek settled: the place is
-    // the one the seek left, so the snapshot keeps the one it has, and no span, keep or save
-    // takes it (a kill then resumed at the place left). Its state is still the engine's.
+    // A report from before the last move (or one it quickly followed), come after the move
+    // settled: the place is one a move left, so the snapshot keeps the one it has, and no span,
+    // keep or save takes it (a kill then resumed at the place left). Its state is still the
+    // engine's.
     const { nowPlaying: np, loadingBook } = usePlayer.getState();
     const stale = staleSinceSeek(np, snapshot, prev);
     if (stale) {
@@ -4606,7 +4646,7 @@ async function createService(): Promise<PlaybackService> {
       // place the hot-swap could not map, which keeps the store's.
       // Nor while a move of the store's is out: a load is told with the server's length before
       // the engine measured anything (a clamp it took is noted with its fault, `engineFault`).
-      // Nor a report from before a seek (`stale`): its length is the snapshot's, not the engine's.
+      // Nor a report from before a move (`stale`): its length is the snapshot's, not the engine's.
       const moving = askedPlace?.np === np && askedPlace.landedAt === null;
       if (
         !moving &&
@@ -4899,6 +4939,10 @@ async function createService(): Promise<PlaybackService> {
         : np && bufferedPlay === np
           ? engineEnd()
           : null;
+    // Where the move left, for a report from before it that comes after it (`staleSinceSeek`):
+    // read now, a hot-swap's commit above having moved the snapshot onto the download's queue.
+    const { trackIndex: leftIndex, position: leftAt } = usePlayer.getState().snapshot;
+    const prior = seekLeft;
     // A faulted engine's reports, or an errored book's, are not heard (`reportsUnheard`): the
     // move's place is the one the book shows, so a Retry or a press reloads there, not at the
     // place the error was at. Not a checkpoint's, which is no move: an errored book keeps its
@@ -4914,6 +4958,12 @@ async function createService(): Promise<PlaybackService> {
       trackIndex,
     );
     dropSeeks();
+    if (np) {
+      noteMoveLeft(np, { trackIndex, position: positionInTrack }, null, prior, {
+        trackIndex: leftIndex,
+        position: leftAt,
+      });
+    }
     // The engine tells the move before its landed place reaches the snapshot (so no
     // save, cut or keep in between ends the span there, fe#211): the save waits for it.
     void Promise.resolve().then(() => persist());
@@ -4997,7 +5047,7 @@ async function createService(): Promise<PlaybackService> {
     const { delta, base } = silenceDelta(silenceBase, total);
     silenceBase = base;
     if (rewindSample && !otherBook) rewindSample.silence += delta;
-    if (seekLeft && !otherBook) seekLeft.silence += delta;
+    if (seekLeft && !otherBook) for (const p of seekLeft.from) p.silence += delta;
     noteSilenceSaved(total, otherBook ? null : selectBookKey(usePlayer.getState()));
   });
   // Web: another tab began playing (`playing-claim.ts`). Nothing is heard off the web.
