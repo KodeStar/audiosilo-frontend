@@ -1047,9 +1047,12 @@ class AppModel private constructor(private val context: Context) {
     }
   }
 
-  /** The debug sign-in's word on a bad extra, on the setup screen (signed out only). */
+  /**
+   * The debug sign-in's word on a bad extra, on the setup screen (signed out only). Not while the
+   * storage waits: leaving that phase ends the launch's restore loop before the session is read.
+   */
   fun showSetupProblem(message: String) {
-    if (_account.value == null) _phase.value = Phase.Setup(SetupStatus.Failed(message))
+    if (_account.value == null && _phase.value != Phase.StorageUnavailable) _phase.value = Phase.Setup(SetupStatus.Failed(message))
   }
 
   /** Keep this account: the blocked pair message is dropped, and its books can't come now. */
