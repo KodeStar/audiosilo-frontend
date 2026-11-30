@@ -131,6 +131,16 @@ internal fun restoredPhase(token: JsonLoad<String>, owner: JsonLoad<Account>, se
 }
 
 /**
+ * Whether the listening a launch recovers from has been read (fe#505, fe#540): the places, acks
+ * and sync state, the sent places, and the open span with the move a kill cut short. Until then
+ * the launch waits rather than read one as empty and write over it (a lost span, a lost Removed
+ * or Finished marker). The span files are read only at launch, by `SpanRecorder.recover`, so
+ * their read is the gate's.
+ */
+internal fun listeningRead(files: Files, places: PlaceStore, acks: AckStore, outbox: Outbox): Boolean =
+  places.loaded && acks.loaded && outbox.syncStateLoaded && outbox.sentPlacesLoaded && files.spanFiles.none(StorageWait::unreadable)
+
+/**
  * Whether a phone message ends the wait for the storage (`AppModel.startOver`): a pair not past
  * `expires_at` and not the one taken last (`taken`, its receipt key). Anything else waits.
  */
@@ -378,7 +388,7 @@ class AppModel private constructor(private val context: Context) {
     val leaving = tokens.signOutPending || revokeRecorded || (token != null && storedAccount == JsonLoad.Missing)
     val phase = restoredPhase(session, storedAccount, keptServer)
     // Don't resume at zero, repeat an answered offer or recover a span against unknown listening.
-    if (phase == Phase.StorageUnavailable || (!leaving && owner != null && !(places.loaded && acks.loaded && outbox.syncStateLoaded))) {
+    if (phase == Phase.StorageUnavailable || (!leaving && owner != null && !listeningRead(files, places, acks, outbox))) {
       _phase.value = Phase.StorageUnavailable
       return false
     }

@@ -56,6 +56,35 @@ class OutboxTest {
 
   private fun sentBooks() = JsonFile(sentFile, SentPlaces.serializer()).read()!!.books
 
+  // fe#540: the sent places hold a removed book's marker. Unread, they must not be taken as none
+  // and written over (the book would resume at its old listening); the launch waits on them.
+  @Test
+  fun unreadableSentPlacesAreNeverWrittenOverAndRecoveredOnceTheyRead() {
+    val first = launch()
+    restore(first)
+    first.append(listOf(listen("old")))
+    first.forgetPlace(ref)
+    val kept = sentFile.readText()
+    sentFile.setReadable(false)
+    val next =
+      try {
+        assumeFalse(sentFile.canRead())
+        launch().also {
+          assertFalse(it.sentPlacesLoaded)
+          // Asked anyway: nothing recovered, nothing written.
+          assertNull(restore(it).place(ref))
+          assertFalse(it.sentPlacesLoaded)
+        }
+      } finally {
+        sentFile.setReadable(true)
+      }
+    assertEquals(kept, sentFile.readText())
+    assertTrue(next.sentPlacesLoaded)
+    val places = restore(next)
+    assertNull("the removed book's marker holds", places.place(ref))
+    assertEquals(SentPlace.Removed, sentBooks()[ref.key])
+  }
+
   @Test
   fun removingABookForgetsOnlyItsPlaceUntilItsListeningIsAnswered() = runBlocking {
     val old = listen("old")

@@ -70,7 +70,31 @@ class Outbox(
   // The alternate directory must still accept a cut or removal while the normal writer is stuck.
   private val sentWriter = if (sentPlacesFile != null && writer != null) DurableWriter() else null
   private val sentFile = sentPlacesFile?.let { JsonFile(it, SentPlaces.serializer(), durable = true, writer = sentWriter) }
-  private var sentPlaces = sentFile?.read()?.upgraded()
+  private var sentPlaces: SentPlaces? = null
+  /**
+   * `sent-places.json` was read, or there is none (fe#540): false while it is there but can't be
+   * read, when nothing is written over it (it may hold a removed or finished book's marker) and
+   * `recoverListening` waits. Read again on each ask until it reads.
+   */
+  private var sentRead = false
+
+  init {
+    readSentLocked()
+  }
+
+  /** Read `sent-places.json` once it reads (a damaged one counts as none). True once read. */
+  private fun readSentLocked(): Boolean {
+    if (sentRead) return true
+    val load = sentFile?.load()
+    if (load == JsonLoad.Unreadable) return false
+    sentPlaces = (load as? JsonLoad.Value)?.value?.upgraded()
+    sentRead = true
+    return true
+  }
+
+  /** Whether `sent-places.json` has been read: the launch waits on it (`recoverListening`). */
+  val sentPlacesLoaded: Boolean
+    get() = synchronized(lock) { readSentLocked() }
   // With a writer, JsonFile.write only queues and answers true: these two flags matter only for an
   // outbox without one (the tests), where a refused write must be tried again on the next save.
   private var sentWriteFailed = false
@@ -81,10 +105,14 @@ class Outbox(
   val files: List<File>
     get() = listOfNotNull(eventsFile?.file, stateFile?.file, sentFile?.file)
 
-  /** Restore the account's cuts before its open span leaves disk or a worker can send listening. */
+  /**
+   * Restore the account's cuts before its open span leaves disk or a worker can send listening.
+   * Nothing is recovered (and nothing written) while `sent-places.json` does not read: the launch
+   * waits on `sentPlacesLoaded` first.
+   */
   fun recoverListening(account: String, places: PlaceStore, spans: SpanRecorder) {
     synchronized(lock) {
-      if (placeAccount == account) return
+      if (placeAccount == account || !readSentLocked()) return
       val queued = events
       val cuts = SentPlace.lastIn(queued)
       val restored = keptLocked(account).books.toMutableMap()
@@ -353,6 +381,8 @@ class Outbox(
       syncState.clear()
       placeAccount = null
       sentPlaces = null
+      // Removed below: an unreadable one goes with the rest of the account's listening.
+      sentRead = true
       sentWriteFailed = false
       sentFile?.let { file ->
         val key = JsonFile.writerKey(file.file)

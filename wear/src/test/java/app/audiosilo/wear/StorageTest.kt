@@ -519,6 +519,27 @@ class StorageWaitTest {
     assertFalse(wait.blocked())
   }
 
+  // fe#540: the open span, the move a kill cut short and the sent places join the wait. Read as
+  // empty, the launch would write over a span or a Removed marker.
+  @Test
+  fun theSpanAndSentPlacesFilesHoldTheLaunchUntilTheyReadOrGoAside() {
+    files.root.mkdirs()
+    val acks = AckStore(files.acks)
+    val places = PlaceStore(files.places)
+    fun read() = listeningRead(files, places, acks, Outbox(files.root, acks, "device", sentPlacesFile = files.sentPlaces))
+    assertTrue(read())
+    for ((i, file) in listOf(files.openSpan, files.openSpanMove, files.sentPlaces).withIndex()) {
+      unreadable(file)
+      assertFalse(file.name, read())
+      val wait = waitFor()
+      assertTrue(file.name, wait.blocked())
+      assertEquals(emptyList<File>(), wait.setAside(epochMs = i.toLong()))
+      assertTrue(file.name, read())
+    }
+    assertEquals(listOf("open-span-move.json.unreadable-1", "open-span.json.unreadable-0"), asides(files.root))
+    assertEquals(listOf("sent-places.json.unreadable-2"), asides(files.noBackup))
+  }
+
   @Test
   fun aFileThatReadsAgainInTimeIsUsedAndNothingIsSetAside() {
     val ref = BookRef(1, "A/B")

@@ -4737,7 +4737,10 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   `network_security_config.xml` (the home address after the probe; decision 4).
   When the session or account file is unreadable, the watch waits to restore the account (an
   unreadable `server.json`, a cache of `GET /server`, counts as missing and is checked again).
-  The wait (session, account, places, acks or sync state unread) reads again every 5 s; after
+  The wait (session, account, places, acks, sync state, `open-span.json`, `open-span-move.json` or
+  `sent-places.json` unread, `Files.storageGate` and `listeningRead`, fe#540: one read as empty
+  would be written over, losing a span or a Removed or Finished marker; `Outbox.recoverListening`
+  recovers nothing while the sent places do not read) reads again every 5 s; after
   30 s it offers Start over (`StorageWait`, `AppModel.startOver`), which renames the files that
   still do not read to `<name>.unreadable-<epoch ms>` in their folder (never deleted or written
   over; one that reads by then goes back) and goes on
