@@ -109,6 +109,22 @@ final class AddressPickTests: XCTestCase {
     XCTAssertEqual(held.asked, [paired], "no pick made for a signed-out account")
   }
 
+  func testAWaiterGivenUpOnMakesNoPickOfItsOwn() async {
+    let held = HeldProbe()
+    let pick = AddressPick(probe: held.probe)
+    let launch = Task { await pick.repick(serverURL: paired, addresses: addrs, serverId: "srv") }
+    await held.asks(1)
+    let pull = Task { await pick.proven(serverURL: paired, addresses: addrs, serverId: "srv") }
+    for _ in 0..<10 { await Task.yield() }
+    pull.cancel()  // the pull before play's timeout
+    pick.start(at: nil)  // the launch's pick dropped
+    held.answer("srv")
+    let url = await pull.value
+    await launch.value
+    XCTAssertNil(url)
+    XCTAssertEqual(held.asked, [paired], "no probe of its own once given up on")
+  }
+
   func testWithAHomeAddressTheTokenGoesAwayBeforeTheProbe() async {
     let lan = "http://192.168.1.10:8080"
     let log = ProbeLog()

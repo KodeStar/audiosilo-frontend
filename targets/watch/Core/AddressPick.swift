@@ -39,12 +39,16 @@ final class AddressPick {
 
   /// Where a token may go, once the pick allows it: the pick in flight is joined (a launch's, or a
   /// newer one that dropped it), else one is made (a background wake's: the paired URL asked with
-  /// no token, never home). Nil after a sign-out meanwhile, or when the pick it made was dropped.
+  /// no token, never home). Nil after a sign-out meanwhile, when the pick it made was dropped, or
+  /// once the waiting task is cancelled (it still waits out the probe in flight).
   func proven(serverURL: String, addresses: ServerAddresses?, serverId: String) async -> String? {
     let session = signOuts
     var made = false
     while session == signOuts {
       if let url = tokenBase(serverURL: serverURL, addresses: addresses) { return url }
+      // Given up on (the pull before play's timeout): no pick of its own, and no further wait.
+      // `Task.value` does not end on a cancel, so this is Wear's cancelled `join` as near as it goes.
+      if Task.isCancelled { return nil }
       if let picking {
         await picking.value
         continue
