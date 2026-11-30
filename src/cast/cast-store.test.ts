@@ -651,7 +651,7 @@ describe('a load still out on the receiver', () => {
     jest.useRealTimers();
   });
 
-  /** Book A cast, then paused there. `hold`: loads from then on wait for their answer. */
+  /** Book A cast, then paused there; loads from then on wait for their answer (`answers`). */
   async function castPaused() {
     const rx = fakeReceiver();
     await initializePlayback();
@@ -736,6 +736,23 @@ describe('a load still out on the receiver', () => {
     await flush();
     await again;
     expect(rx.remote.play).toHaveBeenCalledTimes(1);
+  });
+
+  it('a handover never answered shows its play on its way, then a Retry, never a plain Play', async () => {
+    await initializePlayback();
+    await usePlayer.getState().playBook('c1', 2, book, chapters, 10);
+    await flush();
+    mockLocal.emit({ state: 'playing', position: 12, duration: 60 });
+    await flush();
+    const rx = fakeReceiver();
+    jest.mocked(rx.remote.load).mockImplementation(() => new Promise<void>(() => {}));
+    const begun = currentRouter()!.beginCast(rx.cast);
+    await jest.advanceTimersByTimeAsync(20_000);
+    await begun;
+    expect(rx.remote.play).not.toHaveBeenCalled();
+    expect(usePlayer.getState().snapshot.state).toBe('loading');
+    await jest.advanceTimersByTimeAsync(4_000);
+    expect(usePlayer.getState().snapshot.state).toBe('error');
   });
 
   it('never answered, it sends nothing to the media it replaces, the Retry still shown', async () => {

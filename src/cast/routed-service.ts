@@ -278,7 +278,10 @@ export class RoutedPlaybackService implements PlaybackService {
       // A play or pause asked while the book was on its way stands over the phone's own.
       const ask = this.handoverAsk;
       this.handoverAsk = null;
-      if (ask === 'play' || (ask === null && wasPlaying)) await cast.play();
+      if (ask === 'play' || (ask === null && wasPlaying)) {
+        await cast.play();
+        if (current()) cast.showHeldPlay();
+      }
     } catch (err) {
       if (!current()) return;
       this.handoverAsk = null;

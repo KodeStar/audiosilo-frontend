@@ -5023,7 +5023,7 @@ on first need). NOT device-verified (no Cast device yet).
   snapshot stays `playing` while it reloads, as through the receiver's buffering and between items
   (`castState`: an idle with no reason after `playing`, never a play button; bounded, below), or the store's 3 s
   stall watchdog would call the mint and the load a dead stream; a reload the receiver neither
-  answers within `LOAD_ANSWER_MS` nor lands goes `loading` then, `unanswered`, and is that
+  answers within `LOAD_ANSWER_MS` nor lands goes `loading` then, `unlandedQueue`, and is that
   watchdog's to end with a Retry, as does one it answered and then neither landed (a status read
   or sent) nor sent any status event for `LOAD_ANSWER_MS` after (`heard` counts events only).
   An error shown (no mint due) is
@@ -5062,7 +5062,8 @@ on first need). NOT device-verified (no Cast device yet).
   `interrupted` stop included, or a status naming the asked file: `replacedGone`) is no refusal;
   once the load answered, that media's settled statuses on another file are no place and no word
   on the play state, and its late stop (`replacedStop`: an `interrupted` on any file within
-  `ASKED_MOVE_MS` of the queue, landed or not, or another file's stop before it landed) is no
+  `ASKED_MOVE_MS` of the queue, landed or not, or before a queue never answered lands
+  (`unlandedQueue`), or another file's stop before it landed) is no
   place, no pause and no reload; nor is the end of a file of it there (`replacedEnd`:
   followed, it would move the place meant to the next file, and the queue's own landing would be
   taken for the old media). A playing or paused status naming the asked URL can land a load
@@ -5087,12 +5088,18 @@ on first need). NOT device-verified (no Cast device yet).
   no answer (the handover's, `play`: `playing` then `loading`), never a plain Play, unless a
   play or pause was asked since or the receiver landed the place. A play asked for while a queue of
   ours (or its mint) is on its way is not sent to the receiver, nor does it send a second queue
-  (for at most `PLAY_HOLD_MS`, 25 s, so a load never answered holds no play for good; one that
+  (for at most `PLAY_HOLD_MS`, 25 s, from the last load, mint or send begun, so a load never
+  answered holds no play for good; one that
   ran out of its `LOAD_ANSWER_MS` with no landing, `unlandedQueue`, may leave the media it replaces
   on the receiver, another book included, so no play, speed or seek is sent there, fe#558: a play
   is held for its landing, or past `PLAY_HOLD_MS` sends the queue again, a seek sends it again
   there, the speed goes as it lands; a pause is sent, as it only stops that media, and is owed to
-  the queue, `pauseOwed`, should it land playing):
+  the queue, `pauseOwed`, should it land playing: what the receiver says on the file it replaces,
+  `over`, its answer to that very pause first, settles nothing, but a play of the TV remote's there
+  ends it. Nor do that media's statuses make the book another sender's, `replaced`. A move made
+  while such a load is out or unlanded is chained on its place however long ago it was asked,
+  `queueOut`: still that queue's landing, and still the same media from before it. A handover's
+  play held so is shown `playing` then `loading`, `showHeldPlay`):
   the queue goes out playing, or is played once it answers (a load refused with no mint due
   included), and a queue that lands paused while a play stands (a seek made before it landed
   included, sent or read) is played then, once (`settleLanding`; the load's answer after it
