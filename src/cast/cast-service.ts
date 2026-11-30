@@ -2109,15 +2109,18 @@ export class CastPlaybackService implements PlaybackService {
     }
     // A settled item of the queue a load in flight replaces (`ofEarlierQueue`) can name the very
     // URL the load asks for (a resend with the same token): neither its landing nor the receiver
-    // skipping past it (`landInFlight`, `skippedPast`). A status naming no media counts only
-    // with an id that was current or listed before the send: one only ever seen loading did not
-    // say whose media it is.
+    // skipping past it (`landInFlight`, `skippedPast`). Only an id from before the send: a read
+    // takes no ids (`noteItems`), and one naming an item above them is the new queue's. A status
+    // naming no media counts only with an id that was current or listed before the send: one
+    // only ever seen loading did not say whose media it is.
+    const earlier = this.earlierItems;
     if (
       this.loadsInFlight > 0 &&
       isSettled(status) &&
       status.currentItemId &&
+      earlier &&
       this.ofEarlierQueue() &&
-      (status.contentId || status.currentItemId <= (this.earlierItems?.listed ?? 0))
+      status.currentItemId <= (status.contentId ? earlier.top : earlier.listed)
     )
       return;
     if (!read) {

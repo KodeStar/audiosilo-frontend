@@ -3362,6 +3362,46 @@ describe('CastPlaybackService', () => {
         },
       );
 
+      it('the read after a refusal places a later item of the refused queue (no earlier-queue fence)', async () => {
+        const { t, rx } = await castPlaying();
+        const end = {
+          playerState: 'idle',
+          idleReason: 'error',
+          currentItemId: 0,
+          position: 0,
+          rate: 1,
+        } as const;
+        // A Retry of the book: both its sends are refused at once and never answered.
+        rx.holdAnswer();
+        const loading = t.svc.load(TRACKS, 0, 50, [], BOOK);
+        await flush();
+        t.status(null);
+        t.status(end);
+        jest
+          .mocked(t.remote.readStatus)
+          .mockResolvedValueOnce(end)
+          .mockResolvedValueOnce(end)
+          .mockImplementationOnce(async () => ({
+            playerState: 'playing',
+            currentItemId: 90,
+            contentId: t.url(2),
+            position: 3,
+            rate: 1,
+          }));
+        holdLoad(t);
+        jest.advanceTimersByTime(20_000);
+        await flush();
+        await flush();
+        t.status(null);
+        t.status(end);
+        jest.advanceTimersByTime(20_000);
+        await flush();
+        await loading;
+        await flush();
+        // The receiver went on to file 2 of it: shown there, not the place the load asked for.
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 2 });
+      });
+
       it("the new queue's own refusal after its first status is still one", async () => {
         const { m, t, rx } = await castPlaying();
         rx.holdAnswer();
