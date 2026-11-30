@@ -1068,9 +1068,9 @@ export type Progress = {
    * (or Jumps there), so the device that never saw the sync answer can still offer it. */
   other_place?: ListeningOtherPlace;
   /** The listen span that last placed this row, as its device sent it (`listening_sync`
-   * servers, fe#421). Absent when anything else wrote the row since (a finish, a `PUT`, an
-   * edit, an import, a move) and on older servers. Read by the watches only; the server
-   * ignores it on a `PUT`. */
+   * servers, fe#421). Absent when anything else wrote the row since (a finish or unfinish, a
+   * `PUT`, an edit, an import, a move, an Audible place sync) and on older servers. Read by the
+   * watches only; the server ignores it on a `PUT`. */
   last_span?: ListeningLastSpan;
   /** The book's `Book.cover_version` (the cover URL's cache buster). Sent on
    * GET /me/progress rows whose path is an indexed book only: absent on a single

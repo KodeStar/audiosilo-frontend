@@ -179,7 +179,8 @@ struct ProgressRow: Codable, Equatable, Sendable {
   var finishedAt: String?
   var deviceName: String?
   var otherPlace: OtherPlace?
-  /// Nil when anything but a listen wrote the row since, and from a server before it.
+  /// Nil when anything but a device's listen wrote the row since (an Audible place sync leaves
+  /// none), and from a server before it.
   var lastSpan: LastSpan?
 
   var ref: BookRef { BookRef(libraryId: libraryId, path: path) }

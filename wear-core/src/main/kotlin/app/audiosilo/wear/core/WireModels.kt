@@ -197,7 +197,10 @@ data class ProgressRow(
   val finishedAt: String? = null,
   val deviceName: String? = null,
   val otherPlace: OtherPlace? = null,
-  /** Null when anything but a listen wrote the row since, and from a server before it. */
+  /**
+   * Null when anything but a device's listen wrote the row since (an Audible place sync leaves
+   * none), and from a server before it.
+   */
   val lastSpan: LastSpan? = null,
 ) {
   val ref: BookRef
