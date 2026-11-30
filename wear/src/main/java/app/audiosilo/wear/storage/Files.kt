@@ -60,8 +60,16 @@ class Files(val root: File, val noBackup: File) : BookStorage {
   val sentPlaces: File get() = File(noBackup, "sent-places.json")
   val pendingRevokes: File get() = File(noBackup, "pending-revokes")
 
-  /** The files whose read the launch waits for (`AppModel.restoreSession`, `StorageWait`). */
-  val storageGate: List<File> get() = listOf(session, account, places, acks, syncState)
+  /**
+   * The files whose read the launch waits for (`AppModel.restoreSession`, `StorageWait`): the
+   * session and account, and the listening a launch recovers from (fe#540: the open span, the
+   * move a kill cut short and the sent places too), which an unread file would lose if read as
+   * empty and written over.
+   */
+  val storageGate: List<File> get() = listOf(session, account, places, acks, syncState, sentPlaces) + spanFiles
+
+  /** The open span's two files (`FileSpanStore`): read only at launch, so the launch waits on them. */
+  val spanFiles: List<File> get() = listOf(openSpan, openSpanMove)
 
   /** A book's item cache file. */
   fun item(ref: BookRef): File = File(items, safeName(ref.key) + ".json")

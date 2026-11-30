@@ -8,6 +8,9 @@
 package app.audiosilo.wear.core
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -81,8 +84,55 @@ class AddressPickerTest {
     assertEquals(addrs.home, AddressPicker.pick("https://paired", addrs, "srv", log.probe))
     assertEquals(listOf("http://192.168.0.5:8080"), log.asked)
     val none = ProbeLog()
-    AddressPicker.pick("https://paired", ServerAddresses(away = "https://a"), "srv", none.probe)
+    AddressPicker.pick("https://paired", ServerAddresses(away = "https://paired/"), "srv", none.probe)
     assertEquals(emptyList<String>(), none.asked)
+  }
+
+  @Serializable
+  private data class PickVector(
+    val name: String,
+    @SerialName("server_url") val serverUrl: String,
+    val addresses: ServerAddresses? = null,
+    val answers: Map<String, String>,
+    val current: String? = null,
+    val pick: String,
+    val asked: List<String>,
+    val rechecks: Boolean,
+    @SerialName("token_before_pick") val tokenBeforePick: String? = null,
+  )
+
+  // fe#519: a sign-in through away (the paired URL gave a captive page or a gateway error) stays
+  // there until the paired URL answers as this server again. The Apple Watch reads the same cases.
+  @Test
+  fun theSharedPickCases() = runBlocking {
+    val json = requireNotNull(javaClass.getResource("/address-pick.json")).readText()
+    for (v in Json.decodeFromString<List<PickVector>>(json)) {
+      val log = ProbeLog(v.answers)
+      assertEquals(v.name, v.pick, AddressPicker.pick(v.serverUrl, v.addresses, "srv", log.probe))
+      assertEquals(v.name, v.asked, log.asked)
+      assertEquals(v.name, v.rechecks, AddressPicker.rechecks(v.current, v.serverUrl, v.addresses))
+      assertEquals(v.name, v.tokenBeforePick, AddressPicker.tokenBase(null, v.serverUrl, v.addresses))
+      assertEquals(v.name, v.pick, AddressPicker.tokenBase(v.pick, v.serverUrl, v.addresses))
+    }
+  }
+
+  @Serializable
+  private data class MergeVector(
+    val name: String,
+    val prior: ServerAddresses? = null,
+    val fresh: ServerAddresses? = null,
+    val merged: ServerAddresses? = null,
+  )
+
+  // What a server's answer leaves of the kept addresses: the phone's `mergeAddresses`, which reads
+  // the same cases, as does the Apple Watch. The server's `away` is its configuration (absent =
+  // none): a retired public address is never used again, while an answer that says nothing keeps them.
+  @Test
+  fun theSharedMergeCases() {
+    val json = requireNotNull(javaClass.getResource("/address-merge.json")).readText()
+    for (v in Json.decodeFromString<List<MergeVector>>(json)) {
+      assertEquals(v.name, v.merged, AddressPicker.merge(v.prior, v.fresh))
+    }
   }
 
   @Test
@@ -306,6 +356,33 @@ class AddressPickerTest {
     }
   }
 
+  // fe#499: a sign-in proxy's 401 never reached the server, so the pairing token is unused: the
+  // other addresses are tried, and with none answering the proxy's refusal stands.
+  @Test
+  fun aProxys401AtTheBaseTriesTheOtherAddresses() = runBlocking {
+    val proxy = APIError(401, fromProxy = true)
+    assertTrue(AddressPicker.tokenUnused(proxy))
+    assertFalse("the server's own 401 used the token", AddressPicker.tokenUnused(APIError(401)))
+    val tried = ArrayList<String>()
+    val result =
+      AddressPicker.exchange(base, ServerAddresses(null, "https://away"), "srv",
+        attempt = { url ->
+          tried += url
+          if (url == base) throw proxy
+          "session"
+        },
+        isTimeout = { false }, probe = { null })
+    assertEquals(listOf(base, "https://away"), tried)
+    assertEquals("https://away", result.base)
+    try {
+      AddressPicker.exchange<String>(base, ServerAddresses(null, "https://away"), "srv",
+        attempt = { throw proxy }, isTimeout = { false }, probe = { null })
+      fail("exchange succeeded")
+    } catch (e: APIError) {
+      assertTrue(e.fromProxy)
+    }
+  }
+
   @Test
   fun aGatewayTimeoutAtTheBaseNeverTriesHome() = runBlocking {
     val tried = ArrayList<String>()
@@ -383,6 +460,49 @@ class RenditionPlanTest {
     assertEquals(RenditionPlan.Refusal.Unavailable, RenditionPlan.refusal(APIError(400, "bad_rendition")))
     assertEquals(RenditionPlan.Refusal.Gone, RenditionPlan.refusal(APIError(404)))
     assertEquals(RenditionPlan.Refusal.SignedOut, RenditionPlan.refusal(APIError(401)))
+    assertEquals(RenditionPlan.Refusal.Proxy, RenditionPlan.refusal(APIError(401, fromProxy = true)))
+  }
+
+  // fe#499, allowed: the server's own 401 (its mark, or its JSON body while the mark is not known)
+  // signs the watch out. Denied: a proxy's 401 never does, also in the server's exact body once the
+  // server is known to mark its 401s.
+  @Test
+  fun onlyTheServersOwn401SignsOut() {
+    val serverBody = """{"error":"invalid or expired token"}"""
+    val marked = APIError.of(401, "<html>", null, markHeader = "unauthorized", marksUnauthorized = true)
+    assertEquals(RenditionPlan.Refusal.SignedOut, RenditionPlan.refusal(marked))
+    assertEquals(RenditionPlan.Refusal.SignedOut, RenditionPlan.refusal(APIError.of(401, serverBody, null)))
+
+    assertEquals(RenditionPlan.Refusal.Proxy, RenditionPlan.refusal(APIError.of(401, "<html>Sign in</html>", null)))
+    val lookalike = APIError.of(401, serverBody, null, markHeader = null, marksUnauthorized = true)
+    assertEquals(RenditionPlan.Refusal.Proxy, RenditionPlan.refusal(lookalike))
+    assertEquals(UnauthorizedOrigin.REFUSED, RenditionPlan.message(RenditionPlan.Refusal.Proxy))
+    assertFalse("a proxy's refusal is no word on the chapters", RenditionPlan.meansNoChapters(lookalike))
+    // Only a 401: a proxy's page on another status keeps that status's rule.
+    assertFalse(APIError.of(403, "<html>", null).fromProxy)
+  }
+
+  @Serializable
+  private data class OriginVector(
+    val name: String,
+    val mark: String? = null,
+    val body: String,
+    val marks: Boolean? = null,
+    val servers: Boolean,
+  )
+
+  @Test
+  fun theSharedUnauthorizedOriginCases() {
+    val json = requireNotNull(javaClass.getResource("/unauthorized-origin.json")).readText()
+    for (v in Json.decodeFromString<List<OriginVector>>(json)) {
+      assertEquals(v.name, v.servers, UnauthorizedOrigin.isServers(UnauthorizedOrigin.mark(v.mark), v.body, v.marks))
+      val e = APIError.of(401, v.body, null, v.mark, v.marks)
+      assertEquals(
+        v.name,
+        if (v.servers) RenditionPlan.Refusal.SignedOut else RenditionPlan.Refusal.Proxy,
+        RenditionPlan.refusal(e),
+      )
+    }
   }
 
   @Test

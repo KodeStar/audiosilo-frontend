@@ -233,6 +233,123 @@ class TokenStoreTest {
     assertTrue(store.contains("recent"))
   }
 
+  // fe#540: written while the wall clock was a year behind, set right since. Within the boot that
+  // wrote it the request ages by the monotonic clock, and a later boot counts from the write time
+  // moved to where the corrected clock puts it.
+  @Test
+  fun aRequestWrittenWhileTheClockWasBehindIsNotDroppedOnceItIsSetRight() = runTest {
+    val folder = File(dir, "pending")
+    val hour = 3_600_000L
+    var now = System.currentTimeMillis()
+    var sinceBoot = 1_000L
+    var boot = "7"
+    val store = PendingRevokes(folder, PlainCipher(), sinceBootMs = { sinceBoot }, boot = { boot }) { now }
+    assertTrue(store.remember(Account("srv", "Home", 1, "reader", "https://old.invalid", signedInAt = Instant.EPOCH), "old"))
+    val old = File(folder, "${sha256Hex("old")}.bin")
+    assertTrue(old.setLastModified(now - 365L * 24 * hour))
+    now += hour
+    sinceBoot += hour
+    store.retry({ JsonLoad.Missing }, { null }) { _, _ -> throw AssertionError("no server answers") }
+    assertTrue("an hour old, not a year", store.contains("old"))
+    assertEquals((now - hour).toDouble(), old.lastModified().toDouble(), 2_000.0)
+    boot = "8"
+    sinceBoot = 60_000L
+    now += hour
+    store.retry({ JsonLoad.Missing }, { null }) { _, _ -> throw AssertionError("no server answers") }
+    assertTrue("the next boot counts from the corrected write time", store.contains("old"))
+  }
+
+  // The other way round: written with the clock right, set forty days back later in that boot. The
+  // write time stays where it was (moved on only, never back), so the next boot, its clock right
+  // again, does not take the request for forty days old and drop it untried.
+  @Test
+  fun aClockSetBackInTheWritingBootNeverDropsTheRequestEarlyInALaterBoot() = runTest {
+    val folder = File(dir, "pending")
+    val hour = 3_600_000L
+    val written = System.currentTimeMillis()
+    var now = written
+    var sinceBoot = 1_000L
+    var boot = "7"
+    val store = PendingRevokes(folder, PlainCipher(), sinceBootMs = { sinceBoot }, boot = { boot }) { now }
+    assertTrue(store.remember(Account("srv", "Home", 1, "reader", "https://old.invalid", signedInAt = Instant.EPOCH), "old"))
+    val old = File(folder, "${sha256Hex("old")}.bin")
+    val stamped = old.lastModified()
+    now = written - 40L * 24 * hour + hour
+    sinceBoot += hour
+    store.retry({ JsonLoad.Missing }, { null }) { _, _ -> throw AssertionError("no server answers") }
+    assertEquals("never moved back", stamped, old.lastModified())
+    boot = "8"
+    sinceBoot = 60_000L
+    now = written + 2 * hour
+    store.retry({ JsonLoad.Missing }, { null }) { _, _ -> throw AssertionError("no server answers") }
+    assertTrue("two hours old, not forty days", store.contains("old"))
+  }
+
+  // fe#540: carried into a boot whose clock is still behind (the time not given yet). The count
+  // starts again from that pass on this boot's monotonic clock, so the clock set right an hour
+  // later never ages it by the gap and drops it untried.
+  @Test
+  fun aRequestCarriedIntoABootWhoseClockIsBehindIsNotDroppedOnceItIsSetRight() = runTest {
+    val folder = File(dir, "pending")
+    val day = 86_400_000L
+    val written = System.currentTimeMillis()
+    var now = written
+    var sinceBoot = 1_000L
+    var boot = "7"
+    val store = PendingRevokes(folder, PlainCipher(), sinceBootMs = { sinceBoot }, boot = { boot }) { now }
+    assertTrue(store.remember(Account("srv", "Home", 1, "reader", "https://old.invalid", signedInAt = Instant.EPOCH), "old"))
+    boot = "8"
+    sinceBoot = 5_000L
+    now = written - 365 * day
+    store.retry({ JsonLoad.Missing }, { null }) { _, _ -> throw AssertionError("no server answers") }
+    assertTrue(store.contains("old"))
+    sinceBoot += 3_600_000L
+    now = written + 2 * day
+    store.retry({ JsonLoad.Missing }, { null }) { _, _ -> throw AssertionError("no server answers") }
+    assertTrue("an hour into this boot, not a year", store.contains("old"))
+  }
+
+  // A request that does not open this time (a Keystore that refuses, a read that fails) is tried
+  // again later, and still ages meanwhile: never kept for good.
+  @Test
+  fun aRequestThatDoesNotOpenStillAgesOut() = runTest {
+    val folder = File(dir, "pending")
+    val now = System.currentTimeMillis()
+    val inner = PlainCipher()
+    var refuses = false
+    val cipher =
+      object : TokenCipher {
+        override fun seal(plain: ByteArray) = inner.seal(plain)
+
+        override fun open(sealed: ByteArray): ByteArray {
+          if (refuses) throw java.security.ProviderException("the Keystore refuses")
+          return inner.open(sealed)
+        }
+      }
+    val store = PendingRevokes(folder, cipher) { now }
+    val account = Account("srv", "Home", 1, "reader", "https://old.invalid", signedInAt = Instant.EPOCH)
+    assertTrue(store.remember(account, "old"))
+    assertTrue(store.remember(account, "recent"))
+    assertTrue(File(folder, "${sha256Hex("old")}.bin").setLastModified(now - PendingRevokes.MAX_AGE_MS - 1_000))
+    refuses = true
+    store.retry({ JsonLoad.Missing }, { throw AssertionError("no probe") }) { _, _ -> throw AssertionError("no logout") }
+    assertFalse("past thirty days, opened or not", store.contains("old"))
+    assertTrue("tried again on the next pass", store.contains("recent"))
+  }
+
+  @Test
+  fun withinItsBootARequestAgesByTheMonotonicClock() = runTest {
+    val folder = File(dir, "pending")
+    val now = System.currentTimeMillis()
+    var sinceBoot = 5_000L
+    val store = PendingRevokes(folder, PlainCipher(), sinceBootMs = { sinceBoot }, boot = { "3" }) { now }
+    assertTrue(store.remember(Account("srv", "Home", 1, "reader", "https://old.invalid", signedInAt = Instant.EPOCH), "old"))
+    // The wall clock says a moment ago (it was set back since); thirty days have passed since the boot's write.
+    sinceBoot += PendingRevokes.MAX_AGE_MS + 1_000
+    store.retry({ JsonLoad.Missing }, { throw AssertionError("no probe") }) { _, _ -> throw AssertionError("no logout") }
+    assertFalse(store.contains("old"))
+  }
+
   @Test
   fun aWriteTimeAheadOfTheClockStartsTheCountAgain() = runTest {
     val folder = File(dir, "pending")
@@ -245,6 +362,53 @@ class TokenStoreTest {
     store.retry({ JsonLoad.Missing }, { null }) { _, _ -> throw AssertionError("no server answers") }
     assertTrue(store.contains("old"))
     assertTrue(old.lastModified() <= now)
+  }
+
+  // fe#540: a session exchanged but not kept was logged out once, unrecorded; a failure left it live.
+  @Test
+  fun aSessionExchangedButNotKeptIsRecordedUntilItsLogoutLands() = runTest {
+    val store = PendingRevokes(File(dir, "pending"), PlainCipher())
+    val account = Account("srv", "Home", 1, "reader", "https://away.invalid", signedInAt = Instant.EPOCH)
+    assertTrue(store.endUnkept(account, "offline", "https://home.invalid") { _, _ -> throw java.io.IOException("offline") })
+    assertTrue("left for the retries", store.contains("offline"))
+    // The retries try the address that answered the exchange too, first.
+    val probed = mutableListOf<String>()
+    store.retry({ JsonLoad.Missing }, { probed += it; null }) { _, _ -> throw AssertionError("no server answers") }
+    assertEquals(listOf("https://home.invalid", "https://away.invalid"), probed)
+    // The account's own address spelled with a trailing slash is the same address: probed once.
+    val slash = PendingRevokes(File(dir, "slash"), PlainCipher())
+    assertTrue(slash.endUnkept(account, "slash", "https://away.invalid/") { _, _ -> throw java.io.IOException("offline") })
+    probed.clear()
+    slash.retry({ JsonLoad.Missing }, { probed += it; null }) { _, _ -> throw AssertionError("no server answers") }
+    assertEquals(listOf("https://away.invalid/"), probed)
+    val tried = mutableListOf<Pair<String, String>>()
+    assertFalse(store.endUnkept(account, "ended", "https://home.invalid") { base, token -> tried += base to token })
+    assertEquals(listOf("https://home.invalid" to "ended"), tried)
+    assertFalse(store.contains("ended"))
+    assertFalse(
+      store.endUnkept(account, "gone", "https://home.invalid") { _, _ ->
+        throw app.audiosilo.wear.core.APIError(401, message = "invalid or expired token")
+      },
+    )
+    assertFalse(store.contains("gone"))
+    // Nowhere to record it (the folder can't be made): the one try, as before.
+    val full = PendingRevokes(File(File(dir, "blocked").apply { writeText("") }, "pending"), PlainCipher())
+    var tries = 0
+    assertFalse(full.endUnkept(account, "t", "https://home.invalid") { _, _ -> tries++; throw java.io.IOException("offline") })
+    assertEquals(1, tries)
+  }
+
+  // fe#540: a sign-out whose both local markers failed left its removals queued; a same-account
+  // pair must not sign in over the files they will delete.
+  @Test
+  fun aPairForTheSameAccountWaitsForItsSignOutStillUnderWay() {
+    val url = "https://away.invalid"
+    val owner = Account("srv", "Home", 1, "reader", url, signedInAt = Instant.EPOCH)
+    val pair = PairMessage("srv", "Home", 1, "reader", url, url, ServerAddresses(), "pt", Instant.EPOCH, "Phone")
+    assertTrue(signsInOverOwner(owner, pair, signOutPending = false, revokeRecorded = false))
+    assertFalse("a logout recorded for the token on disk", signsInOverOwner(owner, pair, signOutPending = false, revokeRecorded = true))
+    assertFalse("the emptied session", signsInOverOwner(owner, pair, signOutPending = true, revokeRecorded = false))
+    assertFalse("another user", signsInOverOwner(owner, pair.copy(userId = 2), signOutPending = false, revokeRecorded = false))
   }
 
   @Test
@@ -517,6 +681,27 @@ class StorageWaitTest {
     assertEquals("earlier", earlier.readText())
     assertEquals(listOf("places.json.unreadable-1", "places.json.unreadable-2"), asides(files.root))
     assertFalse(wait.blocked())
+  }
+
+  // fe#540: the open span, the move a kill cut short and the sent places join the wait. Read as
+  // empty, the launch would write over a span or a Removed marker.
+  @Test
+  fun theSpanAndSentPlacesFilesHoldTheLaunchUntilTheyReadOrGoAside() {
+    files.root.mkdirs()
+    val acks = AckStore(files.acks)
+    val places = PlaceStore(files.places)
+    fun read() = listeningRead(files, places, acks, Outbox(files.root, acks, "device", sentPlacesFile = files.sentPlaces))
+    assertTrue(read())
+    for ((i, file) in listOf(files.openSpan, files.openSpanMove, files.sentPlaces).withIndex()) {
+      unreadable(file)
+      assertFalse(file.name, read())
+      val wait = waitFor()
+      assertTrue(file.name, wait.blocked())
+      assertEquals(emptyList<File>(), wait.setAside(epochMs = i.toLong()))
+      assertTrue(file.name, read())
+    }
+    assertEquals(listOf("open-span-move.json.unreadable-1", "open-span.json.unreadable-0"), asides(files.root))
+    assertEquals(listOf("sent-places.json.unreadable-2"), asides(files.noBackup))
   }
 
   @Test

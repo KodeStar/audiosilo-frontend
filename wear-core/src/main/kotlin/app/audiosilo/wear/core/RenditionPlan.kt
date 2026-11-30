@@ -92,8 +92,14 @@ object RenditionPlan {
     /** This server makes no renditions now (404 `rendition_unavailable`, 400 `bad_rendition`). */
     data object Unavailable : Refusal
 
-    /** The sign-in is gone (401): sign in again from the phone. */
+    /** The sign-in is gone (the server's own 401): sign in again from the phone. */
     data object SignedOut : Refusal
+
+    /**
+     * A sign-in proxy in front of the server turned the request away (its 401, fe#499): the sign-in
+     * stands; Try again once the proxy lets the watch through.
+     */
+    data object Proxy : Refusal
 
     /** The book or file is gone (404), or no access (403). */
     data object Gone : Refusal
@@ -116,7 +122,8 @@ object RenditionPlan {
   fun meansNoChapters(e: APIError): Boolean =
     when (refusal(e)) {
       is Refusal.Retry,
-      Refusal.SignedOut -> false
+      Refusal.SignedOut,
+      Refusal.Proxy -> false
       is Refusal.Failed,
       Refusal.Unavailable,
       Refusal.Gone -> true
@@ -132,6 +139,7 @@ object RenditionPlan {
       is Refusal.Failed -> "A file of this book can't be made for the watch."
       Refusal.Unavailable -> "This server can't make books for the watch now."
       Refusal.SignedOut -> "Signed out. Set up the watch again from your phone."
+      Refusal.Proxy -> UnauthorizedOrigin.REFUSED
       Refusal.Gone -> "This book is no longer on the server."
     }
 
@@ -139,7 +147,7 @@ object RenditionPlan {
     val retry = max(MIN_POLL, e.retryAfter ?: DEFAULT_POLL)
     return when {
       e.status == 422 -> Refusal.Failed(e.retryAfter)
-      e.status == 401 -> Refusal.SignedOut
+      e.status == 401 -> if (e.fromProxy) Refusal.Proxy else Refusal.SignedOut
       e.code == "rendition_unavailable" || e.code == "bad_rendition" -> Refusal.Unavailable
       e.status == 403 || e.status == 404 -> Refusal.Gone
       e.status >= 500 || e.status == 429 || e.status == 408 -> Refusal.Retry(retry)

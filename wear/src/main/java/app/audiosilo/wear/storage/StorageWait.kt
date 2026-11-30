@@ -1,9 +1,9 @@
-// The waiting screen's way out (fe#505). An unreadable session, account, places, acks or sync-state
-// file holds the watch on "Waiting to read your watch storage." and is read again every 5 s. Once
-// the wait has lasted `OFFER_AFTER_MS` the screen offers Start over, and a fresh pair from the
-// phone needs no wait: either moves the files that still do not read aside, in their own folder
-// as `<name>.unreadable-<epoch ms>` (never deleted, never written over), and the watch goes on as
-// if they were missing.
+// The waiting screen's way out (fe#505). An unreadable file in `Files.storageGate` holds the watch
+// on "Waiting to read your watch storage." and is read again every 5 s. Once the wait has lasted
+// `OFFER_AFTER_MS` the screen offers Start over, and a fresh pair from the phone needs no wait:
+// either moves the files that still do not read aside, in their own folder as
+// `<name>.unreadable-<epoch ms>` (never deleted, never written over), and the watch goes on as if
+// they were missing.
 package app.audiosilo.wear.storage
 
 import app.audiosilo.wear.core.JsonFile

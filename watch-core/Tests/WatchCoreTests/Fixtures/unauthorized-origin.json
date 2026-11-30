@@ -1,0 +1,93 @@
+[
+  {
+    "name": "marked: the server's, its page rewritten by a proxy",
+    "mark": "unauthorized",
+    "body": "<html>Unauthorized</html>",
+    "marks": true,
+    "servers": true
+  },
+  {
+    "name": "marked with a code and no body",
+    "mark": "invite_used",
+    "body": "",
+    "marks": null,
+    "servers": true
+  },
+  {
+    "name": "a blank mark is no mark",
+    "mark": "  ",
+    "body": "<html>Sign in</html>",
+    "marks": null,
+    "servers": false
+  },
+  {
+    "name": "unmarked on a server that marks, in the server's exact body",
+    "mark": null,
+    "body": "{\"error\":\"invalid or expired token\"}",
+    "marks": true,
+    "servers": false
+  },
+  {
+    "name": "unmarked and empty on a server that marks",
+    "mark": null,
+    "body": "",
+    "marks": true,
+    "servers": false
+  },
+  {
+    "name": "an older server's exact body",
+    "mark": null,
+    "body": "{\"error\":\"invalid or expired token\"}",
+    "marks": null,
+    "servers": true
+  },
+  {
+    "name": "a server that says it does not mark, its exact body",
+    "mark": null,
+    "body": "{\"error\":\"invalid or expired token\"}",
+    "marks": false,
+    "servers": true
+  },
+  {
+    "name": "the server's JSON error with another key, not known to mark",
+    "mark": null,
+    "body": "{\"error\":\"nope\",\"status\":401}",
+    "marks": null,
+    "servers": true
+  },
+  {
+    "name": "a proxy's page",
+    "mark": null,
+    "body": "<html>Sign in</html>",
+    "marks": null,
+    "servers": false
+  },
+  {
+    "name": "an empty 401",
+    "mark": null,
+    "body": "",
+    "marks": false,
+    "servers": false
+  },
+  {
+    "name": "a proxy's own JSON",
+    "mark": null,
+    "body": "{\"status\":401,\"message\":\"Unauthorized\"}",
+    "marks": null,
+    "servers": false
+  },
+  {
+    "name": "an empty error",
+    "mark": null,
+    "body": "{\"error\":\"\"}",
+    "marks": null,
+    "servers": false
+  },
+  {
+    "name": "a JSON string",
+    "mark": null,
+    "body": "\"unauthorized\"",
+    "marks": null,
+    "servers": false
+  }
+]

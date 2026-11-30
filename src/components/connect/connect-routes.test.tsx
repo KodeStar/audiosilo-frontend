@@ -72,7 +72,12 @@ jest.mock('@/api/provider', () => ({
 import ConnectRoute from '@/app/connect/index';
 import ReadyRoute from '@/app/connect/ready';
 import SignInRoute from '@/app/connect/sign-in';
-import { holdInvite, holdReconnect, takeInviteCode } from '@/components/connect/invite-handoff';
+import {
+  endLinkTokens,
+  holdInvite,
+  holdReconnect,
+  takeInviteCode,
+} from '@/components/connect/invite-handoff';
 /* eslint-enable import/first */
 
 const user = { id: 1, username: 'u', role: 'user' } as User;
@@ -145,6 +150,48 @@ describe('/connect', () => {
     mockParams = {};
     await r.rerender(<ConnectRoute />);
     await act(async () => mockRefocus?.());
+    expect(screen.getByText('first step')).toBeTruthy();
+    expect(mockLeave).not.toHaveBeenCalled();
+  });
+
+  // fe#357: a first run's dead link, then a sign-in on the next step: "Your library is ready."
+  // sits over this screen, and Back from it onto this screen leaves the flow.
+  it.each<Record<string, string>>([{ token: 'used' }, { oidc: '1' }])(
+    'leaves on Back from "ready" when a first run signed in after its link (%o) went',
+    async (link) => {
+      signedOut();
+      mockServed = 'https://a';
+      mockParams = link;
+      const r = await render(<ConnectRoute />);
+      mockParams = {};
+      await r.rerender(<ConnectRoute />);
+      await act(async () => signedIn(null));
+      expect(mockLeave).not.toHaveBeenCalled();
+      await act(async () => mockRefocus?.());
+      expect(mockLeave).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  // fe#357: the web's Forward from "ready" mounts a first run's spent step again (its
+  // history snapshot); its token opens no link, so it is never exchanged a second time.
+  it("bounces a step mounted again with a first run's spent token", async () => {
+    endLinkTokens(['spent']);
+    signedIn();
+    mockParams = { token: 'spent' };
+    await render(<ConnectRoute />);
+    expect(screen.getByText('left onboarding')).toBeTruthy();
+    mockParams = { token: 'fresh' };
+    await render(<ConnectRoute />);
+    expect(screen.getByText('first step')).toBeTruthy();
+  });
+
+  it('keeps the step on screen as the first run ends where it is', async () => {
+    signedOut();
+    mockParams = { token: 'pairing' };
+    const r = await render(<ConnectRoute />);
+    endLinkTokens(['pairing']);
+    await act(async () => signedIn(null));
+    await r.rerender(<ConnectRoute />);
     expect(screen.getByText('first step')).toBeTruthy();
     expect(mockLeave).not.toHaveBeenCalled();
   });

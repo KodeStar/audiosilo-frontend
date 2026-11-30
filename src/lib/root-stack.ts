@@ -80,6 +80,13 @@ function tabStackState(state: NavState | undefined, tab: string): NavState | nul
   return null;
 }
 
+/** The routes of stack `name` (a tab's, or another stack route's such as `connect`) in
+ * `state`, its root first, with their params; none when there is no such stack (or the
+ * router isn't ready). */
+export function stackRoutesOf(name: string, state: NavState | undefined): readonly NavRoute[] {
+  return tabStackState(state, name)?.routes ?? [];
+}
+
 /**
  * Pop tab `tab`'s stack back to its root, which keeps the root's own params (Library's
  * mode, the You hub's section). Any tab, by its stack's key, not only the focused one, and
