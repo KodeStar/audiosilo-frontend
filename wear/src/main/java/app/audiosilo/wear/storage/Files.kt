@@ -61,9 +61,14 @@ class Files(val root: File, val noBackup: File) : BookStorage {
 
   override fun folder(record: DownloadRecord): File = File(books, record.folder)
 
-  /** A retag changes the displayed names. The audio already downloaded keeps its chapters and place. */
+  /**
+   * A retag changes the displayed names. The audio already downloaded keeps its chapters and place.
+   * `stillWanted` is asked under the lock `clearItems` takes, so a read an account left meanwhile
+   * never writes its item back after the sign-out removed them.
+   */
   @Synchronized
-  fun refreshTitle(ref: BookRef, fresh: Book) {
+  fun refreshTitle(ref: BookRef, fresh: Book, stillWanted: () -> Boolean = { true }) {
+    if (!stillWanted()) return
     val file = JsonFile(item(ref), ItemCache.serializer())
     when (val kept = file.load()) {
       JsonLoad.Missing -> saveItem(ref, ItemCache(fresh))
@@ -75,6 +80,12 @@ class Files(val root: File, val noBackup: File) : BookStorage {
       }
       else -> Unit
     }
+  }
+
+  /** Remove every book's item (the account was left), under `refreshTitle`'s lock. */
+  @Synchronized
+  fun clearItems() {
+    items.deleteRecursively()
   }
 
   @Synchronized

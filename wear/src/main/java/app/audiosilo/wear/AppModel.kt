@@ -1133,7 +1133,7 @@ class AppModel private constructor(private val context: Context) {
     held.forget(previousOwner, Instant.now())
     removeAllBooks()
     library.clear(durable)
-    files.items.deleteRecursively()
+    files.clearItems()
     // The account's listening writes still queued go, its files removed next: one a full disk
     // still refuses neither holds the removals back nor keeps the main looper on its tries.
     forgetListening()

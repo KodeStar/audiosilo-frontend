@@ -80,8 +80,9 @@ class ContinueListening(private val files: Files, private val onItemRead: (BookR
           fetch = { ref ->
             orNull { api.item(ref) }?.also { book ->
               if (current()) {
-                // The item file is decoded whole: off the main thread.
-                withContext(Dispatchers.IO) { files.refreshTitle(ref, book) }
+                // The item file is decoded whole: off the main thread. Asked again there: a
+                // sign-out while it waits for the thread clears the items (`Files.clearItems`).
+                withContext(Dispatchers.IO) { files.refreshTitle(ref, book, ::current) }
                 onItemRead(ref, book)
               }
             }
