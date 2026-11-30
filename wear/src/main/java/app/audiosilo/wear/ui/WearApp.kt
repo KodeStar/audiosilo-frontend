@@ -9,6 +9,7 @@ package app.audiosilo.wear.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -155,13 +156,13 @@ internal fun Busy(label: String) {
 }
 
 @Composable
-internal fun Note(text: String, center: Boolean = false) {
+internal fun Note(text: String, center: Boolean = false, modifier: Modifier = Modifier) {
   Text(
     text,
     style = MaterialTheme.typography.bodySmall,
     color = MaterialTheme.colorScheme.onSurfaceVariant,
     textAlign = if (center) TextAlign.Center else null,
-    modifier = Modifier.fillMaxWidth(),
+    modifier = modifier.fillMaxWidth(),
   )
 }
 
@@ -170,15 +171,19 @@ internal fun Note(text: String, center: Boolean = false) {
 /**
  * Files the watch needs do not read (fe#505); they are read again every 5 s. After about 30 s,
  * Start over moves the ones that still do not read aside and goes on without them.
+ *
+ * With no header above it, the first line sits near the top of the round screen once Start over
+ * shows, where the circle is narrow: the lines are centred and inset so no letter is cut off.
  */
 @Composable
 private fun StorageWaitScreen(model: AppModel) {
   val canStartOver by model.canStartOver.collectAsState()
   var asking by remember { mutableStateOf(false) }
+  val inset = Modifier.padding(horizontal = 12.dp)
   ListScreen {
-    item { Note("Waiting to read your watch storage.") }
+    item { Note("Waiting to read your watch storage.", center = true, modifier = inset) }
     if (canStartOver) {
-      item { Note("Some files on this watch still can't be read.") }
+      item { Note("Some files on this watch still can't be read.", center = true, modifier = inset) }
       item {
         OutlinedButton(
           onClick = { asking = true },
