@@ -73,9 +73,10 @@ export function entryCaption(e: QueueEntry, progress: ProgressIndex, t: TFunctio
 }
 
 type DragValues = {
+  /** The lifted entry (`entryKey`), its row at the lift, and its row in the list now. */
   key: SharedValue<string | null>;
   origin: SharedValue<number>;
-  indexes: Record<string, number>;
+  from: SharedValue<number>;
   dy: SharedValue<number>;
   step: SharedValue<number>;
 };
@@ -119,24 +120,29 @@ export function QueueList({
   const [refocus, setRefocus] = useState<string | null>(null);
   const key = useSharedValue<string | null>(null);
   const origin = useSharedValue(-1);
-  const indexes = useMemo(() => Object.fromEntries(shown.map((e, i) => [entryKey(e), i])), [shown]);
+  const from = useSharedValue(-1);
   const dy = useSharedValue(0);
   const step = useSharedValue(0);
   const drag = useMemo<DragValues>(
-    () => ({ key, origin, indexes, dy, step }),
-    [key, origin, indexes, dy, step],
+    () => ({ key, origin, from, dy, step }),
+    [key, origin, from, dy, step],
   );
+  const indexes = useMemo(() => Object.fromEntries(shown.map((e, i) => [entryKey(e), i])), [shown]);
 
+  // The list changed under a drag: follow the lifted entry's row, or drop the drag if it went.
   useEffect(() => {
     const lifted = key.get();
-    if (lifted !== null && indexes[lifted] === undefined) key.set(null);
-  }, [key, indexes]);
+    if (lifted === null) return;
+    const i = indexes[lifted];
+    if (i === undefined) key.set(null);
+    from.set(i ?? -1);
+  }, [key, from, indexes]);
 
   // A row can re-render during a drag. Resolve the drop against the latest list.
-  const move = useLatest((key: string, toIndex: number, viaKeyboard = false) => {
-    const fromIndex = indexes[key] ?? -1;
+  const move = useLatest((lifted: string, toIndex: number, viaKeyboard = false) => {
+    const fromIndex = indexes[lifted] ?? -1;
     toIndex = Math.min(toIndex, shown.length - 1);
-    if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0 || toIndex >= shown.length) return;
+    if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0) return;
     const entry = shown[fromIndex];
     setPending({ base: entries, list: moveItem(shown, fromIndex, toIndex) });
     if (viaKeyboard) setRefocus(entryKey(entry));
@@ -232,6 +238,7 @@ function QueueRow({
         drag.step.set(height.get());
         runOnJS(setDragging)(true);
         drag.origin.set(index);
+        drag.from.set(index);
         drag.dy.set(0);
         drag.key.set(key);
       },
@@ -261,11 +268,11 @@ function QueueRow({
 
   const style = useAnimatedStyle(() => {
     const lifted = drag.key.get();
-    const from = lifted === null ? -1 : (drag.indexes[lifted] ?? -1);
     if (lifted === key) {
       const offset = (drag.origin.get() - index) * drag.step.get() + drag.dy.get();
       return { transform: [{ translateY: offset }], zIndex: 2 };
     }
+    const from = lifted === null ? -1 : drag.from.get();
     // No drag (or one just dropped): rows sit where they are at once, since the new
     // order has already moved them; easing back from the shifted spot would jump.
     if (from < 0) return { transform: [{ translateY: 0 }], zIndex: 0 };
