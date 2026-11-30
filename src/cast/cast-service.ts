@@ -70,7 +70,7 @@ const TIMER_LATE_MS = 2_000;
 const STUCK_MS = STALL_MS;
 /** How long (ms) the receiver's answer to a queue load is waited for: an SDK promise that never
  * settles must not keep a load in flight for good (`answered`). Below `PLAY_HOLD_MS`, so a play
- * held for the load is still sent at its answer. */
+ * held for the load still has its landing to wait for (`unlandedQueue`). */
 const LOAD_ANSWER_MS = 20_000;
 /** How close (seconds) to a file's end the receiver was last seen for a reload after its error
  * to go on to the next file (`refusedPlace`, `ranOut`): ticks come about once a second, and a
@@ -1699,7 +1699,9 @@ export class CastPlaybackService implements PlaybackService {
     const want = this.intended;
     if (!want?.queued) return;
     want.queued = false;
-    if (this.unanswered === this.queueSeq) void this.setRate(this.snapshot.rate);
+    if (this.unanswered === this.queueSeq && this.rateAskedAt > this.queuedAt) {
+      void this.setRate(this.snapshot.rate);
+    }
     if (status.playerState === 'paused' && this.playIntent === true) {
       const sent: LandingPlay = { queue: this.queueSeq, ask: this.asks };
       this.landingPlay = sent;

@@ -744,7 +744,7 @@ describe('a load still out on the receiver', () => {
     await flush();
     await jest.advanceTimersByTimeAsync(4_000);
     expect(usePlayer.getState().snapshot.state).toBe('error');
-    for (const fn of [rx.remote.pause, rx.remote.play]) jest.mocked(fn).mockClear();
+    jest.mocked(rx.remote.pause).mockClear(); // the stall watchdog's own
     await jest.advanceTimersByTimeAsync(16_000);
     await starting;
     const { play, pause, setRate, seek } = rx.remote;
