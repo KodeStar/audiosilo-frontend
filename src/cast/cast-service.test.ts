@@ -1286,6 +1286,8 @@ describe('CastPlaybackService', () => {
       await flush();
       expect(t.remote.loads).toHaveLength(3);
       expect(t.remote.loads.at(-1)).toMatchObject({ startIndex: 0, startTime: 5, autoplay: true });
+      // Nor a play over that skip still on its way: it goes out playing.
+      expect(t.remote.play).not.toHaveBeenCalled();
       skip();
       await skipping;
     });
