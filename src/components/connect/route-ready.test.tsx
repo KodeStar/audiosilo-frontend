@@ -45,35 +45,28 @@ it.each([
   expect(routeInfo().params).toMatchObject({ connection: 'c' });
 });
 
-it('ends a first run a link opened on the sign-in step on the ready screen alone', async () => {
-  await mount('/connect/sign-in');
-  await nav(() => endConnect('c', undefined, true));
-  expect(connectRoutes()).toEqual(['ready']);
-});
-
-// fe#357: a first step that is spent itself is no step to go Back to. The flow opened on the
-// sign-in step (its code or reconnect spent), or on a pairing link's /connect still holding
-// the token a reload would exchange again: the ready screen is the flow's only step, and Back
-// leaves the flow.
+// fe#357: a first step that is spent itself (`firstStepSpent`) is no step to go Back to: the
+// ready screen is the flow's only step, and Back leaves the flow.
 it.each([
+  ['a link opened the sign-in step', '/connect/sign-in', []],
   [
     'a link opened the sign-in step, then a scan from it',
     '/connect/sign-in',
-    ['/connect/scan'],
-    { pathname: '/connect', params: { token: 't' } },
+    [
+      () => router.push('/connect/scan'),
+      () => router.replace({ pathname: '/connect', params: { token: 't' } }),
+    ],
   ],
   [
     "a pairing link's /connect kept its token, then the sign-in step",
     '/connect?token=t',
-    ['/connect/sign-in'],
-    null,
+    [() => router.push('/connect/sign-in')],
   ],
-] as const)(
+] as [string, string, (() => void)[]][])(
   'ends the first run on the ready screen alone when %s',
-  async (_, url, steps, replace) => {
+  async (_, url, steps) => {
     await mount(url);
-    for (const step of steps) await nav(() => router.push(step));
-    if (replace) await nav(() => router.replace(replace));
+    for (const step of steps) await nav(step);
     await nav(() => endConnect('c', undefined, true));
     expect(connectRoutes()).toEqual(['ready']);
     expect(routeInfo().params).toMatchObject({ connection: 'c' });
