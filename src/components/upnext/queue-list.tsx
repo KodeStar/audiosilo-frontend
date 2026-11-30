@@ -140,6 +140,9 @@ export function QueueList({
 
   // A row can re-render during a drag. Resolve the drop against the latest list.
   const move = useLatest((lifted: string, toIndex: number, viaKeyboard = false) => {
+    // A drop puts the row down here, with the new order: cleared on the UI thread as the
+    // gesture ended, the rows snapped back to the old order until this render.
+    if (key.get() === lifted) key.set(null);
     const fromIndex = indexes[lifted] ?? -1;
     toIndex = Math.min(toIndex, shown.length - 1);
     if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0) return;
@@ -251,11 +254,14 @@ function QueueRow({
       onDeactivate: (e) => {
         'worklet';
         if (drag.key.get() !== key) return;
-        drag.key.set(null);
-        if (!e.canceled) {
-          const to = dragTarget(drag.origin.get(), drag.dy.get(), drag.step.get(), count);
-          runOnJS(onMove)(key, to);
+        // A drag the system or a scroll took over drops nothing: the row goes back. A drop
+        // stays lifted until `onMove` shows the new order.
+        if (e.canceled) {
+          drag.key.set(null);
+          return;
         }
+        const to = dragTarget(drag.origin.get(), drag.dy.get(), drag.step.get(), count);
+        runOnJS(onMove)(key, to);
       },
       onFinalize: () => {
         'worklet';
