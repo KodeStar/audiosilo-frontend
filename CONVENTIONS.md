@@ -3558,10 +3558,12 @@ media GETs only.
   playing), and the start ends as one that played (its flush and auto-download), paused. The
   store's `pause` (the sleep timer) turns that start's play off too, as before pausing the
   engine, and shows it paused at once (a receiver says nothing until the queue lands), so a
-  press after it turns it on again. Only the latest start's (`pressableStart`): a start of the
-  same book made while one loads (a chapter tap) keeps its own press as the earlier one lands,
-  and the earlier one never plays the engine then: the later start does, or not, once its own
-  load lands. While an adoption of another book is under
+  press after it turns it on again. Only the latest start's of the book the store holds
+  (`pressableStart`; not once a `stop` took the book): a start of the same book made while one
+  loads (a chapter tap) keeps its own press as the earlier one lands, and once that later start
+  reached its play attempt (`attemptedStart`) the earlier one never plays the engine, nor after
+  the later one ended (played, pressed off, failed): the later start decides once its own load
+  lands; the earlier one still flushes and auto-downloads. While an adoption of another book is under
   way, a report that names no book is held as that book's (never the store's book's place or
   state), and so are its moves, speed and Smart Speed (`engineHoldsOtherBook`), even once a
   Pause ended the followed outside play; not once a load of the store's book took the engine

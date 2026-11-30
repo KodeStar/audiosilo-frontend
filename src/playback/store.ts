@@ -896,11 +896,17 @@ let lastPlayRequest: PlayRequest | null = null;
  * it until the queue lands), so a press then is this start's (`pressDuringStart`, fe#546). */
 type StartOnItsWay = { request: PlayRequest; play: boolean };
 let startOnItsWay: StartOnItsWay | null = null;
+/** The latest start that reached its play attempt (`startOnItsWay` from then), kept once it
+ * ends: an earlier start of the book landing after it never plays over what it decided. */
+let attemptedStart: PlayRequest | null = null;
 
-/** `startOnItsWay` while it is still the latest start (`lastPlayRequest`): a press is its own. */
+/** `startOnItsWay` while it is still the latest start (`lastPlayRequest`) of the book the store
+ * holds: a press is its own. Not once that book is gone (a `stop`, a sign-out) while the start
+ * still runs. */
 function pressableStart(): StartOnItsWay | null {
   const start = startOnItsWay;
-  return start && start.request === lastPlayRequest ? start : null;
+  const np = usePlayer.getState().nowPlaying;
+  return start && np && lastPlayRequestFor(np) === start.request ? start : null;
 }
 
 /** A start's play turned off while its load is on its way (`pressDuringStart`, the store's
@@ -5275,6 +5281,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       beginPlaybackAttempt(askedAt);
       onItsWay = { request, play: true };
       startOnItsWay = onItsWay;
+      attemptedStart = request;
       const newer = newerTabPlay(connectionId, askedAt);
       if (newer) giveWayTo(newer);
       const ask = askEngineTo(nowPlaying, index, positionInTrack);
@@ -5357,16 +5364,25 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
         await svc.pause();
         return;
       }
-      // A later start of this book still on its way (a chapter tap while this one loaded) plays
-      // it, or not, once its own load lands: a press meanwhile is that start's.
-      if (startOnItsWay !== onItsWay && pressableStart()) return;
-      // A press from here is the loaded book's own.
-      if (startOnItsWay === onItsWay) startOnItsWay = null;
-      // Pressed off while it loaded (`pressDuringStart`): paused outright, as just above, the
-      // press's intent already over; still the book started, so it goes on as one that played.
-      if (!onItsWay.play) await svc.pause();
-      // False: gave way to another tab while it loaded (`giveWayTo`).
-      else if (!(await startEngine(svc))) return;
+      // A later start of this book (a chapter tap while this one loaded) that reached its play
+      // attempt plays it, or not, once its own load lands (a press meanwhile is that start's),
+      // and one already over (played, pressed off, failed) stands: this one plays over neither.
+      // Still the book started: its flush and auto-download run, whatever the later start comes
+      // to. One still looking up its place (`attemptedStart` is not it yet) leaves this one to
+      // play meanwhile, as before.
+      const later =
+        lastPlayRequest !== request &&
+        attemptedStart === lastPlayRequest &&
+        lastPlayRequestFor(nowPlaying) !== null;
+      if (!later) {
+        // A press from here is the loaded book's own.
+        if (startOnItsWay === onItsWay) startOnItsWay = null;
+        // Pressed off while it loaded (`pressDuringStart`): paused outright, as just above, the
+        // press's intent already over; still the book started, so it goes on as one that played.
+        if (!onItsWay.play) await svc.pause();
+        // False: gave way to another tab while it loaded (`giveWayTo`).
+        else if (!(await startEngine(svc))) return;
+      }
       // The save loop is started by the engine 'playing' transition (see subscribe).
       void flushQueue();
       // Fire-and-forget AFTER playback is initiated (never before/awaited, so it can't delay

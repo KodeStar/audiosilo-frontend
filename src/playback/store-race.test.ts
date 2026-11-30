@@ -470,6 +470,53 @@ describe('a press while a start loads', () => {
     }
   });
 
+  it('an earlier start that lands after a later one of the book ended never plays over it', async () => {
+    routed.isCasting = () => true;
+    const { starting, landed } = await startWhilePlaying();
+    let landedAgain!: () => void;
+    (mockSvc.load as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          landedAgain = resolve;
+        }),
+    );
+    const again = usePlayer.getState().playBook('c1', 2, book('Second'), undefined, 50);
+    await flush(30);
+    // The chapter tap's start pressed off, and loaded paused before the first start landed.
+    await usePlayer.getState().toggle();
+    landedAgain();
+    await again;
+    expect(mockSvc.pause).toHaveBeenCalledTimes(1);
+    landed();
+    await starting;
+    expect(mockSvc.play).not.toHaveBeenCalled();
+    expect(usePlayer.getState().snapshot.state).toBe('paused');
+    await usePlayer.getState().stop();
+  });
+
+  it('an earlier start leaving the play to a later one still flushes the saves', async () => {
+    routed.isCasting = () => true;
+    const { flushQueue } = jest.requireMock('./progress-sync') as { flushQueue: jest.Mock };
+    const { starting, landed } = await startWhilePlaying();
+    let landedAgain!: () => void;
+    (mockSvc.load as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          landedAgain = resolve;
+        }),
+    );
+    const again = usePlayer.getState().playBook('c1', 2, book('Second'), undefined, 50);
+    await flush(30);
+    flushQueue.mockClear();
+    landed();
+    await starting;
+    expect(mockSvc.play).not.toHaveBeenCalled();
+    expect(flushQueue).toHaveBeenCalled();
+    landedAgain();
+    await again;
+    await usePlayer.getState().stop();
+  });
+
   it('a press once the book is loaded is the engine as before', async () => {
     await usePlayer.getState().playBook('c1', 2, book('Loaded'), undefined, 10);
     finishSetup();
