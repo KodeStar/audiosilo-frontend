@@ -1,21 +1,18 @@
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import { Platform, StyleSheet } from 'react-native';
+import { fireGestureHandler, getByGestureTestId } from 'react-native-gesture-handler/jest-utils';
 import type { StoreApi, UseBoundStore } from 'zustand';
 
-const mockGestures: unknown[] = [];
 const mockTouchActions: unknown[] = [];
 jest.mock('react-native-gesture-handler', () => ({
   ...jest.requireActual('react-native-gesture-handler'),
   GestureDetector: ({
     children,
-    gesture,
     touchAction,
   }: {
     children: React.ReactNode;
-    gesture: unknown;
     touchAction?: string;
   }) => {
-    mockGestures.push(gesture);
     mockTouchActions.push(touchAction);
     return children;
   },
@@ -60,11 +57,9 @@ import { BookTimeline, PlayerBookTimeline } from './book-timeline';
 
 const player = usePlayer as unknown as UseBoundStore<StoreApi<MockPlayer>>;
 
-type Handlers = { onEnd: (e: { x: number }, success: boolean) => void };
-type Gestures = { toGestureArray: () => { handlers: Handlers }[] };
 const tapAt = async (x: number) => {
-  const [, tap] = (mockGestures.at(-1) as Gestures).toGestureArray();
-  await act(async () => tap.handlers.onEnd({ x }, true));
+  const tap = getByGestureTestId('Whole-book timeline-tap');
+  await act(async () => fireGestureHandler(tap, [{ x }]));
 };
 
 const STARTS = [0, 600, 1800, 3000];
@@ -73,7 +68,6 @@ const H = { onSeek: jest.fn(), onStep: jest.fn() };
 const TITLES = ['Prelude', 'Stormblessed', 'Bridge Four', 'The Shattered Plains'];
 
 beforeEach(() => {
-  mockGestures.length = 0;
   mockTouchActions.length = 0;
 });
 

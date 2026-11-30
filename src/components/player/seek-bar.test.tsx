@@ -1,24 +1,22 @@
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import { Platform } from 'react-native';
+import {
+  createGestureController,
+  fireGestureHandler,
+  getByGestureTestId,
+} from 'react-native-gesture-handler/jest-utils';
 import type { StoreApi, UseBoundStore } from 'zustand';
 
-// The gestures run on the UI thread (no jest runtime for that): the detector just renders
-// its child and records the gesture, so a test can call its handlers directly, and its
-// web touch-action.
-const mockGestures: unknown[] = [];
 const mockTouchActions: unknown[] = [];
 jest.mock('react-native-gesture-handler', () => ({
   ...jest.requireActual('react-native-gesture-handler'),
   GestureDetector: ({
     children,
-    gesture,
     touchAction,
   }: {
     children: React.ReactNode;
-    gesture: unknown;
     touchAction?: string;
   }) => {
-    mockGestures.push(gesture);
     mockTouchActions.push(touchAction);
     return children;
   },
@@ -58,14 +56,8 @@ import { controlScale } from './transport-controls';
 
 const player = usePlayer as unknown as UseBoundStore<StoreApi<MockPlayer>>;
 
-type Handlers = {
-  onBegin: (e: { x: number }) => void;
-  onUpdate: (e: { x: number }) => void;
-  onEnd: (e: { x: number }, success: boolean) => void;
-  onFinalize: (e: { x: number }, success: boolean) => void;
-};
-type Gestures = { toGestureArray: () => { handlers: Handlers }[] };
-const lastGesture = () => (mockGestures.at(-1) as Gestures).toGestureArray();
+const sliderGestureId = (kind: 'pan' | 'tap') =>
+  `${screen.getByRole('adjustable').props.accessibilityLabel}-${kind}`;
 
 const CHAPTER: Chapter = {
   index: 22,
@@ -76,7 +68,6 @@ const CHAPTER: Chapter = {
 };
 
 beforeEach(() => {
-  mockGestures.length = 0;
   useSettings.setState({ skipForward: 30, skipBackward: 15 });
 });
 
@@ -156,15 +147,17 @@ describe('SeekBar', () => {
     const p = bar({ bookOffset: 60_000, onScrub: jest.fn() });
     await render(<SeekBar {...p} />);
     await layout(400);
-    const [pan] = lastGesture();
-    await act(async () => pan.handlers.onBegin({ x: 200 }));
+    const pan = createGestureController(sliderGestureId('pan'));
+    await act(async () => pan.begin({ x: 200 }));
     // Half of 1:17:48.
     expect(p.onScrub).toHaveBeenLastCalledWith(2334);
     expect(screen.getByText('38:54')).toBeTruthy();
     expect(screen.getByText('17:18:54 in the book')).toBeTruthy();
-    await act(async () => pan.handlers.onEnd({ x: 200 }, true));
+    await act(async () => {
+      pan.activate();
+      pan.end({ x: 200 });
+    });
     expect(p.onSeek).toHaveBeenLastCalledWith(2334);
-    await act(async () => pan.handlers.onFinalize({ x: 200 }, true));
     expect(p.onScrub).toHaveBeenLastCalledWith(null);
     expect(screen.queryByText('38:54')).toBeNull();
   });
@@ -192,10 +185,10 @@ describe('SeekBar', () => {
     await render(<SeekBar {...bar({ onTip })} />);
     await layout(400);
     expect(onTip).not.toHaveBeenCalled();
-    const [pan] = lastGesture();
-    await act(async () => pan.handlers.onBegin({ x: 200 }));
+    const pan = createGestureController(sliderGestureId('pan'));
+    await act(async () => pan.begin({ x: 200 }));
     expect(onTip).toHaveBeenLastCalledWith(true);
-    await act(async () => pan.handlers.onFinalize({ x: 200 }, true));
+    await act(async () => pan.cancel({ x: 200 }));
     expect(onTip).toHaveBeenLastCalledWith(false);
     const slider = screen.getByRole('adjustable');
     const rect = { getBoundingClientRect: () => ({ left: 0, width: 400 }) };
@@ -218,8 +211,8 @@ describe('SeekBar', () => {
     expect(screen.getByTestId('seek-bars-hovered')).toBeTruthy();
     expect(screen.queryByText('Click to jump')).toBeNull();
     expect(onTip).not.toHaveBeenCalled();
-    const [pan] = lastGesture();
-    await act(async () => pan.handlers.onBegin({ x: 200 }));
+    const pan = createGestureController(sliderGestureId('pan'));
+    await act(async () => pan.begin({ x: 200 }));
     expect(screen.getByText('38:54')).toBeTruthy();
     expect(onTip).toHaveBeenLastCalledWith(true);
   });
@@ -329,8 +322,8 @@ describe('PlayerSeekBar', () => {
     const slider = screen.getByRole('adjustable', { name: 'Position in chapter' });
     expect(slider).toHaveAccessibilityValue({ now: 2472, max: 4668 });
     await layout(400);
-    const [, tap] = lastGesture();
-    await act(async () => tap.handlers.onEnd({ x: 0 }, true));
+    const tap = getByGestureTestId(sliderGestureId('tap'));
+    await act(async () => fireGestureHandler(tap, [{ x: 0 }]));
     expect(player.getState().seekBook).toHaveBeenCalledWith(1800);
   });
 
@@ -359,8 +352,8 @@ describe('PlayerSeekBar', () => {
     const slider = screen.getByRole('adjustable', { name: 'Position in file' });
     expect(slider).toHaveAccessibilityValue({ now: 30, max: 600 });
     await layout(400);
-    const [, tap] = lastGesture();
-    await act(async () => tap.handlers.onEnd({ x: 200 }, true));
+    const tap = getByGestureTestId(sliderGestureId('tap'));
+    await act(async () => fireGestureHandler(tap, [{ x: 200 }]));
     expect(player.getState().seekInTrack).toHaveBeenCalledWith(300);
     expect(screen.getByText(/left in the file/)).toBeTruthy();
   });
@@ -369,11 +362,11 @@ describe('PlayerSeekBar', () => {
     await render(<PlayerSeekBar />);
     await layout(400);
     expect(screen.getByText('41:12')).toBeTruthy();
-    const [pan] = lastGesture();
-    await act(async () => pan.handlers.onBegin({ x: 100 }));
+    const pan = createGestureController(sliderGestureId('pan'));
+    await act(async () => pan.begin({ x: 100 }));
     // A quarter of 1:17:48, in the tip and in the times row.
     expect(screen.getAllByText('19:27')).toHaveLength(2);
-    await act(async () => pan.handlers.onFinalize({ x: 100 }, true));
+    await act(async () => pan.cancel({ x: 100 }));
     await screen.rerender(<PlayerSeekBar timesHidden />);
     expect(screen.queryByText('41:12')).toBeNull();
     expect(screen.getByText('41:12', { includeHiddenElements: true })).toBeTruthy();
@@ -392,16 +385,17 @@ describe('PlayerSeekBar', () => {
   it('keeps the chapter it was dragging in when playback crosses into the next', async () => {
     await render(<PlayerSeekBar />);
     await layout(400);
-    const [pan] = lastGesture();
-    await act(async () => pan.handlers.onBegin({ x: 100 }));
+    const pan = createGestureController(sliderGestureId('pan'));
+    await act(async () => pan.begin({ x: 100 }));
     // The book plays on into the next chapter while the finger is down.
     const next: Chapter = { index: 23, title: 'Next', start: 0, end: 1000, book_offset: 6468 };
     await act(async () => player.setState({ chapter: next, bookPosition: 6470 }));
-    const [panNow] = lastGesture();
-    await act(async () => panNow.handlers.onEnd({ x: 200 }, true));
+    await act(async () => {
+      pan.activate();
+      pan.end({ x: 200 });
+    });
     // Half of the chapter being scrubbed (1800 + 4668 / 2), not of the next one.
     expect(player.getState().seekBook).toHaveBeenLastCalledWith(1800 + 2334);
-    await act(async () => panNow.handlers.onFinalize({ x: 200 }, true));
     // Released, it follows the playing chapter again.
     expect(screen.getByRole('adjustable')).toHaveAccessibilityValue({ max: 1000 });
   });

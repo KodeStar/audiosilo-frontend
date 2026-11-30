@@ -1,7 +1,7 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Platform, ScrollView, View } from 'react-native';
-import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
 import Animated, { runOnJS, useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
 
 import { Button } from '@/components/ui/button';
@@ -47,20 +47,18 @@ function Drawer({ cid }: { cid: string }) {
   useEffect(() => {
     live.set(width);
   }, [width, live]);
-  const resize = useMemo(
-    () =>
-      Gesture.Pan()
-        .onStart(() => {
-          start.set(live.get());
-        })
-        .onUpdate((e) => {
-          live.set(Math.min(DRAWER_MAX, Math.max(DRAWER_MIN, start.get() - e.translationX)));
-        })
-        .onEnd(() => {
-          runOnJS(setWidth)(live.get());
-        }),
-    [live, start, setWidth],
-  );
+  const resize = usePanGesture({
+    testID: 'upnext-resize',
+    onActivate: () => {
+      start.set(live.get());
+    },
+    onUpdate: (e) => {
+      live.set(Math.min(DRAWER_MAX, Math.max(DRAWER_MIN, start.get() - e.translationX)));
+    },
+    onDeactivate: () => {
+      runOnJS(setWidth)(live.get());
+    },
+  });
   const widthStyle = useAnimatedStyle(() => ({ width: live.get() }));
 
   const keyboard =

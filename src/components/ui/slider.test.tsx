@@ -1,24 +1,23 @@
 import { fireEvent, render, screen } from '@testing-library/react-native';
 import { Platform } from 'react-native';
+import {
+  createGestureController,
+  fireGestureHandler,
+  getByGestureTestId,
+} from 'react-native-gesture-handler/jest-utils';
 
-// The gestures are gesture-handler + reanimated on the UI thread (no jest runtime for
-// that); this suite covers the a11y and keyboard paths, so the detector just renders.
-// It records the gesture it was handed, so a test can check its identity and call its
-// handlers directly, and its web touch-action.
-const mockGestures: unknown[] = [];
+import { builtByCompiler } from '@/testing/react-compiler';
+
 const mockTouchActions: unknown[] = [];
 jest.mock('react-native-gesture-handler', () => ({
   ...jest.requireActual('react-native-gesture-handler'),
   GestureDetector: ({
     children,
-    gesture,
     touchAction,
   }: {
     children: React.ReactNode;
-    gesture: unknown;
     touchAction?: string;
   }) => {
-    mockGestures.push(gesture);
     mockTouchActions.push(touchAction);
     return children;
   },
@@ -26,6 +25,7 @@ jest.mock('react-native-gesture-handler', () => ({
 
 /* eslint-disable import/first */
 import { Slider } from './slider';
+import { useSliderControl } from './use-slider-control';
 /* eslint-enable import/first */
 
 function props(over: Partial<React.ComponentProps<typeof Slider>> = {}) {
@@ -99,12 +99,16 @@ describe('Slider', () => {
     await fireEvent(screen.getByRole('adjustable'), 'accessibilityAction', {
       nativeEvent: { actionName: 'increment' },
     });
+    for (const kind of ['pan', 'tap']) {
+      fireGestureHandler(getByGestureTestId(`Playback position-${kind}`), [{ x: 50 }]);
+    }
     expect(p.onValueCommit).not.toHaveBeenCalled();
   });
-  it('keeps one gesture while the callbacks change, and commits through the latest', async () => {
-    // The dock's scrubber hands a fresh onSeek every second; rebuilding the gesture for
-    // each reattached its handlers every tick, mid-drag included.
-    mockGestures.length = 0;
+
+  it('keeps its gestures through a playback tick mid-drag, and calls the latest callbacks', async () => {
+    // The React Compiler memoises the gesture configs; skipped, every tick would send the
+    // native handlers a new config and rebuild their UI-thread callbacks.
+    expect(builtByCompiler(useSliderControl)).toBe(true);
     const first = jest.fn();
     const latest = jest.fn();
     const onPreview = jest.fn();
@@ -112,20 +116,33 @@ describe('Slider', () => {
     await render(<Slider {...base} onValueCommit={first} />);
     const slider = screen.getByRole('adjustable');
     await fireEvent(slider, 'layout', { nativeEvent: { layout: { width: 200, height: 44 } } });
+    const panId = 'Playback position-pan';
+    const tapId = 'Playback position-tap';
+    const pan = getByGestureTestId(panId);
+    const tap = getByGestureTestId(tapId);
+    const drag = createGestureController(panId);
+    drag.begin({ x: 20 });
+    drag.activate({ x: 30 });
     await screen.rerender(
       <Slider {...base} value={61} onValueCommit={latest} onPreview={onPreview} />,
     );
+    expect(getByGestureTestId(panId)).toBe(pan);
+    expect(getByGestureTestId(tapId)).toBe(tap);
 
-    const gestures = new Set(mockGestures);
-    expect(gestures.size).toBe(1);
-
-    type Handlers = { onEnd: (e: { x: number }, success: boolean) => void };
-    type Gestures = { toGestureArray: () => { handlers: Handlers }[] };
-    const [pan, tap] = (mockGestures[0] as Gestures).toGestureArray();
-    tap.handlers.onEnd({ x: 100 }, true);
+    drag.update({ x: 40 });
+    expect(onPreview).toHaveBeenCalledWith(60);
+    drag.end({ x: 50 });
+    expect(latest).toHaveBeenLastCalledWith(75);
+    fireGestureHandler(getByGestureTestId(tapId), [{ x: 100 }]);
     expect(latest).toHaveBeenLastCalledWith(150);
     expect(first).not.toHaveBeenCalled();
-    pan.handlers.onEnd({ x: 50 }, true);
-    expect(latest).toHaveBeenLastCalledWith(75);
+    // A new range (the seek bar's next chapter) maps on the JS side: same gestures.
+    await screen.rerender(
+      <Slider {...base} max={600} value={61} onValueCommit={latest} onPreview={onPreview} />,
+    );
+    expect(getByGestureTestId(panId)).toBe(pan);
+    fireGestureHandler(getByGestureTestId(panId), [{ x: 20 }, { x: 60 }]);
+    expect(onPreview.mock.calls.slice(-3)).toEqual([[60], [180], [null]]);
+    expect(latest).toHaveBeenLastCalledWith(180);
   });
 });

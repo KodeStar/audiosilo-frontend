@@ -8,7 +8,7 @@ import {
   View,
   type ViewInstance,
 } from 'react-native';
-import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
 import Animated, {
   runOnJS,
   type SharedValue,
@@ -118,8 +118,7 @@ export function QueueList({
   const step = useSharedValue(0);
   const drag = useMemo<DragValues>(() => ({ from, to, dy, step }), [from, to, dy, step]);
 
-  // Stable for the rows' gestures: a gesture rebuilt mid-drag (a hover re-render)
-  // would reattach its handlers.
+  // A row can re-render during a drag. Resolve the drop against the latest list.
   const move = useLatest((fromIndex: number, toIndex: number, viaKeyboard = false) => {
     drag.from.set(-1);
     drag.dy.set(0);
@@ -208,31 +207,35 @@ function QueueRow({
     onFocused();
   }, [focusGrip, onFocused]);
 
-  const pan = useMemo(() => {
-    const g = Gesture.Pan()
-      .onStart(() => {
-        drag.step.set(height.get());
-        runOnJS(setDragging)(true);
-        drag.from.set(index);
-        drag.to.set(index);
-      })
-      .onUpdate((e) => {
-        drag.dy.set(e.translationY);
-        drag.to.set(dragTarget(index, e.translationY, drag.step.get(), count));
-      })
-      .onEnd(() => {
-        runOnJS(onMove)(index, drag.to.get());
-      })
-      .onFinalize((_e, success) => {
-        runOnJS(setDragging)(false);
-        if (!success) {
-          drag.from.set(-1);
-          drag.dy.set(0);
-        }
-      });
+  const pan = usePanGesture({
+    testID: `upnext-reorder-${index}`,
     // Touch: a brief hold first, so scrolling the list over a grip still scrolls.
-    return web ? g : g.activateAfterLongPress(180);
-  }, [drag, height, index, count, onMove, web]);
+    activateAfterLongPress: web ? undefined : 180,
+    onActivate: () => {
+      drag.step.set(height.get());
+      runOnJS(setDragging)(true);
+      drag.from.set(index);
+      drag.to.set(index);
+    },
+    onUpdate: (e) => {
+      drag.dy.set(e.translationY);
+      drag.to.set(dragTarget(index, e.translationY, drag.step.get(), count));
+    },
+    // Only a row that was lifted (active) drops or puts itself back: a touch on another
+    // grip that never lifts must not reset the shared values of the row being dragged.
+    onDeactivate: (e) => {
+      if (!e.canceled) {
+        runOnJS(onMove)(index, drag.to.get());
+        return;
+      }
+      // A drag the system or a scroll took over drops nothing: the row goes back.
+      drag.from.set(-1);
+      drag.dy.set(0);
+    },
+    onFinalize: () => {
+      runOnJS(setDragging)(false);
+    },
+  });
 
   const style = useAnimatedStyle(() => {
     const from = drag.from.get();
