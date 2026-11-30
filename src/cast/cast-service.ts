@@ -172,6 +172,9 @@ type Loaded = {
  * offsets sent (a transcoded file's `&t=`). */
 type Mapping = Pick<Loaded, 'adopted' | 'urls' | 'offsets'>;
 
+/** A play a queue's paused landing sent (`CastPlaybackService.landingPlay`). */
+type LandingPlay = { queue: number; ask: number; answered?: boolean };
+
 const mappingOf = (loaded: Loaded): Mapping => ({
   adopted: loaded.adopted,
   urls: loaded.urls,
@@ -398,14 +401,31 @@ export class CastPlaybackService implements PlaybackService {
    * word that it holds the media after all (as an error shown ends with one, `erredQueue`). */
   private emptyReadQueue: number | null = null;
   /** The mapping the receiver plays while queues of ours are on their way (#490, fe#537): what it
-   * had before them, else that of the newest send it took (`queue`); the sends not answered yet
-   * (`flying`); and whether the latest send was rejected outright (`restored`: the book reads by
-   * `map`, and an older send taken late is applied then). Only a send newer than `queue` moves
-   * it, so sends answered out of order never restore the wrong one. The service's, never a
-   * `Loaded`'s: a mint replaces that while a send is out (`mintFresh`). Gone once no send is
-   * out, and with the book (`load`, `adoptQueue`, `reset`). */
-  private sending: { queue: number; map: Mapping; flying: Set<number>; restored: boolean } | null =
-    null;
+   * had before them, else that of the newest send it took (`queue`), with the place this phone
+   * meant then (`meant`: `intended` as it was before them, else that send's; undefined before the
+   * book's first queue, which has no place on the receiver to go back to); the sends not answered
+   * yet, each with the place it asked for (`flying`); and whether the latest send was rejected
+   * outright (`restored`: the book reads by `map`, and an older send taken late is applied then).
+   * Only a send newer than `queue` moves it, so sends answered out of order never restore the
+   * wrong one. The service's, never a `Loaded`'s: a mint replaces that while a send is out
+   * (`mintFresh`). Gone once no send is out, and with the book (`load`, `adoptQueue`, `reset`). */
+  private sending: {
+    queue: number;
+    map: Mapping;
+    meant: Intent | null | undefined;
+    flying: Map<number, Intent | null>;
+    restored: boolean;
+  } | null = null;
+  /** Whether the receiver has had a queue of the loaded book (one sent, or the one taken over,
+   * `adoptQueue`): until then a send rejected outright has no place of the book to go back to
+   * (`sending.meant`). */
+  private bookQueued = false;
+  /** The latest send (`queueSeq`) rejected outright and the place meant with the mapping it
+   * restored (`settleSend`): once that send fails for good (`sendFailed`), the place this phone
+   * means is that one, so a later file's status or error never reads as the receiver skipping
+   * past the place it was refused. Until the next send, which keeps it with the mapping (a resend
+   * with a fresh token asks the rejected place again first). */
+  private restoredMeant: { queue: number; meant: Intent | null } | null = null;
   /** A null status's stop, held `NULL_SETTLE_MS` for a word of ours that says what ended
    * (`holdStop`). */
   private heldStop: { timer: ReturnType<typeof setTimeout>; queue: number } | null = null;
@@ -486,6 +506,11 @@ export class CastPlaybackService implements PlaybackService {
    * the queue (`queueSeq`) and ask (`asks`) it was sent at: the receiver's own autoplay of a later
    * file would play through it, and its `playing` is paused again (`resendPause`). */
   private pauseOwed: { queue: number; ask: number } | null = null;
+  /** The play a queue's paused landing sent (`settleLanding`), by the queue (`queueSeq`) and ask
+   * (`asks`) it was sent at: the answer to that queue's load, coming later, sends no second one
+   * (`sendQueueOnce`) unless a play or pause was asked since. `answered`: that answer sent none
+   * for it, so a rejection of it coming after the answer sends the play then. */
+  private landingPlay: LandingPlay | null = null;
   /** Where this phone means the receiver to be (`Intent`); null when nothing was asked (an
    * adopted session the receiver named no file for, or after a reset). */
   private intended: Intent | null = null;
@@ -707,6 +732,8 @@ export class CastPlaybackService implements PlaybackService {
       : null;
     this.loaded = loaded;
     this.sending = null;
+    this.restoredMeant = null;
+    this.bookQueued = true;
     this.bookPlayed = true;
   }
 
@@ -745,7 +772,11 @@ export class CastPlaybackService implements PlaybackService {
       if (seq !== this.loadSeq) return;
       loaded.chapters = chapters;
       this.loaded = loaded;
+      // The book before it goes with its sends: a place one of them restored included (a skip
+      // rejected outright whose token is still minted), never this book's first queue's.
       this.sending = null;
+      this.restoredMeant = null;
+      this.bookQueued = false;
       const ready = () =>
         this.update({
           state: 'ready',
@@ -981,6 +1012,8 @@ export class CastPlaybackService implements PlaybackService {
     this.queueSeq++;
     this.loaded = null;
     this.sending = null;
+    this.bookQueued = false;
+    this.restoredMeant = null;
     this.seen = null;
     this.earlyEndRetryAt = null;
     this.needsReload = false;
@@ -991,6 +1024,7 @@ export class CastPlaybackService implements PlaybackService {
     this.stall = null;
     this.commanded = null;
     this.pauseOwed = null;
+    this.landingPlay = null;
     this.foreignHeld = false;
     // The next book's play state is its own (`adoptQueue` takes the one it is taken over in).
     this.playIntent = null;
@@ -1622,6 +1656,7 @@ export class CastPlaybackService implements PlaybackService {
     if (this.sending && !this.sending.restored) {
       this.sending.queue = this.queueSeq;
       this.sending.map = mappingOf(loaded);
+      this.sending.meant = want;
     }
     const at = Number.isFinite(status.position) ? status.position + loaded.offsets[index] : 0;
     if (at > 0) want.position = at;
@@ -1641,7 +1676,24 @@ export class CastPlaybackService implements PlaybackService {
     if (!want?.queued) return;
     want.queued = false;
     if (status.playerState === 'paused' && this.playIntent === true) {
-      void this.remote.play().catch(() => undefined);
+      const sent: LandingPlay = { queue: this.queueSeq, ask: this.asks };
+      this.landingPlay = sent;
+      // Rejected: no play went, so the load's answer still sends one, or, once that answer sent
+      // none for it (`answered`), the play goes now: still meant, no play or pause asked and no
+      // queue sent since.
+      void this.remote.play().catch(() => {
+        if (this.landingPlay !== sent) return;
+        this.landingPlay = null;
+        if (
+          sent.answered &&
+          this.playIntent === true &&
+          sent.ask === this.asks &&
+          sent.queue === this.queueSeq &&
+          !this.ending
+        ) {
+          void this.remote.play().catch(() => undefined);
+        }
+      });
     }
   }
 
@@ -1894,6 +1946,9 @@ export class CastPlaybackService implements PlaybackService {
   private sendFailed(err: unknown, autoplay: boolean): unknown {
     // Before the refusal's reads, which can take the later file's autoplay for a play.
     const wanted = this.playIntent ?? autoplay;
+    // Rejected outright for good: the receiver plays on what it had, the place meant with it.
+    const restored = this.restoredMeant;
+    if (restored?.queue === this.queueSeq) this.restoreMeant(restored.meant);
     this.onRefused(err);
     if (!wanted && err instanceof ReceiverRefused) void this.pauseIfPlaysOn(err, false);
     return err;
@@ -2002,21 +2057,27 @@ export class CastPlaybackService implements PlaybackService {
     const items = loaded.items.map((it, n) => (n === i ? start.item : it));
     // The receiver plays what it had until it takes this queue: kept to restore should the
     // latest send be rejected outright (`sending`; the first of overlapping sends keeps it,
-    // moved on by a newer send the receiver takes, `settleSend`).
+    // moved on by a newer send the receiver takes, `settleSend`), with the place meant there:
+    // the one a rejected send restored (its resend, or a move made while its token was minted),
+    // else the place meant now.
+    const restored = this.restoredMeant;
+    this.restoredMeant = null;
     const sending = (this.sending ??= {
       queue: 0,
       map: mappingOf(loaded),
-      flying: new Set(),
+      meant: restored ? restored.meant : this.bookQueued ? this.intended : undefined,
+      flying: new Map(),
       restored: false,
     });
-    sending.flying.add(q);
     sending.restored = false;
+    this.bookQueued = true;
     loaded.adopted = undefined;
     loaded.urls = items.map((it) => it.url);
     loaded.offsets = items.map((_, n) => (n === i ? start.offset : 0));
     const sent = mappingOf(loaded);
     this.askMove();
     this.intend(i, position, { fresh, queued: true });
+    sending.flying.set(q, this.intended);
     // A queue of ours is the book's place from now: no stall from before it holds a later file,
     // nor does a wait on a stuck receiver from before it run on (`watchStuck`): the receiver's
     // buffer of this queue is a new one.
@@ -2094,12 +2155,21 @@ export class CastPlaybackService implements PlaybackService {
       this.needsReload = false;
       this.unanswered = heard ? null : q;
       // A play or pause asked for while the queue was on its way went to the media it replaced.
-      // Not a play for a load never answered whose landing already had it sent
-      // (`settleLanding`): the receiver took that one, and a pause from the TV remote in the
-      // time since would be played over.
-      const played = !heard && !!this.intended?.landed && !this.intended.queued;
-      if (this.playIntent !== null && this.playIntent !== play && !(this.playIntent && played)) {
-        void (this.playIntent ? this.remote.play() : this.remote.pause()).catch(() => undefined);
+      // Not a play its paused landing sent before this answer, with no play or pause asked since
+      // (`landingPlay`): the same play twice. Nor one for a load never answered whose landing
+      // already had it sent (`settleLanding`): the receiver took that one, and a pause from the
+      // TV remote in the time since would be played over.
+      const landing =
+        this.landingPlay?.queue === q && this.landingPlay.ask === this.asks
+          ? this.landingPlay
+          : null;
+      const played = !!landing || (!heard && !!this.intended?.landed && !this.intended.queued);
+      if (this.playIntent !== null && this.playIntent !== play) {
+        if (!(this.playIntent && played)) {
+          void (this.playIntent ? this.remote.play() : this.remote.pause()).catch(() => undefined);
+        } else if (landing) {
+          landing.answered = true;
+        }
       }
       return true;
     } finally {
@@ -2109,24 +2179,41 @@ export class CastPlaybackService implements PlaybackService {
 
   /** Send `q` was answered: taken (`took`, its mapping; a refusal after the receiver took it
    * included) or rejected outright (null). A send newer than the mapping kept is the receiver's
-   * from now (`sending.queue`), applied at once when the latest send was rejected outright; the
-   * latest rejected outright restores the mapping kept. A send of a book since replaced, or one
-   * already answered, is no word here, nor is an earlier send never answered (`heard` false,
-   * `answered`), whether the latest was rejected outright before or after it timed out: the
-   * receiver plays on what it had. */
+   * from now (`sending.queue`), applied at once when the latest send was rejected outright, the
+   * place it asked for the place meant from then; the latest rejected outright restores the
+   * mapping kept, and its place once that send fails for good (`restoredMeant`). A send of a book
+   * since replaced, or one already answered, is no word here, nor is an earlier send never
+   * answered (`heard` false, `answered`), whether the latest was rejected outright before or
+   * after it timed out: the receiver plays on what it had. */
   private settleSend(q: number, took: Mapping | null, heard = true) {
     const sending = this.sending;
-    if (!sending?.flying.delete(q)) return;
+    const asked = sending?.flying.get(q);
+    if (!sending || asked === undefined) return;
+    sending.flying.delete(q);
     // While the latest was rejected outright (`restored`) every send out is an earlier one.
     if (took && q > sending.queue && (heard || q === this.queueSeq)) {
       sending.queue = q;
       sending.map = took;
-      if (sending.restored) this.applyMapping(took);
+      sending.meant = asked;
+      if (sending.restored) {
+        this.applyMapping(took);
+        this.restoreMeant(asked);
+      }
     } else if (!took && q === this.queueSeq) {
       sending.restored = true;
       this.applyMapping(sending.map);
+      if (sending.meant !== undefined) this.restoredMeant = { queue: q, meant: sending.meant };
     }
     if (sending.flying.size === 0) this.sending = null;
+  }
+
+  /** The place a restored mapping stands for is the one this phone means from now (`intended`),
+   * never the rejected send's: the receiver's statuses there are no file it skipped on to, and an
+   * error there reloads it, never the place it was refused. An adopted mapping is read by file
+   * (`applyMapping` clears the place). */
+  private restoreMeant(meant: Intent | null) {
+    this.restoredMeant = null;
+    if (!this.loaded?.adopted) this.intended = meant;
   }
 
   /** The book loaded reads the receiver's statuses by `map` from now. */

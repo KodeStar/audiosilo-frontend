@@ -371,6 +371,171 @@ describe('CastPlaybackService', () => {
     expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 110 });
   });
 
+  // fe#546: a play held while a skip's queue was on its way, sent once as the queue lands paused
+  // before the receiver answered its load, is not sent a second time with that answer.
+  it('a play held through a skip goes once when the queue lands paused before its answer', async () => {
+    const t = setup();
+    await t.svc.load(TRACKS, 1, 100, [], BOOK);
+    t.status({ contentId: t.url(1), customIndex: 1, position: 100, playerState: 'paused' });
+    const answer = holdLoad(t);
+    const skip = t.svc.skipToTrack(2, 0);
+    await flush();
+    await t.svc.play();
+    expect(t.remote.play).not.toHaveBeenCalled();
+    t.status({ contentId: t.url(2), customIndex: 2, position: 0, playerState: 'paused' });
+    await flush();
+    expect(t.remote.play).toHaveBeenCalledTimes(1);
+    answer();
+    await skip;
+    await flush();
+    expect(t.remote.play).toHaveBeenCalledTimes(1);
+  });
+
+  it('a play asked after the landing sent one still goes with the answer', async () => {
+    const t = setup();
+    await t.svc.load(TRACKS, 1, 100, [], BOOK);
+    t.status({ contentId: t.url(1), customIndex: 1, position: 100, playerState: 'paused' });
+    const answer = holdLoad(t);
+    const skip = t.svc.skipToTrack(2, 0);
+    await flush();
+    await t.svc.play();
+    t.status({ contentId: t.url(2), customIndex: 2, position: 0, playerState: 'paused' });
+    await flush();
+    // Paused and played again before the answer: the later play is held, and goes with it.
+    await t.svc.pause();
+    await t.svc.play();
+    expect(t.remote.play).toHaveBeenCalledTimes(1);
+    answer();
+    await skip;
+    await flush();
+    expect(t.remote.play).toHaveBeenCalledTimes(2);
+  });
+
+  it("a landing's play the receiver rejected is sent again with the load's answer", async () => {
+    const t = setup();
+    await t.svc.load(TRACKS, 1, 100, [], BOOK);
+    t.status({ contentId: t.url(1), customIndex: 1, position: 100, playerState: 'paused' });
+    const answer = holdLoad(t);
+    const skip = t.svc.skipToTrack(2, 0);
+    await flush();
+    await t.svc.play();
+    (t.remote.play as jest.Mock).mockRejectedValueOnce(new Error('INVALID_REQUEST'));
+    t.status({ contentId: t.url(2), customIndex: 2, position: 0, playerState: 'paused' });
+    await flush();
+    expect(t.remote.play).toHaveBeenCalledTimes(1);
+    answer();
+    await skip;
+    await flush();
+    expect(t.remote.play).toHaveBeenCalledTimes(2);
+  });
+
+  it("a landing's play rejected after the load's answer took it as sent goes again then", async () => {
+    const t = setup();
+    await t.svc.load(TRACKS, 1, 100, [], BOOK);
+    t.status({ contentId: t.url(1), customIndex: 1, position: 100, playerState: 'paused' });
+    const answer = holdLoad(t);
+    const skip = t.svc.skipToTrack(2, 0);
+    await flush();
+    await t.svc.play();
+    let reject: (err: Error) => void = () => {};
+    (t.remote.play as jest.Mock).mockImplementationOnce(
+      () => new Promise<void>((_resolve, no) => (reject = no)),
+    );
+    t.status({ contentId: t.url(2), customIndex: 2, position: 0, playerState: 'paused' });
+    await flush();
+    answer();
+    await skip;
+    await flush();
+    // The answer sent none: the landing's play was still on its way.
+    expect(t.remote.play).toHaveBeenCalledTimes(1);
+    reject(new Error('INVALID_REQUEST'));
+    await flush();
+    expect(t.remote.play).toHaveBeenCalledTimes(2);
+  });
+
+  it("another book's first queue keeps no place of the book before it", async () => {
+    let minted: () => void = () => {};
+    const t = setup({
+      prepare: async (tracks, book, opts) => {
+        if (opts?.freshToken && book.path === BOOK.path) {
+          await new Promise<void>((resolve) => (minted = resolve));
+        }
+        return { items: buildCastItems(tracks, book, urls, false) };
+      },
+    });
+    await t.svc.load(TRACKS, 1, 100, [], BOOK);
+    t.status({ contentId: t.url(1), customIndex: 1, position: 105 });
+    t.tick(1000);
+    // A skip rejected outright, its fresh token still being minted...
+    (t.remote.load as jest.Mock).mockRejectedValueOnce(new Error('LOAD_FAILED'));
+    const move = t.svc.skipToTrack(2, 0);
+    await flush();
+    // ...when another book loads, its first queue and its resend rejected outright too.
+    (t.remote.load as jest.Mock)
+      .mockRejectedValueOnce(new Error('LOAD_FAILED'))
+      .mockRejectedValueOnce(new Error('LOAD_FAILED'));
+    await expect(t.svc.load(TRACKS, 0, 30, [], { ...BOOK, path: 'A/C' })).rejects.toThrow(
+      'LOAD_FAILED',
+    );
+    // The place meant is the one that book asked for, never the first book's file 1.
+    const { intended } = t.svc as unknown as { intended: { trackIndex: number } | null };
+    expect(intended?.trackIndex).toBe(0);
+    minted();
+    await expect(move).rejects.toThrow('LOAD_FAILED');
+  });
+
+  // fe#546: the place meant goes back with the mapping, so a status or an error of the media the
+  // receiver plays is never read as it skipping past the place it was refused.
+  it('an earlier skip taken after the latest was rejected outright is the place meant', async () => {
+    const t = setup();
+    await t.svc.load(TRACKS, 1, 100, [], BOOK);
+    await t.svc.play();
+    t.status({ contentId: t.url(1), customIndex: 1, position: 105 });
+    const answer = holdLoad(t);
+    const first = t.svc.skipToTrack(2, 0);
+    await flush();
+    const taken = t.url(2);
+    // The later skip back to file 0 (and its resend with a minted token) is rejected outright.
+    jest.mocked(t.remote.load).mockRejectedValue(new Error('load rejected'));
+    await expect(t.svc.skipToTrack(0, 0)).rejects.toThrow('load rejected');
+    answer();
+    await first;
+    await flush();
+    t.tick(1000);
+    // The receiver errs on file 2: shown there, where a Retry loads it, never file 0.
+    t.status({
+      contentId: taken,
+      customIndex: 2,
+      position: 4,
+      playerState: 'idle',
+      idleReason: 'error',
+    });
+    await flush();
+    expect(t.svc.getSnapshot()).toMatchObject({ state: 'error', trackIndex: 2 });
+  });
+
+  it('the latest skip rejected outright means the place the receiver plays on', async () => {
+    const t = setup();
+    await t.svc.load(TRACKS, 1, 100, [], BOOK);
+    await t.svc.play();
+    const had = t.url(1);
+    t.status({ contentId: had, customIndex: 1, position: 105 });
+    t.tick(1000);
+    jest.mocked(t.remote.load).mockRejectedValue(new Error('load rejected'));
+    await expect(t.svc.skipToTrack(0, 0)).rejects.toThrow('load rejected');
+    await flush();
+    t.tick(1000);
+    t.status({
+      contentId: had,
+      customIndex: 1,
+      position: 108,
+      playerState: 'idle',
+      idleReason: 'error',
+    });
+    await flush();
+    expect(t.svc.getSnapshot()).toMatchObject({ state: 'error', trackIndex: 1 });
+  });
+
   it('an earlier seek taken after a later one was taken is no word on the mapping', async () => {
     const t = setup({ transcode: true });
     await t.svc.load(TRACKS, 1, 100, [], BOOK);
