@@ -133,6 +133,19 @@ object WearRules {
   }
 
   /**
+   * The watches whose `watch-state` this phone should count as seen now, read with the app running
+   * (`target` picks the one seen last). A change no longer wakes the app (fe#286), so one put while
+   * it was not running is noted when the state is next read: a node whose state's fingerprint
+   * (`fingerprint`) differs from the one kept. A node with a time kept but no fingerprint (from a
+   * build before fingerprints) keeps its time; one with neither is seen now.
+   */
+  fun freshStates(prints: Map<String, Int>, kept: Map<String, Int>, seen: Set<String>): Set<String> =
+    prints.filter { (node, print) -> kept[node]?.let { it != print } ?: (node !in seen) }.keys
+
+  /** A `watch-state`'s fingerprint for `freshStates`: the same decoded state gives the same one in every launch. */
+  fun fingerprint(state: Map<String, Any?>): Int = state.hashCode()
+
+  /**
    * What `getSnapshot` answers (`NativeWatchSnapshot` in modules/audiosilo-watch/index.ts):
    * `paired` (the API answers and a watch is connected or has a `watch-state`), `installed` (a
    * target with the app), `watch_id` (the target's node id), `state` (its `watch-state`) and

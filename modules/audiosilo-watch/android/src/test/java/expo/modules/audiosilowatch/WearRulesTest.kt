@@ -160,6 +160,21 @@ class TargetAndSnapshotTest {
   }
 
   @Test
+  fun aStatePutWhileTheAppWasNotRunningIsSeenAtTheNextRead() {
+    val a = WearRules.fingerprint(Json.decodeObject("""{"v":1,"type":"watch-state","books":[{"path":"A"}]}""".toByteArray())!!)
+    val b = WearRules.fingerprint(Json.decodeObject("""{"v":1,"type":"watch-state","books":[{"path":"B"}]}""".toByteArray())!!)
+    val again = WearRules.fingerprint(Json.decodeObject("""{"v":1,"type":"watch-state","books":[{"path":"A"}]}""".toByteArray())!!)
+    assertEquals("the same state reads the same in another launch", a, again)
+    // w2 (the watch now worn) changed since the phone last read it; w1 (put away) did not.
+    assertEquals(setOf("w2"), WearRules.freshStates(mapOf("w1" to a, "w2" to b), mapOf("w1" to a, "w2" to a), setOf("w1", "w2")))
+    // An earlier build kept a time but no fingerprint: its time stands. Never seen at all: seen now.
+    assertEquals(setOf("w3"), WearRules.freshStates(mapOf("w1" to a, "w3" to a), emptyMap(), setOf("w1")))
+    val seen = mapOf("w1" to 300L, "w2" to 100L) + WearRules.freshStates(mapOf("w2" to b), mapOf("w2" to a), setOf("w2")).associateWith { 400L }
+    val v = view(capable = setOf("w1", "w2"), states = mapOf("w1" to state, "w2" to state), seen = seen)
+    assertEquals("w2", WearRules.target(v))
+  }
+
+  @Test
   fun elseTheOneNearbyThenAConnectedOneThenAny() {
     val capable = setOf("a", "b", "c")
     assertEquals("b", WearRules.target(view(connected = listOf(WatchNode("a", false), WatchNode("b", true)), capable = capable)))

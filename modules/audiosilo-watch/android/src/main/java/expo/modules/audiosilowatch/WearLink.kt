@@ -62,6 +62,7 @@ object WearLink {
   private const val TAG = "AudiosiloWearLink"
   private const val PREFS = "audiosilo.watch"
   private const val STATE_SEEN = "stateSeenAt."
+  private const val STATE_PRINT = "statePrint."
 
   /** How long a question waits for the Data Layer before giving up, never hanging. */
   private const val WAIT_MS = 5_000L
@@ -192,7 +193,12 @@ object WearLink {
   /** Changes from either way in: note who put a `watch-state`, act on receipts, then tell JS. */
   suspend fun onEvents(context: Context, events: List<Event>) {
     val changed = events.filter { !it.deleted }
-    for (e in changed) if (e.path == WearPaths.WATCH_STATE) noteStateSeen(context, e.node)
+    val states =
+      changed
+        .filter { it.path == WearPaths.WATCH_STATE && it.node.isNotEmpty() }
+        .mapNotNull { e -> Json.decodeObject(e.bytes)?.let { e.node to it } }
+        .toMap()
+    if (states.isNotEmpty()) noteStates(context, states, put = true)
     val taken =
       changed
         .filter { WearPaths.isTaken(it.path, it.node) }
@@ -365,6 +371,7 @@ object WearLink {
       val left = prune(context, me, own.await(), now)
       val installed = capable.await()
       val reported = states.await()
+      noteStates(context, reported, put = false)
       val (gone, kept) = pruneBooks(context, me, left, reported.keys, installed, now)
       LinkView(true, connected.await(), installed, reported - gone, stateSeen(context), kept)
     }
@@ -439,12 +446,25 @@ object WearLink {
 
   // Which watch spoke last, kept across launches for the target choice (WearRules.target).
 
-  private fun noteStateSeen(context: Context, node: String) {
-    if (node.isEmpty()) return
-    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-      .edit()
-      .putLong(STATE_SEEN + node, System.currentTimeMillis())
-      .apply()
+  /**
+   * Note the watches whose `watch-state` is new: every one in `states` when they came as changes
+   * (`put`), else those `WearRules.freshStates` finds changed since they were last noted.
+   */
+  private fun noteStates(context: Context, states: Map<String, Map<String, Any?>>, put: Boolean) {
+    val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    val prints = states.mapValues { WearRules.fingerprint(it.value) }
+    val kept =
+      prefs.all
+        .filterKeys { it.startsWith(STATE_PRINT) }
+        .mapNotNull { (k, v) -> (v as? Int)?.let { k.removePrefix(STATE_PRINT) to it } }
+        .toMap()
+    val fresh = if (put) prints.keys else WearRules.freshStates(prints, kept, stateSeen(context).keys)
+    if (fresh.isEmpty() && prints.all { (node, print) -> kept[node] == print }) return
+    val now = System.currentTimeMillis()
+    val edit = prefs.edit()
+    for ((node, print) in prints) edit.putInt(STATE_PRINT + node, print)
+    for (node in fresh) edit.putLong(STATE_SEEN + node, now)
+    edit.apply()
   }
 
   private fun stateSeen(context: Context): Map<String, Long> =
