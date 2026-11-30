@@ -293,6 +293,10 @@ class TokenStoreTest {
     val account = Account("srv", "Home", 1, "reader", "https://away.invalid", signedInAt = Instant.EPOCH)
     assertTrue(store.endUnkept(account, "offline", "https://home.invalid") { _, _ -> throw java.io.IOException("offline") })
     assertTrue("left for the retries", store.contains("offline"))
+    // The retries try the address that answered the exchange too, first.
+    val probed = mutableListOf<String>()
+    store.retry({ JsonLoad.Missing }, { probed += it; null }) { _, _ -> throw AssertionError("no server answers") }
+    assertEquals(listOf("https://home.invalid", "https://away.invalid"), probed)
     val tried = mutableListOf<Pair<String, String>>()
     assertFalse(store.endUnkept(account, "ended", "https://home.invalid") { base, token -> tried += base to token })
     assertEquals(listOf("https://home.invalid" to "ended"), tried)

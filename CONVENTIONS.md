@@ -4837,8 +4837,8 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   write. In a later boot (or with no boot number) the age is the file's write time; one ahead of
   the clock, which was set back since, counts again from now. A session the watch exchanged but
   does not keep (the account changed meanwhile, or it could not clear the previous account or keep
-  the new token) is recorded the same way, then logged out once at the address that answered
-  (`PendingRevokes.endUnkept`): the request goes when that lands, else the retries take it. A pair
+  the new token) is recorded the same way, the address that answered first, then logged out once
+  there (`PendingRevokes.endUnkept`): the request goes when that lands, else the retries take it. A pair
   for the account on disk signs in over it only when no sign-out of it is under way
   (`signsInOverOwner`: no emptied session and no logout recorded for the token there), so the
   removals a sign-out left queued never land on the new sign-in.
