@@ -4107,10 +4107,23 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   (`DownloadIndex` sets an unreadable or corrupt one aside, `JsonFile.load`, the same vectors) and
   the failed move (`DownloadIndex` and `Outbox` write nothing until `JsonFile.setAside` has it out
   of the way).
-- **Downloads are the watch rendition**, prepared and polled in the foreground
+- **Downloads default to the watch rendition.** Send to watch on iPhone offers original quality
+  when the Apple Watch advertises `original_downloads` and the book is AAC in m4b, m4a or mp4
+  throughout. A folder book's codec names its first part, so the phone checks multipart audio
+  with AVFoundation, each part for at most 10 s (`OriginalAudio.TIMEOUT`, cancelled loading;
+  `PART_CHECK_MS` past the bridge) and the whole lookup for at most 30 s (`BOOK_CHECK_MS`): past
+  either, or once the listener taps Watch copy in the checking toast, the lookup stops, the
+  original is not offered and the watch copy goes. The listener sees both sizes before choosing,
+  on the app's AlertDialog (`src/watch/watch-quality-dialog.tsx`, mounted once in the root layout). The optional v1 book field
+  `original_files_sha256` binds that choice to the checked paths and sizes in play order. The
+  watch compares its fresh timeline, then downloads matching originals directly from the stream
+  route with the same Bearer header as the rendition (never `?token=`), keeping each container's
+  extension. A changed timeline uses the rendition. Wear OS
+  uses the rendition. Existing copies use the local names in their saved records.
+  The watch rendition is prepared and polled in the foreground
   (`Core/RenditionPlan.swift`), each ready file fetched by the background `URLSession`
   (`Net/BackgroundDownloads.swift`, the one session, reattached at launch) after a free-space
-  check (the rendition's bytes plus 200 MB, for what is not yet landed or with the session). A
+  check (the files' bytes plus 200 MB, for what is not yet landed or with the session). A
   transfer's resume data is used only while it would send the same URL and token (else the file
   starts again), and a transfer in flight is cancelled and asked for again when the app sees it
   would go on with another token, or at the home address after the pick left home
@@ -4119,7 +4132,11 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   network when it began, and a retry the system makes on a foreign network with the same private
   address would send it there. Accepted (fe#216, owner decision): cancelling home transfers on
   going to the background would lose downloads from a server only reachable at home. A rendition list that does not hold the book's
-  files fails the book (the book changed; Try again reads the item afresh), so does an answer the
+  files fails the book (the book changed; Try again reads the item afresh), as does an original's
+  file the server no longer has (a 404 or 403 drops the copy's file list,
+  `RenditionPlan.forgetsFiles`; `DownloadManager.forgetOriginal` also stops the copy's other
+  transfers, removes its landed files and gives its tasks a new tag, `DownloadRecord.forgetFiles`,
+  so a Try again that falls back to the watch copy never takes the original's bytes), so does an answer the
   watch can't decode ("Your server sent something this watch can't read.", `RenditionPlan.trouble`
   `.unreadable`, fe#320: the server answered, so it is no wait on the connection asking again every
   minute), and a refused

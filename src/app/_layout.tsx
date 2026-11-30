@@ -25,6 +25,7 @@ import '@/lib/rnw-button-fix';
 import { StaticFonts } from '@/theme/static-fonts';
 import { ThemeProvider } from '@/theme/theme-provider';
 import { useThemeColors } from '@/theme/use-theme-colors';
+import { WatchQualityDialogHost } from '@/watch/watch-quality-dialog';
 
 // A page load that is no single sign-on's return ends any trip the tab still holds
 // (audiosilo#202): here, so it runs on every route and before anything renders.
@@ -101,6 +102,8 @@ export default function RootLayout() {
               <ApiProvider>
                 <RootNavigator />
                 <StatusBar style="auto" />
+                {/* Send to watch's quality prompt (an AlertDialog, portaled). */}
+                <WatchQualityDialogHost />
                 {/* The native outlet for the portal-based overlays (Dialog, Select, menus,
                   popovers: @rn-primitives). LAST, so portaled content stacks above every
                   screen, and inside the providers it reads (theme, i18n, query client).

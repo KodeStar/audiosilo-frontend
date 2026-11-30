@@ -1,7 +1,8 @@
-// The background URLSession that downloads rendition files (decision 6): the system carries
+// The background URLSession that downloads audio files (decision 6): the system carries
 // on while the app is suspended and wakes it when they finish (`backgroundTask(.urlSession)`,
 // W0 check 2: 300 MB in about 8 minutes standalone). Auth is a header (Bearer, never
-// `?token=`). A transfer that fails with resume data is resumed from it (the system sends the
+// `?token=`), for an original file and a watch rendition alike. A transfer that fails with resume
+// data is resumed from it (the system sends the
 // Range / If-Range for the bytes it has) while the address and token are still the same; else it
 // starts again. A task that got a 503 or 422 still "finishes", with
 // the JSON error as its file, so the status is checked in `didFinishDownloadingTo`.
@@ -48,29 +49,28 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
   /// token since replaced. Else it is cancelled untagged (the delegate ignores it).
   private func resumed(_ data: Data, sending request: URLRequest) -> URLSessionDownloadTask? {
     let task = session.downloadTask(withResumeData: data)
-    let auth = "Authorization"
-    if let was = task.originalRequest, was.url == request.url,
-       was.value(forHTTPHeaderField: auth) == request.value(forHTTPHeaderField: auth)
-    {
+    if RenditionPlan.canResume(task.originalRequest, with: request) {
       return task
     }
     task.cancel()
     return nil
   }
 
-  /// The transfers going on, by `DownloadTaskTag.key` (one being cancelled no longer is one).
-  func inFlight() async -> [String: URLSessionTask] {
-    var going: [String: URLSessionTask] = [:]
+  /// The transfers going on, by `DownloadTaskTag` (one being cancelled no longer is one).
+  func inFlight() async -> [DownloadTaskTag: URLSessionTask] {
+    var going: [DownloadTaskTag: URLSessionTask] = [:]
     for task in await session.allTasks where task.state == .running || task.state == .suspended {
-      if let tag = Self.tag(task) { going[tag.key] = task }
+      if let tag = Self.tag(task) { going[tag] = task }
     }
     return going
   }
 
   /// Cancel every task of a book.
-  func cancel(book: String) {
+  func cancel(book: String, folder: String?) {
     session.getAllTasks { tasks in
-      for t in tasks where Self.tag(t)?.book == book { t.cancel() }
+      for task in tasks {
+        if let tag = Self.tag(task), tag.book == book, tag.folder == folder { task.cancel() }
+      }
     }
   }
 
@@ -120,7 +120,7 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
     }
     // The system deletes `location` when this returns: move it now.
     try? FileManager.default.createDirectory(at: Files.staging, withIntermediateDirectories: true)
-    let staged = Files.staging.appendingPathComponent(UUID().uuidString + ".m4a")
+    let staged = Files.staging.appendingPathComponent(UUID().uuidString)
     do {
       try FileManager.default.moveItem(at: location, to: staged)
       emit(.finished(tag, staged: staged))

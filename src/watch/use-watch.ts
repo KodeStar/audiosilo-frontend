@@ -1,24 +1,30 @@
 import type { TFunction } from 'i18next';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 
+import type { ApiClient } from '@/api/client';
 import { useServerInfo } from '@/api/hooks';
 import { useOptionalApi } from '@/api/provider';
 import { pairingError } from '@/components/account/use-pairing';
-import { toast } from '@/components/ui/toast';
+import { dismissToast, toast } from '@/components/ui/toast';
 import { openDownloads } from '@/lib/open';
 import { useSession } from '@/stores/session';
 
 import { watchLink } from './link';
+import { type OriginalOffer, originalQuality } from './original-quality';
 import { sendBookToWatch, WatchBusyError, WatchSendError } from './send';
 import {
   sendToWatchVisible,
+  takesOriginals,
+  watchAccountOf,
   type WatchableBook,
   type WatchStatus,
   watchWording,
 } from './watch-model';
-import { startWatchLink, useWatchStore } from './watch-store';
+import { askWatchQuality, type WatchQuality } from './watch-quality-dialog';
+import { watchCopyOf } from './watch-rows';
+import { pairEpoch, startWatchLink, useWatchStore } from './watch-store';
 
 /** The watch as this phone knows it, followed while the app runs. */
 export function useWatchStatus(): WatchStatus {
@@ -37,8 +43,47 @@ export function watchErrorText(e: unknown, server: string, t: TFunction): string
 
 type SendToWatch = (book: WatchableBook) => void;
 
+/** null cancels the send. A slow media lookup can be skipped for the watch copy, including when
+ * the phone is offline and the watch can still reach the server; one that runs out of time
+ * (`BOOK_CHECK_MS`) sends the watch copy without asking. */
+async function chooseWatchQuality(
+  api: ApiClient,
+  libraryId: number,
+  book: WatchableBook,
+  t: TFunction,
+): Promise<WatchQuality | null> {
+  const lookup = new AbortController();
+  let progress: number | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const skipped = new Promise<WatchQuality | null>((resolve) => {
+    timer = setTimeout(() => {
+      progress = toast({
+        title: t('library.bookActions.checkWatchQuality'),
+        description: book.title,
+        duration: null,
+        action: { label: t('library.bookActions.watchCopy'), onPress: () => resolve({}) },
+        onClose: () => resolve(null),
+        closeLabel: t('common.cancel'),
+      });
+    }, 800);
+  });
+  const offer = await Promise.race<OriginalOffer | WatchQuality | null>([
+    originalQuality(api, libraryId, book.rel_path, watchLink.isAAC, lookup.signal).then(
+      (o) => o ?? {},
+      () => ({}),
+    ),
+    skipped,
+  ]);
+  lookup.abort();
+  clearTimeout(timer);
+  if (progress !== undefined) dismissToast(progress);
+  if (!offer || !('digest' in offer)) return offer;
+  return askWatchQuality(book.title, offer);
+}
+
 function useSendToWatchLinked(connectionId: string, libraryId: number): SendToWatch | null {
   const { t } = useTranslation();
+  const choosing = useRef(false);
   useEffect(startWatchLink, []);
   // Only what a row needs, so the watch's own news (a book's progress, events waiting) re-renders
   // no book row.
@@ -50,9 +95,36 @@ function useSendToWatchLinked(connectionId: string, libraryId: number): SendToWa
   const api = useOptionalApi(connectionId);
   if (!api || !connection || !sendToWatchVisible(link, connection.user, renditions)) return null;
   return (book) => {
+    if (choosing.current) return;
+    const epoch = pairEpoch(connection.id);
+    const { state } = useWatchStore.getState().status;
+    const canChoose =
+      takesOriginals(watchLink.kind, state) &&
+      !watchCopyOf(state, watchAccountOf(connection), {
+        library_id: libraryId,
+        path: book.rel_path,
+      }) &&
+      (!book.codec || book.codec.toLowerCase() === 'aac');
     void (async () => {
       try {
-        const { signInLeft } = await sendBookToWatch(api, connection, libraryId, book);
+        let quality: WatchQuality | null = {};
+        if (canChoose) {
+          // One choice at a time; once it is made (or the check skipped) the row takes taps again.
+          choosing.current = true;
+          try {
+            quality = await chooseWatchQuality(api, libraryId, book, t);
+          } finally {
+            choosing.current = false;
+          }
+        }
+        if (!quality || pairEpoch(connection.id) !== epoch) return;
+        const { signInLeft } = await sendBookToWatch(
+          api,
+          connection,
+          libraryId,
+          book,
+          quality.original,
+        );
         toast({
           title: t('library.bookActions.sentToWatch'),
           description: signInLeft

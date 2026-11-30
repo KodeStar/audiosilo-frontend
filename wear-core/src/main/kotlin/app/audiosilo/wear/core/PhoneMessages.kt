@@ -85,6 +85,8 @@ data class BookMessage(
   val sentAt: StoredInstant? = null,
   /** When the listener asked for it (a phone from 2.7.0). */
   val askedAt: StoredInstant? = null,
+  /** An iPhone selection. Wear downloads the watch rendition. */
+  val originalFilesSha256: String? = null,
 ) {
   /** What orders it against a `remove`: when it was asked for, else when it was sent. */
   val orderedAt: Instant?
@@ -344,6 +346,7 @@ object PhoneMessages {
       author = nonEmpty(m["author"]),
       sentAt = date(m["sent_at"]),
       askedAt = date(m["asked_at"]),
+      originalFilesSha256 = nonEmpty(m["original_files_sha256"]),
     )
   }
 

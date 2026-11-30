@@ -31,6 +31,10 @@ const PAIR_REUSE_MARGIN_MS = 60_000;
 /** The server's rendition kind for a watch (`ServerInfo.renditions`). */
 const WATCH_RENDITION = 'watch';
 
+/** About 22 MB per audio hour: the watch's estimate for a rendition of unknown size
+ * (`RenditionPlan.BYTES_PER_SECOND` in both watch cores). */
+export const WATCH_RENDITION_BYTES_PER_SECOND = 22_000_000 / 3600;
+
 type PairMessage = {
   v: typeof WATCH_MESSAGE_VERSION;
   type: 'pair';
@@ -61,6 +65,8 @@ type BookMessage = {
   path: string;
   title: string;
   author?: string;
+  /** Apple Watch only. Digest of the verified stored files in play order. */
+  original_files_sha256?: string;
   /** RFC 3339, when Send was tapped (the ledger row's `sent_at`). */
   asked_at: string;
   sent_at: string;
@@ -108,6 +114,7 @@ export type WatchBook = {
  * at each launch so WatchConnectivity never drops its first state as unchanged; it is not read. */
 export type WatchState = {
   signed_in: boolean;
+  original_downloads?: true;
   received_pair_id?: string;
   rejected_pair_id?: string;
   password_epoch?: string;
@@ -169,6 +176,7 @@ export type WatchLink = {
   sendPair: (message: PairMessage) => Promise<void>;
   /** Cancel the undelivered pair for the canonical watch account. */
   cancelPair?: (account: string) => Promise<void>;
+  isAAC?: (url: string, headers: Record<string, string>) => Promise<boolean>;
   sendBook: (message: BookMessage) => Promise<void>;
   sendRemove: (message: RemoveMessage) => Promise<void>;
   /** Wear OS only: open AudioSilo's Play listing on the watch. */
@@ -196,7 +204,8 @@ type WatchConnection = {
 };
 type WatchAccount = Pick<WatchConnection, 'id' | 'serverId' | 'user'>;
 type WatchUser = Pick<User, 'id' | 'is_demo' | 'member_kind'>;
-export type WatchableBook = Pick<Book, 'rel_path' | 'title' | 'author'>;
+export type WatchableBook = Pick<Book, 'rel_path' | 'title' | 'author'> &
+  Partial<Pick<Book, 'codec'>>;
 
 /** RFC 3339 for a message's times (epoch ms in). */
 const rfc3339 = (ms: number) => new Date(ms).toISOString();
@@ -242,6 +251,7 @@ export function buildBookMessage(
   book: WatchableBook,
   now: number = Date.now(),
   askedAt: number = now,
+  originalFiles?: string,
 ): BookMessage {
   return {
     v: WATCH_MESSAGE_VERSION,
@@ -251,6 +261,7 @@ export function buildBookMessage(
     library_id: libraryId,
     path: book.rel_path,
     title: book.title,
+    ...(originalFiles ? { original_files_sha256: originalFiles } : {}),
     ...(book.author ? { author: book.author } : {}),
     asked_at: rfc3339(askedAt),
     sent_at: rfc3339(now),
@@ -329,6 +340,7 @@ export function parseWatchState(raw: unknown): WatchState | null {
   }
   return {
     signed_in: raw.signed_in === true,
+    ...(raw.original_downloads === true ? { original_downloads: true } : {}),
     received_pair_id: str(raw.received_pair_id),
     rejected_pair_id: str(raw.rejected_pair_id),
     password_epoch: str(raw.password_epoch),
@@ -478,6 +490,11 @@ export function watchSectionVisible(
 /** Whether the server can make what a watch plays (`renditions` holds `watch`). */
 export function serverServesWatch(renditions: readonly string[] | undefined): boolean {
   return !!renditions?.includes(WATCH_RENDITION);
+}
+
+/** An Apple Watch that takes the original files of a book (`original_downloads`). */
+export function takesOriginals(kind: WatchKind, state: WatchState | null): boolean {
+  return kind === 'apple' && state?.original_downloads === true;
 }
 
 /** The book action Send to watch: a paired watch with the app installed, a server that serves

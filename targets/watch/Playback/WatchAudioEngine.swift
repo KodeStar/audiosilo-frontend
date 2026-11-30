@@ -1,4 +1,4 @@
-// The watch's player: one AVQueuePlayer over a downloaded book's watch rendition files, built
+// The watch's player: one AVQueuePlayer over a downloaded book's local audio files, built
 // from a file index (the phone engine's model, `modules/audiosilo-player/ios/AudioEngine.swift`),
 // with a seek deferred until the first item is ready and the player started only once it landed,
 // so the audio begins at the place, not at the file's start. The session is `.playback` /

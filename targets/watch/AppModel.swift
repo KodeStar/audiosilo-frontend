@@ -600,11 +600,11 @@ final class AppModel: ObservableObject {
     guard !inForeground, loaded, downloads.loaded, phase == .ready, server?.supportsWatch == true,
           let a = account, let api = unattendedClient(a)
     else { return }
-    await PhoneBookWake.prepare(downloads.records.filter { $0.state == .queued }, until: deadline,
+    await PhoneBookWake.prepare(downloads.records.filter(\.preparesOnWake), until: deadline,
       isQueued: { r in
         guard !self.inForeground, self.phase == .ready, self.pendingReplace != .switching, self.account == a,
               let current = self.downloads.record(r.ref) else { return false }
-        return current.folder == r.folder && current.state == .queued
+        return current.folder == r.folder && current.preparesOnWake
       }, request: { try await api.prepareRenditions($0.ref) }, received: downloads.applyWakePreparation)
   }
 
@@ -644,7 +644,7 @@ final class AppModel: ObservableObject {
     guard !held.books.isEmpty else { return }
     let ready = phase == .ready && server?.supportsWatch == true
     for b in held.due(accountId: account?.accountId, ready: ready, now: Date()) {
-      downloads.enqueue(b.ref, title: b.title, author: b.author, askedAt: b.askedAt)
+      downloads.enqueue(b.ref, title: b.title, author: b.author, askedAt: b.askedAt, originalFilesSha256: b.originalFilesSha256)
     }
     publishState()
   }

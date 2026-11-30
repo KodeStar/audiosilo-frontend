@@ -23,6 +23,7 @@ declare class AudiosiloWatchModule extends NativeModule<Events> {
   /** Rejects when no watch has the app installed. When it answers, a `sendBook` is behind it. */
   sendPair(message: Record<string, unknown>): Promise<void>;
   cancelPair?(account: string): Promise<void>;
+  isAAC?(url: string, headers: Record<string, string>): Promise<boolean>;
   sendBook(message: Record<string, unknown>): Promise<void>;
   sendRemove(message: Record<string, unknown>): Promise<void>;
   /** Android only: open AudioSilo's Play listing on the connected watches. */

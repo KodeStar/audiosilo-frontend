@@ -620,6 +620,9 @@ class PhoneMessagesTest {
   @Test
   fun receiptAndWifiWireVector() {
     val vectors = Wire.json.parseToJsonElement(requireNotNull(javaClass.getResource("/phone-messages.json")).readText()).jsonObject
+    val original = vectors.getValue("original_book").jsonObject
+    val selected = (PhoneMessages.decode(original) as PhoneMessage.Book).message
+    assertEquals(original["original_files_sha256"]?.jsonPrimitive?.content, selected.originalFilesSha256)
     val raw = vectors.getValue("pair").jsonObject
     val p = (PhoneMessages.decode(raw) as PhoneMessage.Pair).message
     assertEquals("id:attempt", p.receiptKey)

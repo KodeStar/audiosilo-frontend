@@ -3,6 +3,7 @@ import { isRecord } from '@/lib/storage-keys';
 import {
   accountOnWatch,
   type WatchBook,
+  type WatchState,
   type WatchStatus,
   type WatchTransfer,
   type WatchWait,
@@ -61,6 +62,17 @@ type BookId = { library_id: number; path: string };
 
 export const sameBook = (a: BookId, b: BookId) =>
   a.library_id === b.library_id && a.path === b.path;
+
+/** The account's copy of the book that the watch lists, if it is signed in to that account. */
+export function watchCopyOf(
+  state: WatchState | null,
+  account: string,
+  book: BookId,
+): WatchBook | undefined {
+  return accountOnWatch(state) === account
+    ? state?.books.find((b) => sameBook(b, book))
+    : undefined;
+}
 
 /** A stored row, null if it can't be read. */
 export function parseLedgerRow(raw: unknown): LedgerRow | null {

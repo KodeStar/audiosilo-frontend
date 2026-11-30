@@ -517,7 +517,15 @@ final class PhoneMessagesTests: XCTestCase {
     let state = WatchState(signedIn: true, serverId: p.serverId, userId: p.userId, appVersion: "2.7", books: [row],
                            unsentEvents: 0, couldntSync: 0, receivedPairId: p.pairId,
                            rejectedPairId: "previous", passwordEpoch: p.passwordEpoch)
-    XCTAssertEqual(PhoneMessages.encode(state) as NSDictionary, vector["state"] as NSDictionary?)
+    var appleState = try XCTUnwrap(vector["state"])
+    appleState["original_downloads"] = true
+    XCTAssertEqual(PhoneMessages.encode(state) as NSDictionary, appleState as NSDictionary)
+    let original = try XCTUnwrap(vector["original_book"])
+    guard case .book(let book) = PhoneMessages.decode(original) else { return XCTFail() }
+    XCTAssertEqual(book.originalFilesSha256, original["original_files_sha256"] as? String)
+    XCTAssertEqual(try JSONDecoder().decode(BookMessage.self, from: JSONEncoder().encode(book)), book)
+    guard case .book(let ordinary) = PhoneMessages.decode(original.filter { $0.key != "original_files_sha256" }) else { return XCTFail() }
+    XCTAssertNil(ordinary.originalFilesSha256)
     XCTAssertEqual(PhoneMessages.encode(WatchState(signedIn: false, appVersion: "2.7", books: [],
         unsentEvents: 0, couldntSync: 0))["received_pair_id"] as? String, "")
   }

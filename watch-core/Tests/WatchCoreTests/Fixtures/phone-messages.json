@@ -41,6 +41,18 @@
     "unsent_events": 0,
     "couldnt_sync": 0
   },
+  "original_book": {
+    "v": 1,
+    "type": "book",
+    "server_id": "srv",
+    "user_id": 7,
+    "library_id": 3,
+    "path": "Été",
+    "title": "Été",
+    "original_files_sha256": "6e9f00b90786e64ce800eb090d4c06e0ebf42db396d47a5b5c1a4b2579af8ed3",
+    "asked_at": "2026-11-05T12:00:00.000Z",
+    "sent_at": "2026-11-05T12:00:00.000Z"
+  },
   "stale_requests": {
     "now": "2026-11-12T12:00:00.000Z",
     "cases": [

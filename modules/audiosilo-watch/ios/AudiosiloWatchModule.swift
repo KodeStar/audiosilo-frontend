@@ -46,6 +46,11 @@ public class AudiosiloWatchModule: Module {
       WatchLink.shared.whenActivated { promise.resolve(WatchLink.shared.snapshot()) }
     }
 
+    AsyncFunction("isAAC") { (address: String, headers: [String: String]) async -> Bool in
+      guard let url = URL(string: address) else { return false }
+      return await OriginalAudio.isAAC(url, headers: headers)
+    }
+
     // A `book` sent once this answered is behind it.
     AsyncFunction("sendPair") { (message: [String: Any], promise: Promise) in
       WatchLink.shared.sendPair(message) { Self.settle(promise, $0) }

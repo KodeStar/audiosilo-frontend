@@ -70,6 +70,27 @@ it('uses the watch cores’ v1 pair and receipt vector', () => {
   });
 });
 
+it('uses the same original selection as both watch ports without changing message version', () => {
+  const v = vectors.original_book;
+  expect(
+    buildBookMessage(
+      connection,
+      3,
+      { rel_path: v.path, title: v.title, author: '' },
+      Date.parse(v.sent_at),
+      Date.parse(v.asked_at),
+      v.original_files_sha256,
+    ),
+  ).toEqual(v);
+  expect(parseWatchState({ ...vectors.state, original_downloads: true })?.original_downloads).toBe(
+    true,
+  );
+  expect(
+    parseWatchState({ ...vectors.state, original_downloads: 'true' })?.original_downloads,
+  ).toBeUndefined();
+  expect(parseWatchState(vectors.state)?.original_downloads).toBeUndefined();
+});
+
 describe('buildPairMessage', () => {
   it('carries the collision-only display label without changing watch account identity', () => {
     const other = {

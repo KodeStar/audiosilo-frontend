@@ -14,18 +14,18 @@ import {
   useWatchLedger,
 } from './watch-ledger';
 import {
-  accountOnWatch,
   bookPairStep,
   buildBookMessage,
   buildPairMessage,
   buildRemoveMessage,
   handedToOlderWatch,
   signedInCurrently,
+  takesOriginals,
   watchAccountOf,
   WATCH_PAIR_TTL_SECONDS,
   type WatchableBook,
 } from './watch-model';
-import { holdExpired, removeAskedAt, sameBook } from './watch-rows';
+import { holdExpired, removeAskedAt, sameBook, watchCopyOf } from './watch-rows';
 import {
   notePairSent,
   pairEpoch,
@@ -171,6 +171,7 @@ async function sendBook(
   book: WatchableBook,
   epoch: number,
   asked: number,
+  originalFiles?: string,
 ): Promise<{ signInLeft: boolean }> {
   // The row appears now, whatever the sign-in ahead of it takes. Up to 5 s go by when the session
   // has yet to answer, so with no watch named yet the row waits for that.
@@ -212,7 +213,16 @@ async function sendBook(
     const now = Date.now();
     if (holdExpired(asked, now)) throw new WatchSendError('The book request has expired');
     await watchLink
-      .sendBook(buildBookMessage(connection, libraryId, book, now, asked))
+      .sendBook(
+        buildBookMessage(
+          connection,
+          libraryId,
+          book,
+          now,
+          asked,
+          takesOriginals(watchLink.kind, status.state) ? originalFiles : undefined,
+        ),
+      )
       .catch(refused);
     // Read first: with the transfer in the answer, the row can't read as delivered in between.
     await refreshWatch();
@@ -235,11 +245,12 @@ export function sendBookToWatch(
   connection: Connection,
   libraryId: number,
   book: WatchableBook,
+  originalFiles?: string,
 ): Promise<{ signInLeft: boolean }> {
   const epoch = pairEpoch(connection.id);
   const asked = Date.now();
   return inTurn(connection, libraryId, book.rel_path, () =>
-    sendBook(api, connection, libraryId, book, epoch, asked),
+    sendBook(api, connection, libraryId, book, epoch, asked, originalFiles),
   );
 }
 
@@ -264,11 +275,7 @@ export function removeFromWatch(
     const { ledger } = useWatchLedger.getState();
     const { status } = useWatchStore.getState();
     const row = ledgerRows(ledger, status.watchId, account).find((r) => sameBook(r, book));
-    const copy =
-      accountOnWatch(status.state) === account
-        ? status.state?.books.find((b) => sameBook(b, book))
-        : undefined;
-    const askedAt = removeAskedAt(row, copy, now);
+    const askedAt = removeAskedAt(row, watchCopyOf(status.state, account, book), now);
     const message = buildRemoveMessage(connection, book.library_id, book.path, now, askedAt);
     await watchLink.sendRemove(message).catch(refused);
     const { watchId } = useWatchStore.getState().status;

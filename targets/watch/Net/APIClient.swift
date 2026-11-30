@@ -133,9 +133,10 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
     try await send(request("GET", "/libraries/\(ref.libraryId)/renditions", query: ["path": ref.path, "kind": "watch"]))
   }
 
-  /// A file's watch rendition as a download (Bearer, resumable with Range).
-  func renditionDownload(libraryId: Int, file: String) throws -> URLRequest {
-    try request("GET", "/libraries/\(libraryId)/stream", query: ["path": file, "rendition": "watch", "download": "1"])
+  /// A file as a download, the stored original or its watch rendition (Bearer, resumable with
+  /// Range). Either copy goes through the same background download session.
+  func audioDownload(libraryId: Int, file: String, original: Bool) throws -> URLRequest {
+    try request("GET", "/libraries/\(libraryId)/stream", query: RenditionPlan.streamQuery(path: file, original: original))
   }
 
   /// `POST /auth/logout`: end this watch's token on the server (signing out).

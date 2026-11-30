@@ -15,6 +15,43 @@ enum RenditionPlan {
   /// About 22 MB per audio hour: the estimate for a file whose size is not known yet.
   static let BYTES_PER_SECOND: Double = 22_000_000 / 3600
 
+  private static func originalExtension(_ path: String) -> String? {
+    let ext = (path as NSString).pathExtension.lowercased()
+    return ["m4b", "m4a", "mp4"].contains(ext) ? ext : nil
+  }
+
+  /// Only the files the phone checked, in the same play order and at the same sizes.
+  /// A single chaptered file can take its size from the item when there is no files list.
+  static func originalSizes(book: Book, files: [FileSpec], approved: String?,
+                            sha256: (Data) -> String) -> [Int64]? {
+    guard let approved, book.codec?.lowercased() == "aac", !files.isEmpty else { return nil }
+    let single = book.isFolder == false && files.count == 1 && files[0].path == book.relPath
+    var manifest = ""
+    var sizes: [Int64] = []
+    for f in files {
+      let size = single && f.size == 0 ? book.size ?? 0 : f.size
+      guard size > 0, originalExtension(f.path) != nil else { return nil }
+      manifest += "\(f.path)\0\(size)\0"
+      sizes.append(size)
+    }
+    return sha256(Data(manifest.utf8)) == approved ? sizes : nil
+  }
+
+  /// Always generate the basename locally. Old records retain their saved NNN.m4a names.
+  static func localName(index: Int, path: String, original: Bool) -> String {
+    let ext = original ? originalExtension(path) ?? "m4a" : "m4a"
+    return String(format: "%03d", index) + "." + ext
+  }
+
+  /// The stream route's query for one file: the stored file for an original, else its watch
+  /// rendition. Never a token: both send the Bearer header, which a background download task keeps
+  /// on its resumes and which stays out of access logs and the task's persisted URL.
+  static func streamQuery(path: String, original: Bool) -> [String: String] {
+    var query = ["path": path, "download": "1"]
+    if !original { query["rendition"] = "watch" }
+    return query
+  }
+
   /// What a renditions answer asks for.
   enum Action: Equatable {
     /// Every file is ready.
@@ -90,6 +127,20 @@ enum RenditionPlan {
     guard authorization == wantedAuthorization else { return false }
     guard let home = home.flatMap(URLEndpoint.init), url.flatMap(URLEndpoint.init) == home else { return true }
     return wantedURL.flatMap(URLEndpoint.init) == home
+  }
+
+  /// Resume data replays its own request: only when it goes to the same URL with the same
+  /// Bearer header (a token since replaced, or the other copy of the file, starts again).
+  static func canResume(_ previous: URLRequest?, with request: URLRequest) -> Bool {
+    guard let previous, previous.url == request.url else { return false }
+    return previous.value(forHTTPHeaderField: "Authorization") == request.value(forHTTPHeaderField: "Authorization")
+  }
+
+  /// Whether a download refused so drops the copy's file list, so Try again reads the item afresh.
+  /// An original copy never asks for a renditions answer, which is what tells a watch copy that
+  /// the book changed (`covers`): a file gone from the server would be asked for again for good.
+  static func forgetsFiles(after r: Refusal, original: Bool) -> Bool {
+    original && r == .gone
   }
 
   /// What a book's row says after a refusal; nil for `retry`, which waits instead.
