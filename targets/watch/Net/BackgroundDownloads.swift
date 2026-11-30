@@ -1,7 +1,8 @@
 // The background URLSession that downloads audio files (decision 6): the system carries
 // on while the app is suspended and wakes it when they finish (`backgroundTask(.urlSession)`,
-// W0 check 2: 300 MB in about 8 minutes standalone). Renditions use Bearer auth and originals use media URL
-// auth. A transfer that fails with resume data is resumed from it (the system sends the
+// W0 check 2: 300 MB in about 8 minutes standalone). Auth is a header (Bearer, never
+// `?token=`), for an original file and a watch rendition alike. A transfer that fails with resume
+// data is resumed from it (the system sends the
 // Range / If-Range for the bytes it has) while the address and token are still the same; else it
 // starts again. A task that got a 503 or 422 still "finishes", with
 // the JSON error as its file, so the status is checked in `didFinishDownloadingTo`.
@@ -86,7 +87,7 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
   func cancel(notSending authorization: String?) async -> [DownloadTaskTag] {
     var cancelled: [DownloadTaskTag] = []
     for task in await session.allTasks
-    where RenditionPlan.downloadAuthorization(task.originalRequest) != authorization {
+    where task.originalRequest?.value(forHTTPHeaderField: "Authorization") != authorization {
       task.cancel()
       if let tag = Self.tag(task) { cancelled.append(tag) }
     }

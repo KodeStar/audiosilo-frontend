@@ -71,35 +71,33 @@ final class WatchOriginalTests: XCTestCase {
     XCTAssertEqual(RenditionPlan.neededBytes(files, durations: [:]), 200)
   }
 
-  func testOriginalStreamAndResumeCredentials() {
-    func stream(_ token: String, _ original: Bool = true, _ base: String = "https://s") -> String {
-      let query = RenditionPlan.streamQuery(path: "Été/a;+b.m4b", original: original, token: token)
-      return base + "/api/v1/libraries/3/stream?" + QueryString.encode(query)
+  /// An original authenticates as the watch copy does: the Bearer header, never `?token=` in the
+  /// URL (access logs, the background task's persisted request). Resume data replays its request,
+  /// so it resumes only with the same URL and the same header.
+  func testOriginalStreamSendsNoTokenAndResumesOnTheSameHeader() {
+    func request(_ original: Bool, auth: String? = "Bearer t", base: String = "https://s") -> URLRequest {
+      let query = RenditionPlan.streamQuery(path: "Été/a;+b.m4b", original: original)
+      var r = URLRequest(url: URL(string: base + "/api/v1/libraries/3/stream?" + QueryString.encode(query))!)
+      r.setValue(auth, forHTTPHeaderField: "Authorization")
+      return r
     }
-    let original = stream("a+b; &")
-    XCTAssertTrue(original.hasSuffix("download=1&path=%C3%89t%C3%A9%2Fa%3B%2Bb.m4b&token=a%2Bb%3B%20%26"))
-    let request = URLRequest(url: URL(string: original)!)
-    XCTAssertEqual(RenditionPlan.downloadAuthorization(request), "Bearer a+b; &")
-    let copy = stream("a+b; &", false)
-    XCTAssertTrue(copy.hasSuffix("&rendition=watch"))
-    var rendition = URLRequest(url: URL(string: copy)!)
-    rendition.setValue("Bearer a+b; &", forHTTPHeaderField: "Authorization")
-    XCTAssertEqual(RenditionPlan.downloadAuthorization(rendition), "Bearer a+b; &")
-    XCTAssertTrue(RenditionPlan.canResume(request, with: request))
-    XCTAssertFalse(RenditionPlan.canResume(request, with: rendition))
-    XCTAssertFalse(RenditionPlan.canResume(request, with: URLRequest(url: URL(string: stream("new"))!)))
-    let home = stream("a+b; &", true, "http://home")
-    XCTAssertFalse(RenditionPlan.canResume(request, with: URLRequest(url: URL(string: home)!)))
-    XCTAssertFalse(RenditionPlan.keepsTransfer(url: home, authorization: nil, wantedURL: original,
-                                              wantedAuthorization: nil, home: "http://home"))
-    XCTAssertTrue(RenditionPlan.keepsTransfer(url: original, authorization: nil, wantedURL: home,
-                                             wantedAuthorization: nil, home: "http://home"))
-    func keeps(_ next: String) -> Bool {
-      RenditionPlan.keepsTransfer(url: original, authorization: nil, wantedURL: next, wantedAuthorization: nil, home: nil)
+    let original = request(true)
+    XCTAssertEqual(original.url?.query, "download=1&path=%C3%89t%C3%A9%2Fa%3B%2Bb.m4b")
+    XCTAssertEqual(RenditionPlan.streamQuery(path: "a", original: false), ["path": "a", "download": "1", "rendition": "watch"])
+    XCTAssertNil(RenditionPlan.streamQuery(path: "a", original: true)["token"])
+    XCTAssertTrue(RenditionPlan.canResume(original, with: request(true)))
+    XCTAssertFalse(RenditionPlan.canResume(original, with: request(true, auth: "Bearer new")), "token replaced")
+    XCTAssertFalse(RenditionPlan.canResume(original, with: request(true, auth: nil)), "signed out")
+    XCTAssertFalse(RenditionPlan.canResume(original, with: request(false)), "the watch copy of the file")
+    XCTAssertFalse(RenditionPlan.canResume(original, with: request(true, base: "http://home")), "another address")
+    XCTAssertFalse(RenditionPlan.canResume(nil, with: original))
+    func keeps(_ wanted: URLRequest) -> Bool {
+      RenditionPlan.keepsTransfer(url: original.url?.absoluteString, authorization: "Bearer t",
+                                  wantedURL: wanted.url?.absoluteString,
+                                  wantedAuthorization: wanted.value(forHTTPHeaderField: "Authorization"), home: nil)
     }
-    XCTAssertTrue(keeps(original))
-    XCTAssertFalse(keeps(stream("new")))
-    XCTAssertFalse(keeps(copy))
+    XCTAssertTrue(keeps(request(true)))
+    XCTAssertFalse(keeps(request(true, auth: "Bearer new")))
   }
 
   /// A file gone from the server makes an original copy read its item again on Try again; a watch

@@ -43,9 +43,12 @@ enum RenditionPlan {
     return String(format: "%03d", index) + "." + ext
   }
 
-  static func streamQuery(path: String, original: Bool, token: String?) -> [String: String] {
+  /// The stream route's query for one file: the stored file for an original, else its watch
+  /// rendition. Never a token: both send the Bearer header, which a background download task keeps
+  /// on its resumes and which stays out of access logs and the task's persisted URL.
+  static func streamQuery(path: String, original: Bool) -> [String: String] {
     var query = ["path": path, "download": "1"]
-    if original { query["token"] = token } else { query["rendition"] = "watch" }
+    if !original { query["rendition"] = "watch" }
     return query
   }
 
@@ -121,25 +124,16 @@ enum RenditionPlan {
   static func keepsTransfer(url: String?, authorization: String?, wantedURL: String?, wantedAuthorization: String?,
                             home: String?) -> Bool
   {
-    guard authorization == wantedAuthorization, mediaToken(url) == mediaToken(wantedURL) else { return false }
+    guard authorization == wantedAuthorization else { return false }
     guard let home = home.flatMap(URLEndpoint.init), url.flatMap(URLEndpoint.init) == home else { return true }
     return wantedURL.flatMap(URLEndpoint.init) == home
   }
 
-  /// Resume data replays its own request, including the credential of either media route.
+  /// Resume data replays its own request: only when it goes to the same URL with the same
+  /// Bearer header (a token since replaced, or the other copy of the file, starts again).
   static func canResume(_ previous: URLRequest?, with request: URLRequest) -> Bool {
     guard let previous, previous.url == request.url else { return false }
     return previous.value(forHTTPHeaderField: "Authorization") == request.value(forHTTPHeaderField: "Authorization")
-  }
-
-  static func downloadAuthorization(_ request: URLRequest?) -> String? {
-    if let token = mediaToken(request?.url?.absoluteString) { return "Bearer " + token }
-    return request?.value(forHTTPHeaderField: "Authorization")
-  }
-
-  private static func mediaToken(_ url: String?) -> String? {
-    guard let url else { return nil }
-    return URLComponents(string: url)?.queryItems?.first(where: { $0.name == "token" })?.value
   }
 
   /// Whether a download refused so drops the copy's file list, so Try again reads the item afresh.

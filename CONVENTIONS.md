@@ -4112,8 +4112,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   throughout. A folder book's codec names its first part, so the phone checks multipart audio
   with AVFoundation. The listener sees both sizes before choosing. The optional v1 book field
   `original_files_sha256` binds that choice to the checked paths and sizes in play order. The
-  watch compares its fresh timeline, then downloads matching originals directly with media URL
-  auth and keeps each container's extension. A changed timeline uses the rendition. Wear OS
+  watch compares its fresh timeline, then downloads matching originals directly from the stream
+  route with the same Bearer header as the rendition (never `?token=`), keeping each container's
+  extension. A changed timeline uses the rendition. Wear OS
   uses the rendition. Existing copies use the local names in their saved records.
   The watch rendition is prepared and polled in the foreground
   (`Core/RenditionPlan.swift`), each ready file fetched by the background `URLSession`
