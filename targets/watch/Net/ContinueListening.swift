@@ -43,15 +43,15 @@ final class ContinueListening: ObservableObject {
       guard mine == generation else { return }
       let next = wanted.map { p in
         var row: ContinueRow
+        let before = rows.first { $0.ref == p.ref }
         if let book = fresh[p.ref] {
           ItemCache.refreshTitle(p.ref, from: book)
           onItemRead?(p.ref, book)
           // A blank title keeps the one shown (the row's, else the item cache's; Wear's rule).
-          let shown = rows.first { $0.ref == p.ref }?.title ?? ItemCache.load(p.ref)?.book.title
-          row = ContinueRow(progress: p, book: book, readAt: now, shown: shown)
+          row = ContinueRow(progress: p, book: book, readAt: now, shown: before?.title ?? ItemCache.load(p.ref)?.book.title)
         } else {
           // A failed read keeps the title shown, so a wrist raise offline never blanks it.
-          row = rows.first { $0.ref == p.ref } ?? ContinueRow(progress: p, book: ItemCache.load(p.ref)?.book, readAt: nil)
+          row = before ?? ContinueRow(progress: p, book: ItemCache.load(p.ref)?.book, readAt: nil)
           row.updateProgress(p)
         }
         return row

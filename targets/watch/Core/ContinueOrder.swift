@@ -51,13 +51,14 @@ struct ContinueRow: Codable, Equatable, Identifiable {
   }
 
   /// `shown`: the title the watch shows for the book now (the row before, else its item cache),
-  /// kept when the read's title is blank, as Wear's ContinueRows.build does (fe#540).
-  init(progress: ProgressRow, book: Book?, readAt: Date?, shown: String? = nil) {
+  /// kept when the read's title is blank, as Wear's ContinueRows.build does (fe#540). Asked only
+  /// then, so a named read never looks it up.
+  init(progress: ProgressRow, book: Book?, readAt: Date?, shown: @autoclosure () -> String? = nil) {
     self.progress = progress
     if progress.duration <= 0 { self.progress.duration = book?.duration ?? 0 }
     // A blank title reads as none: the one shown, else the folder name, never an empty row.
     func named(_ t: String?) -> String? { t?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? t : nil }
-    title = named(book?.title) ?? named(shown) ?? (progress.path as NSString).lastPathComponent
+    title = named(book?.title) ?? named(shown()) ?? (progress.path as NSString).lastPathComponent
     author = book?.author
     metadataReadAt = readAt
   }
