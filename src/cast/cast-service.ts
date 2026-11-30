@@ -2157,8 +2157,8 @@ export class CastPlaybackService implements PlaybackService {
    * after it timed out: the receiver plays on what it had. */
   private settleSend(q: number, took: Mapping | null, heard = true) {
     const sending = this.sending;
-    if (!sending?.flying.has(q)) return;
-    const asked = sending.flying.get(q) ?? null;
+    const asked = sending?.flying.get(q);
+    if (!sending || asked === undefined) return;
     sending.flying.delete(q);
     // While the latest was rejected outright (`restored`) every send out is an earlier one.
     if (took && q > sending.queue && (heard || q === this.queueSeq)) {
