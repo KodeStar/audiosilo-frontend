@@ -371,6 +371,58 @@ describe('CastPlaybackService', () => {
     expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 110 });
   });
 
+  // fe#546: the place meant goes back with the mapping, so a status or an error of the media the
+  // receiver plays is never read as it skipping past the place it was refused.
+  it('an earlier skip taken after the latest was rejected outright is the place meant', async () => {
+    const t = setup();
+    await t.svc.load(TRACKS, 1, 100, [], BOOK);
+    await t.svc.play();
+    t.status({ contentId: t.url(1), customIndex: 1, position: 105 });
+    const answer = holdLoad(t);
+    const first = t.svc.skipToTrack(2, 0);
+    await flush();
+    const taken = t.url(2);
+    // The later skip back to file 0 (and its resend with a minted token) is rejected outright.
+    jest.mocked(t.remote.load).mockRejectedValue(new Error('load rejected'));
+    await expect(t.svc.skipToTrack(0, 0)).rejects.toThrow('load rejected');
+    answer();
+    await first;
+    await flush();
+    t.tick(1000);
+    // The receiver errs on file 2: shown there, where a Retry loads it, never file 0.
+    t.status({
+      contentId: taken,
+      customIndex: 2,
+      position: 4,
+      playerState: 'idle',
+      idleReason: 'error',
+    });
+    await flush();
+    expect(t.svc.getSnapshot()).toMatchObject({ state: 'error', trackIndex: 2 });
+  });
+
+  it('the latest skip rejected outright means the place the receiver plays on', async () => {
+    const t = setup();
+    await t.svc.load(TRACKS, 1, 100, [], BOOK);
+    await t.svc.play();
+    const had = t.url(1);
+    t.status({ contentId: had, customIndex: 1, position: 105 });
+    t.tick(1000);
+    jest.mocked(t.remote.load).mockRejectedValue(new Error('load rejected'));
+    await expect(t.svc.skipToTrack(0, 0)).rejects.toThrow('load rejected');
+    await flush();
+    t.tick(1000);
+    t.status({
+      contentId: had,
+      customIndex: 1,
+      position: 108,
+      playerState: 'idle',
+      idleReason: 'error',
+    });
+    await flush();
+    expect(t.svc.getSnapshot()).toMatchObject({ state: 'error', trackIndex: 1 });
+  });
+
   it('an earlier seek taken after a later one was taken is no word on the mapping', async () => {
     const t = setup({ transcode: true });
     await t.svc.load(TRACKS, 1, 100, [], BOOK);

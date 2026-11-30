@@ -4974,7 +4974,12 @@ on first need). NOT device-verified (no Cast device yet).
   than the one the receiver is known to play moves it (an earlier send taken late after the
   latest was rejected is the mapping then, a landing on the restored media meanwhile included;
   an earlier one never answered (`answered`) is no word, whether its wait ran out before or after
-  that rejection, nor is one taken after a later one was, fe#537). A refused
+  that rejection, nor is one taken after a later one was, fe#537). The place meant goes back
+  with the mapping (`sending.meant`, fe#546): an earlier send taken then is the place meant, and
+  the latest rejected for good (its fresh-token resend asks its place again first,
+  `restoredMeant`) leaves the place meant before it, so the receiver's statuses and errors on the
+  file it plays are never read as it skipping past the rejected place, nor reloaded back there.
+  A book's first queue has no place to go back to. A refused
   reload whose status read gets no answer keeps the route and goes `loading` (the store's
   Retry), never left shown `playing`; so does the play after a refused first load whose read got
   no answer (the handover's, `play`: `playing` then `loading`), never a plain Play, unless a
