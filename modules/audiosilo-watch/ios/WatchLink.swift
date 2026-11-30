@@ -149,10 +149,11 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
 
   // MARK: - Sending
 
-  /// `pair`: `sendMessage` when the watch is reachable, else (or if that fails) `transferUserInfo`,
-  /// which survives the watch app being closed. When `done` runs the pair is ahead of any `book`
-  /// sent after it, which the watch needs: it handles messages in order, and a book for an account
-  /// it is not signed in to is only held until it is.
+  /// `pair`: the application context (`PairDelivery`), plus, for a watch not known to read it,
+  /// `sendMessage` when the watch is reachable, else (or if that fails) `transferUserInfo`, which
+  /// survives the watch app being closed. With that ordinary copy, when `done` runs the pair is
+  /// ahead of any `book` sent after it. A receipt-aware watch takes the context alone, in no order
+  /// against the books: one for an account it is not signed in to is only held until it is.
   func sendPair(_ message: [String: Any], done: @escaping (Result<Void, WatchLinkError>) -> Void) {
     DispatchQueue.main.async {
       guard Self.isPropertyList(message), let account = Self.pairAccount(message) else { return done(.failure(.badMessage)) }
@@ -199,7 +200,9 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
         }
         if !contextSent { self.clearPairContext() }
         guard let ordinary = PairDelivery.transfer(pair, contextSent: contextSent, state: self.watchState) else {
-          return finish()
+          // The context alone: no transfer to put the rows behind, so they stay where they are
+          // (a book ahead of the sign-in waits in the watch's held books).
+          return complete(.success(()))
         }
         let transfer = {
           guard !settled else { return }
