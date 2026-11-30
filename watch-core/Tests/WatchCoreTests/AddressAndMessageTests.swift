@@ -425,6 +425,23 @@ final class AddressPickerTests: XCTestCase {
     }
   }
 
+  // fe#560: an address proves itself, not another one it redirects to. Wear reads the same cases.
+  func testTheSharedRedirectCases() throws {
+    struct Vector: Decodable {
+      var name: String
+      var asked: String
+      var answered: String
+      var itself: Bool
+    }
+    let url = try XCTUnwrap(Bundle.module.url(forResource: "redirected-answer", withExtension: "json"))
+    let vectors = try JSONDecoder().decode([Vector].self, from: Data(contentsOf: url))
+    XCTAssertFalse(vectors.isEmpty)
+    for v in vectors {
+      XCTAssertEqual(AddressPicker.answersItself(asked: v.asked, answered: v.answered), v.itself, v.name)
+    }
+    XCTAssertFalse(AddressPicker.answersItself(asked: vectors[0].asked, answered: nil))
+  }
+
   func testOwnAddresses() {
     XCTAssertTrue(AddressPicker.isOwn("http://192.168.0.5:8080/", serverURL: "https://paired", addresses: addrs))
     XCTAssertTrue(AddressPicker.isOwn("https://paired", serverURL: "https://paired/", addresses: nil))

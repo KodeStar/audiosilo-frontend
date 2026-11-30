@@ -156,6 +156,21 @@ object AddressPicker {
   fun isOwn(url: String, serverURL: String, addresses: ServerAddresses?): Boolean =
     sameURL(url, serverURL) || isHome(url, addresses) || addresses?.away?.let { sameURL(url, it) } == true
 
+  /**
+   * Whether the answer came from the address asked (`asked`, a request's URL), given the URL that
+   * answered in the end. A redirect to another host or port is no proof of this address (fe#560): its
+   * box only points at the server, and the token would go to that box first. (OkHttp drops the token
+   * on such a redirect, so nothing signed in works there anyway: the server's 401 to the bare request
+   * would read as signed out.) The same host's https is its own answer (the Apple Watch's system makes
+   * that change itself too). Shared cases in
+   * watch-core/Tests/WatchCoreTests/Fixtures/redirected-answer.json.
+   */
+  fun answersItself(asked: String, answered: String): Boolean {
+    val a = URLEndpoint.parse(asked) ?: return false
+    val b = URLEndpoint.parse(answered) ?: return false
+    return a == b || (a.host == b.host && a.scheme == "http" && a.port == "80" && b.scheme == "https" && b.port == "443")
+  }
+
   /** Whether `url` is the account's home address. */
   fun isHome(url: String, addresses: ServerAddresses?): Boolean = addresses?.home?.let { sameURL(url, it) } == true
 

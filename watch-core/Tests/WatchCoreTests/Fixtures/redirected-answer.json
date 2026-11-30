@@ -1,0 +1,44 @@
+[
+  {
+    "name": "no redirect",
+    "asked": "https://books.example.com/api/v1/server",
+    "answered": "https://books.example.com/api/v1/server",
+    "itself": true
+  },
+  {
+    "name": "another path of the same address",
+    "asked": "http://192.168.0.5:8080/api/v1/server",
+    "answered": "http://192.168.0.5:8080/api/v1/server/",
+    "itself": true
+  },
+  {
+    "name": "the same host's https",
+    "asked": "http://books.example.com/api/v1/server",
+    "answered": "https://books.example.com/api/v1/server",
+    "itself": true
+  },
+  {
+    "name": "another box that only points at the server",
+    "asked": "http://192.168.0.5:8080/api/v1/server",
+    "answered": "https://books.example.com/api/v1/server",
+    "itself": false
+  },
+  {
+    "name": "another port of the same host",
+    "asked": "http://192.168.0.5/api/v1/server",
+    "answered": "http://192.168.0.5:8080/api/v1/server",
+    "itself": false
+  },
+  {
+    "name": "https to plain http",
+    "asked": "https://books.example.com/api/v1/server",
+    "answered": "http://books.example.com/api/v1/server",
+    "itself": false
+  },
+  {
+    "name": "https on another port than the host's own",
+    "asked": "http://books.example.com:8080/api/v1/server",
+    "answered": "https://books.example.com:8443/api/v1/server",
+    "itself": false
+  }
+]

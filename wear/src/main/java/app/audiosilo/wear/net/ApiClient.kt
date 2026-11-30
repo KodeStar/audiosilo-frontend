@@ -87,9 +87,9 @@ class ApiClient(
   /**
    * The answer's body when it is a success; else the server's answer as an `APIError`. The body is
    * read off the caller's thread: the model calls from the main thread, where a body still on the
-   * wire must not be read.
+   * wire must not be read. `itself`: only this address's own answer (`AddressPicker.answersItself`).
    */
-  private suspend fun execute(r: Request, timeout: Double): String =
+  private suspend fun execute(r: Request, timeout: Double, itself: Boolean = false): String =
     withContext(Dispatchers.IO) {
       // The client's read timeout cuts a slow answer whatever the call's budget, so a longer
       // budget (an unscanned book indexed on demand) needs a client that waits as long.
@@ -97,6 +97,7 @@ class ApiClient(
       val call = client.newCall(r)
       call.timeout().timeout((timeout * 1000).toLong(), TimeUnit.MILLISECONDS)
       call.await().use { resp ->
+        if (itself && !AddressPicker.answersItself(r.url.toString(), resp.request.url.toString())) throw IOException("another address answers for $base")
         val text = resp.body?.string()
         checked(resp, text)
         text ?: ""
@@ -123,7 +124,9 @@ class ApiClient(
 
   // Routes
 
-  suspend fun serverInfo(timeout: Double = TIMEOUT): ServerInfo = send(request("GET", "/server"), ServerInfo.serializer(), timeout)
+  /** Who answers at this address itself (`AddressPicker.answersItself`). */
+  suspend fun serverInfo(timeout: Double = TIMEOUT): ServerInfo =
+    withContext(Dispatchers.IO) { Wire.json.decodeFromString(ServerInfo.serializer(), execute(request("GET", "/server"), timeout, itself = true)) }
 
   suspend fun exchange(pairingToken: String, deviceName: String): AuthSession {
     val body = buildJsonObject {

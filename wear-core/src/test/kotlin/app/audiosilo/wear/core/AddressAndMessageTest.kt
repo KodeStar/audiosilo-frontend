@@ -118,6 +118,17 @@ class AddressPickerTest {
     }
   }
 
+  @Serializable private data class RedirectVector(val name: String, val asked: String, val answered: String, val itself: Boolean)
+
+  // fe#560: an address proves itself, not another one it redirects to. The Apple Watch reads the same cases.
+  @Test
+  fun theSharedRedirectCases() {
+    val json = requireNotNull(javaClass.getResource("/redirected-answer.json")).readText()
+    val vectors = Json.decodeFromString<List<RedirectVector>>(json)
+    assertTrue(vectors.isNotEmpty())
+    for (v in vectors) assertEquals(v.name, v.itself, AddressPicker.answersItself(v.asked, v.answered))
+  }
+
   @Serializable private data class ServerCheckVector(val name: String, val answer: ServerInfo, val thisServer: Boolean)
 
   // fe#552: a `/server` answer is kept only from the account's own server, so another server now at

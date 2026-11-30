@@ -194,6 +194,43 @@ class ApiClientTest {
     assertNull(ApiClient.probeServerId("http://127.0.0.1:1"))
   }
 
+  // Denied: a box that only points at the server is not it, and would get the token first (OkHttp
+  // keeps it from the other address, whose 401 to the bare request must not read as signed out).
+  @Test
+  fun aRedirectElsewhereIsNoProof() = runTest {
+    val real = MockWebServer()
+    real.start()
+    try {
+      val moved = { MockResponse().setResponseCode(307).setHeader("Location", real.url("/api/v1/server")) }
+      server.enqueue(moved())
+      real.enqueue(json("""{"server_id":"srv"}"""))
+      assertNull(ApiClient.probeServerId(base()))
+      assertEquals(1, real.requestCount)
+
+      val disproved = ArrayList<String>()
+      server.enqueue(moved())
+      real.enqueue(json("""{"error":"missing token"}""", 401).setHeader(UnauthorizedOrigin.HEADER, "unauthorized"))
+      server.enqueue(moved())
+      real.enqueue(json("""{"server_id":"srv"}"""))
+      try {
+        ApiClient(base(), "t", serverId = "srv", disproved = { disproved += it }).allProgress()
+        fail("no error")
+      } catch (_: IOException) {}
+      assertEquals(1, disproved.size)
+      repeat(3) { assertNull("the token stays behind", real.takeRequest().getHeader("Authorization")) }
+    } finally {
+      real.shutdown()
+    }
+  }
+
+  // Allowed: the same address under another path.
+  @Test
+  fun aRedirectOnTheSameAddressIsItsOwnAnswer() = runTest {
+    server.enqueue(MockResponse().setResponseCode(308).setHeader("Location", "/api/v1/server/"))
+    server.enqueue(json("""{"server_id":"srv"}"""))
+    assertEquals("srv", ApiClient.probeServerId(base()))
+  }
+
   // fe#560: the address proved itself before the token went there, but another server may hold it
   // since. Allowed: the account's own 401 reads as one. Denied: another server's is no answer.
   @Test

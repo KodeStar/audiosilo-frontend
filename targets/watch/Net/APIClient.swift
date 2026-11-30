@@ -113,8 +113,15 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
 
   // MARK: - Routes
 
+  /// Who answers at this address itself (`AddressPicker.answersItself`).
   func serverInfo(timeout: TimeInterval = APIClient.TIMEOUT) async throws -> ServerInfo {
-    try await send(request("GET", "/server", timeout: timeout))
+    let r = try request("GET", "/server", timeout: timeout)
+    let (data, response) = try await session.data(for: r)
+    guard AddressPicker.answersItself(asked: r.url?.absoluteString, answered: response.url?.absoluteString) else {
+      throw URLError(.redirectToNonExistentLocation)
+    }
+    try await check(response, data)
+    return try Wire.decoder.decode(ServerInfo.self, from: data)
   }
 
   func exchange(pairingToken: String, deviceName: String) async throws -> AuthSession {
