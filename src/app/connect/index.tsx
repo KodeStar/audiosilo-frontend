@@ -2,6 +2,7 @@ import { useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { ConnectStart } from '@/components/connect/connect-start';
+import { linkTokenEnded } from '@/components/connect/invite-handoff';
 import { oidcReturnOrigin } from '@/components/connect/oidc-sign-in';
 import { setConnectForNewProfile } from '@/components/profiles/connect-intent';
 import { LeaveOnboarding, leaveOnboarding } from '@/components/shell/leave-onboarding';
@@ -39,14 +40,25 @@ export default function ConnectRoute() {
     if (profile === 'new') setConnectForNewProfile(true);
     else if (add === '1') setConnectForNewProfile(false);
   }, [add, profile]);
+  // A token a first run's steps held as it ended (`linkTokenEnded`) is spent: the web's
+  // history can mount its step again (Forward from "Your library is ready."), and it opens no
+  // link there, so it is never exchanged again (fe#357). Read as the screen opens: the step
+  // on screen as the run ends must not change course while it leaves.
+  const [spent] = useState(() => (linkTokenEnded(token) ? token : undefined));
+  const liveToken = token === spent ? undefined : token;
   // Opened by a link: a pairing token, or the served player's return from a single sign-on.
-  const link = !!token || oidcReturnOrigin(oidc) !== null;
+  const link = !!liveToken || oidcReturnOrigin(oidc) !== null;
   const [bounce] = useState(() => status === 'authenticated' && !add && !link && !pendingServerUrl);
   // A pairing link's flow stays one after its dead token leaves the address (CONNECT-14),
   // and a single sign-on's after `?oidc=1` does (it leaves as the finish starts): the
   // screen must not bounce home while it says why the sign-in failed.
   const [linked, setLinked] = useState(link);
   if (link && !linked) setLinked(true);
+  // Only for a listener signed in as the screen opened (adding a server): a first run signed
+  // in since, on a later step, has ended, and Back from "Your library is ready." onto this
+  // screen leaves the flow as from any other first step (`endConnect`, fe#357).
+  const [signedInAtOpen] = useState(status === 'authenticated');
+  const holdsLink = linked && signedInAtOpen;
   const shown = useRef(false);
   useFocusEffect(
     useCallback(() => {
@@ -55,14 +67,14 @@ export default function ConnectRoute() {
         shown.current &&
         s.status === 'authenticated' &&
         !add &&
-        !token &&
-        !linked &&
+        !liveToken &&
+        !holdsLink &&
         !s.pendingServerUrl
       ) {
         leaveOnboarding();
       }
       shown.current = true;
-    }, [add, token, linked]),
+    }, [add, liveToken, holdsLink]),
   );
   if (bounce) return <LeaveOnboarding />;
   return <ConnectStart />;
