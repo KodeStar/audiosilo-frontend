@@ -258,7 +258,7 @@ data class LocalPlace(
      * end as sent (`lastSpan`), else the row's time moved back by the known skew.
      */
     fun fromRow(row: ProgressRow, clockSkewMs: Double): LocalPlace? {
-      val at = row.lastSpan?.let { ISOTime.parse(it.endedAt) } ?: ISOTime.parse(row.updatedAt)?.minusMillis(clockSkewMs.toLong())
+      val at = row.lastSpan?.let { ISOTime.parse(it.endedAt) } ?: ISOTime.parse(row.updatedAt)?.let { Resume.onWatchClock(it, clockSkewMs) }
       return at?.let { LocalPlace(row.position, at = it, speed = row.playbackSpeed) }
     }
   }
@@ -340,19 +340,12 @@ object Resume {
       // A finished row follows finishWins, including its pending unfinish check. Keep this
       // watch's file at an equal place. An ack alone says nothing about which place survived.
       if (row.finished || row.position == local.position || row.version < (ackVersion ?: 0)) return false
+      // fe#421: a row the server moved onto its file order carries no file, so it never replaces
+      // the place here. The cut is dated by its own end when the row names it (`fromRow`).
       val span = row.lastSpan
-      if (span != null) {
-        // fe#421: the cut's own end, on this watch's clock. The row's time is its arrival (half
-        // the round trip later, a late upload's much later), so a move made here after the cut
-        // would lose to it. A row the server moved onto its file order carries no file, so it
-        // never replaces the place here.
-        if (abs(span.toPos - row.position) > REMAP_SLACK) return false
-        val end = ISOTime.parse(span.endedAt) ?: return false
-        return end.isAfter(local.at.plusMillis(SAME_MOMENT_MS))
-      }
-      // A server without it: the row's time on the watch's clock.
+      if (span != null && abs(span.toPos - row.position) > REMAP_SLACK) return false
       val sent = LocalPlace.fromRow(row, clockSkewMs) ?: return false
-      return sent.at > local.at
+      return sent.at.isAfter(local.at.plusMillis(if (span == null) 0 else SAME_MOMENT_MS))
     }
     val updated = ISOTime.parse(row.updatedAt) ?: return false
     return row.version > (ackVersion ?: 0) && onWatchClock(updated, clockSkewMs) > local.at
@@ -379,7 +372,7 @@ object Resume {
   }
 
   /** A server time on the watch's clock (`LocalPlace.fromRow`'s shift). */
-  private fun onWatchClock(serverTime: Instant, clockSkewMs: Double): Instant = serverTime.minusMillis(clockSkewMs.toLong())
+  internal fun onWatchClock(serverTime: Instant, clockSkewMs: Double): Instant = serverTime.minusMillis(clockSkewMs.toLong())
 
   /**
    * The speed saved for the book `plan` resumes: the row's when it was taken, else this watch's
