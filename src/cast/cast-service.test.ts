@@ -411,6 +411,37 @@ describe('CastPlaybackService', () => {
     expect(t.remote.play).toHaveBeenCalledTimes(2);
   });
 
+  it("another book's first queue keeps no place of the book before it", async () => {
+    let minted: () => void = () => {};
+    const t = setup({
+      prepare: async (tracks, book, opts) => {
+        if (opts?.freshToken && book.path === BOOK.path) {
+          await new Promise<void>((resolve) => (minted = resolve));
+        }
+        return { items: buildCastItems(tracks, book, urls, false) };
+      },
+    });
+    await t.svc.load(TRACKS, 1, 100, [], BOOK);
+    t.status({ contentId: t.url(1), customIndex: 1, position: 105 });
+    t.tick(1000);
+    // A skip rejected outright, its fresh token still being minted...
+    (t.remote.load as jest.Mock).mockRejectedValueOnce(new Error('LOAD_FAILED'));
+    const move = t.svc.skipToTrack(2, 0);
+    await flush();
+    // ...when another book loads, its first queue and its resend rejected outright too.
+    (t.remote.load as jest.Mock)
+      .mockRejectedValueOnce(new Error('LOAD_FAILED'))
+      .mockRejectedValueOnce(new Error('LOAD_FAILED'));
+    await expect(t.svc.load(TRACKS, 0, 30, [], { ...BOOK, path: 'A/C' })).rejects.toThrow(
+      'LOAD_FAILED',
+    );
+    // The place meant is the one that book asked for, never the first book's file 1.
+    const { intended } = t.svc as unknown as { intended: { trackIndex: number } | null };
+    expect(intended?.trackIndex).toBe(0);
+    minted();
+    await expect(move).rejects.toThrow('LOAD_FAILED');
+  });
+
   // fe#546: the place meant goes back with the mapping, so a status or an error of the media the
   // receiver plays is never read as it skipping past the place it was refused.
   it('an earlier skip taken after the latest was rejected outright is the place meant', async () => {

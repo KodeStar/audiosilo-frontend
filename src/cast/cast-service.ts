@@ -728,6 +728,7 @@ export class CastPlaybackService implements PlaybackService {
       : null;
     this.loaded = loaded;
     this.sending = null;
+    this.restoredMeant = null;
     this.bookQueued = true;
     this.bookPlayed = true;
   }
@@ -767,7 +768,10 @@ export class CastPlaybackService implements PlaybackService {
       if (seq !== this.loadSeq) return;
       loaded.chapters = chapters;
       this.loaded = loaded;
+      // The book before it goes with its sends: a place one of them restored included (a skip
+      // rejected outright whose token is still minted), never this book's first queue's.
       this.sending = null;
+      this.restoredMeant = null;
       this.bookQueued = false;
       const ready = () =>
         this.update({

@@ -4979,7 +4979,8 @@ on first need). NOT device-verified (no Cast device yet).
   the latest rejected for good (its fresh-token resend asks its place again first,
   `restoredMeant`) leaves the place meant before it, so the receiver's statuses and errors on the
   file it plays are never read as it skipping past the rejected place, nor reloaded back there.
-  A book's first queue has no place to go back to. A refused
+  A book's first queue has no place to go back to, nor one of the book before it (`load` and
+  `adoptQueue` drop `restoredMeant` with `sending`). A refused
   reload whose status read gets no answer keeps the route and goes `loading` (the store's
   Retry), never left shown `playing`; so does the play after a refused first load whose read got
   no answer (the handover's, `play`: `playing` then `loading`), never a plain Play, unless a
