@@ -259,6 +259,58 @@ class TokenStoreTest {
     assertTrue("the next boot counts from the corrected write time", store.contains("old"))
   }
 
+  // fe#540: carried into a boot whose clock is still behind (the time not given yet). The count
+  // starts again from that pass on this boot's monotonic clock, so the clock set right an hour
+  // later never ages it by the gap and drops it untried.
+  @Test
+  fun aRequestCarriedIntoABootWhoseClockIsBehindIsNotDroppedOnceItIsSetRight() = runTest {
+    val folder = File(dir, "pending")
+    val day = 86_400_000L
+    val written = System.currentTimeMillis()
+    var now = written
+    var sinceBoot = 1_000L
+    var boot = 7
+    val store = PendingRevokes(folder, PlainCipher(), sinceBootMs = { sinceBoot }, boot = { boot }) { now }
+    assertTrue(store.remember(Account("srv", "Home", 1, "reader", "https://old.invalid", signedInAt = Instant.EPOCH), "old"))
+    boot = 8
+    sinceBoot = 5_000L
+    now = written - 365 * day
+    store.retry({ JsonLoad.Missing }, { null }) { _, _ -> throw AssertionError("no server answers") }
+    assertTrue(store.contains("old"))
+    sinceBoot += 3_600_000L
+    now = written + 2 * day
+    store.retry({ JsonLoad.Missing }, { null }) { _, _ -> throw AssertionError("no server answers") }
+    assertTrue("an hour into this boot, not a year", store.contains("old"))
+  }
+
+  // A request that does not open this time (a Keystore that refuses, a read that fails) is tried
+  // again later, and still ages meanwhile: never kept for good.
+  @Test
+  fun aRequestThatDoesNotOpenStillAgesOut() = runTest {
+    val folder = File(dir, "pending")
+    val now = System.currentTimeMillis()
+    val inner = PlainCipher()
+    var refuses = false
+    val cipher =
+      object : TokenCipher {
+        override fun seal(plain: ByteArray) = inner.seal(plain)
+
+        override fun open(sealed: ByteArray): ByteArray {
+          if (refuses) throw java.security.ProviderException("the Keystore refuses")
+          return inner.open(sealed)
+        }
+      }
+    val store = PendingRevokes(folder, cipher) { now }
+    val account = Account("srv", "Home", 1, "reader", "https://old.invalid", signedInAt = Instant.EPOCH)
+    assertTrue(store.remember(account, "old"))
+    assertTrue(store.remember(account, "recent"))
+    assertTrue(File(folder, "${sha256Hex("old")}.bin").setLastModified(now - PendingRevokes.MAX_AGE_MS - 1_000))
+    refuses = true
+    store.retry({ JsonLoad.Missing }, { throw AssertionError("no probe") }) { _, _ -> throw AssertionError("no logout") }
+    assertFalse("past thirty days, opened or not", store.contains("old"))
+    assertTrue("tried again on the next pass", store.contains("recent"))
+  }
+
   @Test
   fun withinItsBootARequestAgesByTheMonotonicClock() = runTest {
     val folder = File(dir, "pending")

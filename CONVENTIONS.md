@@ -4835,13 +4835,17 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   `elapsedRealtime`, so a wall clock behind at the write and set right since never drops it early,
   and each pass in that boot moves the file's write time to where the wall clock now puts the
   write. In a later boot (or with no boot number) the age is the file's write time; one ahead of
-  the clock, which was set back since, counts again from now. A session the watch exchanged but
-  does not keep (the account changed meanwhile, or it could not clear the previous account or keep
-  the new token) is recorded the same way, the address that answered first, then logged out once
-  there (`PendingRevokes.endUnkept`): the request goes when that lands, else the retries take it. A pair
-  for the account on disk signs in over it only when no sign-out of it is under way
-  (`signsInOverOwner`: no emptied session and no logout recorded for the token there), so the
-  removals a sign-out left queued never land on the new sign-in.
+  the clock (set back since, or a boot not given the time yet) counts again from now, stamped
+  with this boot's number where there is one, so the clock set right later in that boot never
+  drops it untried. A request that does not open on a pass (a read that fails, a Keystore that
+  refuses) is tried again on the next and still ages by its write time. A session the watch
+  exchanged but does not keep (the account changed meanwhile, or it could not clear the previous
+  account or keep the new token) is recorded the same way, the address that answered first, then
+  logged out once there (`PendingRevokes.endUnkept`): the request goes when that lands, else the
+  retries take it. A pair for the account on disk signs in over it only when no sign-out of it is
+  under way (`signsInOverOwner`: no emptied session and no logout recorded for the token there,
+  which then marks the sign-out as at launch), so the removals a sign-out left queued never land
+  on the new sign-in.
 - **Debug sign-in (debug builds only)**: `src/debug/.../debug/DebugSignIn.kt` reads intent
   extras on MainActivity (`debug_pair`, `debug_book`, `debug_remove`: v1 messages as JSON taken
   as if the phone sent them; `--es debug_play 1` plays the first book on the watch).

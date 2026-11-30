@@ -44,15 +44,18 @@ internal class PendingRevokes(
   fun remember(account: Account, token: String, first: String? = null): Boolean {
     val addresses = listOfNotNull(first, account.addresses?.home, account.addresses?.away, account.serverUrl).distinct()
     val written = boot()
-    val request = RevokeRequest(account.serverId, addresses, token, written, written?.let { sinceBootMs() })
-    return try {
+    return seal(file(token), RevokeRequest(account.serverId, addresses, token, written, written?.let { sinceBootMs() }))
+  }
+
+  /** Write `request` sealed at `kept`: false when it can't be (a full disk). */
+  private fun seal(kept: File, request: RevokeRequest): Boolean =
+    try {
       val plain = Wire.json.encodeToString(RevokeRequest.serializer(), request).encodeToByteArray()
-      JsonFile.atomicWrite(file(token), cipher.seal(plain), durable = true)
+      JsonFile.atomicWrite(kept, cipher.seal(plain), durable = true)
       true
     } catch (_: Exception) {
       false
     }
-  }
 
   suspend fun retry(
     session: () -> JsonLoad<String>,
@@ -77,11 +80,16 @@ internal class PendingRevokes(
             // Opened but not a request this build reads (SerializationException): the same.
             kept.delete()
             continue
+          } catch (_: Exception) {
+            // Not read or opened this time (a read that fails, a Keystore that refuses): tried
+            // again on the next pass, and aged by its write time meanwhile, never kept for good.
+            null
           }
         if (ageMs(kept, request, nowMs()) > MAX_AGE_MS) {
           kept.delete()
           continue
         }
+        if (request == null) continue
         // A saved address can belong to another server when the network comes back.
         val base = request.addresses.firstOrNull { probe(it) == request.serverId } ?: continue
         if (endsAt(base, request.token, logout)) kept.delete()
@@ -132,23 +140,34 @@ internal class PendingRevokes(
    * How long ago `kept` was written (fe#540). Within the boot that wrote it, by the monotonic
    * clock: a wall clock behind at the write and set right since (a boot before the network gave
    * the time) would age it by that gap and drop it untried. The file's write time is then moved
-   * to where the wall clock now puts the write, so a later boot counts from there. Otherwise by
-   * that write time (0: it can't be read, so it is kept); one ahead of now (the clock was set back
-   * since) starts the count again from now: left alone it would keep the request, and probe its
-   * addresses, for as long as that gap.
+   * to where the wall clock now puts the write, so a later boot counts from there. Otherwise (a
+   * later boot, no boot number, or `request` null: it did not open this time) by that write time
+   * (0: it can't be read, so it is kept). One ahead of now (the clock was set back since, or this
+   * boot has not been given the time yet) starts the count again from now: left alone it would
+   * keep the request, and probe its addresses, for as long as that gap. Stamped into this boot
+   * where it can be, so a clock set right later in this boot never ages it by that gap and drops
+   * it untried; else its write time is moved to now.
    */
-  private fun ageMs(kept: File, request: RevokeRequest, now: Long): Long {
-    val writtenSinceBoot = request.sinceBootMs
+  private fun ageMs(kept: File, request: RevokeRequest?, now: Long): Long {
+    val writtenBoot = request?.boot
+    val writtenSinceBoot = request?.sinceBootMs
+    val current = boot()
     val sinceBoot = sinceBootMs()
-    if (writtenSinceBoot != null && request.boot != null && request.boot == boot() && sinceBoot >= writtenSinceBoot) {
+    if (writtenBoot != null && writtenSinceBoot != null && writtenBoot == current && sinceBoot >= writtenSinceBoot) {
       val age = sinceBoot - writtenSinceBoot
       val anchor = now - age
       if (anchor > 0 && abs(kept.lastModified() - anchor) > ANCHOR_SLACK_MS) kept.setLastModified(anchor)
       return age
     }
     val written = kept.lastModified()
-    if (written > now) kept.setLastModified(now)
-    return if (written in 1..now) now - written else 0
+    if (written > now) {
+      val stamped =
+        request != null && current != null &&
+          seal(kept, RevokeRequest(request.serverId, request.addresses, request.token, current, sinceBoot))
+      if (!stamped) kept.setLastModified(now)
+      return 0
+    }
+    return if (written > 0) now - written else 0
   }
 
   companion object {
