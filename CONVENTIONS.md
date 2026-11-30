@@ -3094,8 +3094,8 @@ media GETs only.
     before a store seek that comes after the seek settled never gets that far: within
     `ASK_SETTLE_MAX_MS` of the ask, one in the file the seek left, near the place left and not
     a place play from the target explains, keeps the snapshot's place (`staleSinceSeek`,
-    `seekLeft`; fe#543), so no span, keep, save or kill's resume takes it. The end's `finish` goes into the outbox behind the last span's close
-    (`finishAfter`, server#359: a 12 s book's finish went first and found no session to mark),
+    `seekLeft`; fe#543), so no span, keep, save or kill's resume takes it. The end's `finish`
+    goes into the outbox behind the last span's close (`finishAfter`, server#359: a 12 s book's finish went first and found no session to mark),
     and behind a close already on its way (the web's `paused` before `ended`): the order is
     the outbox's (`appendInTurn`: in its turn behind every close queued before it, the same
     turn `closeSpan` takes, so a paused move's still span (`sendStill`) goes behind its close

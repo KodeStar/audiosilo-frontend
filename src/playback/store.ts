@@ -1678,9 +1678,14 @@ function sampledSpanEnd(open: OpenSpan, here: SpanEnd | null, forwardOnly = fals
   if (!guard) return here;
   // No further from the rewind's place than the time since it plays, at the faster of its
   // speed and the span's, plus the silence skipped.
-  const elapsed = Math.max(0, lastPlaceAt - guard.at) / 1000;
-  const reach = elapsed * Math.max(open.speed, guard.speed) + guard.silence + SAME_PLACE_S;
+  const reach = playReach(lastPlaceAt - guard.at, Math.max(open.speed, guard.speed), guard.silence);
   return advanceOf(guard.to, here) <= reach ? here : open.to;
+}
+
+/** How far on play can be `ms` after an anchor: the time at `speed`, plus the Smart Speed
+ * seconds skipped and the position tolerance. */
+function playReach(ms: number, speed: number, silence: number): number {
+  return (Math.max(0, ms) / 1000) * speed + silence + SAME_PLACE_S;
 }
 
 /** Seconds from `from` to `here`: in the file when both name the same one (a hot-swap can
@@ -1883,8 +1888,7 @@ function staleSinceSeek(np: NowPlaying | null, report: PlaybackSnapshot): boolea
   if (!np || !left || left.ask.np !== np || seekOf(np)) return false;
   const ms = Date.now() - left.ask.at;
   if (ms >= ASK_SETTLE_MAX_MS || report.trackIndex !== left.from.trackIndex) return false;
-  const speed = Math.max(report.rate || 1, usePlayer.getState().rate);
-  const reach = (Math.max(0, ms) / 1000) * speed + left.silence + SAME_PLACE_S;
+  const reach = playReach(ms, Math.max(report.rate || 1, usePlayer.getState().rate), left.silence);
   const fromLeft = report.position - left.from.position;
   if (!(fromLeft >= -SAME_PLACE_S && fromLeft <= reach)) return false;
   const target = endAt(np, left.ask.trackIndex, left.ask.position);
@@ -4546,14 +4550,14 @@ async function createService(): Promise<PlaybackService> {
     // A report from before the store's last seek, come after the seek settled: the place is
     // the one the seek left, so the snapshot keeps the one it has, and no span, keep or save
     // takes it (a kill then resumed at the place left). Its state is still the engine's.
-    if (staleSinceSeek(usePlayer.getState().nowPlaying, snapshot)) {
+    const { nowPlaying: np, loadingBook } = usePlayer.getState();
+    if (staleSinceSeek(np, snapshot)) {
       const { trackIndex, position, duration } = prev;
       snapshot = { ...snapshot, trackIndex, position, duration };
     }
     // The file's length is the server's where the engine measured it short, and an engine that
     // went where the book is not stops there as an error (`engineFault`). Not for a report
     // while a load holds the store: that is still the previous book's.
-    const { nowPlaying: np, loadingBook } = usePlayer.getState();
     if (np && !loadingBook) {
       if (named && Platform.OS === 'android' && !svc.isCasting?.()) {
         namedQueue = selectBookKey(usePlayer.getState());
