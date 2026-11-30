@@ -216,6 +216,22 @@ final class AddressPickerTests: XCTestCase {
     }
   }
 
+  // What a server's answer leaves of the kept addresses: the phone's `mergeAddresses`, which reads
+  // the same cases, as does Wear. The server's `away` is its configuration (absent = none): a
+  // retired public address is never used again, while an answer that says nothing keeps them.
+  func testTheSharedMergeCases() throws {
+    struct Vector: Decodable {
+      var name: String
+      var prior: ServerAddresses?
+      var fresh: ServerAddresses?
+      var merged: ServerAddresses?
+    }
+    let url = try XCTUnwrap(Bundle.module.url(forResource: "address-merge", withExtension: "json"))
+    for v in try JSONDecoder().decode([Vector].self, from: Data(contentsOf: url)) {
+      XCTAssertEqual(AddressPicker.merge(prior: v.prior, fresh: v.fresh), v.merged, v.name)
+    }
+  }
+
   func testOwnAddresses() {
     XCTAssertTrue(AddressPicker.isOwn("http://192.168.0.5:8080/", serverURL: "https://paired", addresses: addrs))
     XCTAssertTrue(AddressPicker.isOwn("https://paired", serverURL: "https://paired/", addresses: nil))

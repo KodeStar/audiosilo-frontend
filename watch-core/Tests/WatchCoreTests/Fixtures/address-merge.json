@@ -1,0 +1,44 @@
+[
+  {
+    "name": "an answer with no addresses (an exchange on a server with none) keeps the pair's",
+    "prior": { "away": "https://away.example" },
+    "fresh": null,
+    "merged": { "away": "https://away.example" }
+  },
+  {
+    "name": "a server that reports no away address (public_url unset) drops the kept one",
+    "prior": { "away": "https://away.example" },
+    "fresh": {},
+    "merged": null
+  },
+  {
+    "name": "a server that reports no away address keeps the known home",
+    "prior": { "home": "http://192.168.0.5:8080", "away": "https://away.example" },
+    "fresh": {},
+    "merged": { "home": "http://192.168.0.5:8080" }
+  },
+  {
+    "name": "a server that reports another away address replaces the kept one",
+    "prior": { "away": "https://away.example" },
+    "fresh": { "away": "https://new.example" },
+    "merged": { "away": "https://new.example" }
+  },
+  {
+    "name": "an answer read through away lacks home: the known home stays",
+    "prior": { "home": "http://192.168.0.5:8080", "away": "https://away.example" },
+    "fresh": { "away": "https://away.example" },
+    "merged": { "home": "http://192.168.0.5:8080", "away": "https://away.example" }
+  },
+  {
+    "name": "a kept home that became the away address is dropped",
+    "prior": { "home": "https://away.example" },
+    "fresh": { "away": "https://away.example" },
+    "merged": { "away": "https://away.example" }
+  },
+  {
+    "name": "an empty address counts as absent",
+    "prior": { "home": "http://192.168.0.5:8080", "away": "https://away.example" },
+    "fresh": { "home": "", "away": "https://away.example" },
+    "merged": { "away": "https://away.example" }
+  }
+]

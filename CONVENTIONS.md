@@ -4290,7 +4290,10 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   syncs in the foreground. With no pick yet the client uses `AddressPicker.unproven`, never a home
   address while another is known, except while away stands in (next bullet: `tokenBase` is nil and
   the token waits for the pick). `GET /addresses` is read at each foreground under the capability
-  (`mergeAddresses`, the phone's `refreshAddresses`). A launch for a background wake is not in
+  (`mergeAddresses`, the phone's `refreshAddresses`; shared cases in `address-merge.json`, read by
+  the phone and both watches): the server's `away` is its configuration, so a server that reports
+  none drops the kept one (a retired public address never gets the token again), while an answer
+  with no `addresses` at all (an exchange on a server with none) keeps the pair's. A launch for a background wake is not in
   the foreground until the scene says so (`inForeground`, `DownloadManager.active`: no polling),
   and a wake for the phone's messages (`.backgroundTask(.watchConnectivity)`) stays up until they
   are delivered and handled, up to the wake's 20 s deadline; a URL-session or refresh wake waits

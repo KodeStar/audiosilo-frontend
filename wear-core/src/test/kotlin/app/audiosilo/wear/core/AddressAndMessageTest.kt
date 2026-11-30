@@ -116,6 +116,25 @@ class AddressPickerTest {
     }
   }
 
+  @Serializable
+  private data class MergeVector(
+    val name: String,
+    val prior: ServerAddresses? = null,
+    val fresh: ServerAddresses? = null,
+    val merged: ServerAddresses? = null,
+  )
+
+  // What a server's answer leaves of the kept addresses: the phone's `mergeAddresses`, which reads
+  // the same cases, as does the Apple Watch. The server's `away` is its configuration (absent =
+  // none): a retired public address is never used again, while an answer that says nothing keeps them.
+  @Test
+  fun theSharedMergeCases() {
+    val json = requireNotNull(javaClass.getResource("/address-merge.json")).readText()
+    for (v in Json.decodeFromString<List<MergeVector>>(json)) {
+      assertEquals(v.name, v.merged, AddressPicker.merge(v.prior, v.fresh))
+    }
+  }
+
   @Test
   fun ownAddresses() {
     assertTrue(AddressPicker.isOwn("http://192.168.0.5:8080/", "https://paired", addrs))
