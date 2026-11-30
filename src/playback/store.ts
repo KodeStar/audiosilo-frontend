@@ -222,8 +222,8 @@ let seekPlayOn: {
   timer: ReturnType<typeof setTimeout>;
   holding: boolean;
 } | null = null;
-/** Counts the pauses that end a move asked to play on (`stopPlayOnThroughStall`), also one still
- * on its way to the engine (`playOnDue`). */
+/** Counts the pauses that end a play-on (`stopPlayOnThroughStall`), also one still on its way
+ * (`playOnDue`). */
 let playOnStops = 0;
 /** How long a move asked to play on keeps its stalled engine waiting (ms, from the ask). */
 const SEEK_PLAY_ON_MS = 30_000;
@@ -4104,9 +4104,9 @@ export function stopPlayOnThroughStall(): void {
   endSeekPlayOn(true);
 }
 
-/** Taken as a move asked to play on begins (a chapter or bookmark row's Play): whether it still
- * plays on, which no pause since ended. A Cast receiver answers the move only once it took the
- * file, and the pause pressed meanwhile is the later ask. */
+/** Taken as a play-on begins (a chapter or bookmark row's Play, or past a partial download's end,
+ * `playOnPastPart`): whether it still plays on, which no pause since ended. A Cast receiver answers
+ * the move only once it took the file, and the pause pressed meanwhile is the later ask. */
 export function playOnDue(): () => boolean {
   const stops = playOnStops;
   return () => stops === playOnStops;
@@ -5601,7 +5601,6 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     if (st === 'playing' || st === 'loading') {
       stopPlayOnThroughStall();
       clearPlaybackIntent();
-      if (playingOn) playOnStopped = true;
       // Before the engine is asked: its `paused` is then no transition (nothing to save).
       if (pickUpWait) settlePickUpWaitPaused();
       await pauseOwnBook(svc);
@@ -5649,7 +5648,6 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
   pause: async () => {
     stopPlayOnThroughStall();
     clearPlaybackIntent();
-    if (playingOn) playOnStopped = true;
     // A start's load on its way (the sleep timer firing then): it loads paused, never played
     // over this pause once loaded, and a press from here turns its play on again
     // (`pressDuringStart`).
@@ -6788,7 +6786,6 @@ async function playOnPastPart(evenMarkedDown: boolean, askedAt = playAskedAt): P
   // One at a time: the engine re-reports its end while one asks (a press joins it). The
   // first caller alone tells the listener when it can't, so the notice comes once.
   if (playingOn) return playingOn.then(() => true);
-  playOnStopped = false;
   playingOn = playOnNow(evenMarkedDown, askedAt).finally(() => {
     playingOn = null;
   });
@@ -6797,8 +6794,6 @@ async function playOnPastPart(evenMarkedDown: boolean, askedAt = playAskedAt): P
 
 /** The `playOnPastPart` on its way, if any. */
 let playingOn: Promise<boolean> | null = null;
-/** The listener paused while that asked its server (a press on its spinner): it stands. */
-let playOnStopped = false;
 
 async function playOnNow(evenMarkedDown: boolean, askedAt: number): Promise<boolean> {
   const np = usePlayer.getState().nowPlaying;
@@ -6807,6 +6802,7 @@ async function playOnNow(evenMarkedDown: boolean, askedAt: number): Promise<bool
   const manifest = downloadedEntryOf(np)?.manifest;
   if (!api || !manifest) return false;
   const ref = bookRefOf(np);
+  const due = playOnDue();
   const before = usePlayer.getState().snapshot;
   usePlayer.setState({ snapshot: { ...before, state: 'loading' } });
   const served = await serverChaptersOf(ref, api, evenMarkedDown);
@@ -6818,7 +6814,7 @@ async function playOnNow(evenMarkedDown: boolean, askedAt: number): Promise<bool
     if (now.state === 'loading') usePlayer.setState({ snapshot: { ...now, state: before.state } });
   };
   // Moved off the end meanwhile (a seek back), or paused on the spinner: that stands.
-  if (!atPartialEnd || playOnStopped) {
+  if (!atPartialEnd || !due()) {
     settle();
     return true;
   }
