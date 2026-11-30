@@ -5,6 +5,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import app.audiosilo.wear.core.APIError
 import app.audiosilo.wear.core.Account
+import app.audiosilo.wear.core.AddressPicker
 import app.audiosilo.wear.core.RevokeRequest
 import app.audiosilo.wear.core.JsonLoad
 import app.audiosilo.wear.core.JsonFile
@@ -41,7 +42,9 @@ internal class PendingRevokes(
 
   /** `first`: an address tried before the account's own (the one that answered an exchange). */
   fun remember(account: Account, token: String, first: String? = null): Boolean {
-    val addresses = listOfNotNull(first, account.addresses?.home, account.addresses?.away, account.serverUrl).distinct()
+    // One probe per address: the exchange's base may differ from the account's by a trailing slash.
+    val addresses =
+      listOfNotNull(first, account.addresses?.home, account.addresses?.away, account.serverUrl).distinctBy(AddressPicker::trimSlashes)
     val written = boot()
     return seal(file(token), RevokeRequest(account.serverId, addresses, token, written, written?.let { sinceBootMs() }))
   }

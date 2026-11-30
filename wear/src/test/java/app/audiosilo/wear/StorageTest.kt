@@ -375,6 +375,12 @@ class TokenStoreTest {
     val probed = mutableListOf<String>()
     store.retry({ JsonLoad.Missing }, { probed += it; null }) { _, _ -> throw AssertionError("no server answers") }
     assertEquals(listOf("https://home.invalid", "https://away.invalid"), probed)
+    // The account's own address spelled with a trailing slash is the same address: probed once.
+    val slash = PendingRevokes(File(dir, "slash"), PlainCipher())
+    assertTrue(slash.endUnkept(account, "slash", "https://away.invalid/") { _, _ -> throw java.io.IOException("offline") })
+    probed.clear()
+    slash.retry({ JsonLoad.Missing }, { probed += it; null }) { _, _ -> throw AssertionError("no server answers") }
+    assertEquals(listOf("https://away.invalid/"), probed)
     val tried = mutableListOf<Pair<String, String>>()
     assertFalse(store.endUnkept(account, "ended", "https://home.invalid") { base, token -> tried += base to token })
     assertEquals(listOf("https://home.invalid" to "ended"), tried)
