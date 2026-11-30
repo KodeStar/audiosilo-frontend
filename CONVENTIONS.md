@@ -3578,8 +3578,8 @@ media GETs only.
   engine, and shows it paused at once (a receiver says nothing until the queue lands), so a
   press after it turns it on again. Only the latest start's of the book the store holds
   (`pressableStart`; not once a `stop` took the book): a start of the same book made while one
-  loads (a chapter tap) keeps its own press as the earlier one lands, and once that later start
-  reached its play attempt (`attemptedStart`) the earlier one never plays the engine, nor after
+  loads (the car's Play of it once the stall watchdog showed its error) keeps its own press as the
+  earlier one lands, and once that later start reached its play attempt (`attemptedStart`) the earlier one never plays the engine, nor after
   the later one ended (played, pressed off, failed): the later start decides once its own load
   lands; the earlier one still flushes and auto-downloads. A chapter or bookmark row's Play on
   the book loaded or loading is no second start but a move that plays on (`usePlayBook`'s `playOn`),

@@ -384,7 +384,7 @@ describe('a press while a start loads', () => {
   it('a start of the same book made while one loads keeps its press once the first lands', async () => {
     routed.isCasting = () => true;
     const { starting, landed } = await startWhilePlaying();
-    // A chapter tap of the loading book: a second start of it, its own load held too.
+    // A second start of the loading book, its own load held too.
     let landedAgain!: () => void;
     (mockSvc.load as jest.Mock).mockImplementationOnce(
       () =>
@@ -482,7 +482,7 @@ describe('a press while a start loads', () => {
     );
     const again = usePlayer.getState().playBook('c1', 2, book('Second'), undefined, 50);
     await flush(30);
-    // The chapter tap's start pressed off, and loaded paused before the first start landed.
+    // The second start pressed off, and loaded paused before the first start landed.
     await usePlayer.getState().toggle();
     landedAgain();
     await again;

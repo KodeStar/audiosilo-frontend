@@ -5484,7 +5484,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
         // Nothing plays: the book shows the place its start asked for, where a Retry loads it
         // (`resumeFloor`), in its error state at once. Never the snapshot it had, which is
         // another book's place, or Part 1 at 0:00 for the first book since the app opened.
-        // Not once another start took the player (a chapter tap of this same book): its intent
+        // Not once another start took the player (of this same book too): its intent
         // and its place stand.
         if (current() && get().nowPlaying === nowPlaying) {
           clearPlaybackIntent();
@@ -5548,9 +5548,10 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
         await svc.pause();
         return;
       }
-      // A later start of this book (a chapter tap while this one loaded) that reached its play
-      // attempt plays it, or not, once its own load lands (a press meanwhile is that start's),
-      // and one already over (played, pressed off, failed) stands: this one plays over neither.
+      // A later start of this book (the car's Play while this one loaded, shown in error) that
+      // reached its play attempt plays it, or not, once its own load lands (a press meanwhile is
+      // that start's), and one already over (played, pressed off, failed) stands: this one plays
+      // over neither.
       // Still the book started: its flush and auto-download run, whatever the later start comes
       // to. One still looking up its place (`attemptedStart` is not it yet) leaves this one to
       // play meanwhile, as before.
