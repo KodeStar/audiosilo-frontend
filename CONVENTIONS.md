@@ -4595,7 +4595,9 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   cut. A queued finish covers older hearing even when the watch clock went back. The marker
   stays until the queue on disk no longer holds that hearing. A fresh heard cut replaces it.
   The original events still sync. Also Wear-only are `SpanRecorder.forgetAccount` and
-  `AccountRules.awaitSignOut` in place of the Apple Watch's `signOut` gate. `JsonFile(durable = true)`
+  `AccountRules.awaitSignOut` in place of the Apple Watch's `signOut` gate, and `HeldBooks`'
+  `hasCopy`, `settle(saved)` and `stateBooks` (a Send beside a playable copy, held until the
+  index that records its time is saved). `JsonFile(durable = true)`
   syncs the bytes before its rename and the folder after (a battery death never empties the file): only
   `outbox.json`, `open-span.json`, `open-span-move.json`, `places.json` and `sent-places.json`, whose loss
   loses listening, and `account.json`, which names whose listening a launch recovers (the token,
