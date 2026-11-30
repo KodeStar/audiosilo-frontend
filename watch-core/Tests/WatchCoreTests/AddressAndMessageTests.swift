@@ -6,15 +6,18 @@ import XCTest
 @testable import WatchCore
 
 /// A probe that records every address it was asked (with no token: it is given only a URL)
-/// and answers from `ids`.
-final class ProbeLog {
+/// and answers from `ids`. A pick asks two at once.
+final class ProbeLog: @unchecked Sendable {
   var asked: [String] = []
   var ids: [String: String]
+  private let lock = NSLock()
   init(_ ids: [String: String] = [:]) { self.ids = ids }
   var probe: ServerIdProbe {
     { url in
-      self.asked.append(url)
-      return self.ids[url]
+      self.lock.withLock {
+        self.asked.append(url)
+        return self.ids[url]
+      }
     }
   }
 }
@@ -34,7 +37,8 @@ final class HeldProbe {
   }
 
   func asks(_ count: Int) async {
-    while asked.count < count { await Task.yield() }
+    for _ in 0..<100_000 where asked.count < count { await Task.yield() }
+    if asked.count < count { XCTFail("asked \(asked)") }
   }
 
   func answer(_ url: String, _ serverId: String?) async {
