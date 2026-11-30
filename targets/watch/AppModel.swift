@@ -410,11 +410,24 @@ final class AppModel: ObservableObject {
     await finishWake()
     if waitingPair != nil { scheduleRefresh() }
     guard canSync, outbox.unsentCount > 0 else { return }
+    await pickForWake()
     await flush()
     if outbox.unsentCount > 0 {
       uploadInBackground()
       scheduleRefresh()
     }
+  }
+
+  /// A launch for a background wake picks no address (`becameActive` does), so `client()` would
+  /// send the token to the paired URL. While away can stand in for it (`AddressPicker.standIn`, no
+  /// home address), the paired URL is asked first with no token, as at a foreground launch (fe#519):
+  /// the token never goes to a paired URL that does not answer as this server. Never a home probe
+  /// here. Before a refresh wake's flush and a background same-account sign-in's `GET /me`.
+  private func pickForWake() async {
+    guard !inForeground, router.current == nil, let a = account,
+      AddressPicker.standIn(serverURL: a.serverURL, addresses: a.addresses) != nil
+    else { return }
+    await router.repick(a)
   }
 
   private func scheduleRefresh() {
@@ -705,6 +718,8 @@ final class AppModel: ObservableObject {
     }
     pendingPair = nil
     pendingReplace = change == .replace ? .switching : nil
+    // A background wake picked no address yet: the token goes only where the pick allows.
+    if change == .sameAccount { await pickForWake() }
     if change == .sameAccount, let current = account, let api = client() {
       // Anything but its answer (a refusal, an unreadable body, no answer) is no word on the token.
       let meUserId = try? await api.me()

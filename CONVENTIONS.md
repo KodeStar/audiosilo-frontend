@@ -4354,9 +4354,11 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   `rechecks`, shared cases in `address-pick.json`): with no home address and an away address
   that is another one, a pick asks the paired URL who it is (no token) and keeps it while it
   answers as this server, else uses away. A sign-in through away (the base gave a captive page or
-  a 502/503/504) so stays there, at launch, at each return to the foreground and in a Wear
-  worker's own pick, and the foreground asks again every 90 s while away stands in, so the paired
-  URL is taken back once it works.
+  a 502/503/504) so stays there, at launch, at each return to the foreground, in a Wear
+  worker's own pick and in an Apple Watch background wake with no pick yet (`pickForWake`, the
+  paired URL asked before a refresh wake's flush and a same-account sign-in's `GET /me`, never
+  home), and the foreground asks again every 90 s while away
+  stands in, so the paired URL is taken back once it works.
 - **The phone's side (Track W3b, `modules/audiosilo-watch`, `src/watch/`)**: a local module, iOS
   first (Android's half is the next bullet). `ios/WatchLink.swift` is the phone's only `WCSessionDelegate` (nothing else may set
   `WCSession.default.delegate`), activated by `AudiosiloWatchAppDelegateSubscriber`
