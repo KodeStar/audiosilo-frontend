@@ -72,7 +72,12 @@ jest.mock('@/api/provider', () => ({
 import ConnectRoute from '@/app/connect/index';
 import ReadyRoute from '@/app/connect/ready';
 import SignInRoute from '@/app/connect/sign-in';
-import { holdInvite, holdReconnect, takeInviteCode } from '@/components/connect/invite-handoff';
+import {
+  endLinkTokens,
+  holdInvite,
+  holdReconnect,
+  takeInviteCode,
+} from '@/components/connect/invite-handoff';
 /* eslint-enable import/first */
 
 const user = { id: 1, username: 'u', role: 'user' } as User;
@@ -166,6 +171,30 @@ describe('/connect', () => {
       expect(mockLeave).toHaveBeenCalledTimes(1);
     },
   );
+
+  // fe#357: the web's Forward from "ready" mounts a first run's spent step again (its
+  // history snapshot); its token opens no link, so it is never exchanged a second time.
+  it("bounces a step mounted again with a first run's spent token", async () => {
+    endLinkTokens(['spent']);
+    signedIn();
+    mockParams = { token: 'spent' };
+    await render(<ConnectRoute />);
+    expect(screen.getByText('left onboarding')).toBeTruthy();
+    mockParams = { token: 'fresh' };
+    await render(<ConnectRoute />);
+    expect(screen.getByText('first step')).toBeTruthy();
+  });
+
+  it('keeps the step on screen as the first run ends where it is', async () => {
+    signedOut();
+    mockParams = { token: 'pairing' };
+    const r = await render(<ConnectRoute />);
+    endLinkTokens(['pairing']);
+    await act(async () => signedIn(null));
+    await r.rerender(<ConnectRoute />);
+    expect(screen.getByText('first step')).toBeTruthy();
+    expect(mockLeave).not.toHaveBeenCalled();
+  });
 
   // server#235: a single sign-on's return (?oidc=1) for another account, whose param
   // leaves the address as the finish starts; the screen stays to finish or say why.

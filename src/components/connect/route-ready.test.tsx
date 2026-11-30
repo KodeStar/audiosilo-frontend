@@ -1,6 +1,7 @@
 import { renderRouter } from 'expo-router/testing-library';
 
 import { endConnect } from '@/components/connect/finish-connect';
+import { linkTokenEnded } from '@/components/connect/invite-handoff';
 import {
   nav,
   realRouteTree,
@@ -74,6 +75,21 @@ it.each([
     expect(rootRoutes()).toEqual(['(app)']);
   },
 );
+
+// fe#357: on the web the steps the ending popped stay as Forward entries; their tokens are
+// spent, so a step mounted again from one exchanges nothing (`connect/index.tsx`).
+it("spends every token on a first run's steps as it ends", async () => {
+  await mount('/connect?token=kept');
+  await nav(() => router.push('/connect/sign-in'));
+  await nav(() => router.push('/connect/scan'));
+  await nav(() => router.replace({ pathname: '/connect', params: { token: 'scanned' } }));
+  expect(linkTokenEnded('kept')).toBe(false);
+  await nav(() => endConnect('c', undefined, true));
+  expect(connectRoutes()).toEqual(['ready']);
+  expect(linkTokenEnded('kept')).toBe(true);
+  expect(linkTokenEnded('scanned')).toBe(true);
+  expect(linkTokenEnded('other')).toBe(false);
+});
 
 // A dead link's token has left the address (`router.setParams`): that /connect still works,
 // so the ready screen sits over it, as over a /connect the listener opened.

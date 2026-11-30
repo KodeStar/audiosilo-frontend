@@ -5,7 +5,9 @@ import type { LegacyExchangeUnansweredError } from '@/api/client';
 import type { PairingPayload } from '@/api/types';
 import { type InviteScan, inviteKey } from '@/lib/pairing';
 import { type ConnectBook, connectBookParams } from '@/lib/paths';
+import { toHex } from '@/lib/random';
 import { sameUrl } from '@/lib/server-address';
+import { sha256, utf8 } from '@/lib/sha256';
 import { useSession } from '@/stores/session';
 
 /** The invite a scan or a pasted link is handing to the sign-in step (memory only). */
@@ -185,6 +187,83 @@ export function peekReconnect(server: string | null): string | undefined {
   return reconnecting && server && sameUrl(reconnecting.server, server)
     ? reconnecting.reconnectId
     : undefined;
+}
+
+/**
+ * The pairing tokens the connect flow's steps held when a first run ended (`endConnect`):
+ * spent, exchanged or kept for a retry. On the web the steps that ending popped stay as
+ * Forward entries, and a move through the history (or a reload, then one) mounts them again:
+ * their `/connect` takes such a token for no link (`connect/index.tsx`), so it is never
+ * exchanged again (fe#357). Kept past the flow (`dropConnectHandoffs` leaves them: the
+ * entries outlive it), as SHA-256 digests only, never the token: in memory, and on the web in
+ * this tab's `sessionStorage` too, so a page load of one of the tab's entries finds it.
+ */
+const endedTokens = new Set<string>();
+const ENDED_KEY = 'audiosilo.endedLinkTokens';
+/** The digests kept in the tab, newest last: a tab ends few first runs. */
+const ENDED_KEEP = 20;
+let endedLoaded = false;
+
+function endedStore(): Storage | null {
+  try {
+    return globalThis.sessionStorage ?? null;
+  } catch {
+    // A browser that refuses storage (some private modes) keeps them in memory only.
+    return null;
+  }
+}
+
+function tokenDigest(token: string): string {
+  return toHex(sha256(utf8(token)));
+}
+
+function loadEndedTokens(): void {
+  if (endedLoaded) return;
+  endedLoaded = true;
+  try {
+    const kept: unknown = JSON.parse(endedStore()?.getItem(ENDED_KEY) ?? '[]');
+    if (Array.isArray(kept)) {
+      for (const digest of kept) if (typeof digest === 'string') endedTokens.add(digest);
+    }
+  } catch {
+    // Unreadable: nothing was kept.
+  }
+}
+
+/** A first run ended with these pairing tokens on its steps (`endedTokens`). */
+export function endLinkTokens(tokens: Iterable<string>): void {
+  loadEndedTokens();
+  let added = false;
+  for (const token of tokens) {
+    const digest = tokenDigest(token);
+    endedTokens.delete(digest);
+    endedTokens.add(digest);
+    added = true;
+  }
+  if (!added) return;
+  try {
+    endedStore()?.setItem(ENDED_KEY, JSON.stringify([...endedTokens].slice(-ENDED_KEEP)));
+  } catch {
+    // Full or refused: memory still has them for this page.
+  }
+}
+
+/** Whether pairing token `token` was on a step of a first run that has ended. */
+export function linkTokenEnded(token: string | undefined): boolean {
+  if (!token) return false;
+  loadEndedTokens();
+  return endedTokens.has(tokenDigest(token));
+}
+
+/** Tests: forget the ended tokens, in memory and in the tab. */
+export function resetEndedLinkTokensForTests(): void {
+  endedTokens.clear();
+  endedLoaded = false;
+  try {
+    endedStore()?.removeItem(ENDED_KEY);
+  } catch {
+    // Refused storage holds nothing.
+  }
 }
 
 /** The connect flow was left (its layout's cleanup): a reconnect a scanner or the sign-in
