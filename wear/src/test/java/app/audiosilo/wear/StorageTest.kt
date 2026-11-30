@@ -259,6 +259,32 @@ class TokenStoreTest {
     assertTrue("the next boot counts from the corrected write time", store.contains("old"))
   }
 
+  // The other way round: written with the clock right, set forty days back later in that boot. The
+  // write time stays where it was (moved on only, never back), so the next boot, its clock right
+  // again, does not take the request for forty days old and drop it untried.
+  @Test
+  fun aClockSetBackInTheWritingBootNeverDropsTheRequestEarlyInALaterBoot() = runTest {
+    val folder = File(dir, "pending")
+    val hour = 3_600_000L
+    val written = System.currentTimeMillis()
+    var now = written
+    var sinceBoot = 1_000L
+    var boot = 7
+    val store = PendingRevokes(folder, PlainCipher(), sinceBootMs = { sinceBoot }, boot = { boot }) { now }
+    assertTrue(store.remember(Account("srv", "Home", 1, "reader", "https://old.invalid", signedInAt = Instant.EPOCH), "old"))
+    val old = File(folder, "${sha256Hex("old")}.bin")
+    val stamped = old.lastModified()
+    now = written - 40L * 24 * hour + hour
+    sinceBoot += hour
+    store.retry({ JsonLoad.Missing }, { null }) { _, _ -> throw AssertionError("no server answers") }
+    assertEquals("never moved back", stamped, old.lastModified())
+    boot = 8
+    sinceBoot = 60_000L
+    now = written + 2 * hour
+    store.retry({ JsonLoad.Missing }, { null }) { _, _ -> throw AssertionError("no server answers") }
+    assertTrue("two hours old, not forty days", store.contains("old"))
+  }
+
   // fe#540: carried into a boot whose clock is still behind (the time not given yet). The count
   // starts again from that pass on this boot's monotonic clock, so the clock set right an hour
   // later never ages it by the gap and drops it untried.

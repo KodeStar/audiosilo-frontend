@@ -13,7 +13,6 @@ import app.audiosilo.wear.core.sha256Hex
 import app.audiosilo.wear.net.ApiClient
 import java.io.File
 import javax.crypto.BadPaddingException
-import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -140,7 +139,9 @@ internal class PendingRevokes(
    * How long ago `kept` was written (fe#540). Within the boot that wrote it, by the monotonic
    * clock: a wall clock behind at the write and set right since (a boot before the network gave
    * the time) would age it by that gap and drop it untried. The file's write time is then moved
-   * to where the wall clock now puts the write, so a later boot counts from there. Otherwise (a
+   * on to where the wall clock now puts the write, so a later boot counts from there; never back,
+   * as a clock set back since would put the write early and a later boot would drop it untried
+   * (one ahead is at worst dropped late: a later boot counts again from now). Otherwise (a
    * later boot, no boot number, or `request` null: it did not open this time) by that write time
    * (0: it can't be read, so it is kept). One ahead of now (the clock was set back since, or this
    * boot has not been given the time yet) starts the count again from now: left alone it would
@@ -156,7 +157,7 @@ internal class PendingRevokes(
     if (writtenBoot != null && writtenSinceBoot != null && writtenBoot == current && sinceBoot >= writtenSinceBoot) {
       val age = sinceBoot - writtenSinceBoot
       val anchor = now - age
-      if (anchor > 0 && abs(kept.lastModified() - anchor) > ANCHOR_SLACK_MS) kept.setLastModified(anchor)
+      if (anchor - kept.lastModified() > ANCHOR_SLACK_MS) kept.setLastModified(anchor)
       return age
     }
     val written = kept.lastModified()
@@ -174,7 +175,7 @@ internal class PendingRevokes(
     /** How long a request is tried before it is dropped: 30 days. */
     const val MAX_AGE_MS = 30L * 24 * 60 * 60 * 1000
 
-    /** How far the file's write time may sit from the wall clock's view of the write before it is moved. */
+    /** How far the file's write time may sit behind the wall clock's view of the write before it is moved on. */
     private const val ANCHOR_SLACK_MS = 60_000L
 
     /** The server's answer to a logout of a token it no longer knows: the session is over. */
