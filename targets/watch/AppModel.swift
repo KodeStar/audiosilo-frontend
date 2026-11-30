@@ -674,7 +674,9 @@ final class AppModel: ObservableObject {
           !inForeground, loaded, downloads.loaded, phase == .ready, server?.supportsWatch == true,
           // Nothing to prepare: no address is asked.
           downloads.records.contains(where: \.preparesOnWake),
-          let a = account, let api = await unattendedClient(a)
+          let a = account,
+          // Asked within this wake's budget too.
+          let api = await PhoneBookWake.within(deadline, { await self.unattendedClient(a) })
     else { return }
     await PhoneBookWake.prepare(downloads.records.filter(\.preparesOnWake), until: deadline,
       isQueued: { r in

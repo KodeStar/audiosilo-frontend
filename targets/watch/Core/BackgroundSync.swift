@@ -65,6 +65,22 @@ enum PhoneBookWake {
     return answer.files.contains { $0.state == "pending" || $0.state == "ready" } ? .preparing : .queued
   }
 
+  /// `work`'s answer; nil once `deadline` has passed (it is cancelled then).
+  @MainActor
+  static func within<T: Sendable>(_ deadline: ContinuousClock.Instant,
+                                  _ work: @escaping @MainActor () async -> T?) async -> T? {
+    await withTaskGroup(of: T?.self) { group in
+      group.addTask { await work() }
+      group.addTask {
+        try? await Task.sleep(until: deadline, clock: .continuous)
+        return nil
+      }
+      let first = await group.next() ?? nil
+      group.cancelAll()
+      return first
+    }
+  }
+
   @MainActor
   static func prepare<Copy: Sendable>(_ copies: [Copy], until deadline: ContinuousClock.Instant,
                                       isQueued: @escaping @MainActor (Copy) -> Bool,

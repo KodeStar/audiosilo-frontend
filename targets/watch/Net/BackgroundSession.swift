@@ -17,14 +17,15 @@ enum BackgroundSession {
     return c
   }
 
-  /// Run `work` as the app goes to the background (or in a wake), asking the system not to suspend it meanwhile
-  /// (a tokenless probe, then the hand-over to a session).
+  /// Run `work` as the app goes to the background (or in a wake), asking the system not to suspend it
+  /// meanwhile (a tokenless probe, then the hand-over to a session).
   @MainActor
   static func keepingAlive(_ reason: String, _ work: @escaping @MainActor () async -> Void) {
     let done = DispatchSemaphore(value: 0)
     ProcessInfo.processInfo.performExpiringActivity(withReason: reason) { expired in
-      // Blocks the system's own queue until the work is done, which is what holds the activity.
-      if !expired { _ = done.wait(timeout: .now() + KEEP_ALIVE) }
+      // Blocks the system's own queue until the work is done, which is what holds the activity. Told
+      // that its time is up (a second call), the first lets go at once.
+      if expired { done.signal() } else { _ = done.wait(timeout: .now() + KEEP_ALIVE) }
     }
     Task {
       await work()
