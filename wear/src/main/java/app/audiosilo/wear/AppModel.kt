@@ -1048,7 +1048,11 @@ class AppModel private constructor(private val context: Context) {
         change == AccountChange.Replace -> leaveAccount()
         change == AccountChange.SignIn -> when (val owner = accountFile.load()) {
           JsonLoad.Unreadable -> false
-          is JsonLoad.Value -> signsInOverOwner(owner.value, p, tokens.signOutPending, revokeRecorded(tokens.load())) || forgetAccount()
+          is JsonLoad.Value -> {
+            // A logout recorded for the token there marks that sign-out, as at launch (`restoreSession`).
+            val recorded = revokeRecorded(tokens.load())
+            signsInOverOwner(owner.value, p, tokens.signOutPending, recorded) || forgetAccount(revokeRecorded = recorded)
+          }
           else -> forgetAccount()
         }
         else -> true
