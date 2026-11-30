@@ -51,10 +51,13 @@ const mockToggle = jest.fn();
 const mockSeekBook = jest.fn();
 const mockGoToTrack = jest.fn();
 const mockPlayOnThroughStall = jest.fn();
+// Whether the move asked last still plays on (the store's `playOnDue`).
+let mockPlayOnDue = true;
 jest.mock('@/playback/store', () => {
   const { create } = jest.requireActual('zustand');
   return {
     playOnThroughStall: () => mockPlayOnThroughStall(),
+    playOnDue: () => () => mockPlayOnDue,
     selectBookKey: (s: { key: string | null }) => s.key,
     selectIsTransportLive: (s: { live: boolean }) => s.live,
     usePlayer: create(() => ({
@@ -107,6 +110,7 @@ beforeEach(() => {
   mockSeekBook.mockReset();
   mockGoToTrack.mockReset();
   mockPlayOnThroughStall.mockReset();
+  mockPlayOnDue = true;
   mockPush.mockReset();
 });
 
@@ -183,6 +187,20 @@ describe('usePlayBook', () => {
       clock.mockRestore();
     }
   });
+
+  it.each([false, true])(
+    'a pause pressed while the seek was out ends the play it asked (live after: %s)',
+    async (live) => {
+      setPlayer({ key: 'c:1:Book', live: true });
+      mockSeekBook.mockImplementationOnce(async () => {
+        setPlayer({ key: 'c:1:Book', live });
+        mockPlayOnDue = false;
+      });
+      await play({ at: { position: 40 } });
+      expect(mockToggle).not.toHaveBeenCalled();
+      expect(mockPlayOnThroughStall).not.toHaveBeenCalled();
+    },
+  );
 
   it('a book still live once its seek was asked plays on through a stall of it', async () => {
     setPlayer({ key: 'c:1:Book', live: true });

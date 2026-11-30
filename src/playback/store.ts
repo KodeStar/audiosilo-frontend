@@ -222,6 +222,9 @@ let seekPlayOn: {
   timer: ReturnType<typeof setTimeout>;
   holding: boolean;
 } | null = null;
+/** Counts the pauses that end a move asked to play on (`stopPlayOnThroughStall`), also one still
+ * on its way to the engine (`playOnDue`). */
+let playOnStops = 0;
 /** How long a move asked to play on keeps its stalled engine waiting (ms, from the ask). */
 const SEEK_PLAY_ON_MS = 30_000;
 /** A play asked of the engine from outside the app that the store follows
@@ -941,6 +944,7 @@ async function pressDuringStart(
     usePlayer.setState({ snapshot: { ...snapshot, state: 'loading' } });
     return;
   }
+  stopPlayOnThroughStall();
   clearPlaybackIntent();
   showStartPaused();
   if (!castRouted()) await svc.pause();
@@ -4091,11 +4095,21 @@ export function playOnThroughStall(): void {
   seekPlayOn = { np, moves: localMoves, timer, holding: false };
 }
 
-/** The listener paused, or the sleep timer ran out, while a move asked to play on was held in
- * its stall (`seekPlayOn`): its engine is stopped now, or it would start playing once the move
- * lands, with nothing in the store asking it to (`pause` no-ops on an error). */
+/** The listener paused, or the sleep timer ran out, while a move asked to play on was on its way
+ * (`playOnDue`) or held in its stall (`seekPlayOn`): an engine held so is stopped now, or it would
+ * start playing once the move lands, with nothing in the store asking it to (`pause` no-ops on an
+ * error). */
 export function stopPlayOnThroughStall(): void {
+  playOnStops++;
   endSeekPlayOn(true);
+}
+
+/** Taken as a move asked to play on begins (a chapter or bookmark row's Play): whether it still
+ * plays on, which no pause since ended. A Cast receiver answers the move only once it took the
+ * file, and the pause pressed meanwhile is the later ask. */
+export function playOnDue(): () => boolean {
+  const stops = playOnStops;
+  return () => stops === playOnStops;
 }
 
 /** The watchdog fired on the move asked to play on (`seekPlayOn`), the same book and no move
@@ -5585,6 +5599,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     // or mid-playback stall) cancels the attempt instead of re-arming a new one.
     const st = get().snapshot.state;
     if (st === 'playing' || st === 'loading') {
+      stopPlayOnThroughStall();
       clearPlaybackIntent();
       if (playingOn) playOnStopped = true;
       // Before the engine is asked: its `paused` is then no transition (nothing to save).
