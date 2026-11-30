@@ -64,6 +64,7 @@ fun WearApp(model: AppModel) {
     AppScaffold {
       val phase by model.phase.collectAsState()
       when (val p = phase) {
+        AppModel.Phase.StorageUnavailable -> ListScreen { item { Note("Waiting to read your watch storage.") } }
         is AppModel.Phase.Setup -> SetupScreen(model, p.status)
         is AppModel.Phase.TooOld -> TooOldNav(model, p.version)
         AppModel.Phase.Ready -> ReadyNav(model)
@@ -295,7 +296,7 @@ fun HomeScreen(
     items(continueRows, key = { "c:" + it.ref.key }) { row -> ContinueItem(model, row, records.firstOrNull { it.ref == row.ref }, onPlay) }
     item {
       OutlinedButton(
-        onClick = { scope.launch { model.client()?.let { model.library.refresh(it) } } },
+        onClick = { scope.launch { model.client()?.let { model.library.refresh(it, refreshTitles = true) } } },
         enabled = !loading,
         modifier = Modifier.fillMaxWidth(),
         label = { Text(if (loading) "Refreshing" else "Refresh") },

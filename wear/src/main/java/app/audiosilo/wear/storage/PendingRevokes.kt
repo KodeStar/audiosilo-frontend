@@ -1,0 +1,68 @@
+package app.audiosilo.wear.storage
+
+import app.audiosilo.wear.core.APIError
+import app.audiosilo.wear.core.Account
+import app.audiosilo.wear.core.RevokeRequest
+import app.audiosilo.wear.core.JsonLoad
+import app.audiosilo.wear.core.JsonFile
+import app.audiosilo.wear.core.Wire
+import app.audiosilo.wear.net.ApiClient
+import java.io.File
+import java.security.MessageDigest
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/** Each former session has its own sealed request, kept across subsequent logins and sign-outs. */
+internal class PendingRevokes(private val directory: File, private val cipher: TokenCipher) {
+  private val sending = Mutex()
+
+  private fun file(token: String): File {
+    val key = MessageDigest.getInstance("SHA-256").digest(token.encodeToByteArray()).joinToString("") { "%02x".format(it) }
+    return File(directory, "$key.bin")
+  }
+
+  fun contains(token: String): Boolean = file(token).isFile
+
+  fun remember(account: Account, token: String): Boolean {
+    val addresses = listOfNotNull(account.addresses?.home, account.addresses?.away, account.serverUrl).distinct()
+    val request = RevokeRequest(account.serverId, addresses, token)
+    return try {
+      val plain = Wire.json.encodeToString(RevokeRequest.serializer(), request).encodeToByteArray()
+      JsonFile.atomicWrite(file(token), cipher.seal(plain), durable = true)
+      true
+    } catch (_: Exception) {
+      false
+    }
+  }
+
+  suspend fun retry(
+    session: () -> JsonLoad<String>,
+    probe: suspend (String) -> String? = { ApiClient.probeServerId(it) },
+    logout: suspend (String, String) -> Unit = { base, token -> ApiClient(base, token).logout() },
+  ) = sending.withLock {
+    for (file in directory.listFiles().orEmpty()) {
+      if (file.extension != "bin") continue
+      try {
+        val request = Wire.json.decodeFromString(RevokeRequest.serializer(), cipher.open(file.readBytes()).decodeToString())
+        // If both local sign-out markers failed, this request itself marks the departure.
+        // Keep it until the old session file has been removed or replaced.
+        val local = session()
+        if (local == JsonLoad.Unreadable || (local is JsonLoad.Value && local.value == request.token)) continue
+        // A saved address can belong to another server when the network comes back.
+        val base = request.addresses.firstOrNull { probe(it) == request.serverId } ?: continue
+        try {
+          logout(base, request.token)
+        } catch (e: APIError) {
+          // The first logout may have landed just before a kill or a lost response.
+          if (e.status != 401 || e.message != "invalid or expired token") throw e
+        }
+        file.delete()
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: Exception) {
+        // A locked file, no network or a refused request stays for the next attempt.
+      }
+    }
+  }
+}

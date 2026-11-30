@@ -238,6 +238,31 @@ class DurableWriterTest {
     fun fire(): Boolean = waiting.runOne()
   }
 
+  @Test
+  fun anUnreadPlaceHoldsLaterWritesUntilItsSavedSnapshotCanBeJoined() {
+    val file = File(dir, "places.json")
+    val old = BookRef(2, "Other")
+    val heard = LocalPlace(40.0, at = clock.now)
+    PlaceStore(file).set(old, heard)
+    val unblock = blockRead(file)
+    val held = Held()
+    val retries = Retries()
+    val writer = DurableWriter(held, retries::after)
+    val places = PlaceStore(file, writer)
+    places.set(ref, heard)
+    var observed: LocalPlace? = null
+    writer.submit { observed = PlaceStore(file).place(ref); true }
+    places.set(ref, heard.copy(position = 50.0), save = false)
+    while (held.runOne()) Unit
+    assertEquals(null, observed)
+    unblock()
+    assertTrue(retries.fire())
+    while (held.runOne()) Unit
+    assertEquals(heard, observed)
+    assertEquals(heard, PlaceStore(file).place(old))
+    assertEquals(50.0, places.place(ref)!!.position, 0.0)
+  }
+
   /** A disk that refuses every write while `full`, and keeps what lands, in order. */
   private class FakeDisk {
     var full = true

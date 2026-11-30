@@ -21,9 +21,12 @@
 // And under noBackupFilesDir (decision 11): session.bin (the token, sealed by the Keystore key)
 // and device-id (this watch's device_id, a UUID made once). sent-places.json holds the
 // account's latest heard cuts and markers for removed or finished books, even if filesDir is full.
+// pending-revokes/ holds sealed logout requests until the issuing server confirms them.
 package app.audiosilo.wear.storage
 
 import android.content.Context
+import app.audiosilo.wear.core.Book
+import app.audiosilo.wear.core.JsonLoad
 import app.audiosilo.wear.core.BookRef
 import app.audiosilo.wear.core.BookStorage
 import app.audiosilo.wear.core.DownloadRecord
@@ -50,12 +53,29 @@ class Files(val root: File, val noBackup: File) : BookStorage {
   val session: File get() = File(noBackup, "session.bin")
   val deviceIdFile: File get() = File(noBackup, "device-id")
   val sentPlaces: File get() = File(noBackup, "sent-places.json")
+  val pendingRevokes: File get() = File(noBackup, "pending-revokes")
 
   /** A book's item cache file. */
   fun item(ref: BookRef): File = File(items, safeName(ref.key) + ".json")
 
   override fun folder(record: DownloadRecord): File = File(books, record.folder)
 
+  /** A retag changes the displayed names. The audio already downloaded keeps its chapters and place. */
+  @Synchronized
+  fun refreshTitle(ref: BookRef, fresh: Book) {
+    val file = JsonFile(item(ref), ItemCache.serializer())
+    when (val kept = file.load()) {
+      JsonLoad.Missing -> file.write(ItemCache(fresh))
+      is JsonLoad.Value -> {
+        val cache = kept.value
+        val book = cache.book.copy(title = fresh.title.ifBlank { cache.book.title }, author = fresh.author)
+        if (book != cache.book) file.write(cache.copy(book = book))
+      }
+      else -> Unit
+    }
+  }
+
+  @Synchronized
   override fun saveItem(ref: BookRef, cache: ItemCache) {
     items.mkdirs()
     JsonFile(item(ref), ItemCache.serializer()).write(cache)

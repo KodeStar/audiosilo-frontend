@@ -211,9 +211,11 @@ class Outbox(
     get() = synchronized(lock) { field }
     private set
 
-  var state: SyncState = stateFile?.read() ?: SyncState()
-    get() = synchronized(lock) { field }
-    private set
+  private val syncState = RestoredDocument(stateFile, SyncState())
+  val syncStateLoaded: Boolean get() = synchronized(lock) { syncState.loaded }
+
+  val state: SyncState
+    get() = synchronized(lock) { syncState.value }
 
   /** The server has not answered since a flush failed (offline, or the server failed). */
   @Volatile
@@ -325,8 +327,8 @@ class Outbox(
   /** Take one event off the couldn't-sync list. */
   fun discardFailed(id: String) {
     synchronized(lock) {
-      state = state.copy(failed = state.failed.filter { it.event.id != id })
-      stateFile?.write(state)
+      syncState.update(save = false) { s -> s.copy(failed = s.failed.filter { it.event.id != id }) }
+      syncState.save()
     }
     onChange?.invoke()
   }
@@ -338,7 +340,6 @@ class Outbox(
       transport = null
       again = false
       events = emptyList()
-      state = SyncState()
       chunkSize = MAX_CHUNK
       // Nothing waits, so nothing failed: the 15 s cut runs again (the cold-start state).
       lastFlushFailed = false
@@ -349,7 +350,7 @@ class Outbox(
       // A file still in the way goes with them: the listener chose to drop what waits.
       stuck = false
       saveEventsLocked()
-      stateFile?.write(null)
+      syncState.clear()
       placeAccount = null
       sentPlaces = null
       sentWriteFailed = false
@@ -371,10 +372,10 @@ class Outbox(
       if (generation != null && generation != discards) return
       val now = clock()
       val ids = items.map { it.first.id }.toSet()
-      val kept = state.failed.filter { stillKept(it, now) && it.event.id !in ids }
-      val failed = (kept + items.map { CouldNotSync(it.first, it.second, now) }).takeLast(MAX_COULD_NOT_SYNC)
-      state = state.copy(failed = failed)
-      stateFile?.write(state)
+      syncState.update { s ->
+        val kept = s.failed.filter { stillKept(it, now) && it.event.id !in ids }
+        s.copy(failed = (kept + items.map { CouldNotSync(it.first, it.second, now) }).takeLast(MAX_COULD_NOT_SYNC))
+      }
       removeLocked(ids)
     }
     onChange?.invoke()
@@ -580,8 +581,8 @@ class Outbox(
       if (discarded()) return
       val skew =
         if (sentAt != null && answeredAt != null) ClockSkew.of(answer.serverTime, sentAt, answeredAt) else null
-      state = state.copy(lastSyncAt = clock(), clockSkewMs = skew ?: state.clockSkewMs)
-      stateFile?.write(state)
+      val at = clock()
+      syncState.update { it.copy(lastSyncAt = at, clockSkewMs = skew ?: it.clockSkewMs) }
     }
     onChange?.invoke()
     if (generation != null && generation != discardsNow()) return

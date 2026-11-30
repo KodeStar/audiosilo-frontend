@@ -7,24 +7,31 @@ import app.audiosilo.wear.core.AckStore
 import app.audiosilo.wear.core.BookRef
 import app.audiosilo.wear.core.DownloadIndex
 import app.audiosilo.wear.core.FileSpanStore
+import app.audiosilo.wear.core.JsonLoad
 import app.audiosilo.wear.core.JsonFile
 import app.audiosilo.wear.core.ListeningStart
 import app.audiosilo.wear.core.LocalPlace
 import app.audiosilo.wear.core.Outbox
 import app.audiosilo.wear.core.PlaceStore
+import app.audiosilo.wear.core.ServerInfo
 import app.audiosilo.wear.core.SpanEvent
 import app.audiosilo.wear.core.SpanRecorder
 import app.audiosilo.wear.core.WatchStateBook
 import app.audiosilo.wear.storage.DeviceIdentity
 import app.audiosilo.wear.storage.Files
 import app.audiosilo.wear.storage.KeystoreCipher
+import app.audiosilo.wear.storage.PendingRevokes
 import app.audiosilo.wear.storage.TokenCipher
 import app.audiosilo.wear.storage.TokenStore
 import java.io.File
 import java.nio.file.Files as NioFiles
 import java.time.Instant
+import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
+import kotlinx.coroutines.test.runTest
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -99,6 +106,90 @@ class TokenStoreTest {
   }
 
   @Test
+  fun anUnreadSessionWaitsInsteadOfPublishingSetupOrBypassingTheServerGate() {
+    val owner = JsonLoad.Value(Account("srv", "Home", 1, "reader", "https://away.invalid", signedInAt = Instant.EPOCH))
+    val token = JsonLoad.Value("token")
+    val oldServer = JsonLoad.Value(ServerInfo(version = "2.5"))
+    assertEquals(AppModel.Phase.StorageUnavailable, restoredPhase(JsonLoad.Unreadable, owner, oldServer))
+    assertEquals(AppModel.Phase.StorageUnavailable, restoredPhase(token, owner, JsonLoad.Unreadable))
+    assertEquals(AppModel.Phase.StorageUnavailable, restoredPhase(token, JsonLoad.Unreadable, oldServer))
+    assertEquals(AppModel.Phase.TooOld("2.5"), restoredPhase(token, owner, oldServer))
+    assertEquals(AppModel.Phase.Setup(AppModel.SetupStatus.Waiting), restoredPhase(JsonLoad.Missing, owner, oldServer))
+  }
+
+  @Test
+  fun anUnsearchableSessionFolderDoesNotSignOutOrReplaceTheToken() {
+    val folder = File(dir, "nb").apply { mkdir() }
+    val file = File(folder, "session.bin")
+    val cipher = PlainCipher()
+    assertTrue(TokenStore(file, cipher).setToken("original"))
+    val store = TokenStore(file, cipher)
+    folder.setExecutable(false)
+    try {
+      assumeFalse(folder.canExecute())
+      assertEquals(JsonLoad.Unreadable, store.load())
+      assertFalse(store.signOutPending)
+      assertFalse(store.setToken(null))
+      assertFalse(store.setToken("replacement"))
+      assertFalse(store.beginSignOut())
+    } finally {
+      folder.setExecutable(true)
+    }
+    assertEquals(JsonLoad.Value("original"), store.load())
+  }
+
+  @Test
+  fun offlineRevokesSurviveRelaunchAndOnlySendTheFormerTokenToItsOwnServer() = runTest {
+    val cipher = PlainCipher()
+    val folder = File(dir, "pending")
+    val store = PendingRevokes(folder, cipher)
+    val server = MockWebServer()
+    server.start()
+    try {
+      val url = server.url("/").toString()
+      val account = Account("srv", "Home", 1, "reader", url, signedInAt = Instant.EPOCH)
+      assertTrue(store.remember(account, "old token"))
+      assertTrue(store.remember(account, "active token"))
+      assertFalse(folder.listFiles()!!.any { it.readBytes().decodeToString().contains("token") })
+      val again = PendingRevokes(folder, cipher)
+      again.retry({ JsonLoad.Unreadable }, probe = { throw AssertionError("session still unread") }) { _, _ -> throw AssertionError("session still unread") }
+      again.retry({ JsonLoad.Value("active token") }, probe = { null }) { _, _ -> org.junit.Assert.fail("no server answered") }
+      assertTrue(again.contains("old token"))
+      server.enqueue(MockResponse().setBody("""{"server_id":"another"}"""))
+      again.retry({ JsonLoad.Value("active token") })
+      assertNull(checkNotNull(server.takeRequest(2, TimeUnit.SECONDS)).getHeader("Authorization"))
+      assertTrue(again.contains("old token"))
+      server.enqueue(MockResponse().setBody("""{"server_id":"srv"}"""))
+      server.enqueue(MockResponse().setResponseCode(204))
+      again.retry({ JsonLoad.Value("active token") })
+      assertNull(checkNotNull(server.takeRequest(2, TimeUnit.SECONDS)).getHeader("Authorization"))
+      val logout = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+      assertEquals("POST", logout.method)
+      assertEquals("/api/v1/auth/logout", logout.path)
+      assertEquals("Bearer old token", logout.getHeader("Authorization"))
+      assertFalse(again.contains("old token"))
+      assertTrue(again.contains("active token"))
+    } finally {
+      server.shutdown()
+    }
+  }
+
+  @Test
+  fun anUnansweredLogoutWaitsUntilTheServerConfirmsTheTokenIsGone() = runTest {
+    val store = PendingRevokes(File(dir, "pending"), PlainCipher())
+    val account = Account("srv", "Home", 1, "reader", "https://away.invalid", signedInAt = Instant.EPOCH)
+    assertTrue(store.remember(account, "old"))
+    store.retry({ JsonLoad.Missing }, { "srv" }) { _, _ -> throw java.io.IOException("offline") }
+    assertTrue(store.contains("old"))
+    store.retry({ JsonLoad.Missing }, { "srv" }) { _, _ -> throw app.audiosilo.wear.core.APIError(401) }
+    assertTrue(store.contains("old"))
+    store.retry({ JsonLoad.Missing }, { "srv" }) { _, _ ->
+      throw app.audiosilo.wear.core.APIError(401, message = "invalid or expired token")
+    }
+    assertFalse(store.contains("old"))
+  }
+
+  @Test
   fun eachSealIsFresh() {
     val c = PlainCipher()
     assertNotEquals(c.seal("same".toByteArray()).toList(), c.seal("same".toByteArray()).toList())
@@ -121,8 +212,10 @@ class TokenStoreTest {
     bytes[bytes.size - 1] = (bytes[bytes.size - 1].toInt() xor 1).toByte()
     file.writeBytes(bytes)
     assertNull(TokenStore(file, cipher).token())
-    file.writeBytes(ByteArray(5))
-    assertNull(TokenStore(file, cipher).token())
+    for (length in listOf(5, 13, 27)) {
+      file.writeBytes(ByteArray(length))
+      assertEquals(JsonLoad.Corrupt, TokenStore(file, cipher).load())
+    }
   }
 
   @Test

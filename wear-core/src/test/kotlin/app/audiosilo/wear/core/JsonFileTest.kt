@@ -117,6 +117,48 @@ class JsonFileTest {
     assertEquals(42.0, PlaceStore(File(dir, "places.json")).place(ref)!!.position, 0.0)
   }
 
+  @Test
+  fun acksPlacesAndSyncFailuresRecoverTheirDiskStateBeforeSavingNewChanges() {
+    val old = BookRef(1, "Old")
+    val added = BookRef(1, "New")
+    val removed = BookRef(1, "Removed")
+    val at = iso("2026-10-25T07:00:00Z")
+    val ackFile = File(dir, "acks.json")
+    AckStore(ackFile).apply { ack(old, 8); ignoreOffer(old, "first") }
+    val placeFile = File(dir, "places.json")
+    val place = LocalPlace(30.0, at = at)
+    PlaceStore(placeFile).apply { set(old, place); set(removed, place) }
+    fun reject(outbox: Outbox, id: String) {
+      val event = listen(id)
+      outbox.append(listOf(event))
+      outbox.apply(SyncResponse(results = listOf(SyncResult(id, "rejected", reason = "invalid"))),
+        listOf(event), null, null, false)
+    }
+    reject(Outbox(dir, AckStore(null), DEVICE_ID, clock = { at }), "first")
+    val unblock = listOf(ackFile, placeFile, File(dir, "sync-state.json")).map(::blockRead)
+    val acks = AckStore(ackFile)
+    val places = PlaceStore(placeFile)
+    val outbox = Outbox(dir, acks, DEVICE_ID, clock = { at })
+    assertFalse(acks.loaded)
+    assertFalse(places.loaded)
+    assertFalse(outbox.syncStateLoaded)
+    acks.ack(old, 2)
+    acks.ignoreOffer(old, "second")
+    places.recoverCuts(mapOf(old.key to place.copy(position = 1.0, at = at.minusSeconds(5))))
+    places.remove(removed)
+    places.set(added, place.copy(position = 12.0))
+    reject(outbox, "second")
+    unblock.forEach { it() }
+    assertTrue(acks.loaded && places.loaded && outbox.syncStateLoaded)
+    assertEquals(8, acks.ackVersion(old))
+    assertEquals(listOf("first", "second"), AckStore(ackFile).answered(old))
+    assertEquals(place, places.place(old))
+    assertNull(PlaceStore(placeFile).place(removed))
+    assertEquals(12.0, PlaceStore(placeFile).place(added)!!.position, 0.0)
+    assertEquals(listOf("first", "second"), outbox.state.failed.map { it.event.id })
+    assertEquals(outbox.state, Outbox(dir, acks, DEVICE_ID).state)
+  }
+
   // The vectors of watch-core's JSONFileTests (fe#219): each case told apart.
   @Test
   fun loadTellsMissingValueUnreadableAndCorruptApart() {

@@ -67,6 +67,7 @@ import app.audiosilo.wear.phone.PhoneLink
 import app.audiosilo.wear.storage.DeviceIdentity
 import app.audiosilo.wear.storage.Files
 import app.audiosilo.wear.storage.KeystoreCipher
+import app.audiosilo.wear.storage.PendingRevokes
 import app.audiosilo.wear.storage.TokenStore
 import java.io.File
 import java.time.Instant
@@ -78,11 +79,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 
@@ -114,6 +117,16 @@ internal fun removeDownload(ref: BookRef, downloads: DownloadIndex, files: Files
   }
 }
 
+/** An unread session or server cannot decide whether to show setup or allow this account to play. */
+internal fun restoredPhase(token: JsonLoad<String>, owner: JsonLoad<Account>, server: JsonLoad<ServerInfo>): AppModel.Phase {
+  if (token == JsonLoad.Unreadable || owner == JsonLoad.Unreadable || server == JsonLoad.Unreadable) {
+    return AppModel.Phase.StorageUnavailable
+  }
+  if (token !is JsonLoad.Value || owner !is JsonLoad.Value) return AppModel.Phase.Setup(AppModel.SetupStatus.Waiting)
+  val info = (server as? JsonLoad.Value)?.value
+  return if (info != null && !info.supportsWatch) AppModel.Phase.TooOld(info.version) else AppModel.Phase.Ready
+}
+
 class AppModel private constructor(private val context: Context) {
   sealed interface SetupStatus {
     /** Nothing received yet: "Open AudioSilo on your phone". */
@@ -128,6 +141,8 @@ class AppModel private constructor(private val context: Context) {
   }
 
   sealed interface Phase {
+    data object StorageUnavailable : Phase
+
     data class Setup(val status: SetupStatus) : Phase
 
     /** The server lacks `listening_sync` or the watch rendition (needs 2.6 or later, with ffmpeg). */
@@ -150,6 +165,7 @@ class AppModel private constructor(private val context: Context) {
 
   val files = Files(context)
   private val tokens = TokenStore(files.session, KeystoreCipher())
+  private val revokes = PendingRevokes(files.pendingRevokes, KeystoreCipher("audiosilo.revokes"))
   val deviceId: String = DeviceIdentity.deviceId(files.deviceIdFile)
   /** Durable: it names whose listening a launch recovers and which token it sends (`startSession`). */
   private val accountFile = JsonFile(files.account, Account.serializer(), durable = true)
@@ -159,8 +175,10 @@ class AppModel private constructor(private val context: Context) {
   val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
   val router = AddressRouter(scope)
-  val library = ContinueListening(files)
   val downloads = DownloadIndex(files.downloadsIndex)
+  val library = ContinueListening(files) { ref, fresh ->
+    downloads.update(ref) { it.withTitle(fresh) }?.let(engine::refreshTitle)
+  }
 
   /**
    * The listening's durable files (outbox, open span, places), and the acks and sync state whose
@@ -170,7 +188,9 @@ class AppModel private constructor(private val context: Context) {
   val acks = AckStore(files.acks, durable)
   val outbox =
     Outbox(files.root, acks, deviceId, writer = durable, sentPlacesFile = files.sentPlaces)
-  private val held = HeldBooks(files.heldBooks)
+  private val held = HeldBooks(files.heldBooks) { book ->
+    book.accountId == _account.value?.accountId && downloads.record(book.ref)?.state == WatchStateBook.State.READY
+  }
   val places = PlaceStore(files.places, durable)
 
   /** Closed spans go into the outbox, then a send is scheduled (SyncSchedule's SPAN_CLOSED). */
@@ -240,9 +260,6 @@ class AppModel private constructor(private val context: Context) {
   /** Whether an expedite enqueues a worker run (once per run, after any run going). */
   private val expedites = ExpediteGate()
 
-  /** A network coming up while in front: a trigger only, never a gate (decision 3). */
-  private var networkCallback: ConnectivityManager.NetworkCallback? = null
-
   /** The pair message a blocked replace waits on. */
   private var pendingPair: PairMessage? = null
   @Volatile private var unsettledPair: PairMessage? = null
@@ -270,19 +287,6 @@ class AppModel private constructor(private val context: Context) {
   private var retryTimer: Job? = null
 
   init {
-    val token = tokens.token()
-    val storedAccount = accountFile.load()
-    val owner = (storedAccount as? JsonLoad.Value)?.value
-    val account = owner.takeIf { token != null }
-    val server = serverFile.read()
-    _account.value = account
-    _server.value = server
-    _phase.value =
-      when {
-        account == null -> Phase.Setup(SetupStatus.Waiting)
-        server != null && !server.supportsWatch -> Phase.TooOld(server.version)
-        else -> Phase.Ready
-      }
     outbox.onChange = {
       // Read and set under one lock: a worker's answer and a span closed on the main thread can
       // both call this, and a stale count written last would leave the sign-out wait stuck.
@@ -307,18 +311,21 @@ class AppModel private constructor(private val context: Context) {
         }
       }
     }
-    // A span a kill left open goes into the outbox before anything else (sent at launch, or by the
-    // worker when this start is a background one), and its place, newer than the saved one when the
-    // kill came between two saves (the 5 s tick keeps the place in memory only), becomes the book's
-    // before the span leaves its file. Its own event, when the last process kept it, ends it.
-    if (tokens.signOutPending || (storedAccount == JsonLoad.Missing && token != null)) {
-      forgetAccount()
-    } else if (owner != null) {
-      outbox.recoverListening(owner.accountId, places, spans)
-    } else if (storedAccount == JsonLoad.Missing) {
-      // A kill can interrupt sign-out's removals. Nobody owns this listening any more.
-      forgetListening()
+    restoreSession()
+    if (_phase.value == Phase.StorageUnavailable) {
+      scope.launch {
+        while (_phase.value == Phase.StorageUnavailable) {
+          delay(5_000)
+          restoreSession()
+        }
+        releaseHeld()
+        publishState()
+        PhoneLink.refresh(context)
+        if (inForeground) becameActive() else retryRevokes()
+      }
     }
+    retryRevokes()
+    watchNetwork()
     // Held across a kill: aged, and queued if a sign-in finished just before it.
     releaseHeld()
     // Book folders no record names (a kill inside a removal) go, off the main thread.
@@ -326,7 +333,53 @@ class AppModel private constructor(private val context: Context) {
     // The launch's publish (the flow's first value), then each move of a book's stage, or of
     // whether the index was saved: news for the phone (its Preparing and Downloading rows),
     // whoever moved it, a BookWorker run with the app closed too, as this model is the process's.
-    scope.launch { downloads.news.collect { publishState() } }
+    scope.launch {
+      downloads.news.collectLatest {
+        publishState()
+        var failures = 0
+        while (downloads.loaded && !downloads.saved) {
+          delay(DurableWriter.retryDelayMs(++failures))
+          withContext(Dispatchers.IO) { downloads.retrySave() }
+        }
+      }
+    }
+  }
+
+  private fun restoreSession() {
+    val session = tokens.load()
+    val token = (session as? JsonLoad.Value)?.value
+    val storedAccount = accountFile.load()
+    val owner = (storedAccount as? JsonLoad.Value)?.value
+    val account = owner.takeIf { token != null }
+    val keptServer = serverFile.load()
+    val revokeRecorded = token != null && revokes.contains(token)
+    val leaving = tokens.signOutPending || revokeRecorded || (token != null && storedAccount == JsonLoad.Missing)
+    val phase = restoredPhase(session, storedAccount, if (leaving) JsonLoad.Missing else keptServer)
+    // Don't resume at zero, repeat an answered offer or recover a span against unknown listening.
+    if (phase == Phase.StorageUnavailable || (!leaving && owner != null && !(places.loaded && acks.loaded && outbox.syncStateLoaded))) {
+      _phase.value = Phase.StorageUnavailable
+      return
+    }
+    _account.value = account
+    _server.value = (keptServer as? JsonLoad.Value)?.value
+    _phase.value = if (leaving) Phase.StorageUnavailable else phase
+    // A span a kill left open goes into the outbox before anything else (sent at launch, or by the
+    // worker when this start is a background one), and its place, newer than the saved one when the
+    // kill came between two saves (the 5 s tick keeps the place in memory only), becomes the book's
+    // before the span leaves its file. Its own event, when the last process kept it, ends it.
+    if (leaving) {
+      forgetAccount(revokeRecorded)
+      _phase.value = if (_account.value == null) Phase.Setup(SetupStatus.Waiting) else Phase.StorageUnavailable
+    } else if (owner != null) {
+      outbox.recoverListening(owner.accountId, places, spans)
+    } else if (storedAccount == JsonLoad.Missing) {
+      // A kill can interrupt sign-out's removals. Nobody owns this listening any more.
+      forgetListening()
+    }
+  }
+
+  private fun retryRevokes() {
+    scope.launch(Dispatchers.IO) { revokes.retry(tokens::load) }
   }
 
   /** The session token, null when signed out (or it no longer opens). */
@@ -344,6 +397,8 @@ class AppModel private constructor(private val context: Context) {
   /** Launch and every return to the foreground. */
   fun becameActive() {
     inForeground = true
+    if (_phase.value == Phase.StorageUnavailable) return
+    retryRevokes()
     downloads.reload()
     releaseHeld()
     val a = _account.value ?: return
@@ -356,7 +411,6 @@ class AppModel private constructor(private val context: Context) {
           if (SyncSchedule.foregroundTimer(outbox.unsentCount, inForeground) && !_syncing.value) flush()
         }
       }
-    watchNetwork(true)
     scope.launch {
       router.repick(a)
       checkServer()
@@ -380,31 +434,25 @@ class AppModel private constructor(private val context: Context) {
     retryTimer?.cancel()
     retryTimer = null
     _account.value?.let { router.leaveHome(it) }
-    watchNetwork(false)
     // Sync v2: the playing span is cut, then the SyncWorker takes what waits.
     engine.cutForBackground()
     schedule(SyncSchedule.Trigger.BACKGROUND)
   }
 
-  /** Register (or drop) the foreground's network trigger. */
-  private fun watchNetwork(on: Boolean) {
+  /** Connectivity can return after sign-out, including while this process is in the background. */
+  private fun watchNetwork() {
     val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
-    networkCallback?.let {
-      try {
-        cm.unregisterNetworkCallback(it)
-      } catch (_: Exception) {}
-    }
-    networkCallback = null
-    if (!on) return
     val cb =
       object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-          scope.launch { schedule(SyncSchedule.Trigger.NETWORK) }
+          scope.launch {
+            retryRevokes()
+            if (inForeground) schedule(SyncSchedule.Trigger.NETWORK)
+          }
         }
       }
     try {
       cm.registerDefaultNetworkCallback(cb)
-      networkCallback = cb
     } catch (_: Exception) {}
   }
 
@@ -490,6 +538,7 @@ class AppModel private constructor(private val context: Context) {
   suspend fun syncInBackground(): SyncSchedule.Outcome {
     // From here this run reads the outbox: a span closed later enqueues a run after it.
     expedites.started()
+    if (_phase.value == Phase.StorageUnavailable) return SyncSchedule.Outcome.RETRY
     val a = _account.value
     val token = tokens.token()
     if (!canSync || a == null || token == null) {
@@ -555,13 +604,14 @@ class AppModel private constructor(private val context: Context) {
     val local = timeline.files.mapNotNull { f -> byPath[f.path]?.let { File(files.folder(record), it.local) } }
     if (local.isEmpty() || local.size != timeline.files.size) return
     val pulled = pull(record.ref)
+    val current = downloads.record(record.ref)
     // Asked to play something else (or the same book again), a switch or a sign-out, or the book
     // removed meanwhile: this one no longer plays.
     if (
       mine != playGeneration ||
         _account.value?.accountId != who ||
         _pendingReplace.value == PendingReplace.Switching ||
-        downloads.record(record.ref)?.state != WatchStateBook.State.READY
+        current?.state != WatchStateBook.State.READY
     ) {
       return
     }
@@ -590,7 +640,7 @@ class AppModel private constructor(private val context: Context) {
       }
       acks.ackResume(row)
     }
-    engine.load(LoadedBook(record.ref, record.title, record.author, timeline, local), plan, Resume.savedSpeed(plan, kept, row))
+    engine.load(LoadedBook(record.ref, current.title, current.author, timeline, local), plan, Resume.savedSpeed(plan, kept, row))
     // Offered only from the server's answer, never from a kept place.
     if (!plan.tookRow && pulled is Pulled.Answered && pulled.row != null) checkOffer(listOf(pulled.row))
     engine.play()
@@ -720,6 +770,7 @@ class AppModel private constructor(private val context: Context) {
    * held-books file stays in the Data Layer for the next sweep.
    */
   suspend fun receive(m: PhoneMessage): Boolean {
+    if (_phase.value == Phase.StorageUnavailable) return false
     when (m) {
       is PhoneMessage.Pair -> return serially { signIn(m.message) }
       is PhoneMessage.Book -> {
@@ -772,6 +823,7 @@ class AppModel private constructor(private val context: Context) {
    * answered.
    */
   private fun releaseHeld() {
+    if (_phase.value == Phase.StorageUnavailable) return
     // A held-books file that could not be read at launch is tried again (a no-op once read).
     val wasRead = held.loaded
     held.reload()
@@ -904,7 +956,11 @@ class AppModel private constructor(private val context: Context) {
     val cleared =
       when {
         change == AccountChange.Replace -> leaveAccount()
-        change == AccountChange.SignIn && (tokens.signOutPending || accountFile.read()?.accountId != p.accountId) -> forgetAccount()
+        change == AccountChange.SignIn -> when (val owner = accountFile.load()) {
+          JsonLoad.Unreadable -> false
+          is JsonLoad.Value -> (!tokens.signOutPending && owner.value.accountId == p.accountId) || forgetAccount()
+          else -> forgetAccount()
+        }
         else -> true
       }
     if (!cleared) {
@@ -1034,13 +1090,23 @@ class AppModel private constructor(private val context: Context) {
   }
 
   /**
-   * Forget the account and end its token on its server too. The client is taken first: forgetting
-   * drops the token it needs. Quiet when the server can't be told (the watch has forgotten it).
+   * Record the logout before removing the local session. A launch between those writes
+   * finishes the sign-out, and a network return retries the old account's logout. A request that
+   * can't be recorded (a full disk) never holds the sign-out back: its logout is tried once now,
+   * as before (fe#422).
    */
   private fun leaveAccount(): Boolean {
-    val leaving = client()
-    val cleared = forgetAccount()
-    if (leaving != null && _account.value == null) scope.launch { orNull { leaving.logout() } }
+    val account = _account.value
+    val session = tokens.load()
+    if (account != null && session == JsonLoad.Unreadable) return false
+    val token = (session as? JsonLoad.Value)?.value
+    val recorded = account != null && token != null && revokes.remember(account, token)
+    val unrecorded = if (account != null && token != null && !recorded) client() else null
+    val cleared = forgetAccount(revokeRecorded = recorded)
+    if (_account.value == null) {
+      if (unrecorded != null) scope.launch { orNull { unrecorded.logout() } }
+      retryRevokes()
+    }
     return cleared
   }
 
@@ -1056,17 +1122,17 @@ class AppModel private constructor(private val context: Context) {
   }
 
   /** Drop this account. A new account may take its place once its files have gone. */
-  private fun forgetAccount(): Boolean {
+  private fun forgetAccount(revokeRecorded: Boolean = false): Boolean {
     playGeneration++
     engine.stop()
     val previousOwner = _account.value?.accountId ?: accountFile.read()?.accountId
     // A kill during removal must relaunch signed out. The empty session file distinguishes
     // explicit sign-out from a lost token whose owner can still re-pair and recover listening.
-    if (!tokens.beginSignOut() && !accountFile.write(null)) return false
+    if (!tokens.beginSignOut() && !accountFile.write(null) && !revokeRecorded) return false
     // Definitely gone now (a blocked or failed replace never gets here): no titles of it stay.
     held.forget(previousOwner, Instant.now())
     removeAllBooks()
-    library.clear()
+    library.clear(durable)
     files.items.deleteRecursively()
     // The account's listening writes still queued go, its files removed next: one a full disk
     // still refuses neither holds the removals back nor keeps the main looper on its tries.
@@ -1077,7 +1143,7 @@ class AppModel private constructor(private val context: Context) {
     _offerPrompt.value = null
     offers = OfferThrottle()
     router.reset()
-    serverFile.write(null)
+    durable.submit(JsonFile.writerKey(files.server)) { serverFile.write(null) }
     _server.value = null
     _pendingReplace.value = null
     pendingPair = null
@@ -1111,20 +1177,15 @@ class AppModel private constructor(private val context: Context) {
     }
     // Held books not read yet would leave out rows the phone shows as Sent. Tried again here (a
     // no-op once read), so a background run's news reads them once they open.
-    if (!downloads.loaded || !held.reload()) return
+    if (_phase.value == Phase.StorageUnavailable || !downloads.loaded || !held.reload()) return
     val who = _account.value?.accountId
     // A row goes only for a record a kill can't lose (a full disk keeps it in memory alone), and
     // not for a failed one: sent again, that book still wants the retry `enqueue` gives it.
     val records = downloads.records.value
-    val onWatch = if (downloads.saved) records.filter { it.state != WatchStateBook.State.FAILED }.map { it.ref } else emptyList()
-    held.settle(who, onWatch, Instant.now()) { b -> downloads.noteAsked(b.ref, b.orderedAt) }
+    val onWatch = records.filter { it.state != WatchStateBook.State.FAILED }.map { it.ref }
+    held.settle(who, onWatch, Instant.now(), saved = downloads.saved) { b -> downloads.noteAsked(b.ref, b.orderedAt) }
     if (_heldBooks.value != held.books) _heldBooks.value = held.books
-    val rows = held.stateRows(who)
-    // One entry per book: a row kept beside its record speaks for it until it settles. Read the
-    // records again: a Send settled above (`noteAsked`) can have moved a copy's time.
-    val rowRefs = rows.map { it.ref }.toSet()
-    val books =
-      downloads.records.value.filter { it.ref !in rowRefs }.map(DownloadRecord::stateBook) + rows
+    val books = held.stateBooks(who, downloads.records.value)
     val a = _account.value
     val state =
       WatchState(

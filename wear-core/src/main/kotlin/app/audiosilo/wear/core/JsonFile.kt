@@ -405,6 +405,14 @@ class JsonFile<T>(
     return w.attempt(key) { store(value) }
   }
 
+  /** An edit to an initially unreadable document keeps its place in the listening writer. */
+  internal fun writeWhenReady(resolve: () -> T?): Boolean {
+    val attempt = { resolve()?.let { store(it) } ?: false }
+    val w = writer ?: return attempt()
+    w.submit(key, attempt)
+    return true
+  }
+
   private fun store(value: T?): Boolean {
     if (value == null) {
       // Durable: the removal reaches the disk too, or a power cut could bring back what was closed.

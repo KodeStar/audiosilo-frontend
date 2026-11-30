@@ -605,7 +605,7 @@ class ContinueRowsTest {
     ProgressRow(libraryId = 1, path = path, position = position, duration = duration, finished = finished, version = 4, updatedAt = updated)
 
   @Test
-  fun titlesFromTheCacheElseOneReadElseTheFileName() = runTest {
+  fun asksForTitlesAndFallsBackToTheCacheThenTheFileName() = runTest {
     val fetched = ArrayList<BookRef>()
     val rows =
       ContinueRows.build(
@@ -617,9 +617,33 @@ class ContinueRowsTest {
         },
       )!!
     assertEquals(listOf("Cached", "Fetched", "Nothing"), rows.map { it.title })
-    assertEquals(listOf("A/Fetched", "A/Nothing"), fetched.map { it.path })
+    assertEquals(listOf("A/Cached", "A/Fetched", "A/Nothing"), fetched.map { it.path })
     assertEquals("Bo", rows[1].author)
     assertEquals(0.1, rows[0].fraction, 1e-9)
+  }
+
+  @Test
+  fun metadataRefreshesOnRequestAfterADayOrWhenTheClockMovesBack() = runTest {
+    val progress = row("A/Book", "2026-11-03T00:00:00Z")
+    val old = ContinueRow(progress.ref, "Old", "Ann", 3.0, 100.0, progress.updatedAt, metadataReadAt = T0)
+    var reads = 0
+    suspend fun refresh(after: Long, force: Boolean = false, book: Book? = BOOK.copy(title = "New", author = null),
+                        prior: ContinueRow = old): ContinueRow =
+      ContinueRows.build(
+        listOf(progress), cached = { null }, fetch = { reads++; book },
+        previous = listOf(prior), now = T0.plusSeconds(after), refreshTitles = force,
+      )!!.single()
+    assertEquals("Old", refresh(86_399).title)
+    assertEquals(0, reads)
+    assertEquals("New", refresh(86_400).title)
+    assertEquals("New", refresh(-1).title)
+    assertNull(refresh(1, force = true).author)
+    val failed = refresh(86_400, book = null)
+    assertEquals(old.title, failed.title)
+    assertEquals(old.metadataReadAt, failed.metadataReadAt)
+    assertEquals(progress.position, failed.position, 0.0)
+    assertEquals("Old", refresh(86_401, book = BOOK.copy(title = "  ")).title)
+    assertEquals("New", refresh(1, prior = old.copy(metadataReadAt = null)).title)
   }
 
   @Test

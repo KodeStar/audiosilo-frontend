@@ -10,6 +10,8 @@ import app.audiosilo.wear.core.Book
 import app.audiosilo.wear.core.BookRef
 import app.audiosilo.wear.core.BookServer
 import app.audiosilo.wear.core.ChaptersResponse
+import app.audiosilo.wear.core.ItemCache
+import app.audiosilo.wear.core.DownloadIndex
 import app.audiosilo.wear.core.Fetched
 import app.audiosilo.wear.core.ProgressRow
 import app.audiosilo.wear.core.RenditionsAnswer
@@ -19,6 +21,7 @@ import app.audiosilo.wear.net.AddressRouter
 import app.audiosilo.wear.net.ApiClient
 import app.audiosilo.wear.net.ContinueListening
 import app.audiosilo.wear.net.ProvenBookServer
+import app.audiosilo.wear.phone.dataLayerAnswer
 import app.audiosilo.wear.storage.Files
 import java.io.File
 import java.io.IOException
@@ -26,6 +29,7 @@ import java.net.URLDecoder
 import java.nio.file.Files as NioFiles
 import java.time.Instant
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -356,6 +360,49 @@ class ContinueListeningTest {
   }
 
   @Test
+  fun aManualRefreshRetagsTheDownloadWithoutReplacingItsAudioDetails() = runTest {
+    val files = files()
+    val ref = BookRef(1, "A/One")
+    val book = Book(relPath = ref.path, title = "Old", author = "Ann", duration = 123.0)
+    val progress = ProgressRow(1, ref.path, 45.0, 123.0, false, version = 8, updatedAt = "2026-11-02T00:00:00Z")
+    val original = ItemCache(book, ChaptersResponse(duration = 123.0), progress)
+    files.saveItem(ref, original)
+    val downloads = DownloadIndex(files.downloadsIndex)
+    downloads.enqueue(ref, book.title, book.author, Instant.EPOCH)
+    val list = ContinueListening(files) { readRef, fresh -> downloads.update(readRef) { it.withTitle(fresh) } }
+    val api = ApiClient(server.url("/").toString(), "t")
+    val rows = """{"progress":[${progressRow(ref.path, progress.updatedAt)}]}"""
+    for (title in listOf("Old", "Retagged")) {
+      server.enqueue(json(rows))
+      server.enqueue(json("""{"rel_path":"A/One","title":"$title","duration":2}"""))
+      list.refresh(api, refreshTitles = title == "Retagged")
+    }
+    val copy = DownloadIndex(files.downloadsIndex).record(ref)!!
+    assertEquals("Retagged", copy.title)
+    assertNull(copy.author)
+    assertEquals("Retagged", ContinueListening(files).rows.value.single().title)
+    assertEquals(original.copy(book = book.copy(title = "Retagged", author = null)), files.loadItem(ref))
+  }
+
+  @Test
+  fun anUnreadableContinueFileWaitsAndRestoresEvenWhenTheServerIsOffline() = runTest {
+    val files = files()
+    val ref = BookRef(1, "A/One")
+    files.continueRows.writeText("""[{"ref":{"library_id":1,"path":"A/One"},"title":"One","position":30,"duration":100,"updated_at":"then"}]""")
+    val original = files.continueRows.readText()
+    files.continueRows.setReadable(false)
+    val list = try {
+      org.junit.Assume.assumeFalse(files.continueRows.canRead())
+      ContinueListening(files).also { it.refresh(ApiClient(server.url("/").toString(), "t")) }
+    } finally {
+      files.continueRows.setReadable(true)
+    }
+    assertEquals(0, server.requestCount)
+    assertEquals(original, files.continueRows.readText())
+    assertEquals(30.0, list.keptPlace(ref)!!.position, 0.0)
+  }
+
+  @Test
   fun aFailureKeepsTheRowsAndSaysWhy() = runTest {
     val list = ContinueListening(files())
     val api = ApiClient(server.url("/").toString(), "t")
@@ -370,5 +417,30 @@ class ContinueListeningTest {
     assertEquals(ContinueListening.CANT_REACH, list.problem.value)
     list.clear()
     assertTrue(list.rows.value.isEmpty())
+  }
+}
+
+
+class PhoneLinkTimeoutTest {
+  @Test
+  fun aStalledWatchReadOrWriteLeavesTheNextInboxOperationFreeToRun() = runTest {
+    val lock = kotlinx.coroutines.sync.Mutex()
+    val stalled = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val seen = mutableListOf<String>()
+    val first = launch {
+      lock.withLock {
+        try {
+          dataLayerAnswer(20) { stalled.await() }
+          seen += "received"
+        } catch (_: IOException) {
+          seen += "timeout"
+        }
+      }
+    }
+    val next = launch { lock.withLock { seen += dataLayerAnswer { "next" } } }
+    first.join()
+    next.join()
+    assertEquals(listOf("timeout", "next"), seen)
+    assertFalse(stalled.isCompleted)
   }
 }
