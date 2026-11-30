@@ -1289,6 +1289,11 @@ export class CastPlaybackService implements PlaybackService {
     const settled = isSettled(status);
     const next = !!want?.landed && index === want.trackIndex + 1;
     const runOn = (reported = 0) => {
+      if (index === want?.late) {
+        // The queue never answered, taken at last while the file before was followed.
+        this.intend(index, 0);
+        return null;
+      }
       const short = this.shortOf(index - 1, reported);
       this.intend(index, 0, { ranOn: { short } });
       return short;

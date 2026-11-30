@@ -5707,6 +5707,36 @@ describe('CastPlaybackService', () => {
         expect(t.remote.pause).toHaveBeenCalledTimes(3);
       });
 
+      it.each(['buffering', 'loading', 'idle'] as const)(
+        'taken after the file before it was followed, %s first, it is no run-on of that file',
+        async (first) => {
+          const t = setup();
+          await t.svc.load(TRACKS, 0, 0, [], BOOK);
+          await t.svc.play();
+          t.status({ playerState: 'playing', contentId: t.url(0), position: 5 });
+          holdLoad(t);
+          const jump = t.svc.skipToTrack(1, 0);
+          await flush();
+          t.tick(20_000);
+          jest.advanceTimersByTime(20_000);
+          await jump;
+          t.status({ playerState: 'playing', contentId: t.url(0), position: 26 });
+          await t.svc.pause();
+          t.status({ playerState: 'paused', contentId: t.url(0), position: 27 });
+          t.tick(2_000);
+          const loadingItemId = first === 'buffering' ? undefined : 8;
+          t.status({ playerState: first, loadingItemId, contentId: t.url(1), position: 0 });
+          t.status({ playerState: 'playing', contentId: t.url(1), position: 0 });
+          expect(t.remote.pause).toHaveBeenCalledTimes(2);
+          t.status({ playerState: 'paused', contentId: t.url(1), position: 0.1 });
+          expect(t.svc.getSnapshot()).toMatchObject({ state: 'paused', trackIndex: 1 });
+          expect(t.remote.loads).toHaveLength(2);
+          await t.svc.play();
+          t.status({ playerState: 'playing', contentId: t.url(1), position: 0.1 });
+          expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 1 });
+        },
+      );
+
       it('taken after the file it replaces was followed, that stop is no stop of the book', async () => {
         const { t, jump } = await jumpHeld(true);
         t.tick(20_000);
