@@ -4367,7 +4367,10 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   too): a 401 marked `X-AudioSilo-Unauthorized` is the server's; on a server whose last `/server`
   said `unauthorized_mark` an unmarked one is a sign-in proxy's, whatever its body; else the body
   decides (the server's JSON `error`, or the proxy's). The client carries the flag
-  (`APIClient`/`ApiClient` `marksUnauthorized`, from the kept `/server`; the Apple Watch's
+  (`APIClient`/`ApiClient` `marksUnauthorized`, from the kept `/server`, which `checkServer` keeps
+  only when its `server_id` is the account's: another server now at the paired URL counts as not
+  this one and its answer is dropped, while an older server's that names none is kept as before,
+  fe#552, `AddressPicker.isThisServer`, shared cases in `server-check.json`; the Apple Watch's
   background download reads `ServerCache`, and a refused download whose body can't be read (before
   the first unlock) counts as the server's unless it marks its 401s; a sign-in only for the server
   already read) and sets `APIError.fromProxy`. A proxy's 401 never signs out: a book fails with the

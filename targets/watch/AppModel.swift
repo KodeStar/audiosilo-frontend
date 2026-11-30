@@ -350,7 +350,10 @@ final class AppModel: ObservableObject {
     guard let a = account else { return }
     guard let info = try? await APIClient(base: router.base(for: a), token: nil).serverInfo(),
       // Signed out (or switched) while it was asked: the answer is no longer this account's.
-      !Task.isCancelled, account?.accountId == a.accountId, account?.signedInAt == a.signedInAt
+      !Task.isCancelled, account?.accountId == a.accountId, account?.signedInAt == a.signedInAt,
+      // Another server now at the address (fe#552): not this one, so its answer is not kept (its
+      // `unauthorized_mark` would decide whose a 401 is), as if it had not answered.
+      AddressPicker.isThisServer(info, serverId: a.serverId)
     else { return }
     server = info
     ServerCache.save(info)

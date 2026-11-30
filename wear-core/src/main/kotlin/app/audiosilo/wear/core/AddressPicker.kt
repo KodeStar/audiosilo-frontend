@@ -89,6 +89,18 @@ object AddressPicker {
   }
 
   /**
+   * Whether a tokenless `GET /server` answer at one of the account's addresses is its own server's
+   * (fe#552), by the pick's rule: the `server_id` it names is the account's. A paired URL now held
+   * by another server answers with that server's capabilities (`unauthorized_mark` included), which
+   * are not kept, so the address counts as not this server. An older server names none and is
+   * taken as before.
+   */
+  fun isThisServer(info: ServerInfo, serverId: String): Boolean {
+    val answered = info.serverId ?: return true
+    return answered == serverId
+  }
+
+  /**
    * The address that stands in for the paired URL while it does not answer as this server (fe#519):
    * with no home address, the away address when it is another one. Null otherwise (with a home
    * address, `choose` already falls back to away).

@@ -135,6 +135,21 @@ class AddressPickerTest {
     }
   }
 
+  @Serializable private data class ServerCheckVector(val name: String, val answer: ServerInfo, val thisServer: Boolean)
+
+  // fe#552: a `/server` answer is kept only from the account's own server, so another server now at
+  // the paired URL never leaves its `unauthorized_mark` to decide whose a 401 is. The Apple Watch
+  // reads the same cases, each answer through the real wire decoder.
+  @Test
+  fun theSharedServerCheckCases() {
+    val json = requireNotNull(javaClass.getResource("/server-check.json")).readText()
+    val vectors = Wire.json.decodeFromString<List<ServerCheckVector>>(json)
+    assertTrue(vectors.isNotEmpty())
+    for (v in vectors) {
+      assertEquals(v.name, v.thisServer, AddressPicker.isThisServer(v.answer, "srv"))
+    }
+  }
+
   @Test
   fun ownAddresses() {
     assertTrue(AddressPicker.isOwn("http://192.168.0.5:8080/", "https://paired", addrs))
