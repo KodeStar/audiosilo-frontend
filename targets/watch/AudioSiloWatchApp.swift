@@ -1,8 +1,8 @@
 // The Apple Watch app's entry (Track W3a). Standalone (`WKRunsIndependentlyOfCompanionApp`):
 // its own token, device_id, outbox and downloads, talking to the server directly. The phone
-// link and the two background sessions (downloads, the sync upload) are attached before anything
-// else, so a message, a finished download or an upload answer from while the app was closed is
-// delivered at launch.
+// link is activated first, then the model installs the event handlers, then the two background
+// sessions (downloads, the sync upload) are attached, so a message, a finished download or an
+// upload answer from while the app was closed is delivered at launch.
 import SwiftUI
 
 @main

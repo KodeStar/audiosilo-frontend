@@ -4581,7 +4581,11 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   `rounded()` is `roundHalfAway` (Kotlin's `round` is half-even). Not ported (Apple-only, W4
   decision 9): `Outbox.backgroundBody`/`applyBackground`, `ClockSkew.clockOffset`,
   `BackgroundSync`, `AddressPicker.unattended`, `RenditionPlan.keepsTransfer`, `StartRefusal`
-  (AVFoundation's interruption and route-change timing; Wear reads Media3's reasons, `SystemPause`);
+  (AVFoundation's interruption and route-change timing; Wear reads Media3's reasons, `SystemPause`)
+  and the `WatchPause` beside it, `WatchQueuePlaces` in `PlaybackAttempt.swift` (`AVQueuePlayer`
+  skips a failed file; Media3 stops on it and Play prepares it again), `PhoneInbox.swift` (the
+  WatchConnectivity wake's delivery count, not Wear's `PhoneInbox` sweep of the same name) and
+  `DownloadResumeStore` (URLSession resume data);
   Wear's `SyncSchedule` says when a send runs instead. `TitleRefresh` is not ported yet: Wear
   reads `/item` only for a book it has no cache for, so it has no retag to take. `PlaybackAttempt` is ported with its tests,
   its `PlaybackFailure` read from Media3's error codes (mirrored as constants; `:wear`'s
