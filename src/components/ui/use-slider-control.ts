@@ -1,6 +1,11 @@
 import { useEffect, useMemo } from 'react';
 import { type LayoutChangeEvent, Platform } from 'react-native';
-import { Gesture, PointerType } from 'react-native-gesture-handler';
+import {
+  PointerType,
+  useCompetingGestures,
+  usePanGesture,
+  useTapGesture,
+} from 'react-native-gesture-handler';
 import { runOnJS, useSharedValue } from 'react-native-reanimated';
 
 import { webKeyDown } from '@/lib/keyboard';
@@ -53,9 +58,8 @@ export type SliderControlOptions = {
  *
  * - Gesture-handler + reanimated: a tap jumps, a sideways drag scrubs (previewed through
  *   `onPreview` on the JS thread) and commits on release; a vertical swipe, or a drag
- *   something else took over, seeks nothing. The gesture is built from stable stand-ins
- *   for the callbacks (`useLatest`), so a consumer that re-renders every playback tick
- *   does not reattach the handlers mid-drag.
+ *   something else took over, seeks nothing. The worklets call the callbacks through
+ *   stable `useLatest` stand-ins, so an event that lands mid-drag uses the newest props.
  * - The live value reaches the UI thread in an EFFECT (`posFrac`), never during render
  *   (Reanimated warns about a shared-value write while rendering).
  * - One accessibility element: `adjustable` with min/max/now/value text through the
@@ -96,72 +100,63 @@ export function useSliderControl({
     posFrac.set(frac);
   }, [frac, posFrac]);
 
-  const commitValue = useLatest(onValueCommit);
-  const previewValue = useLatest((v: number | null) => onPreview?.(v));
-  const snapValue = useLatest((v: number) => (snapTap ? snapTap(v) : v));
+  const valueAt = (f: number) => min + f * (span > 0 ? span : 0);
+  const commit = useLatest((f: number) => onValueCommit(valueAt(f)));
+  const commitTap = useLatest((f: number) => {
+    const v = valueAt(f);
+    onValueCommit(snapTap ? snapTap(v) : v);
+  });
+  // The value under the finger (none on an empty range), then null when the drag is over.
+  const preview = useLatest((f: number | null) => {
+    if (f === null) onPreview?.(null);
+    else if (span > 0) onPreview?.(valueAt(f));
+  });
+  const fracAt = (x: number) => {
+    'worklet';
+    const w = width.get();
+    return clampFrac(w > 0 ? x / w : 0);
+  };
 
-  const gesture = useMemo(() => {
-    const valueAt = (f: number) => min + f * (span > 0 ? span : 0);
-    const commit = (f: number) => commitValue(valueAt(f));
-    const commitTap = (f: number) => commitValue(snapValue(valueAt(f)));
-    const fracAt = (x: number) => {
-      'worklet';
-      return clampFrac(width.get() > 0 ? x / width.get() : 0);
-    };
-
-    const pan = Gesture.Pan()
-      .enabled(!disabled)
-      .activeOffsetX([-DRAG_SLOP, DRAG_SLOP])
-      .failOffsetY([-DRAG_SLOP, DRAG_SLOP])
-      .onBegin((e) => {
-        if (e.pointerType === KEY_POINTER) return;
-        dragging.set(1);
-        dragFrac.set(fracAt(e.x));
-        if (span > 0) runOnJS(previewValue)(min + dragFrac.get() * span);
-      })
-      .onUpdate((e) => {
-        if (e.pointerType === KEY_POINTER) return;
-        dragFrac.set(fracAt(e.x));
-        if (span > 0) runOnJS(previewValue)(min + dragFrac.get() * span);
-      })
-      .onEnd((e, success) => {
-        // A drag the scroll view or the system took over ends unsuccessfully: it never
-        // seeks. onFinalize still ends the preview.
-        if (!success || e.pointerType === KEY_POINTER) return;
-        const f = fracAt(e.x);
-        posFrac.set(f); // hold at release, no snap-back before the prop catches up
-        runOnJS(commit)(f);
-      })
-      .onFinalize(() => {
-        dragging.set(0);
-        runOnJS(previewValue)(null);
-      });
-
-    // Gesture-handler's default tap window (500ms), not a tight cap: a deliberate,
-    // slightly slow press-and-release with no drag must still jump. A too-short cap on a
-    // motionless press activates neither Tap nor Pan, and the tap silently no-ops.
-    const tap = Gesture.Tap()
-      .enabled(!disabled)
-      .onEnd((e) => {
-        if (e.pointerType === KEY_POINTER) return;
-        const f = fracAt(e.x);
-        posFrac.set(f);
-        runOnJS(commitTap)(f);
-      });
-
-    return Gesture.Race(pan, tap);
-  }, [
-    min,
-    span,
-    disabled,
-    width,
-    dragging,
-    dragFrac,
-    posFrac,
-    commitValue,
-    previewValue,
-    snapValue,
-  ]);
+  const pan = usePanGesture({
+    testID: `${accessibilityLabel}-pan`,
+    enabled: !disabled,
+    activeOffsetX: [-DRAG_SLOP, DRAG_SLOP],
+    failOffsetY: [-DRAG_SLOP, DRAG_SLOP],
+    onBegin: (e) => {
+      if (e.pointerType === KEY_POINTER) return;
+      dragging.set(1);
+      dragFrac.set(fracAt(e.x));
+      runOnJS(preview)(dragFrac.get());
+    },
+    onUpdate: (e) => {
+      if (e.pointerType === KEY_POINTER) return;
+      dragFrac.set(fracAt(e.x));
+      runOnJS(preview)(dragFrac.get());
+    },
+    onDeactivate: (e) => {
+      // The scroll view or system may take over the drag. Finalize still clears the preview.
+      if (e.canceled || e.pointerType === KEY_POINTER) return;
+      const f = fracAt(e.x);
+      posFrac.set(f); // hold at release, no snap-back before the prop catches up
+      runOnJS(commit)(f);
+    },
+    onFinalize: () => {
+      dragging.set(0);
+      runOnJS(preview)(null);
+    },
+  });
+  // Keep the default tap window so a deliberate, slow press-and-release still jumps.
+  const tap = useTapGesture({
+    testID: `${accessibilityLabel}-tap`,
+    enabled: !disabled,
+    onDeactivate: (e) => {
+      if (e.canceled || e.pointerType === KEY_POINTER) return;
+      const f = fracAt(e.x);
+      posFrac.set(f);
+      runOnJS(commitTap)(f);
+    },
+  });
+  const gesture = useCompetingGestures(pan, tap);
 
   const onLayout = (e: LayoutChangeEvent) => {
     width.set(e.nativeEvent.layout.width);

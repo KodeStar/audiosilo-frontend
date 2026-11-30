@@ -67,6 +67,19 @@ jest.mock('react-native-reanimated', () => {
     inOut: easingFactory,
     bezier: () => ({ factory: easingFactory }),
   };
+  // A shared value: `get`/`set` too (the React Compiler-safe accessors), and the marker
+  // Reanimated's `isSharedValue` reads.
+  const mutable = <V>(init: V) => {
+    const sv = {
+      _isReanimatedSharedValue: true,
+      value: init,
+      get: () => sv.value,
+      set: (next: unknown) => {
+        sv.value = (typeof next === 'function' ? next(sv.value) : next) as V;
+      },
+    };
+    return sv;
+  };
   return {
     __esModule: true,
     default: { View, Text, ScrollView, createAnimatedComponent: identity },
@@ -74,25 +87,18 @@ jest.mock('react-native-reanimated', () => {
     Text,
     ScrollView,
     createAnimatedComponent: identity,
-    // `get`/`set` too: the React Compiler-safe accessors the Slider uses. One object per
-    // component instance, like the real hook (a memo that lists it stays stable).
-    useSharedValue: <V>(init: V) =>
-      require('react').useState(() => {
-        const sv = {
-          value: init,
-          get: () => sv.value,
-          set: (next: unknown) => {
-            sv.value = (typeof next === 'function' ? next(sv.value) : next) as V;
-          },
-        };
-        return sv;
-      })[0],
+    // One object per component instance, like the real hook (a memo that lists it stays
+    // stable).
+    useSharedValue: <V>(init: V) => require('react').useState(() => mutable(init))[0],
+    // Gesture Handler 3 reads shared-value config and composes UI-thread handlers.
+    // Its Jest controller delivers events on JS.
+    isSharedValue: (v: { _isReanimatedSharedValue?: boolean } | null | undefined) =>
+      v?._isReanimatedSharedValue === true,
+    useComposedEventHandler: () => undefined,
     // A module-level shared value (the skeletons' shared shimmer clock).
-    makeMutable: <V>(init: V) => ({ value: init }),
+    makeMutable: mutable,
     useAnimatedStyle: (fn: () => unknown) => (typeof fn === 'function' ? fn() : {}),
-    useDerivedValue: (fn: () => unknown) => ({
-      value: typeof fn === 'function' ? fn() : undefined,
-    }),
+    useDerivedValue: (fn: () => unknown) => mutable(typeof fn === 'function' ? fn() : undefined),
     useReducedMotion: jest.fn(() => false),
     withTiming: (to: unknown, _c?: unknown, cb?: (finished: boolean) => void) => {
       if (typeof cb === 'function') cb(true);

@@ -4,20 +4,19 @@
 
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import { Platform } from 'react-native';
+import {
+  createGestureController,
+  fireGestureHandler,
+  getByGestureTestId,
+} from 'react-native-gesture-handler/jest-utils';
 
 import type { UserStats } from '@/api/types';
 
 import { yearStats } from './year-fixture';
 
-// Gestures run on the UI thread (no jest runtime for that): the detector just renders and
-// records its gesture, so a test can call the pull's handler directly.
-const mockGestures: { handlers: { onEnd?: (e: { translationY: number }) => void } }[] = [];
 jest.mock('react-native-gesture-handler', () => ({
   ...jest.requireActual('react-native-gesture-handler'),
-  GestureDetector: ({ children, gesture }: { children: React.ReactNode; gesture: never }) => {
-    mockGestures.push(gesture);
-    return children;
-  },
+  GestureDetector: ({ children }: { children: React.ReactNode }) => children,
 }));
 const mockRouter = { canGoBack: jest.fn(() => true), back: jest.fn(), dismissTo: jest.fn() };
 jest.mock('expo-router', () => ({
@@ -114,10 +113,26 @@ describe('YearStoryScreen', () => {
 
   it('closes on a pull down, not a short one', async () => {
     await render(<YearStoryScreen />);
-    const pull = mockGestures.at(-1)!;
-    await act(async () => pull.handlers.onEnd?.({ translationY: 40 }));
+    const gesture = getByGestureTestId('year-story-pull');
+    expect(gesture.config).toMatchObject({
+      activeOffsetYEnd: 24,
+      failOffsetXStart: -24,
+      failOffsetXEnd: 24,
+      runOnJS: true,
+    });
+    const release = (translationY: number) =>
+      act(async () => fireGestureHandler(gesture, [{ translationY }]));
+    await release(120);
     expect(mockRouter.back).not.toHaveBeenCalled();
-    await act(async () => pull.handlers.onEnd?.({ translationY: 200 }));
+    // A long pull the system took over (a call, Notification Center) closes nothing.
+    const pull = createGestureController('year-story-pull');
+    await act(async () => {
+      pull.begin();
+      pull.activate();
+      pull.cancel({ translationY: 200 });
+    });
+    expect(mockRouter.back).not.toHaveBeenCalled();
+    await release(121);
     expect(mockRouter.back).toHaveBeenCalled();
   });
 
