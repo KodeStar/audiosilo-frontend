@@ -4951,11 +4951,18 @@ on first need). NOT device-verified (no Cast device yet).
   taken for the old media). A playing or paused status naming the asked URL can land a load
   in flight. A known item of the replaced queue is ignored even when the URL matches.
   An anonymous terminal error before the first new item gets a confirming status read once
-  the load settles. A send the SDK rejects with no error from the receiver restores the mapping
-  it replaced (`Loaded.replacing`: the adopted order, or the URLs and offsets last sent, a
-  transcoded file's `&t=`), so the receiver's statuses read as before; a mint keeps that
-  mapping until its queue is sent. A refused reload whose status read gets no answer keeps the
-  route and goes `loading` (the store's Retry), never left shown `playing`. A play asked for while a queue of
+  the load settles. The latest send the SDK rejects with no error from the receiver restores the
+  mapping it replaced (`sending`: the adopted order, or the URLs and offsets last sent, a
+  transcoded file's `&t=`), so the receiver's statuses read as before. The service owns that
+  mapping, so a mint while a send is out keeps it until its queue is sent, and only a send newer
+  than the one the receiver is known to play moves it (an earlier send taken late after the
+  latest was rejected is the mapping then, a landing on the restored media meanwhile included;
+  an earlier one never answered (`answered`) is no word, whether its wait ran out before or after
+  that rejection, nor is one taken after a later one was, fe#537). A refused
+  reload whose status read gets no answer keeps the route and goes `loading` (the store's
+  Retry), never left shown `playing`; so does the play after a refused first load whose read got
+  no answer (the handover's, `play`: `playing` then `loading`), never a plain Play, unless a
+  play or pause was asked since or the receiver landed the place. A play asked for while a queue of
   ours (or its mint) is on its way is not sent to the receiver, nor does it send a second queue
   (for at most `PLAY_HOLD_MS`, 25 s, so a load never answered holds no play for good):
   the queue goes out playing, or is played once it answers (a load refused with no mint due
@@ -5082,9 +5089,13 @@ on first need). NOT device-verified (no Cast device yet).
   items gets a final status read after 60 seconds without progress. The phone shows loading
   at the receiver's place and the store offers Retry after its three-second grace period.
   Repeated frozen reports and reason-less idle leave that grace period running. The stall is
-  the receiver's word, never missing reads: a final read that finds nothing shows loading only
+  the receiver's word, never missing reads: a final read that gets no answer shows loading only
   when its last status said it buffers, loads or idles there; after a `playing`, the window
-  waits for a status at the frozen time (`lastWord`). A frozen PLAYING pushed after suspension
+  waits for a status at the frozen time (`lastWord`). A final read the receiver answers with no
+  media (it dropped its media without a status, fe#537) shows loading too, and the next play
+  loads the book again there (not while a pushed no-media's stop is held, `holdStop`), unless a
+  settled status of the book (not a frozen `playing` at the window's time) says the receiver
+  holds it after all (`emptyReadQueue`). A frozen PLAYING pushed after suspension
   gets a fresh read before the phone shows loading, so a sender whose reads all fail never
   pauses a healthy cast. A hold, load
   or reload of ours owns the state instead (`stuckOwned`), one that read began included (its
