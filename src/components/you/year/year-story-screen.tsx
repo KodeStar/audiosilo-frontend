@@ -73,7 +73,8 @@ export function YearStoryScreen(params: {
     activeOffsetY: 24,
     failOffsetX: [-24, 24],
     onDeactivate: (e) => {
-      if (e.translationY > CLOSE_PULL) closeStory();
+      // A pull the system took over (a call, Notification Center) closes nothing.
+      if (!e.canceled && e.translationY > CLOSE_PULL) closeStory();
     },
   });
 

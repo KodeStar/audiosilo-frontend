@@ -4,7 +4,11 @@
 
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import { Platform } from 'react-native';
-import { fireGestureHandler, getByGestureTestId } from 'react-native-gesture-handler/jest-utils';
+import {
+  createGestureController,
+  fireGestureHandler,
+  getByGestureTestId,
+} from 'react-native-gesture-handler/jest-utils';
 
 import type { UserStats } from '@/api/types';
 
@@ -119,6 +123,14 @@ describe('YearStoryScreen', () => {
     const release = (translationY: number) =>
       act(async () => fireGestureHandler(gesture, [{ translationY }]));
     await release(120);
+    expect(mockRouter.back).not.toHaveBeenCalled();
+    // A long pull the system took over (a call, Notification Center) closes nothing.
+    const pull = createGestureController('year-story-pull');
+    await act(async () => {
+      pull.begin();
+      pull.activate();
+      pull.cancel({ translationY: 200 });
+    });
     expect(mockRouter.back).not.toHaveBeenCalled();
     await release(121);
     expect(mockRouter.back).toHaveBeenCalled();
