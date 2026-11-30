@@ -55,9 +55,13 @@ internal class PendingRevokes(
         // Keep it until the old session file has been removed or replaced.
         val local = session()
         if (local == JsonLoad.Unreadable || (local is JsonLoad.Value && kept == file(local.value))) continue
-        // Written once, when the session was left (0: the time can't be read, so it is kept).
+        // Written once, when the session was left (0: the time can't be read, so it is kept). A
+        // write time ahead of now (the clock was set back since) starts the count again from now:
+        // left alone it would keep the request, and probe its addresses, for as long as that gap.
+        val now = nowMs()
         val written = kept.lastModified()
-        if (written > 0 && nowMs() - written > MAX_AGE_MS) {
+        if (written > now) kept.setLastModified(now)
+        if (written in 1..now && now - written > MAX_AGE_MS) {
           kept.delete()
           continue
         }

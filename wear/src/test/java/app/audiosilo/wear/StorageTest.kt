@@ -234,6 +234,20 @@ class TokenStoreTest {
   }
 
   @Test
+  fun aWriteTimeAheadOfTheClockStartsTheCountAgain() = runTest {
+    val folder = File(dir, "pending")
+    val now = System.currentTimeMillis()
+    val store = PendingRevokes(folder, PlainCipher()) { now }
+    assertTrue(store.remember(Account("srv", "Home", 1, "reader", "https://old.invalid", signedInAt = Instant.EPOCH), "old"))
+    val old = File(folder, "${sha256Hex("old")}.bin")
+    // Written under a clock a year ahead, since set back.
+    assertTrue(old.setLastModified(now + 365L * 86_400_000))
+    store.retry({ JsonLoad.Missing }, { null }) { _, _ -> throw AssertionError("no server answers") }
+    assertTrue(store.contains("old"))
+    assertTrue(old.lastModified() <= now)
+  }
+
+  @Test
   fun eachSealIsFresh() {
     val c = PlainCipher()
     assertNotEquals(c.seal("same".toByteArray()).toList(), c.seal("same".toByteArray()).toList())
