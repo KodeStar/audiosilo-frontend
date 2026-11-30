@@ -423,7 +423,7 @@ class StorageWaitTest {
   private val account = Account("srv", "Home", 1, "reader", "https://away.invalid", signedInAt = Instant.EPOCH)
   private var clock = 0L
 
-  private fun waitFor() = StorageWait(listOf(files.session, files.account, files.places, files.acks, files.syncState)) { clock }
+  private fun waitFor() = StorageWait(files.storageGate) { clock }
 
   /** A path the watch can't read: a folder where the file should be (its read fails, it is there). */
   private fun unreadable(file: File) = file.apply { mkdirs() }.also { File(it, "kept").writeText("x") }

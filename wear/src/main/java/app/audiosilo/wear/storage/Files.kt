@@ -34,6 +34,7 @@ import app.audiosilo.wear.core.BookStorage
 import app.audiosilo.wear.core.DownloadRecord
 import app.audiosilo.wear.core.ItemCache
 import app.audiosilo.wear.core.JsonFile
+import app.audiosilo.wear.core.Outbox
 import app.audiosilo.wear.core.TitleRefresh
 import java.io.File
 
@@ -46,7 +47,7 @@ class Files(val root: File, val noBackup: File) : BookStorage {
   val openSpan: File get() = File(root, "open-span.json")
   val openSpanMove: File get() = File(root, "open-span-move.json")
   val places: File get() = File(root, "places.json")
-  val syncState: File get() = File(root, "sync-state.json")
+  val syncState: File get() = File(root, Outbox.SYNC_STATE_FILE)
   val continueRows: File get() = File(root, "continue.json")
   val downloadsIndex: File get() = File(root, "downloads.json")
   val heldBooks: File get() = File(root, "held-books.json")
@@ -58,6 +59,9 @@ class Files(val root: File, val noBackup: File) : BookStorage {
   val deviceIdFile: File get() = File(noBackup, "device-id")
   val sentPlaces: File get() = File(noBackup, "sent-places.json")
   val pendingRevokes: File get() = File(noBackup, "pending-revokes")
+
+  /** The files whose read the launch waits for (`AppModel.restoreSession`, `StorageWait`). */
+  val storageGate: List<File> get() = listOf(session, account, places, acks, syncState)
 
   /** A book's item cache file. */
   fun item(ref: BookRef): File = File(items, safeName(ref.key) + ".json")

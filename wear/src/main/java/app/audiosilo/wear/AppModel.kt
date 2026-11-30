@@ -135,7 +135,10 @@ internal fun restoredPhase(token: JsonLoad<String>, owner: JsonLoad<Account>, se
  * `expires_at` and not the one taken last (`taken`, its receipt key). Anything else waits.
  */
 internal fun startsOverWhileWaiting(m: PhoneMessage, now: Instant, taken: String?): Boolean =
-  m is PhoneMessage.Pair && !m.message.expired(now) && (m.message.receiptKey == null || m.message.receiptKey != taken)
+  m is PhoneMessage.Pair && !m.message.expired(now) && !m.message.wasTaken(taken)
+
+/** This pair is the one taken last (`taken`, the receipt key `signIn` stored). */
+internal fun PairMessage.wasTaken(taken: String?): Boolean = receiptKey != null && receiptKey == taken
 
 class AppModel private constructor(private val context: Context) {
   sealed interface SetupStatus {
@@ -268,7 +271,7 @@ class AppModel private constructor(private val context: Context) {
   private var storageRetry: Job? = null
 
   /** Waiting for the storage to read (fe#505): its count toward Start over, and the retries. */
-  private val storageWait = StorageWait(listOf(files.session, files.account, files.places, files.acks, files.syncState))
+  private val storageWait = StorageWait(files.storageGate)
   private var storageLoop: Job? = null
 
   private val _canStartOver = MutableStateFlow(false)
@@ -329,15 +332,14 @@ class AppModel private constructor(private val context: Context) {
         }
       }
     }
-    restoreSession()
-    if (_phase.value == Phase.StorageUnavailable) {
+    if (!restoreSession()) {
       storageWait.stillWaiting()
       storageLoop =
         scope.launch {
-          while (_phase.value == Phase.StorageUnavailable) {
+          while (true) {
             delay(5_000)
-            restoreSession()
-            if (_phase.value == Phase.StorageUnavailable) _canStartOver.value = storageWait.stillWaiting()
+            if (restoreSession()) break
+            _canStartOver.value = storageWait.stillWaiting()
           }
           storageRead()
         }
@@ -363,7 +365,8 @@ class AppModel private constructor(private val context: Context) {
     }
   }
 
-  private fun restoreSession() {
+  /** False while the storage waits (`Phase.StorageUnavailable`): the launch's loop reads again. */
+  private fun restoreSession(): Boolean {
     val session = tokens.load()
     val token = (session as? JsonLoad.Value)?.value
     val storedAccount = accountFile.load()
@@ -376,7 +379,7 @@ class AppModel private constructor(private val context: Context) {
     // Don't resume at zero, repeat an answered offer or recover a span against unknown listening.
     if (phase == Phase.StorageUnavailable || (!leaving && owner != null && !(places.loaded && acks.loaded && outbox.syncStateLoaded))) {
       _phase.value = Phase.StorageUnavailable
-      return
+      return false
     }
     _account.value = account
     _server.value = (keptServer as? JsonLoad.Value)?.value
@@ -394,6 +397,7 @@ class AppModel private constructor(private val context: Context) {
       // A kill can interrupt sign-out's removals. Nobody owns this listening any more.
       forgetListening()
     }
+    return _phase.value != Phase.StorageUnavailable
   }
 
   /** The storage read at last (or was set aside): what the launch skipped while it waited. */
@@ -415,8 +419,7 @@ class AppModel private constructor(private val context: Context) {
   fun startOver(): Boolean {
     if (_phase.value != Phase.StorageUnavailable) return true
     storageWait.setAside()
-    restoreSession()
-    if (_phase.value == Phase.StorageUnavailable) return false
+    if (!restoreSession()) return false
     storageLoop?.cancel()
     storageLoop = null
     storageRead()
@@ -817,7 +820,7 @@ class AppModel private constructor(private val context: Context) {
   suspend fun receive(m: PhoneMessage): Boolean {
     if (_phase.value == Phase.StorageUnavailable) {
       // A fresh pair is the listener asking to sign in: the files that do not read go aside.
-      if (!startsOverWhileWaiting(m, Instant.now(), receipts.getString("taken", null)) || !serially { startOver() }) return false
+      if (!(startsOverWhileWaiting(m, Instant.now(), receipts.getString("taken", null)) && serially { startOver() })) return false
     }
     when (m) {
       is PhoneMessage.Pair -> return serially { signIn(m.message) }
@@ -894,7 +897,7 @@ class AppModel private constructor(private val context: Context) {
    * the account.
    */
   private suspend fun signIn(p: PairMessage, discard: Boolean = false, deciding: Boolean = false): Boolean {
-    if (p.receiptKey != null && receipts.getString("taken", null) == p.receiptKey) return true
+    if (p.wasTaken(receipts.getString("taken", null))) return true
     unsettledPair = p
     val current = _account.value
     val another = current != null && current.accountId != p.accountId
@@ -1095,7 +1098,7 @@ class AppModel private constructor(private val context: Context) {
 
   /**
    * The debug sign-in's word on a bad extra, on the setup screen (signed out only). Not while the
-   * storage waits: leaving that phase ends the launch's restore loop before the session is read.
+   * storage waits: no account is known yet, and the waiting screen stays.
    */
   fun showSetupProblem(message: String) {
     if (_account.value == null && _phase.value != Phase.StorageUnavailable) _phase.value = Phase.Setup(SetupStatus.Failed(message))

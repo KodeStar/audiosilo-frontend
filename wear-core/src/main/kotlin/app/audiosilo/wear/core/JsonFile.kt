@@ -372,12 +372,7 @@ class JsonFile<T>(
    */
   fun setAside(prefix: String): Boolean = moveAside(prefix) || gone()
 
-  /**
-   * Whether the file is surely not there. `File.exists` is false too when its folder can't be
-   * searched (an I/O error, a folder not open yet), where the file may well be. A file where its
-   * folder should be holds none.
-   */
-  private fun gone(): Boolean = Files.notExists(file.toPath()) || file.absoluteFile.parentFile?.isFile == true
+  private fun gone(): Boolean = gone(file)
 
   /** The files `moveAside(prefix)` left beside this one. */
   fun asides(prefix: String): List<File> =
@@ -435,6 +430,13 @@ class JsonFile<T>(
 
     /** The name a document of `file` has on its `DurableWriter` (`DurableWriter.forget`). */
     fun writerKey(file: File): Any = file.absoluteFile
+
+    /**
+     * Whether `file` is surely not there. `File.exists` is false too when its folder can't be
+     * searched (an I/O error, a folder not open yet), where the file may well be. A file where its
+     * folder should be holds none. A read that fails on a file not gone is `JsonLoad.Unreadable`.
+     */
+    fun gone(file: File): Boolean = Files.notExists(file.toPath()) || file.absoluteFile.parentFile?.isFile == true
 
     /** Told of each durable write's (or removal's) file once it is synced (the tests' seam). */
     @Volatile internal var onSynced: ((File) -> Unit)? = null

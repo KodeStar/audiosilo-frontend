@@ -66,7 +66,7 @@ class Outbox(
 ) {
   private val lock = Any()
   private val eventsFile = directory?.let { JsonFile(File(it, "outbox.json"), EVENTS, durable = true, writer = writer) }
-  private val stateFile = directory?.let { JsonFile(File(it, "sync-state.json"), SyncState.serializer(), writer = writer) }
+  private val stateFile = directory?.let { JsonFile(File(it, SYNC_STATE_FILE), SyncState.serializer(), writer = writer) }
   // The alternate directory must still accept a cut or removal while the normal writer is stuck.
   private val sentWriter = if (sentPlacesFile != null && writer != null) DurableWriter() else null
   private val sentFile = sentPlacesFile?.let { JsonFile(it, SentPlaces.serializer(), durable = true, writer = sentWriter) }
@@ -595,6 +595,8 @@ class Outbox(
   }
 
   companion object {
+    /** The sync state's file name in the outbox's folder (the storage wait reads it too). */
+    const val SYNC_STATE_FILE = "sync-state.json"
     const val MAX_CHUNK = 200
     const val COULD_NOT_SYNC_KEEP: Double = 30.0 * 24 * 3600
     const val MAX_COULD_NOT_SYNC = 100

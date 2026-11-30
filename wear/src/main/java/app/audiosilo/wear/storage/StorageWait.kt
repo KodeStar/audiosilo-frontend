@@ -5,8 +5,8 @@
 // as `<name>.unreadable-<epoch ms>` (never deleted), and the watch goes on as if they were missing.
 package app.audiosilo.wear.storage
 
+import app.audiosilo.wear.core.JsonFile
 import java.io.File
-import java.nio.file.Files as NioFiles
 
 class StorageWait(
   /** The files whose read decides the wait. */
@@ -34,7 +34,12 @@ class StorageWait(
    * used. Returns the files still in the way: ones that would not move (the wait goes on).
    */
   fun setAside(epochMs: Long = System.currentTimeMillis()): List<File> =
-    files.filter { unreadable(it) && !it.renameTo(File(it.absoluteFile.parentFile, "${it.name}$SUFFIX$epochMs")) && unreadable(it) }
+    files.filter { file ->
+      if (!unreadable(file)) return@filter false
+      val moved = file.renameTo(File(file.absoluteFile.parentFile, "${file.name}$SUFFIX$epochMs"))
+      // Not moved: still in the way unless it reads (or went) meanwhile.
+      !moved && unreadable(file)
+    }
 
   companion object {
     /** How long the files stay unreadable before the screen offers Start over. */
@@ -48,7 +53,7 @@ class StorageWait(
         file.readBytes()
         false
       } catch (_: Exception) {
-        !(NioFiles.notExists(file.toPath()) || file.absoluteFile.parentFile?.isFile == true)
+        !JsonFile.gone(file)
       }
   }
 }
