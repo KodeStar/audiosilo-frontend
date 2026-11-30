@@ -117,11 +117,13 @@ internal fun removeDownload(ref: BookRef, downloads: DownloadIndex, files: Files
   }
 }
 
-/** An unread session or server cannot decide whether to show setup or allow this account to play. */
+/**
+ * An unread session or account cannot decide whether to show setup or allow this account to play.
+ * The server file is only a cache of `GET /server` (`checkServer` writes it again): unread, it
+ * counts as missing, so a file that never reads again cannot hold the watch on the waiting screen.
+ */
 internal fun restoredPhase(token: JsonLoad<String>, owner: JsonLoad<Account>, server: JsonLoad<ServerInfo>): AppModel.Phase {
-  if (token == JsonLoad.Unreadable || owner == JsonLoad.Unreadable || server == JsonLoad.Unreadable) {
-    return AppModel.Phase.StorageUnavailable
-  }
+  if (token == JsonLoad.Unreadable || owner == JsonLoad.Unreadable) return AppModel.Phase.StorageUnavailable
   if (token !is JsonLoad.Value || owner !is JsonLoad.Value) return AppModel.Phase.Setup(AppModel.SetupStatus.Waiting)
   val info = (server as? JsonLoad.Value)?.value
   return if (info != null && !info.supportsWatch) AppModel.Phase.TooOld(info.version) else AppModel.Phase.Ready
@@ -354,7 +356,7 @@ class AppModel private constructor(private val context: Context) {
     val keptServer = serverFile.load()
     val revokeRecorded = token != null && revokes.contains(token)
     val leaving = tokens.signOutPending || revokeRecorded || (token != null && storedAccount == JsonLoad.Missing)
-    val phase = restoredPhase(session, storedAccount, if (leaving) JsonLoad.Missing else keptServer)
+    val phase = restoredPhase(session, storedAccount, keptServer)
     // Don't resume at zero, repeat an answered offer or recover a span against unknown listening.
     if (phase == Phase.StorageUnavailable || (!leaving && owner != null && !(places.loaded && acks.loaded && outbox.syncStateLoaded))) {
       _phase.value = Phase.StorageUnavailable

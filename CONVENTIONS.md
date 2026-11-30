@@ -4713,7 +4713,8 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   `allowBackup=false` and `data_extraction_rules.xml` exclude every domain. `device_name` is
   `Settings.Global.DEVICE_NAME`, else `Build.MODEL`. Cleartext is allowed by
   `network_security_config.xml` (the home address after the probe; decision 4).
-  When the session, account or server file is unreadable, the watch waits to restore the account.
+  When the session or account file is unreadable, the watch waits to restore the account (an
+  unreadable `server.json`, a cache of `GET /server`, counts as missing and is checked again).
   Continue listening retries its cached rows before refresh. The listening writer applies edits to
   acknowledgements, places and sync state in order once the original document reads.
 - **Sign-in (decision 12)**: `AppModel.receive(PhoneMessage)` (PhoneLink's entry point, and the

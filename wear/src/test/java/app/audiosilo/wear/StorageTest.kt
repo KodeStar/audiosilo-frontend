@@ -106,12 +106,14 @@ class TokenStoreTest {
   }
 
   @Test
-  fun anUnreadSessionWaitsInsteadOfPublishingSetupOrBypassingTheServerGate() {
+  fun anUnreadSessionWaitsInsteadOfPublishingSetupButAnUnreadServerCacheDoesNot() {
     val owner = JsonLoad.Value(Account("srv", "Home", 1, "reader", "https://away.invalid", signedInAt = Instant.EPOCH))
     val token = JsonLoad.Value("token")
     val oldServer = JsonLoad.Value(ServerInfo(version = "2.5"))
     assertEquals(AppModel.Phase.StorageUnavailable, restoredPhase(JsonLoad.Unreadable, owner, oldServer))
-    assertEquals(AppModel.Phase.StorageUnavailable, restoredPhase(token, owner, JsonLoad.Unreadable))
+    // The server cache is checked again online, as when it is missing: it never traps the watch.
+    assertEquals(AppModel.Phase.Ready, restoredPhase(token, owner, JsonLoad.Unreadable))
+    assertEquals(AppModel.Phase.Ready, restoredPhase(token, owner, JsonLoad.Missing))
     assertEquals(AppModel.Phase.StorageUnavailable, restoredPhase(token, JsonLoad.Unreadable, oldServer))
     assertEquals(AppModel.Phase.TooOld("2.5"), restoredPhase(token, owner, oldServer))
     assertEquals(AppModel.Phase.Setup(AppModel.SetupStatus.Waiting), restoredPhase(JsonLoad.Missing, owner, oldServer))
