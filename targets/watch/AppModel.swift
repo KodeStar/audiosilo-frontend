@@ -623,6 +623,9 @@ final class AppModel: ObservableObject {
   /// server", its 404). `checkServer` releases them once it has answered. The `remove`s a kill left
   /// are finished first (`finishLeftoverRemoves`).
   private func releaseHeld() {
+    // Not while a replace signs in to another account: a server check of the account it leaves
+    // can answer meanwhile (`inbox.checkServer`). A failed replace releases them (`signIn`).
+    guard pendingReplace != .switching else { return }
     finishLeftoverRemoves()
     guard !held.books.isEmpty else { return }
     let ready = phase == .ready && server?.supportsWatch == true
@@ -723,6 +726,8 @@ final class AppModel: ObservableObject {
         phase = .setup(.failed(message))
       } else if change == .replace {
         pendingReplace = .failed(message)
+        // The account stays: what waited for it during the switch is released now.
+        releaseHeld()
       }
     }
     struct WrongServer: Error {}

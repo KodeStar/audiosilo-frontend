@@ -4284,7 +4284,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   and a wake for the phone's messages (`.backgroundTask(.watchConnectivity)`) stays up until they
   are delivered and handled, up to the wake's 20 s deadline. The delegate registers each handoff
   before decoding. A background pair's server capability check can release a held book while
-  later inbox messages take their turns. With time left after delivery and the check, a ready watch asks
+  later inbox messages take their turns. Held books are not released while a replace signs in to
+  another account; a replace that fails releases them. With time left after delivery and the check, a ready watch asks
   its server to prepare queued books at the unattended address. A pending or ready file in the
   answer changes the queued row to preparing, a failed file reports failure. Metadata reads,
   rendition polling and new transfers use the normal foreground download run.
