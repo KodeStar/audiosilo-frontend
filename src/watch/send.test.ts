@@ -278,6 +278,23 @@ describe('sendBookToWatch', () => {
       expect(useWatchStore.getState().pairUntil).toEqual({});
     });
 
+    it("keeps the new account's pair pending when the watch acknowledges the old context", async () => {
+      await setUpWatch(api, other);
+      const old = mockSendPair.mock.calls[0][0].pair_id;
+      await setUpWatch(api, connection);
+      const current = mockSendPair.mock.calls[1][0].pair_id;
+      const status = signedInStatus(other.user.id);
+      mockRead.mockResolvedValue({ ...status, state: { ...status.state, received_pair_id: old } });
+      await refreshWatch();
+      expect(Object.keys(useWatchStore.getState().pairUntil)).toEqual([connection.id]);
+      mockRead.mockResolvedValue({
+        ...status,
+        state: { ...status.state, user_id: connection.user.id, received_pair_id: current },
+      });
+      await refreshWatch();
+      expect(useWatchStore.getState().pairUntil).toEqual({});
+    });
+
     it('releases only the specific pair the watch refused, including an early receipt', async () => {
       const status = signedInStatus(7);
       await setUpWatch(api, other);

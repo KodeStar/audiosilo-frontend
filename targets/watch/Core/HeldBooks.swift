@@ -72,7 +72,7 @@ final class HeldBooks {
   static let MAX_BOOKS = 20
   /// How long a book waits for its account: past this the listener has likely moved on, and a
   /// download starting by itself would be a surprise.
-  /// Read off the main actor too (`PhoneMessages.staleRequest` runs on the session's queue).
+  /// Shared with the phone message decoder (`PhoneMessages.staleRequest`).
   nonisolated static let MAX_AGE: TimeInterval = 7 * 24 * 60 * 60
   /// How long a book given up on stays visible.
   static let GAVE_UP_KEEP: TimeInterval = 7 * 24 * 60 * 60

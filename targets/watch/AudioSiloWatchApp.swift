@@ -12,9 +12,11 @@ struct AudioSiloWatchApp: App {
 
   init() {
     PhoneLink.shared.activate()
+    // Install the event handlers before a reattached session can deliver a broken transfer.
+    let model = AppModel.shared
+    _model = StateObject(wrappedValue: model)
     BackgroundDownloads.shared.attach()
     SyncUploader.shared.attach()
-    _model = StateObject(wrappedValue: AppModel.shared)
   }
 
   var body: some Scene {
@@ -39,10 +41,8 @@ struct AudioSiloWatchApp: App {
       await AppModel.shared.finishWake()
     }
     .backgroundTask(.watchConnectivity) {
-      // A message from the phone woke the app: stay up until it is delivered and handled (a
-      // `pair` signs in over the network).
+      // Delivery, sign-in and preparing a book share one connectivity wake budget.
       let deadline = ContinuousClock.now.advanced(by: .seconds(PhoneLink.WAKE_LIMIT))
-      await PhoneLink.shared.contentDelivered(until: deadline)
       await AppModel.shared.preparePhoneBooks(until: deadline)
     }
     .backgroundTask(.appRefresh(AppModel.refreshTask)) {

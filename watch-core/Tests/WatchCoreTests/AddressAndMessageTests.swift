@@ -503,6 +503,55 @@ final class PhoneMessagesTests: XCTestCase {
                                        allowed: nil, now: now))
   }
 
+  func testRefusedContextClearRetriesTheOldPairByItsDeadline() throws {
+    var cleanup = PairContextCleanup()
+    let now = Date()
+    let until = now.addingTimeInterval(10)
+    let refused = NSError(domain: "WatchConnectivity", code: 1)
+    let first = cleanup.nextCheck(id: "old", deadline: until, superseded: true, now: now) { throw refused }
+    XCTAssertEqual(first, until)
+    // The timer fired but the session still refuses. Its next attempt must wait.
+    let retry = try XCTUnwrap(cleanup.nextCheck(id: "old", deadline: nil, superseded: false, now: until) { throw refused })
+    XCTAssertGreaterThan(retry, until)
+    var cleared = false
+    XCTAssertNil(cleanup.nextCheck(id: "old", deadline: nil, superseded: false, now: retry) { cleared = true })
+    XCTAssertTrue(cleared)
+  }
+
+  func testRefusedContextClearTargetsOnlyTheSupersededAttempt() throws {
+    var cleanup = PairContextCleanup()
+    let now = Date()
+    let until = now.addingTimeInterval(600)
+    let refused = NSError(domain: "WatchConnectivity", code: 1)
+    let retry = try XCTUnwrap(cleanup.nextCheck(id: "old", deadline: until, superseded: true, now: now) { throw refused })
+    XCTAssertLessThan(retry, until)
+    var attempts = 0
+    _ = cleanup.nextCheck(id: "old", deadline: until, superseded: false, now: retry) {
+      attempts += 1
+      throw refused
+    }
+    XCTAssertEqual(attempts, 1)
+    // Another pair has since reached the context. A callback for the old one reads the new ID.
+    XCTAssertEqual(cleanup.nextCheck(id: "new", deadline: until, superseded: false, now: retry) {
+      XCTFail("cleared the new pair")
+    }, until)
+  }
+
+  func testAPairWithoutAnIdWaitsForItsDeadlineUntilItsClearIsRefused() throws {
+    var cleanup = PairContextCleanup()
+    let now = Date()
+    let until = now.addingTimeInterval(600)
+    // A context written before pair ids existed is kept to its deadline, not cleared at once.
+    XCTAssertEqual(cleanup.nextCheck(id: nil, deadline: until, superseded: false, now: now) {
+      XCTFail("cleared a live pair")
+    }, until)
+    let refused = NSError(domain: "WatchConnectivity", code: 1)
+    let retry = try XCTUnwrap(cleanup.nextCheck(id: nil, deadline: until, superseded: true, now: now) { throw refused })
+    var cleared = false
+    XCTAssertNil(cleanup.nextCheck(id: nil, deadline: until, superseded: false, now: retry) { cleared = true })
+    XCTAssertTrue(cleared)
+  }
+
   func testReceiptAndWifiWireVector() throws {
     let url = try XCTUnwrap(Bundle.module.url(forResource: "phone-messages", withExtension: "json"))
     let vector = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: [String: Any]])

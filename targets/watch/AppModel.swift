@@ -116,7 +116,7 @@ final class AppModel: ObservableObject {
   /// `watch-state`'s `launch_id`: new at each launch.
   private static let launchId = UUID().uuidString
   /// The phone's messages, handled one at a time in order (`receive`).
-  private var inbox: Task<Void, Never>?
+  private let inbox = PhoneLink.shared.inbox
   private let afterEmit = Relay()
   private var retryTimer: Timer?
   /// The newest ask to play: one still pulling its row when another came goes no further.
@@ -225,7 +225,7 @@ final class AppModel: ObservableObject {
   /// Read the message in its inbox turn so a newer sign-in already queued can supersede it.
   private func queueWaitingPair() {
     guard AccountRules.retryWaitingPair(readable: loaded, expiresAt: waitingPair?.expiresAt, now: Date()) else { return }
-    serially {
+    inbox.enqueue {
       guard let pair = self.waitingPair else { return }
       self.waitingPair = nil
       await self.signIn(pair)
@@ -249,10 +249,10 @@ final class AppModel: ObservableObject {
     }
   }
 
-  /// URL session and connectivity wakes may carry no new phone message.
+  /// URL session and refresh wakes may carry no new phone message.
   func finishWake() async {
     catchUp()
-    await messagesHandled()
+    await inbox.wait()
   }
 
   private func recoverListening() {
@@ -318,7 +318,7 @@ final class AppModel: ObservableObject {
     guard let a = account else { return }
     guard let info = try? await APIClient(base: router.base(for: a), token: nil).serverInfo(),
       // Signed out (or switched) while it was asked: the answer is no longer this account's.
-      account?.accountId == a.accountId
+      !Task.isCancelled, account?.accountId == a.accountId, account?.signedInAt == a.signedInAt
     else { return }
     server = info
     ServerCache.save(info)
@@ -557,7 +557,7 @@ final class AppModel: ObservableObject {
     case .pair(let p):
       // signIn reads the stores in its turn. A fresh pair arriving at unlock can supersede
       // the one that waited before catchUp queues a retry for it.
-      serially {
+      inbox.enqueue {
         if self.pendingPair != p || p.expired(now: Date()) { await self.signIn(p) }
       }
     case .book(let b):
@@ -566,38 +566,21 @@ final class AppModel: ObservableObject {
       // has said "Sent", so a kill meanwhile must not lose it.
       held.hold(b, now: Date())
       // Queued now if its account is ready, else it waits for that.
-      serially { self.releaseHeld() }
+      inbox.enqueue { self.releaseHeld() }
     case .remove(let r):
       catchUp()
       // On disk now, like a book: a kill before its turn must not lose it.
       let ticket = held.noteRemove(r, now: Date())
-      serially { self.remove(ticket) }
-    }
-  }
-
-  private func serially(_ work: @escaping @MainActor () async -> Void) {
-    let previous = inbox
-    inbox = Task {
-      await previous?.value
-      await work()
-    }
-  }
-
-  /// Until the messages the phone has handed over are handled (a background wake for them).
-  func messagesHandled() async {
-    // Drain the delegate's earlier main-queue deliveries before reading the inbox tail.
-    await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
-    var last: Task<Void, Never>?
-    while let tail = inbox, tail != last {
-      last = tail
-      await tail.value
+      inbox.enqueue { self.remove(ticket) }
     }
   }
 
   /// A connectivity wake can start the server's work without keeping the watch awake to poll.
   func preparePhoneBooks(until deadline: ContinuousClock.Instant) async {
-    await finishWake()
-    guard !inForeground, loaded, downloads.loaded, phase == .ready, server?.supportsWatch == true,
+    guard !Task.isCancelled, .now < deadline else { return }
+    catchUp()
+    guard await inbox.wait(until: deadline, sessionPending: { PhoneLink.shared.contentPending }),
+          !inForeground, loaded, downloads.loaded, phase == .ready, server?.supportsWatch == true,
           let a = account, let api = unattendedClient(a)
     else { return }
     await PhoneBookWake.prepare(downloads.records.filter(\.preparesOnWake), until: deadline,
@@ -809,7 +792,7 @@ final class AppModel: ObservableObject {
         releaseHeld()
         router.leaveHome(a)
         // The book behind this pair can be released during the same connectivity wake.
-        await checkServer()
+        inbox.checkServer { await self.checkServer() }
         Task { await backgroundRefresh() }
       } else {
         becameActive()
@@ -826,7 +809,7 @@ final class AppModel: ObservableObject {
       pairRetry = Task {
         do { try await Task.sleep(for: .seconds(max(0, min(30, p.expiresAt.timeIntervalSinceNow)))) }
         catch { return }
-        self.serially {
+        self.inbox.enqueue {
           guard self.retryingPair == p else { return }
           await self.signIn(p)
         }
@@ -852,14 +835,20 @@ final class AppModel: ObservableObject {
     await keep(a, over: current)
     // The gate is asked again, as a sign-in asks it, unless it stands: a server that was too old
     // may serve the watch now, and a book behind this pair waits for that word (`releaseHeld`).
-    if phase != .ready || server?.supportsWatch != true { await checkServer() }
+    if phase != .ready || server?.supportsWatch != true {
+      if inForeground {
+        await checkServer()
+      } else {
+        inbox.checkServer { await self.checkServer() }
+      }
+    }
     publishState()
   }
 
   /// Switch to the account the blocked pair message is for: `discard` drops the listening that
   /// waits (an explicit choice); without it, the switch is blocked again if listening waits.
   func replace(discard: Bool) {
-    serially {
+    inbox.enqueue {
       guard let p = self.pendingPair else { return }
       await self.signIn(p, discard: discard)
     }
@@ -907,6 +896,7 @@ final class AppModel: ObservableObject {
 
   /// Drop everything of the account (decision 9 was checked first).
   private func forgetAccount() {
+    inbox.cancelServerCheck()
     engine.stop()
     // Definitely gone now (a blocked or failed replace never gets here): no titles of it stay.
     held.forget(accountId: account?.accountId ?? Account.load()?.accountId, now: Date())
@@ -955,11 +945,11 @@ final class AppModel: ObservableObject {
         if let pair { await signIn(pair) }
         if let json = env["AUDIOSILO_DEBUG_BOOK"], let m = PhoneMessages.decodeJSON(json) {
           receive(m)
-          await messagesHandled()
+          await inbox.wait()
         }
         if let json = env["AUDIOSILO_DEBUG_REMOVE"], let m = PhoneMessages.decodeJSON(json) {
           receive(m)
-          await messagesHandled()
+          await inbox.wait()
         }
         if env["AUDIOSILO_DEBUG_PLAY"] == "1", let r = downloads.records.first(where: { $0.state == .ready }) {
           await play(r)

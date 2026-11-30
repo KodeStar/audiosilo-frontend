@@ -4124,8 +4124,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   (`Core/RenditionPlan.swift`), each ready file fetched by the background `URLSession`
   (`Net/BackgroundDownloads.swift`, the one session, reattached at launch) after a free-space
   check (the files' bytes plus 200 MB, for what is not yet landed or with the session). A
-  transfer's resume data is used only while it would send the same URL and token (else the file
-  starts again), and a transfer in flight is cancelled and asked for again when the app sees it
+  broken transfer's resume data survives relaunch in the protected downloads directory.
+  The watch keeps up to 32 entries of 256 KiB each. It checks the copy, file, expected size,
+  URL and token before resuming. A transfer in flight is cancelled and asked for again when the app sees it
   would go on with another token, or at the home address after the pick left home
   (`RenditionPlan.keepsTransfer`; a run re-reads the client per request). A suspended watch's
   live task at home can't be reached until then: its request, token and all, went out on the home
@@ -4134,9 +4135,10 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   going to the background would lose downloads from a server only reachable at home. A rendition list that does not hold the book's
   files fails the book (the book changed; Try again reads the item afresh), as does an original's
   file the server no longer has (a 404 or 403 drops the copy's file list,
-  `RenditionPlan.forgetsFiles`; `DownloadManager.forgetOriginal` also stops the copy's other
-  transfers, removes its landed files and gives its tasks a new tag, `DownloadRecord.forgetFiles`,
-  so a Try again that falls back to the watch copy never takes the original's bytes), so does an answer the
+  `RenditionPlan.forgetsFiles`). Try again on a failed original requests the smaller watch copy.
+  Send again takes the quality in the new message, defaulting to the watch copy. A change of
+  quality drops the previous files and transfers and gives new tasks their own tag. So does a
+  change to the server's file list (`DownloadManager.forgetFiles`). A book also fails on an answer the
   watch can't decode ("Your server sent something this watch can't read.", `RenditionPlan.trouble`
   `.unreadable`, fe#320: the server answered, so it is no wait on the connection asking again every
   minute), and a refused
@@ -4204,9 +4206,10 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   Play builds a new queue from the place, in the file the dead queue was playing when files share
   its start. Pausing
   while a play still asks for the session ends that play; headphones gone or an interruption
-  beginning then do not: its activation reads the route that is left. A file that fails stops the book at the
-  last known place, its span ending where the audio last moved, the one further on when its turn
-  comes (`AVQueuePlayer` would skip it silently), and Play tries it again. A place is kept only as
+  beginning then do not: its activation reads the route that is left. When a file fails, Play
+  retries that file at its own last known seconds, even if `AVQueuePlayer` has advanced to the
+  next item. An interruption closes the span and stamps the place when audio last advanced.
+  A place is kept only as
   the book plays or moves, stamped when that happened (`stoppedAt` for a late-noticed stop): a
   later stamp would read as newer than
   another device's real place. A book starts again (an `unfinish`, then a
@@ -4279,7 +4282,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   (`mergeAddresses`, the phone's `refreshAddresses`). A launch for a background wake is not in
   the foreground until the scene says so (`inForeground`, `DownloadManager.active`: no polling),
   and a wake for the phone's messages (`.backgroundTask(.watchConnectivity)`) stays up until they
-  are delivered and handled. With time left in the 20 s connectivity wake, a ready watch asks
+  are delivered and handled, up to the wake's 20 s deadline. The delegate registers each handoff
+  before decoding. A background pair's server capability check can release a held book while
+  later inbox messages take their turns. With time left after delivery and the check, a ready watch asks
   its server to prepare queued books at the unattended address. A pending or ready file in the
   answer changes the queued row to preparing, a failed file reports failure. Metadata reads,
   rendition polling and new transfers use the normal foreground download run.
@@ -4391,6 +4396,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
     it also sends the ordinary pair by `sendMessage` or ordered `transferUserInfo` (including the
     10 s reply fallback). The ordinary copy's `pair_in_context` flag tells a new watch to handle
     the context. If the context could not be sent, either watch takes the ordinary pair.
+    The iPhone also clears the previous pair. If the session refuses the clear, the running phone
+    app retries within 30 seconds or at that pair's expiry, whichever comes first. Each retry
+    checks which attempt the session still holds. After relaunch, activation restores its expiry.
     A book arriving ahead of sign-in waits in held books. On either platform, a pair that gets
     no network answer stays pending until the next attempt or expiry. Both watches try again after
     30 s while running. Wear reads the current DataItem again. A successful exchange, confirmed

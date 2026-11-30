@@ -79,8 +79,8 @@ final class DownloadManager: ObservableObject {
   private var working: [String: Task<Void, Never>] = [:]
   /// Which run `working` holds per book.
   private var runs: [String: UUID] = [:]
-  /// Resume data for a file whose transfer broke (one copy and path).
-  private var resumeData: [DownloadTaskTag: Data] = [:]
+  private let resumes = DownloadResumeStore(directory: Files.downloads.appendingPathComponent(".resume", isDirectory: true),
+                                            sha256: Files.sha256)
   /// The share of each file in flight that has come (0...1), by book key, then by the file's path.
   private var fractions: [String: [String: Double]] = [:]
   /// The files the server last said were ready, by book key (the phone's "n of m files").
@@ -119,6 +119,7 @@ final class DownloadManager: ObservableObject {
       (records, dropped) = DownloadIndexJoin.join(kept: read, since: records, forgotten: clearOnRead)
     case .corrupt:
       guard index.moveAside(prefix: Self.ASIDE_PREFIX) else { return }
+      resumes.removeAll()
     case .missing: break
     }
     let owners = clearOnRead ? [] : Set(kept.map(\.id))
@@ -195,11 +196,10 @@ final class DownloadManager: ObservableObject {
   func enqueue(_ ref: BookRef, title: String, author: String?, askedAt: Date? = nil, originalFilesSha256: String? = nil) {
     if let r = record(ref) {
       guard r.state == .failed else { return }
-      update(r.id) {
-        $0.state = .queued
-        $0.message = nil
-        $0.addedAt = askedAt ?? Date()
-      }
+      stopWork(r.id)
+      let retry = r.retried(at: askedAt ?? Date(), originalFilesSha256: originalFilesSha256)
+      if retry.taskFolder != r.taskFolder { dropTransfers(r) }
+      update(r.id) { $0 = retry }
     } else {
       let folder = UUID().uuidString
       records.append(DownloadRecord(ref: ref, title: title, author: author, folder: folder, state: .queued,
@@ -271,22 +271,23 @@ final class DownloadManager: ObservableObject {
     for f in r.files {
       let k = r.tag(for: f.path)
       handedOff.remove(k)
-      resumeData[k] = nil
+      resumes.remove(k)
     }
     fractions[r.id] = nil
     serverReady[r.id] = nil
     try? FileManager.default.removeItem(at: folder(of: r))
   }
 
-  /// An original copy whose file is gone from the server reads its item again on Try again, which
-  /// may fall back to the watch copy: its other transfers stop, its landed files go, and its tasks
-  /// get a new tag (`DownloadRecord.forgetFiles`), so a transfer of the original still running, or
-  /// one finishing as it is cancelled, never lands as the watch copy's file, and the original's
-  /// `NNN.m4b` / `NNN.mp4` files never stay beside the watch copy's `NNN.m4a`.
-  private func forgetOriginal(_ r: DownloadRecord, _ message: String) {
+  /// The server's file list changed. Read the item afresh on retry and keep a late transfer
+  /// from the discarded list from landing in the new one.
+  private func forgetFiles(_ r: DownloadRecord, _ message: String) {
+    stopWork(r.id)
     dropTransfers(r)
-    update(r.id) { $0.forgetFiles() }
-    fail(r.id, message)
+    update(r.id) {
+      $0.forgetFiles()
+      $0.state = .failed
+      $0.message = message
+    }
   }
 
   /// Remove every book (the account left). Every transfer is that account's, also one of a book no
@@ -296,6 +297,7 @@ final class DownloadManager: ObservableObject {
   /// either is dropped once it reads (`reload`).
   func removeAll() {
     stopProbe()
+    resumes.removeAll()
     for r in records { remove(r.ref) }
     BackgroundDownloads.shared.cancelAll()
     if !loaded {
@@ -320,11 +322,13 @@ final class DownloadManager: ObservableObject {
   /// as signed out (a `book` handled before its `pair`, tried with the revoked token) is queued again.
   func tokenReplaced() async {
     stopProbe()
+    // Also those whose broken transfer has already left the session.
+    resumes.removeAll()
+    handedOff.removeAll() // The next run reattaches to the session's surviving tasks.
     for key in Array(working.keys) { stopWork(key) }
     for tag in await BackgroundDownloads.shared.cancel(notSending: client()?.authorization) {
       // A cancelled task brings no event (as in `startFile`).
       handedOff.remove(tag)
-      resumeData[tag] = nil
       fractions[tag.book]?[tag.path] = nil
     }
     for r in records where r.state == .failed && RenditionPlan.resumesWithNewToken(r.message) {
@@ -494,8 +498,7 @@ final class DownloadManager: ObservableObject {
   private func answerCovers(_ key: String, _ answer: RenditionsAnswer) -> Bool {
     guard let r = records.first(where: { $0.id == key }) else { return false }
     if RenditionPlan.covers(answer, wanted: r.files.map(\.path)) { return true }
-    update(key) { $0.files = [] }
-    fail(key, "This book changed on the server. Try again.")
+    forgetFiles(r, "This book changed on the server. Try again.")
     return false
   }
 
@@ -542,17 +545,20 @@ final class DownloadManager: ObservableObject {
       // A plain cancel brings no event (the delegate reads it as removed by hand).
       task.cancel()
       handedOff.remove(tag)
-      resumeData[tag] = nil
+      resumes.remove(tag)
       fractions[key]?[file.path] = nil
     } else if handedOff.contains(tag) {
       return
     }
+    // Discard a changed file's resume data before saving its new size.
+    let resume = resumes.read(tag, previousBytes: f.bytes, expectedBytes: file.bytes)
     handedOff.insert(tag)
     update(key) { rec in
       rec.state = .downloading
       if let i = rec.files.firstIndex(where: { $0.path == file.path }) { rec.files[i].bytes = file.bytes }
     }
-    BackgroundDownloads.shared.start(request, tag: tag, expectedBytes: file.bytes, resumeData: resumeData.removeValue(forKey: tag))
+    BackgroundDownloads.shared.start(request, tag: tag, expectedBytes: file.bytes, resumeData: resume)
+    resumes.remove(tag)
   }
 
   private func markIfDone(_ key: String) {
@@ -569,18 +575,17 @@ final class DownloadManager: ObservableObject {
     }
     // A late event from a removed copy must never install the other quality's bytes.
     let tag = e.tag
-    guard let r = records.first(where: { $0.id == tag.book }), tag == r.tag(for: tag.path) else {
+    guard let r = records.first(where: { $0.id == tag.book }), tag == r.tag(for: tag.path),
+          let i = r.files.firstIndex(where: { $0.path == tag.path && !$0.done }) else {
       if case .finished(_, let staged) = e { try? FileManager.default.removeItem(at: staged) }
       return
     }
+    // At first unlock a delegate event can read the index before AppModel has restored its client.
+    guard e.applies(currentAuthorization: APIClient.authorization(for: Keychain.token())) else { return }
     switch e {
     case .finished(_, let staged):
       handedOff.remove(tag)
-      guard let i = r.files.firstIndex(where: { $0.path == tag.path })
-      else {
-        try? FileManager.default.removeItem(at: staged)  // removed meanwhile
-        return
-      }
+      resumes.remove(tag)
       let dest = localURL(r, file: r.files[i])
       try? FileManager.default.createDirectory(at: folder(of: r), withIntermediateDirectories: true)
       try? FileManager.default.removeItem(at: dest)
@@ -604,8 +609,9 @@ final class DownloadManager: ObservableObject {
         try? FileManager.default.removeItem(at: staged)
         fail(tag.book, "The watch could not keep a file of this book.")
       }
-    case .refused(_, let error):
+    case .refused(_, let error, _):
       handedOff.remove(tag)
+      resumes.remove(tag)
       fractions[tag.book]?[tag.path] = nil
       let refusal = RenditionPlan.refusal(error)
       if case .retry(let after) = refusal {
@@ -621,15 +627,14 @@ final class DownloadManager: ObservableObject {
         process(tag.book, after: after)
       } else if let message = RenditionPlan.message(refusal) {
         if RenditionPlan.forgetsFiles(after: refusal, original: r.isOriginal) {
-          forgetOriginal(r, message)
+          forgetFiles(r, message)
         } else {
           fail(tag.book, message)
         }
       }
-    case .failed(_, let data):
+    case .failed(_, let data, _):
       handedOff.remove(tag)
-      // With no resume data the file starts again from nothing.
-      if let data { resumeData[tag] = data } else { fractions[tag.book]?[tag.path] = nil }
+      if !resumes.save(data, for: tag) { fractions[tag.book]?[tag.path] = nil }
       // A failed book keeps saying why.
       guard r.state != .failed else { return }
       broken[tag.book, default: []].insert(tag.path)
