@@ -20,7 +20,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -45,7 +44,6 @@ import androidx.wear.compose.navigation.SwipeDismissableNavHost
 import androidx.wear.compose.navigation.composable
 import androidx.wear.compose.navigation.rememberSwipeDismissableNavController
 import app.audiosilo.wear.AppModel
-import app.audiosilo.wear.R
 import app.audiosilo.wear.core.ContinueOrder
 import app.audiosilo.wear.core.ContinueRow
 import app.audiosilo.wear.core.DownloadRecord
@@ -178,22 +176,24 @@ private fun StorageWaitScreen(model: AppModel) {
   val canStartOver by model.canStartOver.collectAsState()
   var asking by remember { mutableStateOf(false) }
   ListScreen {
-    item { Note(stringResource(R.string.storage_waiting)) }
+    item { Note("Waiting to read your watch storage.") }
     if (canStartOver) {
-      item { Note(stringResource(R.string.storage_stuck)) }
+      item { Note("Some files on this watch still can't be read.") }
       item {
         OutlinedButton(
           onClick = { asking = true },
           modifier = Modifier.fillMaxWidth(),
-          label = { Text(stringResource(R.string.storage_start_over)) },
+          label = { Text("Start over") },
         )
       }
     }
   }
   ConfirmDialog(
     visible = asking,
-    title = stringResource(R.string.storage_start_over_title),
-    text = stringResource(R.string.storage_start_over_text),
+    title = "Start over?",
+    text =
+      "The watch stops waiting and carries on without the files it can't read. They stay on the " +
+        "watch, unused. Your place in some books may be lost, and you may need to pair again from your phone.",
     onConfirm = {
       asking = false
       model.startOver()
