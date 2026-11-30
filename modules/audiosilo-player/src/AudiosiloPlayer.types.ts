@@ -59,14 +59,21 @@ export type ProgressEvent = {
   silenceSaved?: number;
   trackIndex?: number;
 } & BookReport;
-export type TrackChangeEvent = { index: number } & BookReport;
+/** File length at the change and, on Android, the controller's file-relative place.
+ * Older binaries supplied only the index. */
+export type TrackChangeEvent = { index: number; duration?: number; position?: number } & BookReport;
 
 /** The engine moved because of something OUTSIDE the JS API (the lock screen or notification
- * scrubber and buttons, a headset, CarPlay, Android Auto, their chapter lists), sent once the move
- * landed, in the bridge's usual coordinates (FILE index + seconds within that file). Not sent for
- * moves the JS API asked for, auto-rewind on play, Smart speed's silence skips, or a file
- * advancing by itself at its end. */
-export type RemoteMoveEvent = { trackIndex: number; position: number } & BookReport;
+ * scrubber and buttons, a headset, CarPlay, Android Auto, their chapter lists), sent before
+ * progress or a file change publishes it, in FILE coordinates: once a seek in the file landed,
+ * and at once (at the chosen file and target) for an iOS move that rebuilds the queue, whose
+ * landing follows as progress only. iOS includes the destination file's duration. Excludes JS
+ * moves, auto-rewind, Smart speed's silence skips and natural file advances. */
+export type RemoteMoveEvent = {
+  trackIndex: number;
+  position: number;
+  duration?: number;
+} & BookReport;
 
 /** The OS changed the speed (CarPlay's rate button, iOS changePlaybackRateCommand, an Android
  * controller). The engine already applied it. */
