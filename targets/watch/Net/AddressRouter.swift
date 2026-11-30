@@ -22,8 +22,10 @@ final class AddressRouter: ObservableObject {
     return AddressPicker.unproven(serverURL: account.serverURL, addresses: account.addresses)
   }
 
-  /// Start on the address the sign-in answered at (already proven: the exchange checked it).
+  /// Start on the address the sign-in answered at (already proven: the exchange checked it). A
+  /// probe still in flight is dropped (Wear's `start`): its answer is older than the exchange's.
   func start(at url: String?) {
+    generation += 1
     current = url
   }
 
