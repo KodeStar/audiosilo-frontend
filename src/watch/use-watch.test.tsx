@@ -1,4 +1,3 @@
-import { Alert } from 'react-native';
 import { act, renderHook } from '@testing-library/react-native';
 
 import type { User } from '@/api/types';
@@ -56,10 +55,15 @@ jest.mock('@/stores/session', () => ({
   }),
   onConnectionRemoved: () => () => {},
 }));
+const mockAsk = jest.fn();
+jest.mock('./watch-quality-dialog', () => ({
+  askWatchQuality: (title: string, offer: unknown) => mockAsk(title, offer),
+}));
 const mockOpenDownloads = jest.fn();
 jest.mock('@/lib/open', () => ({ openDownloads: (c: string) => mockOpenDownloads(c) }));
 
 /* eslint-disable import/first */
+import { BOOK_CHECK_MS } from './original-quality';
 import { useSendToWatch, useWatchStatus } from './use-watch';
 import { NO_WATCH } from './watch-model';
 import { useWatchStore } from './watch-store';
@@ -78,6 +82,7 @@ beforeEach(() => {
   mockSendPair.mockReset().mockResolvedValue(undefined);
   mockSendBook.mockReset().mockResolvedValue(undefined);
   mockToast.mockReset();
+  mockAsk.mockReset();
   useWatchStore.setState({ status: installed, pairUntil: {} });
 });
 
@@ -142,31 +147,50 @@ describe('useSendToWatch', () => {
     'compares both sizes before %s',
     async (button) => {
       useCapableWatch();
-      const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
-      try {
-        const { result } = await mount();
-        await act(async () => result.current!(aacBook));
-        expect(mockSendPair).not.toHaveBeenCalled();
+      let answer!: (q: { original?: string } | null) => void;
+      mockAsk.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+      const { result } = await mount();
+      await act(async () => result.current!(aacBook));
+      expect(mockSendPair).not.toHaveBeenCalled();
+      expect(mockSendBook).not.toHaveBeenCalled();
+      const [title, offer] = mockAsk.mock.calls[0];
+      expect(title).toBe('B');
+      expect(offer).toMatchObject({ bytes: 104857600, renditionBytes: 22_000_000 });
+      expect(offer.digest).toMatch(/^[a-f0-9]{64}$/);
+      await act(async () =>
+        answer(
+          button === 'Cancel' ? null : button === 'Watch copy' ? {} : { original: offer.digest },
+        ),
+      );
+      if (button === 'Cancel') {
         expect(mockSendBook).not.toHaveBeenCalled();
-        const [, message, buttons] = alert.mock.calls[0];
-        expect(message).toContain('100 MB');
-        expect(message).toContain('21 MB');
-        expect(buttons?.find((b) => b.isPreferred)?.text).toBe('Watch copy');
-        await act(async () => buttons?.find((b) => b.text === button)?.onPress?.());
-        if (button === 'Cancel') {
-          expect(mockSendBook).not.toHaveBeenCalled();
-        } else {
-          const sent = mockSendBook.mock.calls[0][0];
-          expect(sent.v).toBe(1);
-          if (button === 'Original quality')
-            expect(sent.original_files_sha256).toMatch(/^[a-f0-9]{64}$/);
-          else expect(sent).not.toHaveProperty('original_files_sha256');
-        }
-      } finally {
-        alert.mockRestore();
+      } else {
+        const sent = mockSendBook.mock.calls[0][0];
+        expect(sent.v).toBe(1);
+        if (button === 'Original quality') expect(sent.original_files_sha256).toBe(offer.digest);
+        else expect(sent).not.toHaveProperty('original_files_sha256');
       }
     },
   );
+
+  it('sends the watch copy without asking when the check runs out of time', async () => {
+    jest.useFakeTimers();
+    try {
+      useCapableWatch();
+      mockItem.mockReturnValue(new Promise(() => {}));
+      const { result } = await mount();
+      await act(async () => result.current!(aacBook));
+      await act(async () => jest.advanceTimersByTime(BOOK_CHECK_MS));
+      expect(mockAsk).not.toHaveBeenCalled();
+      expect(mockSendBook).toHaveBeenCalledTimes(1);
+      expect(mockSendBook.mock.calls[0][0]).not.toHaveProperty('original_files_sha256');
+      // The checking toast is gone and the row takes a tap again.
+      await act(async () => result.current!(aacBook));
+      expect(mockItem).toHaveBeenCalledTimes(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 
   it('can send the watch copy while a slow file check is still running', async () => {
     jest.useFakeTimers();
@@ -184,9 +208,14 @@ describe('useSendToWatch', () => {
       const wait = mockToast.mock.calls.at(-1)?.[0];
       expect(wait.action.label).toBe('Watch copy');
       await act(async () => wait.action.onPress());
-      await act(async () => finish(aacBook));
       expect(mockSendBook).toHaveBeenCalledTimes(1);
       expect(mockSendBook.mock.calls[0][0]).not.toHaveProperty('original_files_sha256');
+      // The lookup was stopped: the row takes a tap again while the first one never answered.
+      await act(async () => result.current!(aacBook));
+      expect(mockItem).toHaveBeenCalledTimes(2);
+      // Only the second tap's lookup reaches the prompt.
+      await act(async () => finish(aacBook));
+      expect(mockAsk).toHaveBeenCalledTimes(1);
     } finally {
       jest.useRealTimers();
     }

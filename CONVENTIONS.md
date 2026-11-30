@@ -4113,7 +4113,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   with AVFoundation, each part for at most 10 s (`OriginalAudio.TIMEOUT`, cancelled loading;
   `PART_CHECK_MS` past the bridge) and the whole lookup for at most 30 s (`BOOK_CHECK_MS`): past
   either, or once the listener taps Watch copy in the checking toast, the lookup stops, the
-  original is not offered and the watch copy goes. The listener sees both sizes before choosing. The optional v1 book field
+  original is not offered and the watch copy goes. The listener sees both sizes before choosing,
+  on the app's AlertDialog (`src/watch/watch-quality-dialog.tsx`, mounted once in the root layout). The optional v1 book field
   `original_files_sha256` binds that choice to the checked paths and sizes in play order. The
   watch compares its fresh timeline, then downloads matching originals directly from the stream
   route with the same Bearer header as the rendition (never `?token=`), keeping each container's

@@ -1,6 +1,5 @@
 import type { TFunction } from 'i18next';
 import { useEffect, useRef } from 'react';
-import { Alert } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 
@@ -9,12 +8,11 @@ import { useServerInfo } from '@/api/hooks';
 import { useOptionalApi } from '@/api/provider';
 import { pairingError } from '@/components/account/use-pairing';
 import { dismissToast, toast } from '@/components/ui/toast';
-import { formatBytes } from '@/lib/format';
 import { openDownloads } from '@/lib/open';
 import { useSession } from '@/stores/session';
 
 import { watchLink } from './link';
-import { originalQuality } from './original-quality';
+import { type OriginalOffer, originalQuality } from './original-quality';
 import { sendBookToWatch, WatchBusyError, WatchSendError } from './send';
 import {
   sendToWatchVisible,
@@ -24,6 +22,7 @@ import {
   type WatchStatus,
   watchWording,
 } from './watch-model';
+import { askWatchQuality, type WatchQuality } from './watch-quality-dialog';
 import { watchCopyOf } from './watch-rows';
 import { pairEpoch, startWatchLink, useWatchStore } from './watch-store';
 
@@ -44,12 +43,9 @@ export function watchErrorText(e: unknown, server: string, t: TFunction): string
 
 type SendToWatch = (book: WatchableBook) => void;
 
-/** What Send takes to the watch: the original files (their digest) or the watch copy. */
-type WatchQuality = { original?: string };
-type OriginalOffer = NonNullable<Awaited<ReturnType<typeof originalQuality>>>;
-
 /** null cancels the send. A slow media lookup can be skipped for the watch copy, including when
- * the phone is offline and the watch can still reach the server. */
+ * the phone is offline and the watch can still reach the server; one that runs out of time
+ * (`BOOK_CHECK_MS`) sends the watch copy without asking. */
 async function chooseWatchQuality(
   api: ApiClient,
   libraryId: number,
@@ -82,23 +78,7 @@ async function chooseWatchQuality(
   clearTimeout(timer);
   if (progress !== undefined) dismissToast(progress);
   if (!offer || !('digest' in offer)) return offer;
-  return new Promise((resolve) => {
-    Alert.alert(
-      book.title,
-      t('library.bookActions.watchSizes', {
-        original: formatBytes(offer.bytes),
-        rendition: formatBytes(offer.renditionBytes),
-      }),
-      [
-        { text: t('common.cancel'), style: 'cancel', onPress: () => resolve(null) },
-        { text: t('library.bookActions.watchCopy'), isPreferred: true, onPress: () => resolve({}) },
-        {
-          text: t('library.bookActions.watchOriginal'),
-          onPress: () => resolve({ original: offer.digest }),
-        },
-      ],
-    );
-  });
+  return askWatchQuality(book.title, offer);
 }
 
 function useSendToWatchLinked(connectionId: string, libraryId: number): SendToWatch | null {
