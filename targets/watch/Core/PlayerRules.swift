@@ -232,12 +232,12 @@ extension LocalPlace {
     cut.at > kept.at ? cut : kept
   }
 
-  /// A cut this watch sent, dated on the watch's clock so a later local seek still wins.
+  /// A cut this watch sent, dated on the watch's clock so a later local seek still wins: its own
+  /// end as sent (`lastSpan`), else the row's time moved back by the known skew.
   static func fromRow(_ row: ProgressRow, clockSkewMs: Double) -> LocalPlace? {
-    ISOTime.parse(row.updatedAt).map {
-      LocalPlace(position: row.position, at: $0.addingTimeInterval(-clockSkewMs.rounded(.towardZero) / 1000),
-                 speed: row.playbackSpeed)
-    }
+    let at = row.lastSpan.flatMap { ISOTime.parse($0.endedAt) }
+      ?? ISOTime.parse(row.updatedAt).map { $0.addingTimeInterval(-clockSkewMs.rounded(.towardZero) / 1000) }
+    return at.map { LocalPlace(position: row.position, at: $0, speed: row.playbackSpeed) }
   }
 }
 
@@ -260,8 +260,15 @@ struct ResumePlan: Equatable {
 }
 
 enum Resume {
+  /// How far apart this watch's own place and the cut a row names may be and still be one moment
+  /// (the sent end is written to the millisecond), and how far a row's place may sit from the
+  /// cut's own and still be that place (the server's file offsets sum as the watch's do).
+  static let SAME_MOMENT: TimeInterval = 0.001
+  static let REMAP_SLACK: Double = 0.01
+
   /// Pull before play (CROSS-REPO section 25): take a newer place from another device at an unseen
-  /// version, or this watch's newer cut at or above its acknowledged version. Take the server's
+  /// version, or this watch's newer cut at or above its acknowledged version (newer by the cut's own
+  /// end when the row names it, `lastSpan`, and never a cut the server remapped). Take the server's
   /// place when the watch has none. A place at the end (or a finished row taken) starts again
   /// from 0 with an `unfinish` and a `restart` span. A place the watch keeps over the row may still be offered
   /// (`Offers.offerOf`). `waiting`: the book has events still to send (this watch's own unfinish
@@ -302,10 +309,20 @@ enum Resume {
     guard let local else { return true }
     guard let device = row.deviceId, !device.isEmpty else { return false }
     if device == deviceId {
-      // A finished row follows finishWins. Compare the server's cut on the watch's clock: its ack
-      // can survive a failed place write, so the ack alone says nothing about which place survived.
+      // A finished row follows finishWins. The ack can survive a failed place write, so the ack
+      // alone says nothing about which place survived: the cut is taken when it is newer here.
+      guard !row.finished, row.position != local.position, row.version >= (ackVersion ?? 0) else { return false }
+      if let span = row.lastSpan {
+        // fe#421: the cut's own end, on this watch's clock. The row's time is its arrival (half
+        // the round trip later, a late background upload's much later), so a move made here
+        // after the cut would lose to it. A row the server moved onto its file order carries no
+        // file, so it never replaces the place here.
+        guard abs(span.toPos - row.position) <= REMAP_SLACK, let end = ISOTime.parse(span.endedAt) else { return false }
+        return end.timeIntervalSince(local.at) > SAME_MOMENT
+      }
+      // A server without it: the row's time on the watch's clock.
       guard let sent = LocalPlace.fromRow(row, clockSkewMs: clockSkewMs) else { return false }
-      return !row.finished && row.position != local.position && row.version >= (ackVersion ?? 0) && sent.at > local.at
+      return sent.at > local.at
     }
     guard let updated = ISOTime.parse(row.updatedAt) else { return false }
     return row.version > (ackVersion ?? 0) && onWatchClock(updated, clockSkewMs) > local.at

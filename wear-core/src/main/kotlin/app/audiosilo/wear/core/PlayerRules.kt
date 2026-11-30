@@ -253,9 +253,14 @@ data class LocalPlace(
     fun of(end: SpanEnd, at: Instant, speed: Double? = null) =
       LocalPlace(end.pos, end.file, end.filePos, at, speed)
 
-    /** A cut this watch sent, dated on the watch's clock so a later local seek still wins. */
-    fun fromRow(row: ProgressRow, clockSkewMs: Double): LocalPlace? =
-      ISOTime.parse(row.updatedAt)?.let { LocalPlace(row.position, at = it.minusMillis(clockSkewMs.toLong()), speed = row.playbackSpeed) }
+    /**
+     * A cut this watch sent, dated on the watch's clock so a later local seek still wins: its own
+     * end as sent (`lastSpan`), else the row's time moved back by the known skew.
+     */
+    fun fromRow(row: ProgressRow, clockSkewMs: Double): LocalPlace? {
+      val at = row.lastSpan?.let { ISOTime.parse(it.endedAt) } ?: ISOTime.parse(row.updatedAt)?.minusMillis(clockSkewMs.toLong())
+      return at?.let { LocalPlace(row.position, at = it, speed = row.playbackSpeed) }
+    }
   }
 }
 
@@ -276,8 +281,17 @@ data class ResumePlan(
 
 object Resume {
   /**
+   * How far apart this watch's own place and the cut a row names may be and still be one moment
+   * (the sent end is written to the millisecond), and how far a row's place may sit from the cut's
+   * own and still be that place (the server's file offsets sum as the watch's do).
+   */
+  const val SAME_MOMENT_MS: Long = 1
+  const val REMAP_SLACK: Double = 0.01
+
+  /**
    * Pull before play (CROSS-REPO section 25): use the newest place this watch heard, including a
-   * cut the server received while local writes failed. Another device's newer place is taken at
+   * cut the server received while local writes failed (newer by the cut's own end when the row
+   * names it, `lastSpan`, and never a cut the server remapped). Another device's newer place is taken at
    * an unseen version. A place at the end (or a finished row taken) starts again with an `unfinish` and a
    * `restart` span. A place the watch keeps over the row may still be offered (`Offers.offerOf`).
    * `waiting`: the book has events still to send (this watch's own unfinish may be among them, so
@@ -325,8 +339,20 @@ object Resume {
     if (device == deviceId) {
       // A finished row follows finishWins, including its pending unfinish check. Keep this
       // watch's file at an equal place. An ack alone says nothing about which place survived.
+      if (row.finished || row.position == local.position || row.version < (ackVersion ?: 0)) return false
+      val span = row.lastSpan
+      if (span != null) {
+        // fe#421: the cut's own end, on this watch's clock. The row's time is its arrival (half
+        // the round trip later, a late upload's much later), so a move made here after the cut
+        // would lose to it. A row the server moved onto its file order carries no file, so it
+        // never replaces the place here.
+        if (abs(span.toPos - row.position) > REMAP_SLACK) return false
+        val end = ISOTime.parse(span.endedAt) ?: return false
+        return end.isAfter(local.at.plusMillis(SAME_MOMENT_MS))
+      }
+      // A server without it: the row's time on the watch's clock.
       val sent = LocalPlace.fromRow(row, clockSkewMs) ?: return false
-      return !row.finished && row.position != local.position && row.version >= (ackVersion ?: 0) && sent.at > local.at
+      return sent.at > local.at
     }
     val updated = ISOTime.parse(row.updatedAt) ?: return false
     return row.version > (ackVersion ?: 0) && onWatchClock(updated, clockSkewMs) > local.at
