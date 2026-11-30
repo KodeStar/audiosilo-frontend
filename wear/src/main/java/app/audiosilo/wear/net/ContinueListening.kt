@@ -19,9 +19,11 @@ import app.audiosilo.wear.core.orNull
 import app.audiosilo.wear.storage.Files
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 
 class ContinueListening(private val files: Files, private val onItemRead: (BookRef, Book) -> Unit = { _, _ -> }) {
@@ -78,7 +80,8 @@ class ContinueListening(private val files: Files, private val onItemRead: (BookR
           fetch = { ref ->
             orNull { api.item(ref) }?.also { book ->
               if (current()) {
-                files.refreshTitle(ref, book)
+                // The item file is decoded whole: off the main thread.
+                withContext(Dispatchers.IO) { files.refreshTitle(ref, book) }
                 onItemRead(ref, book)
               }
             }

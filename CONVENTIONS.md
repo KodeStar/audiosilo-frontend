@@ -4569,7 +4569,8 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   `android.*`), so `npm run test:wear` runs it on any JDK 17. It ports `targets/watch/Core/*`
   file for file (Timeline, PlayerRules, SleepTimer, SpanRecorder, Outbox, AckAndOffer,
   ClockSkew, AddressPicker, AccountRules, ClientHeader `wearos`, RenditionPlan, PhoneMessages,
-  HeldBooks, StatePublication, ContinueOrder, QueryString, JsonFile) with the Swift suites'
+  HeldBooks, StatePublication, ContinueOrder with `TitleRefresh` and `needsMetadata`, QueryString,
+  JsonFile) with the Swift suites'
   vectors as JUnit tests: a rule changed on one watch changes on both, tests included. Swift's
   `rounded()` is `roundHalfAway` (Kotlin's `round` is half-even). Not ported (Apple-only, W4
   decision 9): `Outbox.backgroundBody`/`applyBackground`, `ClockSkew.clockOffset`,

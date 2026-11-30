@@ -32,6 +32,7 @@ import app.audiosilo.wear.core.BookStorage
 import app.audiosilo.wear.core.DownloadRecord
 import app.audiosilo.wear.core.ItemCache
 import app.audiosilo.wear.core.JsonFile
+import app.audiosilo.wear.core.TitleRefresh
 import java.io.File
 
 class Files(val root: File, val noBackup: File) : BookStorage {
@@ -65,11 +66,12 @@ class Files(val root: File, val noBackup: File) : BookStorage {
   fun refreshTitle(ref: BookRef, fresh: Book) {
     val file = JsonFile(item(ref), ItemCache.serializer())
     when (val kept = file.load()) {
-      JsonLoad.Missing -> file.write(ItemCache(fresh))
+      JsonLoad.Missing -> saveItem(ref, ItemCache(fresh))
       is JsonLoad.Value -> {
         val cache = kept.value
-        val book = cache.book.copy(title = fresh.title.ifBlank { cache.book.title }, author = fresh.author)
-        if (book != cache.book) file.write(cache.copy(book = book))
+        TitleRefresh.of(cache.book.title, cache.book.author, fresh)?.let {
+          file.write(cache.copy(book = cache.book.copy(title = it.title, author = it.author)))
+        }
       }
       else -> Unit
     }

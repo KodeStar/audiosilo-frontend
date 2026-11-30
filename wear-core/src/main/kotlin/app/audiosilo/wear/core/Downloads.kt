@@ -90,8 +90,9 @@ data class DownloadRecord(
   val bytes: Long
     get() = files.mapNotNull { it.bytes }.sum()
 
-  /** A retag can remove the author. A blank title keeps the one on display. */
-  fun withTitle(fresh: Book): DownloadRecord = copy(title = fresh.title.ifBlank { title }, author = fresh.author)
+  /** A retag reaches On this watch and the next play (`TitleRefresh`). */
+  fun withTitle(fresh: Book): DownloadRecord =
+    TitleRefresh.of(title, author, fresh)?.let { copy(title = it.title, author = it.author) } ?: this
 
   /** The time reported to the phone and checked against Remove, including after a Send again. */
   val queuedAt: Instant
@@ -105,6 +106,21 @@ data class DownloadRecord(
     ref, title, state, if (state == WatchStateBook.State.READY) bytes else null, queuedAt,
     waitingForWifi = state.onTheWay && waitingForWifi && !slow,
   )
+}
+
+/**
+ * A fresh `/item` read's title and author for a copy the watch keeps (the item cache, a
+ * download's record) after a server retag (fe#217; `TitleRefresh` in
+ * targets/watch/Core/ContinueOrder.swift): the server's word, but a blank title keeps the one
+ * shown. Null when neither changed, so an unchanged read writes nothing.
+ */
+object TitleRefresh {
+  data class Names(val title: String, val author: String?)
+
+  fun of(title: String, author: String?, fresh: Book): Names? {
+    val named = fresh.title.ifBlank { title }
+    return if (named != title || fresh.author != author) Names(named, fresh.author) else null
+  }
 }
 
 /** One row of Continue listening: a book started and not finished, with its title. */
@@ -126,6 +142,12 @@ data class ContinueRow(
   val fraction: Double
     get() = if (duration > 0) minOf(1.0, position / duration) else 0.0
 
+  /** A wrist raise can use today's metadata (a clock moved back reads again). Refresh always asks. */
+  fun needsMetadata(now: Instant): Boolean {
+    val age = metadataReadAt?.let { now.secondsSince(it) } ?: return true
+    return age < 0 || age >= ContinueRows.METADATA_MAX_AGE
+  }
+
   /** The server's place as the last refresh read it (ContinueListening.keptPlace). */
   fun keptPlace(): ProgressRow =
     ProgressRow(
@@ -145,6 +167,9 @@ object ContinueRows {
   /** How many books Continue listening lists, and so the most `/item` reads one refresh makes. */
   const val LIMIT = 10
 
+  /** Seconds a row's title stays good before a wrist raise reads `/item` again. */
+  const val METADATA_MAX_AGE = 24 * 3600.0
+
   /**
    * The rows for `/me/progress`'s answer: the books in progress, newest first, at most `LIMIT`,
    * with item metadata refreshed on request or after a day. A failed read keeps the last title.
@@ -163,8 +188,7 @@ object ContinueRows {
     for (p in ContinueOrder.inProgress(all, LIMIT)) {
       if (!stillWanted()) return null
       val prior = previous.firstOrNull { it.ref == p.ref }
-      val age = prior?.metadataReadAt?.let { now.secondsSince(it) }
-      val fresh = if (refreshTitles || age == null || age < 0 || age >= 24 * 3600) fetch(p.ref) else null
+      val fresh = if (refreshTitles || prior?.needsMetadata(now) != false) fetch(p.ref) else null
       val kept = if (prior == null && fresh?.title.isNullOrBlank()) cached(p.ref) else null
       val title = fresh?.title?.takeIf { it.isNotBlank() } ?: prior?.title ?: kept?.title?.takeIf { it.isNotBlank() }
       rows +=

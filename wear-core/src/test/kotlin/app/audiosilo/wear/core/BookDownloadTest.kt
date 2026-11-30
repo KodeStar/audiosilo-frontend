@@ -601,6 +601,31 @@ class DownloadIndexTest {
 }
 
 class ContinueRowsTest {
+  /** The Apple Watch's vectors (watch-core WatchScreenTests.testARetaggedTitleReachesAKeptCopyOnlyWhenItChanged). */
+  @Test
+  fun aRetaggedTitleReachesAKeptCopyOnlyWhenItChanged() {
+    fun of(title: String, author: String?) = TitleRefresh.of("T", "A", BOOK.copy(title = title, author = author))
+    assertNull(of("T", "A"))
+    assertEquals(TitleRefresh.Names("New", "A"), of("New", "A"))
+    assertEquals(TitleRefresh.Names("T", "B"), of("T", "B"))
+    assertEquals(TitleRefresh.Names("T", null), of("T", null))
+    assertNull(of("  ", "A"))
+    assertEquals(TitleRefresh.Names("T", "B"), of("  ", "B"))
+    val record = DownloadRecord(REF, "T", "A", "f", WatchStateBook.State.READY, addedAt = T0)
+    assertTrue(record.withTitle(BOOK.copy(title = "T", author = "A")) === record)
+    assertEquals("New", record.withTitle(BOOK.copy(title = "New", author = "A")).title)
+  }
+
+  @Test
+  fun aRowNeedsMetadataWhenNeverReadADayOnOrWhenTheClockMovesBack() {
+    val row = ContinueRow(REF, "T", null, 0.0, 1.0, "then")
+    assertTrue(row.needsMetadata(T0))
+    val read = row.copy(metadataReadAt = T0)
+    assertFalse(read.needsMetadata(T0.plusSeconds(3600)))
+    assertTrue(read.needsMetadata(T0.plusSeconds(24 * 3600)))
+    assertTrue(read.needsMetadata(T0.minusSeconds(1)))
+  }
+
   private fun row(path: String, updated: String, position: Double = 10.0, finished: Boolean = false, duration: Double = 100.0) =
     ProgressRow(libraryId = 1, path = path, position = position, duration = duration, finished = finished, version = 4, updatedAt = updated)
 
