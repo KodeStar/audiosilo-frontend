@@ -56,19 +56,10 @@ class URLEndpointTest {
 class AddressPickerTest {
   private val addrs = ServerAddresses("http://192.168.0.5:8080", "https://books.example.com")
 
+  // No pick yet (a launch, before the probe): what carries no token asks another address than home
+  // while one is known.
   @Test
-  fun homeOnlyOnThisServersId() {
-    assertEquals(addrs.home, AddressPicker.choose("https://paired", addrs, "srv", "srv"))
-    assertEquals(addrs.away, AddressPicker.choose("https://paired", addrs, "srv", "other"))
-    assertEquals(addrs.away, AddressPicker.choose("https://paired", addrs, "srv", null))
-    assertEquals("https://paired", AddressPicker.choose("https://paired", ServerAddresses("http://h"), "srv", null))
-    assertEquals("https://paired", AddressPicker.choose("https://paired", null, "srv", "srv"))
-  }
-
-  // No pick yet (a launch, before the probe): the token does not go home unproven while another
-  // address is known.
-  @Test
-  fun withNoPickHomeIsNotUsedWhileAnotherIsKnown() {
+  fun withNoPickHomeIsNotAskedWhileAnotherIsKnown() {
     val lan = "http://192.168.1.10:8080"
     val away = "https://books.example"
     assertEquals(away, AddressPicker.unproven(lan, ServerAddresses(lan, away)))
@@ -78,16 +69,6 @@ class AddressPickerTest {
     assertEquals(away, AddressPicker.unproven(away, null))
   }
 
-  @Test
-  fun pickProbesHomeWithNoTokenOnlyWhenThereIsOne() = runBlocking {
-    val log = ProbeLog(mapOf("http://192.168.0.5:8080" to "srv"))
-    assertEquals(addrs.home, AddressPicker.pick("https://paired", addrs, "srv", log.probe))
-    assertEquals(listOf("http://192.168.0.5:8080"), log.asked)
-    val none = ProbeLog()
-    AddressPicker.pick("https://paired", ServerAddresses(away = "https://paired/"), "srv", none.probe)
-    assertEquals(emptyList<String>(), none.asked)
-  }
-
   @Serializable
   private data class PickVector(
     val name: String,
@@ -95,23 +76,26 @@ class AddressPickerTest {
     val addresses: ServerAddresses? = null,
     val answers: Map<String, String>,
     val current: String? = null,
-    val pick: String,
+    val pick: String? = null,
     val asked: List<String>,
     val rechecks: Boolean,
-    @SerialName("token_before_pick") val tokenBeforePick: String? = null,
+    @SerialName("background_pick") val backgroundPick: String? = null,
   )
 
   // fe#519: a sign-in through away (the paired URL gave a captive page or a gateway error) stays
-  // there until the paired URL answers as this server again. The Apple Watch reads the same cases.
+  // there until the paired URL answers as this server again. fe#560: no address, the only one
+  // included, is picked before it answered. The Apple Watch reads the same cases.
   @Test
   fun theSharedPickCases() = runBlocking {
     val json = requireNotNull(javaClass.getResource("/address-pick.json")).readText()
     for (v in Json.decodeFromString<List<PickVector>>(json)) {
       val log = ProbeLog(v.answers)
-      assertEquals(v.name, v.pick, AddressPicker.pick(v.serverUrl, v.addresses, "srv", log.probe))
+      assertEquals(v.name, v.pick, AddressPicker.pick(v.serverUrl, v.addresses, "srv", probe = log.probe))
       assertEquals(v.name, v.asked, log.asked)
       assertEquals(v.name, v.rechecks, AddressPicker.rechecks(v.current, v.serverUrl, v.addresses))
-      assertEquals(v.name, v.tokenBeforePick, AddressPicker.tokenBase(null, v.serverUrl, v.addresses))
+      val inBackground = AddressPicker.pick(v.serverUrl, v.addresses, "srv", home = false, probe = ProbeLog(v.answers).probe)
+      assertEquals(v.name, v.backgroundPick, inBackground)
+      assertNull(v.name, AddressPicker.tokenBase(null, v.serverUrl, v.addresses))
       assertEquals(v.name, v.pick, AddressPicker.tokenBase(v.pick, v.serverUrl, v.addresses))
     }
   }
@@ -518,6 +502,24 @@ class RenditionPlanTest {
         RenditionPlan.refusal(e),
       )
     }
+  }
+
+  @Serializable
+  private data class ServerVector(
+    val name: String,
+    @SerialName("from_proxy") val fromProxy: Boolean,
+    val answered: String? = null,
+    val stands: Boolean,
+  )
+
+  // fe#560: the address may be another server's since it proved itself. The Apple Watch reads the
+  // same cases.
+  @Test
+  fun theSharedUnauthorizedServerCases() {
+    val json = requireNotNull(javaClass.getResource("/unauthorized-server.json")).readText()
+    val vectors = Json.decodeFromString<List<ServerVector>>(json)
+    assertTrue(vectors.isNotEmpty())
+    for (v in vectors) assertEquals(v.name, v.stands, UnauthorizedOrigin.stands(v.fromProxy, v.answered, "srv"))
   }
 
   @Test

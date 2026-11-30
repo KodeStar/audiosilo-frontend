@@ -16,11 +16,13 @@ import app.audiosilo.wear.core.Fetched
 import app.audiosilo.wear.core.ProgressRow
 import app.audiosilo.wear.core.RenditionsAnswer
 import app.audiosilo.wear.core.ServerAddresses
+import app.audiosilo.wear.core.ServerIdProbe
 import app.audiosilo.wear.core.SyncRequest
 import app.audiosilo.wear.core.UnauthorizedOrigin
 import app.audiosilo.wear.net.AddressRouter
 import app.audiosilo.wear.net.ApiClient
 import app.audiosilo.wear.net.ContinueListening
+import app.audiosilo.wear.net.NoServer
 import app.audiosilo.wear.net.ProvenBookServer
 import app.audiosilo.wear.phone.dataLayerAnswer
 import app.audiosilo.wear.storage.Files
@@ -29,6 +31,7 @@ import java.io.IOException
 import java.net.URLDecoder
 import java.nio.file.Files as NioFiles
 import java.time.Instant
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.withLock
@@ -191,6 +194,58 @@ class ApiClientTest {
     assertNull(ApiClient.probeServerId("http://127.0.0.1:1"))
   }
 
+  // fe#560: the address proved itself before the token went there, but another server may hold it
+  // since. Allowed: the account's own 401 reads as one. Denied: another server's is no answer.
+  @Test
+  fun a401IsCheckedAgainstWhoAnswersThere() = runTest {
+    val disproved = ArrayList<String>()
+    val api = ApiClient(base(), "t", serverId = "srv", disproved = { disproved += it })
+    val refusal = { json("""{"error":"invalid or expired token"}""", 401).setHeader(UnauthorizedOrigin.HEADER, "unauthorized") }
+    val calls =
+      listOf<suspend () -> Unit>(
+        { api.allProgress() },
+        { api.me() },
+        { api.syncListening(SyncRequest(deviceId = "D1", events = emptyList())) },
+        { api.prepareRenditions(BookRef(1, "A/B")) },
+        { api.download(1, "A/B/1.mp3", 0, null).close() },
+        { api.logout() },
+      )
+    for (call in calls) {
+      server.enqueue(refusal())
+      server.enqueue(json("""{"server_id":"srv"}"""))
+      try {
+        call()
+        fail("no error")
+      } catch (e: APIError) {
+        assertEquals(401, e.status)
+      }
+      assertEquals("Bearer t", server.takeRequest().getHeader("Authorization"))
+      val ask = server.takeRequest()
+      assertEquals("/api/v1/server", ask.path)
+      assertNull("asked with no token", ask.getHeader("Authorization"))
+    }
+    assertTrue(disproved.isEmpty())
+    for (call in calls) {
+      server.enqueue(refusal())
+      server.enqueue(json("""{"server_id":"other"}"""))
+      try {
+        call()
+        fail("no error")
+      } catch (_: IOException) {}
+      server.takeRequest()
+      server.takeRequest()
+    }
+    assertEquals(List(calls.size) { base().trimEnd('/') }, disproved)
+  }
+
+  @Test
+  fun noServerIsAFailedSend() = runTest {
+    try {
+      NoServer.syncListening(SyncRequest(deviceId = "D1", events = emptyList()))
+      fail("no error")
+    } catch (_: IOException) {}
+  }
+
   @Test
   fun noAnswerIsAnIOException() = runTest {
     try {
@@ -210,94 +265,143 @@ class AddressRouterTest {
   private val account =
     Account("srv", "Home", 1, "ann", serverUrl = away, addresses = ServerAddresses(home, away), signedInAt = Instant.EPOCH)
 
+  private val bothAnswer = mapOf(home to "srv", away to "srv")
+
   @Test
   fun neverHomeBeforeTheProbe() = runTest {
-    var answer: String? = "srv"
-    val router = AddressRouter(this) { answer }
-    assertEquals("unproven: away", away, router.base(account))
+    var answers = bothAnswer
+    val router = AddressRouter(this) { answers[it] }
+    assertNull(router.tokenBase(account))
+    assertEquals("asked with no token: away", away, router.base(account))
     router.repick(account)
-    assertEquals(home, router.base(account))
+    assertEquals(home, router.tokenBase(account))
     router.leaveHome(account)
-    assertEquals("left home on going to the background", away, router.base(account))
-    answer = "another-box"
+    assertNull("left home on going to the background: nothing takes its place unasked", router.tokenBase(account))
+    answers = mapOf(home to "another-box", away to "srv")
     router.repick(account)
-    assertEquals("another box on the same private address", away, router.base(account))
+    assertEquals("another box on the same private address", away, router.tokenBase(account))
+    answers = mapOf(home to "another-box", away to "another-server")
+    router.repick(account)
+    assertNull("neither answers as this server", router.tokenBase(account))
   }
 
   @Test
   fun aPickNoLongerTheAccountsIsNotUsed() = runTest {
     val router = AddressRouter(this) { null }
     router.start("http://elsewhere:1")
-    assertEquals(away, router.base(account))
+    assertNull(router.tokenBase(account))
     router.start(away)
-    assertEquals(away, router.base(account))
+    assertEquals(away, router.tokenBase(account))
     router.reset()
     assertNull(router.current.value)
   }
 
   @Test
   fun aProbeAnsweredAfterLeavingHomeIsDropped() = runTest {
-    val gate = kotlinx.coroutines.CompletableDeferred<String?>()
+    val gate = CompletableDeferred<String?>()
     val router = AddressRouter(this) { gate.await() }
     val job = launch { router.repick(account) }
     runCurrent()
     router.leaveHome(account)
     gate.complete("srv")
     job.join()
-    assertEquals(away, router.base(account))
+    assertNull(router.tokenBase(account))
   }
 
-  // fe#519, at a launch: with no home address and a different away, the token waits for the pick
-  // instead of going to the paired URL before it was asked (a Refresh, the pull before play).
+  /** A probe whose answers the test gives, address by address. */
+  private class HeldProbe {
+    val asked = ArrayList<String>()
+    private val gates = HashMap<String, CompletableDeferred<String?>>()
+
+    fun gate(url: String) = gates.getOrPut(url) { CompletableDeferred() }
+
+    val probe: ServerIdProbe = {
+      asked += it
+      gate(it).await()
+    }
+  }
+
+  // fe#519, fe#560: the token waits for an address to answer as the account's server (a launch's
+  // Refresh, the pull before play), and goes nowhere while none does.
   private val paired = "https://paired.example"
   private val standIn =
     Account("srv", "Home", 1, "ann", serverUrl = paired, addresses = ServerAddresses(away = away), signedInAt = Instant.EPOCH)
+  private val only = Account("srv", "Home", 1, "ann", serverUrl = paired, addresses = null, signedInAt = Instant.EPOCH)
 
   @Test
   fun aTokenAtALaunchWaitsForThePickInFlight() = runTest {
-    val gate = kotlinx.coroutines.CompletableDeferred<String?>()
-    val asked = ArrayList<String>()
-    val router =
-      AddressRouter(this) {
-        asked += it
-        gate.await()
-      }
+    val held = HeldProbe()
+    val router = AddressRouter(this, held.probe)
     assertNull("not before the paired URL was asked", router.tokenBase(standIn))
     assertEquals("what carries no token still asks it", paired, router.base(standIn))
     val launch = launch { router.repick(standIn) }
     runCurrent()
     val refresh = async { router.proven(standIn) }
     runCurrent()
-    assertEquals("the launch's probe is joined, not asked again", listOf(paired), asked)
-    gate.complete(null) // a captive page or a gateway error
+    held.gate(paired).complete(null) // a captive page or a gateway error
+    held.gate(away).complete("srv")
     assertEquals(away, refresh.await())
     launch.join()
-    assertEquals(listOf(paired), asked)
+    assertEquals("the launch's probe is joined, not asked again", listOf(paired, away), held.asked)
   }
 
+  // Allowed: the only address, once it answered as this server.
   @Test
-  fun withNoPickInFlightOneIsMadeWithNoToken() = runTest {
+  fun theOnlyAddressIsAskedBeforeTheTokenGoesThere() = runTest {
     val asked = ArrayList<String>()
     val router =
       AddressRouter(this) {
         asked += it
         "srv"
       }
-    assertEquals("the paired URL answered as this server", paired, router.proven(standIn))
-    assertEquals(listOf(paired), asked)
+    assertNull(router.tokenBase(only))
+    assertEquals(paired, router.proven(only))
     assertEquals(paired, router.current.value)
+    assertEquals(paired, router.proven(only))
+    assertEquals("remembered as long as the pick", listOf(paired), asked)
+  }
+
+  // Denied: another server there, or nothing.
+  @Test
+  fun theOnlyAddressGetsNoTokenWhileAnotherServerHoldsIt() = runTest {
+    var answer: String? = "other"
+    val router = AddressRouter(this) { answer }
+    assertNull(router.proven(only))
+    assertNull(router.current.value)
+    answer = null
+    assertNull(router.proven(only))
+    answer = "srv"
+    assertEquals("asked again by the next request", paired, router.proven(only))
+    answer = "other"
+    router.repick(only)
+    assertNull("a pick that no longer answers holds no token", router.tokenBase(only))
+  }
+
+  // Offline the pull before play must not wait for a second round of probes.
+  @Test
+  fun aWaiterTakesAPickThatProvedNothingForItsAnswer() = runTest {
+    val held = HeldProbe()
+    val router = AddressRouter(this, held.probe)
+    val launch = launch { router.repick(only) }
+    runCurrent()
+    val pull = async { router.proven(only) }
+    runCurrent()
+    held.gate(paired).complete(null)
+    assertNull(pull.await())
+    launch.join()
+    assertEquals(listOf(paired), held.asked)
   }
 
   @Test
   fun aSignInDuringThePickIsWhereTheTokenGoes() = runTest {
-    val gate = kotlinx.coroutines.CompletableDeferred<String?>()
-    val router = AddressRouter(this) { gate.await() }
+    val held = HeldProbe()
+    val router = AddressRouter(this, held.probe)
     val launch = launch { router.repick(standIn) }
     runCurrent()
     val refresh = async { router.proven(standIn) }
     runCurrent()
     router.start(away)
-    gate.complete("srv")
+    held.gate(paired).complete("srv")
     assertEquals("the probe's older answer is dropped", away, refresh.await())
     launch.join()
     assertEquals(away, router.current.value)
@@ -305,36 +409,99 @@ class AddressRouterTest {
 
   @Test
   fun aSignOutDuringThePickSendsNothing() = runTest {
-    val gate = kotlinx.coroutines.CompletableDeferred<String?>()
-    val asked = ArrayList<String>()
-    val router =
-      AddressRouter(this) {
-        asked += it
-        gate.await()
-      }
+    val held = HeldProbe()
+    val router = AddressRouter(this, held.probe)
     val launch = launch { router.repick(standIn) }
     runCurrent()
     val refresh = async { router.proven(standIn) }
     runCurrent()
     router.reset()
-    gate.complete("srv")
+    held.gate(paired).complete("srv")
     assertNull(refresh.await())
     launch.join()
     assertNull(router.current.value)
-    assertEquals("no pick made for a signed-out account", listOf(paired), asked)
+    assertEquals("no pick made for a signed-out account", listOf(paired), held.asked)
+  }
+
+  // Away from home: the away address is asked beside home, so the token never waits out home's probe.
+  @Test
+  fun withAHomeAddressAwayIsTheTokensAsSoonAsItAnswers() = runTest {
+    val held = HeldProbe()
+    val router = AddressRouter(this, held.probe)
+    val launch = launch { router.repick(account) }
+    runCurrent()
+    val refresh = async { router.proven(account) }
+    runCurrent()
+    held.gate(away).complete("srv")
+    assertEquals("home not heard from yet", away, refresh.await())
+    held.gate(home).complete("srv")
+    launch.join()
+    assertEquals("home once it answered", home, router.current.value)
+    assertEquals("each asked once", setOf(home, away), held.asked.toSet())
+    assertEquals(2, held.asked.size)
   }
 
   @Test
-  fun withAHomeAddressTheTokenGoesAwayBeforeTheProbe() = runTest {
-    var probes = 0
+  fun aBackgroundPickNeverAsksHomeWhileAnotherIsKnownNorStaysOnIt() = runTest {
+    val asked = ArrayList<String>()
     val router =
       AddressRouter(this) {
-        probes++
+        asked += it
         "srv"
       }
-    assertEquals(away, router.tokenBase(account))
-    assertEquals(away, router.proven(account))
-    assertEquals("no wait and no probe: away needs no proof", 0, probes)
+    assertEquals(away, router.proven(account) { false })
+    assertEquals(listOf(away), asked)
+    router.reset()
+    val homeOnly = account.copy(serverUrl = home, addresses = ServerAddresses(home))
+    assertEquals(home, router.proven(homeOnly) { false })
+    assertNull("asked again by the next request", router.current.value)
+  }
+
+  // Dropped as the app went to the background: the pick made instead is a background one.
+  @Test
+  fun aWaiterWhosePickWasDroppedOnLeavingAsksNoHomeAgain() = runTest {
+    val held = HeldProbe()
+    val router = AddressRouter(this, held.probe)
+    var inFront = true
+    val launch = launch { router.repick(account) }
+    runCurrent()
+    val joined = async { router.proven(account) { inFront } }
+    runCurrent()
+    inFront = false
+    router.leaveHome(account)
+    runCurrent()
+    held.gate(away).complete("srv")
+    assertEquals(away, joined.await())
+    held.gate(home).complete("srv")
+    launch.join()
+    assertEquals(away, router.current.value)
+    assertEquals("home only by the foreground's pick", 1, held.asked.count { it == home })
+  }
+
+  // The server check waits longer than the probe: on a slow link its answer is the proof.
+  @Test
+  fun aServerChecksAnswerIsThePickOnlyWhileThereIsNone() = runTest {
+    val router = AddressRouter(this) { null }
+    router.repick(only)
+    assertNull(router.current.value)
+    router.proved(paired, router.mark, only)
+    assertEquals(paired, router.current.value)
+
+    val asked = router.mark
+    router.reset()
+    router.proved(paired, asked, only)
+    assertNull("asked before a sign-out", router.current.value)
+    router.proved("https://elsewhere", router.mark, only)
+    assertNull("not the account's", router.current.value)
+    router.proved(home, router.mark, account)
+    assertNull("home only by a pick", router.current.value)
+    router.start(away)
+    router.proved(paired, router.mark, standIn)
+    assertEquals("a pick stands", away, router.current.value)
+    router.disproved(paired)
+    assertEquals(away, router.current.value)
+    router.disproved("$away/")
+    assertNull("another server answers there now", router.current.value)
   }
 
   /** A book server that only says which address it was asked at. */
@@ -357,13 +524,13 @@ class AddressRouterTest {
 
   @Test
   fun aBooksRunProvesAnAgingHomeAgainBeforeTheTokenGoesThere() = runTest {
-    var answer: String? = "srv"
+    var answers = bothAnswer
     var now = Instant.EPOCH
     var probes = 0
     val asked = ArrayList<String>()
     val ref = BookRef(1, "A/B")
     val server =
-      ProvenBookServer(account, home, probe = { probes++; answer }, clock = { now }) { AskedAt(it, asked) }
+      ProvenBookServer(account, home, probe = { probes++; answers[it] }, clock = { now }) { AskedAt(it, asked) }
     server.renditionStatus(ref)
     now = now.plusSeconds(89)
     server.renditionStatus(ref)
@@ -374,19 +541,40 @@ class AddressRouterTest {
     assertEquals(listOf(home, home, home), asked)
     // Out of the door on the phone's connection: another box holds the address now.
     now = now.plusSeconds(90)
-    answer = "another-box"
+    answers = mapOf(home to "another-box", away to "srv")
     server.prepareRenditions(ref)
-    assertEquals(2, probes)
+    assertEquals("home, then away", 3, probes)
     assertEquals("asked with no token first, so the token goes away", away, asked.last())
     now = now.plusSeconds(600)
     server.renditionStatus(ref)
-    assertEquals("an away pick needs no proof", 2, probes)
+    assertEquals("proven for the rest of the run", 3, probes)
     assertEquals(away, asked.last())
 
-    // A run that began away never probes.
+    // A run that began away (proven by its own pick) never probes.
     val out = ProvenBookServer(account, away, probe = { probes++; "srv" }, clock = { now.plusSeconds(1000) }) { AskedAt(it, asked) }
     out.renditionStatus(ref)
-    assertEquals(2, probes)
+    assertEquals(3, probes)
+  }
+
+  @Test
+  fun aBooksRunSendsNothingWhileNoAddressAnswers() = runTest {
+    val asked = ArrayList<String>()
+    val ref = BookRef(1, "A/B")
+    suspend fun refused(server: ProvenBookServer) {
+      try {
+        server.renditionStatus(ref)
+        fail("no error")
+      } catch (_: IOException) {}
+    }
+    // None answered the run's own pick.
+    refused(ProvenBookServer(only, null, probe = { error("not asked") }) { AskedAt(it, asked) })
+    // Home left mid-run, and another server at away.
+    var now = Instant.EPOCH
+    val left = ProvenBookServer(account, home, probe = { "other" }, clock = { now }) { AskedAt(it, asked) }
+    left.renditionStatus(ref)
+    now = now.plusSeconds(90)
+    refused(left)
+    assertEquals(listOf(home), asked)
   }
 
   @Test
@@ -394,7 +582,7 @@ class AddressRouterTest {
     val scope = TestScope(StandardTestDispatcher())
     var probes = 0
     val router = AddressRouter(scope) {
-      probes++
+      if (it == home) probes++
       "srv"
     }
     router.startRechecks { account }
@@ -556,6 +744,23 @@ class ContinueListeningTest {
     assertEquals("Signed out. Set up the watch again from your phone.", list.problem.value)
     list.refresh(ApiClient("http://127.0.0.1:1", "t"))
     assertEquals(ContinueListening.CANT_REACH, list.problem.value)
+    // fe#560: another server's 401 is no sign-out, nor is there one with no address answering.
+    server.enqueue(json("""{"error":"invalid or expired token"}""", 401).setHeader(UnauthorizedOrigin.HEADER, "unauthorized"))
+    server.enqueue(json("""{"server_id":"srv"}"""))
+    val checked = ApiClient(server.url("/").toString(), "t", serverId = "srv")
+    list.refresh(checked)
+    assertEquals("Signed out. Set up the watch again from your phone.", list.problem.value)
+    server.enqueue(json("""{"error":"invalid or expired token"}""", 401).setHeader(UnauthorizedOrigin.HEADER, "unauthorized"))
+    server.enqueue(json("""{"server_id":"other"}"""))
+    list.refresh(checked)
+    assertEquals(ContinueListening.CANT_REACH, list.problem.value)
+    assertEquals(1, list.rows.value.size)
+    server.enqueue(json("""{"progress":[${progressRow("A/One", "2026-11-02T00:00:00Z")}]}"""))
+    list.refresh(checked)
+    assertEquals("", list.problem.value)
+    list.refresh(null)
+    assertEquals(ContinueListening.CANT_REACH, list.problem.value)
+    assertEquals(1, list.rows.value.size)
     list.clear()
     assertTrue(list.rows.value.isEmpty())
   }

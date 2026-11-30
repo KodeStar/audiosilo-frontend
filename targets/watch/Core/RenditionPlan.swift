@@ -121,15 +121,16 @@ enum RenditionPlan {
   }
 
   /// Whether a transfer in flight may go on for a file the watch would now ask for with `wanted`:
-  /// not with another token, and not at the account's home address when the watch's pick has left
-  /// it. The system would go on sending the token there from whatever network the watch is on,
-  /// with no probe first (CROSS-REPO section 7).
+  /// not with another token, and not at the account's first address (`AddressPicker.candidates`)
+  /// when the watch's pick has left it: that address did not answer as this server here. The system
+  /// would go on sending the token there from whatever network the watch is on, with no probe first
+  /// (CROSS-REPO section 7).
   static func keepsTransfer(url: String?, authorization: String?, wantedURL: String?, wantedAuthorization: String?,
-                            home: String?) -> Bool
+                            first: String?) -> Bool
   {
     guard authorization == wantedAuthorization else { return false }
-    guard let home = home.flatMap(URLEndpoint.init), url.flatMap(URLEndpoint.init) == home else { return true }
-    return wantedURL.flatMap(URLEndpoint.init) == home
+    guard let first = first.flatMap(URLEndpoint.init), url.flatMap(URLEndpoint.init) == first else { return true }
+    return wantedURL.flatMap(URLEndpoint.init) == first
   }
 
   /// Resume data replays its own request: only when it goes to the same URL with the same

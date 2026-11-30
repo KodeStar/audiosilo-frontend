@@ -339,7 +339,10 @@ fun HomeScreen(
     item {
       OutlinedButton(
         // At a launch the pick may still be asking the paired URL: the token waits for it.
-        onClick = { scope.launch { model.provenClient()?.let { model.library.refresh(it, refreshTitles = true) } } },
+        onClick = { scope.launch {
+            val api = model.provenClient()
+            if (model.account.value != null) model.library.refresh(api, refreshTitles = true)
+          } },
         enabled = !loading,
         modifier = Modifier.fillMaxWidth(),
         label = { Text(if (loading) "Refreshing" else "Refresh") },

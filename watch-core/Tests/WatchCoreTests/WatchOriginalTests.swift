@@ -94,7 +94,7 @@ final class WatchOriginalTests: XCTestCase {
     func keeps(_ wanted: URLRequest) -> Bool {
       RenditionPlan.keepsTransfer(url: original.url?.absoluteString, authorization: "Bearer t",
                                   wantedURL: wanted.url?.absoluteString,
-                                  wantedAuthorization: wanted.value(forHTTPHeaderField: "Authorization"), home: nil)
+                                  wantedAuthorization: wanted.value(forHTTPHeaderField: "Authorization"), first: nil)
     }
     XCTAssertTrue(keeps(request(true)))
     XCTAssertFalse(keeps(request(true, auth: "Bearer new")))

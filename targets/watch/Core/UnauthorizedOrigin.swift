@@ -32,6 +32,16 @@ enum UnauthorizedOrigin {
     return !error.isEmpty
   }
 
+  /// Whether a 401 to the session's token still says something of this account, given who answers
+  /// at that address now, asked with no token (`answered`, nil for no answer): the address proved
+  /// itself before the token went there, but another server may hold it since (fe#560). That
+  /// server's 401 is no answer of this one's: the address is unreachable, never a sign-out. A
+  /// proxy's stands with no answer too (it may refuse this request as well). Shared cases in
+  /// watch-core/Tests/WatchCoreTests/Fixtures/unauthorized-server.json.
+  static func stands(fromProxy: Bool, answered: String?, serverId: String) -> Bool {
+    answered == serverId || (fromProxy && answered == nil)
+  }
+
   /// A book's row, Continue listening's note: a proxy turned a request away (the phone's
   /// `proxy_refused` wording). Nothing about the sign-in changed.
   static let REFUSED = "The server's sign-in proxy turned this watch away. Try again once it lets the watch through."

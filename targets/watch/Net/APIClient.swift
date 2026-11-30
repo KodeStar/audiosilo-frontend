@@ -12,8 +12,10 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
   static let TIMEOUT: TimeInterval = 20
   /// An unscanned book folder is indexed on demand by `/item` and `/chapters` (fe#154).
   static let UPSTREAM_TIMEOUT: TimeInterval = 30
-  /// How long a home address gets to answer the tokenless probe.
+  /// How long an address gets to answer the tokenless probe.
   static let PROBE_TIMEOUT: TimeInterval = 2.5
+  /// The same when nobody waits for it, for any address but home (`patientProbe`).
+  static let PATIENT_PROBE_TIMEOUT: TimeInterval = 10
 
   let base: String
   private let token: String?
@@ -21,6 +23,10 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
   /// Whether the server is known to mark its 401s (its last `/server` answer's
   /// `unauthorized_mark`; nil when not known): an unmarked 401 is then a proxy's (`APIError.fromProxy`).
   let marksUnauthorized: Bool?
+  /// The account's server, which a 401 to the token is checked against (nil: not checked).
+  private let serverId: String?
+  /// Told the base when it no longer answers as that server.
+  private let disproved: (@Sendable (String) async -> Void)?
 
   static let sharedSession: URLSession = {
     let c = URLSessionConfiguration.default
@@ -32,10 +38,14 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
     return URLSession(configuration: c)
   }()
 
-  init(base: String, token: String?, marksUnauthorized: Bool? = nil, session: URLSession = APIClient.sharedSession) {
+  init(base: String, token: String?, marksUnauthorized: Bool? = nil, serverId: String? = nil,
+       disproved: (@Sendable (String) async -> Void)? = nil, session: URLSession = APIClient.sharedSession)
+  {
     self.base = AddressPicker.trimSlashes(base)
     self.token = token
     self.marksUnauthorized = marksUnauthorized
+    self.serverId = serverId
+    self.disproved = disproved
     self.session = session
   }
 
@@ -71,8 +81,22 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
 
   func send<T: Decodable>(_ r: URLRequest, as: T.Type = T.self) async throws -> T {
     let (data, response) = try await session.data(for: r)
-    try Self.check(response, data, marksUnauthorized: marksUnauthorized)
+    try await check(response, data)
     return try Wire.decoder.decode(T.self, from: data)
+  }
+
+  /// `check`, then whose a 401 to the token is: one that says nothing of this account
+  /// (`UnauthorizedOrigin.stands`, the base asked again with no token) is thrown as no answer.
+  private func check(_ response: URLResponse, _ data: Data?) async throws {
+    do {
+      try Self.check(response, data, marksUnauthorized: marksUnauthorized)
+    } catch let e as APIError where e.status == 401 && token != nil {
+      guard let serverId else { throw e }
+      let answered = await Self.probeServerId(base)
+      if UnauthorizedOrigin.stands(fromProxy: e.fromProxy, answered: answered, serverId: serverId) { throw e }
+      await disproved?(base)
+      throw URLError(.cannotConnectToHost)
+    }
   }
 
   /// Throw the server's answer as an `APIError` unless it is a success (a 401 a proxy sent says so:
@@ -150,7 +174,7 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
   /// `POST /auth/logout`: end this watch's token on the server (signing out).
   func logout() async throws {
     let (data, response) = try await session.data(for: request("POST", "/auth/logout", timeout: Self.PROBE_TIMEOUT * 2))
-    try Self.check(response, data, marksUnauthorized: marksUnauthorized)
+    try await check(response, data)
   }
 
   /// The same JSON request goes directly in the foreground or from a file in the background.
@@ -164,7 +188,32 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
 
   /// Ask `url` who it is with NO token: its `server_id`, else nil. Never throws.
   static func probeServerId(_ url: String) async -> String? {
-    let info = try? await APIClient(base: url, token: nil).serverInfo(timeout: PROBE_TIMEOUT)
+    await probeServerId(url, timeout: PROBE_TIMEOUT)
+  }
+
+  static func probeServerId(_ url: String, timeout: TimeInterval) async -> String? {
+    let info = try? await APIClient(base: url, token: nil).serverInfo(timeout: timeout)
     return info?.serverId
   }
+
+  /// The probe when nobody waits for it (a logout): a slow link's first connection can outlast
+  /// `PROBE_TIMEOUT`. Home is near or not there.
+  static func patientProbe(home: String?) -> ServerIdProbe {
+    { url in
+      let isHome = home.map { AddressPicker.sameURL(url, $0) } == true
+      return await probeServerId(url, timeout: isHome ? PROBE_TIMEOUT : PATIENT_PROBE_TIMEOUT)
+    }
+  }
+
+  /// The server a file request was sent to: its URL up to the API's path.
+  static func base(of url: URL?) -> String? {
+    guard let s = url?.absoluteString, let api = s.range(of: "/api/v1/") else { return nil }
+    return String(s[..<api.lowerBound])
+  }
+}
+
+/// Where the outbox goes while no address has answered as the account's server: nothing is sent,
+/// and it counts as a failed attempt.
+struct NoServer: ListeningSyncTransport {
+  func syncListening(_ request: SyncRequest) async throws -> SyncResponse { throw URLError(.cannotConnectToHost) }
 }

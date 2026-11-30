@@ -6,6 +6,7 @@ import Foundation
 @MainActor
 final class ContinueListening: ObservableObject {
   static let LIMIT = 10
+  static let CANT_REACH = "Can't reach your server."
 
   @Published private(set) var rows: [ContinueRow] = []
   @Published private(set) var loading = false
@@ -29,9 +30,15 @@ final class ContinueListening: ObservableObject {
     if let kept = file.read() { rows = kept }
   }
 
-  func refresh(_ api: APIClient, refreshTitles: Bool = false) async {
+  /// `api` nil: no address answered as the account's server.
+  func refresh(_ api: APIClient?, refreshTitles: Bool = false) async {
     generation += 1
     let mine = generation
+    guard let api else {
+      loading = false
+      problem = Self.CANT_REACH
+      return
+    }
     loading = true
     defer { if mine == generation { loading = false } }
     do {
@@ -65,7 +72,7 @@ final class ContinueListening: ObservableObject {
       problem = RenditionPlan.message(RenditionPlan.refusal(e)) ?? ""
     } catch {
       guard mine == generation else { return }
-      problem = "Can't reach your server."
+      problem = Self.CANT_REACH
     }
   }
 

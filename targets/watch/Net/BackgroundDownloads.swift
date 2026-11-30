@@ -125,7 +125,8 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
         retryAfterHeader: http?.value(forHTTPHeaderField: "Retry-After"),
         markHeader: http?.value(forHTTPHeaderField: UnauthorizedOrigin.HEADER),
         marksUnauthorized: status == 401 ? ServerCache.load()?.marksUnauthorized : nil)
-      emit(.refused(tag, error, authorization: Self.authorization(of: downloadTask)))
+      emit(.refused(tag, error, authorization: Self.authorization(of: downloadTask),
+                    base: APIClient.base(of: downloadTask.originalRequest?.url)))
       return
     }
     // The system deletes `location` when this returns: move it now.

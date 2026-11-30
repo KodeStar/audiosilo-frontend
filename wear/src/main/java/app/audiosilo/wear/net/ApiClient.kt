@@ -23,6 +23,7 @@ import app.audiosilo.wear.core.QueryString
 import app.audiosilo.wear.core.RenditionPlan
 import app.audiosilo.wear.core.RenditionsAnswer
 import app.audiosilo.wear.core.ServerAddresses
+import app.audiosilo.wear.core.ServerIdProbe
 import app.audiosilo.wear.core.ServerInfo
 import app.audiosilo.wear.core.SyncRequest
 import app.audiosilo.wear.core.SyncResponse
@@ -55,12 +56,16 @@ import okhttp3.Response
 /**
  * `marksUnauthorized`: whether the server is known to mark its 401s (its last `/server` answer's
  * `unauthorized_mark`; null when not known): an unmarked 401 is then a proxy's (`APIError.fromProxy`).
+ * `serverId`: the account's server, which a 401 to the token is checked against (null: not checked),
+ * and `disproved` is told the base when it no longer answers as that server.
  */
 class ApiClient(
   base: String,
   private val token: String?,
   private val http: OkHttpClient = shared,
   private val marksUnauthorized: Boolean? = null,
+  private val serverId: String? = null,
+  private val disproved: (String) -> Unit = {},
 ) : BookServer, ListeningSyncTransport {
   val base: String = AddressPicker.trimSlashes(base)
 
@@ -93,10 +98,25 @@ class ApiClient(
       call.timeout().timeout((timeout * 1000).toLong(), TimeUnit.MILLISECONDS)
       call.await().use { resp ->
         val text = resp.body?.string()
-        check(resp, text, marksUnauthorized)
+        checked(resp, text)
         text ?: ""
       }
     }
+
+  /**
+   * [check], then whose a 401 to the token is: one that says nothing of this account
+   * (`UnauthorizedOrigin.stands`, the base asked again with no token) is thrown as no answer.
+   */
+  private suspend fun checked(resp: Response, body: String?) {
+    try {
+      check(resp, body, marksUnauthorized)
+    } catch (e: APIError) {
+      if (e.status != 401 || token == null || serverId == null) throw e
+      if (UnauthorizedOrigin.stands(e.fromProxy, probeServerId(base, http), serverId)) throw e
+      disproved(base)
+      throw IOException("another server at $base")
+    }
+  }
 
   private suspend fun <T> send(r: Request, serializer: KSerializer<T>, timeout: Double = TIMEOUT): T =
     withContext(Dispatchers.IO) { Wire.json.decodeFromString(serializer, execute(r, timeout)) }
@@ -166,7 +186,7 @@ class ApiClient(
       }
       return Fetched(resp.code, resp.header("ETag"), body.byteStream())
     }
-    resp.use { check(it, it.body?.string(), marksUnauthorized) }
+    resp.use { checked(it, it.body?.string()) }
     throw IOException("unexpected ${resp.code}")
   }
 
@@ -189,8 +209,11 @@ class ApiClient(
     /** An unscanned book folder is indexed on demand by `/item` and `/chapters` (fe#154). */
     const val UPSTREAM_TIMEOUT = 30.0
 
-    /** How long a home address gets to answer the tokenless probe. */
+    /** How long an address gets to answer the tokenless probe. */
     const val PROBE_TIMEOUT = 2.5
+
+    /** The same when nobody waits for it, for any address but home ([patientProbe]). */
+    private const val PATIENT_PROBE_TIMEOUT = 10.0
 
     /** This build's version (`versionName`, the phone app's). */
     val APP_VERSION: String = BuildConfig.VERSION_NAME ?: "0"
@@ -213,13 +236,30 @@ class ApiClient(
     }
 
     /** Ask `url` who it is with NO token: its `server_id`, else null. Never throws but a cancel. */
-    suspend fun probeServerId(url: String, http: OkHttpClient = shared): String? =
-      orNull { ApiClient(url, null, http).serverInfo(PROBE_TIMEOUT).serverId }
+    suspend fun probeServerId(url: String, http: OkHttpClient = shared, timeout: Double = PROBE_TIMEOUT): String? =
+      orNull { ApiClient(url, null, http).serverInfo(timeout).serverId }
+
+    /**
+     * The probe when nobody waits for it (a worker, a logout): a slow link's first connection can
+     * outlast `PROBE_TIMEOUT`. Home is near or not there.
+     */
+    fun patientProbe(home: String?, http: OkHttpClient = shared): ServerIdProbe = { url ->
+      val isHome = home != null && AddressPicker.sameURL(url, home)
+      probeServerId(url, http, if (isHome) PROBE_TIMEOUT else PATIENT_PROBE_TIMEOUT)
+    }
 
     /** Whether an error means the request timed out (no fallback to a home address after one). */
     fun isTimeout(e: Throwable): Boolean =
       e is SocketTimeoutException || (e is InterruptedIOException && e.message == "timeout")
   }
+}
+
+/**
+ * Where the outbox goes while no address has answered as the account's server: nothing is sent, and
+ * it counts as a failed attempt.
+ */
+object NoServer : ListeningSyncTransport {
+  override suspend fun syncListening(request: SyncRequest): SyncResponse = throw IOException("no address of the server answers")
 }
 
 /** Run a call without blocking a thread; a cancelled coroutine cancels the call. */

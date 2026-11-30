@@ -228,10 +228,10 @@ struct ContinueSection: View {
       }
     }
     Button(library.loading ? "Refreshing" : "Refresh") {
-      // At a launch the pick may still be asking the paired URL: the token waits for it.
+      // At a launch the pick may still be asking who answers: the token waits for it.
       Task {
-        guard let api = await model.provenClient() else { return }
-        await library.refresh(api, refreshTitles: true)
+        let api = await model.provenClient()
+        if model.account != nil { await library.refresh(api, refreshTitles: true) }
       }
     }
     .disabled(library.loading)

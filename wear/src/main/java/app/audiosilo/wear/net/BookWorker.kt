@@ -30,7 +30,6 @@ import app.audiosilo.wear.core.AddressPicker
 import app.audiosilo.wear.core.BookDownload
 import app.audiosilo.wear.core.BookRef
 import app.audiosilo.wear.core.DownloadRecord
-import app.audiosilo.wear.core.ServerIdProbe
 import app.audiosilo.wear.core.orNull
 import app.audiosilo.wear.storage.Files
 import java.util.concurrent.TimeUnit
@@ -66,16 +65,18 @@ class BookWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         }
         http = WifiRequest.bind(ApiClient.shared, network)
       }
-      // This run's own pick over its own network: home only after the tokenless probe says it is
-      // this server (decision 3), so a worker in the background may use home too (decision 9).
+      // This run's own pick over its own network, each address only after the tokenless probe says it
+      // is this server (decision 3, fe#560), so a worker in the background may use home too (decision
+      // 9). None answering, the run is as offline: the row waits on the connection and the backoff
+      // takes over.
       val client = http
-      val probe: ServerIdProbe = { ApiClient.probeServerId(it, client) }
-      val base = AddressPicker.pick(account.serverUrl, account.addresses, account.serverId, probe)
+      val probe = ApiClient.patientProbe(account.addresses?.home, client)
+      val base = AddressPicker.pick(account.serverUrl, account.addresses, account.serverId, probe = probe)
       // Signed out or switched while it waited: this account's token goes nowhere now.
       if (model.account.value?.accountId != account.accountId) return Result.success()
       // A run can outlast the network its pick was proven on: a home pick is proven again as it ages.
       val marks = model.server.value?.marksUnauthorized
-      val api = ProvenBookServer(account, base, probe) { ApiClient(it, token, client, marks) }
+      val api = ProvenBookServer(account, base, probe) { ApiClient(it, token, client, marks, account.serverId) }
       val run =
         BookDownload(api, model.downloads, model.files, ref, onProgress = { rec, done, total -> updateForeground(rec, percent(rec, done, total)) })
       // The bytes are read and written with blocking calls: not on the default dispatcher's few threads.
