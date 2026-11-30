@@ -5662,6 +5662,24 @@ describe('November TV captures', () => {
     expect(t.remote.loads.at(-1)).toMatchObject({ startIndex: 0, startTime: 100, autoplay: true });
   });
 
+  it('a status of the book playing on after a read that found no media is a seek, not a reload', async () => {
+    const t = setup();
+    await t.svc.load(TRACKS, 0, 0, [], BOOK);
+    await t.svc.play();
+    t.status({ customIndex: 0, contentId: t.url(0), position: 100 });
+    jest.mocked(t.remote.readStatus).mockResolvedValue(null);
+    t.tick(60_000);
+    jest.advanceTimersByTime(60_000);
+    await flush();
+    expect(t.svc.getSnapshot().state).toBe('loading');
+    // The receiver says it plays the book after all, further on.
+    t.status({ customIndex: 0, contentId: t.url(0), position: 130 });
+    expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', position: 130 });
+    await t.svc.seekTo(200);
+    expect(t.remote.seek).toHaveBeenCalledWith(200);
+    expect(t.remote.loads).toHaveLength(1);
+  });
+
   it('keeps playing when the window ends on a read that gets no answer', async () => {
     const t = setup();
     await t.svc.load(TRACKS, 0, 0, [], BOOK);

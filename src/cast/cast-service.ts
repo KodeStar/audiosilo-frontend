@@ -393,6 +393,10 @@ export class CastPlaybackService implements PlaybackService {
   private queueSeq = 0;
   /** The receiver has no media of ours (stopped from elsewhere): the next play reloads. */
   private needsReload = false;
+  /** The queue (`queueSeq`) a stuck window's last read found no media for (`stuckLapsed`): the
+   * `needsReload` it set ends with a settled status of the book's on that queue, the receiver's
+   * word that it holds the media after all (as an error shown ends with one, `erredQueue`). */
+  private emptyReadQueue: number | null = null;
   /** The mapping the receiver plays while queues of ours are on their way (#490, fe#537): what it
    * had before them, else that of the newest send it took (`queue`); the sends not answered yet
    * (`flying`); and whether the latest send was rejected outright (`restored`: the book reads by
@@ -2448,6 +2452,12 @@ export class CastPlaybackService implements PlaybackService {
         this.erredQueue = null;
         this.needsReload = false;
       }
+      // Not a frozen `playing` at the stuck window's time (`loading` above): a replay of the
+      // SDK's last, no word that the media is back.
+      if (this.emptyReadQueue === this.queueSeq && state !== 'loading') {
+        this.emptyReadQueue = null;
+        this.needsReload = false;
+      }
     }
     const patch: Partial<PlaybackSnapshot> = { state, trackIndex, position, duration };
     // The receiver's speed, when it changed by itself (not one we just set).
@@ -2841,6 +2851,7 @@ export class CastPlaybackService implements PlaybackService {
       // A read that finds none is never folded in (`read`): noted here, as it decides.
       this.trail.note('stuck read none');
       this.needsReload = true;
+      this.emptyReadQueue = this.queueSeq;
     } else if (!status && !(this.lastWord && isStuck(this.lastWord))) {
       return this.armStuck(STUCK_MS);
     }

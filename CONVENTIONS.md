@@ -5087,7 +5087,9 @@ on first need). NOT device-verified (no Cast device yet).
   when its last status said it buffers, loads or idles there; after a `playing`, the window
   waits for a status at the frozen time (`lastWord`). A final read the receiver answers with no
   media (it dropped its media without a status, fe#537) shows loading too, and the next play
-  loads the book again there (not while a pushed no-media's stop is held, `holdStop`). A frozen PLAYING pushed after suspension
+  loads the book again there (not while a pushed no-media's stop is held, `holdStop`), unless a
+  settled status of the book (not a frozen `playing` at the window's time) says the receiver
+  holds it after all (`emptyReadQueue`). A frozen PLAYING pushed after suspension
   gets a fresh read before the phone shows loading, so a sender whose reads all fail never
   pauses a healthy cast. A hold, load
   or reload of ours owns the state instead (`stuckOwned`), one that read began included (its
