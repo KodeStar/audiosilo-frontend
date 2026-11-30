@@ -455,8 +455,12 @@ final class AudioEngine: NSObject {
     // AVPlayer can drop a seek on an unready item, or a pending start seek can overwrite it.
     // Rebuild at the new target so readiness and completion belong to this move.
     if pendingSeek > 0 || item.status == .unknown {
-      let duration = currentDuration()
-      let target = remote && playing == queued.last?.index && duration > 0 ? min(duration, seconds) : seconds
+      // A remote skip past the last file's end lands at that end (fe#510), not off the queue.
+      var target = seconds
+      if remote, playing == queued.last?.index {
+        let duration = currentDuration()
+        if duration > 0 { target = min(duration, seconds) }
+      }
       skip(to: playing, position: target, remote: remote)
       landed?()
       return
@@ -555,8 +559,13 @@ final class AudioEngine: NSObject {
   }
 
   private func currentDuration() -> Double {
-    if let d = player.currentItem?.duration.seconds, d.isFinite, d > 0 { return d }
-    return tracks[safe: currentIndex]?.duration ?? 0
+    duration(of: player.currentItem, index: currentIndex)
+  }
+
+  /// The item's measured duration, else the track's from the load.
+  private func duration(of item: AVPlayerItem?, index: Int) -> Double {
+    if let d = item?.duration.seconds, d.isFinite, d > 0 { return d }
+    return tracks[safe: index]?.duration ?? 0
   }
 
   /// Where the current file is, or is about to be: the deferred start seek's target while it
@@ -635,11 +644,10 @@ final class AudioEngine: NSObject {
     }
     let remote = remoteMovePending
     remoteMovePending = false
-    let measured = last.item.duration.seconds
-    let duration = measured.isFinite && measured > 0 ? measured : (tracks[safe: last.index]?.duration ?? 0)
     currentIndex = last.index
     publishedIndex = last.index
-    TransportReports.queueEnded(remoteSeek: remote, index: last.index, duration: duration, send: send)
+    TransportReports.queueEnded(remoteSeek: remote, index: last.index,
+                                duration: duration(of: last.item, index: last.index), send: send)
   }
 
   private func observePlayer() {
@@ -668,8 +676,11 @@ final class AudioEngine: NSObject {
             self.reportQueueEnd()
             return
           }
-          state = TransportReports.pausedState(itemFailed: p.currentItem?.status == .failed,
-                                               waitingForSeek: self.wantsPlay && self.pendingSeek > 0)
+          // A failed item also parks the player at .paused, and so does a rebuild whose play
+          // waits for its start seek (fe#511): both stay 'loading', so the JS watchdog sees a
+          // stalled stream and a press does not pause what still wants to play.
+          let failed = p.currentItem?.status == .failed
+          state = failed || (self.wantsPlay && self.pendingSeek > 0) ? "loading" : "paused"
         @unknown default:
           state = "paused"
         }

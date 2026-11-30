@@ -1,9 +1,8 @@
-// Values sent across the player bridge for AVQueuePlayer's paused and empty states.
+// What the engine sends when AVQueuePlayer runs out of items (fe#510). Pure, so the host
+// self-check covers it (SelfCheck/run.sh).
 enum TransportReports {
-  static func pausedState(itemFailed: Bool, waitingForSeek: Bool) -> String {
-    itemFailed || waitingForSeek ? "loading" : "paused"
-  }
-
+  /// A remote seek that ran off the last file tells the move to that file's end, then `ended`;
+  /// a natural end tells `ended` alone.
   static func queueEnded(remoteSeek: Bool, index: Int, duration: Double,
                          send: (String, [String: Any]) -> Void) {
     if remoteSeek, duration.isFinite, duration > 0 {
