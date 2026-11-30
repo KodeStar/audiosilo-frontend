@@ -250,8 +250,8 @@ function holdsMediaOf(status: CastMediaStatus | null, loaded: Loaded | null): bo
   );
 }
 
-/** Whether `status` says the receiver went idle on an item with no reason and loads the next
- * (the Android SDK's report of a refused item mid-queue: its extended LOADING carries no reason). */
+/** Whether `status` says the receiver is between items, loading the next: `loading`, or idle with
+ * no reason (the Android SDK's report of a refused item mid-queue). */
 function loadingOn(status: CastMediaStatus): boolean {
   return (
     !!status.loadingItemId &&
@@ -259,12 +259,15 @@ function loadingOn(status: CastMediaStatus): boolean {
   );
 }
 
-/** Whether `status` is idle, or loading the next item (`loadingOn`): what the receiver reports
- * between items. Android's extended LOADING arrives with no state (`fromSdkStatus` reads it as
- * `loading` once it names a loading item) and iOS's as `loading`; the rules written for the idle
- * between items take both. */
+/** Whether `status` is idle, or loading the next item (`loadingOn`). */
 function idleOrLoadingOn(status: CastMediaStatus): boolean {
   return status.playerState === 'idle' || loadingOn(status);
+}
+
+/** Whether `status` names no item and no media: the Android SDK's last status of a queue that
+ * ended, which can belong to the queue before as well as to the one sent. */
+function namesNoItem(status: CastMediaStatus): boolean {
+  return !status.currentItemId && !status.loadingItemId && !status.contentId;
 }
 
 /** When the hold on a stalled file a receiver went on from ends (`skippingStalled`):
@@ -744,11 +747,7 @@ export class CastPlaybackService implements PlaybackService {
         // no word on what the receiver holds (`read` answers none across it): no failure of
         // this book to tell.
         if (seq !== this.loadSeq || this.ending) return;
-        if (held === undefined) {
-          if (placed === this.statusPlaces) ready();
-          return;
-        }
-        if (!held) {
+        if (held === false) {
           // A book the receiver played: an error shown for the listener's Retry (`failedState`).
           if (this.bookPlayed) return this.showError(startIndex, positionInTrack, false);
           const cause = err.rejected?.err ?? err;
@@ -757,6 +756,7 @@ export class CastPlaybackService implements PlaybackService {
           });
         }
         if (placed === this.statusPlaces) ready();
+        if (held === undefined) return;
         // A play asked for while the queue was on its way (`play` holds it back) still
         // reaches the receiver, which holds this book: no queue sent again plays it here
         // (`playOn`: the play intent, a load's own boolean since it set it). Stopped there
@@ -1213,6 +1213,13 @@ export class CastPlaybackService implements PlaybackService {
       this.refusedQueue = { seq: this.queueSeq, at: this.now() };
     }
     this.refusedQueue.played = played;
+  }
+
+  /** The queue being sent is refused as of now, keeping the later file it played meanwhile
+   * (`refuseQueue`): a stop there is its place. */
+  private noteRefused() {
+    const played = this.refusedQueue?.seq === this.queueSeq ? this.refusedQueue.played : undefined;
+    this.refusedQueue = { seq: this.queueSeq, at: this.now(), played };
   }
 
   /** Whether a status on file `index` says the receiver went past the file this phone means
@@ -2012,11 +2019,9 @@ export class CastPlaybackService implements PlaybackService {
           ((heard && status === null) ||
             (status?.playerState === 'idle' &&
               status.idleReason === 'error' &&
-              !status.loadingItemId &&
-              !status.currentItemId &&
-              !status.contentId))
+              namesNoItem(status)))
         ) {
-          this.refusedQueue = { seq: q, at: this.now() };
+          this.noteRefused();
         }
       }
       loaded.replacingAdoption = undefined;
@@ -2147,19 +2152,10 @@ export class CastPlaybackService implements PlaybackService {
       // hidden a while longer (`skippingRefused`).
       if (read) return;
       if (this.ofEarlierQueue()) {
-        if (
-          this.earlierItems &&
-          !status.currentItemId &&
-          !status.loadingItemId &&
-          !status.contentId
-        )
-          this.earlierItems.terminalError = true;
+        if (this.earlierItems && namesNoItem(status)) this.earlierItems.terminalError = true;
         this.trail.note('of the queue before');
       } else if (loaded && !this.ofReplacedQueue(status, loaded)) {
-        // Keeping the later file it played meanwhile (`refuseQueue`): a stop there is its place.
-        const played =
-          this.refusedQueue?.seq === this.queueSeq ? this.refusedQueue.played : undefined;
-        this.refusedQueue = { seq: this.queueSeq, at: this.now(), played };
+        this.noteRefused();
       }
       return;
     }

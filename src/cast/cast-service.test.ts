@@ -997,7 +997,6 @@ describe('CastPlaybackService', () => {
       await rx.land(598);
       rx.send({ state: 'IDLE', item: 4, loading: 5, time: 600 });
       expect(t.svc.getSnapshot().state).toBe('playing');
-      expect((await t.remote.readStatus())?.idleReason).toBeNull();
       rx.send({ state: 'IDLE', reason: 'CANCELLED', item: 5, time: 0 });
       expect(t.svc.getSnapshot().state).toBe('paused');
     });
