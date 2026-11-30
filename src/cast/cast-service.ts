@@ -172,6 +172,12 @@ type Loaded = {
  * offsets sent (a transcoded file's `&t=`). */
 type Mapping = Pick<Loaded, 'adopted' | 'urls' | 'offsets'>;
 
+const mappingOf = (loaded: Loaded): Mapping => ({
+  adopted: loaded.adopted,
+  urls: loaded.urls,
+  offsets: loaded.offsets,
+});
+
 /**
  * Map the receiver's player state onto the store's. The receiver's `buffering` while it was
  * playing stays `playing`: the receiver owns its buffer (a seek on a LAN, a Wi-Fi blip) and
@@ -1604,7 +1610,7 @@ export class CastPlaybackService implements PlaybackService {
     // The receiver plays the latest queue: its mapping stands, whatever an older send says.
     if (this.sending) {
       this.sending.queue = this.queueSeq;
-      this.sending.map = { adopted: loaded.adopted, urls: loaded.urls, offsets: loaded.offsets };
+      this.sending.map = mappingOf(loaded);
       this.sending.restored = false;
     }
     const at = Number.isFinite(status.position) ? status.position + loaded.offsets[index] : 0;
@@ -1838,9 +1844,7 @@ export class CastPlaybackService implements PlaybackService {
       // (`sendQueueOnce` replaces the mapping then, and restores it should that send be
       // rejected outright). A send still on its way (a seek while a reload minted) restores
       // onto this one (`sending`).
-      fresh.adopted = loaded.adopted;
-      fresh.urls = loaded.urls;
-      fresh.offsets = loaded.offsets;
+      Object.assign(fresh, mappingOf(loaded));
       this.loaded = fresh;
       return true;
     } finally {
@@ -1987,10 +1991,11 @@ export class CastPlaybackService implements PlaybackService {
     const start = itemStartingAt(loaded.items[i], position);
     const items = loaded.items.map((it, n) => (n === i ? start.item : it));
     // The receiver plays what it had until it takes this queue: kept to restore should the
-    // latest send be rejected outright (`sending`; the first of overlapping sends keeps it).
+    // latest send be rejected outright (`sending`; the first of overlapping sends keeps it,
+    // moved on by a newer send the receiver takes, `settleSend`).
     const sending = (this.sending ??= {
       queue: 0,
-      map: { adopted: loaded.adopted, urls: loaded.urls, offsets: loaded.offsets },
+      map: mappingOf(loaded),
       flying: new Set(),
       restored: false,
     });
@@ -1999,7 +2004,7 @@ export class CastPlaybackService implements PlaybackService {
     loaded.adopted = undefined;
     loaded.urls = items.map((it) => it.url);
     loaded.offsets = items.map((_, n) => (n === i ? start.offset : 0));
-    const sent: Mapping = { adopted: undefined, urls: loaded.urls, offsets: loaded.offsets };
+    const sent = mappingOf(loaded);
     this.askMove();
     this.intend(i, position, { fresh, queued: true });
     // A queue of ours is the book's place from now: no stall from before it holds a later file,
@@ -2826,9 +2831,8 @@ export class CastPlaybackService implements PlaybackService {
     // the book goes `loading` for the store's Retry, and a play reaches no media from now. Not
     // while a pushed `null`'s stop is held (`holdStop`): that one pauses the book.
     const empty = status === null && !this.heldStop;
-    if (!status && !empty && !(this.lastWord && isStuck(this.lastWord)))
-      return this.armStuck(STUCK_MS);
     if (empty) this.needsReload = true;
+    else if (!status && !(this.lastWord && isStuck(this.lastWord))) return this.armStuck(STUCK_MS);
     stuck.expired = true;
     this.update({ state: 'loading' });
   }

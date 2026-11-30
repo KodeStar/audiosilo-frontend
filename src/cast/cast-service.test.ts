@@ -927,12 +927,18 @@ describe('CastPlaybackService', () => {
       expect(m.asks).toEqual([undefined, true]);
     });
 
-    it('keeps the route after a refused first load when its status read fails', async () => {
+    // A first load the receiver refuses, whose status reads get no answer.
+    const refusedUnanswered = () => {
       const t = setup();
       jest.mocked(t.remote.load).mockImplementation(async () => {
         t.status({ playerState: 'idle', idleReason: 'error' });
       });
       jest.mocked(t.remote.readStatus).mockRejectedValue(new Error('unanswered'));
+      return t;
+    };
+
+    it('keeps the route after a refused first load when its status read fails', async () => {
+      const t = refusedUnanswered();
       await expect(t.svc.load(TRACKS, 0, 30, [], BOOK)).resolves.toBeUndefined();
       expect(t.remote.pause).not.toHaveBeenCalled();
       t.status({ customIndex: 1, position: 4 });
@@ -942,11 +948,7 @@ describe('CastPlaybackService', () => {
     // fe#537: the play after such a load (the handover's, the listener playing locally) is
     // rejected, its read unanswered too: shown on its way for the store's Retry, never Play.
     it('a play after a refused first load with no answer to either read goes loading', async () => {
-      const t = setup();
-      jest.mocked(t.remote.load).mockImplementation(async () => {
-        t.status({ playerState: 'idle', idleReason: 'error' });
-      });
-      jest.mocked(t.remote.readStatus).mockRejectedValue(new Error('unanswered'));
+      const t = refusedUnanswered();
       await t.svc.load(TRACKS, 0, 30, [], BOOK);
       jest.mocked(t.remote.play).mockRejectedValueOnce(new Error('No media session'));
       const before = t.snaps.length;
@@ -957,11 +959,7 @@ describe('CastPlaybackService', () => {
     });
 
     it('a pause asked while that play reads the receiver keeps the book paused', async () => {
-      const t = setup();
-      jest.mocked(t.remote.load).mockImplementation(async () => {
-        t.status({ playerState: 'idle', idleReason: 'error' });
-      });
-      jest.mocked(t.remote.readStatus).mockRejectedValue(new Error('unanswered'));
+      const t = refusedUnanswered();
       await t.svc.load(TRACKS, 0, 30, [], BOOK);
       jest.mocked(t.remote.play).mockRejectedValueOnce(new Error('No media session'));
       let unanswer: () => void = () => {};

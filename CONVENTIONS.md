@@ -4945,13 +4945,12 @@ on first need). NOT device-verified (no Cast device yet).
   taken for the old media). A playing or paused status naming the asked URL can land a load
   in flight. A known item of the replaced queue is ignored even when the URL matches.
   An anonymous terminal error before the first new item gets a confirming status read once
-  the load settles. A send the SDK rejects with no error from the receiver restores the mapping
-  it replaced (`sending`: the adopted order, or the URLs and offsets last sent, a transcoded
-  file's `&t=`), so the receiver's statuses read as before; a mint keeps that mapping until its
-  queue is sent. The service owns that mapping, never a `Loaded` a mint replaces while a send is
-  out: only the latest send rejected outright restores it, and only a send newer than the one
-  the receiver is known to play moves it (an earlier send taken late after the latest was
-  rejected is the mapping then; one taken after a later one was is no word, fe#537). A refused
+  the load settles. The latest send the SDK rejects with no error from the receiver restores the
+  mapping it replaced (`sending`: the adopted order, or the URLs and offsets last sent, a
+  transcoded file's `&t=`), so the receiver's statuses read as before. The service owns that
+  mapping, so a mint while a send is out keeps it until its queue is sent, and only a send newer
+  than the one the receiver is known to play moves it (an earlier send taken late after the
+  latest was rejected is the mapping then; one taken after a later one was is no word, fe#537). A refused
   reload whose status read gets no answer keeps the route and goes `loading` (the store's
   Retry), never left shown `playing`; so does the play after a refused first load whose read got
   no answer (the handover's, `play`: `playing` then `loading`), never a plain Play, unless a
