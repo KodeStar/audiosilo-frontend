@@ -21,14 +21,21 @@
 // And under noBackupFilesDir (decision 11): session.bin (the token, sealed by the Keystore key)
 // and device-id (this watch's device_id, a UUID made once). sent-places.json holds the
 // account's latest heard cuts and markers for removed or finished books, even if filesDir is full.
+// pending-revokes/ holds sealed logout requests until the issuing server confirms them.
+// A file the waiting screen's Start over moved aside is `<name>.unreadable-<epoch ms>` beside
+// where it was (StorageWait), never removed.
 package app.audiosilo.wear.storage
 
 import android.content.Context
+import app.audiosilo.wear.core.Book
+import app.audiosilo.wear.core.JsonLoad
 import app.audiosilo.wear.core.BookRef
 import app.audiosilo.wear.core.BookStorage
 import app.audiosilo.wear.core.DownloadRecord
 import app.audiosilo.wear.core.ItemCache
 import app.audiosilo.wear.core.JsonFile
+import app.audiosilo.wear.core.Outbox
+import app.audiosilo.wear.core.TitleRefresh
 import java.io.File
 
 class Files(val root: File, val noBackup: File) : BookStorage {
@@ -40,6 +47,7 @@ class Files(val root: File, val noBackup: File) : BookStorage {
   val openSpan: File get() = File(root, "open-span.json")
   val openSpanMove: File get() = File(root, "open-span-move.json")
   val places: File get() = File(root, "places.json")
+  val syncState: File get() = File(root, Outbox.SYNC_STATE_FILE)
   val continueRows: File get() = File(root, "continue.json")
   val downloadsIndex: File get() = File(root, "downloads.json")
   val heldBooks: File get() = File(root, "held-books.json")
@@ -50,12 +58,46 @@ class Files(val root: File, val noBackup: File) : BookStorage {
   val session: File get() = File(noBackup, "session.bin")
   val deviceIdFile: File get() = File(noBackup, "device-id")
   val sentPlaces: File get() = File(noBackup, "sent-places.json")
+  val pendingRevokes: File get() = File(noBackup, "pending-revokes")
+
+  /** The files whose read the launch waits for (`AppModel.restoreSession`, `StorageWait`). */
+  val storageGate: List<File> get() = listOf(session, account, places, acks, syncState)
 
   /** A book's item cache file. */
   fun item(ref: BookRef): File = File(items, safeName(ref.key) + ".json")
 
   override fun folder(record: DownloadRecord): File = File(books, record.folder)
 
+  /**
+   * A retag changes the displayed names. The audio already downloaded keeps its chapters and place.
+   * A damaged item (one that reads but does not decode) is replaced by the fresh read, as a missing
+   * one is: kept, it would stop a downloaded book from playing (`AppModel.play` needs the item).
+   * `stillWanted` is asked under the lock `clearItems` takes, so a read an account left meanwhile
+   * never writes its item back after the sign-out removed them.
+   */
+  @Synchronized
+  fun refreshTitle(ref: BookRef, fresh: Book, stillWanted: () -> Boolean = { true }) {
+    if (!stillWanted()) return
+    val file = JsonFile(item(ref), ItemCache.serializer())
+    when (val kept = file.load()) {
+      JsonLoad.Missing, JsonLoad.Corrupt -> saveItem(ref, ItemCache(fresh))
+      is JsonLoad.Value -> {
+        val cache = kept.value
+        TitleRefresh.of(cache.book.title, cache.book.author, fresh)?.let {
+          file.write(cache.copy(book = cache.book.copy(title = it.title, author = it.author)))
+        }
+      }
+      else -> Unit
+    }
+  }
+
+  /** Remove every book's item (the account was left), under `refreshTitle`'s lock. */
+  @Synchronized
+  fun clearItems() {
+    items.deleteRecursively()
+  }
+
+  @Synchronized
   override fun saveItem(ref: BookRef, cache: ItemCache) {
     items.mkdirs()
     JsonFile(item(ref), ItemCache.serializer()).write(cache)

@@ -575,6 +575,16 @@ describe('the ledger', () => {
     expect(rows()).toEqual([]);
   });
 
+  it('can send again after the Wear Data Layer times out', async () => {
+    mockSendBook.mockRejectedValueOnce(
+      Object.assign(new Error('Timed out'), { code: 'ERR_NO_ANSWER' }),
+    );
+    await expect(sendBookToWatch(api, connection, 3, book)).rejects.toBeInstanceOf(WatchSendError);
+    expect(rows()).toEqual([]);
+    await sendBookToWatch(api, connection, 3, book);
+    expect(rows()).toMatchObject([{ path: 'A/B', handed_over: true }]);
+  });
+
   it('puts back what was there when a send again fails', async () => {
     await sendBookToWatch(api, connection, 3, book);
     const before = rows();

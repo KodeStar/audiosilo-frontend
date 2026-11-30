@@ -33,8 +33,11 @@ import com.google.android.gms.wearable.DataEventBuffer
 import com.google.android.gms.wearable.DataItem
 import com.google.android.gms.wearable.PutDataRequest
 import com.google.android.gms.wearable.Wearable
+import java.io.IOException
 import java.time.Instant
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -45,6 +48,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 
+/** Turn a Data Layer timeout into a failed operation. Cancellation of the caller still propagates. */
+internal suspend fun <T : Any> dataLayerAnswer(waitMs: Long = 5_000L, ask: suspend () -> T): T =
+  withTimeoutOrNull(waitMs) { ask() } ?: throw IOException("The Data Layer did not answer")
+
 object PhoneLink {
   private const val TAG = "AudioSiloPhoneLink"
 
@@ -54,7 +61,7 @@ object PhoneLink {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val lock = Mutex()
 
-  /** One `watch-state` put at a time, always the latest owed: an older one never lands last. */
+  /** Serialize state puts. A timed-out put that lands later rechecks the latest owed. */
   private val stateLock = Mutex()
 
   @Volatile private var node: String? = null
@@ -153,7 +160,7 @@ object PhoneLink {
       return
     }
     val put = PutDataRequest.create(DataPaths.taken(me, item.path)).setData(PhoneMessages.encodeBytes(receipt)).setUrgent()
-    Wearable.getDataClient(context).putDataItem(put).await()
+    dataLayerAnswer { Wearable.getDataClient(context).putDataItem(put).await() }
     remember(seenKey(item))
   }
 
@@ -195,12 +202,17 @@ object PhoneLink {
   }
 
   private suspend fun items(context: Context, uri: Uri, exact: Boolean): List<InboxItem> {
-    val buffer = Wearable.getDataClient(context).getDataItems(uri, if (exact) DataClient.FILTER_LITERAL else DataClient.FILTER_PREFIX).await()
-    try {
-      return buffer.mapNotNull { d: DataItem -> d.uri.path?.let { InboxItem(it, d.data) } }
-    } finally {
-      buffer.release()
+    val read = Wearable.getDataClient(context).getDataItems(uri, if (exact) DataClient.FILTER_LITERAL else DataClient.FILTER_PREFIX)
+    // Copy and release even when Play services returns a buffer after our wait ended.
+    val copied = read.continueWith(Dispatchers.IO.asExecutor()) { task ->
+      val buffer = task.result
+      try {
+        buffer.mapNotNull { d: DataItem -> d.uri.path?.let { InboxItem(it, d.data) } }
+      } finally {
+        buffer.release()
+      }
     }
+    return dataLayerAnswer { copied.await() }
   }
 
   private suspend fun readReceipt(context: Context, me: String, itemPath: String): TakenReceipt? {
@@ -210,7 +222,7 @@ object PhoneLink {
   }
 
   private suspend fun deleteOwn(context: Context, me: String, path: String) {
-    Wearable.getDataClient(context).deleteDataItems(Uri.parse("wear://$me$path"), DataClient.FILTER_LITERAL).await()
+    dataLayerAnswer { Wearable.getDataClient(context).deleteDataItems(Uri.parse("wear://$me$path"), DataClient.FILTER_LITERAL).await() }
   }
 
   // watch-state
@@ -225,7 +237,19 @@ object PhoneLink {
       val state: WatchState = publication.due ?: return
       try {
         val put = PutDataRequest.create(DataPaths.WATCH_STATE).setData(PhoneMessages.encodeBytes(state)).setUrgent()
-        Wearable.getDataClient(context).putDataItem(put).await()
+        val task = Wearable.getDataClient(context).putDataItem(put)
+        try {
+          dataLayerAnswer { task.await() }
+        } catch (e: Exception) {
+          // A late successful put can replace a newer state. Reassert the latest in that case.
+          task.addOnSuccessListener {
+            scope.launch {
+              stateLock.withLock { publication.tookIt(state) }
+              sendState(context)
+            }
+          }
+          throw e
+        }
         publication.tookIt(state)
       } catch (e: CancellationException) {
         throw e
@@ -238,7 +262,7 @@ object PhoneLink {
   private suspend fun node(context: Context): String? {
     node?.let { return it }
     return try {
-      Wearable.getNodeClient(context).localNode.await().id.also { node = it }
+      dataLayerAnswer { Wearable.getNodeClient(context).localNode.await() }.id.also { node = it }
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {

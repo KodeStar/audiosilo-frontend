@@ -372,9 +372,11 @@ object Resume {
  */
 class PlaceStore(file: File?, writer: DurableWriter? = null) {
   private val file = file?.let { JsonFile(it, SERIALIZER, durable = true, writer = writer) }
-  private var places: Map<String, LocalPlace> = this.file?.read() ?: emptyMap()
+  private val places = RestoredDocument(this.file, emptyMap<String, LocalPlace>())
 
-  @Synchronized fun place(ref: BookRef): LocalPlace? = places[ref.key]
+  val loaded: Boolean @Synchronized get() = places.loaded
+
+  @Synchronized fun place(ref: BookRef): LocalPlace? = places.value[ref.key]
 
   /**
    * `save` false keeps it in memory only (the 5 s tick while playing): the open span, stored every
@@ -383,8 +385,8 @@ class PlaceStore(file: File?, writer: DurableWriter? = null) {
   @Synchronized
   fun set(ref: BookRef, place: LocalPlace, save: Boolean = true) {
     if (!place.position.isFinite()) return
-    places = places + (ref.key to place)
-    if (save) file?.write(places)
+    places.update(save = false) { it + (ref.key to place) }
+    if (save) places.save()
   }
 
   /**
@@ -417,24 +419,22 @@ class PlaceStore(file: File?, writer: DurableWriter? = null) {
    */
   @Synchronized
   fun recoverCuts(cuts: Map<String, LocalPlace>) {
-    val updated = places.toMutableMap()
-    for ((key, cut) in cuts) updated.merge(key, cut) { kept, new -> if (new.at > kept.at) new else kept }
-    if (updated != places) {
-      places = updated
-      file?.write(places)
+    if (cuts.isEmpty()) return
+    places.update { kept ->
+      val updated = kept.toMutableMap()
+      for ((key, cut) in cuts) updated.merge(key, cut) { old, new -> if (new.at > old.at) new else old }
+      updated
     }
   }
 
   @Synchronized
   fun remove(ref: BookRef) {
-    places = places - ref.key
-    file?.write(places)
+    places.update { it - ref.key }
   }
 
   @Synchronized
   fun clear() {
-    places = emptyMap()
-    file?.write(null)
+    places.clear()
   }
 
   private companion object {

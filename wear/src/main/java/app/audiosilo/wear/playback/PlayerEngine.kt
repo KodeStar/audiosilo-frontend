@@ -27,6 +27,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import app.audiosilo.wear.core.DownloadRecord
 import app.audiosilo.wear.core.BookRef
 import app.audiosilo.wear.core.ChapterNav
 import app.audiosilo.wear.core.ChapterStop
@@ -238,6 +239,16 @@ class PlayerEngine(private val context: Context, private val spans: SpanRecorder
   }
 
   // Loading
+
+  fun refreshTitle(record: DownloadRecord) {
+    val current = book ?: return
+    if (current.ref != record.ref) return
+    val next = current.copy(title = record.title, author = record.author)
+    if (next != current) {
+      book = next
+      publish()
+    }
+  }
 
   /** Load `next` at `plan`'s place and its own speed (a book already loaded is stopped first, its span closed). */
   fun load(next: LoadedBook, plan: ResumePlan, savedSpeed: Double?) {

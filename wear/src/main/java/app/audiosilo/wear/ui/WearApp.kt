@@ -9,6 +9,7 @@ package app.audiosilo.wear.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -64,6 +65,7 @@ fun WearApp(model: AppModel) {
     AppScaffold {
       val phase by model.phase.collectAsState()
       when (val p = phase) {
+        AppModel.Phase.StorageUnavailable -> StorageWaitScreen(model)
         is AppModel.Phase.Setup -> SetupScreen(model, p.status)
         is AppModel.Phase.TooOld -> TooOldNav(model, p.version)
         AppModel.Phase.Ready -> ReadyNav(model)
@@ -154,13 +156,54 @@ internal fun Busy(label: String) {
 }
 
 @Composable
-internal fun Note(text: String, center: Boolean = false) {
+internal fun Note(text: String, center: Boolean = false, modifier: Modifier = Modifier) {
   Text(
     text,
     style = MaterialTheme.typography.bodySmall,
     color = MaterialTheme.colorScheme.onSurfaceVariant,
     textAlign = if (center) TextAlign.Center else null,
-    modifier = Modifier.fillMaxWidth(),
+    modifier = modifier.fillMaxWidth(),
+  )
+}
+
+// Waiting for the storage
+
+/**
+ * Files the watch needs do not read (fe#505); they are read again every 5 s. After about 30 s,
+ * Start over moves the ones that still do not read aside and goes on without them.
+ *
+ * With no header above it, the first line sits near the top of the round screen once Start over
+ * shows, where the circle is narrow: the lines are centred and inset so no letter is cut off.
+ */
+@Composable
+private fun StorageWaitScreen(model: AppModel) {
+  val canStartOver by model.canStartOver.collectAsState()
+  var asking by remember { mutableStateOf(false) }
+  val inset = Modifier.padding(horizontal = 12.dp)
+  ListScreen {
+    item { Note("Waiting to read your watch storage.", center = true, modifier = inset) }
+    if (canStartOver) {
+      item { Note("Some files on this watch still can't be read.", center = true, modifier = inset) }
+      item {
+        OutlinedButton(
+          onClick = { asking = true },
+          modifier = Modifier.fillMaxWidth(),
+          label = { Text("Start over") },
+        )
+      }
+    }
+  }
+  ConfirmDialog(
+    visible = asking,
+    title = "Start over?",
+    text =
+      "The watch stops waiting and carries on without the files it can't read. They stay on the " +
+        "watch, unused. Your place in some books may be lost, and you may need to pair again from your phone.",
+    onConfirm = {
+      asking = false
+      model.startOver()
+    },
+    onDismiss = { asking = false },
   )
 }
 
@@ -295,7 +338,7 @@ fun HomeScreen(
     items(continueRows, key = { "c:" + it.ref.key }) { row -> ContinueItem(model, row, records.firstOrNull { it.ref == row.ref }, onPlay) }
     item {
       OutlinedButton(
-        onClick = { scope.launch { model.client()?.let { model.library.refresh(it) } } },
+        onClick = { scope.launch { model.client()?.let { model.library.refresh(it, refreshTitles = true) } } },
         enabled = !loading,
         modifier = Modifier.fillMaxWidth(),
         label = { Text(if (loading) "Refreshing" else "Refresh") },

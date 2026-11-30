@@ -7,9 +7,12 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import app.audiosilo.wear.core.Account
 import app.audiosilo.wear.core.JsonFile
+import app.audiosilo.wear.core.JsonLoad
 import java.io.File
+import java.nio.file.Files as NioFiles
 import java.io.FileOutputStream
 import java.io.IOException
+import javax.crypto.BadPaddingException
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -61,7 +64,7 @@ class KeystoreCipher(private val alias: String = ALIAS) : TokenCipher {
     }
 
     fun openWith(key: SecretKey, sealed: ByteArray): ByteArray {
-      if (sealed.size <= IV_BYTES) throw IOException("sealed token too short")
+      if (sealed.size < IV_BYTES + TAG_BITS / 8) throw BadPaddingException("sealed token too short")
       val c = Cipher.getInstance(TRANSFORM)
       c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, sealed, 0, IV_BYTES))
       return c.doFinal(sealed, IV_BYTES, sealed.size - IV_BYTES)
@@ -84,6 +87,7 @@ class TokenStore(private val file: File, private val cipher: TokenCipher) {
   /** Revoke in place. Truncation needs no new data block, even if the directory refuses unlinks. */
   @Synchronized
   fun beginSignOut(): Boolean {
+    if (load() == JsonLoad.Unreadable) return false
     opened = null
     if (signOutPending) return true
     return try {
@@ -95,18 +99,30 @@ class TokenStore(private val file: File, private val cipher: TokenCipher) {
   }
 
   /** On relaunch the account file identifies whose listening the token can send. Keep it first. */
+  @Synchronized
   fun startSession(account: Account, accountFile: JsonFile<Account>, token: String): Boolean =
-    accountFile.write(account) && setToken(token)
+    load() != JsonLoad.Unreadable && accountFile.load() != JsonLoad.Unreadable && accountFile.write(account) && setToken(token)
 
   /** The token, or null when there is none or it no longer opens (the key went with a reset). */
+  fun token(): String? = (load() as? JsonLoad.Value)?.value
+
   @Synchronized
-  fun token(): String? {
-    opened?.let { return it }
-    if (!file.exists() || signOutPending) return null
-    return try {
-      String(cipher.open(file.readBytes()), Charsets.UTF_8).also { opened = it }
+  fun load(): JsonLoad<String> {
+    opened?.let { return JsonLoad.Value(it) }
+    val sealed = try {
+      file.readBytes()
     } catch (_: Exception) {
-      null
+      // The stores' one rule (`JsonFile.gone`), which the storage wait's Start over moves by.
+      return if (JsonFile.gone(file)) JsonLoad.Missing else JsonLoad.Unreadable
+    }
+    if (sealed.isEmpty()) return JsonLoad.Missing // sign-out marker
+    // Only the file read decides Unreadable. Bytes that read but do not open (a key reset, a
+    // Keystore that refuses) count as no token, as before: setup shows and a re-pair recovers,
+    // where a wait would never end on a Keystore that stays broken.
+    return try {
+      JsonLoad.Value(cipher.open(sealed).decodeToString().also { opened = it })
+    } catch (_: Exception) {
+      JsonLoad.Corrupt
     }
   }
 
@@ -116,9 +132,10 @@ class TokenStore(private val file: File, private val cipher: TokenCipher) {
    */
   @Synchronized
   fun setToken(token: String?): Boolean {
+    if (load() == JsonLoad.Unreadable) return false
     if (token == null) {
       opened = null
-      return !file.exists() || file.delete()
+      return file.delete() || NioFiles.notExists(file.toPath())
     }
     return try {
       // Synced: a power cut must not bring back the empty sign-out marker (`signOutPending`), which

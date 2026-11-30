@@ -4360,7 +4360,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
     services wakes the app for receipts) or the running app's listener, plus a
     sweep at start. The running app listens for state changes and reads the retained state on launch.
     Each put or delete waits up to 5 s and a send holds the lock for up to 30 s. If the task
-    outlives the wait, later reads of the phone's items wait for its completion. JSON items allow
+    outlives the wait, later reads allow it up to 10 s in total from issue. After that the
+    next read or write proceeds. JSON items allow
     up to 32 nested containers. From the first successful capability lookup that finds a node absent,
     the phone keeps its absence time until it returns. After 30 days absent a sweep drops the
     phone's items for that node and ignores its old state. The same inexact alarm used for pairs
@@ -4578,7 +4579,8 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   `android.*`), so `npm run test:wear` runs it on any JDK 17. It ports `targets/watch/Core/*`
   file for file (Timeline, PlayerRules, SleepTimer, SpanRecorder, Outbox, AckAndOffer,
   ClockSkew, AddressPicker, AccountRules, ClientHeader `wearos`, RenditionPlan, PhoneMessages,
-  HeldBooks, StatePublication, ContinueOrder, QueryString, JsonFile) with the Swift suites'
+  HeldBooks, StatePublication, ContinueOrder with `TitleRefresh` (`needsMetadata` is on the row, in `Downloads.kt`), QueryString,
+  JsonFile) with the Swift suites'
   vectors as JUnit tests: a rule changed on one watch changes on both, tests included. Swift's
   `rounded()` is `roundHalfAway` (Kotlin's `round` is half-even). Not ported (Apple-only, W4
   decision 9): `Outbox.backgroundBody`/`applyBackground`, `ClockSkew.clockOffset`,
@@ -4588,8 +4590,9 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   skips a failed file; Media3 stops on it and Play prepares it again), `PhoneInbox.swift` (the
   WatchConnectivity wake's delivery count, not Wear's `PhoneInbox` sweep of the same name) and
   `DownloadResumeStore` (URLSession resume data);
-  Wear's `SyncSchedule` says when a send runs instead. `TitleRefresh` is not ported yet: Wear
-  reads `/item` only for a book it has no cache for, so it has no retag to take. `PlaybackAttempt` is ported with its tests,
+  Wear's `SyncSchedule` says when a send runs instead. On both watches Refresh asks for item
+  titles again. Automatic refresh reuses a successful read for 24 hours. A retag updates
+  the downloaded copy's title and author while preserving its chapters, files and saved place. `PlaybackAttempt` is ported with its tests,
   its `PlaybackFailure` read from Media3's error codes (mirrored as constants; `:wear`'s
   PlaybackTest checks them against Media3). Wear's own, also pure: `Downloads.kt` (the account,
   the item cache, the downloads index, Continue listening's rows), `BookDownload` (one book's
@@ -4606,7 +4609,9 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   cut. A queued finish covers older hearing even when the watch clock went back. The marker
   stays until the queue on disk no longer holds that hearing. A fresh heard cut replaces it.
   The original events still sync. Also Wear-only are `SpanRecorder.forgetAccount` and
-  `AccountRules.awaitSignOut` in place of the Apple Watch's `signOut` gate. `JsonFile(durable = true)`
+  `AccountRules.awaitSignOut` in place of the Apple Watch's `signOut` gate, and `HeldBooks`'
+  `hasCopy`, `settle(saved)` and `stateBooks` (a Send beside a playable copy, held until the
+  index that records its time is saved). `JsonFile(durable = true)`
   syncs the bytes before its rename and the folder after (a battery death never empties the file): only
   `outbox.json`, `open-span.json`, `open-span-move.json`, `places.json` and `sent-places.json`, whose loss
   loses listening, and `account.json`, which names whose listening a launch recovers (the token,
@@ -4716,12 +4721,24 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   and its folder (`removeDownload`: the item and place under its ref may be the index's copy), a
   Remove from the phone waits unacknowledged for the next sweep, and sign-out retries an index it
   could not delete on the durable writer, ahead of the account and session removals, so a launch
-  before it lands signs out again.
+  before it lands signs out again. A held Send beside a playable copy keeps the copy's actual
+  stage and remains pending until its request time reaches disk. The running process retries an
+  unsaved index even when the account cannot release held books.
 - **Storage (decision 11)**: `TokenStore` seals the token with a non-exportable Keystore
   AES-GCM key (`audiosilo.session`), ciphertext and `device_id` in `noBackupFilesDir`;
   `allowBackup=false` and `data_extraction_rules.xml` exclude every domain. `device_name` is
   `Settings.Global.DEVICE_NAME`, else `Build.MODEL`. Cleartext is allowed by
   `network_security_config.xml` (the home address after the probe; decision 4).
+  When the session or account file is unreadable, the watch waits to restore the account (an
+  unreadable `server.json`, a cache of `GET /server`, counts as missing and is checked again).
+  The wait (session, account, places, acks or sync state unread) reads again every 5 s; after
+  30 s it offers Start over (`StorageWait`, `AppModel.startOver`), which renames the files that
+  still do not read to `<name>.unreadable-<epoch ms>` in their folder (never deleted or written
+  over; one that reads by then goes back) and goes on
+  as if they were missing; it is offered only while a file does not read. A fresh pair from the
+  phone does the same at once and signs in.
+  Continue listening retries its cached rows before refresh. The listening writer applies edits to
+  acknowledgements, places and sync state in order once the original document reads.
 - **Sign-in (decision 12)**: `AppModel.receive(PhoneMessage)` (PhoneLink's entry point, and the
   debug sign-in's) handles the phone's messages one at a time in order; a
   pair is exchanged at `base_url`, then away, then home http under `pairingFallback`; past
@@ -4749,8 +4766,9 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   unknown message type gets no receipt. `PhoneLink.start` (from `AudioSiloApp`) and every
   return to the foreground read all of `/to/<me>/` and the receipts (a sweep drops settled
   receipts before it takes items: a newer send's receipt goes at the path of the one it
-  replaces). `watch-state` is put under its own lock, always `StatePublication.due` (an older
-  state never lands last); `AppModel.publishState` works it out on the main thread only (posted
+  replaces). Data Layer reads and writes on the watch wait up to 5 s. A timed-out receipt stays
+  unacknowledged. A late successful state put triggers another check of `StatePublication.due`.
+  The watch puts state under its own lock. `AppModel.publishState` works it out on the main thread only (posted
   from a worker or PhoneLink, never locked: `HeldBooks.finishRemove` publishes under its lock);
   a book's stage moving publishes on its own, and so does the index's `saved` flipping with no
   stage moving (a full disk, or space back; fe#285): `DownloadIndex.news`, bumped once both are
@@ -4797,7 +4815,12 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   job cleanup and launch reconciliation. Sign out stops playback and tries to send the
   final span on the same tap. If listening still waits, the screen shows the count and offers
   sync or confirmed discard. If a retry sends it while the screen is open, the original tap
-  completes sign-out. Pending listening also blocks an incoming replacement account.
+  completes sign-out. Pending listening also blocks an incoming replacement account. Before
+  leaving, the watch seals the former session's logout request under `noBackupFilesDir/pending-revokes`.
+  Launch and connectivity changes retry it after a tokenless check of the issuing server's ID.
+  A successful logout or the server's confirmation that the token has expired removes the request,
+  and so does 30 days without either (`PendingRevokes.MAX_AGE_MS`, the file's write time; one
+  ahead of the clock, which was set back since, counts again from now).
 - **Debug sign-in (debug builds only)**: `src/debug/.../debug/DebugSignIn.kt` reads intent
   extras on MainActivity (`debug_pair`, `debug_book`, `debug_remove`: v1 messages as JSON taken
   as if the phone sent them; `--es debug_play 1` plays the first book on the watch).
