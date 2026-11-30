@@ -145,9 +145,9 @@ type Intent = {
   /** Asked by a queue (`queued`) whose load the receiver never answered (`answered`): until it
    * lands, no play of it is sent (`unlandedQueue`). How that queue was sent: to play or paused. */
   unanswered?: 'playing' | 'paused';
-  /** Followed (`followIntent`) off the place of such a queue, to the media it replaces: the file
+  /** Followed (`followIntent`) off the place of such a queue, to the media it replaces: the place
    * it asked for, which the receiver can still take (`queueMayLand`). */
-  late?: number;
+  late?: { trackIndex: number; position: number };
   /** The receiver's own move on to this file's start from the file before it (`followIntent`),
    * no move this phone asked for: a stall there before it lands is held as one on a landed file
    * is (`stalledPlace`). `short`: where it was last seen on the file before, when that was short
@@ -877,6 +877,9 @@ export class CastPlaybackService implements PlaybackService {
       // the mint and the load a dead stream.
       if (this.reloading !== null && this.snapshot.state !== 'playing') {
         this.update({ state: 'playing' });
+      } else if (this.queueOut() && this.snapshot.state === 'paused') {
+        // Turned on again: shown on its way, or the next press would be another play.
+        this.update({ state: 'loading' });
       }
       return;
     }
@@ -1257,9 +1260,7 @@ export class CastPlaybackService implements PlaybackService {
     } = {},
   ) {
     const chained = this.pendingIntent() ?? (opts.landed || opts.ranOn ? null : this.queueOut());
-    const late = opts.queued
-      ? undefined
-      : (this.unlandedQueue()?.trackIndex ?? this.intended?.late);
+    const late = opts.queued ? undefined : (this.unlandedQueue() ?? this.intended?.late);
     this.intended = {
       trackIndex,
       position: Math.max(0, position),
@@ -1274,8 +1275,11 @@ export class CastPlaybackService implements PlaybackService {
       queued: opts.queued || chained?.queued,
       ranOn: opts.ranOn,
       elsewhere: opts.elsewhere,
-      unanswered: opts.unanswered ?? (late === undefined ? undefined : this.intended?.unanswered),
-      late: late === trackIndex ? undefined : late,
+      unanswered: opts.unanswered ?? (late ? this.intended?.unanswered : undefined),
+      late:
+        late && late.trackIndex !== trackIndex
+          ? { trackIndex: late.trackIndex, position: late.position }
+          : undefined,
     };
   }
 
@@ -1303,10 +1307,10 @@ export class CastPlaybackService implements PlaybackService {
     const settled = isSettled(status);
     const next = !!want?.landed && index === want.trackIndex + 1;
     const runOn = (reported = 0) => {
-      if (want && index === want.late) {
+      if (want?.late?.trackIndex === index && !this.namesEarlierItem(status)) {
         // The queue never answered, taken at last while the file before was followed: not landed
         // yet (`unlandedQueue`), so a pause is owed to it and that file's stop is none.
-        this.intend(index, 0, { queued: true, unanswered: want.unanswered });
+        this.intend(index, want.late.position, { queued: true, unanswered: want.unanswered });
         return null;
       }
       const short = this.shortOf(index - 1, reported);
@@ -1430,13 +1434,13 @@ export class CastPlaybackService implements PlaybackService {
   /** Whether the receiver's last word was of media that plays, or is on its way to. */
   private lastPlaying(): boolean {
     const word = this.lastWord;
-    return !!word && (word.playerState === 'playing' || isStuck(word));
+    return !!word && (word.playerState === 'playing' || isStuck(word) || !!word.loadingItemId);
   }
 
   /** Whether the queue last sent, never answered, has yet to land: its place is still the one meant
    * (`unlandedQueue`), or the receiver was followed off it (`Intent.late`). */
   private queueMayLand(): boolean {
-    return !!this.unlandedQueue() || this.intended?.late !== undefined;
+    return !!this.unlandedQueue() || !!this.intended?.late;
   }
 
   /** Whether `status` on file `index` is the media a queue never answered replaces
@@ -1759,6 +1763,14 @@ export class CastPlaybackService implements PlaybackService {
   private ofEarlierQueue(): boolean {
     const earlier = this.earlierItems;
     return earlier?.queue === this.queueSeq && this.topItem <= earlier.top;
+  }
+
+  /** Whether `status` names, as loading or current, an item known before the queue last sent, never
+   * answered, went out (`earlierItems`): the queue it replaces, running on. */
+  private namesEarlierItem(status: CastMediaStatus): boolean {
+    const earlier = this.earlierItems;
+    const item = status.loadingItemId || status.currentItemId;
+    return !!item && earlier?.queue === this.queueSeq && item <= earlier.top;
   }
 
   /** Note the receiver's item ids in a status it sent (`topItem`, `listedItem`). */
@@ -2119,7 +2131,7 @@ export class CastPlaybackService implements PlaybackService {
   /** A pause is owed (`pauseOwed`) from now, asked at `ask` with queue `queue` the last sent. */
   private owePause(queue: number, ask: number) {
     const want = this.unlandedQueue();
-    const followed = this.intended?.late === undefined ? undefined : this.intended.trackIndex;
+    const followed = this.intended?.late && this.intended.trackIndex;
     const over = want ? want.from?.trackIndex : followed;
     this.pauseOwed = { queue, ask, over: over === want?.trackIndex ? undefined : over };
   }
@@ -2660,6 +2672,10 @@ export class CastPlaybackService implements PlaybackService {
         // The item being loaded has no position yet. The SDK can carry the previous time.
         position = 0;
       }
+      // Nor has a queue never answered as the receiver takes it: 0, or the time of the media it
+      // replaces, read as the place, would make its landing a jump from there.
+      const taking = isStuck(status) ? this.unlandedQueue() : null;
+      if (taking?.trackIndex === index) position = taking.position;
     }
     const stuck = this.stuck;
     if (

@@ -5291,13 +5291,13 @@ describe('CastPlaybackService', () => {
       });
 
       /** The book playing, then a file jump (sent playing or paused) with its load held. */
-      async function jumpHeld(playing: boolean, to = 2) {
+      async function jumpHeld(playing: boolean, to = 2, at = 0) {
         const t = setup();
         await t.svc.load(TRACKS, 0, 0, [], BOOK);
         if (playing) await t.svc.play();
         t.status({ playerState: playing ? 'playing' : 'paused', contentId: t.url(0), position: 5 });
         holdLoad(t);
-        const jump = t.svc.skipToTrack(to, 0);
+        const jump = t.svc.skipToTrack(to, at);
         await flush();
         expect(t.remote.loads.at(-1)).toMatchObject({ autoplay: playing });
         jest.mocked(t.remote.play).mockClear();
@@ -5802,6 +5802,47 @@ describe('CastPlaybackService', () => {
           expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 1 });
         },
       );
+
+      it.each([
+        ['buffering', 0],
+        ['loading', 27],
+      ] as const)(
+        'taken so, %s first, it keeps the place it asked for',
+        async (first, position) => {
+          const { t, jump } = await jumpHeld(true, 1, 300);
+          t.tick(20_000);
+          jest.advanceTimersByTime(20_000);
+          await jump;
+          t.status({ playerState: 'playing', contentId: t.url(0), position: 26 });
+          const moved = jest.fn();
+          t.svc.onRemoteMove(moved);
+          const loadingItemId = first === 'loading' ? 8 : undefined;
+          t.status({ playerState: first, loadingItemId, contentId: t.url(1), position });
+          expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 300 });
+          t.status({ playerState: 'playing', contentId: t.url(1), position: 300 });
+          // Off the file followed: told at most once, where it was asked, never from 0 on landing.
+          expect(moved.mock.calls).toEqual(first === 'buffering' ? [[1, 300]] : []);
+          expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 300 });
+        },
+      );
+
+      it('the file it replaces, refused mid-way and run on from, is held as ever', async () => {
+        const t = setup();
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        const queue = { queueItemIds: [1, 2, 3] };
+        t.status({ ...queue, playerState: 'playing', currentItemId: 1, contentId: t.url(0) });
+        holdLoad(t);
+        const jump = t.svc.skipToTrack(1, 0);
+        await flush();
+        t.tick(20_000);
+        jest.advanceTimersByTime(20_000);
+        await jump;
+        const on = (s: Partial<CastMediaStatus>) => t.status({ ...queue, ...s });
+        on({ playerState: 'playing', currentItemId: 1, contentId: t.url(0), position: 26 });
+        on({ playerState: 'buffering', currentItemId: 2, contentId: t.url(1), position: 0 });
+        expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 0, position: 26 });
+      });
 
       it('taken after the file it replaces was followed, that stop is no stop of the book', async () => {
         const { t, jump } = await jumpHeld(true);

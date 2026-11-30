@@ -852,10 +852,14 @@ describe('a load still out on the receiver', () => {
     expect(shown()).toBe('paused');
   });
 
-  it('a pause A did not take is sent again', async () => {
+  it.each([
+    ['playing', {}],
+    ['buffering', {}],
+    ['idle', { idleReason: 'error', loadingItemId: 4 }],
+  ] as const)('a pause A did not take (%s) is sent again', async (playerState, more) => {
     const { rx, a } = await unansweredStart();
     await usePlayer.getState().toggle();
-    a({ playerState: 'playing', position: 34 });
+    a({ playerState, position: 34, ...more });
     await usePlayer.getState().toggle();
     await usePlayer.getState().toggle();
     expect(rx.remote.pause).toHaveBeenCalledTimes(2);
@@ -883,8 +887,14 @@ describe('a load still out on the receiver', () => {
     jest.mocked(rx.remote.pause).mockRejectedValue(new Error('No media on the receiver'));
     await usePlayer.getState().toggle();
     expect(shown()).toBe('paused');
+    // On again while that load is out: its spinner, which the next press turns off.
+    await usePlayer.getState().toggle();
+    expect(shown()).toBe('loading');
+    await usePlayer.getState().toggle();
+    expect(shown()).toBe('paused');
     await jest.advanceTimersByTimeAsync(30_000);
     expect(shown()).toBe('paused');
+    expect(rx.remote.play).not.toHaveBeenCalled();
   });
 
   it('a pause on the spinner of a handover never answered shows Play, its refusal no error', async () => {

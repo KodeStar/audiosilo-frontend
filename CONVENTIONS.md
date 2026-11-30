@@ -5093,16 +5093,20 @@ on first need). NOT device-verified (no Cast device yet).
   ran out of its `LOAD_ANSWER_MS` with no landing, `unlandedQueue`, may leave the media it replaces
   on the receiver, another book included, so no play, speed or seek is sent there, fe#558: a play
   is held for its landing, or past `PLAY_HOLD_MS` sends the queue again, a seek sends it again
-  there, the speed goes as it lands; a play held so is shown `loading`, for the next press to turn
-  off and the store's watchdog to end; a pause is sent, as it only stops that media (not again
+  there, the speed goes as it lands; a play held so (one over a pause while the load is out too)
+  is shown `loading`, for the next press to turn off and the store's watchdog to end; a pause is
+  sent, as it only stops that media (not again
   while the receiver last said it does not play, and its rejection is no error), shows the book
   paused at once unless it shows playing (what the receiver says of that media need not be this
-  book's, and nothing else ends the spinner), and is owed to the queue, `pauseOwed`, should it
-  land playing: what the receiver says on the file it replaces,
+  book's, and nothing else ends the spinner) and the receiver last said it plays (`lastPlaying`;
+  once the load's wait is over too, its `paused` hidden meanwhile by `holdingAsked`), and is owed
+  to the queue, `pauseOwed`, should it land playing: what the receiver says on the file it replaces,
   `over`, its answer to that very pause first, settles nothing, but a play of the TV remote's there
   ends it. So does one pressed once the receiver was followed back to that file (`Intent.late`),
   whose late `interrupted` is no stop either (`queueMayLand`), and the file asked for, buffering
-  first, is then that queue taken, not the receiver running on (`followIntent`). Nor do that
+  first, is then that queue taken, at the place it asked for, not the receiver running on
+  (`followIntent`; unless the status names an item known before that queue went out,
+  `namesEarlierItem`). Nor do that
   media's statuses make the book another sender's, `replaced` (any book loaded since one landed), nor, paused within the 25 s
   with a play held, do they land the queue (the very file asked for from another URL) or drop that
   play (where it was, the queue sent paused or a pause owed to it) (`underUnlanded`). A move made
