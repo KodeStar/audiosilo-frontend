@@ -4891,14 +4891,17 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   sync or confirmed discard. If a retry sends it while the screen is open, the original tap
   completes sign-out. Pending listening also blocks an incoming replacement account. Before
   leaving, the watch seals the former session's logout request under `noBackupFilesDir/pending-revokes`.
-  Launch and connectivity changes retry it after a tokenless check of the issuing server's ID.
+  Launch, connectivity changes and a wall clock set (`ClockChangeReceiver`, a manifest receiver for
+  `TIME_SET`, which runs with the app closed too, fe#555) retry it after a tokenless check of the
+  issuing server's ID.
   A successful logout or the server's confirmation that the token has expired removes the request,
   and so does 30 days without either (`PendingRevokes.MAX_AGE_MS`). The age is monotonic within
   the boot that wrote the request (fe#540): it carries the boot's identity (the kernel's
   `/proc/sys/kernel/random/boot_id`, else `Settings.Global.BOOT_COUNT`: `PendingRevokes.bootId`)
   and `elapsedRealtime`, so a wall clock behind at the write and set right since never drops it early,
   and each pass in that boot moves the file's write time on to where the wall clock now puts the
-  write (never back: a clock set back since would make a later boot drop it early). In a later
+  write (never back: a clock set back since would make a later boot drop it early); the clock
+  receiver's pass does this when the clock is set right after the writing boot's last pass. In a later
   boot (or with no boot identity) the age is the file's write time; one ahead of the clock (set
   back since, or a boot not given the time yet) counts again from now, stamped
   with this boot's identity where there is one, so the clock set right later in that boot never

@@ -82,6 +82,17 @@
       </intent-filter>
     </service>
 
+    <!-- The wall clock was set (fe#555): the pending sign-outs get a pass, with the app closed too.
+         TIME_SET is a protected broadcast only the system sends, and exempt from Android 8's
+         implicit-broadcast limits. -->
+    <receiver
+      android:name=".storage.ClockChangeReceiver"
+      android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.TIME_SET" />
+      </intent-filter>
+    </receiver>
+
     <!-- WorkManager's foreground service runs a book's download as dataSync (BookWorker). -->
     <service
       android:name="androidx.work.impl.foreground.SystemForegroundService"

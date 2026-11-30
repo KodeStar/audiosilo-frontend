@@ -2,6 +2,7 @@
 // the device id, and the file names.
 package app.audiosilo.wear
 
+import android.content.Intent
 import app.audiosilo.wear.core.Account
 import app.audiosilo.wear.core.AckStore
 import app.audiosilo.wear.core.BookRef
@@ -24,6 +25,7 @@ import app.audiosilo.wear.core.sha256Hex
 import app.audiosilo.wear.storage.DeviceIdentity
 import app.audiosilo.wear.storage.Files
 import app.audiosilo.wear.storage.KeystoreCipher
+import app.audiosilo.wear.storage.ClockChangeReceiver
 import app.audiosilo.wear.storage.PendingRevokes
 import app.audiosilo.wear.storage.StorageWait
 import app.audiosilo.wear.storage.TokenCipher
@@ -34,6 +36,7 @@ import java.time.Instant
 import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -307,6 +310,54 @@ class TokenStoreTest {
     now = written + 2 * day
     store.retry({ JsonLoad.Missing }, { null }) { _, _ -> throw AssertionError("no server answers") }
     assertTrue("an hour into this boot, not a year", store.contains("old"))
+  }
+
+  // fe#555: written while the clock was 40 days behind, set right only after the writing boot's
+  // last pass. The clock change runs a pass (ClockChangeReceiver), which moves the write time on
+  // to where the corrected clock puts the write, so the next boot does not age the request by the
+  // old write time and drop it untried. Any other broadcast runs none.
+  @Test
+  fun aClockSetRightAfterTheLastPassRunsAPassThatKeepsTheRequestPastAReboot() = runTest {
+    val folder = File(dir, "pending")
+    val minute = 60_000L
+    val written = System.currentTimeMillis()
+    var now = written - 40L * 86_400_000L
+    var sinceBoot = 1_000L
+    var boot = "7"
+    val store = PendingRevokes(folder, PlainCipher(), sinceBootMs = { sinceBoot }, boot = { boot }) { now }
+    assertTrue(store.remember(Account("srv", "Home", 1, "reader", "https://old.invalid", signedInAt = Instant.EPOCH), "old"))
+    val old = File(folder, "${sha256Hex("old")}.bin")
+    assertTrue(old.setLastModified(now))
+    val noServer: suspend (String, String) -> Unit = { _, _ -> throw AssertionError("no server answers") }
+    val pass = { runBlocking { store.retry({ JsonLoad.Missing }, { null }, noServer) } }
+    // The writing boot's last pass, the clock still behind: nothing moves.
+    now += minute
+    sinceBoot += minute
+    pass()
+    val behind = old.lastModified()
+    // The clock is set right. A broadcast that is not a clock change runs no pass.
+    now = written + 2 * minute
+    sinceBoot += minute
+    assertFalse(ClockChangeReceiver.onAction(Intent.ACTION_TIMEZONE_CHANGED) { pass() })
+    assertEquals(behind, old.lastModified())
+    assertTrue(ClockChangeReceiver.onAction(Intent.ACTION_TIME_CHANGED) { pass() })
+    assertEquals(written.toDouble(), old.lastModified().toDouble(), 2_000.0)
+    // A reboot, the clock right: two hours old, not forty days.
+    boot = "8"
+    sinceBoot = 60_000L
+    now = written + 2 * 3_600_000L
+    pass()
+    assertTrue(store.contains("old"))
+  }
+
+  // The receiver is declared in the manifest for the system's clock broadcast, so it runs with the
+  // app closed too (the module's directory is the unit tests' working directory).
+  @Test
+  fun theClockChangeReceiverIsDeclaredForTheTimeSetBroadcast() {
+    val manifest = File("src/main/AndroidManifest.xml").readText()
+    val receiver = Regex("<receiver\\b[^>]*ClockChangeReceiver[\\s\\S]*?</receiver>").find(manifest)?.value
+    assertNotNull("ClockChangeReceiver is declared", receiver)
+    assertTrue(receiver!!.contains("android:name=\"${Intent.ACTION_TIME_CHANGED}\""))
   }
 
   // A request that does not open this time (a Keystore that refuses, a read that fails) is tried

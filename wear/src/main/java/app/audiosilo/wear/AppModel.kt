@@ -452,9 +452,11 @@ class AppModel private constructor(private val context: Context) {
   /** A logout is recorded for the session's token: its sign-out is under way (`restoreSession`'s `leaving`). */
   private fun revokeRecorded(session: JsonLoad<String>): Boolean = (session as? JsonLoad.Value)?.value?.let(revokes::contains) == true
 
-  private fun retryRevokes() {
-    scope.launch(Dispatchers.IO) { revokes.retry(tokens::load) }
-  }
+  /**
+   * A pass over the pending sign-outs: at launch, on a network, after a sign-out, and when the
+   * wall clock is set (`ClockChangeReceiver`, fe#555).
+   */
+  internal fun retryRevokes(): Job = scope.launch(Dispatchers.IO) { revokes.retry(tokens::load) }
 
   /** The session token, null when signed out (or it no longer opens). */
   fun token(): String? = tokens.token()
