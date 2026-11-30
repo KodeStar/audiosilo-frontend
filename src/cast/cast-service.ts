@@ -166,11 +166,11 @@ type Loaded = {
   /** Per track: the file position the receiver's time 0 stands for (a transcoded item
    * requested mid-file; 0 otherwise). */
   offsets: number[];
-  /** The receiver mapping a queue in flight replaces (the adopted order, or the URLs and offsets
-   * last sent: a transcoded file's `&t=`), restored if every overlapping send is rejected
-   * outright: the receiver plays on what it had. */
-  replacing?: Pick<Loaded, 'adopted' | 'urls' | 'offsets'>;
 };
+
+/** How the receiver's statuses map onto the loaded book: the adopted order, or the URLs and
+ * offsets sent (a transcoded file's `&t=`). */
+type Mapping = Pick<Loaded, 'adopted' | 'urls' | 'offsets'>;
 
 /**
  * Map the receiver's player state onto the store's. The receiver's `buffering` while it was
@@ -387,6 +387,15 @@ export class CastPlaybackService implements PlaybackService {
   private queueSeq = 0;
   /** The receiver has no media of ours (stopped from elsewhere): the next play reloads. */
   private needsReload = false;
+  /** The mapping the receiver plays while queues of ours are on their way (#490, fe#537): what it
+   * had before them, else that of the newest send it took (`queue`); the sends not answered yet
+   * (`flying`); and whether the latest send was rejected outright (`restored`: the book reads by
+   * `map`, and an older send taken late is applied then). Only a send newer than `queue` moves
+   * it, so sends answered out of order never restore the wrong one. The service's, never a
+   * `Loaded`'s: a mint replaces that while a send is out (`mintFresh`). Gone once no send is
+   * out, and with the book (`load`, `adoptQueue`, `reset`). */
+  private sending: { queue: number; map: Mapping; flying: Set<number>; restored: boolean } | null =
+    null;
   /** A null status's stop, held `NULL_SETTLE_MS` for a word of ours that says what ended
    * (`holdStop`). */
   private heldStop: { timer: ReturnType<typeof setTimeout>; queue: number } | null = null;
@@ -687,6 +696,7 @@ export class CastPlaybackService implements PlaybackService {
       ? status.playerState === 'playing' || status.playerState === 'buffering'
       : null;
     this.loaded = loaded;
+    this.sending = null;
     this.bookPlayed = true;
   }
 
@@ -725,6 +735,7 @@ export class CastPlaybackService implements PlaybackService {
       if (seq !== this.loadSeq) return;
       loaded.chapters = chapters;
       this.loaded = loaded;
+      this.sending = null;
       const ready = () =>
         this.update({
           state: 'ready',
@@ -828,7 +839,19 @@ export class CastPlaybackService implements PlaybackService {
         seq !== this.loadSeq || queue !== this.queueSeq || this.reloading !== null || this.ending;
       if (superseded()) return;
       const status = await this.read(false);
-      if (superseded() || status === undefined) return;
+      if (superseded()) return;
+      if (status === undefined) {
+        // No word on what the receiver holds (a refused first load whose read got no answer
+        // either, `load`'s `holdsBook`): the route stays, and the play is shown on its way,
+        // `playing` then `loading` as a refused reload with no answer goes (`reloadFresh`), so
+        // the store's stall watchdog offers Retry rather than a plain Play. Not once a play or
+        // pause was asked since, nor once the receiver landed the place.
+        if (ask === this.asks && !this.intended?.landed) {
+          if (this.snapshot.state !== 'playing') this.update({ state: 'playing' });
+          this.update({ state: 'loading' });
+        }
+        return;
+      }
       if (status === null && this.remintDue()) {
         // This play stands over the receiver's pushed `null` the read can answer with (its
         // stop, `holdStop`): the fresh token's load goes out playing, unless a play or pause
@@ -942,6 +965,7 @@ export class CastPlaybackService implements PlaybackService {
     this.loadSeq++;
     this.queueSeq++;
     this.loaded = null;
+    this.sending = null;
     this.seen = null;
     this.earlyEndRetryAt = null;
     this.needsReload = false;
@@ -1577,7 +1601,12 @@ export class CastPlaybackService implements PlaybackService {
     // The media it replaces on the same file (a transcoded item asked from another `&t=`).
     if (status.contentId && status.contentId !== loaded.urls[index]) return;
     want.landed = true;
-    loaded.replacing = undefined;
+    // The receiver plays the latest queue: its mapping stands, whatever an older send says.
+    if (this.sending) {
+      this.sending.queue = this.queueSeq;
+      this.sending.map = { adopted: loaded.adopted, urls: loaded.urls, offsets: loaded.offsets };
+      this.sending.restored = false;
+    }
     const at = Number.isFinite(status.position) ? status.position + loaded.offsets[index] : 0;
     if (at > 0) want.position = at;
     this.settleLanding(status);
@@ -1807,12 +1836,11 @@ export class CastPlaybackService implements PlaybackService {
       // Nothing of the new token is sent yet: the receiver still plays what was (the adopted
       // queue, read by file; a transcoded file from its `&t=`) until the reload sends this one
       // (`sendQueueOnce` replaces the mapping then, and restores it should that send be
-      // rejected outright). A send still on its way (a seek while a reload minted) keeps the
-      // mapping it replaces (`replacing`) the same way.
+      // rejected outright). A send still on its way (a seek while a reload minted) restores
+      // onto this one (`sending`).
       fresh.adopted = loaded.adopted;
       fresh.urls = loaded.urls;
       fresh.offsets = loaded.offsets;
-      fresh.replacing = loaded.replacing;
       this.loaded = fresh;
       return true;
     } finally {
@@ -1958,19 +1986,20 @@ export class CastPlaybackService implements PlaybackService {
     const i = Math.max(0, Math.min(index, loaded.items.length - 1));
     const start = itemStartingAt(loaded.items[i], position);
     const items = loaded.items.map((it, n) => (n === i ? start.item : it));
-    // The receiver plays what it had until it takes this queue: kept to restore should every
-    // send over it be rejected outright (`replacing`; the first of overlapping sends keeps it).
-    loaded.replacing ??= { adopted: loaded.adopted, urls: loaded.urls, offsets: loaded.offsets };
+    // The receiver plays what it had until it takes this queue: kept to restore should the
+    // latest send be rejected outright (`sending`; the first of overlapping sends keeps it).
+    const sending = (this.sending ??= {
+      queue: 0,
+      map: { adopted: loaded.adopted, urls: loaded.urls, offsets: loaded.offsets },
+      flying: new Set(),
+      restored: false,
+    });
+    sending.flying.add(q);
+    sending.restored = false;
     loaded.adopted = undefined;
     loaded.urls = items.map((it) => it.url);
     loaded.offsets = items.map((_, n) => (n === i ? start.offset : 0));
-    const sent = { urls: loaded.urls, offsets: loaded.offsets };
-    // Answered, though a newer send replaced it: should that one be rejected outright, this is
-    // the queue the receiver plays on.
-    const superseded = () => {
-      if (loaded.replacing) loaded.replacing = { adopted: undefined, ...sent };
-      return false;
-    };
+    const sent: Mapping = { adopted: undefined, urls: loaded.urls, offsets: loaded.offsets };
     this.askMove();
     this.intend(i, position, { fresh, queued: true });
     // A queue of ours is the book's place from now: no stall from before it holds a later file,
@@ -2005,28 +2034,21 @@ export class CastPlaybackService implements PlaybackService {
           }),
         );
       } catch (err) {
+        // Rejected after the receiver erred on it: refused, as one that resolves so is (the
+        // receiver took it).
+        const refused = q === this.queueSeq && this.refusedQueue?.seq === q;
+        this.settleSend(q, refused ? sent : null);
         if (q !== this.queueSeq) return false;
-        // Rejected after the receiver erred on it: refused, as one that resolves so is.
-        if (this.refusedQueue?.seq === q) {
-          loaded.replacing = undefined;
-          throw new ReceiverRefused(q, { err });
-        }
-        // Rejected outright: the receiver plays on what it had (`replacing`), no earlier queue
-        // of this one's (`earlierItems`).
-        const kept = loaded.replacing;
-        loaded.replacing = undefined;
+        if (refused) throw new ReceiverRefused(q, { err });
+        // Rejected outright: the receiver plays on what it had (`settleSend` restored it), no
+        // earlier queue of this one's (`earlierItems`).
         this.earlierItems = null;
-        if (kept) {
-          Object.assign(loaded, kept);
-          // Read by file again (`adopted`): its statuses are the place, not this queue's.
-          if (kept.adopted) {
-            this.intended = null;
-            this.askedMove = null;
-          }
-        }
         throw err;
       }
-      if (q !== this.queueSeq) return superseded();
+      // Taken, though a newer send may have replaced it: should that one be rejected outright,
+      // this is the queue the receiver plays on, unless a send newer than this one was taken.
+      this.settleSend(q, sent);
+      if (q !== this.queueSeq) return false;
       // A terminal error with no item can belong to either queue. Once the send settles, ask
       // whether the receiver still reports that end before retrying (not for one already
       // refused, which is sent again as it is).
@@ -2036,7 +2058,7 @@ export class CastPlaybackService implements PlaybackService {
         this.ofEarlierQueue()
       ) {
         const status = await this.read(false);
-        if (q !== this.queueSeq) return superseded();
+        if (q !== this.queueSeq) return false;
         if (this.ending) return false;
         if (
           this.ofEarlierQueue() &&
@@ -2048,7 +2070,6 @@ export class CastPlaybackService implements PlaybackService {
           this.noteRefused();
         }
       }
-      loaded.replacing = undefined;
       // The receiver answers a load with the queue's own status: none after it is an earlier one's.
       if (heard) this.earlierItems = null;
       // Its statuses stay ignored while it is sent again with a new token (the mint is a round
@@ -2067,6 +2088,37 @@ export class CastPlaybackService implements PlaybackService {
       return true;
     } finally {
       this.loadsInFlight--;
+    }
+  }
+
+  /** Send `q` was answered: taken (`took`, its mapping; a refusal after the receiver took it
+   * included) or rejected outright (null). A send newer than the mapping kept is the receiver's
+   * from now (`sending.queue`), applied at once when the latest send was rejected outright; the
+   * latest rejected outright restores the mapping kept. A send of a book since replaced, or one
+   * already answered, is no word here. */
+  private settleSend(q: number, took: Mapping | null) {
+    const sending = this.sending;
+    if (!sending?.flying.delete(q)) return;
+    if (took && q > sending.queue) {
+      sending.queue = q;
+      sending.map = took;
+      if (sending.restored) this.applyMapping(took);
+    } else if (!took && q === this.queueSeq) {
+      sending.restored = true;
+      this.applyMapping(sending.map);
+    }
+    if (sending.flying.size === 0) this.sending = null;
+  }
+
+  /** The book loaded reads the receiver's statuses by `map` from now. */
+  private applyMapping(map: Mapping) {
+    const loaded = this.loaded;
+    if (!loaded) return;
+    Object.assign(loaded, map);
+    // Read by file again (`adopted`): its statuses are the place, not a queue's.
+    if (map.adopted) {
+      this.intended = null;
+      this.askedMove = null;
     }
   }
 
@@ -2744,7 +2796,8 @@ export class CastPlaybackService implements PlaybackService {
   /** Ask the receiver once more at the deadline. Progress in the reply starts a new
    * window, and its frozen `playing` shows loading (`onStatus`). A receiver whose last word
    * was that it buffers, loads or idles there leaves the last confirmed place for the store's
-   * Retry when the read finds nothing. A `playing` it said is no frozen time without another
+   * Retry when the read finds nothing, and so does a receiver that answers it has no media
+   * (dropped without a word, fe#537). A `playing` it said is no frozen time without another
    * status at that time: a sender whose reads all fail (a hung SDK getter) must not pause a
    * healthy cast, so the window waits on for the receiver's word. */
   private async stuckLapsed() {
@@ -2768,7 +2821,14 @@ export class CastPlaybackService implements PlaybackService {
     // store's stall watchdog mid-mint.
     if (this.stuckOwned()) return this.clearStuck();
     if (this.snapshot.state !== 'playing') return;
-    if (!status && !(this.lastWord && isStuck(this.lastWord))) return this.armStuck(STUCK_MS);
+    // No answer is no word: a sender whose reads all fail must not pause a healthy cast. A
+    // receiver that answers it has no media (`null`) dropped it without saying so (fe#537):
+    // the book goes `loading` for the store's Retry, and a play reaches no media from now. Not
+    // while a pushed `null`'s stop is held (`holdStop`): that one pauses the book.
+    const empty = status === null && !this.heldStop;
+    if (!status && !empty && !(this.lastWord && isStuck(this.lastWord)))
+      return this.armStuck(STUCK_MS);
+    if (empty) this.needsReload = true;
     stuck.expired = true;
     this.update({ state: 'loading' });
   }
