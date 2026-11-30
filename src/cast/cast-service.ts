@@ -1620,7 +1620,6 @@ export class CastPlaybackService implements PlaybackService {
     if (this.sending && !this.sending.restored) {
       this.sending.queue = this.queueSeq;
       this.sending.map = mappingOf(loaded);
-      this.sending.restored = false;
     }
     const at = Number.isFinite(status.position) ? status.position + loaded.offsets[index] : 0;
     if (at > 0) want.position = at;
