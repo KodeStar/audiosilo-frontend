@@ -170,6 +170,7 @@ class AudiosiloPlayerModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("AudiosiloPlayer")
+    Constant("supportsIndexedSeek") { true }
 
     Events(
       "onState",
@@ -324,18 +325,18 @@ class AudiosiloPlayerModule : Module() {
     }
 
     // The two moves resolve once the controller reported the new place ([MoveLandings]).
-    AsyncFunction("seekTo") { seconds: Double, promise: Promise ->
+    AsyncFunction("seekTo") { seconds: Double, fileIndex: Int?, promise: Promise ->
       // `seconds` is file-relative (the store's per-track position). In chapter mode it
       // maps to (clip item, clip-relative position).
       // `known`: the file JS was last told of while a remote move held back has left it.
       moveOnMain(promise) { c, known ->
         val map = timelineMap
         if (map.clipped) {
-          val fileIndex = known ?: map.itemToFile(c.currentMediaItemIndex, 0L).first
-          val (idx, ms) = map.fileToItem(fileIndex, seconds)
+          val file = fileIndex ?: known ?: map.itemToFile(c.currentMediaItemIndex, 0L).first
+          val (idx, ms) = map.fileToItem(file, seconds)
           MoveLandings.Target(idx, ms)
         } else {
-          MoveLandings.Target(known ?: c.currentMediaItemIndex, (seconds * 1000).toLong())
+          MoveLandings.Target(fileIndex ?: known ?: c.currentMediaItemIndex, (seconds * 1000).toLong())
         }
       }
     }

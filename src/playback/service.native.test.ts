@@ -65,6 +65,23 @@ describe('the native engine, Phase 6 events', () => {
     expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 42 });
   });
 
+  it.each([true, false])(
+    'addresses the scrub to the displayed file across a remote move (indexed seek: %s)',
+    async (indexed) => {
+      const svc = await setUp();
+      const seekTo = jest.fn(async () => {});
+      const skipToTrack = jest.fn(async () => {});
+      Object.assign(mockModule, { supportsIndexedSeek: indexed, seekTo, skipToTrack });
+      send('onProgress', { trackIndex: 1, position: 10, duration: 100 });
+      const scrub = svc.seekTo(25, 1);
+      send('onRemoteMove', { trackIndex: 0, position: 80 });
+      await scrub;
+      if (indexed) expect(seekTo).toHaveBeenCalledWith(25, 1);
+      else expect(skipToTrack).toHaveBeenCalledWith(1, 25);
+      expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 25 });
+    },
+  );
+
   it('preserves a tagged remote move that landed before its load resolved', async () => {
     const svc = await setUp();
     const loading = Promise.withResolvers<void>();

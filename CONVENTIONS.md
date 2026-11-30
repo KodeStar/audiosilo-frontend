@@ -2300,13 +2300,15 @@ media GETs only.
   (so a stream that never readies, a download hot-swap or a kill during the wait keeps the chosen
   place); its deferred start seek's landing is progress only, never a second move. A remote seek
   in the ready item is told once it lands: iOS holds the progress timer and the file change
-  meanwhile (`remoteMovePending`, the latest seek only, `seekGeneration`). A JS `seekTo` lands in
-  the file JS was last told of (`publishedIndex`): the chosen file once a rebuild told it, the
-  file before a seek that ran on into the next one, whose move is then dropped. Android's service
-  has already moved: the module holds its controller's samples (`RemoteMoveReports`) until the
-  seek discontinuity at the move's place confirms it, else 300 ms (each held move its own wait),
-  then sends what it held; a JS move drops any move still held and lands in the file JS was last
-  told of, as on iOS (`RemoteMoveReports.supersede`). `service.native.ts` tells the store of the
+  meanwhile (`remoteMovePending`, the latest seek only, `seekGeneration`). A JS `seekTo(position, fileIndex)` carries the file the scrubber
+  showed. iOS rebuilds if the player has moved to another file. Android maps that file and
+  position to a chapter item, even if the controller has already published a remote move.
+  Older JS can omit the index. On older binaries without `supportsIndexedSeek`, JS uses
+  `skipToTrack` for an indexed seek. Android holds controller samples until the remote
+  discontinuity confirms the move or 300 ms elapse. A newer JS seek supersedes a held move.
+  On iOS a remote seek that exhausts the queue sends the final file and its end before
+  `ended`. A rebuild waiting to play at its start seek reports `loading`; cancelling that
+  play reports `paused`. `service.native.ts` tells the store of the
   move before its listeners take the landed place (fe#211). For a binary that sends the place
   first, a tick that jumped while playing (in one file, past what playing explains, or a second
   back; never a play's first tick, a resume's auto-rewind) is held up to 600 ms for its move,
@@ -2524,7 +2526,7 @@ media GETs only.
   the spoiler gates and a Cast receiver read. One that can't take that order (a start given no
   chapters) leaves the book streaming. Only a download holding other files moves the listener:
   to the same file (by path-keyed track id) when it has it, else to the same whole-book place,
-  the resume floor moving with it. While that moves the track index (`swapHold`, which holds
+  the resume floor moving with it. While the two file orders differ (`swapHold`, which holds
   the download's queue), the engine's reports at the download's index are read back onto the
   stream's queue by file (`throughSwap`, in the snapshot intake; a file the stream lacks keeps
   the store's place), so a stop, the sleep timer and jump undo read the playing file's place.
@@ -3079,10 +3081,14 @@ media GETs only.
     twice it is one event. A book playing with none open (its play's own could not open: a
     load, the hot-swap or an adoption's reload held the place) gets one at that same 5 s keep
     (`openMissingSpan`), not only at the save loop's tick, which may be a minute away: what
-    plays before a span opens is in no listening event. The keep never moves the span's end back (a
-    native move's landed place reached the store before the move; the native service now holds
-    it back, fe#211); a save and the loop's cut take where the engine is (applying that rule
-    there froze the span after a seek back or a hot-swap to another file order). The end's `finish` goes into the outbox behind the last span's close
+    plays before a span opens is in no listening event. A remote move closes the span at the last trusted playing tick,
+    including listening since its last keep. After a rewind, keeps and cuts refuse an old
+    forward tick beyond the time played at the span's speed plus reported skipped silence
+    and the position tolerance, all counted from the rewind's own time and place (an end taken
+    since can have arrived late). They retain the last trusted file and seconds. The guard lasts
+    `ASK_SETTLE_MAX_MS` from the rewind (`rewindGuard`), the time a report from before a seek
+    can still come: kept to a pause, a file the engine measured short froze the span's end at
+    the place before it. The end's `finish` goes into the outbox behind the last span's close
     (`finishAfter`, server#359: a 12 s book's finish went first and found no session to mark),
     and behind a close already on its way (the web's `paused` before `ended`): the order is
     the outbox's (`appendInTurn`: in its turn behind every close queued before it, the same
@@ -4260,9 +4266,19 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   `keepServerPlace`), so an in-progress book never opens at 0 offline. The server's finished row
   beats a newer place here under the phone's `serverFinishWins` (the finish is newer, or at a
   version not seen here, and none of this watch's events wait). An unfinished row from this watch
-  is taken when its position differs, its version is at least the acknowledged version, and its
-  update time, corrected for server clock skew, is later than the local place; taken, it becomes
-  the watch's place (`LocalPlace.fromRow`), so a play that saves none still leaves it. The outbox keeps
+  is taken when its position differs, its version is at least the acknowledged version, and it is
+  newer than the local place. Newer is read from the row's `last_span` when the server sends one
+  (fe#421): the cut's own `ended_at`, on the watch's clock, more than a millisecond after the local
+  place (`Resume.SAME_MOMENT`), so a seek made just before a reload, or a skip back made offline
+  before a background upload landed, is not undone by the cut before it, which the server dates on
+  arrival. Both watches compare that millisecond in whole microseconds (a Swift `Date` carries
+  about 0.1 µs of rounding). A row whose position is not its `last_span.to_pos` (`REMAP_SLACK`,
+  0.01 s) was moved onto the server's file order and carries no file, so it never replaces a place
+  kept here (with none kept, it is the place to start from, as any row is). A server without
+  `last_span` keeps the old rule: the update time, corrected for server clock skew, is later than
+  the local place. Taken, the row becomes the watch's place (`LocalPlace.fromRow`, dated by the
+  span's end when it has one), so a play that saves none still leaves it. The shared vectors are
+  `watch-core/Tests/WatchCoreTests/Fixtures/resume-own-row.json`. The outbox keeps
   each book's last heard cut in `sent-places.json`, written atomically as it queues spans, before
   either uploader sends them. Removing a download, finishing a book or taking a finished row drops
   its cut. While older listening still waits, a marker keeps it from restoring that cut. Signing
@@ -4646,8 +4662,8 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   `SpanRecorder.playingTick`, `recover(carry)`, `keep(heardAt)` and the cut's (`tick`, `cut`), `move`'s `acknowledge`,
   `OpenSpan.fromHeard`, the recorder's `keepPlace` and the stalled-span rule (`Spans.STALL`),
   `PlaceStore.set(save:)` and `PlaceStore.recover`, the `DurableWriter`, and the outbox removing
-  its file when empty. Both watches use `Resume.plan`'s `clockSkewMs` for their own newer row,
-  another device's row and a finish's `finished_at` (the phone's `serverTimeOf`), and recover the last heard cuts with `PlaceStore.recoverCuts`: Wear's `Outbox.recoverListening`
+  its file when empty. Both watches use `Resume.plan`'s `clockSkewMs` for their own newer row
+  from a server without `last_span`, another device's row and a finish's `finished_at` (the phone's `serverTimeOf`), and recover the last heard cuts with `PlaceStore.recoverCuts`: Wear's `Outbox.recoverListening`
   and the Apple Watch's `Outbox.restorePlaces` both read the queue and the account's
   `sent-places.json`. A download removal or an accepted finished server row forgets the book's
   cut. A queued finish covers older hearing even when the watch clock went back. The marker
@@ -4989,11 +5005,18 @@ on first need). NOT device-verified (no Cast device yet).
   taken for the old media). A playing or paused status naming the asked URL can land a load
   in flight. A known item of the replaced queue is ignored even when the URL matches.
   An anonymous terminal error before the first new item gets a confirming status read once
-  the load settles. A send the SDK rejects with no error from the receiver restores the mapping
-  it replaced (`Loaded.replacing`: the adopted order, or the URLs and offsets last sent, a
-  transcoded file's `&t=`), so the receiver's statuses read as before; a mint keeps that
-  mapping until its queue is sent. A refused reload whose status read gets no answer keeps the
-  route and goes `loading` (the store's Retry), never left shown `playing`. A play asked for while a queue of
+  the load settles. The latest send the SDK rejects with no error from the receiver restores the
+  mapping it replaced (`sending`: the adopted order, or the URLs and offsets last sent, a
+  transcoded file's `&t=`), so the receiver's statuses read as before. The service owns that
+  mapping, so a mint while a send is out keeps it until its queue is sent, and only a send newer
+  than the one the receiver is known to play moves it (an earlier send taken late after the
+  latest was rejected is the mapping then, a landing on the restored media meanwhile included;
+  an earlier one never answered (`answered`) is no word, whether its wait ran out before or after
+  that rejection, nor is one taken after a later one was, fe#537). A refused
+  reload whose status read gets no answer keeps the route and goes `loading` (the store's
+  Retry), never left shown `playing`; so does the play after a refused first load whose read got
+  no answer (the handover's, `play`: `playing` then `loading`), never a plain Play, unless a
+  play or pause was asked since or the receiver landed the place. A play asked for while a queue of
   ours (or its mint) is on its way is not sent to the receiver, nor does it send a second queue
   (for at most `PLAY_HOLD_MS`, 25 s, so a load never answered holds no play for good):
   the queue goes out playing, or is played once it answers (a load refused with no mint due
@@ -5120,9 +5143,13 @@ on first need). NOT device-verified (no Cast device yet).
   items gets a final status read after 60 seconds without progress. The phone shows loading
   at the receiver's place and the store offers Retry after its three-second grace period.
   Repeated frozen reports and reason-less idle leave that grace period running. The stall is
-  the receiver's word, never missing reads: a final read that finds nothing shows loading only
+  the receiver's word, never missing reads: a final read that gets no answer shows loading only
   when its last status said it buffers, loads or idles there; after a `playing`, the window
-  waits for a status at the frozen time (`lastWord`). A frozen PLAYING pushed after suspension
+  waits for a status at the frozen time (`lastWord`). A final read the receiver answers with no
+  media (it dropped its media without a status, fe#537) shows loading too, and the next play
+  loads the book again there (not while a pushed no-media's stop is held, `holdStop`), unless a
+  settled status of the book (not a frozen `playing` at the window's time) says the receiver
+  holds it after all (`emptyReadQueue`). A frozen PLAYING pushed after suspension
   gets a fresh read before the phone shows loading, so a sender whose reads all fail never
   pauses a healthy cast. A hold, load
   or reload of ours owns the state instead (`stuckOwned`), one that read began included (its
@@ -5219,7 +5246,8 @@ clearing Expo's lazy globals after a test; the file says how. **Jest proves noth
 native module's pure parts have checks of their own that need no device: the Android JVM tests
 (`TimelineMapTest`, `NarrationSilenceProcessorTest`, `VoiceBoostProcessorTest`; after an
 Android prebuild, `./gradlew :audiosilo-player:testDebugUnitTest` under JDK 17) and the iOS
-host self-check for `ChapterClips.swift` + `VoiceBoostDSP.swift` + `CarArtworkPath.swift`
+host self-check for `ChapterClips.swift` + `VoiceBoostDSP.swift` + `CarArtworkPath.swift` +
+`AuthScope.swift` + `TransportReports.swift`
 (`modules/audiosilo-player/ios/SelfCheck/run.sh`, Xcode toolchain only). Android Auto needs the
 Desktop Head Unit, CarPlay the Simulator, and lock
 screens, the effects by ear, widgets and the locked-phone token read a device; the docs' Testing
@@ -6176,7 +6204,12 @@ under their empty state).
   on tab roots; Q on the web (`useUpNextShortcut`); `openUpNext()` / `toggleUpNext()` for anyone else. It
   shows ONE connection's queue: the loaded book's, else the default (`queueConnectionId`). Every write keeps
   hidden rows: a reorder (grip drag via gesture-handler, arrow keys on the grip or Alt+arrows, screen-reader
-  Move up/down) is a positioned add with the visible index, Clear is exact-path deletes with one Undo.
+  Move up/down) is a positioned add with the visible index. A live drag holds the order it
+  started with through a queue refresh (the web cancelled a drag whose row React moved), drops
+  the entry into the latest queue beside the row it was dropped against (`dropIndex`: the
+  nearest still queued if that one went; put back on its own slot, nothing moves), and
+  cancels if the entry disappears. Clear is
+  exact-path deletes with one Undo.
   Play now goes through the shared `usePlayBook` (below). Web
   desktop covers (`CoverTile`) are HTML5 drag sources (`drag-source.web.ts`) for the drawer's drop zone,
   which takes only a book from the queue's own server. The queue's head is what plays next

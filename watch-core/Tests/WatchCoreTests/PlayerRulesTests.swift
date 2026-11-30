@@ -314,6 +314,55 @@ final class ResumeTests: XCTestCase {
     XCTAssertEqual(p, ResumePlan(position: 300, file: "a.mp3", filePos: 300, start: .jump, unfinish: true, tookRow: false))
   }
 
+  // fe#421, shared with wear-core's PlayerRulesTest: the own row by the cut it names (`last_span`),
+  // and by its own time when the server names none.
+  func testSharedOwnRowVectors() throws {
+    struct Place: Decodable {
+      let position: Double
+      let file: String?
+      let filePos: Double?
+      let at: String
+    }
+    struct Expect: Decodable {
+      let position: Double
+      let file: String?
+      let filePos: Double?
+      let start: ListeningStart
+      let unfinish, tookRow: Bool
+    }
+    struct Vector: Decodable {
+      let name: String
+      let local: Place?
+      let row: ProgressRow
+      let ackVersion: Int?
+      let clockSkewMs: Double?
+      let expect: Expect
+    }
+    let url = try XCTUnwrap(Bundle.module.url(forResource: "resume-own-row", withExtension: "json"))
+    // The row as the server sends it: Wire.decoder turns its snake_case keys into the model's.
+    let vectors = try Wire.decoder.decode([Vector].self, from: Data(contentsOf: url))
+    XCTAssertEqual(vectors.count, 15)
+    for v in vectors {
+      let local = try v.local.map { p in
+        LocalPlace(position: p.position, file: p.file, filePos: p.filePos, at: try XCTUnwrap(ISOTime.parse(p.at), v.name))
+      }
+      let plan = Resume.plan(local: local, row: v.row, deviceId: "watch", ackVersion: v.ackVersion, total: 1800,
+                             clockSkewMs: v.clockSkewMs ?? 0)
+      let e = v.expect
+      XCTAssertEqual(plan, ResumePlan(position: e.position, file: e.file, filePos: e.filePos, start: e.start,
+                                      unfinish: e.unfinish, tookRow: e.tookRow), v.name)
+    }
+  }
+
+  // A taken own row becomes the watch's place at the cut's own end, not the row's arrival.
+  func testTheWatchsOwnRowIsDatedByItsLastSpan() throws {
+    var r = row(position: 640.73, version: 29, device: "watch", updatedAt: "2026-10-25T08:00:12.400Z")
+    XCTAssertEqual(LocalPlace.fromRow(r, clockSkewMs: 0)?.at, ISOTime.parse("2026-10-25T08:00:12.400Z"))
+    r.lastSpan = LastSpan(endedAt: "2026-10-25T08:00:12.000Z", toPos: 640.73)
+    let sent = try XCTUnwrap(LocalPlace.fromRow(r, clockSkewMs: 15_000))
+    XCTAssertEqual(sent, LocalPlace(position: 640.73, at: ISOTime.parse("2026-10-25T08:00:12.000Z")!, speed: 1))
+  }
+
   func testTheSpeedFollowsThePlaceTaken() {
     var r = row()
     r.playbackSpeed = 1.5
