@@ -89,11 +89,11 @@ class AddressRouter(private val scope: CoroutineScope, private val probe: Server
         begin(account, home())
       }
       val joined = generation.get()
-      changes.first { it != seen || landed?.generation == joined }
+      changes.first { it != seen }
       // It landed: its answer is as new as one of our own, also when nothing answered.
       val l = landed
       if (l != null && l.generation == joined && session == signOuts.get()) {
-        return l.url?.takeIf { AddressPicker.isOwn(it, account.serverUrl, account.addresses) }
+        return AddressPicker.tokenBase(l.url, account.serverUrl, account.addresses)
       }
     }
     return null
@@ -110,7 +110,7 @@ class AddressRouter(private val scope: CoroutineScope, private val probe: Server
    */
   fun proved(url: String, since: Int, account: Account) {
     if (since != generation.get() || picking || tokenBase(account) != null) return
-    if (!AddressPicker.isOwn(url, account.serverUrl, account.addresses) || isHome(url, account)) return
+    if (!AddressPicker.isOwn(url, account.serverUrl, account.addresses) || AddressPicker.isHome(url, account.addresses)) return
     move(url)
   }
 
@@ -123,9 +123,6 @@ class AddressRouter(private val scope: CoroutineScope, private val probe: Server
     pick.value = url
     changes.update { it + 1 }
   }
-
-  private fun isHome(url: String, account: Account): Boolean =
-    account.addresses?.home?.let { AddressPicker.sameURL(url, it) } == true
 
   /** Start on the address the sign-in answered at (already proven: the exchange checked it). */
   fun start(at: String?) {
@@ -167,7 +164,7 @@ class AddressRouter(private val scope: CoroutineScope, private val probe: Server
       if (mine == generation.get()) {
         picking = false
         landed = Landed(mine, url)
-        move(url?.takeIf { home || !isHome(it, account) })
+        move(url?.takeIf { home || !AddressPicker.isHome(it, account.addresses) })
       }
     }
   }
@@ -201,8 +198,7 @@ class AddressRouter(private val scope: CoroutineScope, private val probe: Server
    */
   fun leaveHome(account: Account) {
     drop()
-    val c = pick.value ?: return
-    if (isHome(c, account)) move(null)
+    if (pick.value?.let { AddressPicker.isHome(it, account.addresses) } == true) move(null)
   }
 
   /** Signed out: no pick. */
@@ -245,21 +241,18 @@ class ProvenBookServer(
   private var provenAt = clock()
 
   private suspend fun proven(): BookServer {
-    val at = base
-    val home = account.addresses?.home
-    if (at != null && home != null && AddressPicker.sameURL(at, home)) {
-      val age = clock().secondsSince(provenAt)
-      // A clock set back is no proof either.
-      if (age < 0 || age >= AddressRouter.HOME_RECHECK) {
-        val next = AddressPicker.pick(account.serverUrl, account.addresses, account.serverId, probe = probe)
-        provenAt = clock()
-        if (next == null || !AddressPicker.sameURL(next, at)) {
-          base = next
-          server = next?.let(client)
-        }
-      }
+    if (base?.let { AddressPicker.isHome(it, account.addresses) } == true && aged()) {
+      base = AddressPicker.pick(account.serverUrl, account.addresses, account.serverId, probe = probe)
+      server = base?.let(client)
+      provenAt = clock()
     }
     return server ?: throw IOException("no address of the server answers")
+  }
+
+  /** A clock set back is no proof either. */
+  private fun aged(): Boolean {
+    val age = clock().secondsSince(provenAt)
+    return age < 0 || age >= AddressRouter.HOME_RECHECK
   }
 
   override suspend fun item(ref: BookRef): Book = proven().item(ref)

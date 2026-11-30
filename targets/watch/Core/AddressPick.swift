@@ -11,7 +11,7 @@ final class AddressPick {
   private(set) var current: String? {
     didSet {
       if current != oldValue { changed?(current) }
-      if current != nil { wake() }
+      wake()
     }
   }
 
@@ -67,7 +67,7 @@ final class AddressPick {
       await changes()
       // It landed: its answer is as new as one of our own, also when nothing answered.
       if let landed, landed.generation == joined, session == signOuts {
-        return landed.url.flatMap { AddressPicker.isOwn($0, serverURL: serverURL, addresses: addresses) ? $0 : nil }
+        return AddressPicker.tokenBase(current: landed.url, serverURL: serverURL, addresses: addresses)
       }
     }
     return nil
@@ -99,7 +99,7 @@ final class AddressPick {
   /// Never home (only a pick takes it), nor over a pick in flight or made since.
   func proved(_ url: String, since mark: Int, serverURL: String, addresses: ServerAddresses?) {
     guard mark == generation, !picking, tokenBase(serverURL: serverURL, addresses: addresses) == nil,
-      AddressPicker.isOwn(url, serverURL: serverURL, addresses: addresses), !isHome(url, addresses)
+      AddressPicker.isOwn(url, serverURL: serverURL, addresses: addresses), !AddressPicker.isHome(url, addresses)
     else { return }
     current = url
   }
@@ -121,7 +121,7 @@ final class AddressPick {
   /// still in flight with it. Nothing takes its place unasked.
   func leaveHome(serverURL: String, addresses: ServerAddresses?) {
     drop()
-    if let c = current, isHome(c, addresses) { current = nil }
+    if let c = current, AddressPicker.isHome(c, addresses) { current = nil }
   }
 
   /// Signed out: no pick.
@@ -129,10 +129,6 @@ final class AddressPick {
     signOuts += 1
     drop()
     current = nil
-  }
-
-  private func isHome(_ url: String, _ addresses: ServerAddresses?) -> Bool {
-    addresses?.home.map { AddressPicker.sameURL(url, $0) } == true
   }
 
   private func drop() {
@@ -174,8 +170,7 @@ final class AddressPick {
       // In the same step: a request joining the pick finds it made.
       self.picking = false
       self.landed = (mine, url)
-      self.current = home || url.map { self.isHome($0, addresses) } != true ? url : nil
-      self.wake()
+      self.current = url.flatMap { !home && AddressPicker.isHome($0, addresses) ? nil : $0 }
     }
   }
 

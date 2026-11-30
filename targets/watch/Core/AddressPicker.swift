@@ -76,7 +76,7 @@ enum AddressPicker {
   /// the home address itself (paired on the home network: it syncs in the foreground).
   static func unattended(serverURL: String, addresses: ServerAddresses?) -> String? {
     let url = fallback(serverURL: serverURL, addresses: addresses)
-    if let home = addresses?.home, sameURL(url, home) { return nil }
+    if isHome(url, addresses) { return nil }
     return url
   }
 
@@ -148,8 +148,12 @@ enum AddressPicker {
   /// Whether `url` is one of the account's own addresses (a pick that no longer is one falls
   /// back to the paired URL).
   static func isOwn(_ url: String, serverURL: String, addresses: ServerAddresses?) -> Bool {
-    sameURL(url, serverURL) || addresses?.home.map { sameURL(url, $0) } == true
-      || addresses?.away.map { sameURL(url, $0) } == true
+    sameURL(url, serverURL) || isHome(url, addresses) || addresses?.away.map { sameURL(url, $0) } == true
+  }
+
+  /// Whether `url` is the account's home address.
+  static func isHome(_ url: String, _ addresses: ServerAddresses?) -> Bool {
+    addresses?.home.map { sameURL(url, $0) } == true
   }
 
   /// Where to exchange when `base` could not connect without a server answering (and not a

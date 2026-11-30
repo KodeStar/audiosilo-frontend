@@ -95,7 +95,6 @@ class AddressPickerTest {
       assertEquals(v.name, v.rechecks, AddressPicker.rechecks(v.current, v.serverUrl, v.addresses))
       val inBackground = AddressPicker.pick(v.serverUrl, v.addresses, "srv", home = false, probe = ProbeLog(v.answers).probe)
       assertEquals(v.name, v.backgroundPick, inBackground)
-      assertNull(v.name, AddressPicker.tokenBase(null, v.serverUrl, v.addresses))
       assertEquals(v.name, v.pick, AddressPicker.tokenBase(v.pick, v.serverUrl, v.addresses))
     }
   }

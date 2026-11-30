@@ -587,11 +587,11 @@ class AppModel private constructor(private val context: Context) {
     val mark = router.mark
     val info = orNull { ApiClient(base, null).serverInfo() } ?: return
     // Signed out (or switched) while it was asked: the answer is no longer this account's.
-    if (_account.value?.accountId != a.accountId) return
+    if (!isSession(a)) return
     // Another server now at the address (fe#552): not this one, so its answer is not kept (its
     // `unauthorized_mark` would decide whose a 401 is), as if it had not answered.
     if (!AddressPicker.isThisServer(info, a.serverId)) return
-    if (isSession(a)) router.proved(base, mark, a)
+    router.proved(base, mark, a)
     _server.value = info
     serverFile.write(info)
     _phase.value = if (info.supportsWatch) Phase.Ready else Phase.TooOld(info.version)

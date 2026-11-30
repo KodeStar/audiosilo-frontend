@@ -154,9 +154,10 @@ object AddressPicker {
 
   /** Whether `url` is one of the account's own addresses (a pick that no longer is falls back). */
   fun isOwn(url: String, serverURL: String, addresses: ServerAddresses?): Boolean =
-    sameURL(url, serverURL) ||
-      addresses?.home?.let { sameURL(url, it) } == true ||
-      addresses?.away?.let { sameURL(url, it) } == true
+    sameURL(url, serverURL) || isHome(url, addresses) || addresses?.away?.let { sameURL(url, it) } == true
+
+  /** Whether `url` is the account's home address. */
+  fun isHome(url: String, addresses: ServerAddresses?): Boolean = addresses?.home?.let { sameURL(url, it) } == true
 
   /**
    * Where to exchange when `base` could not connect without a server answering (and not a timeout):
