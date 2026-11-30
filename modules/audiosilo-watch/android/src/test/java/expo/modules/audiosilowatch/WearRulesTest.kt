@@ -165,6 +165,10 @@ class TargetAndSnapshotTest {
     val b = WearRules.fingerprint(Json.decodeObject("""{"v":1,"type":"watch-state","books":[{"path":"B"}]}""".toByteArray())!!)
     val again = WearRules.fingerprint(Json.decodeObject("""{"v":1,"type":"watch-state","books":[{"path":"A"}]}""".toByteArray())!!)
     assertEquals("the same state reads the same in another launch", a, again)
+    // Two counts moving in step (a sum over the entries would leave it unchanged) still change it.
+    val before = WearRules.fingerprint(Json.decodeObject("""{"unsent_events":1,"couldnt_sync":0}""".toByteArray())!!)
+    val after = WearRules.fingerprint(Json.decodeObject("""{"unsent_events":0,"couldnt_sync":1}""".toByteArray())!!)
+    assertTrue(before != after)
     // w2 (the watch now worn) changed since the phone last read it; w1 (put away) did not.
     assertEquals(setOf("w2"), WearRules.freshStates(mapOf("w1" to a, "w2" to b), mapOf("w1" to a, "w2" to a), setOf("w1", "w2")))
     // An earlier build kept a time but no fingerprint: its time stands. Never seen at all: seen now.

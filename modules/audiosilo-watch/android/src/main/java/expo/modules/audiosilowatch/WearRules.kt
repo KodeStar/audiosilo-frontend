@@ -142,8 +142,12 @@ object WearRules {
   fun freshStates(prints: Map<String, Int>, kept: Map<String, Int>, seen: Set<String>): Set<String> =
     prints.filter { (node, print) -> kept[node]?.let { it != print } ?: (node !in seen) }.keys
 
-  /** A `watch-state`'s fingerprint for `freshStates`: the same decoded state gives the same one in every launch. */
-  fun fingerprint(state: Map<String, Any?>): Int = state.hashCode()
+  /**
+   * A `watch-state`'s fingerprint for `freshStates`: the same decoded state gives the same one in
+   * every launch. Taken over its JSON text, not `Map.hashCode` (a sum over the entries, which two
+   * counts moving in step, one up and one down, can leave unchanged).
+   */
+  fun fingerprint(state: Map<String, Any?>): Int = Json.encode(state).hashCode()
 
   /**
    * What `getSnapshot` answers (`NativeWatchSnapshot` in modules/audiosilo-watch/index.ts):
