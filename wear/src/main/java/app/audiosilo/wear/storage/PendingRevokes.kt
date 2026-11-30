@@ -6,9 +6,9 @@ import app.audiosilo.wear.core.RevokeRequest
 import app.audiosilo.wear.core.JsonLoad
 import app.audiosilo.wear.core.JsonFile
 import app.audiosilo.wear.core.Wire
+import app.audiosilo.wear.core.sha256Hex
 import app.audiosilo.wear.net.ApiClient
 import java.io.File
-import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -17,10 +17,7 @@ import kotlinx.coroutines.sync.withLock
 internal class PendingRevokes(private val directory: File, private val cipher: TokenCipher) {
   private val sending = Mutex()
 
-  private fun file(token: String): File {
-    val key = MessageDigest.getInstance("SHA-256").digest(token.encodeToByteArray()).joinToString("") { "%02x".format(it) }
-    return File(directory, "$key.bin")
-  }
+  private fun file(token: String): File = File(directory, "${sha256Hex(token)}.bin")
 
   fun contains(token: String): Boolean = file(token).isFile
 

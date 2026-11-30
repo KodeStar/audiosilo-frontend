@@ -250,11 +250,12 @@ data class TakenReceipt(val path: String, val sentAt: String?) {
  * the item; path identity is in the payload.
  */
 object BookKey {
-  fun of(accountId: String, libraryId: Long, path: String): String =
-    MessageDigest.getInstance("SHA-256")
-      .digest("$accountId|$libraryId|$path".toByteArray(Charsets.UTF_8))
-      .joinToString("") { "%02x".format(it) }
+  fun of(accountId: String, libraryId: Long, path: String): String = sha256Hex("$accountId|$libraryId|$path")
 }
+
+/** Lowercase hex SHA-256 of `text`'s UTF-8 bytes. */
+fun sha256Hex(text: String): String =
+  MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
 object PhoneMessages {
   const val VERSION = 1

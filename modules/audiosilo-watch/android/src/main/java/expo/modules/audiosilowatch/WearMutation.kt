@@ -7,16 +7,19 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal class WearMutation(private val waitMs: Long, private val nanoTime: () -> Long = System::nanoTime) {
   private var pending: Deferred<*>? = null
 
-  private var started = 0L
+  /** Past this (issue time plus two waits) a task that never answered is dropped. */
+  private var deadlineNs = 0L
+
+  private fun beforeDeadline() = nanoTime() < deadlineNs
 
   suspend fun settled() {
     val previous = pending ?: return
     // Allow a late completion one more wait. An outer snapshot timeout can cancel this
     // wait too, so measure from issue time, never from the start of the latest caller.
-    val remaining = 2 * waitMs - (nanoTime() - started) / 1_000_000
-    if (remaining > 0 && !previous.isCompleted) {
-      val settled = withTimeoutOrNull(minOf(waitMs, remaining)) { previous.join() }
-      if (settled == null && (nanoTime() - started) / 1_000_000 < 2 * waitMs) throw NoAnswerException()
+    if (beforeDeadline() && !previous.isCompleted) {
+      val remainingMs = (deadlineNs - nanoTime() + 999_999) / 1_000_000
+      val settled = withTimeoutOrNull(minOf(waitMs, remainingMs)) { previous.join() }
+      if (settled == null && beforeDeadline()) throw NoAnswerException()
     }
     pending = null
   }
@@ -24,7 +27,7 @@ internal class WearMutation(private val waitMs: Long, private val nanoTime: () -
   suspend fun run(start: () -> Deferred<*>) {
     settled()
     val task = start()
-    started = nanoTime()
+    deadlineNs = nanoTime() + 2 * waitMs * 1_000_000
     pending = task
     withTimeoutOrNull(waitMs) {
       task.await()
