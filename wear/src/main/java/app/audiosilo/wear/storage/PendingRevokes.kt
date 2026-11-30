@@ -36,6 +36,12 @@ internal class PendingRevokes(
 ) {
   private val sending = Mutex()
 
+  /**
+   * Held while a write time moves (`inBootAge`): a pass and `reanchor` never put back the time the
+   * other moved on.
+   */
+  private val lock = Any()
+
   private fun file(token: String): File = File(directory, "${sha256Hex(token)}.bin")
 
   fun contains(token: String): Boolean = file(token).isFile
@@ -73,7 +79,7 @@ internal class PendingRevokes(
     for (kept in directory.listFiles().orEmpty()) {
       if (kept.extension != "bin") continue
       try {
-        inBootAge(kept, open(kept), nowMs())
+        inBootAge(kept, open(kept))
       } catch (_: Exception) {
         // Not opened this time (a Keystore that refuses, a read that fails): the next pass.
       }
@@ -174,7 +180,7 @@ internal class PendingRevokes(
    * it untried; else its write time is moved to now.
    */
   private fun ageMs(kept: File, request: RevokeRequest?, now: Long): Long {
-    inBootAge(kept, request, now)?.let { return it }
+    inBootAge(kept, request)?.let { return it }
     val current = boot()
     val sinceBoot = sinceBootMs()
     val written = kept.lastModified()
@@ -191,17 +197,20 @@ internal class PendingRevokes(
   /**
    * `ageMs` within the boot that wrote `request`: its age by the monotonic clock, the file's write
    * time moved on (never back) to where the wall clock now puts the write. Null in a later boot,
-   * with no boot identity, or with `request` null.
+   * with no boot identity, or with `request` null. The clock is read under `lock`: a pass that read
+   * it just before the clock was set never puts back the time `reanchor` moved on since.
    */
-  private fun inBootAge(kept: File, request: RevokeRequest?, now: Long): Long? {
+  private fun inBootAge(kept: File, request: RevokeRequest?): Long? {
     val writtenBoot = request?.boot ?: return null
     val writtenSinceBoot = request.sinceBootMs ?: return null
-    val sinceBoot = sinceBootMs()
-    if (writtenBoot != boot() || sinceBoot < writtenSinceBoot) return null
-    val age = sinceBoot - writtenSinceBoot
-    val anchor = now - age
-    if (anchor - kept.lastModified() > ANCHOR_SLACK_MS) kept.setLastModified(anchor)
-    return age
+    synchronized(lock) {
+      val sinceBoot = sinceBootMs()
+      if (writtenBoot != boot() || sinceBoot < writtenSinceBoot) return null
+      val age = sinceBoot - writtenSinceBoot
+      val anchor = nowMs() - age
+      if (anchor - kept.lastModified() > ANCHOR_SLACK_MS) kept.setLastModified(anchor)
+      return age
+    }
   }
 
   companion object {
