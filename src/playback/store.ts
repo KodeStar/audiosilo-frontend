@@ -120,7 +120,7 @@ import { createPlaybackService } from './service';
 import { provideSpanCut } from './span-cut';
 import { spanRecovered } from './span-recovery';
 import { bookSpeed } from './time-left';
-import { flushTimeSaved, noteSilenceSaved } from './time-saved';
+import { flushTimeSaved, noteSilenceSaved, silenceDelta } from './time-saved';
 import { mayNeedWebTranscode } from './transcode';
 import { resolveWebTranscode } from './transcode-capability';
 import {
@@ -1528,9 +1528,11 @@ const MAX_SPAN_MS = 60 * 60_000;
 
 /** The span being played, else null. */
 let span: OpenSpan | null = null;
-// After a rewind, the engine can still report the old, higher file position.
-let rewindSample: { at: number; silence: number | null } | null = null;
-let silenceTotal: number | null = null;
+// After a rewind, the engine can still report the old, higher file position: the time of
+// the last trusted end and the Smart Speed seconds this book skipped since then.
+let rewindSample: { at: number; silence: number } | null = null;
+/** The base the engine's Smart Speed total is counted from (`silenceDelta`). */
+let silenceBase: number | null = null;
 let lastPlaceAt = 0;
 /** The loaded book whose play a buffer interrupted (its span closed, the store's state
  * `loading` since): the engine tells a remote move before its place (fe#211), so the
@@ -1630,8 +1632,7 @@ function openListeningSpan(at?: SpanEnd, continuingRewind = false) {
   nextStart = 'resume';
   const opened = spanAt(np, here, start, now);
   span = opened;
-  rewindSample =
-    start === 'moved_back' || continuingRewind ? { at: Date.now(), silence: silenceTotal } : null;
+  rewindSample = start === 'moved_back' || continuingRewind ? { at: Date.now(), silence: 0 } : null;
   // A move's span (a seek, a Stay, starting again) is stored now, not at the next keep
   // (`OPEN_SPAN_KEEP_MS`): a kill in between would lose the move itself (fe#321). Behind the
   // close of the span before it (`spanOps` keeps the order), so the stored one is this.
@@ -1667,11 +1668,7 @@ function sampledSpanEnd(open: OpenSpan, here: SpanEnd | null, forwardOnly = fals
   if (advance < 0 && (forwardOnly || rewindSample)) return open.to;
   if (!rewindSample) return here;
   const elapsed = Math.max(0, lastPlaceAt - rewindSample.at) / 1000;
-  const silence =
-    silenceTotal !== null && rewindSample.silence !== null
-      ? silenceTotal - rewindSample.silence
-      : 0;
-  return advance <= elapsed * open.speed + silence + SAME_PLACE_S ? here : open.to;
+  return advance <= elapsed * open.speed + rewindSample.silence + SAME_PLACE_S ? here : open.to;
 }
 
 /**
@@ -1800,7 +1797,7 @@ function keepOpenSpan() {
   if (!np || !sameBook(kept, np)) return;
   const here = sampledSpanEnd(kept, engineEnd(), true);
   if (rewindSample && (here.pos !== kept.to.pos || here.file !== kept.to.file)) {
-    rewindSample = { at: lastPlaceAt, silence: silenceTotal };
+    rewindSample = { at: lastPlaceAt, silence: 0 };
   }
   kept.to = here;
   kept.endedAt = new Date().toISOString();
@@ -3036,21 +3033,18 @@ async function listenerMove(
   const ask = askEngineTo(np, trackIndex, position, true);
   // Did the move call off a fault (whose pause may not have landed yet)?
   const faulted = holdsFault(ask);
-  let file = trackIndex;
-  let seconds = position;
-  if (swapHold?.nowPlaying === np && swapHold.live) {
-    // The scrubber still shows the stream's file while the engine plays the download.
-    file = trackIndexById(swapHold.queue, np.queue.tracks[trackIndex]?.id);
-    if (file < 0) {
-      const at = locate(
-        swapHold.queue.offsets,
+  // The scrubber still shows the stream's file while the engine plays the download.
+  const live = swapHold?.nowPlaying === np && swapHold.live ? swapHold : null;
+  const path = fileOf(np, trackIndex);
+  const at = live
+    ? locateBookPlace(
+        live.queue,
+        np.libraryId,
         toBookPosition(np.queue.offsets, trackIndex, position),
-      );
-      file = at.index;
-      seconds = at.positionInTrack;
-    }
-  }
-  await engineTakes(ask, move(file, seconds));
+        path === undefined ? undefined : { path, pos: position },
+      )
+    : { index: trackIndex, positionInTrack: position };
+  await engineTakes(ask, move(at.index, at.positionInTrack));
   // Not a move whose own fault shows its place already (`EngineAsk.faultShown`).
   const still = usePlayer.getState().nowPlaying === np && localMoves === moves && !ask.faultShown;
   if (still && reportsUnheard()) showPlace(np, trackIndex, position, faulted);
@@ -4777,10 +4771,17 @@ async function createService(): Promise<PlaybackService> {
     // The listener's own move: no ask of the store's stands (`askedPlace`), and a run into a
     // later file held for it was this move.
     setAsk(null);
-    let from: SpanEnd | null = null;
-    if (np && span && sameBook(span, np)) {
-      from = sampledSpanEnd(span, engineEnd(), true);
-    } else if (np && bufferedPlay === np) from = engineEnd();
+    // The engine has moved already: the span ends where it was last seen (paused, where it
+    // was is not known, so no move is taken for one that moves nowhere). A play buffering
+    // for the move (an iOS seek in the file waits for the stream after a `loading` that
+    // closed the span) is where the snapshot shows it, so a move back reads as one. Read
+    // before `showPlace` below, which moves the snapshot `engineEnd` reads.
+    const from =
+      np && span && sameBook(span, np)
+        ? sampledSpanEnd(span, engineEnd(), true)
+        : np && bufferedPlay === np
+          ? engineEnd()
+          : null;
     // A faulted engine's reports, or an errored book's, are not heard (`reportsUnheard`): the
     // move's place is the one the book shows, so a Retry or a press reloads there, not at the
     // place the error was at. Not a checkpoint's, which is no move: an errored book keeps its
@@ -4788,10 +4789,6 @@ async function createService(): Promise<PlaybackService> {
     if (np && reportsUnheard()) {
       showPlace(np, trackIndex, positionInTrack, loadedFaulted());
     }
-    // The engine has moved already: the span ends where it was last seen (paused, where it
-    // was is not known, so no move is taken for one that moves nowhere). A play buffering
-    // for the move (an iOS seek in the file waits for the stream after a `loading` that
-    // closed the span) is where the snapshot shows it, so a move back reads as one.
     if (np) {
       moveListeningSpan(endAt(np, trackIndex, positionInTrack), { from });
     }
@@ -4879,9 +4876,9 @@ async function createService(): Promise<PlaybackService> {
   // tick (`heldForAnother`) moves the total on and counts on none: it is not the store's book.
   svc.onSilenceSaved?.((total) => {
     const otherBook = heldForAnother();
-    if (rewindSample && (silenceTotal === null || total < silenceTotal || otherBook))
-      rewindSample.silence = total;
-    silenceTotal = total;
+    const { delta, base } = silenceDelta(silenceBase, total);
+    silenceBase = base;
+    if (rewindSample && !otherBook) rewindSample.silence += delta;
     noteSilenceSaved(total, otherBook ? null : selectBookKey(usePlayer.getState()));
   });
   // Web: another tab began playing (`playing-claim.ts`). Nothing is heard off the web.

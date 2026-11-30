@@ -99,7 +99,11 @@ jest.mock('./progress-sync', () => ({
   noteClockSkew: jest.fn(),
   pendingSaves: jest.fn(async () => ({ events: 0, listens: 0 })),
 }));
-jest.mock('./time-saved', () => ({ noteSilenceSaved: jest.fn(), flushTimeSaved: jest.fn() }));
+jest.mock('./time-saved', () => ({
+  silenceDelta: jest.requireActual('./time-saved').silenceDelta,
+  noteSilenceSaved: jest.fn(),
+  flushTimeSaved: jest.fn(),
+}));
 // The flags the cached `/server` holds for every connection (undefined: never answered,
 // which the outbox counts as a server that takes listening events).
 let mockServerCaps: Record<string, boolean> | undefined;

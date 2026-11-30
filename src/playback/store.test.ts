@@ -117,6 +117,7 @@ jest.mock('./progress-sync', () => ({
 const mockNoteSilenceSaved = jest.fn((..._a: unknown[]) => {});
 const mockFlushTimeSaved = jest.fn(async () => {});
 jest.mock('./time-saved', () => ({
+  silenceDelta: jest.requireActual('./time-saved').silenceDelta,
   noteSilenceSaved: (...a: unknown[]) => mockNoteSilenceSaved(...a),
   flushTimeSaved: () => mockFlushTimeSaved(),
 }));

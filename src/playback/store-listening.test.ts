@@ -192,7 +192,11 @@ const mockWithdraw = jest.fn(async (..._a: unknown[]) => ({
   restore: async () => {},
 }));
 
-jest.mock('./time-saved', () => ({ noteSilenceSaved: jest.fn(), flushTimeSaved: jest.fn() }));
+jest.mock('./time-saved', () => ({
+  silenceDelta: jest.requireActual('./time-saved').silenceDelta,
+  noteSilenceSaved: jest.fn(),
+  flushTimeSaved: jest.fn(),
+}));
 jest.mock('@/api/provider', () => ({
   queryClient: {
     invalidateQueries: jest.fn(),

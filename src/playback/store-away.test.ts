@@ -126,7 +126,11 @@ jest.mock('./listening-outbox', () => {
   };
 });
 
-jest.mock('./time-saved', () => ({ noteSilenceSaved: jest.fn(), flushTimeSaved: jest.fn() }));
+jest.mock('./time-saved', () => ({
+  silenceDelta: jest.requireActual('./time-saved').silenceDelta,
+  noteSilenceSaved: jest.fn(),
+  flushTimeSaved: jest.fn(),
+}));
 /** Another tab's claim, as this tab hears it (the web's channel between tabs is not here). */
 let mockHearClaim: (claim: PlayingClaim) => void = () => {};
 jest.mock('./playing-claim', () => ({
