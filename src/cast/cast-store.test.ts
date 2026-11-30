@@ -775,4 +775,26 @@ describe('a load still out on the receiver', () => {
     expect(play).not.toHaveBeenCalled();
     expect(usePlayer.getState().snapshot.state).toBe('error');
   });
+
+  it('taken between 20 and 25 s with the Retry already shown, it plays, and is not paused again', async () => {
+    const { rx, url } = await castPaused();
+    const starting = usePlayer.getState().playBook('c1', 2, book, chapters, 0);
+    await flush();
+    await jest.advanceTimersByTimeAsync(20_000);
+    await starting;
+    expect(usePlayer.getState().snapshot.state).toBe('error');
+    jest.mocked(rx.remote.pause).mockClear();
+    jest.mocked(rx.remote.play).mockImplementation(async () => {
+      await Promise.resolve();
+      rx.status({ playerState: 'playing', contentId: url(), position: 0 });
+    });
+    await jest.advanceTimersByTimeAsync(1_800);
+    rx.status({ playerState: 'buffering', contentId: url(), position: 0 });
+    rx.status({ playerState: 'paused', contentId: url(), position: 0 });
+    await flush();
+    await jest.advanceTimersByTimeAsync(1_000);
+    expect(usePlayer.getState().snapshot.state).toBe('playing');
+    expect(rx.remote.play).toHaveBeenCalledTimes(1);
+    expect(rx.remote.pause).not.toHaveBeenCalled();
+  });
 });

@@ -794,13 +794,16 @@ export class CastPlaybackService implements PlaybackService {
       this.sending = null;
       this.restoredMeant = null;
       this.bookQueued = false;
-      const ready = () =>
+      const ready = () => {
         this.update({
           state: 'ready',
           trackIndex: startIndex,
           position: positionInTrack,
           duration: tracks[startIndex]?.duration ?? 0,
         });
+        // The place last seen is the book's before it: the queue landing late is no jump from there.
+        this.see();
+      };
       const placed = this.statusPlaces;
       let sent: boolean;
       try {
