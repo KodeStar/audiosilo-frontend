@@ -1,0 +1,364 @@
+[
+  {
+    "name": "1k: a cut this watch sent after its last kept place is taken",
+    "local": {
+      "position": 571.945,
+      "file": "a.mp3",
+      "filePos": 571.945,
+      "at": "2026-10-25T08:00:00.000Z"
+    },
+    "row": {
+      "library_id": 3,
+      "path": "Author/Book",
+      "position": 640.73,
+      "duration": 1800,
+      "finished": false,
+      "playback_speed": 1,
+      "version": 29,
+      "device_id": "watch",
+      "updated_at": "2026-10-25T08:00:12.400Z",
+      "last_span": { "ended_at": "2026-10-25T08:00:12.000Z", "to_pos": 640.73 }
+    },
+    "ackVersion": 25,
+    "expect": { "position": 640.73, "start": "resume", "unfinish": false, "tookRow": true }
+  },
+  {
+    "name": "1k from a server without the last span: the row's own time, as before",
+    "local": {
+      "position": 571.945,
+      "file": "a.mp3",
+      "filePos": 571.945,
+      "at": "2026-10-25T08:00:00.000Z"
+    },
+    "row": {
+      "library_id": 3,
+      "path": "Author/Book",
+      "position": 640.73,
+      "duration": 1800,
+      "finished": false,
+      "playback_speed": 1,
+      "version": 29,
+      "device_id": "watch",
+      "updated_at": "2026-10-25T08:00:12.400Z"
+    },
+    "ackVersion": 29,
+    "expect": { "position": 640.73, "start": "resume", "unfinish": false, "tookRow": true }
+  },
+  {
+    "name": "a seek just before a reload keeps its place over the pre-seek cut the server dated later",
+    "local": { "position": 300, "file": "a.mp3", "filePos": 300, "at": "2026-10-25T08:00:10.000Z" },
+    "row": {
+      "library_id": 3,
+      "path": "Author/Book",
+      "position": 640.73,
+      "duration": 1800,
+      "finished": false,
+      "playback_speed": 1,
+      "version": 30,
+      "device_id": "watch",
+      "updated_at": "2026-10-25T08:00:10.400Z",
+      "last_span": { "ended_at": "2026-10-25T08:00:09.990Z", "to_pos": 640.73 }
+    },
+    "ackVersion": 30,
+    "expect": {
+      "position": 300,
+      "file": "a.mp3",
+      "filePos": 300,
+      "start": "resume",
+      "unfinish": false,
+      "tookRow": false
+    }
+  },
+  {
+    "name": "the same seek against a server without the last span takes the row, as before",
+    "local": { "position": 300, "file": "a.mp3", "filePos": 300, "at": "2026-10-25T08:00:10.000Z" },
+    "row": {
+      "library_id": 3,
+      "path": "Author/Book",
+      "position": 640.73,
+      "duration": 1800,
+      "finished": false,
+      "playback_speed": 1,
+      "version": 30,
+      "device_id": "watch",
+      "updated_at": "2026-10-25T08:00:10.400Z"
+    },
+    "ackVersion": 30,
+    "expect": { "position": 640.73, "start": "resume", "unfinish": false, "tookRow": true }
+  },
+  {
+    "name": "a background upload landing after a paused offline skip back keeps the skip",
+    "local": { "position": 300, "file": "a.mp3", "filePos": 300, "at": "2026-10-25T08:10:00.000Z" },
+    "row": {
+      "library_id": 3,
+      "path": "Author/Book",
+      "position": 640.73,
+      "duration": 1800,
+      "finished": false,
+      "playback_speed": 1,
+      "version": 31,
+      "device_id": "watch",
+      "updated_at": "2026-10-25T09:00:00.000Z",
+      "last_span": { "ended_at": "2026-10-25T08:05:00.000Z", "to_pos": 640.73 }
+    },
+    "ackVersion": 30,
+    "expect": {
+      "position": 300,
+      "file": "a.mp3",
+      "filePos": 300,
+      "start": "resume",
+      "unfinish": false,
+      "tookRow": false
+    }
+  },
+  {
+    "name": "a row remapped onto the server's file order is not taken for the cut the place here came from",
+    "local": {
+      "position": 640.73,
+      "file": "a.mp3",
+      "filePos": 640.73,
+      "at": "2026-10-25T08:00:12.000Z"
+    },
+    "row": {
+      "library_id": 3,
+      "path": "Author/Book",
+      "position": 1240.73,
+      "duration": 1800,
+      "finished": false,
+      "playback_speed": 1,
+      "version": 29,
+      "device_id": "watch",
+      "updated_at": "2026-10-25T08:00:12.400Z",
+      "last_span": { "ended_at": "2026-10-25T08:00:12.000Z", "to_pos": 640.73 }
+    },
+    "ackVersion": 29,
+    "expect": {
+      "position": 640.73,
+      "file": "a.mp3",
+      "filePos": 640.73,
+      "start": "resume",
+      "unfinish": false,
+      "tookRow": false
+    }
+  },
+  {
+    "name": "a remapped row of a later cut is not taken either: the row carries no file",
+    "local": {
+      "position": 571.945,
+      "file": "a.mp3",
+      "filePos": 571.945,
+      "at": "2026-10-25T08:00:00.000Z"
+    },
+    "row": {
+      "library_id": 3,
+      "path": "Author/Book",
+      "position": 1240.73,
+      "duration": 1800,
+      "finished": false,
+      "playback_speed": 1,
+      "version": 29,
+      "device_id": "watch",
+      "updated_at": "2026-10-25T08:00:12.400Z",
+      "last_span": { "ended_at": "2026-10-25T08:00:12.000Z", "to_pos": 640.73 }
+    },
+    "ackVersion": 25,
+    "expect": {
+      "position": 571.945,
+      "file": "a.mp3",
+      "filePos": 571.945,
+      "start": "resume",
+      "unfinish": false,
+      "tookRow": false
+    }
+  },
+  {
+    "name": "the span's end is this watch's own clock: a server running ahead does not hide a later cut",
+    "local": { "position": 300, "at": "2026-10-25T08:00:00.000Z" },
+    "row": {
+      "library_id": 3,
+      "path": "Author/Book",
+      "position": 640.73,
+      "duration": 1800,
+      "finished": false,
+      "playback_speed": 1,
+      "version": 29,
+      "device_id": "watch",
+      "updated_at": "2026-10-25T08:00:10.000Z",
+      "last_span": { "ended_at": "2026-10-25T08:00:05.000Z", "to_pos": 640.73 }
+    },
+    "ackVersion": 29,
+    "clockSkewMs": 15000,
+    "expect": { "position": 640.73, "start": "resume", "unfinish": false, "tookRow": true }
+  },
+  {
+    "name": "a cut written to the millisecond just after a move here is the same moment",
+    "local": {
+      "position": 300,
+      "file": "a.mp3",
+      "filePos": 300,
+      "at": "2026-10-25T08:00:11.9996Z"
+    },
+    "row": {
+      "library_id": 3,
+      "path": "Author/Book",
+      "position": 640.73,
+      "duration": 1800,
+      "finished": false,
+      "playback_speed": 1,
+      "version": 30,
+      "device_id": "watch",
+      "updated_at": "2026-10-25T08:00:12.400Z",
+      "last_span": { "ended_at": "2026-10-25T08:00:12.000Z", "to_pos": 640.73 }
+    },
+    "ackVersion": 30,
+    "expect": {
+      "position": 300,
+      "file": "a.mp3",
+      "filePos": 300,
+      "start": "resume",
+      "unfinish": false,
+      "tookRow": false
+    }
+  },
+  {
+    "name": "a cut exactly a millisecond after the place here is still the same moment",
+    "local": { "position": 300, "file": "a.mp3", "filePos": 300, "at": "2026-10-25T08:00:11.999Z" },
+    "row": {
+      "library_id": 3,
+      "path": "Author/Book",
+      "position": 640.73,
+      "duration": 1800,
+      "finished": false,
+      "playback_speed": 1,
+      "version": 30,
+      "device_id": "watch",
+      "updated_at": "2026-10-25T08:00:12.400Z",
+      "last_span": { "ended_at": "2026-10-25T08:00:12.000Z", "to_pos": 640.73 }
+    },
+    "ackVersion": 30,
+    "expect": {
+      "position": 300,
+      "file": "a.mp3",
+      "filePos": 300,
+      "start": "resume",
+      "unfinish": false,
+      "tookRow": false
+    }
+  },
+  {
+    "name": "a cut two milliseconds after the place here is newer",
+    "local": { "position": 300, "file": "a.mp3", "filePos": 300, "at": "2026-10-25T08:00:11.998Z" },
+    "row": {
+      "library_id": 3,
+      "path": "Author/Book",
+      "position": 640.73,
+      "duration": 1800,
+      "finished": false,
+      "playback_speed": 1,
+      "version": 30,
+      "device_id": "watch",
+      "updated_at": "2026-10-25T08:00:12.400Z",
+      "last_span": { "ended_at": "2026-10-25T08:00:12.000Z", "to_pos": 640.73 }
+    },
+    "ackVersion": 30,
+    "expect": { "position": 640.73, "start": "resume", "unfinish": false, "tookRow": true }
+  },
+  {
+    "name": "a cut a fraction of a microsecond past a millisecond after the place here is the same moment on both watches",
+    "local": {
+      "position": 300,
+      "file": "a.mp3",
+      "filePos": 300,
+      "at": "2026-10-25T08:00:11.9989997Z"
+    },
+    "row": {
+      "library_id": 3,
+      "path": "Author/Book",
+      "position": 640.73,
+      "duration": 1800,
+      "finished": false,
+      "playback_speed": 1,
+      "version": 30,
+      "device_id": "watch",
+      "updated_at": "2026-10-25T08:00:12.400Z",
+      "last_span": { "ended_at": "2026-10-25T08:00:12.000Z", "to_pos": 640.73 }
+    },
+    "ackVersion": 30,
+    "expect": {
+      "position": 300,
+      "file": "a.mp3",
+      "filePos": 300,
+      "start": "resume",
+      "unfinish": false,
+      "tookRow": false
+    }
+  },
+  {
+    "name": "an end written with an offset and no fraction is read as the instant it names",
+    "local": { "position": 300, "file": "a.mp3", "filePos": 300, "at": "2026-10-25T08:00:11.999Z" },
+    "row": {
+      "library_id": 3,
+      "path": "Author/Book",
+      "position": 640.73,
+      "duration": 1800,
+      "finished": false,
+      "playback_speed": 1,
+      "version": 30,
+      "device_id": "watch",
+      "updated_at": "2026-10-25T08:00:12.400Z",
+      "last_span": { "ended_at": "2026-10-25T09:00:12+01:00", "to_pos": 640.73 }
+    },
+    "ackVersion": 30,
+    "expect": {
+      "position": 300,
+      "file": "a.mp3",
+      "filePos": 300,
+      "start": "resume",
+      "unfinish": false,
+      "tookRow": false
+    }
+  },
+  {
+    "name": "an own row below the acknowledged version is not taken, last span or not",
+    "local": { "position": 300, "file": "a.mp3", "filePos": 300, "at": "2026-10-25T08:00:00.000Z" },
+    "row": {
+      "library_id": 3,
+      "path": "Author/Book",
+      "position": 640.73,
+      "duration": 1800,
+      "finished": false,
+      "playback_speed": 1,
+      "version": 28,
+      "device_id": "watch",
+      "updated_at": "2026-10-25T08:00:12.400Z",
+      "last_span": { "ended_at": "2026-10-25T08:00:12.000Z", "to_pos": 640.73 }
+    },
+    "ackVersion": 29,
+    "expect": {
+      "position": 300,
+      "file": "a.mp3",
+      "filePos": 300,
+      "start": "resume",
+      "unfinish": false,
+      "tookRow": false
+    }
+  },
+  {
+    "name": "another device's newer row at an unseen version is taken by its row time, whatever its span",
+    "local": { "position": 300, "file": "a.mp3", "filePos": 300, "at": "2026-10-25T08:00:00.000Z" },
+    "row": {
+      "library_id": 3,
+      "path": "Author/Book",
+      "position": 900,
+      "duration": 1800,
+      "finished": false,
+      "playback_speed": 1,
+      "version": 6,
+      "device_id": "phone",
+      "updated_at": "2026-10-25T09:00:00.000Z",
+      "last_span": { "ended_at": "2026-10-25T07:00:00.000Z", "to_pos": 900 }
+    },
+    "ackVersion": 5,
+    "expect": { "position": 900, "start": "resume", "unfinish": false, "tookRow": true }
+  }
+]

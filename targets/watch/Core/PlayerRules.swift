@@ -232,12 +232,12 @@ extension LocalPlace {
     cut.at > kept.at ? cut : kept
   }
 
-  /// A cut this watch sent, dated on the watch's clock so a later local seek still wins.
+  /// A cut this watch sent, dated on the watch's clock so a later local seek still wins: its own
+  /// end as sent (`lastSpan`), else the row's time moved back by the known skew.
   static func fromRow(_ row: ProgressRow, clockSkewMs: Double) -> LocalPlace? {
-    ISOTime.parse(row.updatedAt).map {
-      LocalPlace(position: row.position, at: $0.addingTimeInterval(-clockSkewMs.rounded(.towardZero) / 1000),
-                 speed: row.playbackSpeed)
-    }
+    let at = row.lastSpan.flatMap { ISOTime.parse($0.endedAt) }
+      ?? ISOTime.parse(row.updatedAt).map { Resume.onWatchClock($0, clockSkewMs) }
+    return at.map { LocalPlace(position: row.position, at: $0, speed: row.playbackSpeed) }
   }
 }
 
@@ -260,8 +260,15 @@ struct ResumePlan: Equatable {
 }
 
 enum Resume {
+  /// How far apart this watch's own place and the cut a row names may be and still be one moment
+  /// (the sent end is written to the millisecond), and how far a row's place may sit from the
+  /// cut's own and still be that place (the server's file offsets sum as the watch's do).
+  static let SAME_MOMENT: TimeInterval = 0.001
+  static let REMAP_SLACK: Double = 0.01
+
   /// Pull before play (CROSS-REPO section 25): take a newer place from another device at an unseen
-  /// version, or this watch's newer cut at or above its acknowledged version. Take the server's
+  /// version, or this watch's newer cut at or above its acknowledged version (newer by the cut's own
+  /// end when the row names it, `lastSpan`, and never a cut the server remapped). Take the server's
   /// place when the watch has none. A place at the end (or a finished row taken) starts again
   /// from 0 with an `unfinish` and a `restart` span. A place the watch keeps over the row may still be offered
   /// (`Offers.offerOf`). `waiting`: the book has events still to send (this watch's own unfinish
@@ -302,10 +309,18 @@ enum Resume {
     guard let local else { return true }
     guard let device = row.deviceId, !device.isEmpty else { return false }
     if device == deviceId {
-      // A finished row follows finishWins. Compare the server's cut on the watch's clock: its ack
-      // can survive a failed place write, so the ack alone says nothing about which place survived.
+      // A finished row follows finishWins. The ack can survive a failed place write, so the ack
+      // alone says nothing about which place survived: the cut is taken when it is newer here.
+      guard !row.finished, row.position != local.position, row.version >= (ackVersion ?? 0) else { return false }
+      // fe#421: a row the server moved onto its file order carries no file, so it never replaces
+      // the place here. The cut is dated by its own end when the row names it (`fromRow`).
+      let span = row.lastSpan
+      if let span, abs(span.toPos - row.position) > REMAP_SLACK { return false }
       guard let sent = LocalPlace.fromRow(row, clockSkewMs: clockSkewMs) else { return false }
-      return !row.finished && row.position != local.position && row.version >= (ackVersion ?? 0) && sent.at > local.at
+      guard span != nil else { return sent.at > local.at }
+      // In whole microseconds, as Wear's Core compares: a Date's seconds are a Double that carries
+      // about 0.1 µs of rounding, so a cut exactly SAME_MOMENT later could otherwise read as later.
+      return (sent.at.timeIntervalSince(local.at) * 1_000_000).rounded() > SAME_MOMENT * 1_000_000
     }
     guard let updated = ISOTime.parse(row.updatedAt) else { return false }
     return row.version > (ackVersion ?? 0) && onWatchClock(updated, clockSkewMs) > local.at
@@ -325,8 +340,8 @@ enum Resume {
     return row.version > (ackVersion ?? 0)
   }
 
-  /// A server time on the watch's clock (`LocalPlace.fromRow`'s shift).
-  private static func onWatchClock(_ serverTime: Date, _ clockSkewMs: Double) -> Date {
+  /// A server time on the watch's clock (`LocalPlace.fromRow`'s shift too).
+  static func onWatchClock(_ serverTime: Date, _ clockSkewMs: Double) -> Date {
     serverTime.addingTimeInterval(-clockSkewMs.rounded(.towardZero) / 1000)
   }
 
