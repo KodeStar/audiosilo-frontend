@@ -14,8 +14,17 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** Each former session has its own sealed request, kept across subsequent logins and sign-outs. */
-internal class PendingRevokes(private val directory: File, private val cipher: TokenCipher) {
+/**
+ * Each former session has its own sealed request, kept across subsequent logins and sign-outs, for
+ * `MAX_AGE_MS` at most: a server that never answers again (gone, or reinstalled under a new id)
+ * does not keep its token on the watch, or its addresses probed, for good.
+ */
+internal class PendingRevokes(
+  private val directory: File,
+  private val cipher: TokenCipher,
+  /** Wall-clock ms (the tests' seam). */
+  private val nowMs: () -> Long = System::currentTimeMillis,
+) {
   private val sending = Mutex()
 
   private fun file(token: String): File = File(directory, "${sha256Hex(token)}.bin")
@@ -46,6 +55,12 @@ internal class PendingRevokes(private val directory: File, private val cipher: T
         // Keep it until the old session file has been removed or replaced.
         val local = session()
         if (local == JsonLoad.Unreadable || (local is JsonLoad.Value && kept == file(local.value))) continue
+        // Written once, when the session was left (0: the time can't be read, so it is kept).
+        val written = kept.lastModified()
+        if (written > 0 && nowMs() - written > MAX_AGE_MS) {
+          kept.delete()
+          continue
+        }
         val request =
           try {
             Wire.json.decodeFromString(RevokeRequest.serializer(), cipher.open(kept.readBytes()).decodeToString())
@@ -73,5 +88,10 @@ internal class PendingRevokes(private val directory: File, private val cipher: T
         // A locked file, no network or a refused request stays for the next attempt.
       }
     }
+  }
+
+  companion object {
+    /** How long a request is tried before it is dropped: 30 days. */
+    const val MAX_AGE_MS = 30L * 24 * 60 * 60 * 1000
   }
 }

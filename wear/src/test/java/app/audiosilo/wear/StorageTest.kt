@@ -17,6 +17,7 @@ import app.audiosilo.wear.core.ServerInfo
 import app.audiosilo.wear.core.SpanEvent
 import app.audiosilo.wear.core.SpanRecorder
 import app.audiosilo.wear.core.WatchStateBook
+import app.audiosilo.wear.core.sha256Hex
 import app.audiosilo.wear.storage.DeviceIdentity
 import app.audiosilo.wear.storage.Files
 import app.audiosilo.wear.storage.KeystoreCipher
@@ -203,6 +204,29 @@ class TokenStoreTest {
     rekeyed.retry({ JsonLoad.Value("current") }, { throw AssertionError("no probe") }) { _, _ -> throw AssertionError("no logout") }
     assertFalse(rekeyed.contains("gone"))
     assertTrue("the session still on disk keeps its departure marker", rekeyed.contains("current"))
+  }
+
+  @Test
+  fun aRequestOlderThanThirtyDaysIsDroppedUntried() = runTest {
+    val folder = File(dir, "pending")
+    val now = System.currentTimeMillis()
+    val store = PendingRevokes(folder, PlainCipher()) { now }
+    assertTrue(store.remember(Account("srv", "Home", 1, "reader", "https://old.invalid", signedInAt = Instant.EPOCH), "old"))
+    assertTrue(store.remember(Account("srv", "Home", 1, "reader", "https://recent.invalid", signedInAt = Instant.EPOCH), "recent"))
+    val old = File(folder, "${sha256Hex("old")}.bin")
+    val probed = mutableListOf<String>()
+    // A day short of the cap: still tried.
+    assertTrue(old.setLastModified(now - PendingRevokes.MAX_AGE_MS + 86_400_000))
+    store.retry({ JsonLoad.Missing }, { probed += it; null }) { _, _ -> throw AssertionError("no server answers") }
+    assertEquals(listOf("https://old.invalid", "https://recent.invalid"), probed.sorted())
+    assertTrue(store.contains("old"))
+    // Past it: removed, with no probe of its addresses and no logout.
+    probed.clear()
+    assertTrue(old.setLastModified(now - PendingRevokes.MAX_AGE_MS - 1_000))
+    store.retry({ JsonLoad.Missing }, { probed += it; null }) { _, _ -> throw AssertionError("no server answers") }
+    assertEquals(listOf("https://recent.invalid"), probed)
+    assertFalse(store.contains("old"))
+    assertTrue(store.contains("recent"))
   }
 
   @Test
