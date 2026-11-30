@@ -49,7 +49,7 @@ class DownloadStagesTest {
 
   @OptIn(ExperimentalCoroutinesApi::class)
   @Test
-  fun theIndexSaysEachStageAndNothingElse() = runTest {
+  fun theIndexPublishesStagesAndTheWifiWait() = runTest {
     val index = DownloadIndex(null)
     val seen = ArrayList<List<WatchStateBook>>()
     backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { index.news.collect { seen += index.records.value.map { it.stateBook() } } }
@@ -58,7 +58,7 @@ class DownloadStagesTest {
     index.update(REF) { it.copy(state = WatchStateBook.State.PREPARING) }
     index.update(REF) { it.copy(message = BookDownload.WAITING_FOR_SERVER) }
     index.update(REF) { it.copy(waitingForWifi = true) }
-    index.update(REF) { it.copy(state = WatchStateBook.State.DOWNLOADING, message = null, files = listOf(DownloadedFile("a.mp3", "a.mp3"))) }
+    index.update(REF) { it.copy(state = WatchStateBook.State.DOWNLOADING, waitingForWifi = false, message = null, files = listOf(DownloadedFile("a.mp3", "a.mp3"))) }
     index.update(REF) { r -> r.copy(files = r.files.map { it.copy(bytes = 100, done = true) }) }
     index.update(REF) { it.copy(state = WatchStateBook.State.READY) }
     index.remove(REF)
@@ -68,6 +68,7 @@ class DownloadStagesTest {
         emptyList(),
         listOf(WatchStateBook(REF, "Book", WatchStateBook.State.QUEUED, addedAt = QUEUED_AT)),
         listOf(WatchStateBook(REF, "Book", WatchStateBook.State.PREPARING, addedAt = QUEUED_AT)),
+        listOf(WatchStateBook(REF, "Book", WatchStateBook.State.PREPARING, addedAt = QUEUED_AT, waitingForWifi = true)),
         listOf(WatchStateBook(REF, "Book", WatchStateBook.State.DOWNLOADING, addedAt = QUEUED_AT)),
         listOf(WatchStateBook(REF, "Book", WatchStateBook.State.READY, 100, addedAt = QUEUED_AT)),
         emptyList(),

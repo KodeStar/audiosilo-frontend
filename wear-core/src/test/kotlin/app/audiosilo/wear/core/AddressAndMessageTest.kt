@@ -158,9 +158,9 @@ class AddressPickerTest {
     assertNull(AddressPicker.pairingFallback(base, home, "srv", false, wrong.probe))
   }
 
-  private class TLSFailure : Exception()
+  private class TLSFailure : java.io.IOException()
 
-  private class Timeout : Exception()
+  private class Timeout : java.io.IOException()
 
   @Test
   fun exchangeTriesBaseThenAwayThenHomeAndNeverSendsTheTokenHomeBeforeTheProbe() = runBlocking {
@@ -185,6 +185,19 @@ class AddressPickerTest {
       )
     assertEquals(listOf(base, "https://books.example.com", home), tried)
     assertEquals(home, result.base)
+  }
+
+  @Test
+  fun anAnswerFromTheSecondAddressEndsRedelivery() = runBlocking {
+    val wrongAccount = IllegalStateException("wrong account")
+    try {
+      AddressPicker.exchange<String>(base, ServerAddresses(home, "https://away"), "srv",
+        attempt = { url -> if (url == base) throw TLSFailure() else throw wrongAccount },
+        isTimeout = { false }, probe = { fail("definitive answer"); null })
+      fail("exchange succeeded")
+    } catch (e: IllegalStateException) {
+      assertEquals(wrongAccount, e)
+    }
   }
 
   @Test
@@ -232,6 +245,84 @@ class AddressPickerTest {
       // the base's own error is reported
     }
     assertEquals(listOf(base), tried)
+  }
+
+  private class CaptivePage : IllegalStateException("not JSON")
+
+  @Test
+  fun anUnreadableAnswerAtTheBaseStillTriesTheOtherAddresses() = runBlocking {
+    val tried = ArrayList<String>()
+    val result =
+      AddressPicker.exchange(
+        base,
+        ServerAddresses(home, "https://away"),
+        "srv",
+        attempt = { url ->
+          tried += url
+          if (url == base) throw CaptivePage()
+          "session"
+        },
+        isTimeout = { false },
+        probe = { fail("away answered first"); null },
+      )
+    assertEquals(listOf(base, "https://away"), tried)
+    assertEquals("https://away", result.base)
+  }
+
+  @Test
+  fun anUnreadableAnswerAtTheBaseIsReportedWhenNoOtherAddressAnswers() = runBlocking {
+    try {
+      AddressPicker.exchange<String>(base, ServerAddresses(null, "https://away"), "srv",
+        attempt = { url -> if (url == base) throw CaptivePage() else throw TLSFailure() },
+        isTimeout = { false }, probe = { null })
+      fail("exchange succeeded")
+    } catch (_: CaptivePage) {}
+  }
+
+  @Test
+  fun aGatewayErrorIsNoAnswerAndTriesTheOtherAddresses() = runBlocking {
+    for (status in listOf(502, 503, 504)) assertTrue("$status", AddressPicker.noAnswer(APIError(status)))
+    for (status in listOf(400, 401, 404, 500, 501)) assertFalse("$status", AddressPicker.noAnswer(APIError(status)))
+    assertTrue(AddressPicker.noAnswer(TLSFailure()))
+    assertFalse(AddressPicker.noAnswer(CaptivePage()))
+    val tried = ArrayList<String>()
+    val result =
+      AddressPicker.exchange(base, ServerAddresses(null, "https://away"), "srv",
+        attempt = { url ->
+          tried += url
+          if (url == base) throw APIError(502)
+          "session"
+        },
+        isTimeout = { false }, probe = { null })
+    assertEquals(listOf(base, "https://away"), tried)
+    assertEquals("https://away", result.base)
+    try {
+      AddressPicker.exchange<String>(base, ServerAddresses(null, "https://away"), "srv",
+        attempt = { url -> if (url == base) throw TLSFailure() else throw APIError(503) },
+        isTimeout = { false }, probe = { null })
+      fail("exchange succeeded")
+    } catch (_: TLSFailure) {
+      // a gateway at an alternate is no answer: the base's error stands
+    }
+  }
+
+  @Test
+  fun aGatewayTimeoutAtTheBaseNeverTriesHome() = runBlocking {
+    val tried = ArrayList<String>()
+    val log = ProbeLog(mapOf(home to "srv"))
+    try {
+      AddressPicker.exchange<String>(base, ServerAddresses(home), "srv",
+        attempt = { url ->
+          tried += url
+          throw APIError(504)
+        },
+        isTimeout = { false }, probe = log.probe)
+      fail("should throw")
+    } catch (e: APIError) {
+      assertEquals(504, e.status)
+    }
+    assertEquals(listOf(base), tried)
+    assertEquals(emptyList<String>(), log.asked)
   }
 }
 
@@ -524,6 +615,52 @@ class PhoneMessagesTest {
     assertNull(b.author)
     assertNull(b.sentAt)
     assertNull(PhoneMessages.decode(book.with("path", "")))
+  }
+
+  @Test
+  fun receiptAndWifiWireVector() {
+    val vectors = Wire.json.parseToJsonElement(requireNotNull(javaClass.getResource("/phone-messages.json")).readText()).jsonObject
+    val raw = vectors.getValue("pair").jsonObject
+    val p = (PhoneMessages.decode(raw) as PhoneMessage.Pair).message
+    assertEquals("id:attempt", p.receiptKey)
+    assertEquals("sent:2026-11-05T11:59:59.000Z", (PhoneMessages.decode(raw.with("pair_id", null)) as PhoneMessage.Pair).message.receiptKey)
+    val row = WatchStateBook(BookRef(3, "A"), "Book", WatchStateBook.State.QUEUED, waitingForWifi = true)
+    val state = WatchState(true, p.serverId, p.userId, "2.7", listOf(row), 0, 0,
+      receivedPairId = p.pairId, rejectedPairId = "previous", passwordEpoch = p.passwordEpoch)
+    assertEquals(vectors["state"], PhoneMessages.encode(state))
+    assertEquals("", PhoneMessages.encode(state.copy(passwordEpoch = null))["password_epoch"]?.jsonPrimitive?.content)
+    assertNull(PhoneMessages.encode(state.copy(signedIn = false))["password_epoch"])
+    assertNull((PhoneMessages.decode(pair) as PhoneMessage.Pair).message.passwordEpoch)
+  }
+
+  @Test
+  fun anOldRequestIsSettledWithoutDownloadingOrRemoving() {
+    val now = iso("2026-11-12T12:00:00Z")
+    val at = "2026-11-05T12:00:00Z"
+    val fresh = "2026-11-05T12:00:01Z"
+    fun stale(m: JsonObject) = PhoneMessages.staleRequest(PhoneMessages.decode(m)!!, now)
+    assertTrue(stale(book.with("asked_at", at).with("sent_at", fresh)))
+    assertFalse(stale(book.with("asked_at", fresh)))
+    assertTrue(stale(book.with("sent_at", at)))
+    assertFalse(stale(book))
+    assertTrue(stale(remove.with("sent_at", at)))
+    assertFalse(stale(remove.with("asked_at", at).with("sent_at", fresh)))
+    assertFalse(stale(pair))
+  }
+
+  /** The vector watch-core's `staleRequest` reads too: both watches skip the same old requests. */
+  @Test
+  fun aWeekOldRequestIsNotActedOnSharedVector() {
+    val vectors = Wire.json.parseToJsonElement(requireNotNull(javaClass.getResource("/phone-messages.json")).readText()).jsonObject
+    val stale = vectors.getValue("stale_requests").jsonObject
+    val now = iso(stale.getValue("now").jsonPrimitive.content)
+    val cases = stale.getValue("cases").jsonArray
+    assertEquals(7, cases.size)
+    for (c in cases.map { it.jsonObject }) {
+      val name = c.getValue("name").jsonPrimitive.content
+      val message = requireNotNull(PhoneMessages.decode(c.getValue("message").jsonObject)) { name }
+      assertEquals(name, c.getValue("stale").jsonPrimitive.content.toBoolean(), PhoneMessages.staleRequest(message, now))
+    }
   }
 
   @Test

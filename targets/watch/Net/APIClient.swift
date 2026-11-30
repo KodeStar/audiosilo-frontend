@@ -158,9 +158,4 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
     let info = try? await APIClient(base: url, token: nil).serverInfo(timeout: PROBE_TIMEOUT)
     return info?.serverId
   }
-
-  /// Whether an error means the request timed out (no fallback to a home address after one).
-  static func isTimeout(_ error: Error) -> Bool {
-    (error as? URLError)?.code == .timedOut
-  }
 }

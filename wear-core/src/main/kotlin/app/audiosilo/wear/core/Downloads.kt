@@ -24,6 +24,7 @@ data class Account(
   val serverUrl: String,
   val addresses: ServerAddresses? = null,
   val signedInAt: StoredInstant,
+  val passwordEpoch: String? = null,
 ) {
   /** `<server_id>.<user_id>`, the phone's connection id for the same account. */
   val accountId: String
@@ -93,7 +94,10 @@ data class DownloadRecord(
    * What `watch-state` says of this book: its stage, and its size only once it is ready, so bytes
    * landing mid-download are no change for the phone (StatePublication).
    */
-  fun stateBook(): WatchStateBook = WatchStateBook(ref, title, state, if (state == WatchStateBook.State.READY) bytes else null, queuedAt)
+  fun stateBook(): WatchStateBook = WatchStateBook(
+    ref, title, state, if (state == WatchStateBook.State.READY) bytes else null, queuedAt,
+    waitingForWifi = state.onTheWay && waitingForWifi && !slow,
+  )
 }
 
 /** One row of Continue listening: a book started and not finished, with its title. */

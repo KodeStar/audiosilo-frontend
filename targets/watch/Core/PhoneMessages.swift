@@ -34,6 +34,15 @@ struct PairMessage: Equatable, Sendable {
   var pairId: String? = nil
   var passwordEpoch: String? = nil
 
+  /// Set locally for a pair delivered by the phone's latest application context.
+  var fromContext = false
+
+  /// A replacement or cancellation supersedes the retained context before any retry.
+  func canHandle(receivedId: String?, currentContextId: String?) -> Bool {
+    if let id = pairId, id == receivedId { return false }
+    return !fromContext || (pairId != nil && pairId == currentContextId)
+  }
+
   /// The account this message signs in.
   var accountId: String { accountIdOf(serverId: serverId, userId: userId) }
 
@@ -116,6 +125,7 @@ struct WatchState: Equatable, Sendable {
   /// identical to the last it took, so without it a phone app installed again, which has lost what
   /// it held, would hear nothing until the watch's state changed.
   var launchId: String?
+  var receivedPairId: String? = nil
   var rejectedPairId: String? = nil
   var passwordEpoch: String? = nil
 }
@@ -170,6 +180,22 @@ enum PhoneMessages {
     decodeBook(m).map { RemoveMessage(serverId: $0.serverId, userId: $0.userId, ref: $0.ref, askedAt: $0.askedAt) }
   }
 
+  /// A `book` or `remove` the phone asked for `HeldBooks.MAX_AGE` ago or more is not acted on: the
+  /// phone shows its row as stale by then (`holdExpired`), and Wear OS skips it the same way
+  /// (wear-core `staleRequest`, the shared vector in Fixtures/phone-messages.json). A book counts
+  /// from when it was asked for, else sent; a remove from its send (one asked again keeps the
+  /// first `asked_at` to spare a newer copy). One with neither time (an older phone) is applied.
+  static func staleRequest(_ m: [String: Any], now: Date) -> Bool {
+    let requested: Date?
+    switch m["type"] as? String {
+    case "book": requested = date(m["asked_at"]) ?? date(m["sent_at"])
+    case "remove": requested = date(m["sent_at"])
+    default: requested = nil
+    }
+    guard let requested else { return false }
+    return now.timeIntervalSince(requested) >= HeldBooks.MAX_AGE
+  }
+
   /// `watch-state` as a property list (no nils: WatchConnectivity takes plist types only).
   static func encode(_ s: WatchState) -> [String: Any] {
     var out: [String: Any] = [
@@ -180,12 +206,12 @@ enum PhoneMessages {
           "library_id": b.ref.libraryId, "path": b.ref.path, "title": b.title, "state": b.state.rawValue,
         ]
         if let bytes = b.bytes { d["bytes"] = bytes }
-        // Optional (fe#241): an older watch, and a Wear OS one, sends none of them.
+        // Optional (fe#241): older watches may omit these fields.
         if let p = b.progress { d["progress"] = p }
         if let n = b.filesReady { d["files_ready"] = n }
         if let n = b.filesTotal { d["files_total"] = n }
         if let w = b.waiting { d["waiting"] = w.rawValue }
-        // Optional (fe#219): an older watch, and a Wear OS one, sends none.
+        // Optional (fe#219): older watches may omit this field.
         if let t = b.addedAt { d["added_at"] = ISOTime.string(t) }
         return d
       },
@@ -193,6 +219,7 @@ enum PhoneMessages {
     if let id = s.serverId { out["server_id"] = id }
     if let id = s.userId { out["user_id"] = id }
     if let t = s.lastSyncAt { out["last_sync_at"] = ISOTime.string(t) }
+    out["received_pair_id"] = s.receivedPairId ?? ""
     if let id = s.rejectedPairId { out["rejected_pair_id"] = id }
     // An empty stamp distinguishes a watch that can confirm a password change from an older one.
     if s.signedIn { out["password_epoch"] = s.passwordEpoch ?? "" }

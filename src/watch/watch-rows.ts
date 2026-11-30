@@ -19,6 +19,9 @@ import {
  * "removing": the watch's own hold limit (`HeldBooks.MAX_AGE`). */
 export const WATCH_HOLD_MS = 7 * 24 * 60 * 60 * 1000;
 
+/** Whether a request made at `at` (epoch ms) is past the hold at `now`. */
+export const holdExpired = (at: number, now: number): boolean => now - at >= WATCH_HOLD_MS;
+
 /** How much older than the last Send a listed copy must be to be another copy: the watch keeps the
  * phone's `asked_at` as a `Date` and writes it back, which can lose a millisecond. A copy that
  * really is older came from a tap seconds or days before. */
@@ -89,7 +92,7 @@ export function parseLedgerRow(raw: unknown): LedgerRow | null {
 
 /** Whether the row's Remove is still under way (no answer, within the hold limit). */
 const removing = (row: LedgerRow, now: number): row is LedgerRow & { remove_at: number } =>
-  row.remove_at !== undefined && now - row.remove_at < WATCH_HOLD_MS;
+  row.remove_at !== undefined && !holdExpired(row.remove_at, now);
 
 /** How long a delivered Remove may go unconfirmed before the row suggests trying again: an old
  * watch may have lost the request before it could act on it. */
@@ -277,13 +280,14 @@ export type WatchRow = {
   bytes?: number;
   phase: WatchRowPhase;
   detail?: WatchRowDetail;
-  /** Preparing or downloading, and held up: by what. */
+  /** Preparing or downloading, and held up: by what. Queued too when Wear waits for Wi-Fi. */
   waiting?: WatchWait;
 };
 
 /** A listed book's detail and wait for the phase its row shows. Nothing for a row that says
  * something else (a Remove on its way), or from a watch that tells none of it. */
 function howFar(book: WatchBook, phase: WatchRowPhase): Pick<WatchRow, 'detail' | 'waiting'> {
+  if (phase === 'queued' && book.waiting === 'wifi') return { waiting: 'wifi' };
   if (phase !== 'preparing' && phase !== 'downloading') return {};
   let detail: WatchRowDetail | undefined;
   if (phase === 'downloading') {
@@ -346,7 +350,7 @@ function unlistedPhase(
 ): WatchRowPhase {
   const sent = transferOf(status.transfers, 'book', account, row);
   if (sent?.failed || row.send_failed) return 'send-failed';
-  if (now - row.sent_at >= WATCH_HOLD_MS) return 'stale';
+  if (holdExpired(row.sent_at, now)) return 'stale';
   if (sent) return 'undelivered';
   if (!row.handed_over) return row.send_cut_off ? 'send-failed' : 'undelivered';
   // Signed out or on another account, it is held there until this account signs in; never told

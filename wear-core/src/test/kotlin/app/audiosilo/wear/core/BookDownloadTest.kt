@@ -366,6 +366,21 @@ class DownloadIndexTest {
   }
 
   @Test
+  fun publishesAndClearsTheWifiWaitWithoutAStageChange() {
+    val idx = DownloadIndex(null) { "f" }
+    idx.enqueue(REF, "Book", null, T0)
+    val before = idx.news.value
+    idx.update(REF) { it.copy(waitingForWifi = true) }
+    assertTrue(idx.record(REF)!!.stateBook().waitingForWifi)
+    assertEquals(before + 1, idx.news.value)
+    idx.update(REF) { it.copy(slow = true) }
+    assertFalse(idx.record(REF)!!.stateBook().waitingForWifi)
+    assertEquals(before + 2, idx.news.value)
+    idx.update(REF) { it.copy(slow = false, state = WatchStateBook.State.READY) }
+    assertFalse(idx.record(REF)!!.stateBook().waitingForWifi)
+  }
+
+  @Test
   fun queuesOnceAndRetriesOnlyAFailedBook() {
     val idx = DownloadIndex(null) { "f" }
     assertTrue(idx.enqueue(REF, "Book", null, T0))

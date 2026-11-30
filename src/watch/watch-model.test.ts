@@ -1,3 +1,5 @@
+import vectors from '../../watch-core/Tests/WatchCoreTests/Fixtures/phone-messages.json';
+
 import type { Book, PairingPayload } from '@/api/types';
 import en from '@/i18n/locales/en.json';
 
@@ -46,6 +48,27 @@ const signedIn: WatchState = {
   couldnt_sync: 0,
 };
 const account = { id: 7 };
+
+it('uses the watch cores’ v1 pair and receipt vector', () => {
+  const v = vectors.pair;
+  const pair = buildPairMessage(
+    payload,
+    connection,
+    v.phone_name,
+    Date.parse(v.expires_at),
+    [connection],
+    Date.parse(v.sent_at),
+    v.password_epoch,
+  );
+  expect({ ...pair, pair_id: v.pair_id }).toEqual(v);
+  const state = parseWatchState(vectors.state);
+  expect(state).toMatchObject({
+    received_pair_id: v.pair_id,
+    password_epoch: v.password_epoch,
+    rejected_pair_id: 'previous',
+    books: [{ state: 'queued', waiting: 'wifi' }],
+  });
+});
 
 describe('buildPairMessage', () => {
   it('carries the collision-only display label without changing watch account identity', () => {
@@ -303,7 +326,7 @@ describe('parseWatchState', () => {
           progress: 140,
           files_ready: 5,
           files_total: 4,
-          waiting: 'wifi',
+          waiting: 'unknown-wait',
         },
         { library_id: 1, path: 'A/D', state: 'downloading', progress: 4.5, files_ready: 2 },
         { library_id: 1, path: 'A/E', state: 'preparing', progress: '45', files_total: 0 },

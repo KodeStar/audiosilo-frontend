@@ -56,7 +56,13 @@ data class PairMessage(
   val pairingToken: String,
   val expiresAt: Instant,
   val phoneName: String,
+  val pairId: String? = null,
+  val passwordEpoch: String? = null,
+  val sentAt: String? = null,
 ) {
+  /** Earlier Wear phones identified a send only by its time. Never persist the token as its receipt. */
+  val receiptKey: String? get() = pairId?.let { "id:$it" } ?: sentAt?.let { "sent:$it" }
+
   /** The account this message signs in. */
   val accountId: String
     get() = accountIdOf(serverId, userId)
@@ -118,7 +124,14 @@ sealed interface PhoneMessage {
 }
 
 /** One book on the watch, as `watch-state` reports it. */
-data class WatchStateBook(val ref: BookRef, val title: String, val state: State, val bytes: Long? = null, val addedAt: Instant? = null) {
+data class WatchStateBook(
+  val ref: BookRef,
+  val title: String,
+  val state: State,
+  val bytes: Long? = null,
+  val addedAt: Instant? = null,
+  val waitingForWifi: Boolean = false,
+) {
   enum class State(val wire: String) {
     QUEUED("queued"),
     PREPARING("preparing"),
@@ -142,6 +155,9 @@ data class WatchState(
   val unsentEvents: Int,
   val couldntSync: Int,
   val lastSyncAt: Instant? = null,
+  val receivedPairId: String? = null,
+  val rejectedPairId: String? = null,
+  val passwordEpoch: String? = null,
 )
 
 /** Where each message lives in the Data Layer (W4 plan, "The Data Layer contract"). */
@@ -309,6 +325,9 @@ object PhoneMessages {
       pairingToken = token,
       expiresAt = expires,
       phoneName = string(m["phone_name"]) ?: "",
+      pairId = nonEmpty(m["pair_id"]),
+      passwordEpoch = nonEmpty(m["password_epoch"]),
+      sentAt = sentAtText(m),
     )
   }
 
@@ -344,6 +363,17 @@ object PhoneMessages {
     return !sent.isBefore(queued)
   }
 
+  /** A receipt still settles an old item, but the phone's seven-day request must have no effect. */
+  fun staleRequest(message: PhoneMessage, now: Instant): Boolean {
+    val requested = when (message) {
+      is PhoneMessage.Book -> message.message.orderedAt
+      // A repeated Remove keeps the first asked_at to protect a newer copy. Its send is fresh.
+      is PhoneMessage.Remove -> message.message.sentAt
+      is PhoneMessage.Pair -> null
+    } ?: return false
+    return now.secondsSince(requested) >= HeldBooks.MAX_AGE
+  }
+
   /** `watch-state` as JSON (the bytes of its DataItem). */
   fun encode(s: WatchState): JsonObject = buildJsonObject {
     put("v", VERSION)
@@ -362,6 +392,7 @@ object PhoneMessages {
               put("path", b.ref.path)
               put("title", b.title)
               put("state", b.state.wire)
+              if (b.waitingForWifi && b.state.onTheWay) put("waiting", "wifi")
               b.bytes?.let { put("bytes", it) }
               b.addedAt?.let { put("added_at", ISOTime.string(it)) }
             }
@@ -369,6 +400,9 @@ object PhoneMessages {
         }
       },
     )
+    put("received_pair_id", s.receivedPairId ?: "")
+    s.rejectedPairId?.let { put("rejected_pair_id", it) }
+    if (s.signedIn) put("password_epoch", s.passwordEpoch ?: "")
     s.serverId?.let { put("server_id", it) }
     s.userId?.let { put("user_id", it) }
     s.lastSyncAt?.let { put("last_sync_at", ISOTime.string(it)) }

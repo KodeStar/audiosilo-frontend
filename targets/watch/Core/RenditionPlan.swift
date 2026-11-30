@@ -103,6 +103,15 @@ enum RenditionPlan {
     }
   }
 
+  /// Whether a book that failed saying `message` waits only for a new token: a sign-in that replaces
+  /// the account's token takes it up again (`DownloadManager.tokenReplaced`). The phone's `pair`
+  /// for a receipt-aware watch goes by the application context, with no order against the `book`
+  /// sent right after it, so after a password change the book can be tried first with the revoked
+  /// token and refused 401.
+  static func resumesWithNewToken(_ message: String?) -> Bool {
+    message != nil && message == Self.message(.signedOut)
+  }
+
   /// What went wrong in a book's run (DownloadManager `run`; a cancellation is the caller's).
   enum Trouble: Equatable {
     /// The server's own answer, not a success.

@@ -24,6 +24,19 @@ class PhoneInboxTest {
     InboxItem(DataPaths.taken(me, forPath), PhoneMessages.encodeBytes(TakenReceipt(forPath, sentAt)))
 
   @Test
+  fun anUnansweredPairGetsItsReceiptOnlyAfterTheNextExchangeFinishes() = kotlinx.coroutines.runBlocking {
+    val vector = Wire.json.parseToJsonElement(requireNotNull(javaClass.getResource("/phone-messages.json")).readText()) as kotlinx.serialization.json.JsonObject
+    val item = InboxItem(pairPath, vector.getValue("pair").toString().toByteArray())
+    val message = PhoneMessages.decodeBytes(item.bytes)!!
+    val now = iso("2026-11-05T11:59:59Z")
+    assertNull(PhoneInbox.take(item, message, now) { false })
+    assertEquals(listOf(item), PhoneInbox.sweep(me, listOf(item), emptyList()).handle)
+    val taken = PhoneInbox.take(item, message, now) { true }!!
+    assertTrue(taken.names(pairPath, item.sentAt))
+    assertTrue(PhoneInbox.sweep(me, listOf(item), listOf(receipt(pairPath, taken.sentAt))).handle.isEmpty())
+  }
+
+  @Test
   fun aStartHandlesEveryItemNoReceiptNames() {
     val items =
       listOf(

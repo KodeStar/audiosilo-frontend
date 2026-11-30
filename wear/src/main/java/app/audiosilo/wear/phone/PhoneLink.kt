@@ -23,6 +23,7 @@ import app.audiosilo.wear.AppModel
 import app.audiosilo.wear.core.DataPaths
 import app.audiosilo.wear.core.InboxItem
 import app.audiosilo.wear.core.PhoneInbox
+import app.audiosilo.wear.core.PhoneMessage
 import app.audiosilo.wear.core.PhoneMessages
 import app.audiosilo.wear.core.TakenReceipt
 import app.audiosilo.wear.core.WatchState
@@ -32,8 +33,11 @@ import com.google.android.gms.wearable.DataEventBuffer
 import com.google.android.gms.wearable.DataItem
 import com.google.android.gms.wearable.PutDataRequest
 import com.google.android.gms.wearable.Wearable
+import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
@@ -58,6 +62,7 @@ object PhoneLink {
 
   /** `path|sent_at` of the items handled in this process (the two ways in see each change). */
   private val handled = LinkedHashSet<String>()
+  private var pairRetry: Job? = null
 
   private lateinit var appContext: Context
 
@@ -84,8 +89,8 @@ object PhoneLink {
     scope.launch { sweep(appContext) }
   }
 
-  /** Each return to the foreground: read what waits again and send a state still owed. */
-  fun onForeground(context: Context) {
+  /** A foreground visit or a pairing decision: settle waiting items and publish any state still owed. */
+  fun refresh(context: Context) {
     scope.launch { sweep(context.applicationContext) }
   }
 
@@ -119,6 +124,8 @@ object PhoneLink {
 
   private suspend fun changed(context: Context, me: String, item: InboxItem) {
     if (seenKey(item) in handled) return
+    if (DataPaths.addressed(item.path, me) == DataPaths.Item.Pair &&
+        items(context, Uri.parse("wear://*${item.path}"), exact = true).none { it == item }) return
     val receipt = readReceipt(context, me, item.path)
     if (!PhoneInbox.handles(me, item, receipt)) return
     take(context, me, item)
@@ -134,11 +141,20 @@ object PhoneLink {
   /** Keep the item's effect (AppModel, in order), then put its receipt. An unknown message gets none. */
   private suspend fun take(context: Context, me: String, item: InboxItem) {
     val message = PhoneMessages.decodeBytes(item.bytes) ?: return
-    if (!AppModel.get(context).receive(message)) return
-    remember(seenKey(item))
-    val receipt = TakenReceipt.of(item.path, item.bytes) ?: return
+    val receipt = PhoneInbox.take(item, message, Instant.now(), AppModel.get(context)::receive)
+    if (receipt == null) {
+      if (message is PhoneMessage.Pair && pairRetry?.isActive != true) {
+        pairRetry = scope.launch {
+          delay(30_000)
+          lock.withLock { pairRetry = null }
+          sweep(context)
+        }
+      }
+      return
+    }
     val put = PutDataRequest.create(DataPaths.taken(me, item.path)).setData(PhoneMessages.encodeBytes(receipt)).setUrgent()
     Wearable.getDataClient(context).putDataItem(put).await()
+    remember(seenKey(item))
   }
 
   private fun seenKey(item: InboxItem): String = "${item.path}|${item.sentAt}"
@@ -150,6 +166,7 @@ object PhoneLink {
 
   /** Read everything addressed here and every receipt: handle what no receipt names, drop settled receipts. */
   private suspend fun sweep(context: Context) {
+    AppModel.get(context).finishExpiredPair()
     sendState(context)
     val me = node(context) ?: return
     lock.withLock {

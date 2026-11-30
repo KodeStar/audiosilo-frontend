@@ -504,6 +504,15 @@ class SleepTimerTest {
 
 class AccountRulesTest {
   @Test
+  fun aConfirmedDiscardStandsOnlyUntilNewListeningWaits() {
+    assertTrue(AccountRules.keepsDiscard(setOf("a", "b"), listOf("a", "b")))
+    assertTrue("some sent since: still only what was chosen", AccountRules.keepsDiscard(setOf("a", "b"), listOf("b")))
+    assertTrue(AccountRules.keepsDiscard(setOf("a"), emptyList()))
+    assertFalse("a span recorded since the choice", AccountRules.keepsDiscard(setOf("a", "b"), listOf("b", "c")))
+    assertFalse(AccountRules.keepsDiscard(emptySet(), listOf("c")))
+  }
+
+  @Test
   fun oneSignOutTapSendsTheSpanClosedByStopAndLeavesWhenItIsSent() = runTest {
     val waiting = MutableStateFlow(1)
     AccountRules.awaitSignOut(waiting, discard = false) { waiting.value = 0 }

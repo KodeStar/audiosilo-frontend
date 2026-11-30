@@ -40,7 +40,7 @@ class MainActivity : ComponentActivity() {
   override fun onStart() {
     super.onStart()
     model.becameActive()
-    PhoneLink.onForeground(this)
+    PhoneLink.refresh(this)
   }
 
   override fun onStop() {
