@@ -2060,7 +2060,8 @@ export class CastPlaybackService implements PlaybackService {
         throw err;
       }
       // Taken, though a newer send may have replaced it: should that one be rejected outright,
-      // this is the queue the receiver plays on, unless a send newer than this one was taken.
+      // this is the queue the receiver plays on, unless a send newer than this one was taken
+      // (or this one's answer never came: `settleSend`).
       this.settleSend(q, sent, heard);
       if (q !== this.queueSeq) return false;
       // A terminal error with no item can belong to either queue. Once the send settles, ask
@@ -2109,12 +2110,14 @@ export class CastPlaybackService implements PlaybackService {
    * included) or rejected outright (null). A send newer than the mapping kept is the receiver's
    * from now (`sending.queue`), applied at once when the latest send was rejected outright; the
    * latest rejected outright restores the mapping kept. A send of a book since replaced, or one
-   * already answered, is no word here, nor, once the latest was rejected outright, is one never
-   * answered (`heard` false, `answered`): the receiver plays on what it had. */
+   * already answered, is no word here, nor is an earlier send never answered (`heard` false,
+   * `answered`), whether the latest was rejected outright before or after it timed out: the
+   * receiver plays on what it had. */
   private settleSend(q: number, took: Mapping | null, heard = true) {
     const sending = this.sending;
     if (!sending?.flying.delete(q)) return;
-    if (took && q > sending.queue && (heard || !sending.restored)) {
+    // While the latest was rejected outright (`restored`) every send out is an earlier one.
+    if (took && q > sending.queue && (heard || q === this.queueSeq)) {
       sending.queue = q;
       sending.map = took;
       if (sending.restored) this.applyMapping(took);

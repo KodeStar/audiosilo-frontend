@@ -346,6 +346,31 @@ describe('CastPlaybackService', () => {
     expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 110 });
   });
 
+  it('an earlier seek whose answer timed out before the latest was rejected leaves the mapping', async () => {
+    const t = setup({ transcode: true });
+    await t.svc.load(TRACKS, 1, 100, [], BOOK);
+    await t.svc.play();
+    const had = t.url(1);
+    t.status({ contentId: had, customIndex: 1, position: 5 });
+    holdLoad(t); // its answer never comes (`LOAD_ANSWER_MS`)
+    const first = t.svc.seekTo(300);
+    await flush();
+    jest.advanceTimersByTime(10_000);
+    const refuse = refuseLoad(t);
+    const second = t.svc.seekTo(400);
+    await flush();
+    // The first seek's wait runs out while the later one is still out.
+    jest.advanceTimersByTime(10_000);
+    await first;
+    await flush();
+    jest.mocked(t.remote.load).mockRejectedValue(new Error('load rejected'));
+    refuse(new Error('load rejected'));
+    await expect(second).rejects.toThrow('load rejected');
+    await flush();
+    t.status({ contentId: had, customIndex: 1, position: 10 });
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 110 });
+  });
+
   it('an earlier seek taken after a later one was taken is no word on the mapping', async () => {
     const t = setup({ transcode: true });
     await t.svc.load(TRACKS, 1, 100, [], BOOK);
