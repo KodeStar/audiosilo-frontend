@@ -15,6 +15,40 @@ enum RenditionPlan {
   /// About 22 MB per audio hour: the estimate for a file whose size is not known yet.
   static let BYTES_PER_SECOND: Double = 22_000_000 / 3600
 
+  private static func originalExtension(_ path: String) -> String? {
+    let ext = (path as NSString).pathExtension.lowercased()
+    return ["m4b", "m4a", "mp4"].contains(ext) ? ext : nil
+  }
+
+  /// Only the files the phone checked, in the same play order and at the same sizes.
+  /// A single chaptered file can take its size from the item when there is no files list.
+  static func originalSizes(book: Book, files: [FileSpec], approved: String?,
+                            sha256: (Data) -> String) -> [Int64]? {
+    guard let approved, book.codec?.lowercased() == "aac", !files.isEmpty else { return nil }
+    let single = book.isFolder == false && files.count == 1 && files[0].path == book.relPath
+    var manifest = ""
+    var sizes: [Int64] = []
+    for f in files {
+      let size = single && f.size == 0 ? book.size ?? 0 : f.size
+      guard size > 0, originalExtension(f.path) != nil else { return nil }
+      manifest += "\(f.path)\0\(size)\0"
+      sizes.append(size)
+    }
+    return sha256(Data(manifest.utf8)) == approved ? sizes : nil
+  }
+
+  /// Always generate the basename locally. Old records retain their saved NNN.m4a names.
+  static func localName(index: Int, path: String, original: Bool) -> String {
+    let ext = original ? originalExtension(path) ?? "m4a" : "m4a"
+    return String(format: "%03d", index) + "." + ext
+  }
+
+  static func streamQuery(path: String, original: Bool, token: String?) -> [String: String] {
+    var query = ["path": path, "download": "1"]
+    if original { query["token"] = token } else { query["rendition"] = "watch" }
+    return query
+  }
+
   /// What a renditions answer asks for.
   enum Action: Equatable {
     /// Every file is ready.
@@ -87,9 +121,25 @@ enum RenditionPlan {
   static func keepsTransfer(url: String?, authorization: String?, wantedURL: String?, wantedAuthorization: String?,
                             home: String?) -> Bool
   {
-    guard authorization == wantedAuthorization else { return false }
+    guard authorization == wantedAuthorization, mediaToken(url) == mediaToken(wantedURL) else { return false }
     guard let home = home.flatMap(URLEndpoint.init), url.flatMap(URLEndpoint.init) == home else { return true }
     return wantedURL.flatMap(URLEndpoint.init) == home
+  }
+
+  /// Resume data replays its own request, including the credential of either media route.
+  static func canResume(_ previous: URLRequest?, with request: URLRequest) -> Bool {
+    guard let previous, previous.url == request.url else { return false }
+    return previous.value(forHTTPHeaderField: "Authorization") == request.value(forHTTPHeaderField: "Authorization")
+  }
+
+  static func downloadAuthorization(_ request: URLRequest?) -> String? {
+    if let token = mediaToken(request?.url?.absoluteString) { return "Bearer " + token }
+    return request?.value(forHTTPHeaderField: "Authorization")
+  }
+
+  private static func mediaToken(_ url: String?) -> String? {
+    guard let url else { return nil }
+    return URLComponents(string: url)?.queryItems?.first(where: { $0.name == "token" })?.value
   }
 
   /// What a book's row says after a refusal; nil for `retry`, which waits instead.

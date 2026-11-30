@@ -133,6 +133,8 @@ struct Book: Codable, Equatable, Sendable {
   var narrator: String?
   var duration: Double
   var size: Int64?
+  var codec: String?
+  var isFolder: Bool?
   var files: [BookFile]?
   var chapters: [Chapter]?
 }

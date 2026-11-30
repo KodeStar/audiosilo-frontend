@@ -59,6 +59,7 @@ struct BookMessage: Codable, Equatable, Sendable {
   var author: String?
   /// When the listener asked for it (the phone's clock); nil from a phone before 2.7.0.
   var askedAt: Date? = nil
+  var originalFilesSha256: String? = nil
 
   var accountId: String { accountIdOf(serverId: serverId, userId: userId) }
 }
@@ -173,7 +174,8 @@ enum PhoneMessages {
     else { return nil }
     return BookMessage(
       serverId: serverId, userId: userId, ref: BookRef(libraryId: lib, path: path),
-      title: m["title"] as? String ?? path, author: nonEmpty(m["author"]), askedAt: date(m["asked_at"]))
+      title: m["title"] as? String ?? path, author: nonEmpty(m["author"]), askedAt: date(m["asked_at"]),
+      originalFilesSha256: nonEmpty(m["original_files_sha256"]))
   }
 
   private static func decodeRemove(_ m: [String: Any]) -> RemoveMessage? {
@@ -199,6 +201,7 @@ enum PhoneMessages {
   /// `watch-state` as a property list (no nils: WatchConnectivity takes plist types only).
   static func encode(_ s: WatchState) -> [String: Any] {
     var out: [String: Any] = [
+      "original_downloads": true,
       "v": VERSION, "type": "watch-state", "signed_in": s.signedIn, "app_version": s.appVersion,
       "unsent_events": s.unsentEvents, "couldnt_sync": s.couldntSync,
       "books": s.books.map { b -> [String: Any] in

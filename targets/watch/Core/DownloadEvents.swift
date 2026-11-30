@@ -1,12 +1,12 @@
 import Foundation
 
 /// Which book file a task downloads (its `taskDescription`).
-struct DownloadTaskTag: Codable, Equatable {
+struct DownloadTaskTag: Codable, Hashable {
   var book: String
   var path: String
 
-  /// `book|path`: one file of one book.
-  var key: String { "\(book)|\(path)" }
+  /// The UUID of this copy. Absent on transfers started by older builds.
+  var folder: String? = nil
 }
 
 /// What a finished task brought.
@@ -20,6 +20,12 @@ enum DownloadEvent {
   /// Bytes came in: this share of the file is here (0...1). Only while the app runs: a suspended
   /// app hears of a file when it lands.
   case progress(DownloadTaskTag, fraction: Double)
+
+  var tag: DownloadTaskTag {
+    switch self {
+    case .finished(let tag, _), .refused(let tag, _), .failed(let tag, _), .progress(let tag, _): return tag
+    }
+  }
 }
 
 /// Before the index reads, keep terminal events in delivery order. Progress is transient and

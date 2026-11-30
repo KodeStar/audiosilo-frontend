@@ -1,10 +1,11 @@
 // The books on this watch (On this watch) and getting them here: a book from Continue
 // listening's Download button or the phone's `book` message is queued, its item and chapters
-// are read and kept (offline playback needs the timeline), its watch rendition is prepared and
+// are read and kept for offline playback. Confirmed original files go straight to the background
+// session. For the smaller watch copy, each rendition is prepared and
 // polled in the FOREGROUND until each file is ready (RenditionPlan), and each ready file goes to
 // the background session. With no answer, or a transfer broken, the book waits on the connection
 // and asks again on a backoff while the app is in front (`DownloadWait.retryDelay`). Free space
-// is checked first: the rendition's bytes plus 200 MB (decision 8). Books are removed by hand.
+// is checked first: the remaining files plus 200 MB (decision 8). Books are removed by hand.
 import Foundation
 
 /// A book's item and chapters, kept for offline playback (items/).
@@ -38,60 +39,6 @@ struct ItemCache: Codable, Equatable {
   var timeline: Timeline { Timeline(book: book, chapters: chapters) }
 }
 
-struct DownloadedFile: Codable, Equatable {
-  /// The original file's rel path (the rendition's `path`).
-  var path: String
-  /// Its file name in the book's folder.
-  var local: String
-  var bytes: Int64?
-  var done: Bool
-  /// Its audio seconds (the timeline's), weighing it in the book's percent; nil on a record
-  /// written before 2.7.0, where every file weighs the same.
-  var duration: Double? = nil
-}
-
-struct DownloadRecord: Codable, Equatable, Identifiable {
-  var ref: BookRef
-  var title: String
-  var author: String?
-  /// The book's folder under downloads/.
-  var folder: String
-  var state: WatchStateBook.State
-  /// In play order (the timeline's), filled once the item is read.
-  var files: [DownloadedFile] = []
-  /// Why it failed, or what it waits for.
-  var message: String?
-  /// When this copy was last asked for: the phone's `asked_at` for a book it sent (a `remove` asked
-  /// before it leaves it alone, `RemoveMessage.covers`), else the watch's clock. `watch-state`'s
-  /// `added_at`.
-  var addedAt: Date
-  /// The furthest its percent has got while downloading (0...99), kept so the row never says less
-  /// than it did: a launch has lost the bytes in flight, and a transfer begun again has fewer.
-  /// Nil until it downloads, and on a record written before 2.7.0.
-  var reached: Int? = nil
-
-  var id: String { ref.key }
-  var doneCount: Int { files.filter(\.done).count }
-  /// The bytes on the watch (each file's size, set when it lands).
-  var bytes: Int64 { files.compactMap(\.bytes).reduce(0, +) }
-  /// Neither ready nor failed: a run has work to do (a failed one waits for Try again).
-  var wantsWork: Bool { state != .ready && state != .failed }
-
-  /// The server answered or a file landed: a wait the message named is over when `sign` ends it
-  /// (`DownloadWait.ends`; a failure stays).
-  mutating func endWait(_ sign: DownloadWait.Sign) {
-    if let wait = DownloadWait(message: message), wait.ends(by: sign) { message = nil }
-  }
-
-  /// Every file has landed: the book is ready.
-  mutating func readyIfDone() {
-    guard !files.isEmpty, files.allSatisfy(\.done) else { return }
-    state = .ready
-    message = nil
-    reached = nil
-  }
-}
-
 @MainActor
 final class DownloadManager: ObservableObject {
   /// A staged file this old has lost its event.
@@ -114,8 +61,8 @@ final class DownloadManager: ObservableObject {
   /// only, so `removeAll` removes the index itself when it can.
   private var clearOnRead = false
   private var deferred = DeferredDownloadEvents()
-  /// The files handed to or found in the background session (`DownloadTaskTag.key`).
-  private var handedOff: Set<String> = []
+  /// The files handed to or found in the background session (`DownloadTaskTag`).
+  private var handedOff: Set<DownloadTaskTag> = []
 
   private let index = JSONFile<[DownloadRecord]>(url: Files.downloadsIndex)
   /// The client for the account's current address, nil when signed out.
@@ -132,8 +79,8 @@ final class DownloadManager: ObservableObject {
   private var working: [String: Task<Void, Never>] = [:]
   /// Which run `working` holds per book.
   private var runs: [String: UUID] = [:]
-  /// Resume data for a file whose transfer broke (`book|path`).
-  private var resumeData: [String: Data] = [:]
+  /// Resume data for a file whose transfer broke (one copy and path).
+  private var resumeData: [DownloadTaskTag: Data] = [:]
   /// The share of each file in flight that has come (0...1), by book key, then by the file's path.
   private var fractions: [String: [String: Double]] = [:]
   /// The files the server last said were ready, by book key (the phone's "n of m files").
@@ -245,7 +192,7 @@ final class DownloadManager: ObservableObject {
 
   /// Queue a book (the Download button, the phone's `book`, asked for at `askedAt`, else now). A
   /// failed one is tried again, as asked for now; one already here or on its way is left alone.
-  func enqueue(_ ref: BookRef, title: String, author: String?, askedAt: Date? = nil) {
+  func enqueue(_ ref: BookRef, title: String, author: String?, askedAt: Date? = nil, originalFilesSha256: String? = nil) {
     if let r = record(ref) {
       guard r.state == .failed else { return }
       update(r.id) {
@@ -255,7 +202,7 @@ final class DownloadManager: ObservableObject {
       }
     } else {
       records.append(DownloadRecord(ref: ref, title: title, author: author, folder: UUID().uuidString, state: .queued,
-                                    addedAt: askedAt ?? Date()))
+                                    addedAt: askedAt ?? Date(), originalFilesSha256: originalFilesSha256))
       save()
     }
     process(ref.key)
@@ -309,11 +256,11 @@ final class DownloadManager: ObservableObject {
   private func discard(_ r: DownloadRecord) {
     stopWork(r.id)
     broken[r.id] = nil
-    BackgroundDownloads.shared.cancel(book: r.id)
+    BackgroundDownloads.shared.cancel(book: r.id, folder: r.taskFolder)
     // A cancelled task brings no event: forget its hand-off and resume data here, or the same
     // book downloaded again would skip those files (and resume with this sign-in's request).
     for f in r.files {
-      let k = DownloadTaskTag(book: r.id, path: f.path).key
+      let k = r.tag(for: f.path)
       handedOff.remove(k)
       resumeData[k] = nil
     }
@@ -358,8 +305,8 @@ final class DownloadManager: ObservableObject {
     for key in Array(working.keys) { stopWork(key) }
     for tag in await BackgroundDownloads.shared.cancel(notSending: client()?.authorization) {
       // A cancelled task brings no event (as in `startFile`).
-      handedOff.remove(tag.key)
-      resumeData[tag.key] = nil
+      handedOff.remove(tag)
+      resumeData[tag] = nil
       fractions[tag.book]?[tag.path] = nil
     }
     for r in records where r.state == .failed && RenditionPlan.resumesWithNewToken(r.message) {
@@ -430,7 +377,7 @@ final class DownloadManager: ObservableObject {
       return api
     }
     // A wait stays until the server answers (`DownloadWait.ends`).
-    if r0.files.isEmpty || r0.state == .queued, r0.state != .preparing {
+    if r0.needsPreparation, r0.files.isEmpty || r0.state == .queued, r0.state != .preparing {
       update(key) { $0.state = .preparing }
     }
     do {
@@ -449,33 +396,40 @@ final class DownloadManager: ObservableObject {
         let cache = ItemCache(book: book, chapters: chapters, serverPlace: serverPlace)
         cache.save(ref)
         let timeline = cache.timeline
+        let sizes = RenditionPlan.originalSizes(book: book, files: timeline.files, approved: r0.originalFilesSha256,
+                                               sha256: Files.sha256)
         update(key) { rec in
           if let next = TitleRefresh.of(title: rec.title, author: rec.author, fresh: book) {
             rec.title = next.title
             rec.author = next.author
           }
+          if sizes == nil {
+            rec.originalFilesSha256 = nil
+            rec.state = .preparing
+          }
           rec.files = timeline.files.enumerated().map { i, f in
-            DownloadedFile(path: f.path, local: String(format: "%03d.m4a", i), bytes: nil, done: false,
-                           duration: f.duration)
+            DownloadedFile(path: f.path, local: RenditionPlan.localName(index: i, path: f.path, original: sizes != nil),
+                           bytes: nil, done: false, duration: f.duration, originalBytes: sizes?[i])
           }
           rec.reached = nil
         }
       }
+      guard let copy = record(ref) else { return }
+      if let originals = copy.originalDownloads {
+        guard checkSpace(key, originals) else { return }
+        serverAnswered(key)
+        try await transfer(key, files: originals)
+        markIfDone(key)
+        return
+      }
       var answer = try await current().prepareRenditions(ref)
       try Task.checkCancellation()
-      guard checkSpace(key, answer) else { return }
+      guard checkSpace(key, answer.files) else { return }
       while !Task.isCancelled {
         serverAnswered(key)
         guard answerCovers(key, answer) else { return }
         let step = RenditionPlan.step(answer)
-        noteServerReady(key, step.ready)
-        if !step.ready.isEmpty {
-          // What the session carries now, a previous launch's transfers too: never handed twice.
-          let inFlight = await BackgroundDownloads.shared.inFlight()
-          try Task.checkCancellation()
-          let api = try current()
-          for f in step.ready { startFile(key, f, api: api, inFlight: inFlight) }
-        }
+        try await transfer(key, files: step.ready)
         switch step.action {
         case .done:
           markIfDone(key)
@@ -529,49 +483,58 @@ final class DownloadManager: ObservableObject {
 
   /// Refuse a book that would not leave 200 MB free. Only for what is still to come: a file
   /// landed or already with the session (its bytes are noted when handed over) has its space.
-  private func checkSpace(_ key: String, _ answer: RenditionsAnswer) -> Bool {
+  private func checkSpace(_ key: String, _ files: [RenditionFile]) -> Bool {
     guard let r = records.first(where: { $0.id == key }), let free = Files.freeBytes() else { return true }
     let handed = Set(r.files.filter { $0.done || $0.bytes != nil }.map(\.path))
     let durations = ItemCache.load(r.ref).map { cache in
       Dictionary(cache.timeline.files.map { ($0.path, $0.duration) }, uniquingKeysWith: { a, _ in a })
     } ?? [:]
-    let needed = RenditionPlan.neededBytes(answer.files.filter { !handed.contains($0.path) }, durations: durations)
+    let needed = RenditionPlan.neededBytes(files.filter { !handed.contains($0.path) }, durations: durations)
     if RenditionPlan.fits(needed: needed, free: free) { return true }
     fail(key, "Not enough space on this watch: it needs \(Labels.bytes(needed)) and keeps \(Labels.bytes(RenditionPlan.HEADROOM_BYTES)) free; \(Labels.bytes(free)) is free.")
     return false
   }
 
-  private func startFile(_ key: String, _ file: RenditionFile, api: APIClient, inFlight: [String: URLSessionTask]) {
+  private func transfer(_ key: String, files: [RenditionFile]) async throws {
+    noteServerReady(key, files)
+    guard !files.isEmpty else { return }
+    let inFlight = await BackgroundDownloads.shared.inFlight()
+    try Task.checkCancellation()
+    guard let api = client() else { throw CancellationError() }
+    for file in files { try startFile(key, file, api: api, inFlight: inFlight) }
+  }
+
+  private func startFile(_ key: String, _ file: RenditionFile, api: APIClient, inFlight: [DownloadTaskTag: URLSessionTask]) throws {
     guard let r = records.first(where: { $0.id == key }),
           let f = r.files.first(where: { $0.path == file.path }), !f.done
     else { return }
-    let tag = DownloadTaskTag(book: key, path: file.path)
-    guard let request = try? api.renditionDownload(libraryId: r.ref.libraryId, file: file.path) else { return }
-    if let task = inFlight[tag.key] {
+    let tag = r.tag(for: file.path)
+    let request = try api.audioDownload(libraryId: r.ref.libraryId, file: file.path, original: !r.needsPreparation)
+    if let task = inFlight[tag] {
       let auth = "Authorization"
       let keeps = RenditionPlan.keepsTransfer(
         url: task.originalRequest?.url?.absoluteString, authorization: task.originalRequest?.value(forHTTPHeaderField: auth),
         wantedURL: request.url?.absoluteString, wantedAuthorization: request.value(forHTTPHeaderField: auth),
         home: account()?.addresses?.home)
       if keeps {
-        handedOff.insert(tag.key)
+        handedOff.insert(tag)
         if r.state != .downloading { update(key) { $0.state = .downloading } }
         return
       }
       // A plain cancel brings no event (the delegate reads it as removed by hand).
       task.cancel()
-      handedOff.remove(tag.key)
-      resumeData[tag.key] = nil
+      handedOff.remove(tag)
+      resumeData[tag] = nil
       fractions[key]?[file.path] = nil
-    } else if handedOff.contains(tag.key) {
+    } else if handedOff.contains(tag) {
       return
     }
-    handedOff.insert(tag.key)
+    handedOff.insert(tag)
     update(key) { rec in
       rec.state = .downloading
       if let i = rec.files.firstIndex(where: { $0.path == file.path }) { rec.files[i].bytes = file.bytes }
     }
-    BackgroundDownloads.shared.start(request, tag: tag, expectedBytes: file.bytes, resumeData: resumeData.removeValue(forKey: tag.key))
+    BackgroundDownloads.shared.start(request, tag: tag, expectedBytes: file.bytes, resumeData: resumeData.removeValue(forKey: tag))
   }
 
   private func markIfDone(_ key: String) {
@@ -586,11 +549,16 @@ final class DownloadManager: ObservableObject {
       reload()
       return
     }
+    // A late event from a removed copy must never install the other quality's bytes.
+    let tag = e.tag
+    guard let r = records.first(where: { $0.id == tag.book }), tag == r.tag(for: tag.path) else {
+      if case .finished(_, let staged) = e { try? FileManager.default.removeItem(at: staged) }
+      return
+    }
     switch e {
-    case .finished(let tag, let staged):
-      handedOff.remove(tag.key)
-      guard let r = records.first(where: { $0.id == tag.book }),
-            let i = r.files.firstIndex(where: { $0.path == tag.path })
+    case .finished(_, let staged):
+      handedOff.remove(tag)
+      guard let i = r.files.firstIndex(where: { $0.path == tag.path })
       else {
         try? FileManager.default.removeItem(at: staged)  // removed meanwhile
         return
@@ -618,8 +586,8 @@ final class DownloadManager: ObservableObject {
         try? FileManager.default.removeItem(at: staged)
         fail(tag.book, "The watch could not keep a file of this book.")
       }
-    case .refused(let tag, let error):
-      handedOff.remove(tag.key)
+    case .refused(_, let error):
+      handedOff.remove(tag)
       fractions[tag.book]?[tag.path] = nil
       let refusal = RenditionPlan.refusal(error)
       if case .retry(let after) = refusal {
@@ -629,25 +597,23 @@ final class DownloadManager: ObservableObject {
         stopWork(tag.book)
         serverReady[tag.book]?.remove(tag.path)
         update(tag.book) { r in
-          r.state = .preparing
+          r.state = r.needsPreparation ? .preparing : .downloading
           if let i = r.files.firstIndex(where: { $0.path == tag.path && !$0.done }) { r.files[i].bytes = nil }
         }
         process(tag.book, after: after)
       } else if let message = RenditionPlan.message(refusal) {
         fail(tag.book, message)
       }
-    case .failed(let tag, let data):
-      handedOff.remove(tag.key)
-      guard let r = records.first(where: { $0.id == tag.book }) else { return }  // removed meanwhile
+    case .failed(_, let data):
+      handedOff.remove(tag)
       // With no resume data the file starts again from nothing.
-      if let data { resumeData[tag.key] = data } else { fractions[tag.book]?[tag.path] = nil }
+      if let data { resumeData[tag] = data } else { fractions[tag.book]?[tag.path] = nil }
       // A failed book keeps saying why.
       guard r.state != .failed else { return }
       broken[tag.book, default: []].insert(tag.path)
       waitOnConnection(tag.book)
-    case .progress(let tag, let fraction):
+    case .progress(_, let fraction):
       // No sign the server answers (`DownloadWait.ends`): a wait stays.
-      guard records.contains(where: { $0.id == tag.book }) else { return }  // removed meanwhile
       fractions[tag.book, default: [:]][tag.path] = fraction
       // Kept with the index at each step, so the next launch starts from it.
       if refreshPercent(tag.book) { save() }
@@ -673,7 +639,7 @@ final class DownloadManager: ObservableObject {
   private func probeWork(_ r: DownloadRecord) -> DownloadProbe? {
     guard working[r.id] == nil else { return nil }
     let allHanded = !r.files.isEmpty && r.files.allSatisfy {
-      $0.done || handedOff.contains(DownloadTaskTag(book: r.id, path: $0.path).key)
+      $0.done || handedOff.contains(r.tag(for: $0.path))
     }
     return DownloadProbe(state: r.state, waiting: DownloadWait(message: r.message), allHanded: allHanded)
   }
@@ -765,7 +731,7 @@ final class DownloadManager: ObservableObject {
     b.waiting = DownloadWait(message: r.message)
     guard !r.files.isEmpty else { return b }
     let handed = Set(r.files.filter { f in
-      f.done || f.bytes != nil || handedOff.contains(DownloadTaskTag(book: r.id, path: f.path).key)
+      f.done || f.bytes != nil || handedOff.contains(r.tag(for: f.path))
     }.map(\.path))
     b.filesTotal = r.files.count
     b.filesReady = DownloadProgress.filesReady(r.files.map(\.path), handed: handed, serverReady: serverReady[r.id] ?? [])

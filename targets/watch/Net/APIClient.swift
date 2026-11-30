@@ -1,4 +1,4 @@
-// The watch's server client: `Authorization: Bearer` (never `?token=`), the identity header on
+// The watch's server client: Bearer API auth and `?token=` on original media, the identity header on
 // every request (decision 12), JSON through `Wire`. No `NWPathMonitor` gating (decision 3, W0:
 // it reports `unsatisfied` while URLSession works): every call is tried, and a failure with no
 // answer (`URLError`) is what offline means. A server's own non-2xx answer throws `APIError`.
@@ -133,9 +133,13 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
     try await send(request("GET", "/libraries/\(ref.libraryId)/renditions", query: ["path": ref.path, "kind": "watch"]))
   }
 
-  /// A file's watch rendition as a download (Bearer, resumable with Range).
-  func renditionDownload(libraryId: Int, file: String) throws -> URLRequest {
-    try request("GET", "/libraries/\(libraryId)/stream", query: ["path": file, "rendition": "watch", "download": "1"])
+  /// Originals use media URL auth. Either copy goes through the same background download session.
+  func audioDownload(libraryId: Int, file: String, original: Bool) throws -> URLRequest {
+    if original && token == nil { throw APIError(status: 401) }
+    let query = RenditionPlan.streamQuery(path: file, original: original, token: token)
+    var result = try request("GET", "/libraries/\(libraryId)/stream", query: query)
+    if original { result.setValue(nil, forHTTPHeaderField: "Authorization") }
+    return result
   }
 
   /// `POST /auth/logout`: end this watch's token on the server (signing out).
