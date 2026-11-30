@@ -51,6 +51,47 @@ it('ends a first run a link opened on the sign-in step on the ready screen alone
   expect(connectRoutes()).toEqual(['ready']);
 });
 
+// fe#357: a first step that is spent itself is no step to go Back to. The flow opened on the
+// sign-in step (its code or reconnect spent), or on a pairing link's /connect still holding
+// the token a reload would exchange again: the ready screen is the flow's only step, and Back
+// leaves the flow.
+it.each([
+  [
+    'a link opened the sign-in step, then a scan from it',
+    '/connect/sign-in',
+    ['/connect/scan'],
+    { pathname: '/connect', params: { token: 't' } },
+  ],
+  [
+    "a pairing link's /connect kept its token, then the sign-in step",
+    '/connect?token=t',
+    ['/connect/sign-in'],
+    null,
+  ],
+] as const)(
+  'ends the first run on the ready screen alone when %s',
+  async (_, url, steps, replace) => {
+    await mount(url);
+    for (const step of steps) await nav(() => router.push(step));
+    if (replace) await nav(() => router.replace(replace));
+    await nav(() => endConnect('c', undefined, true));
+    expect(connectRoutes()).toEqual(['ready']);
+    expect(routeInfo().params).toMatchObject({ connection: 'c' });
+    await nav(() => router.back());
+    expect(rootRoutes()).toEqual(['(app)']);
+  },
+);
+
+// A dead link's token has left the address (`router.setParams`): that /connect still works,
+// so the ready screen sits over it, as over a /connect the listener opened.
+it("ends the first run over a pairing link's /connect once its token has gone", async () => {
+  await mount('/connect?token=t');
+  await nav(() => router.setParams({ token: undefined }));
+  await nav(() => router.push('/connect/sign-in'));
+  await nav(() => endConnect('c', undefined, true));
+  expect(connectRoutes()).toEqual(['index', 'ready']);
+});
+
 it('"Browse the library" leaves ONE (app) under the stack, on the Library', async () => {
   await mount('/connect');
   await nav(() => router.replace({ pathname: '/connect/ready', params: { connection: 'c' } }));

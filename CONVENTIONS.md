@@ -595,7 +595,9 @@ stores the connection with the server's name and the addresses the link (`linkAd
 answer taught, merged there once, and shows `/connect/ready?connection=` ("Your library is
 ready.") only for the device's first connection (over the flow's first screen: `endConnect` pops the
 connect stack to its root and pushes it, so Back from it never lands on the scanner or the sign-in
-step); an added server goes back with `leaveOnboarding()`. A
+step; a first step that is spent itself, any step but `/connect` or a pairing link's `/connect`
+still holding its token, is replaced too, so Back leaves the flow, fe#357); an added server goes
+back with `leaveOnboarding()`. A
 link naming a book (`book=<library_id>&path=<rel_path>` + `uid`, the admin console's "Listen in
 player": `parseConnectBook`, carried on `PairingScan` as `book` + `userId` by the route and a pasted
 link alike) ends on that book instead (`endConnect`, the one ending `finishConnect` shares: a
