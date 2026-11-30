@@ -10,7 +10,8 @@ internal class WearMutation(private val waitMs: Long, private val nanoTime: () -
   /** Past this (issue time plus two waits) a task that never answered is dropped. */
   private var deadlineNs = 0L
 
-  private fun beforeDeadline() = nanoTime() < deadlineNs
+  // A difference, never a comparison of two readings: `nanoTime` has an arbitrary origin.
+  private fun beforeDeadline() = nanoTime() - deadlineNs < 0
 
   suspend fun settled() {
     val previous = pending ?: return
