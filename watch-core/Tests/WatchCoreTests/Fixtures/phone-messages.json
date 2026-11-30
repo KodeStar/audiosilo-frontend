@@ -8,7 +8,10 @@
     "user_name": "ada",
     "base_url": "https://books.example",
     "server_url": "https://paired.example",
-    "addresses": { "home": "http://192.168.1.5:8080", "away": "https://away.example" },
+    "addresses": {
+      "home": "http://192.168.1.5:8080",
+      "away": "https://away.example"
+    },
     "pairing_token": "tok",
     "pair_id": "attempt",
     "password_epoch": "change",
@@ -27,9 +30,129 @@
     "rejected_pair_id": "previous",
     "password_epoch": "change",
     "books": [
-      { "library_id": 3, "path": "A", "title": "Book", "state": "queued", "waiting": "wifi" }
+      {
+        "library_id": 3,
+        "path": "A",
+        "title": "Book",
+        "state": "queued",
+        "waiting": "wifi"
+      }
     ],
     "unsent_events": 0,
     "couldnt_sync": 0
+  },
+  "stale_requests": {
+    "now": "2026-11-12T12:00:00.000Z",
+    "cases": [
+      {
+        "name": "a book asked for seven days ago, sent since",
+        "message": {
+          "v": 1,
+          "type": "book",
+          "server_id": "srv",
+          "user_id": 7,
+          "library_id": 3,
+          "path": "A",
+          "title": "Book",
+          "asked_at": "2026-11-05T12:00:00.000Z",
+          "sent_at": "2026-11-05T12:00:01.000Z"
+        },
+        "stale": true
+      },
+      {
+        "name": "a book asked for just under seven days ago",
+        "message": {
+          "v": 1,
+          "type": "book",
+          "server_id": "srv",
+          "user_id": 7,
+          "library_id": 3,
+          "path": "A",
+          "title": "Book",
+          "asked_at": "2026-11-05T12:00:01.000Z",
+          "sent_at": "2026-11-05T12:00:01.000Z"
+        },
+        "stale": false
+      },
+      {
+        "name": "a book from a phone that sends no asked_at",
+        "message": {
+          "v": 1,
+          "type": "book",
+          "server_id": "srv",
+          "user_id": 7,
+          "library_id": 3,
+          "path": "A",
+          "title": "Book",
+          "sent_at": "2026-11-05T12:00:00.000Z"
+        },
+        "stale": true
+      },
+      {
+        "name": "a book from a phone that sends no times",
+        "message": {
+          "v": 1,
+          "type": "book",
+          "server_id": "srv",
+          "user_id": 7,
+          "library_id": 3,
+          "path": "A",
+          "title": "Book"
+        },
+        "stale": false
+      },
+      {
+        "name": "a remove sent seven days ago",
+        "message": {
+          "v": 1,
+          "type": "remove",
+          "server_id": "srv",
+          "user_id": 7,
+          "library_id": 3,
+          "path": "A",
+          "asked_at": "2026-11-05T12:00:00.000Z",
+          "sent_at": "2026-11-05T12:00:00.000Z"
+        },
+        "stale": true
+      },
+      {
+        "name": "a remove asked again: its first asked_at is kept",
+        "message": {
+          "v": 1,
+          "type": "remove",
+          "server_id": "srv",
+          "user_id": 7,
+          "library_id": 3,
+          "path": "A",
+          "asked_at": "2026-11-05T12:00:00.000Z",
+          "sent_at": "2026-11-05T12:00:01.000Z"
+        },
+        "stale": false
+      },
+      {
+        "name": "a pair is never a stale request",
+        "message": {
+          "v": 1,
+          "type": "pair",
+          "server_id": "srv",
+          "server_name": "Hearthside",
+          "user_id": 7,
+          "user_name": "ada",
+          "base_url": "https://books.example",
+          "server_url": "https://paired.example",
+          "addresses": {
+            "home": "http://192.168.1.5:8080",
+            "away": "https://away.example"
+          },
+          "pairing_token": "tok",
+          "pair_id": "attempt",
+          "password_epoch": "change",
+          "expires_at": "2026-11-05T12:00:00.000Z",
+          "phone_name": "Phone",
+          "sent_at": "2026-11-05T12:00:00.000Z"
+        },
+        "stale": false
+      }
+    ]
   }
 }

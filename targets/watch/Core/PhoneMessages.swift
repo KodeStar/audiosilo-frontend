@@ -180,6 +180,22 @@ enum PhoneMessages {
     decodeBook(m).map { RemoveMessage(serverId: $0.serverId, userId: $0.userId, ref: $0.ref, askedAt: $0.askedAt) }
   }
 
+  /// A `book` or `remove` the phone asked for `HeldBooks.MAX_AGE` ago or more is not acted on: the
+  /// phone shows its row as stale by then (`holdExpired`), and Wear OS skips it the same way
+  /// (wear-core `staleRequest`, the shared vector in Fixtures/phone-messages.json). A book counts
+  /// from when it was asked for, else sent; a remove from its send (one asked again keeps the
+  /// first `asked_at` to spare a newer copy). One with neither time (an older phone) is applied.
+  static func staleRequest(_ m: [String: Any], now: Date) -> Bool {
+    let requested: Date?
+    switch m["type"] as? String {
+    case "book": requested = date(m["asked_at"]) ?? date(m["sent_at"])
+    case "remove": requested = date(m["sent_at"])
+    default: requested = nil
+    }
+    guard let requested else { return false }
+    return now.timeIntervalSince(requested) >= HeldBooks.MAX_AGE
+  }
+
   /// `watch-state` as a property list (no nils: WatchConnectivity takes plist types only).
   static func encode(_ s: WatchState) -> [String: Any] {
     var out: [String: Any] = [

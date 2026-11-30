@@ -103,7 +103,9 @@ final class PhoneLink: NSObject, WCSessionDelegate, @unchecked Sendable {
   }
 
   private func receive(_ dict: [String: Any]) {
-    guard PairDelivery.takesTransfer(dict), let m = PhoneMessages.decode(dict) else { return }  // unknown or newer: ignored
+    // Unknown or newer: ignored. A request a week old is not acted on (`staleRequest`).
+    guard PairDelivery.takesTransfer(dict), !PhoneMessages.staleRequest(dict, now: Date()),
+          let m = PhoneMessages.decode(dict) else { return }
     DispatchQueue.main.async {
       self.waiting.append(m)
       self.drain()

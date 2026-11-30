@@ -648,6 +648,21 @@ class PhoneMessagesTest {
     assertFalse(stale(pair))
   }
 
+  /** The vector watch-core's `staleRequest` reads too: both watches skip the same old requests. */
+  @Test
+  fun aWeekOldRequestIsNotActedOnSharedVector() {
+    val vectors = Wire.json.parseToJsonElement(requireNotNull(javaClass.getResource("/phone-messages.json")).readText()).jsonObject
+    val stale = vectors.getValue("stale_requests").jsonObject
+    val now = iso(stale.getValue("now").jsonPrimitive.content)
+    val cases = stale.getValue("cases").jsonArray
+    assertEquals(7, cases.size)
+    for (c in cases.map { it.jsonObject }) {
+      val name = c.getValue("name").jsonPrimitive.content
+      val message = requireNotNull(PhoneMessages.decode(c.getValue("message").jsonObject)) { name }
+      assertEquals(name, c.getValue("stale").jsonPrimitive.content.toBoolean(), PhoneMessages.staleRequest(message, now))
+    }
+  }
+
   @Test
   fun encodesWatchState() {
     val s =

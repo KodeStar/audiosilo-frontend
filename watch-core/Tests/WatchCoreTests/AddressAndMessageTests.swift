@@ -522,6 +522,21 @@ final class PhoneMessagesTests: XCTestCase {
         unsentEvents: 0, couldntSync: 0))["received_pair_id"] as? String, "")
   }
 
+  /// The vector wear-core's `staleRequest` reads too: both watches skip the same old requests.
+  func testAWeekOldRequestIsNotActedOnSharedVector() throws {
+    let url = try XCTUnwrap(Bundle.module.url(forResource: "phone-messages", withExtension: "json"))
+    let vector = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+    let stale = try XCTUnwrap(vector["stale_requests"] as? [String: Any])
+    let now = try XCTUnwrap(ISOTime.parse(try XCTUnwrap(stale["now"] as? String)))
+    let cases = try XCTUnwrap(stale["cases"] as? [[String: Any]])
+    XCTAssertEqual(cases.count, 7)
+    for c in cases {
+      let message = try XCTUnwrap(c["message"] as? [String: Any])
+      XCTAssertNotNil(PhoneMessages.decode(message), "\(c["name"] ?? "")")
+      XCTAssertEqual(PhoneMessages.staleRequest(message, now: now), c["stale"] as? Bool, "\(c["name"] ?? "")")
+    }
+  }
+
   func testPairRefusalAndPasswordChangeUseOnlyNonSecretIdentifiers() throws {
     var message = pair
     message["pair_id"] = "attempt"
