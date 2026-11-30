@@ -371,6 +371,46 @@ describe('CastPlaybackService', () => {
     expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 110 });
   });
 
+  // fe#546: a play held while a skip's queue was on its way, sent once as the queue lands paused
+  // before the receiver answered its load, is not sent a second time with that answer.
+  it('a play held through a skip goes once when the queue lands paused before its answer', async () => {
+    const t = setup();
+    await t.svc.load(TRACKS, 1, 100, [], BOOK);
+    t.status({ contentId: t.url(1), customIndex: 1, position: 100, playerState: 'paused' });
+    const answer = holdLoad(t);
+    const skip = t.svc.skipToTrack(2, 0);
+    await flush();
+    await t.svc.play();
+    expect(t.remote.play).not.toHaveBeenCalled();
+    t.status({ contentId: t.url(2), customIndex: 2, position: 0, playerState: 'paused' });
+    await flush();
+    expect(t.remote.play).toHaveBeenCalledTimes(1);
+    answer();
+    await skip;
+    await flush();
+    expect(t.remote.play).toHaveBeenCalledTimes(1);
+  });
+
+  it('a play asked after the landing sent one still goes with the answer', async () => {
+    const t = setup();
+    await t.svc.load(TRACKS, 1, 100, [], BOOK);
+    t.status({ contentId: t.url(1), customIndex: 1, position: 100, playerState: 'paused' });
+    const answer = holdLoad(t);
+    const skip = t.svc.skipToTrack(2, 0);
+    await flush();
+    await t.svc.play();
+    t.status({ contentId: t.url(2), customIndex: 2, position: 0, playerState: 'paused' });
+    await flush();
+    // Paused and played again before the answer: the later play is held, and goes with it.
+    await t.svc.pause();
+    await t.svc.play();
+    expect(t.remote.play).toHaveBeenCalledTimes(1);
+    answer();
+    await skip;
+    await flush();
+    expect(t.remote.play).toHaveBeenCalledTimes(2);
+  });
+
   // fe#546: the place meant goes back with the mapping, so a status or an error of the media the
   // receiver plays is never read as it skipping past the place it was refused.
   it('an earlier skip taken after the latest was rejected outright is the place meant', async () => {

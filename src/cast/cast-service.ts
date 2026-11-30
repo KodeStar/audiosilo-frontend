@@ -503,6 +503,10 @@ export class CastPlaybackService implements PlaybackService {
    * the queue (`queueSeq`) and ask (`asks`) it was sent at: the receiver's own autoplay of a later
    * file would play through it, and its `playing` is paused again (`resendPause`). */
   private pauseOwed: { queue: number; ask: number } | null = null;
+  /** The play a queue's paused landing sent (`settleLanding`), by the queue (`queueSeq`) and ask
+   * (`asks`) it was sent at: the answer to that queue's load, coming later, sends no second one
+   * (`sendQueueOnce`) unless a play or pause was asked since. */
+  private landingPlay: { queue: number; ask: number } | null = null;
   /** Where this phone means the receiver to be (`Intent`); null when nothing was asked (an
    * adopted session the receiver named no file for, or after a reset). */
   private intended: Intent | null = null;
@@ -1012,6 +1016,7 @@ export class CastPlaybackService implements PlaybackService {
     this.stall = null;
     this.commanded = null;
     this.pauseOwed = null;
+    this.landingPlay = null;
     this.foreignHeld = false;
     // The next book's play state is its own (`adoptQueue` takes the one it is taken over in).
     this.playIntent = null;
@@ -1663,6 +1668,7 @@ export class CastPlaybackService implements PlaybackService {
     if (!want?.queued) return;
     want.queued = false;
     if (status.playerState === 'paused' && this.playIntent === true) {
+      this.landingPlay = { queue: this.queueSeq, ask: this.asks };
       void this.remote.play().catch(() => undefined);
     }
   }
@@ -2125,10 +2131,13 @@ export class CastPlaybackService implements PlaybackService {
       this.needsReload = false;
       this.unanswered = heard ? null : q;
       // A play or pause asked for while the queue was on its way went to the media it replaced.
-      // Not a play for a load never answered whose landing already had it sent
-      // (`settleLanding`): the receiver took that one, and a pause from the TV remote in the
-      // time since would be played over.
-      const played = !heard && !!this.intended?.landed && !this.intended.queued;
+      // Not a play its paused landing sent before this answer, with no play or pause asked since
+      // (`landingPlay`): the same play twice. Nor one for a load never answered whose landing
+      // already had it sent (`settleLanding`): the receiver took that one, and a pause from the
+      // TV remote in the time since would be played over.
+      const played =
+        (this.landingPlay?.queue === q && this.landingPlay.ask === this.asks) ||
+        (!heard && !!this.intended?.landed && !this.intended.queued);
       if (this.playIntent !== null && this.playIntent !== play && !(this.playIntent && played)) {
         void (this.playIntent ? this.remote.play() : this.remote.pause()).catch(() => undefined);
       }
