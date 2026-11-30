@@ -12,6 +12,7 @@ struct Account: Codable, Equatable {
   var serverURL: String
   var addresses: ServerAddresses?
   var signedInAt: Date
+  var passwordEpoch: String? = nil
 
   /// `<server_id>.<user_id>`, the phone's connection id for the same account.
   var accountId: String { accountIdOf(serverId: serverId, userId: userId) }

@@ -18,6 +18,7 @@ enum WatchLinkError: Error {
   case noWatch
   /// Not a property list: WatchConnectivity would refuse it.
   case badMessage
+  case cancelled
 }
 
 final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
@@ -33,7 +34,18 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
   private static let REPLY_WAIT: TimeInterval = 10
 
   private var waiting: [() -> Void] = []
+  private var contextExpiry: DispatchWorkItem?
   private var activating = false
+  private var sendingPair: (account: String, cancel: () -> Void)?
+  /// Outstanding transfers are visible only for the active watch. Remember removals for one
+  /// token lifetime so switching back to a different watch also cancels its old transfer.
+  private struct PairCancellation: Codable {
+    var until: Date
+    var allowed: Set<String> = []
+  }
+  private static let cancellationsKey = "audiosilo.watch.cancelPairs"
+  /// The pair's token lifetime: `WATCH_PAIR_TTL_SECONDS` in src/watch/watch-model.ts.
+  private static let pairLifetime: TimeInterval = 600
   /// The `book`s and `remove`s the system could not deliver, this run: it answers once and forgets
   /// them, so they would read as delivered. They stay until sent again or the watch changes.
   private var failedTransfers: [[String: Any]] = []
@@ -137,43 +149,155 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
 
   // MARK: - Sending
 
-  /// `pair`: `sendMessage` when the watch is reachable, else (or if that fails) `transferUserInfo`,
-  /// which survives the watch app being closed. When `done` runs the pair is ahead of any `book`
-  /// sent after it, which the watch needs: it handles messages in order, and a book for an account
-  /// it is not signed in to is only held until it is.
+  /// `pair`: the application context (`PairDelivery`), plus, for a watch not known to read it,
+  /// `sendMessage` when the watch is reachable, else (or if that fails) `transferUserInfo`, which
+  /// survives the watch app being closed. With that ordinary copy, when `done` runs the pair is
+  /// ahead of any `book` sent after it. A receipt-aware watch takes the context alone, in no order
+  /// against the books: one for an account it is not signed in to is only held until it is.
   func sendPair(_ message: [String: Any], done: @escaping (Result<Void, WatchLinkError>) -> Void) {
-    whenActivated {
-      guard Self.isPropertyList(message) else { return done(.failure(.badMessage)) }
-      guard self.isWatchAppInstalled else { return done(.failure(.noWatch)) }
-      let session = WCSession.default
-      // A pair not yet delivered holds an older token, and a watch still has to sign in for the
-      // books queued behind it: this one takes its place, and they follow it.
-      session.outstandingUserInfoTransfers.filter { Self.type(of: $0.userInfo) == "pair" }.forEach(self.cancel)
+    DispatchQueue.main.async {
+      guard Self.isPropertyList(message), let account = Self.pairAccount(message) else { return done(.failure(.badMessage)) }
       var settled = false
-      let finish = {
+      let complete: (Result<Void, WatchLinkError>) -> Void = { result in
         guard !settled else { return }
         settled = true
-        // As they stand now, up to `REPLY_WAIT` on: one delivered meanwhile must not go twice, and one
-        // sent meanwhile stays behind those ahead of it. A `remove` and a `book` sent again must reach
-        // the watch as they were sent.
-        for transfer in session.outstandingUserInfoTransfers where Self.row(of: transfer.userInfo) != nil {
-          self.cancel(transfer)
-          session.transferUserInfo(transfer.userInfo)
-        }
-        done(.success(()))
+        self.sendingPair = nil
+        done(result)
       }
-      let transfer = {
+      self.sendingPair?.cancel()
+      self.sendingPair = (account, { complete(.failure(.cancelled)) })
+      self.whenActivated {
         guard !settled else { return }
-        session.transferUserInfo(message)
-        finish()
+        guard self.isWatchAppInstalled else { return complete(.failure(.noWatch)) }
+        let session = WCSession.default
+        session.outstandingUserInfoTransfers.filter { Self.type(of: $0.userInfo) == "pair" }.forEach(self.cancel)
+        let finish = {
+          guard !settled else { return }
+          // Only rows still outstanding now, in order behind the new pair.
+          for transfer in session.outstandingUserInfoTransfers where Self.row(of: transfer.userInfo) != nil {
+            self.cancel(transfer)
+            session.transferUserInfo(transfer.userInfo)
+          }
+          complete(.success(()))
+        }
+        var pair = message
+        var cancellations = self.pairCancellations()
+        if cancellations[account] != nil {
+          let id = pair["pair_id"] as? String ?? UUID().uuidString
+          pair["pair_id"] = id
+          cancellations[account]?.allowed.insert(id)
+          self.saveCancellations(cancellations)
+        }
+        var contextSent = false
+        if pair["pair_id"] is String {
+          do {
+            try session.updateApplicationContext(pair)
+            contextSent = true
+            self.maintainPairContext()
+          } catch {
+            // Use the ordered handoff when this session refuses an application context.
+          }
+        }
+        if !contextSent { self.clearPairContext() }
+        guard let ordinary = PairDelivery.transfer(pair, contextSent: contextSent, state: self.watchState) else {
+          // The context alone: no transfer to put the rows behind, so they stay where they are
+          // (a book ahead of the sign-in waits in the watch's held books).
+          return complete(.success(()))
+        }
+        let transfer = {
+          guard !settled else { return }
+          session.transferUserInfo(ordinary)
+          finish()
+        }
+        guard session.isReachable else { return transfer() }
+        session.sendMessage(ordinary, replyHandler: { _ in
+          DispatchQueue.main.async(execute: finish)
+        }, errorHandler: { _ in
+          DispatchQueue.main.async(execute: transfer)
+        })
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.REPLY_WAIT, execute: transfer)
       }
-      guard session.isReachable else { return transfer() }
-      session.sendMessage(message, replyHandler: { _ in
-        DispatchQueue.main.async(execute: finish)
-      }, errorHandler: { _ in
-        DispatchQueue.main.async(execute: transfer)
-      })
-      DispatchQueue.main.asyncAfter(deadline: .now() + Self.REPLY_WAIT, execute: transfer)
+    }
+  }
+
+  private func clearPairContext() {
+    contextExpiry?.cancel()
+    contextExpiry = nil
+    if active, Self.pairAccount(WCSession.default.applicationContext) != nil {
+      try? WCSession.default.updateApplicationContext(["v": 1, "type": "no-pair"])
+    }
+  }
+
+  /// Only the receipt for the current attempt releases it. The system's own copy survives either
+  /// process restarting. Recheck its deadline and the current watch whenever the session activates.
+  private func maintainPairContext() {
+    contextExpiry?.cancel()
+    contextExpiry = nil
+    guard active else { return }
+    let pair = WCSession.default.applicationContext
+    guard let account = Self.pairAccount(pair) else { return }
+    guard let until = PairDelivery.deadline(pair: pair, state: watchState,
+        allowed: pairCancellations()[account]?.allowed, now: Date()) else {
+      clearPairContext()
+      return
+    }
+    let expiry = DispatchWorkItem { [weak self] in self?.maintainPairContext() }
+    contextExpiry = expiry
+    DispatchQueue.main.asyncAfter(deadline: .now() + until.timeIntervalSinceNow, execute: expiry)
+  }
+
+  private static func pairAccount(_ message: [String: Any]) -> String? {
+    guard type(of: message) == "pair", let server = message["server_id"] as? String,
+          let user = userId(message["user_id"]) else { return nil }
+    return "\(server).\(user)"
+  }
+
+  /// A JS number reaches the module as a Swift `Double` (`as? Int` alone refuses it), a queued
+  /// transfer's as an `NSNumber`. Whole numbers only, as the watch reads them (`PhoneMessages.int`).
+  private static func userId(_ value: Any?) -> Int? {
+    if let n = value as? Int { return n }
+    if let d = value as? Double { return Int(exactly: d) }
+    return nil
+  }
+
+  /// Stop a delayed sendMessage fallback as well as queued transfers, including a prior launch's.
+  /// The cancellation survives activation and watch switches for the remaining token lifetime.
+  func cancelPair(_ account: String, done: @escaping () -> Void) {
+    DispatchQueue.main.async {
+      if self.sendingPair?.account == account { self.sendingPair?.cancel() }
+      var cancellations = self.pairCancellations()
+      cancellations[account] = PairCancellation(until: Date().addingTimeInterval(Self.pairLifetime))
+      self.saveCancellations(cancellations)
+      self.whenActivated {
+        self.cancelForgottenPairs()
+        self.maintainPairContext()
+        done()
+      }
+    }
+  }
+
+  private func pairCancellations() -> [String: PairCancellation] {
+    guard let data = UserDefaults.standard.data(forKey: Self.cancellationsKey),
+          let stored = try? JSONDecoder().decode([String: PairCancellation].self, from: data) else { return [:] }
+    let live = stored.filter { $0.value.until > Date() }
+    if live.count != stored.count { saveCancellations(live) }
+    return live
+  }
+
+  private func saveCancellations(_ live: [String: PairCancellation]) {
+    if live.isEmpty { UserDefaults.standard.removeObject(forKey: Self.cancellationsKey) }
+    else { UserDefaults.standard.set(try? JSONEncoder().encode(live), forKey: Self.cancellationsKey) }
+  }
+
+  private func cancelForgottenPairs() {
+    guard active else { return }
+    let cancellations = pairCancellations()
+    guard !cancellations.isEmpty else { return }
+    for transfer in WCSession.default.outstandingUserInfoTransfers {
+      let info = transfer.userInfo
+      guard let account = Self.pairAccount(info), let cancelled = cancellations[account] else { continue }
+      if let id = info["pair_id"] as? String, cancelled.allowed.contains(id) { continue }
+      cancel(transfer)
     }
   }
 
@@ -222,6 +346,8 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
     DispatchQueue.main.async {
       // One that did not activate is tried again by the next question (`whenActivated`).
       self.activating = activationState == .activated
+      self.cancelForgottenPairs()
+      self.maintainPairContext()
       self.drain()
       self.notify()
     }
@@ -264,6 +390,7 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
 
   func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
     DispatchQueue.main.async {
+      self.maintainPairContext()
       if let file = self.stateCopy { (applicationContext as NSDictionary).write(to: file, atomically: true) }
       self.notify()
     }

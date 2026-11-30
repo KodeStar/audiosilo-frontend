@@ -2,6 +2,7 @@ import type { Book, PairingPayload, ServerAddresses, User } from '@/api/types';
 import { isKidAccount } from '@/lib/account';
 import { connectionIdOf, serverIdOf, usableUserId } from '@/lib/connection-id';
 import { mergeAddresses } from '@/lib/server-address';
+import { randomUUID } from '@/lib/random';
 import { serverDisplayName } from '@/lib/server-display-name';
 import { isRecord } from '@/lib/storage-keys';
 
@@ -41,6 +42,9 @@ type PairMessage = {
   server_url: string;
   addresses: ServerAddresses;
   pairing_token: string;
+  /** Safe to echo in a refusal. The pairing token never comes back in watch-state. */
+  pair_id: string;
+  password_epoch?: string;
   /** RFC 3339. Past it the watch tries nothing and asks to send again. */
   expires_at: string;
   phone_name: string;
@@ -78,7 +82,7 @@ const WATCH_BOOK_STATES = ['queued', 'preparing', 'downloading', 'ready', 'faile
 type WatchBookState = (typeof WATCH_BOOK_STATES)[number];
 
 /** What a download on its way waits for (`DownloadWait` on the watch). */
-const WATCH_WAITS = ['connection', 'server'] as const;
+const WATCH_WAITS = ['connection', 'server', 'wifi'] as const;
 export type WatchWait = (typeof WATCH_WAITS)[number];
 
 export type WatchBook = {
@@ -87,8 +91,7 @@ export type WatchBook = {
   title: string;
   state: WatchBookState;
   bytes?: number;
-  /** How far a download on its way has come (fe#241), all optional: an older watch, and a Wear OS
-   * one, says none of it. While downloading, the share of its audio on the watch (0-99, in steps
+  /** How far a download on its way has come (fe#241), all optional: older watches can omit them. While downloading, the share of its audio on the watch (0-99, in steps
    * of 5). */
   progress?: number;
   /** While preparing or downloading: how many of its files the server has ready, of how many. */
@@ -97,7 +100,7 @@ export type WatchBook = {
   /** While preparing or downloading: what it waits for. */
   waiting?: WatchWait;
   /** Epoch ms of when this copy was added: the phone's `asked_at` for a book it sent, the watch's
-   * clock for its own Download button (fe#219). An older watch, and a Wear OS one, says nothing. */
+   * clock for its own Download button (fe#219). Older watches can omit it. */
   added_at?: number;
 };
 
@@ -105,6 +108,9 @@ export type WatchBook = {
  * at each launch so WatchConnectivity never drops its first state as unchanged; it is not read. */
 export type WatchState = {
   signed_in: boolean;
+  received_pair_id?: string;
+  rejected_pair_id?: string;
+  password_epoch?: string;
   server_id?: string;
   user_id?: number;
   books: WatchBook[];
@@ -161,6 +167,8 @@ export type WatchLink = {
   subscribe: (listener: (status: WatchStatus) => void) => void;
   /** Answers once the pair is ahead of anything sent after it. */
   sendPair: (message: PairMessage) => Promise<void>;
+  /** Cancel the undelivered pair for the canonical watch account. */
+  cancelPair?: (account: string) => Promise<void>;
   sendBook: (message: BookMessage) => Promise<void>;
   sendRemove: (message: RemoveMessage) => Promise<void>;
   /** Wear OS only: open AudioSilo's Play listing on the watch. */
@@ -204,6 +212,7 @@ export function buildPairMessage(
   expiresAt: number,
   connections: readonly WatchConnection[] = [connection],
   now: number = Date.now(),
+  passwordEpoch?: string,
 ): PairMessage {
   return {
     v: WATCH_MESSAGE_VERSION,
@@ -216,6 +225,8 @@ export function buildPairMessage(
     server_url: connection.serverUrl,
     addresses: mergeAddresses(connection.addresses, payload.addresses) ?? {},
     pairing_token: payload.pairing_token,
+    pair_id: randomUUID(),
+    ...(passwordEpoch ? { password_epoch: passwordEpoch } : {}),
     expires_at: rfc3339(expiresAt),
     phone_name: phoneName,
     sent_at: rfc3339(now),
@@ -318,6 +329,9 @@ export function parseWatchState(raw: unknown): WatchState | null {
   }
   return {
     signed_in: raw.signed_in === true,
+    received_pair_id: str(raw.received_pair_id),
+    rejected_pair_id: str(raw.rejected_pair_id),
+    password_epoch: str(raw.password_epoch),
     server_id: str(raw.server_id),
     user_id: num(raw.user_id),
     books,
@@ -374,6 +388,31 @@ export function signedInHere(state: WatchState | null, connection: WatchAccount)
   );
 }
 
+/** Signed in here, and with the password stamp the phone holds for the account when there is one
+ * (a password change ended every earlier watch session). */
+export function signedInCurrently(
+  state: WatchState | null,
+  connection: WatchAccount,
+  passwordEpoch?: string,
+): boolean {
+  return (
+    signedInHere(state, connection) && (!passwordEpoch || state?.password_epoch === passwordEpoch)
+  );
+}
+
+/** An older watch echoes no password stamp. It is trusted only as the same watch the phone's last
+ * pair went to (`lastPair.watchId`), within this phone run. */
+export function handedToOlderWatch(
+  status: Pick<WatchStatus, 'state' | 'watchId'>,
+  lastPair: { watchId: string | null } | undefined,
+): boolean {
+  return (
+    status.state?.password_epoch === undefined &&
+    !!status.watchId &&
+    lastPair?.watchId === status.watchId
+  );
+}
+
 /** The pair on its way once the watch says it is signed in to `here` (`accountOnWatch`): none when
  * it was for that account, which has landed and used its token. Matched by account, not by key: a
  * connection still under its legacy id (the bare `server_id`) keys its pair by that id, never
@@ -404,12 +443,13 @@ export function bookPairStep(
   connection: WatchAccount & Pick<WatchConnection, 'id'>,
   pairUntil: Readonly<Record<string, number>>,
   now: number,
+  passwordEpoch?: string,
 ): { step: 'none' | 'pair' } | { step: 'busy'; connectionId: string } {
   const other = Object.entries(pairUntil).find(
     ([id, until]) => id !== connection.id && now < until,
   );
   if (other) return { step: 'busy', connectionId: other[0] };
-  if (signedInHere(state, connection)) return { step: 'none' };
+  if (signedInCurrently(state, connection, passwordEpoch)) return { step: 'none' };
   const until = pairUntil[connection.id];
   return { step: until === undefined || until - now <= PAIR_REUSE_MARGIN_MS ? 'pair' : 'none' };
 }

@@ -70,12 +70,15 @@ enum DownloadWait: String, CaseIterable, Equatable, Sendable {
   case connection
   /// The server asked for time (still encoding, or busy).
   case server
+  /// Wear OS is waiting for unmetered Wi-Fi.
+  case wifi
 
   /// The watch's own row text, kept in the record's `message`.
   var message: String {
     switch self {
     case .connection: return "Waiting for a connection"
     case .server: return "Waiting for the server"
+    case .wifi: return "Waiting for Wi-Fi"
     }
   }
 
@@ -100,7 +103,7 @@ enum DownloadWait: String, CaseIterable, Equatable, Sendable {
   func ends(by sign: Sign) -> Bool {
     switch (self, sign) {
     case (_, .answered), (.connection, .landed): return true
-    case (.server, .landed): return false
+    case (.server, .landed), (.wifi, .landed): return false
     }
   }
 
@@ -111,5 +114,50 @@ enum DownloadWait: String, CaseIterable, Equatable, Sendable {
     let most: TimeInterval = 60
     // 80 s at the fourth try is past the cap: the shift never needs more.
     return min(most, first * Double(1 << min(max(attempt, 0), 3)))
+  }
+}
+
+/// Books without a foreground rendition request share one reachability check. A whole set of
+/// outstanding transfers only needs monitoring. A broken transfer or an unanswered preparation
+/// needs its own rendition request once the connection comes back.
+enum DownloadProbe: Equatable {
+  case transferring, retry
+
+  init?(state: WatchStateBook.State, waiting: DownloadWait?, allHanded: Bool) {
+    guard state.onTheWay else { return nil }
+    if waiting == .connection { self = .retry }
+    else if state == .downloading && allHanded { self = .transferring }
+    else { return nil }
+  }
+
+  enum Action { case wait, retry, keepTransferring }
+
+  func action(online: Bool) -> Action {
+    if !online { return .wait }
+    return self == .retry ? .retry : .keepTransferring
+  }
+
+  /// Seconds between checks while every book only has transfers outstanding.
+  static let TRANSFER_INTERVAL: TimeInterval = 30
+
+  /// Seconds before the next check: the connection's back-off while a book waits on it
+  /// (`DownloadWait.retryDelay`), otherwise the slower watch over transfers. Coming to the
+  /// foreground (`resuming`), a book waiting on the connection is asked about at once.
+  static func delay(waiting: Bool, missed: Int, resuming: Bool = false) -> TimeInterval {
+    if waiting && resuming { return 0 }
+    return waiting ? DownloadWait.retryDelay(attempt: missed) : TRANSFER_INTERVAL
+  }
+
+  /// Whether a check already scheduled gives way to a new one: only for a book waiting on the
+  /// connection, back in front (a lowered wrist never paused the old one, which sleeps out its
+  /// back-off) or under a check that watched transfers alone (30 s, not the wait's 10 s).
+  static func replaces(scheduledWaiting: Bool, waiting: Bool, resuming: Bool) -> Bool {
+    waiting && (resuming || !scheduledWaiting)
+  }
+
+  /// Checks in a row that found no answer while a book waited on the connection. Any other
+  /// outcome starts the back-off again.
+  static func missed(_ missed: Int, online: Bool, waiting: Bool) -> Int {
+    !online && waiting ? missed + 1 : 0
   }
 }

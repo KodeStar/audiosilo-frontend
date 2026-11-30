@@ -1301,7 +1301,8 @@
       "preparingQueueHint": "Si votre serveur prépare un autre livre, celui-ci attend son tour.",
       "waiting": {
         "connection": "Votre montre attend une connexion",
-        "server": "En attente de votre serveur"
+        "server": "En attente de votre serveur",
+        "wifi": "En attente du Wi-Fi"
       }
     }
   },

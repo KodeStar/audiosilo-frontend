@@ -160,6 +160,25 @@ class TargetAndSnapshotTest {
   }
 
   @Test
+  fun aStatePutWhileTheAppWasNotRunningIsSeenAtTheNextRead() {
+    val a = WearRules.fingerprint(Json.decodeObject("""{"v":1,"type":"watch-state","books":[{"path":"A"}]}""".toByteArray())!!)
+    val b = WearRules.fingerprint(Json.decodeObject("""{"v":1,"type":"watch-state","books":[{"path":"B"}]}""".toByteArray())!!)
+    val again = WearRules.fingerprint(Json.decodeObject("""{"v":1,"type":"watch-state","books":[{"path":"A"}]}""".toByteArray())!!)
+    assertEquals("the same state reads the same in another launch", a, again)
+    // Two counts moving in step (a sum over the entries would leave it unchanged) still change it.
+    val before = WearRules.fingerprint(Json.decodeObject("""{"unsent_events":1,"couldnt_sync":0}""".toByteArray())!!)
+    val after = WearRules.fingerprint(Json.decodeObject("""{"unsent_events":0,"couldnt_sync":1}""".toByteArray())!!)
+    assertTrue(before != after)
+    // w2 (the watch now worn) changed since the phone last read it; w1 (put away) did not.
+    assertEquals(setOf("w2"), WearRules.freshStates(mapOf("w1" to a, "w2" to b), mapOf("w1" to a, "w2" to a), setOf("w1", "w2")))
+    // An earlier build kept a time but no fingerprint: its time stands. Never seen at all: seen now.
+    assertEquals(setOf("w3"), WearRules.freshStates(mapOf("w1" to a, "w3" to a), emptyMap(), setOf("w1")))
+    val seen = mapOf("w1" to 300L, "w2" to 100L) + WearRules.freshStates(mapOf("w2" to b), mapOf("w2" to a), setOf("w2")).associateWith { 400L }
+    val v = view(capable = setOf("w1", "w2"), states = mapOf("w1" to state, "w2" to state), seen = seen)
+    assertEquals("w2", WearRules.target(v))
+  }
+
+  @Test
   fun elseTheOneNearbyThenAConnectedOneThenAny() {
     val capable = setOf("a", "b", "c")
     assertEquals("b", WearRules.target(view(connected = listOf(WatchNode("a", false), WatchNode("b", true)), capable = capable)))
@@ -320,12 +339,12 @@ class StalePairsTest {
       pair("w3", null),
       Item(WearPaths.book("w1", "k"), message("book", "path" to "A/B", "expires_at" to "2026-11-12T10:01:00.000Z")),
     )
-    assertEquals(WearRules.epochMs("2026-11-12T10:03:00.000Z"), WearRules.nextPairExpiry(own))
-    assertNull("no pair held: no alarm", WearRules.nextPairExpiry(own.drop(2)))
-    assertNull(WearRules.nextPairExpiry(emptyList()))
+    assertEquals(WearRules.epochMs("2026-11-12T10:03:00.000Z"), WearRules.nextPrune(own, emptyMap()))
+    assertEquals(WearRules.epochMs("2026-11-19T10:00:00Z"), WearRules.nextPrune(own.drop(2), emptyMap()))
+    assertNull(WearRules.nextPrune(emptyList(), emptyMap()))
     // What is left once the stale ones go: the alarm moves on to the next.
     val left = own.filter { it.path !in WearRules.stalePairs(own, WearRules.epochMs("2026-11-12T10:03:00.000Z")!!) }
-    assertEquals(WearRules.epochMs("2026-11-12T10:05:00.000Z"), WearRules.nextPairExpiry(left))
+    assertEquals(WearRules.epochMs("2026-11-12T10:05:00.000Z"), WearRules.nextPrune(left, emptyMap()))
   }
 
   @Test
@@ -343,7 +362,69 @@ class StalePairsTest {
   }
 }
 
+class DataLayerLimitsTest {
+  @Test
+  fun aTimedOutMutationCannotOvertakeTheNextOne() = kotlinx.coroutines.runBlocking {
+    val mutation = WearMutation(20)
+    val slow = kotlinx.coroutines.CompletableDeferred<Unit>()
+    suspend fun timesOut(block: suspend () -> Unit) {
+      try {
+        block()
+        org.junit.Assert.fail("expected a timeout")
+      } catch (_: NoAnswerException) {}
+    }
+    timesOut { mutation.run { slow } }
+    timesOut { mutation.run { error("issued a write before the previous task settled") } }
+    slow.complete(Unit)
+    var writes = 0
+    mutation.run { writes++; kotlinx.coroutines.CompletableDeferred(Unit) }
+    assertEquals(1, writes)
+  }
+
+  @Test
+  fun aWatchMustBeAbsentForThirtyDaysContinuously() {
+    val day = 86_400_000L
+    val known = setOf("a", "b")
+    val absent = WearRules.absences(known, setOf("b"), emptyMap(), day)
+    assertEquals(mapOf("a" to day), WearRules.absences(known, setOf("b"), absent, 30 * day))
+    assertTrue(WearRules.gone(absent, 31 * day - 1).isEmpty())
+    assertEquals(setOf("a"), WearRules.gone(absent, 31 * day))
+    assertEquals(emptyMap<String, Long>(), WearRules.absences(known, known, absent, 31 * day))
+    val old = "2026-11-05T12:00:00Z"
+    val fresh = "2026-11-12T12:00:00Z"
+    val now = WearRules.epochMs(fresh)!!
+    fun item(node: String, key: String, type: String, sent: String) = Item(WearPaths.book(node, key),
+      mapOf("v" to 1, "type" to type, "asked_at" to old, "sent_at" to sent))
+    val returning = item("b", "book", "book", fresh)
+    val repeated = item("b", "remove", "remove", fresh)
+    val oldRemove = item("b", "other", "remove", old)
+    val away = item("a", "old", "book", old)
+    val unknown = Item(WearPaths.book("a", "unknown"), null)
+    val items = listOf(returning, repeated, oldRemove, away, unknown, Item("/unrelated", null))
+    assertEquals(now, WearRules.nextPrune(listOf(returning), emptyMap()))
+    assertEquals(now + 7 * day, WearRules.nextPrune(listOf(repeated), emptyMap()))
+    assertEquals(now + 30 * day, WearRules.nextPrune(listOf(away), mapOf("a" to now)))
+    assertNull(WearRules.nextPrune(emptyList(), mapOf("a" to now)))
+    assertEquals(listOf(returning.path, oldRemove.path), WearRules.staleItems(items, setOf("b"), emptySet(), now))
+    assertEquals(listOf(returning.path, oldRemove.path, away.path, unknown.path),
+      WearRules.staleItems(items, setOf("b"), setOf("a"), now))
+  }
+}
+
 class JsonTest {
+  @Test
+  fun permitsTheDepthLimitAndRefusesTheNextContainerOnReadAndWrite() {
+    fun nested(levels: Int): Map<String, Any?> {
+      var value: Any? = 1
+      repeat(levels - 1) { value = if (it % 2 == 0) listOf(value) else mapOf("k" to value) }
+      return mapOf("root" to value)
+    }
+    val limit = nested(Json.MAX_DEPTH)
+    assertNotNull(Json.decodeObject(Json.encode(limit).toByteArray()))
+    org.junit.Assert.assertThrows(IllegalArgumentException::class.java) { Json.encode(nested(Json.MAX_DEPTH + 1)) }
+    assertNull(Json.decodeObject(("{\"k\":" + "[".repeat(2000) + "0" + "]".repeat(2000) + "}").toByteArray()))
+  }
+
   @Test
   fun writesWholeNumbersAsIntegersAndEscapesText() {
     val text = Json.encode(
@@ -514,6 +595,10 @@ class PruneAlarmTest {
     fun elements(tag: String) =
       doc.getElementsByTagName(tag).let { l -> (0 until l.length).map { l.item(it) as org.w3c.dom.Element } }
     assertTrue(elements("uses-permission").any { it.getAttributeNS(ns, "name") == "android.permission.RECEIVE_BOOT_COMPLETED" })
+    val service = elements("service").single { it.getAttributeNS(ns, "name").endsWith(".WearLinkService") }
+    val data = service.getElementsByTagName("data")
+    assertEquals(1, data.length)
+    assertEquals(WearPaths.FROM, (data.item(0) as org.w3c.dom.Element).getAttributeNS(ns, "pathPrefix"))
     val receivers = elements("receiver").associateBy { it.getAttributeNS(ns, "name").substringAfterLast('.') }
     val boot = receivers.getValue("PairPruneBootReceiver")
     assertEquals("false", boot.getAttributeNS(ns, "enabled"))

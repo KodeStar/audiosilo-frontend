@@ -2294,31 +2294,40 @@ media GETs only.
 - **Remote moves vs the resume floor.** The `resumeFloor` save guard (below) lowers only for a
   deliberate move, and the lock screen, a headset, CarPlay and Android Auto (their chapter lists
   too) move the engine without the JS asking. The module reports those as `onRemoteMove
-  {trackIndex, position}`, in file coordinates, **once the move has landed**; the landed place
-  comes in an `onProgress` just before it (iOS sends both together, Android the move with the
-  next position change or 300 ms later). `service.native.ts` tells the store of the move before
-  its listeners take the landed place (fe#211): a tick that jumped while playing (in one file,
-  past what playing explains, or a second back; never a play's first tick, a resume's
-  auto-rewind) is held up to 600 ms for its move, which replaces it, and is taken after that
-  when none comes (the engine's own move). So no save, 15 s cut or 5 s keep ends the listening
-  span at the landed place before the move is heard. A pause or the book's end leaves a held
-  tick held (taken then, it would end the span at the landed place): the save made as playing
-  stops has the place before the jump, the move's own save follows, and a held tick no move
-  replaces is told once taken (`onLanded`), which saves again. A tick naming another file
-  (`onProgress.trackIndex`) is held the same way unless playing explains it (a run on from the
-  file's end); paused, it is the new file's at once. A tick while the app's own `seekTo` or
-  `skipToTrack` is out (for up to 10 s: a call that never settles holds nothing off for good) is
-  never held (no `onRemoteMove` follows it): held, the call's place would
-  replace it as the call resolved, so a seek the engine took clamped at a short measure read as
-  landed while playing (fe#351). The store's handler (`userMoved`) lowers
-  the floor to it, counts it in `localMoves` (a place reconcile in flight stands back) and
-  persists once the landed place is in the snapshot (a microtask later). Without it a lock-screen
-  scrub back past the 60 s tolerance never saved. Never sent for JS-asked moves (`seekTo`,
-  `skipToTrack`, `load`), auto-rewind, Smart speed's skips or a file running on into the next.
-  `onRateChange` (iOS's rate command, CarPlay's rate button, an Android controller; already
-  applied) sets `rate` (clamped; only an out-of-range speed goes back to the engine) and
-  persists. The web has neither: its Media Session seeks go through the store (`onRemoteSeek`)
-  before the element moves.
+  {trackIndex, position, duration?}`, in file coordinates, **before anything publishes the
+  destination**: the move, then its `onTrackChange`, then its `onProgress`. iOS tells a move that
+  rebuilds the queue (another file, or an item not ready) at once, at the chosen file and target
+  (so a stream that never readies, a download hot-swap or a kill during the wait keeps the chosen
+  place); its deferred start seek's landing is progress only, never a second move. A remote seek
+  in the ready item is told once it lands: iOS holds the progress timer and the file change
+  meanwhile (`remoteMovePending`, the latest seek only, `seekGeneration`). A JS `seekTo` lands in
+  the file JS was last told of (`publishedIndex`): the chosen file once a rebuild told it, the
+  file before a seek that ran on into the next one, whose move is then dropped. Android's service
+  has already moved: the module holds its controller's samples (`RemoteMoveReports`) until the
+  seek discontinuity at the move's place confirms it, else 300 ms (each held move its own wait),
+  then sends what it held; a JS move drops any move still held and lands in the file JS was last
+  told of, as on iOS (`RemoteMoveReports.supersede`). `service.native.ts` tells the store of the
+  move before its listeners take the landed place (fe#211). For a binary that sends the place
+  first, a tick that jumped while playing (in one file, past what playing explains, or a second
+  back; never a play's first tick, a resume's auto-rewind) is held up to 600 ms for its move,
+  which replaces it, and is taken after that when none comes (the engine's own move). So no save,
+  15 s cut or 5 s keep ends the listening span at the landed place before the move is heard. A
+  pause or the book's end leaves a held tick held (taken then, it would end the span at the landed
+  place): the save made as playing stops has the place before the jump, the move's own save
+  follows, and a held tick no move replaces is told once taken (`onLanded`), which saves again. A
+  tick naming another file (`onProgress.trackIndex`) is held the same way unless playing explains
+  it (a run on from the file's end); paused, it is the new file's at once. A tick while the app's
+  own `seekTo` or `skipToTrack` is out (for up to 10 s: a call that never settles holds nothing
+  off for good) is never held (no `onRemoteMove` follows it): held, the call's place would replace
+  it as the call resolved, so a seek the engine took clamped at a short measure read as landed
+  while playing (fe#351). The store's handler (`userMoved`) lowers the floor to it, counts it in
+  `localMoves` (a place reconcile in flight stands back) and persists once the landed place is in
+  the snapshot (a microtask later). Without it a lock-screen scrub back past the 60 s tolerance
+  never saved. Never sent for JS-asked moves (`seekTo`, `skipToTrack`, `load`), auto-rewind, Smart
+  speed's skips or a file running on into the next. `onRateChange` (iOS's rate command, CarPlay's
+  rate button, an Android controller; already applied) sets `rate` (clamped; only an out-of-range
+  speed goes back to the engine) and persists. The web has neither: its Media Session seeks go
+  through the store (`onRemoteSeek`) before the element moves.
 - **The iOS engine is split into files** (`modules/audiosilo-player/ios/`, read their comments
   before touching them): `AudiosiloPlayerModule.swift` is only the Expo module definition;
   `AudioEngine.swift` is the engine (one per module, `AudioEngine.shared` for CarPlay);
@@ -2707,14 +2716,9 @@ media GETs only.
   start shows its spinner is one too, from an ask inside its file, at once (not the stall
   watchdog's error later). On the native engines the later file waits `FAULT_HOLD_MS` first,
   its reports held back: a headset or car next soon after a paused scrub or while buffering
-  reaches the store the same way, Android tells its `onRemoteMove` up to 300 ms after the file
-  change, and iOS sends the file and the move as two events (a move into a later file at a
-  place in it, which iOS reports at once but tells as a move only when its deferred seek
-  lands, waits up to `ASK_SETTLE_MAX_MS`: `heldMove`, which reads it from the place jumping between
-  two reports, never from when they reach JS, so a burst of a run's queued ticks is no move;
-  each measured on the store's queue, as the hot-swap's load reads it (`EngineAsk.held.seen`),
-  and allowing a tick a second late at any speed, `runOnStep`); that move, or a report back in
-  the asked file, calls the fault off (a pause meanwhile does not). The web waits for nothing
+  reaches the store the same way, and Android tells its `onRemoteMove` up to 300 ms after the
+  file change (iOS tells the move first, which ends the ask before its file comes); that move,
+  or a report back in the asked file, calls the fault off (a pause meanwhile does not). The web waits for nothing
   (`faultHoldMs`): only the store's own asks change the file there. Before
   the ask lands, neither is a report still in the file the store last showed (a progress tick
   or a Cast status from before a move back landed) or in the file of an ask this one replaced
@@ -2764,8 +2768,8 @@ media GETs only.
   (`onRemoteMove`'s `checkpoint`, as iOS suspends the app) never is, nor calls off a held run. A
   fault outlives the download hot-swap's new `NowPlaying` (`commitLocalSwap`, `moveAsk`): a
   press still reloads. So does a fault an ask called off, and an ask still standing, in the same file of the download's queue (`moveAsk`),
-  a run held for the listener's move with it (its last report read onto that queue too,
-  `EngineAsk.held.seen`). A start whose load rejects shows the place it
+  a run held for the listener's move with it (`EngineAsk.held`, its report the engine's own,
+  read through the swap when its wait ends). A start whose load rejects shows the place it
   asked for in its error state at once (Retry loads there), never the snapshot it had. Once the
   engine has played on, its moves and its end are the book's, as for any book: a server length
   can overestimate the audio (ffprobe's bitrate estimate for a header-less VBR file), and the
@@ -4054,9 +4058,12 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   the renditions request, or (a connection wait) a file lands while no other file's transfer is
   broken, never on bytes in flight (`DownloadWait.ends`): a transfer the server dropped still
   delivers what was on the wire, and one file's bytes say nothing of another's broken transfer.
-  While the app is in front, a book waiting on the connection asks again after 10 s, doubling to
-  every 60 s (`DownloadWait.retryDelay`), which keeps the wait while the server is away and hands
-  over the remaining files when it is back. Content identical to the session's last
+  While the app is in front, the books with no run of their own share one tokenless `GET /server`
+  (`DownloadProbe`): every 30 s while every file of a book is with the session, so a server gone
+  with all of them handed over still shows the wait, and while a book waits on the connection after
+  10 s, doubling to every 60 s per check with no answer (`DownloadWait.retryDelay`), at once on
+  coming back to the front. An answer from the account's own server starts each waiting book's run
+  again, which hands over the remaining files and keeps a transfer still usable. Content identical to the session's last
   context returns success and sends nothing (seen in the watchOS 26.5 framework), so it is no error.
 - **Before the first unlock** (fe#216, fe#219): every file is
   `completeFileProtectionUntilFirstUserAuthentication` and the token `AfterFirstUnlock`, so a
@@ -4065,9 +4072,11 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   read). `JSONFile.load` tells a missing file, a value, an unreadable one (read again later, written
   over never) and a corrupt one apart. Such a launch decides and reports nothing: no `watch-state`, a
   `pair` waits in memory (`AccountRules.change` says `.wait` while nothing reads, never a sign-in
-  that would forget the account and discard its listening) and signs in at `becameActive` (read in
-  its inbox turn, so a newer pair queued ahead of it stands; an expired one that comes after the
-  unlock does not take its place, `AccountRules.endsWait`), a `remove` waits with its ticket, a
+  that would forget the account and discard its listening) and signs in at the first wake after the
+  unlock, the app opened or not (`catchUp` queues it, `AccountRules.retryWaitingPair`; a live locked
+  process looks every 5 s and asks for a background refresh, `waitForUnlock`), read in its inbox
+  turn, so a newer pair queued ahead of it stands; an expired one that comes after the unlock does
+  not take its place (`AccountRules.endsWait`), a `remove` waits with its ticket, a
   book is held, the open span is not recovered, `HeldBooks` writes nothing over its file (and
   writes again, once it can, what no file could take), and `Files.deviceId` is not read (the outbox
   asks for it only to send; an id there but unreadable is never written over, and the stand-in such
@@ -4079,7 +4088,10 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   (the copy a locked launch set aside joins in the same launch) and the download index are read
   again, the span recovered, then the books released and the state published. A background
   download event reads the index itself first (`DownloadManager.handle`); before the first unlock
-  it is dropped. Every book removed while the index is unread (an account left, `removeAll`), what
+  its terminal events wait in memory (`DeferredDownloadEvents`, progress is not kept) and replay in
+  order once it reads, only for books the index held: a cleared or corrupt index discards their
+  staged audio. While an index set aside is there, each read removes the book folders no record
+  names (`DownloadIndexJoin.removeOrphans`). Every book removed while the index is unread (an account left, `removeAll`), what
   it holds is that account's: dropped with its files once it reads, never joined under the account
   signed in now (`DownloadIndexJoin`, fe#323). `removeAll` removes the unread index and every folder
   at once when it can (that flag is in memory only, and a kill before the index read would bring the
@@ -4164,7 +4176,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   also one whose queue still settles (it would start on
   whatever route is left when it lands), and nothing resumes it, in either order of the route
   change and the system's pause (`systemPausedAt` is cleared), also while an interruption holds
-  the book paused (`InterruptionResume.held`, fe#320). In either order of `began` and the
+  the book paused (`InterruptionResume.held`, fe#320). Nested interruptions keep the first one's
+  intent: the book plays again once, after the last end, only if every end said `shouldResume`, and
+  a hold or a manual Play clears it. In either order of `began` and the
   system's pause, automatic resume needs `shouldResume`, the same external output and no active
   call reported by CallKit. On the speaker the listener taps Play again. The engine checks the
   route again after activation, on a route change while that resume starts (one that no longer
@@ -4319,8 +4333,18 @@ downloads and talks to the server directly; the phone only hands it a pairing to
     deletes them: it puts a receipt at `/audiosilo/v1/from/<node>/taken/<last segment>`
     (`{v:1,type:"taken",path,sent_at}`), and the phone deletes its own item only when the path and
     the `sent_at` text match what it holds (a newer send stays), from `WearLinkService` (Play
-    services wakes the app for receipts and `watch-state`) or the running app's listener, plus a
-    sweep at start. So `outstanding` is the phone's own book items still there, never `failed`
+    services wakes the app for receipts) or the running app's listener, plus a
+    sweep at start. The running app listens for state changes and reads the retained state on launch.
+    Each put or delete waits up to 5 s and a send holds the lock for up to 30 s. If the task
+    outlives the wait, later reads of the phone's items wait for its completion. JSON items allow
+    up to 32 nested containers. From the first successful capability lookup that finds a node absent,
+    the phone keeps its absence time until it returns. After 30 days absent a sweep drops the
+    phone's items for that node and ignores its old state. The same inexact alarm used for pairs
+    covers the earliest outstanding book deadline, including a confirmed absence. A receipt or a
+    successful sweep recomputes it. For a returning node both ends skip
+    book requests at least 7 days old, counting from the Send tap or the legacy send time.
+    A Remove counts from its latest send for expiry and its first tap for protecting a newer copy.
+    So `outstanding` is the phone's own book items still there, never `failed`
     (the 7-day hold ends one the watch never takes), and "delivered" means the watch app took it.
     Pairs are pruned past `expires_at` at every snapshot, send and start, and at an alarm set for the
     first pair's `expires_at` (`PairPruneReceiver`, inexact and allowed while idle). A boot or the
@@ -4329,7 +4353,7 @@ downloads and talks to the server directly; the phone only hands it a pairing to
     and `armRetry` turn it on, a sweep that leaves nothing to prune turns it off, there under the
     link's `lock` where a send arms too; `PruneAlarm` sets the alarm and the receiver under one
     lock, so the receiver is never off with an alarm set), so a phone with
-    no pair held is not woken at boot. A sweep that does not get through (the Data Layer failed or
+    no pending deadline is not woken at boot. A sweep that does not get through (the Data Layer failed or
     gave no answer in the receiver's 9 s, or the Wearable API did not answer: Play services not
     ready after a boot or an update, as a prune is due only after a pair was sent) sets a retry
     alarm, 1, 2, 4 ... 32 minutes
@@ -4344,11 +4368,17 @@ downloads and talks to the server directly; the phone only hands it a pairing to
     is a raw file of its own. The wording on Android (`watchWording`,
     `watchLink.kind`) says "your watch" or "Wear OS watch", never "Apple Watch", and never asks for the
     watch app to be opened: its listener takes what is sent.
-  - **Order is the rule of `pair` then `book`.** The watch handles messages in order and holds a
-    book for an account it does not hold yet, so `sendPair` answers only once the pair is ahead of
-    what follows (the watch replied to `sendMessage`, or it fell back to `transferUserInfo`, FIFO
-    with the books; after 10 s with no reply it transfers too: a second copy is harmless, its
-    token is single use and the watch ignores a failed sign-in again for an account it holds).
+  - **Pair delivery and receipts.** A receipt-aware Apple Watch reads the phone's latest `pair`
+    application context at activation, delivery and foreground. The phone clears the context on a
+    matching `received_pair_id`, cancellation or expiry. Until it knows the watch reads contexts,
+    it also sends the ordinary pair by `sendMessage` or ordered `transferUserInfo` (including the
+    10 s reply fallback). The ordinary copy's `pair_in_context` flag tells a new watch to handle
+    the context. If the context could not be sent, either watch takes the ordinary pair.
+    A book arriving ahead of sign-in waits in held books. On either platform, a pair that gets
+    no network answer stays pending until the next attempt or expiry. Both watches try again after
+    30 s while running. Wear reads the current DataItem again. A successful exchange, confirmed
+    existing sign-in, refusal or expiry settles the attempt. Keep this account settles it as refused.
+    A watch sends only attempt identifiers and the confirmed password stamp back to the phone.
   - **A token can run out in transit.** Each send mints a new one (`POST /auth/pair
     {"ttl_seconds":600}`), `expires_at` counts from before the request (the server truncates its own to whole
     seconds, so this can run under a second later; only the watch's exchange decides), and a new pair cancels an undelivered older one and moves the queued books
@@ -4360,7 +4390,16 @@ downloads and talks to the server directly; the phone only hands it a pairing to
     too). A password change forgets it (`forgetPair`: a server of 2.6.0 or later, server#281, ends
     the account's open pairing tokens with its other sessions; an older one keeps them, so the pair
     stays), also one still being minted or sent (`pairEpoch`:
-    it is not noted when it lands), and so does removing its connection. While
+    it is not noted when it lands), and so does removing its connection. A password change also
+    stamps the account with a random `password_epoch`, kept across restarts (`passwordEpochFor`):
+    a watch that echoes another stamp gets a pair ahead of the next book (`signedInCurrently`); an
+    older watch, which echoes none, is trusted for the rest of the run once that pair went to it
+    (`handedToOlderWatch`). Each pair carries a random `pair_id`, and the watch reports the last
+    one it refused (expired, failed, Keep this account) as `rejected_pair_id`, which ends only that
+    hold, even before the link answers. A removal or a password change cancels that account's
+    undelivered pair on the native link (`cancelPair`, iOS, remembered for the token's 600 s across
+    watch switches), never another account's; one the watch already received can't be recalled.
+    While
     another account's pair has time left, a book is refused with "Your watch is being set up for
     {user} on {server}" (`bookPairStep` `busy`, `WatchBusyError`, D5; one still being minted, in
     `inFlight` and not yet in `pairUntil`, counts too): the watch would sign in to that account first
@@ -4406,8 +4445,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
     book on its way says how far it has come when the watch tells it (`watchRows`' `detail` and
     `waiting`, fe#241): preparing "n of m files ready", downloading "Downloading to your watch ·
     45%" (the watch fetches from the server itself; the phone sends no bytes, so never "sending"),
-    and what it waits for on a second line. A Wear OS watch, and an Apple Watch before 2.7.0, tells
-    none of it, so its rows keep the plain phase.
+    and what it waits for on a second line. Wear reports its Wi-Fi wait even while queued.
+    A watch omitting the detail fields shows the plain phase.
   - **`asked_at` and `added_at` (fe#219, optional both ways, still `v: 1`).** A `book` carries the
     time Send was tapped (the row's `sent_at`) and a `remove` the time Remove was, a Remove asked
     again the first one's (`removeAskedAt`, the row's `remove_asked_at`). The Apple Watch keeps a
@@ -4416,10 +4455,12 @@ downloads and talks to the server directly; the phone only hands it a pairing to
     `remove` takes only a copy added no later than it was asked (`RemoveMessage.covers`, the held
     row too), so asking again never takes a copy that came back since. Wear OS orders by `asked_at`
     in place of `sent_at` where present (`removeApplies`; Try again counts as queued then,
-    `DownloadIndex.enqueue`), and sends no `added_at`: the phone can't learn there that a copy came
-    back, so a Remove asked again over a listed copy with no `added_at` carries the time of that
-    tap, never the first one's (which would not take a copy queued since, with the row left saying
-    "removing"). `watch-state`
+    `DownloadIndex.enqueue`), and since 2.7.0 sends `added_at` too (the record's `queuedAt`, a
+    Send for a copy already there moving it on once saved, `DownloadIndex.noteAsked`; a held row's
+    `asked_at`, else `sent_at`, else its arrival). Over a listed copy with no `added_at` (a Wear OS
+    watch before 2.7.0) the phone can't learn that a copy came back, so a Remove asked again there
+    carries the time of that tap, never the first one's (which would not take a copy queued since,
+    with the row left saying "removing"). `watch-state`
     books carry `added_at`: a Remove whose book was added after it is over, and a listed copy from
     before the row's last Send (by over a second: the round trip can lose a millisecond; never on a
     row the watch has listed since that Send, which took its copy as the one sent), or with a
@@ -4633,9 +4674,18 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   again once the files made room); a kill between the record and the files
   leaves a folder no record names, which the next launch drops (`dropOrphans`, off the main thread).
   Not at a launch whose index could not be read, and not while one set aside
-  (`downloads-unread-*.json`) is still there: it is never joined back, so the index written since
-  reads cleanly without the books that one named, and their folders stay rather than go as
-  orphans. Leaving the account removes them and it (`DownloadIndex.removeAll`); nothing else does.
+  (`downloads-unread-*.json`, a corrupt one) is still there: it is never joined back, so the index
+  written since reads cleanly without the books that one named, and their folders stay rather than
+  go as orphans. Leaving the account removes them and it (`DownloadIndex.removeAll`); nothing else
+  does. An index that can't be read is left in place, not set aside: until `DownloadIndex.reload`
+  reads it (each change, `becameActive`, a `BookWorker` run, which retries until then) nothing is
+  written over it, `watch-state` waits, and what was queued meanwhile joins it with the index's copy
+  first (Swift's `DownloadIndexJoin`); an index first read after `removeAll` holds the books of the
+  account that left, and is dropped. A by-hand removal then takes only the record queued meanwhile
+  and its folder (`removeDownload`: the item and place under its ref may be the index's copy), a
+  Remove from the phone waits unacknowledged for the next sweep, and sign-out retries an index it
+  could not delete on the durable writer, ahead of the account and session removals, so a launch
+  before it lands signs out again.
 - **Storage (decision 11)**: `TokenStore` seals the token with a non-exportable Keystore
   AES-GCM key (`audiosilo.session`), ciphertext and `device_id` in `noBackupFilesDir`;
   `allowBackup=false` and `data_extraction_rules.xml` exclude every domain. `device_name` is
@@ -4653,7 +4703,8 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   deletes its own item on a match; the watch reads all its `/to/` items at each start, skips one
   its receipt names, ignores DELETED there, and drops a receipt once its item is gone. A
   `remove` older than the download it would remove is ignored (by `asked_at` where the phone sent
-  one, else `sent_at`). `watch-state` at
+  one, else `sent_at`; a Send still held beside the copy counts too), and one that comes while the
+  download index can't be read gets no receipt, so the next sweep takes it. `watch-state` at
   `/audiosilo/v1/watch-state`. No `state-please`. The app advertises `audiosilo_wear_app`
   (`res/values/wear.xml`), which only Play services reads, by name: `res/raw/audiosilo_wear_keep.xml`
   keeps it through release resource shrinking (a `tools:keep` on a values file's root is dropped at
@@ -4673,9 +4724,8 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   a book's stage moving publishes on its own, and so does the index's `saved` flipping with no
   stage moving (a full disk, or space back; fe#285): `DownloadIndex.news`, bumped once both are
   set, collected once per process.
-  It sends none of the Apple Watch's optional "how far" fields (`progress`, `files_ready`,
-  `files_total`, `waiting`, fe#241): bytes landing are no change here, so the phone's row keeps
-  the plain phase for a Wear OS watch.
+  `DownloadRecord.stateBook` adds `waiting: "wifi"` while an on-the-way book waits for Wi-Fi.
+  Starting the slower transfer or finding Wi-Fi clears the wait and publishes the change.
 - **Playback (decision 10, `playback/`)**: `PlayerEngine` (the twin of WatchAudioEngine.swift)
   owns one ExoPlayer, one MediaItem per downloaded file; speech attributes with focus handled,
   noisy handled, `setSuppressPlaybackOnUnsuitableOutput(true)` until the speaker is confirmed

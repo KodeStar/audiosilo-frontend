@@ -39,6 +39,14 @@ object AccountRules {
    */
   fun keepsToken(meUserId: Long?, userId: Long): Boolean = meUserId == userId
 
+  /**
+   * Whether a Discard the listener confirmed for a replace still stands when its pair is tried again
+   * (the exchange got no answer). The account stays in use between tries, so it stands only while
+   * every event waiting now ([unsent], by id) was waiting when they chose ([chosen]): listening
+   * recorded since is asked about again, never dropped unseen.
+   */
+  fun keepsDiscard(chosen: Set<String>, unsent: List<String>): Boolean = unsent.all { it in chosen }
+
   /** Stopping can close one last span. Give it a send on the same tap that asked to leave. */
   suspend fun awaitSignOut(unsent: StateFlow<Int>, discard: Boolean, flush: suspend () -> Unit) {
     if (discard || unsent.value == 0) return

@@ -1532,6 +1532,12 @@ const MAX_SPAN_MS = 60 * 60_000;
 
 /** The span being played, else null. */
 let span: OpenSpan | null = null;
+/** The loaded book whose play a buffer interrupted (its span closed, the store's state
+ * `loading` since): the engine tells a remote move before its place (fe#211), so the
+ * snapshot still shows where the play was when the move comes (`onRemoteMove`): an iOS
+ * lock-screen seek in the file lands only once the stream has it, and the play can buffer
+ * first. */
+let bufferedPlay: NowPlaying | null = null;
 /** Why the next span begins: a book started or resumed (`resume`), a move (`jump`,
  * `moved_back`), starting again (`restart`), a Stay while playing (`stay`). Back to `resume`
  * once a span takes it. */
@@ -1769,11 +1775,10 @@ function keepOpenSpan() {
   const np = usePlayer.getState().nowPlaying;
   if (!np || !sameBook(kept, np)) return;
   const here = engineEnd();
-  // Never back: a native lock-screen move's landed place could reach the store before the
-  // move (`onRemoteMove`), which ends the span at its last place, `span.to`. The native
-  // service holds a tick that jumped for its move (fe#211); this stays for what that misses
-  // (a jump under its thresholds, a move told after the hold).
-  if (here && here.pos >= kept.to.pos - 1) kept.to = here;
+  // A backward seek opens its own span. A late tick from before that seek can put a
+  // keep ahead of the next trusted end. In other spans, an older native player can
+  // still send the lower position before it tells us why the listener moved.
+  if (here && (kept.start === 'moved_back' || here.pos >= kept.to.pos - 1)) kept.to = here;
   kept.endedAt = new Date().toISOString();
   void storeOpenSpan({ ...kept }).then((stored) => {
     // Another tab took its last copy (and sent it): it plays on under the new id it was
@@ -2633,14 +2638,12 @@ let atPartialEnd = false;
  * listener's own next from the lock screen, a headset or the car, whose file change Android
  * reports before `onRemoteMove`.
  *
- * `held`: before that, the engine reported a later file (since `since`). That is the listener's
+ * `held`: before that, the engine reported a later file. That is the listener's
  * own next as often (a headset press soon after a paused scrub or while it buffered), which
  * Android tells up to 300 ms after the file change, so the fault waits `FAULT_HOLD_MS` for that
  * `onRemoteMove`, the engine's reports held back meanwhile. `report`: the latest as the engine
  * sent it, which decides it when no other comes in time (`timer`, at `until`; `due` once it
- * fired); `seen`, the same report read onto the store's queue (`throughSwap`), which the next
- * one is measured from (`heldMove`). `until` moves out to `ASK_SETTLE_MAX_MS` once a report
- * places the engine where no run off the asked file reaches.
+ * fired).
  *
  * `before`: the file of the ask this one took the place of while that still stood (else -1),
  * whose move the engine may report yet. `elsewhere`: the engine's first report from another
@@ -2656,9 +2659,7 @@ type EngineAsk = {
   faultShown: boolean;
   playing: boolean;
   held: {
-    since: number;
     report: PlaybackSnapshot;
-    seen: PlaybackSnapshot;
     timer: ReturnType<typeof setTimeout> | null;
     due: boolean;
     until: number;
@@ -2673,36 +2674,14 @@ const PLAYING_PAST = 0.5;
 export const ASK_SETTLE_MAX_MS = 10_000;
 /** How long a run into a later file waits for its `onRemoteMove` before it is a fault
  * (`EngineAsk.held`): Android's module sends the move at most 300 ms after the file change, the
- * same wait as the native service's for a jumped tick (`LANDING_HOLD_MS`), and iOS tells the
- * file and the move in two events, the file first. Not on the web (`faultHoldMs`). */
+ * same wait as the native service's for a jumped tick (`LANDING_HOLD_MS`). iOS tells the move
+ * first (fe#211), which ends the ask before its file comes. Not on the web (`faultHoldMs`). */
 export const FAULT_HOLD_MS = 600;
 /** The wait this platform needs. None on the web: nothing there moves the engine into another
  * file but the store's own asks (Media Session has no track handlers and its scrubber stays in
  * the file; a Cast receiver's move is told before its place, `cast-service.ts`), so a later
  * file under a standing ask is a run off it, paused at once, not 600 ms into the wrong file. */
 const faultHoldMs = () => (Platform.OS === 'web' ? 0 : FAULT_HOLD_MS);
-/** How far one report of a run into a later file can be past the one before it
- * (`EngineAsk.held`, `runOnStep`): iOS tells the new file at 0, then ticks a second of the
- * media's own time apart (whatever the speed), each tick telling the media's time as it is
- * delivered: one delivered late (a busy main thread) is past its beat by the lateness times the
- * speed. A second of lateness is allowed at any speed (2 s of media at 1x, 4 s at 3x). */
-const RUN_ON_TICK_S = 1;
-const RUN_ON_LATE_S = 1;
-/** The step `heldMove` allows at speed `rate`. */
-const runOnStep = (rate: number): number =>
-  RUN_ON_TICK_S + RUN_ON_LATE_S * Math.max(1, Number.isFinite(rate) ? rate : 1);
-/** Does `s`, a report of a later file, place the engine past what a run into that file
- * explains, from `last`, the run's report before it (null for its first)? Only iOS's remote
- * move does so: a lock-screen, headset or car move into a later file at a non-zero place tells
- * the file and that place at once, and `onRemoteMove` only once the deferred seek lands, which
- * on a slow stream is longer than `FAULT_HOLD_MS`. Android tells the move within 300 ms
- * whatever the place. Measured by the engine's own clock, the place from report to report,
- * never by when the reports reach JS: a run's ticks queued while JS was busy come in a burst. */
-function heldMove(s: PlaybackSnapshot, last: PlaybackSnapshot | null): boolean {
-  if (Platform.OS !== 'ios') return false;
-  const from = last?.trackIndex === s.trackIndex ? last.position : 0;
-  return s.position - from > runOnStep(Math.max(s.rate, usePlayer.getState().rate));
-}
 /** The book whose engine faulted (`engineFault`): its reports are dropped, and a play the
  * engine makes by itself is paused again, until the store asks it for a place again.
  * `faultPause`: the fault's pause, one record per fault. It has landed once its call resolved
@@ -3091,11 +3070,6 @@ function moveAsk(from: NowPlaying, to: NowPlaying, lost: { trackIndex: number; p
   ask.before = ask.before >= 0 ? onto(ask.before) : -1;
   const seen = ask.elsewhere ? onto(ask.elsewhere.trackIndex) : -1;
   ask.elsewhere = ask.elsewhere && seen >= 0 ? { ...ask.elsewhere, trackIndex: seen } : null;
-  // A held run's last report, read onto `to` as the next one will be (`heldMove`); -1 for a
-  // file `to` lacks, measured as a new file's first report.
-  if (ask.held) {
-    ask.held.seen = { ...ask.held.seen, trackIndex: onto(ask.held.seen.trackIndex) };
-  }
 }
 
 /**
@@ -3183,21 +3157,12 @@ function engineFault(
     (asked.held !== null || wantsPlayback || startingPlayback);
   if (rolled) {
     const now = Date.now();
-    // The run's report before this one, on the store's queue as `s` is (`holdFault` keeps the
-    // engine's own to decide it with), none for its first.
-    const last = asked.held?.seen ?? null;
-    const held = asked.held ?? {
-      since: now,
+    const held = (asked.held ??= {
       report: s,
-      seen: s,
       timer: null,
       due: false,
       until: now + faultHoldMs(),
-    };
-    held.seen = s;
-    asked.held = held;
-    // A move's deferred seek may land as late as any engine move settles.
-    if (heldMove(s, last)) held.until = held.since + ASK_SETTLE_MAX_MS;
+    });
     if (!held.due && now < held.until) return 'hold';
   } else if (!short && !clamped) {
     // Not a run off the asked file after all: a run held for one is called off.
@@ -4599,7 +4564,8 @@ async function createService(): Promise<PlaybackService> {
     } else if (isPlayingState(prev.state) && !isPlayingState(snapshot.state)) {
       endHistory();
       // The natural end sends the finish after the last span (`sendFinish`, below).
-      if (snapshot.state !== 'ended') closeListeningSpan();
+      const closed = snapshot.state !== 'ended' ? closeListeningSpan() : null;
+      if (closed && snapshot.state === 'loading') bufferedPlay = usePlayer.getState().nowPlaying;
     }
     // Close + reopen a span when the track advances mid-playback (e.g. a
     // multi-file book auto-advancing), so each file is logged as it finishes.
@@ -4619,6 +4585,7 @@ async function createService(): Promise<PlaybackService> {
     // after pause/stop/end - including a lock-screen pause or a book that simply
     // finishes, neither of which calls stop().
     if (snapshot.state !== prev.state) {
+      if (snapshot.state !== 'loading') bufferedPlay = null;
       // A lock-screen play/pause arrives here (the engine state), not through the store
       // actions - so keep intent + the start window in sync with it.
       if (snapshot.state === 'playing') {
@@ -4687,8 +4654,8 @@ async function createService(): Promise<PlaybackService> {
     const held = ask?.held;
     if (!ask || !held) return;
     held.report = raw;
-    // Armed afresh on each report: a later one may have moved `until` out.
-    if (held.timer) clearTimeout(held.timer);
+    // Armed once: the wait's end is fixed (`until`), and the latest report is read then.
+    if (held.timer) return;
     held.timer = setTimeout(
       () => {
         if (askedPlace !== ask || ask.held !== held) return;
@@ -4778,8 +4745,13 @@ async function createService(): Promise<PlaybackService> {
       showPlace(np, trackIndex, positionInTrack, loadedFaulted());
     }
     // The engine has moved already: the span ends where it was last seen (paused, where it
-    // was is not known, so no move is taken for one that moves nowhere).
-    if (np) moveListeningSpan(endAt(np, trackIndex, positionInTrack), { from: span?.to ?? null });
+    // was is not known, so no move is taken for one that moves nowhere). A play buffering
+    // for the move (an iOS seek in the file waits for the stream after a `loading` that
+    // closed the span) is where the snapshot shows it, so a move back reads as one.
+    if (np) {
+      const from = span?.to ?? (bufferedPlay === np ? engineEnd() : null);
+      moveListeningSpan(endAt(np, trackIndex, positionInTrack), { from });
+    }
     userMoved(
       np ? toBookPosition(np.queue.offsets, trackIndex, positionInTrack) : undefined,
       trackIndex,

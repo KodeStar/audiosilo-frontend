@@ -15,28 +15,6 @@
 // One delegate for the app's one background session; the DownloadManager sets `handler`.
 import Foundation
 
-/// Which book file a task downloads (its `taskDescription`).
-struct DownloadTaskTag: Codable, Equatable {
-  var book: String
-  var path: String
-
-  /// `book|path`: one file of one book.
-  var key: String { "\(book)|\(path)" }
-}
-
-/// What a finished task brought.
-enum DownloadEvent {
-  /// The file, moved out of the system's temporary location to `staged`.
-  case finished(DownloadTaskTag, staged: URL)
-  /// The server refused (the status was not 200/206).
-  case refused(DownloadTaskTag, APIError)
-  /// No answer, or the transfer broke; `resumeData` resumes it.
-  case failed(DownloadTaskTag, resumeData: Data?)
-  /// Bytes came in: this share of the file is here (0...1). Only while the app runs: a suspended
-  /// app hears of a file when it lands.
-  case progress(DownloadTaskTag, fraction: Double)
-}
-
 final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
   static let shared = BackgroundDownloads()
   static let identifier = BackgroundSession.identifier(".downloads")

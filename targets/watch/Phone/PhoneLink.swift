@@ -65,6 +65,7 @@ final class PhoneLink: NSObject, WCSessionDelegate, @unchecked Sendable {
         return
       }
       self.sendState()
+      if activating { self.readPairContext() }
     }
   }
 
@@ -83,8 +84,28 @@ final class PhoneLink: NSObject, WCSessionDelegate, @unchecked Sendable {
     }
   }
 
+  var currentPairId: String? {
+    guard WCSession.isSupported(), WCSession.default.activationState == .activated else { return nil }
+    return WCSession.default.receivedApplicationContext["pair_id"] as? String
+  }
+
+  /// WatchConnectivity retains this until the phone sees a definitive receipt or the pair expires.
+  private func readPairContext() {
+    guard currentPairId != nil,
+          case .pair(var p) = PhoneMessages.decode(WCSession.default.receivedApplicationContext) else { return }
+    p.fromContext = true
+    waiting.append(.pair(p))
+    drain()
+  }
+
+  func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
+    DispatchQueue.main.async { self.readPairContext() }
+  }
+
   private func receive(_ dict: [String: Any]) {
-    guard let m = PhoneMessages.decode(dict) else { return }  // unknown or newer: ignored
+    // Unknown or newer: ignored. A request a week old is not acted on (`staleRequest`).
+    guard PairDelivery.takesTransfer(dict), !PhoneMessages.staleRequest(dict, now: Date()),
+          let m = PhoneMessages.decode(dict) else { return }
     DispatchQueue.main.async {
       self.waiting.append(m)
       self.drain()
@@ -101,7 +122,10 @@ final class PhoneLink: NSObject, WCSessionDelegate, @unchecked Sendable {
   // MARK: - WCSessionDelegate
 
   func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
-    DispatchQueue.main.async { self.activationFailed = activationState == .notActivated }
+    DispatchQueue.main.async {
+      self.activationFailed = activationState == .notActivated
+      if activationState == .activated { self.readPairContext() }
+    }
     retryState()
   }
 

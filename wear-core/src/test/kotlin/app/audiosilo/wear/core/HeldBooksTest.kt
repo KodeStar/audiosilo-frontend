@@ -11,6 +11,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Assume.assumeFalse
 import org.junit.Test
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -257,9 +258,9 @@ class HeldBooksTest {
   fun reportsQueuedThenFailedWithNoBytes() {
     val held = HeldBooks(null)
     held.hold(bookA(), t0)
-    assertEquals(listOf(WatchStateBook(bookA().ref, "One", WatchStateBook.State.QUEUED, null)), held.stateRows(A))
+    assertEquals(listOf(WatchStateBook(bookA().ref, "One", WatchStateBook.State.QUEUED, addedAt = t0)), held.stateRows(A))
     held.settle(null, emptyList(), t0.addingSeconds(HeldBooks.MAX_AGE))
-    assertEquals(listOf(WatchStateBook(bookA().ref, "One", WatchStateBook.State.FAILED, null)), held.stateRows(A))
+    assertEquals(listOf(WatchStateBook(bookA().ref, "One", WatchStateBook.State.FAILED, addedAt = t0)), held.stateRows(A))
   }
 
   // Its books read as the account the state names, so another's would be listed under the wrong one.
@@ -273,7 +274,7 @@ class HeldBooksTest {
   }
 
   @Test
-  fun theRowsFitTheMessageWithNoNewField() {
+  fun theFailedRowReportsWhenItWasAdded() {
     val held = HeldBooks(null)
     held.hold(bookA(), t0.addingSeconds(-HeldBooks.MAX_AGE))
     held.settle(null, emptyList(), t0)
@@ -281,7 +282,63 @@ class HeldBooksTest {
     val books = PhoneMessages.encode(state)["books"]!!.jsonArray
     val first = books[0].jsonObject
     assertEquals("failed", first["state"]?.jsonPrimitive?.content)
-    assertEquals(setOf("library_id", "path", "title", "state"), first.keys)
+    assertEquals(setOf("library_id", "path", "title", "state", "added_at"), first.keys)
+  }
+
+  @Test
+  fun aRowReportsTheAskThenTheLegacySendThenArrival() {
+    val held = HeldBooks(null)
+    val asked = t0.minusSeconds(30)
+    val arrived = t0.plusSeconds(5)
+    held.hold(bookA().copy(askedAt = asked, sentAt = t0), t0)
+    held.hold(bookA("A/Old"), arrived)
+    held.hold(bookA("A/Wear").copy(sentAt = t0), arrived)
+    assertEquals(listOf(asked, arrived, t0), held.stateRows(A).map { it.addedAt })
+  }
+
+  @Test
+  fun onlyAWaitingSendAdvancesTheTimeOnAnExistingCopy() {
+    val held = HeldBooks(null)
+    val waiting = bookA().copy(askedAt = t0)
+    val givenUp = bookA("A/GivenUp")
+    held.hold(givenUp, t0.addingSeconds(-HeldBooks.MAX_AGE))
+    held.hold(waiting, t0)
+    val asked = mutableListOf<BookMessage>()
+    held.settle(A, listOf(waiting.ref, givenUp.ref), t0) { asked.add(it) }
+    assertEquals(listOf(waiting), asked)
+    assertTrue(held.books.isEmpty())
+  }
+
+  @Test
+  fun aRemoveAskedBeforeTheBookLeavesItsRow() {
+    val held = HeldBooks(null)
+    val book = bookA().copy(askedAt = t0.plusSeconds(10), sentAt = t0.plusSeconds(20))
+    held.hold(book, t0)
+    val earlier = removeA().copy(askedAt = t0, sentAt = t0.plusSeconds(600))
+    assertTrue(held.finishRemove(held.noteRemove(earlier), A, t0))
+    assertEquals(listOf(book), held.books.map { it.book })
+    assertTrue(held.finishRemove(held.noteRemove(earlier.copy(askedAt = book.askedAt)), A, t0))
+    assertTrue(held.books.isEmpty())
+  }
+
+  // A full disk keeps a Send's time off the copy's record (`settle` saves it only once it can), so
+  // the held row speaks for that copy: a Remove asked between the two leaves both, not the row alone
+  // to download again what it just took.
+  @Test
+  fun aSendStillHeldBesideACopyKeepsItFromAnEarlierRemove() {
+    val held = HeldBooks(null)
+    val copy = DownloadRecord(bookA().ref, "One", folder = "f", state = WatchStateBook.State.READY, addedAt = t0)
+    val send = bookA().copy(askedAt = t0.plusSeconds(20))
+    held.hold(send, t0.plusSeconds(21))
+    val between = removeA().copy(askedAt = t0.plusSeconds(10))
+    val ticket = held.noteRemove(between)
+    assertFalse(ticket.takes(copy))
+    assertTrue(held.finishRemove(ticket, A, t0.plusSeconds(30)))
+    assertEquals(listOf(send), held.books.map { it.book })
+    assertTrue("asked after the Send", held.noteRemove(between.copy(askedAt = send.askedAt)).takes(copy))
+    assertTrue("no Send held", RemoveTicket(between, null).takes(copy))
+    val givenUp = HeldBook(send, t0, gaveUpAt = t0)
+    assertTrue("a Send given up on speaks for nothing", RemoveTicket(between, givenUp).takes(copy))
   }
 
   // Across a kill
@@ -336,6 +393,71 @@ class HeldBooksTest {
     val file = tempFile()
     file.writeText("not json")
     assertEquals(emptyList<HeldBook>(), HeldBooks(file).books)
+  }
+
+  // Sends the phone already showed as Sent: a file that can't be read yet is kept, read later.
+  @Test
+  fun anUnreadableFileIsNeverWrittenOverAndJoinsOnceItReads() {
+    val file = tempFile()
+    HeldBooks(file).hold(bookA(), t0)
+    file.setReadable(false)
+    try {
+      assumeFalse(file.canRead())
+      val held = HeldBooks(file)
+      assertEquals(emptyList<HeldBook>(), held.books)
+      held.hold(bookB(), t0)
+      assertFalse(held.reload())
+      assertFalse(held.loaded)
+      file.setReadable(true)
+      assertEquals("not written over", listOf(bookA()), HeldBooks(file).books.map { it.book })
+      assertTrue(held.reload())
+      assertTrue(held.loaded)
+      assertEquals(listOf(bookA(), bookB()), held.books.map { it.book })
+      assertEquals("what arrived meanwhile is written", listOf(bookA(), bookB()), HeldBooks(file).books.map { it.book })
+    } finally {
+      file.setReadable(true)
+    }
+  }
+
+  // An account the watch left while the file could not be read: its rows in the file go on reading.
+  @Test
+  fun anAccountForgottenWhileUnreadTakesItsFileRowsOnceItReads() {
+    val file = tempFile()
+    HeldBooks(file).apply {
+      hold(bookA(), t0)
+      hold(bookB(), t0)
+    }
+    file.setReadable(false)
+    try {
+      assumeFalse(file.canRead())
+      val held = HeldBooks(file)
+      held.forget(A, t0)
+      file.setReadable(true)
+      assertTrue(held.reload())
+      assertEquals(listOf(bookB()), held.books.map { it.book })
+      assertEquals("written without them", listOf(bookB()), HeldBooks(file).books.map { it.book })
+    } finally {
+      file.setReadable(true)
+    }
+  }
+
+  @Test
+  fun aFolderThatCannotBeSearchedYetLosesNoHeldBook() {
+    val file = tempFile()
+    HeldBooks(file).hold(bookA(), t0)
+    val parent = file.parentFile
+    parent.setExecutable(false)
+    try {
+      assumeFalse(parent.canExecute())
+      val held = HeldBooks(file)
+      held.hold(bookB(), t0)
+      parent.setExecutable(true)
+      assertTrue(held.reload())
+      held.settle(B, listOf(bookB().ref), t0)
+      assertEquals(listOf(bookA()), HeldBooks(file).books.map { it.book })
+    } finally {
+      parent.setExecutable(true)
+    }
   }
 
   // remove

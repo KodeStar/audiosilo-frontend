@@ -87,7 +87,10 @@ jest.mock('@/stores/profiles', () => ({
 jest.mock('@/stores/session', () => ({
   useSession: Object.assign(
     (select: (s: unknown) => unknown) => select({ defaultConnectionId: mockDefaultId }),
-    { getState: () => ({ connections: [connectionOf('srv.7', 'srv', 'Hearthside', mockUser)] }) },
+    {
+      getState: () => ({ connections: [connectionOf('srv.7', 'srv', 'Hearthside', mockUser)] }),
+      subscribe: () => () => {},
+    },
   ),
   onConnectionRemoved: () => () => {},
 }));
@@ -205,6 +208,14 @@ describe('WatchSection', () => {
     expect(screen.getByText('Downloading to your watch')).toBeTruthy();
     expect(screen.getByText('On your watch')).toBeTruthy();
     expect(screen.getByText('Hearthside · 1 MB')).toBeTruthy();
+  });
+
+  it('shows a queued Wear download waiting for Wi-Fi', async () => {
+    await mount({
+      ...base,
+      state: here([{ library_id: 1, path: 'W', title: 'Book', state: 'queued', waiting: 'wifi' }]),
+    });
+    expect(screen.getByText('Waiting for Wi-Fi')).toBeTruthy();
   });
 
   it('says how far a book on its way has come, and what it waits for (fe#241)', async () => {

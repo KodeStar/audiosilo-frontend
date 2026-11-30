@@ -8,6 +8,7 @@
 // `pairingFallback`'s rule.
 package app.audiosilo.wear.core
 
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 
 /** An absolute URL's scheme, host and port (the port defaulting to the scheme's). */
@@ -136,10 +137,19 @@ object AddressPicker {
   }
 
   /**
+   * Whether a failed exchange may still get the server's own answer: none came at all (an
+   * `IOException`), or a gateway in front of the server said 502, 503 or 504. The pairing token may
+   * be unused, so another address, or the same one later, is tried with it.
+   */
+  fun noAnswer(e: Throwable): Boolean = e is IOException || (e is APIError && e.status in 502..504)
+
+  /**
    * Exchange a pairing token (W4 decision 12: the pair message's `base_url`, then `away`, then the
-   * home http address under `pairingFallback`'s rule). A server's own answer (`APIError`) at any
-   * address ends it: the token is single use. `attempt` exchanges at a base; `isTimeout` tells a
-   * timeout from other failures. Returns the answer and the base that gave it.
+   * home http address under `pairingFallback`'s rule). A server's own answer (`APIError`, not a
+   * gateway's, [noAnswer]) at any address ends it: the token is single use. Anything else at the
+   * base (no answer, a captive portal's page) goes on to the other addresses; at those, only no
+   * answer does. `attempt` exchanges at a base; `isTimeout` tells a timeout from other failures.
+   * Returns the answer and the base that gave it, or throws the base's own error.
    */
   suspend fun <T> exchange(
     base: String,
@@ -152,32 +162,29 @@ object AddressPicker {
     val firstError: Exception
     try {
       return Exchanged(attempt(base), base)
-    } catch (e: APIError) {
-      throw e
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
+      if (e is APIError && !noAnswer(e)) throw e
       firstError = e
     }
     val away = addresses?.away
     if (away != null && !sameURL(away, base)) {
       try {
         return Exchanged(attempt(away), away)
-      } catch (e: APIError) {
-        throw e
-      } catch (e: CancellationException) {
-        throw e
-      } catch (_: Exception) {}
+      } catch (e: Exception) {
+        if (!noAnswer(e)) throw e
+      }
     }
-    val home = pairingFallback(base, addresses?.home, serverId, isTimeout(firstError), probe)
+    // A gateway's 504 is a timeout too: the token may have reached the server behind it.
+    val timedOut = isTimeout(firstError) || (firstError is APIError && firstError.status == 504)
+    val home = pairingFallback(base, addresses?.home, serverId, timedOut, probe)
     if (home != null) {
       try {
         return Exchanged(attempt(home), home)
-      } catch (e: APIError) {
-        throw e
-      } catch (e: CancellationException) {
-        throw e
-      } catch (_: Exception) {}
+      } catch (e: Exception) {
+        if (!noAnswer(e)) throw e
+      }
     }
     throw firstError
   }

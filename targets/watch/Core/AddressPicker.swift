@@ -126,18 +126,29 @@ enum AddressPicker {
     return await probe(home) == serverId ? home : nil
   }
 
+  /// Whether a failed exchange may still get the server's own answer: none came at all (a
+  /// `URLError`), or a gateway in front of the server said 502, 503 or 504. The pairing token may
+  /// be unused, so another address, or the same one later, is tried with it.
+  static func noAnswer(_ error: Error) -> Bool {
+    if error is URLError { return true }
+    if let e = error as? APIError { return (502...504).contains(e.status) }
+    return false
+  }
+
   /// Exchange a pairing token (decision: the pair message's `base_url`, then `away`, then the
-  /// home http address under `pairingFallback`'s rule). A server's own answer (`APIError`) at
-  /// any address ends it: the token is single use. `attempt` exchanges at a base; `isTimeout`
-  /// tells a timeout from other failures. Returns the answer and the base that gave it.
+  /// home http address under `pairingFallback`'s rule). A server's own answer (`APIError`, not a
+  /// gateway's, `noAnswer`) at any address ends it: the token is single use. Anything else at the
+  /// base (no answer, a captive portal's page) goes on to the other addresses; at those, only no
+  /// answer does. `attempt` exchanges at a base. Returns the answer and the base that gave it, or
+  /// throws the base's own error.
   static func exchange<T>(
     base: String, addresses: ServerAddresses?, serverId: String,
-    attempt: (String) async throws -> T, isTimeout: (Error) -> Bool, probe: ServerIdProbe
+    attempt: (String) async throws -> T, probe: ServerIdProbe
   ) async throws -> (answer: T, base: String) {
-    var firstError: Error
+    let firstError: Error
     do {
       return (try await attempt(base), base)
-    } catch let e as APIError {
+    } catch let e as APIError where !noAnswer(e) {
       throw e
     } catch {
       firstError = error
@@ -145,18 +156,16 @@ enum AddressPicker {
     if let away = addresses?.away, !sameURL(away, base) {
       do {
         return (try await attempt(away), away)
-      } catch let e as APIError {
-        throw e
-      } catch {}
+      } catch let e where noAnswer(e) {}
     }
+    // A gateway's 504 is a timeout too: the token may have reached the server behind it.
+    let timedOut = (firstError as? URLError)?.code == .timedOut || (firstError as? APIError)?.status == 504
     if let home = await pairingFallback(
-      base: base, home: addresses?.home, serverId: serverId, timedOut: isTimeout(firstError), probe: probe)
+      base: base, home: addresses?.home, serverId: serverId, timedOut: timedOut, probe: probe)
     {
       do {
         return (try await attempt(home), home)
-      } catch let e as APIError {
-        throw e
-      } catch {}
+      } catch let e where noAnswer(e) {}
     }
     throw firstError
   }

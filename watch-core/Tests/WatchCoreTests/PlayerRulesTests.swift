@@ -410,6 +410,14 @@ final class SleepTimerTests: XCTestCase {
 }
 
 final class AccountRulesTests: XCTestCase {
+  func testAConfirmedDiscardStandsOnlyUntilNewListeningWaits() {
+    XCTAssertTrue(AccountRules.keepsDiscard(chosen: ["a", "b"], unsent: ["a", "b"]))
+    XCTAssertTrue(AccountRules.keepsDiscard(chosen: ["a", "b"], unsent: ["b"]), "some sent since: still only what was chosen")
+    XCTAssertTrue(AccountRules.keepsDiscard(chosen: ["a"], unsent: []))
+    XCTAssertFalse(AccountRules.keepsDiscard(chosen: ["a", "b"], unsent: ["b", "c"]), "a span recorded since the choice")
+    XCTAssertFalse(AccountRules.keepsDiscard(chosen: [], unsent: ["c"]))
+  }
+
   func testAPairForAnotherAccountIsBlockedWhileEventsWaitUnlessDiscarded() {
     XCTAssertEqual(AccountRules.change(current: nil, incoming: "s.1", unsent: 3), .signIn)
     XCTAssertEqual(AccountRules.change(current: "s.1", incoming: "s.1", unsent: 3), .sameAccount)
@@ -526,5 +534,16 @@ final class DebugPairTests: XCTestCase {
     XCTAssertEqual(p.baseURL, "http://192.168.1.5:8080")
     XCTAssertNil(PhoneMessages.decodeJSON("{"))
     XCTAssertNil(PhoneMessages.decodeJSON(#"{"v":2,"type":"pair"}"#))
+  }
+}
+
+final class WaitingPairTests: XCTestCase {
+  func testAWakeCanTakeThePairAfterUnlockOrEndItAtExpiry() {
+    let now = Date()
+    let expiry = now.addingTimeInterval(600)
+    XCTAssertFalse(AccountRules.retryWaitingPair(readable: false, expiresAt: expiry, now: now))
+    XCTAssertTrue(AccountRules.retryWaitingPair(readable: true, expiresAt: expiry, now: now))
+    XCTAssertTrue(AccountRules.retryWaitingPair(readable: false, expiresAt: expiry, now: expiry))
+    XCTAssertFalse(AccountRules.retryWaitingPair(readable: true, expiresAt: nil, now: now))
   }
 }

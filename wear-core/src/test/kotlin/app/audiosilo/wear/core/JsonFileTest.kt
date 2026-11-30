@@ -136,6 +136,24 @@ class JsonFileTest {
     assertNull(file.read())
   }
 
+  // A folder that can't be searched hides its file from File.exists: none of these may read it as gone.
+  @Test
+  fun aFileInAFolderThatCannotBeSearchedIsNeverTakenForGone() {
+    val parent = File(dir, "private").apply { mkdir() }
+    val file = JsonFile(File(parent, "doc.json"), ListSerializer(String.serializer()))
+    assertTrue(file.write(listOf("one")))
+    parent.setExecutable(false)
+    try {
+      assumeFalse(parent.canExecute())
+      assertEquals(JsonLoad.Unreadable, file.load())
+      assertFalse("not removed, so not stored", file.write(null))
+      assertFalse("still in the way", file.setAside("doc-aside-"))
+    } finally {
+      parent.setExecutable(true)
+    }
+    assertEquals(JsonLoad.Value(listOf("one")), file.load())
+  }
+
   @Test
   fun moveAsideKeepsTheFileBesideIt() {
     val file = JsonFile(File(dir, "downloads.json"), ListSerializer(String.serializer()))
@@ -159,8 +177,172 @@ class JsonFileTest {
     assertEquals(listOf("A/Book"), DownloadIndex(main).records.value.map { it.ref.path })
   }
 
-  // One that can't be moved aside either stays in the way: nothing is written over it, the books
-  // are in memory alone (`saved` false), and it is moved once it can be.
+  // An index that can't be read yet (`blockRead`). Once the real one is back, use
+  // DownloadIndexJoinTests.swift's late-read vectors.
+  private fun unreadIndex(main: File): DownloadIndex =
+    DownloadIndex(main).also {
+      assertFalse(it.loaded)
+      assertFalse(it.saved)
+      assertFalse(it.reload())
+      assertTrue(main.isDirectory)
+    }
+
+  @Test
+  fun retryReadsEveryKeptCopyEvenWhenNothingWasQueued() {
+    val main = File(dir, "downloads.json")
+    val ref = BookRef(1, "a")
+    val original = DownloadIndex(main)
+    original.enqueue(ref, "kept", null, instantAt(0.0))
+    main.setReadable(false)
+    try {
+      assumeFalse(main.canRead())
+      val index = DownloadIndex(main)
+      assertFalse(index.reload())
+      assertTrue("even if it could be renamed, the index stays in place", main.isFile)
+      main.setReadable(true)
+      assertTrue(index.reload())
+      assertEquals(original.records.value, index.records.value)
+      assertTrue(index.saved)
+      assertFalse(hasDownloadsAside(dir))
+      main.setReadable(false)
+      val leaving = DownloadIndex(main)
+      leaving.removeAll()
+      assertTrue("sign-out can unlink an unreadable file", leaving.saved)
+      assertTrue(DownloadIndex(main).records.value.isEmpty())
+    } finally {
+      main.setReadable(true)
+    }
+  }
+
+  @Test
+  fun anInaccessibleDirectoryCannotMakeAnIndexLookMissing() {
+    val parent = File(dir, "private").apply { mkdir() }
+    val main = File(parent, "downloads.json")
+    val original = DownloadIndex(main)
+    original.enqueue(BookRef(1, "a"), "kept", null, instantAt(0.0))
+    parent.setExecutable(false)
+    try {
+      assumeFalse(parent.canExecute())
+      val index = DownloadIndex(main)
+      assertFalse(index.loaded)
+      assertFalse(index.saved)
+      parent.setExecutable(true)
+      assertTrue(index.reload())
+      assertEquals(original.records.value, index.records.value)
+    } finally {
+      parent.setExecutable(true)
+    }
+  }
+
+  @Test
+  fun removingTheLastRecordWhileTheFolderCannotBeSearchedIsNotSaved() {
+    val parent = File(dir, "private").apply { mkdir() }
+    val main = File(parent, "downloads.json")
+    val ref = BookRef(1, "a")
+    val index = DownloadIndex(main)
+    index.enqueue(ref, "kept", null, instantAt(0.0))
+    parent.setExecutable(false)
+    try {
+      assumeFalse(parent.canExecute())
+      index.remove(ref)
+      assertFalse("the old index is still there", index.saved)
+    } finally {
+      parent.setExecutable(true)
+    }
+    assertEquals(listOf(ref), DownloadIndex(main).records.value.map { it.ref })
+  }
+
+  @Test
+  fun aFileThatNowDecodesIsReadBeforeRetryingAFailedMoveAside() {
+    val main = File(dir, "downloads.json")
+    val original = DownloadIndex(main)
+    original.enqueue(BookRef(1, "a"), "kept", null, instantAt(0.0))
+    val valid = main.readText()
+    main.writeText("damaged")
+    dir.setWritable(false)
+    try {
+      assumeFalse(dir.canWrite())
+      val index = DownloadIndex(main)
+      assertFalse(index.loaded)
+      dir.setWritable(true)
+      main.writeText(valid)
+      assertTrue(index.reload())
+      assertEquals(original.records.value, index.records.value)
+      assertFalse(hasDownloadsAside(dir))
+    } finally {
+      dir.setWritable(true)
+    }
+  }
+
+  @Test
+  fun aLateReadJoinsBooksQueuedMeanwhileWithTheDiskCopyFirst() {
+    val main = File(dir, "downloads.json")
+    val now = instantAt(0.0)
+    val a = BookRef(1, "a")
+    val b = BookRef(1, "b")
+    val c = BookRef(1, "c")
+    val original = DownloadIndex(main)
+    original.enqueue(a, "kept A", null, now)
+    original.enqueue(b, "kept B", null, now)
+    val unblock = blockRead(main)
+    val index = unreadIndex(main)
+    index.enqueue(b, "new B", null, now)
+    index.enqueue(c, "new C", null, now)
+    assertFalse(index.saved)
+    unblock()
+    index.update(c) { it.copy(title = "updated C") }
+    assertEquals(listOf(a, b, c), index.records.value.map { it.ref })
+    assertEquals(original.record(b), index.record(b))
+    assertEquals("updated C", index.record(c)?.title)
+    assertEquals(index.records.value, DownloadIndex(main).records.value)
+    assertTrue(index.saved)
+    assertFalse(hasDownloadsAside(dir))
+  }
+
+  @Test
+  fun aLateReadAfterLeavingTheAccountDropsEveryOldRecord() {
+    val main = File(dir, "downloads.json")
+    val now = instantAt(0.0)
+    val b = BookRef(1, "b")
+    val original = DownloadIndex(main)
+    original.enqueue(BookRef(1, "a"), "old A", null, now)
+    original.enqueue(b, "old B", null, now)
+    val unblock = blockRead(main)
+    val index = unreadIndex(main)
+    index.removeAll()
+    assertFalse(index.saved)
+    index.enqueue(b, "new B", null, now)
+    val since = index.records.value
+    unblock()
+    assertTrue(index.reload())
+    assertEquals(since, index.records.value)
+    assertEquals(since, DownloadIndex(main).records.value)
+  }
+
+  // `watch-state` waits for the read (AppModel.publishState), so the read is news even when the
+  // books and `saved` read as before it: an account left over an index that can't be removed.
+  @Test
+  fun aLateReadIsNewsEvenWithNothingChanged() {
+    val main = File(dir, "downloads.json")
+    DownloadIndex(main).enqueue(BookRef(1, "a"), "old A", null, instantAt(0.0))
+    dir.setWritable(false)
+    try {
+      assumeFalse(dir.canWrite())
+      val index = DownloadIndex(main)
+      index.removeAll()
+      assertFalse(index.loaded)
+      val news = index.news.value
+      assertTrue(index.reload())
+      assertFalse("still in place", index.saved)
+      assertTrue(index.records.value.isEmpty())
+      assertEquals(news + 1, index.news.value)
+    } finally {
+      dir.setWritable(true)
+    }
+  }
+
+  // One that can't be moved aside either is not loaded yet: nothing is written over it, the books
+  // are in memory alone (`saved` false), and it is moved aside by the next read that can.
   @Test
   fun aDownloadIndexThatCantBeMovedAsideIsNeverWrittenOver() {
     val main = File(dir, "downloads.json").apply { writeText("not this build's format") }

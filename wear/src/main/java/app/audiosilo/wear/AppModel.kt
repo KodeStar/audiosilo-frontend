@@ -17,6 +17,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Looper
+import android.util.Log
 import app.audiosilo.wear.core.APIError
 import app.audiosilo.wear.core.Account
 import app.audiosilo.wear.core.AccountChange
@@ -42,7 +43,6 @@ import app.audiosilo.wear.core.Offers
 import app.audiosilo.wear.core.Outbox
 import app.audiosilo.wear.core.PairMessage
 import app.audiosilo.wear.core.PhoneMessage
-import app.audiosilo.wear.core.PhoneMessages
 import app.audiosilo.wear.core.PlaceOffer
 import app.audiosilo.wear.core.PlaceStore
 import app.audiosilo.wear.core.ProgressRow
@@ -63,6 +63,7 @@ import app.audiosilo.wear.net.SyncWorker
 import app.audiosilo.wear.net.WorkRequests
 import app.audiosilo.wear.playback.LoadedBook
 import app.audiosilo.wear.playback.PlayerEngine
+import app.audiosilo.wear.phone.PhoneLink
 import app.audiosilo.wear.storage.DeviceIdentity
 import app.audiosilo.wear.storage.Files
 import app.audiosilo.wear.storage.KeystoreCipher
@@ -93,6 +94,24 @@ internal fun forgetDownloadedPlace(ref: BookRef, places: PlaceStore, outbox: Out
   stopIfPlaying()
   places.remove(ref)
   outbox.forgetPlace(ref)
+}
+
+/**
+ * Remove a book's record and folder, and with them (`forget`, then its item) what is kept under
+ * its ref. Not while the index is unread: that record is in memory alone, queued since, and the
+ * item and place under its ref may be the copy the index names, which would rejoin with no item
+ * to play. Only the record and its own fresh folder go then.
+ */
+internal fun removeDownload(ref: BookRef, downloads: DownloadIndex, files: Files, cancel: () -> Unit, forget: () -> Unit) {
+  val read = downloads.reload()
+  if (read) forget()
+  cancel()
+  // The record, then its files, under the index's lock: a run still going never makes the
+  // folder again after (`DownloadIndex.whileKept`, fe#285).
+  downloads.remove(ref) { r ->
+    files.folder(r).deleteRecursively()
+    if (read) files.item(ref).delete()
+  }
 }
 
 class AppModel private constructor(private val context: Context) {
@@ -226,6 +245,25 @@ class AppModel private constructor(private val context: Context) {
 
   /** The pair message a blocked replace waits on. */
   private var pendingPair: PairMessage? = null
+  @Volatile private var unsettledPair: PairMessage? = null
+  /**
+   * A replace the listener confirmed with Discard whose exchange got no answer: the next attempt
+   * (PhoneLink reads the item again) keeps that choice instead of asking again.
+   */
+  @Volatile private var discardingPair: PairMessage? = null
+  /** The events waiting when that Discard was chosen (`AccountRules.keepsDiscard`). */
+  @Volatile private var discardingEvents: Set<String> = emptySet()
+  private val receipts = context.getSharedPreferences("audiosilo.watch.pairReceipts", Context.MODE_PRIVATE)
+
+  private fun settlePair(pair: PairMessage, refused: Boolean) {
+    unsettledPair = null
+    if (discardingPair == pair) discardingPair = null
+    val key = pair.receiptKey ?: return
+    val receipt = receipts.edit().putString("taken", key).putString("received_pair_id", pair.pairId)
+    if (refused && pair.pairId != null) receipt.putString("rejected_pair_id", pair.pairId)
+    receipt.apply()
+    publishState()
+  }
 
   /** The phone's messages, handled one at a time in the order they came (`receive`). */
   private val inbox = Channel<suspend () -> Unit>(Channel.UNLIMITED)
@@ -256,7 +294,19 @@ class AppModel private constructor(private val context: Context) {
     outbox.takesStay = { takesStay }
     engine.reachable = { !outbox.lastFlushFailed }
     engine.onPickedUp = { scope.launch { reconcileLoaded() } }
-    scope.launch { for (work in inbox) work() }
+    scope.launch {
+      for (work in inbox) {
+        // A turn that throws (`replace` queues its own, outside `serially`) must not end the
+        // inbox: every later pair, book and remove would wait on it for good.
+        try {
+          work()
+        } catch (e: CancellationException) {
+          throw e
+        } catch (e: Exception) {
+          Log.w("AudioSiloInbox", "phone message turn failed", e)
+        }
+      }
+    }
     // A span a kill left open goes into the outbox before anything else (sent at launch, or by the
     // worker when this start is a background one), and its place, newer than the saved one when the
     // kill came between two saves (the 5 s tick keeps the place in memory only), becomes the book's
@@ -294,6 +344,7 @@ class AppModel private constructor(private val context: Context) {
   /** Launch and every return to the foreground. */
   fun becameActive() {
     inForeground = true
+    downloads.reload()
     releaseHeld()
     val a = _account.value ?: return
     router.startRechecks { _account.value }
@@ -387,11 +438,12 @@ class AppModel private constructor(private val context: Context) {
    * Keep [next] as the signed-in account, saved only on a change. New addresses are picked among at
    * once, but not in the background: leaving home dropped the home pick, and no probe runs there.
    */
-  private suspend fun keep(next: Account, old: Account) {
-    if (next == old) return
-    accountFile.write(next)
+  private suspend fun keep(next: Account, old: Account): Boolean {
+    if (next == old) return true
+    if (!accountFile.write(next)) return false
     _account.value = next
     if (inForeground && next.addresses != old.addresses) router.repick(next)
+    return true
   }
 
   /**
@@ -642,15 +694,10 @@ class AppModel private constructor(private val context: Context) {
   /** Remove a book from the watch: its work, its files, its item and its record. */
   fun removeBook(ref: BookRef) {
     downloads.record(ref) ?: return
-    // Removing the playing book stops it and closes its span first (decision 3).
-    forgetDownloadedPlace(ref, places, outbox) { if (engine.loadedBook == ref) engine.stop() }
-    if (_offerPrompt.value?.ref == ref) _offerPrompt.value = null
-    BookWorker.cancel(context, ref)
-    // The record, then its files, under the index's lock: a run still going never makes the
-    // folder again after (`DownloadIndex.whileKept`, fe#285).
-    downloads.remove(ref) { r ->
-      files.folder(r).deleteRecursively()
-      files.item(ref).delete()
+    removeDownload(ref, downloads, files, cancel = { BookWorker.cancel(context, ref) }) {
+      // Removing the playing book stops it and closes its span first (decision 3).
+      forgetDownloadedPlace(ref, places, outbox) { if (engine.loadedBook == ref) engine.stop() }
+      if (_offerPrompt.value?.ref == ref) _offerPrompt.value = null
     }
   }
 
@@ -669,11 +716,12 @@ class AppModel private constructor(private val context: Context) {
   /**
    * One of the phone's messages (PhoneLink's entry point), handled one at a time in
    * the order they came: a `book` that follows its `pair` is handled once that sign-in is done.
-   * Returns when this message's turn is over, so the caller can put its receipt after.
+   * Returns true when the caller can acknowledge the item. A Remove against an unread index or
+   * held-books file stays in the Data Layer for the next sweep.
    */
-  suspend fun receive(m: PhoneMessage) {
+  suspend fun receive(m: PhoneMessage): Boolean {
     when (m) {
-      is PhoneMessage.Pair -> serially { signIn(m.message) }
+      is PhoneMessage.Pair -> return serially { signIn(m.message) }
       is PhoneMessage.Book -> {
         // On disk now, not when its turn comes: a sign-in ahead of it can take a while, and the
         // phone has said "Sent", so a kill meanwhile must not lose it.
@@ -682,34 +730,37 @@ class AppModel private constructor(private val context: Context) {
         serially { releaseHeld() }
       }
       is PhoneMessage.Remove -> {
+        // Its held row must be in memory: one read later would bring the book back.
+        if (!downloads.reload() || !held.reload()) return false
         val ticket = held.noteRemove(m.message)
         serially { remove(ticket) }
       }
     }
+    return true
   }
 
   /** Give `work` its turn in the inbox and wait until that turn is over. */
-  private suspend fun serially(work: suspend () -> Unit) {
-    val done = CompletableDeferred<Unit>()
-    inbox.trySend {
+  private suspend fun <T> serially(work: suspend () -> T): T {
+    val done = CompletableDeferred<T>()
+    inbox.send {
+      // Every failure reaches the caller, which would otherwise wait forever, and the inbox goes on.
       try {
-        work()
-      } finally {
-        done.complete(Unit)
+        done.complete(work())
+      } catch (e: Throwable) {
+        done.completeExceptionally(e)
       }
     }
-    done.await()
+    return done.await()
   }
 
   /**
    * A `remove`'s turn: the same path as removing by hand. Refused for any account but this one
-   * (`finishRemove`), and a `remove` older than the download it would remove is ignored (its
-   * `sent_at` before the book's).
+   * (`finishRemove`). A copy asked for after the Remove stays.
    */
   private fun remove(ticket: RemoveTicket) {
     held.finishRemove(ticket, _account.value?.accountId, Instant.now()) {
       val r = downloads.record(ticket.message.ref)
-      if (r != null && PhoneMessages.removeApplies(ticket.message, r.queuedAt)) removeBook(r.ref)
+      if (r != null && ticket.takes(r)) removeBook(r.ref)
     }
     publishState()
   }
@@ -721,7 +772,14 @@ class AppModel private constructor(private val context: Context) {
    * answered.
    */
   private fun releaseHeld() {
-    if (held.books.isEmpty()) return
+    // A held-books file that could not be read at launch is tried again (a no-op once read).
+    val wasRead = held.loaded
+    held.reload()
+    if (held.books.isEmpty()) {
+      // `watch-state` waited for this read (publishState): tell the phone now.
+      if (!wasRead && held.loaded) publishState()
+      return
+    }
     val ready = _phase.value == Phase.Ready && _server.value?.supportsWatch == true
     for (b in held.due(_account.value?.accountId, ready, Instant.now())) queue(b.ref, b.title, b.author, b.orderedAt)
     publishState()
@@ -735,7 +793,9 @@ class AppModel private constructor(private val context: Context) {
    * `expires_at` it is never tried. `discard`: the listener chose to drop what waits to replace
    * the account.
    */
-  private suspend fun signIn(p: PairMessage, discard: Boolean = false) {
+  private suspend fun signIn(p: PairMessage, discard: Boolean = false, deciding: Boolean = false): Boolean {
+    if (p.receiptKey != null && receipts.getString("taken", null) == p.receiptKey) return true
+    unsettledPair = p
     val current = _account.value
     val another = current != null && current.accountId != p.accountId
     if (p.expired(Instant.now())) {
@@ -745,15 +805,20 @@ class AppModel private constructor(private val context: Context) {
         _pendingReplace.value = PendingReplace.Failed(EXPIRED)
         pendingPair = null
       }
-      return
+      settlePair(p, refused = true)
+      return true
     }
+    if (!deciding && pendingPair == p) return false
     // The open span goes into the outbox before the rule is asked.
     if (another) engine.stop()
-    val change = AccountRules.change(current?.accountId, p.accountId, outbox.unsentCount, discard)
+    // A Discard chosen for this pair's earlier try, unless listening was recorded since.
+    val dropListening =
+      discard || (p == discardingPair && AccountRules.keepsDiscard(discardingEvents, outbox.events.map { it.id }))
+    val change = AccountRules.change(current?.accountId, p.accountId, outbox.unsentCount, dropListening)
     if (change is AccountChange.Blocked) {
       _pendingReplace.value = PendingReplace.Waiting
       pendingPair = p
-      return
+      return false
     }
     pendingPair = null
     _pendingReplace.value = if (change == AccountChange.Replace) PendingReplace.Switching else null
@@ -771,20 +836,31 @@ class AppModel private constructor(private val context: Context) {
       // Signed out or switched while it was asked: this pair is not for the watch as it is now.
       // The account as it is now, not as it was: an address refresh may have landed meanwhile.
       val now = _account.value
-      if (now == null || now.accountId != current.accountId) return
+      if (now == null || now.accountId != current.accountId) {
+        settlePair(p, refused = true)
+        return true
+      }
       if (AccountRules.keepsToken(meUserId, p.userId)) {
-        keepSignIn(now, p)
-        return
+        if (!keepSignIn(now, p)) return false
+        settlePair(p, refused = false)
+        return true
       }
     }
     if (current == null) _phase.value = Phase.Setup(SetupStatus.SigningIn)
 
-    fun failed(message: String) {
+    fun failed(message: String, definitive: Boolean = true): Boolean {
+      if (definitive) {
+        settlePair(p, refused = true)
+      } else {
+        discardingPair = p.takeIf { dropListening }
+        discardingEvents = if (dropListening) outbox.events.map { it.id }.toSet() else emptySet()
+      }
       if (_account.value == null) {
         _phase.value = Phase.Setup(SetupStatus.Failed(message))
       } else if (change == AccountChange.Replace) {
         _pendingReplace.value = PendingReplace.Failed(message)
       }
+      return definitive
     }
 
     val deviceName = DeviceIdentity.deviceName(context)
@@ -804,15 +880,15 @@ class AppModel private constructor(private val context: Context) {
         )
       } catch (e: CancellationException) {
         throw e
-      } catch (e: APIError) {
-        failed(if (e.status == 401 || e.status == 404) EXPIRED else "Your server refused the sign-in (${e.status}).")
-        return
-      } catch (_: WrongServer) {
-        failed("Another server answered. Send again from your phone.")
-        return
-      } catch (_: Exception) {
-        failed("Can't reach your server. Send again from your phone when the watch is online.")
-        return
+      } catch (e: Exception) {
+        // No answer, or a gateway's 502/503/504 (`AddressPicker.noAnswer`): the token may be unused.
+        return when {
+          AddressPicker.noAnswer(e) -> failed("Waiting for your server to sign in.", definitive = false)
+          e is APIError ->
+            failed(if (e.status == 401 || e.status == 404) EXPIRED else "Your server refused the sign-in (${e.status}).")
+          e is WrongServer -> failed("Another server answered. Send again from your phone.")
+          else -> failed("The sign-in answer could not be read. Send again from your phone.")
+        }
       }
     val session = exchanged.answer
     // A session the watch does not keep ends on its server too, as Sign out ends one (`leaveAccount`).
@@ -822,7 +898,8 @@ class AppModel private constructor(private val context: Context) {
     if (_account.value?.accountId != current?.accountId) {
       // Signed out or switched while it was exchanged: not for the watch as it is now.
       endSession()
-      return
+      settlePair(p, refused = true)
+      return true
     }
     val cleared =
       when {
@@ -832,9 +909,7 @@ class AppModel private constructor(private val context: Context) {
       }
     if (!cleared) {
       endSession()
-      failed("The watch could not remove the previous account's listening. Free some space and send again from your phone.")
-      publishState()
-      return
+      return failed("The watch could not remove the previous account's listening. Free some space and send again from your phone.")
     }
     val a =
       Account(
@@ -845,19 +920,19 @@ class AppModel private constructor(private val context: Context) {
         serverUrl = p.serverUrl,
         addresses = AddressPicker.merge(p.addresses, session.addresses),
         signedInAt = Instant.now(),
+        passwordEpoch = p.passwordEpoch,
       )
     if (!tokens.startSession(a, accountFile, session.token)) {
       // The token was not kept (`setToken` moves it in whole or not at all).
       endSession()
-      failed("The watch could not keep its sign-in.")
-      publishState()
-      return
+      return failed("The watch could not keep its sign-in.")
     }
     _account.value = a
     outbox.recoverListening(a.accountId, places, spans)
     router.start(if (AddressPicker.isOwn(exchanged.base, a.serverUrl, a.addresses)) exchanged.base else null)
     _phase.value = Phase.Ready
     _pendingReplace.value = null
+    settlePair(p, refused = false)
     publishState()
     if (inForeground) {
       becameActive()
@@ -867,6 +942,7 @@ class AppModel private constructor(private val context: Context) {
       router.leaveHome(a)
       checkServer()
     }
+    return true
   }
 
   /**
@@ -874,19 +950,21 @@ class AppModel private constructor(private val context: Context) {
    * new session on the server, and the phone's pairing token runs out unused. What the phone now
    * says of the account (its label, the user's name, the addresses) is taken, as a sign-in would.
    */
-  private suspend fun keepSignIn(current: Account, p: PairMessage) {
+  private suspend fun keepSignIn(current: Account, p: PairMessage): Boolean {
     val a =
       current.copy(
         serverName = p.serverName,
         userName = p.userName.ifEmpty { current.userName },
         serverUrl = p.serverUrl,
         addresses = AddressPicker.merge(current.addresses, p.addresses),
+        passwordEpoch = p.passwordEpoch ?: current.passwordEpoch,
       )
-    keep(a, old = current)
+    if (!keep(a, old = current)) return false
     // The gate is asked again, as a sign-in asks it, unless it stands: a server that was too old
     // may serve the watch now, and a book behind this pair waits for that word (`releaseHeld`).
     if (_phase.value != Phase.Ready || _server.value?.supportsWatch != true) checkServer()
     publishState()
+    return true
   }
 
   /**
@@ -896,7 +974,18 @@ class AppModel private constructor(private val context: Context) {
   fun replace(discard: Boolean) {
     inbox.trySend {
       val p = pendingPair ?: return@trySend
-      signIn(p, discard)
+      signIn(p, discard, deciding = true)
+      PhoneLink.refresh(context)
+    }
+  }
+
+  /** The phone may have pruned the pair while this watch was asleep or awaiting a decision. */
+  suspend fun finishExpiredPair() {
+    // Most sweeps have no pair waiting: they need not queue behind the inbox's work.
+    if (unsettledPair?.expired(Instant.now()) != true) return
+    serially {
+      val p = unsettledPair
+      if (p != null && p.expired(Instant.now())) signIn(p)
     }
   }
 
@@ -907,10 +996,14 @@ class AppModel private constructor(private val context: Context) {
 
   /** Keep this account: the blocked pair message is dropped, and its books can't come now. */
   fun keepAccount() {
-    pendingPair?.let { held.forget(it.accountId, Instant.now()) }
+    pendingPair?.let {
+      held.forget(it.accountId, Instant.now())
+      settlePair(it, refused = true)
+    }
     pendingPair = null
     _pendingReplace.value = null
     publishState()
+    PhoneLink.refresh(context)
   }
 
   /**
@@ -929,10 +1022,14 @@ class AppModel private constructor(private val context: Context) {
     if (!discard) yield()
     // Playback started again, or another sign-out or account switch won while the final send ran.
     if (mine != playGeneration || (!discard && outbox.unsentCount > 0)) return true
+    val pair = unsettledPair
     leaveAccount()
     if (_account.value != null) return false
+    pair?.let { settlePair(it, refused = true) }
     _phase.value = Phase.Setup(SetupStatus.Waiting)
     publishState()
+    // As Keep this account: the withheld receipt goes now, not at the next sweep.
+    if (pair != null) PhoneLink.refresh(context)
     return true
   }
 
@@ -986,6 +1083,12 @@ class AppModel private constructor(private val context: Context) {
     pendingPair = null
     // A failed removal keeps retrying after sign-out. A replacement token waits for the drain,
     // and a signed-out launch asks for the removals again before it can recover listening.
+    if (!downloads.saved) {
+      durable.submit(JsonFile.writerKey(files.downloadsIndex)) {
+        downloads.removeAll()
+        downloads.saved
+      }
+    }
     durable.submit(JsonFile.writerKey(files.account)) { accountFile.write(null) }
     durable.submit(JsonFile.writerKey(files.session)) { tokens.setToken(null) }
     _account.value = null
@@ -1006,18 +1109,22 @@ class AppModel private constructor(private val context: Context) {
       scope.launch { publishState() }
       return
     }
+    // Held books not read yet would leave out rows the phone shows as Sent. Tried again here (a
+    // no-op once read), so a background run's news reads them once they open.
+    if (!downloads.loaded || !held.reload()) return
     val who = _account.value?.accountId
     // A row goes only for a record a kill can't lose (a full disk keeps it in memory alone), and
     // not for a failed one: sent again, that book still wants the retry `enqueue` gives it.
     val records = downloads.records.value
     val onWatch = if (downloads.saved) records.filter { it.state != WatchStateBook.State.FAILED }.map { it.ref } else emptyList()
-    held.settle(who, onWatch, Instant.now())
+    held.settle(who, onWatch, Instant.now()) { b -> downloads.noteAsked(b.ref, b.orderedAt) }
     if (_heldBooks.value != held.books) _heldBooks.value = held.books
     val rows = held.stateRows(who)
-    // One entry per book: a row kept beside its record speaks for it until it settles.
+    // One entry per book: a row kept beside its record speaks for it until it settles. Read the
+    // records again: a Send settled above (`noteAsked`) can have moved a copy's time.
     val rowRefs = rows.map { it.ref }.toSet()
     val books =
-      records.filter { it.ref !in rowRefs }.map(DownloadRecord::stateBook) + rows
+      downloads.records.value.filter { it.ref !in rowRefs }.map(DownloadRecord::stateBook) + rows
     val a = _account.value
     val state =
       WatchState(
@@ -1029,6 +1136,9 @@ class AppModel private constructor(private val context: Context) {
         unsentEvents = outbox.unsentCount,
         couldntSync = outbox.couldNotSync().size,
         lastSyncAt = outbox.state.lastSyncAt,
+        receivedPairId = receipts.getString("received_pair_id", null),
+        rejectedPairId = receipts.getString("rejected_pair_id", null),
+        passwordEpoch = a?.passwordEpoch,
       )
     if (statePublication.update(state)) onState?.invoke(state)
   }

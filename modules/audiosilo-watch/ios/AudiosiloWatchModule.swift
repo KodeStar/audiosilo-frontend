@@ -51,6 +51,10 @@ public class AudiosiloWatchModule: Module {
       WatchLink.shared.sendPair(message) { Self.settle(promise, $0) }
     }
 
+    AsyncFunction("cancelPair") { (account: String, promise: Promise) in
+      WatchLink.shared.cancelPair(account) { promise.resolve() }
+    }
+
     AsyncFunction("sendBook") { (message: [String: Any], promise: Promise) in
       WatchLink.shared.transfer(message) { Self.settle(promise, $0) }
     }
@@ -68,6 +72,8 @@ public class AudiosiloWatchModule: Module {
     case .failure(.noWatch):
       promise.reject(
         Exception(name: "ERR_NO_WATCH", description: "No paired watch with the app installed"))
+    case .failure(.cancelled):
+      promise.reject(Exception(name: "ERR_PAIR_CANCELLED", description: "This watch sign-in was cancelled"))
     case .failure(.badMessage):
       promise.reject(
         Exception(name: "ERR_BAD_MESSAGE", description: "The message is not a property list"))

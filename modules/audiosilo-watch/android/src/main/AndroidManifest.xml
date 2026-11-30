@@ -3,8 +3,8 @@
   <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
   <application>
     <!-- The phone's one WearableListenerService (WearLinkService): Play services starts the app
-         for a watch's receipt or its watch-state even when the app is not running, so the phone
-         deletes the items the watch has taken and remembers which watch spoke last. Its own
+         for a watch's receipt so the phone deletes the item the watch took. The running app
+         listens for watch-state and reads the latest state on launch. Its own
          items under /audiosilo/v1/to/ wake nothing. -->
     <service
       android:name="expo.modules.audiosilowatch.WearLinkService"
@@ -15,20 +15,16 @@
           android:host="*"
           android:pathPrefix="/audiosilo/v1/from/"
           android:scheme="wear" />
-        <data
-          android:host="*"
-          android:path="/audiosilo/v1/watch-state"
-          android:scheme="wear" />
       </intent-filter>
     </service>
-    <!-- The alarm at a pair's expires_at (PairPruneReceiver): drops the pair with the app idle.
+    <!-- The alarm for the earliest pending pair or book deadline.
          Not exported: only this app's own alarm sends it. -->
     <receiver
       android:name="expo.modules.audiosilowatch.PairPruneReceiver"
       android:exported="false" />
     <!-- A boot or this app's update drops every alarm: the prune's is set again
          (PairPruneBootReceiver). Off until a prune is due (WearLink.armPrune turns it on and off),
-         so a phone with no pair held is not woken at boot. Exported for the system's own
+         so an idle phone wakes only for a pending deadline. Exported for the system's own
          broadcasts, which no other app can send; it ignores any other action. -->
     <receiver
       android:name="expo.modules.audiosilowatch.PairPruneBootReceiver"

@@ -31,10 +31,12 @@ struct AudioSiloWatchApp: App {
     .backgroundTask(.urlSession(BackgroundDownloads.identifier)) {
       // A finished download woke the app: let the session deliver its events.
       await BackgroundDownloads.shared.wake()
+      await AppModel.shared.finishWake()
     }
     .backgroundTask(.urlSession(SyncUploader.identifier)) {
       // A background upload of the outbox finished: its answer is applied (AppModel).
       await SyncUploader.shared.wake()
+      await AppModel.shared.finishWake()
     }
     .backgroundTask(.watchConnectivity) {
       // A message from the phone woke the app: stay up until it is delivered and handled (a
