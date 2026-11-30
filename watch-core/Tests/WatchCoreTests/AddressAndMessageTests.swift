@@ -212,6 +212,80 @@ final class AddressPickerTests: XCTestCase {
     }
     XCTAssertEqual(tried, [base])
   }
+
+  func testAnUnreadableAnswerAtTheBaseStillTriesTheOtherAddresses() async throws {
+    struct CaptivePage: Error {}
+    var tried: [String] = []
+    let result = try await AddressPicker.exchange(
+      base: base, addresses: ServerAddresses(home: home, away: "https://away"), serverId: "srv",
+      attempt: { url -> String in
+        tried.append(url)
+        if url == self.base { throw CaptivePage() }
+        return "session"
+      }, probe: { _ in XCTFail("away answered first"); return nil })
+    XCTAssertEqual(tried, [base, "https://away"])
+    XCTAssertEqual(result.base, "https://away")
+  }
+
+  func testAnUnreadableAnswerAtTheBaseIsReportedWhenNoOtherAddressAnswers() async {
+    struct CaptivePage: Error {}
+    do {
+      _ = try await AddressPicker.exchange(
+        base: base, addresses: ServerAddresses(away: "https://away"), serverId: "srv",
+        attempt: { url -> String in
+          if url == self.base { throw CaptivePage() }
+          throw URLError(.notConnectedToInternet)
+        }, probe: { _ in nil })
+      XCTFail("exchange succeeded")
+    } catch { XCTAssertTrue(error is CaptivePage, "\(error)") }
+  }
+
+  func testAGatewayErrorIsNoAnswerAndTriesTheOtherAddresses() async throws {
+    struct Other: Error {}
+    for status in [502, 503, 504] { XCTAssertTrue(AddressPicker.noAnswer(APIError(status: status)), "\(status)") }
+    for status in [400, 401, 404, 500, 501] { XCTAssertFalse(AddressPicker.noAnswer(APIError(status: status)), "\(status)") }
+    XCTAssertTrue(AddressPicker.noAnswer(URLError(.timedOut)))
+    XCTAssertFalse(AddressPicker.noAnswer(Other()))
+    var tried: [String] = []
+    let result = try await AddressPicker.exchange(
+      base: base, addresses: ServerAddresses(away: "https://away"), serverId: "srv",
+      attempt: { url -> String in
+        tried.append(url)
+        if url == self.base { throw APIError(status: 502) }
+        return "session"
+      }, probe: { _ in nil })
+    XCTAssertEqual(tried, [base, "https://away"])
+    XCTAssertEqual(result.base, "https://away")
+    do {
+      _ = try await AddressPicker.exchange(
+        base: base, addresses: ServerAddresses(away: "https://away"), serverId: "srv",
+        attempt: { url -> String in
+          if url == self.base { throw URLError(.cannotConnectToHost) }
+          throw APIError(status: 503)
+        }, probe: { _ in nil })
+      XCTFail("exchange succeeded")
+    } catch {
+      XCTAssertTrue(error is URLError, "a gateway at an alternate is no answer: the base's error stands")
+    }
+  }
+
+  func testAGatewayTimeoutAtTheBaseNeverTriesHome() async {
+    var tried: [String] = []
+    let log = ProbeLog([home: "srv"])
+    do {
+      _ = try await AddressPicker.exchange(
+        base: base, addresses: ServerAddresses(home: home), serverId: "srv",
+        attempt: { url -> String in
+          tried.append(url)
+          throw APIError(status: 504)
+        }, probe: log.probe)
+      XCTFail("should throw")
+    } catch {
+      XCTAssertEqual((error as? APIError)?.status, 504)
+    }
+    XCTAssertEqual(tried, [base])
+    XCTAssertEqual(log.asked, [])
+  }
 }
 
 final class RenditionPlanTests: XCTestCase {

@@ -797,11 +797,8 @@ final class AppModel: ObservableObject {
       } else {
         becameActive()
       }
-    } catch let e as APIError {
-      failed(e.status == 401 || e.status == 404 ? "That sign-in has expired. Send again from your iPhone." : "Your server refused the sign-in (\(e.status)).")
-    } catch is WrongServer {
-      failed("Another server answered. Send again from your iPhone.")
-    } catch is URLError {
+    } catch let e where AddressPicker.noAnswer(e) {
+      // No answer, or a gateway's 502/503/504: the token may be unused.
       guard exchangingPair == p else { return }
       failed("Waiting for your server to sign in.", definitive: false)
       // Re-read the phone's retained pair in its turn. An older phone's transfer can retry
@@ -816,6 +813,10 @@ final class AppModel: ObservableObject {
           await self.signIn(p)
         }
       }
+    } catch let e as APIError {
+      failed(e.status == 401 || e.status == 404 ? "That sign-in has expired. Send again from your iPhone." : "Your server refused the sign-in (\(e.status)).")
+    } catch is WrongServer {
+      failed("Another server answered. Send again from your iPhone.")
     } catch {
       failed("The sign-in answer could not be read. Send again from your iPhone.")
     }

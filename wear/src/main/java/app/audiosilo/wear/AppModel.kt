@@ -858,14 +858,15 @@ class AppModel private constructor(private val context: Context) {
         )
       } catch (e: CancellationException) {
         throw e
-      } catch (e: APIError) {
-        return failed(if (e.status == 401 || e.status == 404) EXPIRED else "Your server refused the sign-in (${e.status}).")
-      } catch (_: WrongServer) {
-        return failed("Another server answered. Send again from your phone.")
-      } catch (_: java.io.IOException) {
-        return failed("Waiting for your server to sign in.", definitive = false)
-      } catch (_: Exception) {
-        return failed("The sign-in answer could not be read. Send again from your phone.")
+      } catch (e: Exception) {
+        // No answer, or a gateway's 502/503/504 (`AddressPicker.noAnswer`): the token may be unused.
+        return when {
+          AddressPicker.noAnswer(e) -> failed("Waiting for your server to sign in.", definitive = false)
+          e is APIError ->
+            failed(if (e.status == 401 || e.status == 404) EXPIRED else "Your server refused the sign-in (${e.status}).")
+          e is WrongServer -> failed("Another server answered. Send again from your phone.")
+          else -> failed("The sign-in answer could not be read. Send again from your phone.")
+        }
       }
     val session = exchanged.answer
     // A session the watch does not keep ends on its server too, as Sign out ends one (`leaveAccount`).

@@ -246,6 +246,84 @@ class AddressPickerTest {
     }
     assertEquals(listOf(base), tried)
   }
+
+  private class CaptivePage : IllegalStateException("not JSON")
+
+  @Test
+  fun anUnreadableAnswerAtTheBaseStillTriesTheOtherAddresses() = runBlocking {
+    val tried = ArrayList<String>()
+    val result =
+      AddressPicker.exchange(
+        base,
+        ServerAddresses(home, "https://away"),
+        "srv",
+        attempt = { url ->
+          tried += url
+          if (url == base) throw CaptivePage()
+          "session"
+        },
+        isTimeout = { false },
+        probe = { fail("away answered first"); null },
+      )
+    assertEquals(listOf(base, "https://away"), tried)
+    assertEquals("https://away", result.base)
+  }
+
+  @Test
+  fun anUnreadableAnswerAtTheBaseIsReportedWhenNoOtherAddressAnswers() = runBlocking {
+    try {
+      AddressPicker.exchange<String>(base, ServerAddresses(null, "https://away"), "srv",
+        attempt = { url -> if (url == base) throw CaptivePage() else throw TLSFailure() },
+        isTimeout = { false }, probe = { null })
+      fail("exchange succeeded")
+    } catch (_: CaptivePage) {}
+  }
+
+  @Test
+  fun aGatewayErrorIsNoAnswerAndTriesTheOtherAddresses() = runBlocking {
+    for (status in listOf(502, 503, 504)) assertTrue("$status", AddressPicker.noAnswer(APIError(status)))
+    for (status in listOf(400, 401, 404, 500, 501)) assertFalse("$status", AddressPicker.noAnswer(APIError(status)))
+    assertTrue(AddressPicker.noAnswer(TLSFailure()))
+    assertFalse(AddressPicker.noAnswer(CaptivePage()))
+    val tried = ArrayList<String>()
+    val result =
+      AddressPicker.exchange(base, ServerAddresses(null, "https://away"), "srv",
+        attempt = { url ->
+          tried += url
+          if (url == base) throw APIError(502)
+          "session"
+        },
+        isTimeout = { false }, probe = { null })
+    assertEquals(listOf(base, "https://away"), tried)
+    assertEquals("https://away", result.base)
+    try {
+      AddressPicker.exchange<String>(base, ServerAddresses(null, "https://away"), "srv",
+        attempt = { url -> if (url == base) throw TLSFailure() else throw APIError(503) },
+        isTimeout = { false }, probe = { null })
+      fail("exchange succeeded")
+    } catch (_: TLSFailure) {
+      // a gateway at an alternate is no answer: the base's error stands
+    }
+  }
+
+  @Test
+  fun aGatewayTimeoutAtTheBaseNeverTriesHome() = runBlocking {
+    val tried = ArrayList<String>()
+    val log = ProbeLog(mapOf(home to "srv"))
+    try {
+      AddressPicker.exchange<String>(base, ServerAddresses(home), "srv",
+        attempt = { url ->
+          tried += url
+          throw APIError(504)
+        },
+        isTimeout = { false }, probe = log.probe)
+      fail("should throw")
+    } catch (e: APIError) {
+      assertEquals(504, e.status)
+    }
+    assertEquals(listOf(base), tried)
+    assertEquals(emptyList<String>(), log.asked)
+  }
 }
 
 class RenditionPlanTest {
