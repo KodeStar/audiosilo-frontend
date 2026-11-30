@@ -4248,6 +4248,16 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   whether the body contained a Stay, so a later wake uses the same decision. A playing Stay,
   cut or move replaces the stored Swift span in a single write. Wear OS ports the offer and send
   rules (`SpanRecorder.kt`, `Outbox.kt`, `PlayerEngine.stay`).
+  A span never counts audio the player passed over, and never runs backwards (fe#535, both
+  watches, `Spans.passesOver` / `Spans.end`, shared cases in `span-ends.json`): a place further on
+  than the wall clock since the span was last seen allows at its speed (plus `SKIP_SLACK`, 3 s;
+  a wall clock set back says nothing) ends the span where it was last seen, and a cut or a keep
+  opens the next where the player is (AVQueuePlayer skips a failed file before its failure is
+  told, so a 15 s cut in that gap would count the failed file's rest as heard); a place behind a
+  span's start (a failed file's last tick after a cut moved on, or a file of unknown length, which
+  starts where the one before it did) ends it where it was last seen, never before its start, and
+  a cut still opens the next where the player is. On Wear a keep that cut so reads as a cut
+  (`playingTick`), and a close keeps the player's own place, not the span's end.
   The watches recover a bare move's reason after a kill: the next span, when it is that
   book's and a resume from this watch's
   own place, takes its reason (`recoveredMove`; not when `Resume.plan` took the server's row,
@@ -4300,11 +4310,17 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   `AddressPicker.unattended`, nil when the paired URL is the home address; the home pick, and a
   home probe still in flight, are dropped on backgrounding), so a server with only a home address
   syncs in the foreground. With no pick yet the client uses `AddressPicker.unproven`, never a home
-  address while another is known. `GET /addresses` is read at each foreground under the capability
-  (`mergeAddresses`, the phone's `refreshAddresses`). A launch for a background wake is not in
+  address while another is known, except while away stands in (next bullet: `tokenBase` is nil and
+  the token waits for the pick). `GET /addresses` is read at each foreground under the capability
+  (`mergeAddresses`, the phone's `refreshAddresses`; shared cases in `address-merge.json`, read by
+  the phone and both watches): the server's `away` is its configuration, so a server that reports
+  none drops the kept one (a retired public address never gets the token again), while an answer
+  with no `addresses` at all (an exchange on a server with none) keeps the pair's. A launch for a background wake is not in
   the foreground until the scene says so (`inForeground`, `DownloadManager.active`: no polling),
   and a wake for the phone's messages (`.backgroundTask(.watchConnectivity)`) stays up until they
-  are delivered and handled, up to the wake's 20 s deadline. The delegate registers each handoff
+  are delivered and handled, up to the wake's 20 s deadline; a URL-session or refresh wake waits
+  for the inbox's turns up to the same 20 s from the wake's start (`finishWake(until:)`, fe#535),
+  never without a deadline. The delegate registers each handoff
   before decoding. A background pair's server capability check can release a held book while
   later inbox messages take their turns. Held books are not released while a replace signs in to
   another account; a replace that fails releases them. With time left after delivery and the check, a ready watch asks
@@ -4345,6 +4361,34 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   watch's own screens show all of them. Leaving an account (sign-out, a replace that succeeded)
   deletes its rows, given up on or not, so no titles of it stay on the watch's screens; a blocked or
   failed sign-in changes nothing.
+- **Whose a 401 is** (fe#499, both watches, `Core/UnauthorizedOrigin.swift` / `UnauthorizedOrigin.kt`,
+  the phone's `unauthorizedOrigin` for a request without proxy headers; shared cases in
+  `watch-core/Tests/WatchCoreTests/Fixtures/unauthorized-origin.json`, which `client.test.ts` reads
+  too): a 401 marked `X-AudioSilo-Unauthorized` is the server's; on a server whose last `/server`
+  said `unauthorized_mark` an unmarked one is a sign-in proxy's, whatever its body; else the body
+  decides (the server's JSON `error`, or the proxy's). The client carries the flag
+  (`APIClient`/`ApiClient` `marksUnauthorized`, from the kept `/server`; the Apple Watch's
+  background download reads `ServerCache`, and a refused download whose body can't be read (before
+  the first unlock) counts as the server's unless it marks its 401s; a sign-in only for the server
+  already read) and sets `APIError.fromProxy`. A proxy's 401 never signs out: a book fails with the
+  proxy's wording (`RenditionPlan.Refusal.proxy`, `UnauthorizedOrigin.REFUSED`, Try again; not the
+  signed-out message a new token resumes), Continue listening says the same, and at sign-in it left
+  the pairing token unused (`AddressPicker.tokenUnused`), so the exchange tries the other addresses
+  and, when none of them signs in, the setup screen (Home's notice on a replace) says the proxy
+  turned the watch away (`SIGN_IN_REFUSED`, the watch can't send proxy headers).
+- **Away stands in for the paired URL** (fe#519, `AddressPicker.standIn` / `pick` /
+  `rechecks`, shared cases in `address-pick.json`): with no home address and an away address
+  that is another one, a pick asks the paired URL who it is (no token) and keeps it while it
+  answers as this server, else uses away. A sign-in through away (the base gave a captive page or
+  a 502/503/504) so stays there, at launch, at each return to the foreground, in a Wear
+  worker's own pick and in an Apple Watch background wake, and the foreground asks again every
+  90 s while away stands in, so the paired URL is taken back once it works. Until that pick is
+  made, no token goes to the paired URL (`AddressPicker.tokenBase` nil, in shared cases as
+  `token_before_pick`): `client()` is nil, and what a person or a wake waits on (Refresh, the pull
+  before play, a flush, a same-account sign-in's `GET /me`, the address refresh) goes through
+  `provenClient()`, which joins the launch's pick in flight or makes one (the paired URL asked with
+  no token, never home; Apple Watch `Core/AddressPick.swift`, Wear `AddressRouter.proven`). A
+  sign-out meanwhile sends nothing; a logout as the account is forgotten picks with no token first.
 - **The phone's side (Track W3b, `modules/audiosilo-watch`, `src/watch/`)**: a local module, iOS
   first (Android's half is the next bullet). `ios/WatchLink.swift` is the phone's only `WCSessionDelegate` (nothing else may set
   `WCSession.default.delegate`), activated by `AudiosiloWatchAppDelegateSubscriber`

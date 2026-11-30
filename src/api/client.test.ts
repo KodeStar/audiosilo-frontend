@@ -33,6 +33,7 @@ import {
 import type { AddMemberBody, BridgeEstimate, Listing, SidecarsGenerateResult } from '@/api/types';
 import { podcastEpisode, podcastShow, wire2b } from '@/testing/podcast-fixtures';
 import { golden2c3, goldenBytes, goldenError, goldenText } from '@/testing/podcast-fixtures-2c3';
+import unauthorizedOrigins from '../../watch-core/Tests/WatchCoreTests/Fixtures/unauthorized-origin.json';
 /* eslint-enable import/first */
 
 afterEach(() => {
@@ -4559,6 +4560,16 @@ describe("the server's 401 mark (WS-401-MARK)", () => {
       );
       return { c, onAuthError, heard, marks };
     }
+
+    // The cases both watches read too (fe#499): a request without proxy headers (home is not the
+    // set's origin), as a watch sends.
+    it.each(unauthorizedOrigins)('reads whose a 401 is as the watches do: $name', async (v) => {
+      answer401(v.body, v.mark ?? undefined);
+      const { c, onAuthError } = marking('https://home.example', v.marks ?? undefined);
+      const e = await c.me().catch((err: unknown) => err);
+      expect(e).toMatchObject({ status: 401, fromProxy: !v.servers, fromServer: v.servers });
+      expect(onAuthError).toHaveBeenCalledTimes(v.servers ? 1 : 0);
+    });
 
     it("reads an unmarked 401 in the server's exact body as the proxy's: no sign-out", async () => {
       // Denied: a proxy answering exactly `{"error": "..."}` can't sign the listener out.

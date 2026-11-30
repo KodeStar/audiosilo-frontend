@@ -74,7 +74,8 @@ class BookWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
       // Signed out or switched while it waited: this account's token goes nowhere now.
       if (model.account.value?.accountId != account.accountId) return Result.success()
       // A run can outlast the network its pick was proven on: a home pick is proven again as it ages.
-      val api = ProvenBookServer(account, base, probe) { ApiClient(it, token, client) }
+      val marks = model.server.value?.marksUnauthorized
+      val api = ProvenBookServer(account, base, probe) { ApiClient(it, token, client, marks) }
       val run =
         BookDownload(api, model.downloads, model.files, ref, onProgress = { rec, done, total -> updateForeground(rec, percent(rec, done, total)) })
       // The bytes are read and written with blocking calls: not on the default dispatcher's few threads.

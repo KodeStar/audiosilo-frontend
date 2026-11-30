@@ -52,6 +52,7 @@ import app.audiosilo.wear.core.ServerInfo
 import app.audiosilo.wear.core.SpanRecorder
 import app.audiosilo.wear.core.StatePublication
 import app.audiosilo.wear.core.SyncSchedule
+import app.audiosilo.wear.core.UnauthorizedOrigin
 import app.audiosilo.wear.core.WatchState
 import app.audiosilo.wear.core.WatchStateBook
 import app.audiosilo.wear.core.orNull
@@ -434,11 +435,30 @@ class AppModel private constructor(private val context: Context) {
   /** The session token, null when signed out (or it no longer opens). */
   fun token(): String? = tokens.token()
 
-  /** The client for the account's address now, with its token; null when signed out. */
-  fun client(): ApiClient? {
+  /**
+   * The client for the account's address now, with its token; null when signed out, and while no
+   * address is proven for the token yet ([AddressRouter.tokenBase]: a launch before the pick, with
+   * no home address and a different away). Callers use [provenClient], which waits for the pick.
+   */
+  private fun client(): ApiClient? {
     val a = _account.value ?: return null
     val token = tokens.token() ?: return null
-    return ApiClient(router.base(a), token)
+    val base = router.tokenBase(a) ?: return null
+    return ApiClient(base, token, marksUnauthorized = _server.value?.marksUnauthorized)
+  }
+
+  /**
+   * [client], after waiting for the pick when no address is proven for the token yet: the paired URL
+   * is asked first with no token, so a Refresh, a pull before play, a flush or a sign-in's `GET /me`
+   * never sends it to a paired URL that does not answer as this server (fe#519). Null when signed
+   * out or switched meanwhile.
+   */
+  suspend fun provenClient(): ApiClient? {
+    val a = _account.value ?: return null
+    router.proven(a)
+    val now = _account.value
+    if (now?.accountId != a.accountId || now.signedInAt != a.signedInAt) return null
+    return client()
   }
 
   // Life cycle
@@ -473,7 +493,7 @@ class AppModel private constructor(private val context: Context) {
       }
       // A book loaded and not playing: another device may have moved it on (an offer only).
       if (inForeground && !engine.isPlaying) reconcileLoaded()
-      client()?.let { library.refresh(it) }
+      provenClient()?.let { library.refresh(it) }
     }
   }
 
@@ -524,7 +544,7 @@ class AppModel private constructor(private val context: Context) {
    */
   private suspend fun refreshAddresses(a: Account) {
     if (_server.value?.capabilities?.addresses != true) return
-    val api = client() ?: return
+    val api = provenClient() ?: return
     val fresh = orNull { api.addresses() } ?: return
     val now = _account.value ?: return
     if (now.accountId != a.accountId) return
@@ -532,14 +552,15 @@ class AppModel private constructor(private val context: Context) {
   }
 
   /**
-   * Keep [next] as the signed-in account, saved only on a change. New addresses are picked among at
-   * once, but not in the background: leaving home dropped the home pick, and no probe runs there.
+   * Keep [next] as the signed-in account, saved only on a change. New addresses (or a new paired URL,
+   * a Send again's) are picked among at once, but not in the background: leaving home dropped the
+   * home pick, and no probe runs there.
    */
   private suspend fun keep(next: Account, old: Account): Boolean {
     if (next == old) return true
     if (!accountFile.write(next)) return false
     _account.value = next
-    if (inForeground && next.addresses != old.addresses) router.repick(next)
+    if (inForeground && (next.addresses != old.addresses || next.serverUrl != old.serverUrl)) router.repick(next)
     return true
   }
 
@@ -568,9 +589,10 @@ class AppModel private constructor(private val context: Context) {
   /** Send what waits from the app (the foreground's triggers and Sync now). */
   suspend fun flush() {
     if (!canSync || outbox.unsentCount == 0) return
-    val api = client() ?: return
+    // Syncing from the wait for a launch's pick on: Sync now says so, and the retry timer waits.
     _syncing.value = true
     try {
+      val api = provenClient() ?: return
       outbox.flush(api)
     } finally {
       _syncing.value = false
@@ -595,11 +617,14 @@ class AppModel private constructor(private val context: Context) {
       return SyncSchedule.outcome(false, outbox.unsentCount, outbox.lastFlushFailed)
     }
     if (outbox.unsentCount > 0) {
+      // In the foreground, the app's pick (waited for while it asks the paired URL).
       val base =
-        if (inForeground) router.base(a) else AddressPicker.pick(a.serverUrl, a.addresses, a.serverId) { ApiClient.probeServerId(it) }
+        if (inForeground) router.proven(a) else AddressPicker.pick(a.serverUrl, a.addresses, a.serverId) { ApiClient.probeServerId(it) }
       // Signed out or switched while it picked: this account's token goes nowhere now.
       if (_account.value?.accountId != a.accountId) return SyncSchedule.Outcome.DONE
-      val api = ApiClient(base, token)
+      // The pick it waited for was dropped (the app went to the background): the next run picks.
+      if (base == null) return SyncSchedule.Outcome.RETRY
+      val api = ApiClient(base, token, marksUnauthorized = _server.value?.marksUnauthorized)
       _syncing.value = true
       try {
         for (round in 1..SyncSchedule.WORKER_ROUNDS) {
@@ -706,8 +731,12 @@ class AppModel private constructor(private val context: Context) {
   }
 
   private suspend fun pull(ref: BookRef): Pulled {
-    val api = client() ?: return Pulled.NoAnswer
-    return withTimeoutOrNull(PULL_TIMEOUT_MS) { orNull { Pulled.Answered(api.progress(ref)) } } ?: Pulled.NoAnswer
+    if (_account.value == null) return Pulled.NoAnswer
+    return withTimeoutOrNull(PULL_TIMEOUT_MS) {
+      // The wait for a launch's pick counts against the timeout too.
+      val api = provenClient() ?: return@withTimeoutOrNull Pulled.NoAnswer
+      orNull { Pulled.Answered(api.progress(ref)) }
+    } ?: Pulled.NoAnswer
   }
 
   /**
@@ -926,7 +955,8 @@ class AppModel private constructor(private val context: Context) {
     }
     pendingPair = null
     _pendingReplace.value = if (change == AccountChange.Replace) PendingReplace.Switching else null
-    val api = if (change == AccountChange.SameAccount) client() else null
+    // A launch picked no address yet: the token goes only where the pick allows.
+    val api = if (change == AccountChange.SameAccount) provenClient() else null
     if (current != null && api != null) {
       // Anything but its answer (a refusal, an unreadable body, no answer) is no word on the token.
       val meUserId =
@@ -968,6 +998,8 @@ class AppModel private constructor(private val context: Context) {
     }
 
     val deviceName = DeviceIdentity.deviceName(context)
+    // Whose a 401 is (fe#499): known only for the server this watch already reads.
+    val marks = _server.value?.takeIf { it.serverId == p.serverId }?.marksUnauthorized
     val exchanged =
       try {
         AddressPicker.exchange(
@@ -975,7 +1007,7 @@ class AppModel private constructor(private val context: Context) {
           p.addresses,
           p.serverId,
           attempt = { url ->
-            val s: AuthSession = ApiClient(url, null).exchange(p.pairingToken, deviceName)
+            val s: AuthSession = ApiClient(url, null, marksUnauthorized = marks).exchange(p.pairingToken, deviceName)
             if (s.serverId != p.serverId || s.user.id != p.userId) throw WrongServer()
             s
           },
@@ -988,6 +1020,8 @@ class AppModel private constructor(private val context: Context) {
         // No answer, or a gateway's 502/503/504 (`AddressPicker.noAnswer`): the token may be unused.
         return when {
           AddressPicker.noAnswer(e) -> failed("Waiting for your server to sign in.", definitive = false)
+          // A sign-in proxy's 401 at every address: the sign-in never reached the server (fe#499).
+          e is APIError && e.fromProxy -> failed(UnauthorizedOrigin.SIGN_IN_REFUSED)
           e is APIError ->
             failed(if (e.status == 401 || e.status == 404) EXPIRED else "Your server refused the sign-in (${e.status}).")
           e is WrongServer -> failed("Another server answered. Send again from your phone.")
@@ -1156,10 +1190,18 @@ class AppModel private constructor(private val context: Context) {
     if (account != null && session == JsonLoad.Unreadable) return false
     val token = (session as? JsonLoad.Value)?.value
     val recorded = account != null && token != null && revokes.remember(account, token)
-    val unrecorded = if (account != null && token != null && !recorded) client() else null
+    // At the pick when it allows the token, else where a tokenless pick proves now (the router is
+    // reset by then, so it is not asked).
+    val picked = account?.let { router.tokenBase(it) }
+    val marks = _server.value?.marksUnauthorized
     val cleared = forgetAccount(revokeRecorded = recorded)
     if (_account.value == null) {
-      if (unrecorded != null) scope.launch { orNull { unrecorded.logout() } }
+      if (account != null && token != null && !recorded) {
+        scope.launch {
+          val base = picked ?: AddressPicker.pick(account.serverUrl, account.addresses, account.serverId) { ApiClient.probeServerId(it) }
+          orNull { ApiClient(base, token, marksUnauthorized = marks).logout() }
+        }
+      }
       retryRevokes()
     }
     return cleared

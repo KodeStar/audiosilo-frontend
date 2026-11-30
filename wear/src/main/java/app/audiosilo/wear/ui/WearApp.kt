@@ -338,7 +338,8 @@ fun HomeScreen(
     items(continueRows, key = { "c:" + it.ref.key }) { row -> ContinueItem(model, row, records.firstOrNull { it.ref == row.ref }, onPlay) }
     item {
       OutlinedButton(
-        onClick = { scope.launch { model.client()?.let { model.library.refresh(it, refreshTitles = true) } } },
+        // At a launch the pick may still be asking the paired URL: the token waits for it.
+        onClick = { scope.launch { model.provenClient()?.let { model.library.refresh(it, refreshTitles = true) } } },
         enabled = !loading,
         modifier = Modifier.fillMaxWidth(),
         label = { Text(if (loading) "Refreshing" else "Refresh") },

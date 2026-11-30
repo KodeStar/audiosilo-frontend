@@ -87,10 +87,43 @@ enum AddressPicker {
     return fallback(serverURL: serverURL, addresses: addresses)
   }
 
-  /// Pick now: probe home (when there is one, with no token), then `choose`.
+  /// The address that stands in for the paired URL while it does not answer as this server
+  /// (fe#519): with no home address, the away address when it is another one. Nil otherwise (with
+  /// a home address, `choose` already falls back to away).
+  private static func standIn(serverURL: String, addresses: ServerAddresses?) -> String? {
+    guard addresses?.home == nil, let away = addresses?.away, !sameURL(away, serverURL) else { return nil }
+    return away
+  }
+
+  /// The address a token may go to given the pick (`current`, nil before the first): the pick
+  /// while it is one of the account's own; with none, `unproven`, except while away can stand in
+  /// for the paired URL (`standIn`). Nil then: the paired URL may be a captive page or another box,
+  /// so the token waits for the pick to prove it (fe#519), at a launch as in a wake.
+  static func tokenBase(current: String?, serverURL: String, addresses: ServerAddresses?) -> String? {
+    if let current, isOwn(current, serverURL: serverURL, addresses: addresses) { return current }
+    if standIn(serverURL: serverURL, addresses: addresses) != nil { return nil }
+    return unproven(serverURL: serverURL, addresses: addresses)
+  }
+
+  /// Pick now: probe home (when there is one, with no token), then `choose`. With no home address
+  /// but a `standIn`, the paired URL is asked who it is (with no token): it is kept while it answers
+  /// as this server, else the away address is used, so a sign-in made through away when the paired
+  /// URL gave a captive page or a gateway error stays there until the paired URL works again.
   static func pick(serverURL: String, addresses: ServerAddresses?, serverId: String, probe: ServerIdProbe) async -> String {
-    guard let home = addresses?.home else { return serverURL }
-    return choose(serverURL: serverURL, addresses: addresses, serverId: serverId, homeServerId: await probe(home))
+    if let home = addresses?.home {
+      return choose(serverURL: serverURL, addresses: addresses, serverId: serverId, homeServerId: await probe(home))
+    }
+    guard let away = standIn(serverURL: serverURL, addresses: addresses) else { return serverURL }
+    return await probe(serverURL) == serverId ? serverURL : away
+  }
+
+  /// Whether the foreground asks the pick again every `HOME_RECHECK` (walking in the door, or the
+  /// paired URL coming back, raises no event): with a home address, or while the pick (`current`)
+  /// is the `standIn` for a paired URL that did not answer.
+  static func rechecks(current: String?, serverURL: String, addresses: ServerAddresses?) -> Bool {
+    if addresses?.home != nil { return true }
+    guard let current, let away = standIn(serverURL: serverURL, addresses: addresses) else { return false }
+    return sameURL(current, away)
   }
 
   /// What the watch keeps after the server told it `fresh`, given what it knew before (the
@@ -135,12 +168,19 @@ enum AddressPicker {
     return false
   }
 
+  /// Whether a failed exchange left the pairing token unused: no answer (`noAnswer`), or a sign-in
+  /// proxy in front of the server turned it away (`APIError.fromProxy`, fe#499).
+  static func tokenUnused(_ error: Error) -> Bool {
+    noAnswer(error) || (error as? APIError)?.fromProxy == true
+  }
+
   /// Exchange a pairing token (decision: the pair message's `base_url`, then `away`, then the
   /// home http address under `pairingFallback`'s rule). A server's own answer (`APIError`, not a
-  /// gateway's, `noAnswer`) at any address ends it: the token is single use. Anything else at the
-  /// base (no answer, a captive portal's page) goes on to the other addresses; at those, only no
-  /// answer does. `attempt` exchanges at a base. Returns the answer and the base that gave it, or
-  /// throws the base's own error.
+  /// gateway's, `noAnswer`, nor a proxy's) at any address ends it: the token is single use.
+  /// Anything else at the base (no answer, a captive portal's page, a proxy's 401) goes on to the
+  /// other addresses; at those, only an answer that left the token unused does (`tokenUnused`).
+  /// `attempt` exchanges at a base. Returns the answer and the base that gave it, or throws the
+  /// base's own error.
   static func exchange<T>(
     base: String, addresses: ServerAddresses?, serverId: String,
     attempt: (String) async throws -> T, probe: ServerIdProbe
@@ -148,7 +188,7 @@ enum AddressPicker {
     let firstError: Error
     do {
       return (try await attempt(base), base)
-    } catch let e as APIError where !noAnswer(e) {
+    } catch let e as APIError where !tokenUnused(e) {
       throw e
     } catch {
       firstError = error
@@ -156,7 +196,7 @@ enum AddressPicker {
     if let away = addresses?.away, !sameURL(away, base) {
       do {
         return (try await attempt(away), away)
-      } catch let e where noAnswer(e) {}
+      } catch let e where tokenUnused(e) {}
     }
     // A gateway's 504 is a timeout too: the token may have reached the server behind it.
     let timedOut = (firstError as? URLError)?.code == .timedOut || (firstError as? APIError)?.status == 504
@@ -165,7 +205,7 @@ enum AddressPicker {
     {
       do {
         return (try await attempt(home), home)
-      } catch let e where noAnswer(e) {}
+      } catch let e where tokenUnused(e) {}
     }
     throw firstError
   }

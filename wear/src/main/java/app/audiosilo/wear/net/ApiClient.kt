@@ -26,6 +26,7 @@ import app.audiosilo.wear.core.ServerAddresses
 import app.audiosilo.wear.core.ServerInfo
 import app.audiosilo.wear.core.SyncRequest
 import app.audiosilo.wear.core.SyncResponse
+import app.audiosilo.wear.core.UnauthorizedOrigin
 import app.audiosilo.wear.core.Wire
 import app.audiosilo.wear.core.orNull
 import java.io.IOException
@@ -51,8 +52,16 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 
-class ApiClient(base: String, private val token: String?, private val http: OkHttpClient = shared) :
-  BookServer, ListeningSyncTransport {
+/**
+ * `marksUnauthorized`: whether the server is known to mark its 401s (its last `/server` answer's
+ * `unauthorized_mark`; null when not known): an unmarked 401 is then a proxy's (`APIError.fromProxy`).
+ */
+class ApiClient(
+  base: String,
+  private val token: String?,
+  private val http: OkHttpClient = shared,
+  private val marksUnauthorized: Boolean? = null,
+) : BookServer, ListeningSyncTransport {
   val base: String = AddressPicker.trimSlashes(base)
 
   fun url(path: String, query: Map<String, String> = emptyMap()): HttpUrl? {
@@ -84,7 +93,7 @@ class ApiClient(base: String, private val token: String?, private val http: OkHt
       call.timeout().timeout((timeout * 1000).toLong(), TimeUnit.MILLISECONDS)
       call.await().use { resp ->
         val text = resp.body?.string()
-        check(resp, text)
+        check(resp, text, marksUnauthorized)
         text ?: ""
       }
     }
@@ -157,7 +166,7 @@ class ApiClient(base: String, private val token: String?, private val http: OkHt
       }
       return Fetched(resp.code, resp.header("ETag"), body.byteStream())
     }
-    resp.use { check(it, it.body?.string()) }
+    resp.use { check(it, it.body?.string(), marksUnauthorized) }
     throw IOException("unexpected ${resp.code}")
   }
 
@@ -198,9 +207,9 @@ class ApiClient(base: String, private val token: String?, private val http: OkHt
         .build()
 
     /** Throw the server's answer as an `APIError` unless it is a success. */
-    fun check(resp: Response, body: String?) {
+    fun check(resp: Response, body: String?, marksUnauthorized: Boolean?) {
       if (resp.isSuccessful) return
-      throw APIError.of(resp.code, body, resp.header("Retry-After"))
+      throw APIError.of(resp.code, body, resp.header("Retry-After"), resp.header(UnauthorizedOrigin.HEADER), marksUnauthorized)
     }
 
     /** Ask `url` who it is with NO token: its `server_id`, else null. Never throws but a cancel. */
