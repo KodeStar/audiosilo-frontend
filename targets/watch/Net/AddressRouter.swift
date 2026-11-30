@@ -49,8 +49,9 @@ final class AddressRouter: ObservableObject {
     pick.disproved(url)
   }
 
-  /// Start on the address the sign-in answered at (already proven: the exchange checked it). A
-  /// probe still in flight is dropped (Wear's `start`): its answer is older than the exchange's.
+  /// Start on the address the sign-in answered at (already proven: the exchange checked it; nil when
+  /// it did not answer there itself). A probe still in flight is dropped (Wear's `start`): its answer
+  /// is older than the exchange's.
   func start(at url: String?) {
     pick.start(at: url)
   }

@@ -13,7 +13,6 @@ final class AddressPick {
   /// while none answers, and after a sign-out.
   private(set) var current: String? {
     didSet {
-      provenAt = now()
       if current != oldValue { changed?(current) }
       wake()
     }
@@ -27,15 +26,16 @@ final class AddressPick {
   private let patient: ServerIdProbe
   /// Runs on while the watch sleeps, and no one can set it.
   private let now: () -> ContinuousClock.Instant
-  /// When `current` answered.
+  /// When `current` was asked. Not when its answer was read: a suspended watch can read one much
+  /// later, on another network.
   private var provenAt: ContinuousClock.Instant?
   private var generation = 0
   /// Counts sign-outs: a request still waiting for the pick then sends nothing.
   private var signOuts = 0
   /// A pick is in flight, which a request waiting for its address joins (`proven`).
   private var picking = false
-  /// What the last pick to land proved (nil: nothing), by its generation.
-  private var landed: (generation: Int, url: String?)?
+  /// What the last pick to land proved (nil: nothing), by its generation, and when it asked.
+  private var landed: (generation: Int, url: String?, asked: ContinuousClock.Instant)?
   /// The requests waiting (`changes`), each resumed at the next thing that can end its wait.
   private var waiting: [UUID: CheckedContinuation<Void, Never>] = [:]
 
@@ -58,8 +58,18 @@ final class AddressPick {
   /// it must again once the pick's answer is `PROOF` old. A suspended watch wakes on another
   /// network, where the paired URL of its home network can be another box (fe#560).
   func tokenBase(serverURL: String, addresses: ServerAddresses?) -> String? {
-    guard let provenAt, provenAt.duration(to: now()) < Self.PROOF else { return nil }
+    guard let provenAt, isProof(asked: provenAt) else { return nil }
     return AddressPicker.tokenBase(current: current, serverURL: serverURL, addresses: addresses)
+  }
+
+  /// Whether an answer asked for then still proves its address.
+  private func isProof(asked: ContinuousClock.Instant) -> Bool {
+    asked.duration(to: now()) < Self.PROOF
+  }
+
+  private func move(to url: String?, asked: ContinuousClock.Instant) {
+    provenAt = asked
+    current = url
   }
 
   /// Where a token may go, once the pick allows it: the pick in flight is joined (a launch's, or a
@@ -82,8 +92,9 @@ final class AddressPick {
       }
       let joined = generation
       await changes()
-      // It landed: its answer is as new as one of our own, also when nothing answered.
-      if let landed, landed.generation == joined, session == signOuts {
+      // It landed: its answer is as new as one of our own, also when nothing answered (unless it was
+      // read only after a suspension).
+      if let landed, landed.generation == joined, session == signOuts, isProof(asked: landed.asked) {
         return AddressPicker.tokenBase(current: landed.url, serverURL: serverURL, addresses: addresses)
       }
     }
@@ -102,12 +113,15 @@ final class AddressPick {
   /// meanwhile, and when the pick waited for proved nothing (it asked `url` too).
   func proves(_ url: String, serverURL: String, addresses: ServerAddresses?, serverId: String) async -> Bool {
     let session = signOuts
-    while session == signOuts, !Task.isCancelled {
+    while session == signOuts {
       if let c = tokenBase(serverURL: serverURL, addresses: addresses), AddressPicker.sameURL(c, url) { return true }
+      // A wake that ran out still hands over to the pick, but asks nothing more.
+      if Task.isCancelled { return false }
       let joined = generation
       guard picking else {
-        guard await patient(url) == serverId, session == signOuts else { return false }
-        if joined == generation, tokenBase(serverURL: serverURL, addresses: addresses) == nil { current = url }
+        let asked = now()
+        guard await patient(url) == serverId, session == signOuts, isProof(asked: asked) else { return false }
+        if joined == generation, tokenBase(serverURL: serverURL, addresses: addresses) == nil { move(to: url, asked: asked) }
         return true
       }
       await changes()
@@ -125,7 +139,7 @@ final class AddressPick {
   /// probe still in flight is dropped: its answer is older than the exchange's.
   func start(at url: String?) {
     drop()
-    current = url
+    move(to: url, asked: now())
   }
 
   /// Going to the background: a home pick is dropped until the next probe proves it again (the
@@ -151,17 +165,21 @@ final class AddressPick {
 
   /// Start a pick. With nothing proven yet and a home address to ask, the address to fall back to is
   /// asked beside it and is the pick as soon as it answers, so a token away from home never waits
-  /// out the home probe. A background pick (`home` false) never stays on home: it answers the
-  /// request that asked, the paired URL being the home address, and is asked again for the next.
+  /// out the home probe (not while the pick is home, only its proof too old: the recheck at home
+  /// would leave for away and come back). A background pick (`home` false) never stays on home: it
+  /// answers the request that asked, the paired URL being the home address, and is asked again for
+  /// the next.
   @discardableResult
   private func begin(serverURL: String, addresses: ServerAddresses?, serverId: String, home: Bool) -> Task<Void, Never> {
     generation += 1
     picking = true
     let mine = generation
-    var lastAsk = patient
+    let asked = now()
+    var askLast = patient
     let all = AddressPicker.candidates(serverURL: serverURL, addresses: addresses, home: home)
     if addresses?.home != nil, all.count > 1, let last = all.last,
-      tokenBase(serverURL: serverURL, addresses: addresses) == nil
+      tokenBase(serverURL: serverURL, addresses: addresses) == nil,
+      current.map({ AddressPicker.isHome($0, addresses) }) != true
     {
       let patient = self.patient
       let early = Task { @MainActor [weak self] in
@@ -169,22 +187,20 @@ final class AddressPick {
         if let self, mine == self.generation, id == serverId,
           self.tokenBase(serverURL: serverURL, addresses: addresses) == nil
         {
-          self.current = last
+          self.move(to: last, asked: asked)
         }
         return id
       }
-      lastAsk = { _ in await early.value }
+      askLast = { _ in await early.value }
     }
-    let probe = self.probe
-    let patient = lastAsk
-    return Task { @MainActor [weak self] in
+    return Task { @MainActor [weak self, probe, askLast] in
       let url = await AddressPicker.pick(
-        serverURL: serverURL, addresses: addresses, serverId: serverId, home: home, probe: probe, patient: patient)
+        serverURL: serverURL, addresses: addresses, serverId: serverId, home: home, probe: probe, patient: askLast)
       guard let self, mine == self.generation else { return }
       // In the same step: a request joining the pick finds it made.
       self.picking = false
-      self.landed = (mine, url)
-      self.current = url.flatMap { !home && AddressPicker.isHome($0, addresses) ? nil : $0 }
+      self.landed = (mine, url, asked)
+      self.move(to: url.flatMap { !home && AddressPicker.isHome($0, addresses) ? nil : $0 }, asked: asked)
     }
   }
 

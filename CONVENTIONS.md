@@ -4428,15 +4428,20 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   `serverClient`, `whyNoAnswer`), the
   outbox counts a failed attempt (`NoServer`), a book waits on the connection, a logout waits (Wear)
   or is not sent (Apple Watch), and the foreground asks again every 90 s, as it does with a home
-  address or while away stands in. A pick's proof lasts 90 s (`AddressPick.PROOF`, Wear's
-  `HOME_RECHECK`), or until the next pick, going to the background (a home pick; nothing takes its
-  place unasked) or sign-out: a suspended watch can wake on another network, where the paired URL of
-  its home network is another box. What a person
+  address or while away stands in. A pick's proof lasts 90 s from the ask, not the answer, which
+  a suspended app can read much later (`AddressPick.PROOF`, Wear's `HOME_RECHECK` by `SINCE_BOOT`,
+  `ProvenBookServer` too), or until the next pick, going to the background (a home pick; nothing
+  takes its place unasked) or sign-out: a suspended watch can wake on another network, where the
+  paired URL of its home network is another box. An address that only redirects to the server is no
+  proof (`answersItself`, shared cases in `redirected-answer.json`), in an exchange neither: that
+  sign-in stands, with no pick and no logout sent there. What a person
   or a wake waits on goes through `provenClient()`, which joins the pick in flight or makes one
   (`Core/AddressPick.swift`, Wear `AddressRouter.proven`), takes one that proved nothing for its
   answer, and returns at once when given up on. A local start waits no longer than the pull before
   play always did: with nothing proven and a home address, the address to fall back to is asked
-  beside home and used as soon as it answers. In the background no home address is asked while
+  beside home and used as soon as it answers (not while the pick is home, only its proof too old: it
+  would flip to away and back at each recheck). A phone wake asks within its budget
+  (`PhoneBookWake.within`). In the background no home address is asked while
   another is known, and a home-only server's is asked for each request, never kept. A probe has
   2.5 s while another address is left to try, and the last one 10 s (`patientProbe`: a slow link),
   less than the 20 s a request there would have had; what waits on it in the foreground has its own

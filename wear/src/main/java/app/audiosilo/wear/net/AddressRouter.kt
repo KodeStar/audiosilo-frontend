@@ -8,6 +8,7 @@
 // long run keeps its own pick proven with ProvenBookServer, below.
 package app.audiosilo.wear.net
 
+import android.os.SystemClock
 import app.audiosilo.wear.core.Account
 import app.audiosilo.wear.core.AddressPicker
 import app.audiosilo.wear.core.Book
@@ -55,12 +56,15 @@ class AddressRouter(
   /** A pick is in flight, which a request waiting for its address joins ([proven]). */
   @Volatile private var picking = false
 
-  /** What the last pick to land proved (url null: nothing), by its generation. */
-  private class Landed(val generation: Int, val url: String?)
+  /** What the last pick to land proved (url null: nothing), by its generation, and when it asked. */
+  private class Landed(val generation: Int, val url: String?, val asked: Instant)
 
   @Volatile private var landed: Landed? = null
 
-  /** When the pick answered. */
+  /**
+   * When the pick was asked. Not when its answer was read: a frozen process can read one much later,
+   * on another network.
+   */
   @Volatile private var provenAt: Instant = Instant.EPOCH
 
   /** Moves when the pick moves, lands or is dropped: what a waiting request waits for. */
@@ -102,27 +106,34 @@ class AddressRouter(
       }
       val joined = generation.get()
       changes.first { it != seen }
-      // It landed: its answer is as new as one of our own, also when nothing answered.
+      // It landed: its answer is as new as one of our own, also when nothing answered (unless it was
+      // read only after a freeze).
       val l = landed
-      if (l != null && l.generation == joined && session == signOuts.get()) {
+      if (l != null && l.generation == joined && session == signOuts.get() && !aged(l.asked, clock())) {
         return AddressPicker.tokenBase(l.url, account.serverUrl, account.addresses)
       }
     }
     return null
   }
 
-  /** `url` no longer answers as this server (`UnauthorizedOrigin.stands`): not the pick any more. */
+  /**
+   * `url` no longer answers as this server (`UnauthorizedOrigin.stands`): not the pick any more. On
+   * the main thread, as everything here.
+   */
   fun disproved(url: String) {
     if (pick.value?.let { AddressPicker.sameURL(it, url) } == true) move(null)
   }
 
-  private fun move(url: String?) {
-    provenAt = clock()
+  private fun move(url: String?, asked: Instant = clock()) {
+    provenAt = asked
     pick.value = url
     changes.update { it + 1 }
   }
 
-  /** Start on the address the sign-in answered at (already proven: the exchange checked it). */
+  /**
+   * Start on the address the sign-in answered at (already proven: the exchange checked it; null when
+   * it did not answer there itself).
+   */
   fun start(at: String?) {
     drop()
     move(at)
@@ -138,19 +149,22 @@ class AddressRouter(
   /**
    * Start a pick. With nothing proven yet and a home address to ask, the address to fall back to is
    * asked beside it and is the pick as soon as it answers, so a token away from home never waits out
-   * the home probe. A background pick (`home` false) never stays on home: it answers the request that
-   * asked, the paired URL being the home address, and is asked again for the next.
+   * the home probe (not while the pick is home, only its proof too old: the recheck at home would
+   * leave for away and come back). A background pick (`home` false) never stays on home: it answers the
+   * request that asked, the paired URL being the home address, and is asked again for the next.
    */
   private fun begin(account: Account, home: Boolean): Deferred<Unit> {
     val mine = generation.incrementAndGet()
     picking = true
+    val asked = clock()
     val all = AddressPicker.candidates(account.serverUrl, account.addresses, home)
-    val last = all.last().takeIf { account.addresses?.home != null && all.size > 1 && tokenBase(account) == null }
+    val atHome = pick.value?.let { AddressPicker.isHome(it, account.addresses) } == true
+    val last = all.last().takeIf { account.addresses?.home != null && all.size > 1 && tokenBase(account) == null && !atHome }
     val early =
       last?.let {
         scope.async {
           val id = (patient ?: probe)(last)
-          if (mine == generation.get() && id == account.serverId && tokenBase(account) == null) move(last)
+          if (mine == generation.get() && id == account.serverId && tokenBase(account) == null) move(last, asked)
           id
         }
       }
@@ -163,8 +177,8 @@ class AddressRouter(
         )
       if (mine == generation.get()) {
         picking = false
-        landed = Landed(mine, url)
-        move(url?.takeIf { home || !AddressPicker.isHome(it, account.addresses) })
+        landed = Landed(mine, url, asked)
+        move(url?.takeIf { home || !AddressPicker.isHome(it, account.addresses) }, asked)
       }
     }
   }
@@ -218,18 +232,21 @@ class AddressRouter(
     /** How often home is asked again in the foreground, and how long an answer proves its address (seconds). */
     const val HOME_RECHECK = 90.0
 
-    /** Whether an answer at `provenAt` is too old to prove its address. A clock set back is no proof either. */
+    /** The clock a proof is aged by: it runs on while the watch sleeps, and no one can set it. */
+    val SINCE_BOOT: () -> Instant = { Instant.ofEpochMilli(SystemClock.elapsedRealtime()) }
+
+    /** Whether an answer asked for at `provenAt` is too old to prove its address. A clock set back is no proof either. */
     internal fun aged(provenAt: Instant, now: Instant): Boolean = now.secondsSince(provenAt).let { it < 0 || it >= HOME_RECHECK }
   }
 }
 
 /**
  * A book run's server (BookWorker), at an address proven for now (`first`, null when none answered as
- * the account's server: every request then throws `whyNoAnswer`, as offline). The run's pick was proven on the
- * network its probe ran over, and a run can outlast that network: on the phone's connection the
- * watch leaves the house mid-book, where the same private address (home, or the paired URL) may be
- * another box. So a pick `HOME_RECHECK` old is made again with no token, as the foreground does,
- * before the next request carries the token. One that proves nothing ends the run.
+ * the account's server: every request then throws `whyNoAnswer`, as offline). The run's pick was
+ * proven on the network its probe ran over, and a run can outlast that network: on the phone's
+ * connection the watch leaves the house mid-book, where the same private address (home, or the paired
+ * URL) may be another box. So a pick `HOME_RECHECK` old is made again with no token, as the foreground
+ * does, before the next request carries the token. One that proves nothing ends the run.
  */
 class ProvenBookServer(
   private val account: Account,
@@ -241,12 +258,20 @@ class ProvenBookServer(
   private val client: (String) -> BookServer,
 ) : BookServer {
   private var server = first?.let(client)
-  private var provenAt = clock()
+
+  /** When the address was asked; null once another server answered there. */
+  @Volatile private var provenAt: Instant? = clock()
+
+  /** Another server answers there now: asked again before the next request. */
+  fun disproved() {
+    provenAt = null
+  }
 
   private suspend fun proven(): BookServer {
-    if (server != null && AddressRouter.aged(provenAt, clock())) {
+    val asked = clock()
+    if (server != null && provenAt?.let { AddressRouter.aged(it, asked) } != false) {
       server = AddressPicker.pick(account.serverUrl, account.addresses, account.serverId, patient = patient, probe = probe)?.let(client)
-      provenAt = clock()
+      provenAt = asked
     }
     return server ?: throw whyNoAnswer()
   }

@@ -65,7 +65,7 @@ class ApiClient(
   private val http: OkHttpClient = shared,
   private val marksUnauthorized: Boolean? = null,
   private val serverId: String? = null,
-  private val disproved: (String) -> Unit = {},
+  private val disproved: suspend (String) -> Unit = {},
 ) : BookServer, ListeningSyncTransport {
   val base: String = AddressPicker.trimSlashes(base)
 
@@ -84,12 +84,15 @@ class ApiClient(
     return b.build()
   }
 
+  /** A success's body, and whether this address gave it itself (`AddressPicker.answersItself`). */
+  private class Answer(val body: String, val itself: Boolean)
+
   /**
    * The answer's body when it is a success; else the server's answer as an `APIError`. The body is
    * read off the caller's thread: the model calls from the main thread, where a body still on the
-   * wire must not be read. `itself`: only this address's own answer (`AddressPicker.answersItself`).
+   * wire must not be read. `itself`: only this address's own answer.
    */
-  private suspend fun execute(r: Request, timeout: Double, itself: Boolean = false): String =
+  private suspend fun execute(r: Request, timeout: Double, itself: Boolean = false): Answer =
     withContext(Dispatchers.IO) {
       // The client's read timeout cuts a slow answer whatever the call's budget, so a longer
       // budget (an unscanned book indexed on demand) needs a client that waits as long.
@@ -97,10 +100,11 @@ class ApiClient(
       val call = client.newCall(r)
       call.timeout().timeout((timeout * 1000).toLong(), TimeUnit.MILLISECONDS)
       call.await().use { resp ->
-        if (itself && !AddressPicker.answersItself(r.url.toString(), resp.request.url.toString())) throw IOException("another address answers for $base")
+        val own = AddressPicker.answersItself(r.url.toString(), resp.request.url.toString())
+        if (itself && !own) throw IOException("another address answers for $base")
         val text = resp.body?.string()
         checked(resp, text)
-        text ?: ""
+        Answer(text ?: "", own)
       }
     }
 
@@ -120,20 +124,29 @@ class ApiClient(
   }
 
   private suspend fun <T> send(r: Request, serializer: KSerializer<T>, timeout: Double = TIMEOUT): T =
-    withContext(Dispatchers.IO) { Wire.json.decodeFromString(serializer, execute(r, timeout)) }
+    withContext(Dispatchers.IO) { Wire.json.decodeFromString(serializer, execute(r, timeout).body) }
 
   // Routes
 
   /** Who answers at this address itself (`AddressPicker.answersItself`). */
   suspend fun serverInfo(timeout: Double = TIMEOUT): ServerInfo =
-    withContext(Dispatchers.IO) { Wire.json.decodeFromString(ServerInfo.serializer(), execute(request("GET", "/server"), timeout, itself = true)) }
+    withContext(Dispatchers.IO) { Wire.json.decodeFromString(ServerInfo.serializer(), execute(request("GET", "/server"), timeout, itself = true).body) }
 
-  suspend fun exchange(pairingToken: String, deviceName: String): AuthSession {
+  /**
+   * A sign-in's session. `itself`: whether this address answered (`AddressPicker.answersItself`). Else
+   * it only points at the server, and no session token goes to it.
+   */
+  class SignIn(val session: AuthSession, val itself: Boolean)
+
+  suspend fun exchange(pairingToken: String, deviceName: String): SignIn {
     val body = buildJsonObject {
       put("pairing_token", pairingToken)
       put("device_name", deviceName)
     }
-    return send(request("POST", "/auth/exchange", body = body.toString()), AuthSession.serializer())
+    return withContext(Dispatchers.IO) {
+      val answer = execute(request("POST", "/auth/exchange", body = body.toString()), TIMEOUT)
+      SignIn(Wire.json.decodeFromString(AuthSession.serializer(), answer.body), answer.itself)
+    }
   }
 
   /**

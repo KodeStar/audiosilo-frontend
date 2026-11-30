@@ -832,17 +832,25 @@ final class AppModel: ObservableObject {
     // Whose a 401 is (fe#499): known only for the server this watch already reads.
     let marks = server?.serverId == p.serverId ? server?.marksUnauthorized : nil
     do {
-      let (session, base) = try await AddressPicker.exchange(
+      let (answer, base) = try await AddressPicker.exchange(
         base: p.baseURL, addresses: p.addresses, serverId: p.serverId,
-        attempt: { url -> AuthSession in
-          let s = try await APIClient(base: url, token: nil, marksUnauthorized: marks)
+        attempt: { url in
+          let a = try await APIClient(base: url, token: nil, marksUnauthorized: marks)
             .exchange(pairingToken: p.pairingToken, deviceName: deviceName)
-          guard s.serverId == p.serverId, s.user.id == p.userId else { throw WrongServer() }
-          return s
+          guard a.session.serverId == p.serverId, a.session.user.id == p.userId else { throw WrongServer() }
+          return a
         },
         probe: APIClient.probeServerId)
+      let session = answer.session
+      /// Where the exchange proved the server; nil when the address only redirected to it (fe#560).
+      let proven = answer.itself ? base : nil
+      /// Ends a session there, best effort.
+      func end(_ token: String) async {
+        guard let proven else { return }
+        try? await APIClient(base: proven, token: token).logout()
+      }
       guard exchangingPair == p else {
-        try? await APIClient(base: base, token: session.token).logout()
+        await end(session.token)
         return
       }
       if change == .replace {
@@ -860,8 +868,7 @@ final class AppModel: ObservableObject {
       guard Keychain.setToken(session.token) else {
         failed("The watch could not keep its sign-in.")
         // The session the exchange just made is kept nowhere: ended on its server, best effort.
-        let unkept = APIClient(base: base, token: session.token)
-        Task { try? await unkept.logout() }
+        Task { await end(session.token) }
         // The account may be gone already (above): the phone is told, and its titles leave.
         publishState()
         return
@@ -874,14 +881,13 @@ final class AppModel: ObservableObject {
       Account.save(a)
       account = a
       outbox.restorePlaces(for: a.accountId, into: places)
-      router.start(at: AddressPicker.isOwn(base, serverURL: a.serverURL, addresses: a.addresses) ? base : nil)
+      router.start(at: proven.flatMap { AddressPicker.isOwn($0, serverURL: a.serverURL, addresses: a.addresses) ? $0 : nil })
       if let keptToken, AccountRules.endsKeptToken(change, kept: keptToken, new: session.token) {
         // A Send again whose `GET /me` got no word: the session the old token holds ends too, once
         // no download goes on with it (one refused 401 after this would fail its book as signed out).
-        let ended = APIClient(base: base, token: keptToken)
         Task {
           await downloads.tokenReplaced()
-          try? await ended.logout()
+          await end(keptToken)
         }
       }
       receivedPairId = p.pairId

@@ -79,7 +79,11 @@ class BookWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
       // A run can outlast the network its pick was proven on: its pick is proven again as it ages.
       val marks = model.server.value?.marksUnauthorized
       val why = suspend { ApiClient.whyNoAnswer(AddressPicker.unproven(account.serverUrl, account.addresses), marks, client) }
-      val api = ProvenBookServer(account, base, probe, patient, whyNoAnswer = why) { ApiClient(it, token, client, marks, account.serverId) }
+      lateinit var api: ProvenBookServer
+      api =
+        ProvenBookServer(account, base, probe, patient, AddressRouter.SINCE_BOOT, why) {
+          ApiClient(it, token, client, marks, account.serverId) { api.disproved() }
+        }
       val run =
         BookDownload(api, model.downloads, model.files, ref, onProgress = { rec, done, total -> updateForeground(rec, percent(rec, done, total)) })
       // The bytes are read and written with blocking calls: not on the default dispatcher's few threads.

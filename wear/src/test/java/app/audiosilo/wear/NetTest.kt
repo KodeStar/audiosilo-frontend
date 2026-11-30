@@ -128,7 +128,8 @@ class ApiClientTest {
 
     server.enqueue(json("""{"token":"as_new","server_id":"srv","user":{"id":2,"username":"ann"}}"""))
     val s = ApiClient(base(), null).exchange("pt-1", "Pixel Watch")
-    assertEquals("as_new", s.token)
+    assertEquals("as_new", s.session.token)
+    assertTrue(s.itself)
     val ex = server.takeRequest()
     assertEquals("""{"pairing_token":"pt-1","device_name":"Pixel Watch"}""", ex.body.readUtf8())
     assertNull(ex.getHeader("Authorization"))
@@ -218,6 +219,22 @@ class ApiClientTest {
       } catch (_: IOException) {}
       assertEquals(1, disproved.size)
       repeat(3) { assertNull("the token stays behind", real.takeRequest().getHeader("Authorization")) }
+    } finally {
+      real.shutdown()
+    }
+  }
+
+  // A sign-in at a box that only points at the server: its session is the server's, its token not the box's.
+  @Test
+  fun anExchangeThatWasRedirectedSaysSo() = runTest {
+    val real = MockWebServer()
+    real.start()
+    try {
+      server.enqueue(MockResponse().setResponseCode(307).setHeader("Location", real.url("/api/v1/auth/exchange")))
+      real.enqueue(json("""{"token":"as_new","server_id":"srv","user":{"id":2,"username":"ann"}}"""))
+      val s = ApiClient(base(), null).exchange("pt-1", "Pixel Watch")
+      assertEquals("as_new", s.session.token)
+      assertFalse(s.itself)
     } finally {
       real.shutdown()
     }
@@ -421,6 +438,41 @@ class AddressRouterTest {
     assertNull("a clock set back is no proof either", router.tokenBase(only))
     answer = "other"
     assertNull("another box holds the address on this network", router.proven(only))
+  }
+
+  // The process was frozen with a probe in flight: its answer, read much later, may be another network's.
+  @Test
+  fun anAnswerReadLateIsNoProof() = runTest {
+    val held = HeldProbe()
+    var now = Instant.EPOCH
+    val router = AddressRouter(this, clock = { now }, probe = held.probe)
+    val wake = async { router.proven(only) { false } }
+    runCurrent()
+    now = now.plusSeconds(3600)
+    held.gate(paired).complete("srv")
+    assertNull(wake.await())
+    assertNull(router.tokenBase(only))
+    assertEquals("asked again, with no token", paired, router.proven(only))
+    assertEquals(listOf(paired, paired), held.asked)
+  }
+
+  // In front at home, the 90 s recheck: the pick does not leave for away while home is asked again.
+  @Test
+  fun anAgedHomeIsAskedAgainOnItsOwn() = runTest {
+    val held = HeldProbe()
+    var now = Instant.EPOCH
+    val router = AddressRouter(this, clock = { now }, probe = held.probe)
+    router.start(home)
+    now = now.plusSeconds(90)
+    val recheck = launch { router.repick(account) }
+    runCurrent()
+    val refresh = async { router.proven(account) }
+    runCurrent()
+    assertEquals(listOf(home), held.asked)
+    held.gate(home).complete("srv")
+    assertEquals(home, refresh.await())
+    recheck.join()
+    assertEquals(listOf(home), held.asked)
   }
 
   // Away from home past the 90 s: home's recheck is in flight, and nobody waits it out.
@@ -656,6 +708,39 @@ class AddressRouterTest {
       fail("no error")
     } catch (_: IOException) {}
     assertEquals(listOf(paired, paired), asked)
+  }
+
+  // A 401 another server gave (swallowed for the place, which a run can do without) ends the proof.
+  @Test
+  fun aBooksRunAsksAgainOnceAnotherServerAnswered() = runTest {
+    val asked = ArrayList<String>()
+    var probes = 0
+    val server = ProvenBookServer(only, paired, probe = { probes++; "other" }, clock = { Instant.EPOCH }) { AskedAt(it, asked) }
+    server.renditionStatus(BookRef(1, "A/B"))
+    assertEquals(0, probes)
+    server.disproved()
+    try {
+      server.renditionStatus(BookRef(1, "A/B"))
+      fail("no error")
+    } catch (_: IOException) {}
+    assertEquals(1, probes)
+    assertEquals(listOf(paired), asked)
+  }
+
+  // Frozen while it was asked again: the answer is as old as the ask.
+  @Test
+  fun aBooksRunAgesItsProofFromTheAsk() = runTest {
+    var now = Instant.EPOCH
+    var probes = 0
+    val asked = ArrayList<String>()
+    val server =
+      ProvenBookServer(only, paired, probe = { probes++; now = now.plusSeconds(60); "srv" }, clock = { now }) { AskedAt(it, asked) }
+    now = now.plusSeconds(90)
+    server.renditionStatus(BookRef(1, "A/B"))
+    assertEquals(1, probes)
+    now = now.plusSeconds(30)
+    server.renditionStatus(BookRef(1, "A/B"))
+    assertEquals(2, probes)
   }
 
   @Test

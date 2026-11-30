@@ -113,9 +113,10 @@ object AddressPicker {
 
   /**
    * Pick now: the first of [candidates] that, asked with no token, answers as this server; the last
-   * one, with nothing left to try after it, with `patient`'s longer wait (a slow link). Null when none does (offline, a captive page, another server there now): no token goes anywhere. So a
-   * sign-in made through away when the paired URL gave a captive page or a gateway error stays there
-   * until the paired URL works again.
+   * one, with nothing left to try after it, with `patient`'s longer wait (a slow link). Null when none
+   * does (offline, a captive page, another server there now): no token goes anywhere. So a sign-in
+   * made through away when the paired URL gave a captive page or a gateway error stays there until
+   * the paired URL works again.
    */
   suspend fun pick(
     serverURL: String,

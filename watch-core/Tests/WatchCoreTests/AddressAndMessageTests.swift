@@ -104,6 +104,45 @@ final class AddressPickTests: XCTestCase {
     XCTAssertFalse(upload)
   }
 
+  // Suspended with a probe in flight: its answer, read much later, may be another network's.
+  func testAnAnswerReadLateIsNoProof() async {
+    let held = HeldProbe()
+    var now = ContinuousClock.now
+    let pick = AddressPick(probe: held.probe, now: { now })
+    let wake = Task { await pick.proven(serverURL: paired, addresses: nil, serverId: "srv", home: { false }) }
+    await held.asks(1)
+    now += .seconds(3600)
+    await held.answer(paired, "srv")
+    let url = await wake.value
+    XCTAssertNil(url)
+    XCTAssertNil(pick.tokenBase(serverURL: paired, addresses: nil))
+    let upload = Task { await pick.proves(paired, serverURL: paired, addresses: nil, serverId: "srv") }
+    await held.asks(2)
+    now += .seconds(90)
+    await held.answer(paired, "srv")
+    let proven = await upload.value
+    XCTAssertFalse(proven)
+    XCTAssertNil(pick.tokenBase(serverURL: paired, addresses: nil))
+  }
+
+  // In front at home, the 90 s recheck: the pick does not leave for away while home is asked again.
+  func testAnAgedHomeIsAskedAgainOnItsOwn() async {
+    let held = HeldProbe()
+    var now = ContinuousClock.now
+    let pick = AddressPick(probe: held.probe, now: { now })
+    let both = ServerAddresses(home: lan, away: away)
+    pick.start(at: lan)
+    now += .seconds(90)
+    let recheck = Task { await pick.repick(serverURL: lan, addresses: both, serverId: "srv") }
+    let refresh = Task { await pick.proven(serverURL: lan, addresses: both, serverId: "srv") }
+    await held.answer(lan, "srv")
+    let url = await refresh.value
+    await recheck.value
+    XCTAssertEqual(url, lan)
+    XCTAssertEqual(pick.current, lan)
+    XCTAssertEqual(held.asked, [lan])
+  }
+
   // Away from home past the 90 s: home's recheck is in flight, and nobody waits it out.
   func testAnAgedAwayIsAskedBesideHomeAgain() async {
     let held = HeldProbe()
@@ -308,6 +347,24 @@ final class AddressPickTests: XCTestCase {
     log.ids = [away: "other"]
     let stranger = await pick.proves(away, serverURL: paired, addresses: addrs, serverId: "srv")
     XCTAssertFalse(stranger)
+  }
+
+  // A wake that ran out during its flush still hands over to the pick, but asks nothing more.
+  func testACancelledUploadTakesThePickOnly() async {
+    let log = ProbeLog([paired: "srv", away: "srv"])
+    let pick = AddressPick(probe: log.probe)
+    await pick.repick(serverURL: paired, addresses: addrs, serverId: "srv")
+    log.asked = []
+    let wake = Task {
+      withUnsafeCurrentTask { $0?.cancel() }
+      let same = await pick.proves(paired, serverURL: paired, addresses: addrs, serverId: "srv")
+      let other = await pick.proves(away, serverURL: paired, addresses: addrs, serverId: "srv")
+      return (same, other)
+    }
+    let (same, other) = await wake.value
+    XCTAssertTrue(same)
+    XCTAssertFalse(other)
+    XCTAssertEqual(log.asked, [])
   }
 
   func testAnUploadsAddressAnsweringAfterASignOutProvesNothing() async {
@@ -1453,6 +1510,21 @@ final class PhoneBookWakeTests: XCTestCase {
   func testExpiredWakeDoesNotStartOrPublishWork() async {
     await PhoneBookWake.prepare([1], until: .now, isQueued: { _ in true },
       request: { _ in XCTFail("expired"); return self.answer() }, received: { _, _ in XCTFail("never accepted") })
+  }
+
+  // The address asked first, within the same wake.
+  func testExpirationCancelsWhatIsAskedBefore() async {
+    let answered = await PhoneBookWake.within(.now.advanced(by: .seconds(10))) { 1 }
+    XCTAssertEqual(answered, 1)
+    let none = await PhoneBookWake.within(.now.advanced(by: .seconds(10))) { nil as Int? }
+    XCTAssertNil(none)
+    let start = ContinuousClock.now
+    let late = await PhoneBookWake.within(start.advanced(by: .milliseconds(100))) {
+      try? await Task.sleep(for: .seconds(30))
+      return Task.isCancelled ? nil : 1
+    }
+    XCTAssertNil(late)
+    XCTAssertLessThan(start.duration(to: .now), .seconds(10))
   }
 
   func testExpirationCancelsAnOutstandingPrepareAndLeavesTheRestQueued() async {

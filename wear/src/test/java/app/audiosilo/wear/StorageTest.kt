@@ -487,6 +487,9 @@ class TokenStoreTest {
       },
     )
     assertFalse(store.contains("gone"))
+    // The address that answered only redirected to the server: no token goes there, the retries ask.
+    assertTrue(store.endUnkept(account, "moved", null) { _, _ -> throw AssertionError("no address proven") })
+    assertTrue(store.contains("moved"))
     // Nowhere to record it (the folder can't be made): the one try, as before.
     val full = PendingRevokes(File(File(dir, "blocked").apply { writeText("") }, "pending"), PlainCipher())
     var tries = 0

@@ -93,6 +93,8 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
     } catch let e as APIError where e.status == 401 && token != nil {
       guard let serverId else { throw e }
       let answered = await Self.patientProbe(base)
+      // Given up on while it was asked (the pull before play's timeout): no word on the address.
+      try Task.checkCancellation()
       if UnauthorizedOrigin.stands(fromProxy: e.fromProxy, answered: answered, serverId: serverId) { throw e }
       await disproved?(base)
       throw URLError(.cannotConnectToHost)
@@ -117,16 +119,23 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
   func serverInfo(timeout: TimeInterval = APIClient.TIMEOUT) async throws -> ServerInfo {
     let r = try request("GET", "/server", timeout: timeout)
     let (data, response) = try await session.data(for: r)
-    guard AddressPicker.answersItself(asked: r.url?.absoluteString, answered: response.url?.absoluteString) else {
-      throw URLError(.redirectToNonExistentLocation)
-    }
+    guard Self.answersItself(r, response) else { throw URLError(.redirectToNonExistentLocation) }
     try await check(response, data)
     return try Wire.decoder.decode(ServerInfo.self, from: data)
   }
 
-  func exchange(pairingToken: String, deviceName: String) async throws -> AuthSession {
+  /// `itself`: whether this address answered (`AddressPicker.answersItself`). Else it only points at
+  /// the server, and no session token goes to it.
+  func exchange(pairingToken: String, deviceName: String) async throws -> (session: AuthSession, itself: Bool) {
     struct Body: Encodable { var pairingToken: String; var deviceName: String }
-    return try await send(request("POST", "/auth/exchange", body: json(Body(pairingToken: pairingToken, deviceName: deviceName))))
+    let r = try request("POST", "/auth/exchange", body: json(Body(pairingToken: pairingToken, deviceName: deviceName)))
+    let (data, response) = try await session.data(for: r)
+    try await check(response, data)
+    return (try Wire.decoder.decode(AuthSession.self, from: data), Self.answersItself(r, response))
+  }
+
+  private static func answersItself(_ r: URLRequest, _ response: URLResponse) -> Bool {
+    AddressPicker.answersItself(asked: r.url?.absoluteString, answered: response.url?.absoluteString)
   }
 
   /// `GET /me`: the id of the user this token signs in as (an `APIError` 401 once it no longer

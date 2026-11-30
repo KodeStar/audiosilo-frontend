@@ -24,7 +24,6 @@ import app.audiosilo.wear.core.AccountChange
 import app.audiosilo.wear.core.AccountRules
 import app.audiosilo.wear.core.AckStore
 import app.audiosilo.wear.core.AddressPicker
-import app.audiosilo.wear.core.AuthSession
 import app.audiosilo.wear.core.BookRef
 import app.audiosilo.wear.core.ContinueRow
 import app.audiosilo.wear.core.DownloadIndex
@@ -223,7 +222,7 @@ class AppModel private constructor(private val context: Context) {
   /** The model's own work: the main thread, so the screens' flows change where they read them. */
   val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-  val router = AddressRouter(scope, patient = { ApiClient.patientProbe(it) }) { ApiClient.probeServerId(it) }
+  val router = AddressRouter(scope, AddressRouter.SINCE_BOOT, patient = { ApiClient.patientProbe(it) }) { ApiClient.probeServerId(it) }
   val downloads = DownloadIndex(files.downloadsIndex)
   val library = ContinueListening(files) { ref, fresh ->
     downloads.update(ref) { it.withTitle(fresh) }?.let(engine::refreshTitle)
@@ -525,7 +524,10 @@ class AppModel private constructor(private val context: Context) {
   /** The kept session's client; `base` has answered as `a`'s server. */
   private fun tokenClient(a: Account, base: String): ApiClient? {
     val token = tokens.token() ?: return null
-    return ApiClient(base, token, marksUnauthorized = _server.value?.marksUnauthorized, serverId = a.serverId, disproved = router::disproved)
+    return ApiClient(base, token, marksUnauthorized = _server.value?.marksUnauthorized, serverId = a.serverId) {
+      // Told where the answer was read, off the main thread, which the router's pick lives on.
+      withContext(Dispatchers.Main.immediate) { router.disproved(it) }
+    }
   }
 
   // Life cycle
@@ -1085,8 +1087,8 @@ class AppModel private constructor(private val context: Context) {
           p.addresses,
           p.serverId,
           attempt = { url ->
-            val s: AuthSession = ApiClient(url, null, marksUnauthorized = marks).exchange(p.pairingToken, deviceName)
-            if (s.serverId != p.serverId || s.user.id != p.userId) throw WrongServer()
+            val s = ApiClient(url, null, marksUnauthorized = marks).exchange(p.pairingToken, deviceName)
+            if (s.session.serverId != p.serverId || s.session.user.id != p.userId) throw WrongServer()
             s
           },
           isTimeout = ApiClient::isTimeout,
@@ -1106,7 +1108,9 @@ class AppModel private constructor(private val context: Context) {
           else -> failed("The sign-in answer could not be read. Send again from your phone.")
         }
       }
-    val session = exchanged.answer
+    val session = exchanged.answer.session
+    // Where the exchange proved the server; null when the address only redirected to it (fe#560).
+    val proven = exchanged.base.takeIf { exchanged.answer.itself }
     val a =
       Account(
         serverId = p.serverId,
@@ -1122,7 +1126,7 @@ class AppModel private constructor(private val context: Context) {
     // recorded first, so a logout that gets no answer is tried again (fe#540).
     fun endSession() {
       scope.launch {
-        if (withContext(Dispatchers.IO) { revokes.endUnkept(a, session.token, exchanged.base) }) retryRevokes()
+        if (withContext(Dispatchers.IO) { revokes.endUnkept(a, session.token, proven) }) retryRevokes()
       }
     }
     if (_account.value?.accountId != current?.accountId) {
@@ -1156,7 +1160,7 @@ class AppModel private constructor(private val context: Context) {
     }
     _account.value = a
     outbox.recoverListening(a.accountId, places, spans)
-    router.start(if (AddressPicker.isOwn(exchanged.base, a.serverUrl, a.addresses)) exchanged.base else null)
+    router.start(proven?.takeIf { AddressPicker.isOwn(it, a.serverUrl, a.addresses) })
     _phase.value = Phase.Ready
     _pendingReplace.value = null
     settlePair(p, refused = false)
