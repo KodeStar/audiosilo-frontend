@@ -115,6 +115,13 @@ describe('fromSdkStatus', () => {
     expect(fromSdkStatus({ playerState: 'weird' })?.playerState).toBe('idle');
   });
 
+  it('reads a missing state with a loading item as loading on either SDK', () => {
+    expect(
+      fromSdkStatus({ playerState: null, currentItemId: 2, loadingItemId: 3, idleReason: 'error' }),
+    ).toMatchObject({ playerState: 'loading', idleReason: null, loadingItemId: 3 });
+    expect(fromSdkStatus({ playerState: null, loadingItemId: 0 })?.playerState).toBe('idle');
+  });
+
   it('reads the idle reason only on an idle status (Android keeps the last one on every status)', () => {
     // An extended LOADING (no state through the bridge), then playing: the `cancelled` of a stop
     // long ago is no word on either.

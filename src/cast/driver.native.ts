@@ -32,9 +32,10 @@ function moduleInBinary(): boolean {
   return NativeModules.RNGCCastContext != null && NativeModules.RNGCRemoteMediaClient != null;
 }
 
-function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
+/** `p`'s value, else `fallback` once `ms` pass first or when it fails. */
+function withTimeout<T, F>(p: Promise<T>, ms: number, fallback: F): Promise<T | F> {
   return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(null), ms);
+    const timer = setTimeout(() => resolve(fallback), ms);
     p.then(
       (v) => {
         clearTimeout(timer);
@@ -42,7 +43,7 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
       },
       () => {
         clearTimeout(timer);
-        resolve(null);
+        resolve(fallback);
       },
     );
   });
@@ -99,7 +100,8 @@ function remoteOf(client: RemoteMediaClient): CastRemote {
           });
         reading = { done, at: now };
       }
-      return withTimeout(reading.done, READ_TIMEOUT_MS);
+      // No answer is `undefined`, never `null` (no media): `CastStatusRead`.
+      return withTimeout(reading.done, READ_TIMEOUT_MS, undefined);
     },
     onStatus: (handler) => {
       const sub = client.onMediaStatusUpdated((s: MediaStatus | null) =>
@@ -119,7 +121,7 @@ function remoteOf(client: RemoteMediaClient): CastRemote {
 }
 
 async function deviceNameOf(session: CastSession): Promise<string | undefined> {
-  const device = await withTimeout(session.getCastDevice(), READ_TIMEOUT_MS);
+  const device = await withTimeout(session.getCastDevice(), READ_TIMEOUT_MS, null);
   return device?.friendlyName || undefined;
 }
 
@@ -191,6 +193,7 @@ export const castDriver: CastDriver = {
     const session = await withTimeout(
       GoogleCast.getSessionManager().getCurrentCastSession(),
       READ_TIMEOUT_MS,
+      null,
     );
     if (!session) return null;
     return { remote: remoteOf(client()), deviceName: await deviceNameOf(session) };

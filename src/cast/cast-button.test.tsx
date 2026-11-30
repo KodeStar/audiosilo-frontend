@@ -127,6 +127,28 @@ describe('the native Cast button', () => {
       expect(screen.queryByTestId('cast')).toBeNull();
     });
 
+    it('requests receiver discovery again after a locked Android start', async () => {
+      Platform.OS = 'android';
+      let unlocked = false;
+      let change = (_state: string) => {};
+      jest.spyOn(AppState, 'addEventListener').mockImplementation((_event, handler) => {
+        change = handler as typeof change;
+        return { remove: jest.fn() };
+      });
+      const discover = jest
+        .spyOn(GoogleCast.getDiscoveryManager(), 'startDiscovery')
+        .mockImplementation(async () => {
+          if (unlocked) listed = [{ deviceId: 'tv' }];
+        });
+      await render(<NativeCastButton testID="cast" />);
+      await act(async () => change('background'));
+      expect(screen.queryByTestId('cast')).toBeNull();
+      unlocked = true;
+      await act(async () => change('active'));
+      expect(discover).toHaveBeenCalled();
+      expect(screen.getByTestId('sdk-cast-button')).toBeTruthy();
+    });
+
     it('comes back on Android when a device is listed later, by event or a read again', async () => {
       Platform.OS = 'android';
       jest.useFakeTimers();

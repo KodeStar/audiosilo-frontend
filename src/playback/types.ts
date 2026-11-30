@@ -162,6 +162,14 @@ export type RemoteMoveHandler = (
 /** How `PlaybackService.swapTo` ended (see there). */
 export type SwapOutcome = 'swapped' | 'moved' | 'refused';
 
+/** A load the route switch made on the phone, identified by the book it restored. */
+export type OwnLoadHandler = (
+  trackIndex: number,
+  positionInTrack: number,
+  loaded: Promise<unknown>,
+  book: BookRef,
+) => void;
+
 /**
  * Platform-agnostic playback engine. Implemented by a custom native module
  * (AVQueuePlayer / Media3) on native and HTML5 Audio on web; the player store
@@ -310,10 +318,7 @@ export interface PlaybackService {
    * phone's engine can measure a file short on this load as on any other. Optional: only the
    * route switch loads by itself.
    */
-  onOwnLoad?(
-    handler:
-      ((trackIndex: number, positionInTrack: number, loaded: Promise<unknown>) => void) | null,
-  ): void;
+  onOwnLoad?(handler: OwnLoadHandler | null): void;
   /**
    * Native (Android): the engine stopped wanting to play (its playWhenReady turned off), told
    * before the state that comes with it. A pause the store sent has reached the engine, so a

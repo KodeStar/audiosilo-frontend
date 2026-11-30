@@ -641,7 +641,7 @@ describe('RoutedPlaybackService', () => {
     expect(told).toEqual([]);
     cast.emit({ state: 'playing', trackIndex: 1, position: 500 });
     await t.router.endCast();
-    expect(told).toEqual([[1, 500, expect.any(Promise)]]);
+    expect(told).toEqual([[1, 500, expect.any(Promise), BOOK]]);
     expect(t.local.calls).toContain('local.load(1,500)');
   });
 

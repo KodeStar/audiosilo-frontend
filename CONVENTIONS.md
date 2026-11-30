@@ -4942,8 +4942,14 @@ on first need). NOT device-verified (no Cast device yet).
   `ASKED_MOVE_MS` of the queue, landed or not, or another file's stop before it landed) is no
   place, no pause and no reload; nor is the end of a file of it there (`replacedEnd`:
   followed, it would move the place meant to the next file, and the queue's own landing would be
-  taken for the old media). A status in flight naming the asked file's URL as sent,
-  playing or paused, lands it, and its token counts as played. A play asked for while a queue of
+  taken for the old media). A playing or paused status naming the asked URL can land a load
+  in flight. A known item of the replaced queue is ignored even when the URL matches.
+  An anonymous terminal error before the first new item gets a confirming status read once
+  the load settles. A send the SDK rejects with no error from the receiver restores the mapping
+  it replaced (`Loaded.replacing`: the adopted order, or the URLs and offsets last sent, a
+  transcoded file's `&t=`), so the receiver's statuses read as before; a mint keeps that
+  mapping until its queue is sent. A refused reload whose status read gets no answer keeps the
+  route and goes `loading` (the store's Retry), never left shown `playing`. A play asked for while a queue of
   ours (or its mint) is on its way is not sent to the receiver, nor does it send a second queue
   (for at most `PLAY_HOLD_MS`, 25 s, so a load never answered holds no play for good):
   the queue goes out playing, or is played once it answers (a load refused with no mint due
@@ -5050,16 +5056,20 @@ on first need). NOT device-verified (no Cast device yet).
   in the binary this JS runs on (no `expo-updates`).
 - **Android devices.** The SDK's state can stay `noDevicesAvailable` while the media router
   lists Cast devices, so the pill also draws while that list has any (`sdkButtonDraws`'s
-  `devices`). It follows `onDevicesUpdated`, but the library attaches that listener only on an
-  `onHostResume` a cold start may have passed, `startDiscovery` does nothing on SDK 4.9.1, and
-  a device can go with no event. So while the pill waits on `noDevicesAvailable` it reads
-  `getDevices` at once, then 15 times 2 s apart, and again after each real return to the
-  foreground (`onForeground`), one window at a time. The newest word wins: a read answering
+  `devices`). It follows `onDevicesUpdated`. The Android bridge requests passive discovery
+  with the app's Cast selector on resume and releases the request on pause. The pill asks
+  again when its device-read window opens, so a locked launch can recover after unlock.
+  While the state says `noDevicesAvailable`, the pill reads `getDevices` at once, then
+  15 times 2 s apart, and again after each return to the foreground (`onForeground`).
+  The newest word wins: a read answering
   after a later read or event is dropped.
 - **Receiver progress and timeouts.** A progress tick requests a bounded receiver status.
   Native reads `streamPosition` after `requestStatus`, one request at a time: a read that times
   out (1.5 s) leaves the SDK call in flight, and later reads wait on it (a new request only after
-  `STALE_READ_MS`, 10 s), so a hung getter never piles requests up. Web reads `currentTime` after `getStatus`.
+  `STALE_READ_MS`, 10 s), so a hung getter never piles requests up. A failed read keeps the Cast route while a
+  confirmed empty receiver can hand the book back. Web reads `currentTime` after `getStatus`.
+  Before Play services merges an Android media status, the bridge clears a missing idle reason
+  on an explicit IDLE. Across senders a missing state with a positive loading item id is loading.
   Saved places and listening spans use these reported positions. When the receiver changes files,
   the span on the file it left ends at its last reported place.
   A receiver that reports PLAYING with frozen time, keeps buffering, or stays idle between
@@ -5068,7 +5078,8 @@ on first need). NOT device-verified (no Cast device yet).
   Repeated frozen reports and reason-less idle leave that grace period running. The stall is
   the receiver's word, never missing reads: a final read that finds nothing shows loading only
   when its last status said it buffers, loads or idles there; after a `playing`, the window
-  waits for a status at the frozen time (`lastWord`), so a sender whose reads all fail never
+  waits for a status at the frozen time (`lastWord`). A frozen PLAYING pushed after suspension
+  gets a fresh read before the phone shows loading, so a sender whose reads all fail never
   pauses a healthy cast. A hold, load
   or reload of ours owns the state instead (`stuckOwned`), one that read began included (its
   error reloads, shown playing while it mints), and ends the window.

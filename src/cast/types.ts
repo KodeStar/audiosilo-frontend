@@ -67,6 +67,9 @@ export type CastMediaStatus = {
   book?: BookRef | null;
 };
 
+/** A status read distinguishes a receiver with no media (null) from no answer (undefined). */
+export type CastStatusRead = CastMediaStatus | null | undefined;
+
 /** The media controls of one connected Cast session. */
 export interface CastRemote {
   load(request: CastQueueLoad): Promise<void>;
@@ -77,9 +80,8 @@ export interface CastRemote {
   setRate(rate: number): Promise<void>;
   /** Stop the receiver's media (the session stays connected). */
   stop(): Promise<void>;
-  /** A fresh status read, bounded in time (the Android SDK's getters can hang); null when
-   * there is none to be had. */
-  readStatus(): Promise<CastMediaStatus | null>;
+  /** A fresh status read, bounded in time (the Android SDK's getters can hang). */
+  readStatus(): Promise<CastStatusRead>;
   /** The receiver's status whenever it changes (null: no media). Returns the unsubscribe. */
   onStatus(handler: (status: CastMediaStatus | null) => void): () => void;
   /** A tick while there is media. Only a receiver status can supply its place. */

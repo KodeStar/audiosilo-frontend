@@ -13,9 +13,9 @@ type FakeReceiver = {
 
 /**
  * A Default Media Receiver as the Android SDK reports it to the cast engine
- * (react-native-google-cast 4.9.1 over play-services-cast, as decompiled for fe-cast-2's first
- * fix round): each receiver message merged into the last status, its idle reason kept from the
- * last idle that had one, its extended LOADING read as no state, its media kept until a message
+ * (react-native-google-cast 4.9.1 over play-services-cast): each receiver message merged into
+ * the last status, an IDLE without a reason cleared by the bridge before the SDK merges it,
+ * its extended LOADING read as no state, its media kept until a message
  * carries one. Item ids count up across queues, as the receiver's do. The message shapes are the
  * logged ones (FE-CAST-3 `ccraw-full.jsonl`). A status read answers the merged status.
  */
@@ -51,7 +51,7 @@ export function androidReceiver(rx: FakeReceiver) {
     sdk = {
       ...sdk,
       playerState: msg.extLoading ? null : msg.state.toLowerCase(),
-      idleReason: msg.state === 'IDLE' && msg.reason ? msg.reason : sdk.idleReason,
+      idleReason: msg.state === 'IDLE' ? (msg.reason ?? null) : sdk.idleReason,
       currentItemId: msg.item,
       loadingItemId: msg.loading ?? null,
       streamPosition: msg.time,
@@ -87,6 +87,7 @@ export function androidReceiver(rx: FakeReceiver) {
     return { start, item: ids[start] };
   };
   return {
+    send,
     /** The next load is answered only with its queue's first status (`land`). */
     holdAnswer() {
       holdNext = true;
