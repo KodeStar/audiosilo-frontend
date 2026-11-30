@@ -43,13 +43,15 @@ final class ContinueListening: ObservableObject {
       guard mine == generation else { return }
       let next = wanted.map { p in
         var row: ContinueRow
+        let before = rows.first { $0.ref == p.ref }
         if let book = fresh[p.ref] {
           ItemCache.refreshTitle(p.ref, from: book)
           onItemRead?(p.ref, book)
-          row = ContinueRow(progress: p, book: book, readAt: now)
+          // A blank title keeps the one shown (the row's, else the item cache's; Wear's rule).
+          row = ContinueRow(progress: p, book: book, readAt: now, shown: before?.title ?? ItemCache.load(p.ref)?.book.title)
         } else {
           // A failed read keeps the title shown, so a wrist raise offline never blanks it.
-          row = rows.first { $0.ref == p.ref } ?? ContinueRow(progress: p, book: ItemCache.load(p.ref)?.book, readAt: nil)
+          row = before ?? ContinueRow(progress: p, book: ItemCache.load(p.ref)?.book, readAt: nil)
           row.updateProgress(p)
         }
         return row
@@ -59,7 +61,8 @@ final class ContinueListening: ObservableObject {
       file.write(next)
     } catch let e as APIError where e.status == 401 {
       guard mine == generation else { return }
-      problem = RenditionPlan.message(.signedOut) ?? ""
+      // A proxy's 401 is no sign-out (fe#499): said as the proxy's.
+      problem = RenditionPlan.message(RenditionPlan.refusal(e)) ?? ""
     } catch {
       guard mine == generation else { return }
       problem = "Can't reach your server."

@@ -595,7 +595,11 @@ stores the connection with the server's name and the addresses the link (`linkAd
 answer taught, merged there once, and shows `/connect/ready?connection=` ("Your library is
 ready.") only for the device's first connection (over the flow's first screen: `endConnect` pops the
 connect stack to its root and pushes it, so Back from it never lands on the scanner or the sign-in
-step); an added server goes back with `leaveOnboarding()`. A
+step; a first step that is spent itself (any step but `/connect`, or a pairing link's `/connect`
+still holding its token) is replaced too, so Back leaves the flow, fe#357; the web keeps the steps
+that pop leaves as Forward entries, so the tokens on the run's steps are spent as it ends
+(`endLinkTokens`: digests, in memory and the tab's `sessionStorage`, so a reload keeps them) and
+a `/connect` mounted again with one opens no link, never exchanging it twice); an added server goes back with `leaveOnboarding()`. A
 link naming a book (`book=<library_id>&path=<rel_path>` + `uid`, the admin console's "Listen in
 player": `parseConnectBook`, carried on `PairingScan` as `book` + `userId` by the route and a pasted
 link alike) ends on that book instead (`endConnect`, the one ending `finishConnect` shares: a
@@ -713,7 +717,9 @@ code's address again as it pairs) and `useLinkPairing` pairs with it (`finishCon
 `reconnectId`, decided by `reconnectFor`). The book the sign-in step was heading to goes to the
 scanner as `/connect/scan`'s book params (`openScanner(reconnectId, book)`), and a scanned code
 for that step's server (`pendingServerUrl`) that names no book of its own carries it on. `/connect` decides its "nothing to add"
-bounce when it opens and when it is back on top, never while the flow is over it; `sign-in` reads
+bounce when it opens and when it is back on top, never while the flow is over it (a link's flow
+holds it once the link's param has gone only for a listener signed in as it opened, so Back from a
+first run's "Your library is ready." leaves, fe#357); `sign-in` reads
 `pendingServerUrl` once. The connect screens are full screens: `ConnectFrame` shrinks its column by
 the keyboard overlap and `ConnectInput` scrolls the focused field into view (use both for any new
 field there; Android edge to edge doesn't resize the window). The cascade panel is generated art:
@@ -4242,6 +4248,16 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   whether the body contained a Stay, so a later wake uses the same decision. A playing Stay,
   cut or move replaces the stored Swift span in a single write. Wear OS ports the offer and send
   rules (`SpanRecorder.kt`, `Outbox.kt`, `PlayerEngine.stay`).
+  A span never counts audio the player passed over, and never runs backwards (fe#535, both
+  watches, `Spans.passesOver` / `Spans.end`, shared cases in `span-ends.json`): a place further on
+  than the wall clock since the span was last seen allows at its speed (plus `SKIP_SLACK`, 3 s;
+  a wall clock set back says nothing) ends the span where it was last seen, and a cut or a keep
+  opens the next where the player is (AVQueuePlayer skips a failed file before its failure is
+  told, so a 15 s cut in that gap would count the failed file's rest as heard); a place behind a
+  span's start (a failed file's last tick after a cut moved on, or a file of unknown length, which
+  starts where the one before it did) ends it where it was last seen, never before its start, and
+  a cut still opens the next where the player is. On Wear a keep that cut so reads as a cut
+  (`playingTick`), and a close keeps the player's own place, not the span's end.
   The watches recover a bare move's reason after a kill: the next span, when it is that
   book's and a resume from this watch's
   own place, takes its reason (`recoveredMove`; not when `Resume.plan` took the server's row,
@@ -4256,9 +4272,19 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   `keepServerPlace`), so an in-progress book never opens at 0 offline. The server's finished row
   beats a newer place here under the phone's `serverFinishWins` (the finish is newer, or at a
   version not seen here, and none of this watch's events wait). An unfinished row from this watch
-  is taken when its position differs, its version is at least the acknowledged version, and its
-  update time, corrected for server clock skew, is later than the local place; taken, it becomes
-  the watch's place (`LocalPlace.fromRow`), so a play that saves none still leaves it. The outbox keeps
+  is taken when its position differs, its version is at least the acknowledged version, and it is
+  newer than the local place. Newer is read from the row's `last_span` when the server sends one
+  (fe#421): the cut's own `ended_at`, on the watch's clock, more than a millisecond after the local
+  place (`Resume.SAME_MOMENT`), so a seek made just before a reload, or a skip back made offline
+  before a background upload landed, is not undone by the cut before it, which the server dates on
+  arrival. Both watches compare that millisecond in whole microseconds (a Swift `Date` carries
+  about 0.1 µs of rounding). A row whose position is not its `last_span.to_pos` (`REMAP_SLACK`,
+  0.01 s) was moved onto the server's file order and carries no file, so it never replaces a place
+  kept here (with none kept, it is the place to start from, as any row is). A server without
+  `last_span` keeps the old rule: the update time, corrected for server clock skew, is later than
+  the local place. Taken, the row becomes the watch's place (`LocalPlace.fromRow`, dated by the
+  span's end when it has one), so a play that saves none still leaves it. The shared vectors are
+  `watch-core/Tests/WatchCoreTests/Fixtures/resume-own-row.json`. The outbox keeps
   each book's last heard cut in `sent-places.json`, written atomically as it queues spans, before
   either uploader sends them. Removing a download, finishing a book or taking a finished row drops
   its cut. While older listening still waits, a marker keeps it from restoring that cut. Signing
@@ -4284,11 +4310,17 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   `AddressPicker.unattended`, nil when the paired URL is the home address; the home pick, and a
   home probe still in flight, are dropped on backgrounding), so a server with only a home address
   syncs in the foreground. With no pick yet the client uses `AddressPicker.unproven`, never a home
-  address while another is known. `GET /addresses` is read at each foreground under the capability
-  (`mergeAddresses`, the phone's `refreshAddresses`). A launch for a background wake is not in
+  address while another is known, except while away stands in (next bullet: `tokenBase` is nil and
+  the token waits for the pick). `GET /addresses` is read at each foreground under the capability
+  (`mergeAddresses`, the phone's `refreshAddresses`; shared cases in `address-merge.json`, read by
+  the phone and both watches): the server's `away` is its configuration, so a server that reports
+  none drops the kept one (a retired public address never gets the token again), while an answer
+  with no `addresses` at all (an exchange on a server with none) keeps the pair's. A launch for a background wake is not in
   the foreground until the scene says so (`inForeground`, `DownloadManager.active`: no polling),
   and a wake for the phone's messages (`.backgroundTask(.watchConnectivity)`) stays up until they
-  are delivered and handled, up to the wake's 20 s deadline. The delegate registers each handoff
+  are delivered and handled, up to the wake's 20 s deadline; a URL-session or refresh wake waits
+  for the inbox's turns up to the same 20 s from the wake's start (`finishWake(until:)`, fe#535),
+  never without a deadline. The delegate registers each handoff
   before decoding. A background pair's server capability check can release a held book while
   later inbox messages take their turns. Held books are not released while a replace signs in to
   another account; a replace that fails releases them. With time left after delivery and the check, a ready watch asks
@@ -4329,6 +4361,34 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   watch's own screens show all of them. Leaving an account (sign-out, a replace that succeeded)
   deletes its rows, given up on or not, so no titles of it stay on the watch's screens; a blocked or
   failed sign-in changes nothing.
+- **Whose a 401 is** (fe#499, both watches, `Core/UnauthorizedOrigin.swift` / `UnauthorizedOrigin.kt`,
+  the phone's `unauthorizedOrigin` for a request without proxy headers; shared cases in
+  `watch-core/Tests/WatchCoreTests/Fixtures/unauthorized-origin.json`, which `client.test.ts` reads
+  too): a 401 marked `X-AudioSilo-Unauthorized` is the server's; on a server whose last `/server`
+  said `unauthorized_mark` an unmarked one is a sign-in proxy's, whatever its body; else the body
+  decides (the server's JSON `error`, or the proxy's). The client carries the flag
+  (`APIClient`/`ApiClient` `marksUnauthorized`, from the kept `/server`; the Apple Watch's
+  background download reads `ServerCache`, and a refused download whose body can't be read (before
+  the first unlock) counts as the server's unless it marks its 401s; a sign-in only for the server
+  already read) and sets `APIError.fromProxy`. A proxy's 401 never signs out: a book fails with the
+  proxy's wording (`RenditionPlan.Refusal.proxy`, `UnauthorizedOrigin.REFUSED`, Try again; not the
+  signed-out message a new token resumes), Continue listening says the same, and at sign-in it left
+  the pairing token unused (`AddressPicker.tokenUnused`), so the exchange tries the other addresses
+  and, when none of them signs in, the setup screen (Home's notice on a replace) says the proxy
+  turned the watch away (`SIGN_IN_REFUSED`, the watch can't send proxy headers).
+- **Away stands in for the paired URL** (fe#519, `AddressPicker.standIn` / `pick` /
+  `rechecks`, shared cases in `address-pick.json`): with no home address and an away address
+  that is another one, a pick asks the paired URL who it is (no token) and keeps it while it
+  answers as this server, else uses away. A sign-in through away (the base gave a captive page or
+  a 502/503/504) so stays there, at launch, at each return to the foreground, in a Wear
+  worker's own pick and in an Apple Watch background wake, and the foreground asks again every
+  90 s while away stands in, so the paired URL is taken back once it works. Until that pick is
+  made, no token goes to the paired URL (`AddressPicker.tokenBase` nil, in shared cases as
+  `token_before_pick`): `client()` is nil, and what a person or a wake waits on (Refresh, the pull
+  before play, a flush, a same-account sign-in's `GET /me`, the address refresh) goes through
+  `provenClient()`, which joins the launch's pick in flight or makes one (the paired URL asked with
+  no token, never home; Apple Watch `Core/AddressPick.swift`, Wear `AddressRouter.proven`). A
+  sign-out meanwhile sends nothing; a logout as the account is forgotten picks with no token first.
 - **The phone's side (Track W3b, `modules/audiosilo-watch`, `src/watch/`)**: a local module, iOS
   first (Android's half is the next bullet). `ios/WatchLink.swift` is the phone's only `WCSessionDelegate` (nothing else may set
   `WCSession.default.delegate`), activated by `AudiosiloWatchAppDelegateSubscriber`
@@ -4608,8 +4668,8 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   `SpanRecorder.playingTick`, `recover(carry)`, `keep(heardAt)` and the cut's (`tick`, `cut`), `move`'s `acknowledge`,
   `OpenSpan.fromHeard`, the recorder's `keepPlace` and the stalled-span rule (`Spans.STALL`),
   `PlaceStore.set(save:)` and `PlaceStore.recover`, the `DurableWriter`, and the outbox removing
-  its file when empty. Both watches use `Resume.plan`'s `clockSkewMs` for their own newer row,
-  another device's row and a finish's `finished_at` (the phone's `serverTimeOf`), and recover the last heard cuts with `PlaceStore.recoverCuts`: Wear's `Outbox.recoverListening`
+  its file when empty. Both watches use `Resume.plan`'s `clockSkewMs` for their own newer row
+  from a server without `last_span`, another device's row and a finish's `finished_at` (the phone's `serverTimeOf`), and recover the last heard cuts with `PlaceStore.recoverCuts`: Wear's `Outbox.recoverListening`
   and the Apple Watch's `Outbox.restorePlaces` both read the queue and the account's
   `sent-places.json`. A download removal or an accepted finished server row forgets the book's
   cut. A queued finish covers older hearing even when the watch clock went back. The marker
@@ -4972,11 +5032,18 @@ on first need). NOT device-verified (no Cast device yet).
   taken for the old media). A playing or paused status naming the asked URL can land a load
   in flight. A known item of the replaced queue is ignored even when the URL matches.
   An anonymous terminal error before the first new item gets a confirming status read once
-  the load settles. A send the SDK rejects with no error from the receiver restores the mapping
-  it replaced (`Loaded.replacing`: the adopted order, or the URLs and offsets last sent, a
-  transcoded file's `&t=`), so the receiver's statuses read as before; a mint keeps that
-  mapping until its queue is sent. A refused reload whose status read gets no answer keeps the
-  route and goes `loading` (the store's Retry), never left shown `playing`. A play asked for while a queue of
+  the load settles. The latest send the SDK rejects with no error from the receiver restores the
+  mapping it replaced (`sending`: the adopted order, or the URLs and offsets last sent, a
+  transcoded file's `&t=`), so the receiver's statuses read as before. The service owns that
+  mapping, so a mint while a send is out keeps it until its queue is sent, and only a send newer
+  than the one the receiver is known to play moves it (an earlier send taken late after the
+  latest was rejected is the mapping then, a landing on the restored media meanwhile included;
+  an earlier one never answered (`answered`) is no word, whether its wait ran out before or after
+  that rejection, nor is one taken after a later one was, fe#537). A refused
+  reload whose status read gets no answer keeps the route and goes `loading` (the store's
+  Retry), never left shown `playing`; so does the play after a refused first load whose read got
+  no answer (the handover's, `play`: `playing` then `loading`), never a plain Play, unless a
+  play or pause was asked since or the receiver landed the place. A play asked for while a queue of
   ours (or its mint) is on its way is not sent to the receiver, nor does it send a second queue
   (for at most `PLAY_HOLD_MS`, 25 s, so a load never answered holds no play for good):
   the queue goes out playing, or is played once it answers (a load refused with no mint due
@@ -5103,9 +5170,13 @@ on first need). NOT device-verified (no Cast device yet).
   items gets a final status read after 60 seconds without progress. The phone shows loading
   at the receiver's place and the store offers Retry after its three-second grace period.
   Repeated frozen reports and reason-less idle leave that grace period running. The stall is
-  the receiver's word, never missing reads: a final read that finds nothing shows loading only
+  the receiver's word, never missing reads: a final read that gets no answer shows loading only
   when its last status said it buffers, loads or idles there; after a `playing`, the window
-  waits for a status at the frozen time (`lastWord`). A frozen PLAYING pushed after suspension
+  waits for a status at the frozen time (`lastWord`). A final read the receiver answers with no
+  media (it dropped its media without a status, fe#537) shows loading too, and the next play
+  loads the book again there (not while a pushed no-media's stop is held, `holdStop`), unless a
+  settled status of the book (not a frozen `playing` at the window's time) says the receiver
+  holds it after all (`emptyReadQueue`). A frozen PLAYING pushed after suspension
   gets a fresh read before the phone shows loading, so a sender whose reads all fail never
   pauses a healthy cast. A hold, load
   or reload of ours owns the state instead (`stuckOwned`), one that read began included (its

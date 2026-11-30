@@ -37,6 +37,9 @@ struct ServerCapabilities: Codable, Equatable, Sendable {
   var renditions: Bool?
   var coverSizes: Bool?
   var addresses: Bool?
+  /// The server marks every 401 of its own (WS-401-MARK): an unmarked 401 is a proxy's
+  /// (`UnauthorizedOrigin`). Absent on older servers.
+  var unauthorizedMark: Bool?
 }
 
 struct ServerInfo: Codable, Equatable, Sendable {
@@ -52,6 +55,9 @@ struct ServerInfo: Codable, Equatable, Sendable {
   var supportsWatch: Bool {
     capabilities?.listeningSync == true && (renditions ?? []).contains("watch")
   }
+
+  /// Whether the server marks its 401s (`UnauthorizedOrigin`); nil when not known.
+  var marksUnauthorized: Bool? { capabilities?.unauthorizedMark }
 }
 
 struct WireUser: Codable, Equatable, Sendable {
@@ -82,6 +88,9 @@ struct APIError: Error, Equatable, Sendable {
   var message: String?
   /// `Retry-After` in seconds, when the answer carried one.
   var retryAfter: Double?
+  /// A 401 a sign-in proxy in front of the server sent, not the server (`UnauthorizedOrigin`):
+  /// never a sign-out.
+  var fromProxy = false
 }
 
 extension APIError {
@@ -89,11 +98,27 @@ extension APIError {
   /// sleeps for in nanoseconds must fit a UInt64; the phone takes any).
   static let MAX_RETRY_AFTER: Double = 3600
 
-  /// A refused answer: its status, its JSON error body (when it parses) and its `Retry-After`.
-  init(status: Int, body: Data?, retryAfterHeader: String?) {
+  /// A refused answer: its status, its JSON error body (when it parses) and its `Retry-After`. On a
+  /// 401, whose it is (`UnauthorizedOrigin`) from the server's mark (`markHeader`) and whether the
+  /// server is known to mark its 401s (`marksUnauthorized`).
+  init(status: Int, body: Data?, retryAfterHeader: String?, markHeader: String? = nil, marksUnauthorized: Bool? = nil) {
     let parsed = body.flatMap { try? Wire.decoder.decode(APIErrorBody.self, from: $0) }
+    let fromProxy = status == 401
+      && !UnauthorizedOrigin.isServers(mark: UnauthorizedOrigin.mark(markHeader), body: body, marks: marksUnauthorized)
     self.init(status: status, code: parsed?.code, message: parsed?.error,
-              retryAfter: retryAfterHeader.flatMap(Self.retryAfterSeconds))
+              retryAfter: retryAfterHeader.flatMap(Self.retryAfterSeconds), fromProxy: fromProxy)
+  }
+
+  /// A background download's refusal, its body read from the file the system kept; `body` nil
+  /// when that file could not be read (before the first unlock). An unread 401 body is no word on
+  /// whose it is: the server's unless the server is known to mark its 401s, so a new token still
+  /// takes the book up again (`RenditionPlan.resumesWithNewToken`), where a proxy's never would.
+  static func downloadRefused(status: Int, body: Data?, retryAfterHeader: String?, markHeader: String?,
+                              marksUnauthorized: Bool?) -> APIError {
+    var e = APIError(status: status, body: body, retryAfterHeader: retryAfterHeader, markHeader: markHeader,
+                     marksUnauthorized: marksUnauthorized)
+    if body == nil, marksUnauthorized != true { e.fromProxy = false }
+    return e
   }
 
   /// A `Retry-After` header in seconds when it reads as a finite, non-negative number (the
@@ -156,6 +181,14 @@ struct OtherPlace: Codable, Equatable, Sendable {
   var updatedAt: String
 }
 
+/// The listen span that last placed a progress row, as its device sent it (`ListeningLastSpan`
+/// in types.ts, fe#421): its end on that device's own clock and its place before the server
+/// moved a file place onto the book's current file order.
+struct LastSpan: Codable, Equatable, Sendable {
+  var endedAt: String
+  var toPos: Double
+}
+
 /// A book's progress row (`Progress` in types.ts; renamed here, Foundation has a `Progress`).
 struct ProgressRow: Codable, Equatable, Sendable {
   var libraryId: Int
@@ -171,6 +204,9 @@ struct ProgressRow: Codable, Equatable, Sendable {
   var finishedAt: String?
   var deviceName: String?
   var otherPlace: OtherPlace?
+  /// Nil when anything but a device's listen wrote the row since (an Audible place sync leaves
+  /// none), and from a server before it.
+  var lastSpan: LastSpan?
 
   var ref: BookRef { BookRef(libraryId: libraryId, path: path) }
 }

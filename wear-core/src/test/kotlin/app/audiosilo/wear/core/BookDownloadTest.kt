@@ -285,6 +285,7 @@ class BookDownloadTest {
     for ((error, message) in
       listOf(
         APIError(401) to "Signed out. Set up the watch again from your phone.",
+        APIError(401, fromProxy = true) to UnauthorizedOrigin.REFUSED,
         APIError(404, "not_found") to "This book is no longer on the server.",
         APIError(422, "rendition_failed") to "A file of this book can't be made for the watch.",
         APIError(404, "rendition_unavailable") to "This server can't make books for the watch now.",
@@ -648,6 +649,13 @@ class ContinueRowsTest {
   }
 
   @Test
+  fun aRowKeepsTheLastSpanTheServerNamed() = runTest {
+    val span = LastSpan("2026-11-03T00:00:00.000Z", 10.0)
+    val rows = ContinueRows.build(listOf(row("A/Book", "2026-11-03T00:00:00Z").copy(lastSpan = span)), cached = { null }, fetch = { null })!!
+    assertEquals(span, rows.single().keptPlace().lastSpan)
+  }
+
+  @Test
   fun metadataRefreshesOnRequestAfterADayOrWhenTheClockMovesBack() = runTest {
     val progress = row("A/Book", "2026-11-03T00:00:00Z")
     val old = ContinueRow(progress.ref, "Old", "Ann", 3.0, 100.0, progress.updatedAt, metadataReadAt = T0)
@@ -705,6 +713,10 @@ class ContinueRowsTest {
     assertEquals("dev", p.deviceId)
     assertEquals(1.5, p.playbackSpeed)
     assertEquals(REF, p.ref)
+    assertNull(p.lastSpan)
+    // fe#421: the cut it names goes with it, as the Apple Watch keeps the whole row.
+    val span = LastSpan("2026-11-03T00:00:00.000Z", 42.0)
+    assertEquals(span, r.copy(lastSpan = span).keptPlace().lastSpan)
   }
 }
 

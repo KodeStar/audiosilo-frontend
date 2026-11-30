@@ -111,3 +111,56 @@ it('leaves a handoff held when it is only read', () => {
   expect(takeScanFor()).toBe('srv.2');
   expect(takeScanReconnect('tok')).toBe('srv.3');
 });
+
+// fe#357: a first run's tokens are spent as it ends, and on the web the tab keeps them (as
+// digests, never the token), so a reload then a move onto one of its entries exchanges nothing.
+describe('ended link tokens', () => {
+  const kept = new Map<string, string>();
+  const store = {
+    getItem: (k: string) => kept.get(k) ?? null,
+    setItem: (k: string, v: string) => void kept.set(k, v),
+    removeItem: (k: string) => void kept.delete(k),
+  };
+  beforeEach(() => {
+    kept.clear();
+    Object.defineProperty(globalThis, 'sessionStorage', { value: store, configurable: true });
+  });
+  afterEach(() => {
+    delete (globalThis as { sessionStorage?: unknown }).sessionStorage;
+  });
+
+  it('keeps them across a page load, as digests only', () => {
+    let fresh!: typeof import('./invite-handoff');
+    jest.isolateModules(() => {
+      fresh = jest.requireActual<typeof import('./invite-handoff')>('./invite-handoff');
+    });
+    fresh.endLinkTokens(['tok-a', 'tok-b']);
+    expect(fresh.linkTokenEnded('tok-a')).toBe(true);
+    expect([...kept.values()].join()).not.toContain('tok-');
+    jest.isolateModules(() => {
+      fresh = jest.requireActual<typeof import('./invite-handoff')>('./invite-handoff');
+    });
+    expect(fresh.linkTokenEnded('tok-a')).toBe(true);
+    expect(fresh.linkTokenEnded('tok-b')).toBe(true);
+    expect(fresh.linkTokenEnded('tok-c')).toBe(false);
+    expect(fresh.linkTokenEnded(undefined)).toBe(false);
+    fresh.resetEndedLinkTokensForTests();
+    expect(fresh.linkTokenEnded('tok-a')).toBe(false);
+  });
+
+  it('keeps them in memory when the tab refuses storage', () => {
+    let fresh!: typeof import('./invite-handoff');
+    jest.isolateModules(() => {
+      fresh = jest.requireActual<typeof import('./invite-handoff')>('./invite-handoff');
+    });
+    store.setItem = () => {
+      throw new Error('quota');
+    };
+    try {
+      fresh.endLinkTokens(['tok-d']);
+      expect(fresh.linkTokenEnded('tok-d')).toBe(true);
+    } finally {
+      store.setItem = (k: string, v: string) => void kept.set(k, v);
+    }
+  });
+});

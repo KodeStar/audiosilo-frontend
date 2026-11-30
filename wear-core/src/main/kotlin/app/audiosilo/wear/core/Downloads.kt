@@ -134,6 +134,8 @@ data class ContinueRow(
   /** The book's own speed, for the same offline first play. */
   val playbackSpeed: Double? = null,
   val metadataReadAt: StoredInstant? = null,
+  /** The row's last listen span (fe#421), so an offline first play dates this watch's own cut as the Apple Watch does. */
+  val lastSpan: LastSpan? = null,
 ) {
   val fraction: Double
     get() = if (duration > 0) minOf(1.0, position / duration) else 0.0
@@ -156,6 +158,7 @@ data class ContinueRow(
       version = version ?: 0,
       deviceId = deviceId,
       updatedAt = updatedAt,
+      lastSpan = lastSpan,
     )
 }
 
@@ -199,6 +202,7 @@ object ContinueRows {
           deviceId = p.deviceId,
           playbackSpeed = p.playbackSpeed,
           metadataReadAt = if (fresh != null) now else prior?.metadataReadAt,
+          lastSpan = p.lastSpan,
         )
     }
     return if (stillWanted()) rows else null

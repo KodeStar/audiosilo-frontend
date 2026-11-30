@@ -100,7 +100,8 @@ class ContinueListening(private val files: Files, private val onItemRead: (BookR
     } catch (e: CancellationException) {
       throw e
     } catch (e: APIError) {
-      if (current()) _problem.value = if (e.status == 401) RenditionPlan.message(RenditionPlan.Refusal.SignedOut) ?: "" else CANT_REACH
+      // A proxy's 401 is no sign-out (fe#499): said as the proxy's.
+      if (current()) _problem.value = if (e.status == 401) RenditionPlan.message(RenditionPlan.refusal(e)) ?: "" else CANT_REACH
     } catch (_: Exception) {
       if (current()) _problem.value = CANT_REACH
     } finally {

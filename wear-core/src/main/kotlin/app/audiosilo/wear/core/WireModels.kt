@@ -46,6 +46,8 @@ data class ServerCapabilities(
   val renditions: Boolean? = null,
   val coverSizes: Boolean? = null,
   val addresses: Boolean? = null,
+  /** The server marks every 401 of its own (WS-401-MARK): an unmarked 401 is a proxy's (`UnauthorizedOrigin`). */
+  val unauthorizedMark: Boolean? = null,
 )
 
 @Serializable
@@ -63,6 +65,10 @@ data class ServerInfo(
    */
   val supportsWatch: Boolean
     get() = capabilities?.listeningSync == true && (renditions ?: emptyList()).contains("watch")
+
+  /** Whether the server marks its 401s (`UnauthorizedOrigin`); null when not known. */
+  val marksUnauthorized: Boolean?
+    get() = capabilities?.unauthorizedMark
 }
 
 @Serializable data class WireUser(val id: Long, val username: String, val displayName: String? = null)
@@ -89,13 +95,25 @@ data class APIError(
   override val message: String? = null,
   /** `Retry-After` in seconds, when the answer carried one. */
   val retryAfter: Double? = null,
+  /** A 401 a sign-in proxy in front of the server sent, not the server (`UnauthorizedOrigin`): never a sign-out. */
+  val fromProxy: Boolean = false,
 ) : Exception("HTTP $status${code?.let { " $it" } ?: ""}") {
   companion object {
     /** The longest wait a `Retry-After` is taken for: any longer is this long. */
     const val MAX_RETRY_AFTER: Double = 3600.0
 
-    /** A refused answer: its status, its JSON error body (when it parses) and its `Retry-After`. */
-    fun of(status: Int, body: String?, retryAfterHeader: String?): APIError {
+    /**
+     * A refused answer: its status, its JSON error body (when it parses) and its `Retry-After`. On a
+     * 401, whose it is (`UnauthorizedOrigin`) from the server's mark (`markHeader`) and whether the
+     * server is known to mark its 401s (`marksUnauthorized`).
+     */
+    fun of(
+      status: Int,
+      body: String?,
+      retryAfterHeader: String?,
+      markHeader: String? = null,
+      marksUnauthorized: Boolean? = null,
+    ): APIError {
       val parsed =
         body?.let {
           try {
@@ -104,7 +122,9 @@ data class APIError(
             null
           }
         }
-      return APIError(status, parsed?.code, parsed?.error, retryAfterHeader?.let(::retryAfterSeconds))
+      val fromProxy =
+        status == 401 && !UnauthorizedOrigin.isServers(UnauthorizedOrigin.mark(markHeader), body, marksUnauthorized)
+      return APIError(status, parsed?.code, parsed?.error, retryAfterHeader?.let(::retryAfterSeconds), fromProxy)
     }
 
     /**
@@ -174,6 +194,13 @@ data class OtherPlace(
   val updatedAt: String,
 )
 
+/**
+ * The listen span that last placed a progress row, as its device sent it (`ListeningLastSpan` in
+ * types.ts, fe#421): its end on that device's own clock and its place before the server moved a
+ * file place onto the book's current file order.
+ */
+@Serializable data class LastSpan(val endedAt: String, val toPos: Double)
+
 /** A book's progress row (`Progress` in types.ts). */
 @Serializable
 data class ProgressRow(
@@ -190,6 +217,11 @@ data class ProgressRow(
   val finishedAt: String? = null,
   val deviceName: String? = null,
   val otherPlace: OtherPlace? = null,
+  /**
+   * Null when anything but a device's listen wrote the row since (an Audible place sync leaves
+   * none), and from a server before it.
+   */
+  val lastSpan: LastSpan? = null,
 ) {
   val ref: BookRef
     get() = BookRef(libraryId, path)

@@ -10,6 +10,9 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -238,6 +241,57 @@ class ResumeTest {
       plan(300.0, "a.mp3", 300.0),
       Resume.plan(local, row(device = "watch", updatedAt = "2026-10-25T07:59:58Z"), "watch", 2, 1800.0),
     )
+  }
+
+  @Serializable private data class VectorPlace(val position: Double, val file: String? = null, val filePos: Double? = null, val at: String)
+
+  @Serializable
+  private data class VectorExpect(
+    val position: Double,
+    val file: String? = null,
+    val filePos: Double? = null,
+    val start: ListeningStart,
+    val unfinish: Boolean,
+    val tookRow: Boolean,
+  )
+
+  @Serializable
+  private data class OwnRowVector(
+    val name: String,
+    val local: VectorPlace? = null,
+    val row: JsonObject,
+    val ackVersion: Int? = null,
+    val clockSkewMs: Double? = null,
+    val expect: VectorExpect,
+  )
+
+  // fe#421, shared with watch-core's PlayerRulesTests: the own row by the cut it names
+  // (`last_span`), and by its own time when the server names none.
+  @Test
+  fun sharedOwnRowVectors() {
+    val json = requireNotNull(javaClass.getResource("/resume-own-row.json")).readText()
+    val vectors = Json.decodeFromString<List<OwnRowVector>>(json)
+    assertEquals(15, vectors.size)
+    for (v in vectors) {
+      // The row as the server sends it, through the watch's own wire decoder.
+      val row = Wire.json.decodeFromJsonElement(ProgressRow.serializer(), v.row)
+      val local = v.local?.let { LocalPlace(it.position, it.file, it.filePos, iso(it.at)) }
+      val e = v.expect
+      assertEquals(
+        v.name,
+        plan(e.position, e.file, e.filePos, e.start, e.unfinish, e.tookRow),
+        Resume.plan(local, row, "watch", v.ackVersion, 1800.0, clockSkewMs = v.clockSkewMs ?: 0.0),
+      )
+    }
+  }
+
+  // A taken own row becomes the watch's place at the cut's own end, not the row's arrival.
+  @Test
+  fun theWatchsOwnRowIsDatedByItsLastSpan() {
+    val r = row(position = 640.73, version = 29, device = "watch", updatedAt = "2026-10-25T08:00:12.400Z")
+    assertEquals(iso("2026-10-25T08:00:12.400Z"), LocalPlace.fromRow(r, 0.0)?.at)
+    val spanned = r.copy(lastSpan = LastSpan("2026-10-25T08:00:12.000Z", 640.73))
+    assertEquals(LocalPlace(640.73, at = iso("2026-10-25T08:00:12.000Z"), speed = 1.0), LocalPlace.fromRow(spanned, 15_000.0))
   }
 
   @Test

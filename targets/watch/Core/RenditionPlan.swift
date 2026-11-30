@@ -94,8 +94,11 @@ enum RenditionPlan {
     case failed(retryAfter: TimeInterval?)
     /// This server makes no renditions now (404 `rendition_unavailable`, 400 `bad_rendition`).
     case unavailable
-    /// The sign-in is gone (401): sign in again from the phone.
+    /// The sign-in is gone (the server's own 401): sign in again from the phone.
     case signedOut
+    /// A sign-in proxy in front of the server turned the request away (its 401, fe#499): the
+    /// sign-in stands; Try again once the proxy lets the watch through.
+    case proxy
     /// The book or file is gone (404), or no access (403).
     case gone
   }
@@ -112,7 +115,7 @@ enum RenditionPlan {
   /// lost sign-in: kept as "no chapters", those would stay in the book's timeline for good.
   static func meansNoChapters(_ e: APIError) -> Bool {
     switch refusal(e) {
-    case .retry, .signedOut: return false
+    case .retry, .signedOut, .proxy: return false
     case .failed, .unavailable, .gone: return true
     }
   }
@@ -150,6 +153,7 @@ enum RenditionPlan {
     case .failed: return "A file of this book can't be made for the watch."
     case .unavailable: return "This server can't make books for the watch now."
     case .signedOut: return "Signed out. Set up the watch again from your iPhone."
+    case .proxy: return UnauthorizedOrigin.REFUSED
     case .gone: return "This book is no longer on the server."
     }
   }
@@ -188,7 +192,7 @@ enum RenditionPlan {
     let retry = max(MIN_POLL, e.retryAfter ?? DEFAULT_POLL)
     switch (e.status, e.code) {
     case (422, _): return .failed(retryAfter: e.retryAfter)
-    case (401, _): return .signedOut
+    case (401, _): return e.fromProxy ? .proxy : .signedOut
     case (_, "rendition_unavailable"), (_, "bad_rendition"): return .unavailable
     case (403, _), (404, _): return .gone
     case (500..., _), (429, _), (408, _): return .retry(after: retry)

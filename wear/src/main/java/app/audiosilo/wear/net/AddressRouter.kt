@@ -1,7 +1,10 @@
 // Which of the account's addresses the watch uses now (the twin of
 // targets/watch/Net/AddressRouter.swift): re-picked at launch, on coming to the foreground and
 // every 90 s while in it. Home only after a tokenless probe answered this server's id
-// (AddressPicker); else away; else the paired URL. A background worker picks for itself
+// (AddressPicker); else away; else the paired URL. With no home address, away stands in for a paired
+// URL that does not answer as this server, so a sign-in through away stays there until the paired
+// URL works again (fe#519), and a token waits for that pick instead of going to the paired URL
+// unasked ([AddressRouter.tokenBase], [AddressRouter.proven]). A background worker picks for itself
 // (`AddressPicker.pick` over its own network), so this is the foreground's pick only; a book's
 // long run keeps its own pick proven with ProvenBookServer, below.
 package app.audiosilo.wear.net
@@ -20,7 +23,10 @@ import app.audiosilo.wear.core.secondsSince
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -35,32 +41,79 @@ class AddressRouter(private val scope: CoroutineScope, private val probe: Server
   val current: StateFlow<String?> = pick.asStateFlow()
 
   private val generation = AtomicInteger()
+
+  /** Counts sign-outs: a request still waiting for the pick then sends nothing. */
+  private val signOuts = AtomicInteger()
+
+  /** The pick in flight, which a request waiting for its address joins ([proven]). */
+  @Volatile private var picking: Deferred<Unit>? = null
   private var timer: Job? = null
 
   /**
-   * The address for `account` now: the pick while it is still one of its own. With none (a launch,
-   * before the probe), what a home that did not answer leaves: never a home address unproven
-   * while another is known.
+   * The address for `account` now, for what carries no token (the server check, the address shown):
+   * the pick while it is still one of its own. With none (a launch, before the probe), what a home
+   * that did not answer leaves: never a home address unproven while another is known.
    */
-  fun base(account: Account): String {
-    val c = pick.value
-    if (c != null && AddressPicker.isOwn(c, account.serverUrl, account.addresses)) return c
-    return AddressPicker.unproven(account.serverUrl, account.addresses)
+  fun base(account: Account): String = tokenBase(account) ?: AddressPicker.unproven(account.serverUrl, account.addresses)
+
+  /**
+   * Where the token may go now: null while it must wait for the pick (no pick yet, and away stands
+   * in for a paired URL not yet asked: `AddressPicker.tokenBase`).
+   */
+  fun tokenBase(account: Account): String? = AddressPicker.tokenBase(pick.value, account.serverUrl, account.addresses)
+
+  /**
+   * Where the token may go, once the pick allows it: the pick in flight is joined (a launch's, or a
+   * newer one that dropped it), else one is made (the paired URL asked with no token, never home).
+   * Null after a sign-out meanwhile, or when the pick it made was dropped.
+   */
+  suspend fun proven(account: Account): String? {
+    val session = signOuts.get()
+    var made = false
+    while (session == signOuts.get()) {
+      tokenBase(account)?.let { return it }
+      val inFlight = picking?.takeIf { !it.isCompleted }
+      if (inFlight != null) {
+        inFlight.join()
+        continue
+      }
+      if (made) return null
+      made = true
+      repick(account)
+    }
+    return null
   }
 
   /** Start on the address the sign-in answered at (already proven: the exchange checked it). */
   fun start(at: String?) {
-    generation.incrementAndGet()
+    drop()
     pick.value = at
   }
 
+  /**
+   * Pick now (`AddressPicker.pick`), in [scope] so a request that joined it ([proven]) and gave up
+   * leaves it to land. The answer is dropped when a newer pick, a sign-in, a leave or a sign-out came
+   * first.
+   */
   suspend fun repick(account: Account) {
     val mine = generation.incrementAndGet()
-    val url = AddressPicker.pick(account.serverUrl, account.addresses, account.serverId, probe)
-    if (mine == generation.get()) pick.value = url
+    val task =
+      scope.async(start = CoroutineStart.LAZY) {
+        val url = AddressPicker.pick(account.serverUrl, account.addresses, account.serverId, probe)
+        if (mine == generation.get()) {
+          pick.value = url
+          picking = null
+        }
+      }
+    picking = task
+    task.start()
+    task.await()
   }
 
-  /** Ask home again every `HOME_RECHECK` while in the foreground (walking in the door raises no event). */
+  /**
+   * Ask again every `HOME_RECHECK` while in the foreground (walking in the door, or the paired URL
+   * coming back, raises no event): `AddressPicker.rechecks`.
+   */
   fun startRechecks(account: () -> Account?) {
     timer?.cancel()
     timer =
@@ -68,7 +121,7 @@ class AddressRouter(private val scope: CoroutineScope, private val probe: Server
         while (isActive) {
           delay((HOME_RECHECK * 1000).toLong())
           val a = account() ?: continue
-          if (a.addresses?.home != null) repick(a)
+          if (AddressPicker.rechecks(pick.value, a.serverUrl, a.addresses)) repick(a)
         }
       }
   }
@@ -84,7 +137,7 @@ class AddressRouter(private val scope: CoroutineScope, private val probe: Server
    * it again. A probe still in flight is dropped too, or its answer would land home after this.
    */
   fun leaveHome(account: Account) {
-    generation.incrementAndGet()
+    drop()
     val c = pick.value ?: return
     val home = account.addresses?.home ?: return
     if (AddressPicker.sameURL(c, home)) pick.value = AddressPicker.fallback(account.serverUrl, account.addresses)
@@ -92,8 +145,14 @@ class AddressRouter(private val scope: CoroutineScope, private val probe: Server
 
   /** Signed out: no pick. */
   fun reset() {
-    generation.incrementAndGet()
+    drop()
+    signOuts.incrementAndGet()
     pick.value = null
+  }
+
+  private fun drop() {
+    generation.incrementAndGet()
+    picking = null
   }
 
   companion object {
