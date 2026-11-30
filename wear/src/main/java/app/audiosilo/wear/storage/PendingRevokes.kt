@@ -13,6 +13,7 @@ import app.audiosilo.wear.core.Wire
 import app.audiosilo.wear.core.sha256Hex
 import app.audiosilo.wear.net.ApiClient
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.BadPaddingException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
@@ -31,14 +32,23 @@ internal class PendingRevokes(
   private val sinceBootMs: () -> Long = SystemClock::elapsedRealtime,
   /** This boot's identity (`bootId`), null when unknown: the age is then the wall clock's. */
   private val boot: () -> String? = { null },
+  /**
+   * Told whether a request waits, so `ClockChangeReceiver` is on only then (fe#555): true before
+   * one is sealed, then what each pass leaves.
+   */
+  private val waiting: (Boolean) -> Unit = {},
   /** Wall-clock ms (the tests' seam). */
   private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
   private val sending = Mutex()
 
+  /** A pass asked for that has not started: one asked for meanwhile is that pass. */
+  private val passQueued = AtomicBoolean(false)
+
   /**
-   * Held while a write time moves (`inBootAge`): a pass and `reanchor` never put back the time the
-   * other moved on.
+   * Held while `waiting` is told (a request sealed meanwhile never finds the receiver turned off
+   * after it), and while a write time moves (`inBootAge`: a pass and `reanchor` never put back the
+   * time the other moved on).
    */
   private val lock = Any()
 
@@ -52,7 +62,11 @@ internal class PendingRevokes(
     val addresses =
       listOfNotNull(first, account.addresses?.home, account.addresses?.away, account.serverUrl).distinctBy(AddressPicker::trimSlashes)
     val written = boot()
-    return seal(file(token), RevokeRequest(account.serverId, addresses, token, written, written?.let { sinceBootMs() }))
+    val request = RevokeRequest(account.serverId, addresses, token, written, written?.let { sinceBootMs() })
+    return synchronized(lock) {
+      waiting(true)
+      seal(file(token), request)
+    }
   }
 
   /** Write `request` sealed at `kept`: false when it can't be (a full disk). */
@@ -86,11 +100,36 @@ internal class PendingRevokes(
     }
   }
 
+  /**
+   * A pass over the requests. One asked for while another waits to start is that pass, which reads
+   * everything after the ask: a cold start's launch, network and clock-set asks probe once more,
+   * not three times.
+   */
   suspend fun retry(
     session: () -> JsonLoad<String>,
     probe: suspend (String) -> String? = { ApiClient.probeServerId(it) },
     logout: suspend (String, String) -> Unit = { base, token -> ApiClient(base, token).logout() },
-  ) = sending.withLock {
+  ) {
+    if (!passQueued.compareAndSet(false, true)) return
+    var started = false
+    try {
+      sending.withLock {
+        started = true
+        passQueued.set(false)
+        pass(session, probe, logout)
+        synchronized(lock) { waiting(directory.listFiles().orEmpty().any { it.extension == "bin" }) }
+      }
+    } finally {
+      // Cancelled while it waited for the pass in flight: the next ask queues one again.
+      if (!started) passQueued.set(false)
+    }
+  }
+
+  private suspend fun pass(
+    session: () -> JsonLoad<String>,
+    probe: suspend (String) -> String?,
+    logout: suspend (String, String) -> Unit,
+  ) {
     for (kept in directory.listFiles().orEmpty()) {
       if (kept.extension != "bin") continue
       try {

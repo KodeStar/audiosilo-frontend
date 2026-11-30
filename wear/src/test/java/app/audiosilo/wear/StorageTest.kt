@@ -35,6 +35,10 @@ import java.time.Instant
 import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -326,7 +330,8 @@ class TokenStoreTest {
 
   // fe#555: the receiver is declared in the manifest for the system's clock broadcast, so a clock
   // set right after the writing boot's last pass moves the write time on (the test below), with
-  // the app closed too (the module's directory is the unit tests' working directory).
+  // the app closed too (the module's directory is the unit tests' working directory). Off there:
+  // on only while a request waits (the test after it).
   @Test
   fun theClockChangeReceiverIsDeclaredForTheTimeSetBroadcast() {
     val manifest = File("src/main/AndroidManifest.xml").readText()
@@ -334,6 +339,45 @@ class TokenStoreTest {
     assertNotNull("ClockChangeReceiver is declared", receiver)
     assertTrue(receiver!!.contains("android:name=\"${Intent.ACTION_TIME_CHANGED}\""))
     assertTrue("no other app's broadcast reaches it", receiver.contains("android:exported=\"false\""))
+    assertTrue("a watch with no request waiting is not woken", receiver.contains("android:enabled=\"false\""))
+  }
+
+  // The receiver is on from before a request is sealed until a pass leaves none.
+  @Test
+  fun theClockChangeReceiverIsOnOnlyWhileARequestWaits() = runTest {
+    val told = mutableListOf<Boolean>()
+    val store = PendingRevokes(File(dir, "pending"), PlainCipher(), waiting = { told += it })
+    assertTrue(store.remember(Account("srv", "Home", 1, "reader", "https://away.invalid", signedInAt = Instant.EPOCH), "old"))
+    assertEquals(listOf(true), told)
+    store.retry({ JsonLoad.Missing }, { null }) { _, _ -> throw AssertionError("no server answers") }
+    assertEquals("still waiting", true, told.last())
+    store.retry({ JsonLoad.Missing }, { "srv" }) { _, _ -> }
+    assertFalse(store.contains("old"))
+    assertEquals("none waits", false, told.last())
+  }
+
+  // A pass asked for while another waits to start is that pass (a cold start's launch, network and
+  // clock-set asks come together): the addresses are probed once more, not twice.
+  @Test
+  fun aPassAskedForWhileOneWaitsIsThatPass() = runTest {
+    val store = PendingRevokes(File(dir, "pending"), PlainCipher())
+    assertTrue(store.remember(Account("srv", "Home", 1, "reader", "https://away.invalid", signedInAt = Instant.EPOCH), "old"))
+    val inFlight = CompletableDeferred<Unit>()
+    var probes = 0
+    val passes =
+      List(3) {
+        launch {
+          store.retry({ JsonLoad.Missing }, { probes++; inFlight.await(); null }) { _, _ -> throw AssertionError("no server answers") }
+        }
+      }
+    runCurrent()
+    assertEquals("the first pass is in flight", 1, probes)
+    inFlight.complete(Unit)
+    passes.joinAll()
+    assertEquals("one more pass, not two", 2, probes)
+    assertTrue(store.contains("old"))
+    store.retry({ JsonLoad.Missing }, { probes++; null }) { _, _ -> throw AssertionError("no server answers") }
+    assertEquals("a later ask is a pass of its own", 3, probes)
   }
 
   // fe#555: what the receiver holds the broadcast for. The clock set right after the writing boot's

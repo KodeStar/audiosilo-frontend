@@ -65,6 +65,7 @@ import app.audiosilo.wear.net.WorkRequests
 import app.audiosilo.wear.playback.LoadedBook
 import app.audiosilo.wear.playback.PlayerEngine
 import app.audiosilo.wear.phone.PhoneLink
+import app.audiosilo.wear.storage.ClockChangeReceiver
 import app.audiosilo.wear.storage.DeviceIdentity
 import app.audiosilo.wear.storage.Files
 import app.audiosilo.wear.storage.KeystoreCipher
@@ -207,7 +208,12 @@ class AppModel private constructor(private val context: Context) {
   val files = Files(context)
   private val tokens = TokenStore(files.session, KeystoreCipher())
   private val revokes =
-    PendingRevokes(files.pendingRevokes, KeystoreCipher("audiosilo.revokes"), boot = { PendingRevokes.bootId(context) })
+    PendingRevokes(
+      files.pendingRevokes,
+      KeystoreCipher("audiosilo.revokes"),
+      boot = { PendingRevokes.bootId(context) },
+      waiting = { ClockChangeReceiver.enable(context, it) },
+    )
   val deviceId: String = DeviceIdentity.deviceId(files.deviceIdFile)
   /** Durable: it names whose listening a launch recovers and which token it sends (`startSession`). */
   private val accountFile = JsonFile(files.account, Account.serializer(), durable = true)
