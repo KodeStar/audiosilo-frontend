@@ -5211,6 +5211,129 @@ describe('CastPlaybackService', () => {
         expect(t.snaps.some((s) => s.state === 'loading')).toBe(false);
       });
 
+      // fe#558: the receiver still holds the media the queue replaces (another book, the file
+      // before), which no play, seek or speed of this book is sent to.
+      /** The first book playing, then a second's queue never answered within the wait. */
+      async function neverAnswered() {
+        const t = setup();
+        await t.svc.load(TRACKS, 0, 0, [], { ...BOOK, path: 'Other' });
+        await t.svc.play();
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 5 });
+        holdLoad(t);
+        const loading = t.svc.load(TRACKS, 1, 30, [], BOOK);
+        await flush();
+        t.tick(20_000);
+        jest.advanceTimersByTime(20_000);
+        await loading;
+        jest.mocked(t.remote.play).mockClear();
+        jest.mocked(t.remote.setRate).mockClear();
+        return t;
+      }
+
+      it('sends no play, speed or seek to the media it replaces', async () => {
+        const t = await neverAnswered();
+        await t.svc.setRate(1.5);
+        await t.svc.play();
+        await t.svc.play();
+        expect(t.remote.play).not.toHaveBeenCalled();
+        expect(t.remote.setRate).not.toHaveBeenCalled();
+        expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 30, rate: 1.5 });
+        // A seek sends the queue again there, at that speed.
+        const loads = t.remote.loads.length;
+        await t.svc.seekTo(40);
+        expect(t.remote.seek).not.toHaveBeenCalled();
+        expect(t.remote.loads).toHaveLength(loads + 1);
+        expect(t.remote.loads.at(-1)).toMatchObject({ startIndex: 1, startTime: 40, rate: 1.5 });
+      });
+
+      it('landing within the hold it takes the speed, and is played once', async () => {
+        const t = await neverAnswered();
+        await t.svc.setRate(1.5);
+        await t.svc.play();
+        t.status({ playerState: 'buffering', contentId: t.url(1), position: 30 });
+        t.status({ playerState: 'paused', contentId: t.url(1), position: 30 });
+        await flush();
+        expect(t.remote.setRate).toHaveBeenCalledTimes(1);
+        expect(t.remote.setRate).toHaveBeenCalledWith(1.5);
+        expect(t.remote.play).toHaveBeenCalledTimes(1);
+        t.status({ playerState: 'playing', contentId: t.url(1), position: 31 });
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 1 });
+        // Landed: its controls reach it again.
+        await t.svc.pause();
+        await t.svc.play();
+        await t.svc.seekTo(40);
+        expect(t.remote.play).toHaveBeenCalledTimes(2);
+        expect(t.remote.seek).toHaveBeenCalledWith(40);
+      });
+
+      it('landing long after the held play it stays paused', async () => {
+        const t = await neverAnswered();
+        await t.svc.play();
+        t.tick(6_000); // past `PLAY_HOLD_MS` since the queue was sent
+        t.status({ playerState: 'paused', contentId: t.url(1), position: 30 });
+        await flush();
+        expect(t.remote.play).not.toHaveBeenCalled();
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'paused', trackIndex: 1 });
+      });
+
+      it('a play pressed past the hold loads it again there', async () => {
+        const t = await neverAnswered();
+        t.tick(6_000);
+        const loads = t.remote.loads.length;
+        await t.svc.play();
+        expect(t.remote.play).not.toHaveBeenCalled();
+        expect(t.remote.loads).toHaveLength(loads + 1);
+        expect(t.remote.loads.at(-1)).toMatchObject({
+          startIndex: 1,
+          startTime: 30,
+          autoplay: true,
+        });
+      });
+
+      /** The book playing, then a file jump (sent playing or paused) with its load held. */
+      async function jumpHeld(playing: boolean) {
+        const t = setup();
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        if (playing) await t.svc.play();
+        t.status({ playerState: playing ? 'playing' : 'paused', contentId: t.url(0), position: 5 });
+        holdLoad(t);
+        const jump = t.svc.skipToTrack(2, 0);
+        await flush();
+        expect(t.remote.loads.at(-1)).toMatchObject({ autoplay: playing });
+        jest.mocked(t.remote.play).mockClear();
+        return { t, jump };
+      }
+
+      it('a play held for it goes only as it lands', async () => {
+        const { t, jump } = await jumpHeld(false);
+        await t.svc.play();
+        t.tick(20_000);
+        jest.advanceTimersByTime(20_000);
+        await jump;
+        expect(t.remote.play).not.toHaveBeenCalled();
+        t.status({ playerState: 'paused', contentId: t.url(2), position: 0 });
+        expect(t.remote.play).toHaveBeenCalledTimes(1);
+      });
+
+      it.each([
+        ['while it was out', true],
+        ['after the wait', false],
+      ])('a pause asked %s pauses it as it lands playing', async (_when, early) => {
+        const { t, jump } = await jumpHeld(true);
+        if (early) await t.svc.pause();
+        t.tick(20_000);
+        jest.advanceTimersByTime(20_000);
+        await jump;
+        if (!early) await t.svc.pause();
+        expect(t.remote.pause).toHaveBeenCalledTimes(1);
+        t.tick(10_000);
+        t.status({ playerState: 'playing', contentId: t.url(2), position: 0 });
+        expect(t.remote.pause).toHaveBeenCalledTimes(2);
+        t.status({ playerState: 'paused', contentId: t.url(2), position: 0.5 });
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'paused', trackIndex: 2 });
+        expect(t.remote.play).not.toHaveBeenCalled();
+      });
+
       it("the play its landing had sent is not sent again over the TV remote's pause", async () => {
         const t = setup();
         holdLoad(t);

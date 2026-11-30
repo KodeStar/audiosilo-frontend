@@ -500,11 +500,12 @@ export class CastPlaybackService implements PlaybackService {
   private intentValue: boolean | null = null;
   /** Bumped by every play or pause this phone asks for (`play`, `pause`): a refused queue meant
    * paused pauses the later file the receiver went on to only when none came since
-   * (`pauseIfPlaysOn`), as does a pause the receiver rejected (`pauseOwed`). */
+   * (`pauseIfPlaysOn`), as does a pause owed (`pauseOwed`). */
   private asks = 0;
-  /** A pause this phone sent that the receiver rejected (idle on an error, between files), by
-   * the queue (`queueSeq`) and ask (`asks`) it was sent at: the receiver's own autoplay of a later
-   * file would play through it, and its `playing` is paused again (`resendPause`). */
+  /** A pause this phone sent that the receiver rejected (idle on an error, between files), or that
+   * a queue never answered (`unlandedQueue`) had not landed for, by the queue (`queueSeq`) and ask
+   * (`asks`) it was asked at: the receiver's own autoplay of a later file, or that queue's, would
+   * play through it, and its `playing` is paused again (`resendPause`). */
   private pauseOwed: { queue: number; ask: number } | null = null;
   /** The play a queue's paused landing sent (`settleLanding`), by the queue (`queueSeq`) and ask
    * (`asks`) it was sent at: the answer to that queue's load, coming later, sends no second one
@@ -563,7 +564,7 @@ export class CastPlaybackService implements PlaybackService {
   private holdTimerEnd: number | null = null;
   /** The queue (`queueSeq`) whose load the receiver never answered (`answered`), when it is the
    * last one sent: a reload shown `playing` on the phone's word alone hands such a one to the
-   * store's stall watchdog (`reload`). */
+   * store's stall watchdog (`reload`), and until it lands no play of it is sent (`unlandedQueue`). */
   private unanswered: number | null = null;
   /** Bumped by each status event. A reload uses it to tell whether the receiver answered. */
   private heard = 0;
@@ -864,6 +865,15 @@ export class CastPlaybackService implements PlaybackService {
       await this.reloadPlaying();
       return;
     }
+    // The queue last sent was never answered nor landed (`unlandedQueue`): a play now would play
+    // the media it replaces. Held as one on its way is (its paused landing plays, `settleLanding`),
+    // nothing sent so no command's echo to wait for; past the hold the queue goes again, playing.
+    const unlanded = this.unlandedQueue();
+    if (unlanded) {
+      this.commanded = null;
+      if (this.now() - unlanded.at >= PLAY_HOLD_MS) await this.reloadPlaying();
+      return;
+    }
     // The receiver is on a later file it went on to from a stalled one (`skippingStalled`): a play
     // would play that file, not the one the book is on, which is loaded again there instead.
     if (this.skippingStalled()) {
@@ -924,6 +934,9 @@ export class CastPlaybackService implements PlaybackService {
       return;
     }
     const queue = this.queueSeq;
+    // Sent all the same (it stops what the receiver still plays), and owed to a queue never
+    // answered that lands playing.
+    if (this.unlandedQueue()) this.pauseOwed = { queue, ask };
     try {
       await this.remote.pause();
     } catch (err) {
@@ -947,11 +960,11 @@ export class CastPlaybackService implements PlaybackService {
     }
     const item = this.loaded?.items[this.snapshot.trackIndex];
     this.askMove();
-    if (item?.transcoded || this.needsReload || this.skippingStalled()) {
+    if (item?.transcoded || this.needsReload || this.skippingStalled() || this.unlandedQueue()) {
       // The receiver can't seek a transcoded stream: ask for it from there. Nor while it is on a
-      // later file it went on to from a stalled one (`skippingStalled`): a seek would move that
-      // file, not the one the book is on. A newer queue (or a reset) that replaced this one has
-      // the place now.
+      // later file it went on to from a stalled one (`skippingStalled`), or plays the media a queue
+      // never answered replaces (`unlandedQueue`): a seek would move that, not the file the book
+      // is on. A newer queue (or a reset) that replaced this one has the place now.
       if (!(await this.sendQueue(this.snapshot.trackIndex, positionInTrack, this.playOn()))) {
         return;
       }
@@ -995,8 +1008,10 @@ export class CastPlaybackService implements PlaybackService {
     // already reads the asked speed.
     this.snapshot = { ...this.snapshot, rate };
     this.rateAskedAt = this.now();
-    // Another sender's book keeps its own speed: ours goes with our next load.
-    if (!this.foreignMedia) await this.remote.setRate(rate).catch(() => undefined);
+    // Another sender's book keeps its own speed: ours goes with our next load. So does the media
+    // a queue never answered replaces: ours goes as that queue lands (`settleLanding`).
+    if (!this.foreignMedia && !this.unlandedQueue())
+      await this.remote.setRate(rate).catch(() => undefined);
     this.update({ rate });
   }
 
@@ -1344,6 +1359,14 @@ export class CastPlaybackService implements PlaybackService {
     return index === from.trackIndex && at > 0 && at >= from.position - JUMP_SLACK_S;
   }
 
+  /** The place asked by the queue last sent while the receiver neither answered that queue
+   * (`unanswered`) nor landed it: it may still hold the media the queue replaces, which no play,
+   * seek or speed of this book is sent to. Null otherwise. */
+  private unlandedQueue(): Intent | null {
+    const want = this.intended;
+    return this.unanswered === this.queueSeq && want?.queued && !want.landed ? want : null;
+  }
+
   /** Whether file `index` is another file than the one this phone means (`intended`) while
    * that has not landed, less than `ASKED_MOVE_MS` after the move. */
   private unlandedOther(index: number | null): boolean {
@@ -1670,11 +1693,13 @@ export class CastPlaybackService implements PlaybackService {
    * play reached the receiver while it still took the queue (the store's play once a load
    * answered, before the receiver had loaded the file), and the book would sit paused where a
    * play was asked. That landing is no word from the receiver on the play state (`onStatus`).
+   * A queue never answered takes the speed set since it was sent (`setRate`).
    */
   private settleLanding(status: CastMediaStatus) {
     const want = this.intended;
     if (!want?.queued) return;
     want.queued = false;
+    if (this.unanswered === this.queueSeq) void this.setRate(this.snapshot.rate);
     if (status.playerState === 'paused' && this.playIntent === true) {
       const sent: LandingPlay = { queue: this.queueSeq, ask: this.asks };
       this.landingPlay = sent;
@@ -1981,10 +2006,10 @@ export class CastPlaybackService implements PlaybackService {
     return held;
   }
 
-  /** The receiver settled `playing` or not with a pause it rejected owed (`pauseOwed`), no play,
-   * pause or queue of this phone's since: its `playing` (a later file it autoplayed) is paused
-   * again, no word on the play intent. Settled either way, nothing is owed from then on. Returns
-   * whether the pause was sent. */
+  /** The receiver settled `playing` or not with a pause owed (`pauseOwed`), no play, pause or
+   * queue of this phone's since: its `playing` (a later file it autoplayed) is paused again, no
+   * word on the play intent. Settled either way, nothing is owed from then on. Returns whether
+   * the pause was sent. */
   private resendPause(playing: boolean): boolean {
     const owed = this.pauseOwed;
     this.pauseOwed = null;
@@ -2165,7 +2190,11 @@ export class CastPlaybackService implements PlaybackService {
           : null;
       const played = !!landing || (!heard && !!this.intended?.landed && !this.intended.queued);
       if (this.playIntent !== null && this.playIntent !== play) {
-        if (!(this.playIntent && played)) {
+        // Never answered nor landed: either would reach the media it replaces. Its paused landing
+        // plays (`settleLanding`), and its playing one is paused (`resendPause`).
+        if (this.unlandedQueue()) {
+          if (!this.playIntent) this.pauseOwed = { queue: q, ask: this.asks };
+        } else if (!(this.playIntent && played)) {
           void (this.playIntent ? this.remote.play() : this.remote.pause()).catch(() => undefined);
         } else if (landing) {
           landing.answered = true;

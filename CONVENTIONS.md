@@ -5086,7 +5086,12 @@ on first need). NOT device-verified (no Cast device yet).
   no answer (the handover's, `play`: `playing` then `loading`), never a plain Play, unless a
   play or pause was asked since or the receiver landed the place. A play asked for while a queue of
   ours (or its mint) is on its way is not sent to the receiver, nor does it send a second queue
-  (for at most `PLAY_HOLD_MS`, 25 s, so a load never answered holds no play for good):
+  (for at most `PLAY_HOLD_MS`, 25 s, so a load never answered holds no play for good; one that
+  ran out of its `LOAD_ANSWER_MS` with no landing, `unlandedQueue`, may leave the media it replaces
+  on the receiver, another book included, so no play, speed or seek is sent there, fe#558: a play
+  is held for its landing, or past `PLAY_HOLD_MS` sends the queue again, a seek sends it again
+  there, the speed goes as it lands; a pause is sent, as it only stops that media, and is owed to
+  the queue, `pauseOwed`, should it land playing):
   the queue goes out playing, or is played once it answers (a load refused with no mint due
   included), and a queue that lands paused while a play stands (a seek made before it landed
   included, sent or read) is played then, once (`settleLanding`; the load's answer after it
