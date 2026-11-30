@@ -14,16 +14,35 @@ enum DownloadEvent {
   /// The file, moved out of the system's temporary location to `staged`.
   case finished(DownloadTaskTag, staged: URL)
   /// The server refused (the status was not 200/206).
-  case refused(DownloadTaskTag, APIError)
+  case refused(DownloadTaskTag, APIError, authorization: String?)
   /// No answer, or the transfer broke; `resumeData` resumes it.
-  case failed(DownloadTaskTag, resumeData: Data?)
+  case failed(DownloadTaskTag, resumeData: Data?, authorization: String?)
   /// Bytes came in: this share of the file is here (0...1). Only while the app runs: a suspended
   /// app hears of a file when it lands.
   case progress(DownloadTaskTag, fraction: Double)
 
   var tag: DownloadTaskTag {
     switch self {
-    case .finished(let tag, _), .refused(let tag, _), .failed(let tag, _), .progress(let tag, _): return tag
+    case .finished(let tag, _), .refused(let tag, _, _), .failed(let tag, _, _), .progress(let tag, _): return tag
+    }
+  }
+
+  /// The `Authorization` header a refused or broken request sent; nil for the others.
+  var authorization: String? {
+    switch self {
+    case .refused(_, _, let sent), .failed(_, _, let sent): return sent
+    case .finished, .progress: return nil
+    }
+  }
+
+  /// A failed request can change the book's state only under the token it used. A finished
+  /// file belongs to its copy even if that account has since replaced its token.
+  func applies(currentAuthorization: @autoclosure () -> String?) -> Bool {
+    switch self {
+    case .refused, .failed:
+      guard let sent = authorization else { return false }
+      return sent == currentAuthorization()
+    case .finished, .progress: return true
     }
   }
 }
@@ -48,7 +67,7 @@ struct DeferredDownloadEvents {
         if books.contains(tag.book) { return true }
         try? FileManager.default.removeItem(at: staged)
         return false
-      case .failed(let tag, _), .refused(let tag, _): return books.contains(tag.book)
+      case .failed(let tag, _, _), .refused(let tag, _, _): return books.contains(tag.book)
       case .progress: return false
       }
     }
