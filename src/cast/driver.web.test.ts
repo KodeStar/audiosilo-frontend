@@ -44,7 +44,7 @@ function fakeSender() {
   });
   return {
     ctx,
-    setMedia(m: object) {
+    setMedia(m: object | null) {
       media = m;
     },
     /** Another tab of this origin started a session: CAF joins this tab to it. */
@@ -172,4 +172,17 @@ it('distinguishes a failed web status read from a session with no media', async 
       fail(new Error('lost status')),
   });
   await expect(cast!.remote.readStatus()).resolves.toBeUndefined();
+});
+
+it('reads a web media session that ended during the read as no media', async () => {
+  const { driver } = await openPage();
+  await driver.requestSession!();
+  const cast = await driver.current();
+  sender.setMedia({
+    getStatus: (_req: unknown, ok: () => void) => {
+      sender.setMedia(null);
+      ok();
+    },
+  });
+  await expect(cast!.remote.readStatus()).resolves.toBeNull();
 });
