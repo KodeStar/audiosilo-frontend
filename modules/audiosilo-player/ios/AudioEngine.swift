@@ -428,11 +428,16 @@ final class AudioEngine: NSObject {
     wantsPlay = false
     player.pause()
     pausedAt = Date()
-    if cancelledStart { send("onState", ["state": "paused"]) }
+    // No KVO comes for it (the player was paused already): told here, as that observer does.
+    if cancelledStart {
+      syncPlaybackState()
+      send("onState", ["state": "paused"])
+    }
     updateNowPlayingInfo()
   }
 
-  /// Seek within the current file. `remote` = the lock screen, a headset or CarPlay asked
+  /// Seek within file `fileIndex` (JS's: the file its scrubber showed; a rebuild when the
+  /// player is in another), else the current file. `remote` = the lock screen, a headset or CarPlay asked
   /// (never the JS API): `onRemoteMove` goes out once the seek has landed, before its
   /// `onProgress` (one that rebuilds: see `rebuildQueue`). `landed`: run then too, superseded or
   /// not (the JS `seekTo` resolves on it, fe#351, so no tick from before the seek reaches JS
@@ -457,9 +462,10 @@ final class AudioEngine: NSObject {
     if pendingSeek > 0 || item.status == .unknown {
       // A remote skip past the last file's end lands at that end (fe#510), not off the queue.
       var target = seconds
+      // That item's length: `currentIndex` can still name the file before it (its KVO hop).
       if remote, playing == queued.last?.index {
-        let duration = currentDuration()
-        if duration > 0 { target = min(duration, seconds) }
+        let end = duration(of: item, index: playing)
+        if end > 0 { target = min(end, seconds) }
       }
       skip(to: playing, position: target, remote: remote)
       landed?()
