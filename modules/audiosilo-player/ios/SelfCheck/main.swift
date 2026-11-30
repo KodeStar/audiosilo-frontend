@@ -403,5 +403,17 @@ do {
         "with no known length there is no end to move to: ended alone")
 }
 
+// MARK: - A remote skip on an item not ready yet (fe#510, fe#543)
+
+do {
+  check(TransportReports.remoteSkipTarget(90, length: 60) == 60,
+        "a remote skip past a file's end lands at that end, last file or not")
+  check(TransportReports.remoteSkipTarget(30, length: 60) == 30, "a skip inside the file lands there")
+  check(TransportReports.remoteSkipTarget(-5, length: 60) == 0, "a skip back before the start lands at it")
+  check(TransportReports.remoteSkipTarget(90, length: 0) == 90
+        && TransportReports.remoteSkipTarget(90, length: .nan) == 90,
+        "with no known length the skip lands where asked")
+}
+
 print("\(checks - failures)/\(checks) checks passed")
 if failures > 0 { exit(1) }

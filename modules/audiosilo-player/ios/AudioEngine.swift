@@ -460,13 +460,11 @@ final class AudioEngine: NSObject {
     // AVPlayer can drop a seek on an unready item, or a pending start seek can overwrite it.
     // Rebuild at the new target so readiness and completion belong to this move.
     if pendingSeek > 0 || item.status == .unknown {
-      // A remote skip past the last file's end lands at that end (fe#510), not off the queue.
-      var target = seconds
-      // That item's length: `currentIndex` can still name the file before it (its KVO hop).
-      if remote, playing == queued.last?.index {
-        let end = duration(of: item, index: playing)
-        if end > 0 { target = min(end, seconds) }
-      }
+      // A remote skip lands inside the file, last or not (`remoteSkipTarget`), at that item's
+      // length: `currentIndex` can still name the file before it (its KVO hop).
+      let target = remote
+        ? TransportReports.remoteSkipTarget(seconds, length: duration(of: item, index: playing))
+        : seconds
       skip(to: playing, position: target, remote: remote)
       landed?()
       return
