@@ -4347,8 +4347,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   (`RenditionPlan.Refusal.proxy`, `UnauthorizedOrigin.REFUSED`, Try again; not the signed-out
   message a new token resumes), Continue listening says the same, and at sign-in it left the
   pairing token unused (`AddressPicker.tokenUnused`), so the exchange tries the other addresses
-  and, refused at all of them, the setup screen says the proxy turned the watch away
-  (`SIGN_IN_REFUSED`, the watch can't send proxy headers).
+  and, when none of them signs in, the setup screen (Home's notice on a replace) says the proxy
+  turned the watch away (`SIGN_IN_REFUSED`, the watch can't send proxy headers).
 - **Away stands in for the paired URL** (fe#519, `AddressPicker.standIn` / `pick` /
   `rechecks`, shared cases in `address-pick.json`): with no home address and an away address
   that is another one, a pick asks the paired URL who it is (no token) and keeps it while it
