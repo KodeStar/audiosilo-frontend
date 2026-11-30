@@ -6139,8 +6139,9 @@ under their empty state).
   on tab roots; Q on the web (`useUpNextShortcut`); `openUpNext()` / `toggleUpNext()` for anyone else. It
   shows ONE connection's queue: the loaded book's, else the default (`queueConnectionId`). Every write keeps
   hidden rows: a reorder (grip drag via gesture-handler, arrow keys on the grip or Alt+arrows, screen-reader
-  Move up/down) is a positioned add with the visible index. A live drag follows the entry's
-  library and path through a queue refresh and cancels if the entry disappears. Clear is
+  Move up/down) is a positioned add with the visible index. A live drag holds the order it
+  started with through a queue refresh (the web cancelled a drag whose row React moved), drops
+  the entry by library and path into the latest queue, and cancels if the entry disappears. Clear is
   exact-path deletes with one Undo.
   Play now goes through the shared `usePlayBook` (below). Web
   desktop covers (`CoverTile`) are HTML5 drag sources (`drag-source.web.ts`) for the drawer's drop zone,

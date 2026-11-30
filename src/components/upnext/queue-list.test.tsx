@@ -87,7 +87,8 @@ describe('QueueList', () => {
     );
     return { onMove, onRemove, onPlay, onNavigate };
   };
-  const titles = () => screen.getAllByText(/^(Alpha|Beta|Gamma)$/).map((n) => n.props.children);
+  const titles = () =>
+    screen.getAllByText(/^(Alpha|Beta|Gamma|Delta)$/).map((n) => n.props.children);
   const os = Platform.OS;
   afterEach(() => {
     Platform.OS = os;
@@ -213,12 +214,63 @@ describe('QueueList', () => {
           onPlay={onPlay}
         />,
       );
-      expect(StyleSheet.flatten(rows()[0].props.style).zIndex).toBe(0);
-      if (!removed) expect(StyleSheet.flatten(rows()[1].props.style).zIndex).toBe(2);
+      // Still there, the lifted row keeps its place: the list holds the drag's order.
+      expect(StyleSheet.flatten(rows()[0].props.style).zIndex).toBe(removed ? 0 : 2);
+      expect(titles()).toEqual(removed ? ['Beta', 'Gamma'] : ['Alpha', 'Beta', 'Gamma']);
       await act(async () => pan.end());
       expect(onMove.mock.calls).toEqual(removed ? [] : [[entries[0], 2]]);
+      expect(titles()).toEqual(removed ? ['Beta', 'Gamma'] : ['Beta', 'Gamma', 'Alpha']);
     },
   );
+
+  // The web cancelled the drag when a refresh moved a row above the lifted one (React moved
+  // its DOM node under the pointer): the list holds its order until the drop, which moves
+  // the lifted entry against the latest queue and leaves the other rows in the server's order.
+  describe('a queue change that moves a row above the lifted one', () => {
+    const four = [...entries, entry('Dir/D', { title: 'Delta' })];
+    // Delta moved up past Beta on another device.
+    const refreshed = [four[0], four[3], four[1], four[2]];
+    const lifted = async () => {
+      const onMove = jest.fn().mockResolvedValue(true);
+      const list = (queue: QueueEntry[]) => (
+        <QueueList
+          entries={queue}
+          progress={progressIndex([])}
+          connectionId="c"
+          onMove={onMove}
+          onRemove={jest.fn()}
+          onPlay={jest.fn()}
+        />
+      );
+      await render(list(four));
+      const rows = () => screen.container.queryAll((node) => node.props.role === 'listitem');
+      await fireEvent(rows()[1], 'layout', { nativeEvent: { layout: { height: 50 } } });
+      const pan = createGestureController(getByGestureTestId('upnext-reorder-1'));
+      await act(async () => {
+        pan.begin();
+        pan.activate();
+        pan.update({ translationY: -50 }); // Beta over the top slot.
+      });
+      await screen.rerender(list(refreshed));
+      expect(titles()).toEqual(['Alpha', 'Beta', 'Gamma', 'Delta']);
+      expect(StyleSheet.flatten(rows()[1].props.style).zIndex).toBe(2);
+      return { onMove, pan };
+    };
+
+    it('drops the lifted entry on the slot it was dropped on, and moves nothing else', async () => {
+      const { onMove, pan } = await lifted();
+      await act(async () => pan.end());
+      expect(onMove.mock.calls).toEqual([[four[1], 0]]);
+      expect(titles()).toEqual(['Beta', 'Alpha', 'Delta', 'Gamma']);
+    });
+
+    it('shows the latest queue when the drag is cancelled', async () => {
+      const { onMove, pan } = await lifted();
+      await act(async () => pan.cancel());
+      expect(onMove).not.toHaveBeenCalled();
+      expect(titles()).toEqual(['Alpha', 'Delta', 'Beta', 'Gamma']);
+    });
+  });
 
   it('moves a row with the arrow keys on its grip (web), showing the new order at once', async () => {
     Platform.OS = 'web';

@@ -90,7 +90,9 @@ type DragValues = {
  * - the keyboard (web): ArrowUp/ArrowDown on a focused grip, or Alt/Option+Arrow anywhere
  *   in the row; focus stays on the moved row;
  * - a screen reader's "Move up" / "Move down" actions on the grip.
- * The new order shows at once and gives way to the server's answer when it arrives.
+ * The new order shows at once and gives way to the server's answer when it arrives. While a
+ * row is lifted the list holds the order the drag started with and the drop is applied to
+ * the latest queue by the entry's key; the entry leaving the queue ends the drag.
  */
 export function QueueList({
   entries,
@@ -115,7 +117,17 @@ export function QueueList({
     base: readonly QueueEntry[];
     list: QueueEntry[];
   } | null>(null);
-  const shown = pending && pending.base === entries ? pending.list : entries;
+  const latest = pending && pending.base === entries ? pending.list : entries;
+  // While a row is lifted the list keeps the order the drag started with: a queue refresh
+  // that moved another row above it re-ordered the DOM under the pointer and the browser
+  // cancelled the drag (lostpointercapture). The drop applies to the latest queue.
+  const [held, setHeld] = useState<{ key: string; list: readonly QueueEntry[] } | null>(null);
+  const latestKeys = useMemo(() => new Set(latest.map(entryKey)), [latest]);
+  const holding = held !== null && latestKeys.has(held.key);
+  // The lifted entry left the queue: the drag ends (below) and the hold goes with it, so the
+  // same book queued again later never brings the old order back.
+  if (held && !holding) setHeld(null);
+  const shown = holding ? held.list : latest;
   const { t } = useTranslation();
   const [refocus, setRefocus] = useState<string | null>(null);
   const key = useSharedValue<string | null>(null);
@@ -129,25 +141,39 @@ export function QueueList({
   );
   const indexes = useMemo(() => Object.fromEntries(shown.map((e, i) => [entryKey(e), i])), [shown]);
 
-  // The list changed under a drag: follow the lifted entry's row, or drop the drag if it went.
+  // The queue changed under a drag: drop the drag if the lifted entry went, else follow its
+  // row (it stays put once the list is held).
   useEffect(() => {
     const lifted = key.get();
     if (lifted === null) return;
-    const i = indexes[lifted];
-    if (i === undefined) key.set(null);
-    from.set(i ?? -1);
-  }, [key, from, indexes]);
+    if (!latestKeys.has(lifted)) {
+      key.set(null);
+      from.set(-1);
+      return;
+    }
+    from.set(indexes[lifted] ?? -1);
+  }, [key, from, indexes, latestKeys]);
 
-  // A row can re-render during a drag. Resolve the drop against the latest list.
+  const lift = useLatest((lifted: string) => setHeld({ key: lifted, list: latest }));
+  // A drag that ended without a drop (cancelled) lets the list show the latest queue again;
+  // a touch on another grip that never lifted leaves the held list alone.
+  const release = useCallback(
+    (lifted: string) => setHeld((h) => (h?.key === lifted ? null : h)),
+    [],
+  );
+
+  // A row can re-render during a drag. Resolve the drop by the entry's key against the
+  // latest queue, so rows that moved during the drag keep the server's order.
   const move = useLatest((lifted: string, toIndex: number, viaKeyboard = false) => {
     // A drop puts the row down here, with the new order: cleared on the UI thread as the
-    // gesture ended, the rows snapped back to the old order until this render.
+    // gesture ended, the rows snapped back to the held order until this render.
     if (key.get() === lifted) key.set(null);
-    const fromIndex = indexes[lifted] ?? -1;
-    toIndex = Math.min(toIndex, shown.length - 1);
+    release(lifted);
+    const fromIndex = latest.findIndex((e) => entryKey(e) === lifted);
+    toIndex = Math.min(toIndex, latest.length - 1);
     if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0) return;
-    const entry = shown[fromIndex];
-    setPending({ base: entries, list: moveItem(shown, fromIndex, toIndex) });
+    const entry = latest[fromIndex];
+    setPending({ base: entries, list: moveItem(latest, fromIndex, toIndex) });
     if (viaKeyboard) setRefocus(entryKey(entry));
     void onMove(entry, toIndex).then((ok) => {
       if (!ok) setPending(null);
@@ -168,6 +194,8 @@ export function QueueList({
           drag={drag}
           focusGrip={refocus === entryKey(e)}
           onFocused={focused}
+          onLift={lift}
+          onRelease={release}
           onMove={move}
           onRemove={() => onRemove(e)}
           onPlay={() => onPlay(e)}
@@ -187,6 +215,8 @@ function QueueRow({
   drag,
   focusGrip,
   onFocused,
+  onLift,
+  onRelease,
   onMove,
   onRemove,
   onPlay,
@@ -200,6 +230,9 @@ function QueueRow({
   drag: DragValues;
   focusGrip: boolean;
   onFocused: () => void;
+  /** The row lifted (the list holds its order) and its drag ended without a drop. */
+  onLift: (key: string) => void;
+  onRelease: (key: string) => void;
   onMove: (key: string, to: number, viaKeyboard?: boolean) => void;
   onRemove: () => void;
   onPlay: () => void;
@@ -244,6 +277,7 @@ function QueueRow({
         drag.from.set(index);
         drag.dy.set(0);
         drag.key.set(key);
+        runOnJS(onLift)(key);
       },
       onUpdate: (e) => {
         'worklet';
@@ -266,9 +300,10 @@ function QueueRow({
       onFinalize: () => {
         'worklet';
         runOnJS(setDragging)(false);
+        runOnJS(onRelease)(key);
       },
     }),
-    [count, drag, height, index, key, onMove, web],
+    [count, drag, height, index, key, onLift, onMove, onRelease, web],
   );
   const pan = usePanGesture(panConfig);
 
