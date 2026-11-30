@@ -80,12 +80,9 @@ function tabStackState(state: NavState | undefined, tab: string): NavState | nul
   return null;
 }
 
-/** The first route of stack `name` (a tab's, or another stack route's such as `connect`),
- * with its params, or null when there is no such stack (or the router isn't ready). */
-export function stackRootRoute(
-  name: string,
-  state: NavState | undefined = currentNavState(),
-): NavRoute | null {
+/** The first route of stack `name` (a tab's, or another stack route's such as `connect`) in
+ * `state`, with its params, or null when there is no such stack (or the router isn't ready). */
+export function stackRootRoute(name: string, state: NavState | undefined): NavRoute | null {
   return tabStackState(state, name)?.routes[0] ?? null;
 }
 
