@@ -776,13 +776,145 @@ describe('a load still out on the receiver', () => {
     expect(usePlayer.getState().snapshot.state).toBe('error');
   });
 
+  /** Book A playing on the receiver, B started over it and its load never answered: at 20.3 s the
+   * spinner is the loaded book's, its 3 s watchdog running. */
+  async function unansweredStart() {
+    const cast = await castPaused();
+    const { rx, url } = cast;
+    await usePlayer.getState().toggle();
+    const aUrl = url();
+    rx.status({ playerState: 'playing', contentId: aUrl, position: 12 });
+    const a = (s: Partial<CastMediaStatus>) => rx.status({ contentId: aUrl, ...s });
+    // The receiver answers a pause of A with its status.
+    jest.mocked(rx.remote.pause).mockImplementation(async () => {
+      if (url() !== aUrl || rx.loads.length === 2) a({ playerState: 'paused', position: 33 });
+    });
+    const starting = usePlayer.getState().playBook('c1', 2, book, chapters, 0);
+    await flush();
+    await jest.advanceTimersByTimeAsync(20_300);
+    await starting;
+    expect(usePlayer.getState().snapshot.state).toBe('loading');
+    for (const fn of [rx.remote.play, rx.remote.pause]) jest.mocked(fn).mockClear();
+    const land = async (playerState: CastMediaStatus['playerState'] = 'paused') => {
+      rx.status({ playerState, contentId: url(), position: 0 });
+      await flush();
+    };
+    return { ...cast, a, land };
+  }
+  const shown = () => usePlayer.getState().snapshot.state;
+
+  it.each([
+    ['the press', () => usePlayer.getState().toggle()],
+    ['the sleep timer', () => usePlayer.getState().pause()],
+  ])('turned off on the spinner after 20 s by %s, it shows Play and stays off', async (_n, off) => {
+    const { rx, land } = await unansweredStart();
+    await off();
+    expect(shown()).toBe('paused');
+    await jest.advanceTimersByTimeAsync(25_000);
+    expect(shown()).toBe('paused');
+    expect(rx.remote.pause).toHaveBeenCalledTimes(1);
+    await land();
+    expect(rx.remote.play).not.toHaveBeenCalled();
+    expect(rx.remote.pause).toHaveBeenCalledTimes(1);
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'paused', trackIndex: 0 });
+    expect(usePlayer.getState().nowPlaying?.path).toBe('B');
+  });
+
+  it('turned off and on again on that spinner, it plays as it lands', async () => {
+    const { rx, land } = await unansweredStart();
+    await usePlayer.getState().toggle();
+    await usePlayer.getState().toggle();
+    expect(shown()).toBe('loading');
+    expect(rx.remote.play).not.toHaveBeenCalled();
+    await land();
+    expect(rx.remote.play).toHaveBeenCalledTimes(1);
+    await land('playing');
+    expect(shown()).toBe('playing');
+    expect(rx.remote.pause).toHaveBeenCalledTimes(1);
+  });
+
+  it('turned off, on and off there, A is paused once and B lands paused', async () => {
+    const { rx, land } = await unansweredStart();
+    for (let i = 0; i < 3; i++) await usePlayer.getState().toggle();
+    expect(shown()).toBe('paused');
+    expect(rx.remote.pause).toHaveBeenCalledTimes(1);
+    await land();
+    expect(rx.remote.play).not.toHaveBeenCalled();
+    expect(shown()).toBe('paused');
+  });
+
+  it('a pause A did not take is sent again', async () => {
+    const { rx, a } = await unansweredStart();
+    await usePlayer.getState().toggle();
+    a({ playerState: 'playing', position: 34 });
+    await usePlayer.getState().toggle();
+    await usePlayer.getState().toggle();
+    expect(rx.remote.pause).toHaveBeenCalledTimes(2);
+  });
+
+  it('turned on again and never taken, it shows the Retry, A not paused again', async () => {
+    const { rx } = await unansweredStart();
+    await usePlayer.getState().toggle();
+    await usePlayer.getState().toggle();
+    await jest.advanceTimersByTimeAsync(4_000);
+    expect(shown()).toBe('error');
+    expect(rx.remote.pause).toHaveBeenCalledTimes(1);
+  });
+
+  it('turned on again past the hold, it goes again, and off in that load shows Play', async () => {
+    const { rx } = await unansweredStart();
+    await usePlayer.getState().toggle();
+    await jest.advanceTimersByTimeAsync(6_000);
+    const loads = rx.loads.length;
+    void usePlayer.getState().toggle();
+    await flush();
+    expect(rx.loads).toHaveLength(loads + 1);
+    expect(rx.loads.at(-1)).toMatchObject({ startIndex: 0, startTime: 0, autoplay: true });
+    // As the receiver shows its new load: the store's spinner.
+    usePlayer.setState({ snapshot: { ...usePlayer.getState().snapshot, state: 'loading' } });
+    jest.mocked(rx.remote.pause).mockRejectedValue(new Error('No media on the receiver'));
+    await usePlayer.getState().toggle();
+    expect(shown()).toBe('paused');
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(shown()).toBe('paused');
+  });
+
+  it('a pause on the spinner of a handover never answered shows Play, its refusal no error', async () => {
+    await initializePlayback();
+    await usePlayer.getState().playBook('c1', 2, book, chapters, 10);
+    await flush();
+    mockLocal.emit({ state: 'playing', position: 12, duration: 60 });
+    await flush();
+    const rx = fakeReceiver();
+    jest.mocked(rx.remote.load).mockImplementation(async (r) => {
+      rx.loads.push(r);
+      await new Promise<void>(() => {});
+    });
+    jest.mocked(rx.remote.pause).mockRejectedValue(new Error('No media on the receiver'));
+    const begun = currentRouter()!.beginCast(rx.cast);
+    await jest.advanceTimersByTimeAsync(20_300);
+    await begun;
+    expect(shown()).toBe('loading');
+    await usePlayer.getState().toggle();
+    expect(shown()).toBe('paused');
+    await jest.advanceTimersByTimeAsync(20_000);
+    expect(shown()).toBe('paused');
+    expect(rx.remote.pause).toHaveBeenCalledTimes(1);
+    // Taken at last: still off.
+    const { items, startIndex } = rx.loads[0];
+    rx.status({ playerState: 'paused', contentId: items[startIndex].url, position: 12 });
+    await flush();
+    expect(rx.remote.play).not.toHaveBeenCalled();
+    expect(shown()).toBe('paused');
+  });
+
   it('taken between 20 and 25 s with the Retry already shown, it plays, and is not paused again', async () => {
     const { rx, url } = await castPaused();
     const starting = usePlayer.getState().playBook('c1', 2, book, chapters, 0);
     await flush();
     await jest.advanceTimersByTimeAsync(20_000);
     await starting;
-    expect(usePlayer.getState().snapshot.state).toBe('error');
+    expect(shown()).toBe('error');
     jest.mocked(rx.remote.pause).mockClear();
     jest.mocked(rx.remote.play).mockImplementation(async () => {
       await Promise.resolve();
@@ -793,7 +925,7 @@ describe('a load still out on the receiver', () => {
     rx.status({ playerState: 'paused', contentId: url(), position: 0 });
     await flush();
     await jest.advanceTimersByTimeAsync(1_000);
-    expect(usePlayer.getState().snapshot.state).toBe('playing');
+    expect(shown()).toBe('playing');
     expect(rx.remote.play).toHaveBeenCalledTimes(1);
     expect(rx.remote.pause).not.toHaveBeenCalled();
   });

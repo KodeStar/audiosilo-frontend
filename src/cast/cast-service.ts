@@ -892,6 +892,8 @@ export class CastPlaybackService implements PlaybackService {
     if (unlanded) {
       this.commanded = null;
       if (this.now() - unlanded.at >= PLAY_HOLD_MS) await this.reloadPlaying();
+      // Shown on its way, for the next press to turn off and the store's stall watchdog to end.
+      else if (this.snapshot.state !== 'playing') this.update({ state: 'loading' });
       return;
     }
     // The receiver is on a later file it went on to from a stalled one (`skippingStalled`): a play
@@ -964,17 +966,27 @@ export class CastPlaybackService implements PlaybackService {
       return;
     }
     const queue = this.queueSeq;
+    const out = this.queueOut();
+    // Shown paused at once where a queue not landed is shown on its way: what the receiver says of
+    // the media it replaces need not be this book's (`replaced`), and nothing else ends a spinner.
+    if (out && this.snapshot.state !== 'playing') this.update({ state: 'paused' });
     // Sent all the same (it stops what the receiver still plays), and owed to a queue never
-    // answered that lands playing.
+    // answered that lands playing. Once: not while the receiver last said that media does not play.
     const owed = this.queueMayLand();
+    const stopped =
+      !!this.unlandedQueue() &&
+      this.pauseOwed?.queue === queue &&
+      this.lastWord?.playerState !== 'playing';
     if (owed) this.owePause(queue, ask);
+    if (stopped) return;
     try {
       await this.remote.pause();
     } catch (err) {
       // Rejected (the receiver idle on an error, on its way to a later file): owed until it plays.
       // One owed already may be settled by now (the queue landed as it was out).
       if (!owed) this.owePause(queue, ask);
-      throw err;
+      // Nothing there to pause (a handover's receiver has no media yet): the queue is, as it lands.
+      if (!out) throw err;
     }
   }
 

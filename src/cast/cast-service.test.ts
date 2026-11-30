@@ -5676,7 +5676,7 @@ describe('CastPlaybackService', () => {
         const pausing = t.svc.pause();
         t.status({ playerState: 'paused', contentId: t.url(2), position: 0 });
         reject(new Error('REPLACED'));
-        await expect(pausing).rejects.toThrow('REPLACED');
+        await pausing; // the queue's landing settled it: nothing to tell
         t.tick(10_000);
         t.status({ playerState: 'playing', contentId: t.url(2), position: 0 }); // the TV remote's
         expect(t.remote.pause).toHaveBeenCalledTimes(1);
@@ -5705,6 +5705,23 @@ describe('CastPlaybackService', () => {
         t.tick(10_000);
         t.status({ playerState: 'playing', contentId: t.url(2), position: 2 });
         expect(t.remote.pause).toHaveBeenCalledTimes(3);
+      });
+
+      it("shown playing, a play or pause pressed over it leaves the state to the receiver's word", async () => {
+        const { t, jump } = await jumpHeld(true);
+        t.tick(20_000);
+        jest.advanceTimersByTime(20_000);
+        await jump;
+        await t.svc.play();
+        expect(t.svc.getSnapshot().state).toBe('playing');
+        const states: string[] = [];
+        t.svc.subscribe((snap) => states.push(snap.state));
+        await t.svc.pause();
+        // From before the pause: shown paused already, this would read as a play of the remote's.
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 26 });
+        t.status({ playerState: 'paused', contentId: t.url(0), position: 26 });
+        expect(states.indexOf('paused')).toBeGreaterThan(states.lastIndexOf('playing'));
+        expect(t.svc.getSnapshot().state).toBe('paused');
       });
 
       it.each(['buffering', 'loading', 'idle'] as const)(
