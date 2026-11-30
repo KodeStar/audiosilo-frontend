@@ -202,6 +202,17 @@ describe('usePlayBook', () => {
     },
   );
 
+  it.each([
+    ['another book started', 'c:1:Other'],
+    ['it was unloaded', null],
+  ])('%s while the seek was out: that one is not played', async (_what, key) => {
+    setPlayer({ key: 'c:1:Book', live: false });
+    mockSeekBook.mockImplementationOnce(async () => setPlayer({ key, live: false }));
+    await play({ at: { position: 40 } });
+    expect(mockToggle).not.toHaveBeenCalled();
+    expect(mockPlayOnThroughStall).not.toHaveBeenCalled();
+  });
+
   it('a book still live once its seek was asked plays on through a stall of it', async () => {
     setPlayer({ key: 'c:1:Book', live: true });
     mockSeekBook.mockImplementationOnce(async () => {
