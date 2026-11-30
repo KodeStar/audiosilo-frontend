@@ -57,14 +57,15 @@ extension DownloadIndexJoinTests {
     let tag = DownloadTaskTag(book: "1|a", path: "a.m4a")
     let staged = URL(fileURLWithPath: "/staging/copy")
     pending.hold(.progress(tag, fraction: 0.5))
-    pending.hold(.failed(tag, resumeData: Data([1])))
+    pending.hold(.failed(tag, resumeData: Data([1]), authorization: "Bearer first"))
     pending.hold(.finished(tag, staged: staged))
     let events = pending.take(ownedBy: [tag.book])
     XCTAssertEqual(events.count, 2)
-    guard events.count == 2, case .failed(let first, let resume) = events[0],
+    guard events.count == 2, case .failed(let first, let resume, let authorization) = events[0],
           case .finished(let second, let file) = events[1] else { return XCTFail("lost or reordered transfer") }
     XCTAssertEqual(first, tag)
     XCTAssertEqual(resume, Data([1]))
+    XCTAssertEqual(authorization, "Bearer first")
     XCTAssertEqual(second, tag)
     XCTAssertEqual(file, staged)
     XCTAssertTrue(pending.take(ownedBy: [tag.book]).isEmpty)
@@ -76,8 +77,28 @@ extension DownloadIndexJoinTests {
     try Data([1]).write(to: staged)
     var pending = DeferredDownloadEvents()
     pending.hold(.finished(tag, staged: staged))
-    pending.hold(.failed(tag, resumeData: Data([2])))
+    pending.hold(.failed(tag, resumeData: Data([2]), authorization: "Bearer departed"))
     XCTAssertTrue(pending.take(ownedBy: []).isEmpty)
     XCTAssertFalse(FileManager.default.fileExists(atPath: staged.path))
+  }
+
+  func testTokenReplacementRejectsOnlyThePreviousRequestsErrors() {
+    let tag = DownloadTaskTag(book: "1|same", path: "book.m4a", folder: "copy")
+    let refused = APIError(status: 401, body: nil, retryAfterHeader: nil)
+    func refusal(_ sent: String?) -> DownloadEvent { .refused(tag, refused, authorization: sent) }
+    func broken(_ sent: String?) -> DownloadEvent { .failed(tag, resumeData: Data([1]), authorization: sent) }
+    // The index and token are read after the first unlock. Decide against the token then.
+    var pending = DeferredDownloadEvents()
+    pending.hold(refusal("old"))
+    pending.hold(broken("old"))
+    pending.hold(refusal("current"))
+    pending.hold(broken("current"))
+    pending.hold(.failed(tag, resumeData: nil, authorization: "current")) // Could not stage the completed file.
+    pending.hold(.finished(tag, staged: URL(fileURLWithPath: "/staging/audio")))
+    let delivered = pending.take(ownedBy: [tag.book])
+    XCTAssertEqual(delivered.map { $0.applies(currentAuthorization: "current") }, [false, false, true, true, true, true])
+    XCTAssertEqual(delivered.map(\.authorization), ["old", "old", "current", "current", "current", nil])
+    XCTAssertFalse(refusal(nil).applies(currentAuthorization: "current"))
+    XCTAssertFalse(broken("old").applies(currentAuthorization: nil))
   }
 }

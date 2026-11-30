@@ -18,6 +18,34 @@ struct PlaybackAttempt {
   }
 }
 
+/// AVQueuePlayer can advance past a failed item before its failure arrives. Keep each file's
+/// own last observed seconds for the life of this queue, including a seek still settling.
+struct WatchQueuePlaces {
+  private var samples: [Int: (seconds: Double, advancedAt: Date)] = [:]
+  private var lastFile: Int?
+  private(set) var lastAdvance = Date()
+
+  var place: (index: Int, positionInTrack: Double)? {
+    lastFile.map { ($0, samples[$0]?.seconds ?? 0) }
+  }
+
+  mutating func record(file: Int, at position: Double, advancedAt: Date? = nil) {
+    if let advancedAt { lastAdvance = advancedAt }
+    lastFile = file
+    samples[file] = (max(0, position), lastAdvance)
+  }
+
+  mutating func dropped(failedFile: Int?, currentFile: Int?) {
+    guard let file = failedFile ?? currentFile ?? lastFile else { return }
+    // A file that failed before its first tick starts at zero on the next Play.
+    lastFile = file
+    // A tick in a file the player skipped ahead to cannot date this failure's place.
+    if let prior = samples.filter({ $0.key <= file }).max(by: { $0.key < $1.key }) {
+      lastAdvance = prior.value.advancedAt
+    }
+  }
+}
+
 enum PlaybackFailure {
   case audioStart, settling, damagedDownload
 

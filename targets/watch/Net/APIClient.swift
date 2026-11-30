@@ -38,7 +38,8 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
   // MARK: - Requests
 
   /// The `Authorization` header this client sends; nil with no token.
-  var authorization: String? { token.map { "Bearer \($0)" } }
+  var authorization: String? { Self.authorization(for: token) }
+  static func authorization(for token: String?) -> String? { token.map { "Bearer \($0)" } }
 
   func url(_ path: String, query: [String: String] = [:]) -> URL? {
     guard var c = URLComponents(string: base + "/api/v1" + path) else { return nil }
