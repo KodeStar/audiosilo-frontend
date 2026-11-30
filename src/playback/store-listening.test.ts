@@ -3490,6 +3490,132 @@ describe('the open span is kept every 5 s', () => {
     },
   );
 
+  // fe#543: a report from before a seek, come after the seek settled, was kept out of the
+  // span only: the snapshot and the save took it, so a kill then resumed at the place left.
+  it.each([
+    ['back', 40, 10, 41],
+    ['forward', 10, 40, 11],
+  ] as const)(
+    'a stale pre-seek tick after a settled seek %s leaves the saved place at the seek target',
+    async (_way, left, target, stale) => {
+      await start();
+      pushSnapshot(snap('playing', 0, left));
+      await settle();
+      await usePlayer.getState().seekBook(target);
+      pushSnapshot(snap('playing', 0, target)); // landed and reported: the seek has settled
+      await settle();
+      jest.advanceTimersByTime(2_000);
+      pushSnapshot(snap('playing', 0, stale)); // a late report from before the seek
+      await settle();
+      expect(usePlayer.getState().snapshot.position).toBe(target);
+      saveLoadedPlace();
+      await settle();
+      expect(mockWriteMirror.mock.lastCall?.[0]).toMatchObject({ position: target });
+      // The play from the target is taken.
+      jest.advanceTimersByTime(1_000);
+      pushSnapshot(snap('playing', 0, target + 3));
+      await settle();
+      expect(usePlayer.getState().snapshot.position).toBe(target + 3);
+    },
+  );
+
+  it('a seek the engine refused leaves its reports from the place it stayed', async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 40));
+    await settle();
+    (mockSvc.seekTo as jest.Mock).mockImplementationOnce(async () => {
+      throw new Error('refused');
+    });
+    await expect(usePlayer.getState().seekBook(10)).rejects.toThrow('refused');
+    jest.advanceTimersByTime(1_000);
+    pushSnapshot(snap('playing', 0, 41));
+    await settle();
+    expect(usePlayer.getState().snapshot.position).toBe(41);
+  });
+
+  it('a remote move back to the place a seek left is taken there', async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 40));
+    await settle();
+    await usePlayer.getState().seekBook(10);
+    pushSnapshot(snap('playing', 0, 10));
+    await settle();
+    jest.advanceTimersByTime(1_000);
+    remoteMove(0, 40); // the lock screen's scrub, back where the seek left
+    pushSnapshot(snap('playing', 0, 40));
+    await settle();
+    expect(usePlayer.getState().snapshot.position).toBe(40);
+  });
+
+  // fe#543: the rewind's guard lasted ten seconds whatever the play did. A rewind told late
+  // (its anchor behind the engine) refused every end within them, and the pause dropped the
+  // listening since the last keep.
+  it('a late anchor tick at 2x no longer freezes a span after a forward keep', async () => {
+    await start();
+    await usePlayer.getState().setRate(2);
+    pushSnapshot(snap('playing', 0, 40));
+    await settle();
+    jest.advanceTimersByTime(4_800);
+    // The engine went back to 10 a second and a half before the move is told, its ticks held
+    // behind it: they come with it, and the keep due takes the last of them.
+    remoteMove(0, 10);
+    pushSnapshot(snap('playing', 0, 10));
+    jest.advanceTimersByTime(100);
+    pushSnapshot(snap('playing', 0, 12));
+    await settle();
+    expect(stored().at(-1)).toEqual(['moved_back', 10, 12]);
+    // The engine plays on, 3 s ahead of what the move's place and time explain at 2x.
+    for (const pos of [15, 17, 19]) {
+      jest.advanceTimersByTime(1_000);
+      pushSnapshot(snap('playing', 0, pos));
+      await settle();
+    }
+    pushSnapshot(snap('paused', 0, 19));
+    await settle();
+    expect(mockClosed.at(-1)).toMatchObject({ start: 'moved_back', to: { pos: 19 } });
+  });
+
+  it('a natural run into a next file of unknown offset is not read as backward once the guard has ended', async () => {
+    // The first file's length is unknown: the second begins at the book's 0 too.
+    const unknown: ChaptersResponse = {
+      ...chapters,
+      files: chapters.files.map((f, i) => (i === 0 ? { ...f, duration: 0 } : f)),
+    };
+    await usePlayer.getState().playBook('c1', 2, book, unknown);
+    await settle();
+    pushSnapshot(snap('playing', 0, 40));
+    await settle();
+    await usePlayer.getState().seekBook(10);
+    pushSnapshot(snap('playing', 0, 10));
+    for (const pos of [11, 12, 13, 14, 15]) {
+      jest.advanceTimersByTime(1_000);
+      pushSnapshot(snap('playing', 0, pos));
+      await settle();
+    }
+    expect(stored().at(-1)).toEqual(['moved_back', 10, 14]);
+    for (const pos of [0, 1, 2]) {
+      jest.advanceTimersByTime(1_000);
+      pushSnapshot(snap('playing', 1, pos));
+      await settle();
+    }
+    pushSnapshot(snap('paused', 1, 2));
+    await settle();
+    expect(mockClosed.at(-1)?.to).toEqual({ pos: 2, file: order[1], filePos: 2 });
+  });
+
+  it("a remote rewind's guard still refuses the old place before any forward keep", async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 40));
+    await settle();
+    remoteMove(0, 10);
+    pushSnapshot(snap('playing', 0, 10));
+    jest.advanceTimersByTime(2_000);
+    pushSnapshot(snap('playing', 0, 41)); // a late report from before the move
+    cutListeningSpanNow();
+    await settle();
+    expect(mockClosed.at(-1)).toMatchObject({ start: 'moved_back', to: { pos: 10 } });
+  });
+
   it('resumes keeping real progress after refusing a late pre-seek position', async () => {
     await start();
     pushSnapshot(snap('playing', 0, 40));

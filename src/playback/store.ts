@@ -1535,10 +1535,12 @@ let span: OpenSpan | null = null;
 // was made, the place it went to, its speed and the Smart Speed seconds this book skipped
 // since then. Measured from the rewind itself, never from a later end: that end's report can
 // come late (a busy JS thread), and counted from its arrival the play since fell short by the
-// delay at the speed, refusing real listening. A report from before the rewind is in by
-// `ASK_SETTLE_MAX_MS` after it (as a seek's, `observeSeek`), and the guard ends there
-// (`rewindGuard`): carried on to a pause, a jump it counts no play for (the next file of one
-// the engine measured short) froze the span's end at the last place before it.
+// delay at the speed, refusing real listening. The guard ends at the first keep that takes a
+// forward end (`keepOpenSpan`): the engine plays on from the rewind, and a rewind told late
+// (its anchor behind the play) would otherwise refuse every end after it; so would the next
+// file of one with no known length, which reads as backward. Else it ends `ASK_SETTLE_MAX_MS`
+// after the rewind (`rewindGuard`), by when a report from before it is in. A store seek's
+// report from before it, come after a forward one, never gets this far (`staleSinceSeek`).
 let rewindSample: { at: number; to: SpanEnd; speed: number; silence: number } | null = null;
 /** The base the engine's Smart Speed total is counted from (`silenceDelta`). */
 let silenceBase: number | null = null;
@@ -1821,7 +1823,11 @@ function keepOpenSpan() {
   }
   const np = usePlayer.getState().nowPlaying;
   if (!np || !sameBook(kept, np)) return;
+  const was = kept.to;
   kept.to = sampledSpanEnd(kept, engineEnd(), true);
+  // A forward end taken: the engine plays on from the rewind, whose guard ends here
+  // (`rewindSample`).
+  if (rewindSample && advanceOf(was, kept.to) > 0) rewindSample = null;
   kept.endedAt = new Date().toISOString();
   void storeOpenSpan({ ...kept }).then((stored) => {
     // Another tab took its last copy (and sent it): it plays on under the new id it was
@@ -1848,11 +1854,44 @@ let seekReported = false;
 const seekOf = (np: NowPlaying | null): EngineAsk | null =>
   pendingSeek?.np === np ? pendingSeek : null;
 
+/** The store's last seek (`ask`), with where the engine was when it was asked (`from`, the
+ * snapshot's file and seconds) and the Smart Speed seconds skipped since (`silence`). Once the
+ * seek settles a report from before it can still come (a busy JS thread), up to
+ * `ASK_SETTLE_MAX_MS` after the ask, as `observeSeek` allows for while it is out: its place is
+ * kept from the snapshot, so no span, keep or save takes it (`staleSinceSeek`). Ends with the
+ * seeks (`dropSeeks`), another ask and a refused call. */
+let seekLeft: {
+  ask: EngineAsk;
+  from: { trackIndex: number; position: number };
+  silence: number;
+} | null = null;
+
 /** No seek is on its way any more (the engine went elsewhere, or another book is loaded). */
 function dropSeeks() {
   pendingSeek = null;
   seekReported = false;
   seekCalls.clear();
+  seekLeft = null;
+}
+
+/** Is `report` the engine's place from before the store's last seek, come after the seek
+ * settled (`seekLeft`)? In the file the seek left, no further on from where it left than play
+ * since explains, and not a place that play from the seek's target explains (behind it, or
+ * further on than the time since the ask plays at the speed, with the silence skipped). */
+function staleSinceSeek(np: NowPlaying | null, report: PlaybackSnapshot): boolean {
+  const left = seekLeft;
+  if (!np || !left || left.ask.np !== np || seekOf(np)) return false;
+  const ms = Date.now() - left.ask.at;
+  if (ms >= ASK_SETTLE_MAX_MS || report.trackIndex !== left.from.trackIndex) return false;
+  const speed = Math.max(report.rate || 1, usePlayer.getState().rate);
+  const reach = (Math.max(0, ms) / 1000) * speed + left.silence + SAME_PLACE_S;
+  const fromLeft = report.position - left.from.position;
+  if (!(fromLeft >= -SAME_PLACE_S && fromLeft <= reach)) return false;
+  const target = endAt(np, left.ask.trackIndex, left.ask.position);
+  const here = endAt(np, report.trackIndex, report.position);
+  if (!target || !here) return false;
+  const advance = advanceOf(target, here);
+  return advance < -SAME_PLACE_S || advance > reach;
 }
 
 function settleSeek() {
@@ -2957,6 +2996,8 @@ function askEngineTo(
   if (faultedBook === np) calledOff = { np, from: seq };
   else if (askedPlace?.np !== np) calledOff = null;
   setAsk(ask);
+  const { trackIndex: leftIndex, position: leftAt } = usePlayer.getState().snapshot;
+  seekLeft = seek ? { ask, from: { trackIndex: leftIndex, position: leftAt }, silence: 0 } : null;
   pendingSeek = seek ? ask : null;
   seekReported = false;
   if (seek) seekCalls.add(ask);
@@ -3003,6 +3044,8 @@ async function engineTakes<T>(ask: EngineAsk, move: Promise<T>): Promise<T> {
     }
     if (off) calledOff = null;
     if (askedPlace === ask) setAsk(null);
+    // Refused: the engine is still where the seek left, and its reports from there are its own.
+    if (seekLeft?.ask === ask) seekLeft = null;
     throw err;
   } finally {
     if (seekCalls.delete(ask)) settleSeek();
@@ -4500,6 +4543,13 @@ async function createService(): Promise<PlaybackService> {
       return;
     }
     let snapshot = throughSwap(reported, prev);
+    // A report from before the store's last seek, come after the seek settled: the place is
+    // the one the seek left, so the snapshot keeps the one it has, and no span, keep or save
+    // takes it (a kill then resumed at the place left). Its state is still the engine's.
+    if (staleSinceSeek(usePlayer.getState().nowPlaying, snapshot)) {
+      const { trackIndex, position, duration } = prev;
+      snapshot = { ...snapshot, trackIndex, position, duration };
+    }
     // The file's length is the server's where the engine measured it short, and an engine that
     // went where the book is not stops there as an error (`engineFault`). Not for a report
     // while a load holds the store: that is still the previous book's.
@@ -4904,6 +4954,7 @@ async function createService(): Promise<PlaybackService> {
     const { delta, base } = silenceDelta(silenceBase, total);
     silenceBase = base;
     if (rewindSample && !otherBook) rewindSample.silence += delta;
+    if (seekLeft && !otherBook) seekLeft.silence += delta;
     noteSilenceSaved(total, otherBook ? null : selectBookKey(usePlayer.getState()));
   });
   // Web: another tab began playing (`playing-claim.ts`). Nothing is heard off the web.

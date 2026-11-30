@@ -3085,10 +3085,16 @@ media GETs only.
     including listening since its last keep. After a rewind, keeps and cuts refuse an old
     forward tick beyond the time played at the span's speed plus reported skipped silence
     and the position tolerance, all counted from the rewind's own time and place (an end taken
-    since can have arrived late). They retain the last trusted file and seconds. The guard lasts
-    `ASK_SETTLE_MAX_MS` from the rewind (`rewindGuard`), the time a report from before a seek
-    can still come: kept to a pause, a file the engine measured short froze the span's end at
-    the place before it. The end's `finish` goes into the outbox behind the last span's close
+    since can have arrived late). They retain the last trusted file and seconds. The guard ends
+    at the first keep that takes a forward end (`keepOpenSpan`: the engine plays on from the
+    rewind; a rewind told late, or the next file of one with no known length, which reads as
+    backward, would otherwise have every end after it refused), else `ASK_SETTLE_MAX_MS` from the
+    rewind (`rewindGuard`), the time a report from before a seek can still come: kept to a pause,
+    a file the engine measured short froze the span's end at the place before it. A report from
+    before a store seek that comes after the seek settled never gets that far: within
+    `ASK_SETTLE_MAX_MS` of the ask, one in the file the seek left, near the place left and not
+    a place play from the target explains, keeps the snapshot's place (`staleSinceSeek`,
+    `seekLeft`; fe#543), so no span, keep, save or kill's resume takes it. The end's `finish` goes into the outbox behind the last span's close
     (`finishAfter`, server#359: a 12 s book's finish went first and found no session to mark),
     and behind a close already on its way (the web's `paused` before `ended`): the order is
     the outbox's (`appendInTurn`: in its turn behind every close queued before it, the same
