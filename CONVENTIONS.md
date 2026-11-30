@@ -6141,7 +6141,9 @@ under their empty state).
   hidden rows: a reorder (grip drag via gesture-handler, arrow keys on the grip or Alt+arrows, screen-reader
   Move up/down) is a positioned add with the visible index. A live drag holds the order it
   started with through a queue refresh (the web cancelled a drag whose row React moved), drops
-  the entry by library and path into the latest queue, and cancels if the entry disappears. Clear is
+  the entry into the latest queue beside the row it was dropped against (`dropIndex`: the
+  nearest still queued if that one went; put back on its own slot, nothing moves), and
+  cancels if the entry disappears. Clear is
   exact-path deletes with one Undo.
   Play now goes through the shared `usePlayBook` (below). Web
   desktop covers (`CoverTile`) are HTML5 drag sources (`drag-source.web.ts`) for the drawer's drop zone,

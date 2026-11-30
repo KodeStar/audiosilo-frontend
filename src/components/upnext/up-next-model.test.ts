@@ -6,6 +6,7 @@ import {
   clampDrawerWidth,
   dragShift,
   dragTarget,
+  dropIndex,
   entryState,
   isUpNextShortcut,
   keyMove,
@@ -56,6 +57,25 @@ describe('reordering', () => {
   it('moves one item to its final index', () => {
     expect(moveItem(['a', 'b', 'c', 'd'], 0, 2)).toEqual(['b', 'c', 'a', 'd']);
     expect(moveItem(['a', 'b', 'c', 'd'], 3, 1)).toEqual(['a', 'd', 'b', 'c']);
+  });
+
+  it('puts a dropped row beside the row it was dropped against in the latest queue', () => {
+    const held = ['a', 'b', 'c', 'd'];
+    // Unchanged: the slot is the final index.
+    expect(dropIndex(held, held, 0, 2)).toBe(2);
+    expect(dropIndex(held, held, 3, 1)).toBe(1);
+    // A dropped after c (moving down); x was queued above it meanwhile: still after c.
+    expect(dropIndex(held, ['x', 'a', 'b', 'c', 'd'], 0, 2)).toBe(3);
+    // d dropped before b (moving up); a was removed meanwhile: still before b.
+    expect(dropIndex(held, ['b', 'c', 'd'], 3, 1)).toBe(0);
+    // The row it was dropped against went: beside the nearest one still queued.
+    expect(dropIndex(held, ['a', 'b', 'd'], 0, 2)).toBe(1);
+    expect(dropIndex(held, ['a', 'c', 'd'], 3, 1)).toBe(1);
+    // Put back where it was: its own index now, so nothing moves.
+    expect(dropIndex(held, ['b', 'a', 'c', 'd'], 0, 0)).toBe(1);
+    // Past the end, clamped; gone from the queue, -1.
+    expect(dropIndex(held, ['a', 'b'], 0, 9)).toBe(1);
+    expect(dropIndex(held, ['b', 'c'], 0, 2)).toBe(-1);
   });
 
   it('turns a drag distance into a target row, clamped to the list', () => {

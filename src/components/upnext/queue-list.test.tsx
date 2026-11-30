@@ -252,12 +252,34 @@ describe('QueueList', () => {
     });
   });
 
+  // The drop is a slot in the held order: the entry goes beside the row it was dropped
+  // against in the latest queue, not at that slot's number there.
+  it('drops beside the row it was dropped against when rows were queued above it', async () => {
+    const four = [...entries, entry('Dir/D', { title: 'Delta' })];
+    const { onMove, refresh } = await setup(entries);
+    const pan = await liftRow(0, 100); // Alpha down past Gamma.
+    await refresh([four[3], ...entries]); // Delta queued on top on another device.
+    expect(titles()).toEqual(['Alpha', 'Beta', 'Gamma']);
+    await act(async () => pan.end());
+    expect(onMove.mock.calls).toEqual([[entries[0], 3]]);
+    expect(titles()).toEqual(['Delta', 'Beta', 'Gamma', 'Alpha']);
+  });
+
   it('keeps the held order when a second row lifts during a drag (two fingers)', async () => {
     const { refresh } = await setup();
     await liftRow(0, 0);
     await refresh([entries[1], entries[0], entries[2]]);
     await liftRow(1, 0); // Beta, where the held order shows it.
     expect(titles()).toEqual(['Alpha', 'Beta', 'Gamma']);
+  });
+
+  it('moves nothing when the row is put back on its own slot after a remote move', async () => {
+    const { onMove, refresh } = await setup();
+    const pan = await liftRow(0, 10); // Lifted, put back where it was.
+    await refresh([entries[1], entries[0], entries[2]]); // Alpha moved down elsewhere.
+    await act(async () => pan.end());
+    expect(onMove).not.toHaveBeenCalled();
+    expect(titles()).toEqual(['Beta', 'Alpha', 'Gamma']);
   });
 
   it('moves a row with the arrow keys on its grip (web), showing the new order at once', async () => {

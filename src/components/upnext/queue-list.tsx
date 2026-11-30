@@ -42,6 +42,7 @@ import { useThemeColors } from '@/theme/use-theme-colors';
 import {
   dragShift,
   dragTarget,
+  dropIndex,
   entryKey,
   entryState,
   keyMove,
@@ -91,8 +92,9 @@ type DragValues = {
  *   in the row; focus stays on the moved row;
  * - a screen reader's "Move up" / "Move down" actions on the grip.
  * The new order shows at once and gives way to the server's answer when it arrives. While a
- * row is lifted the list holds the order the drag started with and the drop is applied to
- * the latest queue by the entry's key; the entry leaving the queue ends the drag.
+ * row is lifted the list holds the order the drag started with, and the drop puts the entry
+ * into the latest queue beside the row it was dropped against (`dropIndex`); the entry
+ * leaving the queue ends the drag.
  */
 export function QueueList({
   entries,
@@ -122,7 +124,7 @@ export function QueueList({
   // that moved another row above it re-ordered the DOM under the pointer and the browser
   // cancelled the drag (lostpointercapture). The drop applies to the latest queue.
   const [held, setHeld] = useState<{ key: string; list: readonly QueueEntry[] } | null>(null);
-  const latestIndexes = useMemo(() => new Map(latest.map((e, i) => [entryKey(e), i])), [latest]);
+  const latestIndexes = useMemo(() => indexByKey(latest), [latest]);
   const holding = held !== null && latestIndexes.has(held.key);
   // The lifted entry left the queue: the drag ends (below) and the hold goes with it, so the
   // same book queued again later never brings the old order back.
@@ -139,7 +141,10 @@ export function QueueList({
     () => ({ key, origin, from, dy, step }),
     [key, origin, from, dy, step],
   );
-  const indexes = useMemo(() => Object.fromEntries(shown.map((e, i) => [entryKey(e), i])), [shown]);
+  const indexes = useMemo(
+    () => (shown === latest ? latestIndexes : indexByKey(shown)),
+    [shown, latest, latestIndexes],
+  );
 
   // The queue changed under a drag: drop the drag if the lifted entry went, else follow its
   // row (it stays put once the list is held).
@@ -151,27 +156,33 @@ export function QueueList({
       from.set(-1);
       return;
     }
-    from.set(indexes[lifted] ?? -1);
+    from.set(indexes.get(lifted) ?? -1);
   }, [key, from, indexes, latestIndexes]);
 
   // The order on screen, which a row lifted while another is held keeps too.
   const lift = useLatest((lifted: string) => setHeld({ key: lifted, list: shown }));
-  // A drag that ended without a drop (cancelled) lets the list show the latest queue again;
-  // a touch on another grip that never lifted leaves the held list alone.
+  // A drag that ended, dropped or cancelled, lets the list show the latest queue again; a
+  // touch on another grip that never lifted leaves the held list alone.
   const release = useCallback(
     (lifted: string) => setHeld((h) => (h?.key === lifted ? null : h)),
     [],
   );
 
-  // A row can re-render during a drag. Resolve the drop by the entry's key against the
-  // latest queue, so rows that moved during the drag keep the server's order.
+  // A row can re-render during a drag. `toIndex` is a slot in the order shown (held through
+  // a drag): the entry goes into the latest queue beside the row it was dropped against, so
+  // rows added, removed or moved during the drag keep the server's order around it.
   const move = useLatest((lifted: string, toIndex: number, viaKeyboard = false) => {
     // A drop puts the row down here, with the new order: cleared on the UI thread as the
     // gesture ended, the rows snapped back to the held order until this render.
     if (key.get() === lifted) key.set(null);
     release(lifted);
     const fromIndex = latestIndexes.get(lifted) ?? -1;
-    toIndex = Math.min(toIndex, latest.length - 1);
+    toIndex = dropIndex(
+      shown.map(entryKey),
+      latest.map(entryKey),
+      indexes.get(lifted) ?? -1,
+      toIndex,
+    );
     if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0) return;
     const entry = latest[fromIndex];
     setPending({ base: entries, list: moveItem(latest, fromIndex, toIndex) });
@@ -453,6 +464,11 @@ function QueueRow({
       </Pressable>
     </Animated.View>
   );
+}
+
+/** Each entry's index in `list`, by `entryKey`. */
+function indexByKey(list: readonly QueueEntry[]): Map<string, number> {
+  return new Map(list.map((e, i) => [entryKey(e), i]));
 }
 
 /** Whether the pointer can hover (a mouse or trackpad), so hover-shown actions can show. */
