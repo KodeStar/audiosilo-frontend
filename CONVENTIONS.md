@@ -3084,7 +3084,11 @@ media GETs only.
     plays before a span opens is in no listening event. A remote move closes the span at the last trusted playing tick,
     including listening since its last keep. After a rewind, keeps and cuts refuse an old
     forward tick beyond the time played at the span's speed plus reported skipped silence
-    and the position tolerance. They retain the last trusted file and seconds. The end's `finish` goes into the outbox behind the last span's close
+    and the position tolerance, all counted from the rewind's own time and place (an end taken
+    since can have arrived late). They retain the last trusted file and seconds. The guard lasts
+    `ASK_SETTLE_MAX_MS` from the rewind (`rewindGuard`), the time a report from before a seek
+    can still come: kept to a pause, a file the engine measured short froze the span's end at
+    the place before it. The end's `finish` goes into the outbox behind the last span's close
     (`finishAfter`, server#359: a 12 s book's finish went first and found no session to mark),
     and behind a close already on its way (the web's `paused` before `ended`): the order is
     the outbox's (`appendInTurn`: in its turn behind every close queued before it, the same

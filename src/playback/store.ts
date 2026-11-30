@@ -1531,9 +1531,15 @@ const MAX_SPAN_MS = 60 * 60_000;
 
 /** The span being played, else null. */
 let span: OpenSpan | null = null;
-// After a rewind, the engine can still report the old, higher file position: the time of
-// the last trusted end and the Smart Speed seconds this book skipped since then.
-let rewindSample: { at: number; silence: number } | null = null;
+// After a rewind, the engine can still report the old, higher file position: when the rewind
+// was made, the place it went to, its speed and the Smart Speed seconds this book skipped
+// since then. Measured from the rewind itself, never from a later end: that end's report can
+// come late (a busy JS thread), and counted from its arrival the play since fell short by the
+// delay at the speed, refusing real listening. A report from before the rewind is in by
+// `ASK_SETTLE_MAX_MS` after it (as a seek's, `observeSeek`), and the guard ends there
+// (`rewindGuard`): carried on to a pause, a jump it counts no play for (the next file of one
+// the engine measured short) froze the span's end at the last place before it.
+let rewindSample: { at: number; to: SpanEnd; speed: number; silence: number } | null = null;
 /** The base the engine's Smart Speed total is counted from (`silenceDelta`). */
 let silenceBase: number | null = null;
 let lastPlaceAt = 0;
@@ -1635,11 +1641,11 @@ function openListeningSpan(at?: SpanEnd, continuingRewind = false) {
   nextStart = 'resume';
   const opened = spanAt(np, here, start, now);
   span = opened;
-  // A rewind's span counts from now. One a cut continues counts on from the time of the end
-  // it begins at (`tookSpanEnd`): counted from the cut, it fell behind by the time since that
-  // tick at the speed, and past the tolerance it refused every later end until a pause.
+  // A rewind's span counts from now and here. One a cut continues counts on from the rewind
+  // (`rewindSample`).
   if (!continuingRewind) {
-    rewindSample = start === 'moved_back' ? { at: Date.now(), silence: 0 } : null;
+    rewindSample =
+      start === 'moved_back' ? { at: Date.now(), to: here, speed: opened.speed, silence: 0 } : null;
   }
   // A move's span (a seek, a Stay, starting again) is stored now, not at the next keep
   // (`OPEN_SPAN_KEEP_MS`): a kill in between would lose the move itself (fe#321). Behind the
@@ -1665,26 +1671,30 @@ function openListeningSpan(at?: SpanEnd, continuingRewind = false) {
  * together: an implausible report leaves the last heard place intact. */
 function sampledSpanEnd(open: OpenSpan, here: SpanEnd | null, forwardOnly = false): SpanEnd {
   if (!here) return open.to;
-  // A hot-swap can give the same file a different whole-book offset.
-  const advance =
-    here.file &&
-    here.file === open.to.file &&
-    here.filePos !== undefined &&
-    open.to.filePos !== undefined
-      ? here.filePos - open.to.filePos
-      : here.pos - open.to.pos;
-  if (advance < 0 && (forwardOnly || rewindSample)) return open.to;
-  if (!rewindSample) return here;
-  const elapsed = Math.max(0, lastPlaceAt - rewindSample.at) / 1000;
-  return advance <= elapsed * open.speed + rewindSample.silence + SAME_PLACE_S ? here : open.to;
+  const guard = rewindGuard();
+  if (advanceOf(open.to, here) < 0 && (forwardOnly || guard)) return open.to;
+  if (!guard) return here;
+  // No further from the rewind's place than the time since it plays, at the faster of its
+  // speed and the span's, plus the silence skipped.
+  const elapsed = Math.max(0, lastPlaceAt - guard.at) / 1000;
+  const reach = elapsed * Math.max(open.speed, guard.speed) + guard.silence + SAME_PLACE_S;
+  return advanceOf(guard.to, here) <= reach ? here : open.to;
 }
 
-/** A keep or a cut took `to` as the span's end (from `from`): a rewind's guard counts on
- * from the time that place was heard. */
-function tookSpanEnd(from: SpanEnd, to: SpanEnd) {
-  if (rewindSample && (to.pos !== from.pos || to.file !== from.file)) {
-    rewindSample = { at: lastPlaceAt, silence: 0 };
-  }
+/** Seconds from `from` to `here`: in the file when both name the same one (a hot-swap can
+ * give the same file a different whole-book offset), else on the whole-book timeline. */
+function advanceOf(from: SpanEnd, here: SpanEnd): number {
+  return here.file &&
+    here.file === from.file &&
+    here.filePos !== undefined &&
+    from.filePos !== undefined
+    ? here.filePos - from.filePos
+    : here.pos - from.pos;
+}
+
+/** The rewind's guard while a report from before the rewind can still come (`rewindSample`). */
+function rewindGuard() {
+  return rewindSample && Date.now() - rewindSample.at < ASK_SETTLE_MAX_MS ? rewindSample : null;
 }
 
 /**
@@ -1720,9 +1730,7 @@ function takeSpan(at?: SpanEnd, endedAt?: number): OpenSpan | null {
   }
   const np = usePlayer.getState().nowPlaying;
   const loaded = np !== null && sameBook(closing, np);
-  const to = sampledSpanEnd(closing, at ?? (loaded ? engineEnd() : null));
-  tookSpanEnd(closing.to, to);
-  closing.to = to;
+  closing.to = sampledSpanEnd(closing, at ?? (loaded ? engineEnd() : null));
   const now = Date.now();
   const ended = endedAt !== undefined && Number.isFinite(endedAt) ? Math.min(now, endedAt) : now;
   // Never before it began (a span cut since the other tab's claim was made).
@@ -1755,7 +1763,7 @@ function cutListeningSpan(start: ListeningStart = 'continue') {
   if (!closed || !isPlayingState(usePlayer.getState().snapshot.state)) return;
   // A bare move's reason is already there (`takeSpan`); a reason asked for (Stay) still wins.
   if (start !== 'continue' || !carriesMove(closed)) nextStart = start;
-  openListeningSpan(closed.to, rewindSample !== null);
+  openListeningSpan(closed.to, rewindGuard() !== null);
 }
 
 /** The save loop's tick (`saveIntervalMs`): cut while the server is reachable (live
@@ -1813,9 +1821,7 @@ function keepOpenSpan() {
   }
   const np = usePlayer.getState().nowPlaying;
   if (!np || !sameBook(kept, np)) return;
-  const here = sampledSpanEnd(kept, engineEnd(), true);
-  tookSpanEnd(kept.to, here);
-  kept.to = here;
+  kept.to = sampledSpanEnd(kept, engineEnd(), true);
   kept.endedAt = new Date().toISOString();
   void storeOpenSpan({ ...kept }).then((stored) => {
     // Another tab took its last copy (and sent it): it plays on under the new id it was
