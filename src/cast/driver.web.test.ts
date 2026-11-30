@@ -161,3 +161,15 @@ it('reads the web receiver time after GET_STATUS while estimated time runs ahead
   expect(media.getStatus).toHaveBeenCalledTimes(1);
   expect(media.getEstimatedTime).not.toHaveBeenCalled();
 });
+
+it('distinguishes a failed web status read from a session with no media', async () => {
+  const { driver } = await openPage();
+  await driver.requestSession!();
+  const cast = await driver.current();
+  await expect(cast!.remote.readStatus()).resolves.toBeNull();
+  sender.setMedia({
+    getStatus: (_req: unknown, _ok: unknown, fail: (e: Error) => void) =>
+      fail(new Error('lost status')),
+  });
+  await expect(cast!.remote.readStatus()).resolves.toBeUndefined();
+});

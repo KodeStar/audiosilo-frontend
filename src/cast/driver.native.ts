@@ -99,7 +99,9 @@ function remoteOf(client: RemoteMediaClient): CastRemote {
           });
         reading = { done, at: now };
       }
-      return withTimeout(reading.done, READ_TIMEOUT_MS);
+      return rejectAfter(reading.done, READ_TIMEOUT_MS, 'Cast status timed out').catch(
+        () => undefined,
+      );
     },
     onStatus: (handler) => {
       const sub = client.onMediaStatusUpdated((s: MediaStatus | null) =>

@@ -403,6 +403,23 @@ describe('casting a book the TV stalls on or refuses', () => {
     await router.endCast();
   });
 
+  it('keeps the receiver connected when the read after its error gets no answer', async () => {
+    await usePlayer.getState().playBook('c1', 2, book, chapters, 25);
+    const rx = fakeReceiver();
+    const router = currentRouter()!;
+    await router.beginCast(rx.cast);
+    jest.mocked(rx.remote.readStatus).mockRejectedValue(new Error('status timed out'));
+    rx.status(refused);
+    await flush();
+    rx.status(refused);
+    await flush();
+    await flush();
+    expect(router.isCasting()).toBe(true);
+    rx.status({ customIndex: 1, position: 4 });
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'playing', trackIndex: 1 });
+    await router.endCast();
+  });
+
   it('hands a book refused after both load acknowledgements back paused', async () => {
     await usePlayer.getState().playBook('c1', 2, book, chapters, 25);
     const rx = fakeReceiver();

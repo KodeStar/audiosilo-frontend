@@ -209,9 +209,9 @@ function remoteOf(session: CafSession, g: CastGlobals): CastRemote {
           READ_TIMEOUT_MS,
           'Cast status timed out',
         );
-        return m === media() ? statusOf(m) : null;
+        return m === media() ? statusOf(m) : undefined;
       } catch {
-        return null;
+        return undefined;
       }
     },
     onStatus(handler) {

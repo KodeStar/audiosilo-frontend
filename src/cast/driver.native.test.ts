@@ -80,7 +80,7 @@ describe('the native Cast driver on a binary with it', () => {
       for (let i = 0; i < 3; i++) {
         const read = cast!.remote.readStatus();
         jest.advanceTimersByTime(1_500);
-        await expect(read).resolves.toBeNull();
+        await expect(read).resolves.toBeUndefined();
       }
       expect(requestStatus).toHaveBeenCalledTimes(1);
     } finally {
@@ -106,13 +106,13 @@ describe('the native Cast driver on a binary with it', () => {
       const cast = await castDriver.current();
       const first = cast!.remote.readStatus();
       jest.advanceTimersByTime(1_500);
-      await expect(first).resolves.toBeNull();
+      await expect(first).resolves.toBeUndefined();
       // The device clock goes back a minute while the request stays unanswered.
       jest.setSystemTime(Date.now() - 60_000);
       jest.advanceTimersByTime(10_000);
       const second = cast!.remote.readStatus();
       jest.advanceTimersByTime(1_500);
-      await expect(second).resolves.toBeNull();
+      await expect(second).resolves.toBeUndefined();
       expect(requestStatus).toHaveBeenCalledTimes(2);
     } finally {
       jest.useRealTimers();
