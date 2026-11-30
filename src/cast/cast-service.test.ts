@@ -5622,6 +5622,41 @@ describe('November TV captures', () => {
     expect(t.remote.loads.at(-1)).toMatchObject({ startIndex: 2, startTime: 0.2, autoplay: true });
   });
 
+  it('keeps the file played before a later refusal of the load in flight, its read unanswered', async () => {
+    const t = setup();
+    await t.svc.load(TRACKS, 0, 595, [], BOOK);
+    t.status({ customIndex: 0, position: 599 });
+    t.status({ customIndex: 0, playerState: 'idle', idleReason: 'finished' });
+    const answer = holdLoad(t);
+    const refused = {
+      customIndex: 1,
+      playerState: 'idle',
+      idleReason: 'error',
+      loadingItemId: 27,
+    } as const;
+    t.status(refused);
+    await flush();
+    // The new queue's own item (above the 27 listed before it went out).
+    t.status({ customIndex: 2, currentItemId: 28, playerState: 'buffering' });
+    t.status({ customIndex: 2, currentItemId: 28, position: 0.2 });
+    // Refused again after it played the next file (`noteRefused` keeps that file), then stopped
+    // there; the read once the load answers gets no word, so that kept file is the only place.
+    t.status(refused);
+    t.status({
+      currentItemId: 28,
+      playerState: 'idle',
+      idleReason: 'cancelled',
+      position: 0,
+      rate: 1,
+    });
+    jest.mocked(t.remote.readStatus).mockRejectedValue(new Error('unanswered'));
+    answer();
+    await flush();
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 2, position: 0.2, state: 'paused' });
+    await t.svc.play();
+    expect(t.remote.loads.at(-1)).toMatchObject({ startIndex: 2, startTime: 0.2, autoplay: true });
+  });
+
   it('keeps the item the fresh queue played through a later error before its load answered', async () => {
     const t = setup();
     await t.svc.load(TRACKS, 0, 595, [], BOOK);
