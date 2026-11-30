@@ -747,13 +747,16 @@ function ontoQueue(
 }
 /**
  * An engine report read onto the queue the store holds while the hot-swap holds another file
- * order (`swapHold`): once it is live, every report is the download's, so it becomes the same
+ * order (`swapHold`): once it is live, a report is the download's, so it becomes the same
  * file's index in the stream's queue, and one in a file the stream lacks keeps the store's place
- * (`prev`) until the commit moves it.
+ * (`prev`) until the commit moves it. Except one at the playing file's stream index: a progress
+ * tick carries no load tag, and the stream's own still come until the native load replaces its
+ * queue (read as the download's, they named another file, and a save then stored it). Where
+ * the download keeps the playing file at that index, both readings are the same file.
  */
 function throughSwap(s: PlaybackSnapshot, prev: PlaybackSnapshot): PlaybackSnapshot {
   const hold = swapHold;
-  if (!hold || !hold.live) return s;
+  if (!hold || !hold.live || s.trackIndex === hold.trackIndex) return s;
   const np = usePlayer.getState().nowPlaying;
   if (np !== hold.nowPlaying) return s;
   return ontoQueue(s, hold.queue, np.queue, {

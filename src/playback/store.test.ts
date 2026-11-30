@@ -2689,6 +2689,27 @@ describe('the download hot-swap across file orders', () => {
     expect(usePlayer.getState().snapshot).toMatchObject({ trackIndex: 2, position: 7 });
   });
 
+  it("reads the stream's own tick, sent before the load replaced its queue, as the stream's file", async () => {
+    // Streaming 2.mp3 at index 0; the download holds it at index 1, after 10.mp3.
+    await streamIn(newOrder, { at: 20, paused: true });
+    const land = holdNextLoad();
+    downloadLands([...oldOrder, 'A/Folder/a.mp3']);
+    await flushMicrotasks();
+    expect(swapLoad()).toEqual({ url: urlOf('A/Folder/2.mp3'), index: 1, position: 20 });
+    try {
+      // A tick the stream sent before the load: read as the download's index 0 it was 10.mp3.
+      pushSnapshot(snap('paused', 21, { trackIndex: 0, duration: 70 }));
+      expect(usePlayer.getState().snapshot).toMatchObject({ trackIndex: 0, position: 21 });
+      // The download's own report of 2.mp3.
+      pushSnapshot(snap('paused', 22, { trackIndex: 1, duration: 70 }));
+      expect(usePlayer.getState().snapshot).toMatchObject({ trackIndex: 0, position: 22 });
+    } finally {
+      land();
+      await flushMicrotasks();
+    }
+    expect(usePlayer.getState().snapshot).toMatchObject({ trackIndex: 1, position: 22 });
+  });
+
   it('sends a scrub during a live reorder to the displayed file in download order', async () => {
     await streamIn(newOrder, { at: 20, paused: true });
     const land = holdNextLoad();
