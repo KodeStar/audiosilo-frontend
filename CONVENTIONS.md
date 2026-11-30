@@ -4171,7 +4171,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   broken transfer's resume data survives relaunch in the protected downloads directory.
   The watch keeps up to 32 entries of 256 KiB each. It checks the copy, file, expected size,
   URL and token before resuming. A transfer in flight is cancelled and asked for again when the app sees it
-  would go on with another token, or at the home address after the pick left home
+  would go on with another token, or at the account's first address (home, else the paired URL)
+  after the pick left it
   (`RenditionPlan.keepsTransfer`; a run re-reads the client per request). A suspended watch's
   live task at home can't be reached until then: its request, token and all, went out on the home
   network when it began, and a retry the system makes on a foreign network with the same private
@@ -4341,9 +4342,10 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   The background upload goes to the away (or paired) address, never a home one (it is built on
   `AddressPicker.unattended`, nil when the paired URL is the home address; the home pick, and a
   home probe still in flight, are dropped on backgrounding), so a server with only a home address
-  syncs in the foreground. With no pick yet the client uses `AddressPicker.unproven`, never a home
-  address while another is known, except while away stands in (next bullet: `tokenBase` is nil and
-  the token waits for the pick). `GET /addresses` is read at each foreground under the capability
+  syncs in the foreground. It is built only once that address has answered as the account's server:
+  the pick, else asked then (`AddressPick.proves`, under `BackgroundSession.keepingAlive` on going to
+  the background); the system's own later send or retry cannot be probed. With no pick yet there is
+  no client ("No token to an address not proven" below). `GET /addresses` is read at each foreground under the capability
   (`mergeAddresses`, the phone's `refreshAddresses`; shared cases in `address-merge.json`, read by
   the phone and both watches): the server's `away` is its configuration, so a server that reports
   none drops the kept one (a retired public address never gets the token again), while an answer
@@ -4413,19 +4415,31 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   the pairing token unused (`AddressPicker.tokenUnused`), so the exchange tries the other addresses
   and, when none of them signs in, the setup screen (Home's notice on a replace) says the proxy
   turned the watch away (`SIGN_IN_REFUSED`, the watch can't send proxy headers).
-- **Away stands in for the paired URL** (fe#519, `AddressPicker.standIn` / `pick` /
-  `rechecks`, shared cases in `address-pick.json`): with no home address and an away address
-  that is another one, a pick asks the paired URL who it is (no token) and keeps it while it
-  answers as this server, else uses away. A sign-in through away (the base gave a captive page or
-  a 502/503/504) so stays there, at launch, at each return to the foreground, in a Wear
-  worker's own pick and in an Apple Watch background wake, and the foreground asks again every
-  90 s while away stands in, so the paired URL is taken back once it works. Until that pick is
-  made, no token goes to the paired URL (`AddressPicker.tokenBase` nil, in shared cases as
-  `token_before_pick`): `client()` is nil, and what a person or a wake waits on (Refresh, the pull
-  before play, a flush, a same-account sign-in's `GET /me`, the address refresh) goes through
-  `provenClient()`, which joins the launch's pick in flight or makes one (the paired URL asked with
-  no token, never home; Apple Watch `Core/AddressPick.swift`, Wear `AddressRouter.proven`). A
-  sign-out meanwhile sends nothing; a logout as the account is forgotten picks with no token first.
+- **No token to an address not proven** (fe#519, fe#560, both watches, `AddressPicker.candidates` /
+  `pick` / `tokenBase` / `rechecks`, shared cases in `address-pick.json`): the session's token goes
+  only to an address that, asked `GET /server` with no token, answered as the account's server, the
+  only address it has included. A pick asks home, then away (else the paired URL); with no home
+  address the paired URL, then the away address standing in for it (a sign-in through away, the
+  base having given a captive page or a 502/503/504, so stays there, at launch, at each return to
+  the foreground, in a Wear worker's own pick and in an Apple Watch background wake). Nothing
+  answering is as offline: `provenClient()` is nil, Refresh says it can't reach the server, the
+  outbox counts a failed attempt (`NoServer`), a book waits on the connection, a logout waits (Wear)
+  or is not sent (Apple Watch), and the foreground asks again every 90 s, as it does with a home
+  address or while away stands in. A pick's proof lasts as long as the pick: until the next one,
+  going to the background (a home pick; nothing takes its place unasked) or sign-out. What a person
+  or a wake waits on goes through `provenClient()`, which joins the pick in flight or makes one
+  (`Core/AddressPick.swift`, Wear `AddressRouter.proven`), takes one that proved nothing for its
+  answer, and returns at once when given up on. A local start waits no longer than the pull before
+  play always did: with nothing proven and a home address, the address to fall back to is asked
+  beside home and used as soon as it answers. In the background no home address is asked while
+  another is known, and a home-only server's is asked for each request, never kept. A probe has
+  2.5 s (10 s where nobody waits, `patientProbe`: a Wear worker, a logout); on a link slower than
+  that the server check's answer, which waits 20 s, makes its address the pick (`proved`).
+  **A 401 later** (the address changed hands after it proved itself): the client asks the base again
+  with no token, and a 401 that is not the account's server's (`UnauthorizedOrigin.stands`, shared
+  cases in `unauthorized-server.json`) is thrown as no answer and ends the pick there (`disproved`),
+  an Apple Watch background download's included (`DownloadEvent.settled`): never signed out. A new
+  sender of the token takes its base from one of these, never from the account's addresses.
 - **The phone's side (Track W3b, `modules/audiosilo-watch`, `src/watch/`)**: a local module, iOS
   first (Android's half is the next bullet). `ios/WatchLink.swift` is the phone's only `WCSessionDelegate` (nothing else may set
   `WCSession.default.delegate`), activated by `AudiosiloWatchAppDelegateSubscriber`
@@ -4799,9 +4813,10 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   so every run is idempotent. It asks for unmetered Wi-Fi (`WifiRequest`) and binds OkHttp to
   it; after 30 s with none the row says "Waiting for Wi-Fi" and offers "Use the phone's
   connection (slow)" (Q3: `slow` on the record, the work replaced). Each run picks its own
-  address over its own network (`AddressPicker.pick`, home only after the probe) and, since a
+  address over its own network (`AddressPicker.pick`, each only after the probe) and, since a
   run can outlast that network, asks a home pick again once it is 90 s old before the next
-  request (`ProvenBookServer`; a home that stops answering as this server gives way to away). A
+  request (`ProvenBookServer`; a home that stops answering as this server gives way to the next address
+  that does, or to no answer). A
   resume the server answers 416 (a part already whole) starts that file again from 0. A success
   the watch can't decode (another build's format, a proxy's page) fails the book with "Your server
   sent something this watch can't read." (`RenditionPlan.UNREADABLE`, the Apple Watch's words): no
