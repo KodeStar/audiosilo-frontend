@@ -14,10 +14,13 @@ struct DownloadResumeStore {
     return directory.appendingPathComponent(sha256(Data(identity.utf8)))
   }
 
-  func read(_ tag: DownloadTaskTag, previousBytes: Int64?, expectedBytes: Int64?) -> Data? {
-    guard previousBytes == expectedBytes else { remove(tag); return nil }
+  /// The tag's resume data, removed from the store as it is read: a transfer uses it once.
+  /// None when the file's expected size changed since it was saved.
+  func take(_ tag: DownloadTaskTag, previousBytes: Int64?, expectedBytes: Int64?) -> Data? {
     let file = url(for: tag)
-    guard let bytes = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+    defer { try? FileManager.default.removeItem(at: file) }
+    guard previousBytes == expectedBytes,
+          let bytes = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
           bytes > 0, bytes <= Self.maxBytesPerFile else { return nil }
     return try? Data(contentsOf: file)
   }

@@ -79,8 +79,7 @@ final class DownloadManager: ObservableObject {
   private var working: [String: Task<Void, Never>] = [:]
   /// Which run `working` holds per book.
   private var runs: [String: UUID] = [:]
-  private let resumes = DownloadResumeStore(directory: Files.downloads.appendingPathComponent(".resume", isDirectory: true),
-                                            sha256: Files.sha256)
+  private let resumes = DownloadResumeStore(directory: Files.resumeData, sha256: Files.sha256)
   /// The share of each file in flight that has come (0...1), by book key, then by the file's path.
   private var fractions: [String: [String: Double]] = [:]
   /// The files the server last said were ready, by book key (the phone's "n of m files").
@@ -283,11 +282,8 @@ final class DownloadManager: ObservableObject {
   private func forgetFiles(_ r: DownloadRecord, _ message: String) {
     stopWork(r.id)
     dropTransfers(r)
-    update(r.id) {
-      $0.forgetFiles()
-      $0.state = .failed
-      $0.message = message
-    }
+    update(r.id) { $0.forgetFiles() }
+    fail(r.id, message)
   }
 
   /// Remove every book (the account left). Every transfer is that account's, also one of a book no
@@ -550,15 +546,14 @@ final class DownloadManager: ObservableObject {
     } else if handedOff.contains(tag) {
       return
     }
-    // Discard a changed file's resume data before saving its new size.
-    let resume = resumes.read(tag, previousBytes: f.bytes, expectedBytes: file.bytes)
+    // Taken before the file's new size is saved: a changed file's resume data is dropped.
+    let resume = resumes.take(tag, previousBytes: f.bytes, expectedBytes: file.bytes)
     handedOff.insert(tag)
     update(key) { rec in
       rec.state = .downloading
       if let i = rec.files.firstIndex(where: { $0.path == file.path }) { rec.files[i].bytes = file.bytes }
     }
     BackgroundDownloads.shared.start(request, tag: tag, expectedBytes: file.bytes, resumeData: resume)
-    resumes.remove(tag)
   }
 
   private func markIfDone(_ key: String) {

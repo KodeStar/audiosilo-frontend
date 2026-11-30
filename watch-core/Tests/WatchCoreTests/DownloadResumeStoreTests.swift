@@ -22,16 +22,18 @@ final class DownloadResumeStoreTests: XCTestCase {
   }
 
   private func read(_ tag: DownloadTaskTag, expecting size: Int64 = 10) -> Data? {
-    store.read(tag, previousBytes: 10, expectedBytes: size)
+    store.take(tag, previousBytes: 10, expectedBytes: size)
   }
 
   func testRelaunchRecoversOnlyTheSameCopyFileAndSize() {
     XCTAssertTrue(save(data, tag))
-    XCTAssertEqual(read(tag), data) // Each access to store opens the same directory afresh.
     XCTAssertNil(read(DownloadTaskTag(book: tag.book, path: tag.path, folder: "replacement")))
     XCTAssertNil(read(DownloadTaskTag(book: tag.book, path: "another", folder: tag.folder)))
     XCTAssertNil(read(DownloadTaskTag(book: "another", path: tag.path, folder: tag.folder)))
-    XCTAssertNil(read(tag, expecting: 20))
+    XCTAssertEqual(read(tag), data) // Each access to store opens the same directory afresh.
+    XCTAssertNil(read(tag)) // A transfer takes it once.
+    XCTAssertTrue(save(data, tag))
+    XCTAssertNil(read(tag, expecting: 20)) // The file changed size: dropped, not kept for later.
     XCTAssertNil(read(tag))
   }
 
