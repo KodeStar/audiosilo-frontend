@@ -589,9 +589,10 @@ class AppModel private constructor(private val context: Context) {
   /** Send what waits from the app (the foreground's triggers and Sync now). */
   suspend fun flush() {
     if (!canSync || outbox.unsentCount == 0) return
-    val api = provenClient() ?: return
+    // Syncing from the wait for a launch's pick on: Sync now says so, and the retry timer waits.
     _syncing.value = true
     try {
+      val api = provenClient() ?: return
       outbox.flush(api)
     } finally {
       _syncing.value = false

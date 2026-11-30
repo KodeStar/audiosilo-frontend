@@ -403,8 +403,13 @@ final class AppModel: ObservableObject {
 
   /// Send what waits now (one flush at a time; the outbox coalesces calls).
   func flush() async {
-    guard canSync, outbox.unsentCount > 0, let api = await provenClient() else { return }
+    guard canSync, outbox.unsentCount > 0 else { return }
+    // Syncing from the wait for a launch's pick on: Sync now says so, and the retry timer waits.
     syncing = true
+    guard let api = await provenClient() else {
+      syncing = false
+      return
+    }
     await outbox.flush(via: api)
     syncing = false
     syncRevision += 1
