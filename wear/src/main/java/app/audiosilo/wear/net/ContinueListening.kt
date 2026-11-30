@@ -83,7 +83,8 @@ class ContinueListening(private val files: Files, private val onItemRead: (BookR
                 // The item file is decoded whole: off the main thread. Asked again there: a
                 // sign-out while it waits for the thread clears the items (`Files.clearItems`).
                 withContext(Dispatchers.IO) { files.refreshTitle(ref, book, ::current) }
-                onItemRead(ref, book)
+                // And after it: a sign-out or a newer refresh meanwhile must not retag a copy.
+                if (current()) onItemRead(ref, book)
               }
             }
           },
