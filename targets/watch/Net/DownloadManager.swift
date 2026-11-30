@@ -323,8 +323,8 @@ final class DownloadManager: ObservableObject {
     handedOff.removeAll() // The next run reattaches to the session's surviving tasks.
     for key in Array(working.keys) { stopWork(key) }
     for tag in await BackgroundDownloads.shared.cancel(notSending: client()?.authorization) {
-      // A cancelled task brings no event (as in `startFile`).
-      handedOff.remove(tag)
+      // A cancelled task brings no event (as in `startFile`). Its hand-off went above: one noted
+      // during the await is a new run's transfer with the token kept now.
       fractions[tag.book]?[tag.path] = nil
     }
     for r in records where r.state == .failed && RenditionPlan.resumesWithNewToken(r.message) {
