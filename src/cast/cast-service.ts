@@ -143,8 +143,11 @@ type Intent = {
    * queue was sent with, not a word from the receiver (`settleLanding`). */
   queued?: boolean;
   /** Asked by a queue (`queued`) whose load the receiver never answered (`answered`): until it
-   * lands, no play of it is sent (`unlandedQueue`). */
-  unanswered?: boolean;
+   * lands, no play of it is sent (`unlandedQueue`). How that queue was sent: to play or paused. */
+  unanswered?: 'playing' | 'paused';
+  /** Followed (`followIntent`) off the place of such a queue, to the media it replaces: the file
+   * it asked for, which the receiver can still take (`queueMayLand`). */
+  late?: number;
   /** The receiver's own move on to this file's start from the file before it (`followIntent`),
    * no move this phone asked for: a stall there before it lands is held as one on a landed file
    * is (`stalledPlace`). `short`: where it was last seen on the file before, when that was short
@@ -308,6 +311,12 @@ function isForeign(status: CastMediaStatus, loaded: Loaded): boolean {
   return !loaded.urls.some((u) => streamIdentity(u) === id);
 }
 
+/** Whether `status` on file `index` names another URL than the one sent for it: the media a queue
+ * replaces on the same file (a transcoded item asked from another `&t=`, another token). */
+function otherStream(status: CastMediaStatus, index: number, loaded: Loaded): boolean {
+  return !!status.contentId && status.contentId !== loaded.urls[index];
+}
+
 /** A place for the trail: seconds, one decimal. */
 const at1 = (seconds: number) => (Number.isFinite(seconds) ? seconds.toFixed(1) : '?');
 
@@ -441,9 +450,9 @@ export class CastPlaybackService implements PlaybackService {
    * statuses and progress are not this book's place, so they are ignored until this phone
    * loads (`sendQueue`) or adopts (`adoptQueue`) a book again. */
   private foreignMedia = false;
-  /** The book the loaded one replaced on the receiver (`load`): its media, still there while a
-   * queue never answered has not landed (`unlandedQueue`), is no other sender's (`onStatus`). */
-  private replaced: Loaded | null = null;
+  /** The books loaded since one last landed (`load`): the media of one of them, still there while
+   * a queue never answered has not landed (`unlandedQueue`), is no other sender's (`onStatus`). */
+  private replaced: Loaded[] = [];
   private seen: SeenPlace | null = null;
   /** The place the last early-end reload started from (`isEarlyTranscodeEnd`): a stream that
    * ends again without real progress past it is the book's end after all. */
@@ -509,7 +518,7 @@ export class CastPlaybackService implements PlaybackService {
    * (`pauseIfPlaysOn`), as does a pause owed (`pauseOwed`). */
   private asks = 0;
   /** A pause this phone sent that the receiver rejected (idle on an error, between files), or that
-   * a queue never answered (`unlandedQueue`) had not landed for, by the queue (`queueSeq`) and ask
+   * a queue never answered (`queueMayLand`) had not landed for, by the queue (`queueSeq`) and ask
    * (`asks`) it was asked at: the receiver's own autoplay of a later file, or that queue's, would
    * play through it, and its `playing` is paused again (`resendPause`). `over`: the file of the
    * media such a queue replaces, when another than the one it asked for: what the receiver says
@@ -736,7 +745,7 @@ export class CastPlaybackService implements PlaybackService {
       ? status.playerState === 'playing' || status.playerState === 'buffering'
       : null;
     this.loaded = loaded;
-    this.replaced = null;
+    this.replaced = [];
     this.sending = null;
     this.restoredMeant = null;
     this.bookQueued = true;
@@ -778,7 +787,7 @@ export class CastPlaybackService implements PlaybackService {
       // round trip a cached one doesn't): it owns the receiver, this one stands back.
       if (seq !== this.loadSeq) return;
       loaded.chapters = chapters;
-      if (this.loaded && !sameBook(this.loaded.book, book)) this.replaced = this.loaded;
+      if (this.loaded && !sameBook(this.loaded.book, book)) this.replaced.push(this.loaded);
       this.loaded = loaded;
       // The book before it goes with its sends: a place one of them restored included (a skip
       // rejected outright whose token is still minted), never this book's first queue's.
@@ -879,9 +888,7 @@ export class CastPlaybackService implements PlaybackService {
     const unlanded = this.unlandedQueue();
     if (unlanded) {
       this.commanded = null;
-      if (this.now() - unlanded.at >= PLAY_HOLD_MS) {
-        await this.sendQueue(unlanded.trackIndex, unlanded.position, true);
-      }
+      if (this.now() - unlanded.at >= PLAY_HOLD_MS) await this.reloadPlaying();
       return;
     }
     // The receiver is on a later file it went on to from a stalled one (`skippingStalled`): a play
@@ -956,12 +963,14 @@ export class CastPlaybackService implements PlaybackService {
     const queue = this.queueSeq;
     // Sent all the same (it stops what the receiver still plays), and owed to a queue never
     // answered that lands playing.
-    if (this.unlandedQueue()) this.owePause(queue, ask);
+    const owed = this.queueMayLand();
+    if (owed) this.owePause(queue, ask);
     try {
       await this.remote.pause();
     } catch (err) {
       // Rejected (the receiver idle on an error, on its way to a later file): owed until it plays.
-      if (this.pauseOwed?.ask !== ask) this.owePause(queue, ask);
+      // One owed already may be settled by now (the queue landed as it was out).
+      if (!owed) this.owePause(queue, ask);
       throw err;
     }
   }
@@ -1052,7 +1061,7 @@ export class CastPlaybackService implements PlaybackService {
     this.intended = null;
     this.refusedQueue = null;
     this.erredQueue = null;
-    this.replaced = null;
+    this.replaced = [];
     this.stall = null;
     this.commanded = null;
     this.pauseOwed = null;
@@ -1145,13 +1154,15 @@ export class CastPlaybackService implements PlaybackService {
   /** Where a play that loads the book again starts (`needsReload`): the place this phone asked
    * for while the receiver has not landed it, less than `ASKED_MOVE_MS` after the move (a file
    * the receiver went on to after being refused it, which the snapshot shows, is not where the
-   * book is: `refusedPlace`), else the snapshot's. */
+   * book is: `refusedPlace`), or however long after by a queue it never answered
+   * (`unlandedQueue`), else the snapshot's. */
   private reloadPlace(): { trackIndex: number; position: number } {
-    return this.pendingIntent() ?? this.snapshot;
+    return this.pendingIntent() ?? this.unlandedQueue() ?? this.snapshot;
   }
 
   /** Load the queue again at `reloadPlace`, playing: a play to a receiver stopped there
-   * (`needsReload`) would reach no media. */
+   * (`needsReload`) would reach no media, and one to a receiver that never took the queue
+   * (`unlandedQueue`) the media that replaces. */
   private async reloadPlaying() {
     const at = this.reloadPlace();
     await this.sendQueue(at.trackIndex, at.position, true);
@@ -1213,7 +1224,8 @@ export class CastPlaybackService implements PlaybackService {
    * whose `from` is unknown (`Intent.from`). `queued`: asked by a queue sent (`Intent.queued`),
    * or a move made while that queue's place has not landed (a seek right after a load: the
    * queue's paused landing is still no word from the receiver). Such a queue's place is chained
-   * on however long ago it was asked, while its load is out or was never answered (`queueOut`). */
+   * on however long ago it was asked, while its load is out or was never answered (`queueOut`).
+   * Any other place taken while that queue has not landed keeps the file it asked for (`late`). */
   private intend(
     trackIndex: number,
     position: number,
@@ -1226,6 +1238,9 @@ export class CastPlaybackService implements PlaybackService {
     } = {},
   ) {
     const chained = this.pendingIntent() ?? (opts.landed || opts.ranOn ? null : this.queueOut());
+    const late = opts.queued
+      ? undefined
+      : (this.unlandedQueue()?.trackIndex ?? this.intended?.late);
     this.intended = {
       trackIndex,
       position: Math.max(0, position),
@@ -1240,6 +1255,7 @@ export class CastPlaybackService implements PlaybackService {
       queued: opts.queued || chained?.queued,
       ranOn: opts.ranOn,
       elsewhere: opts.elsewhere,
+      late: late === trackIndex ? undefined : late,
     };
   }
 
@@ -1385,6 +1401,34 @@ export class CastPlaybackService implements PlaybackService {
     return want?.queued && want.unanswered && !want.landed ? want : null;
   }
 
+  /** Whether the queue last sent, never answered, has yet to land: its place is still the one meant
+   * (`unlandedQueue`), or the receiver was followed off it (`Intent.late`). */
+  private queueMayLand(): boolean {
+    return !!this.unlandedQueue() || this.intended?.late !== undefined;
+  }
+
+  /** Whether `status` on file `index` is the media a queue never answered replaces
+   * (`unlandedQueue`), paused while a play is held for that queue (`play`), no place nor word of
+   * this book's: on the very file asked for, from another URL (`otherStream`), its landing would
+   * send the play there; on another file where it was (`replacedMedia`), its state all along or its
+   * answer to a pause pressed before that play (the queue sent paused, or the pause owed to it),
+   * it would drop the play. For as long as a paused landing plays (`pausedLanding`): no word from
+   * the receiver is hidden for good. */
+  private underUnlanded(status: CastMediaStatus, index: number, loaded: Loaded): boolean {
+    const want = this.unlandedQueue();
+    if (
+      !want ||
+      status.playerState !== 'paused' ||
+      this.playIntent !== true ||
+      this.now() - want.at >= PLAY_HOLD_MS
+    ) {
+      return false;
+    }
+    if (index === want.trackIndex) return otherStream(status, index, loaded);
+    const own = want.unanswered === 'paused' || this.pauseOwed?.queue === this.queueSeq;
+    return own && this.replacedMedia(status, index);
+  }
+
   /** The place asked by the queue last sent, not landed, while its load is still out or was never
    * answered: the receiver has what it had before it however long ago it was asked (`intend`). */
   private queueOut(): Intent | null {
@@ -1404,11 +1448,11 @@ export class CastPlaybackService implements PlaybackService {
    * (`onStatus`): an `interrupted` one on any file less than `ASKED_MOVE_MS` after the queue
    * was sent, landed or not (a new load's own stop of what it replaces, a recast onto the same
    * file included, which can reach the phone after the new media's first status) or before a
-   * queue never answered landed (`unlandedQueue`: the receiver takes it at last), or, before
+   * queue never answered landed (`queueMayLand`: the receiver takes it at last), or, before
    * the queue's place landed, one on a file other than the one it asked for (`unlandedOther`). */
   private replacedStop(status: CastMediaStatus, index: number | null): boolean {
     if (status.idleReason === 'interrupted') {
-      return this.now() - this.queuedAt < ASKED_MOVE_MS || !!this.unlandedQueue();
+      return this.now() - this.queuedAt < ASKED_MOVE_MS || this.queueMayLand();
     }
     return !!this.intended?.queued && this.unlandedOther(index);
   }
@@ -1699,8 +1743,7 @@ export class CastPlaybackService implements PlaybackService {
   private landInFlight(status: CastMediaStatus, index: number, loaded: Loaded) {
     const want = this.intended;
     if (!want || want.landed || index !== want.trackIndex || !isSettled(status)) return;
-    // The media it replaces on the same file (a transcoded item asked from another `&t=`).
-    if (status.contentId && status.contentId !== loaded.urls[index]) return;
+    if (otherStream(status, index, loaded)) return;
     want.landed = true;
     // The receiver plays the latest queue: its mapping stands, whatever an older send says. Not
     // while the book reads by the mapping a rejected latest send restored (`restored`): that
@@ -1729,7 +1772,7 @@ export class CastPlaybackService implements PlaybackService {
     const want = this.intended;
     if (!want?.queued) return;
     want.queued = false;
-    this.replaced = null;
+    this.replaced = [];
     if (this.ending) return;
     if (want.unanswered && this.rateAskedAt > this.queuedAt) {
       void this.setRate(this.snapshot.rate);
@@ -2044,7 +2087,8 @@ export class CastPlaybackService implements PlaybackService {
   /** A pause is owed (`pauseOwed`) from now, asked at `ask` with queue `queue` the last sent. */
   private owePause(queue: number, ask: number) {
     const want = this.unlandedQueue();
-    const over = want?.from?.trackIndex;
+    const followed = this.intended?.late === undefined ? undefined : this.intended.trackIndex;
+    const over = want ? want.from?.trackIndex : followed;
     this.pauseOwed = { queue, ask, over: over === want?.trackIndex ? undefined : over };
   }
 
@@ -2119,9 +2163,6 @@ export class CastPlaybackService implements PlaybackService {
   ): Promise<boolean> {
     const loaded = this.loaded;
     if (!loaded) return false;
-    const q = ++this.queueSeq;
-    const top = Math.max(this.listedItem, this.topItem);
-    this.earlierItems = top > 0 ? { queue: q, top, listed: this.listedItem } : null;
     this.foreignMedia = false;
     const i = Math.max(0, Math.min(index, loaded.items.length - 1));
     const start = itemStartingAt(loaded.items[i], position);
@@ -2147,7 +2188,11 @@ export class CastPlaybackService implements PlaybackService {
     loaded.offsets = items.map((_, n) => (n === i ? start.offset : 0));
     const sent = mappingOf(loaded);
     this.askMove();
+    // Before this queue has its number: chained on the one last sent while that is out (`queueOut`).
     this.intend(i, position, { fresh, queued: true });
+    const q = ++this.queueSeq;
+    const top = Math.max(this.listedItem, this.topItem);
+    this.earlierItems = top > 0 ? { queue: q, top, listed: this.listedItem } : null;
     sending.flying.set(q, this.intended);
     // A queue of ours is the book's place from now: no stall from before it holds a later file,
     // nor does a wait on a stuck receiver from before it run on (`watchStuck`): the receiver's
@@ -2225,7 +2270,7 @@ export class CastPlaybackService implements PlaybackService {
       // trip, while the receiver plays on into later files): `onRefused` lifts it on a failure.
       if (this.refusedQueue?.seq === q) throw new ReceiverRefused(q);
       this.needsReload = false;
-      if (!heard && this.intended) this.intended.unanswered = true;
+      if (!heard && this.intended) this.intended.unanswered = play ? 'playing' : 'paused';
       // A play or pause asked for while the queue was on its way went to the media it replaced.
       // Not a play its paused landing sent before this answer, with no play or pause asked since
       // (`landingPlay`): the same play twice. Nor one for a load never answered whose landing
@@ -2344,10 +2389,10 @@ export class CastPlaybackService implements PlaybackService {
       // Our own load's earlier statuses can still name the book it replaces: while it is in
       // flight, and once it answered until its place lands (`pendingIntent`; a recast of
       // another book: the session's first statuses reach the phone late), or, never answered,
-      // until it lands (`unlandedQueue`), when they are of the book it replaced (`replaced`: its
+      // until it lands (`unlandedQueue`), when they are of a book it replaced (`replaced`: its
       // answer to a pause sent there). Taken as another sender's, they would have this book's own
       // statuses ignored from then on.
-      const before = !!this.replaced && !!this.unlandedQueue() && !isForeign(status, this.replaced);
+      const before = !!this.unlandedQueue() && this.replaced.some((r) => !isForeign(status, r));
       if (this.loadsInFlight > 0 || this.pendingIntent()?.queued || before) {
         // The media from before is another book: no status of this one is it (`replacedMedia`).
         if (this.intended && !this.intended.from) this.intended.replacedGone = true;
@@ -2504,12 +2549,14 @@ export class CastPlaybackService implements PlaybackService {
     // Once a queue of ours answered, the media it replaced playing or paused on, on another
     // file (`replacedMedia`), or ending a file there (`replacedEnd`), or any status naming the
     // URLs that queue replaced (the token before a mint) while its place has not landed
-    // (`ofReplacedQueue`): no place (below), and no word on this book's play state either (its
-    // `playing` would have the queue's paused landing played, its `paused` drop a play).
+    // (`ofReplacedQueue`), or what a queue never answered replaces (`underUnlanded`): no place
+    // (below), and no word on this book's play state either (its `playing` would have the queue's
+    // paused landing played, its `paused` drop a play).
     const ofReplacedMedia =
       settledOurs &&
       ((this.unlandedOther(index) &&
         (idleOrLoadingOn(status) ? this.replacedEnd(status) : this.replacedMedia(status, index))) ||
+        this.underUnlanded(status, index, loaded) ||
         (!!this.pendingIntent()?.queued && this.ofReplacedQueue(status, loaded)));
     // A queue of ours landing paused while a play stands: the queue's own state, no word on
     // the play intent (`settleLanding`, from `followIntent` below), read or sent. Nor is any

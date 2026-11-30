@@ -5096,7 +5096,11 @@ on first need). NOT device-verified (no Cast device yet).
   there, the speed goes as it lands; a pause is sent, as it only stops that media, and is owed to
   the queue, `pauseOwed`, should it land playing: what the receiver says on the file it replaces,
   `over`, its answer to that very pause first, settles nothing, but a play of the TV remote's there
-  ends it. Nor do that media's statuses make the book another sender's, `replaced`. A move made
+  ends it. So does one pressed once the receiver was followed back to that file (`Intent.late`),
+  whose late `interrupted` is no stop either (`queueMayLand`). Nor do that media's statuses make the
+  book another sender's, `replaced` (any book loaded since one landed), nor, paused within the 25 s
+  with a play held, do they land the queue (the very file asked for from another URL) or drop that
+  play (where it was, the queue sent paused or a pause owed to it) (`underUnlanded`). A move made
   while such a load is out or unlanded is chained on its place however long ago it was asked,
   `queueOut`: still that queue's landing, and still the same media from before it. A handover's
   play held so is shown `playing` then `loading`, `showHeldPlay`):
