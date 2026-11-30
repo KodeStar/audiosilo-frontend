@@ -364,8 +364,9 @@ class StalePairsTest {
 
 class DataLayerLimitsTest {
   @Test
-  fun aTimedOutMutationCannotOvertakeTheNextOne() = kotlinx.coroutines.runBlocking {
-    val mutation = WearMutation(20)
+  fun aTimedOutMutationGetsAGracePeriodBeforeAnotherWrite() = kotlinx.coroutines.runBlocking {
+    var elapsedMs = 0L
+    val mutation = WearMutation(20) { elapsedMs * 1_000_000 }
     val slow = kotlinx.coroutines.CompletableDeferred<Unit>()
     suspend fun timesOut(block: suspend () -> Unit) {
       try {
@@ -375,6 +376,21 @@ class DataLayerLimitsTest {
     }
     timesOut { mutation.run { slow } }
     timesOut { mutation.run { error("issued a write before the previous task settled") } }
+    elapsedMs = 40 // Play services never completed the first put.
+    var writes = 0
+    mutation.run { writes++; kotlinx.coroutines.CompletableDeferred(Unit) }
+    assertEquals(1, writes)
+    assertFalse(slow.isCompleted)
+  }
+
+  @Test
+  fun aLateCompletionInsideTheGraceLetsTheNextWriteGo() = kotlinx.coroutines.runBlocking {
+    val mutation = WearMutation(20) { 0L }
+    val slow = kotlinx.coroutines.CompletableDeferred<Unit>()
+    try {
+      mutation.run { slow }
+      org.junit.Assert.fail("expected a timeout")
+    } catch (_: NoAnswerException) {}
     slow.complete(Unit)
     var writes = 0
     mutation.run { writes++; kotlinx.coroutines.CompletableDeferred(Unit) }

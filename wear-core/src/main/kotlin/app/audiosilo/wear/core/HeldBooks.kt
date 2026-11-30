@@ -50,7 +50,7 @@ data class RemoveTicket(val message: RemoveMessage, val row: HeldBook?) {
 }
 
 /** Thread-safe. */
-class HeldBooks(file: File?) {
+class HeldBooks(file: File?, private val hasCopy: (BookMessage) -> Boolean = { false }) {
   private val file = file?.let { JsonFile(it, ListSerializer(HeldBook.serializer())) }
 
   /** In the order they arrived. */
@@ -128,7 +128,7 @@ class HeldBooks(file: File?) {
     commit(books, now)
     val releasing = if (ready) accountId else null
     // A released row still waits for a durable download record, but uses no waiting slot.
-    val waiting = books.indices.filter { books[it].waiting && books[it].book.accountId != releasing }
+    val waiting = books.indices.filter { books[it].waiting && books[it].book.accountId != releasing && !hasCopy(books[it].book) }
     if (waiting.size > MAX_BOOKS) {
       val excess = waiting.dropLast(MAX_BOOKS).toSet()
       commit(books.mapIndexed { i, row -> if (i in excess) row.copy(gaveUpAt = now) else row }, now)
@@ -141,11 +141,14 @@ class HeldBooks(file: File?) {
    * got there). A waiting Send stays held until its newer request time is saved on the copy.
    */
   @Synchronized
-  fun settle(accountId: String?, onWatch: List<BookRef>, now: Instant, noteAsked: (BookMessage) -> Boolean = { true }) {
+  fun settle(
+    accountId: String?, onWatch: List<BookRef>, now: Instant, saved: Boolean = true,
+    noteAsked: (BookMessage) -> Boolean = { true },
+  ) {
     if (books.isEmpty()) return
     val here = onWatch.toSet() - removing.toSet()
     val remaining = books.filterNot { row ->
-      row.book.accountId == accountId && row.book.ref in here && (!row.waiting || noteAsked(row.book))
+      row.book.accountId == accountId && row.book.ref in here && (if (row.waiting) noteAsked(row.book) else saved)
     }
     commit(remaining, now)
   }
@@ -206,6 +209,15 @@ class HeldBooks(file: File?) {
         )
       }
 
+  /** A copy already here reports its actual stage while a newer Send waits for disk space. */
+  @Synchronized
+  fun stateBooks(accountId: String?, records: List<DownloadRecord>): List<WatchStateBook> {
+    val copies = records.filter { it.state == WatchStateBook.State.READY }.map { it.ref }.toSet()
+    val rows = stateRows(accountId).filter { it.ref !in copies }
+    val held = rows.map { it.ref }.toSet()
+    return records.filter { it.ref !in held }.map { it.stateBook() } + rows
+  }
+
   /**
    * Apply the age and the given-up cap (the waiting cap is [due]'s); write only a real change, and
    * never over a file not read yet.
@@ -216,6 +228,7 @@ class HeldBooks(file: File?) {
         val gaveUpAt = row.gaveUpAt
         when {
           gaveUpAt != null -> if (now.secondsSince(gaveUpAt) >= GAVE_UP_KEEP) null else row
+          hasCopy(row.book) -> row
           now.secondsSince(row.heldAt) >= MAX_AGE -> row.copy(gaveUpAt = now)
           else -> row
         }

@@ -124,6 +124,28 @@ final class WatchOriginalTests: XCTestCase {
     XCTAssertNotNil(record.taskFolder)
   }
 
+  func testRetryUsesTheRequestedQualityAndKeepsOnlyMatchingFiles() {
+    let file = DownloadedFile(path: "book/01.m4b", local: "000.m4b", bytes: 10, done: true, originalBytes: 10)
+    let failed = DownloadRecord(ref: BookRef(libraryId: 3, path: "book"), title: "Book", folder: "disk",
+                                state: .failed, files: [file], message: "Not enough space", addedAt: .distantPast,
+                                reached: 50, originalFilesSha256: "approved", taskFolder: "first")
+    let now = Date()
+    for approval in [nil, "new files"] as [String?] {
+      let retry = failed.retried(at: now, originalFilesSha256: approval)
+      XCTAssertEqual(retry.state, .queued)
+      XCTAssertEqual(retry.addedAt, now)
+      XCTAssertNil(retry.message)
+      XCTAssertEqual(retry.originalFilesSha256, approval)
+      XCTAssertEqual(retry.preparesOnWake, approval == nil)
+      XCTAssertTrue(retry.files.isEmpty)
+      XCTAssertNil(retry.reached)
+      XCTAssertNotEqual(retry.tag(for: file.path), failed.tag(for: file.path))
+    }
+    let same = failed.retried(at: now, originalFilesSha256: "approved")
+    XCTAssertEqual(same.files, [file])
+    XCTAssertEqual(same.tag(for: file.path), failed.tag(for: file.path))
+  }
+
   /// A server that takes the connection and never answers: the probe gives up at its time limit
   /// (the book is then not offered as originals) instead of holding the phone's lookup.
   func testPhoneProbeGivesUpOnASilentServer() async throws {

@@ -35,6 +35,7 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
 
   private var waiting: [() -> Void] = []
   private var contextExpiry: DispatchWorkItem?
+  private var contextCleanup = PairContextCleanup()
   private var activating = false
   private var sendingPair: (account: String, cancel: () -> Void)?
   /// Outstanding transfers are visible only for the active watch. Remember removals for one
@@ -193,12 +194,11 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
           do {
             try session.updateApplicationContext(pair)
             contextSent = true
-            self.maintainPairContext()
           } catch {
             // Use the ordered handoff when this session refuses an application context.
           }
         }
-        if !contextSent { self.clearPairContext() }
+        self.maintainPairContext(superseded: !contextSent)
         guard let ordinary = PairDelivery.transfer(pair, contextSent: contextSent, state: self.watchState) else {
           // The context alone: no transfer to put the rows behind, so they stay where they are
           // (a book ahead of the sign-in waits in the watch's held books).
@@ -220,27 +220,20 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
     }
   }
 
-  private func clearPairContext() {
-    contextExpiry?.cancel()
-    contextExpiry = nil
-    if active, Self.pairAccount(WCSession.default.applicationContext) != nil {
-      try? WCSession.default.updateApplicationContext(["v": 1, "type": "no-pair"])
-    }
-  }
-
   /// Only the receipt for the current attempt releases it. The system's own copy survives either
   /// process restarting. Recheck its deadline and the current watch whenever the session activates.
-  private func maintainPairContext() {
+  private func maintainPairContext(superseded: Bool = false) {
     contextExpiry?.cancel()
     contextExpiry = nil
     guard active else { return }
     let pair = WCSession.default.applicationContext
     guard let account = Self.pairAccount(pair) else { return }
-    guard let until = PairDelivery.deadline(pair: pair, state: watchState,
-        allowed: pairCancellations()[account]?.allowed, now: Date()) else {
-      clearPairContext()
-      return
-    }
+    let now = Date()
+    let deadline = PairDelivery.deadline(pair: pair, state: watchState, allowed: pairCancellations()[account]?.allowed, now: now)
+    guard let until = contextCleanup.nextCheck(id: pair["pair_id"] as? String, deadline: deadline,
+      superseded: superseded, now: now, clear: {
+        try WCSession.default.updateApplicationContext(["v": 1, "type": "no-pair"])
+      }) else { return }
     let expiry = DispatchWorkItem { [weak self] in self?.maintainPairContext() }
     contextExpiry = expiry
     DispatchQueue.main.asyncAfter(deadline: .now() + until.timeIntervalSinceNow, execute: expiry)

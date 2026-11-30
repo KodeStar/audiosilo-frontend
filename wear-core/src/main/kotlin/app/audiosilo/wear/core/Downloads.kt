@@ -31,6 +31,10 @@ data class Account(
     get() = accountIdOf(serverId, userId)
 }
 
+/** Kept sealed in no-backup storage until the issuing server ends this session. */
+@Serializable
+class RevokeRequest(val serverId: String, val addresses: List<String>, val token: String)
+
 /** A book's item and chapters, kept for offline playback (items/). */
 @Serializable
 data class ItemCache(
@@ -86,6 +90,10 @@ data class DownloadRecord(
   val bytes: Long
     get() = files.mapNotNull { it.bytes }.sum()
 
+  /** A retag reaches On this watch and the next play (`TitleRefresh`). */
+  fun withTitle(fresh: Book): DownloadRecord =
+    TitleRefresh.of(title, author, fresh)?.let { copy(title = it.title, author = it.author) } ?: this
+
   /** The time reported to the phone and checked against Remove, including after a Send again. */
   val queuedAt: Instant
     get() = sentAt ?: addedAt
@@ -114,9 +122,16 @@ data class ContinueRow(
   val deviceId: String? = null,
   /** The book's own speed, for the same offline first play. */
   val playbackSpeed: Double? = null,
+  val metadataReadAt: StoredInstant? = null,
 ) {
   val fraction: Double
     get() = if (duration > 0) minOf(1.0, position / duration) else 0.0
+
+  /** A wrist raise can use today's metadata (a clock moved back reads again). Refresh always asks. */
+  fun needsMetadata(now: Instant): Boolean {
+    val age = metadataReadAt?.let { now.secondsSince(it) } ?: return true
+    return age < 0 || age >= ContinueRows.METADATA_MAX_AGE
+  }
 
   /** The server's place as the last refresh read it (ContinueListening.keptPlace). */
   fun keptPlace(): ProgressRow =
@@ -137,32 +152,42 @@ object ContinueRows {
   /** How many books Continue listening lists, and so the most `/item` reads one refresh makes. */
   const val LIMIT = 10
 
+  /** Seconds a row's title stays good before a wrist raise reads `/item` again. */
+  const val METADATA_MAX_AGE = 24 * 3600.0
+
   /**
    * The rows for `/me/progress`'s answer: the books in progress, newest first, at most `LIMIT`,
-   * each titled from its kept item, else one read now (`fetch`, kept by the caller), else its
-   * file name. `stillWanted` false stops early (an account since signed out, or a newer refresh).
+   * with item metadata refreshed on request or after a day. A failed read keeps the last title.
+   * `stillWanted` false stops early (an account since signed out, or a newer refresh).
    */
   suspend fun build(
     all: List<ProgressRow>,
     cached: (BookRef) -> Book?,
     fetch: suspend (BookRef) -> Book?,
+    previous: List<ContinueRow> = emptyList(),
+    now: Instant = Instant.now(),
+    refreshTitles: Boolean = false,
     stillWanted: () -> Boolean = { true },
   ): List<ContinueRow>? {
     val rows = ArrayList<ContinueRow>()
     for (p in ContinueOrder.inProgress(all, LIMIT)) {
       if (!stillWanted()) return null
-      val book = cached(p.ref) ?: fetch(p.ref)
+      val prior = previous.firstOrNull { it.ref == p.ref }
+      val fresh = if (refreshTitles || prior?.needsMetadata(now) != false) fetch(p.ref) else null
+      val kept = if (prior == null && fresh?.title.isNullOrBlank()) cached(p.ref) else null
+      val title = fresh?.title?.takeIf { it.isNotBlank() } ?: prior?.title ?: kept?.title?.takeIf { it.isNotBlank() }
       rows +=
         ContinueRow(
           ref = p.ref,
-          title = book?.title?.takeIf { it.isNotBlank() } ?: p.path.substringAfterLast('/'),
-          author = book?.author,
+          title = title ?: p.path.substringAfterLast('/'),
+          author = if (fresh != null) fresh.author else prior?.author ?: kept?.author,
           position = p.position,
-          duration = if (p.duration > 0) p.duration else book?.duration ?: 0.0,
+          duration = if (p.duration > 0) p.duration else fresh?.duration ?: prior?.duration ?: kept?.duration ?: 0.0,
           updatedAt = p.updatedAt,
           version = p.version,
           deviceId = p.deviceId,
           playbackSpeed = p.playbackSpeed,
+          metadataReadAt = if (fresh != null) now else prior?.metadataReadAt,
         )
     }
     return if (stillWanted()) rows else null
@@ -290,6 +315,13 @@ class DownloadIndex(file: File?, private val newFolder: () -> String = { java.ut
       if (at != null && at > r.queuedAt) update(ref) { it.copy(sentAt = at) }
       saved
     }
+
+  /** Retry the current index, including a held Send's time, even with no account or worker ready. */
+  fun retrySave() {
+    synchronized(lock) {
+      if (loaded && !saved) commit(flow.value)
+    }
+  }
 
   /** Change one record; nothing when it is gone (removed meanwhile). Returns the new record. */
   fun update(ref: BookRef, change: (DownloadRecord) -> DownloadRecord): DownloadRecord? =

@@ -1,7 +1,7 @@
 // Continue listening on the watch (decision 3: no library browsing in v1; the twin of
 // targets/watch/Net/ContinueListening.swift): `GET /me/progress`, the books started and not
 // finished, newest first, at most 10. The rows carry no titles, so each book's `/item` is read
-// once and kept (items/, also what offline playback needs). The rows also keep each book's server
+// on Refresh or once a day and kept (items/, also what offline playback needs). The rows also keep each book's server
 // place for a downloaded book to open at when the pull before play gets no answer (`keptPlace`).
 package app.audiosilo.wear.net
 
@@ -9,7 +9,9 @@ import app.audiosilo.wear.core.APIError
 import app.audiosilo.wear.core.BookRef
 import app.audiosilo.wear.core.ContinueRow
 import app.audiosilo.wear.core.ContinueRows
-import app.audiosilo.wear.core.ItemCache
+import app.audiosilo.wear.core.Book
+import app.audiosilo.wear.core.DurableWriter
+import app.audiosilo.wear.core.JsonLoad
 import app.audiosilo.wear.core.JsonFile
 import app.audiosilo.wear.core.ProgressRow
 import app.audiosilo.wear.core.RenditionPlan
@@ -17,15 +19,33 @@ import app.audiosilo.wear.core.orNull
 import app.audiosilo.wear.storage.Files
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 
-class ContinueListening(private val files: Files) {
+class ContinueListening(private val files: Files, private val onItemRead: (BookRef, Book) -> Unit = { _, _ -> }) {
   private val file = JsonFile(files.continueRows, ListSerializer(ContinueRow.serializer()))
 
-  private val _rows = MutableStateFlow(file.read() ?: emptyList())
+  private val _rows = MutableStateFlow(emptyList<ContinueRow>())
+  private var loaded = false
+
+  private fun reload(): Boolean {
+    if (!loaded) {
+      when (val kept = file.load()) {
+        JsonLoad.Unreadable -> return false
+        is JsonLoad.Value -> _rows.value = kept.value
+        else -> Unit
+      }
+      loaded = true
+    }
+    return true
+  }
+
+  init { reload() }
+
   val rows: StateFlow<List<ContinueRow>> = _rows.asStateFlow()
 
   private val _loading = MutableStateFlow(false)
@@ -41,7 +61,11 @@ class ContinueListening(private val files: Files) {
    */
   private val generation = AtomicInteger()
 
-  suspend fun refresh(api: ApiClient) {
+  suspend fun refresh(api: ApiClient, refreshTitles: Boolean = false) {
+    if (!reload()) {
+      _problem.value = "The watch could not read Continue listening."
+      return
+    }
     val mine = generation.incrementAndGet()
     fun current() = mine == generation.get()
     _loading.value = true
@@ -51,7 +75,19 @@ class ContinueListening(private val files: Files) {
         ContinueRows.build(
           all,
           cached = { files.loadItem(it)?.book },
-          fetch = { ref -> orNull { api.item(ref).also { if (current()) files.saveItem(ref, ItemCache(it)) } } },
+          previous = _rows.value,
+          refreshTitles = refreshTitles,
+          fetch = { ref ->
+            orNull { api.item(ref) }?.also { book ->
+              if (current()) {
+                // The item file is decoded whole: off the main thread. Asked again there: a
+                // sign-out while it waits for the thread clears the items (`Files.clearItems`).
+                withContext(Dispatchers.IO) { files.refreshTitle(ref, book, ::current) }
+                // And after it: a sign-out or a newer refresh meanwhile must not retag a copy.
+                if (current()) onItemRead(ref, book)
+              }
+            }
+          },
           stillWanted = ::current,
         ) ?: return
       if (!current()) return
@@ -74,14 +110,18 @@ class ContinueListening(private val files: Files) {
    * before play got no answer (the player): offline it opens there, never at 0 under the
    * server's place. A newer place of the watch's own still wins (Resume.plan).
    */
-  fun keptPlace(ref: BookRef): ProgressRow? = _rows.value.firstOrNull { it.ref == ref }?.keptPlace()
+  fun keptPlace(ref: BookRef): ProgressRow? {
+    reload()
+    return _rows.value.firstOrNull { it.ref == ref }?.keptPlace()
+  }
 
-  fun clear() {
+  fun clear(writer: DurableWriter? = null) {
     generation.incrementAndGet()
+    loaded = true
     _loading.value = false
     _rows.value = emptyList()
     _problem.value = ""
-    file.write(null)
+    if (!file.write(null)) writer?.submit(JsonFile.writerKey(file.file)) { file.write(null) }
   }
 
   companion object {

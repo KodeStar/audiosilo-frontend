@@ -16,6 +16,7 @@ const sessionManager = {
 };
 
 const discoveryManager = {
+  startDiscovery: async () => {},
   isRunning: async () => true,
   getDevices: async (): Promise<{ deviceId: string }[]> => [],
   onDevicesUpdated: (_listener: (devices: { deviceId: string }[]) => void) => ({ remove() {} }),

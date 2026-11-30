@@ -22,6 +22,7 @@
 //   items/             each book's item + chapters, kept for offline playback
 //   downloads/<id>/    each book's downloaded audio files
 //   downloads/.staging/ a finished file on its way to its book's folder (BackgroundDownloads)
+//   downloads/.resume/  a broken transfer's resume data, at most 32 files (DownloadResumeStore)
 import CryptoKit
 import Foundation
 
@@ -56,6 +57,9 @@ enum Files {
 
   /// Where a finished file waits to be moved to its book's folder.
   static var staging: URL { downloads.appendingPathComponent(".staging", isDirectory: true) }
+
+  /// A broken transfer's resume data, kept across relaunch (`DownloadResumeStore`).
+  static var resumeData: URL { downloads.appendingPathComponent(".resume", isDirectory: true) }
 
   /// This watch's `device_id`, made once and kept. Asked for after the first unlock (`Outbox` asks
   /// only to send, the player only to play); asked before it, the id kept would not read: that ask

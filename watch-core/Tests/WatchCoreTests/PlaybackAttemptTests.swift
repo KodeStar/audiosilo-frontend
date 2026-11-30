@@ -2,6 +2,47 @@ import XCTest
 @testable import WatchCore
 
 final class PlaybackAttemptTests: XCTestCase {
+  func testFailedFileKeepsItsOwnPlaceAfterThePlayerSkipsToAnotherTiedFile() throws {
+    let t = Timeline(book: makeBook(files: [
+      file("one", seq: 1, duration: 0), file("two", seq: 2, duration: 0), file("three", seq: 3, duration: 0),
+    ]))
+    var queue = WatchQueuePlaces()
+    let heard = Date(timeIntervalSinceReferenceDate: 100)
+    queue.record(file: 1, at: 42, advancedAt: heard)
+    queue.record(file: 2, at: 0.5, advancedAt: heard.addingTimeInterval(1))
+    queue.dropped(failedFile: 1, currentFile: 2)
+    let retry = try XCTUnwrap(queue.place)
+    XCTAssertEqual(t.spanEnd(index: retry.index, positionInTrack: retry.positionInTrack),
+                   SpanEnd(pos: 42, file: "two", filePos: 42))
+    XCTAssertEqual(queue.lastAdvance, heard)
+  }
+
+  func testFailureBeforeAFilePlaysRetriesItFromItsStart() throws {
+    var queue = WatchQueuePlaces()
+    let heard = Date(timeIntervalSinceReferenceDate: 100)
+    queue.record(file: 3, at: 123, advancedAt: heard)
+    queue.record(file: 5, at: 0.5, advancedAt: heard.addingTimeInterval(1))
+    queue.dropped(failedFile: 4, currentFile: 5)
+    let retry = try XCTUnwrap(queue.place)
+    XCTAssertEqual(retry.index, 4)
+    XCTAssertEqual(retry.positionInTrack, 0)
+    XCTAssertEqual(queue.lastAdvance, heard)
+  }
+
+  func testTimeoutOrResetKeepsTheCurrentFileOrTheLastKnownSeekOfAnEmptyPlayer() throws {
+    var queue = WatchQueuePlaces()
+    queue.record(file: 2, at: 65)
+    var reset = queue
+    queue.dropped(failedFile: nil, currentFile: 3)
+    let current = try XCTUnwrap(queue.place)
+    XCTAssertEqual(current.index, 3)
+    XCTAssertEqual(current.positionInTrack, 0)
+    reset.dropped(failedFile: nil, currentFile: nil)
+    let last = try XCTUnwrap(reset.place)
+    XCTAssertEqual(last.index, 2)
+    XCTAssertEqual(last.positionInTrack, 65)
+  }
+
   func testPauseThenResumeNearTheOldDeadlineGivesTheNewAttemptItsOwnTime() {
     var attempt = PlaybackAttempt()
     let oldTimeout = attempt.advance()

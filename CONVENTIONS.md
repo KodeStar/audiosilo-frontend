@@ -4130,8 +4130,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   (`Core/RenditionPlan.swift`), each ready file fetched by the background `URLSession`
   (`Net/BackgroundDownloads.swift`, the one session, reattached at launch) after a free-space
   check (the files' bytes plus 200 MB, for what is not yet landed or with the session). A
-  transfer's resume data is used only while it would send the same URL and token (else the file
-  starts again), and a transfer in flight is cancelled and asked for again when the app sees it
+  broken transfer's resume data survives relaunch in the protected downloads directory.
+  The watch keeps up to 32 entries of 256 KiB each. It checks the copy, file, expected size,
+  URL and token before resuming. A transfer in flight is cancelled and asked for again when the app sees it
   would go on with another token, or at the home address after the pick left home
   (`RenditionPlan.keepsTransfer`; a run re-reads the client per request). A suspended watch's
   live task at home can't be reached until then: its request, token and all, went out on the home
@@ -4140,9 +4141,10 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   going to the background would lose downloads from a server only reachable at home. A rendition list that does not hold the book's
   files fails the book (the book changed; Try again reads the item afresh), as does an original's
   file the server no longer has (a 404 or 403 drops the copy's file list,
-  `RenditionPlan.forgetsFiles`; `DownloadManager.forgetOriginal` also stops the copy's other
-  transfers, removes its landed files and gives its tasks a new tag, `DownloadRecord.forgetFiles`,
-  so a Try again that falls back to the watch copy never takes the original's bytes), so does an answer the
+  `RenditionPlan.forgetsFiles`). Try again on a failed original requests the smaller watch copy.
+  Send again takes the quality in the new message, defaulting to the watch copy. A change of
+  quality drops the previous files and transfers and gives new tasks their own tag. So does a
+  change to the server's file list (`DownloadManager.forgetFiles`). A book also fails on an answer the
   watch can't decode ("Your server sent something this watch can't read.", `RenditionPlan.trouble`
   `.unreadable`, fe#320: the server answered, so it is no wait on the connection asking again every
   minute), and a refused
@@ -4210,9 +4212,10 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   Play builds a new queue from the place, in the file the dead queue was playing when files share
   its start. Pausing
   while a play still asks for the session ends that play; headphones gone or an interruption
-  beginning then do not: its activation reads the route that is left. A file that fails stops the book at the
-  last known place, its span ending where the audio last moved, the one further on when its turn
-  comes (`AVQueuePlayer` would skip it silently), and Play tries it again. A place is kept only as
+  beginning then do not: its activation reads the route that is left. When a file fails, Play
+  retries that file at its own last known seconds, even if `AVQueuePlayer` has advanced to the
+  next item. An interruption closes the span and stamps the place when audio last advanced.
+  A place is kept only as
   the book plays or moves, stamped when that happened (`stoppedAt` for a late-noticed stop): a
   later stamp would read as newer than
   another device's real place. A book starts again (an `unfinish`, then a
@@ -4285,7 +4288,10 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   (`mergeAddresses`, the phone's `refreshAddresses`). A launch for a background wake is not in
   the foreground until the scene says so (`inForeground`, `DownloadManager.active`: no polling),
   and a wake for the phone's messages (`.backgroundTask(.watchConnectivity)`) stays up until they
-  are delivered and handled. With time left in the 20 s connectivity wake, a ready watch asks
+  are delivered and handled, up to the wake's 20 s deadline. The delegate registers each handoff
+  before decoding. A background pair's server capability check can release a held book while
+  later inbox messages take their turns. Held books are not released while a replace signs in to
+  another account; a replace that fails releases them. With time left after delivery and the check, a ready watch asks
   its server to prepare queued books at the unattended address. A pending or ready file in the
   answer changes the queued row to preparing, a failed file reports failure. Metadata reads,
   rendition polling and new transfers use the normal foreground download run.
@@ -4303,7 +4309,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   kept is then ended there, best effort: on the Apple Watch, `AccountRules.endsKeptToken`, fe#322,
   once the transfers and runs still carrying it are cancelled and asked for again
   (`DownloadManager.tokenReplaced`): refused 401 after it ended, one would fail its book as signed
-  out). Kept, the
+  out; a refusal or break of a request sent with another token changes no book, but ends that
+  request's own hand-off so the file is handed over again, `DownloadEvent.applies`). Kept, the
   pair's label, user name and addresses are taken (`keepSignIn`) and its token runs out unused;
   the server gate is asked again unless it stands, so a server that was too old can take the book
   behind the pair.
@@ -4359,7 +4366,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
     services wakes the app for receipts) or the running app's listener, plus a
     sweep at start. The running app listens for state changes and reads the retained state on launch.
     Each put or delete waits up to 5 s and a send holds the lock for up to 30 s. If the task
-    outlives the wait, later reads of the phone's items wait for its completion. JSON items allow
+    outlives the wait, later reads allow it up to 10 s in total from issue. After that the
+    next read or write proceeds. JSON items allow
     up to 32 nested containers. From the first successful capability lookup that finds a node absent,
     the phone keeps its absence time until it returns. After 30 days absent a sweep drops the
     phone's items for that node and ignores its old state. The same inexact alarm used for pairs
@@ -4397,6 +4405,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
     it also sends the ordinary pair by `sendMessage` or ordered `transferUserInfo` (including the
     10 s reply fallback). The ordinary copy's `pair_in_context` flag tells a new watch to handle
     the context. If the context could not be sent, either watch takes the ordinary pair.
+    The iPhone also clears the previous pair. If the session refuses the clear, the running phone
+    app retries within 30 seconds or at that pair's expiry, whichever comes first. Each retry
+    checks which attempt the session still holds. After relaunch, activation restores its expiry.
     A book arriving ahead of sign-in waits in held books. On either platform, a pair that gets
     no network answer stays pending until the next attempt or expiry. Both watches try again after
     30 s while running. Wear reads the current DataItem again. A successful exchange, confirmed
@@ -4574,14 +4585,20 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   `android.*`), so `npm run test:wear` runs it on any JDK 17. It ports `targets/watch/Core/*`
   file for file (Timeline, PlayerRules, SleepTimer, SpanRecorder, Outbox, AckAndOffer,
   ClockSkew, AddressPicker, AccountRules, ClientHeader `wearos`, RenditionPlan, PhoneMessages,
-  HeldBooks, StatePublication, ContinueOrder, QueryString, JsonFile) with the Swift suites'
+  HeldBooks, StatePublication, ContinueOrder with `TitleRefresh` (`needsMetadata` is on the row, in `Downloads.kt`), QueryString,
+  JsonFile) with the Swift suites'
   vectors as JUnit tests: a rule changed on one watch changes on both, tests included. Swift's
   `rounded()` is `roundHalfAway` (Kotlin's `round` is half-even). Not ported (Apple-only, W4
   decision 9): `Outbox.backgroundBody`/`applyBackground`, `ClockSkew.clockOffset`,
   `BackgroundSync`, `AddressPicker.unattended`, `RenditionPlan.keepsTransfer`, `StartRefusal`
-  (AVFoundation's interruption and route-change timing; Wear reads Media3's reasons, `SystemPause`);
-  Wear's `SyncSchedule` says when a send runs instead. `TitleRefresh` is not ported yet: Wear
-  reads `/item` only for a book it has no cache for, so it has no retag to take. `PlaybackAttempt` is ported with its tests,
+  (AVFoundation's interruption and route-change timing; Wear reads Media3's reasons, `SystemPause`)
+  and the `WatchPause` beside it, `WatchQueuePlaces` in `PlaybackAttempt.swift` (`AVQueuePlayer`
+  skips a failed file; Media3 stops on it and Play prepares it again), `PhoneInbox.swift` (the
+  WatchConnectivity wake's delivery count, not Wear's `PhoneInbox` sweep of the same name) and
+  `DownloadResumeStore` (URLSession resume data);
+  Wear's `SyncSchedule` says when a send runs instead. On both watches Refresh asks for item
+  titles again. Automatic refresh reuses a successful read for 24 hours. A retag updates
+  the downloaded copy's title and author while preserving its chapters, files and saved place. `PlaybackAttempt` is ported with its tests,
   its `PlaybackFailure` read from Media3's error codes (mirrored as constants; `:wear`'s
   PlaybackTest checks them against Media3). Wear's own, also pure: `Downloads.kt` (the account,
   the item cache, the downloads index, Continue listening's rows), `BookDownload` (one book's
@@ -4598,7 +4615,9 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   cut. A queued finish covers older hearing even when the watch clock went back. The marker
   stays until the queue on disk no longer holds that hearing. A fresh heard cut replaces it.
   The original events still sync. Also Wear-only are `SpanRecorder.forgetAccount` and
-  `AccountRules.awaitSignOut` in place of the Apple Watch's `signOut` gate. `JsonFile(durable = true)`
+  `AccountRules.awaitSignOut` in place of the Apple Watch's `signOut` gate, and `HeldBooks`'
+  `hasCopy`, `settle(saved)` and `stateBooks` (a Send beside a playable copy, held until the
+  index that records its time is saved). `JsonFile(durable = true)`
   syncs the bytes before its rename and the folder after (a battery death never empties the file): only
   `outbox.json`, `open-span.json`, `open-span-move.json`, `places.json` and `sent-places.json`, whose loss
   loses listening, and `account.json`, which names whose listening a launch recovers (the token,
@@ -4708,12 +4727,24 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   and its folder (`removeDownload`: the item and place under its ref may be the index's copy), a
   Remove from the phone waits unacknowledged for the next sweep, and sign-out retries an index it
   could not delete on the durable writer, ahead of the account and session removals, so a launch
-  before it lands signs out again.
+  before it lands signs out again. A held Send beside a playable copy keeps the copy's actual
+  stage and remains pending until its request time reaches disk. The running process retries an
+  unsaved index even when the account cannot release held books.
 - **Storage (decision 11)**: `TokenStore` seals the token with a non-exportable Keystore
   AES-GCM key (`audiosilo.session`), ciphertext and `device_id` in `noBackupFilesDir`;
   `allowBackup=false` and `data_extraction_rules.xml` exclude every domain. `device_name` is
   `Settings.Global.DEVICE_NAME`, else `Build.MODEL`. Cleartext is allowed by
   `network_security_config.xml` (the home address after the probe; decision 4).
+  When the session or account file is unreadable, the watch waits to restore the account (an
+  unreadable `server.json`, a cache of `GET /server`, counts as missing and is checked again).
+  The wait (session, account, places, acks or sync state unread) reads again every 5 s; after
+  30 s it offers Start over (`StorageWait`, `AppModel.startOver`), which renames the files that
+  still do not read to `<name>.unreadable-<epoch ms>` in their folder (never deleted or written
+  over; one that reads by then goes back) and goes on
+  as if they were missing; it is offered only while a file does not read. A fresh pair from the
+  phone does the same at once and signs in.
+  Continue listening retries its cached rows before refresh. The listening writer applies edits to
+  acknowledgements, places and sync state in order once the original document reads.
 - **Sign-in (decision 12)**: `AppModel.receive(PhoneMessage)` (PhoneLink's entry point, and the
   debug sign-in's) handles the phone's messages one at a time in order; a
   pair is exchanged at `base_url`, then away, then home http under `pairingFallback`; past
@@ -4741,8 +4772,9 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   unknown message type gets no receipt. `PhoneLink.start` (from `AudioSiloApp`) and every
   return to the foreground read all of `/to/<me>/` and the receipts (a sweep drops settled
   receipts before it takes items: a newer send's receipt goes at the path of the one it
-  replaces). `watch-state` is put under its own lock, always `StatePublication.due` (an older
-  state never lands last); `AppModel.publishState` works it out on the main thread only (posted
+  replaces). Data Layer reads and writes on the watch wait up to 5 s. A timed-out receipt stays
+  unacknowledged. A late successful state put triggers another check of `StatePublication.due`.
+  The watch puts state under its own lock. `AppModel.publishState` works it out on the main thread only (posted
   from a worker or PhoneLink, never locked: `HeldBooks.finishRemove` publishes under its lock);
   a book's stage moving publishes on its own, and so does the index's `saved` flipping with no
   stage moving (a full disk, or space back; fe#285): `DownloadIndex.news`, bumped once both are
@@ -4789,7 +4821,12 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   job cleanup and launch reconciliation. Sign out stops playback and tries to send the
   final span on the same tap. If listening still waits, the screen shows the count and offers
   sync or confirmed discard. If a retry sends it while the screen is open, the original tap
-  completes sign-out. Pending listening also blocks an incoming replacement account.
+  completes sign-out. Pending listening also blocks an incoming replacement account. Before
+  leaving, the watch seals the former session's logout request under `noBackupFilesDir/pending-revokes`.
+  Launch and connectivity changes retry it after a tokenless check of the issuing server's ID.
+  A successful logout or the server's confirmation that the token has expired removes the request,
+  and so does 30 days without either (`PendingRevokes.MAX_AGE_MS`, the file's write time; one
+  ahead of the clock, which was set back since, counts again from now).
 - **Debug sign-in (debug builds only)**: `src/debug/.../debug/DebugSignIn.kt` reads intent
   extras on MainActivity (`debug_pair`, `debug_book`, `debug_remove`: v1 messages as JSON taken
   as if the phone sent them; `--es debug_play 1` plays the first book on the watch).
@@ -4911,8 +4948,14 @@ on first need). NOT device-verified (no Cast device yet).
   `ASKED_MOVE_MS` of the queue, landed or not, or another file's stop before it landed) is no
   place, no pause and no reload; nor is the end of a file of it there (`replacedEnd`:
   followed, it would move the place meant to the next file, and the queue's own landing would be
-  taken for the old media). A status in flight naming the asked file's URL as sent,
-  playing or paused, lands it, and its token counts as played. A play asked for while a queue of
+  taken for the old media). A playing or paused status naming the asked URL can land a load
+  in flight. A known item of the replaced queue is ignored even when the URL matches.
+  An anonymous terminal error before the first new item gets a confirming status read once
+  the load settles. A send the SDK rejects with no error from the receiver restores the mapping
+  it replaced (`Loaded.replacing`: the adopted order, or the URLs and offsets last sent, a
+  transcoded file's `&t=`), so the receiver's statuses read as before; a mint keeps that
+  mapping until its queue is sent. A refused reload whose status read gets no answer keeps the
+  route and goes `loading` (the store's Retry), never left shown `playing`. A play asked for while a queue of
   ours (or its mint) is on its way is not sent to the receiver, nor does it send a second queue
   (for at most `PLAY_HOLD_MS`, 25 s, so a load never answered holds no play for good):
   the queue goes out playing, or is played once it answers (a load refused with no mint due
@@ -5019,16 +5062,20 @@ on first need). NOT device-verified (no Cast device yet).
   in the binary this JS runs on (no `expo-updates`).
 - **Android devices.** The SDK's state can stay `noDevicesAvailable` while the media router
   lists Cast devices, so the pill also draws while that list has any (`sdkButtonDraws`'s
-  `devices`). It follows `onDevicesUpdated`, but the library attaches that listener only on an
-  `onHostResume` a cold start may have passed, `startDiscovery` does nothing on SDK 4.9.1, and
-  a device can go with no event. So while the pill waits on `noDevicesAvailable` it reads
-  `getDevices` at once, then 15 times 2 s apart, and again after each real return to the
-  foreground (`onForeground`), one window at a time. The newest word wins: a read answering
+  `devices`). It follows `onDevicesUpdated`. The Android bridge requests passive discovery
+  with the app's Cast selector on resume and releases the request on pause. The pill asks
+  again when its device-read window opens, so a locked launch can recover after unlock.
+  While the state says `noDevicesAvailable`, the pill reads `getDevices` at once, then
+  15 times 2 s apart, and again after each return to the foreground (`onForeground`).
+  The newest word wins: a read answering
   after a later read or event is dropped.
 - **Receiver progress and timeouts.** A progress tick requests a bounded receiver status.
   Native reads `streamPosition` after `requestStatus`, one request at a time: a read that times
   out (1.5 s) leaves the SDK call in flight, and later reads wait on it (a new request only after
-  `STALE_READ_MS`, 10 s), so a hung getter never piles requests up. Web reads `currentTime` after `getStatus`.
+  `STALE_READ_MS`, 10 s), so a hung getter never piles requests up. A failed read keeps the Cast route while a
+  confirmed empty receiver can hand the book back. Web reads `currentTime` after `getStatus`.
+  Before Play services merges an Android media status, the bridge clears a missing idle reason
+  on an explicit IDLE. Across senders a missing state with a positive loading item id is loading.
   Saved places and listening spans use these reported positions. When the receiver changes files,
   the span on the file it left ends at its last reported place.
   A receiver that reports PLAYING with frozen time, keeps buffering, or stays idle between
@@ -5037,7 +5084,8 @@ on first need). NOT device-verified (no Cast device yet).
   Repeated frozen reports and reason-less idle leave that grace period running. The stall is
   the receiver's word, never missing reads: a final read that finds nothing shows loading only
   when its last status said it buffers, loads or idles there; after a `playing`, the window
-  waits for a status at the frozen time (`lastWord`), so a sender whose reads all fail never
+  waits for a status at the frozen time (`lastWord`). A frozen PLAYING pushed after suspension
+  gets a fresh read before the phone shows loading, so a sender whose reads all fail never
   pauses a healthy cast. A hold, load
   or reload of ours owns the state instead (`stuckOwned`), one that read began included (its
   error reloads, shown playing while it mints), and ends the window.

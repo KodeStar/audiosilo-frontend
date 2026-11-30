@@ -4849,23 +4849,24 @@ async function createService(): Promise<PlaybackService> {
   // or the book can't be cast): an engine move like the store's own, so it is asked for too,
   // and a file that engine measured short can't run off it unseen. Not a faulted book's (its
   // fault stands: a press reloads it), nor while a start holds the store.
-  svc.onOwnLoad?.((trackIndex, positionInTrack, loaded) => {
+  svc.onOwnLoad?.((trackIndex, positionInTrack, loaded, book) => {
+    const { nowPlaying: np, loadingBook, snapshot } = usePlayer.getState();
+    if (!np || resolvedKeyOf(book) !== contentKeyOf(np)) return;
     // The engine is the store's book's from this load, as from one the store asks itself: a
     // hold of another book's unnamed reports ends (`unnamedOther`; left standing, this book's
     // own reports, naming none on such an engine, would be held and its place never saved).
     ownLoadTakesEngine();
-    const { nowPlaying: np, loadingBook, snapshot } = usePlayer.getState();
     // A cast hand-back is a pause even if the original start (or a Retry, which no
     // `startsInFlight` counts) is still waiting for the receiver. That attempt must never
     // start the newly restored phone engine.
-    if (np && (startsInFlight > 0 || startingPlayback)) {
+    if ((startsInFlight > 0 || startingPlayback) && lastPlayRequestFor(np)) {
       yieldedAttempt = playAttempts;
       clearPlaybackIntent();
       usePlayer.setState({
         snapshot: { ...snapshot, state: 'paused', trackIndex, position: positionInTrack },
       });
     }
-    if (!np || loadingBook || loadedFaulted()) return;
+    if (loadingBook || loadedFaulted()) return;
     void engineTakes(askEngineTo(np, trackIndex, positionInTrack), loaded).catch(() => undefined);
   });
   // A Cast session that begins while the engine holds another book than the store's (the

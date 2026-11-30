@@ -45,6 +45,21 @@ struct DownloadRecord: Codable, Equatable, Identifiable {
   mutating func forgetFiles() {
     files = []
     taskFolder = UUID().uuidString
+    reached = nil
+  }
+
+  /// A manual retry takes the quality requested now. Try again on the watch and a phone
+  /// Send again without an approval both request the watch copy.
+  func retried(at date: Date, originalFilesSha256 approval: String?) -> Self {
+    var copy = self
+    if approval != originalFilesSha256 {
+      copy.forgetFiles()
+      copy.originalFilesSha256 = approval
+    }
+    copy.state = .queued
+    copy.message = nil
+    copy.addedAt = date
+    return copy
   }
 
   /// The phone's approved original files, not the watch rendition.

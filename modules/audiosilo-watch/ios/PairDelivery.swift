@@ -36,3 +36,27 @@ enum PairDelivery {
   }()
   private static let whole = ISO8601DateFormatter()
 }
+
+/// The session can refuse both a replacement pair and the attempt to clear the old one.
+/// Keep trying to clear that specific attempt until the session accepts the update.
+struct PairContextCleanup {
+  /// The attempt whose clear the session refused (its `pair_id`; nil inside for a pair without one).
+  private var refused: String??
+
+  mutating func nextCheck(id: String?, deadline: Date?, superseded: Bool, now: Date,
+                          clear: () throws -> Void) -> Date? {
+    if !superseded, let deadline, refused != .some(id) {
+      refused = nil
+      return deadline
+    }
+    do {
+      try clear()
+      refused = nil
+      return nil
+    } catch {
+      refused = .some(id)
+      let retry = now.addingTimeInterval(30)
+      return min(deadline ?? retry, retry)
+    }
+  }
+}

@@ -3,6 +3,7 @@ import * as deviceNetwork from '@/lib/device-online';
 
 import type { ResumeLookup } from './progress-sync';
 import type {
+  OwnLoadHandler,
   PlaybackService,
   PlaybackSnapshot,
   PlaybackState,
@@ -28,14 +29,13 @@ let silenceSaved: ((total: number) => void) | null = null;
 let playAsked: (() => void) | null = null;
 let pauseAsked: (() => void) | null = null;
 /** The route switch's own load, as the store is told of it (`onOwnLoad`). */
-type OwnLoad = (trackIndex: number, positionInTrack: number, loaded: Promise<unknown>) => void;
-let ownLoad: OwnLoad | null = null;
+let ownLoad: OwnLoadHandler | null = null;
 const mockSvc = {
   loadGeneration: () => 123,
   onPlayAsked: jest.fn((handler: (() => void) | null) => {
     playAsked = handler;
   }),
-  onOwnLoad: jest.fn((handler: OwnLoad | null) => {
+  onOwnLoad: jest.fn((handler: OwnLoadHandler | null) => {
     ownLoad = handler;
   }),
   onPauseAsked: jest.fn((handler: (() => void) | null) => {
@@ -4124,6 +4124,7 @@ describe('an engine that measured a file short (a VBR MP3 with no seek header)',
     })),
   };
   const book = makeBook({ rel_path: 'A/Vbr', is_folder: true, format: 'mp3', duration: 278.11 });
+  const ref = { connectionId: 'c1', libraryId: 2, path: book.rel_path };
   const short = 29.889;
   const resume = (at: number) => usePlayer.getState().playBook('c1', 2, book, chapters, at);
   const savedFinished = () =>
@@ -4609,12 +4610,21 @@ describe('an engine that measured a file short (a VBR MP3 with no seek header)',
     expect(lastLoad()).toEqual([0, 30]);
   });
 
+  it("preserves another book's Play when the old cast hands back during its load", async () => {
+    (mockSvc.load as jest.Mock).mockImplementationOnce(async () => {
+      ownLoad!(1, 80, Promise.resolve(), { connectionId: 'c1', libraryId: 2, path: 'old' });
+    });
+    await resume(30);
+    expect(mockSvc.play).toHaveBeenCalled();
+    expect(lastLoad()).toEqual([0, 30]);
+  });
+
   it('a book the route switch loaded back on the phone is asked for: a run off it stops there', async () => {
     await resume(30);
     pushSnapshot(snap('playing', 50, { trackIndex: 0 })); // played on: no ask stands
     // A Cast session ends at 80 s: the place comes back paused, then the phone loads it.
     pushSnapshot(snap('paused', 80, { trackIndex: 0 }));
-    ownLoad!(0, 80, Promise.resolve());
+    ownLoad!(0, 80, Promise.resolve(), ref);
     await flushMicrotasks();
     await usePlayer.getState().toggle();
     ranOff();
@@ -4630,7 +4640,7 @@ describe('an engine that measured a file short (a VBR MP3 with no seek header)',
     await resume(30);
     pushSnapshot(snap('playing', 50, { trackIndex: 0 }));
     pushSnapshot(snap('paused', 80, { trackIndex: 0 }));
-    ownLoad!(0, 80, Promise.reject(new Error('no engine')));
+    ownLoad!(0, 80, Promise.reject(new Error('no engine')), ref);
     await flushMicrotasks();
     await usePlayer.getState().toggle();
     pushSnapshot(snap('playing', 0.4, { trackIndex: 1 }));
@@ -4641,7 +4651,7 @@ describe('an engine that measured a file short (a VBR MP3 with no seek header)',
     await resume(30);
     ranOff();
     await flushMicrotasks();
-    ownLoad!(1, 0.4, Promise.resolve());
+    ownLoad!(1, 0.4, Promise.resolve(), ref);
     await flushMicrotasks();
     (mockSvc.load as jest.Mock).mockClear();
     await usePlayer.getState().toggle();

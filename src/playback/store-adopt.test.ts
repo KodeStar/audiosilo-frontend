@@ -1,6 +1,12 @@
 import type { Book, ChaptersResponse } from '@/api/types';
 
-import type { BookRef, PlaybackService, PlaybackSnapshot, PlaybackState } from './types';
+import type {
+  BookRef,
+  OwnLoadHandler,
+  PlaybackService,
+  PlaybackSnapshot,
+  PlaybackState,
+} from './types';
 
 // `adoptLoaded` (Phase 6): the store takes over a book the Android playback service loaded
 // itself. Its own file (beside store.test.ts, same harness) so the Phase 6 branches that edit
@@ -22,8 +28,7 @@ let playAsked: (() => void) | null = null;
 let remoteMove: ((trackIndex: number, positionInTrack: number) => void) | null = null;
 let rateChange: ((rate: number) => void) | null = null;
 /** The route switch's word of a load it made itself (`onOwnLoad`). */
-let ownLoad: ((trackIndex: number, position: number, loaded: Promise<unknown>) => void) | null =
-  null;
+let ownLoad: OwnLoadHandler | null = null;
 /** The route switch's ask for the loaded book's place as a Cast session begins
  * (`onLoadedPlace`). */
 let loadedPlace: (() => PlaybackSnapshot | null) | null = null;
@@ -2349,7 +2354,7 @@ describe('a play asked from outside of another book after playback stopped', () 
     expect(await read()).toBe(false);
     await usePlayer.getState().toggle();
     await flushMicrotasks();
-    ownLoad?.(1, 30, Promise.resolve());
+    ownLoad?.(1, 30, Promise.resolve(), usePlayer.getState().nowPlaying!);
     await flushMicrotasks();
     pushSnapshot(snap('paused', 1, 30));
     pushSnapshot(snap('playing', 1, 31));

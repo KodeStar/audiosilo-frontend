@@ -173,6 +173,15 @@ describe('castState', () => {
     // between items while playing: no play button
     expect(castState(s('idle'), { ...ctx, prev: 'playing' })).toBe('playing');
   });
+
+  it('reads the receiver between items alike in either shape (fe#483)', () => {
+    const between = (playerState: 'idle' | 'loading') =>
+      ({ ...s(playerState), loadingItemId: 4 }) as CastMediaStatus;
+    for (const shape of ['idle', 'loading'] as const) {
+      expect(castState(between(shape), { ...ctx, prev: 'playing' })).toBe('playing');
+      expect(castState(between(shape), { ...ctx, prev: 'playing', loading: true })).toBe('loading');
+    }
+  });
 });
 
 describe('CastPlaybackService', () => {
@@ -240,6 +249,40 @@ describe('CastPlaybackService', () => {
       position: 77,
     });
     expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 2, position: 23 });
+  });
+
+  it('keeps the adopted file order and stream offset when both phone sends reject', async () => {
+    const t = setup({ transcode: true });
+    const ids = [1, 0, 2].map(
+      (i) => urls.streamUrl(2, `A/B/0${i}.mp3`, false, { transcode: true }) + '&t=100',
+    );
+    await t.svc.adoptQueue(TRACKS, BOOK, {
+      playerState: 'playing',
+      position: 12,
+      rate: 1,
+      book: BOOK,
+      currentItemId: 50,
+      customIndex: 0,
+      queueItemIds: [50, 51, 52],
+      queueContentIds: ids,
+    });
+    jest.mocked(t.remote.load).mockRejectedValue(new Error('load rejected'));
+    await expect(t.svc.skipToTrack(2, 40)).rejects.toThrow('load rejected');
+    t.status({ book: BOOK, currentItemId: 50, customIndex: 0, position: 14 });
+    expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 1, position: 114 });
+  });
+
+  it('keeps the stream offset it had when a transcoded seek is rejected outright', async () => {
+    const t = setup({ transcode: true });
+    await t.svc.load(TRACKS, 1, 100, [], BOOK);
+    await t.svc.play();
+    const playing = t.url(1);
+    t.status({ contentId: playing, customIndex: 1, position: 5 });
+    jest.mocked(t.remote.load).mockRejectedValue(new Error('load rejected'));
+    await expect(t.svc.seekTo(400)).rejects.toThrow('load rejected');
+    // The receiver plays on from the `&t=100` it was given, never the one asked for.
+    t.status({ contentId: playing, customIndex: 1, position: 10 });
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 110 });
   });
 
   it('takes a pause on a file the adopted book lacks, at its place, and reloads it on play', async () => {
@@ -331,6 +374,13 @@ describe('CastPlaybackService', () => {
     // The adopted queue's last error (item 0, no media) after the skip went out: not its refusal.
     t.status(null);
     t.status({ playerState: 'idle', idleReason: 'error', currentItemId: 0, queueItemIds: [50] });
+    jest.mocked(t.remote.readStatus).mockResolvedValue({
+      playerState: 'playing',
+      currentItemId: 55,
+      customIndex: 2,
+      position: 0,
+      rate: 1,
+    });
     finish();
     await skip;
     expect(t.remote.loads).toHaveLength(1);
@@ -827,6 +877,18 @@ describe('CastPlaybackService', () => {
       expect(m.asks).toEqual([undefined, true]);
     });
 
+    it('keeps the route after a refused first load when its status read fails', async () => {
+      const t = setup();
+      jest.mocked(t.remote.load).mockImplementation(async () => {
+        t.status({ playerState: 'idle', idleReason: 'error' });
+      });
+      jest.mocked(t.remote.readStatus).mockRejectedValue(new Error('unanswered'));
+      await expect(t.svc.load(TRACKS, 0, 30, [], BOOK)).resolves.toBeUndefined();
+      expect(t.remote.pause).not.toHaveBeenCalled();
+      t.status({ customIndex: 1, position: 4 });
+      expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 1 });
+    });
+
     it('a load refused to the end as the session ends tells no failure of the book', async () => {
       const m = minting();
       const t = setup({ prepare: m.prepare });
@@ -922,6 +984,43 @@ describe('CastPlaybackService', () => {
       expect(t.url(1)).toContain('token=CAST1');
       // Still playing while it reloads: a `loading` would trip the store's 3 s stall watchdog.
       expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 1, position: 42 });
+    });
+
+    // fe#483: the receiver between items, idle loading the next (Android) or `loading` (iOS, and
+    // Android since), on another file than one asked for: on its way there, never the place.
+    it.each(['idle', 'loading'] as const)(
+      'between items (%s) on another file than the one asked for is no place',
+      async (between) => {
+        const t = setup();
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        t.status({ playerState: 'playing', contentId: t.url(0), currentItemId: 1, position: 100 });
+        await t.svc.skipToTrack(2, 20);
+        t.status({
+          playerState: between,
+          contentId: t.url(1),
+          currentItemId: 5,
+          loadingItemId: 6,
+          position: 0,
+        });
+        expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 2, position: 20 });
+      },
+    );
+
+    it("a reasonless Android idle between items does not repeat the TV's earlier stop", async () => {
+      const t = setup();
+      const rx = android(t);
+      await t.svc.load(TRACKS, 0, 20, [], BOOK);
+      await t.svc.play();
+      await rx.land(20);
+      rx.send({ state: 'IDLE', reason: 'CANCELLED', item: 1, time: 20 });
+      expect(t.svc.getSnapshot().state).toBe('paused');
+      await t.svc.play();
+      await rx.land(598);
+      rx.send({ state: 'IDLE', item: 4, loading: 5, time: 600 });
+      expect(t.svc.getSnapshot().state).toBe('playing');
+      rx.send({ state: 'IDLE', reason: 'CANCELLED', item: 5, time: 0 });
+      expect(t.svc.getSnapshot().state).toBe('paused');
     });
 
     it("a file boundary refused on Android plays on: an earlier stop's idle reason is no word on it", async () => {
@@ -1923,6 +2022,27 @@ describe('CastPlaybackService', () => {
         // The phone shows the file the receiver went on to, not the one it was refused.
         expect(t.remote.readStatus).toHaveBeenCalled();
         expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 2 });
+      });
+
+      it('a reload refused with no answer to its read goes loading, never left shown playing', async () => {
+        const m = minting();
+        const t = setup({ prepare: m.prepare });
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 100 });
+        // The reload's own load is refused while in flight, and the status read never answers.
+        jest.mocked(t.remote.load).mockImplementationOnce(async (req) => {
+          t.remote.loads.push(req);
+          t.status({ playerState: 'idle', idleReason: 'error', contentId: req.items[0].url });
+        });
+        jest.mocked(t.remote.readStatus).mockResolvedValue(undefined);
+        t.status({ playerState: 'idle', idleReason: 'error', contentId: t.url(0), position: 100 });
+        await flush();
+        await flush();
+        expect(m.asks).toEqual([undefined, true]);
+        // No word on what the receiver holds: the route stays (no stop, no failure shown).
+        expect(t.remote.stop).not.toHaveBeenCalled();
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'loading', trackIndex: 0 });
       });
 
       it('a book load refused twice still stands: the receiver holds the book', async () => {
@@ -3151,12 +3271,38 @@ describe('CastPlaybackService', () => {
             /^\[cast\] \+\d+ refused f0@94\.1 intent true .*: reload playing <- /,
           );
           expect(lines[0]).toMatch(
-            /status playing f1 i2 @94\.1 \| .*status idle f2 i2>3 @0\.0 \| .*status none \| .*status idle\/error f\? i0 @0\.0 \| .*stop not taken$/,
+            /status playing f1 i2 @94\.1 \| .*status loading f2 i2>3 @0\.0 \| .*status none \| .*status idle\/error f\? i0 @0\.0 \| .*stop not taken$/,
           );
           expect(lines[1]).toMatch(/reload landed playing, intent true <- .*mint \| .*minted/);
         } finally {
           setCastTrailSink(null);
         }
+      });
+
+      it.each(['playing', 'paused'] as const)(
+        "an old item's %s at the requested file cannot land the new queue",
+        async (playerState) => {
+          const { t, rx } = await castPlaying();
+          rx.holdAnswer();
+          const skip = t.svc.skipToTrack(1, 20);
+          const from = t.snaps.length;
+          t.status({ playerState, currentItemId: 2, contentId: t.url(1), position: 240 });
+          expect(t.snaps.slice(from).some((s) => s.position === 240)).toBe(false);
+          await rx.land(20);
+          await skip;
+          expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 20 });
+        },
+      );
+
+      it("an old item's play on a later file cannot refuse the new queue", async () => {
+        const { t, rx, m } = await castPlaying();
+        rx.holdAnswer();
+        const skip = t.svc.skipToTrack(1, 20);
+        t.status({ currentItemId: 3, contentId: t.url(2), position: 5 });
+        await rx.land(20);
+        await skip;
+        expect(m.asks).toEqual([undefined]);
+        expect(t.remote.loads).toHaveLength(2);
       });
 
       it("the old queue's end heard after a queue of ours went out is no refusal of it", async () => {
@@ -3200,6 +3346,73 @@ describe('CastPlaybackService', () => {
         expect(m.asks).toEqual([undefined]);
         expect(t.remote.loads).toHaveLength(2);
         expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 1 });
+      });
+
+      it.each(['idle error', 'no media'] as const)(
+        'retries a reload whose queue end is confirmed by %s after its answer',
+        async (confirmation) => {
+          const { m, t, rx } = await castPlaying();
+          const answer = holdLoad(t);
+          const skip = t.svc.skipToTrack(1, 20);
+          t.status(null);
+          const end = {
+            playerState: 'idle',
+            idleReason: 'error',
+            currentItemId: 0,
+            position: 0,
+            rate: 1,
+          } as const;
+          t.status(end);
+          expect(m.asks).toEqual([undefined]);
+          jest
+            .mocked(t.remote.readStatus)
+            .mockResolvedValue(confirmation === 'idle error' ? end : null);
+          answer();
+          await skip;
+          expect(m.asks).toEqual([undefined, true]);
+          expect(t.remote.loads.at(-1)).toMatchObject({ startIndex: 1, startTime: 20 });
+          await rx.land(20);
+        },
+      );
+
+      it('the read after a refusal places a later item of the refused queue (no earlier-queue fence)', async () => {
+        const { t, rx } = await castPlaying();
+        const end = {
+          playerState: 'idle',
+          idleReason: 'error',
+          currentItemId: 0,
+          position: 0,
+          rate: 1,
+        } as const;
+        // A Retry of the book: both its sends are refused at once and never answered.
+        rx.holdAnswer();
+        const loading = t.svc.load(TRACKS, 0, 50, [], BOOK);
+        await flush();
+        t.status(null);
+        t.status(end);
+        jest
+          .mocked(t.remote.readStatus)
+          .mockResolvedValueOnce(end)
+          .mockResolvedValueOnce(end)
+          .mockImplementationOnce(async () => ({
+            playerState: 'playing',
+            currentItemId: 90,
+            contentId: t.url(2),
+            position: 3,
+            rate: 1,
+          }));
+        holdLoad(t);
+        jest.advanceTimersByTime(20_000);
+        await flush();
+        await flush();
+        t.status(null);
+        t.status(end);
+        jest.advanceTimersByTime(20_000);
+        await flush();
+        await loading;
+        await flush();
+        // The receiver went on to file 2 of it: shown there, not the place the load asked for.
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 2 });
       });
 
       it("the new queue's own refusal after its first status is still one", async () => {
@@ -4702,9 +4915,10 @@ describe('CastPlaybackService', () => {
 
     describe('bounds: a stall with no hold, a hold after a suspension, the session end', () => {
       /** The receiver's status a read answers from now on. */
-      function reads(t: ReturnType<typeof setup>, s: Partial<CastMediaStatus> | null) {
+      /** Each read answers `s` (null: no media; undefined: no answer). */
+      function reads(t: ReturnType<typeof setup>, s: Partial<CastMediaStatus> | null | undefined) {
         (t.remote.readStatus as jest.Mock).mockResolvedValue(
-          s ? { playerState: 'playing', position: 0, rate: 1, ...s } : null,
+          s ? { playerState: 'playing', position: 0, rate: 1, ...s } : s,
         );
       }
 
@@ -4726,6 +4940,24 @@ describe('CastPlaybackService', () => {
         t.status({ playerState: 'buffering', contentId: t.url(1), position: 0 });
         expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 0, position: 300 });
       }
+
+      it('checks a replayed PLAYING after suspension before showing a stall', async () => {
+        const t = setup();
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        t.status({ customIndex: 0, position: 100 });
+        t.tick(70_000); // JS timers did not run while the sender was suspended.
+        jest.mocked(t.remote.readStatus).mockImplementationOnce(async () => {
+          // Another copy of the replay can also arrive while the read is out.
+          t.status({ customIndex: 0, position: 100 });
+          return { playerState: 'playing', customIndex: 0, position: 170, rate: 1 };
+        });
+        const from = t.snaps.length;
+        t.status({ customIndex: 0, position: 100 });
+        await flush();
+        expect(t.snaps.slice(from).some((s) => s.state === 'loading')).toBe(false);
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', position: 170 });
+      });
 
       it('a buffer no hold takes shows loading at the receiver place after a minute (a Retry)', async () => {
         const m = minting();
@@ -4755,7 +4987,7 @@ describe('CastPlaybackService', () => {
         t.status({ playerState: 'playing', contentId: t.url(0), position: 100 });
         // The sender's reads all fail (a hung SDK getter); the receiver plays on, sending
         // nothing, as a receiver that only plays does.
-        reads(t, null);
+        reads(t, undefined);
         for (let s = 0; s < 130; s++) {
           t.progress();
           await wait(t, 1_000);
@@ -5383,6 +5615,41 @@ describe('November TV captures', () => {
     } as const;
     t.status(stop);
     jest.mocked(t.remote.readStatus).mockResolvedValue(stop);
+    answer();
+    await flush();
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 2, position: 0.2, state: 'paused' });
+    await t.svc.play();
+    expect(t.remote.loads.at(-1)).toMatchObject({ startIndex: 2, startTime: 0.2, autoplay: true });
+  });
+
+  it('keeps the file played before a later refusal of the load in flight, its read unanswered', async () => {
+    const t = setup();
+    await t.svc.load(TRACKS, 0, 595, [], BOOK);
+    t.status({ customIndex: 0, position: 599 });
+    t.status({ customIndex: 0, playerState: 'idle', idleReason: 'finished' });
+    const answer = holdLoad(t);
+    const refused = {
+      customIndex: 1,
+      playerState: 'idle',
+      idleReason: 'error',
+      loadingItemId: 27,
+    } as const;
+    t.status(refused);
+    await flush();
+    // The new queue's own item (above the 27 listed before it went out).
+    t.status({ customIndex: 2, currentItemId: 28, playerState: 'buffering' });
+    t.status({ customIndex: 2, currentItemId: 28, position: 0.2 });
+    // Refused again after it played the next file (`noteRefused` keeps that file), then stopped
+    // there; the read once the load answers gets no word, so that kept file is the only place.
+    t.status(refused);
+    t.status({
+      currentItemId: 28,
+      playerState: 'idle',
+      idleReason: 'cancelled',
+      position: 0,
+      rate: 1,
+    });
+    jest.mocked(t.remote.readStatus).mockRejectedValue(new Error('unanswered'));
     answer();
     await flush();
     expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 2, position: 0.2, state: 'paused' });

@@ -33,19 +33,18 @@ data class BookAck(
  */
 class AckStore(file: File?, writer: DurableWriter? = null) {
   private val file = file?.let { JsonFile(it, SERIALIZER, writer = writer) }
-  private var books: Map<String, BookAck> = this.file?.read() ?: emptyMap()
+  private val books = RestoredDocument(this.file, emptyMap<String, BookAck>())
 
-  @Synchronized fun ackVersion(ref: BookRef): Int? = books[ref.key]?.ackVersion
+  val loaded: Boolean @Synchronized get() = books.loaded
 
-  @Synchronized fun answered(ref: BookRef): List<String> = books[ref.key]?.answered ?: emptyList()
+  @Synchronized fun ackVersion(ref: BookRef): Int? = books.value[ref.key]?.ackVersion
+
+  @Synchronized fun answered(ref: BookRef): List<String> = books.value[ref.key]?.answered ?: emptyList()
 
   /** Acknowledge `version` of a book's row; never lowers a known acknowledgement. */
   @Synchronized
   fun ack(ref: BookRef, version: Int) {
-    val b = books[ref.key] ?: BookAck()
-    val known = b.ackVersion
-    if (known != null && known >= version) return
-    put(ref, b.copy(ackVersion = version))
+    update(ref) { it.copy(ackVersion = max(it.ackVersion ?: version, version)) }
   }
 
   /**
@@ -55,21 +54,18 @@ class AckStore(file: File?, writer: DurableWriter? = null) {
    */
   @Synchronized
   fun answerOffer(ref: BookRef, row: ProgressRow, key: String, save: Boolean = true) {
-    val b = books[ref.key] ?: BookAck()
-    put(
-      ref,
+    update(ref, save) { b ->
       BookAck(
         ackVersion = max(b.ackVersion ?: row.version, row.version),
         answered = (b.answered.filter { it != key } + key).takeLast(MAX_ANSWERED),
-      ),
-      save,
-    )
+      )
+    }
   }
 
   /** Write what `answerOffer(save = false)` kept in memory. */
   @Synchronized
   fun save() {
-    file?.write(books)
+    books.save()
   }
 
   /**
@@ -79,9 +75,9 @@ class AckStore(file: File?, writer: DurableWriter? = null) {
    */
   @Synchronized
   fun ignoreOffer(ref: BookRef, key: String) {
-    val b = books[ref.key] ?: BookAck()
-    if (b.answered.contains(key)) return
-    put(ref, b.copy(answered = (b.answered + key).takeLast(MAX_ANSWERED)))
+    update(ref) { b ->
+      if (key in b.answered) b else b.copy(answered = (b.answered + key).takeLast(MAX_ANSWERED))
+    }
   }
 
   /**
@@ -95,13 +91,11 @@ class AckStore(file: File?, writer: DurableWriter? = null) {
   /** Forget every book (signing out). */
   @Synchronized
   fun clear() {
-    books = emptyMap()
-    file?.write(null)
+    books.clear()
   }
 
-  private fun put(ref: BookRef, ack: BookAck, save: Boolean = true) {
-    books = books + (ref.key to ack)
-    if (save) file?.write(books)
+  private fun update(ref: BookRef, save: Boolean = true, change: (BookAck) -> BookAck) {
+    books.update(save) { kept -> kept + (ref.key to change(kept[ref.key] ?: BookAck())) }
   }
 
   companion object {

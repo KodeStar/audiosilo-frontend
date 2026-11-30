@@ -297,6 +297,35 @@ class HeldBooksTest {
   }
 
   @Test
+  fun aPlayableCopyKeepsItsStageAndItsNewerSendUntilTheIndexCanBeSaved() {
+    val heldFile = tempFile()
+    val indexFile = File(heldFile.parentFile, "downloads.json")
+    val index = DownloadIndex(indexFile)
+    val send = bookA().copy(askedAt = t0.plusSeconds(20))
+    index.enqueue(send.ref, send.title, send.author, t0)
+    index.update(send.ref) { it.copy(state = WatchStateBook.State.READY) }
+    val held = HeldBooks(heldFile) { it.accountId == A && index.record(it.ref)?.state == WatchStateBook.State.READY }
+    held.hold(send, t0)
+    val blocked = File(indexFile.parentFile, ".downloads.json.tmp").apply { mkdir(); resolve("block").createNewFile() }
+    val later = t0.addingSeconds(HeldBooks.MAX_AGE + HeldBooks.GAVE_UP_KEEP)
+    fun settle() = held.settle(A, listOf(send.ref), later) { index.noteAsked(it.ref, it.orderedAt) }
+    settle()
+    assertFalse(index.saved)
+    held.due(A, ready = false, now = later)
+    assertTrue(HeldBooks(heldFile).books.single().waiting)
+    val row = held.stateBooks(A, index.records.value).single()
+    assertEquals(WatchStateBook.State.READY, row.state)
+    assertEquals(send.askedAt, row.addedAt)
+    val between = removeA().copy(askedAt = t0.plusSeconds(10))
+    assertFalse(HeldBooks(heldFile).noteRemove(between).takes(DownloadIndex(indexFile).record(send.ref)!!))
+    blocked.deleteRecursively()
+    index.retrySave()
+    settle()
+    assertTrue(held.books.isEmpty())
+    assertEquals(send.askedAt, DownloadIndex(indexFile).record(send.ref)!!.queuedAt)
+  }
+
+  @Test
   fun onlyAWaitingSendAdvancesTheTimeOnAnExistingCopy() {
     val held = HeldBooks(null)
     val waiting = bookA().copy(askedAt = t0)
