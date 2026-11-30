@@ -122,8 +122,8 @@ export function QueueList({
   // that moved another row above it re-ordered the DOM under the pointer and the browser
   // cancelled the drag (lostpointercapture). The drop applies to the latest queue.
   const [held, setHeld] = useState<{ key: string; list: readonly QueueEntry[] } | null>(null);
-  const latestKeys = useMemo(() => new Set(latest.map(entryKey)), [latest]);
-  const holding = held !== null && latestKeys.has(held.key);
+  const latestIndexes = useMemo(() => new Map(latest.map((e, i) => [entryKey(e), i])), [latest]);
+  const holding = held !== null && latestIndexes.has(held.key);
   // The lifted entry left the queue: the drag ends (below) and the hold goes with it, so the
   // same book queued again later never brings the old order back.
   if (held && !holding) setHeld(null);
@@ -146,13 +146,13 @@ export function QueueList({
   useEffect(() => {
     const lifted = key.get();
     if (lifted === null) return;
-    if (!latestKeys.has(lifted)) {
+    if (!latestIndexes.has(lifted)) {
       key.set(null);
       from.set(-1);
       return;
     }
     from.set(indexes[lifted] ?? -1);
-  }, [key, from, indexes, latestKeys]);
+  }, [key, from, indexes, latestIndexes]);
 
   const lift = useLatest((lifted: string) => setHeld({ key: lifted, list: latest }));
   // A drag that ended without a drop (cancelled) lets the list show the latest queue again;
@@ -169,7 +169,7 @@ export function QueueList({
     // gesture ended, the rows snapped back to the held order until this render.
     if (key.get() === lifted) key.set(null);
     release(lifted);
-    const fromIndex = latest.findIndex((e) => entryKey(e) === lifted);
+    const fromIndex = latestIndexes.get(lifted) ?? -1;
     toIndex = Math.min(toIndex, latest.length - 1);
     if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0) return;
     const entry = latest[fromIndex];
@@ -230,8 +230,9 @@ function QueueRow({
   drag: DragValues;
   focusGrip: boolean;
   onFocused: () => void;
-  /** The row lifted (the list holds its order) and its drag ended without a drop. */
+  /** The row lifted: the list holds its order. */
   onLift: (key: string) => void;
+  /** The row's gesture ended, dropped or not: the list lets go of the order it held. */
   onRelease: (key: string) => void;
   onMove: (key: string, to: number, viaKeyboard?: boolean) => void;
   onRemove: () => void;

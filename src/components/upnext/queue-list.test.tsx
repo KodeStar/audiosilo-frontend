@@ -69,23 +69,38 @@ describe('QueueList', () => {
     entry('Dir/B', { title: 'Beta' }),
     entry('Dir/C', { title: 'Gamma' }),
   ];
-  const setup = async () => {
+  const setup = async (queue: readonly QueueEntry[] = entries) => {
     const onMove = jest.fn().mockResolvedValue(true);
     const onRemove = jest.fn();
     const onPlay = jest.fn();
     const onNavigate = jest.fn();
-    await render(
+    const list = (shown: readonly QueueEntry[]) => (
       <QueueList
-        entries={entries}
+        entries={shown}
         progress={progressIndex([])}
         connectionId="c"
         onMove={onMove}
         onRemove={onRemove}
         onPlay={onPlay}
         onNavigate={onNavigate}
-      />,
+      />
     );
-    return { onMove, onRemove, onPlay, onNavigate };
+    await render(list(queue));
+    // The server's queue changed: the list re-renders with it.
+    const refresh = (next: readonly QueueEntry[]) => screen.rerender(list(next));
+    return { onMove, onRemove, onPlay, onNavigate, refresh };
+  };
+  const rows = () => screen.container.queryAll((node) => node.props.role === 'listitem');
+  // Lifts row `index` (50 high) by its grip and drags it `translationY`, without dropping it.
+  const liftRow = async (index: number, translationY: number) => {
+    await fireEvent(rows()[index], 'layout', { nativeEvent: { layout: { height: 50 } } });
+    const pan = createGestureController(getByGestureTestId(`upnext-reorder-${index}`));
+    await act(async () => {
+      pan.begin();
+      pan.activate();
+      pan.update({ translationY });
+    });
+    return pan;
   };
   const titles = () =>
     screen.getAllByText(/^(Alpha|Beta|Gamma|Delta)$/).map((n) => n.props.children);
@@ -194,26 +209,9 @@ describe('QueueList', () => {
   it.each([false, true])(
     'keeps the drag on the lifted book after a queue refresh (removed: %s)',
     async (removed) => {
-      const { onMove, onRemove, onPlay } = await setup();
-      const rows = () => screen.container.queryAll((node) => node.props.role === 'listitem');
-      await fireEvent(rows()[0], 'layout', { nativeEvent: { layout: { height: 50 } } });
-      const pan = createGestureController(getByGestureTestId('upnext-reorder-0'));
-      await act(async () => {
-        pan.begin();
-        pan.activate();
-        pan.update({ translationY: 100 });
-      });
-      const refreshed = removed ? entries.slice(1) : [entries[1], entries[0], entries[2]];
-      await screen.rerender(
-        <QueueList
-          entries={refreshed}
-          progress={progressIndex([])}
-          connectionId="c"
-          onMove={onMove}
-          onRemove={onRemove}
-          onPlay={onPlay}
-        />,
-      );
+      const { onMove, refresh } = await setup();
+      const pan = await liftRow(0, 100);
+      await refresh(removed ? entries.slice(1) : [entries[1], entries[0], entries[2]]);
       // Still there, the lifted row keeps its place: the list holds the drag's order.
       expect(StyleSheet.flatten(rows()[0].props.style).zIndex).toBe(removed ? 0 : 2);
       expect(titles()).toEqual(removed ? ['Beta', 'Gamma'] : ['Alpha', 'Beta', 'Gamma']);
@@ -231,27 +229,9 @@ describe('QueueList', () => {
     // Delta moved up past Beta on another device.
     const refreshed = [four[0], four[3], four[1], four[2]];
     const lifted = async () => {
-      const onMove = jest.fn().mockResolvedValue(true);
-      const list = (queue: QueueEntry[]) => (
-        <QueueList
-          entries={queue}
-          progress={progressIndex([])}
-          connectionId="c"
-          onMove={onMove}
-          onRemove={jest.fn()}
-          onPlay={jest.fn()}
-        />
-      );
-      await render(list(four));
-      const rows = () => screen.container.queryAll((node) => node.props.role === 'listitem');
-      await fireEvent(rows()[1], 'layout', { nativeEvent: { layout: { height: 50 } } });
-      const pan = createGestureController(getByGestureTestId('upnext-reorder-1'));
-      await act(async () => {
-        pan.begin();
-        pan.activate();
-        pan.update({ translationY: -50 }); // Beta over the top slot.
-      });
-      await screen.rerender(list(refreshed));
+      const { onMove, refresh } = await setup(four);
+      const pan = await liftRow(1, -50); // Beta over the top slot.
+      await refresh(refreshed);
       expect(titles()).toEqual(['Alpha', 'Beta', 'Gamma', 'Delta']);
       expect(StyleSheet.flatten(rows()[1].props.style).zIndex).toBe(2);
       return { onMove, pan };
