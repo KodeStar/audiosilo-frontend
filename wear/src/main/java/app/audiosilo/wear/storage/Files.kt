@@ -66,7 +66,7 @@ class Files(val root: File, val noBackup: File) : BookStorage {
    * move a kill cut short and the sent places too), which an unread file would lose if read as
    * empty and written over.
    */
-  val storageGate: List<File> get() = listOf(session, account, places, acks, syncState, openSpan, openSpanMove, sentPlaces)
+  val storageGate: List<File> get() = listOf(session, account, places, acks, syncState, sentPlaces) + spanFiles
 
   /** The open span's two files (`FileSpanStore`): read only at launch, so the launch waits on them. */
   val spanFiles: List<File> get() = listOf(openSpan, openSpanMove)

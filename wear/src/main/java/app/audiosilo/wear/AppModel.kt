@@ -395,7 +395,7 @@ class AppModel private constructor(private val context: Context) {
     val owner = (storedAccount as? JsonLoad.Value)?.value
     val account = owner.takeIf { token != null }
     val keptServer = serverFile.load()
-    val revokeRecorded = token != null && revokes.contains(token)
+    val revokeRecorded = revokeRecorded(session)
     val leaving = tokens.signOutPending || revokeRecorded || (token != null && storedAccount == JsonLoad.Missing)
     val phase = restoredPhase(session, storedAccount, keptServer)
     // Don't resume at zero, repeat an answered offer or recover a span against unknown listening.
@@ -448,8 +448,8 @@ class AppModel private constructor(private val context: Context) {
     return true
   }
 
-  /** A logout is recorded for the token on disk: its sign-out is under way (`restoreSession`'s `leaving`). */
-  private fun revokedOnDisk(): Boolean = (tokens.load() as? JsonLoad.Value)?.value?.let(revokes::contains) == true
+  /** A logout is recorded for the session's token: its sign-out is under way (`restoreSession`'s `leaving`). */
+  private fun revokeRecorded(session: JsonLoad<String>): Boolean = (session as? JsonLoad.Value)?.value?.let(revokes::contains) == true
 
   private fun retryRevokes() {
     scope.launch(Dispatchers.IO) { revokes.retry(tokens::load) }
@@ -1048,7 +1048,7 @@ class AppModel private constructor(private val context: Context) {
         change == AccountChange.Replace -> leaveAccount()
         change == AccountChange.SignIn -> when (val owner = accountFile.load()) {
           JsonLoad.Unreadable -> false
-          is JsonLoad.Value -> signsInOverOwner(owner.value, p, tokens.signOutPending, revokedOnDisk()) || forgetAccount()
+          is JsonLoad.Value -> signsInOverOwner(owner.value, p, tokens.signOutPending, revokeRecorded(tokens.load())) || forgetAccount()
           else -> forgetAccount()
         }
         else -> true
@@ -1193,7 +1193,7 @@ class AppModel private constructor(private val context: Context) {
   }
 
   /** The account's files on the `durable` writer. */
-  private fun accountFiles(): List<File> = listOf(files.acks, files.places, files.openSpan, files.openSpanMove) + outbox.files
+  private fun accountFiles(): List<File> = listOf(files.acks, files.places) + files.spanFiles + outbox.files
 
   private fun forgetListening() {
     durable.forget(accountFiles().map { JsonFile.writerKey(it) })

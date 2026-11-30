@@ -83,13 +83,7 @@ internal class PendingRevokes(
         }
         // A saved address can belong to another server when the network comes back.
         val base = request.addresses.firstOrNull { probe(it) == request.serverId } ?: continue
-        try {
-          logout(base, request.token)
-        } catch (e: APIError) {
-          // The first logout may have landed just before a kill or a lost response.
-          if (!alreadyEnded(e)) throw e
-        }
-        kept.delete()
+        if (endsAt(base, request.token, logout)) kept.delete()
       } catch (e: CancellationException) {
         throw e
       } catch (_: Exception) {
@@ -112,20 +106,26 @@ internal class PendingRevokes(
     logout: suspend (String, String) -> Unit = { b, t -> ApiClient(b, t).logout() },
   ): Boolean {
     val recorded = remember(account, token)
-    val ended =
-      try {
-        logout(base, token)
-        true
-      } catch (e: CancellationException) {
-        throw e
-      } catch (e: APIError) {
-        alreadyEnded(e)
-      } catch (_: Exception) {
-        false
-      }
+    val ended = endsAt(base, token, logout)
     if (recorded && ended) file(token).delete()
     return recorded && !ended
   }
+
+  /**
+   * Whether the session ends at `base`: its logout lands, or the server no longer knows the token
+   * (the first logout may have landed just before a kill or a lost response). No answer is false.
+   */
+  private suspend fun endsAt(base: String, token: String, logout: suspend (String, String) -> Unit): Boolean =
+    try {
+      logout(base, token)
+      true
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: APIError) {
+      alreadyEnded(e)
+    } catch (_: Exception) {
+      false
+    }
 
   /**
    * How long ago `kept` was written (fe#540). Within the boot that wrote it, by the monotonic
