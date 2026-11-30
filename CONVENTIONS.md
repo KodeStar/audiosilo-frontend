@@ -4345,7 +4345,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   syncs in the foreground. It is built only once that address has answered as the account's server:
   the pick, else asked then (`AddressPick.proves`, under `BackgroundSession.keepingAlive` on going to
   the background); the system's own later send or retry cannot be probed. Offline nothing is handed
-  over, so a refresh is scheduled for what still waits (`handOverUnsent`). With no pick yet there is
+  over, so a refresh is scheduled for what still waits (`handOverUnsent`), and before a background
+  send too: the wake can end, or the app be suspended, during it. A launch in the background that
+  reads back listening a crash left asks for one as well (`finishWake`). With no pick yet there is
   no client ("No token to an address not proven" below). `GET /addresses` is read at each foreground under the capability
   (`mergeAddresses`, the phone's `refreshAddresses`; shared cases in `address-merge.json`, read by
   the phone and both watches): the server's `away` is its configuration, so a server that reports

@@ -110,6 +110,8 @@ final class AppModel: ObservableObject {
   /// a secret). Any wake after the unlock can take it.
   private var waitingPair: PairMessage?
   private var unlockCheck: Task<Void, Never>?
+  /// A background refresh was asked for in this process.
+  private var refreshAsked = false
   /// Whether what is kept here has been read: false from a launch before the first unlock until
   /// `catchUp`. Until then `account` says nobody whoever is signed in, so nothing acts on it.
   private var loaded = false
@@ -267,6 +269,9 @@ final class AppModel: ObservableObject {
   /// keeps its turn and goes on in the next run, instead of holding the wake until the system ends it.
   func finishWake(until deadline: ContinuousClock.Instant = PhoneLink.wakeDeadline()) async {
     catchUp()
+    // Listening a crash left (read back at this launch) has no refresh coming. Once: each wake would
+    // put it off.
+    if !inForeground, canSync, !refreshAsked { scheduleRefresh() }
     _ = await inbox.wait(until: deadline)
   }
 
@@ -445,6 +450,8 @@ final class AppModel: ObservableObject {
     syncing = true
     let api = await provenClient()
     guard isSession(a) else {
+      // Before the send: the app can be suspended during it once the audio stops.
+      if !inForeground { scheduleRefresh() }
       syncing = false
       return
     }
@@ -509,6 +516,9 @@ final class AppModel: ObservableObject {
     guard awaitingUnlock || outbox.unsentCount > 0 else { return }
     WKApplication.shared().scheduleBackgroundRefresh(
       withPreferredDate: Date().addingTimeInterval(awaitingUnlock ? 10 : Self.REFRESH_INTERVAL),
+    catchUp()
+    // First: a wake that runs out of time, in the inbox or the send, must not be the last.
+    if canSync { scheduleRefresh() }
       userInfo: Self.refreshTask as NSString
     ) { _ in }
   }
@@ -519,6 +529,7 @@ final class AppModel: ObservableObject {
   /// Core rule, and offer another device's place when that rule keeps this one. With no
   /// answer, the server's place kept for it stands in (the last Continue listening refresh's,
   /// or the one read when its download started), so an in-progress book never opens at 0
+    refreshAsked = true
   /// offline (the phone's keepServerPlace).
   func play(_ record: DownloadRecord) async {
     guard record.state == .ready, pendingReplace != .switching, let who = account?.accountId else { return }
