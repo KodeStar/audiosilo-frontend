@@ -4110,7 +4110,10 @@ downloads and talks to the server directly; the phone only hands it a pairing to
 - **Downloads default to the watch rendition.** Send to watch on iPhone offers original quality
   when the Apple Watch advertises `original_downloads` and the book is AAC in m4b, m4a or mp4
   throughout. A folder book's codec names its first part, so the phone checks multipart audio
-  with AVFoundation. The listener sees both sizes before choosing. The optional v1 book field
+  with AVFoundation, each part for at most 10 s (`OriginalAudio.TIMEOUT`, cancelled loading;
+  `PART_CHECK_MS` past the bridge) and the whole lookup for at most 30 s (`BOOK_CHECK_MS`): past
+  either, or once the listener taps Watch copy in the checking toast, the lookup stops, the
+  original is not offered and the watch copy goes. The listener sees both sizes before choosing. The optional v1 book field
   `original_files_sha256` binds that choice to the checked paths and sizes in play order. The
   watch compares its fresh timeline, then downloads matching originals directly from the stream
   route with the same Bearer header as the rendition (never `?token=`), keeping each container's

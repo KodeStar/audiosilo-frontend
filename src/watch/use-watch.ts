@@ -127,8 +127,16 @@ function useSendToWatchLinked(connectionId: string, libraryId: number): SendToWa
       (!book.codec || book.codec.toLowerCase() === 'aac');
     void (async () => {
       try {
-        choosing.current = true;
-        const quality = canChoose ? await chooseWatchQuality(api, libraryId, book, t) : {};
+        let quality: WatchQuality | null = {};
+        if (canChoose) {
+          // One choice at a time; once it is made (or the check skipped) the row takes taps again.
+          choosing.current = true;
+          try {
+            quality = await chooseWatchQuality(api, libraryId, book, t);
+          } finally {
+            choosing.current = false;
+          }
+        }
         if (!quality || pairEpoch(connection.id) !== epoch) return;
         const { signInLeft } = await sendBookToWatch(
           api,
@@ -149,8 +157,6 @@ function useSendToWatchLinked(connectionId: string, libraryId: number): SendToWa
         });
       } catch (e) {
         toast({ title: watchErrorText(e, connection.name, t) });
-      } finally {
-        choosing.current = false;
       }
     })();
   };

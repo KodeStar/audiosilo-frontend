@@ -110,6 +110,28 @@ final class WatchOriginalTests: XCTestCase {
     }
   }
 
+  /// A server that takes the connection and never answers: the probe gives up at its time limit
+  /// (the book is then not offered as originals) instead of holding the phone's lookup.
+  func testPhoneProbeGivesUpOnASilentServer() async throws {
+    let fd = socket(AF_INET, SOCK_STREAM, 0)
+    XCTAssertGreaterThanOrEqual(fd, 0)
+    defer { Darwin.close(fd) }
+    var addr = sockaddr_in()
+    addr.sin_family = sa_family_t(AF_INET)
+    addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+    var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+    let bound = withUnsafeMutablePointer(to: &addr) {
+      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, len) == 0 && getsockname(fd, $0, &len) == 0 }
+    }
+    XCTAssertTrue(bound)
+    XCTAssertEqual(Darwin.listen(fd, 4), 0)  // never accepted: the handshake completes, no answer comes
+    let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(UInt16(bigEndian: addr.sin_port))/stream.m4b"))
+    let start = Date()
+    let accepted = await OriginalAudio.isAAC(url, headers: ["Authorization": "Bearer t"], timeout: 0.5)
+    XCTAssertFalse(accepted)
+    XCTAssertLessThan(Date().timeIntervalSince(start), 5)
+  }
+
   /// Use the iPhone probe's actual media reader with two codecs in the same m4a container.
   func testPhoneProbeChecksAudioRatherThanTheSuffix() async throws {
     for codec in ["aac", "alac"] {

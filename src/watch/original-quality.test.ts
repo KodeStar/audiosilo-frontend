@@ -1,7 +1,7 @@
 import type { Book } from '@/api/types';
 
 import vectors from '../../watch-core/Tests/WatchCoreTests/Fixtures/phone-messages.json';
-import { originalQuality } from './original-quality';
+import { BOOK_CHECK_MS, originalQuality, PART_CHECK_MS } from './original-quality';
 
 const path = 'Été';
 const parts = [
@@ -103,4 +103,55 @@ it('checks a long book four parts at a time and stops at the first other codec',
   expect(probe.mock.calls.length).toBeLessThan(16);
   probe.mockImplementation(async () => true);
   expect(await originalQuality(api(book), 3, path, probe)).toMatchObject({ bytes: 400 });
+});
+
+describe('time limits', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  it('counts a part whose check takes too long as not AAC', async () => {
+    const probe = jest.fn((url: string) =>
+      url.endsWith('01.M4A') ? new Promise<boolean>(() => {}) : Promise.resolve(true),
+    );
+    const result = originalQuality(api(folder), 3, path, probe);
+    await jest.advanceTimersByTimeAsync(PART_CHECK_MS);
+    await expect(result).resolves.toBeNull();
+  });
+
+  it('offers nothing once the whole book takes too long', async () => {
+    const client = api(folder);
+    let signal: AbortSignal | undefined;
+    client.item.mockImplementation((_id, _path, s: AbortSignal) => {
+      signal = s;
+      return new Promise(() => {});
+    });
+    const result = originalQuality(client, 3, path, jest.fn());
+    await jest.advanceTimersByTimeAsync(BOOK_CHECK_MS);
+    await expect(result).resolves.toBeNull();
+    // The item read is dropped too.
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it('stops at once, with the parts left unchecked, when the caller aborts', async () => {
+    const many = Array.from({ length: 12 }, (_, i) => ({
+      ...parts[0],
+      rel_path: `${path}/${String(i).padStart(2, '0')}.m4b`,
+      seq: i,
+    }));
+    const probe = jest.fn(() => new Promise<boolean>(() => {}));
+    const stop = new AbortController();
+    const result = originalQuality(
+      api({ ...folder, files: many } as Book),
+      3,
+      path,
+      probe,
+      stop.signal,
+    );
+    await jest.advanceTimersByTimeAsync(0);
+    expect(probe).toHaveBeenCalledTimes(4);
+    stop.abort();
+    await expect(result).resolves.toBeNull();
+    await jest.advanceTimersByTimeAsync(BOOK_CHECK_MS);
+    expect(probe).toHaveBeenCalledTimes(4);
+  });
 });
