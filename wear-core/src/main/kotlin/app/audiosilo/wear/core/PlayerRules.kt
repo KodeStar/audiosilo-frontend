@@ -10,6 +10,7 @@ import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToLong
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -346,8 +347,10 @@ object Resume {
       if (span != null && abs(span.toPos - row.position) > REMAP_SLACK) return false
       val sent = LocalPlace.fromRow(row, clockSkewMs) ?: return false
       if (span == null) return sent.at > local.at
-      // Exact: an Instant is whole nanoseconds (the Swift Core rounds its Double to microseconds).
-      return sent.at > local.at.addingSeconds(SAME_MOMENT)
+      // In whole microseconds, as the Swift Core compares (its Date's Double carries about 0.1 µs
+      // of rounding): an exact Instant would call a cut a fraction of a microsecond past
+      // SAME_MOMENT newer where the Apple Watch calls it the same moment.
+      return (sent.at.secondsSince(local.at) * 1e6).roundToLong() > (SAME_MOMENT * 1e6).roundToLong()
     }
     val updated = ISOTime.parse(row.updatedAt) ?: return false
     return row.version > (ackVersion ?: 0) && onWatchClock(updated, clockSkewMs) > local.at

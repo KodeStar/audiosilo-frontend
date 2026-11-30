@@ -264,6 +264,61 @@
     "expect": { "position": 640.73, "start": "resume", "unfinish": false, "tookRow": true }
   },
   {
+    "name": "a cut a fraction of a microsecond past a millisecond after the place here is the same moment on both watches",
+    "local": {
+      "position": 300,
+      "file": "a.mp3",
+      "filePos": 300,
+      "at": "2026-10-25T08:00:11.9989997Z"
+    },
+    "row": {
+      "library_id": 3,
+      "path": "Author/Book",
+      "position": 640.73,
+      "duration": 1800,
+      "finished": false,
+      "playback_speed": 1,
+      "version": 30,
+      "device_id": "watch",
+      "updated_at": "2026-10-25T08:00:12.400Z",
+      "last_span": { "ended_at": "2026-10-25T08:00:12.000Z", "to_pos": 640.73 }
+    },
+    "ackVersion": 30,
+    "expect": {
+      "position": 300,
+      "file": "a.mp3",
+      "filePos": 300,
+      "start": "resume",
+      "unfinish": false,
+      "tookRow": false
+    }
+  },
+  {
+    "name": "an end written with an offset and no fraction is read as the instant it names",
+    "local": { "position": 300, "file": "a.mp3", "filePos": 300, "at": "2026-10-25T08:00:11.999Z" },
+    "row": {
+      "library_id": 3,
+      "path": "Author/Book",
+      "position": 640.73,
+      "duration": 1800,
+      "finished": false,
+      "playback_speed": 1,
+      "version": 30,
+      "device_id": "watch",
+      "updated_at": "2026-10-25T08:00:12.400Z",
+      "last_span": { "ended_at": "2026-10-25T09:00:12+01:00", "to_pos": 640.73 }
+    },
+    "ackVersion": 30,
+    "expect": {
+      "position": 300,
+      "file": "a.mp3",
+      "filePos": 300,
+      "start": "resume",
+      "unfinish": false,
+      "tookRow": false
+    }
+  },
+  {
     "name": "an own row below the acknowledged version is not taken, last span or not",
     "local": { "position": 300, "file": "a.mp3", "filePos": 300, "at": "2026-10-25T08:00:00.000Z" },
     "row": {

@@ -318,9 +318,8 @@ enum Resume {
       if let span, abs(span.toPos - row.position) > REMAP_SLACK { return false }
       guard let sent = LocalPlace.fromRow(row, clockSkewMs: clockSkewMs) else { return false }
       guard span != nil else { return sent.at > local.at }
-      // In whole microseconds: a Date's seconds are a Double that carries about 0.1 µs of
-      // rounding, so a cut exactly SAME_MOMENT later could read as later here while Wear's
-      // exact Instant says it is not.
+      // In whole microseconds, as Wear's Core compares: a Date's seconds are a Double that carries
+      // about 0.1 µs of rounding, so a cut exactly SAME_MOMENT later could otherwise read as later.
       return (sent.at.timeIntervalSince(local.at) * 1_000_000).rounded() > SAME_MOMENT * 1_000_000
     }
     guard let updated = ISOTime.parse(row.updatedAt) else { return false }

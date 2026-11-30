@@ -271,7 +271,7 @@ class ResumeTest {
   fun sharedOwnRowVectors() {
     val json = requireNotNull(javaClass.getResource("/resume-own-row.json")).readText()
     val vectors = Json.decodeFromString<List<OwnRowVector>>(json)
-    assertEquals(13, vectors.size)
+    assertEquals(15, vectors.size)
     for (v in vectors) {
       // The row as the server sends it, through the watch's own wire decoder.
       val row = Wire.json.decodeFromJsonElement(ProgressRow.serializer(), v.row)
