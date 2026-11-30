@@ -150,7 +150,7 @@ export function useSliderControl({
     testID: `${accessibilityLabel}-tap`,
     enabled: !disabled,
     onDeactivate: (e) => {
-      if (e.pointerType === KEY_POINTER) return;
+      if (e.canceled || e.pointerType === KEY_POINTER) return;
       const f = fracAt(e.x);
       posFrac.set(f);
       runOnJS(commitTap)(f);

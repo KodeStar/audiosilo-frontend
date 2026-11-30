@@ -69,6 +69,15 @@ describe('useSliderControl gestures', () => {
     expect(onValueCommit).toHaveBeenCalledWith(25);
   });
 
+  it('jumps nowhere on a tap something else cancelled', async () => {
+    const { tap, onValueCommit } = await mount();
+    const press = createGestureController(tap);
+    press.begin({ x: 50 });
+    press.activate({ x: 50 });
+    press.cancel({ x: 50 });
+    expect(onValueCommit).not.toHaveBeenCalled();
+  });
+
   it('ignores the press Space or Enter makes at the centre of the focused slider (web)', async () => {
     // Gesture-handler's web keyboard manager turns either key into a KEY pointer at the
     // view's centre. Space there is play/pause; the slider's own onKeyDown has the keys.
