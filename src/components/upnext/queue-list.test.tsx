@@ -252,6 +252,14 @@ describe('QueueList', () => {
     });
   });
 
+  it('keeps the held order when a second row lifts during a drag (two fingers)', async () => {
+    const { refresh } = await setup();
+    await liftRow(0, 0);
+    await refresh([entries[1], entries[0], entries[2]]);
+    await liftRow(1, 0); // Beta, where the held order shows it.
+    expect(titles()).toEqual(['Alpha', 'Beta', 'Gamma']);
+  });
+
   it('moves a row with the arrow keys on its grip (web), showing the new order at once', async () => {
     Platform.OS = 'web';
     const { onMove } = await setup();

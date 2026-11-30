@@ -154,7 +154,8 @@ export function QueueList({
     from.set(indexes[lifted] ?? -1);
   }, [key, from, indexes, latestIndexes]);
 
-  const lift = useLatest((lifted: string) => setHeld({ key: lifted, list: latest }));
+  // The order on screen, which a row lifted while another is held keeps too.
+  const lift = useLatest((lifted: string) => setHeld({ key: lifted, list: shown }));
   // A drag that ended without a drop (cancelled) lets the list show the latest queue again;
   // a touch on another grip that never lifted leaves the held list alone.
   const release = useCallback(
