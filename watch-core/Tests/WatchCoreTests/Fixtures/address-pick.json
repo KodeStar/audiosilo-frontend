@@ -7,7 +7,8 @@
     "current": null,
     "pick": "http://192.168.0.5:8080",
     "asked": ["http://192.168.0.5:8080"],
-    "rechecks": true
+    "rechecks": true,
+    "token_before_pick": "https://away.example"
   },
   {
     "name": "home does not answer: away",
@@ -17,7 +18,8 @@
     "current": "https://away.example",
     "pick": "https://away.example",
     "asked": ["http://192.168.0.5:8080"],
-    "rechecks": true
+    "rechecks": true,
+    "token_before_pick": "https://away.example"
   },
   {
     "name": "no addresses: the paired URL, asked nothing",
@@ -27,7 +29,8 @@
     "current": null,
     "pick": "https://paired.example",
     "asked": [],
-    "rechecks": false
+    "rechecks": false,
+    "token_before_pick": "https://paired.example"
   },
   {
     "name": "away is the paired URL: nothing stands in",
@@ -37,7 +40,8 @@
     "current": "https://away.example",
     "pick": "https://away.example",
     "asked": [],
-    "rechecks": false
+    "rechecks": false,
+    "token_before_pick": "https://away.example"
   },
   {
     "name": "no home, the paired URL answers: it stays",
@@ -47,7 +51,8 @@
     "current": "https://paired.example",
     "pick": "https://paired.example",
     "asked": ["https://paired.example"],
-    "rechecks": false
+    "rechecks": false,
+    "token_before_pick": null
   },
   {
     "name": "no home, the paired URL gives a captive page or a gateway error: away",
@@ -57,7 +62,8 @@
     "current": "https://away.example",
     "pick": "https://away.example",
     "asked": ["https://paired.example"],
-    "rechecks": true
+    "rechecks": true,
+    "token_before_pick": null
   },
   {
     "name": "no home, another server at the paired URL: away",
@@ -67,6 +73,7 @@
     "current": "https://away.example",
     "pick": "https://away.example",
     "asked": ["https://paired.example"],
-    "rechecks": true
+    "rechecks": true,
+    "token_before_pick": null
   }
 ]

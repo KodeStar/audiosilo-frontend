@@ -97,6 +97,18 @@ object AddressPicker {
     addresses?.away?.takeIf { addresses.home == null && !sameURL(it, serverURL) }
 
   /**
+   * The address a token may go to given the pick (`current`, null before the first): the pick while
+   * it is one of the account's own; with none, `unproven`, except while away can stand in for the
+   * paired URL ([standIn]). Null then: the paired URL may be a captive page or another box, so the
+   * token waits for the pick to prove it (fe#519), at a launch as in a worker.
+   */
+  fun tokenBase(current: String?, serverURL: String, addresses: ServerAddresses?): String? {
+    if (current != null && isOwn(current, serverURL, addresses)) return current
+    if (standIn(serverURL, addresses) != null) return null
+    return unproven(serverURL, addresses)
+  }
+
+  /**
    * Pick now: probe home (when there is one, with no token), then `choose`. With no home address but
    * a `standIn`, the paired URL is asked who it is (with no token): it is kept while it answers as
    * this server, else the away address is used, so a sign-in made through away when the paired URL

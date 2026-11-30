@@ -4288,7 +4288,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   `AddressPicker.unattended`, nil when the paired URL is the home address; the home pick, and a
   home probe still in flight, are dropped on backgrounding), so a server with only a home address
   syncs in the foreground. With no pick yet the client uses `AddressPicker.unproven`, never a home
-  address while another is known. `GET /addresses` is read at each foreground under the capability
+  address while another is known, except while away stands in (next bullet: `tokenBase` is nil and
+  the token waits for the pick). `GET /addresses` is read at each foreground under the capability
   (`mergeAddresses`, the phone's `refreshAddresses`). A launch for a background wake is not in
   the foreground until the scene says so (`inForeground`, `DownloadManager.active`: no polling),
   and a wake for the phone's messages (`.backgroundTask(.watchConnectivity)`) stays up until they
@@ -4355,10 +4356,14 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   that is another one, a pick asks the paired URL who it is (no token) and keeps it while it
   answers as this server, else uses away. A sign-in through away (the base gave a captive page or
   a 502/503/504) so stays there, at launch, at each return to the foreground, in a Wear
-  worker's own pick and in an Apple Watch background wake with no pick yet (`pickForWake`, the
-  paired URL asked before a refresh wake's flush and a same-account sign-in's `GET /me`, never
-  home), and the foreground asks again every 90 s while away
-  stands in, so the paired URL is taken back once it works.
+  worker's own pick and in an Apple Watch background wake, and the foreground asks again every
+  90 s while away stands in, so the paired URL is taken back once it works. Until that pick is
+  made, no token goes to the paired URL (`AddressPicker.tokenBase` nil, in shared cases as
+  `token_before_pick`): `client()` is nil, and what a person or a wake waits on (Refresh, the pull
+  before play, a flush, a same-account sign-in's `GET /me`, the address refresh) goes through
+  `provenClient()`, which joins the launch's pick in flight or makes one (the paired URL asked with
+  no token, never home; Apple Watch `Core/AddressPick.swift`, Wear `AddressRouter.proven`). A
+  sign-out meanwhile sends nothing; a logout as the account is forgotten picks with no token first.
 - **The phone's side (Track W3b, `modules/audiosilo-watch`, `src/watch/`)**: a local module, iOS
   first (Android's half is the next bullet). `ios/WatchLink.swift` is the phone's only `WCSessionDelegate` (nothing else may set
   `WCSession.default.delegate`), activated by `AudiosiloWatchAppDelegateSubscriber`

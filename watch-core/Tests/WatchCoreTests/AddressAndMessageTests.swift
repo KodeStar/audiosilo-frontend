@@ -19,6 +19,108 @@ final class ProbeLog {
   }
 }
 
+/// A probe that holds each ask until the test answers it.
+@MainActor
+final class HeldProbe {
+  var asked: [String] = []
+  private var waiting: [CheckedContinuation<String?, Never>] = []
+  var probe: ServerIdProbe {
+    { url in await self.ask(url) }
+  }
+
+  private func ask(_ url: String) async -> String? {
+    asked.append(url)
+    return await withCheckedContinuation { waiting.append($0) }
+  }
+
+  func answer(_ serverId: String?) {
+    for c in waiting { c.resume(returning: serverId) }
+    waiting = []
+  }
+
+  /// Until `count` asks have come.
+  func asks(_ count: Int) async {
+    while asked.count < count { await Task.yield() }
+  }
+}
+
+// fe#519, at a launch: with no home address and a different away, the token waits for the pick
+// instead of going to the paired URL before it was asked (a Refresh, the pull before play).
+@MainActor
+final class AddressPickTests: XCTestCase {
+  let paired = "https://paired.example"
+  let away = "https://away.example"
+  var addrs: ServerAddresses { ServerAddresses(home: nil, away: away) }
+
+  func testATokenAtALaunchWaitsForThePickInFlight() async {
+    let held = HeldProbe()
+    let pick = AddressPick(probe: held.probe)
+    XCTAssertNil(pick.tokenBase(serverURL: paired, addresses: addrs), "not before the paired URL was asked")
+    XCTAssertEqual(pick.base(serverURL: paired, addresses: addrs), paired, "what carries no token still asks it")
+    let launch = Task { await pick.repick(serverURL: paired, addresses: addrs, serverId: "srv") }
+    await held.asks(1)
+    let refresh = Task { await pick.proven(serverURL: paired, addresses: addrs, serverId: "srv") }
+    for _ in 0..<10 { await Task.yield() }
+    XCTAssertEqual(held.asked, [paired], "the launch's probe is joined, not asked again")
+    held.answer(nil)  // a captive page or a gateway error
+    let url = await refresh.value
+    await launch.value
+    XCTAssertEqual(url, away)
+    XCTAssertEqual(held.asked, [paired])
+  }
+
+  func testWithNoPickInFlightOneIsMadeWithNoToken() async {
+    let log = ProbeLog([paired: "srv"])
+    let pick = AddressPick(probe: log.probe)
+    let url = await pick.proven(serverURL: paired, addresses: addrs, serverId: "srv")
+    XCTAssertEqual(url, paired, "the paired URL answered as this server")
+    XCTAssertEqual(log.asked, [paired])
+    XCTAssertEqual(pick.current, paired)
+  }
+
+  func testASignInDuringThePickIsWhereTheTokenGoes() async {
+    let held = HeldProbe()
+    let pick = AddressPick(probe: held.probe)
+    let launch = Task { await pick.repick(serverURL: paired, addresses: addrs, serverId: "srv") }
+    await held.asks(1)
+    let refresh = Task { await pick.proven(serverURL: paired, addresses: addrs, serverId: "srv") }
+    for _ in 0..<10 { await Task.yield() }
+    pick.start(at: away)
+    held.answer("srv")
+    let url = await refresh.value
+    await launch.value
+    XCTAssertEqual(url, away, "the probe's older answer is dropped")
+    XCTAssertEqual(pick.current, away)
+  }
+
+  func testASignOutDuringThePickSendsNothing() async {
+    let held = HeldProbe()
+    let pick = AddressPick(probe: held.probe)
+    let launch = Task { await pick.repick(serverURL: paired, addresses: addrs, serverId: "srv") }
+    await held.asks(1)
+    let refresh = Task { await pick.proven(serverURL: paired, addresses: addrs, serverId: "srv") }
+    for _ in 0..<10 { await Task.yield() }
+    pick.reset()
+    held.answer("srv")
+    let url = await refresh.value
+    await launch.value
+    XCTAssertNil(url)
+    XCTAssertNil(pick.current)
+    XCTAssertEqual(held.asked, [paired], "no pick made for a signed-out account")
+  }
+
+  func testWithAHomeAddressTheTokenGoesAwayBeforeTheProbe() async {
+    let lan = "http://192.168.1.10:8080"
+    let log = ProbeLog()
+    let pick = AddressPick(probe: log.probe)
+    let both = ServerAddresses(home: lan, away: away)
+    XCTAssertEqual(pick.tokenBase(serverURL: lan, addresses: both), away)
+    let url = await pick.proven(serverURL: lan, addresses: both, serverId: "srv")
+    XCTAssertEqual(url, away)
+    XCTAssertEqual(log.asked, [], "no wait and no probe: away needs no proof")
+  }
+}
+
 final class URLEndpointTests: XCTestCase {
   func testReadsSchemeHostAndPortWithTheSchemesDefault() {
     XCTAssertEqual(URLEndpoint("HTTPS://Books.Example.com:8443/api"), URLEndpoint(scheme: "https", host: "books.example.com", port: "8443"))
@@ -94,9 +196,11 @@ final class AddressPickerTests: XCTestCase {
       var pick: String
       var asked: [String]
       var rechecks: Bool
+      var tokenBeforePick: String?
       enum CodingKeys: String, CodingKey {
         case name, addresses, answers, current, pick, asked, rechecks
         case serverURL = "server_url"
+        case tokenBeforePick = "token_before_pick"
       }
     }
     let url = try XCTUnwrap(Bundle.module.url(forResource: "address-pick", withExtension: "json"))
@@ -107,6 +211,8 @@ final class AddressPickerTests: XCTestCase {
       XCTAssertEqual(picked, v.pick, v.name)
       XCTAssertEqual(log.asked, v.asked, v.name)
       XCTAssertEqual(AddressPicker.rechecks(current: v.current, serverURL: v.serverURL, addresses: v.addresses), v.rechecks, v.name)
+      XCTAssertEqual(AddressPicker.tokenBase(current: nil, serverURL: v.serverURL, addresses: v.addresses), v.tokenBeforePick, v.name)
+      XCTAssertEqual(AddressPicker.tokenBase(current: v.pick, serverURL: v.serverURL, addresses: v.addresses), v.pick, v.name)
     }
   }
 

@@ -67,7 +67,8 @@ final class DownloadManager: ObservableObject {
   private var handedOff: [DownloadTaskTag: String] = [:]
 
   private let index = JSONFile<[DownloadRecord]>(url: Files.downloadsIndex)
-  /// The client for the account's current address, nil when signed out.
+  /// The client for the account's current address, nil when signed out and before a launch's pick
+  /// allows the token (`AppModel.client`: the books wait for `resumeAll`, which follows the pick).
   var client: () -> APIClient? = { nil }
   var account: () -> Account? = { nil }
   /// Told whenever the list changes (watch-state).
@@ -324,7 +325,7 @@ final class DownloadManager: ObservableObject {
     resumes.removeAll()
     handedOff.removeAll() // The next run reattaches to the session's surviving tasks.
     for key in Array(working.keys) { stopWork(key) }
-    for tag in await BackgroundDownloads.shared.cancel(notSending: client()?.authorization) {
+    for tag in await BackgroundDownloads.shared.cancel(notSending: APIClient.authorization(for: Keychain.token())) {
       // A cancelled task brings no event (as in `startFile`). Its hand-off went above: one noted
       // during the await is a new run's transfer with the token kept now.
       fractions[tag.book]?[tag.path] = nil

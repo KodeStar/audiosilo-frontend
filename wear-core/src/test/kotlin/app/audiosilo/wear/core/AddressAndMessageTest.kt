@@ -98,6 +98,7 @@ class AddressPickerTest {
     val pick: String,
     val asked: List<String>,
     val rechecks: Boolean,
+    @SerialName("token_before_pick") val tokenBeforePick: String? = null,
   )
 
   // fe#519: a sign-in through away (the paired URL gave a captive page or a gateway error) stays
@@ -110,6 +111,8 @@ class AddressPickerTest {
       assertEquals(v.name, v.pick, AddressPicker.pick(v.serverUrl, v.addresses, "srv", log.probe))
       assertEquals(v.name, v.asked, log.asked)
       assertEquals(v.name, v.rechecks, AddressPicker.rechecks(v.current, v.serverUrl, v.addresses))
+      assertEquals(v.name, v.tokenBeforePick, AddressPicker.tokenBase(null, v.serverUrl, v.addresses))
+      assertEquals(v.name, v.pick, AddressPicker.tokenBase(v.pick, v.serverUrl, v.addresses))
     }
   }
 

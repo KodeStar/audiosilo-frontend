@@ -435,11 +435,30 @@ class AppModel private constructor(private val context: Context) {
   /** The session token, null when signed out (or it no longer opens). */
   fun token(): String? = tokens.token()
 
-  /** The client for the account's address now, with its token; null when signed out. */
+  /**
+   * The client for the account's address now, with its token; null when signed out, and while no
+   * address is proven for the token yet ([AddressRouter.tokenBase]: a launch before the pick, with
+   * no home address and a different away). What a person waits on uses [provenClient].
+   */
   fun client(): ApiClient? {
     val a = _account.value ?: return null
     val token = tokens.token() ?: return null
-    return ApiClient(router.base(a), token, marksUnauthorized = _server.value?.marksUnauthorized)
+    val base = router.tokenBase(a) ?: return null
+    return ApiClient(base, token, marksUnauthorized = _server.value?.marksUnauthorized)
+  }
+
+  /**
+   * [client], after waiting for the pick when no address is proven for the token yet: the paired URL
+   * is asked first with no token, so a Refresh, a pull before play, a flush or a sign-in's `GET /me`
+   * never sends it to a paired URL that does not answer as this server (fe#519). Null when signed
+   * out or switched meanwhile.
+   */
+  suspend fun provenClient(): ApiClient? {
+    val a = _account.value ?: return null
+    router.proven(a)
+    val now = _account.value
+    if (now?.accountId != a.accountId || now.signedInAt != a.signedInAt) return null
+    return client()
   }
 
   // Life cycle
@@ -474,7 +493,7 @@ class AppModel private constructor(private val context: Context) {
       }
       // A book loaded and not playing: another device may have moved it on (an offer only).
       if (inForeground && !engine.isPlaying) reconcileLoaded()
-      client()?.let { library.refresh(it) }
+      provenClient()?.let { library.refresh(it) }
     }
   }
 
@@ -525,7 +544,7 @@ class AppModel private constructor(private val context: Context) {
    */
   private suspend fun refreshAddresses(a: Account) {
     if (_server.value?.capabilities?.addresses != true) return
-    val api = client() ?: return
+    val api = provenClient() ?: return
     val fresh = orNull { api.addresses() } ?: return
     val now = _account.value ?: return
     if (now.accountId != a.accountId) return
@@ -569,7 +588,7 @@ class AppModel private constructor(private val context: Context) {
   /** Send what waits from the app (the foreground's triggers and Sync now). */
   suspend fun flush() {
     if (!canSync || outbox.unsentCount == 0) return
-    val api = client() ?: return
+    val api = provenClient() ?: return
     _syncing.value = true
     try {
       outbox.flush(api)
@@ -596,10 +615,13 @@ class AppModel private constructor(private val context: Context) {
       return SyncSchedule.outcome(false, outbox.unsentCount, outbox.lastFlushFailed)
     }
     if (outbox.unsentCount > 0) {
+      // In the foreground, the app's pick (waited for while it asks the paired URL).
       val base =
-        if (inForeground) router.base(a) else AddressPicker.pick(a.serverUrl, a.addresses, a.serverId) { ApiClient.probeServerId(it) }
+        if (inForeground) router.proven(a) else AddressPicker.pick(a.serverUrl, a.addresses, a.serverId) { ApiClient.probeServerId(it) }
       // Signed out or switched while it picked: this account's token goes nowhere now.
       if (_account.value?.accountId != a.accountId) return SyncSchedule.Outcome.DONE
+      // The pick it waited for was dropped (the app went to the background): the next run picks.
+      if (base == null) return SyncSchedule.Outcome.RETRY
       val api = ApiClient(base, token, marksUnauthorized = _server.value?.marksUnauthorized)
       _syncing.value = true
       try {
@@ -707,8 +729,12 @@ class AppModel private constructor(private val context: Context) {
   }
 
   private suspend fun pull(ref: BookRef): Pulled {
-    val api = client() ?: return Pulled.NoAnswer
-    return withTimeoutOrNull(PULL_TIMEOUT_MS) { orNull { Pulled.Answered(api.progress(ref)) } } ?: Pulled.NoAnswer
+    if (_account.value == null) return Pulled.NoAnswer
+    return withTimeoutOrNull(PULL_TIMEOUT_MS) {
+      // The wait for a launch's pick counts against the timeout too.
+      val api = provenClient() ?: return@withTimeoutOrNull Pulled.NoAnswer
+      orNull { Pulled.Answered(api.progress(ref)) }
+    } ?: Pulled.NoAnswer
   }
 
   /**
@@ -927,7 +953,8 @@ class AppModel private constructor(private val context: Context) {
     }
     pendingPair = null
     _pendingReplace.value = if (change == AccountChange.Replace) PendingReplace.Switching else null
-    val api = if (change == AccountChange.SameAccount) client() else null
+    // A launch picked no address yet: the token goes only where the pick allows.
+    val api = if (change == AccountChange.SameAccount) provenClient() else null
     if (current != null && api != null) {
       // Anything but its answer (a refusal, an unreadable body, no answer) is no word on the token.
       val meUserId =
@@ -1161,10 +1188,17 @@ class AppModel private constructor(private val context: Context) {
     if (account != null && session == JsonLoad.Unreadable) return false
     val token = (session as? JsonLoad.Value)?.value
     val recorded = account != null && token != null && revokes.remember(account, token)
-    val unrecorded = if (account != null && token != null && !recorded) client() else null
+    // At the pick when it allows the token, else where a tokenless pick proves now (the router is
+    // reset by then, so it is not asked).
+    val picked = account?.let { router.tokenBase(it) }
     val cleared = forgetAccount(revokeRecorded = recorded)
     if (_account.value == null) {
-      if (unrecorded != null) scope.launch { orNull { unrecorded.logout() } }
+      if (account != null && token != null && !recorded) {
+        scope.launch {
+          val base = picked ?: AddressPicker.pick(account.serverUrl, account.addresses, account.serverId) { ApiClient.probeServerId(it) }
+          orNull { ApiClient(base, token).logout() }
+        }
+      }
       retryRevokes()
     }
     return cleared

@@ -30,6 +30,7 @@ import java.net.URLDecoder
 import java.nio.file.Files as NioFiles
 import java.time.Instant
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -244,6 +245,96 @@ class AddressRouterTest {
     gate.complete("srv")
     job.join()
     assertEquals(away, router.base(account))
+  }
+
+  // fe#519, at a launch: with no home address and a different away, the token waits for the pick
+  // instead of going to the paired URL before it was asked (a Refresh, the pull before play).
+  private val paired = "https://paired.example"
+  private val standIn =
+    Account("srv", "Home", 1, "ann", serverUrl = paired, addresses = ServerAddresses(away = away), signedInAt = Instant.EPOCH)
+
+  @Test
+  fun aTokenAtALaunchWaitsForThePickInFlight() = runTest {
+    val gate = kotlinx.coroutines.CompletableDeferred<String?>()
+    val asked = ArrayList<String>()
+    val router =
+      AddressRouter(this) {
+        asked += it
+        gate.await()
+      }
+    assertNull("not before the paired URL was asked", router.tokenBase(standIn))
+    assertEquals("what carries no token still asks it", paired, router.base(standIn))
+    val launch = launch { router.repick(standIn) }
+    runCurrent()
+    val refresh = async { router.proven(standIn) }
+    runCurrent()
+    assertEquals("the launch's probe is joined, not asked again", listOf(paired), asked)
+    gate.complete(null) // a captive page or a gateway error
+    assertEquals(away, refresh.await())
+    launch.join()
+    assertEquals(listOf(paired), asked)
+  }
+
+  @Test
+  fun withNoPickInFlightOneIsMadeWithNoToken() = runTest {
+    val asked = ArrayList<String>()
+    val router =
+      AddressRouter(this) {
+        asked += it
+        "srv"
+      }
+    assertEquals("the paired URL answered as this server", paired, router.proven(standIn))
+    assertEquals(listOf(paired), asked)
+    assertEquals(paired, router.current.value)
+  }
+
+  @Test
+  fun aSignInDuringThePickIsWhereTheTokenGoes() = runTest {
+    val gate = kotlinx.coroutines.CompletableDeferred<String?>()
+    val router = AddressRouter(this) { gate.await() }
+    val launch = launch { router.repick(standIn) }
+    runCurrent()
+    val refresh = async { router.proven(standIn) }
+    runCurrent()
+    router.start(away)
+    gate.complete("srv")
+    assertEquals("the probe's older answer is dropped", away, refresh.await())
+    launch.join()
+    assertEquals(away, router.current.value)
+  }
+
+  @Test
+  fun aSignOutDuringThePickSendsNothing() = runTest {
+    val gate = kotlinx.coroutines.CompletableDeferred<String?>()
+    val asked = ArrayList<String>()
+    val router =
+      AddressRouter(this) {
+        asked += it
+        gate.await()
+      }
+    val launch = launch { router.repick(standIn) }
+    runCurrent()
+    val refresh = async { router.proven(standIn) }
+    runCurrent()
+    router.reset()
+    gate.complete("srv")
+    assertNull(refresh.await())
+    launch.join()
+    assertNull(router.current.value)
+    assertEquals("no pick made for a signed-out account", listOf(paired), asked)
+  }
+
+  @Test
+  fun withAHomeAddressTheTokenGoesAwayBeforeTheProbe() = runTest {
+    var probes = 0
+    val router =
+      AddressRouter(this) {
+        probes++
+        "srv"
+      }
+    assertEquals(away, router.tokenBase(account))
+    assertEquals(away, router.proven(account))
+    assertEquals("no wait and no probe: away needs no proof", 0, probes)
   }
 
   /** A book server that only says which address it was asked at. */
