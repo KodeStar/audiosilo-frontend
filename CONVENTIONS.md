@@ -4950,11 +4950,13 @@ on first need). NOT device-verified (no Cast device yet).
   transcoded file's `&t=`), so the receiver's statuses read as before. The service owns that
   mapping, so a mint while a send is out keeps it until its queue is sent, and only a send newer
   than the one the receiver is known to play moves it (an earlier send taken late after the
-  latest was rejected is the mapping then; one taken after a later one was is no word, fe#537). A refused
+  latest was rejected is the mapping then, a landing on the restored media meanwhile included,
+  though not one never answered (`answered`); one taken after a later one was is no word,
+  fe#537). A refused
   reload whose status read gets no answer keeps the route and goes `loading` (the store's
   Retry), never left shown `playing`; so does the play after a refused first load whose read got
   no answer (the handover's, `play`: `playing` then `loading`), never a plain Play, unless a
-  play or pause was asked since. A play asked for while a queue of
+  play or pause was asked since or the receiver landed the place. A play asked for while a queue of
   ours (or its mint) is on its way is not sent to the receiver, nor does it send a second queue
   (for at most `PLAY_HOLD_MS`, 25 s, so a load never answered holds no play for good):
   the queue goes out playing, or is played once it answers (a load refused with no mint due

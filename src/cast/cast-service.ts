@@ -1607,8 +1607,10 @@ export class CastPlaybackService implements PlaybackService {
     // The media it replaces on the same file (a transcoded item asked from another `&t=`).
     if (status.contentId && status.contentId !== loaded.urls[index]) return;
     want.landed = true;
-    // The receiver plays the latest queue: its mapping stands, whatever an older send says.
-    if (this.sending) {
+    // The receiver plays the latest queue: its mapping stands, whatever an older send says. Not
+    // while the book reads by the mapping a rejected latest send restored (`restored`): that
+    // landing is the media the receiver had, and an older send it takes later still moves it.
+    if (this.sending && !this.sending.restored) {
       this.sending.queue = this.queueSeq;
       this.sending.map = mappingOf(loaded);
       this.sending.restored = false;
@@ -2052,7 +2054,7 @@ export class CastPlaybackService implements PlaybackService {
       }
       // Taken, though a newer send may have replaced it: should that one be rejected outright,
       // this is the queue the receiver plays on, unless a send newer than this one was taken.
-      this.settleSend(q, sent);
+      this.settleSend(q, sent, heard);
       if (q !== this.queueSeq) return false;
       // A terminal error with no item can belong to either queue. Once the send settles, ask
       // whether the receiver still reports that end before retrying (not for one already
@@ -2100,11 +2102,12 @@ export class CastPlaybackService implements PlaybackService {
    * included) or rejected outright (null). A send newer than the mapping kept is the receiver's
    * from now (`sending.queue`), applied at once when the latest send was rejected outright; the
    * latest rejected outright restores the mapping kept. A send of a book since replaced, or one
-   * already answered, is no word here. */
-  private settleSend(q: number, took: Mapping | null) {
+   * already answered, is no word here, nor, once the latest was rejected outright, is one never
+   * answered (`heard` false, `answered`): the receiver plays on what it had. */
+  private settleSend(q: number, took: Mapping | null, heard = true) {
     const sending = this.sending;
     if (!sending?.flying.delete(q)) return;
-    if (took && q > sending.queue) {
+    if (took && q > sending.queue && (heard || !sending.restored)) {
       sending.queue = q;
       sending.map = took;
       if (sending.restored) this.applyMapping(took);
