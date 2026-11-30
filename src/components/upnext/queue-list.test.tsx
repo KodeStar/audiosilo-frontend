@@ -153,9 +153,8 @@ describe('QueueList', () => {
       nativeEvent: { layout: { height: 50 } },
     });
     const id = 'upnext-reorder-0';
-    expect(getByGestureTestId(id).config.activateAfterLongPress).toBe(
-      os === 'web' ? undefined : 180,
-    );
+    const gesture = getByGestureTestId(id);
+    expect(gesture.config.activateAfterLongPress).toBe(os === 'web' ? undefined : 180);
     const pan = createGestureController(id);
     await act(async () => {
       pan.begin();
@@ -176,6 +175,16 @@ describe('QueueList', () => {
       pan.update({ translationY: 80 });
     });
     expect(onMove).not.toHaveBeenCalled();
+    // Lifting re-renders the row: its gesture (and native handler config) stays the same.
+    expect(getByGestureTestId(id)).toBe(gesture);
+    // A touch on another grip that never lifts leaves the dragged row where it is.
+    const other = createGestureController('upnext-reorder-1');
+    await act(async () => {
+      other.begin();
+      other.fail();
+    });
+    await fireEvent(screen.getByTestId('upnext-grip-0'), 'hoverIn');
+    expect(StyleSheet.flatten(firstRow.props.style).transform).toEqual([{ translateY: 80 }]);
     await act(async () => pan.end());
     expect(onMove.mock.calls).toEqual([[entries[0], 2]]);
     expect(titles()).toEqual(['Beta', 'Gamma', 'Alpha']);

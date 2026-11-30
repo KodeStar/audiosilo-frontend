@@ -221,16 +221,19 @@ function QueueRow({
       drag.dy.set(e.translationY);
       drag.to.set(dragTarget(index, e.translationY, drag.step.get(), count));
     },
+    // Only a row that was lifted (active) drops or puts itself back: a touch on another
+    // grip that never lifts must not reset the shared values of the row being dragged.
     onDeactivate: (e) => {
-      // A drag the system or a scroll took over drops nothing; finalize puts the row back.
-      if (!e.canceled) runOnJS(onMove)(index, drag.to.get());
-    },
-    onFinalize: (e) => {
-      runOnJS(setDragging)(false);
-      if (e.canceled) {
-        drag.from.set(-1);
-        drag.dy.set(0);
+      if (!e.canceled) {
+        runOnJS(onMove)(index, drag.to.get());
+        return;
       }
+      // A drag the system or a scroll took over drops nothing: the row goes back.
+      drag.from.set(-1);
+      drag.dy.set(0);
+    },
+    onFinalize: () => {
+      runOnJS(setDragging)(false);
     },
   });
 
