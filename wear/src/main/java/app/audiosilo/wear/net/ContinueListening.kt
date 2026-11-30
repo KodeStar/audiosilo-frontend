@@ -30,18 +30,17 @@ class ContinueListening(private val files: Files, private val onItemRead: (BookR
   private val file = JsonFile(files.continueRows, ListSerializer(ContinueRow.serializer()))
 
   private val _rows = MutableStateFlow(emptyList<ContinueRow>())
+  /** The kept rows were read (or replaced by a refresh): an unreadable file is read again until then. */
   private var loaded = false
 
-  private fun reload(): Boolean {
-    if (!loaded) {
-      when (val kept = file.load()) {
-        JsonLoad.Unreadable -> return false
-        is JsonLoad.Value -> _rows.value = kept.value
-        else -> Unit
-      }
-      loaded = true
+  private fun reload() {
+    if (loaded) return
+    when (val kept = file.load()) {
+      JsonLoad.Unreadable -> return
+      is JsonLoad.Value -> _rows.value = kept.value
+      else -> Unit
     }
-    return true
+    loaded = true
   }
 
   init { reload() }
@@ -61,11 +60,13 @@ class ContinueListening(private val files: Files, private val onItemRead: (BookR
    */
   private val generation = AtomicInteger()
 
+  /**
+   * Read the rows again. The kept file is only a cache of `/me/progress` (fe#540): one that does
+   * not read is tried once more first, and then rebuilt from the answer and written over, as
+   * `server.json` is, so it never holds Refresh back. Without an answer it stays as it was.
+   */
   suspend fun refresh(api: ApiClient, refreshTitles: Boolean = false) {
-    if (!reload()) {
-      _problem.value = "The watch could not read Continue listening."
-      return
-    }
+    reload()
     val mine = generation.incrementAndGet()
     fun current() = mine == generation.get()
     _loading.value = true
@@ -92,6 +93,8 @@ class ContinueListening(private val files: Files, private val onItemRead: (BookR
         ) ?: return
       if (!current()) return
       _rows.value = next
+      // Fresher than any copy an unreadable file holds: never read over them later.
+      loaded = true
       _problem.value = ""
       file.write(next)
     } catch (e: CancellationException) {

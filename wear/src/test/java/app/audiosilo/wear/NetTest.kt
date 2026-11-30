@@ -490,7 +490,7 @@ class ContinueListeningTest {
   }
 
   @Test
-  fun anUnreadableContinueFileWaitsAndRestoresEvenWhenTheServerIsOffline() = runTest {
+  fun anUnreadableContinueFileIsKeptWhileTheServerIsOfflineAndRestoredOnceItReads() = runTest {
     val files = files()
     val ref = BookRef(1, "A/One")
     files.continueRows.writeText("""[{"ref":{"library_id":1,"path":"A/One"},"title":"One","position":30,"duration":100,"updated_at":"then"}]""")
@@ -498,13 +498,35 @@ class ContinueListeningTest {
     files.continueRows.setReadable(false)
     val list = try {
       org.junit.Assume.assumeFalse(files.continueRows.canRead())
+      ContinueListening(files).also { it.refresh(ApiClient("http://127.0.0.1:1", "t")) }
+    } finally {
+      files.continueRows.setReadable(true)
+    }
+    assertEquals(ContinueListening.CANT_REACH, list.problem.value)
+    assertEquals(original, files.continueRows.readText())
+    assertEquals(30.0, list.keptPlace(ref)!!.position, 0.0)
+  }
+
+  // fe#540: continue.json is only a cache of /me/progress. Unreadable, it never holds Refresh back:
+  // the answer rebuilds it, as server.json is rebuilt.
+  @Test
+  fun anUnreadableContinueFileIsRebuiltByRefresh() = runTest {
+    val files = files()
+    files.continueRows.writeText("""[{"ref":{"library_id":1,"path":"A/Old"},"title":"Old","position":30,"duration":100,"updated_at":"then"}]""")
+    files.continueRows.setReadable(false)
+    val list = try {
+      org.junit.Assume.assumeFalse(files.continueRows.canRead())
+      server.enqueue(json("""{"progress":[${progressRow("A/One", "2026-11-02T00:00:00Z")}]}"""))
+      server.enqueue(json("""{"rel_path":"A/One","title":"One","duration":100}"""))
       ContinueListening(files).also { it.refresh(ApiClient(server.url("/").toString(), "t")) }
     } finally {
       files.continueRows.setReadable(true)
     }
-    assertEquals(0, server.requestCount)
-    assertEquals(original, files.continueRows.readText())
-    assertEquals(30.0, list.keptPlace(ref)!!.position, 0.0)
+    assertEquals("", list.problem.value)
+    assertEquals(listOf("One"), list.rows.value.map { it.title })
+    // Never read back over the fresh rows.
+    assertEquals(listOf("One"), ContinueListening(files).rows.value.map { it.title })
+    assertNull(list.keptPlace(BookRef(1, "A/Old")))
   }
 
   @Test

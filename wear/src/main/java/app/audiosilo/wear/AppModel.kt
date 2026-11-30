@@ -132,6 +132,16 @@ internal fun restoredPhase(token: JsonLoad<String>, owner: JsonLoad<Account>, se
 }
 
 /**
+ * Whether the listening a launch recovers from has been read (fe#505, fe#540): the places, acks
+ * and sync state, the sent places, and the open span with the move a kill cut short. Until then
+ * the launch waits rather than read one as empty and write over it (a lost span, a lost Removed
+ * or Finished marker). The span files are read only at launch, by `SpanRecorder.recover`, so
+ * their read is the gate's.
+ */
+internal fun listeningRead(files: Files, places: PlaceStore, acks: AckStore, outbox: Outbox): Boolean =
+  places.loaded && acks.loaded && outbox.syncStateLoaded && outbox.sentPlacesLoaded && files.spanFiles.none(StorageWait::unreadable)
+
+/**
  * Whether a phone message ends the wait for the storage (`AppModel.startOver`): a pair not past
  * `expires_at` and not the one taken last (`taken`, its receipt key). Anything else waits.
  */
@@ -140,6 +150,16 @@ internal fun startsOverWhileWaiting(m: PhoneMessage, now: Instant, taken: String
 
 /** This pair is the one taken last (`taken`, the receipt key `signIn` stored). */
 internal fun PairMessage.wasTaken(taken: String?): Boolean = receiptKey != null && receiptKey == taken
+
+/**
+ * A pair for the account already on disk signs in over it, keeping its listening, unless a
+ * sign-out of it is still under way (fe#540): the emptied session (`signOutPending`), or a logout
+ * recorded for the token still there, when both local markers failed. That sign-out's removals may
+ * still be queued and would land after the new sign-in, deleting it, so the pair goes through
+ * `forgetAccount`, which waits for them.
+ */
+internal fun signsInOverOwner(owner: Account, pair: PairMessage, signOutPending: Boolean, revokeRecorded: Boolean): Boolean =
+  !signOutPending && !revokeRecorded && owner.accountId == pair.accountId
 
 class AppModel private constructor(private val context: Context) {
   sealed interface SetupStatus {
@@ -179,7 +199,8 @@ class AppModel private constructor(private val context: Context) {
 
   val files = Files(context)
   private val tokens = TokenStore(files.session, KeystoreCipher())
-  private val revokes = PendingRevokes(files.pendingRevokes, KeystoreCipher("audiosilo.revokes"))
+  private val revokes =
+    PendingRevokes(files.pendingRevokes, KeystoreCipher("audiosilo.revokes"), boot = { PendingRevokes.bootId(context) })
   val deviceId: String = DeviceIdentity.deviceId(files.deviceIdFile)
   /** Durable: it names whose listening a launch recovers and which token it sends (`startSession`). */
   private val accountFile = JsonFile(files.account, Account.serializer(), durable = true)
@@ -375,11 +396,11 @@ class AppModel private constructor(private val context: Context) {
     val owner = (storedAccount as? JsonLoad.Value)?.value
     val account = owner.takeIf { token != null }
     val keptServer = serverFile.load()
-    val revokeRecorded = token != null && revokes.contains(token)
+    val revokeRecorded = revokeRecorded(session)
     val leaving = tokens.signOutPending || revokeRecorded || (token != null && storedAccount == JsonLoad.Missing)
     val phase = restoredPhase(session, storedAccount, keptServer)
     // Don't resume at zero, repeat an answered offer or recover a span against unknown listening.
-    if (phase == Phase.StorageUnavailable || (!leaving && owner != null && !(places.loaded && acks.loaded && outbox.syncStateLoaded))) {
+    if (phase == Phase.StorageUnavailable || (!leaving && owner != null && !listeningRead(files, places, acks, outbox))) {
       _phase.value = Phase.StorageUnavailable
       return false
     }
@@ -427,6 +448,9 @@ class AppModel private constructor(private val context: Context) {
     storageRead()
     return true
   }
+
+  /** A logout is recorded for the session's token: its sign-out is under way (`restoreSession`'s `leaving`). */
+  private fun revokeRecorded(session: JsonLoad<String>): Boolean = (session as? JsonLoad.Value)?.value?.let(revokes::contains) == true
 
   private fun retryRevokes() {
     scope.launch(Dispatchers.IO) { revokes.retry(tokens::load) }
@@ -1029,9 +1053,23 @@ class AppModel private constructor(private val context: Context) {
         }
       }
     val session = exchanged.answer
-    // A session the watch does not keep ends on its server too, as Sign out ends one (`leaveAccount`).
+    val a =
+      Account(
+        serverId = p.serverId,
+        serverName = p.serverName,
+        userId = p.userId,
+        userName = p.userName.ifEmpty { session.user.username },
+        serverUrl = p.serverUrl,
+        addresses = AddressPicker.merge(p.addresses, session.addresses),
+        signedInAt = Instant.now(),
+        passwordEpoch = p.passwordEpoch,
+      )
+    // A session the watch does not keep ends on its server too, as Sign out ends one (`leaveAccount`):
+    // recorded first, so a logout that gets no answer is tried again (fe#540).
     fun endSession() {
-      scope.launch { orNull { ApiClient(exchanged.base, session.token).logout() } }
+      scope.launch {
+        if (withContext(Dispatchers.IO) { revokes.endUnkept(a, session.token, exchanged.base) }) retryRevokes()
+      }
     }
     if (_account.value?.accountId != current?.accountId) {
       // Signed out or switched while it was exchanged: not for the watch as it is now.
@@ -1044,7 +1082,11 @@ class AppModel private constructor(private val context: Context) {
         change == AccountChange.Replace -> leaveAccount()
         change == AccountChange.SignIn -> when (val owner = accountFile.load()) {
           JsonLoad.Unreadable -> false
-          is JsonLoad.Value -> (!tokens.signOutPending && owner.value.accountId == p.accountId) || forgetAccount()
+          is JsonLoad.Value -> {
+            // A logout recorded for the token there marks that sign-out, as at launch (`restoreSession`).
+            val recorded = revokeRecorded(tokens.load())
+            signsInOverOwner(owner.value, p, tokens.signOutPending, recorded) || forgetAccount(revokeRecorded = recorded)
+          }
           else -> forgetAccount()
         }
         else -> true
@@ -1053,17 +1095,6 @@ class AppModel private constructor(private val context: Context) {
       endSession()
       return failed("The watch could not remove the previous account's listening. Free some space and send again from your phone.")
     }
-    val a =
-      Account(
-        serverId = p.serverId,
-        serverName = p.serverName,
-        userId = p.userId,
-        userName = p.userName.ifEmpty { session.user.username },
-        serverUrl = p.serverUrl,
-        addresses = AddressPicker.merge(p.addresses, session.addresses),
-        signedInAt = Instant.now(),
-        passwordEpoch = p.passwordEpoch,
-      )
     if (!tokens.startSession(a, accountFile, session.token)) {
       // The token was not kept (`setToken` moves it in whole or not at all).
       endSession()
@@ -1208,7 +1239,7 @@ class AppModel private constructor(private val context: Context) {
   }
 
   /** The account's files on the `durable` writer. */
-  private fun accountFiles(): List<File> = listOf(files.acks, files.places, files.openSpan, files.openSpanMove) + outbox.files
+  private fun accountFiles(): List<File> = listOf(files.acks, files.places) + files.spanFiles + outbox.files
 
   private fun forgetListening() {
     durable.forget(accountFiles().map { JsonFile.writerKey(it) })
