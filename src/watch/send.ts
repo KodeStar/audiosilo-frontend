@@ -14,18 +14,18 @@ import {
   useWatchLedger,
 } from './watch-ledger';
 import {
-  accountOnWatch,
   bookPairStep,
   buildBookMessage,
   buildPairMessage,
   buildRemoveMessage,
   handedToOlderWatch,
   signedInCurrently,
+  takesOriginals,
   watchAccountOf,
   WATCH_PAIR_TTL_SECONDS,
   type WatchableBook,
 } from './watch-model';
-import { holdExpired, removeAskedAt, sameBook } from './watch-rows';
+import { holdExpired, removeAskedAt, sameBook, watchCopyOf } from './watch-rows';
 import {
   notePairSent,
   pairEpoch,
@@ -220,9 +220,7 @@ async function sendBook(
           book,
           now,
           asked,
-          watchLink.kind === 'apple' && status.state?.original_downloads
-            ? originalFiles
-            : undefined,
+          takesOriginals(watchLink.kind, status.state) ? originalFiles : undefined,
         ),
       )
       .catch(refused);
@@ -277,11 +275,7 @@ export function removeFromWatch(
     const { ledger } = useWatchLedger.getState();
     const { status } = useWatchStore.getState();
     const row = ledgerRows(ledger, status.watchId, account).find((r) => sameBook(r, book));
-    const copy =
-      accountOnWatch(status.state) === account
-        ? status.state?.books.find((b) => sameBook(b, book))
-        : undefined;
-    const askedAt = removeAskedAt(row, copy, now);
+    const askedAt = removeAskedAt(row, watchCopyOf(status.state, account, book), now);
     const message = buildRemoveMessage(connection, book.library_id, book.path, now, askedAt);
     await watchLink.sendRemove(message).catch(refused);
     const { watchId } = useWatchStore.getState().status;

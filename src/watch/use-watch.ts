@@ -17,13 +17,14 @@ import { watchLink } from './link';
 import { originalQuality } from './original-quality';
 import { sendBookToWatch, WatchBusyError, WatchSendError } from './send';
 import {
-  accountOnWatch,
-  watchAccountOf,
   sendToWatchVisible,
+  takesOriginals,
+  watchAccountOf,
   type WatchableBook,
   type WatchStatus,
   watchWording,
 } from './watch-model';
+import { watchCopyOf } from './watch-rows';
 import { pairEpoch, startWatchLink, useWatchStore } from './watch-store';
 
 /** The watch as this phone knows it, followed while the app runs. */
@@ -43,41 +44,45 @@ export function watchErrorText(e: unknown, server: string, t: TFunction): string
 
 type SendToWatch = (book: WatchableBook) => void;
 
-/** undefined selects the usual watch copy. null cancels the send. A slow media lookup can
- * be skipped, including when the phone is offline and the watch can still reach the server. */
+/** What Send takes to the watch: the original files (their digest) or the watch copy. */
+type WatchQuality = { original?: string };
+type OriginalOffer = NonNullable<Awaited<ReturnType<typeof originalQuality>>>;
+
+/** null cancels the send. A slow media lookup can be skipped for the watch copy, including when
+ * the phone is offline and the watch can still reach the server. */
 async function chooseWatchQuality(
   api: ApiClient,
   libraryId: number,
   book: WatchableBook,
   t: TFunction,
-) {
+): Promise<WatchQuality | null> {
   const lookup = new AbortController();
   let progress: number | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const skipped = new Promise<'cancel' | 'standard'>((resolve) => {
+  const skipped = new Promise<WatchQuality | null>((resolve) => {
     timer = setTimeout(() => {
       progress = toast({
         title: t('library.bookActions.checkWatchQuality'),
         description: book.title,
         duration: null,
-        action: { label: t('library.bookActions.watchCopy'), onPress: () => resolve('standard') },
-        onClose: () => resolve('cancel'),
+        action: { label: t('library.bookActions.watchCopy'), onPress: () => resolve({}) },
+        onClose: () => resolve(null),
         closeLabel: t('common.cancel'),
       });
     }, 800);
   });
-  const offer = await Promise.race([
-    originalQuality(api, libraryId, book.rel_path, watchLink.isAAC, lookup.signal).catch(
-      () => null,
+  const offer = await Promise.race<OriginalOffer | WatchQuality | null>([
+    originalQuality(api, libraryId, book.rel_path, watchLink.isAAC, lookup.signal).then(
+      (o) => o ?? {},
+      () => ({}),
     ),
     skipped,
   ]);
   lookup.abort();
   clearTimeout(timer);
   if (progress !== undefined) dismissToast(progress);
-  if (offer === 'cancel') return null;
-  if (!offer || offer === 'standard') return undefined;
-  return new Promise<string | null | undefined>((resolve) => {
+  if (!offer || !('digest' in offer)) return offer;
+  return new Promise((resolve) => {
     Alert.alert(
       book.title,
       t('library.bookActions.watchSizes', {
@@ -86,12 +91,11 @@ async function chooseWatchQuality(
       }),
       [
         { text: t('common.cancel'), style: 'cancel', onPress: () => resolve(null) },
+        { text: t('library.bookActions.watchCopy'), isPreferred: true, onPress: () => resolve({}) },
         {
-          text: t('library.bookActions.watchCopy'),
-          isPreferred: true,
-          onPress: () => resolve(undefined),
+          text: t('library.bookActions.watchOriginal'),
+          onPress: () => resolve({ original: offer.digest }),
         },
-        { text: t('library.bookActions.watchOriginal'), onPress: () => resolve(offer.digest) },
       ],
     );
   });
@@ -114,27 +118,24 @@ function useSendToWatchLinked(connectionId: string, libraryId: number): SendToWa
     if (choosing.current) return;
     const epoch = pairEpoch(connection.id);
     const { state } = useWatchStore.getState().status;
-    const alreadyQueued =
-      accountOnWatch(state) === watchAccountOf(connection) &&
-      state?.books.some((b) => b.library_id === libraryId && b.path === book.rel_path);
     const canChoose =
-      watchLink.kind === 'apple' &&
-      state?.original_downloads &&
-      !alreadyQueued &&
+      takesOriginals(watchLink.kind, state) &&
+      !watchCopyOf(state, watchAccountOf(connection), {
+        library_id: libraryId,
+        path: book.rel_path,
+      }) &&
       (!book.codec || book.codec.toLowerCase() === 'aac');
     void (async () => {
       try {
         choosing.current = true;
-        const originalFiles = canChoose
-          ? await chooseWatchQuality(api, libraryId, book, t)
-          : undefined;
-        if (originalFiles === null || pairEpoch(connection.id) !== epoch) return;
+        const quality = canChoose ? await chooseWatchQuality(api, libraryId, book, t) : {};
+        if (!quality || pairEpoch(connection.id) !== epoch) return;
         const { signInLeft } = await sendBookToWatch(
           api,
           connection,
           libraryId,
           book,
-          originalFiles,
+          quality.original,
         );
         toast({
           title: t('library.bookActions.sentToWatch'),

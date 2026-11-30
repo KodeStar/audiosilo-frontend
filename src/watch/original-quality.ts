@@ -1,6 +1,12 @@
 import type { ApiClient } from '@/api/client';
-import { hexOfWords, sha256, utf8, wordsOf } from '@/lib/sha256';
+import { toHex } from '@/lib/random';
+import { sha256, utf8 } from '@/lib/sha256';
 import { bookFileSpecs } from '@/playback/book-queue';
+
+import { WATCH_RENDITION_BYTES_PER_SECOND } from './watch-model';
+
+/** How many parts of a book the phone checks at once. */
+const CHECKS_AT_ONCE = 4;
 
 type AudioCheck = (url: string, headers: Record<string, string>) => Promise<boolean>;
 
@@ -30,22 +36,26 @@ export async function originalQuality(
     seconds += file.duration;
     manifest += `${file.path}\0${size}\0`;
   }
-  if (!Number.isSafeInteger(bytes)) return null;
-  // The watch budgets 22 MB per audio hour for a rendition of unknown size (RenditionPlan).
   const duration =
     book.files?.length && files.every((f) => f.duration > 0) ? seconds : book.duration;
   if (!Number.isFinite(duration) || duration <= 0) return null;
   if (files.length > 1) {
     if (!isAAC) return null;
-    for (const file of files) {
-      if (signal?.aborted) return null;
-      const url = api.streamUrl(libraryId, file.path, true);
-      if (!(await isAAC(url, api.proxyHeadersFor(url) ?? {}))) return null;
-    }
+    // A few parts at a time: each check reads a file's header over the network.
+    let next = 0;
+    let aac = true;
+    const check = async () => {
+      while (aac && !signal?.aborted && next < files.length) {
+        const url = api.streamUrl(libraryId, files[next++].path, true);
+        if (!(await isAAC(url, api.proxyHeadersFor(url) ?? {}))) aac = false;
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(CHECKS_AT_ONCE, files.length) }, check));
+    if (!aac || signal?.aborted) return null;
   }
   return {
     bytes,
-    renditionBytes: (duration * 22_000_000) / 3600,
-    digest: hexOfWords(wordsOf(sha256(utf8(manifest)))),
+    renditionBytes: duration * WATCH_RENDITION_BYTES_PER_SECOND,
+    digest: toHex(sha256(utf8(manifest))),
   };
 }

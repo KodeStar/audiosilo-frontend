@@ -31,6 +31,10 @@ const PAIR_REUSE_MARGIN_MS = 60_000;
 /** The server's rendition kind for a watch (`ServerInfo.renditions`). */
 const WATCH_RENDITION = 'watch';
 
+/** About 22 MB per audio hour: the watch's estimate for a rendition of unknown size
+ * (`RenditionPlan.BYTES_PER_SECOND` in both watch cores). */
+export const WATCH_RENDITION_BYTES_PER_SECOND = 22_000_000 / 3600;
+
 type PairMessage = {
   v: typeof WATCH_MESSAGE_VERSION;
   type: 'pair';
@@ -486,6 +490,11 @@ export function watchSectionVisible(
 /** Whether the server can make what a watch plays (`renditions` holds `watch`). */
 export function serverServesWatch(renditions: readonly string[] | undefined): boolean {
   return !!renditions?.includes(WATCH_RENDITION);
+}
+
+/** An Apple Watch that takes the original files of a book (`original_downloads`). */
+export function takesOriginals(kind: WatchKind, state: WatchState | null): boolean {
+  return kind === 'apple' && state?.original_downloads === true;
 }
 
 /** The book action Send to watch: a paired watch with the app installed, a server that serves

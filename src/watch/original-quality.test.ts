@@ -80,3 +80,27 @@ it.each([
   expect(await originalQuality(api(book), 3, book.rel_path, probe)).toBeNull();
   expect(probe).not.toHaveBeenCalled();
 });
+
+it('checks a long book four parts at a time and stops at the first other codec', async () => {
+  const many = Array.from({ length: 40 }, (_, i) => ({
+    rel_path: `${path}/${String(i).padStart(2, '0')}.m4b`,
+    size: 10,
+    duration: 60,
+    seq: i,
+    format: 'm4b',
+  }));
+  let active = 0;
+  let most = 0;
+  const probe = jest.fn(async (url: string) => {
+    most = Math.max(most, ++active);
+    await new Promise((r) => setTimeout(r, 0));
+    active--;
+    return !url.endsWith('/10.m4b');
+  });
+  const book = { ...folder, files: many } as Book;
+  expect(await originalQuality(api(book), 3, path, probe)).toBeNull();
+  expect(most).toBe(4);
+  expect(probe.mock.calls.length).toBeLessThan(16);
+  probe.mockImplementation(async () => true);
+  expect(await originalQuality(api(book), 3, path, probe)).toMatchObject({ bytes: 400 });
+});
