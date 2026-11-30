@@ -5519,12 +5519,12 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     // the target's by its index, never sought within whatever file it is in. So is one in
     // error: a failed item may never settle a seek (iOS), while a rebuild settles at once.
     const unheard = reportsUnheard();
-    await listenerMove(np, target.index, target.positionInTrack, (file, seconds) =>
+    await listenerMove(np, target.index, target.positionInTrack, (fileIndex, seconds) =>
       target.index === get().snapshot.trackIndex &&
       (!seeking || seeking.trackIndex === target.index) &&
       !unheard
-        ? svc.seekTo(seconds, file)
-        : svc.skipToTrack(file, seconds),
+        ? svc.seekTo(seconds, fileIndex)
+        : svc.skipToTrack(fileIndex, seconds),
     );
     void persist();
   },
