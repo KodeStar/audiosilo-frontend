@@ -99,7 +99,11 @@ jest.mock('./progress-sync', () => ({
   noteClockSkew: jest.fn(),
   pendingSaves: jest.fn(async () => ({ events: 0, listens: 0 })),
 }));
-jest.mock('./time-saved', () => ({ noteSilenceSaved: jest.fn(), flushTimeSaved: jest.fn() }));
+jest.mock('./time-saved', () => ({
+  silenceDelta: jest.requireActual('./time-saved').silenceDelta,
+  noteSilenceSaved: jest.fn(),
+  flushTimeSaved: jest.fn(),
+}));
 // The flags the cached `/server` holds for every connection (undefined: never answered,
 // which the outbox counts as a server that takes listening events).
 let mockServerCaps: Record<string, boolean> | undefined;
@@ -1026,7 +1030,7 @@ describe.each([
       await until(() => c.player().snapshot.position === 38, 'C to take A’s place');
       await sleep(40);
       expect(answers()).toEqual([38]);
-      expect(c.engine.svc.seekTo.mock.calls).toEqual([[38]]);
+      expect(c.engine.svc.seekTo.mock.calls).toEqual([[38, 0]]);
     } finally {
       release();
       await c.player().stop();
@@ -1093,7 +1097,10 @@ describe.each([
       await until(() => a.player().snapshot.state === 'paused', 'A to give way');
       await until(() => b.player().snapshot.position === 47, "B to take A's place");
       // From the shared save first (the press is not kept waiting), then A's answer.
-      expect(b.engine.svc.seekTo.mock.calls).toEqual([[35], [47]]);
+      expect(b.engine.svc.seekTo.mock.calls).toEqual([
+        [35, 0],
+        [47, 0],
+      ]);
       expect(b.player().snapshot.state).toBe('playing');
       // Saved at once: the shared place is where the listener is.
       const key = mirrorKey('c1', 2, long.book.rel_path);
@@ -1150,7 +1157,10 @@ describe.each([
       await b.engine.remotePlay(); // no press in the page
       await until(() => a.player().snapshot.state === 'paused', 'A to give way');
       await until(() => b.player().snapshot.position === 47, "B to take A's place");
-      expect(b.engine.svc.seekTo.mock.calls).toEqual([[35], [47]]);
+      expect(b.engine.svc.seekTo.mock.calls).toEqual([
+        [35, 0],
+        [47, 0],
+      ]);
       await sleep(10);
       b.engine.at(55);
       await b.player().pause();
@@ -1176,7 +1186,10 @@ describe.each([
       release(); // both claims cross, and then A's answer to the first
       await until(() => a.player().snapshot.state === 'paused', 'A to give way');
       await until(() => b.player().snapshot.position === 47, "B to take A's place");
-      expect(b.engine.svc.seekTo.mock.calls).toEqual([[35], [47]]);
+      expect(b.engine.svc.seekTo.mock.calls).toEqual([
+        [35, 0],
+        [47, 0],
+      ]);
       expect(b.player().snapshot.state).toBe('playing');
 
       await sleep(40);
@@ -1203,7 +1216,10 @@ describe.each([
       release();
       await until(() => a.player().snapshot.state === 'paused', 'A to give way');
       await until(() => b.player().snapshot.position === 47, "B to take A's place");
-      expect(b.engine.svc.seekTo.mock.calls).toEqual([[35], [47]]);
+      expect(b.engine.svc.seekTo.mock.calls).toEqual([
+        [35, 0],
+        [47, 0],
+      ]);
       await sleep(10);
       b.engine.at(55);
       await b.player().pause();
@@ -1228,7 +1244,7 @@ describe.each([
       release();
       await until(() => a.player().snapshot.state === 'paused', 'A to give way');
       await until(() => b.player().snapshot.position === 8, "B to take A's place");
-      expect(b.engine.svc.seekTo.mock.calls).toEqual([[8]]);
+      expect(b.engine.svc.seekTo.mock.calls).toEqual([[8, 0]]);
       expect(b.player().snapshot.state).toBe('playing');
 
       await sleep(10);
@@ -1258,7 +1274,10 @@ describe.each([
       settle();
       await until(() => a.player().snapshot.state === 'paused', "A's pause to land");
       expect(answers()).toEqual([47]);
-      expect(b.engine.svc.seekTo.mock.calls).toEqual([[35], [47]]);
+      expect(b.engine.svc.seekTo.mock.calls).toEqual([
+        [35, 0],
+        [47, 0],
+      ]);
       expect(b.player().snapshot).toMatchObject({ state: 'playing', position: 47 });
       // Nor a second give-way: one pause and one notice, and the place the listener chose
       // in A is the one it plays from, whatever B has saved since.
@@ -1269,7 +1288,7 @@ describe.each([
       await a.player().toggle();
       await until(() => b.player().snapshot.state === 'paused', 'B to give way');
       await sleep(40);
-      expect(a.engine.svc.seekTo.mock.calls).toEqual([[300]]);
+      expect(a.engine.svc.seekTo.mock.calls).toEqual([[300, 0]]);
       expect(a.player().snapshot).toMatchObject({ state: 'playing', position: 300 });
     });
 
@@ -1283,7 +1302,7 @@ describe.each([
       release(); // A answers the first play's claim, which is B's play no more
       await until(() => a.player().snapshot.state === 'paused', 'A to give way');
       await sleep(40);
-      expect(b.engine.svc.seekTo.mock.calls).toEqual([[35]]);
+      expect(b.engine.svc.seekTo.mock.calls).toEqual([[35, 0]]);
       expect(b.player().snapshot).toMatchObject({ state: 'playing', position: 35 });
     });
 
@@ -1311,7 +1330,7 @@ describe.each([
 
       await until(() => a.player().snapshot.state === 'paused', 'A to give way');
       await sleep(40);
-      expect(b.engine.svc.seekTo.mock.calls).toEqual([[35]]);
+      expect(b.engine.svc.seekTo.mock.calls).toEqual([[35, 0]]);
       expect(b.player().snapshot).toMatchObject({ state: 'playing', position: 35 });
     });
 
@@ -1321,7 +1340,10 @@ describe.each([
       await b.player().seekBook(300); // before A's answer has crossed
       await until(() => a.player().snapshot.state === 'paused', 'A to give way');
       await sleep(40);
-      expect(b.engine.svc.seekTo.mock.calls).toEqual([[35], [300]]);
+      expect(b.engine.svc.seekTo.mock.calls).toEqual([
+        [35, 0],
+        [300, 0],
+      ]);
       expect(b.player().snapshot).toMatchObject({ state: 'playing', position: 300 });
     });
 
@@ -1333,7 +1355,7 @@ describe.each([
       release();
       await until(() => a.gaveWay() === 1, 'A to give way');
       await sleep(40);
-      expect(b.engine.svc.seekTo.mock.calls).toEqual([[35]]);
+      expect(b.engine.svc.seekTo.mock.calls).toEqual([[35, 0]]);
       b.engine.at(42);
       await b.player().pause();
       await until(() => listens().some((e) => e.to_pos === 42), 'the listening after Stay');
@@ -1353,7 +1375,7 @@ describe.each([
         release();
         await until(() => b.player().snapshot.state === 'paused', 'B to give way');
         await sleep(40);
-        expect(b.engine.svc.seekTo.mock.calls).toEqual([[35]]);
+        expect(b.engine.svc.seekTo.mock.calls).toEqual([[35, 0]]);
       } finally {
         await c.player().stop();
         await c.outbox.storeOpenSpan(null);
@@ -1382,7 +1404,7 @@ describe.each([
       await until(() => b.player().snapshot.state === 'paused', 'B to give way');
       // Moved before it played: the engine's own seek, then the play.
       expect(a.engine.svc.seekTo).toHaveBeenCalledTimes(1);
-      expect(a.engine.svc.seekTo).toHaveBeenCalledWith(90);
+      expect(a.engine.svc.seekTo).toHaveBeenCalledWith(90, 0);
       expect(a.engine.svc.forgetPauseAge).toHaveBeenCalled();
       expect(a.engine.svc.seekTo.mock.invocationCallOrder[0]).toBeLessThan(
         a.engine.svc.play.mock.invocationCallOrder[1],
@@ -1409,7 +1431,7 @@ describe.each([
       await b.player().toggle();
       await until(() => b.player().snapshot.state === 'playing', 'B to play');
       expect(b.engine.svc.seekTo).toHaveBeenCalledTimes(1);
-      expect(b.engine.svc.seekTo).toHaveBeenCalledWith(100);
+      expect(b.engine.svc.seekTo).toHaveBeenCalledWith(100, 0);
     });
 
     it('moves nothing when the other tab played another book', async () => {
@@ -1460,7 +1482,7 @@ describe.each([
         } as MirrorRecord);
         await a.player().toggle();
         await until(() => b.player().snapshot.state === 'paused', 'B to give way');
-        expect(a.engine.svc.seekTo.mock.calls).toEqual(moves ? [[70]] : []);
+        expect(a.engine.svc.seekTo.mock.calls).toEqual(moves ? [[70, 0]] : []);
       },
     );
 
@@ -1551,7 +1573,7 @@ describe.each([
       await b.save();
       await a.player().toggle();
       await until(() => b.player().snapshot.state === 'paused', 'B to give way');
-      expect(a.engine.svc.seekTo).toHaveBeenCalledWith(15);
+      expect(a.engine.svc.seekTo).toHaveBeenCalledWith(15, 0);
       expect(a.player().snapshot).toMatchObject({ state: 'playing', position: 15 });
       await sleep(10);
       a.engine.at(20);
@@ -1574,7 +1596,7 @@ describe.each([
       await a.engine.remotePlay(); // no press in the page: the engine plays from 30
       await until(() => b.player().snapshot.state === 'paused', 'B to give way');
       await until(() => a.engine.svc.seekTo.mock.calls.length === 1, 'A to move');
-      expect(a.engine.svc.seekTo).toHaveBeenCalledWith(90);
+      expect(a.engine.svc.seekTo).toHaveBeenCalledWith(90, 0);
       await sleep(10);
       a.engine.at(100);
       await a.player().pause();
@@ -2141,7 +2163,7 @@ describe.each([
         await c.player().toggle();
         await until(() => a.player().snapshot.state === 'paused', 'A to give way');
         await sleep(40);
-        expect(c.engine.svc.seekTo.mock.calls).toEqual([[50]]);
+        expect(c.engine.svc.seekTo.mock.calls).toEqual([[50, 0]]);
         expect(c.player().snapshot).toMatchObject({ state: 'playing', position: 50 });
       } finally {
         await c.player().stop();
@@ -2192,7 +2214,7 @@ describe.each([
 
       await a.player().toggle();
       await until(() => b.player().snapshot.state === 'paused', 'B to give way');
-      expect(a.engine.svc.seekTo).toHaveBeenCalledWith(90);
+      expect(a.engine.svc.seekTo).toHaveBeenCalledWith(90, 0);
       expect(a.player().snapshot).toMatchObject({ state: 'playing', position: 90 });
     });
 
@@ -2227,7 +2249,7 @@ describe.each([
 
       await a.player().toggle();
       await until(() => b.player().snapshot.state === 'paused', 'B to give way');
-      expect(a.engine.svc.seekTo.mock.calls).toEqual([[300]]);
+      expect(a.engine.svc.seekTo.mock.calls).toEqual([[300, 0]]);
       expect(a.player().snapshot).toMatchObject({ state: 'playing', position: 300 });
     });
 
@@ -2261,7 +2283,7 @@ describe.each([
       await a.player().toggle();
       await until(() => b.player().snapshot.state === 'paused', 'B to give way');
       await sleep(40); // B's answer, which moves nothing either
-      expect(a.engine.svc.seekTo.mock.calls).toEqual([[600]]);
+      expect(a.engine.svc.seekTo.mock.calls).toEqual([[600, 0]]);
       expect(a.engine.svc.skipToTrack).not.toHaveBeenCalled();
       expect(a.player().snapshot).toMatchObject({ state: 'playing', trackIndex: 0, position: 600 });
     });
@@ -2343,7 +2365,7 @@ describe.each([
 
       await a.player().toggle();
       expect(a.player().snapshot.state).toBe('playing');
-      expect(a.engine.svc.seekTo).toHaveBeenCalledWith(0);
+      expect(a.engine.svc.seekTo).toHaveBeenCalledWith(0, 0);
       await sleep(10);
       a.engine.at(8);
       await a.player().pause();
@@ -2373,7 +2395,7 @@ describe.each([
       await b.save();
       await a.player().toggle();
       await until(() => b.player().snapshot.state === 'paused', 'B to give way');
-      expect(a.engine.svc.seekTo).toHaveBeenLastCalledWith(120);
+      expect(a.engine.svc.seekTo).toHaveBeenLastCalledWith(120, 0);
       await sleep(10);
       a.engine.at(130);
       await a.player().pause();
@@ -2400,7 +2422,7 @@ describe.each([
 
       a.lookAt();
       await until(() => a.engine.svc.seekTo.mock.calls.length === 1, 'A to show the place');
-      expect(a.engine.svc.seekTo).toHaveBeenLastCalledWith(90);
+      expect(a.engine.svc.seekTo).toHaveBeenLastCalledWith(90, 0);
     });
 
     it('a Retry reloads where the other tab left the book', async () => {
@@ -2446,7 +2468,10 @@ describe.each([
       expect(a.engine.svc.play).toHaveBeenCalledTimes(1);
       seek.resolve();
       await play;
-      expect(a.engine.svc.seekTo.mock.calls).toEqual([[90], [150]]);
+      expect(a.engine.svc.seekTo.mock.calls).toEqual([
+        [90, 0],
+        [150, 0],
+      ]);
       expect(a.player().snapshot).toMatchObject({ state: 'playing', position: 150 });
     });
 

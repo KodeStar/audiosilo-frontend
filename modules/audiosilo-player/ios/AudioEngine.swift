@@ -105,6 +105,7 @@ final class AudioEngine: NSObject {
   /// A remote seek in the loaded item is out (`seek(to:remote:)`): the progress timer and a
   /// natural file change wait for its landing, which tells the move first.
   private var remoteMovePending = false
+  private var queueEndReported = false
   /// The file JS was last told the engine is in (`onProgress`, `onTrackChange`,
   /// `onRemoteMove`). A remote seek still held back can have left it (`seek(to:)`).
   private var publishedIndex = 0
@@ -241,6 +242,7 @@ final class AudioEngine: NSObject {
   /// deferred seek's landing then tells only the place it landed at (`performPendingSeek`).
   private func rebuildQueue(from startIndex: Int, position: Double, remote: Bool = false) {
     rebuilding = true
+    queueEndReported = false
     wantsPlay = false
     seekGeneration += 1
     remoteMovePending = false
@@ -422,35 +424,50 @@ final class AudioEngine: NSObject {
   }
 
   func pause() {
+    let cancelledStart = wantsPlay && player.timeControlStatus == .paused
     wantsPlay = false
     player.pause()
     pausedAt = Date()
+    // No KVO comes for it (the player was paused already): told here, as that observer does.
+    if cancelledStart {
+      syncPlaybackState()
+      send("onState", ["state": "paused"])
+    }
     updateNowPlayingInfo()
   }
 
-  /// Seek within the current file. `remote` = the lock screen, a headset or CarPlay asked
+  /// Seek within file `fileIndex` (JS's: the file its scrubber showed; a rebuild when the
+  /// player is in another), else the current file. `remote` = the lock screen, a headset or CarPlay asked
   /// (never the JS API): `onRemoteMove` goes out once the seek has landed, before its
   /// `onProgress` (one that rebuilds: see `rebuildQueue`). `landed`: run then too, superseded or
   /// not (the JS `seekTo` resolves on it, fe#351, so no tick from before the seek reaches JS
   /// after it).
-  func seek(to seconds: Double, remote: Bool = false, landed: (() -> Void)? = nil) {
-    guard let item = player.currentItem else { landed?(); return }
-    // JS asks for a place in the file it was last told of. A remote seek not published yet that
-    // ran on into the next file has left that file: the newer ask wins, in the file JS meant,
-    // and the move that never landed is dropped (Android drops a move it still holds the same
-    // way).
-    // The item the player is in: `currentIndex` lags a natural advance until its hop to main
-    // runs (`observePlayer`), and a seek now would move the next file's item.
+  func seek(to seconds: Double, fileIndex: Int? = nil, remote: Bool = false, landed: (() -> Void)? = nil) {
+    guard let item = player.currentItem else {
+      if let fileIndex { skip(to: fileIndex, position: seconds) }
+      landed?()
+      return
+    }
+    // The displayed file can lag a remote move, and currentIndex can lag the item KVO.
+    // An older caller that supplied no index meant the last published file.
     let playing = queued.first(where: { $0.item === item })?.index ?? currentIndex
-    if !remote, publishedIndex != playing {
-      skip(to: publishedIndex, position: seconds)
+    let targetFile = fileIndex ?? publishedIndex
+    if !remote, targetFile != playing {
+      skip(to: targetFile, position: seconds)
       landed?()
       return
     }
     // AVPlayer can drop a seek on an unready item, or a pending start seek can overwrite it.
     // Rebuild at the new target so readiness and completion belong to this move.
     if pendingSeek > 0 || item.status == .unknown {
-      skip(to: currentIndex, position: seconds, remote: remote)
+      // A remote skip past the last file's end lands at that end (fe#510), not off the queue.
+      var target = seconds
+      // That item's length: `currentIndex` can still name the file before it (its KVO hop).
+      if remote, playing == queued.last?.index {
+        let end = duration(of: item, index: playing)
+        if end > 0 { target = min(end, seconds) }
+      }
+      skip(to: playing, position: target, remote: remote)
       landed?()
       return
     }
@@ -464,8 +481,11 @@ final class AudioEngine: NSObject {
         guard let self, self.seekGeneration == generation else { return }
         // A seek past the file end may already be in the next item, before its KVO
         // callback runs. Read that item's index and time together.
+        guard self.synchronizeCurrentIndex() else {
+          if self.player.currentItem == nil { self.reportQueueEnd() }
+          return
+        }
         self.remoteMovePending = false
-        guard self.synchronizeCurrentIndex() else { return }
         self.publishPlace(remote: remote && finished, fileChanged: self.currentIndex != fromIndex)
         self.updateNowPlayingInfo()
       }
@@ -545,8 +565,13 @@ final class AudioEngine: NSObject {
   }
 
   private func currentDuration() -> Double {
-    if let d = player.currentItem?.duration.seconds, d.isFinite, d > 0 { return d }
-    return tracks[safe: currentIndex]?.duration ?? 0
+    duration(of: player.currentItem, index: currentIndex)
+  }
+
+  /// The item's measured duration, else the track's from the load.
+  private func duration(of item: AVPlayerItem?, index: Int) -> Double {
+    if let d = item?.duration.seconds, d.isFinite, d > 0 { return d }
+    return tracks[safe: index]?.duration ?? 0
   }
 
   /// Where the current file is, or is about to be: the deferred start seek's target while it
@@ -614,6 +639,23 @@ final class AudioEngine: NSObject {
 
   // MARK: Observers
 
+  /// The current-item observer, paused observer and seek completion can see the empty
+  /// queue in any order. The last queued item still owns its measured duration.
+  private func reportQueueEnd() {
+    guard !queueEndReported, !tracks.isEmpty else { return }
+    queueEndReported = true
+    guard let last = queued.last else {
+      send("onState", ["state": "ended"])
+      return
+    }
+    let remote = remoteMovePending
+    remoteMovePending = false
+    currentIndex = last.index
+    publishedIndex = last.index
+    TransportReports.queueEnded(remoteSeek: remote, index: last.index,
+                                duration: duration(of: last.item, index: last.index), send: send)
+  }
+
   private func observePlayer() {
     // Both KVO callbacks can fire on an internal AVFoundation thread. Hop to main
     // before touching engine state (currentIndex, queued, Now Playing) so they stay
@@ -635,13 +677,16 @@ final class AudioEngine: NSObject {
           // promotes a stall that doesn't recover within its grace to 'error'.
           state = "loading"
         case .paused:
-          // A failed item also parks the player at .paused - keep reporting 'loading'
-          // there so the JS watchdog treats it as a dead stream, not a user pause.
-          if p.currentItem?.status == .failed {
-            state = "loading"
-          } else {
-            state = (p.currentItem == nil && !self.tracks.isEmpty) ? "ended" : "paused"
+          if p.currentItem == nil && !self.tracks.isEmpty {
+            self.syncPlaybackState()
+            self.reportQueueEnd()
+            return
           }
+          // A failed item also parks the player at .paused, and so does a rebuild whose play
+          // waits for its start seek (fe#511): both stay 'loading', so the JS watchdog sees a
+          // stalled stream and a press does not pause what still wants to play.
+          let failed = p.currentItem?.status == .failed
+          state = failed || (self.wantsPlay && self.pendingSeek > 0) ? "loading" : "paused"
         @unknown default:
           state = "paused"
         }
@@ -664,7 +709,7 @@ final class AudioEngine: NSObject {
             if !self.remoteMovePending { self.sendTrackChange() }
           }
         } else if p.currentItem == nil && !self.tracks.isEmpty {
-          self.send("onState", ["state": "ended"])
+          self.reportQueueEnd()
         }
       }
     }

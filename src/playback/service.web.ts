@@ -854,7 +854,9 @@ class WebPlaybackService implements PlaybackService {
     if (settle) this.update({ state: 'paused' });
   }
 
-  async seekTo(positionInTrack: number) {
+  async seekTo(positionInTrack: number, trackIndex = this.snapshot.trackIndex) {
+    if (trackIndex !== this.snapshot.trackIndex)
+      return this.skipToTrack(trackIndex, positionInTrack);
     const track = this.current();
     if (track?.transcoded) {
       // Not byte-seekable: re-request the stream from the target (track-absolute),
