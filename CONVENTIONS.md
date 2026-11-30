@@ -4831,13 +4831,14 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   Launch and connectivity changes retry it after a tokenless check of the issuing server's ID.
   A successful logout or the server's confirmation that the token has expired removes the request,
   and so does 30 days without either (`PendingRevokes.MAX_AGE_MS`). The age is monotonic within
-  the boot that wrote the request (fe#540): it carries `Settings.Global.BOOT_COUNT` and
-  `elapsedRealtime`, so a wall clock behind at the write and set right since never drops it early,
+  the boot that wrote the request (fe#540): it carries the boot's identity (the kernel's
+  `/proc/sys/kernel/random/boot_id`, else `Settings.Global.BOOT_COUNT`: `PendingRevokes.bootId`)
+  and `elapsedRealtime`, so a wall clock behind at the write and set right since never drops it early,
   and each pass in that boot moves the file's write time on to where the wall clock now puts the
   write (never back: a clock set back since would make a later boot drop it early). In a later
-  boot (or with no boot number) the age is the file's write time; one ahead of the clock (set
+  boot (or with no boot identity) the age is the file's write time; one ahead of the clock (set
   back since, or a boot not given the time yet) counts again from now, stamped
-  with this boot's number where there is one, so the clock set right later in that boot never
+  with this boot's identity where there is one, so the clock set right later in that boot never
   drops it untried. A request that does not open on a pass (a read that fails, a Keystore that
   refuses) is tried again on the next and still ages by its write time. A session the watch
   exchanged but does not keep (the account changed meanwhile, or it could not clear the previous

@@ -199,7 +199,7 @@ class AppModel private constructor(private val context: Context) {
   val files = Files(context)
   private val tokens = TokenStore(files.session, KeystoreCipher())
   private val revokes =
-    PendingRevokes(files.pendingRevokes, KeystoreCipher("audiosilo.revokes"), boot = { PendingRevokes.bootCount(context) })
+    PendingRevokes(files.pendingRevokes, KeystoreCipher("audiosilo.revokes"), boot = { PendingRevokes.bootId(context) })
   val deviceId: String = DeviceIdentity.deviceId(files.deviceIdFile)
   /** Durable: it names whose listening a launch recovers and which token it sends (`startSession`). */
   private val accountFile = JsonFile(files.account, Account.serializer(), durable = true)

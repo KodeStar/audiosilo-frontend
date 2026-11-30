@@ -242,7 +242,7 @@ class TokenStoreTest {
     val hour = 3_600_000L
     var now = System.currentTimeMillis()
     var sinceBoot = 1_000L
-    var boot = 7
+    var boot = "7"
     val store = PendingRevokes(folder, PlainCipher(), sinceBootMs = { sinceBoot }, boot = { boot }) { now }
     assertTrue(store.remember(Account("srv", "Home", 1, "reader", "https://old.invalid", signedInAt = Instant.EPOCH), "old"))
     val old = File(folder, "${sha256Hex("old")}.bin")
@@ -252,7 +252,7 @@ class TokenStoreTest {
     store.retry({ JsonLoad.Missing }, { null }) { _, _ -> throw AssertionError("no server answers") }
     assertTrue("an hour old, not a year", store.contains("old"))
     assertEquals((now - hour).toDouble(), old.lastModified().toDouble(), 2_000.0)
-    boot = 8
+    boot = "8"
     sinceBoot = 60_000L
     now += hour
     store.retry({ JsonLoad.Missing }, { null }) { _, _ -> throw AssertionError("no server answers") }
@@ -269,7 +269,7 @@ class TokenStoreTest {
     val written = System.currentTimeMillis()
     var now = written
     var sinceBoot = 1_000L
-    var boot = 7
+    var boot = "7"
     val store = PendingRevokes(folder, PlainCipher(), sinceBootMs = { sinceBoot }, boot = { boot }) { now }
     assertTrue(store.remember(Account("srv", "Home", 1, "reader", "https://old.invalid", signedInAt = Instant.EPOCH), "old"))
     val old = File(folder, "${sha256Hex("old")}.bin")
@@ -278,7 +278,7 @@ class TokenStoreTest {
     sinceBoot += hour
     store.retry({ JsonLoad.Missing }, { null }) { _, _ -> throw AssertionError("no server answers") }
     assertEquals("never moved back", stamped, old.lastModified())
-    boot = 8
+    boot = "8"
     sinceBoot = 60_000L
     now = written + 2 * hour
     store.retry({ JsonLoad.Missing }, { null }) { _, _ -> throw AssertionError("no server answers") }
@@ -295,10 +295,10 @@ class TokenStoreTest {
     val written = System.currentTimeMillis()
     var now = written
     var sinceBoot = 1_000L
-    var boot = 7
+    var boot = "7"
     val store = PendingRevokes(folder, PlainCipher(), sinceBootMs = { sinceBoot }, boot = { boot }) { now }
     assertTrue(store.remember(Account("srv", "Home", 1, "reader", "https://old.invalid", signedInAt = Instant.EPOCH), "old"))
-    boot = 8
+    boot = "8"
     sinceBoot = 5_000L
     now = written - 365 * day
     store.retry({ JsonLoad.Missing }, { null }) { _, _ -> throw AssertionError("no server answers") }
@@ -342,7 +342,7 @@ class TokenStoreTest {
     val folder = File(dir, "pending")
     val now = System.currentTimeMillis()
     var sinceBoot = 5_000L
-    val store = PendingRevokes(folder, PlainCipher(), sinceBootMs = { sinceBoot }, boot = { 3 }) { now }
+    val store = PendingRevokes(folder, PlainCipher(), sinceBootMs = { sinceBoot }, boot = { "3" }) { now }
     assertTrue(store.remember(Account("srv", "Home", 1, "reader", "https://old.invalid", signedInAt = Instant.EPOCH), "old"))
     // The wall clock says a moment ago (it was set back since); thirty days have passed since the boot's write.
     sinceBoot += PendingRevokes.MAX_AGE_MS + 1_000

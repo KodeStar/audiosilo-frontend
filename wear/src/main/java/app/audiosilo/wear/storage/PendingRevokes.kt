@@ -29,8 +29,8 @@ internal class PendingRevokes(
   private val cipher: TokenCipher,
   /** Ms since this boot, deep sleep included: monotonic within a boot (the tests' seam). */
   private val sinceBootMs: () -> Long = SystemClock::elapsedRealtime,
-  /** This boot's number (`bootCount`), null when unknown: the age is then the wall clock's. */
-  private val boot: () -> Int? = { null },
+  /** This boot's identity (`bootId`), null when unknown: the age is then the wall clock's. */
+  private val boot: () -> String? = { null },
   /** Wall-clock ms (the tests' seam). */
   private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
@@ -145,7 +145,7 @@ internal class PendingRevokes(
    * on to where the wall clock now puts the write, so a later boot counts from there; never back,
    * as a clock set back since would put the write early and a later boot would drop it untried
    * (one ahead is at worst dropped late: a later boot counts again from now). Otherwise (a
-   * later boot, no boot number, or `request` null: it did not open this time) by that write time
+   * later boot, no boot identity, or `request` null: it did not open this time) by that write time
    * (0: it can't be read, so it is kept). One ahead of now (the clock was set back since, or this
    * boot has not been given the time yet) starts the count again from now: left alone it would
    * keep the request, and probe its addresses, for as long as that gap. Stamped into this boot
@@ -184,12 +184,28 @@ internal class PendingRevokes(
     /** The server's answer to a logout of a token it no longer knows: the session is over. */
     private fun alreadyEnded(e: APIError) = e.status == 401 && e.message == "invalid or expired token"
 
-    /** This boot's number (`Settings.Global.BOOT_COUNT`), null when the system does not say. */
-    fun bootCount(context: Context): Int? =
+    /** A boot outlives the process: read once. */
+    @Volatile private var thisBoot: String? = null
+
+    /**
+     * This boot's identity: the kernel's random `boot_id`, new on every boot (a boot number that
+     * stuck would make each later boot look like the writing one and restart the count), else
+     * `Settings.Global.BOOT_COUNT`; null when neither can be read.
+     */
+    fun bootId(context: Context): String? = thisBoot ?: readBootId(context)?.also { thisBoot = it }
+
+    private fun readBootId(context: Context): String? {
       try {
-        Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1).takeIf { it >= 0 }
+        val id = File("/proc/sys/kernel/random/boot_id").readText().trim()
+        if (id.isNotEmpty()) return id
+      } catch (_: Exception) {
+        // Not readable on this build: the boot number below.
+      }
+      return try {
+        Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1).takeIf { it >= 0 }?.let { "count:$it" }
       } catch (_: Exception) {
         null
       }
+    }
   }
 }
