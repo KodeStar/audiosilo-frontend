@@ -166,8 +166,10 @@ type Loaded = {
   /** Per track: the file position the receiver's time 0 stands for (a transcoded item
    * requested mid-file; 0 otherwise). */
   offsets: number[];
-  /** Receiver mapping to restore if every overlapping send over an adopted queue rejects. */
-  replacingAdoption?: Pick<Loaded, 'adopted' | 'urls' | 'offsets'>;
+  /** The receiver mapping a queue in flight replaces (the adopted order, or the URLs and offsets
+   * last sent: a transcoded file's `&t=`), restored if every overlapping send is rejected
+   * outright: the receiver plays on what it had. */
+  replacing?: Pick<Loaded, 'adopted' | 'urls' | 'offsets'>;
 };
 
 /**
@@ -1575,7 +1577,7 @@ export class CastPlaybackService implements PlaybackService {
     // The media it replaces on the same file (a transcoded item asked from another `&t=`).
     if (status.contentId && status.contentId !== loaded.urls[index]) return;
     want.landed = true;
-    loaded.replacingAdoption = undefined;
+    loaded.replacing = undefined;
     const at = Number.isFinite(status.position) ? status.position + loaded.offsets[index] : 0;
     if (at > 0) want.position = at;
     this.settleLanding(status);
@@ -1802,13 +1804,15 @@ export class CastPlaybackService implements PlaybackService {
       this.trail.note(fresh ? 'minted' : 'mint failed');
       if (!fresh || seq !== this.loadSeq || this.loaded !== loaded) return false;
       fresh.chapters = loaded.chapters;
-      // The receiver still plays the adopted queue until the reload sends this one
-      // (`sendQueueOnce` drops the mapping then): its statuses read by file meanwhile.
-      if (loaded.adopted) {
-        fresh.adopted = loaded.adopted;
-        fresh.urls = loaded.urls;
-        fresh.offsets = loaded.offsets;
-      }
+      // Nothing of the new token is sent yet: the receiver still plays what was (the adopted
+      // queue, read by file; a transcoded file from its `&t=`) until the reload sends this one
+      // (`sendQueueOnce` replaces the mapping then, and restores it should that send be
+      // rejected outright). A send still on its way (a seek while a reload minted) keeps the
+      // mapping it replaces (`replacing`) the same way.
+      fresh.adopted = loaded.adopted;
+      fresh.urls = loaded.urls;
+      fresh.offsets = loaded.offsets;
+      fresh.replacing = loaded.replacing;
       this.loaded = fresh;
       return true;
     } finally {
@@ -1954,16 +1958,19 @@ export class CastPlaybackService implements PlaybackService {
     const i = Math.max(0, Math.min(index, loaded.items.length - 1));
     const start = itemStartingAt(loaded.items[i], position);
     const items = loaded.items.map((it, n) => (n === i ? start.item : it));
-    if (loaded.adopted) {
-      loaded.replacingAdoption = {
-        adopted: loaded.adopted,
-        urls: loaded.urls,
-        offsets: loaded.offsets,
-      };
-      loaded.adopted = undefined;
-    }
+    // The receiver plays what it had until it takes this queue: kept to restore should every
+    // send over it be rejected outright (`replacing`; the first of overlapping sends keeps it).
+    loaded.replacing ??= { adopted: loaded.adopted, urls: loaded.urls, offsets: loaded.offsets };
+    loaded.adopted = undefined;
     loaded.urls = items.map((it) => it.url);
     loaded.offsets = items.map((_, n) => (n === i ? start.offset : 0));
+    const sent = { urls: loaded.urls, offsets: loaded.offsets };
+    // Answered, though a newer send replaced it: should that one be rejected outright, this is
+    // the queue the receiver plays on.
+    const superseded = () => {
+      if (loaded.replacing) loaded.replacing = { adopted: undefined, ...sent };
+      return false;
+    };
     this.askMove();
     this.intend(i, position, { fresh, queued: true });
     // A queue of ours is the book's place from now: no stall from before it holds a later file,
@@ -2001,23 +2008,36 @@ export class CastPlaybackService implements PlaybackService {
         if (q !== this.queueSeq) return false;
         // Rejected after the receiver erred on it: refused, as one that resolves so is.
         if (this.refusedQueue?.seq === q) {
-          loaded.replacingAdoption = undefined;
+          loaded.replacing = undefined;
           throw new ReceiverRefused(q, { err });
         }
-        if (loaded.replacingAdoption) {
-          Object.assign(loaded, loaded.replacingAdoption);
-          loaded.replacingAdoption = undefined;
-          this.intended = null;
-          this.askedMove = null;
+        // Rejected outright: the receiver plays on what it had (`replacing`), no earlier queue
+        // of this one's (`earlierItems`).
+        const kept = loaded.replacing;
+        loaded.replacing = undefined;
+        this.earlierItems = null;
+        if (kept) {
+          Object.assign(loaded, kept);
+          // Read by file again (`adopted`): its statuses are the place, not this queue's.
+          if (kept.adopted) {
+            this.intended = null;
+            this.askedMove = null;
+          }
         }
         throw err;
       }
-      if (q !== this.queueSeq) return false;
-      // A terminal error with no item can belong to either queue. Once the send
-      // settles, ask whether the receiver still reports that end before retrying.
-      if (this.earlierItems?.terminalError && this.ofEarlierQueue()) {
+      if (q !== this.queueSeq) return superseded();
+      // A terminal error with no item can belong to either queue. Once the send settles, ask
+      // whether the receiver still reports that end before retrying (not for one already
+      // refused, which is sent again as it is).
+      if (
+        this.refusedQueue?.seq !== q &&
+        this.earlierItems?.terminalError &&
+        this.ofEarlierQueue()
+      ) {
         const status = await this.read(false);
-        if (q !== this.queueSeq || this.ending) return false;
+        if (q !== this.queueSeq) return superseded();
+        if (this.ending) return false;
         if (
           this.ofEarlierQueue() &&
           ((heard && status === null) ||
@@ -2028,7 +2048,7 @@ export class CastPlaybackService implements PlaybackService {
           this.noteRefused();
         }
       }
-      loaded.replacingAdoption = undefined;
+      loaded.replacing = undefined;
       // The receiver answers a load with the queue's own status: none after it is an earlier one's.
       if (heard) this.earlierItems = null;
       // Its statuses stay ignored while it is sent again with a new token (the mint is a round

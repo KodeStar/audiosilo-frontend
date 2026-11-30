@@ -272,6 +272,19 @@ describe('CastPlaybackService', () => {
     expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 1, position: 114 });
   });
 
+  it('keeps the stream offset it had when a transcoded seek is rejected outright', async () => {
+    const t = setup({ transcode: true });
+    await t.svc.load(TRACKS, 1, 100, [], BOOK);
+    await t.svc.play();
+    const playing = t.url(1);
+    t.status({ contentId: playing, customIndex: 1, position: 5 });
+    jest.mocked(t.remote.load).mockRejectedValue(new Error('load rejected'));
+    await expect(t.svc.seekTo(400)).rejects.toThrow('load rejected');
+    // The receiver plays on from the `&t=100` it was given, never the one asked for.
+    t.status({ contentId: playing, customIndex: 1, position: 10 });
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 110 });
+  });
+
   it('takes a pause on a file the adopted book lacks, at its place, and reloads it on play', async () => {
     const t = setup();
     const old = (path: string) => urls.streamUrl(2, path).replace('CAST', 'OLD');
