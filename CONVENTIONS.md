@@ -4127,7 +4127,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   network when it began, and a retry the system makes on a foreign network with the same private
   address would send it there. Accepted (fe#216, owner decision): cancelling home transfers on
   going to the background would lose downloads from a server only reachable at home. A rendition list that does not hold the book's
-  files fails the book (the book changed; Try again reads the item afresh), so does an answer the
+  files fails the book (the book changed; Try again reads the item afresh), as does an original's
+  file the server no longer has (a 404 or 403 drops the copy's file list,
+  `RenditionPlan.forgetsFiles`), so does an answer the
   watch can't decode ("Your server sent something this watch can't read.", `RenditionPlan.trouble`
   `.unreadable`, fe#320: the server answered, so it is no wait on the connection asking again every
   minute), and a refused

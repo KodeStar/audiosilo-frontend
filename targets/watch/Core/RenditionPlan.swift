@@ -142,6 +142,13 @@ enum RenditionPlan {
     return URLComponents(string: url)?.queryItems?.first(where: { $0.name == "token" })?.value
   }
 
+  /// Whether a download refused so drops the copy's file list, so Try again reads the item afresh.
+  /// An original copy never asks for a renditions answer, which is what tells a watch copy that
+  /// the book changed (`covers`): a file gone from the server would be asked for again for good.
+  static func forgetsFiles(after r: Refusal, original: Bool) -> Bool {
+    original && r == .gone
+  }
+
   /// What a book's row says after a refusal; nil for `retry`, which waits instead.
   static func message(_ r: Refusal) -> String? {
     switch r {

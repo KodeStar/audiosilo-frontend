@@ -604,6 +604,7 @@ final class DownloadManager: ObservableObject {
         }
         process(tag.book, after: after)
       } else if let message = RenditionPlan.message(refusal) {
+        if RenditionPlan.forgetsFiles(after: refusal, original: r.isOriginal) { update(tag.book) { $0.files = [] } }
         fail(tag.book, message)
       }
     case .failed(_, let data):

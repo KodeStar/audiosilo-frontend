@@ -102,6 +102,16 @@ final class WatchOriginalTests: XCTestCase {
     XCTAssertFalse(keeps(copy))
   }
 
+  /// A file gone from the server makes an original copy read its item again on Try again; a watch
+  /// copy learns that from its renditions answer, and other refusals keep the list.
+  func testGoneOriginalForgetsItsFiles() {
+    XCTAssertTrue(RenditionPlan.forgetsFiles(after: .gone, original: true))
+    XCTAssertFalse(RenditionPlan.forgetsFiles(after: .gone, original: false))
+    for other: RenditionPlan.Refusal in [.signedOut, .unavailable, .failed(retryAfter: nil), .retry(after: 5)] {
+      XCTAssertFalse(RenditionPlan.forgetsFiles(after: other, original: true))
+    }
+  }
+
   /// Use the iPhone probe's actual media reader with two codecs in the same m4a container.
   func testPhoneProbeChecksAudioRatherThanTheSuffix() async throws {
     for codec in ["aac", "alac"] {
