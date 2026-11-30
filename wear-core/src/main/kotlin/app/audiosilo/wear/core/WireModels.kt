@@ -174,6 +174,13 @@ data class OtherPlace(
   val updatedAt: String,
 )
 
+/**
+ * The listen span that last placed a progress row, as its device sent it (`ListeningLastSpan` in
+ * types.ts, fe#421): its end on that device's own clock and its place before the server moved a
+ * file place onto the book's current file order.
+ */
+@Serializable data class LastSpan(val endedAt: String, val toPos: Double)
+
 /** A book's progress row (`Progress` in types.ts). */
 @Serializable
 data class ProgressRow(
@@ -190,6 +197,11 @@ data class ProgressRow(
   val finishedAt: String? = null,
   val deviceName: String? = null,
   val otherPlace: OtherPlace? = null,
+  /**
+   * Null when anything but a device's listen wrote the row since (an Audible place sync leaves
+   * none), and from a server before it.
+   */
+  val lastSpan: LastSpan? = null,
 ) {
   val ref: BookRef
     get() = BookRef(libraryId, path)

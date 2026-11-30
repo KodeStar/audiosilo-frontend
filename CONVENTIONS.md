@@ -4256,9 +4256,19 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   `keepServerPlace`), so an in-progress book never opens at 0 offline. The server's finished row
   beats a newer place here under the phone's `serverFinishWins` (the finish is newer, or at a
   version not seen here, and none of this watch's events wait). An unfinished row from this watch
-  is taken when its position differs, its version is at least the acknowledged version, and its
-  update time, corrected for server clock skew, is later than the local place; taken, it becomes
-  the watch's place (`LocalPlace.fromRow`), so a play that saves none still leaves it. The outbox keeps
+  is taken when its position differs, its version is at least the acknowledged version, and it is
+  newer than the local place. Newer is read from the row's `last_span` when the server sends one
+  (fe#421): the cut's own `ended_at`, on the watch's clock, more than a millisecond after the local
+  place (`Resume.SAME_MOMENT`), so a seek made just before a reload, or a skip back made offline
+  before a background upload landed, is not undone by the cut before it, which the server dates on
+  arrival. Both watches compare that millisecond in whole microseconds (a Swift `Date` carries
+  about 0.1 µs of rounding). A row whose position is not its `last_span.to_pos` (`REMAP_SLACK`,
+  0.01 s) was moved onto the server's file order and carries no file, so it never replaces a place
+  kept here (with none kept, it is the place to start from, as any row is). A server without
+  `last_span` keeps the old rule: the update time, corrected for server clock skew, is later than
+  the local place. Taken, the row becomes the watch's place (`LocalPlace.fromRow`, dated by the
+  span's end when it has one), so a play that saves none still leaves it. The shared vectors are
+  `watch-core/Tests/WatchCoreTests/Fixtures/resume-own-row.json`. The outbox keeps
   each book's last heard cut in `sent-places.json`, written atomically as it queues spans, before
   either uploader sends them. Removing a download, finishing a book or taking a finished row drops
   its cut. While older listening still waits, a marker keeps it from restoring that cut. Signing
@@ -4608,8 +4618,8 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   `SpanRecorder.playingTick`, `recover(carry)`, `keep(heardAt)` and the cut's (`tick`, `cut`), `move`'s `acknowledge`,
   `OpenSpan.fromHeard`, the recorder's `keepPlace` and the stalled-span rule (`Spans.STALL`),
   `PlaceStore.set(save:)` and `PlaceStore.recover`, the `DurableWriter`, and the outbox removing
-  its file when empty. Both watches use `Resume.plan`'s `clockSkewMs` for their own newer row,
-  another device's row and a finish's `finished_at` (the phone's `serverTimeOf`), and recover the last heard cuts with `PlaceStore.recoverCuts`: Wear's `Outbox.recoverListening`
+  its file when empty. Both watches use `Resume.plan`'s `clockSkewMs` for their own newer row
+  from a server without `last_span`, another device's row and a finish's `finished_at` (the phone's `serverTimeOf`), and recover the last heard cuts with `PlaceStore.recoverCuts`: Wear's `Outbox.recoverListening`
   and the Apple Watch's `Outbox.restorePlaces` both read the queue and the account's
   `sent-places.json`. A download removal or an accepted finished server row forgets the book's
   cut. A queued finish covers older hearing even when the watch clock went back. The marker

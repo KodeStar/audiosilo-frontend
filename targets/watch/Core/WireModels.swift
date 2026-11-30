@@ -156,6 +156,14 @@ struct OtherPlace: Codable, Equatable, Sendable {
   var updatedAt: String
 }
 
+/// The listen span that last placed a progress row, as its device sent it (`ListeningLastSpan`
+/// in types.ts, fe#421): its end on that device's own clock and its place before the server
+/// moved a file place onto the book's current file order.
+struct LastSpan: Codable, Equatable, Sendable {
+  var endedAt: String
+  var toPos: Double
+}
+
 /// A book's progress row (`Progress` in types.ts; renamed here, Foundation has a `Progress`).
 struct ProgressRow: Codable, Equatable, Sendable {
   var libraryId: Int
@@ -171,6 +179,9 @@ struct ProgressRow: Codable, Equatable, Sendable {
   var finishedAt: String?
   var deviceName: String?
   var otherPlace: OtherPlace?
+  /// Nil when anything but a device's listen wrote the row since (an Audible place sync leaves
+  /// none), and from a server before it.
+  var lastSpan: LastSpan?
 
   var ref: BookRef { BookRef(libraryId: libraryId, path: path) }
 }
