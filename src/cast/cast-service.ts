@@ -1018,9 +1018,12 @@ export class CastPlaybackService implements PlaybackService {
       return;
     }
     this.askMove();
+    const placed = this.statusPlaces;
     // The v4 native SDK has no "jump to item": reload the queue from there (it keeps the
     // speed and the play state). A newer queue (or a reset) that replaced it wins.
     if (!(await this.sendQueue(index, positionInTrack, this.playOn()))) return;
+    // Landed before an answer that came late, or never: the receiver's word since stands (`load`).
+    if (placed !== this.statusPlaces && this.intended?.landed) return;
     this.update({
       trackIndex: index,
       position: positionInTrack,

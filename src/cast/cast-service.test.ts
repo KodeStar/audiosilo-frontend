@@ -5747,6 +5747,20 @@ describe('CastPlaybackService', () => {
         expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 0, position: 40 });
       });
 
+      it('landed before its answer never came, the place played on to since stands', async () => {
+        const { t, jump } = await jumpHeld(true);
+        t.status({ playerState: 'playing', contentId: t.url(2), position: 0 });
+        t.tick(18_000);
+        t.status({ playerState: 'playing', contentId: t.url(2), position: 18 });
+        t.tick(2_000);
+        jest.advanceTimersByTime(20_000);
+        await jump;
+        expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 2, position: 18 });
+        t.tick(1_000);
+        t.status({ playerState: 'playing', contentId: t.url(2), position: 21 });
+        expect(t.moves).toEqual([]);
+      });
+
       it("the play its landing had sent is not sent again over the TV remote's pause", async () => {
         const t = setup();
         holdLoad(t);
