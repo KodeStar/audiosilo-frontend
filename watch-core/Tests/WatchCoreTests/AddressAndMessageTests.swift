@@ -278,6 +278,15 @@ final class RenditionPlanTests: XCTestCase {
     XCTAssertEqual(RenditionPlan.trouble(APIError(status: 401)), .refused(.signedOut))
   }
 
+  func testOnlyABookFailedAsSignedOutResumesWithANewToken() {
+    XCTAssertTrue(RenditionPlan.resumesWithNewToken(RenditionPlan.message(.signedOut)))
+    for r: RenditionPlan.Refusal in [.failed(retryAfter: nil), .unavailable, .gone] {
+      XCTAssertFalse(RenditionPlan.resumesWithNewToken(RenditionPlan.message(r)), "\(r)")
+    }
+    XCTAssertFalse(RenditionPlan.resumesWithNewToken(RenditionPlan.UNREADABLE))
+    XCTAssertFalse(RenditionPlan.resumesWithNewToken(nil))
+  }
+
   func testAnAnswerMustHoldEveryFileTheTimelinePlays() {
     func files(_ paths: String...) -> RenditionsAnswer {
       RenditionsAnswer(kind: "watch", files: paths.map { RenditionFile(path: $0, state: "ready") })

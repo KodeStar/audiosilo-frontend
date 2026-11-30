@@ -351,7 +351,8 @@ final class DownloadManager: ObservableObject {
   /// one ends on the server next: nothing goes on with it. A transfer the system has yet to begin
   /// or tries again after that, or a run's request still on its way, would be refused 401 and fail
   /// its book as signed out. The runs start again, and hand those files over with the token kept now
-  /// (in the background there is no run: at the next foreground, `resumeAll`).
+  /// (in the background there is no run: at the next foreground, `resumeAll`). A book already failed
+  /// as signed out (a `book` handled before its `pair`, tried with the revoked token) is queued again.
   func tokenReplaced() async {
     stopProbe()
     for key in Array(working.keys) { stopWork(key) }
@@ -360,6 +361,12 @@ final class DownloadManager: ObservableObject {
       handedOff.remove(tag.key)
       resumeData[tag.key] = nil
       fractions[tag.book]?[tag.path] = nil
+    }
+    for r in records where r.state == .failed && RenditionPlan.resumesWithNewToken(r.message) {
+      update(r.id) {
+        $0.state = .queued
+        $0.message = nil
+      }
     }
     guard active else { return }
     for r in records where r.wantsWork { process(r.id) }
