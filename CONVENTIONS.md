@@ -3096,7 +3096,8 @@ media GETs only.
     within `ASK_SETTLE_MAX_MS`, that comes after the move settled never gets that far: within
     `ASK_SETTLE_MAX_MS` of the move, one in a file a move left, near the place left, not play on
     from the snapshot's place and not a place play from the last target explains (with the
-    engine's own auto-rewind on a play from a pause), keeps the snapshot's place
+    engine's own auto-rewind on a play from a pause, noted on the play's own report, whatever
+    place it tells), keeps the snapshot's place
     (`staleSinceSeek`, `seekLeft`, moved onto the download's queue with the book; fe#543), so no
     span, keep, save or kill's resume takes it. The end's `finish` goes into the outbox behind the last span's close
     (`finishAfter`, server#359: a 12 s book's finish went first and found no session to mark),

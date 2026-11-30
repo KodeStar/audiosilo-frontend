@@ -244,9 +244,11 @@ import {
   cutListeningSpanNow,
   flushHistoryOnHide,
   holdSaves,
+  LONG_PAUSE_MS,
   localMoveCount,
   onOtherBookReported,
   pendingBookConfirmation,
+  onPickedUpAgain,
   saveLoadedPlace,
   selectBookLength,
   selectBookPosition,
@@ -3550,6 +3552,59 @@ describe('the open span is kept every 5 s', () => {
       pushSnapshot(snap('playing', 0, pos));
       await settle();
       expect(usePlayer.getState().snapshot.position).toBe(pos);
+    }
+  });
+
+  // iOS tells the play (`onState`) at the place it held, before the auto-rewind's place.
+  it.each([
+    ['at once', 0],
+    ['a few seconds on', 4_000],
+  ] as const)(
+    'a play %s after a short seek forward takes the auto-rewind told after the play',
+    async (_when, wait) => {
+      await start();
+      pushSnapshot(snap('playing', 0, 40));
+      await settle();
+      pushSnapshot(snap('paused', 0, 40));
+      await settle();
+      await usePlayer.getState().seekBook(45);
+      pushSnapshot(snap('paused', 0, 45));
+      await settle();
+      jest.advanceTimersByTime(wait);
+      pushSnapshot(snap('playing', 0, 45));
+      await settle();
+      for (const pos of [40, 41, 42]) {
+        jest.advanceTimersByTime(1_000);
+        pushSnapshot(snap('playing', 0, pos));
+        await settle();
+        expect(usePlayer.getState().snapshot.position).toBe(pos);
+      }
+    },
+  );
+
+  it('a play after a long pause and a short seek forward takes the auto-rewind', async () => {
+    const stop = onPickedUpAgain(() => undefined); // the pick-up check shows `loading` first
+    try {
+      await start();
+      pushSnapshot(snap('playing', 0, 40));
+      await settle();
+      pushSnapshot(snap('paused', 0, 40));
+      await settle();
+      jest.advanceTimersByTime(LONG_PAUSE_MS);
+      await usePlayer.getState().seekBook(45);
+      pushSnapshot(snap('paused', 0, 45));
+      await settle();
+      await usePlayer.getState().toggle();
+      await settle();
+      expect(usePlayer.getState().snapshot.state).toBe('loading');
+      for (const pos of [40, 41, 42]) {
+        pushSnapshot(snap('playing', 0, pos));
+        await settle();
+        expect(usePlayer.getState().snapshot.position).toBe(pos);
+        jest.advanceTimersByTime(1_000);
+      }
+    } finally {
+      stop();
     }
   });
 

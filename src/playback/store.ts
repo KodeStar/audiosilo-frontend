@@ -1925,7 +1925,19 @@ function staleSinceSeek(
   prev: PlaybackSnapshot,
 ): boolean {
   const left = seekLeft;
-  if (!np || !left || left.np !== np || seekOf(np)) return false;
+  if (!np || !left || left.np !== np) return false;
+  // A play from a pause: the engine rewinds itself up to `autoRewindMax` (no remote move says
+  // so), which can land behind the target at the place a short move forward left. Noted on
+  // the play's own report, whatever its place (iOS tells the play at the place it held, the
+  // rewound place after it) and while a seek is still out: the first live report of a play
+  // asked (`startingPlayback`, whose pick-up check shows `loading` first) or of one from a stop.
+  if (
+    isTransportLiveState(report.state) &&
+    (startingPlayback || !isTransportLiveState(prev.state))
+  ) {
+    left.rewound = useSettings.getState().autoRewindMax;
+  }
+  if (seekOf(np)) return false;
   const now = Date.now();
   const last = left.from[left.from.length - 1];
   const ms = now - last.at;
@@ -1948,11 +1960,6 @@ function staleSinceSeek(
     on <= playReach(now - lastPlaceAt, speed, 0)
   ) {
     return false;
-  }
-  // A play from a pause: the engine rewinds itself up to `autoRewindMax` (no remote move says
-  // so), which can land behind the target at the place a short move forward left.
-  if (isPlayingState(report.state) && !isPlayingState(prev.state)) {
-    left.rewound = useSettings.getState().autoRewindMax;
   }
   const target = endAt(np, left.to.trackIndex, left.to.position);
   const here = endAt(np, report.trackIndex, report.position);
