@@ -2834,8 +2834,13 @@ export class CastPlaybackService implements PlaybackService {
     // the book goes `loading` for the store's Retry, and a play reaches no media from now. Not
     // while a pushed `null`'s stop is held (`holdStop`): that one pauses the book.
     const empty = status === null && !this.heldStop;
-    if (empty) this.needsReload = true;
-    else if (!status && !(this.lastWord && isStuck(this.lastWord))) return this.armStuck(STUCK_MS);
+    if (empty) {
+      // A read that finds none is never folded in (`read`): noted here, as it decides.
+      this.trail.note('stuck read none');
+      this.needsReload = true;
+    } else if (!status && !(this.lastWord && isStuck(this.lastWord))) {
+      return this.armStuck(STUCK_MS);
+    }
     stuck.expired = true;
     this.update({ state: 'loading' });
   }
