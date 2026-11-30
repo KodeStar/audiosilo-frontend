@@ -17,6 +17,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Looper
+import android.util.Log
 import app.audiosilo.wear.core.APIError
 import app.audiosilo.wear.core.Account
 import app.audiosilo.wear.core.AccountChange
@@ -291,7 +292,19 @@ class AppModel private constructor(private val context: Context) {
     outbox.takesStay = { takesStay }
     engine.reachable = { !outbox.lastFlushFailed }
     engine.onPickedUp = { scope.launch { reconcileLoaded() } }
-    scope.launch { for (work in inbox) work() }
+    scope.launch {
+      for (work in inbox) {
+        // A turn that throws (`replace` queues its own, outside `serially`) must not end the
+        // inbox: every later pair, book and remove would wait on it for good.
+        try {
+          work()
+        } catch (e: CancellationException) {
+          throw e
+        } catch (e: Exception) {
+          Log.w("AudioSiloInbox", "phone message turn failed", e)
+        }
+      }
+    }
     // A span a kill left open goes into the outbox before anything else (sent at launch, or by the
     // worker when this start is a background one), and its place, newer than the saved one when the
     // kill came between two saves (the 5 s tick keeps the place in memory only), becomes the book's
