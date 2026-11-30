@@ -112,7 +112,8 @@ class TokenStore(private val file: File, private val cipher: TokenCipher) {
     val sealed = try {
       file.readBytes()
     } catch (_: Exception) {
-      return if (NioFiles.notExists(file.toPath())) JsonLoad.Missing else JsonLoad.Unreadable
+      // The stores' one rule (`JsonFile.gone`), which the storage wait's Start over moves by.
+      return if (JsonFile.gone(file)) JsonLoad.Missing else JsonLoad.Unreadable
     }
     if (sealed.isEmpty()) return JsonLoad.Missing // sign-out marker
     // Only the file read decides Unreadable. Bytes that read but do not open (a key reset, a
