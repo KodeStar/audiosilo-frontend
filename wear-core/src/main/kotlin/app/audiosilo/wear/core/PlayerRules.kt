@@ -285,7 +285,7 @@ object Resume {
    * (the sent end is written to the millisecond), and how far a row's place may sit from the cut's
    * own and still be that place (the server's file offsets sum as the watch's do).
    */
-  const val SAME_MOMENT_MS: Long = 1
+  const val SAME_MOMENT: Double = 0.001
   const val REMAP_SLACK: Double = 0.01
 
   /**
@@ -345,7 +345,9 @@ object Resume {
       val span = row.lastSpan
       if (span != null && abs(span.toPos - row.position) > REMAP_SLACK) return false
       val sent = LocalPlace.fromRow(row, clockSkewMs) ?: return false
-      return sent.at.isAfter(local.at.plusMillis(if (span == null) 0 else SAME_MOMENT_MS))
+      if (span == null) return sent.at > local.at
+      // Exact: an Instant is whole nanoseconds (the Swift Core rounds its Double to microseconds).
+      return sent.at > local.at.addingSeconds(SAME_MOMENT)
     }
     val updated = ISOTime.parse(row.updatedAt) ?: return false
     return row.version > (ackVersion ?: 0) && onWatchClock(updated, clockSkewMs) > local.at

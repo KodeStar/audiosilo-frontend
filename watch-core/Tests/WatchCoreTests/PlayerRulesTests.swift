@@ -341,7 +341,7 @@ final class ResumeTests: XCTestCase {
     let url = try XCTUnwrap(Bundle.module.url(forResource: "resume-own-row", withExtension: "json"))
     // The row as the server sends it: Wire.decoder turns its snake_case keys into the model's.
     let vectors = try Wire.decoder.decode([Vector].self, from: Data(contentsOf: url))
-    XCTAssertEqual(vectors.count, 11)
+    XCTAssertEqual(vectors.count, 13)
     for v in vectors {
       let local = try v.local.map { p in
         LocalPlace(position: p.position, file: p.file, filePos: p.filePos, at: try XCTUnwrap(ISOTime.parse(p.at), v.name))

@@ -314,9 +314,14 @@ enum Resume {
       guard !row.finished, row.position != local.position, row.version >= (ackVersion ?? 0) else { return false }
       // fe#421: a row the server moved onto its file order carries no file, so it never replaces
       // the place here. The cut is dated by its own end when the row names it (`fromRow`).
-      if let span = row.lastSpan, abs(span.toPos - row.position) > REMAP_SLACK { return false }
+      let span = row.lastSpan
+      if let span, abs(span.toPos - row.position) > REMAP_SLACK { return false }
       guard let sent = LocalPlace.fromRow(row, clockSkewMs: clockSkewMs) else { return false }
-      return sent.at.timeIntervalSince(local.at) > (row.lastSpan == nil ? 0 : SAME_MOMENT)
+      guard span != nil else { return sent.at > local.at }
+      // In whole microseconds: a Date's seconds are a Double that carries about 0.1 µs of
+      // rounding, so a cut exactly SAME_MOMENT later could read as later here while Wear's
+      // exact Instant says it is not.
+      return (sent.at.timeIntervalSince(local.at) * 1_000_000).rounded() > SAME_MOMENT * 1_000_000
     }
     guard let updated = ISOTime.parse(row.updatedAt) else { return false }
     return row.version > (ackVersion ?? 0) && onWatchClock(updated, clockSkewMs) > local.at
