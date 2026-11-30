@@ -3549,7 +3549,15 @@ media GETs only.
   (shown paused at once, the book paused as its load lands; the phone's engine paused at once
   too, as above) or on again (its spinner and stall watchdog; played once loaded, no engine
   asked). A Cast receiver is never paused then: the pause would reach the media the queue
-  replaces (the queue, sent paused, stops it, and a failed load hands the book back). While an adoption of another book is under
+  replaces (the queue, sent paused, stops it, and a failed load hands the book back). Turned
+  off, the engine's reports until the load lands show paused (`onReport`: the receiver's
+  `playing` of the media it replaces, its queue's send included, never reads as the book
+  playing), and the start ends as one that played (its flush and auto-download), paused. The
+  store's `pause` (the sleep timer) turns that start's play off too, as before pausing the
+  engine, so a press after it turns it on again. Only the latest start's (`pressableStart`): a
+  start of the same book made while one loads (a chapter tap) keeps its own press as the earlier
+  one lands, and the earlier one never plays the engine then: the later start does, or not, once
+  its own load lands. While an adoption of another book is under
   way, a report that names no book is held as that book's (never the store's book's place or
   state), and so are its moves, speed and Smart Speed (`engineHoldsOtherBook`), even once a
   Pause ended the followed outside play; not once a load of the store's book took the engine

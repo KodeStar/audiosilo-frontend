@@ -381,6 +381,61 @@ describe('a press while a start loads', () => {
     await usePlayer.getState().stop();
   });
 
+  it('a start of the same book made while one loads keeps its press once the first lands', async () => {
+    routed.isCasting = () => true;
+    const { starting, landed } = await startWhilePlaying();
+    // A chapter tap of the loading book: a second start of it, its own load held too.
+    let landedAgain!: () => void;
+    (mockSvc.load as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          landedAgain = resolve;
+        }),
+    );
+    const again = usePlayer.getState().playBook('c1', 2, book('Second'), undefined, 50);
+    await flush(30);
+    // The later start is still on its way: the press is its own.
+    await usePlayer.getState().toggle();
+    landed();
+    await starting;
+    // Nor does the earlier start play the engine once loaded: the later one decides.
+    expect(mockSvc.play).not.toHaveBeenCalled();
+    expect(mockSvc.pause).not.toHaveBeenCalled();
+    await usePlayer.getState().toggle();
+    await usePlayer.getState().toggle();
+    expect(mockSvc.pause).not.toHaveBeenCalled();
+    landedAgain();
+    await again;
+    expect(mockSvc.play).not.toHaveBeenCalled();
+    await usePlayer.getState().stop();
+  });
+
+  it('cast: a status of the media the queue replaces never shows a start pressed off playing', async () => {
+    routed.isCasting = () => true;
+    const { starting, landed } = await startWhilePlaying();
+    await usePlayer.getState().toggle();
+    // The receiver plays the first book on until the queue lands (the queue's send reports it).
+    pushSnapshot({ state: 'playing', trackIndex: 0, position: 14, duration: 100, rate: 1 });
+    expect(usePlayer.getState().snapshot.state).toBe('paused');
+    landed();
+    await starting;
+    expect(mockSvc.play).not.toHaveBeenCalled();
+    await usePlayer.getState().stop();
+  });
+
+  it("a pause (the sleep timer's) turns the start's play off, and a press turns it on again", async () => {
+    const { starting, landed } = await startWhilePlaying();
+    await usePlayer.getState().pause();
+    expect(mockSvc.pause).toHaveBeenCalledTimes(1);
+    // The shake in the timer's grace: a press, which plays the book once loaded.
+    await usePlayer.getState().toggle();
+    expect(usePlayer.getState().snapshot.state).toBe('loading');
+    landed();
+    await starting;
+    expect(mockSvc.play).toHaveBeenCalledTimes(1);
+    await usePlayer.getState().stop();
+  });
+
   it('a press once the book is loaded is the engine as before', async () => {
     await usePlayer.getState().playBook('c1', 2, book('Loaded'), undefined, 10);
     finishSetup();

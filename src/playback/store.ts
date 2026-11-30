@@ -897,6 +897,12 @@ let lastPlayRequest: PlayRequest | null = null;
 type StartOnItsWay = { request: PlayRequest; play: boolean };
 let startOnItsWay: StartOnItsWay | null = null;
 
+/** `startOnItsWay` while it is still the latest start (`lastPlayRequest`): a press is its own. */
+function pressableStart(): StartOnItsWay | null {
+  const start = startOnItsWay;
+  return start && start.request === lastPlayRequest ? start : null;
+}
+
 /** The play/pause press (`toggle`) while a start's load is on its way (`startOnItsWay`): it
  * turns that start's play off (the book shows paused at once and loads paused) or on again (its
  * spinner, its stall watchdog; the start plays it once loaded), where the start would otherwise
@@ -4485,7 +4491,12 @@ async function createService(): Promise<PlaybackService> {
     const partialEnd = state === 'ended' && endsPartial(usePlayer.getState().nowPlaying);
     atPartialEnd = partialEnd;
     if (partialEnd) state = 'paused';
-    else if (startingPlayback && state !== 'playing' && state !== 'error') state = 'loading';
+    // A start pressed off while its load is on its way (`pressDuringStart`): until it lands the
+    // engine still holds the book that load replaces (a Cast receiver plays it on, its queue's
+    // send reporting it), whose play or end is never the store's book's.
+    else if (!startingPlayback && pressableStart()?.play === false && state !== 'error') {
+      state = 'paused';
+    } else if (startingPlayback && state !== 'playing' && state !== 'error') state = 'loading';
     else if (state === 'ready' && wantsPlayback) state = 'loading';
     // When we're NOT intending to play (no attempt in flight), an engine `loading`
     // is not "connecting" - it's a stalled/failed item we have no watchdog for
@@ -5329,15 +5340,16 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
         await svc.pause();
         return;
       }
+      // A later start of this book still on its way (a chapter tap while this one loaded) plays
+      // it, or not, once its own load lands: a press meanwhile is that start's.
+      if (startOnItsWay !== onItsWay && pressableStart()) return;
+      // A press from here is the loaded book's own.
+      if (startOnItsWay === onItsWay) startOnItsWay = null;
       // Pressed off while it loaded (`pressDuringStart`): paused outright, as just above, the
-      // press's intent already over. A press from here is the loaded book's own.
-      startOnItsWay = null;
-      if (!onItsWay.play) {
-        await svc.pause();
-        return;
-      }
+      // press's intent already over; still the book started, so it goes on as one that played.
+      if (!onItsWay.play) await svc.pause();
       // False: gave way to another tab while it loaded (`giveWayTo`).
-      if (!(await startEngine(svc))) return;
+      else if (!(await startEngine(svc))) return;
       // The save loop is started by the engine 'playing' transition (see subscribe).
       void flushQueue();
       // Fire-and-forget AFTER playback is initiated (never before/awaited, so it can't delay
@@ -5364,8 +5376,8 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
         ? bookPlayPressed(nowPlaying.connectionId)
         : undefined);
     const svc = await ensureService();
-    const start = startOnItsWay;
-    if (start && start.request === lastPlayRequest) {
+    const start = pressableStart();
+    if (start) {
       await pressDuringStart(svc, start, askedAt);
       return;
     }
@@ -5424,6 +5436,11 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     stopPlayOnThroughStall();
     clearPlaybackIntent();
     if (playingOn) playOnStopped = true;
+    // A start's load on its way (the sleep timer firing then): it loads paused, never played
+    // over this pause once loaded, and a press from here turns its play on again
+    // (`pressDuringStart`).
+    const start = pressableStart();
+    if (start) start.play = false;
     const svc = await ensureService();
     // Also pause while still `loading`: an in-flight start would otherwise resolve
     // to `playing` and silently defeat the pause (e.g. the sleep timer firing while
