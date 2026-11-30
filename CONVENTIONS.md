@@ -4318,6 +4318,21 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   pair's label, user name and addresses are taken (`keepSignIn`) and its token runs out unused;
   the server gate is asked again unless it stands, so a server that was too old can take the book
   behind the pair.
+  Wear OS does the same. A sign-in with no token kept but another account's files
+  left behind forgets them first, so they are never sent under the new token. The phone's messages
+  are handled one at a time, in order, so a `book` after its `pair` waits for that sign-in. A book
+  that can't be taken yet (signing in, a failed sign-in, a too-old server, another account) is held
+  on disk the moment it arrives, ahead of any sign-in still running (`Core/HeldBooks.swift`,
+  `held-books.json`: 20 books, 7 days; the file also holds the `remove`s not handled yet, and a
+  pre-2.7.0 file, the books alone as an array, still reads) and queued through the Download button's path once its account
+  is ready and its server has said it serves the watch; its row goes only once a record not failed is
+  safely in the download index. Both watches count only books still waiting for an account
+  toward the cap. Age and overflow keep a failed row for 7 more days. Keep this account
+  removes the refused account's rows immediately. `watch-state` has no
+  account per book, so a row goes there (`queued`, then `failed`) only under its own account, and the
+  watch's own screens show all of them. Leaving an account (sign-out, a replace that succeeded)
+  deletes its rows, given up on or not, so no titles of it stay on the watch's screens; a blocked or
+  failed sign-in changes nothing.
 - **Whose a 401 is** (fe#499, both watches, `Core/UnauthorizedOrigin.swift` / `UnauthorizedOrigin.kt`,
   the phone's `unauthorizedOrigin` for a request without proxy headers; shared cases in
   `watch-core/Tests/WatchCoreTests/Fixtures/unauthorized-origin.json`, which `client.test.ts`
@@ -4339,21 +4354,6 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   a 502/503/504) so stays there, at launch, at each return to the foreground and in a Wear
   worker's own pick, and the foreground asks again every 90 s while away stands in, so the paired
   URL is taken back once it works.
-  Wear OS does the same. A sign-in with no token kept but another account's files
-  left behind forgets them first, so they are never sent under the new token. The phone's messages
-  are handled one at a time, in order, so a `book` after its `pair` waits for that sign-in. A book
-  that can't be taken yet (signing in, a failed sign-in, a too-old server, another account) is held
-  on disk the moment it arrives, ahead of any sign-in still running (`Core/HeldBooks.swift`,
-  `held-books.json`: 20 books, 7 days; the file also holds the `remove`s not handled yet, and a
-  pre-2.7.0 file, the books alone as an array, still reads) and queued through the Download button's path once its account
-  is ready and its server has said it serves the watch; its row goes only once a record not failed is
-  safely in the download index. Both watches count only books still waiting for an account
-  toward the cap. Age and overflow keep a failed row for 7 more days. Keep this account
-  removes the refused account's rows immediately. `watch-state` has no
-  account per book, so a row goes there (`queued`, then `failed`) only under its own account, and the
-  watch's own screens show all of them. Leaving an account (sign-out, a replace that succeeded)
-  deletes its rows, given up on or not, so no titles of it stay on the watch's screens; a blocked or
-  failed sign-in changes nothing.
 - **The phone's side (Track W3b, `modules/audiosilo-watch`, `src/watch/`)**: a local module, iOS
   first (Android's half is the next bullet). `ios/WatchLink.swift` is the phone's only `WCSessionDelegate` (nothing else may set
   `WCSession.default.delegate`), activated by `AudiosiloWatchAppDelegateSubscriber`
