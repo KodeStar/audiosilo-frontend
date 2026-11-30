@@ -86,13 +86,18 @@ struct InterruptionResume {
   private(set) var systemPausedAt: StartRefusal.Stamp?
   /// The interruption that began finds the book to play on at its end.
   private(set) var pending = false
+  private var depth = 0
 
   /// The system paused the player (suspended, an interruption's pause before its `began`).
   mutating func systemPaused(at now: StartRefusal.Stamp) { systemPausedAt = now }
 
   /// An interruption began (Siri, a call), the book `playing` or not.
   mutating func began(playing: Bool, at now: StartRefusal.Stamp) {
-    pending = playing || StartRefusal.withinSlack(of: systemPausedAt, at: now)
+    if depth == 0 {
+      pending = playing || StartRefusal.withinSlack(of: systemPausedAt, at: now)
+      systemPausedAt = nil
+    }
+    depth += 1
   }
 
   /// A call answered on the phone can release the watch session while the call continues.
@@ -104,14 +109,19 @@ struct InterruptionResume {
 
   /// The interruption ended: whether the book plays again. Asked once.
   mutating func ended(shouldResume: Bool) -> Bool {
+    guard depth > 0 else { return false }
+    depth -= 1
+    if !shouldResume { pending = false }
+    guard depth == 0 else { return false }
     defer { pending = false }
-    return pending && shouldResume
+    return pending
   }
 
   /// A pause nothing resumes by itself: the listener's, headphones gone (playing, settling or held
   /// by an interruption), the book's end. Neither an interruption under way nor one beginning
   /// within the slack of an earlier system pause plays it again.
   mutating func held() {
+    depth = 0
     pending = false
     systemPausedAt = nil
   }

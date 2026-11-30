@@ -6,6 +6,7 @@ import {
   buildBookMessage,
   buildPairMessage,
   buildRemoveMessage,
+  handedToOlderWatch,
   NO_WATCH,
   pairAfterSignIn,
   parseTransfers,
@@ -80,6 +81,7 @@ describe('buildPairMessage', () => {
       server_url: 'https://paired.example',
       addresses: { home: 'http://192.168.1.5:8080', away: 'https://away.example' },
       pairing_token: 'tok',
+      pair_id: expect.any(String),
       expires_at: '2026-11-05T12:00:00.000Z',
       phone_name: "Ada's iPhone",
       sent_at: '2026-11-05T11:59:59.000Z',
@@ -588,6 +590,43 @@ describe('watchSectionVisible', () => {
     expect(watchSectionVisible(installed, { id: 7, member_kind: 'kid' })).toBe(false);
     expect(watchSectionVisible(installed, { id: 7, is_demo: true })).toBe(false);
     expect(watchSectionVisible(installed, { id: 0 })).toBe(false);
+  });
+});
+
+describe('password changes and pair refusals', () => {
+  it('keeps account identity separate from the sign-in the password change ended', () => {
+    expect(bookPairStep(signedIn, connection, {}, 0, 'change')).toEqual({ step: 'pair' });
+    const renewed = { ...signedIn, password_epoch: 'change' };
+    expect(bookPairStep(renewed, connection, {}, 0, 'change')).toEqual({ step: 'none' });
+    expect(bookPairStep(renewed, connection, {}, 0, 'newer')).toEqual({ step: 'pair' });
+  });
+
+  it('trusts an older watch without a stamp only as the watch the last pair went to', () => {
+    const older = { state: signedIn, watchId: 'w1' };
+    expect(handedToOlderWatch(older, { watchId: 'w1' })).toBe(true);
+    expect(handedToOlderWatch(older, { watchId: 'w2' })).toBe(false);
+    expect(handedToOlderWatch(older, undefined)).toBe(false);
+    expect(handedToOlderWatch({ ...older, watchId: null }, { watchId: null })).toBe(false);
+    const stamped = { state: { ...signedIn, password_epoch: 'change' }, watchId: 'w1' };
+    expect(handedToOlderWatch(stamped, { watchId: 'w1' })).toBe(false);
+  });
+
+  it('reads optional refusal and sign-in fields and ignores malformed ones', () => {
+    const raw = {
+      v: 1,
+      type: 'watch-state',
+      ...signedIn,
+      rejected_pair_id: 'attempt',
+      password_epoch: 'change',
+    };
+    expect(parseWatchState(raw)).toMatchObject({
+      rejected_pair_id: 'attempt',
+      password_epoch: 'change',
+    });
+    expect(parseWatchState({ ...raw, rejected_pair_id: {}, password_epoch: 3 })).toMatchObject({
+      rejected_pair_id: undefined,
+      password_epoch: undefined,
+    });
   });
 });
 

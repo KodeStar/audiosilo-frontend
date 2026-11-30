@@ -30,6 +30,9 @@ struct PairMessage: Equatable, Sendable {
   var pairingToken: String
   var expiresAt: Date
   var phoneName: String
+  /// Non-secret identifiers supplied by a newer phone. A refusal identifies only this attempt.
+  var pairId: String? = nil
+  var passwordEpoch: String? = nil
 
   /// The account this message signs in.
   var accountId: String { accountIdOf(serverId: serverId, userId: userId) }
@@ -113,6 +116,8 @@ struct WatchState: Equatable, Sendable {
   /// identical to the last it took, so without it a phone app installed again, which has lost what
   /// it held, would hear nothing until the watch's state changed.
   var launchId: String?
+  var rejectedPairId: String? = nil
+  var passwordEpoch: String? = nil
 }
 
 enum PhoneMessages {
@@ -148,7 +153,8 @@ enum PhoneMessages {
       userName: m["user_name"] as? String ?? "", baseURL: base,
       serverURL: httpURL(m["server_url"]) ?? base,
       addresses: ServerAddresses(home: httpURL(addrs["home"]), away: httpURL(addrs["away"])),
-      pairingToken: token, expiresAt: expires, phoneName: m["phone_name"] as? String ?? "")
+      pairingToken: token, expiresAt: expires, phoneName: m["phone_name"] as? String ?? "",
+      pairId: nonEmpty(m["pair_id"]), passwordEpoch: nonEmpty(m["password_epoch"]))
   }
 
   private static func decodeBook(_ m: [String: Any]) -> BookMessage? {
@@ -187,6 +193,9 @@ enum PhoneMessages {
     if let id = s.serverId { out["server_id"] = id }
     if let id = s.userId { out["user_id"] = id }
     if let t = s.lastSyncAt { out["last_sync_at"] = ISOTime.string(t) }
+    if let id = s.rejectedPairId { out["rejected_pair_id"] = id }
+    // An empty stamp distinguishes a watch that can confirm a password change from an older one.
+    if s.signedIn { out["password_epoch"] = s.passwordEpoch ?? "" }
     if let id = s.launchId { out["launch_id"] = id }
     return out
   }

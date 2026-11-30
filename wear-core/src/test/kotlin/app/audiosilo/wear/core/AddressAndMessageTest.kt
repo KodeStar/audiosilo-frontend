@@ -549,6 +549,16 @@ class PhoneMessagesTest {
     assertFalse(signedOut.containsKey("last_sync_at"))
   }
 
+  @Test
+  fun encodesWhenEachCopyWasAdded() {
+    val added = iso("2026-11-12T10:00:00.250Z")
+    val book = WatchStateBook(BookRef(2, "A/Book"), "Book", WatchStateBook.State.READY, addedAt = added)
+    val other = WatchStateBook(BookRef(2, "A/Other"), "Other", WatchStateBook.State.READY)
+    val books = PhoneMessages.encode(WatchState(true, "srv", 7, "2.7.0", listOf(book, other), 0, 0))["books"]!!.jsonArray
+    assertEquals("2026-11-12T10:00:00.250Z", books[0].jsonObject["added_at"]?.jsonPrimitive?.content)
+    assertNull(books[1].jsonObject["added_at"])
+  }
+
   // Wear's own: the DataItem carries UTF-8 JSON, and `book`/`remove` carry `sent_at`.
   @Test
   fun readsADataItemsBytesAndItsSentAt() {

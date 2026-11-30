@@ -9,6 +9,7 @@ const mockRead = jest.fn();
 const mockSendPair = jest.fn();
 const mockSendBook = jest.fn();
 const mockSendRemove = jest.fn();
+const mockCancelPair = jest.fn();
 jest.mock('./link', () => ({
   watchLink: {
     supported: true,
@@ -17,6 +18,7 @@ jest.mock('./link', () => ({
     sendPair: (m: unknown) => mockSendPair(m),
     sendBook: (m: unknown) => mockSendBook(m),
     sendRemove: (m: unknown) => mockSendRemove(m),
+    cancelPair: (account: string) => mockCancelPair(account),
   },
 }));
 jest.mock('@/lib/device', () => ({ getDeviceName: () => 'iPhone' }));
@@ -68,9 +70,16 @@ const blank = { ...NO_WATCH, paired: true, installed: true };
 
 let api: { pair: jest.Mock };
 
-beforeEach(() => {
+beforeEach(async () => {
+  await AsyncStorage.clear();
   jest.useFakeTimers({ now: NOW, doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
-  useWatchStore.setState({ status: blank, pairUntil: {} });
+  useWatchStore.setState({
+    status: blank,
+    pairUntil: {},
+    lastPair: undefined,
+    passwordEpochs: {},
+  });
+  mockCancelPair.mockReset().mockResolvedValue(undefined);
   api = { pair: jest.fn(async () => payload) };
   mockRead.mockReset().mockResolvedValue(blank);
   mockSendPair.mockReset().mockResolvedValue(undefined);
@@ -236,6 +245,62 @@ describe('sendBookToWatch', () => {
       expect(Object.keys(useWatchStore.getState().pairUntil)).toEqual(['srv.8']);
     });
 
+    it('releases only the specific pair the watch refused, including an early receipt', async () => {
+      const status = signedInStatus(7);
+      await setUpWatch(api, other);
+      const old = mockSendPair.mock.calls[0][0].pair_id;
+      await setUpWatch(api, other);
+      const current = mockSendPair.mock.calls[1][0].pair_id;
+      expect(old).not.toBe(current);
+      mockRead.mockResolvedValue({ ...status, state: { ...status.state, rejected_pair_id: old } });
+      await expect(sendBookToWatch(api, connection, 3, book)).rejects.toBeInstanceOf(
+        WatchBusyError,
+      );
+      mockRead.mockResolvedValue({
+        ...status,
+        state: { ...status.state, rejected_pair_id: current },
+      });
+      await sendBookToWatch(api, connection, 3, book);
+      expect(mockSendBook).toHaveBeenCalledTimes(1);
+      mockSendPair.mockImplementationOnce(async (message) => {
+        mockRead.mockResolvedValue({
+          ...status,
+          state: { ...status.state, rejected_pair_id: message.pair_id },
+        });
+        await refreshWatch();
+      });
+      await setUpWatch(api, other);
+      expect(useWatchStore.getState().pairUntil).toEqual({});
+    });
+
+    it('cancels a legacy pair by user even when another user shares its server', async () => {
+      const legacy = { ...connection, id: 'srv' };
+      useSession.setState({ connections: [legacy, other] });
+      await useSession.getState().removeConnection(legacy.id);
+      expect(mockCancelPair.mock.calls).toEqual([['srv.7']]);
+    });
+
+    it("does not apply one watch's pending pair to another watch", async () => {
+      useWatchStore.setState({ status: { ...blank, watchId: 'one' } });
+      await setUpWatch(api, other);
+      mockRead.mockResolvedValue({ ...signedInStatus(7), watchId: 'two' });
+      await sendBookToWatch(api, connection, 3, book);
+      expect(mockSendBook).toHaveBeenCalledTimes(1);
+      expect(useWatchStore.getState().pairUntil).toEqual({});
+    });
+
+    it('does not mint a queued pair after its connection is removed', async () => {
+      let answer!: (p: PairingPayload) => void;
+      api.pair.mockReturnValueOnce(new Promise<PairingPayload>((r) => (answer = r)));
+      const ahead = setUpWatch(api, connection);
+      const queued = setUpWatch(api, other);
+      await useSession.getState().removeConnection(other.id);
+      answer(payload);
+      await ahead;
+      await expect(queued).rejects.toBeInstanceOf(WatchSendError);
+      expect(api.pair).toHaveBeenCalledTimes(1);
+    });
+
     it('mints for this account once that pair has run out, in its place', async () => {
       await setUpWatch(api, other);
       jest.setSystemTime(NOW + 601_000);
@@ -262,23 +327,46 @@ describe('sendBookToWatch', () => {
       expect(Object.keys(useWatchStore.getState().pairUntil)).toEqual(['srv.8']);
     });
 
-    it('takes no notice of a pair whose connection has gone', async () => {
+    it('cancels the removed connection on the native link and allows the other account to send', async () => {
       await setUpWatch(api, other);
-      forgetPair('srv.8');
+      await useSession.getState().removeConnection(other.id);
+      expect(mockCancelPair.mock.calls).toEqual([['srv.8']]);
       await sendBookToWatch(api, connection, 3, book);
       expect(mockSendBook).toHaveBeenCalledTimes(1);
     });
 
-    it("drops another account's pair when a forgotten one goes out over it (fe#322)", async () => {
+    it("drops another account's pair once a forgotten one has gone out over it", async () => {
+      await setUpWatch(api, other);
+      // Forgotten after the link took it: the link cancelled the other's undelivered pair for it.
+      mockSendPair.mockImplementationOnce(async () => forgetPair(connection.id));
+      await expect(setUpWatch(api, connection)).rejects.toBeInstanceOf(WatchSendError);
+      expect(useWatchStore.getState().pairUntil).toEqual({});
+      expect(useWatchStore.getState().lastPair).toBeUndefined();
+    });
+
+    it("drops another account's pair when the link rejects a forgotten one waiting for its reply", async () => {
+      await setUpWatch(api, other);
+      // The link cancelled the other's undelivered pair, then this one while the watch had yet to
+      // reply (`cancelPair`), which rejects the send.
+      mockSendPair.mockImplementationOnce(async () => {
+        forgetPair(connection.id);
+        throw new Error('ERR_PAIR_CANCELLED');
+      });
+      await expect(setUpWatch(api, connection)).rejects.toBeInstanceOf(WatchSendError);
+      expect(useWatchStore.getState().pairUntil).toEqual({});
+      expect(useWatchStore.getState().lastPair).toBeUndefined();
+    });
+
+    it("keeps another account's pair when a forgotten mint never goes out over it", async () => {
       await setUpWatch(api, other);
       let answer = (_p: PairingPayload) => {};
       api.pair.mockReturnValueOnce(new Promise<PairingPayload>((r) => (answer = r)));
       const pairing = setUpWatch(api, connection);
       forgetPair('srv.7');
       answer(payload);
-      await pairing;
-      // The link cancelled the other account's undelivered pair for this one, whose token is gone.
-      expect(useWatchStore.getState().pairUntil).toEqual({});
+      await expect(pairing).rejects.toBeInstanceOf(WatchSendError);
+      expect(mockSendPair.mock.calls.map(([m]) => m.user_id)).toEqual([8]);
+      expect(Object.keys(useWatchStore.getState().pairUntil)).toEqual(['srv.8']);
     });
   });
 
@@ -291,9 +379,9 @@ describe('sendBookToWatch', () => {
     const again = setUpWatch(api, connection);
     expect(again).not.toBe(first);
     answer(payload);
-    await Promise.all([first, again]);
+    await Promise.all([expect(first).rejects.toBeInstanceOf(WatchSendError), again]);
     expect(api.pair).toHaveBeenCalledTimes(2);
-    expect(mockSendPair).toHaveBeenCalledTimes(2);
+    expect(mockSendPair).toHaveBeenCalledTimes(1);
     expect(useWatchStore.getState().pairUntil['srv.7']).toBe(NOW + 600_000);
     // A third ask while none is on its way mints afresh, not joining a settled one.
     await setUpWatch(api, connection);
@@ -306,7 +394,8 @@ describe('sendBookToWatch', () => {
     const pairing = setUpWatch(api, connection);
     forgetPair('srv.7');
     answer(payload);
-    await pairing;
+    await expect(pairing).rejects.toBeInstanceOf(WatchSendError);
+    expect(mockSendPair).not.toHaveBeenCalled();
     expect(useWatchStore.getState().pairUntil).toEqual({});
     // The next one is noted as ever.
     await setUpWatch(api, connection);
@@ -319,6 +408,53 @@ describe('sendBookToWatch', () => {
     expect(useWatchStore.getState().pairUntil).toEqual({});
     await sendBookToWatch(api, connection, 3, book);
     expect(api.pair).toHaveBeenCalledTimes(2);
+  });
+
+  it('repairs a revoked watch sign-in before its next book, even after a phone restart', async () => {
+    const original = signedInStatus(7);
+    const old = { ...original, watchId: 'one', state: { ...original.state, password_epoch: '' } };
+    mockRead.mockResolvedValue(old);
+    forgetPair(connection.id);
+    useWatchStore.setState({ passwordEpochs: {} }); // Read the change back from storage.
+    await expect(sendBookToWatch(api, connection, 3, book)).resolves.toEqual({ signInLeft: true });
+    const epoch = mockSendPair.mock.calls[0][0].password_epoch;
+    expect(epoch).toEqual(expect.any(String));
+    expect(mockSendPair.mock.invocationCallOrder[0]).toBeLessThan(
+      mockSendBook.mock.invocationCallOrder[0],
+    );
+    await sendBookToWatch(api, connection, 3, book);
+    expect(api.pair).toHaveBeenCalledTimes(1);
+    expect(useWatchStore.getState().pairUntil[connection.id]).toBeDefined();
+    mockRead.mockResolvedValue({ ...old, state: { ...old.state, password_epoch: epoch } });
+    await expect(sendBookToWatch(api, connection, 3, book)).resolves.toEqual({ signInLeft: false });
+    expect(useWatchStore.getState().pairUntil).toEqual({});
+    expect(api.pair).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses one repair for an older watch and checks another watch separately', async () => {
+    const old = signedInStatus(7);
+    mockRead.mockResolvedValue({ ...old, watchId: 'one' });
+    forgetPair(connection.id);
+    await sendBookToWatch(api, connection, 3, book);
+    jest.setSystemTime(NOW + 601_000);
+    await sendBookToWatch(api, connection, 3, book);
+    expect(api.pair).toHaveBeenCalledTimes(1);
+    mockRead.mockResolvedValue({ ...old, watchId: 'two' });
+    await sendBookToWatch(api, connection, 3, book);
+    expect(api.pair).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops the book behind a native pair cancelled during handoff', async () => {
+    let finish!: () => void;
+    mockSendPair.mockImplementation(() => new Promise<void>((r) => (finish = r)));
+    const sending = sendBookToWatch(api, connection, 3, book);
+    await jest.advanceTimersByTimeAsync(0);
+    forgetPair(connection.id);
+    finish();
+    await expect(sending).rejects.toBeInstanceOf(WatchSendError);
+    expect(mockCancelPair).toHaveBeenCalledWith(connection.id);
+    expect(mockSendBook).not.toHaveBeenCalled();
+    expect(useWatchStore.getState().pairUntil).toEqual({});
   });
 
   it('mints again once the watch signed in with the pair and has since left the account', async () => {

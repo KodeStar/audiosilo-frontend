@@ -19,13 +19,20 @@ import {
   buildBookMessage,
   buildPairMessage,
   buildRemoveMessage,
-  signedInHere,
+  handedToOlderWatch,
+  signedInCurrently,
   watchAccountOf,
   WATCH_PAIR_TTL_SECONDS,
   type WatchableBook,
 } from './watch-model';
 import { removeAskedAt, sameBook } from './watch-rows';
-import { notePairSent, pairEpoch, refreshWatch, useWatchStore } from './watch-store';
+import {
+  notePairSent,
+  pairEpoch,
+  passwordEpochFor,
+  refreshWatch,
+  useWatchStore,
+} from './watch-store';
 
 /** The watch link refused a message (no ApiError: the server was never the problem). */
 export class WatchSendError extends Error {}
@@ -50,21 +57,26 @@ const refused = (cause: unknown): never => {
   throw new WatchSendError('The watch link refused the message', { cause });
 };
 
-/** A pair being minted and sent. `epoch`: `pairEpoch` as its mint began, unset while it still waits
- * for another account's pair ahead of it. */
-type Pairing = { sending: Promise<void>; epoch?: number };
+type Pairing = { sending: Promise<void>; epoch: number };
+
+/** Removal or a password change invalidates work already queued as well as a mint in flight. */
+function checkEpoch(connection: Connection, epoch: number) {
+  if (pairEpoch(connection.id) !== epoch)
+    throw new WatchSendError('This watch sign-in is no longer current');
+}
 
 async function mintAndSendPair(
   api: Pick<ApiClient, 'pair'>,
   connection: Connection,
   pairing: Pairing,
 ) {
-  // A pair forgotten while this one is minted or sent (a password change ends its token) is not
-  // noted as on its way when it lands, and a set up asked meanwhile mints another (fe#322).
-  const epoch = pairEpoch(connection.id);
-  pairing.epoch = epoch;
+  checkEpoch(connection, pairing.epoch);
   const asked = Date.now();
-  const payload = await api.pair({ ttlSeconds: WATCH_PAIR_TTL_SECONDS });
+  const [payload, passwordEpoch] = await Promise.all([
+    api.pair({ ttlSeconds: WATCH_PAIR_TTL_SECONDS }),
+    passwordEpochFor(watchAccountOf(connection)),
+  ]);
+  checkEpoch(connection, pairing.epoch);
   const expiresAt = asked + WATCH_PAIR_TTL_SECONDS * 1000;
   const message = buildPairMessage(
     payload,
@@ -72,9 +84,21 @@ async function mintAndSendPair(
     getDeviceName(),
     expiresAt,
     useSession.getState().connections,
+    Date.now(),
+    passwordEpoch,
   );
-  await watchLink.sendPair(message).catch(refused);
-  notePairSent(connection.id, expiresAt, epoch);
+  try {
+    await watchLink.sendPair(message).catch(refused);
+  } finally {
+    if (pairEpoch(connection.id) !== pairing.epoch) {
+      // The link took this pair in place of any other account's undelivered one, and cancels this
+      // one in turn (a password change or removal, `cancelPair`), also while it still waited for
+      // the watch's reply, which rejects the send: none is on its way now.
+      useWatchStore.setState({ pairUntil: {}, lastPair: undefined });
+    }
+  }
+  checkEpoch(connection, pairing.epoch);
+  notePairSent(connection.id, expiresAt, message.pair_id, passwordEpoch);
 }
 
 /** The pair being minted and sent, by connection id (up to 10 s with a watch slow to reply). */
@@ -93,11 +117,12 @@ const inFlight = new Map<string, Pairing>();
  */
 export function setUpWatch(api: Pick<ApiClient, 'pair'>, connection: Connection): Promise<void> {
   const running = inFlight.get(connection.id);
-  if (running && (running.epoch === undefined || running.epoch === pairEpoch(connection.id))) {
+  const epoch = pairEpoch(connection.id);
+  if (running?.epoch === epoch) {
     return running.sending;
   }
   const ahead = [...inFlight.values()].map((p) => p.sending);
-  const pairing: Pairing = { sending: Promise.resolve() };
+  const pairing: Pairing = { sending: Promise.resolve(), epoch };
   const mint = () => mintAndSendPair(api, connection, pairing);
   pairing.sending = (ahead.length ? Promise.allSettled(ahead).then(mint) : mint()).finally(() => {
     // Only its own entry: a forgotten one may have been followed by the next already.
@@ -144,6 +169,7 @@ async function sendBook(
   connection: Connection,
   libraryId: number,
   book: WatchableBook,
+  epoch: number,
 ): Promise<{ signInLeft: boolean }> {
   // The row appears now, whatever the sign-in ahead of it takes. Up to 5 s go by when the session
   // has yet to answer, so with no watch named yet the row waits for that.
@@ -160,8 +186,16 @@ async function sendBook(
   let watchId = useWatchStore.getState().status.watchId;
   let before = watchId ? noteSending(watchId, account, row, asked) : undefined;
   try {
-    await refreshWatch();
-    const { status, pairUntil } = useWatchStore.getState();
+    const [, passwordEpoch] = await Promise.all([refreshWatch(), passwordEpochFor(account)]);
+    checkEpoch(connection, epoch);
+    const { status, pairUntil, lastPair } = useWatchStore.getState();
+    // A signed-in older watch cannot echo a password stamp. Trust the fresh pair handed to
+    // this particular watch for this account. A phone restart rechecks it with one fresh pair.
+    const legacyHandoff =
+      handedToOlderWatch(status, lastPair) &&
+      lastPair?.connectionId === connection.id &&
+      lastPair.passwordEpoch === passwordEpoch;
+    const requiredEpoch = legacyHandoff ? undefined : passwordEpoch;
     // Named for the first time, or another watch now: the row goes where the book goes.
     if (status.watchId !== watchId) {
       if (watchId) restoreRow(watchId, account, row, before);
@@ -172,16 +206,17 @@ async function sendBook(
     // only once the link has taken it, and this book's own pair would then replace it.
     const minting = [...inFlight.keys()].find((id) => id !== connection.id);
     if (minting !== undefined) throw busyFor(minting);
-    const pair = bookPairStep(status.state, connection, pairUntil, Date.now());
+    const pair = bookPairStep(status.state, connection, pairUntil, Date.now(), requiredEpoch);
     if (pair.step === 'busy') throw busyFor(pair.connectionId);
     if (pair.step === 'pair') await setUpWatch(api, connection);
+    checkEpoch(connection, epoch);
     await watchLink
       .sendBook(buildBookMessage(connection, libraryId, book, Date.now(), asked))
       .catch(refused);
     // Read first: with the transfer in the answer, the row can't read as delivered in between.
     await refreshWatch();
     if (watchId) noteHandedOver(watchId, account, row);
-    return { signInLeft: !signedInHere(status.state, connection) };
+    return { signInLeft: !signedInCurrently(status.state, connection, requiredEpoch) };
   } catch (e) {
     if (watchId) restoreRow(watchId, account, row, before);
     throw e;
@@ -200,8 +235,9 @@ export function sendBookToWatch(
   libraryId: number,
   book: WatchableBook,
 ): Promise<{ signInLeft: boolean }> {
+  const epoch = pairEpoch(connection.id);
   return inTurn(connection, libraryId, book.rel_path, () =>
-    sendBook(api, connection, libraryId, book),
+    sendBook(api, connection, libraryId, book, epoch),
   );
 }
 

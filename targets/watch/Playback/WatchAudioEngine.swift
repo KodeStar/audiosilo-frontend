@@ -351,6 +351,7 @@ final class WatchAudioEngine: NSObject, ObservableObject {
   func play(resumingOn output: String? = nil) {
     if let output, !canResume(on: output) { return }
     guard let b = book, !playing, !starting else { return }
+    if output == nil { interruption.held() }
     problem = nil
     startRefusal.reset()
     if ended {

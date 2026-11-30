@@ -4058,9 +4058,12 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   the renditions request, or (a connection wait) a file lands while no other file's transfer is
   broken, never on bytes in flight (`DownloadWait.ends`): a transfer the server dropped still
   delivers what was on the wire, and one file's bytes say nothing of another's broken transfer.
-  While the app is in front, a book waiting on the connection asks again after 10 s, doubling to
-  every 60 s (`DownloadWait.retryDelay`), which keeps the wait while the server is away and hands
-  over the remaining files when it is back. Content identical to the session's last
+  While the app is in front, the books with no run of their own share one tokenless `GET /server`
+  (`DownloadProbe`): every 30 s while every file of a book is with the session, so a server gone
+  with all of them handed over still shows the wait, and while a book waits on the connection after
+  10 s, doubling to every 60 s per check with no answer (`DownloadWait.retryDelay`), at once on
+  coming back to the front. An answer from the account's own server starts each waiting book's run
+  again, which hands over the remaining files and keeps a transfer still usable. Content identical to the session's last
   context returns success and sends nothing (seen in the watchOS 26.5 framework), so it is no error.
 - **Before the first unlock** (fe#216, fe#219): every file is
   `completeFileProtectionUntilFirstUserAuthentication` and the token `AfterFirstUnlock`, so a
@@ -4069,9 +4072,11 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   read). `JSONFile.load` tells a missing file, a value, an unreadable one (read again later, written
   over never) and a corrupt one apart. Such a launch decides and reports nothing: no `watch-state`, a
   `pair` waits in memory (`AccountRules.change` says `.wait` while nothing reads, never a sign-in
-  that would forget the account and discard its listening) and signs in at `becameActive` (read in
-  its inbox turn, so a newer pair queued ahead of it stands; an expired one that comes after the
-  unlock does not take its place, `AccountRules.endsWait`), a `remove` waits with its ticket, a
+  that would forget the account and discard its listening) and signs in at the first wake after the
+  unlock, the app opened or not (`catchUp` queues it, `AccountRules.retryWaitingPair`; a live locked
+  process looks every 5 s and asks for a background refresh, `waitForUnlock`), read in its inbox
+  turn, so a newer pair queued ahead of it stands; an expired one that comes after the unlock does
+  not take its place (`AccountRules.endsWait`), a `remove` waits with its ticket, a
   book is held, the open span is not recovered, `HeldBooks` writes nothing over its file (and
   writes again, once it can, what no file could take), and `Files.deviceId` is not read (the outbox
   asks for it only to send; an id there but unreadable is never written over, and the stand-in such
@@ -4083,7 +4088,10 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   (the copy a locked launch set aside joins in the same launch) and the download index are read
   again, the span recovered, then the books released and the state published. A background
   download event reads the index itself first (`DownloadManager.handle`); before the first unlock
-  it is dropped. Every book removed while the index is unread (an account left, `removeAll`), what
+  its terminal events wait in memory (`DeferredDownloadEvents`, progress is not kept) and replay in
+  order once it reads, only for books the index held: a cleared or corrupt index discards their
+  staged audio. While an index set aside is there, each read removes the book folders no record
+  names (`DownloadIndexJoin.removeOrphans`). Every book removed while the index is unread (an account left, `removeAll`), what
   it holds is that account's: dropped with its files once it reads, never joined under the account
   signed in now (`DownloadIndexJoin`, fe#323). `removeAll` removes the unread index and every folder
   at once when it can (that flag is in memory only, and a kill before the index read would bring the
@@ -4168,7 +4176,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   also one whose queue still settles (it would start on
   whatever route is left when it lands), and nothing resumes it, in either order of the route
   change and the system's pause (`systemPausedAt` is cleared), also while an interruption holds
-  the book paused (`InterruptionResume.held`, fe#320). In either order of `began` and the
+  the book paused (`InterruptionResume.held`, fe#320). Nested interruptions keep the first one's
+  intent: the book plays again once, after the last end, only if every end said `shouldResume`, and
+  a hold or a manual Play clears it. In either order of `began` and the
   system's pause, automatic resume needs `shouldResume`, the same external output and no active
   call reported by CallKit. On the speaker the listener taps Play again. The engine checks the
   route again after activation, on a route change while that resume starts (one that no longer
@@ -4364,7 +4374,16 @@ downloads and talks to the server directly; the phone only hands it a pairing to
     too). A password change forgets it (`forgetPair`: a server of 2.6.0 or later, server#281, ends
     the account's open pairing tokens with its other sessions; an older one keeps them, so the pair
     stays), also one still being minted or sent (`pairEpoch`:
-    it is not noted when it lands), and so does removing its connection. While
+    it is not noted when it lands), and so does removing its connection. A password change also
+    stamps the account with a random `password_epoch`, kept across restarts (`passwordEpochFor`):
+    a watch that echoes another stamp gets a pair ahead of the next book (`signedInCurrently`); an
+    older watch, which echoes none, is trusted for the rest of the run once that pair went to it
+    (`handedToOlderWatch`). Each pair carries a random `pair_id`, and the watch reports the last
+    one it refused (expired, failed, Keep this account) as `rejected_pair_id`, which ends only that
+    hold, even before the link answers. A removal or a password change cancels that account's
+    undelivered pair on the native link (`cancelPair`, iOS, remembered for the token's 600 s across
+    watch switches), never another account's; one the watch already received can't be recalled.
+    While
     another account's pair has time left, a book is refused with "Your watch is being set up for
     {user} on {server}" (`bookPairStep` `busy`, `WatchBusyError`, D5; one still being minted, in
     `inFlight` and not yet in `pairUntil`, counts too): the watch would sign in to that account first
@@ -4420,10 +4439,12 @@ downloads and talks to the server directly; the phone only hands it a pairing to
     `remove` takes only a copy added no later than it was asked (`RemoveMessage.covers`, the held
     row too), so asking again never takes a copy that came back since. Wear OS orders by `asked_at`
     in place of `sent_at` where present (`removeApplies`; Try again counts as queued then,
-    `DownloadIndex.enqueue`), and sends no `added_at`: the phone can't learn there that a copy came
-    back, so a Remove asked again over a listed copy with no `added_at` carries the time of that
-    tap, never the first one's (which would not take a copy queued since, with the row left saying
-    "removing"). `watch-state`
+    `DownloadIndex.enqueue`), and since 2.7.0 sends `added_at` too (the record's `queuedAt`, a
+    Send for a copy already there moving it on once saved, `DownloadIndex.noteAsked`; a held row's
+    `asked_at`, else `sent_at`, else its arrival). Over a listed copy with no `added_at` (a Wear OS
+    watch before 2.7.0) the phone can't learn that a copy came back, so a Remove asked again there
+    carries the time of that tap, never the first one's (which would not take a copy queued since,
+    with the row left saying "removing"). `watch-state`
     books carry `added_at`: a Remove whose book was added after it is over, and a listed copy from
     before the row's last Send (by over a second: the round trip can lose a millisecond; never on a
     row the watch has listed since that Send, which took its copy as the one sent), or with a
@@ -4637,9 +4658,18 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   again once the files made room); a kill between the record and the files
   leaves a folder no record names, which the next launch drops (`dropOrphans`, off the main thread).
   Not at a launch whose index could not be read, and not while one set aside
-  (`downloads-unread-*.json`) is still there: it is never joined back, so the index written since
-  reads cleanly without the books that one named, and their folders stay rather than go as
-  orphans. Leaving the account removes them and it (`DownloadIndex.removeAll`); nothing else does.
+  (`downloads-unread-*.json`, a corrupt one) is still there: it is never joined back, so the index
+  written since reads cleanly without the books that one named, and their folders stay rather than
+  go as orphans. Leaving the account removes them and it (`DownloadIndex.removeAll`); nothing else
+  does. An index that can't be read is left in place, not set aside: until `DownloadIndex.reload`
+  reads it (each change, `becameActive`, a `BookWorker` run, which retries until then) nothing is
+  written over it, `watch-state` waits, and what was queued meanwhile joins it with the index's copy
+  first (Swift's `DownloadIndexJoin`); an index first read after `removeAll` holds the books of the
+  account that left, and is dropped. A by-hand removal then takes only the record queued meanwhile
+  and its folder (`removeDownload`: the item and place under its ref may be the index's copy), a
+  Remove from the phone waits unacknowledged for the next sweep, and sign-out retries an index it
+  could not delete on the durable writer, ahead of the account and session removals, so a launch
+  before it lands signs out again.
 - **Storage (decision 11)**: `TokenStore` seals the token with a non-exportable Keystore
   AES-GCM key (`audiosilo.session`), ciphertext and `device_id` in `noBackupFilesDir`;
   `allowBackup=false` and `data_extraction_rules.xml` exclude every domain. `device_name` is
@@ -4657,7 +4687,8 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   deletes its own item on a match; the watch reads all its `/to/` items at each start, skips one
   its receipt names, ignores DELETED there, and drops a receipt once its item is gone. A
   `remove` older than the download it would remove is ignored (by `asked_at` where the phone sent
-  one, else `sent_at`). `watch-state` at
+  one, else `sent_at`; a Send still held beside the copy counts too), and one that comes while the
+  download index can't be read gets no receipt, so the next sweep takes it. `watch-state` at
   `/audiosilo/v1/watch-state`. No `state-please`. The app advertises `audiosilo_wear_app`
   (`res/values/wear.xml`), which only Play services reads, by name: `res/raw/audiosilo_wear_keep.xml`
   keeps it through release resource shrinking (a `tools:keep` on a values file's root is dropped at

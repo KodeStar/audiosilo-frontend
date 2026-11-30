@@ -43,6 +43,7 @@ function mockSessionState() {
 jest.mock('@/stores/session', () => ({
   useSession: Object.assign((select: (s: unknown) => unknown) => select(mockSessionState()), {
     getState: mockSessionState,
+    subscribe: () => () => {},
   }),
   onConnectionRemoved: () => () => {},
 }));

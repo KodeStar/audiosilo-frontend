@@ -134,7 +134,7 @@ object PhoneLink {
   /** Keep the item's effect (AppModel, in order), then put its receipt. An unknown message gets none. */
   private suspend fun take(context: Context, me: String, item: InboxItem) {
     val message = PhoneMessages.decodeBytes(item.bytes) ?: return
-    AppModel.get(context).receive(message)
+    if (!AppModel.get(context).receive(message)) return
     remember(seenKey(item))
     val receipt = TakenReceipt.of(item.path, item.bytes) ?: return
     val put = PutDataRequest.create(DataPaths.taken(me, item.path)).setData(PhoneMessages.encodeBytes(receipt)).setUrgent()

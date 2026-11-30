@@ -50,7 +50,10 @@ jest.mock('@/stores/session', () => ({
   useSession: Object.assign(
     (select: (s: unknown) => unknown) =>
       select({ connections: [...mockConnections(), ...mockOtherConnections] }),
-    { getState: () => ({ connections: [...mockConnections(), ...mockOtherConnections] }) },
+    {
+      getState: () => ({ connections: [...mockConnections(), ...mockOtherConnections] }),
+      subscribe: () => () => {},
+    },
   ),
   onConnectionRemoved: () => () => {},
 }));

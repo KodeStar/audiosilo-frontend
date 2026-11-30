@@ -395,6 +395,49 @@ class DownloadIndexTest {
   }
 
   @Test
+  fun aSendAgainAdvancesTheKeptCopyAndSurvivesARestart() {
+    val file = File(dir, "downloads.json")
+    val idx = DownloadIndex(file) { "f" }
+    idx.enqueue(REF, "Book", null, T0.plusSeconds(200), sentAt = T0)
+    idx.update(REF) { it.copy(state = WatchStateBook.State.READY) }
+    val original = idx.record(REF)!!
+    val later = T0.plusSeconds(10)
+    val news = idx.news.value
+    assertEquals(T0, original.stateBook().addedAt)
+    assertTrue(idx.noteAsked(REF, later))
+    assertTrue(idx.noteAsked(REF, later))
+    assertTrue(idx.noteAsked(REF, T0))
+    assertTrue(idx.noteAsked(REF, null))
+    assertEquals(news + 1, idx.news.value)
+    val copy = DownloadIndex(file).record(REF)!!
+    assertEquals(original.copy(sentAt = later), copy)
+    assertEquals(later, copy.stateBook().addedAt)
+    assertFalse(PhoneMessages.removeApplies(RemoveMessage("srv", 7, REF, sentAt = T0.plusSeconds(600), askedAt = T0), copy.queuedAt))
+  }
+
+  @Test
+  fun aSendAgainStaysHeldUntilItsTimeIsSaved() {
+    val file = File(dir, "downloads.json")
+    val idx = DownloadIndex(file)
+    idx.enqueue(REF, "Book", null, T0)
+    val heldFile = File(dir, "held.json")
+    val held = HeldBooks(heldFile)
+    val book = BookMessage("srv", 7, REF, "Book", askedAt = T0.plusSeconds(10))
+    held.hold(book, T0.plusSeconds(50))
+    val unblock = blockRead(file)
+    held.settle(book.accountId, listOf(REF), T0) { idx.noteAsked(it.ref, it.orderedAt) }
+    assertFalse(idx.saved)
+    assertEquals(listOf(book), HeldBooks(heldFile).books.map { it.book })
+    unblock()
+    assertFalse(idx.enqueue(REF, "Book", null, T0))
+    assertTrue(idx.saved)
+    val again = DownloadIndex(file)
+    HeldBooks(heldFile).settle(book.accountId, listOf(REF), T0) { again.noteAsked(it.ref, it.orderedAt) }
+    assertTrue(HeldBooks(heldFile).books.isEmpty())
+    assertEquals(book.askedAt, DownloadIndex(file).record(REF)!!.queuedAt)
+  }
+
+  @Test
   fun survivesAKillAndForgetsTheFileWhenEmpty() {
     val file = File(dir, "downloads.json")
     val idx = DownloadIndex(file) { "f" }
@@ -481,7 +524,7 @@ class DownloadIndexTest {
     assertEquals(listOf(BookRef(3, "Author/Other")), DownloadIndex(file).records.value.map { it.ref })
   }
 
-  // An index that could not be read is set aside and the watch starts with no books (fe#219), but
+  // An index that does not decode is set aside and the watch starts with no books (fe#219), but
   // that launch does not know which books the folders hold: it drops none of them. Nor does a
   // later launch, whose new index reads cleanly but says nothing of the books the one set aside
   // named: while that file is there, every folder stays. Leaving the account removes both.
@@ -509,7 +552,7 @@ class DownloadIndexTest {
     assertFalse(index.exists())
     DownloadIndex(index).dropOrphans(books)
     assertEquals(listOf("folder-1", "folder-2"), books.list()!!.sorted())
-    assertTrue("kept aside", dir.list()!!.any { it.startsWith("downloads-unread-") })
+    assertTrue("kept aside", hasDownloadsAside(dir))
   }
 
   // Leaving the account removes every book and the index set aside with them, so the next
@@ -520,14 +563,14 @@ class DownloadIndexTest {
     File(books, "folder-1/000.m4a").apply { parentFile.mkdirs() }.writeText("x")
     val index = File(dir, "downloads.json").apply { writeText("{not json") }
     val unread = DownloadIndex(index)
-    assertTrue(dir.list()!!.any { it.startsWith("downloads-unread-") })
+    assertTrue(hasDownloadsAside(dir))
     var asideWhileRemoving = false
     unread.removeAll {
-      asideWhileRemoving = dir.list()!!.any { it.startsWith("downloads-unread-") }
+      asideWhileRemoving = hasDownloadsAside(dir)
       books.deleteRecursively()
     }
     assertTrue("the books go first: a kill between leaves the folders kept, not orphans", asideWhileRemoving)
-    assertFalse(dir.list()!!.any { it.startsWith("downloads-unread-") })
+    assertFalse(hasDownloadsAside(dir))
     // A kill inside a later removal leaves an orphan, and the launch drops it.
     File(books, "folder-left/000.m4a").apply { parentFile.mkdirs() }.writeText("x")
     DownloadIndex(index).dropOrphans(books)
