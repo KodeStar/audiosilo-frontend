@@ -40,6 +40,13 @@ struct DownloadRecord: Codable, Equatable, Identifiable {
   var taskFolder: String? = nil
   func tag(for path: String) -> DownloadTaskTag { DownloadTaskTag(book: id, path: path, folder: taskFolder) }
 
+  /// Read the item again on the next run, under a new task tag: an event of a transfer begun
+  /// before (still finishing as it is cancelled) is no longer this copy's.
+  mutating func forgetFiles() {
+    files = []
+    taskFolder = UUID().uuidString
+  }
+
   /// The phone's approved original files, not the watch rendition.
   var isOriginal: Bool { originalFilesSha256 != nil }
   var preparesOnWake: Bool { state == .queued && !isOriginal }

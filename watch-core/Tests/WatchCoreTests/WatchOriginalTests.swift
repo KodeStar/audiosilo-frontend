@@ -110,6 +110,20 @@ final class WatchOriginalTests: XCTestCase {
     }
   }
 
+  /// A copy that forgets its files gets a new task tag: the original's transfers still finishing
+  /// are not the watch copy's a Try again may fall back to, whose files share the paths.
+  func testForgottenFilesTakeANewTaskTag() {
+    var record = DownloadRecord(ref: BookRef(libraryId: 3, path: "book"), title: "Book", folder: "disk", state: .downloading,
+                                addedAt: Date(), originalFilesSha256: "confirmed", taskFolder: "disk")
+    record.files = [DownloadedFile(path: "book/01.m4b", local: "000.m4b", bytes: 10, done: true, originalBytes: 10)]
+    let before = record.tag(for: "book/01.m4b")
+    record.forgetFiles()
+    XCTAssertTrue(record.files.isEmpty)
+    XCTAssertEqual(record.folder, "disk")
+    XCTAssertNotEqual(record.tag(for: "book/01.m4b"), before)
+    XCTAssertNotNil(record.taskFolder)
+  }
+
   /// A server that takes the connection and never answers: the probe gives up at its time limit
   /// (the book is then not offered as originals) instead of holding the phone's lookup.
   func testPhoneProbeGivesUpOnASilentServer() async throws {

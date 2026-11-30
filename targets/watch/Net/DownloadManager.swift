@@ -257,6 +257,13 @@ final class DownloadManager: ObservableObject {
   /// Everything of a book on the watch but its record: its run, its tasks, its files, its item cache.
   private func discard(_ r: DownloadRecord) {
     stopWork(r.id)
+    dropTransfers(r)
+    percents[r.id] = nil
+    try? FileManager.default.removeItem(at: Files.item(r.ref))
+  }
+
+  /// A copy's transfers and landed files, gone.
+  private func dropTransfers(_ r: DownloadRecord) {
     broken[r.id] = nil
     BackgroundDownloads.shared.cancel(book: r.id, folder: r.taskFolder)
     // A cancelled task brings no event: forget its hand-off and resume data here, or the same
@@ -268,9 +275,18 @@ final class DownloadManager: ObservableObject {
     }
     fractions[r.id] = nil
     serverReady[r.id] = nil
-    percents[r.id] = nil
     try? FileManager.default.removeItem(at: folder(of: r))
-    try? FileManager.default.removeItem(at: Files.item(r.ref))
+  }
+
+  /// An original copy whose file is gone from the server reads its item again on Try again, which
+  /// may fall back to the watch copy: its other transfers stop, its landed files go, and its tasks
+  /// get a new tag (`DownloadRecord.forgetFiles`), so a transfer of the original still running, or
+  /// one finishing as it is cancelled, never lands as the watch copy's file, and the original's
+  /// `NNN.m4b` / `NNN.mp4` files never stay beside the watch copy's `NNN.m4a`.
+  private func forgetOriginal(_ r: DownloadRecord, _ message: String) {
+    dropTransfers(r)
+    update(r.id) { $0.forgetFiles() }
+    fail(r.id, message)
   }
 
   /// Remove every book (the account left). Every transfer is that account's, also one of a book no
@@ -604,8 +620,11 @@ final class DownloadManager: ObservableObject {
         }
         process(tag.book, after: after)
       } else if let message = RenditionPlan.message(refusal) {
-        if RenditionPlan.forgetsFiles(after: refusal, original: r.isOriginal) { update(tag.book) { $0.files = [] } }
-        fail(tag.book, message)
+        if RenditionPlan.forgetsFiles(after: refusal, original: r.isOriginal) {
+          forgetOriginal(r, message)
+        } else {
+          fail(tag.book, message)
+        }
       }
     case .failed(_, let data):
       handedOff.remove(tag)

@@ -4134,7 +4134,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   going to the background would lose downloads from a server only reachable at home. A rendition list that does not hold the book's
   files fails the book (the book changed; Try again reads the item afresh), as does an original's
   file the server no longer has (a 404 or 403 drops the copy's file list,
-  `RenditionPlan.forgetsFiles`), so does an answer the
+  `RenditionPlan.forgetsFiles`; `DownloadManager.forgetOriginal` also stops the copy's other
+  transfers, removes its landed files and gives its tasks a new tag, `DownloadRecord.forgetFiles`,
+  so a Try again that falls back to the watch copy never takes the original's bytes), so does an answer the
   watch can't decode ("Your server sent something this watch can't read.", `RenditionPlan.trouble`
   `.unreadable`, fe#320: the server answered, so it is no wait on the connection asking again every
   minute), and a refused
