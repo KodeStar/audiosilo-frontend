@@ -102,6 +102,8 @@ final class AppModel: ObservableObject {
   /// A replace the listener confirmed with Discard whose exchange got no answer: its next attempt
   /// (the retry, or the context read again) keeps that choice instead of asking again.
   private var discardingPair: PairMessage?
+  /// The events waiting when that Discard was chosen (`AccountRules.keepsDiscard`).
+  private var discardingEvents: Set<String> = []
   private var pairRetry: Task<Void, Never>?
   private var exchangingPair: PairMessage?
   /// A pair that came before the watch's first unlock, kept in memory only (its pairing token is
@@ -668,7 +670,6 @@ final class AppModel: ObservableObject {
       }
       return
     }
-    let discard = discard || p == discardingPair
     pairRetry?.cancel()
     pairRetry = nil
     retryingPair = nil
@@ -698,6 +699,9 @@ final class AppModel: ObservableObject {
       // The open span goes into the outbox before the rule is asked.
       engine.stop()
     }
+    // A Discard chosen for this pair's earlier try, unless listening was recorded since.
+    let discard = discard || (p == discardingPair
+      && AccountRules.keepsDiscard(chosen: discardingEvents, unsent: outbox.events.map(\.id)))
     let change = AccountRules.change(current: account?.accountId, incoming: p.accountId, unsent: outbox.unsentCount,
                                      discard: discard, readable: readable)
     if change == .wait {
@@ -818,6 +822,7 @@ final class AppModel: ObservableObject {
       // in this process too. Neither path mints a new token or extends the deadline.
       retryingPair = p
       discardingPair = discard ? p : nil
+      discardingEvents = discard ? Set(outbox.events.map(\.id)) : []
       pairRetry = Task {
         do { try await Task.sleep(for: .seconds(max(0, min(30, p.expiresAt.timeIntervalSinceNow)))) }
         catch { return }

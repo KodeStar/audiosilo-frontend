@@ -71,6 +71,14 @@ enum AccountRules {
     return kept != new
   }
 
+  /// Whether a Discard the listener confirmed for a replace still stands when its pair is tried
+  /// again (the exchange got no answer). The account stays in use between tries, so it stands only
+  /// while every event waiting now (`unsent`, by id) was waiting when they chose (`chosen`):
+  /// listening recorded since is asked about again, never dropped unseen.
+  static func keepsDiscard(chosen: Set<String>, unsent: [String]) -> Bool {
+    unsent.allSatisfy(chosen.contains)
+  }
+
   /// Whether signing out may go ahead now.
   static func signOut(unsent: Int, discard: Bool) -> SignOutGate {
     unsent > 0 && !discard ? .blocked(unsent: unsent) : .allowed

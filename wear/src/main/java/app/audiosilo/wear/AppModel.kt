@@ -251,6 +251,8 @@ class AppModel private constructor(private val context: Context) {
    * (PhoneLink reads the item again) keeps that choice instead of asking again.
    */
   @Volatile private var discardingPair: PairMessage? = null
+  /** The events waiting when that Discard was chosen (`AccountRules.keepsDiscard`). */
+  @Volatile private var discardingEvents: Set<String> = emptySet()
   private val receipts = context.getSharedPreferences("audiosilo.watch.pairReceipts", Context.MODE_PRIVATE)
 
   private fun settlePair(pair: PairMessage, refused: Boolean) {
@@ -809,7 +811,9 @@ class AppModel private constructor(private val context: Context) {
     if (!deciding && pendingPair == p) return false
     // The open span goes into the outbox before the rule is asked.
     if (another) engine.stop()
-    val dropListening = discard || p == discardingPair
+    // A Discard chosen for this pair's earlier try, unless listening was recorded since.
+    val dropListening =
+      discard || (p == discardingPair && AccountRules.keepsDiscard(discardingEvents, outbox.events.map { it.id }))
     val change = AccountRules.change(current?.accountId, p.accountId, outbox.unsentCount, dropListening)
     if (change is AccountChange.Blocked) {
       _pendingReplace.value = PendingReplace.Waiting
@@ -845,7 +849,12 @@ class AppModel private constructor(private val context: Context) {
     if (current == null) _phase.value = Phase.Setup(SetupStatus.SigningIn)
 
     fun failed(message: String, definitive: Boolean = true): Boolean {
-      if (definitive) settlePair(p, refused = true) else discardingPair = p.takeIf { dropListening }
+      if (definitive) {
+        settlePair(p, refused = true)
+      } else {
+        discardingPair = p.takeIf { dropListening }
+        discardingEvents = if (dropListening) outbox.events.map { it.id }.toSet() else emptySet()
+      }
       if (_account.value == null) {
         _phase.value = Phase.Setup(SetupStatus.Failed(message))
       } else if (change == AccountChange.Replace) {
