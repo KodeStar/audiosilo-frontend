@@ -36,6 +36,7 @@ export const watchLink: WatchLink = native
       ...(native.cancelPair
         ? { cancelPair: async (account: string) => native.cancelPair?.(account) }
         : {}),
+      isAAC: native.isAAC?.bind(native),
       sendBook: (message) => native.sendBook(message),
       sendRemove: (message) => native.sendRemove(message),
       ...(native.openInstallOnWatch

@@ -1,3 +1,4 @@
+import { Alert } from 'react-native';
 import { act, renderHook } from '@testing-library/react-native';
 
 import type { User } from '@/api/types';
@@ -5,10 +6,15 @@ import type { User } from '@/api/types';
 const mockSendPair = jest.fn();
 const mockSendBook = jest.fn();
 const mockRead = jest.fn();
+const mockItem = jest.fn();
+let mockKind = 'apple';
 let mockListener: ((s: unknown) => void) | null = null;
 jest.mock('./link', () => ({
   watchLink: {
     supported: true,
+    get kind() {
+      return mockKind;
+    },
     read: () => mockRead(),
     subscribe: (l: (s: unknown) => void) => {
       mockListener = l;
@@ -19,13 +25,16 @@ jest.mock('./link', () => ({
 }));
 jest.mock('@/lib/device', () => ({ getDeviceName: () => 'iPhone' }));
 const mockToast = jest.fn();
-jest.mock('@/components/ui/toast', () => ({ toast: (o: unknown) => mockToast(o) }));
+jest.mock('@/components/ui/toast', () => ({
+  toast: (o: unknown) => mockToast(o),
+  dismissToast: jest.fn(),
+}));
 let mockRenditions: string[] | undefined = ['watch'];
 jest.mock('@/api/hooks', () => ({
   useServerInfo: () => ({ data: { renditions: mockRenditions } }),
 }));
 const mockPair = jest.fn();
-jest.mock('@/api/provider', () => ({ useOptionalApi: () => ({ pair: mockPair }) }));
+jest.mock('@/api/provider', () => ({ useOptionalApi: () => ({ pair: mockPair, item: mockItem }) }));
 let mockUser: Partial<User> = { id: 7, username: 'ada' };
 function mockSessionState() {
   return {
@@ -61,6 +70,8 @@ const book = { rel_path: 'A/B', title: 'B', author: 'A' };
 
 beforeEach(() => {
   mockRenditions = ['watch'];
+  mockKind = 'apple';
+  mockItem.mockReset();
   mockUser = { id: 7, username: 'ada' };
   mockRead.mockReset().mockResolvedValue(installed);
   mockPair.mockReset().mockResolvedValue({ base_url: 'https://b', pairing_token: 't' });
@@ -100,6 +111,110 @@ describe('useSendToWatch', () => {
     const { result } = await mount();
     expect(result.current).toBeNull();
   });
+
+  const aacBook = {
+    ...book,
+    rel_path: 'Book.m4b',
+    codec: 'aac',
+    size: 104857600,
+    duration: 3600,
+    is_folder: false,
+  };
+  const capable = {
+    ...installed,
+    state: {
+      original_downloads: true as const,
+      signed_in: true,
+      server_id: 'srv',
+      user_id: 7,
+      books: [],
+      unsent_events: 0,
+      couldnt_sync: 0,
+    },
+  };
+  function useCapableWatch() {
+    mockRead.mockResolvedValue(capable);
+    mockItem.mockResolvedValue(aacBook);
+    useWatchStore.setState({ status: capable });
+  }
+
+  it.each(['Original quality', 'Watch copy', 'Cancel'])(
+    'compares both sizes before %s',
+    async (button) => {
+      useCapableWatch();
+      const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+      try {
+        const { result } = await mount();
+        await act(async () => result.current!(aacBook));
+        expect(mockSendPair).not.toHaveBeenCalled();
+        expect(mockSendBook).not.toHaveBeenCalled();
+        const [, message, buttons] = alert.mock.calls[0];
+        expect(message).toContain('100 MB');
+        expect(message).toContain('21 MB');
+        expect(buttons?.find((b) => b.isPreferred)?.text).toBe('Watch copy');
+        await act(async () => buttons?.find((b) => b.text === button)?.onPress?.());
+        if (button === 'Cancel') {
+          expect(mockSendBook).not.toHaveBeenCalled();
+        } else {
+          const sent = mockSendBook.mock.calls[0][0];
+          expect(sent.v).toBe(1);
+          if (button === 'Original quality')
+            expect(sent.original_files_sha256).toMatch(/^[a-f0-9]{64}$/);
+          else expect(sent).not.toHaveProperty('original_files_sha256');
+        }
+      } finally {
+        alert.mockRestore();
+      }
+    },
+  );
+
+  it('can send the watch copy while a slow file check is still running', async () => {
+    jest.useFakeTimers();
+    try {
+      useCapableWatch();
+      let finish!: (b: typeof aacBook) => void;
+      mockItem.mockReturnValue(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      );
+      const { result } = await mount();
+      await act(async () => result.current!(aacBook));
+      await act(async () => jest.advanceTimersByTime(800));
+      const wait = mockToast.mock.calls.at(-1)?.[0];
+      expect(wait.action.label).toBe('Watch copy');
+      await act(async () => wait.action.onPress());
+      await act(async () => finish(aacBook));
+      expect(mockSendBook).toHaveBeenCalledTimes(1);
+      expect(mockSendBook.mock.calls[0][0]).not.toHaveProperty('original_files_sha256');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it.each(['older watch', 'Wear', 'already queued', 'lookup failed'])(
+    'sends the rendition for %s',
+    async (reason) => {
+      if (reason !== 'older watch') useCapableWatch();
+      if (reason === 'Wear') mockKind = 'wear';
+      if (reason === 'already queued') {
+        const status = {
+          ...capable,
+          state: {
+            ...capable.state,
+            books: [{ library_id: 3, path: aacBook.rel_path, title: 'B', state: 'ready' as const }],
+          },
+        };
+        mockRead.mockResolvedValue(status);
+        useWatchStore.setState({ status });
+      }
+      if (reason === 'lookup failed') mockItem.mockRejectedValue(new Error('offline'));
+      const { result } = await mount();
+      await act(async () => result.current!(aacBook));
+      expect(mockItem).toHaveBeenCalledTimes(reason === 'lookup failed' ? 1 : 0);
+      expect(mockSendBook.mock.calls[0][0]).not.toHaveProperty('original_files_sha256');
+    },
+  );
 
   it('says what may be left to do when it had to sign the watch in', async () => {
     const { result } = await mount();

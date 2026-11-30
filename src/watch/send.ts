@@ -171,6 +171,7 @@ async function sendBook(
   book: WatchableBook,
   epoch: number,
   asked: number,
+  originalFiles?: string,
 ): Promise<{ signInLeft: boolean }> {
   // The row appears now, whatever the sign-in ahead of it takes. Up to 5 s go by when the session
   // has yet to answer, so with no watch named yet the row waits for that.
@@ -212,7 +213,18 @@ async function sendBook(
     const now = Date.now();
     if (holdExpired(asked, now)) throw new WatchSendError('The book request has expired');
     await watchLink
-      .sendBook(buildBookMessage(connection, libraryId, book, now, asked))
+      .sendBook(
+        buildBookMessage(
+          connection,
+          libraryId,
+          book,
+          now,
+          asked,
+          watchLink.kind === 'apple' && status.state?.original_downloads
+            ? originalFiles
+            : undefined,
+        ),
+      )
       .catch(refused);
     // Read first: with the transfer in the answer, the row can't read as delivered in between.
     await refreshWatch();
@@ -235,11 +247,12 @@ export function sendBookToWatch(
   connection: Connection,
   libraryId: number,
   book: WatchableBook,
+  originalFiles?: string,
 ): Promise<{ signInLeft: boolean }> {
   const epoch = pairEpoch(connection.id);
   const asked = Date.now();
   return inTurn(connection, libraryId, book.rel_path, () =>
-    sendBook(api, connection, libraryId, book, epoch, asked),
+    sendBook(api, connection, libraryId, book, epoch, asked, originalFiles),
   );
 }
 

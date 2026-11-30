@@ -4107,10 +4107,18 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   (`DownloadIndex` sets an unreadable or corrupt one aside, `JsonFile.load`, the same vectors) and
   the failed move (`DownloadIndex` and `Outbox` write nothing until `JsonFile.setAside` has it out
   of the way).
-- **Downloads are the watch rendition**, prepared and polled in the foreground
+- **Downloads default to the watch rendition.** Send to watch on iPhone offers original quality
+  when the Apple Watch advertises `original_downloads` and the book is AAC in m4b, m4a or mp4
+  throughout. A folder book's codec names its first part, so the phone checks multipart audio
+  with AVFoundation. The listener sees both sizes before choosing. The optional v1 book field
+  `original_files_sha256` binds that choice to the checked paths and sizes in play order. The
+  watch compares its fresh timeline, then downloads matching originals directly with media URL
+  auth and keeps each container's extension. A changed timeline uses the rendition. Wear OS
+  uses the rendition. Existing copies use the local names in their saved records.
+  The watch rendition is prepared and polled in the foreground
   (`Core/RenditionPlan.swift`), each ready file fetched by the background `URLSession`
   (`Net/BackgroundDownloads.swift`, the one session, reattached at launch) after a free-space
-  check (the rendition's bytes plus 200 MB, for what is not yet landed or with the session). A
+  check (the files' bytes plus 200 MB, for what is not yet landed or with the session). A
   transfer's resume data is used only while it would send the same URL and token (else the file
   starts again), and a transfer in flight is cancelled and asked for again when the app sees it
   would go on with another token, or at the home address after the pick left home
