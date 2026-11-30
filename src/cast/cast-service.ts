@@ -1672,8 +1672,12 @@ export class CastPlaybackService implements PlaybackService {
     if (!want?.queued) return;
     want.queued = false;
     if (status.playerState === 'paused' && this.playIntent === true) {
-      this.landingPlay = { queue: this.queueSeq, ask: this.asks };
-      void this.remote.play().catch(() => undefined);
+      const sent = { queue: this.queueSeq, ask: this.asks };
+      this.landingPlay = sent;
+      // Rejected: no play went, so the load's answer still sends one.
+      void this.remote.play().catch(() => {
+        if (this.landingPlay === sent) this.landingPlay = null;
+      });
     }
   }
 
