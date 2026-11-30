@@ -2713,9 +2713,15 @@ export class CastPlaybackService implements PlaybackService {
     if (this.stuckOwned()) return this.clearStuck();
     const remaining = (this.stall?.at ?? -Infinity) + STUCK_MS - this.now();
     if (remaining > 0) return this.armStuck(remaining);
+    // One check at a time (a pushed replay asks too, `onStatus`); a throw in the fold must not
+    // leave the window checking for good, every later frozen status dropped.
     stuck.checking = true;
-    const status = await this.read(false, stuck);
-    stuck.checking = false;
+    let status: CastStatusRead;
+    try {
+      status = await this.read(false, stuck);
+    } finally {
+      stuck.checking = false;
+    }
     if (this.ending || this.stuck !== stuck) return;
     // The read can start a reload or a hold of ours (its error, its skip on), shown `playing`
     // while it mints: that owns the state now, and a `loading` here would hand it to the
