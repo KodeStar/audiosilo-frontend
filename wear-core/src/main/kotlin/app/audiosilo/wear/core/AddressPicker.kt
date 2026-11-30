@@ -93,11 +93,8 @@ object AddressPicker {
    * with no home address, the away address when it is another one. Null otherwise (with a home
    * address, `choose` already falls back to away).
    */
-  fun standIn(serverURL: String, addresses: ServerAddresses?): String? {
-    if (addresses?.home != null) return null
-    val away = addresses?.away ?: return null
-    return if (sameURL(away, serverURL)) null else away
-  }
+  fun standIn(serverURL: String, addresses: ServerAddresses?): String? =
+    addresses?.away?.takeIf { addresses.home == null && !sameURL(it, serverURL) }
 
   /**
    * Pick now: probe home (when there is one, with no token), then `choose`. With no home address but
@@ -183,7 +180,8 @@ object AddressPicker {
    * home http address under `pairingFallback`'s rule). A server's own answer (`APIError`, not a
    * gateway's, [noAnswer], nor a proxy's) at any address ends it: the token is single use. Anything
    * else at the base (no answer, a captive portal's page, a proxy's 401) goes on to the other
-   * addresses; at those, only an answer that left the token unused does ([tokenUnused]). `attempt` exchanges at a base; `isTimeout` tells a timeout from other failures.
+   * addresses; at those, only an answer that left the token unused does ([tokenUnused]). `attempt`
+   * exchanges at a base; `isTimeout` tells a timeout from other failures.
    * Returns the answer and the base that gave it, or throws the base's own error.
    */
   suspend fun <T> exchange(

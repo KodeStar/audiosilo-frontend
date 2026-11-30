@@ -77,7 +77,7 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
 
   /// Throw the server's answer as an `APIError` unless it is a success (a 401 a proxy sent says so:
   /// `UnauthorizedOrigin`, with `marksUnauthorized`).
-  static func check(_ response: URLResponse, _ data: Data?, marksUnauthorized: Bool? = nil) throws {
+  static func check(_ response: URLResponse, _ data: Data?, marksUnauthorized: Bool?) throws {
     guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
     guard !(200..<300).contains(http.statusCode) else { return }
     throw APIError(status: http.statusCode, body: data, retryAfterHeader: http.value(forHTTPHeaderField: "Retry-After"),

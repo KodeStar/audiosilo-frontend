@@ -207,7 +207,7 @@ class ApiClient(
         .build()
 
     /** Throw the server's answer as an `APIError` unless it is a success. */
-    fun check(resp: Response, body: String?, marksUnauthorized: Boolean? = null) {
+    fun check(resp: Response, body: String?, marksUnauthorized: Boolean?) {
       if (resp.isSuccessful) return
       throw APIError.of(resp.code, body, resp.header("Retry-After"), resp.header(UnauthorizedOrigin.HEADER), marksUnauthorized)
     }

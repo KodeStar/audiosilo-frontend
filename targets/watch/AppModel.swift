@@ -252,7 +252,7 @@ final class AppModel: ObservableObject {
   /// URL session and refresh wakes may carry no new phone message. Bounded like the phone's wake
   /// (`PhoneLink.WAKE_LIMIT` from the wake's start, fe#535): a sign-in or server check that hangs
   /// keeps its turn and goes on in the next run, instead of holding the wake until the system ends it.
-  func finishWake(until deadline: ContinuousClock.Instant = .now.advanced(by: .seconds(PhoneLink.WAKE_LIMIT))) async {
+  func finishWake(until deadline: ContinuousClock.Instant = PhoneLink.wakeDeadline()) async {
     catchUp()
     _ = await inbox.wait(until: deadline)
   }

@@ -14,6 +14,8 @@ final class PhoneLink: NSObject, WCSessionDelegate, @unchecked Sendable {
   /// How long a wake waits: a connectivity wake for the session to hand the phone's messages over,
   /// a URL-session or refresh wake for the inbox's turns (`AppModel.finishWake`).
   static let WAKE_LIMIT: TimeInterval = 20
+  /// When a wake that starts now has to finish (`WAKE_LIMIT`).
+  static func wakeDeadline() -> ContinuousClock.Instant { .now.advanced(by: .seconds(WAKE_LIMIT)) }
   let inbox = PhoneInbox()
 
   /// Told of every message the contract knows, on the main queue. Messages that arrive before
