@@ -521,11 +521,19 @@ class AppModel private constructor(private val context: Context) {
     return now?.accountId == a.accountId && now.signedInAt == a.signedInAt
   }
 
-  /** The kept session's client; `base` has answered as `a`'s server. */
-  private fun tokenClient(a: Account, base: String): ApiClient? {
+  /**
+   * The kept session's client; `base` has answered as `a`'s server, and sends while `a` is signed in and
+   * `holds` (the router's proof of it). Asked and told on the main thread, which the router's pick lives on.
+   */
+  private fun tokenClient(a: Account, base: String, holds: () -> Boolean = { router.holds(base) }): ApiClient? {
     val token = tokens.token() ?: return null
-    return ApiClient(base, token, marksUnauthorized = _server.value?.marksUnauthorized, serverId = a.serverId) {
-      // Told where the answer was read, off the main thread, which the router's pick lives on.
+    return ApiClient(
+      base,
+      token,
+      marksUnauthorized = _server.value?.marksUnauthorized,
+      serverId = a.serverId,
+      holds = { withContext(Dispatchers.Main.immediate) { isSession(a) && holds() } },
+    ) {
       withContext(Dispatchers.Main.immediate) { router.disproved(it) }
     }
   }
@@ -597,12 +605,14 @@ class AppModel private constructor(private val context: Context) {
   /** Ask the server whether it can serve the watch (kept for offline launches). */
   suspend fun checkServer() {
     val a = _account.value ?: return
-    val info = orNull { ApiClient(router.base(a), null).serverInfo() } ?: return
+    val base = router.base(a)
+    val info = orNull { ApiClient(base, null).serverInfo() } ?: return
     // Signed out (or switched) while it was asked: the answer is no longer this account's.
     if (!isSession(a)) return
     // Another server now at the address (fe#552): not this one, so its answer is not kept (its
-    // `unauthorized_mark` would decide whose a 401 is), as if it had not answered.
-    if (!AddressPicker.isThisServer(info, a.serverId)) return
+    // `unauthorized_mark` would decide whose a 401 is), as if it had not answered, and no token goes
+    // there (fe#560).
+    if (!AddressPicker.isThisServer(info, a.serverId)) return router.disproved(base)
     _server.value = info
     serverFile.write(info)
     _phase.value = if (info.supportsWatch) Phase.Ready else Phase.TooOld(info.version)
@@ -694,17 +704,14 @@ class AppModel private constructor(private val context: Context) {
     }
     if (outbox.unsentCount > 0) {
       // In the foreground, the app's pick (waited for while it asks who answers).
-      val base =
-        if (inForeground) {
-          router.proven(a) { inForeground }
-        } else {
-          tokenlessPick(a)
-        }
+      val inApp = inForeground
+      val asked = AddressRouter.SINCE_BOOT()
+      val base = if (inApp) router.proven(a) { inForeground } else tokenlessPick(a)
       // Signed out or switched while it picked: this account's token goes nowhere now.
       if (_account.value?.accountId != a.accountId) return SyncSchedule.Outcome.DONE
       // No address answered as this server: a failed attempt, as offline. Nor when the pick it waited
       // for was dropped (the app went to the background). The next run picks.
-      val api = base?.let { tokenClient(a, it) } ?: NoServer
+      val api = base?.let { tokenClient(a, it) { if (inApp) router.holds(it) else !AddressRouter.aged(asked) } } ?: NoServer
       _syncing.value = true
       try {
         for (round in 1..SyncSchedule.WORKER_ROUNDS) {
@@ -1087,9 +1094,10 @@ class AppModel private constructor(private val context: Context) {
           p.addresses,
           p.serverId,
           attempt = { url ->
+            val asked = AddressRouter.SINCE_BOOT()
             val s = ApiClient(url, null, marksUnauthorized = marks).exchange(p.pairingToken, deviceName)
             if (s.session.serverId != p.serverId || s.session.user.id != p.userId) throw WrongServer()
-            s
+            s to asked
           },
           isTimeout = ApiClient::isTimeout,
           probe = { ApiClient.probeServerId(it) },
@@ -1108,9 +1116,11 @@ class AppModel private constructor(private val context: Context) {
           else -> failed("The sign-in answer could not be read. Send again from your phone.")
         }
       }
-    val session = exchanged.answer.session
-    // Where the exchange proved the server; null when the address only redirected to it (fe#560).
-    val proven = exchanged.base.takeIf { exchanged.answer.itself }
+    val (signedIn, asked) = exchanged.answer
+    val session = signedIn.session
+    // Where the exchange proved the server; null when the address only redirected to it, and once its
+    // answer is too old (a freeze: fe#560).
+    fun proven() = exchanged.base.takeIf { signedIn.itself && !AddressRouter.aged(asked) }
     val a =
       Account(
         serverId = p.serverId,
@@ -1126,7 +1136,7 @@ class AppModel private constructor(private val context: Context) {
     // recorded first, so a logout that gets no answer is tried again (fe#540).
     fun endSession() {
       scope.launch {
-        if (withContext(Dispatchers.IO) { revokes.endUnkept(a, session.token, proven) }) retryRevokes()
+        if (withContext(Dispatchers.IO) { revokes.endUnkept(a, session.token, proven()) }) retryRevokes()
       }
     }
     if (_account.value?.accountId != current?.accountId) {
@@ -1160,7 +1170,7 @@ class AppModel private constructor(private val context: Context) {
     }
     _account.value = a
     outbox.recoverListening(a.accountId, places, spans)
-    router.start(proven?.takeIf { AddressPicker.isOwn(it, a.serverUrl, a.addresses) })
+    router.start(proven()?.takeIf { AddressPicker.isOwn(it, a.serverUrl, a.addresses) }, asked)
     _phase.value = Phase.Ready
     _pendingReplace.value = null
     settlePair(p, refused = false)

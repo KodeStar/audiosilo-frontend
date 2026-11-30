@@ -4431,28 +4431,33 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   outbox counts a failed attempt (`NoServer`), a book waits on the connection, a logout waits (Wear)
   or is not sent (Apple Watch), and the foreground asks again every 90 s, as it does with a home
   address or while away stands in. A pick's proof lasts 90 s from the ask, not the answer, which
-  a suspended app can read much later (`AddressPick.PROOF`, Wear's `HOME_RECHECK` by `SINCE_BOOT`,
-  `ProvenBookServer` too), or until the next pick, going to the background (a home pick; nothing
-  takes its place unasked) or sign-out: a suspended watch can wake on another network, where the
-  paired URL of its home network is another box. An address that only redirects to the server is no
-  proof (`answersItself`, shared cases in `redirected-answer.json`), in an exchange neither: that
-  sign-in stands, with no pick and no logout sent there. What a person
-  or a wake waits on goes through `provenClient()`, which joins the pick in flight or makes one
-  (`Core/AddressPick.swift`, Wear `AddressRouter.proven`), takes one that proved nothing for its
-  answer, and returns at once when given up on. A local start waits no longer than the pull before
-  play always did: with nothing proven and a home address, the address to fall back to is asked
-  beside home and used as soon as it answers (not while the pick is home, only its proof too old: it
-  would flip to away and back at each recheck). A phone wake asks within its budget
-  (`PhoneBookWake.within`). In the background no home address is asked while
-  another is known, and a home-only server's is asked for each request, never kept. A probe has
-  2.5 s while another address is left to try, and the last one 10 s (`patientProbe`: a slow link),
-  less than the 20 s a request there would have had; what waits on it in the foreground has its own
-  limit (the pull before play, 5 s).
+  a suspended app can read much later (`AddressPick.PROOF`, Wear's `HOME_RECHECK` by `SINCE_BOOT`;
+  `ProvenBookServer`, the exchange's own answer and each probe are aged the same way), or until a
+  pick asks it in vain, going to the background (a home pick; nothing takes its place unasked) or
+  sign-out: a suspended watch can wake on another network, where the paired URL of its home network
+  is another box. A client outlives none of these, nor its session: before each request it asks
+  whether that is still signed in and its address still proven (`AddressPick.holds`, Wear
+  `AddressRouter.holds`), and fails as offline when not. It never asks the server again inside a request, whose `sent_at` is already written. An
+  address that only redirects to the server is no proof (`answersItself`, shared cases in
+  `redirected-answer.json`), in an exchange neither: that sign-in stands, with no pick and no logout
+  sent there. What a person or a wake waits on goes through `provenClient()`, which joins the pick
+  in flight or makes one (`Core/AddressPick.swift`, Wear `AddressRouter.proven`), takes one that
+  proved nothing for its answer, and returns at once when given up on. A local start waits no longer
+  than the pull before play always did: with nothing proven, or a proof with less than 15 s left
+  (each recheck's), and a home address, the address to fall back to is asked beside home and used as
+  soon as it answers (not while the pick is home, only its proof too old: it would flip to away and
+  back at each recheck). A phone wake asks within its budget (`PhoneBookWake.within`). In the
+  background no home address is asked while another is known, and a home-only server's is asked for
+  each request, never kept. A probe has 2.5 s while another address is left to try, and the last one
+  10 s (`patientProbe`: a slow link), less than the 20 s a request there would have had; what waits
+  on it in the foreground has its own limit (the pull before play, 5 s).
   **A 401 later** (the address changed hands after it proved itself): the client asks the base again
   with no token, and a 401 that is not the account's server's (`UnauthorizedOrigin.stands`, shared
   cases in `unauthorized-server.json`) is thrown as no answer and ends the pick there (`disproved`),
-  an Apple Watch background download's included (`DownloadEvent.settled`): never signed out. A new
-  sender of the token takes its base from one of these, never from the account's addresses.
+  an Apple Watch background download's included (`DownloadEvent.settled`): never signed out. Another
+  server's answer to `checkServer` or the download probe ends it the same way, and an answer asked
+  for before that proves nothing (a pick in flight). A new sender of the token takes its base from
+  one of these, never from the account's addresses.
 - **The phone's side (Track W3b, `modules/audiosilo-watch`, `src/watch/`)**: a local module, iOS
   first (Android's half is the next bullet). `ios/WatchLink.swift` is the phone's only `WCSessionDelegate` (nothing else may set
   `WCSession.default.delegate`), activated by `AudiosiloWatchAppDelegateSubscriber`

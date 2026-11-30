@@ -147,22 +147,128 @@ final class AddressPickTests: XCTestCase {
     XCTAssertEqual(held.asked, [lan])
   }
 
-  // Away from home past the 90 s: home's recheck is in flight, and nobody waits it out.
+  // Away from home past the 90 s: home's recheck is in flight, and nobody waits it out, also when
+  // the timer fired just before the proof ran out.
   func testAnAgedAwayIsAskedBesideHomeAgain() async {
+    for age in [89, 90] {
+      let held = HeldProbe()
+      var now = ContinuousClock.now
+      let pick = AddressPick(probe: held.probe, now: { now })
+      let both = ServerAddresses(home: lan, away: away)
+      pick.start(at: away)
+      now += .seconds(age)
+      let recheck = Task { await pick.repick(serverURL: lan, addresses: both, serverId: "srv") }
+      await held.asks(2)
+      now += .seconds(1)
+      let refresh = Task { await pick.proven(serverURL: lan, addresses: both, serverId: "srv") }
+      for _ in 0..<10 { await Task.yield() }
+      await held.answer(away, "srv")
+      let url = await refresh.value
+      XCTAssertEqual(url, away, "home not heard from yet")
+      XCTAssertTrue(pick.holds(away))
+      await held.answer(lan, nil)
+      await recheck.value
+      XCTAssertEqual(pick.current, away)
+      XCTAssertEqual(held.asked.count, 2, "away asked once")
+    }
+  }
+
+  // A fresh away pick is not asked again while home is (the first recheck of a new proof).
+  func testAFreshAwayIsAskedOnlyAfterHome() async {
+    let held = HeldProbe()
+    let pick = AddressPick(probe: held.probe)
+    let both = ServerAddresses(home: lan, away: away)
+    pick.start(at: away)
+    let recheck = Task { await pick.repick(serverURL: lan, addresses: both, serverId: "srv") }
+    await held.answer(lan, "srv")
+    await recheck.value
+    XCTAssertEqual(held.asked, [lan])
+    XCTAssertEqual(pick.current, lan)
+  }
+
+  // A client made while its address was proven asks before each request (a suspension between two
+  // of them, a second chunk of listening).
+  func testAClientStopsWithItsAddressesProof() async {
+    let log = ProbeLog([lan: "srv", away: "srv"])
+    var now = ContinuousClock.now
+    let pick = AddressPick(probe: log.probe, now: { now })
+    let both = ServerAddresses(home: lan, away: away)
+    XCTAssertFalse(pick.holds(lan))
+    await pick.repick(serverURL: lan, addresses: both, serverId: "srv")
+    XCTAssertTrue(pick.holds(lan + "/"))
+    now += .seconds(90)
+    XCTAssertFalse(pick.holds(lan), "too old")
+    await pick.repick(serverURL: lan, addresses: both, serverId: "srv")
+    XCTAssertTrue(pick.holds(lan))
+    pick.leaveHome(serverURL: lan, addresses: both)
+    XCTAssertFalse(pick.holds(lan), "left home")
+    _ = await pick.proven(serverURL: lan, addresses: both, serverId: "srv", home: { false })
+    XCTAssertTrue(pick.holds(away))
+    pick.disproved(away)
+    XCTAssertFalse(pick.holds(away), "another server there")
+    await pick.repick(serverURL: lan, addresses: both, serverId: "srv")
+    XCTAssertTrue(pick.holds(lan))
+    log.ids = [away: "srv"]
+    await pick.repick(serverURL: lan, addresses: both, serverId: "srv")
+    XCTAssertFalse(pick.holds(lan), "home did not answer")
+    XCTAssertTrue(pick.holds(away))
+    pick.reset()
+    XCTAssertFalse(pick.holds(away), "signed out")
+    // A home-only server in the background: never the pick, but the flush that asked may use it.
+    log.ids = [lan: "srv"]
+    let only = ServerAddresses(home: lan, away: nil)
+    _ = await pick.proven(serverURL: lan, addresses: only, serverId: "srv", home: { false })
+    XCTAssertNil(pick.current)
+    XCTAssertTrue(pick.holds(lan))
+    // An upload's address beside the pick.
+    log.ids = [paired: "srv", away: "srv"]
+    await pick.repick(serverURL: paired, addresses: addrs, serverId: "srv")
+    _ = await pick.proves(away, serverURL: paired, addresses: addrs, serverId: "srv")
+    XCTAssertEqual(pick.current, paired)
+    XCTAssertTrue(pick.holds(away))
+  }
+
+  // The exchange's answer read after a suspension: as old as the ask.
+  func testASignInsProofIsAsOldAsItsExchange() {
+    let now = ContinuousClock.now
+    let pick = AddressPick(probe: ProbeLog().probe, now: { now })
+    pick.start(at: paired, asked: now - .seconds(89))
+    XCTAssertEqual(pick.tokenBase(serverURL: paired, addresses: nil), paired)
+    pick.start(at: paired, asked: now - .seconds(90))
+    XCTAssertNil(pick.tokenBase(serverURL: paired, addresses: nil))
+    XCTAssertFalse(AddressPick.isProof(asked: now - .seconds(90), now: now))
+  }
+
+  // A pick in flight asked an address before it was disproved: that answer makes it the pick no more.
+  func testAnAnswerFromBeforeADisproofIsNone() async {
     let held = HeldProbe()
     var now = ContinuousClock.now
     let pick = AddressPick(probe: held.probe, now: { now })
     let both = ServerAddresses(home: lan, away: away)
-    pick.start(at: away)
-    now += .seconds(90)
-    let recheck = Task { await pick.repick(serverURL: lan, addresses: both, serverId: "srv") }
-    let refresh = Task { await pick.proven(serverURL: lan, addresses: both, serverId: "srv") }
+    let launch = Task { await pick.repick(serverURL: lan, addresses: both, serverId: "srv") }
     await held.answer(away, "srv")
-    let url = await refresh.value
-    XCTAssertEqual(url, away, "home not heard from yet")
+    while pick.current == nil { await Task.yield() }
+    now += .seconds(1)
+    pick.disproved(away)
     await held.answer(lan, nil)
-    await recheck.value
-    XCTAssertEqual(pick.current, away)
+    await launch.value
+    guard pick.current == nil else { return XCTFail("disproved since") }
+    XCTAssertNil(pick.tokenBase(serverURL: lan, addresses: both))
+    now += .seconds(1)
+    let again = Task { await pick.proven(serverURL: lan, addresses: both, serverId: "srv") }
+    await held.asks(4)
+    await held.answer(away, "srv")
+    let url = await again.value
+    XCTAssertEqual(url, away, "asked since")
+    await held.answer(lan, nil)
+    // And an upload's own ask.
+    let upload = Task { await pick.proves(paired, serverURL: paired, addresses: addrs, serverId: "srv") }
+    await held.asks(5)
+    now += .seconds(1)
+    pick.disproved(paired)
+    await held.answer(paired, "srv")
+    let proven = await upload.value
+    XCTAssertFalse(proven)
   }
 
   // Denied: another server there, or nothing.

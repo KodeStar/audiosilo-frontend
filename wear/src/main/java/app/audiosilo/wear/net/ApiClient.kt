@@ -57,7 +57,9 @@ import okhttp3.Response
  * `marksUnauthorized`: whether the server is known to mark its 401s (its last `/server` answer's
  * `unauthorized_mark`; null when not known): an unmarked 401 is then a proxy's (`APIError.fromProxy`).
  * `serverId`: the account's server, which a 401 to the token is checked against (null: not checked),
- * and `disproved` is told the base when it no longer answers as that server.
+ * and `disproved` is told the base when it no longer answers as that server. `holds`: whether the base is
+ * still proven for the token, asked before each request with it (always, for a client made for one
+ * request or whose caller asks).
  */
 class ApiClient(
   base: String,
@@ -65,6 +67,7 @@ class ApiClient(
   private val http: OkHttpClient = shared,
   private val marksUnauthorized: Boolean? = null,
   private val serverId: String? = null,
+  private val holds: suspend () -> Boolean = { true },
   private val disproved: suspend (String) -> Unit = {},
 ) : BookServer, ListeningSyncTransport {
   val base: String = AddressPicker.trimSlashes(base)
@@ -124,7 +127,11 @@ class ApiClient(
   }
 
   private suspend fun <T> send(r: Request, serializer: KSerializer<T>, timeout: Double = TIMEOUT): T =
-    withContext(Dispatchers.IO) { Wire.json.decodeFromString(serializer, execute(r, timeout).body) }
+    withContext(Dispatchers.IO) {
+      // No answer, as if it were offline: the next client asks who answers first.
+      if (!holds()) throw IOException("$base is no longer proven")
+      Wire.json.decodeFromString(serializer, execute(r, timeout).body)
+    }
 
   // Routes
 
@@ -252,8 +259,12 @@ class ApiClient(
     }
 
     /** Ask `url` who it is with NO token: its `server_id`, else null. Never throws but a cancel. */
-    suspend fun probeServerId(url: String, http: OkHttpClient = shared, timeout: Double = PROBE_TIMEOUT): String? =
-      orNull { ApiClient(url, null, http).serverInfo(timeout).serverId }
+    suspend fun probeServerId(url: String, http: OkHttpClient = shared, timeout: Double = PROBE_TIMEOUT): String? {
+      val asked = AddressRouter.SINCE_BOOT()
+      val id = orNull { ApiClient(url, null, http).serverInfo(timeout).serverId }
+      // Read much later (a freeze), its answer may be another network's.
+      return id.takeUnless { AddressRouter.aged(asked) }
+    }
 
     /**
      * The probe of an address with none left to try: a slow link's first connection can outlast

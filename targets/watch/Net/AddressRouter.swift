@@ -44,16 +44,21 @@ final class AddressRouter: ObservableObject {
     await pick.proves(url, serverURL: account.serverURL, addresses: account.addresses, serverId: account.serverId)
   }
 
+  /// Whether a client made for `url` may send the token there now (`AddressPick.holds`).
+  func holds(_ url: String) -> Bool {
+    pick.holds(url)
+  }
+
   /// Another server answers at `url` now: not the pick any more.
   func disproved(_ url: String) {
     pick.disproved(url)
   }
 
-  /// Start on the address the sign-in answered at (already proven: the exchange checked it; nil when
-  /// it did not answer there itself). A probe still in flight is dropped (Wear's `start`): its answer
-  /// is older than the exchange's.
-  func start(at url: String?) {
-    pick.start(at: url)
+  /// Start on the address the sign-in answered at (already proven: the exchange, sent at `asked`,
+  /// checked it; nil when it did not answer there itself). A probe still in flight is dropped (Wear's
+  /// `start`): its answer is older than the exchange's.
+  func start(at url: String?, asked: ContinuousClock.Instant) {
+    pick.start(at: url, asked: asked)
   }
 
   func repick(_ account: Account) async {

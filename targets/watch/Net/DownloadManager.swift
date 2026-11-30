@@ -723,10 +723,19 @@ final class DownloadManager: ObservableObject {
         // One request for every book, read against the account and address it was made for. With
         // no address answering as its server yet, the pick's own ask says (with no token too).
         let base = client()?.base
-        let online = if let base { await APIClient.probeServerId(base) == owner.serverId } else { (try? await serverClient()) != nil }
+        var online = false
+        if let base {
+          let answered = await APIClient.probeServerId(base)
+          online = answered == owner.serverId
+          // Another server's answer: no token goes there any more (fe#560).
+          if answered != nil, !online { disproved(base) }
+        } else {
+          online = (try? await serverClient()) != nil
+        }
         guard !Task.isCancelled else { return }
         missedProbes = DownloadProbe.missed(missedProbes, online: online, waiting: waiting)
-        if account()?.accountId == owner.accountId, base == nil || client()?.base == base {
+        let now = client()?.base
+        if account()?.accountId == owner.accountId, base == nil || now == nil || now == base {
           for before in copies {
             guard let r = record(before.ref), r.folder == before.folder,
                   let work = probeWork(r) else { continue }

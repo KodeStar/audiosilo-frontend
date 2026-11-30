@@ -7,11 +7,11 @@
 // starts again. A task that got a 503 or 422 still "finishes", with
 // the JSON error as its file, so the status is checked in `didFinishDownloadingTo`.
 //
-// While suspended, a task begun at the home address goes on there with its token, on whatever
-// network the system finds: cancelled and started again when the app next sees the pick has left
-// home (`RenditionPlan.keepsTransfer`, DownloadManager), not before. Accepted (fe#216, owner
-// decision): cancelling such tasks on going to the background would lose the downloads of a server
-// only reachable at home.
+// While suspended, a task begun at the account's first address (home, else the paired URL) goes on
+// there with its token, on whatever network the system finds: cancelled and started again when the
+// app next sees the pick has left it (`RenditionPlan.keepsTransfer`, DownloadManager), not before.
+// Accepted (fe#216, owner decision): cancelling such tasks on going to the background would lose the
+// downloads of a server only reachable at home.
 //
 // One delegate for the app's one background session; the DownloadManager sets `handler`.
 import Foundation

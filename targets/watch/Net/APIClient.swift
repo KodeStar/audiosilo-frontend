@@ -25,6 +25,9 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
   let marksUnauthorized: Bool?
   /// The account's server, which a 401 to the token is checked against (nil: not checked).
   private let serverId: String?
+  /// Whether the base is still proven for the token, asked before each request (nil: made for one
+  /// request, as its address was proven).
+  private let holds: (@Sendable (String) async -> Bool)?
   /// Told the base when it no longer answers as that server.
   private let disproved: (@Sendable (String) async -> Void)?
 
@@ -39,12 +42,14 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
   }()
 
   init(base: String, token: String?, marksUnauthorized: Bool? = nil, serverId: String? = nil,
-       disproved: (@Sendable (String) async -> Void)? = nil, session: URLSession = APIClient.sharedSession)
+       holds: (@Sendable (String) async -> Bool)? = nil, disproved: (@Sendable (String) async -> Void)? = nil,
+       session: URLSession = APIClient.sharedSession)
   {
     self.base = AddressPicker.trimSlashes(base)
     self.token = token
     self.marksUnauthorized = marksUnauthorized
     self.serverId = serverId
+    self.holds = holds
     self.disproved = disproved
     self.session = session
   }
@@ -80,6 +85,8 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
   }
 
   func send<T: Decodable>(_ r: URLRequest, as: T.Type = T.self) async throws -> T {
+    // No answer, as if it were offline: the next client asks who answers first.
+    if let holds, await !holds(base) { throw URLError(.cannotConnectToHost) }
     let (data, response) = try await session.data(for: r)
     try await check(response, data)
     return try Wire.decoder.decode(T.self, from: data)
@@ -208,8 +215,10 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
   }
 
   static func probeServerId(_ url: String, timeout: TimeInterval) async -> String? {
+    let asked = ContinuousClock.now
     let info = try? await APIClient(base: url, token: nil).serverInfo(timeout: timeout)
-    return info?.serverId
+    // Read much later (a suspension), its answer may be another network's.
+    return AddressPick.isProof(asked: asked) ? info?.serverId : nil
   }
 
   /// The probe of an address with none left to try: a slow link's first connection can outlast

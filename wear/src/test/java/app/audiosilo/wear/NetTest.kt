@@ -292,6 +292,29 @@ class ApiClientTest {
     assertEquals(List(calls.size) { base().trimEnd('/') }, disproved)
   }
 
+  // fe#560: a client kept past its address's proof sends nothing there (as offline).
+  @Test
+  fun aClientWhoseAddressIsNoLongerProvenSendsNothing() = runTest {
+    var proven = true
+    val api = ApiClient(base(), "t", serverId = "srv", holds = { proven })
+    server.enqueue(json("""{"progress":[]}"""))
+    api.allProgress()
+    proven = false
+    val calls =
+      listOf<suspend () -> Unit>(
+        { api.allProgress() },
+        { api.item(BookRef(1, "A/B")) },
+        { api.syncListening(SyncRequest(deviceId = "D1", events = emptyList())) },
+      )
+    for (call in calls) {
+      try {
+        call()
+        fail("no error")
+      } catch (_: IOException) {}
+    }
+    assertEquals(1, server.requestCount)
+  }
+
   @Test
   fun noServerIsAFailedSend() = runTest {
     try {
@@ -475,23 +498,110 @@ class AddressRouterTest {
     assertEquals(listOf(home), held.asked)
   }
 
-  // Away from home past the 90 s: home's recheck is in flight, and nobody waits it out.
+  // Away from home past the 90 s: home's recheck is in flight, and nobody waits it out, also when the
+  // timer fired just before the proof ran out.
   @Test
   fun anAgedAwayIsAskedBesideHomeAgain() = runTest {
+    for (age in listOf(89L, 90L)) {
+      val held = HeldProbe()
+      var now = Instant.EPOCH
+      val router = AddressRouter(this, clock = { now }, probe = held.probe)
+      router.start(away)
+      now = now.plusSeconds(age)
+      val recheck = launch { router.repick(account) }
+      runCurrent()
+      now = now.plusSeconds(1)
+      val refresh = async { router.proven(account) }
+      runCurrent()
+      held.gate(away).complete("srv")
+      assertEquals("home not heard from yet", away, refresh.await())
+      assertTrue(router.holds(away))
+      held.gate(home).complete(null)
+      recheck.join()
+      assertEquals(away, router.current.value)
+      assertEquals("away asked once", 2, held.asked.size)
+    }
+  }
+
+  // A fresh away pick is not asked again while home is (the first recheck of a new proof).
+  @Test
+  fun aFreshAwayIsAskedOnlyAfterHome() = runTest {
+    val held = HeldProbe()
+    val router = AddressRouter(this, clock = { Instant.EPOCH }, probe = held.probe)
+    router.start(away)
+    val recheck = launch { router.repick(account) }
+    runCurrent()
+    held.gate(home).complete("srv")
+    recheck.join()
+    assertEquals(listOf(home), held.asked)
+    assertEquals(home, router.current.value)
+  }
+
+  // A client made while its address was proven asks before each request (a freeze between two of them,
+  // a second chunk of listening).
+  @Test
+  fun aClientStopsWithItsAddressesProof() = runTest {
+    var answers = bothAnswer
+    var now = Instant.EPOCH
+    val router = AddressRouter(this, clock = { now }) { answers[it] }
+    assertFalse(router.holds(home))
+    router.repick(account)
+    assertTrue(router.holds("$home/"))
+    now = now.plusSeconds(90)
+    assertFalse("too old", router.holds(home))
+    router.repick(account)
+    assertTrue(router.holds(home))
+    router.leaveHome(account)
+    assertFalse("left home", router.holds(home))
+    router.proven(account) { false }
+    assertTrue(router.holds(away))
+    router.disproved(away)
+    assertFalse("another server there", router.holds(away))
+    router.repick(account)
+    assertTrue(router.holds(home))
+    answers = mapOf(away to "srv")
+    router.repick(account)
+    assertFalse("home did not answer", router.holds(home))
+    assertTrue(router.holds(away))
+    router.reset()
+    assertFalse("signed out", router.holds(away))
+    // A home-only server in the background: never the pick, but the flush that asked may use it.
+    answers = mapOf(home to "srv")
+    router.proven(account.copy(serverUrl = home, addresses = ServerAddresses(home))) { false }
+    assertNull(router.current.value)
+    assertTrue(router.holds(home))
+  }
+
+  // The exchange's answer read after a freeze: as old as the ask.
+  @Test
+  fun aSignInsProofIsAsOldAsItsExchange() = runTest {
+    val now = Instant.EPOCH.plusSeconds(1000)
+    val router = AddressRouter(this, clock = { now }) { null }
+    router.start(paired, asked = now.minusSeconds(89))
+    assertEquals(paired, router.tokenBase(only))
+    router.start(paired, asked = now.minusSeconds(90))
+    assertNull(router.tokenBase(only))
+  }
+
+  // A pick in flight asked an address before it was disproved: that answer makes it the pick no more.
+  @Test
+  fun anAnswerFromBeforeADisproofIsNone() = runTest {
     val held = HeldProbe()
     var now = Instant.EPOCH
     val router = AddressRouter(this, clock = { now }, probe = held.probe)
-    router.start(away)
-    now = now.plusSeconds(90)
-    val recheck = launch { router.repick(account) }
-    runCurrent()
-    val refresh = async { router.proven(account) }
+    val launch = launch { router.repick(account) }
     runCurrent()
     held.gate(away).complete("srv")
-    assertEquals("home not heard from yet", away, refresh.await())
-    held.gate(home).complete(null)
-    recheck.join()
+    runCurrent()
     assertEquals(away, router.current.value)
+    now = now.plusSeconds(1)
+    router.disproved(away)
+    held.gate(home).complete(null)
+    launch.join()
+    assertNull(router.current.value)
+    assertNull(router.tokenBase(account))
+    now = now.plusSeconds(1)
+    assertEquals("asked since", away, router.proven(account))
   }
 
   // Denied: another server there, or nothing.
@@ -725,6 +835,21 @@ class AddressRouterTest {
     } catch (_: IOException) {}
     assertEquals(1, probes)
     assertEquals(listOf(paired), asked)
+  }
+
+  // Frozen during the run's own pick: that answer is as old as the ask too.
+  @Test
+  fun aBooksRunAgesItsFirstProofFromTheAsk() = runTest {
+    var now = Instant.EPOCH.plusSeconds(60)
+    var probes = 0
+    val asked = ArrayList<String>()
+    val server =
+      ProvenBookServer(only, paired, probe = { probes++; "srv" }, clock = { now }, asked = Instant.EPOCH) { AskedAt(it, asked) }
+    server.renditionStatus(BookRef(1, "A/B"))
+    assertEquals(0, probes)
+    now = now.plusSeconds(30)
+    server.renditionStatus(BookRef(1, "A/B"))
+    assertEquals(1, probes)
   }
 
   // Frozen while it was asked again: the answer is as old as the ask.

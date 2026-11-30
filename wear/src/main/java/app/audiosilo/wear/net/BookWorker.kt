@@ -73,6 +73,7 @@ class BookWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
       val client = http
       val probe: ServerIdProbe = { ApiClient.probeServerId(it, client) }
       val patient: ServerIdProbe = { ApiClient.patientProbe(it, client) }
+      val asked = AddressRouter.SINCE_BOOT()
       val base = AddressPicker.pick(account.serverUrl, account.addresses, account.serverId, patient = patient, probe = probe)
       // Signed out or switched while it waited: this account's token goes nowhere now.
       if (model.account.value?.accountId != account.accountId) return Result.success()
@@ -81,7 +82,7 @@ class BookWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
       val why = suspend { ApiClient.whyNoAnswer(AddressPicker.unproven(account.serverUrl, account.addresses), marks, client) }
       lateinit var api: ProvenBookServer
       api =
-        ProvenBookServer(account, base, probe, patient, AddressRouter.SINCE_BOOT, why) {
+        ProvenBookServer(account, base, probe, patient, AddressRouter.SINCE_BOOT, asked, why) {
           ApiClient(it, token, client, marks, account.serverId) { api.disproved() }
         }
       val run =
