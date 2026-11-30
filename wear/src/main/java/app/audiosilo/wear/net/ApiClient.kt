@@ -34,6 +34,7 @@ import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -246,6 +247,23 @@ class ApiClient(
      * `PROBE_TIMEOUT`.
      */
     suspend fun patientProbe(url: String, http: OkHttpClient = shared): String? = probeServerId(url, http, PATIENT_PROBE_TIMEOUT)
+
+    /**
+     * Why no address answered as the account's server, `base` asked again with no token: a sign-in
+     * proxy's refusal (fe#499) when it turns even that ask away, else no answer. The server itself
+     * never answers it with a 401, and one that reads as a server's is another server's: no word on
+     * the sign-in (`UnauthorizedOrigin.stands`).
+     */
+    suspend fun whyNoAnswer(base: String, marksUnauthorized: Boolean?, http: OkHttpClient = shared): Exception {
+      try {
+        ApiClient(base, null, http, marksUnauthorized).serverInfo(PROBE_TIMEOUT)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: APIError) {
+        if (e.fromProxy) return e
+      } catch (_: Exception) {}
+      return IOException("no address of the server answers")
+    }
 
     /** Whether an error means the request timed out (no fallback to a home address after one). */
     fun isTimeout(e: Throwable): Boolean =

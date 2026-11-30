@@ -145,7 +145,7 @@ final class AppModel: ObservableObject {
       Task { await self.reconcileLoaded() }
     }
     downloads.client = { [weak self] in self?.client() }
-    downloads.provenClient = { [weak self] in await self?.provenClient() }
+    downloads.serverClient = { [weak self] in try await self?.serverClient() }
     downloads.disproved = { [weak self] in self?.router.disproved($0) }
     downloads.account = { [weak self] in self?.account }
     downloads.willRemove = { [weak self] ref in
@@ -298,6 +298,17 @@ final class AppModel: ObservableObject {
     return tokenClient(a, base: base)
   }
 
+  /// `provenClient()`, or why there is none: a sign-in proxy that turns even the tokenless ask away
+  /// says so (fe#499), anything else is no answer. Nil once signed out.
+  func serverClient() async throws -> APIClient? {
+    guard let a = account else { return nil }
+    if let api = await provenClient() { return api }
+    try Task.checkCancellation()
+    // Signed in again meanwhile: that session's answer.
+    guard isSession(a) else { return try await serverClient() }
+    throw await APIClient.whyNoAnswer(router.base(for: a), marksUnauthorized: server?.marksUnauthorized)
+  }
+
   /// Whether `a` is still the session signed in (not signed out, switched or signed in again).
   private func isSession(_ a: Account) -> Bool {
     account?.accountId == a.accountId && account?.signedInAt == a.signedInAt
@@ -343,16 +354,14 @@ final class AppModel: ObservableObject {
       await refreshAddresses(of: a)
       // Before the gate: a server without the watch rendition still takes the listening.
       await flush()
-      guard phase == .ready else { return }
-      let api = await provenClient()
-      guard isSession(a) else { return }
+      guard phase == .ready, isSession(a) else { return }
       // Not when the app went to the background meanwhile (the downloads were paused). With no
       // address answering, the books wait on the connection and ask again (`DownloadManager`).
       if inForeground {
         downloads.resumeAll()
         if !engine.playing && !engine.starting { await reconcileLoaded() }
       }
-      await library.refresh(api)
+      await library.refresh { try await self.serverClient() }
     }
   }
 

@@ -70,8 +70,8 @@ final class DownloadManager: ObservableObject {
   /// The client for the account's current address, nil when signed out and while no address has
   /// answered as the account's server (`AppModel.client`).
   var client: () -> APIClient? = { nil }
-  /// The same, after waiting for the pick (`AppModel.provenClient`).
-  var provenClient: () async -> APIClient? = { nil }
+  /// The same, after waiting for the pick; throws why there is none (`AppModel.serverClient`).
+  var serverClient: () async throws -> APIClient? = { nil }
   /// Told an address that no longer answers as the account's server.
   var disproved: (String) -> Void = { _ in }
   var account: () -> Account? = { nil }
@@ -394,11 +394,9 @@ final class DownloadManager: ObservableObject {
   /// Read for every request: a run can outlast the pick it began on (the watch left home), and
   /// the token must not go on following that address. No address answering as the account's server
   /// is no answer (the book waits on the connection). Signed out meanwhile, the run is over.
-  private func serverClient() async throws -> APIClient {
-    if let api = await provenClient() { return api }
-    try Task.checkCancellation()
-    guard account() != nil else { throw CancellationError() }
-    throw URLError(.cannotConnectToHost)
+  private func current() async throws -> APIClient {
+    guard let api = try await serverClient() else { throw CancellationError() }
+    return api
   }
 
   private func run(_ key: String) async {
@@ -412,15 +410,15 @@ final class DownloadManager: ObservableObject {
     do {
       // The item and chapters first: the timeline orders the files and lasts offline.
       if records.first(where: { $0.id == key })?.files.isEmpty ?? true {
-        let book = try await serverClient().item(ref)
+        let book = try await current().item(ref)
         // Kept as "no chapters", a passing failure would stay in the book's timeline for good.
         let chapters: ChaptersResponse?
         do {
-          chapters = try await serverClient().chapters(ref)
+          chapters = try await current().chapters(ref)
         } catch let e as APIError where RenditionPlan.meansNoChapters(e) {
           chapters = nil
         }
-        let serverPlace = try? await serverClient().progress(ref)
+        let serverPlace = try? await current().progress(ref)
         try Task.checkCancellation()
         let cache = ItemCache(book: book, chapters: chapters, serverPlace: serverPlace)
         cache.save(ref)
@@ -451,7 +449,7 @@ final class DownloadManager: ObservableObject {
         markIfDone(key)
         return
       }
-      var answer = try await serverClient().prepareRenditions(ref)
+      var answer = try await current().prepareRenditions(ref)
       try Task.checkCancellation()
       guard checkSpace(key, answer.files) else { return }
       while !Task.isCancelled {
@@ -468,10 +466,10 @@ final class DownloadManager: ObservableObject {
           return
         case .poll(let after):
           try await Task.sleep(for: .seconds(after))
-          answer = try await serverClient().renditionStatus(ref)
+          answer = try await current().renditionStatus(ref)
         case .prepareAgain(let after):
           try await Task.sleep(for: .seconds(after))
-          answer = try await serverClient().prepareRenditions(ref)
+          answer = try await current().prepareRenditions(ref)
         }
       }
     } catch let e where e is CancellationError || Task.isCancelled {
@@ -526,7 +524,7 @@ final class DownloadManager: ObservableObject {
   private func transfer(_ key: String, files: [RenditionFile]) async throws {
     noteServerReady(key, files)
     guard !files.isEmpty else { return }
-    let api = try await serverClient()
+    let api = try await current()
     let inFlight = await BackgroundDownloads.shared.inFlight()
     try Task.checkCancellation()
     for file in files { try startFile(key, file, api: api, inFlight: inFlight) }
@@ -725,7 +723,7 @@ final class DownloadManager: ObservableObject {
         // One request for every book, read against the account and address it was made for. With
         // no address answering as its server yet, the pick's own ask says (with no token too).
         let base = client()?.base
-        let online = if let base { await APIClient.probeServerId(base) == owner.serverId } else { await provenClient() != nil }
+        let online = if let base { await APIClient.probeServerId(base) == owner.serverId } else { (try? await serverClient()) != nil }
         guard !Task.isCancelled else { return }
         missedProbes = DownloadProbe.missed(missedProbes, online: online, waiting: waiting)
         if account()?.accountId == owner.accountId, base == nil || client()?.base == base {

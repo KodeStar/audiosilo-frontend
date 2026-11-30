@@ -500,6 +500,18 @@ class AppModel private constructor(private val context: Context) {
     return if (isSession(a)) tokenClient(a, base) else null
   }
 
+  /**
+   * [provenClient], or why there is none: a sign-in proxy that turns even the tokenless ask away says
+   * so (fe#499), anything else is no answer. Null once signed out.
+   */
+  suspend fun serverClient(): ApiClient? {
+    val a = _account.value ?: return null
+    provenClient()?.let { return it }
+    // Signed in again meanwhile: that session's answer.
+    if (!isSession(a)) return serverClient()
+    throw ApiClient.whyNoAnswer(router.base(a), _server.value?.marksUnauthorized)
+  }
+
   /** A pick of its own, beside the router's (work in the background, a session being ended). */
   private suspend fun tokenlessPick(a: Account): String? =
     AddressPicker.pick(a.serverUrl, a.addresses, a.serverId, patient = { ApiClient.patientProbe(it) }) { ApiClient.probeServerId(it) }
@@ -548,8 +560,7 @@ class AppModel private constructor(private val context: Context) {
       }
       // A book loaded and not playing: another device may have moved it on (an offer only).
       if (inForeground && !engine.isPlaying) reconcileLoaded()
-      val api = provenClient()
-      if (isSession(a)) library.refresh(api)
+      if (isSession(a)) library.refresh { serverClient() }
     }
   }
 

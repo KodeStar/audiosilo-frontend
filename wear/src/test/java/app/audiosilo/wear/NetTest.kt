@@ -670,6 +670,14 @@ class AddressRouterTest {
     }
     // None answered the run's own pick.
     refused(ProvenBookServer(only, null, probe = { error("not asked") }) { AskedAt(it, asked) })
+    // A sign-in proxy turned the ask away: the book says so.
+    val proxy = ProvenBookServer(only, null, probe = { null }, whyNoAnswer = { APIError(401, fromProxy = true) }) { AskedAt(it, asked) }
+    try {
+      proxy.renditionStatus(ref)
+      fail("no error")
+    } catch (e: APIError) {
+      assertTrue(e.fromProxy)
+    }
     // Home left mid-run, and another server at away.
     var now = Instant.EPOCH
     val left = ProvenBookServer(account, home, probe = { "other" }, clock = { now }) { AskedAt(it, asked) }
@@ -727,14 +735,14 @@ class ContinueListeningTest {
     server.enqueue(json("""{"progress":[${progressRow("A/One", "2026-11-02T00:00:00Z")},${progressRow("A/Two", "2026-11-01T00:00:00Z")}]}"""))
     server.enqueue(json("""{"rel_path":"A/One","title":"One","author":"Ann","duration":100}"""))
     server.enqueue(json("""{"rel_path":"A/Two","title":"Two","duration":100}"""))
-    list.refresh(api)
+    list.refresh { api }
     assertEquals(listOf("One", "Two"), list.rows.value.map { it.title })
     assertEquals(3, server.requestCount)
     assertEquals("", list.problem.value)
     assertFalse(list.loading.value)
     // Again: the items are kept, so only /me/progress is read.
     server.enqueue(json("""{"progress":[${progressRow("A/One", "2026-11-02T00:00:00Z")}]}"""))
-    list.refresh(api)
+    list.refresh { api }
     assertEquals(4, server.requestCount)
     assertEquals(listOf("One"), list.rows.value.map { it.title })
     assertEquals(listOf("One"), ContinueListening(files).rows.value.map { it.title })
@@ -757,7 +765,7 @@ class ContinueListeningTest {
     for (title in listOf("Old", "Retagged")) {
       server.enqueue(json(rows))
       server.enqueue(json("""{"rel_path":"A/One","title":"$title","duration":2}"""))
-      list.refresh(api, refreshTitles = title == "Retagged")
+      list.refresh(refreshTitles = title == "Retagged") { api }
     }
     val copy = DownloadIndex(files.downloadsIndex).record(ref)!!
     assertEquals("Retagged", copy.title)
@@ -775,7 +783,7 @@ class ContinueListeningTest {
     val list = ContinueListening(files)
     server.enqueue(json("""{"progress":[${progressRow(ref.path, "2026-11-02T00:00:00Z")}]}"""))
     server.enqueue(json("""{"rel_path":"A/One","title":"One","duration":100}"""))
-    list.refresh(ApiClient(server.url("/").toString(), "t"))
+    list.refresh { ApiClient(server.url("/").toString(), "t") }
     assertEquals("One", files.loadItem(ref)?.book?.title)
   }
 
@@ -788,7 +796,7 @@ class ContinueListeningTest {
     files.continueRows.setReadable(false)
     val list = try {
       org.junit.Assume.assumeFalse(files.continueRows.canRead())
-      ContinueListening(files).also { it.refresh(ApiClient("http://127.0.0.1:1", "t")) }
+      ContinueListening(files).also { it.refresh { ApiClient("http://127.0.0.1:1", "t") } }
     } finally {
       files.continueRows.setReadable(true)
     }
@@ -808,7 +816,7 @@ class ContinueListeningTest {
       org.junit.Assume.assumeFalse(files.continueRows.canRead())
       server.enqueue(json("""{"progress":[${progressRow("A/One", "2026-11-02T00:00:00Z")}]}"""))
       server.enqueue(json("""{"rel_path":"A/One","title":"One","duration":100}"""))
-      ContinueListening(files).also { it.refresh(ApiClient(server.url("/").toString(), "t")) }
+      ContinueListening(files).also { it.refresh { ApiClient(server.url("/").toString(), "t") } }
     } finally {
       files.continueRows.setReadable(true)
     }
@@ -825,44 +833,65 @@ class ContinueListeningTest {
     val api = ApiClient(server.url("/").toString(), "t")
     server.enqueue(json("""{"progress":[${progressRow("A/One", "2026-11-02T00:00:00Z")}]}"""))
     server.enqueue(json("""{"rel_path":"A/One","title":"One","duration":100}"""))
-    list.refresh(api)
+    list.refresh { api }
     // fe#499, denied: a sign-in proxy's 401 (its page, or the server's shape unmarked on a server
     // that marks its 401s) is no sign-out.
     server.enqueue(json("<html>Sign in</html>", 401))
-    list.refresh(api)
+    list.refresh { api }
     assertEquals(1, list.rows.value.size)
     assertEquals(UnauthorizedOrigin.REFUSED, list.problem.value)
     val marking = ApiClient(server.url("/").toString(), "t", marksUnauthorized = true)
     server.enqueue(json("""{"error":"invalid or expired token"}""", 401))
-    list.refresh(marking)
+    list.refresh { marking }
     assertEquals(UnauthorizedOrigin.REFUSED, list.problem.value)
     // Allowed: the server's own 401, by its mark or (the mark not known) its JSON error.
     server.enqueue(json("<html>rewritten</html>", 401).setHeader(UnauthorizedOrigin.HEADER, "unauthorized"))
-    list.refresh(marking)
+    list.refresh { marking }
     assertEquals("Signed out. Set up the watch again from your phone.", list.problem.value)
     server.enqueue(json("""{"error":"invalid or expired token"}""", 401))
-    list.refresh(api)
+    list.refresh { api }
     assertEquals(1, list.rows.value.size)
     assertEquals("Signed out. Set up the watch again from your phone.", list.problem.value)
-    list.refresh(ApiClient("http://127.0.0.1:1", "t"))
+    list.refresh { ApiClient("http://127.0.0.1:1", "t") }
     assertEquals(ContinueListening.CANT_REACH, list.problem.value)
     // fe#560: another server's 401 is no sign-out, nor is there one with no address answering.
     server.enqueue(json("""{"error":"invalid or expired token"}""", 401).setHeader(UnauthorizedOrigin.HEADER, "unauthorized"))
     server.enqueue(json("""{"server_id":"srv"}"""))
     val checked = ApiClient(server.url("/").toString(), "t", serverId = "srv")
-    list.refresh(checked)
+    list.refresh { checked }
     assertEquals("Signed out. Set up the watch again from your phone.", list.problem.value)
     server.enqueue(json("""{"error":"invalid or expired token"}""", 401).setHeader(UnauthorizedOrigin.HEADER, "unauthorized"))
     server.enqueue(json("""{"server_id":"other"}"""))
-    list.refresh(checked)
+    list.refresh { checked }
     assertEquals(ContinueListening.CANT_REACH, list.problem.value)
     assertEquals(1, list.rows.value.size)
     server.enqueue(json("""{"progress":[${progressRow("A/One", "2026-11-02T00:00:00Z")}]}"""))
-    list.refresh(checked)
+    list.refresh { checked }
     assertEquals("", list.problem.value)
-    list.refresh(null)
+    // A proxy that turns the tokenless ask away too (no token sent) still says so; another server's
+    // 401 to it says nothing of the sign-in.
+    suspend fun unproven() = list.refresh { throw ApiClient.whyNoAnswer(server.url("/").toString(), null) }
+    val before = server.requestCount
+    server.enqueue(MockResponse().setResponseCode(401).setBody("<html>Sign in</html>"))
+    unproven()
+    assertEquals(UnauthorizedOrigin.REFUSED, list.problem.value)
+    server.enqueue(json("""{"error":"who are you"}""", 401))
+    unproven()
+    assertEquals(ContinueListening.CANT_REACH, list.problem.value)
+    server.enqueue(MockResponse().setResponseCode(401).setHeader(UnauthorizedOrigin.HEADER, "unauthorized"))
+    unproven()
+    assertEquals(ContinueListening.CANT_REACH, list.problem.value)
+    server.enqueue(json("""{"server_id":"other"}"""))
+    unproven()
     assertEquals(ContinueListening.CANT_REACH, list.problem.value)
     assertEquals(1, list.rows.value.size)
+    val sent = List(server.requestCount) { server.takeRequest() }.drop(before)
+    assertEquals(4, sent.size)
+    for (r in sent) assertNull(r.getHeader("Authorization"))
+    // Signed out meanwhile: no word.
+    list.refresh { null }
+    assertFalse(list.loading.value)
+    assertEquals(ContinueListening.CANT_REACH, list.problem.value)
     list.clear()
     assertTrue(list.rows.value.isEmpty())
   }

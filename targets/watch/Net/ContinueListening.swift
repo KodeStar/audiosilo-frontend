@@ -30,18 +30,15 @@ final class ContinueListening: ObservableObject {
     if let kept = file.read() { rows = kept }
   }
 
-  /// `api` nil: no address answered as the account's server.
-  func refresh(_ api: APIClient?, refreshTitles: Bool = false) async {
+  /// `client`: the account's server, waited for while it is asked who answers; throws why none does
+  /// (`AppModel.serverClient`), nil once signed out.
+  func refresh(refreshTitles: Bool = false, client: () async throws -> APIClient?) async {
     generation += 1
     let mine = generation
-    guard let api else {
-      loading = false
-      problem = Self.CANT_REACH
-      return
-    }
     loading = true
     defer { if mine == generation { loading = false } }
     do {
+      guard let api = try await client() else { return }
       let all = try await api.allProgress()
       let wanted = ContinueOrder.inProgress(all, limit: Self.LIMIT)
       let now = Date()

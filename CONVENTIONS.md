@@ -4423,7 +4423,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   address the paired URL, then the away address standing in for it (a sign-in through away, the
   base having given a captive page or a 502/503/504, so stays there, at launch, at each return to
   the foreground, in a Wear worker's own pick and in an Apple Watch background wake). Nothing
-  answering is as offline: `provenClient()` is nil, Refresh says it can't reach the server, the
+  answering is as offline: `provenClient()` is nil, Refresh says it can't reach the server (or that the
+  sign-in proxy turned the watch away, when it turns the tokenless ask away with its own 401:
+  `serverClient`, `whyNoAnswer`), the
   outbox counts a failed attempt (`NoServer`), a book waits on the connection, a logout waits (Wear)
   or is not sent (Apple Watch), and the foreground asks again every 90 s, as it does with a home
   address or while away stands in. A pick's proof lasts 90 s (`AddressPick.PROOF`, Wear's

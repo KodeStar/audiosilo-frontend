@@ -230,8 +230,7 @@ struct ContinueSection: View {
     Button(library.loading ? "Refreshing" : "Refresh") {
       // At a launch the pick may still be asking who answers: the token waits for it.
       Task {
-        let api = await model.provenClient()
-        if model.account != nil { await library.refresh(api, refreshTitles: true) }
+        await library.refresh(refreshTitles: true) { try await model.serverClient() }
       }
     }
     .disabled(library.loading)

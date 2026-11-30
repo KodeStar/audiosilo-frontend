@@ -225,7 +225,7 @@ class AddressRouter(
 
 /**
  * A book run's server (BookWorker), at an address proven for now (`first`, null when none answered as
- * the account's server: every request is then no answer, as offline). The run's pick was proven on the
+ * the account's server: every request then throws `whyNoAnswer`, as offline). The run's pick was proven on the
  * network its probe ran over, and a run can outlast that network: on the phone's connection the
  * watch leaves the house mid-book, where the same private address (home, or the paired URL) may be
  * another box. So a pick `HOME_RECHECK` old is made again with no token, as the foreground does,
@@ -237,6 +237,7 @@ class ProvenBookServer(
   private val probe: ServerIdProbe,
   private val patient: ServerIdProbe? = null,
   private val clock: () -> Instant = Instant::now,
+  private val whyNoAnswer: suspend () -> Exception = { IOException("no address of the server answers") },
   private val client: (String) -> BookServer,
 ) : BookServer {
   private var server = first?.let(client)
@@ -247,7 +248,7 @@ class ProvenBookServer(
       server = AddressPicker.pick(account.serverUrl, account.addresses, account.serverId, patient = patient, probe = probe)?.let(client)
       provenAt = clock()
     }
-    return server ?: throw IOException("no address of the server answers")
+    return server ?: throw whyNoAnswer()
   }
 
   override suspend fun item(ref: BookRef): Book = proven().item(ref)

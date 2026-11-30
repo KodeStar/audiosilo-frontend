@@ -64,19 +64,16 @@ class ContinueListening(private val files: Files, private val onItemRead: (BookR
    * Read the rows again. The kept file is only a cache of `/me/progress` (fe#540): one that does
    * not read is tried once more first, and then rebuilt from the answer and written over, as
    * `server.json` is, so it never holds Refresh back. Without an answer it stays as it was.
-   * `api` null: no address answered as the account's server.
+   * `client`: the account's server, waited for while it is asked who answers; throws why none does
+   * (`AppModel.serverClient`), null once signed out.
    */
-  suspend fun refresh(api: ApiClient?, refreshTitles: Boolean = false) {
+  suspend fun refresh(refreshTitles: Boolean = false, client: suspend () -> ApiClient?) {
     reload()
     val mine = generation.incrementAndGet()
-    if (api == null) {
-      _loading.value = false
-      _problem.value = CANT_REACH
-      return
-    }
     fun current() = mine == generation.get()
     _loading.value = true
     try {
+      val api = client() ?: return
       val all = api.allProgress()
       val next =
         ContinueRows.build(

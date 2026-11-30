@@ -209,6 +209,19 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
     await probeServerId(url, timeout: PATIENT_PROBE_TIMEOUT)
   }
 
+  /// Why no address answered as the account's server, `base` asked again with no token: a sign-in
+  /// proxy's refusal (fe#499) when it turns even that ask away, else no answer. The server itself
+  /// never answers it with a 401, and one that reads as a server's is another server's: no word on
+  /// the sign-in (`UnauthorizedOrigin.stands`).
+  static func whyNoAnswer(_ base: String, marksUnauthorized: Bool?) async -> Error {
+    do {
+      _ = try await APIClient(base: base, token: nil, marksUnauthorized: marksUnauthorized).serverInfo(timeout: PROBE_TIMEOUT)
+    } catch let e as APIError where e.fromProxy {
+      return e
+    } catch {}
+    return URLError(.cannotConnectToHost)
+  }
+
   /// The server a file request was sent to: its URL up to the API's path.
   static func base(of url: URL?) -> String? {
     guard let s = url?.absoluteString, let api = s.range(of: "/api/v1/") else { return nil }
