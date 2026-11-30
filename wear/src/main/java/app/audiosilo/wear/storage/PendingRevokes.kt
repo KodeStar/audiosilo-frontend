@@ -1,5 +1,8 @@
 package app.audiosilo.wear.storage
 
+import android.content.Context
+import android.os.SystemClock
+import android.provider.Settings
 import app.audiosilo.wear.core.APIError
 import app.audiosilo.wear.core.Account
 import app.audiosilo.wear.core.RevokeRequest
@@ -10,6 +13,7 @@ import app.audiosilo.wear.core.sha256Hex
 import app.audiosilo.wear.net.ApiClient
 import java.io.File
 import javax.crypto.BadPaddingException
+import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -17,11 +21,16 @@ import kotlinx.coroutines.sync.withLock
 /**
  * Each former session has its own sealed request, kept across subsequent logins and sign-outs, for
  * `MAX_AGE_MS` at most: a server that never answers again (gone, or reinstalled under a new id)
- * does not keep its token on the watch, or its addresses probed, for good.
+ * does not keep its token on the watch, or its addresses probed, for good. Its age is counted on
+ * the monotonic clock within the boot that wrote it (`ageMs`).
  */
 internal class PendingRevokes(
   private val directory: File,
   private val cipher: TokenCipher,
+  /** Ms since this boot, deep sleep included: monotonic within a boot (the tests' seam). */
+  private val sinceBootMs: () -> Long = SystemClock::elapsedRealtime,
+  /** This boot's number (`bootCount`), null when unknown: the age is then the wall clock's. */
+  private val boot: () -> Int? = { null },
   /** Wall-clock ms (the tests' seam). */
   private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
@@ -33,7 +42,8 @@ internal class PendingRevokes(
 
   fun remember(account: Account, token: String): Boolean {
     val addresses = listOfNotNull(account.addresses?.home, account.addresses?.away, account.serverUrl).distinct()
-    val request = RevokeRequest(account.serverId, addresses, token)
+    val written = boot()
+    val request = RevokeRequest(account.serverId, addresses, token, written, written?.let { sinceBootMs() })
     return try {
       val plain = Wire.json.encodeToString(RevokeRequest.serializer(), request).encodeToByteArray()
       JsonFile.atomicWrite(file(token), cipher.seal(plain), durable = true)
@@ -55,16 +65,6 @@ internal class PendingRevokes(
         // Keep it until the old session file has been removed or replaced.
         val local = session()
         if (local == JsonLoad.Unreadable || (local is JsonLoad.Value && kept == file(local.value))) continue
-        // Written once, when the session was left (0: the time can't be read, so it is kept). A
-        // write time ahead of now (the clock was set back since) starts the count again from now:
-        // left alone it would keep the request, and probe its addresses, for as long as that gap.
-        val now = nowMs()
-        val written = kept.lastModified()
-        if (written > now) kept.setLastModified(now)
-        if (written in 1..now && now - written > MAX_AGE_MS) {
-          kept.delete()
-          continue
-        }
         val request =
           try {
             Wire.json.decodeFromString(RevokeRequest.serializer(), cipher.open(kept.readBytes()).decodeToString())
@@ -77,6 +77,10 @@ internal class PendingRevokes(
             kept.delete()
             continue
           }
+        if (ageMs(kept, request, nowMs()) > MAX_AGE_MS) {
+          kept.delete()
+          continue
+        }
         // A saved address can belong to another server when the network comes back.
         val base = request.addresses.firstOrNull { probe(it) == request.serverId } ?: continue
         try {
@@ -94,8 +98,42 @@ internal class PendingRevokes(
     }
   }
 
+  /**
+   * How long ago `kept` was written (fe#540). Within the boot that wrote it, by the monotonic
+   * clock: a wall clock behind at the write and set right since (a boot before the network gave
+   * the time) would age it by that gap and drop it untried. The file's write time is then moved
+   * to where the wall clock now puts the write, so a later boot counts from there. Otherwise by
+   * that write time (0: it can't be read, so it is kept); one ahead of now (the clock was set back
+   * since) starts the count again from now: left alone it would keep the request, and probe its
+   * addresses, for as long as that gap.
+   */
+  private fun ageMs(kept: File, request: RevokeRequest, now: Long): Long {
+    val writtenSinceBoot = request.sinceBootMs
+    val sinceBoot = sinceBootMs()
+    if (writtenSinceBoot != null && request.boot != null && request.boot == boot() && sinceBoot >= writtenSinceBoot) {
+      val age = sinceBoot - writtenSinceBoot
+      val anchor = now - age
+      if (anchor > 0 && abs(kept.lastModified() - anchor) > ANCHOR_SLACK_MS) kept.setLastModified(anchor)
+      return age
+    }
+    val written = kept.lastModified()
+    if (written > now) kept.setLastModified(now)
+    return if (written in 1..now) now - written else 0
+  }
+
   companion object {
     /** How long a request is tried before it is dropped: 30 days. */
     const val MAX_AGE_MS = 30L * 24 * 60 * 60 * 1000
+
+    /** How far the file's write time may sit from the wall clock's view of the write before it is moved. */
+    private const val ANCHOR_SLACK_MS = 60_000L
+
+    /** This boot's number (`Settings.Global.BOOT_COUNT`), null when the system does not say. */
+    fun bootCount(context: Context): Int? =
+      try {
+        Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1).takeIf { it >= 0 }
+      } catch (_: Exception) {
+        null
+      }
   }
 }

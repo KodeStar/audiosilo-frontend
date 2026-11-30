@@ -233,6 +233,45 @@ class TokenStoreTest {
     assertTrue(store.contains("recent"))
   }
 
+  // fe#540: written while the wall clock was a year behind, set right since. Within the boot that
+  // wrote it the request ages by the monotonic clock, and a later boot counts from the write time
+  // moved to where the corrected clock puts it.
+  @Test
+  fun aRequestWrittenWhileTheClockWasBehindIsNotDroppedOnceItIsSetRight() = runTest {
+    val folder = File(dir, "pending")
+    val hour = 3_600_000L
+    var now = System.currentTimeMillis()
+    var sinceBoot = 1_000L
+    var boot = 7
+    val store = PendingRevokes(folder, PlainCipher(), sinceBootMs = { sinceBoot }, boot = { boot }) { now }
+    assertTrue(store.remember(Account("srv", "Home", 1, "reader", "https://old.invalid", signedInAt = Instant.EPOCH), "old"))
+    val old = File(folder, "${sha256Hex("old")}.bin")
+    assertTrue(old.setLastModified(now - 365L * 24 * hour))
+    now += hour
+    sinceBoot += hour
+    store.retry({ JsonLoad.Missing }, { null }) { _, _ -> throw AssertionError("no server answers") }
+    assertTrue("an hour old, not a year", store.contains("old"))
+    assertEquals((now - hour).toDouble(), old.lastModified().toDouble(), 2_000.0)
+    boot = 8
+    sinceBoot = 60_000L
+    now += hour
+    store.retry({ JsonLoad.Missing }, { null }) { _, _ -> throw AssertionError("no server answers") }
+    assertTrue("the next boot counts from the corrected write time", store.contains("old"))
+  }
+
+  @Test
+  fun withinItsBootARequestAgesByTheMonotonicClock() = runTest {
+    val folder = File(dir, "pending")
+    val now = System.currentTimeMillis()
+    var sinceBoot = 5_000L
+    val store = PendingRevokes(folder, PlainCipher(), sinceBootMs = { sinceBoot }, boot = { 3 }) { now }
+    assertTrue(store.remember(Account("srv", "Home", 1, "reader", "https://old.invalid", signedInAt = Instant.EPOCH), "old"))
+    // The wall clock says a moment ago (it was set back since); thirty days have passed since the boot's write.
+    sinceBoot += PendingRevokes.MAX_AGE_MS + 1_000
+    store.retry({ JsonLoad.Missing }, { throw AssertionError("no probe") }) { _, _ -> throw AssertionError("no logout") }
+    assertFalse(store.contains("old"))
+  }
+
   @Test
   fun aWriteTimeAheadOfTheClockStartsTheCountAgain() = runTest {
     val folder = File(dir, "pending")

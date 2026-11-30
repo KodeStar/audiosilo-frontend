@@ -4830,8 +4830,12 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   leaving, the watch seals the former session's logout request under `noBackupFilesDir/pending-revokes`.
   Launch and connectivity changes retry it after a tokenless check of the issuing server's ID.
   A successful logout or the server's confirmation that the token has expired removes the request,
-  and so does 30 days without either (`PendingRevokes.MAX_AGE_MS`, the file's write time; one
-  ahead of the clock, which was set back since, counts again from now).
+  and so does 30 days without either (`PendingRevokes.MAX_AGE_MS`). The age is monotonic within
+  the boot that wrote the request (fe#540): it carries `Settings.Global.BOOT_COUNT` and
+  `elapsedRealtime`, so a wall clock behind at the write and set right since never drops it early,
+  and each pass in that boot moves the file's write time to where the wall clock now puts the
+  write. In a later boot (or with no boot number) the age is the file's write time; one ahead of
+  the clock, which was set back since, counts again from now.
 - **Debug sign-in (debug builds only)**: `src/debug/.../debug/DebugSignIn.kt` reads intent
   extras on MainActivity (`debug_pair`, `debug_book`, `debug_remove`: v1 messages as JSON taken
   as if the phone sent them; `--es debug_play 1` plays the first book on the watch).

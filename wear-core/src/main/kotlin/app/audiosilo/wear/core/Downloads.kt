@@ -31,9 +31,20 @@ data class Account(
     get() = accountIdOf(serverId, userId)
 }
 
-/** Kept sealed in no-backup storage until the issuing server ends this session. */
+/**
+ * Kept sealed in no-backup storage until the issuing server ends this session. `boot` and
+ * `sinceBootMs` say when it was written on the monotonic clock (the boot's number and the ms
+ * since that boot), so its age within that boot never depends on the wall clock (fe#540); null in
+ * a request an earlier build wrote, or where the boot's number can't be read.
+ */
 @Serializable
-class RevokeRequest(val serverId: String, val addresses: List<String>, val token: String)
+class RevokeRequest(
+  val serverId: String,
+  val addresses: List<String>,
+  val token: String,
+  val boot: Int? = null,
+  val sinceBootMs: Long? = null,
+)
 
 /** A book's item and chapters, kept for offline playback (items/). */
 @Serializable
