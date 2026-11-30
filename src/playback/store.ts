@@ -1873,8 +1873,8 @@ type LeftPlace = { trackIndex: number; position: number; at: number; silence: nu
  * still come (a busy JS thread), up to `ASK_SETTLE_MAX_MS` after that move, as `observeSeek`
  * allows for while a seek is out: its place is kept from the snapshot, so no span, keep or save
  * takes it (`staleSinceSeek`). Ends with the seeks (`dropSeeks`; a remote move then records its
- * own), another ask and a refused call; moves onto the download's queue with the book
- * (`moveAsk`). */
+ * own, and so does a given-up seek that lands, `landGivenUpSeek`), another ask and a refused
+ * call; moves onto the download's queue with the book (`moveAsk`). */
 let seekLeft: {
   ask: EngineAsk | null;
   np: NowPlaying;
@@ -1998,6 +1998,8 @@ function landGivenUpSeek(ask: EngineAsk) {
   if (ask.seq !== askSeq || np !== ask.np || pendingSeek) return;
   moveListeningSpan(endAt(np, ask.trackIndex, ask.position), { from: span?.to ?? null });
   userMoved(toBookPosition(np.queue.offsets, ask.trackIndex, ask.position), ask.trackIndex);
+  // From where the engine played on to (`staleSinceSeek`): the seeks it left were dropped.
+  noteMoveLeft(np, { trackIndex: ask.trackIndex, position: ask.position }, ask);
   pendingSeek = ask;
   seekReported = false;
 }

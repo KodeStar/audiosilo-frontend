@@ -1487,6 +1487,37 @@ describe('with listening_sync', () => {
     expect(spans.filter(([from, to]) => from === 2 && to === 115)).toEqual([]);
   });
 
+  it('a report from before a given-up seek landed, come after it settled, is kept out', async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 100));
+    await settle();
+    let land = () => {};
+    (mockSvc.seekTo as jest.Mock).mockImplementationOnce(
+      () => new Promise<void>((resolve) => (land = resolve)),
+    );
+    void usePlayer.getState().seekBook(2);
+    await settle();
+    jest.setSystemTime(Date.now() + 15_000);
+    pushSnapshot(snap('playing', 0, 115));
+    await settle();
+    jest.setSystemTime(Date.now() + 15_000);
+    pushSnapshot(snap('playing', 0, 130));
+    await settle();
+    land();
+    await settle();
+    pushSnapshot(snap('playing', 0, 2));
+    await settle();
+    // Played on past a keep, which ends the rewind's guard.
+    for (const pos of [3, 4, 5, 6, 7, 8]) {
+      jest.advanceTimersByTime(1_000);
+      pushSnapshot(snap('playing', 0, pos));
+      await settle();
+    }
+    pushSnapshot(snap('playing', 0, 131)); // from before the call landed
+    await settle();
+    expect(usePlayer.getState().snapshot.position).toBe(8);
+  });
+
   it('a stop while a seek is still landing saves the place its span closed at', async () => {
     await start();
     pushSnapshot(snap('playing', 0, 10));
