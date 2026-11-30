@@ -54,6 +54,45 @@ export function moveItem<T>(list: readonly T[], from: number, to: number): T[] {
   return out;
 }
 
+/** Where the row at `from` in `shown`, put down on slot `to` of it, lands in `latest`
+ * (both lists of keys): the same list, or the queue as it is now when it changed under a
+ * held drag. The row goes beside the one it was dropped against (the row above it for a
+ * move down, below it for a move up), else the nearest still queued, so rows added,
+ * removed or moved elsewhere don't shift it. Its own index in `latest` when it was put
+ * back where it was; -1 when it is not in `latest`. */
+export function dropIndex(
+  shown: readonly string[],
+  latest: readonly string[],
+  from: number,
+  to: number,
+): number {
+  const at = from < 0 ? -1 : latest.indexOf(shown[from]);
+  if (at < 0) return -1;
+  to = Math.max(0, Math.min(to, shown.length - 1));
+  if (to === from) return at;
+  const dropped = moveItem(shown, from, to);
+  const rest = new Map(latest.filter((k) => k !== shown[from]).map((k, i) => [k, i]));
+  const after = (): number => {
+    for (let i = to - 1; i >= 0; i--) {
+      const j = rest.get(dropped[i]);
+      if (j !== undefined) return j + 1;
+    }
+    return -1;
+  };
+  const before = (): number => {
+    for (let i = to + 1; i < dropped.length; i++) {
+      const j = rest.get(dropped[i]);
+      if (j !== undefined) return j;
+    }
+    return -1;
+  };
+  const [first, second] = to > from ? [after, before] : [before, after];
+  const i = first();
+  if (i >= 0) return i;
+  const j = second();
+  return j >= 0 ? j : 0;
+}
+
 /** Where a row dragged `dy` points from `from` lands, rows being `rowHeight` apart.
  * A worklet: the reorder gesture calls it on the UI thread. */
 export function dragTarget(from: number, dy: number, rowHeight: number, count: number): number {

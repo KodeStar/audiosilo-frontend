@@ -1,7 +1,7 @@
 // Host self-check for the pure Swift parts of the iOS engine (no simulator needed):
 //   modules/audiosilo-player/ios/SelfCheck/run.sh
 // Compiled with swiftc together with ../ChapterClips.swift, ../VoiceBoostDSP.swift, ../CarArtworkPath.swift
-// and ../AuthScope.swift.
+// ../AuthScope.swift and ../TransportReports.swift.
 // Excluded from the pod (AudiosiloPlayer.podspec `exclude_files`). Exits non-zero on failure.
 
 import AVFoundation
@@ -383,6 +383,24 @@ do {
   check(AuthScope.headers(for: https, from: nil, scope: https) == nil
         && AuthScope.headers(for: https, from: [:], scope: https) == nil,
         "no headers are none")
+}
+
+// MARK: - TransportReports (fe#510)
+
+do {
+  func ended(remoteSeek: Bool, duration: Double = 73) -> [String] {
+    var events: [String] = []
+    TransportReports.queueEnded(remoteSeek: remoteSeek, index: 1, duration: duration) { name, body in
+      let place = body["trackIndex"].map { "@\($0):\(body["position"]!)" } ?? ""
+      events.append(name + place + (body["state"].map { "=\($0)" } ?? ""))
+    }
+    return events
+  }
+  check(ended(remoteSeek: true) == ["onRemoteMove@1:73.0", "onProgress@1:73.0", "onState=ended"],
+        "a remote skip off the queue tells the move to the last file's end, then ended")
+  check(ended(remoteSeek: false) == ["onState=ended"], "a natural end tells ended alone")
+  check(ended(remoteSeek: true, duration: 0) == ["onState=ended"],
+        "with no known length there is no end to move to: ended alone")
 }
 
 print("\(checks - failures)/\(checks) checks passed")

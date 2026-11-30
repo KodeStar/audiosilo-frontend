@@ -386,11 +386,11 @@ class NativePlaybackService implements PlaybackService {
       AudiosiloPlayer.addListener('onProgress', (tick) => {
         const { position, duration, silenceSaved, book, load } = tick;
         if (!this.name(book, load)) return;
-        this.progress(position, duration, fileIndexOf(tick.trackIndex));
-        // Absent on binaries older than Smart Speed.
+        // The keep or cut driven by this position includes the silence it skipped.
         if (typeof silenceSaved === 'number' && Number.isFinite(silenceSaved)) {
           this.silenceSaved?.(silenceSaved);
         }
+        this.progress(position, duration, fileIndexOf(tick.trackIndex));
       }),
       AudiosiloPlayer.addListener('onTrackChange', ({ index, duration, position, book, load }) => {
         if (!this.name(book, load)) return;
@@ -524,16 +524,19 @@ class NativePlaybackService implements PlaybackService {
   async pause() {
     await AudiosiloPlayer.pause();
   }
-  async seekTo(positionInTrack: number) {
-    // The callers chose a seek for a place in the snapshot's file. Android may already be in
-    // another one, a move held for its report (`progress`, `fileChanged`): back to the
-    // snapshot's file.
-    const moved = this.held?.trackIndex;
-    if (moved !== undefined && moved !== this.snapshot.trackIndex) {
-      return this.skipToTrack(this.snapshot.trackIndex, positionInTrack);
+  async seekTo(positionInTrack: number, file?: number) {
+    const trackIndex = file ?? this.snapshot.trackIndex;
+    if (AudiosiloPlayer.supportsIndexedSeek) {
+      await this.ownMove(() => AudiosiloPlayer.seekTo(positionInTrack, trackIndex));
+    } else {
+      // Older Expo functions reject extra arguments. Their indexed skip can still
+      // address the displayed file, even if a remote move is on its way to JS.
+      if (file !== undefined || (this.held?.trackIndex ?? trackIndex) !== trackIndex) {
+        return this.skipToTrack(trackIndex, positionInTrack);
+      }
+      await this.ownMove(() => AudiosiloPlayer.seekTo(positionInTrack));
     }
-    await this.ownMove(() => AudiosiloPlayer.seekTo(positionInTrack));
-    this.update({ position: positionInTrack });
+    this.update({ trackIndex, position: positionInTrack });
   }
   async skipToTrack(index: number, positionInTrack = 0) {
     await this.ownMove(() => AudiosiloPlayer.skipToTrack(index, positionInTrack));
