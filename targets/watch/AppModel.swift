@@ -269,9 +269,7 @@ final class AppModel: ObservableObject {
   /// keeps its turn and goes on in the next run, instead of holding the wake until the system ends it.
   func finishWake(until deadline: ContinuousClock.Instant = PhoneLink.wakeDeadline()) async {
     catchUp()
-    // Listening a crash left (read back at this launch) has no refresh coming. Once: each wake would
-    // put it off.
-    if !inForeground, canSync, !refreshAsked { scheduleRefresh() }
+    scheduleRecovered()
     _ = await inbox.wait(until: deadline)
   }
 
@@ -526,6 +524,12 @@ final class AppModel: ObservableObject {
     await handOverUnsent()
   }
 
+  /// Any wake: listening a crash left (read back at this launch) has no refresh coming. Once, as each
+  /// wake would put it off.
+  private func scheduleRecovered() {
+    if !inForeground, canSync, !refreshAsked { scheduleRefresh() }
+  }
+
   private func scheduleRefresh() {
     let awaitingUnlock = waitingPair.map { !$0.expired(now: Date()) } ?? false
     guard awaitingUnlock || outbox.unsentCount > 0 else { return }
@@ -693,6 +697,7 @@ final class AppModel: ObservableObject {
   func preparePhoneBooks(until deadline: ContinuousClock.Instant) async {
     guard !Task.isCancelled, .now < deadline else { return }
     catchUp()
+    scheduleRecovered()
     guard await inbox.wait(until: deadline, sessionPending: { PhoneLink.shared.contentPending }),
           !inForeground, loaded, downloads.loaded, phase == .ready, server?.supportsWatch == true,
           // Nothing to prepare: no address is asked.
