@@ -595,8 +595,8 @@ stores the connection with the server's name and the addresses the link (`linkAd
 answer taught, merged there once, and shows `/connect/ready?connection=` ("Your library is
 ready.") only for the device's first connection (over the flow's first screen: `endConnect` pops the
 connect stack to its root and pushes it, so Back from it never lands on the scanner or the sign-in
-step; a first step that is spent itself, any step but `/connect` or a pairing link's `/connect`
-still holding its token, is replaced too, so Back leaves the flow, fe#357); an added server goes
+step; a first step that is spent itself (any step but `/connect`, or a pairing link's `/connect`
+still holding its token) is replaced too, so Back leaves the flow, fe#357); an added server goes
 back with `leaveOnboarding()`. A
 link naming a book (`book=<library_id>&path=<rel_path>` + `uid`, the admin console's "Listen in
 player": `parseConnectBook`, carried on `PairingScan` as `book` + `userId` by the route and a pasted
@@ -715,7 +715,9 @@ code's address again as it pairs) and `useLinkPairing` pairs with it (`finishCon
 `reconnectId`, decided by `reconnectFor`). The book the sign-in step was heading to goes to the
 scanner as `/connect/scan`'s book params (`openScanner(reconnectId, book)`), and a scanned code
 for that step's server (`pendingServerUrl`) that names no book of its own carries it on. `/connect` decides its "nothing to add"
-bounce when it opens and when it is back on top, never while the flow is over it; `sign-in` reads
+bounce when it opens and when it is back on top, never while the flow is over it (a link's flow
+holds it once the link's param has gone only for a listener signed in as it opened, so Back from a
+first run's "Your library is ready." leaves, fe#357); `sign-in` reads
 `pendingServerUrl` once. The connect screens are full screens: `ConnectFrame` shrinks its column by
 the keyboard overlap and `ConnectInput` scrolls the focused field into view (use both for any new
 field there; Android edge to edge doesn't resize the window). The cascade panel is generated art:

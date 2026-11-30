@@ -149,6 +149,24 @@ describe('/connect', () => {
     expect(mockLeave).not.toHaveBeenCalled();
   });
 
+  // fe#357: a first run's dead link, then a sign-in on the next step: "Your library is ready."
+  // sits over this screen, and Back from it onto this screen leaves the flow.
+  it.each<Record<string, string>>([{ token: 'used' }, { oidc: '1' }])(
+    'leaves on Back from "ready" when a first run signed in after its link (%o) went',
+    async (link) => {
+      signedOut();
+      mockServed = 'https://a';
+      mockParams = link;
+      const r = await render(<ConnectRoute />);
+      mockParams = {};
+      await r.rerender(<ConnectRoute />);
+      await act(async () => signedIn(null));
+      expect(mockLeave).not.toHaveBeenCalled();
+      await act(async () => mockRefocus?.());
+      expect(mockLeave).toHaveBeenCalledTimes(1);
+    },
+  );
+
   // server#235: a single sign-on's return (?oidc=1) for another account, whose param
   // leaves the address as the finish starts; the screen stays to finish or say why.
   it("stays signed in for a single sign-on's return, after ?oidc=1 leaves too", async () => {

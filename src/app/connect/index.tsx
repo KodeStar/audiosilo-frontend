@@ -47,6 +47,11 @@ export default function ConnectRoute() {
   // screen must not bounce home while it says why the sign-in failed.
   const [linked, setLinked] = useState(link);
   if (link && !linked) setLinked(true);
+  // Only for a listener signed in as the screen opened (adding a server): a first run signed
+  // in since, on a later step, has ended, and Back from "Your library is ready." onto this
+  // screen leaves the flow as from any other first step (`endConnect`, fe#357).
+  const [signedInAtOpen] = useState(status === 'authenticated');
+  const holdsLink = linked && signedInAtOpen;
   const shown = useRef(false);
   useFocusEffect(
     useCallback(() => {
@@ -56,13 +61,13 @@ export default function ConnectRoute() {
         s.status === 'authenticated' &&
         !add &&
         !token &&
-        !linked &&
+        !holdsLink &&
         !s.pendingServerUrl
       ) {
         leaveOnboarding();
       }
       shown.current = true;
-    }, [add, token, linked]),
+    }, [add, token, holdsLink]),
   );
   if (bounce) return <LeaveOnboarding />;
   return <ConnectStart />;
