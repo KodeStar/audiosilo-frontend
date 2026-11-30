@@ -8,6 +8,8 @@ on:
     paths:
       - 'targets/watch/**'
       - 'watch-core/**'
+      # The iPhone's original-audio probe, tested through a symlink in watch-core's tests.
+      - 'modules/audiosilo-watch/ios/OriginalAudio.swift'
       - 'scripts/test-watch.sh'
       - '.github/workflows/watch.yml'
   push:
@@ -15,6 +17,8 @@ on:
     paths:
       - 'targets/watch/**'
       - 'watch-core/**'
+      # The iPhone's original-audio probe, tested through a symlink in watch-core's tests.
+      - 'modules/audiosilo-watch/ios/OriginalAudio.swift'
       - 'scripts/test-watch.sh'
       - '.github/workflows/watch.yml'
 
