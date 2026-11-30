@@ -141,3 +141,225 @@ diff --git a/node_modules/react-native-google-cast/ios/RNGoogleCast/api/RNGCDisc
 +-(void)didStartDiscoveryForDeviceCategory:(NSString *)deviceCategory {
 +  [self didUpdateDeviceList];
  }
+diff --git a/node_modules/react-native-google-cast/android/src/main/java/com/reactnative/googlecast/api/RNGCDiscoveryManager.java b/node_modules/react-native-google-cast/android/src/main/java/com/reactnative/googlecast/api/RNGCDiscoveryManager.java
+--- a/node_modules/react-native-google-cast/android/src/main/java/com/reactnative/googlecast/api/RNGCDiscoveryManager.java
++++ b/node_modules/react-native-google-cast/android/src/main/java/com/reactnative/googlecast/api/RNGCDiscoveryManager.java
+@@ -13,6 +13,7 @@
+ import com.facebook.react.bridge.ReactContextBaseJavaModule;
+ import com.facebook.react.bridge.ReactMethod;
+ import com.facebook.react.bridge.WritableArray;
++import com.facebook.react.common.LifecycleState;
+ import com.facebook.react.common.annotations.VisibleForTesting;
+ import com.facebook.react.modules.core.DeviceEventManagerModule;
+ import com.google.android.gms.cast.CastDevice;
+@@ -29,8 +30,6 @@
+   public static final String REACT_CLASS = "RNGCDiscoveryManager";
+
+   public static final String DEVICES_UPDATED = "GoogleCast:DevicesUpdated";
+-
+-  private boolean mListenersAttached = false;
+
+   private MediaRouter.Callback mediaRouterCallback = new MediaRouter.Callback() {
+     @Override
+@@ -110,7 +109,11 @@
+
+   @ReactMethod
+   public void startDiscovery(final Promise promise) {
+-    promise.resolve(null);
++    final ReactApplicationContext context = getReactApplicationContext();
++    context.runOnUiQueueThread(() -> {
++      requestDiscovery(context);
++      promise.resolve(null);
++    });
+   }
+
+   @ReactMethod
+@@ -118,40 +121,33 @@
+     promise.resolve(null);
+   }
+
++  // addCallback with the same callback updates its discovery request. A locked
++  // launch may have no CastContext on the first resume. Retry with the current selector.
++  private void requestDiscovery(ReactApplicationContext context) {
++    if (context.getLifecycleState() != LifecycleState.RESUMED) return;
++    CastContext castContext = RNGCCastContext.getSharedInstance(context);
++    if (castContext == null) return;
++    MediaRouteSelector selector = castContext.getMergedSelector();
++    if (selector != null) {
++      MediaRouter.getInstance(context).addCallback(selector, mediaRouterCallback,
++        MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY);
++    }
++  }
++
+   @Override
+   public void onHostResume() {
+     final ReactApplicationContext context = getReactApplicationContext();
+-
+-    if (mListenersAttached) return;
+-
+-    context.runOnUiQueueThread(new Runnable() {
+-      @Override
+-      public void run() {
+-        CastContext castContext = RNGCCastContext.getSharedInstance(context);
+-        if (castContext == null) return;
+-
+-        MediaRouteSelector selector = castContext.getMergedSelector();
+-        MediaRouter.getInstance(context).addCallback(selector, mediaRouterCallback);
+-      }
+-    });
+-    mListenersAttached = true;
++    requestDiscovery(context);
+   }
+
+   @Override
+   public void onHostDestroy() {
+-    final ReactApplicationContext context = getReactApplicationContext();
+-
+-    context.runOnUiQueueThread(new Runnable() {
+-      @Override
+-      public void run() {
+-        MediaRouter.getInstance(context).removeCallback(mediaRouterCallback);
+-      }
+-    });
+-    mListenersAttached = false;
++    onHostPause();
+   }
+
+   @Override
+   public void onHostPause() {
++    MediaRouter.getInstance(getReactApplicationContext()).removeCallback(mediaRouterCallback);
+   }
+
+   private WritableArray getDevices() {
+diff --git a/node_modules/react-native-google-cast/android/src/main/java/com/reactnative/googlecast/api/RNGCRemoteMediaClient.java b/node_modules/react-native-google-cast/android/src/main/java/com/reactnative/googlecast/api/RNGCRemoteMediaClient.java
+--- a/node_modules/react-native-google-cast/android/src/main/java/com/reactnative/googlecast/api/RNGCRemoteMediaClient.java
++++ b/node_modules/react-native-google-cast/android/src/main/java/com/reactnative/googlecast/api/RNGCRemoteMediaClient.java
+@@ -33,6 +33,7 @@
+ import com.reactnative.googlecast.types.RNGCMediaStatus;
+ import com.reactnative.googlecast.types.RNGCTextTrackStyle;
+
++import java.io.IOException;
+ import java.util.HashMap;
+ import java.util.Map;
+
+@@ -337,15 +338,29 @@
+     }
+   };
+
++  private void watchMedia(CastSession session) {
++    RemoteMediaClient client = session.getRemoteMediaClient();
++    if (client == null) return;
++    client.registerCallback(clientCallback);
++    // Play services registers this client as the media channel listener. Forward
++    // every message to the same instance, including replies to outstanding commands.
++    try {
++      session.setMessageReceivedCallbacks(client.getNamespace(), (device, namespace, message) ->
++        client.onMessageReceived(device, namespace, RNGCMediaStatusMessage.withIdleReason(message)));
++    } catch (IOException | IllegalStateException ignored) {
++      // Disconnected during setup. The next session start or resume installs its own listener.
++    }
++  }
++
+   private SessionManagerListener sessionListener = new CastSessionManagerListener() {
+     @Override
+     public void onSessionResumed(CastSession session, boolean wasSuspended) {
+-      session.getRemoteMediaClient().registerCallback(clientCallback);
++      watchMedia(session);
+     }
+
+     @Override
+     public void onSessionStarted(CastSession session, String sessionId) {
+-      session.getRemoteMediaClient().registerCallback(clientCallback);
++      watchMedia(session);
+     }
+   };
+
+@@ -352,45 +367,46 @@
+   @Override
+   public void onHostResume() {
+     final ReactApplicationContext context = getReactApplicationContext();
+
+-    if (mListenersAttached) return;
+-
+     context.runOnUiQueueThread(new Runnable() {
+       @Override
+       public void run() {
++        // Read and written on the UI queue only, in order with a destroy's clearing: a quick
++        // resume, pause and resume (a locked launch) attaches once, a resume after a destroy again.
++        if (mListenersAttached) return;
+         CastContext castContext = RNGCCastContext.getSharedInstance(context);
+         if (castContext == null) return;
+
+         SessionManager sessionManager = castContext.getSessionManager();
+         sessionManager.addSessionManagerListener(sessionListener);
++        mListenersAttached = true;
+
+         CastSession session = sessionManager.getCurrentCastSession();
+         if (session != null && session.getRemoteMediaClient() != null) {
+-          session.getRemoteMediaClient().registerCallback(clientCallback);
++          watchMedia(session);
+         }
+       }
+     });
+-    mListenersAttached = true;
+   }
+
+   @Override
+   public void onHostDestroy() {
+     final ReactApplicationContext context = getReactApplicationContext();
+
+     context.runOnUiQueueThread(new Runnable() {
+       @Override
+       public void run() {
++        mListenersAttached = false;
+         CastContext castContext = RNGCCastContext.getSharedInstance(context);
+         if (castContext == null) return;
+
+         SessionManager sessionManager = castContext.getSessionManager();
+         sessionManager.removeSessionManagerListener(sessionListener);
+
+         CastSession session = sessionManager.getCurrentCastSession();
+         if (session != null && session.getRemoteMediaClient() != null) {
+           session.getRemoteMediaClient().unregisterCallback(clientCallback);
+         }
+       }
+     });
+-    mListenersAttached = false;
+   }
+diff --git a/node_modules/react-native-google-cast/android/src/main/java/com/reactnative/googlecast/api/RNGCMediaStatusMessage.java b/node_modules/react-native-google-cast/android/src/main/java/com/reactnative/googlecast/api/RNGCMediaStatusMessage.java
+new file mode 100644
+--- /dev/null
++++ b/node_modules/react-native-google-cast/android/src/main/java/com/reactnative/googlecast/api/RNGCMediaStatusMessage.java
+@@ -0,0 +1,32 @@
++package com.reactnative.googlecast.api;
++
++import org.json.JSONArray;
++import org.json.JSONException;
++import org.json.JSONObject;
++
++/** Play services 22.3.1 merges media updates and only updates an idle reason
++ * when the property is present. An explicit unrecognised reason maps to IDLE_REASON_NONE. */
++final class RNGCMediaStatusMessage {
++  static String withIdleReason(String message) {
++    // Most messages (playing, paused, buffering) need no parse on the main thread.
++    if (message == null || !message.contains("\"IDLE\"")) return message;
++    try {
++      JSONObject envelope = new JSONObject(message);
++      if (!"MEDIA_STATUS".equals(envelope.optString("type"))) return message;
++      JSONArray statuses = envelope.optJSONArray("status");
++      if (statuses == null) return message;
++      boolean changed = false;
++      for (int i = 0; i < statuses.length(); i++) {
++        JSONObject status = statuses.optJSONObject(i);
++        if (status != null && "IDLE".equals(status.optString("playerState")) && !status.has("idleReason")) {
++          status.put("idleReason", "NONE");
++          changed = true;
++        }
++      }
++      if (changed) return envelope.toString();
++    } catch (JSONException ignored) {
++      // The SDK handles malformed messages itself.
++    }
++    return message;
++  }
++}

@@ -146,11 +146,8 @@ export type SdkStatus = {
 
 /** Read an SDK status as ours (null: no media). The state and reason arrive in any case
  * (the native bridges send lower case, the web SDK upper case). The idle reason is read only
- * on an idle status: the Android SDK parses it only then and keeps the last one on every
- * status after, so a receiver loading a file (its extended LOADING state, which
- * react-native-google-cast reports as no state) would otherwise still say the `cancelled` or
- * `error` of a queue it ended long ago: a stop from elsewhere or a refusal, on a book playing
- * on. */
+ * on an idle status. Android's bridge clears an omitted reason on the wire before Play
+ * services merges an IDLE. Other states can still carry the previous idle's reason. */
 export function fromSdkStatus(s: SdkStatus | null | undefined): CastMediaStatus | null {
   if (!s) return null;
   const state = (s.playerState ?? '').toLowerCase();
@@ -159,7 +156,11 @@ export function fromSdkStatus(s: SdkStatus | null | undefined): CastMediaStatus 
   const ids = s.queueItems?.map((i) => i.itemId ?? null);
   const urls = s.queueItems?.map((i) => i.mediaInfo?.contentUrl || i.mediaInfo?.contentId || null);
   return {
-    playerState: (PLAYER_STATES.has(state) ? state : 'idle') as CastPlayerState,
+    playerState: PLAYER_STATES.has(state)
+      ? (state as CastPlayerState)
+      : (s.loadingItemId ?? 0) > 0
+        ? 'loading'
+        : 'idle',
     idleReason: IDLE_REASONS.has(reason) ? (reason as CastIdleReason) : null,
     contentId: s.mediaInfo?.contentUrl || s.mediaInfo?.contentId || null,
     customIndex: typeof custom?.index === 'number' ? custom.index : null,

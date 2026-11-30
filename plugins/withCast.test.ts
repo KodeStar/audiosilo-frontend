@@ -111,6 +111,24 @@ describe('withCast: Stop casting stops the receiver', () => {
       'utf8',
     );
 
+  it('installs Android receiver discovery on foreground and explicit discovery', () => {
+    const manager = library('api/RNGCDiscoveryManager.java');
+    expect(manager).toContain('MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY');
+    expect(manager.match(/requestDiscovery\(context\);/g)).toHaveLength(2);
+  });
+
+  it('passes Android media messages to the SDK with omitted idle reasons cleared', () => {
+    const client = library('api/RNGCRemoteMediaClient.java');
+    expect(client).toContain(
+      'client.onMessageReceived(device, namespace, RNGCMediaStatusMessage.withIdleReason(message))',
+    );
+    const message = library('api/RNGCMediaStatusMessage.java');
+    expect(message).toContain(
+      '"IDLE".equals(status.optString("playerState")) && !status.has("idleReason")',
+    );
+    expect(message).toContain('status.put("idleReason", "NONE")');
+  });
+
   it("Android: the Cast dialog's Stop casting, as patched at install, stops the receiver", () => {
     // `patches/react-native-google-cast+4.9.1.patch` (postinstall): a library upgrade that
     // drops the patch fails here instead of leaving the TV playing after Stop casting.

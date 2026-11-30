@@ -2,6 +2,7 @@ import { sameConnection } from '@/lib/connection-id';
 import { sameTrackOrder } from '@/playback/book-queue';
 import type {
   BookRef,
+  OwnLoadHandler,
   PlaybackChapter,
   PlaybackConfig,
   PlaybackService,
@@ -98,8 +99,7 @@ export class RoutedPlaybackService implements PlaybackService {
   private landed: (() => void) | null = null;
   private playAsked: (() => void) | null = null;
   private remotePlay: (() => void) | null = null;
-  private ownLoad:
-    ((trackIndex: number, positionInTrack: number, loaded: Promise<unknown>) => void) | null = null;
+  private ownLoad: OwnLoadHandler | null = null;
   private pauseAsked: (() => void) | null = null;
   private loadedPlace: (() => PlaybackSnapshot | null) | null = null;
   /** Called when a book can't be cast (the session glue explains it and ends the session);
@@ -497,7 +497,7 @@ export class RoutedPlaybackService implements PlaybackService {
       // A load the store did not ask for: told as it is made, before the phone's engine
       // reports from it (`PlaybackService.onOwnLoad`). Not another book's: the store's book
       // is not where it lands.
-      if (own) this.ownLoad?.(place.trackIndex, place.position, loaded);
+      if (own && load.book) this.ownLoad?.(place.trackIndex, place.position, loaded, load.book);
       await loaded;
       await this.local.setRate(place.rate);
     } catch (err) {
@@ -666,10 +666,7 @@ export class RoutedPlaybackService implements PlaybackService {
   onPlayAsked(handler: (() => void) | null) {
     this.playAsked = handler;
   }
-  onOwnLoad(
-    handler:
-      ((trackIndex: number, positionInTrack: number, loaded: Promise<unknown>) => void) | null,
-  ) {
+  onOwnLoad(handler: OwnLoadHandler | null) {
     this.ownLoad = handler;
   }
   onPauseAsked(handler: (() => void) | null) {

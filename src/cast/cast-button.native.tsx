@@ -78,9 +78,10 @@ const ANDROID_DEVICE_READS = 15;
  * as it changes and, on iOS, whether discovery runs, read again on each device list the SDK
  * publishes (the patched iOS bridge also publishes one when discovery starts, the button's
  * first tap, so no poll is needed). On Android the cast state can lag the devices the media
- * router lists, so the button also follows them (`onDevicesUpdated`). The library attaches
- * that listener only on an `onHostResume` a cold start may have passed already, and a device
- * can go with no event, so while the button hangs on that word (`enabled`: the SDK's button
+ * router lists, so the button also follows them (`onDevicesUpdated`). The patched Android bridge
+ * asks the media router for the app's receivers on each resume and on `startDiscovery`, which
+ * each read window below sends too (a start while the phone was locked can miss the first). A
+ * device can go with no event, so while the button hangs on that word (`enabled`: the SDK's button
  * would show and the state says none) Android reads the devices at once, then every
  * `DISCOVERY_CHECK_MS`, `ANDROID_DEVICE_READS` times, and again after each return to the
  * foreground. The newest word on the devices wins: a read that answers after a later read or
@@ -162,6 +163,8 @@ function useSdkButtonDraws(enabled: boolean): boolean {
     const readWindow = () => {
       clearInterval(timer);
       let reads = 0;
+      // Ask the media router for the app's receivers again (after a start while locked).
+      void discovery.startDiscovery().catch(() => undefined);
       read();
       timer = setInterval(() => {
         read();
