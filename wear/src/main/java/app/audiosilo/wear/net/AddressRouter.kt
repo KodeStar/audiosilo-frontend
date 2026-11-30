@@ -35,7 +35,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-class AddressRouter(private val scope: CoroutineScope, private val probe: ServerIdProbe = { ApiClient.probeServerId(it) }) {
+class AddressRouter(
+  private val scope: CoroutineScope,
+  private val clock: () -> Instant = Instant::now,
+  private val probe: ServerIdProbe = { ApiClient.probeServerId(it) },
+) {
   private val pick = MutableStateFlow<String?>(null)
 
   /** The address in use (Sync and account shows it). */
@@ -54,6 +58,9 @@ class AddressRouter(private val scope: CoroutineScope, private val probe: Server
 
   @Volatile private var landed: Landed? = null
 
+  /** When the pick answered. */
+  @Volatile private var provenAt: Instant = Instant.EPOCH
+
   /** Moves when the pick moves, lands or is dropped: what a waiting request waits for. */
   private val changes = MutableStateFlow(0)
   private var timer: Job? = null
@@ -62,13 +69,16 @@ class AddressRouter(private val scope: CoroutineScope, private val probe: Server
    * The address for `account` now, for what carries no token (the server check, the address shown):
    * the pick while it is still one of its own; with none, `AddressPicker.unproven`.
    */
-  fun base(account: Account): String = tokenBase(account) ?: AddressPicker.unproven(account.serverUrl, account.addresses)
+  fun base(account: Account): String =
+    AddressPicker.tokenBase(pick.value, account.serverUrl, account.addresses) ?: AddressPicker.unproven(account.serverUrl, account.addresses)
 
   /**
-   * Where the token may go now: null while no address has answered as this server
-   * (`AddressPicker.tokenBase`).
+   * Where the token may go now (`AddressPicker.tokenBase`): null while no address has answered as this
+   * server, and again once the pick's answer is [HOME_RECHECK] old: the watch may be on another
+   * network by then, where the paired URL of its home network can be another box (fe#560).
    */
-  fun tokenBase(account: Account): String? = AddressPicker.tokenBase(pick.value, account.serverUrl, account.addresses)
+  fun tokenBase(account: Account): String? =
+    if (aged(provenAt, clock())) null else AddressPicker.tokenBase(pick.value, account.serverUrl, account.addresses)
 
   /**
    * Where the token may go, once the pick allows it: the pick in flight is joined (a launch's, or a
@@ -120,6 +130,7 @@ class AddressRouter(private val scope: CoroutineScope, private val probe: Server
   }
 
   private fun move(url: String?) {
+    provenAt = clock()
     pick.value = url
     changes.update { it + 1 }
   }
@@ -215,8 +226,11 @@ class AddressRouter(private val scope: CoroutineScope, private val probe: Server
   }
 
   companion object {
-    /** How often home is asked again in the foreground (seconds). */
+    /** How often home is asked again in the foreground, and how long an answer proves its address (seconds). */
     const val HOME_RECHECK = 90.0
+
+    /** Whether an answer at `provenAt` is too old to prove its address. A clock set back is no proof either. */
+    internal fun aged(provenAt: Instant, now: Instant): Boolean = now.secondsSince(provenAt).let { it < 0 || it >= HOME_RECHECK }
   }
 }
 
@@ -224,10 +238,9 @@ class AddressRouter(private val scope: CoroutineScope, private val probe: Server
  * A book run's server (BookWorker), at an address proven for now (`first`, null when none answered as
  * the account's server: every request is then no answer, as offline). The run's pick was proven on the
  * network its probe ran over, and a run can outlast that network: on the phone's connection the
- * watch leaves the house mid-book, where the same private address may be another box. So a home
- * pick `HOME_RECHECK` old is asked again with no token, as the foreground does, before the next
- * request carries the token; a home that no longer answers as this server gives way to the next
- * address that does for the rest of the run (never back: the next run picks afresh).
+ * watch leaves the house mid-book, where the same private address (home, or the paired URL) may be
+ * another box. So a pick `HOME_RECHECK` old is made again with no token, as the foreground does,
+ * before the next request carries the token. One that proves nothing ends the run.
  */
 class ProvenBookServer(
   private val account: Account,
@@ -236,23 +249,15 @@ class ProvenBookServer(
   private val clock: () -> Instant = Instant::now,
   private val client: (String) -> BookServer,
 ) : BookServer {
-  private var base = first
   private var server = first?.let(client)
   private var provenAt = clock()
 
   private suspend fun proven(): BookServer {
-    if (base?.let { AddressPicker.isHome(it, account.addresses) } == true && aged()) {
-      base = AddressPicker.pick(account.serverUrl, account.addresses, account.serverId, probe = probe)
-      server = base?.let(client)
+    if (server != null && AddressRouter.aged(provenAt, clock())) {
+      server = AddressPicker.pick(account.serverUrl, account.addresses, account.serverId, probe = probe)?.let(client)
       provenAt = clock()
     }
     return server ?: throw IOException("no address of the server answers")
-  }
-
-  /** A clock set back is no proof either. */
-  private fun aged(): Boolean {
-    val age = clock().secondsSince(provenAt)
-    return age < 0 || age >= AddressRouter.HOME_RECHECK
   }
 
   override suspend fun item(ref: BookRef): Book = proven().item(ref)

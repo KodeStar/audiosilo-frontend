@@ -6,10 +6,14 @@ import Foundation
 
 @MainActor
 final class AddressPick {
+  /// How long an answer proves its address for a token (the foreground's recheck, Wear's `HOME_RECHECK`).
+  static let PROOF: Duration = .seconds(90)
+
   /// The pick, an address that answered as the account's server: nil at a launch before the first,
   /// while none answers, and after a sign-out.
   private(set) var current: String? {
     didSet {
+      provenAt = now()
       if current != oldValue { changed?(current) }
       wake()
     }
@@ -19,6 +23,10 @@ final class AddressPick {
   var changed: ((String?) -> Void)?
 
   private let probe: ServerIdProbe
+  /// Runs on while the watch sleeps, and no one can set it.
+  private let now: () -> ContinuousClock.Instant
+  /// When `current` answered.
+  private var provenAt: ContinuousClock.Instant?
   private var generation = 0
   /// Counts sign-outs: a request still waiting for the pick then sends nothing.
   private var signOuts = 0
@@ -29,20 +37,24 @@ final class AddressPick {
   /// The requests waiting (`changes`), each resumed at the next thing that can end its wait.
   private var waiting: [UUID: CheckedContinuation<Void, Never>] = [:]
 
-  init(probe: @escaping ServerIdProbe) {
+  init(probe: @escaping ServerIdProbe, now: @escaping () -> ContinuousClock.Instant = { .now }) {
     self.probe = probe
+    self.now = now
   }
 
   /// The address for the account now, for what carries no token (the server check, the address
   /// shown): the pick while it is one of its own, else `AddressPicker.unproven`.
   func base(serverURL: String, addresses: ServerAddresses?) -> String {
-    tokenBase(serverURL: serverURL, addresses: addresses)
+    AddressPicker.tokenBase(current: current, serverURL: serverURL, addresses: addresses)
       ?? AddressPicker.unproven(serverURL: serverURL, addresses: addresses)
   }
 
-  /// Where a token may go now (`AddressPicker.tokenBase`): nil while it must wait for the pick.
+  /// Where a token may go now (`AddressPicker.tokenBase`): nil while it must wait for the pick, as
+  /// it must again once the pick's answer is `PROOF` old. A suspended watch wakes on another
+  /// network, where the paired URL of its home network can be another box (fe#560).
   func tokenBase(serverURL: String, addresses: ServerAddresses?) -> String? {
-    AddressPicker.tokenBase(current: current, serverURL: serverURL, addresses: addresses)
+    guard let provenAt, provenAt.duration(to: now()) < Self.PROOF else { return nil }
+    return AddressPicker.tokenBase(current: current, serverURL: serverURL, addresses: addresses)
   }
 
   /// Where a token may go, once the pick allows it: the pick in flight is joined (a launch's, or a

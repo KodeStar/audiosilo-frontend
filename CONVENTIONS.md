@@ -4425,8 +4425,10 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   answering is as offline: `provenClient()` is nil, Refresh says it can't reach the server, the
   outbox counts a failed attempt (`NoServer`), a book waits on the connection, a logout waits (Wear)
   or is not sent (Apple Watch), and the foreground asks again every 90 s, as it does with a home
-  address or while away stands in. A pick's proof lasts as long as the pick: until the next one,
-  going to the background (a home pick; nothing takes its place unasked) or sign-out. What a person
+  address or while away stands in. A pick's proof lasts 90 s (`AddressPick.PROOF`, Wear's
+  `HOME_RECHECK`), or until the next pick, going to the background (a home pick; nothing takes its
+  place unasked) or sign-out: a suspended watch can wake on another network, where the paired URL of
+  its home network is another box. What a person
   or a wake waits on goes through `provenClient()`, which joins the pick in flight or makes one
   (`Core/AddressPick.swift`, Wear `AddressRouter.proven`), takes one that proved nothing for its
   answer, and returns at once when given up on. A local start waits no longer than the pull before
@@ -4814,9 +4816,8 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   it; after 30 s with none the row says "Waiting for Wi-Fi" and offers "Use the phone's
   connection (slow)" (Q3: `slow` on the record, the work replaced). Each run picks its own
   address over its own network (`AddressPicker.pick`, each only after the probe) and, since a
-  run can outlast that network, asks a home pick again once it is 90 s old before the next
-  request (`ProvenBookServer`; a home that stops answering as this server gives way to the next address
-  that does, or to no answer). A
+  run can outlast that network, makes it again once it is 90 s old, before the next request
+  (`ProvenBookServer`; one that proves nothing ends the run). A
   resume the server answers 416 (a part already whole) starts that file again from 0. A success
   the watch can't decode (another build's format, a proxy's page) fails the book with "Your server
   sent something this watch can't read." (`RenditionPlan.UNREADABLE`, the Apple Watch's words): no

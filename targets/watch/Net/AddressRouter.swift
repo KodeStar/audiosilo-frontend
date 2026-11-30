@@ -8,7 +8,7 @@ import Foundation
 
 @MainActor
 final class AddressRouter: ObservableObject {
-  /// How often home is asked again in the foreground.
+  /// How often home is asked again in the foreground (a proof lasts as long: `AddressPick.PROOF`).
   static let HOME_RECHECK: TimeInterval = 90
 
   @Published private(set) var current: String?
@@ -27,8 +27,8 @@ final class AddressRouter: ObservableObject {
     pick.base(serverURL: account.serverURL, addresses: account.addresses)
   }
 
-  /// Where the token may go now: nil while no address has answered as this server
-  /// (`AddressPicker.tokenBase`).
+  /// Where the token may go now: nil while no address has answered as this server in the last 90 s
+  /// (`AddressPick.tokenBase`).
   func tokenBase(for account: Account) -> String? {
     pick.tokenBase(serverURL: account.serverURL, addresses: account.addresses)
   }

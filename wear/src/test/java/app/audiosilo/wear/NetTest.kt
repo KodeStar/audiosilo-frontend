@@ -368,7 +368,7 @@ class AddressRouterTest {
   @Test
   fun aTokenAtALaunchWaitsForThePickInFlight() = runTest {
     val held = HeldProbe()
-    val router = AddressRouter(this, held.probe)
+    val router = AddressRouter(this, probe = held.probe)
     assertNull("not before the paired URL was asked", router.tokenBase(standIn))
     assertEquals("what carries no token still asks it", paired, router.base(standIn))
     val launch = launch { router.repick(standIn) }
@@ -398,6 +398,50 @@ class AddressRouterTest {
     assertEquals("remembered as long as the pick", listOf(paired), asked)
   }
 
+  // The watch was carried away from the paired URL's network: an old answer is no proof.
+  @Test
+  fun anOldAnswerIsNoProof() = runTest {
+    var answer: String? = "srv"
+    var now = Instant.EPOCH
+    var probes = 0
+    val router =
+      AddressRouter(this, clock = { now }) {
+        probes++
+        answer
+      }
+    assertEquals(paired, router.proven(only))
+    now = now.plusSeconds(89)
+    assertEquals(paired, router.tokenBase(only))
+    now = now.plusSeconds(1)
+    assertNull(router.tokenBase(only))
+    assertEquals("still the one shown", paired, router.base(only))
+    assertEquals("asked again, with no token", paired, router.proven(only))
+    assertEquals(2, probes)
+    now = now.minusSeconds(3600)
+    assertNull("a clock set back is no proof either", router.tokenBase(only))
+    answer = "other"
+    assertNull("another box holds the address on this network", router.proven(only))
+  }
+
+  // Away from home past the 90 s: home's recheck is in flight, and nobody waits it out.
+  @Test
+  fun anAgedAwayIsAskedBesideHomeAgain() = runTest {
+    val held = HeldProbe()
+    var now = Instant.EPOCH
+    val router = AddressRouter(this, clock = { now }, probe = held.probe)
+    router.start(away)
+    now = now.plusSeconds(90)
+    val recheck = launch { router.repick(account) }
+    runCurrent()
+    val refresh = async { router.proven(account) }
+    runCurrent()
+    held.gate(away).complete("srv")
+    assertEquals("home not heard from yet", away, refresh.await())
+    held.gate(home).complete(null)
+    recheck.join()
+    assertEquals(away, router.current.value)
+  }
+
   // Denied: another server there, or nothing.
   @Test
   fun theOnlyAddressGetsNoTokenWhileAnotherServerHoldsIt() = runTest {
@@ -418,7 +462,7 @@ class AddressRouterTest {
   @Test
   fun aWaiterTakesAPickThatProvedNothingForItsAnswer() = runTest {
     val held = HeldProbe()
-    val router = AddressRouter(this, held.probe)
+    val router = AddressRouter(this, probe = held.probe)
     val launch = launch { router.repick(only) }
     runCurrent()
     val pull = async { router.proven(only) }
@@ -432,7 +476,7 @@ class AddressRouterTest {
   @Test
   fun aSignInDuringThePickIsWhereTheTokenGoes() = runTest {
     val held = HeldProbe()
-    val router = AddressRouter(this, held.probe)
+    val router = AddressRouter(this, probe = held.probe)
     val launch = launch { router.repick(standIn) }
     runCurrent()
     val refresh = async { router.proven(standIn) }
@@ -447,7 +491,7 @@ class AddressRouterTest {
   @Test
   fun aSignOutDuringThePickSendsNothing() = runTest {
     val held = HeldProbe()
-    val router = AddressRouter(this, held.probe)
+    val router = AddressRouter(this, probe = held.probe)
     val launch = launch { router.repick(standIn) }
     runCurrent()
     val refresh = async { router.proven(standIn) }
@@ -464,7 +508,7 @@ class AddressRouterTest {
   @Test
   fun withAHomeAddressAwayIsTheTokensAsSoonAsItAnswers() = runTest {
     val held = HeldProbe()
-    val router = AddressRouter(this, held.probe)
+    val router = AddressRouter(this, probe = held.probe)
     val launch = launch { router.repick(account) }
     runCurrent()
     val refresh = async { router.proven(account) }
@@ -498,7 +542,7 @@ class AddressRouterTest {
   @Test
   fun aWaiterWhosePickWasDroppedOnLeavingAsksNoHomeAgain() = runTest {
     val held = HeldProbe()
-    val router = AddressRouter(this, held.probe)
+    val router = AddressRouter(this, probe = held.probe)
     var inFront = true
     val launch = launch { router.repick(account) }
     runCurrent()
@@ -582,15 +626,25 @@ class AddressRouterTest {
     server.prepareRenditions(ref)
     assertEquals("home, then away", 3, probes)
     assertEquals("asked with no token first, so the token goes away", away, asked.last())
-    now = now.plusSeconds(600)
-    server.renditionStatus(ref)
-    assertEquals("proven for the rest of the run", 3, probes)
-    assertEquals(away, asked.last())
+  }
 
-    // A run that began away (proven by its own pick) never probes.
-    val out = ProvenBookServer(account, away, probe = { probes++; "srv" }, clock = { now.plusSeconds(1000) }) { AskedAt(it, asked) }
-    out.renditionStatus(ref)
-    assertEquals(3, probes)
+  // The paired URL of the home network, and nothing else: the same private address elsewhere.
+  @Test
+  fun aBooksRunProvesAnAgingPairedURLAgainToo() = runTest {
+    var now = Instant.EPOCH
+    var answer: String? = "srv"
+    val asked = ArrayList<String>()
+    val server = ProvenBookServer(only, paired, probe = { answer }, clock = { now }) { AskedAt(it, asked) }
+    server.renditionStatus(BookRef(1, "A/B"))
+    now = now.plusSeconds(90)
+    server.renditionStatus(BookRef(1, "A/B"))
+    now = now.plusSeconds(90)
+    answer = "other"
+    try {
+      server.renditionStatus(BookRef(1, "A/B"))
+      fail("no error")
+    } catch (_: IOException) {}
+    assertEquals(listOf(paired, paired), asked)
   }
 
   @Test

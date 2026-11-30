@@ -80,6 +80,48 @@ final class AddressPickTests: XCTestCase {
     XCTAssertEqual(log.asked, [paired], "remembered as long as the pick")
   }
 
+  // The watch slept, or was carried away from the paired URL's network: an old answer is no proof.
+  func testAnOldAnswerIsNoProof() async {
+    let log = ProbeLog([paired: "srv"])
+    var now = ContinuousClock.now
+    let pick = AddressPick(probe: log.probe, now: { now })
+    await pick.repick(serverURL: paired, addresses: nil, serverId: "srv")
+    now += .seconds(89)
+    XCTAssertEqual(pick.tokenBase(serverURL: paired, addresses: nil), paired)
+    now += .seconds(1)
+    XCTAssertNil(pick.tokenBase(serverURL: paired, addresses: nil))
+    XCTAssertEqual(pick.base(serverURL: paired, addresses: nil), paired, "still the one shown")
+    let again = await pick.proven(serverURL: paired, addresses: nil, serverId: "srv")
+    XCTAssertEqual(again, paired, "asked again, with no token")
+    XCTAssertEqual(log.asked, [paired, paired])
+    now += .seconds(60)
+    XCTAssertEqual(pick.tokenBase(serverURL: paired, addresses: nil), paired, "proven afresh")
+    now += .seconds(3600)
+    log.ids = [paired: "other"]
+    let elsewhere = await pick.proven(serverURL: paired, addresses: nil, serverId: "srv")
+    XCTAssertNil(elsewhere, "another box holds the address on this network")
+    let upload = await pick.proves(paired, serverURL: paired, addresses: nil, serverId: "srv")
+    XCTAssertFalse(upload)
+  }
+
+  // Away from home past the 90 s: home's recheck is in flight, and nobody waits it out.
+  func testAnAgedAwayIsAskedBesideHomeAgain() async {
+    let held = HeldProbe()
+    var now = ContinuousClock.now
+    let pick = AddressPick(probe: held.probe, now: { now })
+    let both = ServerAddresses(home: lan, away: away)
+    pick.start(at: away)
+    now += .seconds(90)
+    let recheck = Task { await pick.repick(serverURL: lan, addresses: both, serverId: "srv") }
+    let refresh = Task { await pick.proven(serverURL: lan, addresses: both, serverId: "srv") }
+    await held.answer(away, "srv")
+    let url = await refresh.value
+    XCTAssertEqual(url, away, "home not heard from yet")
+    await held.answer(lan, nil)
+    await recheck.value
+    XCTAssertEqual(pick.current, away)
+  }
+
   // Denied: another server there, or nothing.
   func testTheOnlyAddressGetsNoTokenWhileAnotherServerHoldsIt() async {
     let log = ProbeLog([paired: "other"])
