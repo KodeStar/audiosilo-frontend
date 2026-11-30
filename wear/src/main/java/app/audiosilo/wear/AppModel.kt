@@ -461,9 +461,22 @@ class AppModel private constructor(private val context: Context) {
 
   /**
    * A pass over the pending sign-outs: at launch, on a network, after a sign-out, and when the
-   * wall clock is set (`ClockChangeReceiver`, fe#555).
+   * wall clock is set ([clockSet]).
    */
-  internal fun retryRevokes(): Job = scope.launch(Dispatchers.IO) { revokes.retry(tokens::load) }
+  private fun retryRevokes() {
+    scope.launch(Dispatchers.IO) { revokes.retry(tokens::load) }
+  }
+
+  /**
+   * The wall clock was set (`ClockChangeReceiver`, fe#555): the pending sign-outs' write times move
+   * on to it at once (`PendingRevokes.reanchor`, the job returned, which needs no network), then a
+   * pass as on a network, which may take its probes' time and is not waited for.
+   */
+  internal fun clockSet(): Job {
+    val moved = scope.launch(Dispatchers.IO) { revokes.reanchor() }
+    retryRevokes()
+    return moved
+  }
 
   /** The session token, null when signed out (or it no longer opens). */
   fun token(): String? = tokens.token()

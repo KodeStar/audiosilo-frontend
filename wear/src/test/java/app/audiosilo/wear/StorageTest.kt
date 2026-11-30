@@ -325,14 +325,40 @@ class TokenStoreTest {
   }
 
   // fe#555: the receiver is declared in the manifest for the system's clock broadcast, so a clock
-  // set right after the writing boot's last pass gets a pass (what it does is the fe#540 case
-  // above), with the app closed too (the module's directory is the unit tests' working directory).
+  // set right after the writing boot's last pass moves the write time on (the test below), with
+  // the app closed too (the module's directory is the unit tests' working directory).
   @Test
   fun theClockChangeReceiverIsDeclaredForTheTimeSetBroadcast() {
     val manifest = File("src/main/AndroidManifest.xml").readText()
     val receiver = Regex("<receiver\\b[^>]*ClockChangeReceiver[\\s\\S]*?</receiver>").find(manifest)?.value
     assertNotNull("ClockChangeReceiver is declared", receiver)
     assertTrue(receiver!!.contains("android:name=\"${Intent.ACTION_TIME_CHANGED}\""))
+    assertTrue("no other app's broadcast reaches it", receiver.contains("android:exported=\"false\""))
+  }
+
+  // fe#555: what the receiver holds the broadcast for. The clock set right after the writing boot's
+  // last pass moves the write time on at once, with no probe or logout (no pass runs here), so the
+  // next boot counts from the corrected write time.
+  @Test
+  fun aClockSetMovesTheWriteTimeOnWithoutAPass() = runTest {
+    val folder = File(dir, "pending")
+    val hour = 3_600_000L
+    var now = System.currentTimeMillis()
+    var sinceBoot = 1_000L
+    var boot = "7"
+    val store = PendingRevokes(folder, PlainCipher(), sinceBootMs = { sinceBoot }, boot = { boot }) { now }
+    assertTrue(store.remember(Account("srv", "Home", 1, "reader", "https://old.invalid", signedInAt = Instant.EPOCH), "old"))
+    val old = File(folder, "${sha256Hex("old")}.bin")
+    assertTrue(old.setLastModified(now - 365L * 24 * hour))
+    now += hour
+    sinceBoot += hour
+    store.reanchor()
+    assertEquals((now - hour).toDouble(), old.lastModified().toDouble(), 2_000.0)
+    boot = "8"
+    sinceBoot = 60_000L
+    now += hour
+    store.retry({ JsonLoad.Missing }, { null }) { _, _ -> throw AssertionError("no server answers") }
+    assertTrue("the next boot counts from the corrected write time", store.contains("old"))
   }
 
   // A request that does not open this time (a Keystore that refuses, a read that fails) is tried

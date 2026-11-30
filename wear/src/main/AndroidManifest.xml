@@ -82,12 +82,14 @@
       </intent-filter>
     </service>
 
-    <!-- The wall clock was set (fe#555): the pending sign-outs get a pass, with the app closed too.
-         TIME_SET is a protected broadcast only the system sends, and exempt from Android 8's
-         implicit-broadcast limits. -->
+    <!-- The wall clock was set (fe#555): the pending sign-outs' write times move on to it and they
+         get a pass, with the app closed too. TIME_SET is a protected broadcast only the system
+         sends, and exempt from Android 8's implicit-broadcast limits. Not exported: the system's
+         own broadcasts still reach it (WorkManager's TIME_SET receiver is the same), no other
+         app's do. -->
     <receiver
       android:name=".storage.ClockChangeReceiver"
-      android:exported="true">
+      android:exported="false">
       <intent-filter>
         <action android:name="android.intent.action.TIME_SET" />
       </intent-filter>

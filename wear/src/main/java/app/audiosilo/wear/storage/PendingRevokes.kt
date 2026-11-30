@@ -59,6 +59,27 @@ internal class PendingRevokes(
       false
     }
 
+  private fun open(kept: File): RevokeRequest =
+    Wire.json.decodeFromString(RevokeRequest.serializer(), cipher.open(kept.readBytes()).decodeToString())
+
+  /**
+   * The wall clock was set (fe#555, `ClockChangeReceiver`): each request this boot wrote has its
+   * file's write time moved on to where the clock now puts the write, as a pass does (`ageMs`), but
+   * at once: no probe, no logout, and no wait for a pass in flight (its network calls can outlast
+   * the broadcast). Moving it on only, it never undoes what a pass does meanwhile. A request that
+   * does not open now waits for the next pass.
+   */
+  fun reanchor() {
+    for (kept in directory.listFiles().orEmpty()) {
+      if (kept.extension != "bin") continue
+      try {
+        inBootAge(kept, open(kept), nowMs())
+      } catch (_: Exception) {
+        // Not opened this time (a Keystore that refuses, a read that fails): the next pass.
+      }
+    }
+  }
+
   suspend fun retry(
     session: () -> JsonLoad<String>,
     probe: suspend (String) -> String? = { ApiClient.probeServerId(it) },
@@ -73,7 +94,7 @@ internal class PendingRevokes(
         if (local == JsonLoad.Unreadable || (local is JsonLoad.Value && kept == file(local.value))) continue
         val request =
           try {
-            Wire.json.decodeFromString(RevokeRequest.serializer(), cipher.open(kept.readBytes()).decodeToString())
+            open(kept)
           } catch (_: BadPaddingException) {
             // Sealed by a key the Keystore no longer holds, or damaged: no server can ever be told.
             kept.delete()
@@ -153,16 +174,9 @@ internal class PendingRevokes(
    * it untried; else its write time is moved to now.
    */
   private fun ageMs(kept: File, request: RevokeRequest?, now: Long): Long {
-    val writtenBoot = request?.boot
-    val writtenSinceBoot = request?.sinceBootMs
+    inBootAge(kept, request, now)?.let { return it }
     val current = boot()
     val sinceBoot = sinceBootMs()
-    if (writtenBoot != null && writtenSinceBoot != null && writtenBoot == current && sinceBoot >= writtenSinceBoot) {
-      val age = sinceBoot - writtenSinceBoot
-      val anchor = now - age
-      if (anchor - kept.lastModified() > ANCHOR_SLACK_MS) kept.setLastModified(anchor)
-      return age
-    }
     val written = kept.lastModified()
     if (written > now) {
       val stamped =
@@ -172,6 +186,22 @@ internal class PendingRevokes(
       return 0
     }
     return if (written > 0) now - written else 0
+  }
+
+  /**
+   * `ageMs` within the boot that wrote `request`: its age by the monotonic clock, the file's write
+   * time moved on (never back) to where the wall clock now puts the write. Null in a later boot,
+   * with no boot identity, or with `request` null.
+   */
+  private fun inBootAge(kept: File, request: RevokeRequest?, now: Long): Long? {
+    val writtenBoot = request?.boot ?: return null
+    val writtenSinceBoot = request.sinceBootMs ?: return null
+    val sinceBoot = sinceBootMs()
+    if (writtenBoot != boot() || sinceBoot < writtenSinceBoot) return null
+    val age = sinceBoot - writtenSinceBoot
+    val anchor = now - age
+    if (anchor - kept.lastModified() > ANCHOR_SLACK_MS) kept.setLastModified(anchor)
+    return age
   }
 
   companion object {
