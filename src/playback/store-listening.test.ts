@@ -3519,6 +3519,40 @@ describe('the open span is kept every 5 s', () => {
     },
   );
 
+  it('a stale pre-seek tick after a long pause and a seek back is kept out', async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 40));
+    await settle();
+    pushSnapshot(snap('paused', 0, 40));
+    await settle();
+    jest.advanceTimersByTime(60_000); // the place has not moved for a minute
+    await usePlayer.getState().seekBook(10);
+    pushSnapshot(snap('paused', 0, 10));
+    await settle();
+    jest.advanceTimersByTime(2_000);
+    pushSnapshot(snap('paused', 0, 40)); // a late report from before the seek
+    await settle();
+    expect(usePlayer.getState().snapshot.position).toBe(10);
+  });
+
+  it("a play after a short seek forward takes the engine's auto-rewind behind the target", async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 40));
+    await settle();
+    pushSnapshot(snap('paused', 0, 40));
+    await settle();
+    await usePlayer.getState().seekBook(45);
+    pushSnapshot(snap('paused', 0, 45));
+    await settle();
+    // Played again at once: the engine rewinds itself (`autoRewindMax`, 5 s) to the place left.
+    for (const pos of [40, 41, 42]) {
+      jest.advanceTimersByTime(1_000);
+      pushSnapshot(snap('playing', 0, pos));
+      await settle();
+      expect(usePlayer.getState().snapshot.position).toBe(pos);
+    }
+  });
+
   it('a seek the engine refused leaves its reports from the place it stayed', async () => {
     await start();
     pushSnapshot(snap('playing', 0, 40));
@@ -3545,6 +3579,46 @@ describe('the open span is kept every 5 s', () => {
     pushSnapshot(snap('playing', 0, 40));
     await settle();
     expect(usePlayer.getState().snapshot.position).toBe(40);
+  });
+
+  it('play on after a speed lowered since a short rewind is taken', async () => {
+    await start();
+    await usePlayer.getState().setRate(3);
+    pushSnapshot({ ...snap('playing', 0, 40), rate: 3 });
+    await settle();
+    await usePlayer.getState().seekBook(30);
+    pushSnapshot({ ...snap('playing', 0, 30), rate: 3 });
+    jest.advanceTimersByTime(3_000);
+    pushSnapshot({ ...snap('playing', 0, 39), rate: 3 });
+    await settle();
+    await usePlayer.getState().setRate(1);
+    // 12 s played in 5 s: no longer what the time since the seek plays at the speed now.
+    for (const pos of [40, 41]) {
+      jest.advanceTimersByTime(1_000);
+      pushSnapshot({ ...snap('playing', 0, pos), rate: 1 });
+      await settle();
+      expect(usePlayer.getState().snapshot.position).toBe(pos);
+    }
+  });
+
+  it('play on into the file a seek left, from a file the engine measured short, is taken', async () => {
+    await start();
+    await usePlayer.getState().setRate(2);
+    pushSnapshot({ ...snap('playing', 1, 12), rate: 2 });
+    await settle();
+    await usePlayer.getState().seekBook(45); // file 1 at 12 back to file 0 at 45
+    pushSnapshot({ ...snap('playing', 0, 45), rate: 2 });
+    await settle();
+    // The engine's file 0 ends at 45.5, 4.5 s short of the server's length.
+    jest.advanceTimersByTime(500);
+    pushSnapshot({ ...snap('playing', 1, 0), rate: 2 });
+    await settle();
+    for (const pos of [2, 4, 6, 8, 10, 12, 14]) {
+      jest.advanceTimersByTime(1_000);
+      pushSnapshot({ ...snap('playing', 1, pos), rate: 2 });
+      await settle();
+      expect(usePlayer.getState().snapshot).toMatchObject({ trackIndex: 1, position: pos });
+    }
   });
 
   // fe#543: the rewind's guard lasted ten seconds whatever the play did. A rewind told late
