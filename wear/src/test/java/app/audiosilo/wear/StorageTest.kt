@@ -286,6 +286,43 @@ class TokenStoreTest {
     assertTrue(old.lastModified() <= now)
   }
 
+  // fe#540: a session exchanged but not kept was logged out once, unrecorded; a failure left it live.
+  @Test
+  fun aSessionExchangedButNotKeptIsRecordedUntilItsLogoutLands() = runTest {
+    val store = PendingRevokes(File(dir, "pending"), PlainCipher())
+    val account = Account("srv", "Home", 1, "reader", "https://away.invalid", signedInAt = Instant.EPOCH)
+    assertTrue(store.endUnkept(account, "offline", "https://home.invalid") { _, _ -> throw java.io.IOException("offline") })
+    assertTrue("left for the retries", store.contains("offline"))
+    val tried = mutableListOf<Pair<String, String>>()
+    assertFalse(store.endUnkept(account, "ended", "https://home.invalid") { base, token -> tried += base to token })
+    assertEquals(listOf("https://home.invalid" to "ended"), tried)
+    assertFalse(store.contains("ended"))
+    assertFalse(
+      store.endUnkept(account, "gone", "https://home.invalid") { _, _ ->
+        throw app.audiosilo.wear.core.APIError(401, message = "invalid or expired token")
+      },
+    )
+    assertFalse(store.contains("gone"))
+    // Nowhere to record it (the folder can't be made): the one try, as before.
+    val full = PendingRevokes(File(File(dir, "blocked").apply { writeText("") }, "pending"), PlainCipher())
+    var tries = 0
+    assertFalse(full.endUnkept(account, "t", "https://home.invalid") { _, _ -> tries++; throw java.io.IOException("offline") })
+    assertEquals(1, tries)
+  }
+
+  // fe#540: a sign-out whose both local markers failed left its removals queued; a same-account
+  // pair must not sign in over the files they will delete.
+  @Test
+  fun aPairForTheSameAccountWaitsForItsSignOutStillUnderWay() {
+    val url = "https://away.invalid"
+    val owner = Account("srv", "Home", 1, "reader", url, signedInAt = Instant.EPOCH)
+    val pair = PairMessage("srv", "Home", 1, "reader", url, url, ServerAddresses(), "pt", Instant.EPOCH, "Phone")
+    assertTrue(signsInOverOwner(owner, pair, signOutPending = false, revokeRecorded = false))
+    assertFalse("a logout recorded for the token on disk", signsInOverOwner(owner, pair, signOutPending = false, revokeRecorded = true))
+    assertFalse("the emptied session", signsInOverOwner(owner, pair, signOutPending = true, revokeRecorded = false))
+    assertFalse("another user", signsInOverOwner(owner, pair.copy(userId = 2), signOutPending = false, revokeRecorded = false))
+  }
+
   @Test
   fun eachSealIsFresh() {
     val c = PlainCipher()

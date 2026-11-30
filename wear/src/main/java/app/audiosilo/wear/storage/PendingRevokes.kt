@@ -87,7 +87,7 @@ internal class PendingRevokes(
           logout(base, request.token)
         } catch (e: APIError) {
           // The first logout may have landed just before a kill or a lost response.
-          if (e.status != 401 || e.message != "invalid or expired token") throw e
+          if (!alreadyEnded(e)) throw e
         }
         kept.delete()
       } catch (e: CancellationException) {
@@ -96,6 +96,35 @@ internal class PendingRevokes(
         // A locked file, no network or a refused request stays for the next attempt.
       }
     }
+  }
+
+  /**
+   * A session exchanged but not kept (fe#540: the account changed meanwhile, or the watch could not
+   * clear the previous one or keep the new one): recorded as a sign-out's is, then its logout tried
+   * once at the address that answered the exchange. Ended there, the request goes; otherwise it
+   * waits for `retry`, and the answer is true. One that can't be recorded (a full disk) still
+   * gets the one try, as before.
+   */
+  suspend fun endUnkept(
+    account: Account,
+    token: String,
+    base: String,
+    logout: suspend (String, String) -> Unit = { b, t -> ApiClient(b, t).logout() },
+  ): Boolean {
+    val recorded = remember(account, token)
+    val ended =
+      try {
+        logout(base, token)
+        true
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: APIError) {
+        alreadyEnded(e)
+      } catch (_: Exception) {
+        false
+      }
+    if (recorded && ended) file(token).delete()
+    return recorded && !ended
   }
 
   /**
@@ -127,6 +156,9 @@ internal class PendingRevokes(
 
     /** How far the file's write time may sit from the wall clock's view of the write before it is moved. */
     private const val ANCHOR_SLACK_MS = 60_000L
+
+    /** The server's answer to a logout of a token it no longer knows: the session is over. */
+    private fun alreadyEnded(e: APIError) = e.status == 401 && e.message == "invalid or expired token"
 
     /** This boot's number (`Settings.Global.BOOT_COUNT`), null when the system does not say. */
     fun bootCount(context: Context): Int? =

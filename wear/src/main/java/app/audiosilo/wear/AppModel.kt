@@ -150,6 +150,16 @@ internal fun startsOverWhileWaiting(m: PhoneMessage, now: Instant, taken: String
 /** This pair is the one taken last (`taken`, the receipt key `signIn` stored). */
 internal fun PairMessage.wasTaken(taken: String?): Boolean = receiptKey != null && receiptKey == taken
 
+/**
+ * A pair for the account already on disk signs in over it, keeping its listening, unless a
+ * sign-out of it is still under way (fe#540): the emptied session (`signOutPending`), or a logout
+ * recorded for the token still there, when both local markers failed. That sign-out's removals may
+ * still be queued and would land after the new sign-in, deleting it, so the pair goes through
+ * `forgetAccount`, which waits for them.
+ */
+internal fun signsInOverOwner(owner: Account, pair: PairMessage, signOutPending: Boolean, revokeRecorded: Boolean): Boolean =
+  !signOutPending && !revokeRecorded && owner.accountId == pair.accountId
+
 class AppModel private constructor(private val context: Context) {
   sealed interface SetupStatus {
     /** Nothing received yet: "Open AudioSilo on your phone". */
@@ -437,6 +447,9 @@ class AppModel private constructor(private val context: Context) {
     storageRead()
     return true
   }
+
+  /** A logout is recorded for the token on disk: its sign-out is under way (`restoreSession`'s `leaving`). */
+  private fun revokedOnDisk(): Boolean = (tokens.load() as? JsonLoad.Value)?.value?.let(revokes::contains) == true
 
   private fun retryRevokes() {
     scope.launch(Dispatchers.IO) { revokes.retry(tokens::load) }
@@ -1006,9 +1019,23 @@ class AppModel private constructor(private val context: Context) {
         }
       }
     val session = exchanged.answer
-    // A session the watch does not keep ends on its server too, as Sign out ends one (`leaveAccount`).
+    val a =
+      Account(
+        serverId = p.serverId,
+        serverName = p.serverName,
+        userId = p.userId,
+        userName = p.userName.ifEmpty { session.user.username },
+        serverUrl = p.serverUrl,
+        addresses = AddressPicker.merge(p.addresses, session.addresses),
+        signedInAt = Instant.now(),
+        passwordEpoch = p.passwordEpoch,
+      )
+    // A session the watch does not keep ends on its server too, as Sign out ends one (`leaveAccount`):
+    // recorded first, so a logout that gets no answer is tried again (fe#540).
     fun endSession() {
-      scope.launch { orNull { ApiClient(exchanged.base, session.token).logout() } }
+      scope.launch {
+        if (withContext(Dispatchers.IO) { revokes.endUnkept(a, session.token, exchanged.base) }) retryRevokes()
+      }
     }
     if (_account.value?.accountId != current?.accountId) {
       // Signed out or switched while it was exchanged: not for the watch as it is now.
@@ -1021,7 +1048,7 @@ class AppModel private constructor(private val context: Context) {
         change == AccountChange.Replace -> leaveAccount()
         change == AccountChange.SignIn -> when (val owner = accountFile.load()) {
           JsonLoad.Unreadable -> false
-          is JsonLoad.Value -> (!tokens.signOutPending && owner.value.accountId == p.accountId) || forgetAccount()
+          is JsonLoad.Value -> signsInOverOwner(owner.value, p, tokens.signOutPending, revokedOnDisk()) || forgetAccount()
           else -> forgetAccount()
         }
         else -> true
@@ -1030,17 +1057,6 @@ class AppModel private constructor(private val context: Context) {
       endSession()
       return failed("The watch could not remove the previous account's listening. Free some space and send again from your phone.")
     }
-    val a =
-      Account(
-        serverId = p.serverId,
-        serverName = p.serverName,
-        userId = p.userId,
-        userName = p.userName.ifEmpty { session.user.username },
-        serverUrl = p.serverUrl,
-        addresses = AddressPicker.merge(p.addresses, session.addresses),
-        signedInAt = Instant.now(),
-        passwordEpoch = p.passwordEpoch,
-      )
     if (!tokens.startSession(a, accountFile, session.token)) {
       // The token was not kept (`setToken` moves it in whole or not at all).
       endSession()
