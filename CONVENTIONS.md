@@ -4369,9 +4369,10 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   decides (the server's JSON `error`, or the proxy's). The client carries the flag
   (`APIClient`/`ApiClient` `marksUnauthorized`, from the kept `/server`, which `checkServer` keeps
   only when its `server_id` is the account's: another server now at the paired URL counts as not
-  this one and its answer is dropped, while an older server's that names none is kept as before,
-  fe#552, `AddressPicker.isThisServer`, shared cases in `server-check.json`; a launch drops a kept
-  answer the same rule turns down, one an earlier build kept from another server; the Apple Watch's
+  this one and its answer is dropped, as is one that names none (the phone's
+  `acceptsServerAnswer`; every server the watch supports sends it), fe#552,
+  `AddressPicker.isThisServer`, shared cases in `server-check.json`; a launch drops a kept answer
+  the same rule turns down, one an earlier build kept from another server; the Apple Watch's
   background download reads `ServerCache`, and a refused download whose body can't be read (before
   the first unlock) counts as the server's unless it marks its 401s; a sign-in only for the server
   already read) and sets `APIError.fromProxy`. A proxy's 401 never signs out: a book fails with the

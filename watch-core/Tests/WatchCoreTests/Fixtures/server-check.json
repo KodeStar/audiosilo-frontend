@@ -18,9 +18,9 @@
     "this_server": false
   },
   {
-    "name": "an older server names no server_id: kept as before",
+    "name": "an answer naming no server_id is not this server's (every supported server sends one)",
     "answer": { "version": "2.5.0", "capabilities": { "listening_sync": true } },
-    "this_server": true
+    "this_server": false
   },
   {
     "name": "a blank server_id is not this server's",
