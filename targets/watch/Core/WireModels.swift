@@ -109,6 +109,18 @@ extension APIError {
               retryAfter: retryAfterHeader.flatMap(Self.retryAfterSeconds), fromProxy: fromProxy)
   }
 
+  /// A background download's refusal, its body read from the file the system kept; `body` nil
+  /// when that file could not be read (before the first unlock). An unread 401 body is no word on
+  /// whose it is: the server's unless the server is known to mark its 401s, so a new token still
+  /// takes the book up again (`RenditionPlan.resumesWithNewToken`), where a proxy's never would.
+  static func downloadRefused(status: Int, body: Data?, retryAfterHeader: String?, markHeader: String?,
+                              marksUnauthorized: Bool?) -> APIError {
+    var e = APIError(status: status, body: body, retryAfterHeader: retryAfterHeader, markHeader: markHeader,
+                     marksUnauthorized: marksUnauthorized)
+    if body == nil, marksUnauthorized != true { e.fromProxy = false }
+    return e
+  }
+
   /// A `Retry-After` header in seconds when it reads as a finite, non-negative number (the
   /// phone's rule: a date or anything else reads as none), at most `MAX_RETRY_AFTER`.
   static func retryAfterSeconds(_ header: String) -> Double? {

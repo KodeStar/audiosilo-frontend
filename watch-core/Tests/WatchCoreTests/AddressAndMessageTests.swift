@@ -421,6 +421,22 @@ final class RenditionPlanTests: XCTestCase {
     }
   }
 
+  func testADownloadsUnreadBodyIsTheServersUnlessItMarks() {
+    // Before the first unlock the kept body can't be read: an older server's 401 still signs out,
+    // so the book takes up again with the next token.
+    let unread = APIError.downloadRefused(status: 401, body: nil, retryAfterHeader: nil, markHeader: nil, marksUnauthorized: nil)
+    XCTAssertEqual(RenditionPlan.refusal(unread), .signedOut)
+    XCTAssertTrue(RenditionPlan.resumesWithNewToken(RenditionPlan.message(RenditionPlan.refusal(unread))))
+    XCTAssertFalse(APIError.downloadRefused(status: 401, body: nil, retryAfterHeader: nil, markHeader: nil,
+                                            marksUnauthorized: false).fromProxy)
+    // A server that marks its 401s: an unmarked one is a proxy's, read or not.
+    XCTAssertTrue(APIError.downloadRefused(status: 401, body: nil, retryAfterHeader: nil, markHeader: nil,
+                                           marksUnauthorized: true).fromProxy)
+    // A body that was read keeps the shared rule: an empty one is a proxy's.
+    XCTAssertTrue(APIError.downloadRefused(status: 401, body: Data(), retryAfterHeader: nil, markHeader: nil,
+                                           marksUnauthorized: nil).fromProxy)
+  }
+
   func testARefusalReadsFromItsBodyAndRetryAfter() {
     let e = APIError(status: 503, body: Data(#"{"error":"not yet","code":"rendition_pending"}"#.utf8), retryAfterHeader: "15")
     XCTAssertEqual(e, APIError(status: 503, code: "rendition_pending", message: "not yet", retryAfter: 15))

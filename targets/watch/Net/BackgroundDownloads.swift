@@ -120,10 +120,11 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
     guard RenditionPlan.downloadSucceeded(status: status) else {
       let http = downloadTask.response as? HTTPURLResponse
       // Whose a 401 is goes by the server's last `/server` answer kept on the watch (fe#499).
-      let error = APIError(status: status, body: try? Data(contentsOf: location),
-                           retryAfterHeader: http?.value(forHTTPHeaderField: "Retry-After"),
-                           markHeader: http?.value(forHTTPHeaderField: UnauthorizedOrigin.HEADER),
-                           marksUnauthorized: status == 401 ? ServerCache.load()?.marksUnauthorized : nil)
+      let error = APIError.downloadRefused(
+        status: status, body: try? Data(contentsOf: location),
+        retryAfterHeader: http?.value(forHTTPHeaderField: "Retry-After"),
+        markHeader: http?.value(forHTTPHeaderField: UnauthorizedOrigin.HEADER),
+        marksUnauthorized: status == 401 ? ServerCache.load()?.marksUnauthorized : nil)
       emit(.refused(tag, error, authorization: Self.authorization(of: downloadTask)))
       return
     }

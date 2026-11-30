@@ -4337,16 +4337,17 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   failed sign-in changes nothing.
 - **Whose a 401 is** (fe#499, both watches, `Core/UnauthorizedOrigin.swift` / `UnauthorizedOrigin.kt`,
   the phone's `unauthorizedOrigin` for a request without proxy headers; shared cases in
-  `watch-core/Tests/WatchCoreTests/Fixtures/unauthorized-origin.json`, which `client.test.ts`
-  reads too): a 401 marked `X-AudioSilo-Unauthorized` is the server's; on a server whose last
-  `/server` said `unauthorized_mark` an unmarked one is a sign-in proxy's, whatever its body;
-  else the body decides (the server's JSON `error`, or the proxy's). The client carries the flag
+  `watch-core/Tests/WatchCoreTests/Fixtures/unauthorized-origin.json`, which `client.test.ts` reads
+  too): a 401 marked `X-AudioSilo-Unauthorized` is the server's; on a server whose last `/server`
+  said `unauthorized_mark` an unmarked one is a sign-in proxy's, whatever its body; else the body
+  decides (the server's JSON `error`, or the proxy's). The client carries the flag
   (`APIClient`/`ApiClient` `marksUnauthorized`, from the kept `/server`; the Apple Watch's
-  background download reads `ServerCache`; a sign-in only for the server already read) and sets
-  `APIError.fromProxy`. A proxy's 401 never signs out: a book fails with the proxy's wording
-  (`RenditionPlan.Refusal.proxy`, `UnauthorizedOrigin.REFUSED`, Try again; not the signed-out
-  message a new token resumes), Continue listening says the same, and at sign-in it left the
-  pairing token unused (`AddressPicker.tokenUnused`), so the exchange tries the other addresses
+  background download reads `ServerCache`, and a refused download whose body can't be read (before
+  the first unlock) counts as the server's unless it marks its 401s; a sign-in only for the server
+  already read) and sets `APIError.fromProxy`. A proxy's 401 never signs out: a book fails with the
+  proxy's wording (`RenditionPlan.Refusal.proxy`, `UnauthorizedOrigin.REFUSED`, Try again; not the
+  signed-out message a new token resumes), Continue listening says the same, and at sign-in it left
+  the pairing token unused (`AddressPicker.tokenUnused`), so the exchange tries the other addresses
   and, when none of them signs in, the setup screen (Home's notice on a replace) says the proxy
   turned the watch away (`SIGN_IN_REFUSED`, the watch can't send proxy headers).
 - **Away stands in for the paired URL** (fe#519, `AddressPicker.standIn` / `pick` /
