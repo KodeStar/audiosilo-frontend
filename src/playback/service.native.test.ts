@@ -492,8 +492,7 @@ describe('the book a report names', () => {
   });
 });
 
-// fe#211: a lock-screen, headset or car move lands in a progress tick before its onRemoteMove
-// (iOS sends both together, Android the move up to 300 ms later).
+// Binaries that sent progress before the remote move still get the bounded hold (fe#211).
 describe('a progress tick that jumped while playing', () => {
   beforeEach(() => jest.useFakeTimers());
   afterEach(() => jest.useRealTimers());
@@ -621,9 +620,17 @@ describe('a progress tick that jumped while playing', () => {
     const { heard } = await playing();
     send('onProgress', { position: 70, duration: 100 });
     expect(heard()).toEqual([11]);
-    // The clock moves on, but no timer runs.
-    jest.setSystemTime(Date.now() + 1_000);
-    send('onProgress', { position: 71, duration: 100 });
+    // A wall-clock adjustment cannot expire the hold.
+    jest.setSystemTime(Date.now() + 60_000);
+    send('onProgress', { position: 70, duration: 100 });
+    expect(heard()).toEqual([11]);
+    // Simulate a suspended timer while the monotonic clock keeps advancing.
+    const clock = jest.spyOn(performance, 'now').mockReturnValue(performance.now() + 1_000);
+    try {
+      send('onProgress', { position: 71, duration: 100 });
+    } finally {
+      clock.mockRestore();
+    }
     expect(heard()).toEqual([11, 70, 71]);
   });
 
@@ -687,6 +694,92 @@ describe('a progress tick that jumped while playing', () => {
     send('onTrackChange', { index: 1 });
     expect(heard()).toEqual([11, 70, 0]);
     expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 0 });
+  });
+
+  it.each(['ios', 'android'] as const)(
+    'reports a remote next near EOF before its first %s tick',
+    async (os) => {
+      const previous = Platform.OS;
+      Platform.OS = os;
+      try {
+        const { svc, places } = await nearTheEnd();
+        const moved = jest.fn(() => expect(places).toEqual([]));
+        svc.onRemoteMove!(moved);
+        send('onRemoteMove', {
+          trackIndex: 1n,
+          position: 0.05,
+          ...(os === 'ios' && { duration: 200 }),
+        });
+        expect(svc.getSnapshot()).toMatchObject({
+          trackIndex: 1,
+          position: 0.05,
+          duration: os === 'ios' ? 200 : 0,
+        });
+        send('onTrackChange', { index: 1n });
+        send('onProgress', { trackIndex: 1, position: 0.25, duration: 200 });
+        expect(moved).toHaveBeenCalledTimes(1);
+        expect(moved).toHaveBeenCalledWith(1, 0.05);
+        expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 0.25, duration: 200 });
+      } finally {
+        Platform.OS = previous;
+      }
+    },
+  );
+
+  it('drops a held tick from the file a remote chapter selection left', async () => {
+    const { svc, places } = await heardPlaces();
+    send('onProgress', { trackIndex: 0, position: 80, duration: 100 });
+    expect(places).toEqual([]);
+    send('onRemoteMove', { trackIndex: 1, position: 25 });
+    expect(places).toEqual([[1, 25]]);
+    expect(svc.getSnapshot().duration).toBe(0);
+    jest.advanceTimersByTime(600);
+    expect(places).toEqual([[1, 25]]);
+  });
+
+  // iOS tells a remote move that rebuilds into another file at once: the move, then its file
+  // and target. The start seek's landing, after a slow stream readies, is a tick of that place,
+  // never a second move, and nothing in between takes the place back to the file it left.
+  it('takes an iOS remote rebuild at its chosen place at once, its landing as a tick', async () => {
+    const { svc, places } = await heardPlaces();
+    const moved = jest.fn(() => expect(places).toEqual([]));
+    svc.onRemoteMove!(moved);
+    send('onRemoteMove', { trackIndex: 1, position: 25, duration: 200 });
+    send('onTrackChange', { index: 1, duration: 200 });
+    send('onProgress', { trackIndex: 1, position: 25, duration: 200 });
+    send('onState', { state: 'loading' }); // the play waits for the start seek
+    expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 25, duration: 200 });
+    jest.advanceTimersByTime(3_000);
+    send('onProgress', { trackIndex: 1, position: 25.02, duration: 200 }); // landed
+    expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 25.02 });
+    send('onState', { state: 'playing' });
+    jest.advanceTimersByTime(1_000);
+    send('onProgress', { trackIndex: 1, position: 26, duration: 200 });
+    expect(moved).toHaveBeenCalledWith(1, 25);
+    expect(places.every(([file]) => file === 1)).toBe(true);
+    expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 26, duration: 200 });
+  });
+
+  it('takes the iOS file duration on natural advance before its first tick', async () => {
+    const { svc } = await nearTheEnd();
+    send('onTrackChange', { index: 1n, duration: 200 });
+    expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 0, duration: 200 });
+  });
+
+  // A remote move rebuilt in the same file: iOS reads 0 from a fresh item with no server length.
+  it('keeps a known file length when a move in that file tells it as 0', async () => {
+    const { svc } = await playing();
+    send('onRemoteMove', { trackIndex: 0, position: 40, duration: 0 });
+    send('onTrackChange', { index: 0, duration: 0 });
+    expect(svc.getSnapshot()).toMatchObject({ trackIndex: 0, position: 40, duration: 100 });
+  });
+
+  // A held tick from a fresh iOS item tells no length either: 0 is not the file's.
+  it('keeps a known file length when the tick held for a move in that file tells it as 0', async () => {
+    const { svc } = await playing();
+    send('onProgress', { position: 70, duration: 0 }); // a skip landed, held for its move
+    send('onRemoteMove', { trackIndex: 0, position: 70 });
+    expect(svc.getSnapshot()).toMatchObject({ trackIndex: 0, position: 70, duration: 100 });
   });
 
   it('starts the new file at 0 on iOS, where its first tick comes after the change', async () => {
@@ -845,10 +938,17 @@ describe('a progress tick that jumped while playing', () => {
       expect(places).toEqual([[1, 3]]);
     });
 
+    it('takes a chapter transition with no preceding tick at its reported file position', async () => {
+      const { svc, places } = await heardPlaces();
+      send('onTrackChange', { index: 1, position: 32.5, duration: 200 });
+      expect(places).toEqual([[1, 32.5]]);
+      expect(svc.getSnapshot().duration).toBe(200);
+    });
+
     it('tells a file change no tick told under the new file, its place to follow', async () => {
       const { svc, places } = await heardPlaces();
       send('onTrackChange', { index: 1 });
-      expect(places).toEqual([[1, 11]]);
+      expect(places).toEqual([[1, 0]]);
       // No length of its own yet: never the one of the file it left.
       expect(svc.getSnapshot().duration).toBe(0);
       jest.advanceTimersByTime(1_000);

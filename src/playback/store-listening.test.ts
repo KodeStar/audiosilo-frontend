@@ -1590,6 +1590,50 @@ describe('with listening_sync', () => {
     );
   });
 
+  // iOS: a lock-screen scrub back in the file while playing a stream: the play buffers for
+  // the seek (`loading`, which closes the span) and the move comes once the seek lands.
+  it('a remote move back while the play buffers for it is moved_back', async () => {
+    await start();
+    pushSnapshot(snap('playing', 1, 10));
+    await settle();
+    pushSnapshot(snap('playing', 1, 20));
+    pushSnapshot(snap('loading', 1, 20));
+    await settle();
+    remoteMove(1, 5);
+    pushSnapshot(snap('loading', 1, 5));
+    pushSnapshot(snap('playing', 1, 5));
+    pushSnapshot(snap('paused', 1, 8));
+    await settle();
+    expect(mockClosed.map((s) => s.start)).toEqual(['resume', 'moved_back']);
+    expect(mockAppended.map((e) => e.kind === 'listen' && e.start)).not.toContain('jump');
+  });
+
+  // iOS: a lock-screen previous into an earlier file while playing rebuilds there and tells
+  // the move at once, before its file and place, and before the play buffers for the start
+  // seek; that seek's landing is only a place. The move back is told once.
+  it('a remote move back into another file, told before its rebuild buffers, is one move', async () => {
+    await start();
+    pushSnapshot(snap('playing', 1, 10));
+    await settle();
+    pushSnapshot(snap('playing', 1, 20));
+    await settle();
+    remoteMove(0, 30);
+    pushSnapshot(snap('playing', 0, 30));
+    pushSnapshot(snap('loading', 0, 30));
+    await settle();
+    pushSnapshot(snap('playing', 0, 30.02)); // the start seek landed
+    pushSnapshot(snap('paused', 0, 33));
+    await settle();
+    // The move's own span (at the target until the play buffered), then the play from there,
+    // which carries the move's reason (`carriesMove`); never a second move from the landing.
+    expect(mockClosed.map((s) => s.start)).toEqual(['resume', 'moved_back', 'moved_back']);
+    expect(mockClosed.slice(1).map((s) => [s.from.pos, s.to.pos])).toEqual([
+      [30, 30],
+      [30.02, 33],
+    ]);
+    expect(mockAppended.map((e) => e.kind === 'listen' && e.start)).not.toContain('jump');
+  });
+
   // A pause inside the native engine's wait for a jump's move: the pause saves the place
   // before the jump, and the place the engine then lands at with no move told is saved too.
   it('saves a place that lands after the pause, with no move told', async () => {
@@ -3253,27 +3297,43 @@ describe('the open span is kept every 5 s', () => {
     expect(mockClosed).toHaveLength(0);
   });
 
-  // A native lock-screen move: the engine's landed place reaches the store before the move.
-  it('never moves the span back: a remote move landing as the keep is due ends where it was', async () => {
+  it.each(['before', 'after'] as const)(
+    'a remote move reported %s the destination tick ends the previous span where it played',
+    async (order) => {
+      await start();
+      pushSnapshot(snap('playing', 0, 1));
+      await settle();
+      pushSnapshot(snap('playing', 0, 6));
+      jest.advanceTimersByTime(5_000);
+      await settle();
+      jest.advanceTimersByTime(4_950); // the next keep is due (within its slack)
+      if (order === 'before') remoteMove(0, 2);
+      pushSnapshot(snap('playing', 0, 2)); // the keep runs on this snapshot
+      if (order === 'after') remoteMove(0, 2);
+      await settle();
+      expect(stored()).toContainEqual(['resume', 1, 6]);
+      expect(stored().at(-1)).toEqual(['moved_back', 2, 2]);
+      expect(mockClosed.map((s) => [s.start, s.from.pos, s.to.pos])).toEqual([['resume', 1, 6]]);
+      pushSnapshot(snap('paused', 0, 3));
+      await settle();
+      expect(mockClosed.at(-1)).toMatchObject({ start: 'moved_back', from: { pos: 2 } });
+    },
+  );
+
+  it('updates the recoverable span after a seek back even if a keep saw a late old position', async () => {
     await start();
-    pushSnapshot(snap('playing', 0, 1));
+    pushSnapshot(snap('playing', 0, 40));
     await settle();
-    pushSnapshot(snap('playing', 0, 6));
+    await usePlayer.getState().seekBook(10);
+    pushSnapshot(snap('playing', 0, 10)); // the seek has landed
+    jest.advanceTimersByTime(4_950);
+    pushSnapshot(snap('playing', 0, 40));
+    await settle();
+    expect(stored().at(-1)).toEqual(['moved_back', 10, 40]);
     jest.advanceTimersByTime(5_000);
+    pushSnapshot(snap('playing', 0, 14));
     await settle();
-    jest.advanceTimersByTime(4_950); // the next keep is due (within its slack)
-    pushSnapshot(snap('playing', 0, 2)); // landed 4 s back: the keep runs on this snapshot
-    remoteMove(0, 2);
-    await settle();
-    // The keep, then the move's own span stored as it opens (fe#321).
-    expect(stored().slice(-2)).toEqual([
-      ['resume', 1, 6],
-      ['moved_back', 2, 2],
-    ]);
-    expect(mockClosed.map((s) => [s.start, s.from.pos, s.to.pos])).toEqual([['resume', 1, 6]]);
-    pushSnapshot(snap('paused', 0, 3));
-    await settle();
-    expect(mockClosed.at(-1)).toMatchObject({ start: 'moved_back', from: { pos: 2 } });
+    expect(stored().at(-1)).toEqual(['moved_back', 10, 14]);
   });
 
   // fe#211 review: the keep's rule on the cut froze the span at a stale place.

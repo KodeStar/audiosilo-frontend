@@ -65,6 +65,14 @@ class TimelineMapTest {
     assertEquals(TimelineMap.Sample(1, 2.5, 900.0), files.sample(1, 2_500L, Long.MIN_VALUE + 1))
   }
 
+  @Test fun aFileChangeWithoutATickCarriesItsActualChapterPlaceAndFileLength() {
+    val next = TimelineMap(listOf(clip(0, 0.0, 0.0), clip(1, 30.0, 100.0, 200.0)))
+    assertEquals(
+      mapOf("index" to 1, "position" to 32.5, "duration" to 200.0),
+      next.sample(1, 2_500L, 70_000L).trackChangeEvent(),
+    )
+  }
+
   @Test fun aClipInsideItsFileTicksWithTheFilesLength() {
     // Item 1 is the second of file 0's chapters, [100,250): it says nothing of the file's end.
     assertEquals(TimelineMap.Sample(0, 112.5, 3600.0), clips.sample(1, 12_500L, 150_000L))
