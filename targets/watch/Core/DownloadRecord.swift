@@ -35,18 +35,18 @@ struct DownloadRecord: Codable, Equatable, Identifiable {
   var reached: Int? = nil
   var originalFilesSha256: String? = nil
 
-  /// New records identify their background tasks by folder. Records already on disk can
-  /// reattach to their original, untagged transfers.
-  var hasFolderTag: Bool? = true
-  var taskFolder: String? { hasFolderTag == true ? folder : nil }
+  /// The folder that tags this copy's background tasks: `folder` on a record made from 2.7.0, nil
+  /// on one written before, so it reattaches to its untagged transfers.
+  var taskFolder: String? = nil
   func tag(for path: String) -> DownloadTaskTag { DownloadTaskTag(book: id, path: path, folder: taskFolder) }
 
-  var needsPreparation: Bool { originalFilesSha256 == nil }
-  var preparesOnWake: Bool { state == .queued && needsPreparation }
+  /// The phone's approved original files, not the watch rendition.
+  var isOriginal: Bool { originalFilesSha256 != nil }
+  var preparesOnWake: Bool { state == .queued && !isOriginal }
 
   /// Originals are ready to transfer once the fresh timeline matches the phone's selection.
   var originalDownloads: [RenditionFile]? {
-    guard !needsPreparation, !files.isEmpty else { return nil }
+    guard isOriginal, !files.isEmpty else { return nil }
     return files.map { RenditionFile(path: $0.path, state: "ready", bytes: $0.originalBytes) }
   }
 

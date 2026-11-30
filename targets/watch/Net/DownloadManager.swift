@@ -201,8 +201,10 @@ final class DownloadManager: ObservableObject {
         $0.addedAt = askedAt ?? Date()
       }
     } else {
-      records.append(DownloadRecord(ref: ref, title: title, author: author, folder: UUID().uuidString, state: .queued,
-                                    addedAt: askedAt ?? Date(), originalFilesSha256: originalFilesSha256))
+      let folder = UUID().uuidString
+      records.append(DownloadRecord(ref: ref, title: title, author: author, folder: folder, state: .queued,
+                                    addedAt: askedAt ?? Date(), originalFilesSha256: originalFilesSha256,
+                                    taskFolder: folder))
       save()
     }
     process(ref.key)
@@ -377,7 +379,7 @@ final class DownloadManager: ObservableObject {
       return api
     }
     // A wait stays until the server answers (`DownloadWait.ends`).
-    if r0.needsPreparation, r0.files.isEmpty || r0.state == .queued, r0.state != .preparing {
+    if !r0.isOriginal, r0.files.isEmpty || r0.state == .queued, r0.state != .preparing {
       update(key) { $0.state = .preparing }
     }
     do {
@@ -509,7 +511,7 @@ final class DownloadManager: ObservableObject {
           let f = r.files.first(where: { $0.path == file.path }), !f.done
     else { return }
     let tag = r.tag(for: file.path)
-    let request = try api.audioDownload(libraryId: r.ref.libraryId, file: file.path, original: !r.needsPreparation)
+    let request = try api.audioDownload(libraryId: r.ref.libraryId, file: file.path, original: r.isOriginal)
     if let task = inFlight[tag] {
       let auth = "Authorization"
       let keeps = RenditionPlan.keepsTransfer(
@@ -597,7 +599,7 @@ final class DownloadManager: ObservableObject {
         stopWork(tag.book)
         serverReady[tag.book]?.remove(tag.path)
         update(tag.book) { r in
-          r.state = r.needsPreparation ? .preparing : .downloading
+          r.state = r.isOriginal ? .downloading : .preparing
           if let i = r.files.firstIndex(where: { $0.path == tag.path && !$0.done }) { r.files[i].bytes = nil }
         }
         process(tag.book, after: after)
