@@ -12,7 +12,10 @@ import app.audiosilo.wear.core.JsonFile
 import app.audiosilo.wear.core.ListeningStart
 import app.audiosilo.wear.core.LocalPlace
 import app.audiosilo.wear.core.Outbox
+import app.audiosilo.wear.core.PairMessage
+import app.audiosilo.wear.core.PhoneMessage
 import app.audiosilo.wear.core.PlaceStore
+import app.audiosilo.wear.core.ServerAddresses
 import app.audiosilo.wear.core.ServerInfo
 import app.audiosilo.wear.core.SpanEvent
 import app.audiosilo.wear.core.SpanRecorder
@@ -22,6 +25,7 @@ import app.audiosilo.wear.storage.DeviceIdentity
 import app.audiosilo.wear.storage.Files
 import app.audiosilo.wear.storage.KeystoreCipher
 import app.audiosilo.wear.storage.PendingRevokes
+import app.audiosilo.wear.storage.StorageWait
 import app.audiosilo.wear.storage.TokenCipher
 import app.audiosilo.wear.storage.TokenStore
 import java.io.File
@@ -410,5 +414,98 @@ class DownloadedPlaceTest {
     } finally {
       root.deleteRecursively()
     }
+  }
+}
+
+class StorageWaitTest {
+  private val root: File = NioFiles.createTempDirectory("wear-wait").toFile()
+  private val files = Files(File(root, "files"), File(root, "no_backup"))
+  private val account = Account("srv", "Home", 1, "reader", "https://away.invalid", signedInAt = Instant.EPOCH)
+  private var clock = 0L
+
+  private fun waitFor() = StorageWait(listOf(files.session, files.account, files.places, files.acks, files.syncState)) { clock }
+
+  /** A path the watch can't read: a folder where the file should be (its read fails, it is there). */
+  private fun unreadable(file: File) = file.apply { mkdirs() }.also { File(it, "kept").writeText("x") }
+
+  private fun asides(dir: File) = dir.listFiles()!!.filter { StorageWait.SUFFIX in it.name }.map { it.name }.sorted()
+
+  @After
+  fun tearDown() {
+    root.deleteRecursively()
+  }
+
+  @Test
+  fun startOverIsOfferedOnlyAfterThirtySecondsOfWaiting() {
+    val wait = waitFor()
+    assertFalse(wait.stillWaiting())
+    clock = StorageWait.OFFER_AFTER_MS - 1
+    assertFalse(wait.stillWaiting())
+    clock = StorageWait.OFFER_AFTER_MS
+    assertTrue(wait.stillWaiting())
+    // Read at last: a later wait counts from its own start.
+    wait.ended()
+    clock += 5_000
+    assertFalse(wait.stillWaiting())
+  }
+
+  @Test
+  fun startOverSetsTheUnreadableFilesAsideAndReachesSetup() {
+    files.root.mkdirs()
+    JsonFile(files.account, Account.serializer()).write(account)
+    unreadable(files.session)
+    unreadable(files.places)
+    val tokens = TokenStore(files.session, PlainCipher())
+    val accountFile = JsonFile(files.account, Account.serializer())
+    assertEquals(AppModel.Phase.StorageUnavailable, restoredPhase(tokens.load(), accountFile.load(), JsonLoad.Missing))
+    assertFalse(PlaceStore(files.places).loaded)
+
+    assertEquals(emptyList<File>(), waitFor().setAside(epochMs = 1_764_500_000_000))
+
+    assertEquals(listOf("session.bin.unreadable-1764500000000"), asides(files.noBackup))
+    assertEquals(listOf("places.json.unreadable-1764500000000"), asides(files.root))
+    // Kept, never deleted.
+    assertEquals("x", File(files.noBackup, "session.bin.unreadable-1764500000000/kept").readText())
+    assertEquals(account, accountFile.read())
+    assertEquals(AppModel.Phase.Setup(AppModel.SetupStatus.Waiting), restoredPhase(tokens.load(), accountFile.load(), JsonLoad.Missing))
+    assertTrue(PlaceStore(files.places).loaded)
+  }
+
+  @Test
+  fun aFreshPairWhileWaitingIsAcceptedOnceTheFilesAreAside() {
+    val now = Instant.parse("2026-11-30T12:00:00Z")
+    fun pair(expires: Instant, id: String) =
+      PhoneMessage.Pair(
+        PairMessage("srv", "Home", 1, "reader", "https://away.invalid", "https://away.invalid", ServerAddresses(), "pt", expires, "Phone", pairId = id),
+      )
+    assertTrue(startsOverWhileWaiting(pair(now.plusSeconds(60), "new"), now, taken = "id:old"))
+    assertFalse("expired", startsOverWhileWaiting(pair(now, "new"), now, taken = null))
+    assertFalse("the pair taken last", startsOverWhileWaiting(pair(now.plusSeconds(60), "old"), now, taken = "id:old"))
+
+    unreadable(files.session)
+    val tokens = TokenStore(files.session, PlainCipher())
+    val accountFile = JsonFile(files.account, Account.serializer())
+    assertFalse("refused while the session does not read", tokens.startSession(account, accountFile, "new token"))
+    assertEquals(emptyList<File>(), waitFor().setAside(epochMs = 1))
+    assertTrue(tokens.startSession(account, accountFile, "new token"))
+    assertEquals("new token", tokens.token())
+    assertEquals(AppModel.Phase.Ready, restoredPhase(tokens.load(), accountFile.load(), JsonLoad.Missing))
+  }
+
+  @Test
+  fun aFileThatReadsAgainInTimeIsUsedAndNothingIsSetAside() {
+    val ref = BookRef(1, "A/B")
+    val place = LocalPlace(42.0, at = Instant.parse("2026-11-30T12:00:00Z"))
+    unreadable(files.places)
+    val wait = waitFor()
+    assertFalse(wait.stillWaiting())
+    assertFalse(PlaceStore(files.places).loaded)
+    // It reads again before Start over.
+    files.places.deleteRecursively()
+    PlaceStore(files.places).set(ref, place)
+    clock = StorageWait.OFFER_AFTER_MS
+    assertEquals(emptyList<File>(), wait.setAside(epochMs = 1))
+    assertEquals(emptyList<String>(), asides(files.root))
+    assertEquals(place, PlaceStore(files.places).place(ref))
   }
 }

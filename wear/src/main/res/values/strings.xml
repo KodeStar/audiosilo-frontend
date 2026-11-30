@@ -5,4 +5,9 @@
   <string name="getting_ready">Getting %1$s ready</string>
   <string name="sync_channel">Sync</string>
   <string name="syncing">Sending your listening</string>
+  <string name="storage_waiting">Waiting to read your watch storage.</string>
+  <string name="storage_stuck">Some files on this watch still can\'t be read.</string>
+  <string name="storage_start_over">Start over</string>
+  <string name="storage_start_over_title">Start over?</string>
+  <string name="storage_start_over_text">The files that can\'t be read are kept aside, and the watch carries on without them. You may need to pair it again from your phone.</string>
 </resources>

@@ -68,6 +68,7 @@ import app.audiosilo.wear.storage.DeviceIdentity
 import app.audiosilo.wear.storage.Files
 import app.audiosilo.wear.storage.KeystoreCipher
 import app.audiosilo.wear.storage.PendingRevokes
+import app.audiosilo.wear.storage.StorageWait
 import app.audiosilo.wear.storage.TokenStore
 import java.io.File
 import java.time.Instant
@@ -128,6 +129,13 @@ internal fun restoredPhase(token: JsonLoad<String>, owner: JsonLoad<Account>, se
   val info = (server as? JsonLoad.Value)?.value
   return if (info != null && !info.supportsWatch) AppModel.Phase.TooOld(info.version) else AppModel.Phase.Ready
 }
+
+/**
+ * Whether a phone message ends the wait for the storage (`AppModel.startOver`): a pair not past
+ * `expires_at` and not the one taken last (`taken`, its receipt key). Anything else waits.
+ */
+internal fun startsOverWhileWaiting(m: PhoneMessage, now: Instant, taken: String?): Boolean =
+  m is PhoneMessage.Pair && !m.message.expired(now) && (m.message.receiptKey == null || m.message.receiptKey != taken)
 
 class AppModel private constructor(private val context: Context) {
   sealed interface SetupStatus {
@@ -259,6 +267,14 @@ class AppModel private constructor(private val context: Context) {
   private var backstopOn: Boolean? = null
   private var storageRetry: Job? = null
 
+  /** Waiting for the storage to read (fe#505): its count toward Start over, and the retries. */
+  private val storageWait = StorageWait(listOf(files.session, files.account, files.places, files.acks, files.syncState))
+  private var storageLoop: Job? = null
+
+  private val _canStartOver = MutableStateFlow(false)
+  /** The storage has stayed unreadable long enough for the waiting screen to offer Start over. */
+  val canStartOver: StateFlow<Boolean> = _canStartOver.asStateFlow()
+
   /** Whether an expedite enqueues a worker run (once per run, after any run going). */
   private val expedites = ExpediteGate()
 
@@ -315,16 +331,16 @@ class AppModel private constructor(private val context: Context) {
     }
     restoreSession()
     if (_phase.value == Phase.StorageUnavailable) {
-      scope.launch {
-        while (_phase.value == Phase.StorageUnavailable) {
-          delay(5_000)
-          restoreSession()
+      storageWait.stillWaiting()
+      storageLoop =
+        scope.launch {
+          while (_phase.value == Phase.StorageUnavailable) {
+            delay(5_000)
+            restoreSession()
+            if (_phase.value == Phase.StorageUnavailable) _canStartOver.value = storageWait.stillWaiting()
+          }
+          storageRead()
         }
-        releaseHeld()
-        publishState()
-        PhoneLink.refresh(context)
-        if (inForeground) becameActive() else retryRevokes()
-      }
     }
     retryRevokes()
     watchNetwork()
@@ -378,6 +394,33 @@ class AppModel private constructor(private val context: Context) {
       // A kill can interrupt sign-out's removals. Nobody owns this listening any more.
       forgetListening()
     }
+  }
+
+  /** The storage read at last (or was set aside): what the launch skipped while it waited. */
+  private fun storageRead() {
+    storageWait.ended()
+    _canStartOver.value = false
+    releaseHeld()
+    publishState()
+    PhoneLink.refresh(context)
+    if (inForeground) becameActive() else retryRevokes()
+  }
+
+  /**
+   * The waiting screen's Start over, and a fresh pair while it waits: the files that still do not
+   * read are moved aside (`StorageWait`, never deleted) and the watch goes on as if they were
+   * missing (setup, or the pair's sign-in). True once the wait is over. A file that reads again
+   * meanwhile is used.
+   */
+  fun startOver(): Boolean {
+    if (_phase.value != Phase.StorageUnavailable) return true
+    storageWait.setAside()
+    restoreSession()
+    if (_phase.value == Phase.StorageUnavailable) return false
+    storageLoop?.cancel()
+    storageLoop = null
+    storageRead()
+    return true
   }
 
   private fun retryRevokes() {
@@ -772,7 +815,10 @@ class AppModel private constructor(private val context: Context) {
    * held-books file stays in the Data Layer for the next sweep.
    */
   suspend fun receive(m: PhoneMessage): Boolean {
-    if (_phase.value == Phase.StorageUnavailable) return false
+    if (_phase.value == Phase.StorageUnavailable) {
+      // A fresh pair is the listener asking to sign in: the files that do not read go aside.
+      if (!startsOverWhileWaiting(m, Instant.now(), receipts.getString("taken", null)) || !serially { startOver() }) return false
+    }
     when (m) {
       is PhoneMessage.Pair -> return serially { signIn(m.message) }
       is PhoneMessage.Book -> {

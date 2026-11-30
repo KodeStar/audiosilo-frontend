@@ -22,6 +22,8 @@
 // and device-id (this watch's device_id, a UUID made once). sent-places.json holds the
 // account's latest heard cuts and markers for removed or finished books, even if filesDir is full.
 // pending-revokes/ holds sealed logout requests until the issuing server confirms them.
+// A file the waiting screen's Start over moved aside is `<name>.unreadable-<epoch ms>` beside
+// where it was (StorageWait), never removed.
 package app.audiosilo.wear.storage
 
 import android.content.Context
@@ -44,6 +46,7 @@ class Files(val root: File, val noBackup: File) : BookStorage {
   val openSpan: File get() = File(root, "open-span.json")
   val openSpanMove: File get() = File(root, "open-span-move.json")
   val places: File get() = File(root, "places.json")
+  val syncState: File get() = File(root, "sync-state.json")
   val continueRows: File get() = File(root, "continue.json")
   val downloadsIndex: File get() = File(root, "downloads.json")
   val heldBooks: File get() = File(root, "held-books.json")

@@ -20,6 +20,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -44,6 +45,7 @@ import androidx.wear.compose.navigation.SwipeDismissableNavHost
 import androidx.wear.compose.navigation.composable
 import androidx.wear.compose.navigation.rememberSwipeDismissableNavController
 import app.audiosilo.wear.AppModel
+import app.audiosilo.wear.R
 import app.audiosilo.wear.core.ContinueOrder
 import app.audiosilo.wear.core.ContinueRow
 import app.audiosilo.wear.core.DownloadRecord
@@ -64,7 +66,7 @@ fun WearApp(model: AppModel) {
     AppScaffold {
       val phase by model.phase.collectAsState()
       when (val p = phase) {
-        AppModel.Phase.StorageUnavailable -> ListScreen { item { Note("Waiting to read your watch storage.") } }
+        AppModel.Phase.StorageUnavailable -> StorageWaitScreen(model)
         is AppModel.Phase.Setup -> SetupScreen(model, p.status)
         is AppModel.Phase.TooOld -> TooOldNav(model, p.version)
         AppModel.Phase.Ready -> ReadyNav(model)
@@ -162,6 +164,41 @@ internal fun Note(text: String, center: Boolean = false) {
     color = MaterialTheme.colorScheme.onSurfaceVariant,
     textAlign = if (center) TextAlign.Center else null,
     modifier = Modifier.fillMaxWidth(),
+  )
+}
+
+// Waiting for the storage
+
+/**
+ * Files the watch needs do not read (fe#505); they are read again every 5 s. After about 30 s,
+ * Start over moves the ones that still do not read aside and goes on without them.
+ */
+@Composable
+private fun StorageWaitScreen(model: AppModel) {
+  val canStartOver by model.canStartOver.collectAsState()
+  var asking by remember { mutableStateOf(false) }
+  ListScreen {
+    item { Note(stringResource(R.string.storage_waiting)) }
+    if (canStartOver) {
+      item { Note(stringResource(R.string.storage_stuck)) }
+      item {
+        OutlinedButton(
+          onClick = { asking = true },
+          modifier = Modifier.fillMaxWidth(),
+          label = { Text(stringResource(R.string.storage_start_over)) },
+        )
+      }
+    }
+  }
+  ConfirmDialog(
+    visible = asking,
+    title = stringResource(R.string.storage_start_over_title),
+    text = stringResource(R.string.storage_start_over_text),
+    onConfirm = {
+      asking = false
+      model.startOver()
+    },
+    onDismiss = { asking = false },
   )
 }
 
