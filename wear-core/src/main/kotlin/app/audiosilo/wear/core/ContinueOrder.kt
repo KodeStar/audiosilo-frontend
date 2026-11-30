@@ -23,3 +23,18 @@ object ContinueOrder {
       .sortedByDescending { ISOTime.parse(it.updatedAt)?.epochSeconds ?: 0.0 }
       .take(limit)
 }
+
+/**
+ * A fresh `/item` read's title and author for a copy the watch keeps (the item cache, a
+ * download's record) after a server retag (fe#217; `TitleRefresh` in
+ * targets/watch/Core/ContinueOrder.swift): the server's word, but a blank title keeps the one
+ * shown. Null when neither changed, so an unchanged read writes nothing.
+ */
+object TitleRefresh {
+  data class Names(val title: String, val author: String?)
+
+  fun of(title: String, author: String?, fresh: Book): Names? {
+    val named = fresh.title.ifBlank { title }
+    return if (named != title || fresh.author != author) Names(named, fresh.author) else null
+  }
+}
