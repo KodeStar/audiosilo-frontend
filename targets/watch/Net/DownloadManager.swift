@@ -61,8 +61,10 @@ final class DownloadManager: ObservableObject {
   /// only, so `removeAll` removes the index itself when it can.
   private var clearOnRead = false
   private var deferred = DeferredDownloadEvents()
-  /// The files handed to or found in the background session (`DownloadTaskTag`).
-  private var handedOff: Set<DownloadTaskTag> = []
+  /// The files handed to or found in the background session (`DownloadTaskTag`), each with the
+  /// `Authorization` header its request sends: a refusal or break rejected for a replaced token
+  /// (`DownloadEvent.applies`) still ends its own hand-off, never a newer run's of the same file.
+  private var handedOff: [DownloadTaskTag: String] = [:]
 
   private let index = JSONFile<[DownloadRecord]>(url: Files.downloadsIndex)
   /// The client for the account's current address, nil when signed out.
@@ -269,7 +271,7 @@ final class DownloadManager: ObservableObject {
     // book downloaded again would skip those files (and resume with this sign-in's request).
     for f in r.files {
       let k = r.tag(for: f.path)
-      handedOff.remove(k)
+      handedOff[k] = nil
       resumes.remove(k)
     }
     fractions[r.id] = nil
@@ -534,21 +536,21 @@ final class DownloadManager: ObservableObject {
         wantedURL: request.url?.absoluteString, wantedAuthorization: request.value(forHTTPHeaderField: auth),
         home: account()?.addresses?.home)
       if keeps {
-        handedOff.insert(tag)
+        handedOff[tag] = request.value(forHTTPHeaderField: auth) ?? ""
         if r.state != .downloading { update(key) { $0.state = .downloading } }
         return
       }
       // A plain cancel brings no event (the delegate reads it as removed by hand).
       task.cancel()
-      handedOff.remove(tag)
+      handedOff[tag] = nil
       resumes.remove(tag)
       fractions[key]?[file.path] = nil
-    } else if handedOff.contains(tag) {
+    } else if handedOff[tag] != nil {
       return
     }
     // Taken before the file's new size is saved: a changed file's resume data is dropped.
     let resume = resumes.take(tag, previousBytes: f.bytes, expectedBytes: file.bytes)
-    handedOff.insert(tag)
+    handedOff[tag] = request.value(forHTTPHeaderField: "Authorization") ?? ""
     update(key) { rec in
       rec.state = .downloading
       if let i = rec.files.firstIndex(where: { $0.path == file.path }) { rec.files[i].bytes = file.bytes }
@@ -576,10 +578,18 @@ final class DownloadManager: ObservableObject {
       return
     }
     // At first unlock a delegate event can read the index before AppModel has restored its client.
-    guard e.applies(currentAuthorization: APIClient.authorization(for: Keychain.token())) else { return }
+    guard e.applies(currentAuthorization: APIClient.authorization(for: Keychain.token())) else {
+      // Its own hand-off ends with it, so the file is handed over again (with the token kept now);
+      // a newer run's hand-off of the same file stays.
+      if handedOff[tag] == (e.authorization ?? "") {
+        handedOff[tag] = nil
+        process(tag.book)
+      }
+      return
+    }
     switch e {
     case .finished(_, let staged):
-      handedOff.remove(tag)
+      handedOff[tag] = nil
       resumes.remove(tag)
       let dest = localURL(r, file: r.files[i])
       try? FileManager.default.createDirectory(at: folder(of: r), withIntermediateDirectories: true)
@@ -605,7 +615,7 @@ final class DownloadManager: ObservableObject {
         fail(tag.book, "The watch could not keep a file of this book.")
       }
     case .refused(_, let error, _):
-      handedOff.remove(tag)
+      handedOff[tag] = nil
       resumes.remove(tag)
       fractions[tag.book]?[tag.path] = nil
       let refusal = RenditionPlan.refusal(error)
@@ -628,7 +638,7 @@ final class DownloadManager: ObservableObject {
         }
       }
     case .failed(_, let data, _):
-      handedOff.remove(tag)
+      handedOff[tag] = nil
       if !resumes.save(data, for: tag) { fractions[tag.book]?[tag.path] = nil }
       // A failed book keeps saying why.
       guard r.state != .failed else { return }
@@ -661,7 +671,7 @@ final class DownloadManager: ObservableObject {
   private func probeWork(_ r: DownloadRecord) -> DownloadProbe? {
     guard working[r.id] == nil else { return nil }
     let allHanded = !r.files.isEmpty && r.files.allSatisfy {
-      $0.done || handedOff.contains(r.tag(for: $0.path))
+      $0.done || handedOff[r.tag(for: $0.path)] != nil
     }
     return DownloadProbe(state: r.state, waiting: DownloadWait(message: r.message), allHanded: allHanded)
   }
@@ -753,7 +763,7 @@ final class DownloadManager: ObservableObject {
     b.waiting = DownloadWait(message: r.message)
     guard !r.files.isEmpty else { return b }
     let handed = Set(r.files.filter { f in
-      f.done || f.bytes != nil || handedOff.contains(r.tag(for: f.path))
+      f.done || f.bytes != nil || handedOff[r.tag(for: f.path)] != nil
     }.map(\.path))
     b.filesTotal = r.files.count
     b.filesReady = DownloadProgress.filesReady(r.files.map(\.path), handed: handed, serverReady: serverReady[r.id] ?? [])

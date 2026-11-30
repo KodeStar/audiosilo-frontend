@@ -97,6 +97,7 @@ extension DownloadIndexJoinTests {
     pending.hold(.finished(tag, staged: URL(fileURLWithPath: "/staging/audio")))
     let delivered = pending.take(ownedBy: [tag.book])
     XCTAssertEqual(delivered.map { $0.applies(currentAuthorization: "current") }, [false, false, true, true, true, true])
+    XCTAssertEqual(delivered.map(\.authorization), ["old", "old", "current", "current", "current", nil])
     XCTAssertFalse(refusal(nil).applies(currentAuthorization: "current"))
     XCTAssertFalse(broken("old").applies(currentAuthorization: nil))
   }

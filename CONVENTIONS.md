@@ -4303,7 +4303,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   kept is then ended there, best effort: on the Apple Watch, `AccountRules.endsKeptToken`, fe#322,
   once the transfers and runs still carrying it are cancelled and asked for again
   (`DownloadManager.tokenReplaced`): refused 401 after it ended, one would fail its book as signed
-  out). Kept, the
+  out; a refusal or break of a request sent with another token changes no book, but ends that
+  request's own hand-off so the file is handed over again, `DownloadEvent.applies`). Kept, the
   pair's label, user name and addresses are taken (`keepSignIn`) and its token runs out unused;
   the server gate is asked again unless it stands, so a server that was too old can take the book
   behind the pair.

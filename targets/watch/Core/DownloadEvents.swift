@@ -27,12 +27,20 @@ enum DownloadEvent {
     }
   }
 
+  /// The `Authorization` header a refused or broken request sent; nil for the others.
+  var authorization: String? {
+    switch self {
+    case .refused(_, _, let sent), .failed(_, _, let sent): return sent
+    case .finished, .progress: return nil
+    }
+  }
+
   /// A failed request can change the book's state only under the token it used. A finished
   /// file belongs to its copy even if that account has since replaced its token.
   func applies(currentAuthorization: @autoclosure () -> String?) -> Bool {
     switch self {
-    case .refused(_, _, let sent), .failed(_, _, let sent):
-      guard let sent else { return false }
+    case .refused, .failed:
+      guard let sent = authorization else { return false }
       return sent == currentAuthorization()
     case .finished, .progress: return true
     }
