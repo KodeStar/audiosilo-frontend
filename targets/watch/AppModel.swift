@@ -654,7 +654,20 @@ final class AppModel: ObservableObject {
     // The phone can clear an expired context before this watch wakes. Finish the local wait
     // even then. A cancelled or superseded context can never start another exchange.
     let finishingExpiry = (p == retryingPair || p == pendingPair) && p.expired(now: Date())
-    guard finishingExpiry || p.canHandle(receivedId: receivedPairId, currentContextId: PhoneLink.shared.currentPairId) else { return }
+    guard finishingExpiry || p.canHandle(receivedId: receivedPairId, currentContextId: PhoneLink.shared.currentPairId) else {
+      if p == retryingPair {
+        // The phone withdrew or replaced the pair this watch was retrying (a removed connection,
+        // a password change): nothing is on its way now, so its "waiting" word goes too.
+        retryingPair = nil
+        if discardingPair == p { discardingPair = nil }
+        if account == nil {
+          phase = .setup(.waiting)
+        } else if case .failed? = pendingReplace {
+          pendingReplace = nil
+        }
+      }
+      return
+    }
     let discard = discard || p == discardingPair
     pairRetry?.cancel()
     pairRetry = nil
