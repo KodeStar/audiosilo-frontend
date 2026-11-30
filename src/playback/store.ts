@@ -225,6 +225,9 @@ let seekPlayOn: {
 /** Counts the pauses that end a play-on (`stopPlayOnThroughStall`), also one still on its way
  * (`playOnDue`). */
 let playOnStops = 0;
+/** The play attempt (`playAttempts`) the last of those pauses came in: no play asked since while
+ * it is still the latest (`retry`). */
+let pausedAttempt = -1;
 /** How long a move asked to play on keeps its stalled engine waiting (ms, from the ask). */
 const SEEK_PLAY_ON_MS = 30_000;
 /** A play asked of the engine from outside the app that the store follows
@@ -4101,13 +4104,13 @@ export function playOnThroughStall(): void {
  * error). */
 export function stopPlayOnThroughStall(): void {
   playOnStops++;
+  pausedAttempt = playAttempts;
   endSeekPlayOn(true);
 }
 
-/** Taken as a play-on begins (a chapter or bookmark row's Play, past a partial download's end,
- * `playOnPastPart`, or a Retry's load): whether it still plays on, which no pause since ended. A
- * Cast receiver answers the move or the load only once it took the file, and the pause pressed
- * meanwhile is the later ask. */
+/** Taken as a play-on begins (a chapter or bookmark row's Play, or past a partial download's end,
+ * `playOnPastPart`): whether it still plays on, which no pause since ended. A Cast receiver answers
+ * the move only once it took the file, and the pause pressed meanwhile is the later ask. */
 export function playOnDue(): () => boolean {
   const stops = playOnStops;
   return () => stops === playOnStops;
@@ -5724,7 +5727,6 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     // even if the reload's event stream is noisy it still surfaces an error if it
     // never plays.
     beginPlaybackAttempt(askedAt);
-    const due = playOnDue();
     const svc = await ensureService();
     // Reloaded where another tab left the book, when one played it on meanwhile.
     const behind = otherTabPlayed;
@@ -5778,8 +5780,9 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     );
     await svc.setRate(get().rate);
     // Paused while it loaded (a Cast receiver answers only once it took the queue), and no play
-    // pressed since: that stands, as over a start (`playBook`), not the engine's own play.
-    if (!due() && !wantsPlayback) {
+    // pressed since: that stands, as over a start (`playBook`), not the engine's own play. A play
+    // since stands though the stall watchdog ended its attempt, as the Retry's own does.
+    if (pausedAttempt === playAttempts) {
       await svc.pause();
       return;
     }

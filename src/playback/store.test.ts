@@ -1015,6 +1015,29 @@ describe('stall watchdog promotes a stuck loading to error', () => {
       expect(mockSvc.play).toHaveBeenCalled();
       expect(mockSvc.pause).not.toHaveBeenCalled();
     });
+
+    it('then a play pressed plays it, also once its watchdog gave up', async () => {
+      const { land } = await retryLoading();
+      pushSnapshot(snap('paused', 40));
+      await Promise.resolve();
+      await usePlayer.getState().toggle();
+      jest.advanceTimersByTime(3_100);
+      expect(usePlayer.getState().snapshot.state).toBe('error');
+      (mockSvc.play as jest.Mock).mockClear();
+      await land();
+      expect(mockSvc.play).toHaveBeenCalled();
+    });
+
+    it('a play pressed then paused again stays paused', async () => {
+      const { land } = await retryLoading();
+      pushSnapshot(snap('paused', 40));
+      await Promise.resolve();
+      await usePlayer.getState().toggle();
+      await usePlayer.getState().pause();
+      (mockSvc.play as jest.Mock).mockClear();
+      await land();
+      expect(mockSvc.play).not.toHaveBeenCalled();
+    });
   });
 
   it('re-arms after a retry that also stalls', async () => {
