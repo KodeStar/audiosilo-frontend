@@ -42,8 +42,9 @@ data class OpenSpan(
   val id: String,
   /**
    * Wear only: its `from` is a place in its own right, which `PlaceStore.recover` takes before any
-   * keep: where the span before it ended, at that time (a cut's, a playing Stay's), or the target
-   * of a move made while playing (the move's place is written after its span, fe#285).
+   * keep: where the player was as the span before it ended, at that time (a cut's, a playing
+   * Stay's; past the closed span's end when the player passed over audio, `Spans.end`), or the
+   * target of a move made while playing (the move's place is written after its span, fe#285).
    */
   val fromHeard: Boolean = false,
 ) {
@@ -102,13 +103,14 @@ object Spans {
 
   /**
    * Where a span ends when the player says `at` (null: where it was last seen) at `now`: `at`, unless
-   * it passed over audio (`passesOver`: then where it was last seen), and never before the span's
-   * start (a place behind it, a failed file's last tick after a cut moved on, ends it where it
-   * began: a span never runs backwards).
+   * it passed over audio (`passesOver`) or is behind the span's start (a failed file's last tick
+   * after a cut moved on, or a file of unknown length, which starts where the one before it did):
+   * then where it was last seen, so what the span heard still counts. Never before the span's
+   * start: a span never runs backwards.
    */
   fun end(span: OpenSpan, at: SpanEnd?, now: Instant): SpanEnd {
-    val to = if (at != null && !passesOver(span, at, now)) at else span.to
-    return if (to.pos < span.from.pos) span.from else to
+    if (at != null && at.pos >= span.from.pos && !passesOver(span, at, now)) return at
+    return if (span.to.pos < span.from.pos) span.from else span.to
   }
 
   /**
@@ -331,7 +333,8 @@ class SpanRecorder(
   fun open(book: PlayingBook, at: SpanEnd, speed: Double) = open(book, at, speed, fromHeard = false)
 
   /**
-   * `fromHeard`: `at` is where the span closed just now ended (`OpenSpan.fromHeard`). `heardAt`
+   * `fromHeard`: `at` is where the player was as the span before it closed just now
+   * (`OpenSpan.fromHeard`). `heardAt`
    * (a cut on the engine's tick): when the audio last moved, so a cut while buffering opens a span
    * that ends then, as `keep` would, and a kill before its first keep recovers the place stamped
    * when it was heard.
@@ -424,8 +427,9 @@ class SpanRecorder(
   /**
    * Cut the span (close it, a span opening where it ended for `start`) while playing. `heardAt`:
    * when the audio last moved (the engine's tick), where the next span ends until a keep. When the
-   * player passed over audio (`Spans.passesOver`), the span ends where it was last seen and the next
-   * one opens where the player is: what was passed over is never counted as heard.
+   * player passed over audio or is behind the span's start (`Spans.end`), the span ends where it was
+   * last seen and the next one still opens where the player is: what was passed over is never
+   * counted as heard, and the next span never starts at a place the player left.
    */
   fun cut(
     book: PlayingBook,
@@ -436,13 +440,12 @@ class SpanRecorder(
     heardAt: Instant? = null,
   ) {
     // None open: nothing to cut, and a Stay waiting for its span goes on waiting (`close`).
-    val s = span ?: return
-    val skippedTo = at?.takeIf { Spans.passesOver(s, it, clock()) }
+    if (span == null) return
     val closed = close(at, null, clearStore = !playing) ?: return
     if (!playing) return
     // A bare move's reason is already there (`close`); a reason asked for (Stay) still wins.
     if (start != ListeningStart.CONTINUE || !Spans.isBareMove(closed)) nextStart = start
-    open(book, skippedTo ?: closed.to, speed, fromHeard = true, heardAt = heardAt)
+    open(book, at ?: closed.to, speed, fromHeard = true, heardAt = heardAt)
   }
 
   /**
@@ -498,8 +501,9 @@ class SpanRecorder(
     val before = span
     val cut = cutDue && tick(book, at, true, reachable, speed, heardAt)
     if (!keepDue || span !== before) return cut
-    // A keep that cut (the player passed over audio, `keep`) closed a span too.
-    return keep(at, heardAt) || cut
+    // A keep that cut (the player passed over audio, `keep`) closed a span too. A tick that cut or
+    // closed changed the span, so it returned above.
+    return keep(at, heardAt)
   }
 
   /**

@@ -619,6 +619,24 @@ final class SpanRecorderTests: XCTestCase {
     XCTAssertEqual(listens.map(\.start), [.resume, .continue])
   }
 
+  func testACutBehindTheSpansStartKeepsWhatWasHeardAndOpensWhereThePlayerIs() {
+    // Files of unknown length share a start: the next file reads behind the span's start. What
+    // the span heard still counts, and the next span is never left at a place the player left.
+    let r = recorder()
+    r.open(book, at: at(100, "a"), speed: 1)
+    clock.advance(5)
+    r.keep(at: at(105, "a"))
+    clock.advance(5)
+    r.keep(at: at(2, "b", 2))
+    clock.advance(5)
+    r.tick(book, at: at(7, "b", 7), playing: true, reachable: true, speed: 1)
+    XCTAssertEqual(listens.map { [$0.fromPos, $0.toPos] }, [[100, 105]])
+    XCTAssertEqual(r.span?.from, at(7, "b", 7), "the next span begins where the player is")
+    clock.advance(5)
+    r.close(at: at(12, "b", 12))
+    XCTAssertEqual(listens.map { [$0.fromPos, $0.toPos] }, [[100, 105], [7, 12]])
+  }
+
   func testTheSharedSpanEndCases() throws {
     struct Vector: Decodable {
       var name: String

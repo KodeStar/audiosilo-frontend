@@ -580,6 +580,25 @@ class SpanRecorderTest {
     assertEquals(listOf(ListeningStart.RESUME, ListeningStart.CONTINUE), listens.map { it.start })
   }
 
+  @Test
+  fun aCutBehindTheSpansStartKeepsWhatWasHeardAndOpensWhereThePlayerIs() {
+    // Files of unknown length share a start: the next file reads behind the span's start. What the
+    // span heard still counts, and the next span is never left at a place the player left.
+    val r = recorder()
+    r.open(book, at(100.0, "a"), 1.0)
+    clock.advance(5.0)
+    r.keep(at(105.0, "a"))
+    clock.advance(5.0)
+    r.keep(at(2.0, "b", 2.0))
+    clock.advance(5.0)
+    r.tick(book, at(7.0, "b", 7.0), playing = true, reachable = true, speed = 1.0)
+    assertEquals(listOf(listOf(100.0, 105.0)), listens.map { listOf(it.fromPos, it.toPos) })
+    assertEquals("the next span begins where the player is", at(7.0, "b", 7.0), r.span?.from)
+    clock.advance(5.0)
+    r.close(at(12.0, "b", 12.0))
+    assertEquals(listOf(listOf(100.0, 105.0), listOf(7.0, 12.0)), listens.map { listOf(it.fromPos, it.toPos) })
+  }
+
   @Serializable
   private data class EndVector(
     val name: String,

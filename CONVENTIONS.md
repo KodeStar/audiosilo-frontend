@@ -4242,7 +4242,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   a wall clock set back says nothing) ends the span where it was last seen, and a cut or a keep
   opens the next where the player is (AVQueuePlayer skips a failed file before its failure is
   told, so a 15 s cut in that gap would count the failed file's rest as heard); a place behind a
-  span's start ends it where it began. On Wear a keep that cut so reads as a cut
+  span's start (a failed file's last tick after a cut moved on, or a file of unknown length, which
+  starts where the one before it did) ends it where it was last seen, never before its start, and
+  a cut still opens the next where the player is. On Wear a keep that cut so reads as a cut
   (`playingTick`), and a close keeps the player's own place, not the span's end.
   The watches recover a bare move's reason after a kill: the next span, when it is that
   book's and a resume from this watch's

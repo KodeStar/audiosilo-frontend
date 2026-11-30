@@ -109,13 +109,13 @@ enum Spans {
   }
 
   /// Where a span ends when the player says `at` (nil: where it was last seen) at `now`: `at`,
-  /// unless it passed over audio (`passesOver`: then where it was last seen), and never before the
-  /// span's start (a place behind it, a failed file's last tick after a cut moved on, ends it
-  /// where it began: a span never runs backwards).
+  /// unless it passed over audio (`passesOver`) or is behind the span's start (a failed file's last
+  /// tick after a cut moved on, or a file of unknown length, which starts where the one before it
+  /// did): then where it was last seen, so what the span heard still counts. Never before the
+  /// span's start: a span never runs backwards.
   static func end(_ span: OpenSpan, at: SpanEnd?, now: Date) -> SpanEnd {
-    var to = span.to
-    if let at, !passesOver(span, at: at, now: now) { to = at }
-    return to.pos < span.from.pos ? span.from : to
+    if let at, at.pos >= span.from.pos, !passesOver(span, at: at, now: now) { return at }
+    return span.to.pos < span.from.pos ? span.from : span.to
   }
 
   /// `max(0, x)` that keeps a NaN a NaN (Swift's `max(0, .nan)` is 0, which would send a
@@ -319,17 +319,16 @@ final class SpanRecorder {
     return closing
   }
 
-  /// Cut the span (close it, a span opening where it ended for `start`) while playing. When the
-  /// player passed over audio (`Spans.passesOver`), the span ends where it was last seen and the
-  /// next one opens where the player is: what was passed over is never counted as heard.
+  /// Cut the span (close it, a span opening where the player is for `start`) while playing. When
+  /// the player passed over audio or is behind the span's start (`Spans.end`), the span ends where
+  /// it was last seen and the next one still opens where the player is: what was passed over is
+  /// never counted as heard, and the next span never starts at a place the player left.
   func cut(_ book: PlayingBook, at: SpanEnd?, playing: Bool, speed: Double, start: ListeningStart = .continue) {
     // None open: nothing to cut, and a Stay waiting for its span goes on waiting (`close`).
-    guard let s = span else { return }
-    let skippedTo = at.flatMap { Spans.passesOver(s, at: $0, now: clock()) ? $0 : nil }
-    guard let closed = close(at: at, clearStore: !playing), playing else { return }
+    guard span != nil, let closed = close(at: at, clearStore: !playing), playing else { return }
     // A bare move's reason is already there (`close`); a reason asked for (Stay) still wins.
     if start != .continue || !Spans.isBareMove(closed) { nextStart = start }
-    open(book, at: skippedTo ?? closed.to, speed: speed)
+    open(book, at: at ?? closed.to, speed: speed)
   }
 
   /// The 15 s tick: cut while reachable, else only once the span has run `MAX_SPAN`. Playing
