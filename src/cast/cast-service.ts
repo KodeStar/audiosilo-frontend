@@ -1857,8 +1857,11 @@ export class CastPlaybackService implements PlaybackService {
    * does on a later file it went on to, that file's own autoplay starts it whatever the queue
    * asked: a queue meant paused (`wanted` false: this phone's pause, a pause on the TV, a load)
    * pauses it there, never left playing through that pause. Not once a play was asked since
-   * (`asks`), nor for a newer queue or book. */
-  private async pauseIfPlaysOn(refused: ReceiverRefused, wanted: boolean): Promise<boolean> {
+   * (`asks`), nor for a newer queue or book. Resolves `holdsBook`'s word (undefined: no answer). */
+  private async pauseIfPlaysOn(
+    refused: ReceiverRefused,
+    wanted: boolean,
+  ): Promise<boolean | undefined> {
     const seq = this.loadSeq;
     const asks = this.asks;
     const held = await this.holdsBook(refused);
@@ -1874,7 +1877,7 @@ export class CastPlaybackService implements PlaybackService {
       this.command(false);
       void this.remote.pause().catch(() => undefined);
     }
-    return held !== false;
+    return held;
   }
 
   /** The receiver settled `playing` or not with a pause it rejected owed (`pauseOwed`), no play,
@@ -2630,7 +2633,21 @@ export class CastPlaybackService implements PlaybackService {
           this.onRefused(err);
           // The receiver went on to a later file it can play: a reload meant paused (this
           // phone's pause, a pause on the TV) pauses it there (`pauseIfPlaysOn`).
-          if (await this.pauseIfPlaysOn(err, wanted)) return;
+          const held = await this.pauseIfPlaysOn(err, wanted);
+          if (held === undefined) {
+            // No word on what the receiver holds (its read got no answer): the route stays, and
+            // a reload shown `playing` on this phone's word alone goes `loading`, as one the
+            // receiver never confirms does (`confirm`), for the store's Retry.
+            if (
+              seq === this.loadSeq &&
+              !this.ending &&
+              !this.intended?.landed &&
+              this.snapshot.state === 'playing'
+            )
+              this.update({ state: 'loading' });
+            return;
+          }
+          if (held) return;
         }
         if (seq === this.loadSeq && !this.ending) failed();
       })

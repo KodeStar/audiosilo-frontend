@@ -2011,6 +2011,27 @@ describe('CastPlaybackService', () => {
         expect(t.svc.getSnapshot()).toMatchObject({ state: 'playing', trackIndex: 2 });
       });
 
+      it('a reload refused with no answer to its read goes loading, never left shown playing', async () => {
+        const m = minting();
+        const t = setup({ prepare: m.prepare });
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 100 });
+        // The reload's own load is refused while in flight, and the status read never answers.
+        jest.mocked(t.remote.load).mockImplementationOnce(async (req) => {
+          t.remote.loads.push(req);
+          t.status({ playerState: 'idle', idleReason: 'error', contentId: req.items[0].url });
+        });
+        jest.mocked(t.remote.readStatus).mockResolvedValue(undefined);
+        t.status({ playerState: 'idle', idleReason: 'error', contentId: t.url(0), position: 100 });
+        await flush();
+        await flush();
+        expect(m.asks).toEqual([undefined, true]);
+        // No word on what the receiver holds: the route stays (no stop, no failure shown).
+        expect(t.remote.stop).not.toHaveBeenCalled();
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'loading', trackIndex: 0 });
+      });
+
       it('a book load refused twice still stands: the receiver holds the book', async () => {
         const m = minting();
         const t = setup({ prepare: m.prepare });
@@ -4841,9 +4862,10 @@ describe('CastPlaybackService', () => {
 
     describe('bounds: a stall with no hold, a hold after a suspension, the session end', () => {
       /** The receiver's status a read answers from now on. */
-      function reads(t: ReturnType<typeof setup>, s: Partial<CastMediaStatus> | null) {
+      /** Each read answers `s` (null: no media; undefined: no answer). */
+      function reads(t: ReturnType<typeof setup>, s: Partial<CastMediaStatus> | null | undefined) {
         (t.remote.readStatus as jest.Mock).mockResolvedValue(
-          s ? { playerState: 'playing', position: 0, rate: 1, ...s } : null,
+          s ? { playerState: 'playing', position: 0, rate: 1, ...s } : s,
         );
       }
 
@@ -4912,7 +4934,7 @@ describe('CastPlaybackService', () => {
         t.status({ playerState: 'playing', contentId: t.url(0), position: 100 });
         // The sender's reads all fail (a hung SDK getter); the receiver plays on, sending
         // nothing, as a receiver that only plays does.
-        reads(t, null);
+        reads(t, undefined);
         for (let s = 0; s < 130; s++) {
           t.progress();
           await wait(t, 1_000);
