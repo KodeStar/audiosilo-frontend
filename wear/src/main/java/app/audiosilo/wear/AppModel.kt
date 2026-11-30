@@ -552,14 +552,15 @@ class AppModel private constructor(private val context: Context) {
   }
 
   /**
-   * Keep [next] as the signed-in account, saved only on a change. New addresses are picked among at
-   * once, but not in the background: leaving home dropped the home pick, and no probe runs there.
+   * Keep [next] as the signed-in account, saved only on a change. New addresses (or a new paired URL,
+   * a Send again's) are picked among at once, but not in the background: leaving home dropped the
+   * home pick, and no probe runs there.
    */
   private suspend fun keep(next: Account, old: Account): Boolean {
     if (next == old) return true
     if (!accountFile.write(next)) return false
     _account.value = next
-    if (inForeground && next.addresses != old.addresses) router.repick(next)
+    if (inForeground && (next.addresses != old.addresses || next.serverUrl != old.serverUrl)) router.repick(next)
     return true
   }
 

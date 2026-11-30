@@ -371,13 +371,17 @@ final class AppModel: ObservableObject {
     await keep(next, over: now)
   }
 
-  /// Keep `next` as the signed-in account, saved only on a change. New addresses are picked among
-  /// at once, but not in the background: leaving home dropped the home pick, and no probe runs there.
+  /// Keep `next` as the signed-in account, saved only on a change. New addresses (or a new paired
+  /// URL, a Send again's) are picked among at once, but not in the background: leaving home dropped
+  /// the home pick, and no probe runs there. Until that pick lands the old one may hold no token
+  /// (`client()` nil), which ends a book's run as if cancelled: the runs start again once it has.
   private func keep(_ next: Account, over old: Account) async {
     guard next != old else { return }
     Account.save(next)
     account = next
-    if inForeground, next.addresses != old.addresses { await router.repick(next) }
+    guard inForeground, next.addresses != old.addresses || next.serverURL != old.serverURL else { return }
+    await router.repick(next)
+    if inForeground, downloads.active { downloads.resumeAll() }
   }
 
   // MARK: - Sync
