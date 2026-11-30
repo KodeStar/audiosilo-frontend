@@ -1,4 +1,5 @@
 import type { ApiClient } from '@/api/client';
+import { mapLimit } from '@/lib/map-limit';
 import { toHex } from '@/lib/random';
 import { sha256, utf8 } from '@/lib/sha256';
 import { bookFileSpecs } from '@/playback/book-queue';
@@ -41,16 +42,14 @@ export async function originalQuality(
   if (!Number.isFinite(duration) || duration <= 0) return null;
   if (files.length > 1) {
     if (!isAAC) return null;
-    // A few parts at a time: each check reads a file's header over the network.
-    let next = 0;
+    // A few parts at a time: each check reads a file's header over the network. Once one part
+    // is not AAC (or the lookup was dropped), the parts left are skipped without a check.
     let aac = true;
-    const check = async () => {
-      while (aac && !signal?.aborted && next < files.length) {
-        const url = api.streamUrl(libraryId, files[next++].path, true);
-        if (!(await isAAC(url, api.proxyHeadersFor(url) ?? {}))) aac = false;
-      }
-    };
-    await Promise.all(Array.from({ length: Math.min(CHECKS_AT_ONCE, files.length) }, check));
+    await mapLimit(files, CHECKS_AT_ONCE, async (file) => {
+      if (!aac || signal?.aborted) return;
+      const url = api.streamUrl(libraryId, file.path, true);
+      if (!(await isAAC(url, api.proxyHeadersFor(url) ?? {}))) aac = false;
+    });
     if (!aac || signal?.aborted) return null;
   }
   return {
