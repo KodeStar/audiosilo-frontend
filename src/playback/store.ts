@@ -4104,9 +4104,10 @@ export function stopPlayOnThroughStall(): void {
   endSeekPlayOn(true);
 }
 
-/** Taken as a play-on begins (a chapter or bookmark row's Play, or past a partial download's end,
- * `playOnPastPart`): whether it still plays on, which no pause since ended. A Cast receiver answers
- * the move only once it took the file, and the pause pressed meanwhile is the later ask. */
+/** Taken as a play-on begins (a chapter or bookmark row's Play, past a partial download's end,
+ * `playOnPastPart`, or a Retry's load): whether it still plays on, which no pause since ended. A
+ * Cast receiver answers the move or the load only once it took the file, and the pause pressed
+ * meanwhile is the later ask. */
 export function playOnDue(): () => boolean {
   const stops = playOnStops;
   return () => stops === playOnStops;
@@ -5723,6 +5724,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     // even if the reload's event stream is noisy it still surfaces an error if it
     // never plays.
     beginPlaybackAttempt(askedAt);
+    const due = playOnDue();
     const svc = await ensureService();
     // Reloaded where another tab left the book, when one played it on meanwhile.
     const behind = otherTabPlayed;
@@ -5775,6 +5777,12 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       true,
     );
     await svc.setRate(get().rate);
+    // Paused while it loaded (a Cast receiver answers only once it took the queue), and no play
+    // pressed since: that stands, as over a start (`playBook`), not the engine's own play.
+    if (!due() && !wantsPlayback) {
+      await svc.pause();
+      return;
+    }
     await startLoadedEngine(svc);
   },
 

@@ -3584,7 +3584,8 @@ media GETs only.
   lands; the earlier one still flushes and auto-downloads. A chapter or bookmark row's Play on
   the book loaded or loading is no second start but a move that plays on (`usePlayBook`'s `playOn`),
   which a Cast receiver answers only once it took the file: a pause pressed (or the sleep timer's)
-  meanwhile ends the play it asked (`playOnDue`, `stopPlayOnThroughStall`, fe#558). While an adoption of another book is under
+  meanwhile ends the play it asked (`playOnDue`, `stopPlayOnThroughStall`, fe#558), as it does a
+  Retry's while its load is out, and so does another book loaded since. While an adoption of another book is under
   way, a report that names no book is held as that book's (never the store's book's place or
   state), and so are its moves, speed and Smart Speed (`engineHoldsOtherBook`), even once a
   Pause ended the followed outside play; not once a load of the store's book took the engine

@@ -972,6 +972,51 @@ describe('stall watchdog promotes a stuck loading to error', () => {
     expect(mockSvc.pause).not.toHaveBeenCalled();
   });
 
+  describe('a pause pressed while a retry loads', () => {
+    /** In error, a Retry's load out; `land` answers it. */
+    async function retryLoading() {
+      await startBook(makeBook(), 0);
+      pushSnapshot(snap('playing', 40));
+      await Promise.resolve();
+      pushSnapshot(snap('error', 40));
+      await Promise.resolve();
+      let land = () => {};
+      (mockSvc.load as jest.Mock).mockImplementationOnce(
+        () => new Promise<void>((resolve) => (land = resolve)),
+      );
+      (mockSvc.play as jest.Mock).mockClear();
+      const retrying = usePlayer.getState().retry();
+      await flushMicrotasks();
+      pushSnapshot(snap('loading', 40));
+      await Promise.resolve();
+      await usePlayer.getState().toggle();
+      return {
+        land: async () => {
+          land();
+          await retrying;
+        },
+      };
+    }
+
+    it('stands over its play', async () => {
+      const { land } = await retryLoading();
+      await land();
+      expect(mockSvc.play).not.toHaveBeenCalled();
+      expect(mockSvc.pause).toHaveBeenCalled();
+    });
+
+    it('then a play pressed plays it', async () => {
+      const { land } = await retryLoading();
+      pushSnapshot(snap('paused', 40));
+      await Promise.resolve();
+      await usePlayer.getState().toggle();
+      (mockSvc.pause as jest.Mock).mockClear();
+      await land();
+      expect(mockSvc.play).toHaveBeenCalled();
+      expect(mockSvc.pause).not.toHaveBeenCalled();
+    });
+  });
+
   it('re-arms after a retry that also stalls', async () => {
     await startBook(makeBook(), 0);
     pushSnapshot(snap('playing', 40));
