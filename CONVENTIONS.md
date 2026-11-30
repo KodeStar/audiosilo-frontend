@@ -4746,7 +4746,9 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   over; one that reads by then goes back) and goes on
   as if they were missing; it is offered only while a file does not read. A fresh pair from the
   phone does the same at once and signs in.
-  Continue listening retries its cached rows before refresh. The listening writer applies edits to
+  Continue listening retries its cached rows before refresh; `continue.json` is only a cache of
+  `/me/progress`, so one that still does not read never holds Refresh back: the answer rebuilds it
+  and is written over it, as `server.json` is (fe#540). The listening writer applies edits to
   acknowledgements, places and sync state in order once the original document reads.
 - **Sign-in (decision 12)**: `AppModel.receive(PhoneMessage)` (PhoneLink's entry point, and the
   debug sign-in's) handles the phone's messages one at a time in order; a
