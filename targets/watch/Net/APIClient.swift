@@ -12,9 +12,9 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
   static let TIMEOUT: TimeInterval = 20
   /// An unscanned book folder is indexed on demand by `/item` and `/chapters` (fe#154).
   static let UPSTREAM_TIMEOUT: TimeInterval = 30
-  /// How long an address gets to answer the tokenless probe.
+  /// How long an address gets to answer the tokenless probe while another is left to try.
   static let PROBE_TIMEOUT: TimeInterval = 2.5
-  /// The same when nobody waits for it, for any address but home (`patientProbe`).
+  /// The same with none left to try (`patientProbe`).
   static let PATIENT_PROBE_TIMEOUT: TimeInterval = 10
 
   let base: String
@@ -92,7 +92,7 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
       try Self.check(response, data, marksUnauthorized: marksUnauthorized)
     } catch let e as APIError where e.status == 401 && token != nil {
       guard let serverId else { throw e }
-      let answered = await Self.probeServerId(base)
+      let answered = await Self.patientProbe(base)
       if UnauthorizedOrigin.stands(fromProxy: e.fromProxy, answered: answered, serverId: serverId) { throw e }
       await disproved?(base)
       throw URLError(.cannotConnectToHost)
@@ -203,13 +203,10 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
     return info?.serverId
   }
 
-  /// The probe when nobody waits for it (a logout): a slow link's first connection can outlast
-  /// `PROBE_TIMEOUT`. Home is near or not there.
-  static func patientProbe(home: String?) -> ServerIdProbe {
-    { url in
-      let isHome = home.map { AddressPicker.sameURL(url, $0) } == true
-      return await probeServerId(url, timeout: isHome ? PROBE_TIMEOUT : PATIENT_PROBE_TIMEOUT)
-    }
+  /// The probe of an address with none left to try: a slow link's first connection can outlast
+  /// `PROBE_TIMEOUT`.
+  static func patientProbe(_ url: String) async -> String? {
+    await probeServerId(url, timeout: PATIENT_PROBE_TIMEOUT)
   }
 
   /// The server a file request was sent to: its URL up to the API's path.

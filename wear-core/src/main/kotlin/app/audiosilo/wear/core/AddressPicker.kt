@@ -112,8 +112,8 @@ object AddressPicker {
     current?.takeIf { isOwn(it, serverURL, addresses) }
 
   /**
-   * Pick now: the first of [candidates] that, asked with no token, answers as this server. Null when
-   * none does (offline, a captive page, another server there now): no token goes anywhere. So a
+   * Pick now: the first of [candidates] that, asked with no token, answers as this server; the last
+   * one, with nothing left to try after it, with `patient`'s longer wait (a slow link). Null when none does (offline, a captive page, another server there now): no token goes anywhere. So a
    * sign-in made through away when the paired URL gave a captive page or a gateway error stays there
    * until the paired URL works again.
    */
@@ -122,8 +122,12 @@ object AddressPicker {
     addresses: ServerAddresses?,
     serverId: String,
     home: Boolean = true,
+    patient: ServerIdProbe? = null,
     probe: ServerIdProbe,
-  ): String? = candidates(serverURL, addresses, home).firstOrNull { probe(it) == serverId }
+  ): String? {
+    val all = candidates(serverURL, addresses, home)
+    return all.firstOrNull { (if (it == all.last()) patient ?: probe else probe)(it) == serverId }
+  }
 
   /**
    * Whether the foreground asks the pick again every `HOME_RECHECK` (walking in the door, or the

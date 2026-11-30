@@ -559,26 +559,37 @@ class AddressRouterTest {
     assertEquals("home only by the foreground's pick", 1, held.asked.count { it == home })
   }
 
-  // The server check waits longer than the probe: on a slow link its answer is the proof.
+  // A slow link: the last address to try gets the longer wait, the ones before it don't.
   @Test
-  fun aServerChecksAnswerIsThePickOnlyWhileThereIsNone() = runTest {
-    val router = AddressRouter(this) { null }
-    router.repick(only)
-    assertNull(router.current.value)
-    router.proved(paired, router.mark, only)
-    assertEquals(paired, router.current.value)
-
-    val asked = router.mark
+  fun onlyTheLastAddressIsWaitedForLonger() = runTest {
+    val quick = ArrayList<String>()
+    val patient = ArrayList<String>()
+    val router =
+      AddressRouter(
+        this,
+        patient = {
+          patient += it
+          if (it == away) "srv" else null
+        },
+      ) {
+        quick += it
+        null
+      }
+    assertEquals(away, router.proven(standIn))
+    assertEquals(listOf(paired), quick)
+    assertEquals(listOf(away), patient)
     router.reset()
-    router.proved(paired, asked, only)
-    assertNull("asked before a sign-out", router.current.value)
-    router.proved("https://elsewhere", router.mark, only)
-    assertNull("not the account's", router.current.value)
-    router.proved(home, router.mark, account)
-    assertNull("home only by a pick", router.current.value)
+    assertEquals("asked beside home too", away, router.proven(account))
+    assertEquals("once", listOf(away, away), patient)
+    router.reset()
+    assertNull(router.proven(account.copy(serverUrl = home, addresses = ServerAddresses(home))))
+    assertEquals("a home address that is the only one", home, patient.last())
+  }
+
+  @Test
+  fun anAddressAnotherServerAnswersAtIsNoLongerThePick() = runTest {
+    val router = AddressRouter(this) { null }
     router.start(away)
-    router.proved(paired, router.mark, standIn)
-    assertEquals("a pick stands", away, router.current.value)
     router.disproved(paired)
     assertEquals(away, router.current.value)
     router.disproved("$away/")

@@ -313,7 +313,7 @@ final class AppModel: ObservableObject {
     Task {
       let base = if let picked { picked } else {
         await AddressPicker.pick(serverURL: a.serverURL, addresses: a.addresses, serverId: a.serverId,
-                                 probe: APIClient.patientProbe(home: a.addresses?.home))
+                                 probe: APIClient.probeServerId, patient: APIClient.patientProbe)
       }
       guard let base else { return }
       try? await APIClient(base: base, token: token, marksUnauthorized: marks).logout()
@@ -366,24 +366,20 @@ final class AppModel: ObservableObject {
     // Sync v2: the playing span is cut, then what waits goes as a background upload.
     engine.cutForBackground()
     // The address may have to be asked first: kept running for that.
-    BackgroundSession.keepingAlive("sync") { await self.uploadInBackground() }
+    if outbox.unsentCount > 0 { BackgroundSession.keepingAlive("sync") { await self.uploadInBackground() } }
     scheduleRefresh()
   }
 
-  /// Ask the server whether it can serve the watch (kept for offline launches). It waits longer
-  /// than the pick's probe, so its answer makes the address the pick when nothing answered that.
+  /// Ask the server whether it can serve the watch (kept for offline launches).
   func checkServer() async {
     guard let a = account else { return }
-    let base = router.base(for: a)
-    let mark = router.mark
-    guard let info = try? await APIClient(base: base, token: nil).serverInfo(),
+    guard let info = try? await APIClient(base: router.base(for: a), token: nil).serverInfo(),
       // Signed out (or switched) while it was asked: the answer is no longer this account's.
       !Task.isCancelled, isSession(a),
       // Another server now at the address (fe#552): not this one, so its answer is not kept (its
       // `unauthorized_mark` would decide whose a 401 is), as if it had not answered.
       AddressPicker.isThisServer(info, serverId: a.serverId)
     else { return }
-    router.proved(base, since: mark, for: a)
     server = info
     ServerCache.save(info)
     phase = info.supportsWatch ? .ready : .tooOld(version: info.version)
@@ -394,7 +390,7 @@ final class AppModel: ObservableObject {
   /// Keep what the server says its addresses are now (the phone's `refreshAddresses`): one moved
   /// since the pairing would otherwise go on failing here. Quiet on any failure.
   private func refreshAddresses(of a: Account) async {
-    guard server?.capabilities?.addresses == true, let api = await provenClient(), let fresh = try? await api.addresses(),
+    guard server?.capabilities?.addresses == true, let api = client(), let fresh = try? await api.addresses(),
       // Signed out or switched while it was asked: the answer is no longer this account's.
       let now = account, now.accountId == a.accountId
     else { return }
@@ -429,7 +425,7 @@ final class AppModel: ObservableObject {
   private func spanClosed() {
     Task {
       await flush()
-      if !inForeground { await uploadInBackground() }
+      if !inForeground { await handOverUnsent() }
     }
   }
 
@@ -448,6 +444,15 @@ final class AppModel: ObservableObject {
     syncing = false
     syncRevision += 1
     publishState()
+  }
+
+  /// After a flush in the background: what still waits goes to the background upload, if the flush's
+  /// pick proved an address (it is not asked again for this). A refresh tries again later: offline
+  /// nothing is handed over, so the system sends nothing when a network appears.
+  private func handOverUnsent() async {
+    guard outbox.unsentCount > 0 else { return }
+    if let a = account, router.tokenBase(for: a) != nil { await uploadInBackground() }
+    scheduleRefresh()
   }
 
   /// Decision 10: the outbox's first chunk, with `clock_offset`, for the system to send. Never
@@ -478,7 +483,7 @@ final class AppModel: ObservableObject {
       case .answered(let response) = answer.outcome
     else { return }
     outbox.applyBackground(response, tag: answer.tag)
-    if !inForeground { Task { await uploadInBackground() } }
+    if !inForeground, outbox.unsentCount > 0 { BackgroundSession.keepingAlive("sync") { await self.uploadInBackground() } }
   }
 
   /// The best-effort refresh task (decision 10): flush, else leave the background upload.
@@ -487,15 +492,7 @@ final class AppModel: ObservableObject {
     if waitingPair != nil { scheduleRefresh() }
     guard canSync, outbox.unsentCount > 0 else { return }
     await flush()
-    if outbox.unsentCount > 0, let a = account, router.tokenBase(for: a) == nil {
-      // Nothing answered the pick's short probe: asked with more time, on a slow link.
-      await checkServer()
-      await flush()
-    }
-    if outbox.unsentCount > 0 {
-      await uploadInBackground()
-      scheduleRefresh()
-    }
+    await handOverUnsent()
   }
 
   private func scheduleRefresh() {
@@ -666,6 +663,8 @@ final class AppModel: ObservableObject {
     catchUp()
     guard await inbox.wait(until: deadline, sessionPending: { PhoneLink.shared.contentPending }),
           !inForeground, loaded, downloads.loaded, phase == .ready, server?.supportsWatch == true,
+          // Nothing to prepare: no address is asked.
+          downloads.records.contains(where: \.preparesOnWake),
           let a = account, let api = await unattendedClient(a)
     else { return }
     await PhoneBookWake.prepare(downloads.records.filter(\.preparesOnWake), until: deadline,

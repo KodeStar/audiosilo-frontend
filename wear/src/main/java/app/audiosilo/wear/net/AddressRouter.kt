@@ -38,7 +38,9 @@ import kotlinx.coroutines.launch
 class AddressRouter(
   private val scope: CoroutineScope,
   private val clock: () -> Instant = Instant::now,
-  private val probe: ServerIdProbe = { ApiClient.probeServerId(it) },
+  /** The probe with a longer wait, for an address with none left to try after it (`AddressPicker.pick`). */
+  private val patient: ServerIdProbe? = null,
+  private val probe: ServerIdProbe,
 ) {
   private val pick = MutableStateFlow<String?>(null)
 
@@ -109,21 +111,6 @@ class AddressRouter(
     return null
   }
 
-  /** Taken before the server check asks ([proved]). */
-  val mark: Int
-    get() = generation.get()
-
-  /**
-   * The server check at `url`, asked with no token since `mark` and more patiently than a probe (a
-   * slow link), answered as this server: it is the pick while nothing else is. Never home (only a
-   * pick takes it), nor over a pick in flight or made since.
-   */
-  fun proved(url: String, since: Int, account: Account) {
-    if (since != generation.get() || picking || tokenBase(account) != null) return
-    if (!AddressPicker.isOwn(url, account.serverUrl, account.addresses) || AddressPicker.isHome(url, account.addresses)) return
-    move(url)
-  }
-
   /** `url` no longer answers as this server (`UnauthorizedOrigin.stands`): not the pick any more. */
   fun disproved(url: String) {
     if (pick.value?.let { AddressPicker.sameURL(it, url) } == true) move(null)
@@ -162,16 +149,18 @@ class AddressRouter(
     val early =
       last?.let {
         scope.async {
-          val id = probe(last)
+          val id = (patient ?: probe)(last)
           if (mine == generation.get() && id == account.serverId && tokenBase(account) == null) move(last)
           id
         }
       }
     return scope.async {
       val url =
-        AddressPicker.pick(account.serverUrl, account.addresses, account.serverId, home) {
-          if (early != null && AddressPicker.sameURL(it, last)) early.await() else probe(it)
-        }
+        AddressPicker.pick(
+          account.serverUrl, account.addresses, account.serverId, home,
+          patient = if (early != null) { _ -> early.await() } else patient,
+          probe = probe,
+        )
       if (mine == generation.get()) {
         picking = false
         landed = Landed(mine, url)
@@ -246,6 +235,7 @@ class ProvenBookServer(
   private val account: Account,
   first: String?,
   private val probe: ServerIdProbe,
+  private val patient: ServerIdProbe? = null,
   private val clock: () -> Instant = Instant::now,
   private val client: (String) -> BookServer,
 ) : BookServer {
@@ -254,7 +244,7 @@ class ProvenBookServer(
 
   private suspend fun proven(): BookServer {
     if (server != null && AddressRouter.aged(provenAt, clock())) {
-      server = AddressPicker.pick(account.serverUrl, account.addresses, account.serverId, probe = probe)?.let(client)
+      server = AddressPicker.pick(account.serverUrl, account.addresses, account.serverId, patient = patient, probe = probe)?.let(client)
       provenAt = clock()
     }
     return server ?: throw IOException("no address of the server answers")

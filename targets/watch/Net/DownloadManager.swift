@@ -603,7 +603,7 @@ final class DownloadManager: ObservableObject {
       let serverId = account()?.serverId
       Task {
         var answered: String?
-        if let base { answered = await APIClient.probeServerId(base) }
+        if let base { answered = await APIClient.patientProbe(base) }
         let settled = e.settled(answered: answered, serverId: serverId)
         if let base, case .failed = settled { disproved(base) }
         handle(settled, asked: true)

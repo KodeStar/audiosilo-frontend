@@ -223,7 +223,7 @@ class AppModel private constructor(private val context: Context) {
   /** The model's own work: the main thread, so the screens' flows change where they read them. */
   val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-  val router = AddressRouter(scope)
+  val router = AddressRouter(scope, patient = { ApiClient.patientProbe(it) }) { ApiClient.probeServerId(it) }
   val downloads = DownloadIndex(files.downloadsIndex)
   val library = ContinueListening(files) { ref, fresh ->
     downloads.update(ref) { it.withTitle(fresh) }?.let(engine::refreshTitle)
@@ -500,6 +500,10 @@ class AppModel private constructor(private val context: Context) {
     return if (isSession(a)) tokenClient(a, base) else null
   }
 
+  /** A pick of its own, beside the router's (work in the background, a session being ended). */
+  private suspend fun tokenlessPick(a: Account): String? =
+    AddressPicker.pick(a.serverUrl, a.addresses, a.serverId, patient = { ApiClient.patientProbe(it) }) { ApiClient.probeServerId(it) }
+
   /** Whether `a` is still the session signed in (not signed out, switched or signed in again). */
   private fun isSession(a: Account): Boolean {
     val now = _account.value
@@ -577,21 +581,15 @@ class AppModel private constructor(private val context: Context) {
     } catch (_: Exception) {}
   }
 
-  /**
-   * Ask the server whether it can serve the watch (kept for offline launches). It waits longer than
-   * the pick's probe, so its answer makes the address the pick when nothing answered that.
-   */
+  /** Ask the server whether it can serve the watch (kept for offline launches). */
   suspend fun checkServer() {
     val a = _account.value ?: return
-    val base = router.base(a)
-    val mark = router.mark
-    val info = orNull { ApiClient(base, null).serverInfo() } ?: return
+    val info = orNull { ApiClient(router.base(a), null).serverInfo() } ?: return
     // Signed out (or switched) while it was asked: the answer is no longer this account's.
     if (!isSession(a)) return
     // Another server now at the address (fe#552): not this one, so its answer is not kept (its
     // `unauthorized_mark` would decide whose a 401 is), as if it had not answered.
     if (!AddressPicker.isThisServer(info, a.serverId)) return
-    router.proved(base, mark, a)
     _server.value = info
     serverFile.write(info)
     _phase.value = if (info.supportsWatch) Phase.Ready else Phase.TooOld(info.version)
@@ -605,7 +603,9 @@ class AppModel private constructor(private val context: Context) {
    */
   private suspend fun refreshAddresses(a: Account) {
     if (_server.value?.capabilities?.addresses != true) return
-    val api = provenClient() ?: return
+    // Where the pick that came first proved an address (nothing answered: not asked again for this).
+    val base = router.tokenBase(a) ?: return
+    val api = tokenClient(a, base) ?: return
     val fresh = orNull { api.addresses() } ?: return
     val now = _account.value ?: return
     if (now.accountId != a.accountId) return
@@ -685,7 +685,7 @@ class AppModel private constructor(private val context: Context) {
         if (inForeground) {
           router.proven(a) { inForeground }
         } else {
-          AddressPicker.pick(a.serverUrl, a.addresses, a.serverId, probe = ApiClient.patientProbe(a.addresses?.home))
+          tokenlessPick(a)
         }
       // Signed out or switched while it picked: this account's token goes nowhere now.
       if (_account.value?.accountId != a.accountId) return SyncSchedule.Outcome.DONE
@@ -1272,8 +1272,7 @@ class AppModel private constructor(private val context: Context) {
     if (_account.value == null) {
       if (account != null && token != null && !recorded) {
         scope.launch {
-          val probe = ApiClient.patientProbe(account.addresses?.home)
-          val base = picked ?: AddressPicker.pick(account.serverUrl, account.addresses, account.serverId, probe = probe) ?: return@launch
+          val base = picked ?: tokenlessPick(account) ?: return@launch
           orNull { ApiClient(base, token, marksUnauthorized = marks).logout() }
         }
       }

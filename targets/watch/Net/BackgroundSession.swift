@@ -17,7 +17,7 @@ enum BackgroundSession {
     return c
   }
 
-  /// Run `work` as the app goes to the background, asking the system not to suspend it meanwhile
+  /// Run `work` as the app goes to the background (or in a wake), asking the system not to suspend it meanwhile
   /// (a tokenless probe, then the hand-over to a session).
   @MainActor
   static func keepingAlive(_ reason: String, _ work: @escaping @MainActor () async -> Void) {
@@ -32,5 +32,6 @@ enum BackgroundSession {
     }
   }
 
-  private static let KEEP_ALIVE: TimeInterval = 10
+  /// The longest probe, and the hand-over.
+  private static let KEEP_ALIVE: TimeInterval = APIClient.PATIENT_PROBE_TIMEOUT + 5
 }

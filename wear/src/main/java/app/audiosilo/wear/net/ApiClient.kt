@@ -23,7 +23,6 @@ import app.audiosilo.wear.core.QueryString
 import app.audiosilo.wear.core.RenditionPlan
 import app.audiosilo.wear.core.RenditionsAnswer
 import app.audiosilo.wear.core.ServerAddresses
-import app.audiosilo.wear.core.ServerIdProbe
 import app.audiosilo.wear.core.ServerInfo
 import app.audiosilo.wear.core.SyncRequest
 import app.audiosilo.wear.core.SyncResponse
@@ -113,7 +112,7 @@ class ApiClient(
       check(resp, body, marksUnauthorized)
     } catch (e: APIError) {
       if (e.status != 401 || token == null || serverId == null) throw e
-      if (UnauthorizedOrigin.stands(e.fromProxy, probeServerId(base, http), serverId)) throw e
+      if (UnauthorizedOrigin.stands(e.fromProxy, patientProbe(base, http), serverId)) throw e
       disproved(base)
       throw IOException("another server at $base")
     }
@@ -212,10 +211,10 @@ class ApiClient(
     /** An unscanned book folder is indexed on demand by `/item` and `/chapters` (fe#154). */
     const val UPSTREAM_TIMEOUT = 30.0
 
-    /** How long an address gets to answer the tokenless probe. */
+    /** How long an address gets to answer the tokenless probe while another is left to try. */
     const val PROBE_TIMEOUT = 2.5
 
-    /** The same when nobody waits for it, for any address but home ([patientProbe]). */
+    /** The same with none left to try ([patientProbe]). */
     private const val PATIENT_PROBE_TIMEOUT = 10.0
 
     /** This build's version (`versionName`, the phone app's). */
@@ -243,13 +242,10 @@ class ApiClient(
       orNull { ApiClient(url, null, http).serverInfo(timeout).serverId }
 
     /**
-     * The probe when nobody waits for it (a worker, a logout): a slow link's first connection can
-     * outlast `PROBE_TIMEOUT`. Home is near or not there.
+     * The probe of an address with none left to try: a slow link's first connection can outlast
+     * `PROBE_TIMEOUT`.
      */
-    fun patientProbe(home: String?, http: OkHttpClient = shared): ServerIdProbe = { url ->
-      val isHome = home != null && AddressPicker.sameURL(url, home)
-      probeServerId(url, http, if (isHome) PROBE_TIMEOUT else PATIENT_PROBE_TIMEOUT)
-    }
+    suspend fun patientProbe(url: String, http: OkHttpClient = shared): String? = probeServerId(url, http, PATIENT_PROBE_TIMEOUT)
 
     /** Whether an error means the request timed out (no fallback to a home address after one). */
     fun isTimeout(e: Throwable): Boolean =

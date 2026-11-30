@@ -109,17 +109,19 @@ enum AddressPicker {
     current.flatMap { isOwn($0, serverURL: serverURL, addresses: addresses) ? $0 : nil }
   }
 
-  /// Pick now: the first of `candidates` that, asked with no token, answers as this server. Nil
+  /// Pick now: the first of `candidates` that, asked with no token, answers as this server; the last
+  /// one, with nothing left to try after it, with `patient`'s longer wait (a slow link). Nil
   /// when none does (offline, a captive page, another server there now): no token goes anywhere.
   /// So a sign-in made through away when the paired URL gave a captive page or a gateway error
   /// stays there until the paired URL works again.
   static func pick(serverURL: String, addresses: ServerAddresses?, serverId: String, home: Bool = true,
-                   probe: ServerIdProbe) async -> String?
+                   probe: ServerIdProbe, patient: ServerIdProbe? = nil) async -> String?
   {
-    for url in candidates(serverURL: serverURL, addresses: addresses, home: home) where await probe(url) == serverId {
-      return url
-    }
-    return nil
+    let all = candidates(serverURL: serverURL, addresses: addresses, home: home)
+    for url in all.dropLast() where await probe(url) == serverId { return url }
+    guard let last = all.last else { return nil }
+    let id = if let patient { await patient(last) } else { await probe(last) }
+    return id == serverId ? last : nil
   }
 
   /// Whether the foreground asks the pick again every `HOME_RECHECK` (walking in the door, or the

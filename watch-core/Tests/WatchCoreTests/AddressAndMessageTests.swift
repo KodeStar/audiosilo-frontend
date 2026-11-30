@@ -322,26 +322,67 @@ final class AddressPickTests: XCTestCase {
     XCTAssertNil(pick.current)
   }
 
-  // The server check waits longer than the probe: on a slow link its answer is the proof.
-  func testAServerChecksAnswerIsThePickOnlyWhileThereIsNone() async {
-    let log = ProbeLog()
-    let pick = AddressPick(probe: log.probe)
-    await pick.repick(serverURL: paired, addresses: nil, serverId: "srv")
-    XCTAssertNil(pick.current)
-    pick.proved(paired, since: pick.mark, serverURL: paired, addresses: nil)
-    XCTAssertEqual(pick.current, paired)
-
-    let asked = pick.mark
+  // A slow link: the last address to try gets the longer wait, the ones before it don't.
+  func testOnlyTheLastAddressIsWaitedForLonger() async {
+    let quick = ProbeLog()
+    let patient = ProbeLog([away: "srv"])
+    let pick = AddressPick(probe: quick.probe, patient: patient.probe)
+    let url = await pick.proven(serverURL: paired, addresses: addrs, serverId: "srv")
+    XCTAssertEqual(url, away)
+    XCTAssertEqual(quick.asked, [paired])
+    XCTAssertEqual(patient.asked, [away])
+    let both = ServerAddresses(home: lan, away: away)
     pick.reset()
-    pick.proved(paired, since: asked, serverURL: paired, addresses: nil)
-    XCTAssertNil(pick.current, "asked before a sign-out")
-    pick.proved("https://elsewhere", since: pick.mark, serverURL: paired, addresses: nil)
-    XCTAssertNil(pick.current, "not the account's")
-    pick.proved(lan, since: pick.mark, serverURL: lan, addresses: ServerAddresses(home: lan, away: nil))
-    XCTAssertNil(pick.current, "home only by a pick")
-    pick.start(at: away)
-    pick.proved(paired, since: pick.mark, serverURL: paired, addresses: addrs)
-    XCTAssertEqual(pick.current, away, "a pick stands")
+    let beside = await pick.proven(serverURL: lan, addresses: both, serverId: "srv")
+    XCTAssertEqual(beside, away)
+    XCTAssertEqual(patient.asked, [away, away], "once, also when asked beside home")
+    pick.reset()
+    let only = await pick.proven(serverURL: lan, addresses: ServerAddresses(home: lan), serverId: "srv")
+    XCTAssertNil(only)
+    XCTAssertEqual(patient.asked.last, lan, "a home address that is the only one")
+  }
+
+  // Going to the background with a flush's pick in flight: one ask, whoever needs it.
+  func testAnUploadJoinsThePickInFlight() async {
+    let held = HeldProbe()
+    let pick = AddressPick(probe: held.probe)
+    let flush = Task { await pick.proven(serverURL: paired, addresses: nil, serverId: "srv") }
+    await held.asks(1)
+    let upload = Task { await pick.proves(paired, serverURL: paired, addresses: nil, serverId: "srv") }
+    for _ in 0..<10 { await Task.yield() }
+    await held.answer(paired, "srv")
+    _ = await flush.value
+    let proven = await upload.value
+    XCTAssertTrue(proven)
+    XCTAssertEqual(held.asked, [paired])
+    pick.reset()
+    let again = Task { await pick.proven(serverURL: paired, addresses: nil, serverId: "srv") }
+    await held.asks(2)
+    let denied = Task { await pick.proves(paired, serverURL: paired, addresses: nil, serverId: "srv") }
+    for _ in 0..<10 { await Task.yield() }
+    await held.answer(paired, "other")
+    _ = await again.value
+    let refused = await denied.value
+    XCTAssertFalse(refused)
+    XCTAssertEqual(held.asked, [paired, paired], "the pick's answer is the upload's")
+  }
+
+  // It is the pick only while nothing else is, and never over a newer one.
+  func testAnUploadsAddressIsThePickOnlyWhileThereIsNone() async {
+    let held = HeldProbe()
+    let pick = AddressPick(probe: held.probe)
+    let first = Task { await pick.proves(away, serverURL: paired, addresses: addrs, serverId: "srv") }
+    await held.answer(away, "srv")
+    _ = await first.value
+    XCTAssertEqual(pick.current, away)
+    pick.disproved(away)
+    let second = Task { await pick.proves(away, serverURL: paired, addresses: addrs, serverId: "srv") }
+    await held.asks(2)
+    pick.start(at: paired)
+    await held.answer(away, "srv")
+    let proven = await second.value
+    XCTAssertTrue(proven)
+    XCTAssertEqual(pick.current, paired)
   }
 
   func testAnAddressAnotherServerAnswersAtIsNoLongerThePick() async {

@@ -4344,7 +4344,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   home probe still in flight, are dropped on backgrounding), so a server with only a home address
   syncs in the foreground. It is built only once that address has answered as the account's server:
   the pick, else asked then (`AddressPick.proves`, under `BackgroundSession.keepingAlive` on going to
-  the background); the system's own later send or retry cannot be probed. With no pick yet there is
+  the background); the system's own later send or retry cannot be probed. Offline nothing is handed
+  over, so a refresh is scheduled for what still waits (`handOverUnsent`). With no pick yet there is
   no client ("No token to an address not proven" below). `GET /addresses` is read at each foreground under the capability
   (`mergeAddresses`, the phone's `refreshAddresses`; shared cases in `address-merge.json`, read by
   the phone and both watches): the server's `away` is its configuration, so a server that reports
@@ -4435,8 +4436,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   play always did: with nothing proven and a home address, the address to fall back to is asked
   beside home and used as soon as it answers. In the background no home address is asked while
   another is known, and a home-only server's is asked for each request, never kept. A probe has
-  2.5 s (10 s where nobody waits, `patientProbe`: a Wear worker, a logout); on a link slower than
-  that the server check's answer, which waits 20 s, makes its address the pick (`proved`).
+  2.5 s while another address is left to try, and the last one 10 s (`patientProbe`: a slow link),
+  less than the 20 s a request there would have had; what waits on it in the foreground has its own
+  limit (the pull before play, 5 s).
   **A 401 later** (the address changed hands after it proved itself): the client asks the base again
   with no token, and a 401 that is not the account's server's (`UnauthorizedOrigin.stands`, shared
   cases in `unauthorized-server.json`) is thrown as no answer and ends the pick there (`disproved`),

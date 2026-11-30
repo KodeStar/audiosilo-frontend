@@ -17,7 +17,7 @@ final class AddressRouter: ObservableObject {
   private var timer: Timer?
 
   init() {
-    pick = AddressPick(probe: APIClient.probeServerId)
+    pick = AddressPick(probe: APIClient.probeServerId, patient: APIClient.patientProbe)
     pick.changed = { [weak self] in self?.current = $0 }
   }
 
@@ -42,14 +42,6 @@ final class AddressRouter: ObservableObject {
   /// Whether `url` has answered as this server, asked now unless it is the pick.
   func proves(_ url: String, for account: Account) async -> Bool {
     await pick.proves(url, serverURL: account.serverURL, addresses: account.addresses, serverId: account.serverId)
-  }
-
-  /// Taken before the server check asks (`proved`).
-  var mark: Int { pick.mark }
-
-  /// The server check at `url` answered as this server: the pick while there is none.
-  func proved(_ url: String, since mark: Int, for account: Account) {
-    pick.proved(url, since: mark, serverURL: account.serverURL, addresses: account.addresses)
   }
 
   /// Another server answers at `url` now: not the pick any more.
