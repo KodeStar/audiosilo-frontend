@@ -5291,13 +5291,13 @@ describe('CastPlaybackService', () => {
       });
 
       /** The book playing, then a file jump (sent playing or paused) with its load held. */
-      async function jumpHeld(playing: boolean) {
+      async function jumpHeld(playing: boolean, to = 2) {
         const t = setup();
         await t.svc.load(TRACKS, 0, 0, [], BOOK);
         if (playing) await t.svc.play();
         t.status({ playerState: playing ? 'playing' : 'paused', contentId: t.url(0), position: 5 });
         holdLoad(t);
-        const jump = t.svc.skipToTrack(2, 0);
+        const jump = t.svc.skipToTrack(to, 0);
         await flush();
         expect(t.remote.loads.at(-1)).toMatchObject({ autoplay: playing });
         jest.mocked(t.remote.play).mockClear();
@@ -5724,16 +5724,65 @@ describe('CastPlaybackService', () => {
         expect(t.svc.getSnapshot().state).toBe('paused');
       });
 
+      it('a pause the file it replaces took while its answer was hidden shows Play', async () => {
+        const { t, jump } = await jumpHeld(true);
+        t.tick(2_000);
+        await t.svc.pause();
+        t.status({ playerState: 'paused', contentId: t.url(0), position: 7 }); // its only word
+        t.tick(18_000);
+        jest.advanceTimersByTime(20_000);
+        await jump;
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'paused', trackIndex: 2 });
+      });
+
+      it('a second pause shows Play at once when the file it replaces paused already', async () => {
+        const { t } = await jumpHeld(true);
+        t.tick(2_000);
+        await t.svc.pause();
+        t.status({ playerState: 'paused', contentId: t.url(0), position: 7 });
+        t.tick(1_000);
+        await t.svc.pause();
+        expect(t.svc.getSnapshot()).toMatchObject({ state: 'paused', trackIndex: 2 });
+      });
+
+      it.each(['playing', 'paused'] as const)(
+        'taken after the file before it was followed, that file stopped last, it lands %s',
+        async (lands) => {
+          const { t, jump } = await jumpHeld(true, 1);
+          t.tick(20_000);
+          jest.advanceTimersByTime(20_000);
+          await jump;
+          t.status({ playerState: 'playing', contentId: t.url(0), position: 26 });
+          t.tick(2_000);
+          t.status({ playerState: 'buffering', contentId: t.url(1), position: 0 });
+          t.status({ playerState: 'idle', idleReason: 'interrupted', contentId: t.url(0) });
+          t.status({ playerState: lands, contentId: t.url(1), position: 0 });
+          const plays = jest.mocked(t.remote.play).mock.calls.length;
+          expect(plays).toBe(lands === 'paused' ? 1 : 0);
+          t.status({ playerState: 'playing', contentId: t.url(1), position: 1 });
+          t.status({ playerState: 'paused', contentId: t.url(1), position: 2 });
+          await t.svc.play();
+          expect(t.remote.loads).toHaveLength(2);
+        },
+      );
+
+      it('a pause while it buffers, the file before it followed, pauses it as it lands', async () => {
+        const { t, jump } = await jumpHeld(true, 1);
+        t.tick(20_000);
+        jest.advanceTimersByTime(20_000);
+        await jump;
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 26 });
+        t.status({ playerState: 'buffering', contentId: t.url(1), position: 0 });
+        await t.svc.pause();
+        t.tick(10_000);
+        t.status({ playerState: 'playing', contentId: t.url(1), position: 0 });
+        expect(t.remote.pause).toHaveBeenCalledTimes(2);
+      });
+
       it.each(['buffering', 'loading', 'idle'] as const)(
         'taken after the file before it was followed, %s first, it is no run-on of that file',
         async (first) => {
-          const t = setup();
-          await t.svc.load(TRACKS, 0, 0, [], BOOK);
-          await t.svc.play();
-          t.status({ playerState: 'playing', contentId: t.url(0), position: 5 });
-          holdLoad(t);
-          const jump = t.svc.skipToTrack(1, 0);
-          await flush();
+          const { t, jump } = await jumpHeld(true, 1);
           t.tick(20_000);
           jest.advanceTimersByTime(20_000);
           await jump;

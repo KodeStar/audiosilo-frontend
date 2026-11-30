@@ -738,17 +738,26 @@ describe('a load still out on the receiver', () => {
     expect(rx.remote.play).toHaveBeenCalledTimes(1);
   });
 
-  it('a handover never answered shows its play on its way, then a Retry, never a plain Play', async () => {
+  /** A book playing on the phone, handed over to a receiver that never answers its load. */
+  async function unansweredHandover() {
     await initializePlayback();
     await usePlayer.getState().playBook('c1', 2, book, chapters, 10);
     await flush();
     mockLocal.emit({ state: 'playing', position: 12, duration: 60 });
     await flush();
     const rx = fakeReceiver();
-    jest.mocked(rx.remote.load).mockImplementation(() => new Promise<void>(() => {}));
+    jest.mocked(rx.remote.load).mockImplementation(async (r) => {
+      rx.loads.push(r);
+      await new Promise<void>(() => {});
+    });
     const begun = currentRouter()!.beginCast(rx.cast);
     await jest.advanceTimersByTimeAsync(20_000);
     await begun;
+    return rx;
+  }
+
+  it('a handover never answered shows its play on its way, then a Retry, never a plain Play', async () => {
+    const rx = await unansweredHandover();
     expect(rx.remote.play).not.toHaveBeenCalled();
     expect(usePlayer.getState().snapshot.state).toBe('loading');
     await jest.advanceTimersByTimeAsync(4_000);
@@ -787,7 +796,7 @@ describe('a load still out on the receiver', () => {
     const a = (s: Partial<CastMediaStatus>) => rx.status({ contentId: aUrl, ...s });
     // The receiver answers a pause of A with its status.
     jest.mocked(rx.remote.pause).mockImplementation(async () => {
-      if (url() !== aUrl || rx.loads.length === 2) a({ playerState: 'paused', position: 33 });
+      if (url() !== aUrl) a({ playerState: 'paused', position: 33 });
     });
     const starting = usePlayer.getState().playBook('c1', 2, book, chapters, 0);
     await flush();
@@ -870,8 +879,7 @@ describe('a load still out on the receiver', () => {
     await flush();
     expect(rx.loads).toHaveLength(loads + 1);
     expect(rx.loads.at(-1)).toMatchObject({ startIndex: 0, startTime: 0, autoplay: true });
-    // As the receiver shows its new load: the store's spinner.
-    usePlayer.setState({ snapshot: { ...usePlayer.getState().snapshot, state: 'loading' } });
+    expect(shown()).toBe('loading');
     jest.mocked(rx.remote.pause).mockRejectedValue(new Error('No media on the receiver'));
     await usePlayer.getState().toggle();
     expect(shown()).toBe('paused');
@@ -880,20 +888,8 @@ describe('a load still out on the receiver', () => {
   });
 
   it('a pause on the spinner of a handover never answered shows Play, its refusal no error', async () => {
-    await initializePlayback();
-    await usePlayer.getState().playBook('c1', 2, book, chapters, 10);
-    await flush();
-    mockLocal.emit({ state: 'playing', position: 12, duration: 60 });
-    await flush();
-    const rx = fakeReceiver();
-    jest.mocked(rx.remote.load).mockImplementation(async (r) => {
-      rx.loads.push(r);
-      await new Promise<void>(() => {});
-    });
+    const rx = await unansweredHandover();
     jest.mocked(rx.remote.pause).mockRejectedValue(new Error('No media on the receiver'));
-    const begun = currentRouter()!.beginCast(rx.cast);
-    await jest.advanceTimersByTimeAsync(20_300);
-    await begun;
     expect(shown()).toBe('loading');
     await usePlayer.getState().toggle();
     expect(shown()).toBe('paused');

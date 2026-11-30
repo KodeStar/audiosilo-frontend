@@ -891,9 +891,9 @@ export class CastPlaybackService implements PlaybackService {
     const unlanded = this.unlandedQueue();
     if (unlanded) {
       this.commanded = null;
-      if (this.now() - unlanded.at >= PLAY_HOLD_MS) await this.reloadPlaying();
       // Shown on its way, for the next press to turn off and the store's stall watchdog to end.
-      else if (this.snapshot.state !== 'playing') this.update({ state: 'loading' });
+      if (this.snapshot.state !== 'playing') this.update({ state: 'loading' });
+      if (this.now() - unlanded.at >= PLAY_HOLD_MS) await this.reloadPlaying();
       return;
     }
     // The receiver is on a later file it went on to from a stalled one (`skippingStalled`): a play
@@ -967,18 +967,18 @@ export class CastPlaybackService implements PlaybackService {
     }
     const queue = this.queueSeq;
     const out = this.queueOut();
+    const silent = !this.lastPlaying();
     // Shown paused at once where a queue not landed is shown on its way: what the receiver says of
     // the media it replaces need not be this book's (`replaced`), and nothing else ends a spinner.
-    if (out && this.snapshot.state !== 'playing') this.update({ state: 'paused' });
+    // So too shown playing, once the receiver's last word is that this media does not.
+    if (out && (silent || this.snapshot.state !== 'playing')) this.update({ state: 'paused' });
     // Sent all the same (it stops what the receiver still plays), and owed to a queue never
-    // answered that lands playing. Once: not while the receiver last said that media does not play.
+    // answered that lands playing. Not sent again while one owed to that queue went there already,
+    // unless the receiver last said that media plays.
     const owed = this.queueMayLand();
-    const stopped =
-      !!this.unlandedQueue() &&
-      this.pauseOwed?.queue === queue &&
-      this.lastWord?.playerState !== 'playing';
+    const sentAlready = silent && !!this.unlandedQueue() && this.pauseOwed?.queue === queue;
     if (owed) this.owePause(queue, ask);
-    if (stopped) return;
+    if (sentAlready) return;
     try {
       await this.remote.pause();
     } catch (err) {
@@ -1253,6 +1253,7 @@ export class CastPlaybackService implements PlaybackService {
       queued?: boolean;
       ranOn?: Intent['ranOn'];
       elsewhere?: boolean;
+      unanswered?: Intent['unanswered'];
     } = {},
   ) {
     const chained = this.pendingIntent() ?? (opts.landed || opts.ranOn ? null : this.queueOut());
@@ -1273,6 +1274,7 @@ export class CastPlaybackService implements PlaybackService {
       queued: opts.queued || chained?.queued,
       ranOn: opts.ranOn,
       elsewhere: opts.elsewhere,
+      unanswered: opts.unanswered ?? (late === undefined ? undefined : this.intended?.unanswered),
       late: late === trackIndex ? undefined : late,
     };
   }
@@ -1301,9 +1303,10 @@ export class CastPlaybackService implements PlaybackService {
     const settled = isSettled(status);
     const next = !!want?.landed && index === want.trackIndex + 1;
     const runOn = (reported = 0) => {
-      if (index === want?.late) {
-        // The queue never answered, taken at last while the file before was followed.
-        this.intend(index, 0);
+      if (want && index === want.late) {
+        // The queue never answered, taken at last while the file before was followed: not landed
+        // yet (`unlandedQueue`), so a pause is owed to it and that file's stop is none.
+        this.intend(index, 0, { queued: true, unanswered: want.unanswered });
         return null;
       }
       const short = this.shortOf(index - 1, reported);
@@ -1422,6 +1425,12 @@ export class CastPlaybackService implements PlaybackService {
   private unlandedQueue(): Intent | null {
     const want = this.intended;
     return want?.queued && want.unanswered && !want.landed ? want : null;
+  }
+
+  /** Whether the receiver's last word was of media that plays, or is on its way to. */
+  private lastPlaying(): boolean {
+    const word = this.lastWord;
+    return !!word && (word.playerState === 'playing' || isStuck(word));
   }
 
   /** Whether the queue last sent, never answered, has yet to land: its place is still the one meant
@@ -2308,7 +2317,14 @@ export class CastPlaybackService implements PlaybackService {
         // Never answered nor landed: either would reach the media it replaces. Its paused landing
         // plays (`settleLanding`), and its playing one is paused (`resendPause`).
         if (this.unlandedQueue()) {
-          if (!this.playIntent) this.owePause(q, this.asks);
+          if (!this.playIntent) {
+            this.owePause(q, this.asks);
+            // The media it replaces paused since, while the place asked hid its word
+            // (`holdingAsked`): the receiver sends no other.
+            if (!this.lastPlaying() && this.snapshot.state === 'playing') {
+              this.update({ state: 'paused' });
+            }
+          }
         } else if (!(this.playIntent && played)) {
           void (this.playIntent ? this.remote.play() : this.remote.pause()).catch(() => undefined);
         } else if (landing) {
