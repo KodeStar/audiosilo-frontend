@@ -436,6 +436,40 @@ describe('a press while a start loads', () => {
     await usePlayer.getState().stop();
   });
 
+  it("cast: the sleep timer's pause shows the start paused at once", async () => {
+    routed.isCasting = () => true;
+    const { starting, landed } = await startWhilePlaying();
+    // The receiver says nothing of the queue until it lands: no report shows the pause.
+    await usePlayer.getState().pause();
+    expect(usePlayer.getState().snapshot.state).toBe('paused');
+    landed();
+    await starting;
+    expect(mockSvc.play).not.toHaveBeenCalled();
+    await usePlayer.getState().stop();
+  });
+
+  it("a Play press once the start's attempt is over (the stall watchdog) plays it once loaded", async () => {
+    jest.useFakeTimers();
+    try {
+      routed.isCasting = () => true;
+      const { starting, landed } = await startWhilePlaying();
+      // The receiver still buffers the queue: the start shows its spinner, until the stall
+      // watchdog ends its attempt.
+      pushSnapshot({ state: 'loading', trackIndex: 0, position: 20, duration: 100, rate: 1 });
+      await jest.advanceTimersByTimeAsync(5_000);
+      expect(usePlayer.getState().snapshot.state).toBe('error');
+      (mockSvc.pause as jest.Mock).mockClear();
+      await usePlayer.getState().toggle();
+      expect(usePlayer.getState().snapshot.state).toBe('loading');
+      landed();
+      await starting;
+      expect(mockSvc.play).toHaveBeenCalledTimes(1);
+      await usePlayer.getState().stop();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('a press once the book is loaded is the engine as before', async () => {
     await usePlayer.getState().playBook('c1', 2, book('Loaded'), undefined, 10);
     finishSetup();

@@ -903,24 +903,41 @@ function pressableStart(): StartOnItsWay | null {
   return start && start.request === lastPlayRequest ? start : null;
 }
 
+/** A start's play turned off while its load is on its way (`pressDuringStart`, the store's
+ * `pause`): the book shows paused at once, and is paused from now, as a pause's transition marks
+ * it (no transition follows: the engine's reports show paused until the load lands, `onReport`),
+ * so a play after a long pause is a pick-up (`pickUpBeforePlay`). */
+function showStartPaused() {
+  pausedAt ??= Date.now();
+  const { snapshot } = usePlayer.getState();
+  usePlayer.setState({ snapshot: { ...snapshot, state: 'paused' } });
+}
+
 /** The play/pause press (`toggle`) while a start's load is on its way (`startOnItsWay`): it
  * turns that start's play off (the book shows paused at once and loads paused) or on again (its
  * spinner, its stall watchdog; the start plays it once loaded), where the start would otherwise
- * play over it once loaded. Turned off, the phone's engine is paused (FE-ANDROID-4: whatever
- * plays stops, as the book the load replaces would play on under a failed load's error); a Cast
- * receiver is not, as the pause would reach the media the queue replaces, which the queue (sent
- * paused) stops, and a failed load hands the book back. */
+ * play over it once loaded. On when the start would not play: pressed off, or its attempt over
+ * meanwhile with the book shown paused or in error (a Cast hand-back, `onOwnLoad`; another tab's
+ * play, `giveWayTo`; the stall watchdog): a Play press there never turns it off. Turned off, the
+ * phone's engine is paused (FE-ANDROID-4: whatever plays stops, as the book the load replaces
+ * would play on under a failed load's error); a Cast receiver is not, as the pause would reach
+ * the media the queue replaces, which the queue (sent paused) stops, and a failed load hands the
+ * book back. */
 async function pressDuringStart(
   svc: PlaybackService,
   start: StartOnItsWay,
   askedAt: number | undefined,
 ) {
-  start.play = !start.play;
-  if (start.play) beginPlaybackAttempt(askedAt);
-  else clearPlaybackIntent();
-  const { snapshot } = usePlayer.getState();
-  usePlayer.setState({ snapshot: { ...snapshot, state: start.play ? 'loading' : 'paused' } });
-  if (!start.play && !castRouted()) await svc.pause();
+  start.play = !(start.play && wantsPlayback);
+  if (start.play) {
+    beginPlaybackAttempt(askedAt);
+    const { snapshot } = usePlayer.getState();
+    usePlayer.setState({ snapshot: { ...snapshot, state: 'loading' } });
+    return;
+  }
+  clearPlaybackIntent();
+  showStartPaused();
+  if (!castRouted()) await svc.pause();
 }
 
 /** `lastPlayRequest` when it was a start of `ref`'s book, else null. */
@@ -5453,6 +5470,10 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       if (engineOtherBookPlays()) await svc.pause();
       return;
     }
+    // Shown paused at once, as a press turns it off: a Cast receiver says nothing of the queue
+    // until it lands, and a spinner left meanwhile reads as sound playing (the sleep timer's
+    // grace would never resume it) and takes the next press for a pause.
+    if (start && pressableStart() === start) showStartPaused();
     // The engine plays another book (the car's, not adopted): that book stops too, and the
     // store's book, still shown playing, shows paused where it was last heard; not while a
     // load of the store's holds the engine (`pauseOwnBook`).

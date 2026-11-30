@@ -3546,18 +3546,22 @@ media GETs only.
   reloads the store's book (`toggle`, `retry`). While a start's load is on its way (`playBook`,
   from its play attempt until it plays: `startOnItsWay`) the press is that start's (fe#546,
   `pressDuringStart`), which would otherwise play over it once loaded: it turns its play off
-  (shown paused at once, the book paused as its load lands; the phone's engine paused at once
-  too, as above) or on again (its spinner and stall watchdog; played once loaded, no engine
-  asked). A Cast receiver is never paused then: the pause would reach the media the queue
+  (shown paused at once and paused from then, `pausedAt`, so a play after a long pause is a
+  pick-up; the book paused as its load lands; the phone's engine paused at once too, as above)
+  or on again (its spinner and stall watchdog; played once loaded, no engine asked). On, too,
+  when the start's attempt ended meanwhile with its play still due (a Cast hand-back, another
+  tab's play, the stall watchdog: the book shown paused or in error), so a Play press there is
+  never a pause. A Cast receiver is never paused then: the pause would reach the media the queue
   replaces (the queue, sent paused, stops it, and a failed load hands the book back). Turned
   off, the engine's reports until the load lands show paused (`onReport`: the receiver's
   `playing` of the media it replaces, its queue's send included, never reads as the book
   playing), and the start ends as one that played (its flush and auto-download), paused. The
   store's `pause` (the sleep timer) turns that start's play off too, as before pausing the
-  engine, so a press after it turns it on again. Only the latest start's (`pressableStart`): a
-  start of the same book made while one loads (a chapter tap) keeps its own press as the earlier
-  one lands, and the earlier one never plays the engine then: the later start does, or not, once
-  its own load lands. While an adoption of another book is under
+  engine, and shows it paused at once (a receiver says nothing until the queue lands), so a
+  press after it turns it on again. Only the latest start's (`pressableStart`): a start of the
+  same book made while one loads (a chapter tap) keeps its own press as the earlier one lands,
+  and the earlier one never plays the engine then: the later start does, or not, once its own
+  load lands. While an adoption of another book is under
   way, a report that names no book is held as that book's (never the store's book's place or
   state), and so are its moves, speed and Smart Speed (`engineHoldsOtherBook`), even once a
   Pause ended the followed outside play; not once a load of the store's book took the engine
