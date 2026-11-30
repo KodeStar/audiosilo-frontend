@@ -891,6 +891,32 @@ type PlayRequest = {
 /** Captured so `retry()` can re-run the resume path after a lookup failure. */
 let lastPlayRequest: PlayRequest | null = null;
 
+/** A start (`playBook`) whose load is on its way, from its play attempt until it plays (`play`:
+ * whether it will). The engine still holds the book that load replaces (a Cast receiver plays
+ * it until the queue lands), so a press then is this start's (`pressDuringStart`, fe#546). */
+type StartOnItsWay = { request: PlayRequest; play: boolean };
+let startOnItsWay: StartOnItsWay | null = null;
+
+/** The play/pause press (`toggle`) while a start's load is on its way (`startOnItsWay`): it
+ * turns that start's play off (the book shows paused at once and loads paused) or on again (its
+ * spinner, its stall watchdog; the start plays it once loaded), where the start would otherwise
+ * play over it once loaded. Turned off, the phone's engine is paused (FE-ANDROID-4: whatever
+ * plays stops, as the book the load replaces would play on under a failed load's error); a Cast
+ * receiver is not, as the pause would reach the media the queue replaces, which the queue (sent
+ * paused) stops, and a failed load hands the book back. */
+async function pressDuringStart(
+  svc: PlaybackService,
+  start: StartOnItsWay,
+  askedAt: number | undefined,
+) {
+  start.play = !start.play;
+  if (start.play) beginPlaybackAttempt(askedAt);
+  else clearPlaybackIntent();
+  const { snapshot } = usePlayer.getState();
+  usePlayer.setState({ snapshot: { ...snapshot, state: start.play ? 'loading' : 'paused' } });
+  if (!start.play && !castRouted()) await svc.pause();
+}
+
 /** `lastPlayRequest` when it was a start of `ref`'s book, else null. */
 function lastPlayRequestFor(ref: ContentRef): PlayRequest | null {
   const r = lastPlayRequest;
@@ -4947,6 +4973,8 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     const askedAt = pressedAt ?? bookPlayPressed(connectionId);
     // Whether this start put its book in the engine, at its place (`swapDue`).
     let placed = false;
+    // Its load on its way, from its play attempt (`startOnItsWay`).
+    let onItsWay: StartOnItsWay | null = null;
     try {
       // Resolve the client from the connection id (single source of truth), mirroring the
       // downloads store - so a caller can't pass an `api` that disagrees with `connectionId`.
@@ -5217,6 +5245,8 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       finishSent = null;
       restoreOutputGain(svc); // only now can the old book's fade no longer write over it
       beginPlaybackAttempt(askedAt);
+      onItsWay = { request, play: true };
+      startOnItsWay = onItsWay;
       const newer = newerTabPlay(connectionId, askedAt);
       if (newer) giveWayTo(newer);
       const ask = askEngineTo(nowPlaying, index, positionInTrack);
@@ -5299,6 +5329,13 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
         await svc.pause();
         return;
       }
+      // Pressed off while it loaded (`pressDuringStart`): paused outright, as just above, the
+      // press's intent already over. A press from here is the loaded book's own.
+      startOnItsWay = null;
+      if (!onItsWay.play) {
+        await svc.pause();
+        return;
+      }
       // False: gave way to another tab while it loaded (`giveWayTo`).
       if (!(await startEngine(svc))) return;
       // The save loop is started by the engine 'playing' transition (see subscribe).
@@ -5308,6 +5345,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       void maybeAutoDownloadCurrent(connectionId, libraryId, book, chapterData);
     } finally {
       startsInFlight--;
+      if (startOnItsWay === onItsWay) startOnItsWay = null;
       // The book's download landed meanwhile: it is swapped in now, from the place this
       // start put it at, or not at all when the start placed nothing (a failed load, a
       // failed resume lookup: the snapshot is not this book's place).
@@ -5326,6 +5364,11 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
         ? bookPlayPressed(nowPlaying.connectionId)
         : undefined);
     const svc = await ensureService();
+    const start = startOnItsWay;
+    if (start && start.request === lastPlayRequest) {
+      await pressDuringStart(svc, start, askedAt);
+      return;
+    }
     // persist + save-loop start/stop are handled by the engine state transition.
     // `loading` counts as "trying to play" here so a tap on the spinner (slow start
     // or mid-playback stall) cancels the attempt instead of re-arming a new one.

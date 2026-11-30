@@ -3543,7 +3543,13 @@ media GETs only.
   paused where it was last heard, its intent over, nothing saved (`pauseOwnBook`, the
   store's `pause` too); not while a load of the store's holds the engine (`loadingBook`,
   `startsInFlight`): the book named then is the one that load replaces. A play press then
-  reloads the store's book (`toggle`, `retry`). While an adoption of another book is under
+  reloads the store's book (`toggle`, `retry`). While a start's load is on its way (`playBook`,
+  from its play attempt until it plays: `startOnItsWay`) the press is that start's (fe#546,
+  `pressDuringStart`), which would otherwise play over it once loaded: it turns its play off
+  (shown paused at once, the book paused as its load lands; the phone's engine paused at once
+  too, as above) or on again (its spinner and stall watchdog; played once loaded, no engine
+  asked). A Cast receiver is never paused then: the pause would reach the media the queue
+  replaces (the queue, sent paused, stops it, and a failed load hands the book back). While an adoption of another book is under
   way, a report that names no book is held as that book's (never the store's book's place or
   state), and so are its moves, speed and Smart Speed (`engineHoldsOtherBook`), even once a
   Pause ended the followed outside play; not once a load of the store's book took the engine

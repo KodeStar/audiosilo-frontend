@@ -313,3 +313,81 @@ describe('a start that is no longer wanted', () => {
     await usePlayer.getState().stop();
   });
 });
+
+// fe#546: while a second book's load is on its way the engine still holds the first book (a Cast
+// receiver plays it until the queue lands): the play/pause press is the loading book's.
+describe('a press while a start loads', () => {
+  const routed = mockSvc as PlaybackService & { isCasting?: () => boolean };
+  afterEach(() => {
+    delete routed.isCasting;
+  });
+
+  /** Book A playing, then book B started with its load held until `landed` is called. */
+  async function startWhilePlaying() {
+    await usePlayer.getState().playBook('c1', 2, book('First'), undefined, 10);
+    finishSetup(); // the bridge's setup, when this test runs on its own
+    pushSnapshot({ state: 'playing', trackIndex: 0, position: 12, duration: 100, rate: 1 });
+    let landed!: () => void;
+    (mockSvc.load as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          landed = resolve;
+        }),
+    );
+    (mockSvc.play as jest.Mock).mockClear();
+    (mockSvc.pause as jest.Mock).mockClear();
+    const starting = usePlayer.getState().playBook('c1', 2, book('Second'), undefined, 20);
+    await flush(30);
+    expect(usePlayer.getState().loadingBook).not.toBeNull();
+    return { starting, landed: () => landed() };
+  }
+
+  it('cast: turns its play off, never pausing the media the queue replaces', async () => {
+    routed.isCasting = () => true;
+    const { starting, landed } = await startWhilePlaying();
+    await usePlayer.getState().toggle();
+    expect(mockSvc.pause).not.toHaveBeenCalled();
+    expect(usePlayer.getState().snapshot.state).toBe('paused');
+    landed();
+    await starting;
+    // Loaded paused: paused outright once the engine holds the book, never played.
+    expect(mockSvc.play).not.toHaveBeenCalled();
+    expect(mockSvc.pause).toHaveBeenCalledTimes(1);
+    expect(usePlayer.getState().nowPlaying?.path).toBe('Second');
+    await usePlayer.getState().stop();
+  });
+
+  it("the phone's engine: pauses it at once too, and the book loads paused", async () => {
+    const { starting, landed } = await startWhilePlaying();
+    await usePlayer.getState().toggle();
+    expect(mockSvc.pause).toHaveBeenCalledTimes(1);
+    expect(usePlayer.getState().snapshot.state).toBe('paused');
+    landed();
+    await starting;
+    expect(mockSvc.play).not.toHaveBeenCalled();
+    await usePlayer.getState().stop();
+  });
+
+  it('a second press turns it on again: the book plays once loaded', async () => {
+    routed.isCasting = () => true;
+    const { starting, landed } = await startWhilePlaying();
+    await usePlayer.getState().toggle();
+    await usePlayer.getState().toggle();
+    expect(usePlayer.getState().snapshot.state).toBe('loading');
+    landed();
+    await starting;
+    expect(mockSvc.pause).not.toHaveBeenCalled();
+    expect(mockSvc.play).toHaveBeenCalledTimes(1);
+    await usePlayer.getState().stop();
+  });
+
+  it('a press once the book is loaded is the engine as before', async () => {
+    await usePlayer.getState().playBook('c1', 2, book('Loaded'), undefined, 10);
+    finishSetup();
+    pushSnapshot({ state: 'playing', trackIndex: 0, position: 12, duration: 100, rate: 1 });
+    (mockSvc.pause as jest.Mock).mockClear();
+    await usePlayer.getState().toggle();
+    expect(mockSvc.pause).toHaveBeenCalledTimes(1);
+    await usePlayer.getState().stop();
+  });
+});
