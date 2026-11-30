@@ -1451,7 +1451,7 @@ describe('a seek from the OS media controls (web Media Session)', () => {
     expect(remoteSeek).not.toBeNull();
     remoteSeek!(20);
     await flushMicrotasks();
-    expect(mockSvc.seekTo).toHaveBeenCalledWith(20);
+    expect(mockSvc.seekTo).toHaveBeenCalledWith(20, 0);
     pushSnapshot(snap('paused', 20, { duration: 1000 }));
     await flushMicrotasks();
     expect(mockSaveProgress).toHaveBeenCalled();
@@ -2668,6 +2668,39 @@ describe('the download hot-swap across file orders', () => {
       expect(savedPositions()).toContain(7);
     },
   );
+
+  it('reads an untagged file change during a reorder in download order when the start index stayed put', async () => {
+    await streamIn(newOrder, { file: newOrder[1], at: 20, paused: true });
+    const land = holdNextLoad();
+    const files = [withExtra[0], newOrder[1], newOrder[0]];
+    downloadLands(files);
+    await flushMicrotasks();
+    try {
+      pushSnapshot(snap('paused', 7, { trackIndex: 2, duration: 70 }));
+      expect(usePlayer.getState().snapshot).toMatchObject({ trackIndex: 0, position: 7 });
+      remoteMove!(0, 5);
+      await flushMicrotasks();
+      expect(savedPositions()).toEqual([]);
+    } finally {
+      land();
+      await flushMicrotasks();
+    }
+    expect(usePlayer.getState().snapshot).toMatchObject({ trackIndex: 2, position: 7 });
+  });
+
+  it('sends a scrub during a live reorder to the displayed file in download order', async () => {
+    await streamIn(newOrder, { at: 20, paused: true });
+    const land = holdNextLoad();
+    downloadLands(withExtra);
+    await flushMicrotasks();
+    try {
+      await usePlayer.getState().seekInTrack(25);
+      expect(mockSvc.seekTo).toHaveBeenLastCalledWith(25, 1);
+    } finally {
+      land();
+      await flushMicrotasks();
+    }
+  });
 
   it('saves a stop made while the swap loads', async () => {
     await streamIn(newOrder);
@@ -4090,7 +4123,7 @@ describe('an engine that measured a file short (a VBR MP3 with no seek header)',
     // So a seek past the short measure is not clamped to it.
     pushSnapshot(snap('playing', 33.5, { trackIndex: 0, duration: short }));
     await usePlayer.getState().seekInTrack(100);
-    expect(mockSvc.seekTo).toHaveBeenLastCalledWith(100);
+    expect(mockSvc.seekTo).toHaveBeenLastCalledWith(100, 0);
   });
 
   it('a resume that lands in the next file stops there as an error, at the resumed place', async () => {
@@ -4193,7 +4226,7 @@ describe('an engine that measured a file short (a VBR MP3 with no seek header)',
     await resume(lengths[0] + 60);
     pushSnapshot(snap('playing', 64, { trackIndex: 1, duration: 100 }));
     await usePlayer.getState().seekInTrack(130);
-    expect(mockSvc.seekTo).toHaveBeenLastCalledWith(130);
+    expect(mockSvc.seekTo).toHaveBeenLastCalledWith(130, 1);
     mockSaveProgress.mockClear();
     pushSnapshot(snap('ended', 100, { trackIndex: 1, duration: 100 }));
     await flushMicrotasks();

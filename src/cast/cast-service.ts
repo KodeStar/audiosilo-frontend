@@ -822,7 +822,9 @@ export class CastPlaybackService implements PlaybackService {
     }
   }
 
-  async seekTo(positionInTrack: number) {
+  async seekTo(positionInTrack: number, trackIndex = this.snapshot.trackIndex) {
+    if (trackIndex !== this.snapshot.trackIndex)
+      return this.skipToTrack(trackIndex, positionInTrack);
     this.trail.note(`ask seek @${at1(positionInTrack)}`);
     this.earlyEndRetryAt = null;
     if (this.foreignMedia) {

@@ -219,7 +219,7 @@ export interface PlaybackService {
   play(): Promise<void>;
   pause(): Promise<void>;
   /** Seek within the current track. */
-  seekTo(positionInTrack: number): Promise<void>;
+  seekTo(positionInTrack: number, trackIndex?: number): Promise<void>;
   skipToTrack(index: number, positionInTrack?: number): Promise<void>;
   setRate(rate: number): Promise<void>;
   /**

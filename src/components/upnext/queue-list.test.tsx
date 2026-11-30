@@ -190,6 +190,36 @@ describe('QueueList', () => {
     expect(titles()).toEqual(['Beta', 'Gamma', 'Alpha']);
   });
 
+  it.each([false, true])(
+    'keeps the drag on the lifted book after a queue refresh (removed: %s)',
+    async (removed) => {
+      const { onMove, onRemove, onPlay } = await setup();
+      const rows = () => screen.container.queryAll((node) => node.props.role === 'listitem');
+      await fireEvent(rows()[0], 'layout', { nativeEvent: { layout: { height: 50 } } });
+      const pan = createGestureController(getByGestureTestId('upnext-reorder-0'));
+      await act(async () => {
+        pan.begin();
+        pan.activate();
+        pan.update({ translationY: 100 });
+      });
+      const refreshed = removed ? entries.slice(1) : [entries[1], entries[0], entries[2]];
+      await screen.rerender(
+        <QueueList
+          entries={refreshed}
+          progress={progressIndex([])}
+          connectionId="c"
+          onMove={onMove}
+          onRemove={onRemove}
+          onPlay={onPlay}
+        />,
+      );
+      expect(StyleSheet.flatten(rows()[0].props.style).zIndex).toBe(0);
+      if (!removed) expect(StyleSheet.flatten(rows()[1].props.style).zIndex).toBe(2);
+      await act(async () => pan.end());
+      expect(onMove.mock.calls).toEqual(removed ? [] : [[entries[0], 2]]);
+    },
+  );
+
   it('moves a row with the arrow keys on its grip (web), showing the new order at once', async () => {
     Platform.OS = 'web';
     const { onMove } = await setup();

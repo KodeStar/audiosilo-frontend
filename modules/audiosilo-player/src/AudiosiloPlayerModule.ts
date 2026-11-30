@@ -31,8 +31,10 @@ declare class AudiosiloPlayerModule extends NativeModule<AudiosiloPlayerModuleEv
   ): Promise<void>;
   play(): Promise<void>;
   pause(): Promise<void>;
-  /** Seek within the current track (seconds). */
-  seekTo(seconds: number): Promise<void>;
+  /** Older binaries accept only the position. */
+  readonly supportsIndexedSeek?: boolean;
+  /** Seek in the specified file, or the last published file for an older caller. */
+  seekTo(seconds: number, fileIndex?: number): Promise<void>;
   /** Jump to a queue index, optionally at a position (seconds). */
   skipToTrack(index: number, seconds: number): Promise<void>;
   /** Set playback speed (pitch-corrected). */

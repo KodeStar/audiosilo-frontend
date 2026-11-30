@@ -105,6 +105,7 @@ final class AudioEngine: NSObject {
   /// A remote seek in the loaded item is out (`seek(to:remote:)`): the progress timer and a
   /// natural file change wait for its landing, which tells the move first.
   private var remoteMovePending = false
+  private var queueEndReported = false
   /// The file JS was last told the engine is in (`onProgress`, `onTrackChange`,
   /// `onRemoteMove`). A remote seek still held back can have left it (`seek(to:)`).
   private var publishedIndex = 0
@@ -241,6 +242,7 @@ final class AudioEngine: NSObject {
   /// deferred seek's landing then tells only the place it landed at (`performPendingSeek`).
   private func rebuildQueue(from startIndex: Int, position: Double, remote: Bool = false) {
     rebuilding = true
+    queueEndReported = false
     wantsPlay = false
     seekGeneration += 1
     remoteMovePending = false
@@ -422,9 +424,11 @@ final class AudioEngine: NSObject {
   }
 
   func pause() {
+    let cancelledStart = wantsPlay && player.timeControlStatus == .paused
     wantsPlay = false
     player.pause()
     pausedAt = Date()
+    if cancelledStart { send("onState", ["state": "paused"]) }
     updateNowPlayingInfo()
   }
 
@@ -433,24 +437,27 @@ final class AudioEngine: NSObject {
   /// `onProgress` (one that rebuilds: see `rebuildQueue`). `landed`: run then too, superseded or
   /// not (the JS `seekTo` resolves on it, fe#351, so no tick from before the seek reaches JS
   /// after it).
-  func seek(to seconds: Double, remote: Bool = false, landed: (() -> Void)? = nil) {
-    guard let item = player.currentItem else { landed?(); return }
-    // JS asks for a place in the file it was last told of. A remote seek not published yet that
-    // ran on into the next file has left that file: the newer ask wins, in the file JS meant,
-    // and the move that never landed is dropped (Android drops a move it still holds the same
-    // way).
-    // The item the player is in: `currentIndex` lags a natural advance until its hop to main
-    // runs (`observePlayer`), and a seek now would move the next file's item.
+  func seek(to seconds: Double, fileIndex: Int? = nil, remote: Bool = false, landed: (() -> Void)? = nil) {
+    guard let item = player.currentItem else {
+      if let fileIndex { skip(to: fileIndex, position: seconds) }
+      landed?()
+      return
+    }
+    // The displayed file can lag a remote move, and currentIndex can lag the item KVO.
+    // An older caller that supplied no index meant the last published file.
     let playing = queued.first(where: { $0.item === item })?.index ?? currentIndex
-    if !remote, publishedIndex != playing {
-      skip(to: publishedIndex, position: seconds)
+    let targetFile = fileIndex ?? publishedIndex
+    if !remote, targetFile != playing {
+      skip(to: targetFile, position: seconds)
       landed?()
       return
     }
     // AVPlayer can drop a seek on an unready item, or a pending start seek can overwrite it.
     // Rebuild at the new target so readiness and completion belong to this move.
     if pendingSeek > 0 || item.status == .unknown {
-      skip(to: currentIndex, position: seconds, remote: remote)
+      let duration = currentDuration()
+      let target = remote && playing == queued.last?.index && duration > 0 ? min(duration, seconds) : seconds
+      skip(to: playing, position: target, remote: remote)
       landed?()
       return
     }
@@ -464,8 +471,11 @@ final class AudioEngine: NSObject {
         guard let self, self.seekGeneration == generation else { return }
         // A seek past the file end may already be in the next item, before its KVO
         // callback runs. Read that item's index and time together.
+        guard self.synchronizeCurrentIndex() else {
+          if self.player.currentItem == nil { self.reportQueueEnd() }
+          return
+        }
         self.remoteMovePending = false
-        guard self.synchronizeCurrentIndex() else { return }
         self.publishPlace(remote: remote && finished, fileChanged: self.currentIndex != fromIndex)
         self.updateNowPlayingInfo()
       }
@@ -614,6 +624,24 @@ final class AudioEngine: NSObject {
 
   // MARK: Observers
 
+  /// The current-item observer, paused observer and seek completion can see the empty
+  /// queue in any order. The last queued item still owns its measured duration.
+  private func reportQueueEnd() {
+    guard !queueEndReported, !tracks.isEmpty else { return }
+    queueEndReported = true
+    guard let last = queued.last else {
+      send("onState", ["state": "ended"])
+      return
+    }
+    let remote = remoteMovePending
+    remoteMovePending = false
+    let measured = last.item.duration.seconds
+    let duration = measured.isFinite && measured > 0 ? measured : (tracks[safe: last.index]?.duration ?? 0)
+    currentIndex = last.index
+    publishedIndex = last.index
+    TransportReports.queueEnded(remoteSeek: remote, index: last.index, duration: duration, send: send)
+  }
+
   private func observePlayer() {
     // Both KVO callbacks can fire on an internal AVFoundation thread. Hop to main
     // before touching engine state (currentIndex, queued, Now Playing) so they stay
@@ -635,13 +663,13 @@ final class AudioEngine: NSObject {
           // promotes a stall that doesn't recover within its grace to 'error'.
           state = "loading"
         case .paused:
-          // A failed item also parks the player at .paused - keep reporting 'loading'
-          // there so the JS watchdog treats it as a dead stream, not a user pause.
-          if p.currentItem?.status == .failed {
-            state = "loading"
-          } else {
-            state = (p.currentItem == nil && !self.tracks.isEmpty) ? "ended" : "paused"
+          if p.currentItem == nil && !self.tracks.isEmpty {
+            self.syncPlaybackState()
+            self.reportQueueEnd()
+            return
           }
+          state = TransportReports.pausedState(itemFailed: p.currentItem?.status == .failed,
+                                               waitingForSeek: self.wantsPlay && self.pendingSeek > 0)
         @unknown default:
           state = "paused"
         }
@@ -664,7 +692,7 @@ final class AudioEngine: NSObject {
             if !self.remoteMovePending { self.sendTrackChange() }
           }
         } else if p.currentItem == nil && !self.tracks.isEmpty {
-          self.send("onState", ["state": "ended"])
+          self.reportQueueEnd()
         }
       }
     }

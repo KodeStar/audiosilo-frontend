@@ -2300,13 +2300,15 @@ media GETs only.
   (so a stream that never readies, a download hot-swap or a kill during the wait keeps the chosen
   place); its deferred start seek's landing is progress only, never a second move. A remote seek
   in the ready item is told once it lands: iOS holds the progress timer and the file change
-  meanwhile (`remoteMovePending`, the latest seek only, `seekGeneration`). A JS `seekTo` lands in
-  the file JS was last told of (`publishedIndex`): the chosen file once a rebuild told it, the
-  file before a seek that ran on into the next one, whose move is then dropped. Android's service
-  has already moved: the module holds its controller's samples (`RemoteMoveReports`) until the
-  seek discontinuity at the move's place confirms it, else 300 ms (each held move its own wait),
-  then sends what it held; a JS move drops any move still held and lands in the file JS was last
-  told of, as on iOS (`RemoteMoveReports.supersede`). `service.native.ts` tells the store of the
+  meanwhile (`remoteMovePending`, the latest seek only, `seekGeneration`). A JS `seekTo(position, fileIndex)` carries the file the scrubber
+  showed. iOS rebuilds if the player has moved to another file. Android maps that file and
+  position to a chapter item, even if the controller has already published a remote move.
+  Older JS can omit the index. On older binaries without `supportsIndexedSeek`, JS uses
+  `skipToTrack` for an indexed seek. Android holds controller samples until the remote
+  discontinuity confirms the move or 300 ms elapse. A newer JS seek supersedes a held move.
+  On iOS a remote seek that exhausts the queue sends the final file and its end before
+  `ended`. A rebuild waiting to play at its start seek reports `loading`; cancelling that
+  play reports `paused`. `service.native.ts` tells the store of the
   move before its listeners take the landed place (fe#211). For a binary that sends the place
   first, a tick that jumped while playing (in one file, past what playing explains, or a second
   back; never a play's first tick, a resume's auto-rewind) is held up to 600 ms for its move,
@@ -2524,7 +2526,7 @@ media GETs only.
   the spoiler gates and a Cast receiver read. One that can't take that order (a start given no
   chapters) leaves the book streaming. Only a download holding other files moves the listener:
   to the same file (by path-keyed track id) when it has it, else to the same whole-book place,
-  the resume floor moving with it. While that moves the track index (`swapHold`, which holds
+  the resume floor moving with it. While the two file orders differ (`swapHold`, which holds
   the download's queue), the engine's reports at the download's index are read back onto the
   stream's queue by file (`throughSwap`, in the snapshot intake; a file the stream lacks keeps
   the store's place), so a stop, the sleep timer and jump undo read the playing file's place.
@@ -3079,10 +3081,10 @@ media GETs only.
     twice it is one event. A book playing with none open (its play's own could not open: a
     load, the hot-swap or an adoption's reload held the place) gets one at that same 5 s keep
     (`openMissingSpan`), not only at the save loop's tick, which may be a minute away: what
-    plays before a span opens is in no listening event. The keep never moves the span's end back (a
-    native move's landed place reached the store before the move; the native service now holds
-    it back, fe#211); a save and the loop's cut take where the engine is (applying that rule
-    there froze the span after a seek back or a hot-swap to another file order). The end's `finish` goes into the outbox behind the last span's close
+    plays before a span opens is in no listening event. A remote move closes the span at the last trusted playing tick,
+    including listening since its last keep. After a rewind, keeps and cuts refuse an old
+    forward tick beyond the time played at the span's speed plus reported skipped silence
+    and the position tolerance. They retain the last trusted file and seconds. The end's `finish` goes into the outbox behind the last span's close
     (`finishAfter`, server#359: a 12 s book's finish went first and found no session to mark),
     and behind a close already on its way (the web's `paused` before `ended`): the order is
     the outbox's (`appendInTurn`: in its turn behind every close queued before it, the same
@@ -6084,7 +6086,9 @@ under their empty state).
   on tab roots; Q on the web (`useUpNextShortcut`); `openUpNext()` / `toggleUpNext()` for anyone else. It
   shows ONE connection's queue: the loaded book's, else the default (`queueConnectionId`). Every write keeps
   hidden rows: a reorder (grip drag via gesture-handler, arrow keys on the grip or Alt+arrows, screen-reader
-  Move up/down) is a positioned add with the visible index, Clear is exact-path deletes with one Undo.
+  Move up/down) is a positioned add with the visible index. A live drag follows the entry's
+  library and path through a queue refresh and cancels if the entry disappears. Clear is
+  exact-path deletes with one Undo.
   Play now goes through the shared `usePlayBook` (below). Web
   desktop covers (`CoverTile`) are HTML5 drag sources (`drag-source.web.ts`) for the drawer's drop zone,
   which takes only a book from the queue's own server. The queue's head is what plays next

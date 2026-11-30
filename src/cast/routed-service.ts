@@ -618,8 +618,8 @@ export class RoutedPlaybackService implements PlaybackService {
   private handingOver(): boolean {
     return this.mode === 'switching' && this.cast !== null;
   }
-  seekTo(positionInTrack: number) {
-    return this.route().seekTo(positionInTrack);
+  seekTo(positionInTrack: number, trackIndex?: number) {
+    return this.route().seekTo(positionInTrack, trackIndex);
   }
   skipToTrack(index: number, positionInTrack?: number) {
     return this.route().skipToTrack(index, positionInTrack);

@@ -64,6 +64,7 @@ public class AudiosiloPlayerModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("AudiosiloPlayer")
+    Constant("supportsIndexedSeek") { true }
 
     // Every event the module sends. onCarConnection / onCarPlayRequest are
     // sent by the CarPlay scene code through AudiosiloCarEvents, which holds them until JS
@@ -111,10 +112,10 @@ public class AudiosiloPlayerModule: Module {
 
     AsyncFunction("play") { [weak self] in onMain { self?.engine?.play() } }
     AsyncFunction("pause") { [weak self] in onMain { self?.engine?.pause() } }
-    AsyncFunction("seekTo") { [weak self] (seconds: Double, promise: Promise) in
+    AsyncFunction("seekTo") { [weak self] (seconds: Double, fileIndex: Int?, promise: Promise) in
       onMain {
         guard let engine = self?.engine else { promise.resolve(nil); return }
-        engine.seek(to: seconds) { promise.resolve(nil) }
+        engine.seek(to: seconds, fileIndex: fileIndex) { promise.resolve(nil) }
       }
     }
     AsyncFunction("skipToTrack") { [weak self] (index: Int, seconds: Double, promise: Promise) in
