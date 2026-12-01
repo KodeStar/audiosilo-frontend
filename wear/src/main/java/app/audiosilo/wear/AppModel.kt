@@ -1134,9 +1134,10 @@ class AppModel private constructor(private val context: Context) {
         signedInAt = Instant.now(),
         passwordEpoch = p.passwordEpoch,
       )
-    // Recorded before the watch keeps its token or not, and before the phone is told (fe#555).
+    // Recorded before the watch keeps its token or not, and before the phone is told (fe#555). The passes ask
+    // each address again before the token goes there, so the base is recorded however old its answer is.
     val end =
-      revokes.takeExchanged(a, session.token, proven()) {
+      revokes.takeExchanged(a, session.token, exchanged.base.takeIf { signedIn.itself }) {
         when {
           // Signed out or switched while it was exchanged: not for the watch as it is now.
           _account.value?.accountId != current?.accountId -> SignInEnd.MOVED_ON
