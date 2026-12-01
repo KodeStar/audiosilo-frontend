@@ -4390,8 +4390,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   stays on Home (or the too-old screen) with the live count and becomes a plain Switch once nothing
   waits; nothing plays while the switch signs in, and an expired or failed switch says why there.
   A replace ends the old token on its server, as Sign out does. On the Apple Watch that is best
-  effort and nothing waits for it: `APIClient.logout` asks the last pick, patiently, then the other
-  addresses, each with no token, and sends one logout to the first that answers with the account's
+  effort, and nothing waits for it or keeps the app awake for it (a suspension can lose it):
+  `APIClient.logout` asks the pick while its proof stands, patiently, then the other addresses, home
+  included, each with no token, and sends one logout to the first that answers with the account's
   exact, nonempty `server_id` (`AddressPicker.logoutBase`). A session an exchange made that is not
   kept (signed out meanwhile, a Keychain write that failed) ends the same way, at the exchange's
   address alone. A `pair` for the account signed in
@@ -4473,9 +4474,10 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   (each recheck's), and a home address, the address to fall back to is asked beside home and used as
   soon as it answers (not while the pick is home, only its proof too old: it would flip to away and
   back at each recheck). A phone wake asks within its budget (`PhoneBookWake.within`). In the
-  background no home address is asked while another is known, and a home-only server's is asked for
-  each request, never kept. A probe has 2.5 s while another address is left to try, and the last one
-  10 s (`patientProbe`: a slow link; also an Apple Watch logout's first ask, the pick), less than the 20 s a request there would have had; what waits
+  background no home address is asked while another is known (a logout's one ask aside), and a
+  home-only server's is asked for each request, never kept. A probe has 2.5 s while another address
+  is left to try, and the last one 10 s (`patientProbe`: a slow link; also an Apple Watch logout's
+  first ask, the pick), less than the 20 s a request there would have had; what waits
   on it in the foreground has its own limit (the pull before play, 5 s).
   **A 401 later** (the address changed hands after it proved itself): the client asks the base again
   with no token, and a 401 that is not the account's server's (`UnauthorizedOrigin.stands`, shared

@@ -2,6 +2,7 @@
 // every request (decision 12), JSON through `Wire`. No `NWPathMonitor` gating (decision 3, W0:
 // it reports `unsatisfied` while URLSession works): every call is tried, and a failure with no
 // answer (`URLError`) is what offline means. A server's own non-2xx answer throws `APIError`.
+// Foundation and Core only: watch-core/ builds this file too, for its tests.
 import Foundation
 
 /// This build's version (`CFBundleShortVersionString`).
