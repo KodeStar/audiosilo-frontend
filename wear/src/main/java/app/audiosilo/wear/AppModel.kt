@@ -1336,8 +1336,8 @@ class AppModel private constructor(private val context: Context) {
   /**
    * Record the logout before removing the local session. A launch between those writes
    * finishes the sign-out, and a network return retries the old account's logout. A request that
-   * can't be recorded (a full disk) never holds the sign-out back: its logout is tried once now,
-   * as before (fe#422).
+   * can't be recorded (a full disk) never holds the sign-out back: it is tried again with the
+   * account's files gone, and not recorded then either, its logout is tried once (fe#422).
    */
   private fun leaveAccount(): Boolean {
     val account = _account.value
@@ -1350,7 +1350,8 @@ class AppModel private constructor(private val context: Context) {
     val marks = _server.value?.marksUnauthorized
     val cleared = forgetAccount(revokeRecorded = recorded)
     if (_account.value == null) {
-      if (account != null && token != null && !recorded) {
+      // Recorded now, if the account's files made room.
+      if (account != null && token != null && !recorded && !revokes.remember(account, token)) {
         scope.launch(Dispatchers.IO) { revokes.endUnrecorded(account, token, picked, marks) }
       }
       retryRevokes()

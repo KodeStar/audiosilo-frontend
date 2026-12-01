@@ -4996,7 +4996,8 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   sync or confirmed discard. If a retry sends it while the screen is open, the original tap
   completes sign-out. Pending listening also blocks an incoming replacement account. Before
   leaving, the watch seals the former session's logout request under `noBackupFilesDir/pending-revokes`.
-  If the request cannot be saved, local sign-out proceeds. In the background the watch probes the
+  If the request cannot be saved, local sign-out proceeds, and it is saved once the account's files
+  are gone if they made room. Not saved then either, in the background the watch probes the
   last picked address first, then the account's other addresses, each without a token. It sends one
   logout to the first address that answers with the issuing server's exact, nonempty `server_id`.
   Launch, connectivity changes and a wall clock set (`ClockChangeReceiver`, a manifest receiver for
