@@ -82,7 +82,7 @@ class BookWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
       val why = suspend { ApiClient.whyNoAnswer(AddressPicker.unproven(account.serverUrl, account.addresses), marks, client) }
       lateinit var api: ProvenBookServer
       api =
-        ProvenBookServer(account, base, probe, patient, AddressRouter.SINCE_BOOT, asked, why) {
+        ProvenBookServer(account, base, probe, patient, AddressRouter.SINCE_BOOT, asked, why, { model.isSession(account) }) {
           ApiClient(it, token, client, marks, account.serverId) { api.disproved() }
         }
       val run =

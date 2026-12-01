@@ -35,12 +35,16 @@ internal enum class SignInEnd {
   NOT_KEPT,
 }
 
+/** A session on disk that a sign-in writes over or empties with no sign-out of its own, and whose it is. */
+internal class ReplacedSession(val account: Account, val token: String)
+
 /**
  * Each former session has its own sealed request, kept across subsequent logins and sign-outs, for
  * `MAX_AGE_MS` at most: a server that never answers again (gone, or reinstalled under a new id)
  * does not keep its token on the watch, or its addresses probed, for good. Its age is counted on
  * the monotonic clock within the boot that wrote it (`ageMs`). A session a sign-in has just been
- * issued has one too until the watch keeps it or not (`takeExchanged`).
+ * issued has one too until the watch keeps it or not, and so has the one it replaces
+ * (`takeExchanged`).
  */
 internal class PendingRevokes(
   private val directory: File,
@@ -63,8 +67,9 @@ internal class PendingRevokes(
   private val passQueued = AtomicBoolean(false)
 
   /**
-   * The records of sessions being signed in with now (`takeExchanged`), by file name: a pass leaves
-   * them alone. In memory only: after a kill the session on disk says whether one was kept.
+   * The records of sessions being signed in with now, and of those they replace (`takeExchanged`), by
+   * file name: a pass leaves them alone. In memory only: after a kill the session on disk says whether
+   * one was kept.
    */
   private val inHand = mutableSetOf<String>()
 
@@ -79,7 +84,7 @@ internal class PendingRevokes(
   /** A sign-out's request: also the mark that the token's session has left (`contains`). */
   private fun file(token: String): File = File(directory, "${sha256Hex(token)}.$SIGN_OUT")
 
-  /** The record of a session exchanged but not known to be kept or not: never a departure mark. */
+  /** The record of a session exchanged, or replaced, but not known to be kept or not: never a departure mark. */
   private fun exchangedFile(token: String): File = File(directory, "${sha256Hex(token)}.$EXCHANGED")
 
   private fun requests(): List<File> =
@@ -110,12 +115,26 @@ internal class PendingRevokes(
    * (or a throw) in between leaves the record as it is, and a later pass decides by the session on
    * disk (`pass`). One that can't be recorded (a full disk) is tried again when it is not kept: the
    * previous account's files may have made room.
+   *
+   * `replaced`: recorded the same way, and in hand with it (else a pass would take it for the kept one
+   * and drop it before the new token is written). Whatever `decide` says, only the session on disk ends
+   * or keeps it: still there, its record goes; gone, a pass logs it out (or `endUnkept`, once the new
+   * one is kept). Not one whose sign-out is recorded already.
    */
-  fun takeExchanged(account: Account, token: String, first: String?, decide: () -> SignInEnd): SignInEnd {
+  fun takeExchanged(
+    account: Account,
+    token: String,
+    first: String?,
+    replaced: ReplacedSession? = null,
+    decide: () -> SignInEnd,
+  ): SignInEnd {
     val made = exchangedFile(token)
-    synchronized(lock) { inHand += made.name }
+    val left = replaced?.takeUnless { it.token == token || contains(it.token) }
+    val taken = listOfNotNull(made, left?.let { exchangedFile(it.token) }).map { it.name }.toSet()
+    synchronized(lock) { inHand += taken }
     try {
       record(made, account, token, first)
+      left?.let { record(exchangedFile(it.token), it.account, it.token, if (it.account.serverId == account.serverId) first else null) }
       val end = decide()
       synchronized(lock) {
         if (end == SignInEnd.KEPT) {
@@ -129,7 +148,7 @@ internal class PendingRevokes(
       return end
     } finally {
       // Last: a pass that finds it here no more reads the session as `decide` left it.
-      synchronized(lock) { inHand -= made.name }
+      synchronized(lock) { inHand -= taken }
     }
   }
 
@@ -262,9 +281,9 @@ internal class PendingRevokes(
         if (exchanged && synchronized(lock) { kept.name in inHand }) continue
         val local = session()
         if (local is JsonLoad.Value && kept.nameWithoutExtension == sha256Hex(local.value)) {
-          // A kill came after the exchanged session was kept: it is live, so its record goes with no
-          // logout. A sign-out's request instead marks the departure, if both local markers failed:
-          // kept until the old session file has been removed or replaced.
+          // A kill came after the exchanged session was kept, or the one to be replaced was not: it is
+          // live, so its record goes with no logout. A sign-out's request instead marks the departure, if
+          // both local markers failed: kept until the old session file has been removed or replaced.
           if (exchanged) kept.delete()
           continue
         }
@@ -334,7 +353,8 @@ internal class PendingRevokes(
    * answered the exchange first (the account's own may not reach the server): its logout tried once
    * there (`base` null: that address only redirected to the server, or its answer is too old, so it
    * is not). Ended there, the request goes; otherwise it waits for `retry`, and the answer is true.
-   * One that can't be recorded (a full disk) still gets the one try, as before.
+   * A replaced session (`takeExchanged`) is ended the same way once the new one is kept. One that
+   * can't be recorded (a full disk) still gets the one try, as before.
    */
   suspend fun endUnkept(
     token: String,

@@ -911,6 +911,43 @@ class AddressRouterTest {
     assertEquals(listOf(paired), asked)
   }
 
+  // fe#555: a Send again ends the token a run goes on with. Its 401 would fail the book as signed out.
+  @Test
+  fun aBooksRunEndsAsOfflineOnceItsSessionIsReplaced() = runTest {
+    val ref = BookRef(1, "A/B")
+    var live = true
+    val asked = ArrayList<String>()
+    val server = ProvenBookServer(only, paired, probe = { error("not asked") }, clock = { Instant.EPOCH }, holds = { live }) { AskedAt(it, asked) }
+    server.renditionStatus(ref)
+    live = false
+    try {
+      server.renditionStatus(ref)
+      fail("no error")
+    } catch (_: IOException) {}
+    assertEquals("the token goes nowhere", listOf(paired), asked)
+    // Replaced while the request was on its way; a 401 of the session signed in stays one.
+    for (replaced in listOf(true, false)) {
+      live = true
+      val refusing =
+        ProvenBookServer(only, paired, probe = { error("not asked") }, clock = { Instant.EPOCH }, holds = { live }) {
+          object : BookServer by AskedAt(it, asked) {
+            override suspend fun item(ref: BookRef): Book {
+              live = !replaced
+              throw APIError(401)
+            }
+          }
+        }
+      try {
+        refusing.item(ref)
+        fail("no error")
+      } catch (e: IOException) {
+        assertTrue(replaced)
+      } catch (e: APIError) {
+        assertFalse(replaced)
+      }
+    }
+  }
+
   // Frozen during the run's own pick: that answer is as old as the ask too.
   @Test
   fun aBooksRunAgesItsFirstProofFromTheAsk() = runTest {

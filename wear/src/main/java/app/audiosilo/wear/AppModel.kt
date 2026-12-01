@@ -70,6 +70,7 @@ import app.audiosilo.wear.storage.DeviceIdentity
 import app.audiosilo.wear.storage.Files
 import app.audiosilo.wear.storage.KeystoreCipher
 import app.audiosilo.wear.storage.PendingRevokes
+import app.audiosilo.wear.storage.ReplacedSession
 import app.audiosilo.wear.storage.SignInEnd
 import app.audiosilo.wear.storage.StorageWait
 import app.audiosilo.wear.storage.TokenStore
@@ -169,6 +170,16 @@ internal fun PairMessage.wasTaken(taken: String?): Boolean = receiptKey != null 
  */
 internal fun signsInOverOwner(owner: Account, pair: PairMessage, signOutPending: Boolean, revokeRecorded: Boolean): Boolean =
   !signOutPending && !revokeRecorded && owner.accountId == pair.accountId
+
+/**
+ * The session a sign-in is about to write over or empty, recorded so it ends on its server (fe#555): a
+ * Send again whose `GET /me` got no word, or one that did not open at launch (setup showed) and does now.
+ * `owner`: the account kept on disk, whose session it is. Not a Replace's, which signs that account out
+ * itself (`leaveAccount`).
+ */
+internal fun replacedSession(change: AccountChange, session: JsonLoad<String>, owner: JsonLoad<Account>): ReplacedSession? =
+  if (change == AccountChange.Replace || session !is JsonLoad.Value || owner !is JsonLoad.Value) null
+  else ReplacedSession(owner.value, session.value)
 
 class AppModel private constructor(private val context: Context) {
   sealed interface SetupStatus {
@@ -518,7 +529,7 @@ class AppModel private constructor(private val context: Context) {
     AddressPicker.pick(a.serverUrl, a.addresses, a.serverId, patient = { ApiClient.patientProbe(it) }) { ApiClient.probeServerId(it) }
 
   /** Whether `a` is still the session signed in (not signed out, switched or signed in again). */
-  private fun isSession(a: Account): Boolean {
+  fun isSession(a: Account): Boolean {
     val now = _account.value
     return now?.accountId == a.accountId && now.signedInAt == a.signedInAt
   }
@@ -1136,10 +1147,11 @@ class AppModel private constructor(private val context: Context) {
         signedInAt = Instant.now(),
         passwordEpoch = p.passwordEpoch,
       )
+    val replaced = replacedSession(change, tokens.load(), accountFile.load())
     // Recorded before the watch keeps its token or not, and before the phone is told (fe#555). The passes ask
     // each address again before the token goes there, so the base is recorded however old its answer is.
     val end =
-      revokes.takeExchanged(a, session.token, exchanged.base.takeIf { signedIn.itself }) {
+      revokes.takeExchanged(a, session.token, exchanged.base.takeIf { signedIn.itself }, replaced) {
         when {
           // Signed out or switched while it was exchanged: not for the watch as it is now.
           _account.value?.accountId != current?.accountId -> SignInEnd.MOVED_ON
@@ -1149,7 +1161,10 @@ class AppModel private constructor(private val context: Context) {
           else -> SignInEnd.KEPT
         }
       }
-    if (end != SignInEnd.KEPT) endUnkept(session.token, ::proven)
+    if (end != SignInEnd.KEPT) {
+      endUnkept(session.token, ::proven)
+      if (replaced != null) retryRevokes()
+    }
     when (end) {
       SignInEnd.KEPT -> Unit
       SignInEnd.MOVED_ON -> {
@@ -1167,6 +1182,8 @@ class AppModel private constructor(private val context: Context) {
     _pendingReplace.value = null
     settlePair(p, refused = false)
     publishState()
+    // Once it is no session of this account any more: what still runs with it ends as offline (`isSession`).
+    replaced?.let { endUnkept(it.token) { if (it.account.serverId == a.serverId) proven() else null } }
     if (inForeground) {
       becameActive()
     } else {
@@ -1179,8 +1196,8 @@ class AppModel private constructor(private val context: Context) {
   }
 
   /**
-   * A session the watch does not keep ends on its server too, as Sign out ends one (`leaveAccount`): a
-   * logout that gets no answer is tried again (fe#540).
+   * A session the watch does not keep (any more) ends on its server too, as Sign out ends one
+   * (`leaveAccount`): a logout that gets no answer is tried again (fe#540).
    */
   private fun endUnkept(token: String, base: () -> String?) {
     scope.launch {
