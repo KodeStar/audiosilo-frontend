@@ -270,8 +270,8 @@ internal class PendingRevokes(
         }
         // A session that does not read, or reads but does not open (a Keystore that refuses this
         // time), can be any of these: one that may be live gets no logout, and a sign-out's request
-        // that can't be sent any more is only emptied, so the departure it may mark stays marked
-        // (`contains`). One that does not open still has its departures logged out.
+        // done with (ended, or never to be sent) is only emptied, so the departure it may mark stays
+        // marked (`contains`). One that does not open still has its departures logged out.
         val unsaid = local == JsonLoad.Unreadable || local == JsonLoad.Corrupt
         val mayBeLive = if (exchanged) unsaid else local == JsonLoad.Unreadable
         val drop = { if (unsaid && !exchanged) empty(kept) else kept.delete() }
@@ -298,7 +298,7 @@ internal class PendingRevokes(
         if (request == null || mayBeLive) continue
         // A saved address can belong to another server when the network comes back.
         val base = request.addresses.firstOrNull { probe(it) == request.serverId } ?: continue
-        if (endsAt(base, request.token, logout)) kept.delete()
+        if (endsAt(base, request.token, logout)) drop()
       } catch (e: CancellationException) {
         throw e
       } catch (_: Exception) {

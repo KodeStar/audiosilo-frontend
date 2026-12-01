@@ -851,6 +851,34 @@ class TokenStoreTest {
     assertEquals(emptyList<String>(), p.records())
   }
 
+  // A departure whose logout landed while the session did not open (both local markers had failed): its
+  // server has ended it, but the mark stays, so the launch that opens the session finishes the sign-out.
+  @Test
+  fun aLoggedOutMarkStaysWhileTheSessionDoesNotOpen() = runTest {
+    val cipher = RefusingCipher()
+    val sessionCipher = RefusingCipher()
+    val folder = File(dir, "marked")
+    val before = SignInProcess(folder, cipher, sessionCipher)
+    assertTrue(before.tokens.setToken("old"))
+    assertTrue(before.revokes.remember(before.account, "old"))
+    sessionCipher.refuses = true
+    val p = SignInProcess(folder, cipher, sessionCipher)
+    assertEquals(JsonLoad.Corrupt, p.tokens.load())
+    assertEquals(listOf("old"), p.pass())
+    assertEquals("once only", emptyList<String>(), p.pass())
+    // Nor does a clock behind it fill it again (`restamp`).
+    cipher.refuses = true
+    val behind = PendingRevokes(File(folder, "pending"), cipher, boot = { "8" }) { System.currentTimeMillis() - PendingRevokes.MAX_AGE_MS }
+    behind.silentPass(JsonLoad.Corrupt)
+    assertEquals("still empty", 0L, File(folder, "pending/${sha256Hex("old")}.bin").length())
+    cipher.refuses = false
+    sessionCipher.refuses = false
+    assertTrue("signed out at the launch that opens it", p.launchesSignedOut())
+    assertTrue(p.tokens.beginSignOut())
+    assertEquals(emptyList<String>(), p.pass())
+    assertEquals(emptyList<String>(), p.records())
+  }
+
   // A request sealed by a key now gone: nothing to send, but it may mark the unread session.
   @Test
   fun aMarkNoKeyOpensStaysWhileTheSessionCannotBeRead() = runTest {
