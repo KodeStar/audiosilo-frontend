@@ -5,6 +5,11 @@ import XCTest
 @testable import WatchCore
 
 final class LogoutTests: XCTestCase {
+  private func pair(at base: String, serverURL: String, addresses: ServerAddresses = ServerAddresses()) -> PairMessage {
+    PairMessage(serverId: "Paired", serverName: "", userId: 1, userName: "", baseURL: base, serverURL: serverURL,
+                addresses: addresses, pairingToken: "pair", expiresAt: .distantFuture, phoneName: "")
+  }
+
   func testRejectedExchangeEndsItsIssuedTokenWithoutWaitingForTheProbe() async throws {
     for (serverId, userId) in [("Other_1-A", 1), ("Paired", 2)] {
       let releaseProbe = DispatchSemaphore(value: 0)
@@ -28,10 +33,9 @@ final class LogoutTests: XCTestCase {
         }
       }
       defer { server.stop() }
-      let pair = PairMessage(serverId: "Paired", serverName: "", userId: 1, userName: "", baseURL: server.base,
-                             serverURL: alternate.base, addresses: addresses, pairingToken: "pair", expiresAt: .distantFuture, phoneName: "")
       do {
-        _ = try await APIClient(base: server.base, token: nil).exchange(pair, deviceName: "Watch")
+        _ = try await APIClient(base: server.base, token: nil)
+          .exchange(pair(at: server.base, serverURL: alternate.base, addresses: addresses), deviceName: "Watch")
         XCTFail("Accepted a session for another account")
       } catch is APIClient.WrongServer {}
       releaseProbe.signal()
@@ -40,6 +44,59 @@ final class LogoutTests: XCTestCase {
       XCTAssertEqual(server.requests.map(\.authorization), [nil, nil, "Bearer stray"])
       XCTAssertTrue(alternate.requests.isEmpty)
     }
+  }
+
+  func testThePairsOwnSessionIsNotEnded() async throws {
+    let more = expectation(description: "a request after the exchange")
+    more.isInverted = true
+    let issued = AuthSession(token: "kept", serverId: "Paired", user: WireUser(id: 1, username: "reader"))
+    let body = String(decoding: try Wire.encoder.encode(issued), as: UTF8.self)
+    let server = try await TestServer { line in
+      if line == "POST /api/v1/auth/exchange" { return (200, nil, body) }
+      more.fulfill()
+      return (404, nil, "")
+    }
+    defer { server.stop() }
+
+    let answer = try await APIClient(base: server.base, token: nil)
+      .exchange(pair(at: server.base, serverURL: server.base), deviceName: "Watch")
+
+    XCTAssertEqual(answer.session, issued)
+    XCTAssertTrue(answer.itself)
+    XCTAssertEqual(server.requests.map(\.body), [#"{"device_name":"Watch","pairing_token":"pair"}"#])
+    await fulfillment(of: [more], timeout: 0.5)
+  }
+
+  // Another address's session, were it followed there, or an answer that names no issuer: nothing is sent.
+  func testARedirectedOrUnreadableExchangeEndsNothing() async throws {
+    let issued = AuthSession(token: "stray", serverId: "Other", user: WireUser(id: 1, username: "reader"))
+    let body = String(decoding: try Wire.encoder.encode(issued), as: UTF8.self)
+    let other = try await TestServer { _ in (200, nil, body) }
+    defer { other.stop() }
+    let elsewhere = other.base + "/api/v1/auth/exchange"
+    let answers: [TestServer.Answer] = [
+      (307, elsewhere, body), (308, elsewhere, body), (200, nil, #"{"token":"stray","user":{"id":1,"username":"reader"}}"#),
+    ]
+    for answer in answers {
+      let more = expectation(description: "a request after \(answer.status)")
+      more.isInverted = true
+      let server = try await TestServer { line in
+        if line != "POST /api/v1/auth/exchange" { more.fulfill() }
+        return answer
+      }
+      defer { server.stop() }
+      do {
+        _ = try await APIClient(base: server.base, token: nil)
+          .exchange(pair(at: server.base, serverURL: server.base), deviceName: "Watch")
+        XCTFail("Took a session from \(answer.status)")
+      } catch is URLError {
+        XCTAssertNotEqual(answer.status, 200)
+      } catch is DecodingError {
+        XCTAssertEqual(answer.status, 200)
+      }
+      await fulfillment(of: [more], timeout: 0.3)
+    }
+    XCTAssertTrue(other.requests.isEmpty)
   }
 
   func testStrayNeedsItsOwnAddressAndAUsableIssuerId() async throws {

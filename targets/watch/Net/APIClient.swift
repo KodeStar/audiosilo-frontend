@@ -160,7 +160,7 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
     return (issued, itself)
   }
 
-  /// End a session the watch never takes at the address that issued it, and only there. Its issuer may be
+  /// At the address that issued it, and only there, end a session the watch never takes. Its issuer may be
   /// anything, and an id no server mints (they are base64url) names none.
   static func endStray(_ issued: AuthSession, at base: String, itself: Bool) async {
     guard itself, issued.serverId.wholeMatch(of: #/[A-Za-z0-9_-]+/#) != nil else { return }
