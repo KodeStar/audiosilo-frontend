@@ -105,11 +105,14 @@ internal class PendingRevokes(
   /** `first`: an address tried before the account's own (the one that answered an exchange). */
   fun remember(account: Account, token: String, first: String? = null): Boolean = record(file(token), account, token, first)
 
-  /** `newer`: an account on the same server whose addresses are fresher than `account`'s, tried before them. */
-  private fun record(kept: File, account: Account, token: String, first: String?, newer: Account? = null): Boolean {
+  /** Try the preferred address first, then any newer addresses on the same server, then the account's own. */
+  private fun logoutAddresses(account: Account, first: String?, newer: Account? = null): List<String> {
     val own = listOfNotNull(newer, account).flatMap { listOfNotNull(it.addresses?.home, it.addresses?.away, it.serverUrl) }
-    // One probe per address: the exchange's base may differ from the account's by a trailing slash.
-    val addresses = (listOfNotNull(first) + own).distinctBy(AddressPicker::trimSlashes)
+    return (listOfNotNull(first) + own).distinctBy(AddressPicker::trimSlashes)
+  }
+
+  private fun record(kept: File, account: Account, token: String, first: String?, newer: Account? = null): Boolean {
+    val addresses = logoutAddresses(account, first, newer)
     val written = boot()
     val request = RevokeRequest(account.serverId, addresses, token, written, written?.let { sinceBootMs() })
     return synchronized(lock) {
@@ -438,6 +441,13 @@ internal class PendingRevokes(
       if (ended) records.forEach(File::delete)
       tellWaiting()
       !ended && records.any(File::isFile)
+    }
+  }
+
+  /** Sign-out could not save a request. Probe the last pick first and send at most one logout. */
+  suspend fun endUnrecorded(account: Account, token: String, picked: String?, marksUnauthorized: Boolean?) {
+    endOnServer(account.serverId, token, logoutAddresses(account, picked), { ApiClient.patientProbe(it) }) { base, sessionToken ->
+      ApiClient(base, sessionToken, marksUnauthorized = marksUnauthorized).logout()
     }
   }
 

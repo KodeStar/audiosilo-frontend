@@ -531,7 +531,7 @@ class AppModel private constructor(private val context: Context) {
     throw ApiClient.whyNoAnswer(router.base(a), _server.value?.marksUnauthorized)
   }
 
-  /** A pick of its own, beside the router's (work in the background, a session being ended). */
+  /** A background sync picks its own address. */
   private suspend fun tokenlessPick(a: Account): String? =
     AddressPicker.pick(a.serverUrl, a.addresses, a.serverId, patient = { ApiClient.patientProbe(it) }) { ApiClient.probeServerId(it) }
 
@@ -1345,17 +1345,13 @@ class AppModel private constructor(private val context: Context) {
     if (account != null && session == JsonLoad.Unreadable) return false
     val token = (session as? JsonLoad.Value)?.value
     val recorded = account != null && token != null && revokes.remember(account, token)
-    // At the pick, else where a tokenless pick proves now (the router is reset by then, so it is not
-    // asked); nowhere when no address answers as the server.
+    // Capture the first address to probe before forgetAccount resets the router.
     val picked = account?.let { router.tokenBase(it) }
     val marks = _server.value?.marksUnauthorized
     val cleared = forgetAccount(revokeRecorded = recorded)
     if (_account.value == null) {
       if (account != null && token != null && !recorded) {
-        scope.launch {
-          val base = picked ?: tokenlessPick(account) ?: return@launch
-          orNull { ApiClient(base, token, marksUnauthorized = marks).logout() }
-        }
+        scope.launch(Dispatchers.IO) { revokes.endUnrecorded(account, token, picked, marks) }
       }
       retryRevokes()
     }

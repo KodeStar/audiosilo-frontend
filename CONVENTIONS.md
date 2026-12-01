@@ -4996,9 +4996,12 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   sync or confirmed discard. If a retry sends it while the screen is open, the original tap
   completes sign-out. Pending listening also blocks an incoming replacement account. Before
   leaving, the watch seals the former session's logout request under `noBackupFilesDir/pending-revokes`.
+  If the request cannot be saved, local sign-out proceeds. In the background the watch probes the
+  last picked address first, then the account's other addresses, each without a token. It sends one
+  logout to the first address that answers with the issuing server's exact, nonempty `server_id`.
   Launch, connectivity changes and a wall clock set (`ClockChangeReceiver`, a manifest receiver for
-  `TIME_SET`, not exported, which runs with the app closed too, fe#555) retry it after a tokenless check of the
-  issuing server's ID. The receiver is off in the manifest and on only while a request waits
+  `TIME_SET`, not exported, which runs with the app closed too, fe#555) retry saved requests after a tokenless
+  check of the issuing server's ID. The receiver is off in the manifest and on only while a request waits
   (`PendingRevokes`'s `waiting`: on before one is sealed, then what each pass, and each exchanged
   session once kept or ended, leaves, under one lock), so a watch with none is not woken for every
   clock set. A pass asked for while another waits to start is that pass (a cold start's launch,

@@ -564,6 +564,83 @@ class TokenStoreTest {
     assertNull(probe.getHeader("Authorization"))
   }
 
+  private fun MockWebServer.assertLogout(token: String) {
+    val logout = checkNotNull(takeRequest(2, TimeUnit.SECONDS))
+    assertEquals("POST", logout.method)
+    assertEquals("/api/v1/auth/logout", logout.path)
+    assertEquals("Bearer $token", logout.getHeader("Authorization"))
+  }
+
+  @Test
+  fun unrecordedSignOutProbesThePickPatientlyAndAttemptsOnlyOneLogout() = runTest {
+    val blocked = File(dir, "blocked").apply { writeText("") }
+    val store = PendingRevokes(File(blocked, "pending"), PlainCipher())
+    MockWebServer().use { home ->
+      MockWebServer().use { away ->
+        val picked = away.url("/").toString()
+        val account = Account("srv", "Home", 1, "reader", picked, ServerAddresses(home.url("/").toString(), picked), Instant.EPOCH)
+        assertFalse(store.remember(account, "old"))
+        // Even a slow pick gets its chance before home. A failed logout uses up the one try.
+        away.enqueue(MockResponse().setHeadersDelay(2800, TimeUnit.MILLISECONDS).setBody("""{"server_id":"srv"}"""))
+        away.enqueue(MockResponse().setResponseCode(500))
+        store.endUnrecorded(account, "old", picked, marksUnauthorized = true)
+        away.assertTokenlessProbe()
+        away.assertLogout("old")
+        assertEquals(2, away.requestCount)
+        assertEquals(0, home.requestCount)
+      }
+    }
+  }
+
+  @Test
+  fun unrecordedSignOutSendsNoTokenWithoutAnExactServerId() = runTest {
+    val store = PendingRevokes(File(dir, "pending"), PlainCipher())
+    MockWebServer().use { server ->
+      val base = server.url("/").toString()
+      val account = Account("srv", "Home", 1, "reader", base, signedInAt = Instant.EPOCH)
+      val picked = base.trimEnd('/')
+      val answers = listOf(
+        picked to MockResponse().setBody("""{"server_id":"SRV"}"""),
+        picked to MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE),
+        picked to MockResponse().setBody("<html>Sign in</html>"),
+        null to MockResponse().setBody("{}"),
+      )
+      for ((lastPick, answer) in answers) {
+        val before = server.requestCount
+        server.enqueue(answer)
+        store.endUnrecorded(account, "old", lastPick, marksUnauthorized = null)
+        server.assertTokenlessProbe()
+        assertEquals(before + 1, server.requestCount)
+      }
+
+      val before = server.requestCount
+      server.enqueue(MockResponse().setBody("""{"server_id":""}"""))
+      store.endUnrecorded(account.copy(serverId = ""), "old", picked = null, marksUnauthorized = null)
+      assertEquals(before, server.requestCount)
+    }
+  }
+
+  @Test
+  fun unrecordedSignOutLogsOutAtAnotherAddressWhenThePickHasChangedServers() = runTest {
+    val store = PendingRevokes(File(dir, "pending"), PlainCipher())
+    MockWebServer().use { away ->
+      MockWebServer().use { home ->
+        val picked = away.url("/").toString()
+        val other = home.url("/").toString()
+        val account = Account("srv", "Home", 1, "reader", other, ServerAddresses(other, picked), Instant.EPOCH)
+        away.enqueue(MockResponse().setBody("""{"server_id":"another"}"""))
+        home.enqueue(MockResponse().setBody("""{"server_id":"srv"}"""))
+        home.enqueue(MockResponse().setResponseCode(204))
+        store.endUnrecorded(account, "old", picked, marksUnauthorized = false)
+        away.assertTokenlessProbe()
+        assertEquals(1, away.requestCount)
+        home.assertTokenlessProbe()
+        home.assertLogout("old")
+        assertEquals(2, home.requestCount)
+      }
+    }
+  }
+
   @Test
   fun immediateLogoutEndsTheRecordedSessionAfterASlowTokenlessProbeMatches() = runTest {
     val store = PendingRevokes(File(dir, "pending"), PlainCipher())
@@ -578,10 +655,7 @@ class TokenStoreTest {
 
       assertFalse(store.endUnkept("srv", "issued", base))
       server.assertTokenlessProbe()
-      val logout = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
-      assertEquals("POST", logout.method)
-      assertEquals("/api/v1/auth/logout", logout.path)
-      assertEquals("Bearer issued", logout.getHeader("Authorization"))
+      server.assertLogout("issued")
       assertEquals(2, server.requestCount)
       assertFalse(store.contains("issued"))
     }
