@@ -110,6 +110,8 @@ final class AppModel: ObservableObject {
   /// a secret). Any wake after the unlock can take it.
   private var waitingPair: PairMessage?
   private var unlockCheck: Task<Void, Never>?
+  /// A background refresh was asked for in this process.
+  private var refreshAsked = false
   /// Whether what is kept here has been read: false from a launch before the first unlock until
   /// `catchUp`. Until then `account` says nobody whoever is signed in, so nothing acts on it.
   private var loaded = false
@@ -138,6 +140,7 @@ final class AppModel: ObservableObject {
     account = kept?.account
     server = kept?.server
     phase = Self.phase(account: kept?.account, server: kept?.server)
+    router.follow { [weak self] in self?.account }
     relay.call = { [weak self] in self?.spanClosed() }
     engine.reachable = { [weak self] in !(self?.outbox.lastFlushFailed ?? true) }
     engine.onPickedUp = { [weak self] in
@@ -145,6 +148,8 @@ final class AppModel: ObservableObject {
       Task { await self.reconcileLoaded() }
     }
     downloads.client = { [weak self] in self?.client() }
+    downloads.serverClient = { [weak self] in try await self?.serverClient() }
+    downloads.disproved = { [weak self] in self?.router.disproved($0) }
     downloads.account = { [weak self] in self?.account }
     downloads.willRemove = { [weak self] ref in
       // Removing the playing book stops it and closes its span first (decision 8).
@@ -265,6 +270,7 @@ final class AppModel: ObservableObject {
   /// keeps its turn and goes on in the next run, instead of holding the wake until the system ends it.
   func finishWake(until deadline: ContinuousClock.Instant = PhoneLink.wakeDeadline()) async {
     catchUp()
+    scheduleRecovered()
     _ = await inbox.wait(until: deadline)
   }
 
@@ -273,28 +279,55 @@ final class AppModel: ObservableObject {
   }
 
   /// The client for the account's address now, with its token; nil when signed out, and while no
-  /// address is proven for the token yet (`AddressRouter.tokenBase`: a launch or a wake before the
-  /// pick, with no home address and a different away). What a person waits on uses `provenClient`.
+  /// address has answered as the account's server (`AddressRouter.tokenBase`). What a person waits
+  /// on uses `provenClient`.
   func client() -> APIClient? {
-    guard let a = account, let token = Keychain.token(), let base = router.tokenBase(for: a) else { return nil }
-    return APIClient(base: base, token: token, marksUnauthorized: server?.marksUnauthorized)
+    guard let a = account, let base = router.tokenBase(for: a) else { return nil }
+    return tokenClient(a, base: base)
   }
 
-  /// `client()`, after waiting for the pick when no address is proven for the token yet: the paired
-  /// URL is asked first with no token, so a Refresh, a pull before play, a flush or a sign-in's
-  /// `GET /me` never sends it to a paired URL that does not answer as this server (fe#519). With a
-  /// home address it does not wait (away goes first, never home unproven). Nil when signed out or
-  /// switched meanwhile.
+  /// The kept session's client; `base` has answered as `a`'s server.
+  private func tokenClient(_ a: Account, base: String) -> APIClient? {
+    guard let token = Keychain.token() else { return nil }
+    return APIClient(base: base, token: token, marksUnauthorized: server?.marksUnauthorized, serverId: a.serverId,
+                     holds: { [weak self] url in await self?.holds(url, for: a) == true },
+                     disproved: { [weak router] url in await router?.disproved(url) })
+  }
+
+  /// Whether a client made for `a` may send its token to `url` now: still the session signed in, whose
+  /// server the address proved to be (`AddressPick.holds`).
+  private func holds(_ url: String, for a: Account) -> Bool {
+    isSession(a) && router.holds(url)
+  }
+
+  /// `client()`, after waiting for the pick when no address is proven for the token yet: each is
+  /// asked first with no token, so a Refresh, a pull before play, a flush or a sign-in's `GET /me`
+  /// never sends it to an address that does not answer as this server (fe#519, fe#560). Nil when
+  /// none does (as offline), and when signed out or switched meanwhile.
   func provenClient() async -> APIClient? {
+    guard let a = account, let base = await router.proven(for: a, home: { self.inForeground }), isSession(a) else { return nil }
+    return tokenClient(a, base: base)
+  }
+
+  /// `provenClient()`, or why there is none: a sign-in proxy that turns even the tokenless ask away
+  /// says so (fe#499), anything else is no answer. Nil once signed out.
+  func serverClient() async throws -> APIClient? {
     guard let a = account else { return nil }
-    _ = await router.proven(for: a)
-    guard account?.accountId == a.accountId, account?.signedInAt == a.signedInAt else { return nil }
-    return client()
+    if let api = await provenClient() { return api }
+    try Task.checkCancellation()
+    // Signed in again meanwhile: that session's answer.
+    guard isSession(a) else { return try await serverClient() }
+    throw await APIClient.whyNoAnswer(router.base(for: a), marksUnauthorized: server?.marksUnauthorized)
+  }
+
+  /// Whether `a` is still the session signed in (not signed out, switched or signed in again).
+  private func isSession(_ a: Account) -> Bool {
+    account?.accountId == a.accountId && account?.signedInAt == a.signedInAt
   }
 
   /// Ends the signed-in session on its server, best effort, as the account is forgotten: at the
-  /// pick when it allows the token, else where a tokenless pick proves now (the router is reset by
-  /// then, so it is not asked).
+  /// pick, else where a tokenless pick proves now (the router is reset by then, so it is not
+  /// asked); nowhere when no address answers as the server.
   private func endSession() {
     guard let a = account, let token = Keychain.token() else { return }
     let picked = router.tokenBase(for: a)
@@ -302,8 +335,9 @@ final class AppModel: ObservableObject {
     Task {
       let base = if let picked { picked } else {
         await AddressPicker.pick(serverURL: a.serverURL, addresses: a.addresses, serverId: a.serverId,
-                                 probe: APIClient.probeServerId)
+                                 probe: APIClient.probeServerId, patient: APIClient.patientProbe)
       }
+      guard let base else { return }
       try? await APIClient(base: base, token: token, marksUnauthorized: marks).logout()
     }
   }
@@ -331,15 +365,14 @@ final class AppModel: ObservableObject {
       await refreshAddresses(of: a)
       // Before the gate: a server without the watch rendition still takes the listening.
       await flush()
-      guard phase == .ready else { return }
-      if let api = await provenClient() {
-        // Not when the app went to the background meanwhile (the downloads were paused).
-        if inForeground {
-          downloads.resumeAll()
-          if !engine.playing && !engine.starting { await reconcileLoaded() }
-        }
-        await library.refresh(api)
+      guard phase == .ready, isSession(a) else { return }
+      // Not when the app went to the background meanwhile (the downloads were paused). With no
+      // address answering, the books wait on the connection and ask again (`DownloadManager`).
+      if inForeground {
+        downloads.resumeAll()
+        if !engine.playing && !engine.starting { await reconcileLoaded() }
       }
+      await library.refresh { try await self.serverClient() }
     }
   }
 
@@ -352,20 +385,26 @@ final class AppModel: ObservableObject {
     downloads.pause()
     // Sync v2: the playing span is cut, then what waits goes as a background upload.
     engine.cutForBackground()
-    uploadInBackground()
+    // The address may have to be asked first: kept running for that.
+    if outbox.unsentCount > 0 { BackgroundSession.keepingAlive("sync") { await self.uploadInBackground() } }
     scheduleRefresh()
   }
 
   /// Ask the server whether it can serve the watch (kept for offline launches).
   func checkServer() async {
     guard let a = account else { return }
-    guard let info = try? await APIClient(base: router.base(for: a), token: nil).serverInfo(),
+    let base = router.base(for: a)
+    guard let info = try? await APIClient(base: base, token: nil).serverInfo(),
       // Signed out (or switched) while it was asked: the answer is no longer this account's.
-      !Task.isCancelled, account?.accountId == a.accountId, account?.signedInAt == a.signedInAt,
-      // Another server now at the address (fe#552): not this one, so its answer is not kept (its
-      // `unauthorized_mark` would decide whose a 401 is), as if it had not answered.
-      AddressPicker.isThisServer(info, serverId: a.serverId)
+      !Task.isCancelled, isSession(a)
     else { return }
+    // Another server now at the address (fe#552): not this one, so its answer is not kept (its
+    // `unauthorized_mark` would decide whose a 401 is), as if it had not answered, and no token goes
+    // there (fe#560).
+    guard AddressPicker.isThisServer(info, serverId: a.serverId) else {
+      router.disproved(base)
+      return
+    }
     server = info
     ServerCache.save(info)
     phase = info.supportsWatch ? .ready : .tooOld(version: info.version)
@@ -376,7 +415,7 @@ final class AppModel: ObservableObject {
   /// Keep what the server says its addresses are now (the phone's `refreshAddresses`): one moved
   /// since the pairing would otherwise go on failing here. Quiet on any failure.
   private func refreshAddresses(of a: Account) async {
-    guard server?.capabilities?.addresses == true, let api = await provenClient(), let fresh = try? await api.addresses(),
+    guard server?.capabilities?.addresses == true, let api = client(), let fresh = try? await api.addresses(),
       // Signed out or switched while it was asked: the answer is no longer this account's.
       let now = account, now.accountId == a.accountId
     else { return }
@@ -387,10 +426,11 @@ final class AppModel: ObservableObject {
 
   /// Keep `next` as the signed-in account, saved only on a change. New addresses (or a new paired
   /// URL, a Send again's) are picked among at once, but not in the background: leaving home dropped
-  /// the home pick, and no probe runs there. Until that pick lands the old one may hold no token
-  /// (`client()` nil), which ends a book's run as if cancelled: the runs start again once it has.
+  /// the home pick, and no probe runs there. Until that pick lands a book's run may find no address
+  /// and wait on the connection: the runs start again once it has.
   private func keep(_ next: Account, over old: Account) async {
     guard next != old else { return }
+    router.moved(from: old.addresses, to: next.addresses)
     Account.save(next)
     account = next
     guard inForeground, next.addresses != old.addresses || next.serverURL != old.serverURL else { return }
@@ -410,69 +450,114 @@ final class AppModel: ObservableObject {
   /// it is tried the same way, and what still waits goes to the background upload.
   private func spanClosed() {
     Task {
+      // Before the send: the app can be suspended during it once the audio stops.
+      if !inForeground { scheduleRefresh() }
       await flush()
-      if !inForeground && outbox.unsentCount > 0 { uploadInBackground() }
+      if !inForeground { await handOverUnsent() }
     }
   }
 
   /// Send what waits now (one flush at a time; the outbox coalesces calls).
   func flush() async {
-    guard canSync, outbox.unsentCount > 0 else { return }
+    guard canSync, outbox.unsentCount > 0, let a = account else { return }
     // Syncing from the wait for a launch's pick on: Sync now says so, and the retry timer waits.
     syncing = true
-    guard let api = await provenClient() else {
+    let api = await provenClient()
+    guard isSession(a) else {
       syncing = false
       return
     }
-    await outbox.flush(via: api)
+    // No address answered as the account's server: a failed attempt, as offline.
+    await outbox.flush(via: api ?? NoServer())
     syncing = false
     syncRevision += 1
     publishState()
   }
 
+  /// After a flush in the background: what still waits goes to the background upload. Its address is
+  /// asked again only where the flush's pick proved one (`uploadClient`). A refresh tries later too, if
+  /// watchOS wakes the app for it.
+  private func handOverUnsent() async {
+    guard outbox.unsentCount > 0 else { return }
+    await uploadInBackground(asking: account.flatMap(router.tokenBase) != nil)
+    scheduleRefresh()
+  }
+
   /// Decision 10: the outbox's first chunk, with `clock_offset`, for the system to send. Never
   /// to the home address, whatever the pick: the system may send it on another network, where
   /// nothing runs the `server_id` probe first (a home-only server syncs in the foreground).
-  private func uploadInBackground() {
-    guard canSync, let a = account, let api = unattendedClient(a), let body = outbox.backgroundBody()
+  private func uploadInBackground(asking: Bool = true) async {
+    guard canSync, outbox.unsentCount > 0, let a = account, let api = await uploadClient(a, asking: asking), canSync,
+      // Back in front while the address was asked: the foreground's flush sends it.
+      !inForeground, let body = outbox.backgroundBody()
     else { return }
     SyncUploader.shared.enqueue(body, api: api, accountId: a.accountId)
   }
 
-  /// The client for work the watch does in the background: never the home address.
-  private func unattendedClient(_ a: Account) -> APIClient? {
-    guard let token = Keychain.token(),
-      let base = AddressPicker.unattended(serverURL: a.serverURL, addresses: a.addresses)
+  /// The upload's client: `unattendedClient` (`asking`), else one for `AddressPicker.remembered`. The
+  /// upload only: the app's own requests never go there (`holds`).
+  private func uploadClient(_ a: Account, asking: Bool) async -> APIClient? {
+    if asking, let api = await unattendedClient(a) { return api }
+    // The account as it is now: its addresses may have moved meanwhile.
+    guard isSession(a), let now = account, let base = router.remembered(for: now) else { return nil }
+    return tokenClient(now, base: base)
+  }
+
+  /// The client for work the watch does in the background: never the home address, and only once
+  /// the address has answered as this server (asked now, with no token, unless it is the pick).
+  private func unattendedClient(_ a: Account) async -> APIClient? {
+    guard let base = AddressPicker.unattended(serverURL: a.serverURL, addresses: a.addresses),
+      await router.proves(base, for: a), isSession(a)
     else { return nil }
-    return APIClient(base: base, token: token, marksUnauthorized: server?.marksUnauthorized)
+    return tokenClient(a, base: base)
   }
 
   /// A background upload's answer (a later wake, or while running): applied like a foreground one.
   private func applyUpload(_ answer: SyncUploadAnswer) {
     // After the first unlock it finds the account and the outbox, whatever else has woken.
     catchUp()
-    guard BackgroundSync.applies(answer.tag, accountId: account?.accountId),
-      case .answered(let response) = answer.outcome
-    else { return }
+    guard BackgroundSync.applies(answer.tag, accountId: account?.accountId) else { return }
+    if let (base, unauthorized) = answer.refused {
+      BackgroundSession.keepingAlive("sync") { await self.recheck(base, unauthorized: unauthorized) }
+    }
+    guard case .answered(let response) = answer.outcome else { return }
     outbox.applyBackground(response, tag: answer.tag)
-    if !inForeground, outbox.unsentCount > 0 { uploadInBackground() }
+    if !inForeground, outbox.unsentCount > 0 { BackgroundSession.keepingAlive("sync") { await self.uploadInBackground() } }
+  }
+
+  /// The upload's 401 says nothing of the sign-in (the next foreground send does), but another server
+  /// may hold the address, as with any answer that is not the batch's: asked with no token, and nothing
+  /// more is handed over there if one does.
+  private func recheck(_ base: String, unauthorized: APIError?) async {
+    guard let a = account else { return }
+    let answered = await APIClient.answerAt(base, timeout: APIClient.PATIENT_PROBE_TIMEOUT)
+    guard isSession(a) else { return }
+    let stands = BackgroundSync.addressStands(answered: answered, unauthorized: unauthorized, serverId: a.serverId)
+    if !stands { router.disproved(base) }
   }
 
   /// The best-effort refresh task (decision 10): flush, else leave the background upload.
   func backgroundRefresh() async {
+    catchUp()
+    // First: a wake that runs out of time, in the inbox or the send, must not be the last.
+    if canSync { scheduleRefresh() }
     await finishWake()
     if waitingPair != nil { scheduleRefresh() }
     guard canSync, outbox.unsentCount > 0 else { return }
     await flush()
-    if outbox.unsentCount > 0 {
-      uploadInBackground()
-      scheduleRefresh()
-    }
+    await handOverUnsent()
+  }
+
+  /// Any wake: listening a crash left (read back at this launch) has no refresh coming. Once, as each
+  /// wake would put it off.
+  private func scheduleRecovered() {
+    if !inForeground, canSync, !refreshAsked { scheduleRefresh() }
   }
 
   private func scheduleRefresh() {
     let awaitingUnlock = waitingPair.map { !$0.expired(now: Date()) } ?? false
     guard awaitingUnlock || outbox.unsentCount > 0 else { return }
+    refreshAsked = true
     WKApplication.shared().scheduleBackgroundRefresh(
       withPreferredDate: Date().addingTimeInterval(awaitingUnlock ? 10 : Self.REFRESH_INTERVAL),
       userInfo: Self.refreshTask as NSString
@@ -636,9 +721,14 @@ final class AppModel: ObservableObject {
   func preparePhoneBooks(until deadline: ContinuousClock.Instant) async {
     guard !Task.isCancelled, .now < deadline else { return }
     catchUp()
+    scheduleRecovered()
     guard await inbox.wait(until: deadline, sessionPending: { PhoneLink.shared.contentPending }),
           !inForeground, loaded, downloads.loaded, phase == .ready, server?.supportsWatch == true,
-          let a = account, let api = unattendedClient(a)
+          // Nothing to prepare: no address is asked.
+          downloads.records.contains(where: \.preparesOnWake),
+          let a = account,
+          // Asked within this wake's budget too.
+          let api = await PhoneBookWake.within(deadline, { await self.unattendedClient(a) })
     else { return }
     await PhoneBookWake.prepare(downloads.records.filter(\.preparesOnWake), until: deadline,
       isQueued: { r in
@@ -761,9 +851,10 @@ final class AppModel: ObservableObject {
     pendingPair = nil
     pendingReplace = change == .replace ? .switching : nil
     // A launch or a wake picked no address yet: the token goes only where the pick allows.
-    if change == .sameAccount, let current = account, let api = await provenClient() {
+    if change == .sameAccount, let current = account {
       // Anything but its answer (a refusal, an unreadable body, no answer) is no word on the token.
-      let meUserId = try? await api.me()
+      let api = await provenClient()
+      let meUserId = try? await api?.me()
       // Signed out or switched while it was asked: this pair is not for the watch as it is now.
       // The account as it is now, not as it was: an address refresh may have landed meanwhile.
       guard let now = account, now.accountId == current.accountId else { return }
@@ -793,17 +884,26 @@ final class AppModel: ObservableObject {
     // Whose a 401 is (fe#499): known only for the server this watch already reads.
     let marks = server?.serverId == p.serverId ? server?.marksUnauthorized : nil
     do {
-      let (session, base) = try await AddressPicker.exchange(
+      let (answer, base) = try await AddressPicker.exchange(
         base: p.baseURL, addresses: p.addresses, serverId: p.serverId,
-        attempt: { url -> AuthSession in
-          let s = try await APIClient(base: url, token: nil, marksUnauthorized: marks)
+        attempt: { url in
+          let asked = ContinuousClock.now
+          let a = try await APIClient(base: url, token: nil, marksUnauthorized: marks)
             .exchange(pairingToken: p.pairingToken, deviceName: deviceName)
-          guard s.serverId == p.serverId, s.user.id == p.userId else { throw WrongServer() }
-          return s
+          guard a.session.serverId == p.serverId, a.session.user.id == p.userId else { throw WrongServer() }
+          return (session: a.session, itself: a.itself, asked: asked)
         },
         probe: APIClient.probeServerId)
+      let session = answer.session
+      /// Where the exchange proved the server; nil when the address only redirected to it.
+      let proven = answer.itself ? base : nil
+      /// Ends a session there, best effort; not once that proof is too old (a suspension: fe#560).
+      func end(_ token: String) async {
+        guard let proven, AddressPick.isProof(asked: answer.asked) else { return }
+        try? await APIClient(base: proven, token: token).logout()
+      }
       guard exchangingPair == p else {
-        try? await APIClient(base: base, token: session.token).logout()
+        await end(session.token)
         return
       }
       if change == .replace {
@@ -821,8 +921,7 @@ final class AppModel: ObservableObject {
       guard Keychain.setToken(session.token) else {
         failed("The watch could not keep its sign-in.")
         // The session the exchange just made is kept nowhere: ended on its server, best effort.
-        let unkept = APIClient(base: base, token: session.token)
-        Task { try? await unkept.logout() }
+        Task { await end(session.token) }
         // The account may be gone already (above): the phone is told, and its titles leave.
         publishState()
         return
@@ -835,14 +934,14 @@ final class AppModel: ObservableObject {
       Account.save(a)
       account = a
       outbox.restorePlaces(for: a.accountId, into: places)
-      router.start(at: AddressPicker.isOwn(base, serverURL: a.serverURL, addresses: a.addresses) ? base : nil)
+      router.start(at: proven.flatMap { AddressPicker.isOwn($0, serverURL: a.serverURL, addresses: a.addresses) ? $0 : nil },
+                   asked: answer.asked)
       if let keptToken, AccountRules.endsKeptToken(change, kept: keptToken, new: session.token) {
         // A Send again whose `GET /me` got no word: the session the old token holds ends too, once
         // no download goes on with it (one refused 401 after this would fail its book as signed out).
-        let ended = APIClient(base: base, token: keptToken)
         Task {
           await downloads.tokenReplaced()
-          try? await ended.logout()
+          await end(keptToken)
         }
       }
       receivedPairId = p.pairId
@@ -900,6 +999,7 @@ final class AppModel: ObservableObject {
       userName: p.userName.isEmpty ? current.userName : p.userName, serverURL: p.serverURL,
       addresses: AddressPicker.merge(prior: current.addresses, fresh: p.addresses), signedInAt: current.signedInAt,
       passwordEpoch: p.passwordEpoch ?? current.passwordEpoch)
+    router.sentAgain(from: current, to: a)
     await keep(a, over: current)
     // The gate is asked again, as a sign-in asks it, unless it stands: a server that was too old
     // may serve the watch now, and a book behind this pair waits for that word (`releaseHeld`).
@@ -976,7 +1076,6 @@ final class AppModel: ObservableObject {
     places.clear()
     spans.forgetMove()
     outbox.discardAll()
-    SyncUploader.shared.cancelAll()
     router.reset()
     ServerCache.save(nil)
     server = nil

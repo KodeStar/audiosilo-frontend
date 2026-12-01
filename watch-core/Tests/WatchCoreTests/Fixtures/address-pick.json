@@ -2,78 +2,262 @@
   {
     "name": "home answers as this server",
     "server_url": "https://paired.example",
-    "addresses": { "home": "http://192.168.0.5:8080", "away": "https://away.example" },
-    "answers": { "http://192.168.0.5:8080": "srv" },
+    "addresses": {
+      "home": "http://192.168.0.5:8080",
+      "away": "https://away.example"
+    },
+    "answers": {
+      "http://192.168.0.5:8080": "srv"
+    },
     "current": null,
     "pick": "http://192.168.0.5:8080",
     "asked": ["http://192.168.0.5:8080"],
     "rechecks": true,
-    "token_before_pick": "https://away.example"
+    "background_pick": null
   },
   {
-    "name": "home does not answer: away",
+    "name": "home does not answer: away, which does",
     "server_url": "https://paired.example",
-    "addresses": { "home": "http://192.168.0.5:8080", "away": "https://away.example" },
-    "answers": {},
+    "addresses": {
+      "home": "http://192.168.0.5:8080",
+      "away": "https://away.example"
+    },
+    "answers": {
+      "https://away.example": "srv"
+    },
     "current": "https://away.example",
     "pick": "https://away.example",
+    "asked": ["http://192.168.0.5:8080", "https://away.example"],
+    "rechecks": true,
+    "background_pick": "https://away.example"
+  },
+  {
+    "name": "another server at home: away, which answers as this one",
+    "server_url": "https://paired.example",
+    "addresses": {
+      "home": "http://192.168.0.5:8080",
+      "away": "https://away.example"
+    },
+    "answers": {
+      "http://192.168.0.5:8080": "other",
+      "https://away.example": "srv"
+    },
+    "current": "https://away.example",
+    "pick": "https://away.example",
+    "asked": ["http://192.168.0.5:8080", "https://away.example"],
+    "rechecks": true,
+    "background_pick": "https://away.example"
+  },
+  {
+    "name": "home and away do not answer: nothing, the paired URL included",
+    "server_url": "https://paired.example",
+    "addresses": {
+      "home": "http://192.168.0.5:8080",
+      "away": "https://away.example"
+    },
+    "answers": {
+      "https://paired.example": "srv"
+    },
+    "current": null,
+    "pick": null,
+    "asked": ["http://192.168.0.5:8080", "https://away.example"],
+    "rechecks": true,
+    "background_pick": null
+  },
+  {
+    "name": "home, no away: the paired URL stands in for home",
+    "server_url": "https://paired.example",
+    "addresses": {
+      "home": "http://192.168.0.5:8080",
+      "away": null
+    },
+    "answers": {
+      "https://paired.example": "srv"
+    },
+    "current": "https://paired.example",
+    "pick": "https://paired.example",
+    "asked": ["http://192.168.0.5:8080", "https://paired.example"],
+    "rechecks": true,
+    "background_pick": "https://paired.example"
+  },
+  {
+    "name": "the paired URL is the home address and the only one: asked once",
+    "server_url": "http://192.168.0.5:8080",
+    "addresses": {
+      "home": "http://192.168.0.5:8080",
+      "away": null
+    },
+    "answers": {
+      "http://192.168.0.5:8080": "srv"
+    },
+    "current": "http://192.168.0.5:8080",
+    "pick": "http://192.168.0.5:8080",
     "asked": ["http://192.168.0.5:8080"],
     "rechecks": true,
-    "token_before_pick": "https://away.example"
+    "background_pick": "http://192.168.0.5:8080"
   },
   {
-    "name": "no addresses: the paired URL, asked nothing",
+    "name": "another server at the paired home address",
+    "server_url": "http://192.168.0.5:8080",
+    "addresses": {
+      "home": "http://192.168.0.5:8080",
+      "away": null
+    },
+    "answers": {
+      "http://192.168.0.5:8080": "other"
+    },
+    "current": null,
+    "pick": null,
+    "asked": ["http://192.168.0.5:8080"],
+    "rechecks": true,
+    "background_pick": null
+  },
+  {
+    "name": "no addresses, the paired URL answers (fe#560)",
     "server_url": "https://paired.example",
     "addresses": null,
-    "answers": {},
-    "current": null,
-    "pick": "https://paired.example",
-    "asked": [],
-    "rechecks": false,
-    "token_before_pick": "https://paired.example"
-  },
-  {
-    "name": "away is the paired URL: nothing stands in",
-    "server_url": "https://away.example",
-    "addresses": { "home": null, "away": "https://away.example/" },
-    "answers": {},
-    "current": "https://away.example",
-    "pick": "https://away.example",
-    "asked": [],
-    "rechecks": false,
-    "token_before_pick": "https://away.example"
-  },
-  {
-    "name": "no home, the paired URL answers: it stays",
-    "server_url": "https://paired.example",
-    "addresses": { "home": null, "away": "https://away.example" },
-    "answers": { "https://paired.example": "srv" },
+    "answers": {
+      "https://paired.example": "srv"
+    },
     "current": "https://paired.example",
     "pick": "https://paired.example",
     "asked": ["https://paired.example"],
     "rechecks": false,
-    "token_before_pick": null
+    "background_pick": "https://paired.example"
+  },
+  {
+    "name": "no addresses, the paired URL does not answer (fe#560)",
+    "server_url": "https://paired.example",
+    "addresses": null,
+    "answers": {},
+    "current": null,
+    "pick": null,
+    "asked": ["https://paired.example"],
+    "rechecks": true,
+    "background_pick": null
+  },
+  {
+    "name": "no addresses, another server at the paired URL (fe#560)",
+    "server_url": "https://paired.example",
+    "addresses": null,
+    "answers": {
+      "https://paired.example": "other"
+    },
+    "current": null,
+    "pick": null,
+    "asked": ["https://paired.example"],
+    "rechecks": true,
+    "background_pick": null
+  },
+  {
+    "name": "away is the paired URL: asked once",
+    "server_url": "https://away.example",
+    "addresses": {
+      "home": null,
+      "away": "https://away.example/"
+    },
+    "answers": {
+      "https://away.example": "srv"
+    },
+    "current": "https://away.example",
+    "pick": "https://away.example",
+    "asked": ["https://away.example"],
+    "rechecks": false,
+    "background_pick": "https://away.example"
+  },
+  {
+    "name": "away is the paired URL, another server there (fe#560)",
+    "server_url": "https://away.example",
+    "addresses": {
+      "home": null,
+      "away": "https://away.example/"
+    },
+    "answers": {
+      "https://away.example": "other",
+      "https://away.example/": "other"
+    },
+    "current": null,
+    "pick": null,
+    "asked": ["https://away.example"],
+    "rechecks": true,
+    "background_pick": null
+  },
+  {
+    "name": "no home, the paired URL answers: it stays",
+    "server_url": "https://paired.example",
+    "addresses": {
+      "home": null,
+      "away": "https://away.example"
+    },
+    "answers": {
+      "https://paired.example": "srv"
+    },
+    "current": "https://paired.example",
+    "pick": "https://paired.example",
+    "asked": ["https://paired.example"],
+    "rechecks": false,
+    "background_pick": "https://paired.example"
   },
   {
     "name": "no home, the paired URL gives a captive page or a gateway error: away",
     "server_url": "https://paired.example",
-    "addresses": { "home": null, "away": "https://away.example" },
-    "answers": {},
+    "addresses": {
+      "home": null,
+      "away": "https://away.example"
+    },
+    "answers": {
+      "https://away.example": "srv"
+    },
     "current": "https://away.example",
     "pick": "https://away.example",
-    "asked": ["https://paired.example"],
+    "asked": ["https://paired.example", "https://away.example"],
     "rechecks": true,
-    "token_before_pick": null
+    "background_pick": "https://away.example"
   },
   {
     "name": "no home, another server at the paired URL: away",
     "server_url": "https://paired.example",
-    "addresses": { "home": null, "away": "https://away.example" },
-    "answers": { "https://paired.example": "other" },
+    "addresses": {
+      "home": null,
+      "away": "https://away.example"
+    },
+    "answers": {
+      "https://paired.example": "other",
+      "https://away.example": "srv"
+    },
     "current": "https://away.example",
     "pick": "https://away.example",
+    "asked": ["https://paired.example", "https://away.example"],
+    "rechecks": true,
+    "background_pick": "https://away.example"
+  },
+  {
+    "name": "no home, neither the paired URL nor away answers as this server",
+    "server_url": "https://paired.example",
+    "addresses": {
+      "home": null,
+      "away": "https://away.example"
+    },
+    "answers": {
+      "https://paired.example": "other"
+    },
+    "current": null,
+    "pick": null,
+    "asked": ["https://paired.example", "https://away.example"],
+    "rechecks": true,
+    "background_pick": null
+  },
+  {
+    "name": "a pick no longer the account's own counts as none",
+    "server_url": "https://paired.example",
+    "addresses": null,
+    "answers": {
+      "https://paired.example": "srv"
+    },
+    "current": "https://old.example",
+    "pick": "https://paired.example",
     "asked": ["https://paired.example"],
     "rechecks": true,
-    "token_before_pick": null
+    "background_pick": "https://paired.example"
   }
 ]

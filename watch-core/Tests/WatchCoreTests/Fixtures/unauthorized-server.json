@@ -1,0 +1,44 @@
+[
+  {
+    "name": "the account's server still answers there: its 401 stands",
+    "from_proxy": false,
+    "answered": "srv",
+    "stands": true
+  },
+  {
+    "name": "another server holds the address now: its 401 is no sign-out",
+    "from_proxy": false,
+    "answered": "other",
+    "stands": false
+  },
+  {
+    "name": "nothing answers as a server there: no sign-out",
+    "from_proxy": false,
+    "answered": null,
+    "stands": false
+  },
+  {
+    "name": "a blank answer is not this server's",
+    "from_proxy": false,
+    "answered": "",
+    "stands": false
+  },
+  {
+    "name": "a proxy's 401 in front of the account's server stands as the proxy's",
+    "from_proxy": true,
+    "answered": "srv",
+    "stands": true
+  },
+  {
+    "name": "a proxy that refuses the tokenless ask too stands as the proxy's",
+    "from_proxy": true,
+    "answered": null,
+    "stands": true
+  },
+  {
+    "name": "a 401 read as a proxy's, from another server: not this server",
+    "from_proxy": true,
+    "answered": "other",
+    "stands": false
+  }
+]

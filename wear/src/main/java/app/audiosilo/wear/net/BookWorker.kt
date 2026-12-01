@@ -66,16 +66,25 @@ class BookWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         }
         http = WifiRequest.bind(ApiClient.shared, network)
       }
-      // This run's own pick over its own network: home only after the tokenless probe says it is
-      // this server (decision 3), so a worker in the background may use home too (decision 9).
+      // This run's own pick over its own network, each address only after the tokenless probe says it
+      // is this server (decision 3, fe#560), so a worker in the background may use home too (decision
+      // 9). None answering, the run is as offline: the row waits on the connection and the backoff
+      // takes over.
       val client = http
       val probe: ServerIdProbe = { ApiClient.probeServerId(it, client) }
-      val base = AddressPicker.pick(account.serverUrl, account.addresses, account.serverId, probe)
+      val patient: ServerIdProbe = { ApiClient.patientProbe(it, client) }
+      val asked = AddressRouter.SINCE_BOOT()
+      val base = AddressPicker.pick(account.serverUrl, account.addresses, account.serverId, patient = patient, probe = probe)
       // Signed out or switched while it waited: this account's token goes nowhere now.
       if (model.account.value?.accountId != account.accountId) return Result.success()
-      // A run can outlast the network its pick was proven on: a home pick is proven again as it ages.
+      // A run can outlast the network its pick was proven on: its pick is proven again as it ages.
       val marks = model.server.value?.marksUnauthorized
-      val api = ProvenBookServer(account, base, probe) { ApiClient(it, token, client, marks) }
+      val why = suspend { ApiClient.whyNoAnswer(AddressPicker.unproven(account.serverUrl, account.addresses), marks, client) }
+      lateinit var api: ProvenBookServer
+      api =
+        ProvenBookServer(account, base, probe, patient, AddressRouter.SINCE_BOOT, asked, why) {
+          ApiClient(it, token, client, marks, account.serverId) { api.disproved() }
+        }
       val run =
         BookDownload(api, model.downloads, model.files, ref, onProgress = { rec, done, total -> updateForeground(rec, percent(rec, done, total)) })
       // The bytes are read and written with blocking calls: not on the default dispatcher's few threads.

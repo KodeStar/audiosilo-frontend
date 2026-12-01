@@ -67,9 +67,13 @@ final class DownloadManager: ObservableObject {
   private var handedOff: [DownloadTaskTag: String] = [:]
 
   private let index = JSONFile<[DownloadRecord]>(url: Files.downloadsIndex)
-  /// The client for the account's current address, nil when signed out and before a launch's pick
-  /// allows the token (`AppModel.client`: the books wait for `resumeAll`, which follows the pick).
+  /// The client for the account's current address, nil when signed out and while no address has
+  /// answered as the account's server (`AppModel.client`).
   var client: () -> APIClient? = { nil }
+  /// The same, after waiting for the pick; throws why there is none (`AppModel.serverClient`).
+  var serverClient: () async throws -> APIClient? = { nil }
+  /// Told an address that no longer answers as the account's server.
+  var disproved: (String) -> Void = { _ in }
   var account: () -> Account? = { nil }
   /// Told whenever the list changes (watch-state).
   var onChange: (() -> Void)?
@@ -387,16 +391,18 @@ final class DownloadManager: ObservableObject {
     }
   }
 
+  /// Read for every request: a run can outlast the pick it began on (the watch left home), and
+  /// the token must not go on following that address. No address answering as the account's server
+  /// is no answer (the book waits on the connection). Signed out meanwhile, the run is over.
+  private func current() async throws -> APIClient {
+    guard let api = try await serverClient() else { throw CancellationError() }
+    return api
+  }
+
   private func run(_ key: String) async {
     // Ready, or failed (Try again queues it), since the run was asked for: nothing to do.
-    guard let r0 = records.first(where: { $0.id == key }), r0.wantsWork, client() != nil else { return }
+    guard let r0 = records.first(where: { $0.id == key }), r0.wantsWork, account() != nil else { return }
     let ref = r0.ref
-    /// Read for every request: a run can outlast the pick it began on (the watch left home), and
-    /// the token must not go on following that address. Signed out meanwhile, the run is over.
-    func current() throws -> APIClient {
-      guard let api = client() else { throw CancellationError() }
-      return api
-    }
     // A wait stays until the server answers (`DownloadWait.ends`).
     if !r0.isOriginal, r0.files.isEmpty || r0.state == .queued, r0.state != .preparing {
       update(key) { $0.state = .preparing }
@@ -518,9 +524,9 @@ final class DownloadManager: ObservableObject {
   private func transfer(_ key: String, files: [RenditionFile]) async throws {
     noteServerReady(key, files)
     guard !files.isEmpty else { return }
+    let api = try await current()
     let inFlight = await BackgroundDownloads.shared.inFlight()
     try Task.checkCancellation()
-    guard let api = client() else { throw CancellationError() }
     for file in files { try startFile(key, file, api: api, inFlight: inFlight) }
   }
 
@@ -535,7 +541,7 @@ final class DownloadManager: ObservableObject {
       let keeps = RenditionPlan.keepsTransfer(
         url: task.originalRequest?.url?.absoluteString, authorization: task.originalRequest?.value(forHTTPHeaderField: auth),
         wantedURL: request.url?.absoluteString, wantedAuthorization: request.value(forHTTPHeaderField: auth),
-        home: account()?.addresses?.home)
+        first: account().flatMap { AddressPicker.candidates(serverURL: $0.serverURL, addresses: $0.addresses).first })
       if keeps {
         handedOff[tag] = request.value(forHTTPHeaderField: auth) ?? ""
         if r.state != .downloading { update(key) { $0.state = .downloading } }
@@ -565,7 +571,8 @@ final class DownloadManager: ObservableObject {
 
   // MARK: - The background session's events
 
-  private func handle(_ e: DownloadEvent) {
+  /// `asked`: whose a 401 is has been asked (below).
+  private func handle(_ e: DownloadEvent, asked: Bool = false) {
     if !loaded {
       deferred.hold(e)
       reload()
@@ -585,6 +592,19 @@ final class DownloadManager: ObservableObject {
       if handedOff[tag] == (e.authorization ?? "") {
         handedOff[tag] = nil
         process(tag.book)
+      }
+      return
+    }
+    if case .refused(_, let error, _, let base) = e, error.status == 401, !asked {
+      // Another server may hold the address since the file was handed over (fe#560): its 401 fails
+      // no book as signed out. The hand-off stays while it is asked, so no run starts the file.
+      let serverId = account()?.serverId
+      Task {
+        var answered: String?
+        if let base { answered = await APIClient.patientProbe(base) }
+        let settled = e.settled(answered: answered, serverId: serverId)
+        if let base, case .failed = settled { disproved(base) }
+        handle(settled, asked: true)
       }
       return
     }
@@ -615,7 +635,7 @@ final class DownloadManager: ObservableObject {
         try? FileManager.default.removeItem(at: staged)
         fail(tag.book, "The watch could not keep a file of this book.")
       }
-    case .refused(_, let error, _):
+    case .refused(_, let error, _, _):
       handedOff[tag] = nil
       resumes.remove(tag)
       fractions[tag.book]?[tag.path] = nil
@@ -684,7 +704,7 @@ final class DownloadManager: ObservableObject {
   }
 
   private func scheduleProbe(resuming: Bool = false) {
-    guard loaded, active, client() != nil else { return }
+    guard loaded, active, account() != nil else { return }
     let copies = records.filter { probeWork($0) != nil }
     let waiting = copies.contains { DownloadWait(message: $0.message) == .connection }
     if probe != nil {
@@ -699,12 +719,23 @@ final class DownloadManager: ObservableObject {
       try? await Task.sleep(for: .seconds(delay))
       guard !Task.isCancelled else { return }
       let copies = records.filter { probeWork($0) != nil }
-      if !copies.isEmpty, let base = client()?.base, let owner = account() {
-        // One request for every book, read against the account and address it was made for.
-        let online = await APIClient.probeServerId(base) == owner.serverId
+      if !copies.isEmpty, let owner = account() {
+        // One request for every book, read against the account and address it was made for. With
+        // no address answering as its server yet, the pick's own ask says (with no token too).
+        let base = client()?.base
+        var online = false
+        if let base {
+          let answered = await APIClient.probeServerId(base)
+          online = answered == owner.serverId
+          // Another server's answer: no token goes there any more (fe#560).
+          if answered != nil, !online { disproved(base) }
+        } else {
+          online = (try? await serverClient()) != nil
+        }
         guard !Task.isCancelled else { return }
         missedProbes = DownloadProbe.missed(missedProbes, online: online, waiting: waiting)
-        if account()?.accountId == owner.accountId, client()?.base == base {
+        let now = client()?.base
+        if account()?.accountId == owner.accountId, base == nil || now == nil || now == base {
           for before in copies {
             guard let r = record(before.ref), r.folder == before.folder,
                   let work = probeWork(r) else { continue }

@@ -173,17 +173,18 @@ internal class PendingRevokes(
    * A session exchanged but not kept (fe#540: the account changed meanwhile, or the watch could not
    * clear the previous one or keep the new one): recorded as a sign-out's is, the address that
    * answered the exchange first (the account's own may not reach the server), then its logout
-   * tried once there. Ended there, the request goes; otherwise it waits for `retry`, and the
-   * answer is true. One that can't be recorded (a full disk) still gets the one try, as before.
+   * tried once there (`base` null: that address only redirected to the server, so it is not). Ended
+   * there, the request goes; otherwise it waits for `retry`, and the answer is true. One that can't be
+   * recorded (a full disk) still gets the one try, as before.
    */
   suspend fun endUnkept(
     account: Account,
     token: String,
-    base: String,
+    base: String?,
     logout: suspend (String, String) -> Unit = { b, t -> ApiClient(b, t).logout() },
   ): Boolean {
     val recorded = remember(account, token, first = base)
-    val ended = endsAt(base, token, logout)
+    val ended = base != null && endsAt(base, token, logout)
     if (recorded && ended) file(token).delete()
     return recorded && !ended
   }

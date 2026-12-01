@@ -1,49 +1,91 @@
 // Which of the account's addresses the watch uses now (the phone's address runner, cut down):
-// re-picked at launch, on coming to the foreground and every 90 s while in it. Home only after
-// a tokenless probe answered this server's id (AddressPicker); else away; else the paired URL.
-// With no home address, away stands in for a paired URL that does not answer as this server, so
-// a sign-in through away stays there until the paired URL works again (fe#519), and a token
-// waits for that pick instead of going to the paired URL unasked (`tokenBase`, `proven`). The
-// state and its rules are Core's AddressPick; this adds the timer and publishes the pick.
+// re-picked at launch, on coming to the foreground and every 90 s while in it. Home, then away,
+// else the paired URL (with no home address, the paired URL, then away standing in for it, fe#519),
+// each only once a tokenless probe answered this server's id (AddressPicker, fe#560). While none
+// has, a token waits for the pick and goes nowhere (`tokenBase`, `proven`). The state and its
+// rules are Core's AddressPick; this adds the timer and publishes the pick.
 import Foundation
 
 @MainActor
 final class AddressRouter: ObservableObject {
-  /// How often home is asked again in the foreground.
+  /// How often home is asked again in the foreground (a proof lasts as long: `AddressPick.PROOF`).
   static let HOME_RECHECK: TimeInterval = 90
 
   @Published private(set) var current: String?
   /// The pick's state and rules (Core, tested on the host).
   private let pick: AddressPick
+  /// What has answered as the server in this sign-in (Core).
+  private let kept = ProvenAddresses(url: Files.provenAddresses)
   private var timer: Timer?
 
   init() {
-    pick = AddressPick(probe: APIClient.probeServerId)
+    pick = AddressPick(
+      probe: { await APIClient.answerAt($0, timeout: APIClient.PROBE_TIMEOUT) },
+      patient: { await APIClient.answerAt($0, timeout: APIClient.PATIENT_PROBE_TIMEOUT) }, kept: kept)
     pick.changed = { [weak self] in self?.current = $0 }
+    kept.forgot = { base in
+      if let base { SyncUploader.shared.cancel(to: base) } else { SyncUploader.shared.cancelAll() }
+    }
   }
 
   /// The address for `account` now, for what carries no token (the server check, the address
-  /// shown): the pick while it is still one of its own; with none (a launch, before the probe),
-  /// what a home that did not answer leaves, never a home address unproven while another is known.
+  /// shown): the pick while it is still one of its own; with none, `AddressPicker.unproven`.
   func base(for account: Account) -> String {
     pick.base(serverURL: account.serverURL, addresses: account.addresses)
   }
 
-  /// Where the token may go now: nil while it must wait for the pick (no pick yet, and away
-  /// stands in for a paired URL not yet asked: `AddressPicker.tokenBase`).
+  /// Where the token may go now: nil while no address has answered as this server in the last 90 s
+  /// (`AddressPick.tokenBase`).
   func tokenBase(for account: Account) -> String? {
     pick.tokenBase(serverURL: account.serverURL, addresses: account.addresses)
   }
 
-  /// Where the token may go once the pick allows it: joins the pick in flight, else makes one.
-  func proven(for account: Account) async -> String? {
-    await pick.proven(serverURL: account.serverURL, addresses: account.addresses, serverId: account.serverId)
+  /// Where the token may go once the pick allows it: joins the pick in flight, else makes one
+  /// (`home` false in the background: never home while another is known).
+  func proven(for account: Account, home: @MainActor () -> Bool) async -> String? {
+    await pick.proven(serverURL: account.serverURL, addresses: account.addresses, serverId: account.serverId, home: home)
   }
 
-  /// Start on the address the sign-in answered at (already proven: the exchange checked it). A
-  /// probe still in flight is dropped (Wear's `start`): its answer is older than the exchange's.
-  func start(at url: String?) {
-    pick.start(at: url)
+  /// Whether `url` has answered as this server, asked now unless it is the pick.
+  func proves(_ url: String, for account: Account) async -> Bool {
+    await pick.proves(url, serverURL: account.serverURL, addresses: account.addresses, serverId: account.serverId)
+  }
+
+  /// Where the background upload may be handed over with nothing proven now (`AddressPicker.remembered`).
+  func remembered(for account: Account) -> String? {
+    pick.remembered(serverURL: account.serverURL, addresses: account.addresses)
+  }
+
+  /// Whose sign-in is remembered.
+  func follow(_ account: @escaping () -> Account?) {
+    kept.signIn = { account().map { ProvenAddresses.signIn(accountId: $0.accountId, at: $0.signedInAt) } }
+  }
+
+  /// The phone sent the pair again, for the sign-in kept.
+  func sentAgain(from old: Account, to next: Account) {
+    pick.sentAgain(from: old.serverURL, to: next.serverURL)
+  }
+
+  /// The account's addresses changed (`AddressPick.moved`).
+  func moved(from old: ServerAddresses?, to next: ServerAddresses?) {
+    pick.moved(from: old, to: next)
+  }
+
+  /// Whether a client made for `url` may send the token there now (`AddressPick.holds`).
+  func holds(_ url: String) -> Bool {
+    pick.holds(url)
+  }
+
+  /// Another server answers at `url` now: not the pick any more.
+  func disproved(_ url: String) {
+    pick.disproved(url)
+  }
+
+  /// Start on the address the sign-in answered at (already proven: the exchange, sent at `asked`,
+  /// checked it; nil when it did not answer there itself). A probe still in flight is dropped (Wear's
+  /// `start`): its answer is older than the exchange's.
+  func start(at url: String?, asked: ContinuousClock.Instant) {
+    pick.start(at: url, asked: asked)
   }
 
   func repick(_ account: Account) async {
@@ -71,13 +113,14 @@ final class AddressRouter: ObservableObject {
 
   /// Going to the background: the watch may join another network before it is back, where
   /// another box can hold the same private address, so a home pick is dropped until the next
-  /// probe proves it again (the token never goes to a home address checked elsewhere). A probe
-  /// still in flight is dropped too, or its answer would land home after this.
+  /// probe proves it again (the token never goes to a home address checked elsewhere), and
+  /// nothing takes its place unasked. A probe still in flight is dropped too, or its answer
+  /// would land home after this.
   func leaveHome(_ account: Account) {
     pick.leaveHome(serverURL: account.serverURL, addresses: account.addresses)
   }
 
-  /// Signed out: no pick.
+  /// Signed out: no pick, and no upload left with the system (`ProvenAddresses.end`).
   func reset() {
     pick.reset()
   }

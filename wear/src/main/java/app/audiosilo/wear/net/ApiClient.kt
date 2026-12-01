@@ -34,6 +34,7 @@ import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -55,12 +56,19 @@ import okhttp3.Response
 /**
  * `marksUnauthorized`: whether the server is known to mark its 401s (its last `/server` answer's
  * `unauthorized_mark`; null when not known): an unmarked 401 is then a proxy's (`APIError.fromProxy`).
+ * `serverId`: the account's server, which a 401 to the token is checked against (null: not checked),
+ * and `disproved` is told the base when it no longer answers as that server. `holds`: whether the base is
+ * still proven for the token, asked before each request with it (always, for a client made for one
+ * request or whose caller asks).
  */
 class ApiClient(
   base: String,
   private val token: String?,
   private val http: OkHttpClient = shared,
   private val marksUnauthorized: Boolean? = null,
+  private val serverId: String? = null,
+  private val holds: suspend () -> Boolean = { true },
+  private val disproved: suspend (String) -> Unit = {},
 ) : BookServer, ListeningSyncTransport {
   val base: String = AddressPicker.trimSlashes(base)
 
@@ -79,12 +87,15 @@ class ApiClient(
     return b.build()
   }
 
+  /** A success's body, and whether this address gave it itself (`AddressPicker.answersItself`). */
+  private class Answer(val body: String, val itself: Boolean)
+
   /**
    * The answer's body when it is a success; else the server's answer as an `APIError`. The body is
    * read off the caller's thread: the model calls from the main thread, where a body still on the
-   * wire must not be read.
+   * wire must not be read. `itself`: only this address's own answer.
    */
-  private suspend fun execute(r: Request, timeout: Double): String =
+  private suspend fun execute(r: Request, timeout: Double, itself: Boolean = false): Answer =
     withContext(Dispatchers.IO) {
       // The client's read timeout cuts a slow answer whatever the call's budget, so a longer
       // budget (an unscanned book indexed on demand) needs a client that waits as long.
@@ -92,25 +103,57 @@ class ApiClient(
       val call = client.newCall(r)
       call.timeout().timeout((timeout * 1000).toLong(), TimeUnit.MILLISECONDS)
       call.await().use { resp ->
+        val own = AddressPicker.answersItself(r.url.toString(), resp.request.url.toString())
+        if (itself && !own) throw IOException("another address answers for $base")
         val text = resp.body?.string()
-        check(resp, text, marksUnauthorized)
-        text ?: ""
+        checked(resp, text)
+        Answer(text ?: "", own)
       }
     }
 
+  /**
+   * [check], then whose a 401 to the token is: one that says nothing of this account
+   * (`UnauthorizedOrigin.stands`, the base asked again with no token) is thrown as no answer.
+   */
+  private suspend fun checked(resp: Response, body: String?) {
+    try {
+      check(resp, body, marksUnauthorized)
+    } catch (e: APIError) {
+      if (e.status != 401 || token == null || serverId == null) throw e
+      if (UnauthorizedOrigin.stands(e.fromProxy, patientProbe(base, http), serverId)) throw e
+      disproved(base)
+      throw IOException("another server at $base")
+    }
+  }
+
   private suspend fun <T> send(r: Request, serializer: KSerializer<T>, timeout: Double = TIMEOUT): T =
-    withContext(Dispatchers.IO) { Wire.json.decodeFromString(serializer, execute(r, timeout)) }
+    withContext(Dispatchers.IO) {
+      // No answer, as if it were offline: the next client asks who answers first.
+      if (!holds()) throw IOException("$base is no longer proven")
+      Wire.json.decodeFromString(serializer, execute(r, timeout).body)
+    }
 
   // Routes
 
-  suspend fun serverInfo(timeout: Double = TIMEOUT): ServerInfo = send(request("GET", "/server"), ServerInfo.serializer(), timeout)
+  /** Who answers at this address itself (`AddressPicker.answersItself`). */
+  suspend fun serverInfo(timeout: Double = TIMEOUT): ServerInfo =
+    withContext(Dispatchers.IO) { Wire.json.decodeFromString(ServerInfo.serializer(), execute(request("GET", "/server"), timeout, itself = true).body) }
 
-  suspend fun exchange(pairingToken: String, deviceName: String): AuthSession {
+  /**
+   * A sign-in's session. `itself`: whether this address answered (`AddressPicker.answersItself`). Else
+   * it only points at the server, and no session token goes to it.
+   */
+  class SignIn(val session: AuthSession, val itself: Boolean)
+
+  suspend fun exchange(pairingToken: String, deviceName: String): SignIn {
     val body = buildJsonObject {
       put("pairing_token", pairingToken)
       put("device_name", deviceName)
     }
-    return send(request("POST", "/auth/exchange", body = body.toString()), AuthSession.serializer())
+    return withContext(Dispatchers.IO) {
+      val answer = execute(request("POST", "/auth/exchange", body = body.toString()), TIMEOUT)
+      SignIn(Wire.json.decodeFromString(AuthSession.serializer(), answer.body), answer.itself)
+    }
   }
 
   /**
@@ -166,7 +209,7 @@ class ApiClient(
       }
       return Fetched(resp.code, resp.header("ETag"), body.byteStream())
     }
-    resp.use { check(it, it.body?.string(), marksUnauthorized) }
+    resp.use { checked(it, it.body?.string()) }
     throw IOException("unexpected ${resp.code}")
   }
 
@@ -189,8 +232,11 @@ class ApiClient(
     /** An unscanned book folder is indexed on demand by `/item` and `/chapters` (fe#154). */
     const val UPSTREAM_TIMEOUT = 30.0
 
-    /** How long a home address gets to answer the tokenless probe. */
+    /** How long an address gets to answer the tokenless probe while another is left to try. */
     const val PROBE_TIMEOUT = 2.5
+
+    /** The same with none left to try ([patientProbe]). */
+    private const val PATIENT_PROBE_TIMEOUT = 10.0
 
     /** This build's version (`versionName`, the phone app's). */
     val APP_VERSION: String = BuildConfig.VERSION_NAME ?: "0"
@@ -213,13 +259,48 @@ class ApiClient(
     }
 
     /** Ask `url` who it is with NO token: its `server_id`, else null. Never throws but a cancel. */
-    suspend fun probeServerId(url: String, http: OkHttpClient = shared): String? =
-      orNull { ApiClient(url, null, http).serverInfo(PROBE_TIMEOUT).serverId }
+    suspend fun probeServerId(url: String, http: OkHttpClient = shared, timeout: Double = PROBE_TIMEOUT): String? {
+      val asked = AddressRouter.SINCE_BOOT()
+      val id = orNull { ApiClient(url, null, http).serverInfo(timeout).serverId }
+      // Read much later (a freeze), its answer may be another network's.
+      return id.takeUnless { AddressRouter.aged(asked) }
+    }
+
+    /**
+     * The probe of an address with none left to try: a slow link's first connection can outlast
+     * `PROBE_TIMEOUT`.
+     */
+    suspend fun patientProbe(url: String, http: OkHttpClient = shared): String? = probeServerId(url, http, PATIENT_PROBE_TIMEOUT)
+
+    /**
+     * Why no address answered as the account's server, `base` asked again with no token: a sign-in
+     * proxy's refusal (fe#499) when it turns even that ask away, else no answer. The server itself
+     * never answers it with a 401, and one that reads as a server's is another server's: no word on
+     * the sign-in (`UnauthorizedOrigin.stands`).
+     */
+    suspend fun whyNoAnswer(base: String, marksUnauthorized: Boolean?, http: OkHttpClient = shared): Exception {
+      try {
+        ApiClient(base, null, http, marksUnauthorized).serverInfo(PROBE_TIMEOUT)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: APIError) {
+        if (e.fromProxy) return e
+      } catch (_: Exception) {}
+      return IOException("no address of the server answers")
+    }
 
     /** Whether an error means the request timed out (no fallback to a home address after one). */
     fun isTimeout(e: Throwable): Boolean =
       e is SocketTimeoutException || (e is InterruptedIOException && e.message == "timeout")
   }
+}
+
+/**
+ * Where the outbox goes while no address has answered as the account's server: nothing is sent, and
+ * it counts as a failed attempt.
+ */
+object NoServer : ListeningSyncTransport {
+  override suspend fun syncListening(request: SyncRequest): SyncResponse = throw IOException("no address of the server answers")
 }
 
 /** Run a call without blocking a thread; a cancelled coroutine cancels the call. */

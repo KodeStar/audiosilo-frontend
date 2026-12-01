@@ -10,6 +10,9 @@ import Foundation
 struct SyncUploadAnswer {
   var tag: SyncUploadTag
   var outcome: BackgroundSync.Outcome
+  /// An answer that is not the batch's, and the address it was sent to: what it says of that address
+  /// (`AppModel.recheck`). `unauthorized`: its 401.
+  var refused: (base: String, unauthorized: APIError?)?
 }
 
 final class SyncUploader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
@@ -70,13 +73,21 @@ final class SyncUploader: NSObject, URLSessionDataDelegate, @unchecked Sendable 
     }
   }
 
-  /// Forget any upload (signed out).
+  /// Take back any upload (signed out or in again: its token is not this sign-in's).
   func cancelAll() {
     lock.lock()
     newest = 0
     lock.unlock()
     session.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
     Self.removeBodies(before: .max)
+  }
+
+  /// Take back an upload handed over to `base`, its address no longer (the outbox keeps the events).
+  func cancel(to base: String) {
+    guard let at = URLEndpoint(base) else { return }
+    session.getAllTasks { tasks in
+      for t in tasks where t.originalRequest?.url.flatMap({ URLEndpoint($0.absoluteString) }) == at { t.cancel() }
+    }
   }
 
   /// A background wake for this session: resolves once the system's events are delivered.
@@ -125,7 +136,14 @@ final class SyncUploader: NSObject, URLSessionDataDelegate, @unchecked Sendable 
     if (error as? URLError)?.code == .cancelled { return }
     guard let tag = BackgroundSync.tag(task.taskDescription, as: SyncUploadTag.self) else { return }
     let status = error == nil ? (task.response as? HTTPURLResponse)?.statusCode : nil
-    let answer = SyncUploadAnswer(tag: tag, outcome: BackgroundSync.outcome(status: status, body: body))
+    var answer = SyncUploadAnswer(tag: tag, outcome: BackgroundSync.outcome(status: status, body: body))
+    if let status, answer.outcome == .keep, let base = APIClient.base(of: task.originalRequest?.url) {
+      let mark = (task.response as? HTTPURLResponse)?.value(forHTTPHeaderField: UnauthorizedOrigin.HEADER)
+      let unauthorized = status != 401 ? nil : APIError(
+        status: status, body: body, retryAfterHeader: nil, markHeader: mark,
+        marksUnauthorized: ServerCache.load()?.marksUnauthorized)
+      answer.refused = (base, unauthorized)
+    }
     lock.lock()
     waiting.append(answer)
     lock.unlock()

@@ -1,9 +1,10 @@
 // Which address the watch talks to, a port of targets/watch/Core/AddressPicker.swift (itself the
 // phone's `src/lib/server-address.ts` (`chooseAddress`, `pickAddress`, `mergeAddresses`),
 // `src/lib/url-host.ts` (`urlEndpoint`) and `src/components/connect/connect-model.ts`
-// (`pairingFallback`)). CROSS-REPO section 7: a home address is used only after a
-// tokenless `GET <home>/api/v1/server` answered this account's `server_id`; NEVER does a token
-// (session or pairing) go to a home address before that. Self-signed (W4 decision 4): no
+// (`pairingFallback`)). CROSS-REPO section 7: NEVER does a token (session or pairing) go to a home
+// address before a tokenless `GET <home>/api/v1/server` answered this account's `server_id`. Stricter
+// than the phone, no session token goes to any of the account's addresses before that, the only one
+// it has included (fe#560). Self-signed (W4 decision 4): no
 // certificate override; the server's plain-HTTP home address is the way in at home, under
 // `pairingFallback`'s rule.
 package app.audiosilo.wear.core
@@ -72,20 +73,23 @@ object AddressPicker {
   fun fallback(serverURL: String, addresses: ServerAddresses?): String = addresses?.away ?: serverURL
 
   /**
-   * The address before anything was probed: what a home that did not answer leaves, so the token
-   * never goes to a home address unproven while another is known.
+   * The address shown, and asked with no token (the server check), while none has answered: what a
+   * home that did not answer leaves. Never where a token goes ([tokenBase]).
    */
   fun unproven(serverURL: String, addresses: ServerAddresses?): String =
     if (addresses?.home == null) serverURL else fallback(serverURL, addresses)
 
   /**
-   * The pick, given what home answered (`homeServerId`, null for no answer): home only on this
-   * account's own `server_id`; no home address keeps the paired URL.
+   * The addresses a token may go to, best first, each only once it has answered as this server
+   * (fe#560): home, then away (else the paired URL); with no home address the paired URL, then the
+   * away address that stands in for it when it is another one (fe#519). `home` false leaves the home
+   * address out while another is known (an app in the background: the watch may have left).
    */
-  fun choose(serverURL: String, addresses: ServerAddresses?, serverId: String, homeServerId: String?): String {
-    val home = addresses?.home ?: return serverURL
-    if (homeServerId != null && homeServerId == serverId) return home
-    return fallback(serverURL, addresses)
+  fun candidates(serverURL: String, addresses: ServerAddresses?, home: Boolean = true): List<String> {
+    val last = fallback(serverURL, addresses)
+    val first = addresses?.home ?: serverURL
+    if (sameURL(first, last)) return listOf(first)
+    return if (!home && addresses?.home != null) listOf(last) else listOf(first, last)
   }
 
   /**
@@ -99,47 +103,42 @@ object AddressPicker {
   fun isThisServer(info: ServerInfo, serverId: String): Boolean = info.serverId == serverId
 
   /**
-   * The address that stands in for the paired URL while it does not answer as this server (fe#519):
-   * with no home address, the away address when it is another one. Null otherwise (with a home
-   * address, `choose` already falls back to away).
+   * The address a token may go to given the pick (`current`, null while none has answered): the pick
+   * while it is one of the account's own. Null otherwise: whatever is there may be a captive page or
+   * another box, the only address the watch has included (fe#560), so the token waits for the pick
+   * to prove one, at a launch as in a worker.
    */
-  private fun standIn(serverURL: String, addresses: ServerAddresses?): String? =
-    addresses?.away?.takeIf { addresses.home == null && !sameURL(it, serverURL) }
+  fun tokenBase(current: String?, serverURL: String, addresses: ServerAddresses?): String? =
+    current?.takeIf { isOwn(it, serverURL, addresses) }
 
   /**
-   * The address a token may go to given the pick (`current`, null before the first): the pick while
-   * it is one of the account's own; with none, `unproven`, except while away can stand in for the
-   * paired URL ([standIn]). Null then: the paired URL may be a captive page or another box, so the
-   * token waits for the pick to prove it (fe#519), at a launch as in a worker.
+   * Pick now: the first of [candidates] that, asked with no token, answers as this server; the last
+   * one, with nothing left to try after it, with `patient`'s longer wait (a slow link). Null when none
+   * does (offline, a captive page, another server there now): no token goes anywhere. So a sign-in
+   * made through away when the paired URL gave a captive page or a gateway error stays there until
+   * the paired URL works again.
    */
-  fun tokenBase(current: String?, serverURL: String, addresses: ServerAddresses?): String? {
-    if (current != null && isOwn(current, serverURL, addresses)) return current
-    if (standIn(serverURL, addresses) != null) return null
-    return unproven(serverURL, addresses)
-  }
-
-  /**
-   * Pick now: probe home (when there is one, with no token), then `choose`. With no home address but
-   * a `standIn`, the paired URL is asked who it is (with no token): it is kept while it answers as
-   * this server, else the away address is used, so a sign-in made through away when the paired URL
-   * gave a captive page or a gateway error stays there until the paired URL works again.
-   */
-  suspend fun pick(serverURL: String, addresses: ServerAddresses?, serverId: String, probe: ServerIdProbe): String {
-    val home = addresses?.home
-    if (home != null) return choose(serverURL, addresses, serverId, probe(home))
-    val away = standIn(serverURL, addresses) ?: return serverURL
-    return if (probe(serverURL) == serverId) serverURL else away
+  suspend fun pick(
+    serverURL: String,
+    addresses: ServerAddresses?,
+    serverId: String,
+    home: Boolean = true,
+    patient: ServerIdProbe? = null,
+    probe: ServerIdProbe,
+  ): String? {
+    val all = candidates(serverURL, addresses, home)
+    return all.firstOrNull { (if (it == all.last()) patient ?: probe else probe)(it) == serverId }
   }
 
   /**
    * Whether the foreground asks the pick again every `HOME_RECHECK` (walking in the door, or the
-   * paired URL coming back, raises no event): with a home address, or while the pick (`current`) is
-   * the `standIn` for a paired URL that did not answer.
+   * paired URL coming back, raises no event): while nothing has answered, with a home address, or
+   * while the pick (`current`) is the away address standing in for the paired URL.
    */
   fun rechecks(current: String?, serverURL: String, addresses: ServerAddresses?): Boolean {
     if (addresses?.home != null) return true
-    val away = standIn(serverURL, addresses) ?: return false
-    return current != null && sameURL(current, away)
+    val url = tokenBase(current, serverURL, addresses) ?: return true
+    return !sameURL(url, serverURL)
   }
 
   /**
@@ -160,9 +159,25 @@ object AddressPicker {
 
   /** Whether `url` is one of the account's own addresses (a pick that no longer is falls back). */
   fun isOwn(url: String, serverURL: String, addresses: ServerAddresses?): Boolean =
-    sameURL(url, serverURL) ||
-      addresses?.home?.let { sameURL(url, it) } == true ||
-      addresses?.away?.let { sameURL(url, it) } == true
+    sameURL(url, serverURL) || isHome(url, addresses) || addresses?.away?.let { sameURL(url, it) } == true
+
+  /**
+   * Whether the answer came from the address asked (`asked`, a request's URL), given the URL that
+   * answered in the end. A redirect to another host or port is no proof of this address (fe#560): its
+   * box only points at the server, and the token would go to that box first. (OkHttp drops the token
+   * on such a redirect, so nothing signed in works there anyway: the server's 401 to the bare request
+   * would read as signed out.) The same host's https is its own answer (the Apple Watch's system makes
+   * that change itself too). Shared cases in
+   * watch-core/Tests/WatchCoreTests/Fixtures/redirected-answer.json.
+   */
+  fun answersItself(asked: String, answered: String): Boolean {
+    val a = URLEndpoint.parse(asked) ?: return false
+    val b = URLEndpoint.parse(answered) ?: return false
+    return a == b || (a.host == b.host && a.scheme == "http" && a.port == "80" && b.scheme == "https" && b.port == "443")
+  }
+
+  /** Whether `url` is the account's home address. */
+  fun isHome(url: String, addresses: ServerAddresses?): Boolean = addresses?.home?.let { sameURL(url, it) } == true
 
   /**
    * Where to exchange when `base` could not connect without a server answering (and not a timeout):

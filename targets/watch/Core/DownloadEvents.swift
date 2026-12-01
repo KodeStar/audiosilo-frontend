@@ -13,8 +13,8 @@ struct DownloadTaskTag: Codable, Hashable {
 enum DownloadEvent {
   /// The file, moved out of the system's temporary location to `staged`.
   case finished(DownloadTaskTag, staged: URL)
-  /// The server refused (the status was not 200/206).
-  case refused(DownloadTaskTag, APIError, authorization: String?)
+  /// The server refused (the status was not 200/206), at `base` (nil when the request named none).
+  case refused(DownloadTaskTag, APIError, authorization: String?, base: String? = nil)
   /// No answer, or the transfer broke; `resumeData` resumes it.
   case failed(DownloadTaskTag, resumeData: Data?, authorization: String?)
   /// Bytes came in: this share of the file is here (0...1). Only while the app runs: a suspended
@@ -23,16 +23,27 @@ enum DownloadEvent {
 
   var tag: DownloadTaskTag {
     switch self {
-    case .finished(let tag, _), .refused(let tag, _, _), .failed(let tag, _, _), .progress(let tag, _): return tag
+    case .finished(let tag, _), .refused(let tag, _, _, _), .failed(let tag, _, _), .progress(let tag, _): return tag
     }
   }
 
   /// The `Authorization` header a refused or broken request sent; nil for the others.
   var authorization: String? {
     switch self {
-    case .refused(_, _, let sent), .failed(_, _, let sent): return sent
+    case .refused(_, _, let sent, _), .failed(_, _, let sent): return sent
     case .finished, .progress: return nil
     }
+  }
+
+  /// What a refusal is once its base was asked again who it is (`answered`, nil for no answer;
+  /// `serverId` nil with no account read yet): a 401 that says nothing of this account
+  /// (`UnauthorizedOrigin.stands`) is a broken transfer, tried again. Anything else is itself.
+  func settled(answered: String?, serverId: String?) -> DownloadEvent {
+    guard case .refused(let tag, let error, let sent, _) = self, error.status == 401 else { return self }
+    if let serverId, UnauthorizedOrigin.stands(fromProxy: error.fromProxy, answered: answered, serverId: serverId) {
+      return self
+    }
+    return .failed(tag, resumeData: nil, authorization: sent)
   }
 
   /// A failed request can change the book's state only under the token it used. A finished
@@ -67,7 +78,7 @@ struct DeferredDownloadEvents {
         if books.contains(tag.book) { return true }
         try? FileManager.default.removeItem(at: staged)
         return false
-      case .failed(let tag, _, _), .refused(let tag, _, _): return books.contains(tag.book)
+      case .failed(let tag, _, _), .refused(let tag, _, _, _): return books.contains(tag.book)
       case .progress: return false
       }
     }

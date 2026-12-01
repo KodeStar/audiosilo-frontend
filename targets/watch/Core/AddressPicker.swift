@@ -1,9 +1,10 @@
 // Which address the watch talks to, ports of the phone's `src/lib/server-address.ts`
 // (`chooseAddress`, `pickAddress`, `mergeAddresses`), `src/lib/url-host.ts` (`urlEndpoint`) and
 // `src/components/connect/connect-model.ts` (`pairingFallback`). CROSS-REPO
-// section 7: a home address is used only after a tokenless `GET <home>/api/v1/server` answered
-// this account's `server_id`; NEVER does a token (session or pairing) go to a home address
-// before that. Self-signed (decision 1): no certificate override; the server's plain-HTTP home
+// section 7: NEVER does a token (session or pairing) go to a home address before a tokenless
+// `GET <home>/api/v1/server` answered this account's `server_id`. Stricter than the phone, no
+// session token goes to any of the account's addresses before that, the only one it has included
+// (fe#560). Self-signed (decision 1): no certificate override; the server's plain-HTTP home
 // address is the way in at home, under `pairingFallback`'s rule.
 import Foundation
 
@@ -44,7 +45,8 @@ struct URLEndpoint: Equatable, Sendable {
   }
 }
 
-/// Asks an address who it is with NO token; the `server_id` it answered, else nil. Never throws.
+/// Asks an address who it is with NO token; the `server_id` it answered, else nil. `AddressPick`'s tell
+/// an answer that is no server's ("") from none (nil), as `APIClient.answerAt` does. Never throws.
 typealias ServerIdProbe = (String) async -> String?
 
 enum AddressPicker {
@@ -64,8 +66,8 @@ enum AddressPicker {
     addresses?.away ?? serverURL
   }
 
-  /// The address before anything was probed: what a home that did not answer leaves, so the
-  /// token never goes to a home address unproven while another is known.
+  /// The address shown, and asked with no token (the server check), while none has answered: what
+  /// a home that did not answer leaves. Never where a token goes (`tokenBase`).
   static func unproven(serverURL: String, addresses: ServerAddresses?) -> String {
     addresses?.home == nil ? serverURL : fallback(serverURL: serverURL, addresses: addresses)
   }
@@ -75,16 +77,31 @@ enum AddressPicker {
   /// the home address itself (paired on the home network: it syncs in the foreground).
   static func unattended(serverURL: String, addresses: ServerAddresses?) -> String? {
     let url = fallback(serverURL: serverURL, addresses: addresses)
-    if let home = addresses?.home, sameURL(url, home) { return nil }
+    if isHome(url, addresses) { return nil }
     return url
   }
 
-  /// The pick, given what home answered (`homeServerId`, nil for no answer): home only on this
-  /// account's own `server_id`; no home address keeps the paired URL.
-  static func choose(serverURL: String, addresses: ServerAddresses?, serverId: String, homeServerId: String?) -> String {
-    guard let home = addresses?.home else { return serverURL }
-    if let id = homeServerId, id == serverId { return home }
-    return fallback(serverURL: serverURL, addresses: addresses)
+  /// The address for the background upload when none is proven now (offline: the system sends it when
+  /// a network appears): `unattended`'s, when it is https (its certificate says whose it is, on any
+  /// network), not where home is, and one that answered as this server earlier in this sign-in
+  /// (`proven`, `ProvenAddresses`). Nil otherwise: the listening waits. Shared cases in
+  /// watch-core/Tests/WatchCoreTests/Fixtures/unattended-upload.json.
+  static func remembered(serverURL: String, addresses: ServerAddresses?, proven: [String]) -> String? {
+    guard let url = unattended(serverURL: serverURL, addresses: addresses), let at = URLEndpoint(url), at.scheme == "https",
+      addresses?.home.flatMap(URLEndpoint.init) != at, proven.contains(where: { sameURL($0, url) })
+    else { return nil }
+    return url
+  }
+
+  /// The addresses a token may go to, best first, each only once it has answered as this server
+  /// (fe#560): home, then away (else the paired URL); with no home address the paired URL, then the
+  /// away address that stands in for it when it is another one (fe#519). `home` false leaves the
+  /// home address out while another is known (work in the background: the watch may have left).
+  static func candidates(serverURL: String, addresses: ServerAddresses?, home: Bool = true) -> [String] {
+    let last = fallback(serverURL: serverURL, addresses: addresses)
+    let first = addresses?.home ?? serverURL
+    if sameURL(first, last) { return [first] }
+    return !home && addresses?.home != nil ? [last] : [first, last]
   }
 
   /// Whether a tokenless `GET /server` answer at one of the account's addresses is its own
@@ -97,43 +114,36 @@ enum AddressPicker {
     info.serverId == serverId
   }
 
-  /// The address that stands in for the paired URL while it does not answer as this server
-  /// (fe#519): with no home address, the away address when it is another one. Nil otherwise (with
-  /// a home address, `choose` already falls back to away).
-  private static func standIn(serverURL: String, addresses: ServerAddresses?) -> String? {
-    guard addresses?.home == nil, let away = addresses?.away, !sameURL(away, serverURL) else { return nil }
-    return away
-  }
-
-  /// The address a token may go to given the pick (`current`, nil before the first): the pick
-  /// while it is one of the account's own; with none, `unproven`, except while away can stand in
-  /// for the paired URL (`standIn`). Nil then: the paired URL may be a captive page or another box,
-  /// so the token waits for the pick to prove it (fe#519), at a launch as in a wake.
+  /// The address a token may go to given the pick (`current`, nil while none has answered): the
+  /// pick while it is one of the account's own. Nil otherwise: whatever is there may be a captive
+  /// page or another box, the only address the watch has included (fe#560), so the token waits for
+  /// the pick to prove one, at a launch as in a wake.
   static func tokenBase(current: String?, serverURL: String, addresses: ServerAddresses?) -> String? {
-    if let current, isOwn(current, serverURL: serverURL, addresses: addresses) { return current }
-    if standIn(serverURL: serverURL, addresses: addresses) != nil { return nil }
-    return unproven(serverURL: serverURL, addresses: addresses)
+    current.flatMap { isOwn($0, serverURL: serverURL, addresses: addresses) ? $0 : nil }
   }
 
-  /// Pick now: probe home (when there is one, with no token), then `choose`. With no home address
-  /// but a `standIn`, the paired URL is asked who it is (with no token): it is kept while it answers
-  /// as this server, else the away address is used, so a sign-in made through away when the paired
-  /// URL gave a captive page or a gateway error stays there until the paired URL works again.
-  static func pick(serverURL: String, addresses: ServerAddresses?, serverId: String, probe: ServerIdProbe) async -> String {
-    if let home = addresses?.home {
-      return choose(serverURL: serverURL, addresses: addresses, serverId: serverId, homeServerId: await probe(home))
-    }
-    guard let away = standIn(serverURL: serverURL, addresses: addresses) else { return serverURL }
-    return await probe(serverURL) == serverId ? serverURL : away
+  /// Pick now: the first of `candidates` that, asked with no token, answers as this server; the last
+  /// one, with nothing left to try after it, with `patient`'s longer wait (a slow link). Nil
+  /// when none does (offline, a captive page, another server there now): no token goes anywhere.
+  /// So a sign-in made through away when the paired URL gave a captive page or a gateway error
+  /// stays there until the paired URL works again.
+  static func pick(serverURL: String, addresses: ServerAddresses?, serverId: String, home: Bool = true,
+                   probe: ServerIdProbe, patient: ServerIdProbe? = nil) async -> String?
+  {
+    let all = candidates(serverURL: serverURL, addresses: addresses, home: home)
+    for url in all.dropLast() where await probe(url) == serverId { return url }
+    guard let last = all.last else { return nil }
+    let id = if let patient { await patient(last) } else { await probe(last) }
+    return id == serverId ? last : nil
   }
 
   /// Whether the foreground asks the pick again every `HOME_RECHECK` (walking in the door, or the
-  /// paired URL coming back, raises no event): with a home address, or while the pick (`current`)
-  /// is the `standIn` for a paired URL that did not answer.
+  /// paired URL coming back, raises no event): while nothing has answered, with a home address, or
+  /// while the pick (`current`) is the away address standing in for the paired URL.
   static func rechecks(current: String?, serverURL: String, addresses: ServerAddresses?) -> Bool {
-    if addresses?.home != nil { return true }
-    guard let current, let away = standIn(serverURL: serverURL, addresses: addresses) else { return false }
-    return sameURL(current, away)
+    guard addresses?.home == nil, let url = tokenBase(current: current, serverURL: serverURL, addresses: addresses)
+    else { return true }
+    return !sameURL(url, serverURL)
   }
 
   /// What the watch keeps after the server told it `fresh`, given what it knew before (the
@@ -153,8 +163,24 @@ enum AddressPicker {
   /// Whether `url` is one of the account's own addresses (a pick that no longer is one falls
   /// back to the paired URL).
   static func isOwn(_ url: String, serverURL: String, addresses: ServerAddresses?) -> Bool {
-    sameURL(url, serverURL) || addresses?.home.map { sameURL(url, $0) } == true
-      || addresses?.away.map { sameURL(url, $0) } == true
+    sameURL(url, serverURL) || isHome(url, addresses) || addresses?.away.map { sameURL(url, $0) } == true
+  }
+
+  /// Whether the answer came from the address asked (`asked`, a request's URL), given the URL that
+  /// answered in the end. A redirect to another host or port is no proof of this address (fe#560):
+  /// its box only points at the server, and the token would go to that box first. (The system drops
+  /// the token on such a redirect, so nothing signed in works there anyway: the server's 401 to the
+  /// bare request would read as signed out.) The same host's https is its own answer: the system
+  /// makes that change itself too (HSTS, the host's HTTPS record), with no redirect. Shared cases in
+  /// watch-core/Tests/WatchCoreTests/Fixtures/redirected-answer.json.
+  static func answersItself(asked: String?, answered: String?) -> Bool {
+    guard let a = asked.flatMap(URLEndpoint.init), let b = answered.flatMap(URLEndpoint.init) else { return false }
+    return a == b || (a.host == b.host && a.scheme == "http" && a.port == "80" && b.scheme == "https" && b.port == "443")
+  }
+
+  /// Whether `url` is the account's home address.
+  static func isHome(_ url: String, _ addresses: ServerAddresses?) -> Bool {
+    addresses?.home.map { sameURL(url, $0) } == true
   }
 
   /// Where to exchange when `base` could not connect without a server answering (and not a

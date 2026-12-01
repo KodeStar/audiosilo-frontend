@@ -6,6 +6,7 @@
 //   account.json       the signed-in account (no token: Keychain.swift)
 //   device-id          this watch's device_id, a UUID made once (decision 12)
 //   server.json        the server's last /server answer (the gate, offline)
+//   proven-addresses.json where the server answered in this sign-in (ProvenAddresses)
 //   acks.json          acknowledged versions + answered offers (AckStore)
 //   outbox.json        events waiting (Outbox)
 //   sync-state.json    last sync, couldn't-sync list and clock skew (Outbox)
@@ -36,6 +37,7 @@ enum Files {
 
   static var account: URL { root.appendingPathComponent("account.json") }
   static var server: URL { root.appendingPathComponent("server.json") }
+  static var provenAddresses: URL { root.appendingPathComponent("proven-addresses.json") }
   static var acks: URL { root.appendingPathComponent("acks.json") }
   static var openSpan: URL { root.appendingPathComponent("open-span.json") }
   static var openSpanMove: URL { root.appendingPathComponent("open-span-move.json") }
