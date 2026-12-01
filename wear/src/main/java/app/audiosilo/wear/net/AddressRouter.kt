@@ -9,7 +9,6 @@
 package app.audiosilo.wear.net
 
 import android.os.SystemClock
-import app.audiosilo.wear.core.APIError
 import app.audiosilo.wear.core.Account
 import app.audiosilo.wear.core.AddressPicker
 import app.audiosilo.wear.core.Book
@@ -300,9 +299,8 @@ class AddressRouter(
  * proven on the network its probe ran over, and a run can outlast that network: on the phone's
  * connection the watch leaves the house mid-book, where the same private address (home, or the paired
  * URL) may be another box. So a pick `HOME_RECHECK` old is made again with no token, as the foreground
- * does, before the next request carries the token. One that proves nothing ends the run. So does a
- * session that is no longer the one signed in (`holds`): a Send again ends the token it replaces
- * (fe#555), and that 401 would fail the book for good.
+ * does, before the next request carries the token. One that proves nothing ends the run. So does a session
+ * that is no longer the one signed in (the client's `holds`).
  */
 class ProvenBookServer(
   private val account: Account,
@@ -312,7 +310,6 @@ class ProvenBookServer(
   private val clock: () -> Instant = Instant::now,
   asked: Instant = clock(),
   private val whyNoAnswer: suspend () -> Exception = { IOException("no address of the server answers") },
-  private val holds: () -> Boolean = { true },
   private val client: (String) -> BookServer,
 ) : BookServer {
   private var server = first?.let(client)
@@ -334,28 +331,16 @@ class ProvenBookServer(
     return server ?: throw whyNoAnswer()
   }
 
-  /** Asked again after a 401: the session may have been replaced while the request was on its way. */
-  private suspend fun <T> ask(request: suspend (BookServer) -> T): T {
-    val server = proven()
-    if (!holds()) throw IOException("signed in again")
-    return try {
-      request(server)
-    } catch (e: APIError) {
-      if (e.status == 401 && !holds()) throw IOException("signed in again", e)
-      throw e
-    }
-  }
+  override suspend fun item(ref: BookRef): Book = proven().item(ref)
 
-  override suspend fun item(ref: BookRef): Book = ask { it.item(ref) }
+  override suspend fun chapters(ref: BookRef): ChaptersResponse = proven().chapters(ref)
 
-  override suspend fun chapters(ref: BookRef): ChaptersResponse = ask { it.chapters(ref) }
+  override suspend fun progress(ref: BookRef): ProgressRow? = proven().progress(ref)
 
-  override suspend fun progress(ref: BookRef): ProgressRow? = ask { it.progress(ref) }
+  override suspend fun prepareRenditions(ref: BookRef): RenditionsAnswer = proven().prepareRenditions(ref)
 
-  override suspend fun prepareRenditions(ref: BookRef): RenditionsAnswer = ask { it.prepareRenditions(ref) }
-
-  override suspend fun renditionStatus(ref: BookRef): RenditionsAnswer = ask { it.renditionStatus(ref) }
+  override suspend fun renditionStatus(ref: BookRef): RenditionsAnswer = proven().renditionStatus(ref)
 
   override suspend fun download(libraryId: Long, file: String, from: Long, ifRange: String?): Fetched =
-    ask { it.download(libraryId, file, from, ifRange) }
+    proven().download(libraryId, file, from, ifRange)
 }

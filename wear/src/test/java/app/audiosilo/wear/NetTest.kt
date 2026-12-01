@@ -43,6 +43,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
@@ -315,6 +316,43 @@ class ApiClientTest {
       } catch (_: IOException) {}
     }
     assertEquals(1, server.requestCount)
+  }
+
+  // fe#555: a Send again ends the token it replaces. What still runs with it ends as offline: its 401
+  // would fail a book as signed out, or say so over Continue listening.
+  @Test
+  fun a401ThatCrossedTheEndOfItsSessionIsNoAnswer() = runTest {
+    var live = true
+    val api = ApiClient(base(), "t", serverId = "srv", holds = { live })
+    val calls = listOf<suspend () -> Unit>({ api.allProgress() }, { api.item(BookRef(1, "A/B")) }, { api.download(1, "A/B/1.mp3", 0, null).close() })
+    for (call in calls) {
+      for (replaced in listOf(true, false)) {
+        live = true
+        server.dispatcher =
+          object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+              if (request.path == "/api/v1/server") return json("""{"server_id":"srv"}""")
+              live = !replaced
+              return json("""{"error":"invalid or expired token"}""", 401).setHeader(UnauthorizedOrigin.HEADER, "unauthorized")
+            }
+          }
+        try {
+          call()
+          fail("no error")
+        } catch (_: IOException) {
+          assertTrue(replaced)
+        } catch (e: APIError) {
+          assertFalse("a 401 of the session signed in stays one", replaced)
+        }
+      }
+      live = false
+      val sent = server.requestCount
+      try {
+        call()
+        fail("no error")
+      } catch (_: IOException) {}
+      assertEquals("the token goes nowhere", sent, server.requestCount)
+    }
   }
 
   @Test
@@ -959,43 +997,6 @@ class AddressRouterTest {
     } catch (_: IOException) {}
     assertEquals(1, probes)
     assertEquals(listOf(paired), asked)
-  }
-
-  // fe#555: a Send again ends the token a run goes on with. Its 401 would fail the book as signed out.
-  @Test
-  fun aBooksRunEndsAsOfflineOnceItsSessionIsReplaced() = runTest {
-    val ref = BookRef(1, "A/B")
-    var live = true
-    val asked = ArrayList<String>()
-    val server = ProvenBookServer(only, paired, probe = { error("not asked") }, clock = { Instant.EPOCH }, holds = { live }) { AskedAt(it, asked) }
-    server.renditionStatus(ref)
-    live = false
-    try {
-      server.renditionStatus(ref)
-      fail("no error")
-    } catch (_: IOException) {}
-    assertEquals("the token goes nowhere", listOf(paired), asked)
-    // Replaced while the request was on its way; a 401 of the session signed in stays one.
-    for (replaced in listOf(true, false)) {
-      live = true
-      val refusing =
-        ProvenBookServer(only, paired, probe = { error("not asked") }, clock = { Instant.EPOCH }, holds = { live }) {
-          object : BookServer by AskedAt(it, asked) {
-            override suspend fun item(ref: BookRef): Book {
-              live = !replaced
-              throw APIError(401)
-            }
-          }
-        }
-      try {
-        refusing.item(ref)
-        fail("no error")
-      } catch (e: IOException) {
-        assertTrue(replaced)
-      } catch (e: APIError) {
-        assertFalse(replaced)
-      }
-    }
   }
 
   // Frozen during the run's own pick: that answer is as old as the ask too.

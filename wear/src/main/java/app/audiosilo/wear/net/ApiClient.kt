@@ -58,8 +58,8 @@ import okhttp3.Response
  * `unauthorized_mark`; null when not known): an unmarked 401 is then a proxy's (`APIError.fromProxy`).
  * `serverId`: the account's server, which a 401 to the token is checked against (null: not checked),
  * and `disproved` is told the base when it no longer answers as that server. `holds`: whether the base is
- * still proven for the token, asked before each request with it (always, for a client made for one
- * request or whose caller asks).
+ * still proven for the token and its session the one signed in, asked before each request with it and
+ * again after a 401 (always, for a client made for one request or whose caller asks).
  */
 class ApiClient(
   base: String,
@@ -113,23 +113,32 @@ class ApiClient(
 
   /**
    * [check], then whose a 401 to the token is: one that says nothing of this account
-   * (`UnauthorizedOrigin.stands`, the base asked again with no token) is thrown as no answer.
+   * (`UnauthorizedOrigin.stands`, the base asked again with no token) is thrown as no answer. So is one
+   * that crossed the end of its session: a Send again ends the token it replaces (fe#555), which is no
+   * sign-out.
    */
   private suspend fun checked(resp: Response, body: String?) {
     try {
       check(resp, body, marksUnauthorized)
     } catch (e: APIError) {
       if (e.status != 401 || token == null || serverId == null) throw e
-      if (UnauthorizedOrigin.stands(e.fromProxy, patientProbe(base, http), serverId)) throw e
-      disproved(base)
-      throw IOException("another server at $base")
+      if (!UnauthorizedOrigin.stands(e.fromProxy, patientProbe(base, http), serverId)) {
+        disproved(base)
+        throw IOException("another server at $base")
+      }
+      stillHolds()
+      throw e
     }
+  }
+
+  /** No answer, as if it were offline: the next client asks who answers first. */
+  private suspend fun stillHolds() {
+    if (!holds()) throw IOException("$base is no longer proven, or its session no longer signed in")
   }
 
   private suspend fun <T> send(r: Request, serializer: KSerializer<T>, timeout: Double = TIMEOUT): T =
     withContext(Dispatchers.IO) {
-      // No answer, as if it were offline: the next client asks who answers first.
-      if (!holds()) throw IOException("$base is no longer proven")
+      stillHolds()
       Wire.json.decodeFromString(serializer, execute(r, timeout).body)
     }
 
@@ -201,6 +210,7 @@ class ApiClient(
       b.header("Range", "bytes=$from-")
       ifRange?.let { b.header("If-Range", it) }
     }
+    stillHolds()
     val resp = http.newCall(b.build()).await()
     if (RenditionPlan.downloadSucceeded(resp.code)) {
       val body = resp.body ?: run {
