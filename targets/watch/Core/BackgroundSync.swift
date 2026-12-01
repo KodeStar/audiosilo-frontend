@@ -72,9 +72,11 @@ enum BackgroundSync {
 /// its tasks, so a newer snapshot, a sign-out or its address's disproof meanwhile ends its turn.
 final class UploadTurn: @unchecked Sendable {
   private let lock = NSLock()
-  /// The newest snapshot's number; 0 once it is taken back.
+  /// The newest snapshot's number. It only grows, taken back or not and whatever the clock does: an older
+  /// one's callback deletes the bodies numbered before its own.
   private var newest: UInt64 = 0
-  private var base: URLEndpoint?
+  /// Whose turn it is, and where it goes; nil once it is taken back.
+  private var turn: (number: UInt64, base: URLEndpoint?)?
 
   /// The next snapshot's number.
   func next() -> UInt64 {
@@ -84,7 +86,7 @@ final class UploadTurn: @unchecked Sendable {
   func begin(_ number: UInt64, to base: String) {
     lock.withLock {
       newest = number
-      self.base = URLEndpoint(base)
+      turn = (number, URLEndpoint(base))
     }
   }
 
@@ -92,7 +94,7 @@ final class UploadTurn: @unchecked Sendable {
   /// goes; ended after it, its task is there to be cancelled.
   func take(_ number: UInt64, _ handOver: () -> Void) -> Bool {
     lock.withLock {
-      guard newest == number else { return false }
+      guard turn?.number == number else { return false }
       handOver()
       return true
     }
@@ -100,12 +102,12 @@ final class UploadTurn: @unchecked Sendable {
 
   /// No snapshot's turn any more, wherever it goes.
   func end() {
-    lock.withLock { newest = 0 }
+    lock.withLock { turn = nil }
   }
 
   /// The same, only when it goes to `base`.
   func end(to base: URLEndpoint) {
-    lock.withLock { if self.base == base { newest = 0 } }
+    lock.withLock { if turn?.base == base { turn = nil } }
   }
 }
 

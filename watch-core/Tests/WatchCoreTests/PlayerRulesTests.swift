@@ -570,6 +570,17 @@ final class BackgroundSyncTests: XCTestCase {
     XCTAssertFalse(take(older), "overtaken")
     XCTAssertTrue(take(newer), "the older one's address is not its own")
     XCTAssertGreaterThan(newer, older)
+
+    // Taken back, with the clock set back since: still numbered after it, so a late callback of it can't
+    // delete the next one's body.
+    let ahead = UInt64.max - 2
+    turn.begin(ahead, to: "https://books.example.com")
+    turn.end(to: at)
+    XCTAssertFalse(take(ahead), "taken back")
+    let next = begin("https://books.example.com")
+    XCTAssertGreaterThan(next, ahead)
+    turn.end()
+    XCTAssertGreaterThan(turn.next(), next)
   }
 
   func testTheTagRoundTripsAndAppliesOnlyToItsAccount() {
