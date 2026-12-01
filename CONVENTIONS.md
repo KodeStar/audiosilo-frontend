@@ -5010,7 +5010,8 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   last ask for a pass, none in the background or with no network): each asks one address, the next
   in turn, and its answer does for every request that has it, for 90 s.
   A successful logout or the server's confirmation that the token has expired removes the request,
-  and so does 30 days without either (`PendingRevokes.MAX_AGE_MS`). The age is monotonic within
+  and so does 30 days without either (`PendingRevokes.MAX_AGE_MS`). One that names no server (an
+  exchange's empty `server_id`) goes on the first pass. The age is monotonic within
   the boot that wrote the request (fe#540): it carries the boot's identity (the kernel's
   `/proc/sys/kernel/random/boot_id`, else `Settings.Global.BOOT_COUNT`: `PendingRevokes.bootId`)
   and `elapsedRealtime`, so a wall clock behind at the write and set right since never drops it early,

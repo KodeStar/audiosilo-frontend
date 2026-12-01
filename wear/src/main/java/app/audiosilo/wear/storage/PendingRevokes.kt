@@ -384,7 +384,8 @@ internal class PendingRevokes(
             // again on the next pass, and aged meanwhile (`ageMs`), never kept for good.
             null
           }
-        if (ageMs(kept, request, nowMs()) > MAX_AGE_MS) {
+        // One that names no server (`endOnServer`) can never be sent.
+        if (request?.serverId?.isEmpty() == true || ageMs(kept, request, nowMs()) > MAX_AGE_MS) {
           drop()
           continue
         }

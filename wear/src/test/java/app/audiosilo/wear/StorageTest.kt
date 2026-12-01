@@ -689,6 +689,21 @@ class TokenStoreTest {
     }
   }
 
+  // A stray session's issuer (`AppModel.endStray`) may name no server: no pass could ever send its logout.
+  @Test
+  fun aRequestThatNamesNoServerIsDroppedUnsent() = runTest {
+    val told = mutableListOf<Boolean>()
+    val store = PendingRevokes(File(dir, "pending"), PlainCipher(), waiting = { told += it })
+    val issuer = Account("", "", 1, "reader", "https://stray.invalid", signedInAt = Instant.EPOCH)
+    assertTrue(store.remember(issuer, "stray"))
+    // While its session is on disk it still marks the departure.
+    store.silentPass(JsonLoad.Value("stray"))
+    assertTrue(store.contains("stray"))
+    store.silentPass(JsonLoad.Missing)
+    assertFalse(store.contains("stray"))
+    assertEquals("none waits", false, told.last())
+  }
+
   // fe#540: a session exchanged but not kept was logged out once, unrecorded; a failure left it live.
   @Test
   fun aSessionExchangedButNotKeptIsRecordedUntilItsLogoutLands() = runTest {
