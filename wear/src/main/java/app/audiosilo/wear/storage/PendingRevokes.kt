@@ -105,7 +105,10 @@ internal class PendingRevokes(
   /** `first`: an address tried before the account's own (the one that answered an exchange). */
   fun remember(account: Account, token: String, first: String? = null): Boolean = record(file(token), account, token, first)
 
-  /** Try the preferred address first, then any newer addresses on the same server, then the account's own. */
+  /**
+   * `first`, then `newer`'s (an account on the same server whose addresses are fresher), then the account's
+   * own, each once: the address that answered an exchange may differ from the account's by a trailing slash.
+   */
   private fun logoutAddresses(account: Account, first: String?, newer: Account? = null): List<String> {
     val own = listOfNotNull(newer, account).flatMap { listOfNotNull(it.addresses?.home, it.addresses?.away, it.serverUrl) }
     return (listOfNotNull(first) + own).distinctBy(AddressPicker::trimSlashes)
@@ -445,11 +448,15 @@ internal class PendingRevokes(
     }
   }
 
-  /** Sign-out could not save a request. Probe the last pick first and send at most one logout. */
-  suspend fun endUnrecorded(account: Account, token: String, picked: String?, marksUnauthorized: Boolean?) {
-    endOnServer(account.serverId, token, logoutAddresses(account, picked), { ApiClient.patientProbe(it) }) { base, sessionToken ->
-      ApiClient(base, sessionToken, marksUnauthorized = marksUnauthorized).logout()
-    }
+  /** A sign-out whose request could not be recorded: one logout at most, the address in use asked first. */
+  suspend fun endUnrecorded(
+    account: Account,
+    token: String,
+    inUse: String?,
+    // Patient at each: there is no other try.
+    probe: ServerIdProbe = { ApiClient.patientProbe(it) },
+  ) {
+    endOnServer(account.serverId, token, logoutAddresses(account, inUse), probe) { b, t -> ApiClient(b, t).logout() }
   }
 
   /**

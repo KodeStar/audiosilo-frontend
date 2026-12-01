@@ -18,6 +18,7 @@ import app.audiosilo.wear.core.PairMessage
 import app.audiosilo.wear.core.PhoneMessage
 import app.audiosilo.wear.core.PlaceStore
 import app.audiosilo.wear.core.ServerAddresses
+import app.audiosilo.wear.core.ServerIdProbe
 import app.audiosilo.wear.core.ServerInfo
 import app.audiosilo.wear.core.SpanEvent
 import app.audiosilo.wear.core.SpanRecorder
@@ -571,6 +572,19 @@ class TokenStoreTest {
     assertEquals("Bearer $token", logout.getHeader("Authorization"))
   }
 
+  /** What an address answers the tokenless probe with when it is not the server "srv". */
+  private fun notThisServersAnswers() =
+    listOf(
+      "different server" to MockResponse().setBody("""{"server_id":"SRV"}"""),
+      "no answer" to MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE),
+      "captive page" to MockResponse().setBody("<html>Sign in</html>"),
+      "missing id" to MockResponse().setBody("{}"),
+    )
+
+  /** Cut short only where nothing comes: a cold first call must not time out in an answer's place. */
+  private fun probeFor(case: String): ServerIdProbe =
+    { ApiClient.probeServerId(it, timeout = if (case == "no answer") 0.3 else ApiClient.PROBE_TIMEOUT) }
+
   @Test
   fun unrecordedSignOutProbesThePickPatientlyAndAttemptsOnlyOneLogout() = runTest {
     val blocked = File(dir, "blocked").apply { writeText("") }
@@ -583,7 +597,7 @@ class TokenStoreTest {
         // Even a slow pick gets its chance before home. A failed logout uses up the one try.
         away.enqueue(MockResponse().setHeadersDelay(2800, TimeUnit.MILLISECONDS).setBody("""{"server_id":"srv"}"""))
         away.enqueue(MockResponse().setResponseCode(500))
-        store.endUnrecorded(account, "old", picked, marksUnauthorized = true)
+        store.endUnrecorded(account, "old", picked)
         away.assertTokenlessProbe()
         away.assertLogout("old")
         assertEquals(2, away.requestCount)
@@ -598,24 +612,18 @@ class TokenStoreTest {
     MockWebServer().use { server ->
       val base = server.url("/").toString()
       val account = Account("srv", "Home", 1, "reader", base, signedInAt = Instant.EPOCH)
-      val picked = base.trimEnd('/')
-      val answers = listOf(
-        picked to MockResponse().setBody("""{"server_id":"SRV"}"""),
-        picked to MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE),
-        picked to MockResponse().setBody("<html>Sign in</html>"),
-        null to MockResponse().setBody("{}"),
-      )
-      for ((lastPick, answer) in answers) {
+      for ((case, answer) in notThisServersAnswers()) {
         val before = server.requestCount
         server.enqueue(answer)
-        store.endUnrecorded(account, "old", lastPick, marksUnauthorized = null)
+        // In use or not, and a trailing slash apart: the one address, asked once.
+        store.endUnrecorded(account, "old", base.trimEnd('/').takeUnless { case == "missing id" }, probeFor(case))
         server.assertTokenlessProbe()
-        assertEquals(before + 1, server.requestCount)
+        assertEquals(case, before + 1, server.requestCount)
       }
 
       val before = server.requestCount
       server.enqueue(MockResponse().setBody("""{"server_id":""}"""))
-      store.endUnrecorded(account.copy(serverId = ""), "old", picked = null, marksUnauthorized = null)
+      store.endUnrecorded(account.copy(serverId = ""), "old", inUse = null)
       assertEquals(before, server.requestCount)
     }
   }
@@ -631,7 +639,7 @@ class TokenStoreTest {
         away.enqueue(MockResponse().setBody("""{"server_id":"another"}"""))
         home.enqueue(MockResponse().setBody("""{"server_id":"srv"}"""))
         home.enqueue(MockResponse().setResponseCode(204))
-        store.endUnrecorded(account, "old", picked, marksUnauthorized = false)
+        store.endUnrecorded(account, "old", picked)
         away.assertTokenlessProbe()
         assertEquals(1, away.requestCount)
         home.assertTokenlessProbe()
@@ -667,24 +675,16 @@ class TokenStoreTest {
     MockWebServer().use { server ->
       val base = server.url("/").toString()
       val account = Account("srv", "Home", 1, "reader", base, signedInAt = Instant.EPOCH)
-      val answers = listOf(
-        "different server" to MockResponse().setBody("""{"server_id":"SRV"}"""),
-        "no answer" to MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE),
-        "captive page" to MockResponse().setBody("<html>Sign in</html>"),
-        "missing id" to MockResponse().setBody("{}"),
-      )
-      for ((token, answer) in answers) {
-        store.takeExchanged(account, token, base) { SignInEnd.NOT_KEPT }
-        assertTrue(store.contains(token))
+      for ((case, answer) in notThisServersAnswers()) {
+        store.takeExchanged(account, case, base) { SignInEnd.NOT_KEPT }
+        assertTrue(store.contains(case))
         val before = server.requestCount
         server.enqueue(answer)
 
-        // Cut short only where nothing comes: a cold first call must not time out in an answer's place.
-        val timeout = if (token == "no answer") 0.3 else ApiClient.PROBE_TIMEOUT
-        assertTrue(token, store.endUnkept("srv", token, base, { ApiClient.probeServerId(it, timeout = timeout) }))
+        assertTrue(case, store.endUnkept("srv", case, base, probeFor(case)))
         server.assertTokenlessProbe()
-        assertEquals(token, before + 1, server.requestCount)
-        assertTrue(token, store.contains(token))
+        assertEquals(case, before + 1, server.requestCount)
+        assertTrue(case, store.contains(case))
       }
     }
   }

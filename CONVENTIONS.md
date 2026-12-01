@@ -4997,9 +4997,10 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   completes sign-out. Pending listening also blocks an incoming replacement account. Before
   leaving, the watch seals the former session's logout request under `noBackupFilesDir/pending-revokes`.
   If the request cannot be saved, local sign-out proceeds, and it is saved once the account's files
-  are gone if they made room. Not saved then either, in the background the watch probes the
-  last picked address first, then the account's other addresses, each without a token. It sends one
-  logout to the first address that answers with the issuing server's exact, nonempty `server_id`.
+  are gone if they made room. Not saved then either, the watch probes in the background: the address
+  in use first, then the account's other addresses, each without a token (`PendingRevokes.endUnrecorded`).
+  It sends one logout to the first address that answers with the issuing server's exact, nonempty
+  `server_id`.
   Launch, connectivity changes and a wall clock set (`ClockChangeReceiver`, a manifest receiver for
   `TIME_SET`, not exported, which runs with the app closed too, fe#555) retry saved requests after a tokenless
   check of the issuing server's ID. The receiver is off in the manifest and on only while a request waits

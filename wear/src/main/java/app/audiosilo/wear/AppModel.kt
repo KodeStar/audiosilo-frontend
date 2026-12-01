@@ -1345,14 +1345,13 @@ class AppModel private constructor(private val context: Context) {
     if (account != null && session == JsonLoad.Unreadable) return false
     val token = (session as? JsonLoad.Value)?.value
     val recorded = account != null && token != null && revokes.remember(account, token)
-    // Capture the first address to probe before forgetAccount resets the router.
-    val picked = account?.let { router.tokenBase(it) }
-    val marks = _server.value?.marksUnauthorized
+    // The address in use, before forgetAccount resets the router. However old its proof: it is asked again.
+    val inUse = account?.let { router.base(it) }
     val cleared = forgetAccount(revokeRecorded = recorded)
     if (_account.value == null) {
       // Recorded now, if the account's files made room.
       if (account != null && token != null && !recorded && !revokes.remember(account, token)) {
-        scope.launch(Dispatchers.IO) { revokes.endUnrecorded(account, token, picked, marks) }
+        scope.launch(Dispatchers.IO) { revokes.endUnrecorded(account, token, inUse) }
       }
       retryRevokes()
     }
