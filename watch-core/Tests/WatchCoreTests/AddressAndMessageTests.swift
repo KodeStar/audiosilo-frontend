@@ -475,6 +475,28 @@ final class AddressPickTests: XCTestCase {
     XCTAssertNil(pick.current, "a dropped pick's answer")
   }
 
+  // Home answered, and the app left before the waiter heard: that address is not handed out.
+  func testAWaiterWhosePickLandedHomeAsTheAppLeftAsksAgainAway() async {
+    let held = HeldProbe()
+    let pick = AddressPick(probe: held.probe)
+    let both = ServerAddresses(home: lan, away: away)
+    var inFront = true
+    pick.changed = { [self] url in
+      guard url == lan else { return }
+      inFront = false
+      pick.leaveHome(serverURL: lan, addresses: both)
+    }
+    let again = Task { await pick.proven(serverURL: lan, addresses: both, serverId: "srv") { inFront } }
+    await held.asks(2)
+    await held.answer(lan, "srv")
+    await held.asks(3)
+    XCTAssertEqual(held.asked.last, away)
+    await held.answer(away, "srv")
+    let url = await again.value
+    XCTAssertEqual(url, away)
+    XCTAssertEqual(held.asked.filter { $0 == lan }.count, 1)
+  }
+
   // Only leaving home: a newer pick that took its own's place is its answer, also when it proved
   // nothing, and after a sign-in its addresses are the ones before.
   func testAWaiterWhosePickWasDroppedOtherwiseAsksNothingMore() async {
