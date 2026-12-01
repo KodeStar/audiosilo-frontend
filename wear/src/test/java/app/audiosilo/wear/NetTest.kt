@@ -34,10 +34,12 @@ import java.time.Instant
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -778,6 +780,54 @@ class AddressRouterTest {
     held.gate(paired).complete("srv")
     runCurrent()
     assertNull("a dropped pick's answer", twice.current.value)
+  }
+
+  // Home answered, and the app left before the waiter heard: that address is not handed out.
+  @Test
+  fun aWaiterWhosePickLandedHomeAsTheAppLeftAsksAgainAway() = runTest {
+    val held = HeldProbe()
+    val router = AddressRouter(this, probe = held.probe)
+    var inFront = true
+    val again = async { router.proven(account) { inFront } }
+    runCurrent()
+    val leaves =
+      launch(UnconfinedTestDispatcher(testScheduler)) {
+        router.current.first { it == home }
+        inFront = false
+        router.leaveHome(account)
+      }
+    held.gate(home).complete("srv")
+    runCurrent()
+    leaves.join()
+    held.gate(away).complete("srv")
+    assertEquals(away, again.await())
+    assertEquals(1, held.asked.count { it == home })
+  }
+
+  // Only leaving home: a newer pick that took its own's place is its answer, also when it proved nothing,
+  // and after a sign-in its addresses are the ones before.
+  @Test
+  fun aWaiterWhosePickWasDroppedOtherwiseAsksNothingMore() = runTest {
+    val held = HeldProbe()
+    val router = AddressRouter(this, probe = held.probe)
+    val own = async { router.proven(only) }
+    runCurrent()
+    val newer = launch { router.repick(only) }
+    runCurrent()
+    held.gate(paired).complete(null)
+    assertNull(own.await())
+    newer.join()
+    assertEquals(listOf(paired, paired), held.asked)
+    val signedIn = HeldProbe()
+    val second = AddressRouter(this, probe = signedIn.probe)
+    val before = async { second.proven(only) }
+    runCurrent()
+    second.start(away)
+    assertNull(before.await())
+    signedIn.gate(paired).complete("srv")
+    runCurrent()
+    assertEquals(listOf(paired), signedIn.asked)
+    assertEquals(away, second.current.value)
   }
 
   // A home-only server: asked again for this request, the pick never staying on home.

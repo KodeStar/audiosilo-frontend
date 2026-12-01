@@ -54,6 +54,9 @@ class AddressRouter(
   /** Counts sign-outs: a request still waiting for the pick then sends nothing. */
   private val signOuts = AtomicInteger()
 
+  /** Counts sign-ins: a request of the sign-in before makes no pick once more ([proven]). */
+  private val signIns = AtomicInteger()
+
   /** A pick is in flight, which a request waiting for its address joins ([proven]). */
   @Volatile private var picking = false
 
@@ -117,6 +120,7 @@ class AddressRouter(
    */
   suspend fun proven(account: Account, home: () -> Boolean = { true }): String? {
     val session = signOuts.get()
+    val signIn = signIns.get()
     var made: Int? = null
     var again = false
     while (session == signOuts.get()) {
@@ -124,18 +128,19 @@ class AddressRouter(
       val seen = changes.value
       tokenBase(account)?.let { return it }
       if (!picking) {
-        // Its own landed too old to count, or was dropped for the second time.
-        if (made == generation.get() || again) return null
+        // Its own landed too old to count, was dropped for the second time, or by a sign-in (these are
+        // the addresses of the one before, and its pick would move the new one's).
+        if (made == generation.get() || again || (made != null && signIn != signIns.get())) return null
         again = made != null
         begin(account, home())
         made = generation.get()
       }
       val joined = generation.get()
       changes.first { it != seen }
-      // It landed: its answer is as new as one of our own, also when nothing answered (unless it was
-      // read only after a freeze).
+      // It landed, or one made since: its answer is as new as one of our own, also when nothing answered
+      // (unless it was read only after a freeze, or its address was let go since: leaving home).
       val l = landed
-      if (l != null && l.generation == joined && session == signOuts.get() && !aged(l.asked, clock())) {
+      if (l != null && l.generation >= joined && session == signOuts.get() && !aged(l.asked, clock()) && l.url?.let { holds(it) } != false) {
         return AddressPicker.tokenBase(l.url, account.serverUrl, account.addresses)
       }
     }
@@ -164,6 +169,7 @@ class AddressRouter(
    * it; null when it did not answer there itself).
    */
   fun start(at: String?, asked: Instant = clock()) {
+    signIns.incrementAndGet()
     drop()
     // What an account before this one proved is not this one's.
     proofs.clear()

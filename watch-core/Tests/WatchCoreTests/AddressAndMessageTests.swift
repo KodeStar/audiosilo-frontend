@@ -475,6 +475,33 @@ final class AddressPickTests: XCTestCase {
     XCTAssertNil(pick.current, "a dropped pick's answer")
   }
 
+  // Only leaving home: a newer pick that took its own's place is its answer, also when it proved
+  // nothing, and after a sign-in its addresses are the ones before.
+  func testAWaiterWhosePickWasDroppedOtherwiseAsksNothingMore() async {
+    let held = HeldProbe()
+    let pick = AddressPick(probe: held.probe)
+    let own = Task { await pick.proven(serverURL: paired, addresses: nil, serverId: "srv") }
+    await held.asks(1)
+    let newer = Task { await pick.repick(serverURL: paired, addresses: nil, serverId: "srv") }
+    await held.asks(2)
+    await held.answer(paired, nil)
+    await newer.value
+    for _ in 0..<10 { await Task.yield() }
+    XCTAssertEqual(held.asked, [paired, paired])
+    var url = await own.value
+    XCTAssertNil(url)
+    let before = Task { await pick.proven(serverURL: paired, addresses: nil, serverId: "srv") }
+    await held.asks(3)
+    pick.start(at: away)
+    for _ in 0..<10 { await Task.yield() }
+    XCTAssertEqual(held.asked.count, 3)
+    url = await before.value
+    XCTAssertNil(url)
+    await held.answer(paired, "srv")
+    for _ in 0..<10 { await Task.yield() }
+    XCTAssertEqual(pick.current, away)
+  }
+
   // A home-only server: asked again for this request, the pick never staying on home.
   func testAWaiterWhosePickWasDroppedNeverKeepsHome() async {
     let held = HeldProbe()
