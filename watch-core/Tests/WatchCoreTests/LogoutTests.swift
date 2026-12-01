@@ -21,12 +21,14 @@ final class LogoutTests: XCTestCase {
   }
 
   func testUnverifiedExchangeAddressGetsOnlyTokenlessProbes() async throws {
-    let bodies: [String?] = [
-      #"{"server_id":"Other"}"#, #"{"server_id":"srv"}"#, #"{"server_id":""}"#,
-      "{}", "<html>Sign in</html>", nil,
+    let answers: [TestServer.Answer?] = [
+      (200, nil, #"{"server_id":"Other"}"#), (200, nil, #"{"server_id":"srv"}"#), (200, nil, #"{"server_id":""}"#),
+      (200, nil, "{}"), (200, nil, "<html>Sign in</html>"), nil,
+      // A refusal's body is no word on who it is.
+      (401, nil, #"{"server_id":"Srv"}"#), (503, nil, #"{"server_id":"Srv"}"#),
     ]
-    for body in bodies {
-      let server = try await TestServer { _ in body.map { (200, nil, $0) } }
+    for answer in answers {
+      let server = try await TestServer { _ in answer }
       defer { server.stop() }
 
       await APIClient.logout(token: "old", serverId: "Srv", serverURL: server.base)
@@ -34,7 +36,7 @@ final class LogoutTests: XCTestCase {
       let requests = server.requests
       XCTAssertFalse(requests.isEmpty)
       for request in requests {
-        XCTAssertEqual(request.line, "GET /api/v1/server", body ?? "connection closed")
+        XCTAssertEqual(request.line, "GET /api/v1/server", answer.map { "\($0)" } ?? "connection closed")
         XCTAssertNil(request.authorization)
       }
     }
