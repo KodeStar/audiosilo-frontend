@@ -23,6 +23,7 @@ final class AddressRouter: ObservableObject {
       probe: { await APIClient.answerAt($0, timeout: APIClient.PROBE_TIMEOUT) },
       patient: { await APIClient.answerAt($0, timeout: APIClient.PATIENT_PROBE_TIMEOUT) }, kept: kept)
     pick.changed = { [weak self] in self?.current = $0 }
+    kept.forgot = { SyncUploader.shared.cancel(to: $0) }
   }
 
   /// The address for `account` now, for what carries no token (the server check, the address
@@ -59,8 +60,8 @@ final class AddressRouter: ObservableObject {
   }
 
   /// The phone sent the pair again, for the sign-in kept.
-  func sentAgain() {
-    pick.sentAgain()
+  func sentAgain(from old: Account, to next: Account) {
+    pick.sentAgain(from: old.serverURL, to: next.serverURL)
   }
 
   /// The account's addresses changed (`AddressPick.moved`).

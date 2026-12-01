@@ -82,6 +82,14 @@ final class SyncUploader: NSObject, URLSessionDataDelegate, @unchecked Sendable 
     Self.removeBodies(before: .max)
   }
 
+  /// Take back an upload handed over to `base`, its address no longer (the outbox keeps the events).
+  func cancel(to base: String) {
+    guard let at = URLEndpoint(base) else { return }
+    session.getAllTasks { tasks in
+      for t in tasks where t.originalRequest?.url.flatMap({ URLEndpoint($0.absoluteString) }) == at { t.cancel() }
+    }
+  }
+
   /// A background wake for this session: resolves once the system's events are delivered.
   func wake() async {
     attach()

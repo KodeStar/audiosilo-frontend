@@ -14,6 +14,8 @@ final class ProvenAddresses {
 
   /// The sign-in kept here now; nil while signed out, and before what is kept has been read.
   var signIn: () -> String? = { nil }
+  /// Told of an address disproved: an upload already handed over to it goes too.
+  var forgot: ((String) -> Void)?
 
   private let file: JSONFile<Kept>
   /// An answer asked for before the last drop, or before its address was disproved, is not kept.
@@ -45,14 +47,21 @@ final class ProvenAddresses {
     file.write(Kept(signIn: id, urls: known + [key]))
   }
 
-  /// Something else answers at `url`.
+  /// Something else answers at `url`, however it is spelled, or it is not the account's any more.
   func disprove(_ url: String, at: ContinuousClock.Instant) {
     let key = AddressPicker.trimSlashes(url)
     disproofs[key] = at
-    let known = urls
-    guard known.contains(key), let id = signIn() else { return }
-    // Not stored (a full disk): none rather than the one disproved.
-    if !file.write(Kept(signIn: id, urls: known.filter { $0 != key })) { file.write(nil) }
+    forgot?(key)
+    guard let id = signIn() else { return }
+    // Not read now: none rather than the one disproved, once it reads again.
+    guard let kept = file.read() else {
+      file.write(nil)
+      return
+    }
+    let left = kept.urls.filter { URLEndpoint($0) != URLEndpoint(key) }
+    guard kept.signIn == id, left != kept.urls else { return }
+    // Not stored (a full disk): the same.
+    if !file.write(Kept(signIn: id, urls: left)) { file.write(nil) }
   }
 
   /// Signed out or in, the pair sent again, or the away address moved.

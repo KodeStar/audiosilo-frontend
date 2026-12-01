@@ -619,7 +619,7 @@ final class ProvenAddressesTests: XCTestCase {
         case ("disproved", let at?): pick.disproved(at)
         case ("sign_out", nil): pick.reset()
         case ("sign_in", let at): pick.start(at: at, asked: now)
-        case ("sent_again", nil): pick.sentAgain()
+        case ("sent_again", nil): pick.sentAgain(from: v.serverURL, to: v.serverURL)
         case ("away_moved", nil):
           pick.moved(from: ServerAddresses(home: v.addresses?.home, away: "https://old.example"), to: v.addresses)
         case ("home_moved", let home?): pick.moved(from: ServerAddresses(home: home), to: v.addresses)
@@ -680,7 +680,7 @@ final class ProvenAddressesTests: XCTestCase {
       await held.asks(1)
       now += .seconds(1)
       switch before {
-      case "sent again": pick.sentAgain()
+      case "sent again": pick.sentAgain(from: paired, to: paired)
       case "moved": pick.moved(from: ServerAddresses(away: "https://old.example"), to: nil)
       case "signed out": pick.reset()
       case "disproved": pick.disproved(paired)
@@ -706,6 +706,25 @@ final class ProvenAddressesTests: XCTestCase {
     XCTAssertEqual(p.urls, ["https://away.example"])
   }
 
+  // An upload handed over there goes with it (the router's `SyncUploader.cancel`).
+  func testADisprovedAddressIsToldOf() async {
+    let away = "https://away.example"
+    let p = proven()
+    var told: [String] = []
+    p.forgot = { told.append($0) }
+    let pick = AddressPick(probe: ProbeLog([paired: "other"]).probe, kept: p)
+    await pick.repick(serverURL: paired, addresses: nil, serverId: "srv")
+    pick.disproved(away + "/")
+    pick.moved(from: ServerAddresses(away: away), to: nil)
+    XCTAssertEqual(told, [paired, away, away])
+    pick.sentAgain(from: paired, to: paired)
+    pick.moved(from: nil, to: ServerAddresses(away: away))
+    XCTAssertEqual(told.count, 3, "the same address, the same session")
+    pick.sentAgain(from: paired, to: away)
+    XCTAssertEqual(told.last, paired, "another paired URL")
+    XCTAssertEqual(told.count, 4)
+  }
+
   // Asked again with no token after an answer to the upload that is not the batch's.
   func testWhatAnUploadsRefusalLeavesOfItsAddress() {
     func error(_ body: String) -> APIError {
@@ -722,6 +741,20 @@ final class ProvenAddressesTests: XCTestCase {
       XCTAssertEqual(BackgroundSync.addressStands(answered: answered, unauthorized: unauthorized, serverId: "srv"), stands,
                      "\(answered ?? "no answer"), 401: \(unauthorized.map { $0.fromProxy ? "a proxy's" : "a server's" } ?? "no")")
     }
+  }
+
+  func testADisprovedAddressIsForgottenHoweverSpelledAndWhenItCannotBeRead() throws {
+    let p = proven()
+    p.note(paired, asked: .now)
+    p.disprove("HTTPS://Paired.example:443/", at: .now)
+    XCTAssertEqual(p.urls, [])
+    p.note(paired, asked: .now)
+    let path = file.path
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: path)
+    XCTAssertEqual(p.urls, [])
+    p.disprove(paired, at: .now)
+    try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+    XCTAssertEqual(p.urls, [])
   }
 
   func testNothingIsRememberedWithNobodySignedInOrBeforeItReads() {

@@ -109,8 +109,10 @@ final class AddressPick {
     AddressPicker.remembered(serverURL: serverURL, addresses: addresses, proven: kept?.urls ?? [])
   }
 
-  /// The phone sent the pair again: what is remembered of the sign-in before goes.
-  func sentAgain() {
+  /// The phone sent the pair again: what is remembered of the sign-in before goes, and what was handed
+  /// over to its paired URL when that is another one now.
+  func sentAgain(from old: String, to next: String) {
+    if !AddressPicker.sameURL(old, next) { kept?.disprove(old, at: now()) }
     kept?.drop(at: now())
   }
 
@@ -118,6 +120,7 @@ final class AddressPick {
   /// not what answered as home.
   func moved(from old: ServerAddresses?, to next: ServerAddresses?) {
     if old?.away != next?.away {
+      if let away = old?.away { kept?.disprove(away, at: now()) }
       kept?.drop(at: now())
     } else if let home = old?.home, home != next?.home {
       kept?.disprove(home, at: now())
