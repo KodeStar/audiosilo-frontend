@@ -76,7 +76,8 @@ class KeystoreCipher(private val alias: String = ALIAS) : TokenCipher {
 class TokenStore(private val file: File, private val cipher: TokenCipher) {
   /**
    * The token once opened, for this process: every request asks for it, and opening it is a trip
-   * to the Keystore each time. Only this store writes the file, so it is never stale.
+   * to the Keystore each time. Only this store writes the file, and Start over moves it only in
+   * `holding`, so it is never stale.
    */
   private var opened: String? = null
 
@@ -98,8 +99,17 @@ class TokenStore(private val file: File, private val cipher: TokenCipher) {
     }
   }
 
-  /** No token is read or written meanwhile (Start over moves the file aside, and back if it reads). */
-  @Synchronized fun <T> holding(work: () -> T): T = work()
+  /**
+   * No token is read or written meanwhile (Start over moves the file aside, and back if it reads). One
+   * opened before is gone with its file.
+   */
+  @Synchronized
+  fun <T> holding(work: () -> T): T =
+    try {
+      work()
+    } finally {
+      if (JsonFile.gone(file)) opened = null
+    }
 
   /** On relaunch the account file identifies whose listening the token can send. Keep it first. */
   @Synchronized

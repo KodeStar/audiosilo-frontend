@@ -690,6 +690,22 @@ class TokenStoreTest {
     assertEquals(JsonLoad.Value("new"), read)
   }
 
+  // The token opened for this process is not the session's once Start over has moved its file: kept, the
+  // watch would read as signed in until its next launch, and a pass would drop the record of a session
+  // that is no longer on disk. One whose file stays is kept.
+  @Test
+  fun aSessionMovedAsideIsGoneForThisProcessToo() = runTest {
+    val p = SignInProcess(File(dir, "moved"), PlainCipher())
+    runCatching { p.take { assertTrue(p.keep()); throw Killed() } }
+    assertEquals(JsonLoad.Value("new"), p.tokens.load())
+    p.tokens.holding { p.session.writeText("read once only") }
+    assertEquals(JsonLoad.Value("new"), p.tokens.load())
+    p.tokens.holding { assertTrue(p.session.renameTo(File(p.folder, "aside"))) }
+    assertEquals(JsonLoad.Missing, p.tokens.load())
+    assertEquals(listOf("new"), p.pass())
+    assertEquals(emptyList<String>(), p.records())
+  }
+
   // A full disk refuses the record, then the previous account's files make room: recorded once it is
   // not kept. A record that is only refused (nothing could be written) never holds the sign-in back.
   @Test
