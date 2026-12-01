@@ -325,20 +325,13 @@ final class AppModel: ObservableObject {
     account?.accountId == a.accountId && account?.signedInAt == a.signedInAt
   }
 
-  /// Ends the signed-in session on its server, best effort, as the account is forgotten: at the
-  /// pick, else where a tokenless pick proves now (the router is reset by then, so it is not
-  /// asked); nowhere when no address answers as the server.
+  /// Ends the signed-in session on its server, best effort, as the account is forgotten: what it needs
+  /// is read now (the router is reset by then), and nothing waits for it (`APIClient.logout`).
   private func endSession() {
     guard let a = account, let token = Keychain.token() else { return }
-    let picked = router.tokenBase(for: a)
-    let marks = server?.marksUnauthorized
+    let inUse = router.tokenBase(for: a)
     Task {
-      let base = if let picked { picked } else {
-        await AddressPicker.pick(serverURL: a.serverURL, addresses: a.addresses, serverId: a.serverId,
-                                 probe: APIClient.probeServerId, patient: APIClient.patientProbe)
-      }
-      guard let base else { return }
-      try? await APIClient(base: base, token: token, marksUnauthorized: marks).logout()
+      await APIClient.logout(token: token, serverId: a.serverId, serverURL: a.serverURL, addresses: a.addresses, inUse: inUse)
     }
   }
 
@@ -898,13 +891,13 @@ final class AppModel: ObservableObject {
       /// Where the exchange proved the server; nil when another address than the one asked did (the
       /// system's own change to https; a redirect elsewhere is never followed).
       let proven = answer.itself ? base : nil
-      /// Ends a session there, best effort; not once that proof is too old (a suspension: fe#560).
-      func end(_ token: String) async {
-        guard let proven, AddressPick.isProof(asked: answer.asked) else { return }
-        try? await APIClient(base: proven, token: token).logout()
+      /// Ends a session there, best effort; nothing waits for it (a turn, a wake).
+      func end(_ token: String) {
+        guard let proven else { return }
+        Task { await APIClient.logout(token: token, serverId: session.serverId, serverURL: proven) }
       }
       guard exchangingPair == p else {
-        await end(session.token)
+        end(session.token)
         return
       }
       if change == .replace {
@@ -922,7 +915,7 @@ final class AppModel: ObservableObject {
       guard Keychain.setToken(session.token) else {
         failed("The watch could not keep its sign-in.")
         // The session the exchange just made is kept nowhere: ended on its server, best effort.
-        Task { await end(session.token) }
+        end(session.token)
         // The account may be gone already (above): the phone is told, and its titles leave.
         publishState()
         return
@@ -942,7 +935,7 @@ final class AppModel: ObservableObject {
         // no download goes on with it (one refused 401 after this would fail its book as signed out).
         Task {
           await downloads.tokenReplaced()
-          await end(keptToken)
+          end(keptToken)
         }
       }
       receivedPairId = p.pairId

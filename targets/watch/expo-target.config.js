@@ -3,8 +3,9 @@
 // talking to the server directly. `@bacons/apple-targets` (last in app.json's plugins) adds this
 // folder to the Xcode project as the AudioSiloWatch target at prebuild; it edits only the
 // project, never the AppDelegate, so `withCarPlay`'s exact-text rewrite still applies. System
-// frameworks only (apple-targets #171): no Swift package or pod on this target. Core/ is
-// Foundation only and is also built by watch-core/ for its tests (`npm run test:watch`).
+// frameworks only (apple-targets #171): no Swift package or pod on this target. Core/
+// and Net/APIClient.swift are Foundation only and are also built by watch-core/ for their tests
+// (`npm run test:watch`).
 module.exports = () => ({
   type: 'watch',
   name: 'AudioSiloWatch',

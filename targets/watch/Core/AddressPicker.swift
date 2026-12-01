@@ -135,11 +135,31 @@ enum AddressPicker {
   static func pick(serverURL: String, addresses: ServerAddresses?, serverId: String, home: Bool = true,
                    probe: ServerIdProbe, patient: ServerIdProbe? = nil) async -> String?
   {
-    let all = candidates(serverURL: serverURL, addresses: addresses, home: home)
+    await first(of: candidates(serverURL: serverURL, addresses: addresses, home: home), serverId: serverId,
+                probe: probe, patient: patient)
+  }
+
+  private static func first(of all: [String], serverId: String, probe: ServerIdProbe, patient: ServerIdProbe?) async -> String? {
     for url in all.dropLast() where await probe(url) == serverId { return url }
     guard let last = all.last else { return nil }
     let id = if let patient { await patient(last) } else { await probe(last) }
     return id == serverId ? last : nil
+  }
+
+  /// Where a session being ended gets its one logout: the first address that, asked now with no token,
+  /// answers as the server that issued it, however lately it did before (fe#560). `inUse` (the pick) is
+  /// asked first, as patiently as the last one, then the rest of `candidates` as `pick` does, each once.
+  /// Nil when none does, and for an issuer with no id.
+  static func logoutBase(inUse: String?, serverURL: String, addresses: ServerAddresses?, serverId: String,
+                         probe: ServerIdProbe, patient: @escaping ServerIdProbe) async -> String?
+  {
+    guard !serverId.isEmpty else { return nil }
+    var rest = candidates(serverURL: serverURL, addresses: addresses)
+    if let inUse {
+      if await patient(inUse) == serverId { return inUse }
+      rest.removeAll { sameURL($0, inUse) }
+    }
+    return await first(of: rest, serverId: serverId, probe: probe, patient: patient)
   }
 
   /// Whether the foreground asks the pick again every `HOME_RECHECK` (walking in the door, or the

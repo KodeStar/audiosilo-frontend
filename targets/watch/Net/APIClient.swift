@@ -2,6 +2,7 @@
 // every request (decision 12), JSON through `Wire`. No `NWPathMonitor` gating (decision 3, W0:
 // it reports `unsatisfied` while URLSession works): every call is tried, and a failure with no
 // answer (`URLError`) is what offline means. A server's own non-2xx answer throws `APIError`.
+// Foundation and Core only: watch-core/ builds this file too, for its tests.
 import Foundation
 
 /// This build's version (`CFBundleShortVersionString`).
@@ -202,9 +203,17 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
     try request("GET", "/libraries/\(libraryId)/stream", query: RenditionPlan.streamQuery(path: file, original: original))
   }
 
-  /// `POST /auth/logout`: end this watch's token on the server (signing out).
-  func logout() async throws {
-    _ = try await answer(to: request("POST", "/auth/logout", timeout: Self.PROBE_TIMEOUT * 2))
+  /// `POST /auth/logout`: end a session on its server, best effort, once, at the address that answers as
+  /// that server now (`AddressPicker.logoutBase`); nowhere when none does. An exchange's or a pick's own
+  /// answer is not enough: the watch can have joined another network since (fe#560).
+  static func logout(token: String, serverId: String, serverURL: String, addresses: ServerAddresses? = nil,
+                     inUse: String? = nil) async
+  {
+    guard let base = await AddressPicker.logoutBase(inUse: inUse, serverURL: serverURL, addresses: addresses, serverId: serverId,
+                                                    probe: probeServerId, patient: patientProbe)
+    else { return }
+    let client = APIClient(base: base, token: token)
+    _ = try? await client.answer(to: client.request("POST", "/auth/logout", timeout: PROBE_TIMEOUT * 2))
   }
 
   /// The same JSON request goes directly in the foreground or from a file in the background.
