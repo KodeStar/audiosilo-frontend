@@ -1098,7 +1098,10 @@ class AppModel private constructor(private val context: Context) {
           attempt = { url ->
             val asked = AddressRouter.SINCE_BOOT()
             val s = ApiClient(url, null, marksUnauthorized = marks).exchange(p.pairingToken, deviceName)
-            if (s.session.serverId != p.serverId || s.session.user.id != p.userId) throw WrongServer()
+            if (s.session.serverId != p.serverId || s.session.user.id != p.userId) {
+              endStray(s, url, asked)
+              throw WrongServer()
+            }
             s to asked
           },
           isTimeout = ApiClient::isTimeout,
@@ -1147,13 +1150,7 @@ class AppModel private constructor(private val context: Context) {
           else -> SignInEnd.KEPT
         }
       }
-    if (end != SignInEnd.KEPT) {
-      // A session the watch does not keep ends on its server too, as Sign out ends one (`leaveAccount`):
-      // a logout that gets no answer is tried again (fe#540).
-      scope.launch {
-        if (withContext(Dispatchers.IO) { revokes.endUnkept(session.token, proven()) }) retryRevokes()
-      }
-    }
+    if (end != SignInEnd.KEPT) endUnkept(session.token, ::proven)
     when (end) {
       SignInEnd.KEPT -> Unit
       SignInEnd.MOVED_ON -> {
@@ -1180,6 +1177,29 @@ class AppModel private constructor(private val context: Context) {
       checkServer()
     }
     return true
+  }
+
+  /**
+   * A session the watch does not keep ends on its server too, as Sign out ends one (`leaveAccount`): a
+   * logout that gets no answer is tried again (fe#540).
+   */
+  private fun endUnkept(token: String, base: () -> String?) {
+    scope.launch {
+      if (withContext(Dispatchers.IO) { revokes.endUnkept(token, base()) }) retryRevokes()
+    }
+  }
+
+  /**
+   * A session issued as another server or user than the pair names (`WrongServer`, fe#555): never the
+   * watch's, so it is recorded and ended at `url`, the address that issued it. Not where that address
+   * only redirects: the token goes nowhere then.
+   */
+  private fun endStray(s: ApiClient.SignIn, url: String, asked: Instant) {
+    if (!s.itself) return
+    val user = s.session.user
+    val issuer = Account(s.session.serverId, "", user.id, user.username, serverUrl = url, signedInAt = Instant.now())
+    revokes.takeExchanged(issuer, s.session.token, null) { SignInEnd.MOVED_ON }
+    endUnkept(s.session.token) { url.takeUnless { AddressRouter.aged(asked) } }
   }
 
   /** Whether the previous account's files are out of the way of the one `p` signs in to. */
