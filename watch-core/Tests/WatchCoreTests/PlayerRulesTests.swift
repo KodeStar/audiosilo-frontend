@@ -527,12 +527,60 @@ final class AccountRulesTests: XCTestCase {
 final class BackgroundSyncTests: XCTestCase {
   func testOnlyASuccessWithAnAnswerIsApplied() throws {
     let body = try Wire.encoder.encode(SyncResponse(serverTime: "2026-10-25T08:00:00Z", results: [], progress: nil))
-    XCTAssertEqual(BackgroundSync.outcome(status: 200, body: body),
+    XCTAssertEqual(BackgroundSync.outcome(status: 200, body: body, itself: true),
                    .answered(SyncResponse(serverTime: "2026-10-25T08:00:00Z", results: [], progress: nil)))
-    XCTAssertEqual(BackgroundSync.outcome(status: nil, body: nil), .keep)
-    XCTAssertEqual(BackgroundSync.outcome(status: 413, body: body), .keep)
-    XCTAssertEqual(BackgroundSync.outcome(status: 401, body: body), .keep)
-    XCTAssertEqual(BackgroundSync.outcome(status: 200, body: Data("<html>".utf8)), .keep)
+    XCTAssertEqual(BackgroundSync.outcome(status: nil, body: nil, itself: true), .keep)
+    XCTAssertEqual(BackgroundSync.outcome(status: 413, body: body, itself: true), .keep)
+    XCTAssertEqual(BackgroundSync.outcome(status: 401, body: body, itself: true), .keep)
+    XCTAssertEqual(BackgroundSync.outcome(status: 200, body: Data("<html>".utf8), itself: true), .keep)
+    // fe#568: the system followed a redirect elsewhere by itself. No answer to the batch, whatever it says.
+    XCTAssertEqual(BackgroundSync.outcome(status: 200, body: body, itself: false), .keep)
+  }
+
+  // fe#568: a hand-over waits for the session's tasks to be listed.
+  func testAnUploadTakenBackBeforeItsTaskIsMadeIsNotSent() throws {
+    let turn = UploadTurn()
+    var sent: [UInt64] = []
+    func begin(_ base: String) -> UInt64 {
+      let number = turn.next()
+      turn.begin(number, to: base)
+      return number
+    }
+    func take(_ number: UInt64) -> Bool {
+      let taken = turn.take(number) { sent.append(number) }
+      XCTAssertEqual(taken, sent.last == number)
+      return taken
+    }
+    let at = try XCTUnwrap(URLEndpoint("https://books.example.com:443/"))
+    let other = try XCTUnwrap(URLEndpoint("https://away.example.com"))
+
+    XCTAssertTrue(take(begin("https://books.example.com")), "handed over")
+    let disproved = begin("https://books.example.com")
+    turn.end(to: at)
+    XCTAssertFalse(take(disproved), "its address disproved meanwhile")
+    let elsewhere = begin("https://books.example.com")
+    turn.end(to: other)
+    XCTAssertTrue(take(elsewhere), "another address disproved")
+    let ended = begin("https://books.example.com")
+    turn.end()
+    XCTAssertFalse(take(ended), "signed out")
+    let older = begin("https://books.example.com")
+    let newer = begin("https://away.example.com")
+    turn.end(to: at)
+    XCTAssertFalse(take(older), "overtaken")
+    XCTAssertTrue(take(newer), "the older one's address is not its own")
+    XCTAssertGreaterThan(newer, older)
+
+    // Taken back, with the clock set back since: still numbered after it, so a late callback of it can't
+    // delete the next one's body.
+    let ahead = UInt64.max - 2
+    turn.begin(ahead, to: "https://books.example.com")
+    turn.end(to: at)
+    XCTAssertFalse(take(ahead), "taken back")
+    let next = begin("https://books.example.com")
+    XCTAssertGreaterThan(next, ahead)
+    turn.end()
+    XCTAssertGreaterThan(turn.next(), next)
   }
 
   func testTheTagRoundTripsAndAppliesOnlyToItsAccount() {

@@ -43,6 +43,11 @@ struct URLEndpoint: Equatable, Sendable {
     self.host = host.lowercased()
     self.port = port.map(String.init) ?? (scheme == "https" ? "443" : scheme == "http" ? "80" : "")
   }
+
+  init?(_ url: URL?) {
+    guard let url else { return nil }
+    self.init(url.absoluteString)
+  }
 }
 
 /// Asks an address who it is with NO token; the `server_id` it answered, else nil. `AddressPick`'s tell
@@ -168,14 +173,23 @@ enum AddressPicker {
 
   /// Whether the answer came from the address asked (`asked`, a request's URL), given the URL that
   /// answered in the end. A redirect to another host or port is no proof of this address (fe#560):
-  /// its box only points at the server, and the token would go to that box first. (The system drops
-  /// the token on such a redirect, so nothing signed in works there anyway: the server's 401 to the
-  /// bare request would read as signed out.) The same host's https is its own answer: the system
-  /// makes that change itself too (HSTS, the host's HTTPS record), with no redirect. Shared cases in
+  /// its box only points at the server, and the token would go to that box first. (The token does not
+  /// follow such a redirect, so nothing signed in works there anyway.) The same host's https is its own
+  /// answer: the system makes that change itself too (HSTS, the host's HTTPS record), with no redirect.
+  /// Shared cases in
   /// watch-core/Tests/WatchCoreTests/Fixtures/redirected-answer.json.
   static func answersItself(asked: String?, answered: String?) -> Bool {
     guard let a = asked.flatMap(URLEndpoint.init), let b = answered.flatMap(URLEndpoint.init) else { return false }
     return a == b || (a.host == b.host && a.scheme == "http" && a.port == "80" && b.scheme == "https" && b.port == "443")
+  }
+
+  /// Whether a request may be redirected to `next` (fe#568). A GET may: both watches' HTTP stacks drop
+  /// the token on the way to another address. A POST carries a body, the pairing token or what was
+  /// listened to, so it goes only to its own address (`answersItself`), and only as itself: a 301, 302 or
+  /// 303 makes it a GET without its body, whose answer is none to it. Shared cases in
+  /// watch-core/Tests/WatchCoreTests/Fixtures/redirect-followed.json.
+  static func followsRedirect(method: String?, asked: String?, nextMethod: String?, next: String?) -> Bool {
+    method == "GET" || (method == nextMethod && answersItself(asked: asked, answered: next))
   }
 
   /// Whether `url` is the account's home address.

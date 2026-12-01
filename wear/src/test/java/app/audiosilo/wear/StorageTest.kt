@@ -582,7 +582,7 @@ class TokenStoreTest {
       },
     )
     assertFalse(store.contains("gone"))
-    // The address that answered only redirected to the server: no token goes there, the retries ask.
+    // The answer of the address that gave it is too old: no token goes there, the retries ask.
     assertTrue(store.unkept(account, "moved", null) { _, _ -> throw AssertionError("no address proven") })
     assertTrue(store.contains("moved"))
     // Nowhere to record it (the folder can't be made): the one try, as before.
@@ -714,7 +714,7 @@ class TokenStoreTest {
     }
   }
 
-  // A server that moved, at an address that only redirects (no `first`): what the new sign-in says of its
+  // A server that moved, recorded with no address that answered (no `first`): what the new sign-in says of its
   // addresses ends the session it wrote over, where the old ones no longer answer. Not another server's.
   @Test
   fun aSessionSignedInOverIsAskedForAtTheNewOnesAddressesToo() = runTest {

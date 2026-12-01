@@ -153,6 +153,25 @@ class AddressPickerTest {
     for (v in vectors) assertEquals(v.name, v.itself, AddressPicker.answersItself(v.asked, v.answered))
   }
 
+  @Serializable
+  private data class RedirectRuleVector(
+    val name: String,
+    val method: String,
+    val asked: String,
+    @SerialName("next_method") val nextMethod: String,
+    val next: String,
+    val followed: Boolean,
+  )
+
+  // fe#568: what a POST carries stays at its own address. The Apple Watch reads the same cases.
+  @Test
+  fun theSharedRedirectRule() {
+    val json = requireNotNull(javaClass.getResource("/redirect-followed.json")).readText()
+    val vectors = Json.decodeFromString<List<RedirectRuleVector>>(json)
+    assertTrue(vectors.isNotEmpty())
+    for (v in vectors) assertEquals(v.name, v.followed, AddressPicker.followsRedirect(v.method, v.asked, v.nextMethod, v.next))
+  }
+
   @Serializable private data class ServerCheckVector(val name: String, val answer: ServerInfo, val thisServer: Boolean)
 
   // fe#552: a `/server` answer is kept only from the account's own server, so another server now at

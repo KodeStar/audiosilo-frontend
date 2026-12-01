@@ -32,9 +32,11 @@ enum BackgroundSync {
     case keep
   }
 
-  /// What a finished upload means: `status` nil when no answer came.
-  static func outcome(status: Int?, body: Data?) -> Outcome {
-    guard let status, (200..<300).contains(status), let body,
+  /// What a finished upload means: `status` nil when no answer came. Not `itself`: the system followed a
+  /// redirect `AddressPicker.followsRedirect` would not have, so the answer is another address's, or one
+  /// to a request without the batch.
+  static func outcome(status: Int?, body: Data?, itself: Bool) -> Outcome {
+    guard itself, let status, (200..<300).contains(status), let body,
       let answer = try? Wire.decoder.decode(SyncResponse.self, from: body)
     else { return .keep }
     return .answered(answer)
@@ -63,6 +65,49 @@ enum BackgroundSync {
   /// Whether an upload's answer belongs to the account signed in now.
   static func applies(_ tag: SyncUploadTag, accountId: String?) -> Bool {
     tag.accountId == accountId && !tag.ids.isEmpty
+  }
+}
+
+/// Whose turn the upload is: one snapshot at a time. A hand-over first waits for the session to list
+/// its tasks, so a newer snapshot, a sign-out or its address's disproof meanwhile ends its turn.
+final class UploadTurn: @unchecked Sendable {
+  private let lock = NSLock()
+  /// The newest snapshot's number. It only grows, taken back or not and whatever the clock does: an older
+  /// one's callback deletes the bodies numbered before its own.
+  private var newest: UInt64 = 0
+  /// Whose turn it is, and where it goes; nil once it is taken back.
+  private var turn: (number: UInt64, base: URLEndpoint?)?
+
+  /// The next snapshot's number.
+  func next() -> UInt64 {
+    lock.withLock { max(UInt64(Date().timeIntervalSince1970 * 1_000_000), newest + 1) }
+  }
+
+  func begin(_ number: UInt64, to base: String) {
+    lock.withLock {
+      newest = number
+      turn = (number, URLEndpoint(base))
+    }
+  }
+
+  /// Runs `handOver` when it is still `number`'s turn (its answer: whether it is). Ended before it, none
+  /// goes; ended after it, its task is there to be cancelled.
+  func take(_ number: UInt64, _ handOver: () -> Void) -> Bool {
+    lock.withLock {
+      guard turn?.number == number else { return false }
+      handOver()
+      return true
+    }
+  }
+
+  /// No snapshot's turn any more, wherever it goes.
+  func end() {
+    lock.withLock { turn = nil }
+  }
+
+  /// The same, only when it goes to `base`.
+  func end(to base: URLEndpoint) {
+    lock.withLock { if turn?.base == base { turn = nil } }
   }
 }
 
