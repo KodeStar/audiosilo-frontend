@@ -60,6 +60,18 @@ private class PlainCipher(val key: SecretKey = KeyGenerator.getInstance("AES").a
   override fun open(sealed: ByteArray) = KeystoreCipher.openWith(key, sealed)
 }
 
+/** A key that does not open its bytes while `refuses` (a Keystore that refuses this time). */
+private class RefusingCipher(private val inner: TokenCipher = PlainCipher()) : TokenCipher {
+  var refuses = false
+
+  override fun seal(plain: ByteArray) = inner.seal(plain)
+
+  override fun open(sealed: ByteArray): ByteArray {
+    if (refuses) throw java.security.ProviderException("the Keystore refuses")
+    return inner.open(sealed)
+  }
+}
+
 class TokenStoreTest {
   private val dir: File = NioFiles.createTempDirectory("tokens").toFile()
 
@@ -226,7 +238,7 @@ class TokenStoreTest {
     assertTrue(before.remember(account, "current"))
     // The Keystore key went (a new one is made): the sealed requests no longer open.
     val rekeyed = PendingRevokes(folder, PlainCipher())
-    rekeyed.retry({ JsonLoad.Value("current") }, { throw AssertionError("no probe") }) { _, _ -> throw AssertionError("no logout") }
+    rekeyed.silentPass(JsonLoad.Value("current"))
     assertFalse(rekeyed.contains("gone"))
     assertTrue("the session still on disk keeps its departure marker", rekeyed.contains("current"))
   }
@@ -413,24 +425,14 @@ class TokenStoreTest {
   fun aRequestThatDoesNotOpenStillAgesOut() = runTest {
     val folder = File(dir, "pending")
     val now = System.currentTimeMillis()
-    val inner = PlainCipher()
-    var refuses = false
-    val cipher =
-      object : TokenCipher {
-        override fun seal(plain: ByteArray) = inner.seal(plain)
-
-        override fun open(sealed: ByteArray): ByteArray {
-          if (refuses) throw java.security.ProviderException("the Keystore refuses")
-          return inner.open(sealed)
-        }
-      }
+    val cipher = RefusingCipher()
     val store = PendingRevokes(folder, cipher) { now }
     val account = Account("srv", "Home", 1, "reader", "https://old.invalid", signedInAt = Instant.EPOCH)
     assertTrue(store.remember(account, "old"))
     assertTrue(store.remember(account, "recent"))
     assertTrue(File(folder, "${sha256Hex("old")}.bin").setLastModified(now - PendingRevokes.MAX_AGE_MS - 1_000))
-    refuses = true
-    store.retry({ JsonLoad.Missing }, { throw AssertionError("no probe") }) { _, _ -> throw AssertionError("no logout") }
+    cipher.refuses = true
+    store.silentPass(JsonLoad.Missing)
     assertFalse("past thirty days, opened or not", store.contains("old"))
     assertTrue("tried again on the next pass", store.contains("recent"))
   }
@@ -444,7 +446,7 @@ class TokenStoreTest {
     assertTrue(store.remember(Account("srv", "Home", 1, "reader", "https://old.invalid", signedInAt = Instant.EPOCH), "old"))
     // The wall clock says a moment ago (it was set back since); thirty days have passed since the boot's write.
     sinceBoot += PendingRevokes.MAX_AGE_MS + 1_000
-    store.retry({ JsonLoad.Missing }, { throw AssertionError("no probe") }) { _, _ -> throw AssertionError("no logout") }
+    store.silentPass(JsonLoad.Missing)
     assertFalse(store.contains("old"))
   }
 
@@ -461,6 +463,10 @@ class TokenStoreTest {
     assertTrue(store.contains("old"))
     assertTrue(old.lastModified() <= now)
   }
+
+  /** A pass that finds `session` on disk and must neither probe nor log out. */
+  private suspend fun PendingRevokes.silentPass(session: JsonLoad<String>) =
+    retry({ session }, { throw AssertionError("no probe") }) { _, _ -> throw AssertionError("no logout") }
 
   /** A session exchanged but not kept, as `AppModel.signIn` ends one. */
   private suspend fun PendingRevokes.unkept(account: Account, token: String, base: String?, logout: suspend (String, String) -> Unit): Boolean {
@@ -511,8 +517,8 @@ class TokenStoreTest {
   /** One process's view of the files a sign-in writes, over `folder`: a new one is a relaunch. */
   private inner class SignInProcess(
     val folder: File,
-    private val cipher: TokenCipher,
-    private val sessionCipher: TokenCipher = cipher,
+    cipher: TokenCipher,
+    sessionCipher: TokenCipher = cipher,
     waiting: (Boolean) -> Unit = {},
     nowMs: () -> Long = System::currentTimeMillis,
   ) {
@@ -640,30 +646,20 @@ class TokenStoreTest {
   @Test
   fun anExchangedSessionIsNotLoggedOutWhileTheSessionFileCannotSay() = runTest {
     for (kept in listOf(true, false)) {
-      val inner = PlainCipher()
-      var refuses = false
-      val sessionCipher =
-        object : TokenCipher {
-          override fun seal(plain: ByteArray) = inner.seal(plain)
-
-          override fun open(sealed: ByteArray): ByteArray {
-            if (refuses) throw java.security.ProviderException("the Keystore refuses")
-            return inner.open(sealed)
-          }
-        }
+      val sessionCipher = RefusingCipher()
       val folder = File(dir, "unsaid-$kept")
       val cipher = PlainCipher()
       val first = SignInProcess(folder, cipher, sessionCipher)
       assertTrue(first.tokens.setToken("old"))
       runCatching { first.take { if (kept) assertTrue(first.keep()); throw Killed() } }
-      refuses = true
+      sessionCipher.refuses = true
       val corrupt = SignInProcess(folder, cipher, sessionCipher)
       assertEquals(JsonLoad.Corrupt, corrupt.tokens.load())
       assertEquals(emptyList<String>(), corrupt.pass())
       assertEquals(1, corrupt.records().size)
-      refuses = false
+      sessionCipher.refuses = false
       val unread = SignInProcess(folder, cipher, sessionCipher)
-      unread.revokes.retry({ JsonLoad.Unreadable }, { throw AssertionError("no probe") }) { _, _ -> throw AssertionError("no logout") }
+      unread.revokes.silentPass(JsonLoad.Unreadable)
       assertEquals(1, unread.records().size)
       val again = SignInProcess(folder, cipher, sessionCipher)
       assertEquals(if (kept) emptyList() else listOf("new"), again.pass())
@@ -675,21 +671,19 @@ class TokenStoreTest {
   // finds it gone in between.
   @Test
   fun theSessionIsNotReadWhileStartOverHasItOutOfItsPlace() {
-    val p = SignInProcess(File(dir, "aside"), PlainCipher())
+    val cipher = PlainCipher()
+    val p = SignInProcess(File(dir, "aside"), cipher)
     assertTrue(p.keep())
-    val fresh = TokenStore(p.session, object : TokenCipher {
-      override fun seal(plain: ByteArray) = plain
-
-      override fun open(sealed: ByteArray) = "new".encodeToByteArray()
-    })
+    val fresh = TokenStore(p.session, cipher)
     val aside = File(p.folder, "aside")
     var read: JsonLoad<String>? = null
     val pass = Thread { read = fresh.load() }
     fresh.holding {
       assertTrue(p.session.renameTo(aside))
       pass.start()
-      pass.join(200)
-      assertTrue("waits", pass.isAlive)
+      val until = System.nanoTime() + 2_000_000_000
+      while (pass.state != Thread.State.BLOCKED && pass.isAlive && System.nanoTime() < until) Thread.sleep(1)
+      assertEquals("waits", Thread.State.BLOCKED, pass.state)
       assertTrue(aside.renameTo(p.session))
     }
     pass.join(2_000)
@@ -725,8 +719,7 @@ class TokenStoreTest {
     val exchanged = File(p.folder, "pending/${sha256Hex("new")}.exchanged")
     val past = now - PendingRevokes.MAX_AGE_MS - 1_000
     assertTrue(old.setLastModified(past) && exchanged.setLastModified(past))
-    suspend fun unread() =
-      p.revokes.retry({ JsonLoad.Unreadable }, { throw AssertionError("no probe") }) { _, _ -> throw AssertionError("no logout") }
+    suspend fun unread() = p.revokes.silentPass(JsonLoad.Unreadable)
     unread()
     assertEquals("its token is gone", 0L, old.length())
     assertTrue("still marks the departure", p.revokes.contains("old"))
@@ -750,9 +743,9 @@ class TokenStoreTest {
     val account = Account("srv", "Home", 1, "reader", "https://away.invalid", signedInAt = Instant.EPOCH)
     assertTrue(PendingRevokes(folder, PlainCipher()).remember(account, "old"))
     val rekeyed = PendingRevokes(folder, PlainCipher())
-    rekeyed.retry({ JsonLoad.Unreadable }, { throw AssertionError("no probe") }) { _, _ -> throw AssertionError("no logout") }
+    rekeyed.silentPass(JsonLoad.Unreadable)
     assertTrue(rekeyed.contains("old"))
-    rekeyed.retry({ JsonLoad.Missing }, { throw AssertionError("no probe") }) { _, _ -> throw AssertionError("no logout") }
+    rekeyed.silentPass(JsonLoad.Missing)
     assertFalse(rekeyed.contains("old"))
   }
 
@@ -767,17 +760,7 @@ class TokenStoreTest {
       var now = System.currentTimeMillis()
       var sinceBoot = 1_000L
       var boot: String? = "7"
-      var refuses = false
-      val inner = PlainCipher()
-      val cipher =
-        object : TokenCipher {
-          override fun seal(plain: ByteArray) = inner.seal(plain)
-
-          override fun open(sealed: ByteArray): ByteArray {
-            if (refuses) throw java.security.ProviderException("the Keystore refuses")
-            return inner.open(sealed)
-          }
-        }
+      val cipher = RefusingCipher()
       val store = PendingRevokes(folder, cipher, sinceBootMs = { sinceBoot }, boot = { boot }) { now }
       assertTrue(store.remember(Account("srv", "Home", 1, "reader", "https://old.invalid", signedInAt = Instant.EPOCH), "old"))
       val old = File(folder, "${sha256Hex("old")}.bin")
@@ -785,8 +768,8 @@ class TokenStoreTest {
       assertTrue(old.setLastModified(now - year))
       now += hour
       sinceBoot += hour
-      refuses = true
-      val pass = suspend { store.retry({ JsonLoad.Missing }, { throw AssertionError("no probe") }) { _, _ -> throw AssertionError("no logout") } }
+      cipher.refuses = true
+      val pass = suspend { store.silentPass(JsonLoad.Missing) }
       if (byPass) pass() else store.reanchor()
       assertTrue("an hour old, not a year", store.contains("old"))
       assertEquals((now - hour).toDouble(), old.lastModified().toDouble(), 2_000.0)
@@ -814,7 +797,7 @@ class TokenStoreTest {
     sinceBoot += PendingRevokes.MAX_AGE_MS + 1_000
     // Made to look written a moment ago: the sealed stamp still says thirty days.
     old.writeBytes("audiosilo-boot $sinceBoot 7\n".encodeToByteArray() + bytes.copyOfRange(head.size, bytes.size))
-    store.retry({ JsonLoad.Missing }, { throw AssertionError("no probe") }) { _, _ -> throw AssertionError("no logout") }
+    store.silentPass(JsonLoad.Missing)
     assertFalse(store.contains("old"))
     // One an earlier build wrote has none, and a garbled one is skipped: both still open and are sent.
     for (stamp in listOf("", "audiosilo-boot x\n", "audiosilo-boot \n")) {

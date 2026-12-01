@@ -81,7 +81,8 @@ internal class PendingRevokes(
   /** The record of a session exchanged but not known to be kept or not: never a departure mark. */
   private fun exchangedFile(token: String): File = File(directory, "${sha256Hex(token)}.$EXCHANGED")
 
-  private fun requests(): List<File> = directory.listFiles().orEmpty().filter { it.extension == SIGN_OUT || it.extension == EXCHANGED }
+  private fun requests(): List<File> =
+    directory.listFiles().orEmpty().filter { it.extension == SIGN_OUT || it.extension == EXCHANGED }
 
   fun contains(token: String): Boolean = file(token).isFile
 
@@ -112,24 +113,22 @@ internal class PendingRevokes(
   fun takeExchanged(account: Account, token: String, first: String?, decide: () -> SignInEnd): SignInEnd {
     val made = exchangedFile(token)
     synchronized(lock) { inHand += made.name }
-    var end: SignInEnd? = null
     try {
       record(made, account, token, first)
-      return decide().also { end = it }
-    } finally {
+      val end = decide()
       synchronized(lock) {
-        when (end) {
-          null -> Unit
-          SignInEnd.KEPT -> {
-            // Not deleted this time: a pass finds it is the session on disk and drops it.
-            made.delete()
-            tellWaiting()
-          }
-          else -> if (!made.renameTo(file(token)) && !made.isFile) remember(account, token, first)
+        if (end == SignInEnd.KEPT) {
+          // Not deleted this time: a pass finds it is the session on disk and drops it.
+          made.delete()
+          tellWaiting()
+        } else if (!made.renameTo(file(token)) && !made.isFile) {
+          remember(account, token, first)
         }
-        // Last: a pass that finds it here no more reads the session as `decide` left it.
-        inHand -= made.name
       }
+      return end
+    } finally {
+      // Last: a pass that finds it here no more reads the session as `decide` left it.
+      synchronized(lock) { inHand -= made.name }
     }
   }
 
@@ -156,7 +155,11 @@ internal class PendingRevokes(
   /** When a request was written on the monotonic clock: the boot, and the ms since it. */
   private class Stamp(val boot: String, val sinceBootMs: Long)
 
-  private fun stampOf(request: RevokeRequest): Stamp? = request.sinceBootMs?.let { since -> request.boot?.let { Stamp(it, since) } }
+  /** `kept`'s stamp: the sealed one, or the one in the clear when it did not open (`request` null). */
+  private fun stamp(kept: File, request: RevokeRequest?): Stamp? = if (request != null) stampOf(request) else clearStamp(kept)
+
+  private fun stampOf(request: RevokeRequest): Stamp? =
+    request.sinceBootMs?.let { since -> request.boot?.let { Stamp(it, since) } }
 
   /**
    * The stamp in the clear, for a request that does not open this time (a Keystore that refuses,
@@ -190,13 +193,13 @@ internal class PendingRevokes(
    */
   fun reanchor() {
     for (kept in requests()) {
-      val stamp =
+      val request =
         try {
-          stampOf(open(kept))
+          open(kept)
         } catch (_: Exception) {
-          clearStamp(kept)
+          null
         }
-      inBootAge(kept, stamp)
+      inBootAge(kept, stamp(kept, request))
     }
   }
 
@@ -245,10 +248,10 @@ internal class PendingRevokes(
           continue
         }
         // An unreadable session can be any of these, a live one included: no logout, and a request
-        // past its age is only emptied, so the departure it may mark stays marked (`contains`). One
-        // that reads but does not open can be a kept one the Keystore refuses this time.
+        // past its age is only emptied, so the departure it may mark stays marked (`contains`).
         val unread = local == JsonLoad.Unreadable
-        val live = unread || (exchanged && local == JsonLoad.Corrupt)
+        // One that reads but does not open can be a kept one the Keystore refuses this time.
+        val mayBeLive = unread || (exchanged && local == JsonLoad.Corrupt)
         val drop = { if (unread && !exchanged) empty(kept) else kept.delete() }
         val request =
           try {
@@ -270,7 +273,7 @@ internal class PendingRevokes(
           drop()
           continue
         }
-        if (request == null || live) continue
+        if (request == null || mayBeLive) continue
         // A saved address can belong to another server when the network comes back.
         val base = request.addresses.firstOrNull { probe(it) == request.serverId } ?: continue
         if (endsAt(base, request.token, logout)) kept.delete()
@@ -300,13 +303,11 @@ internal class PendingRevokes(
     base: String?,
     logout: suspend (String, String) -> Unit = { b, t -> ApiClient(b, t).logout() },
   ): Boolean {
-    val ended = base != null && endsAt(base, token, logout)
-    if (ended) {
-      // Its record where the rename to a sign-out's request was refused, too.
-      file(token).delete()
-      exchangedFile(token).delete()
-    }
-    return !ended && (file(token).isFile || exchangedFile(token).isFile)
+    // The second where the rename to a sign-out's request was refused.
+    val records = listOf(file(token), exchangedFile(token))
+    if (base == null || !endsAt(base, token, logout)) return records.any(File::isFile)
+    records.forEach(File::delete)
+    return false
   }
 
   /**
@@ -332,15 +333,15 @@ internal class PendingRevokes(
    * on to where the wall clock now puts the write, so a later boot counts from there; never back,
    * as a clock set back since would put the write early and a later boot would drop it untried
    * (one ahead is at worst dropped late: a later boot counts again from now). Otherwise (a
-   * later boot, no boot identity) by that write time (0: it can't be read, so it is kept). `request`
-   * null: it did not open this time, so its stamp in the clear is used. One ahead of now (the clock
-   * was set back since, or this boot has not been given the time yet) starts the count again from
-   * now: left alone it would keep the request, and probe its addresses, for as long as that gap.
-   * Stamped into this boot where it can be, so a clock set right later in this boot never ages it by
-   * that gap and drops it untried; else its write time is moved to now.
+   * later boot, no boot identity) by that write time (0: it can't be read, so it is kept). One ahead
+   * of now (the clock was set back since, or this boot has not been given the time yet) starts the
+   * count again from now: left alone it would keep the request, and probe its addresses, for as long
+   * as that gap. Stamped into this boot where it can be, so a clock set right later in this boot
+   * never ages it by that gap and drops it untried; else its write time is moved to now. `request`
+   * null: it did not open this time, so it goes by its stamp in the clear (`stamp`).
    */
   private fun ageMs(kept: File, request: RevokeRequest?, now: Long): Long {
-    inBootAge(kept, if (request != null) stampOf(request) else clearStamp(kept))?.let { return it }
+    inBootAge(kept, stamp(kept, request))?.let { return it }
     val current = boot()
     val sinceBoot = sinceBootMs()
     val written = kept.lastModified()
@@ -355,10 +356,10 @@ internal class PendingRevokes(
   }
 
   /**
-   * `ageMs` within the boot that wrote the request (`written`): its age by the monotonic clock, the file's write
-   * time moved on (never back) to where the wall clock now puts the write. Null in a later boot,
-   * or with no stamp. The clock is read under `lock`: a pass that read
-   * it just before the clock was set never puts back the time `reanchor` moved on since.
+   * `ageMs` within the boot that wrote the request (`written`): its age by the monotonic clock, the
+   * file's write time moved on (never back) to where the wall clock now puts the write. Null in a
+   * later boot, or with no stamp. The clock is read under `lock`: a pass that read it just before
+   * the clock was set never puts back the time `reanchor` moved on since.
    */
   private fun inBootAge(kept: File, written: Stamp?): Long? {
     if (written == null) return null

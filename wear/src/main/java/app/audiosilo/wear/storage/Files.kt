@@ -21,7 +21,8 @@
 // And under noBackupFilesDir (decision 11): session.bin (the token, sealed by the Keystore key)
 // and device-id (this watch's device_id, a UUID made once). sent-places.json holds the
 // account's latest heard cuts and markers for removed or finished books, even if filesDir is full.
-// pending-revokes/ holds sealed logout requests until the issuing server confirms them.
+// pending-revokes/ holds sealed logout requests until the issuing server confirms them, and an
+// exchanged session's record until the watch has kept it or not (PendingRevokes).
 // A file the waiting screen's Start over moved aside is `<name>.unreadable-<epoch ms>` beside
 // where it was (StorageWait), never removed.
 package app.audiosilo.wear.storage
