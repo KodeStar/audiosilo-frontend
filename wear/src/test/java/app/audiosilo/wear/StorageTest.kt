@@ -796,6 +796,10 @@ class TokenStoreTest {
     assertEquals(listOf("new"), p.pass())
     assertFalse(p.revokes.unkept(p.account, "other", "https://home.invalid") { _, _ -> })
     assertEquals("none waits", false, told.last())
+    // Nowhere to record it: its one try failed, and nothing waits for the clock.
+    assertTrue(File(p.folder, "pending").deleteRecursively() && File(p.folder, "pending").createNewFile())
+    assertFalse(p.revokes.unkept(p.account, "lost", "https://home.invalid") { _, _ -> throw java.io.IOException("offline") })
+    assertEquals("none recorded", false, told.last())
   }
 
   // fe#555: while session.bin does not read nothing is sent, but a request still ages: past thirty

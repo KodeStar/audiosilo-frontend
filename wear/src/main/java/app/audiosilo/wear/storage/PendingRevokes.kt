@@ -343,12 +343,12 @@ internal class PendingRevokes(
   ): Boolean {
     // The second where the rename to a sign-out's request was refused.
     val records = listOf(file(token), exchangedFile(token))
-    if (base == null || !endsAt(base, token, logout)) return records.any(File::isFile)
-    synchronized(lock) {
-      records.forEach(File::delete)
+    val ended = base != null && endsAt(base, token, logout)
+    return synchronized(lock) {
+      if (ended) records.forEach(File::delete)
       tellWaiting()
+      !ended && records.any(File::isFile)
     }
-    return false
   }
 
   /**
