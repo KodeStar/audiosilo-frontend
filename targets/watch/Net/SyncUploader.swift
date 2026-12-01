@@ -11,7 +11,7 @@ struct SyncUploadAnswer {
   var tag: SyncUploadTag
   var outcome: BackgroundSync.Outcome
   /// An answer that is not the batch's, and the address it was sent to: what it says of that address
-  /// (`AppModel.recheck`). `unauthorized`: its 401.
+  /// (`AppModel.recheck`). `unauthorized`: its 401 (none by a redirect elsewhere, which is not its own).
   var refused: (base: String, unauthorized: APIError?)?
 }
 
@@ -142,7 +142,7 @@ final class SyncUploader: NSObject, URLSessionDataDelegate, @unchecked Sendable 
     var answer = SyncUploadAnswer(tag: tag, outcome: BackgroundSync.outcome(status: status, body: body, itself: itself))
     if let status, answer.outcome == .keep, let base = APIClient.base(of: task.originalRequest?.url) {
       let mark = (task.response as? HTTPURLResponse)?.value(forHTTPHeaderField: UnauthorizedOrigin.HEADER)
-      let unauthorized = status != 401 ? nil : APIError(
+      let unauthorized = status != 401 || !itself ? nil : APIError(
         status: status, body: body, retryAfterHeader: nil, markHeader: mark,
         marksUnauthorized: ServerCache.load()?.marksUnauthorized)
       answer.refused = (base, unauthorized)

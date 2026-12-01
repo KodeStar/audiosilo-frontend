@@ -4495,7 +4495,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   client must too. A background URLSession's redirects can't be
   refused: the system follows them all without asking its delegate, with no token, a 307 or 308 of the
   upload with its body. An answer that came by a redirect the rule refuses is not the batch's
-  (`BackgroundSync.outcome`, `itself`): the events wait, and the address is asked again (`recheck`).
+  (`BackgroundSync.outcome`, `itself`): the events wait, and the address is asked again (`recheck`), a 401 of
+  that answer not counting as the address's own.
 - **The phone's side (Track W3b, `modules/audiosilo-watch`, `src/watch/`)**: a local module, iOS
   first (Android's half is the next bullet). `ios/WatchLink.swift` is the phone's only `WCSessionDelegate` (nothing else may set
   `WCSession.default.delegate`), activated by `AudiosiloWatchAppDelegateSubscriber`
