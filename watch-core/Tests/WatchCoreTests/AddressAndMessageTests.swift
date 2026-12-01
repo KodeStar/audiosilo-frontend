@@ -522,6 +522,18 @@ final class AddressPickTests: XCTestCase {
     await held.answer(paired, "srv")
     for _ in 0..<10 { await Task.yield() }
     XCTAssertEqual(pick.current, away)
+    // Nor one that only joined the pick.
+    let launch = Task { await pick.repick(serverURL: paired, addresses: nil, serverId: "srv") }
+    await held.asks(4)
+    let joined = Task { await pick.proven(serverURL: paired, addresses: nil, serverId: "srv") }
+    for _ in 0..<10 { await Task.yield() }
+    pick.start(at: away)
+    url = await joined.value
+    XCTAssertNil(url)
+    await held.answer(paired, "srv")
+    await launch.value
+    XCTAssertEqual(held.asked.count, 4)
+    XCTAssertEqual(pick.current, away)
   }
 
   // A home-only server: asked again for this request, the pick never staying on home.

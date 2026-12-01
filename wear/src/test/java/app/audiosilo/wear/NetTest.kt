@@ -891,6 +891,20 @@ class AddressRouterTest {
     runCurrent()
     assertEquals(listOf(paired), signedIn.asked)
     assertEquals(away, second.current.value)
+    // Nor one that only joined the pick, woken inside the sign-in itself (on the main thread): asked again
+    // for the account by then, it finds the sign-in's address, with no pick of its own.
+    val launched = HeldProbe()
+    val third = AddressRouter(this, probe = launched.probe)
+    val launch = launch { third.repick(only) }
+    runCurrent()
+    val next = only.copy(serverUrl = away)
+    val joined = async(UnconfinedTestDispatcher(testScheduler)) { third.proven(only) to third.proven(next) }
+    third.start(away)
+    assertEquals(null to away, joined.await())
+    launched.gate(paired).complete("srv")
+    launch.join()
+    assertEquals(listOf(paired), launched.asked)
+    assertEquals(away, third.current.value)
   }
 
   // A home-only server: asked again for this request, the pick never staying on home.

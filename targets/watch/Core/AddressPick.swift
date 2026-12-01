@@ -38,7 +38,7 @@ final class AddressPick {
   private var generation = 0
   /// Counts sign-outs: a request still waiting for the pick then sends nothing.
   private var signOuts = 0
-  /// Counts sign-ins: a request of the sign-in before makes no pick once more (`proven`).
+  /// Counts sign-ins: a request of the sign-in before makes no pick any more (`proven`).
   private var signIns = 0
   /// A pick is in flight, which a request waiting for its address joins (`proven`).
   private var picking = false
@@ -133,8 +133,8 @@ final class AddressPick {
   /// newer one that dropped it), else one is made (`home`, asked as it begins: false for a background
   /// one, `AddressPicker.candidates`). Its own pick dropped (leaving home), it makes one more: nil
   /// there was no word on an address, and a Send again exchanged anew for it (fe#552). Nil when no
-  /// address answered as this server, after a sign-out meanwhile, when the second pick was dropped
-  /// too, or once the waiting task is cancelled (the pull before play's timeout).
+  /// address answered as this server, after a sign-out or another sign-in meanwhile, when the second
+  /// pick was dropped too, or once the waiting task is cancelled (the pull before play's timeout).
   func proven(serverURL: String, addresses: ServerAddresses?, serverId: String,
               home: @MainActor () -> Bool = { true }) async -> String?
   {
@@ -144,11 +144,11 @@ final class AddressPick {
     var again = false
     while session == signOuts {
       if let url = tokenBase(serverURL: serverURL, addresses: addresses) { return url }
-      if Task.isCancelled { return nil }
+      // After a sign-in these are the addresses of the one before: a pick of them would move the new one's.
+      if Task.isCancelled || signIn != signIns { return nil }
       if !picking {
-        // Its own landed too old to count, was dropped for the second time, or by a sign-in (these are
-        // the addresses of the one before, and its pick would move the new one's).
-        if made == generation || again || (made != nil && signIn != signIns) { return nil }
+        // Its own landed too old to count, or was dropped for the second time.
+        if made == generation || again { return nil }
         again = made != nil
         begin(serverURL: serverURL, addresses: addresses, serverId: serverId, home: home())
         made = generation
