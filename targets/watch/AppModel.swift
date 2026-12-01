@@ -474,10 +474,9 @@ final class AppModel: ObservableObject {
     publishState()
   }
 
-  /// After a flush in the background: what still waits goes to the background upload, where the
-  /// flush's pick proved an address, else (offline) where the server is remembered to answer, for the
-  /// system to send when a network appears. The address is not asked again for this. A refresh tries
-  /// later too, if watchOS wakes the app for it.
+  /// After a flush in the background: what still waits goes to the background upload. Its address is
+  /// asked again only where the flush's pick proved one (`uploadClient`). A refresh tries later too, if
+  /// watchOS wakes the app for it.
   private func handOverUnsent() async {
     guard outbox.unsentCount > 0 else { return }
     await uploadInBackground(asking: account.flatMap(router.tokenBase) != nil)
@@ -495,9 +494,8 @@ final class AppModel: ObservableObject {
     SyncUploader.shared.enqueue(body, api: api, accountId: a.accountId)
   }
 
-  /// The upload's client: `unattendedClient` (`asking`), else, with nothing proven now, one for the
-  /// https address remembered to answer as this server (`AddressPicker.remembered`). The upload only:
-  /// the app's own requests never go there (`holds`).
+  /// The upload's client: `unattendedClient` (`asking`), else one for `AddressPicker.remembered`. The
+  /// upload only: the app's own requests never go there (`holds`).
   private func uploadClient(_ a: Account, asking: Bool) async -> APIClient? {
     if asking, let api = await unattendedClient(a) { return api }
     // The account as it is now: its addresses may have moved meanwhile.

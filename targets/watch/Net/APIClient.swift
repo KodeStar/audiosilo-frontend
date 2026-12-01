@@ -220,7 +220,7 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
   }
 
   /// The same for the pick, telling "something else answered there" (a page, a refusal, a redirect
-  /// elsewhere: "", no server's id) from no answer (nil): `AddressPick.heardAnother`.
+  /// elsewhere: "", no server's id) from no answer (nil): `AddressPick.hearing`.
   static func answerAt(_ url: String, timeout: TimeInterval) async -> String? {
     let asked = ContinuousClock.now
     let id: String?

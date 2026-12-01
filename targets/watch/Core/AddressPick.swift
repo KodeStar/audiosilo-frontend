@@ -96,15 +96,11 @@ final class AddressPick {
 
   /// `probe`, an answer there that is not this server's noted as it comes. No answer says nothing.
   private func hearing(_ probe: @escaping ServerIdProbe, serverId: String) -> ServerIdProbe {
-    { @MainActor [weak self] url in
+    { @MainActor [kept, now] url in
       let id = await probe(url)
-      if let id, id != serverId { self?.heardAnother(url) }
+      if let id, id != serverId { kept?.disprove(url, at: now()) }
       return id
     }
-  }
-
-  private func heardAnother(_ url: String) {
-    kept?.disprove(url, at: now())
   }
 
   /// Where the background upload may be handed over with nothing proven now (offline):

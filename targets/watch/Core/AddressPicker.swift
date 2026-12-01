@@ -45,7 +45,8 @@ struct URLEndpoint: Equatable, Sendable {
   }
 }
 
-/// Asks an address who it is with NO token; the `server_id` it answered, else nil. Never throws.
+/// Asks an address who it is with NO token; the `server_id` it answered, else nil. `AddressPick`'s tell
+/// an answer that is no server's ("") from none (nil), as `APIClient.answerAt` does. Never throws.
 typealias ServerIdProbe = (String) async -> String?
 
 enum AddressPicker {

@@ -603,8 +603,10 @@ final class ProvenAddressesTests: XCTestCase {
       try? FileManager.default.removeItem(at: file)
       let log = ProbeLog()
       var now = ContinuousClock.now
-      let pick = AddressPick(probe: log.probe, kept: proven(), now: { now })
       var signIn = "srv.1@1"
+      let kept = proven()
+      kept.signIn = { signIn }
+      let pick = AddressPick(probe: log.probe, kept: kept, now: { now })
       for event in v.events {
         let part = event.split(separator: " ", maxSplits: 1).map(String.init)
         // Nothing proven before this stands now.
@@ -627,9 +629,7 @@ final class ProvenAddressesTests: XCTestCase {
       }
       now += .seconds(100)
       XCTAssertNil(pick.tokenBase(serverURL: v.serverURL, addresses: v.addresses), "\(v.name): nothing is proven now")
-      if signIn == "srv.1@1" {
-        XCTAssertEqual(pick.remembered(serverURL: v.serverURL, addresses: v.addresses), v.handOver, v.name)
-      }
+      XCTAssertEqual(pick.remembered(serverURL: v.serverURL, addresses: v.addresses), v.handOver, v.name)
       let relaunched = AddressPick(probe: ProbeLog().probe, kept: proven(signIn), now: { now })
       XCTAssertEqual(relaunched.remembered(serverURL: v.serverURL, addresses: v.addresses), v.handOver, "\(v.name), relaunched")
       XCTAssertNil(relaunched.tokenBase(serverURL: v.serverURL, addresses: v.addresses), v.name)

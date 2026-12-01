@@ -6,7 +6,7 @@ import Foundation
 
 @MainActor
 final class ProvenAddresses {
-  struct Kept: Codable, Equatable {
+  struct Kept: Codable {
     /// Whose they are (`signIn(accountId:at:)`): another sign-in's are none.
     var signIn: String
     var urls: [String]
@@ -51,9 +51,8 @@ final class ProvenAddresses {
     disproofs[key] = at
     let known = urls
     guard known.contains(key), let id = signIn() else { return }
-    let left = known.filter { $0 != key }
     // Not stored (a full disk): none rather than the one disproved.
-    if left.isEmpty || !file.write(Kept(signIn: id, urls: left)) { file.write(nil) }
+    if !file.write(Kept(signIn: id, urls: known.filter { $0 != key })) { file.write(nil) }
   }
 
   /// Signed out or in, the pair sent again, or the away address moved.
