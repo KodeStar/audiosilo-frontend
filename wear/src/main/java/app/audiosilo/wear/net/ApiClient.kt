@@ -58,8 +58,9 @@ import okhttp3.Response
  * `unauthorized_mark`; null when not known): an unmarked 401 is then a proxy's (`APIError.fromProxy`).
  * `serverId`: the account's server, which a 401 to the token is checked against (null: not checked),
  * and `disproved` is told the base when it no longer answers as that server. `holds`: whether the base is
- * still proven for the token and its session the one signed in, asked before each request with it and
- * again after a 401 (always, for a client made for one request or whose caller asks).
+ * still proven for the token, asked before each request with it. `signedIn`: whether its session is still
+ * the one signed in, asked then too and again after a 401. (Both always, for a client made for one request
+ * or whose caller asks.)
  */
 class ApiClient(
   base: String,
@@ -68,6 +69,7 @@ class ApiClient(
   private val marksUnauthorized: Boolean? = null,
   private val serverId: String? = null,
   private val holds: suspend () -> Boolean = { true },
+  private val signedIn: suspend () -> Boolean = { true },
   private val disproved: suspend (String) -> Unit = {},
 ) : BookServer, ListeningSyncTransport {
   val base: String = AddressPicker.trimSlashes(base)
@@ -115,7 +117,7 @@ class ApiClient(
    * [check], then whose a 401 to the token is: one that says nothing of this account
    * (`UnauthorizedOrigin.stands`, the base asked again with no token) is thrown as no answer. So is one
    * that crossed the end of its session: a Send again ends the token it replaces (fe#555), which is no
-   * sign-out.
+   * sign-out. The address's proof ending meanwhile changes nothing: whose the 401 is was asked just now.
    */
   private suspend fun checked(resp: Response, body: String?) {
     try {
@@ -126,14 +128,22 @@ class ApiClient(
         disproved(base)
         throw IOException("another server at $base")
       }
-      stillHolds()
+      stillSignedIn()
       throw e
     }
   }
 
-  /** No answer, as if it were offline: the next client asks who answers first. */
+  /**
+   * No answer, as if it were offline: the next client asks who answers first. The session last: one
+   * still signed in after the proof was asked is the one it was of.
+   */
   private suspend fun stillHolds() {
-    if (!holds()) throw IOException("$base is no longer proven, or its session no longer signed in")
+    if (!holds()) throw IOException("$base is no longer proven")
+    stillSignedIn()
+  }
+
+  private suspend fun stillSignedIn() {
+    if (!signedIn()) throw IOException("no longer the session signed in")
   }
 
   private suspend fun <T> send(r: Request, serializer: KSerializer<T>, timeout: Double = TIMEOUT): T =

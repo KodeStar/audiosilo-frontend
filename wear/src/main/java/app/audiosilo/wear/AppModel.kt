@@ -541,8 +541,8 @@ class AppModel private constructor(private val context: Context) {
   }
 
   /**
-   * The kept session's client; `base` has answered as `a`'s server, and sends while `a` is signed in and
-   * `holds` (the router's proof of it). Asked and told on the main thread, which the router's pick lives on.
+   * The kept session's client; `base` has answered as `a`'s server, and sends while `holds` (the router's
+   * proof of it, asked and told on the main thread, which its pick lives on) and `a` is signed in.
    */
   private fun tokenClient(a: Account, base: String, holds: () -> Boolean = { router.holds(base) }): ApiClient? {
     val token = tokens.token() ?: return null
@@ -551,7 +551,8 @@ class AppModel private constructor(private val context: Context) {
       token,
       marksUnauthorized = _server.value?.marksUnauthorized,
       serverId = a.serverId,
-      holds = { withContext(Dispatchers.Main.immediate) { isSession(a) && holds() } },
+      holds = { withContext(Dispatchers.Main.immediate) { holds() } },
+      signedIn = { isSession(a) },
     ) {
       withContext(Dispatchers.Main.immediate) { router.disproved(it) }
     }

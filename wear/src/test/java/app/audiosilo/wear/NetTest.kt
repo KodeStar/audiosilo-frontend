@@ -323,7 +323,7 @@ class ApiClientTest {
   @Test
   fun a401ThatCrossedTheEndOfItsSessionIsNoAnswer() = runTest {
     var live = true
-    val api = ApiClient(base(), "t", serverId = "srv", holds = { live })
+    val api = ApiClient(base(), "t", serverId = "srv", signedIn = { live })
     val calls = listOf<suspend () -> Unit>({ api.allProgress() }, { api.item(BookRef(1, "A/B")) }, { api.download(1, "A/B/1.mp3", 0, null).close() })
     for (call in calls) {
       for (replaced in listOf(true, false)) {
@@ -352,6 +352,31 @@ class ApiClientTest {
         fail("no error")
       } catch (_: IOException) {}
       assertEquals("the token goes nowhere", sent, server.requestCount)
+    }
+  }
+
+  // The address's proof ended while the request was out (90 s, home left): whose the 401 is was asked since,
+  // so a sign-out, or a proxy's refusal, is said as one, never as "can't reach".
+  @Test
+  fun a401ThatOutlivedItsAddressesProofIsStillOne() = runTest {
+    for (proxy in listOf(false, true)) {
+      var proven = true
+      server.dispatcher =
+        object : Dispatcher() {
+          override fun dispatch(request: RecordedRequest): MockResponse {
+            if (request.path == "/api/v1/server" && !proxy) return json("""{"server_id":"srv"}""")
+            proven = false
+            val refusal = json("""{"error":"invalid or expired token"}""", 401)
+            return if (proxy) refusal else refusal.setHeader(UnauthorizedOrigin.HEADER, "unauthorized")
+          }
+        }
+      try {
+        ApiClient(base(), "t", marksUnauthorized = true, serverId = "srv", holds = { proven }).allProgress()
+        fail("no error")
+      } catch (e: APIError) {
+        assertEquals(401, e.status)
+        assertEquals(proxy, e.fromProxy)
+      }
     }
   }
 

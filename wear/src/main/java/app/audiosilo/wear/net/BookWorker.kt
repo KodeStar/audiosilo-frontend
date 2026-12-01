@@ -85,7 +85,7 @@ class BookWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
       lateinit var api: ProvenBookServer
       api =
         ProvenBookServer(account, base, probe, patient, AddressRouter.SINCE_BOOT, asked, why) {
-          ApiClient(it, token, client, marks, account.serverId, { model.isSession(account) }) { api.disproved() }
+          ApiClient(it, token, client, marks, account.serverId, signedIn = { model.isSession(account) }) { api.disproved() }
         }
       val run =
         BookDownload(api, model.downloads, model.files, ref, onProgress = { rec, done, total -> updateForeground(rec, percent(rec, done, total)) })
