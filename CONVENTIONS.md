@@ -4402,7 +4402,7 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   exchanges the pair's token as a first sign-in does (with no answer the watch may only be at an
   address it can't reach, and the exchange tries the pair's `base_url`, away and home; the token
   kept is then ended there: on Wear recorded first, `replacedSession`; on the Apple Watch best
-  effort, as one not kept, `AccountRules.endsKeptToken`, fe#322,
+  effort, by the same ask and one logout, `AccountRules.endsKeptToken`, fe#322,
   once the transfers and runs still carrying it are cancelled and asked for again
   (`DownloadManager.tokenReplaced`): refused 401 after it ended, one would fail its book as signed
   out; a refusal or break of a request sent with another token changes no book, but ends that
@@ -4485,7 +4485,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   an Apple Watch background download's included (`DownloadEvent.settled`): never signed out. Another
   server's answer to `checkServer` or the download probe ends it the same way, and an answer asked
   for before that proves nothing (a pick in flight). A new sender of the token takes its base from
-  one of these, never from the account's addresses (the Apple Watch's background upload alone may take
+  one of these, never from the account's addresses (an Apple Watch logout's is
+  `AddressPicker.logoutBase`; the Apple Watch's background upload alone may take
   `AddressPicker.remembered`, above).
 - **A redirect takes no body or token elsewhere** (fe#568, both watches, `AddressPicker.followsRedirect`,
   shared cases in `redirect-followed.json`): a POST (the exchange, a sync, a rendition, a logout) follows
