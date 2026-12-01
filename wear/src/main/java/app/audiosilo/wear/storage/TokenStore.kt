@@ -29,6 +29,11 @@ interface TokenCipher {
 
 /** AES-256-GCM under an Android Keystore key that never leaves the secure hardware. */
 class KeystoreCipher(private val alias: String = ALIAS) : TokenCipher {
+  /**
+   * One at a time: two threads that find no key at once (a sign-in's record and a pass) would each make
+   * one, and the bytes sealed by the first would never open.
+   */
+  @Synchronized
   private fun key(): SecretKey {
     val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }
     (ks.getKey(alias, null) as? SecretKey)?.let { return it }
