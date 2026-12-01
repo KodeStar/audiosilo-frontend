@@ -303,7 +303,7 @@ reader/             the reader document's source + vendored foliate-js; `npm run
 modules/audiosilo-player/   the native playback module (ios/ Swift, android/ Kotlin, src/ its TS surface)
 modules/audiosilo-watch/    the phone's watch link: WatchConnectivity on iOS (the single WCSessionDelegate), the Wear Data Layer on Android (WearLink, the single Data Layer user)
 targets/watch/      the Apple Watch app (Swift, not bundled by Metro): Core/ (Foundation-only ports of the player's rules), Net/, Storage/, Phone/, Playback/, UI/
-watch-core/         SwiftPM package over targets/watch/Core (a symlink), so its tests run on the host
+watch-core/         SwiftPM package over targets/watch/Core and Net/APIClient.swift (symlinks), so their tests run on the host
 wear/               the Wear OS app (Kotlin, Compose for Wear M3; Gradle module :wear wired by withWearApp): storage/, net/, phone/, playback/, ui/, AppModel; src/debug the debug sign-in
 wear-core/          pure Kotlin/JVM rules for the Wear app (ports of targets/watch/Core + downloads), its own Gradle build and JUnit tests
 plugins/            config plugins: withCast, withCarPlay, withWatchScheme, withWearApp, withXcode26SwiftUICoreFix (+ widgets-entitlements.test.ts)

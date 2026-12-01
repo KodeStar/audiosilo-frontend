@@ -4075,8 +4075,10 @@ downloads and talks to the server directly; the phone only hands it a pairing to
 - **Core is Foundation only.** `targets/watch/Core/` imports nothing but Foundation (no SwiftUI,
   WatchKit, AVFoundation, WatchConnectivity), so `watch-core/` (a SwiftPM package whose
   `Sources/WatchCore` is a symlink to it) runs its XCTest on macOS: `npm run test:watch` (skips
-  without `swift`), CI `.github/workflows/watch.yml`. SwiftPM also compiles `Net/APIClient.swift`
-  for HTTP tests. Xcode builds the rest of the platform shell.
+  without `swift`), CI `.github/workflows/watch.yml`. The package also links `Net/APIClient.swift`
+  (so that file is Foundation only too, and uses nothing but Core), for tests of its real requests;
+  the rest of Net/, Storage/, Phone/, Playback/ and UI/ is the platform shell around it and is only
+  compiled by Xcode. No file of Core uses `APIClient`.
 - **One WatchConnectivity delegate.** `Phone/PhoneLink.swift` is the only `WCSessionDelegate`,
   activated at launch before anything else; messages are versioned (`v: 1`) and decoded in
   `Core/PhoneMessages.swift`. Every file under `targets/watch/` is compiled into the watch target
@@ -4387,17 +4389,19 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   the listener taps Discard (a confirmation); Sync now is offered beside it. A blocked replace
   stays on Home (or the too-old screen) with the live count and becomes a plain Switch once nothing
   waits; nothing plays while the switch signs in, and an expired or failed switch says why there.
-  On Apple Watch, Sign out and a switch try to end the old token in the background. They ask the
-  last pick first with the patient probe, then the usual addresses. They send one logout only
-  where a fresh tokenless `GET /server` returns the account's exact, nonempty `server_id`. A `pair` for the account signed in
+  A replace ends the old token on its server, as Sign out does. On the Apple Watch that is best
+  effort and nothing waits for it: `APIClient.logout` asks the last pick, patiently, then the other
+  addresses, each with no token, and sends one logout to the first that answers with the account's
+  exact, nonempty `server_id` (`AddressPicker.logoutBase`). A session an exchange made that is not
+  kept (signed out meanwhile, a Keychain write that failed) ends the same way, at the exchange's
+  address alone. A `pair` for the account signed in
   (Send again) first asks `GET /me` with the token kept: it stays only when the server answers
   with the pair's own user (`AccountRules.keepsToken`), so a Send again no longer leaves another
   session on the server each time (D6, fe#219). A 401, any other refusal or no answer at all
   exchanges the pair's token as a first sign-in does (with no answer the watch may only be at an
   address it can't reach, and the exchange tries the pair's `base_url`, away and home; the token
   kept is then ended there: on Wear recorded first, `replacedSession`; on the Apple Watch best
-  effort, with the same fresh check at the exchange address as for a superseded pair or a
-  Keychain write failure (`APIClient.logout`, `AccountRules.endsKeptToken`, fe#322),
+  effort, as one not kept, `AccountRules.endsKeptToken`, fe#322,
   once the transfers and runs still carrying it are cancelled and asked for again
   (`DownloadManager.tokenReplaced`): refused 401 after it ended, one would fail its book as signed
   out; a refusal or break of a request sent with another token changes no book, but ends that
@@ -4471,7 +4475,7 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   back at each recheck). A phone wake asks within its budget (`PhoneBookWake.within`). In the
   background no home address is asked while another is known, and a home-only server's is asked for
   each request, never kept. A probe has 2.5 s while another address is left to try, and the last one
-  10 s (`patientProbe`: a slow link), less than the 20 s a request there would have had; what waits
+  10 s (`patientProbe`: a slow link; also an Apple Watch logout's first ask, the pick), less than the 20 s a request there would have had; what waits
   on it in the foreground has its own limit (the pull before play, 5 s).
   **A 401 later** (the address changed hands after it proved itself): the client asks the base again
   with no token, and a 401 that is not the account's server's (`UnauthorizedOrigin.stands`, shared

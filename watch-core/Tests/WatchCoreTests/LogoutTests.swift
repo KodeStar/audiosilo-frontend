@@ -1,3 +1,5 @@
+// Ending a session on its server: the token goes only where a tokenless ask, right before it, was
+// answered as that server (`APIClient.logout`, real requests; `AddressPicker.logoutBase`).
 import XCTest
 
 @testable import WatchCore
@@ -38,13 +40,6 @@ final class LogoutTests: XCTestCase {
     }
   }
 
-  func testEmptyIssuerCannotAuthorizeLogout() async throws {
-    let server = try await TestServer { _ in (200, nil, #"{"server_id":""}"#) }
-    defer { server.stop() }
-    await APIClient.logout(token: "old", serverId: "", serverURL: server.base)
-    XCTAssertTrue(server.requests.isEmpty)
-  }
-
   func testSignOutRechecksThePickBeforeTryingAnotherAddress() async throws {
     let picked = try await TestServer { _ in (200, nil, #"{"server_id":"Other"}"#) }
     defer { picked.stop() }
@@ -56,7 +51,7 @@ final class LogoutTests: XCTestCase {
     defer { home.stop() }
     let addresses = ServerAddresses(home: home.base, away: picked.base)
 
-    await APIClient.logout(token: "old", serverId: "Srv", serverURL: picked.base, addresses: addresses, first: picked.base)
+    await APIClient.logout(token: "old", serverId: "Srv", serverURL: picked.base, addresses: addresses, inUse: picked.base)
 
     XCTAssertEqual(picked.requests.map(\.authorization), [nil])
     XCTAssertEqual(home.requests.map(\.line), ["GET /api/v1/server", "POST /api/v1/auth/logout"])
@@ -65,34 +60,110 @@ final class LogoutTests: XCTestCase {
 
   func testSignOutStopsAfterOneLogoutEvenWhenItFails() async throws {
     let picked = try await TestServer { line in
-      guard line == "GET /api/v1/server" else { return (500, nil, "") }
-      Thread.sleep(forTimeInterval: APIClient.PROBE_TIMEOUT + 0.3)
-      return (200, nil, #"{"server_id":"Srv"}"#)
+      line == "GET /api/v1/server" ? (200, nil, #"{"server_id":"Srv"}"#) : (500, nil, "")
     }
     defer { picked.stop() }
     let home = try await TestServer { _ in (200, nil, #"{"server_id":"Srv"}"#) }
     defer { home.stop() }
     let addresses = ServerAddresses(home: home.base, away: picked.base)
 
-    await APIClient.logout(token: "old", serverId: "Srv", serverURL: home.base, addresses: addresses, first: picked.base)
+    await APIClient.logout(token: "old", serverId: "Srv", serverURL: home.base, addresses: addresses, inUse: picked.base)
 
     XCTAssertEqual(picked.requests.map(\.line), ["GET /api/v1/server", "POST /api/v1/auth/logout"])
     XCTAssertEqual(picked.requests.map(\.authorization), [nil, "Bearer old"])
     XCTAssertTrue(home.requests.isEmpty)
   }
 
-  func testSignOutProbesEachAddressOnceWhenNeitherMatches() async throws {
-    let home = try await TestServer { _ in (200, nil, #"{"server_id":"Other"}"#) }
-    defer { home.stop() }
-    let away = try await TestServer { _ in (200, nil, "{}") }
-    defer { away.stop() }
-    let addresses = ServerAddresses(home: home.base, away: away.base)
+  // An address that only redirects to the server is no proof of it, and the token goes to neither.
+  func testAnAddressThatRedirectsToTheServerGetsNoToken() async throws {
+    let server = try await TestServer { _ in (200, nil, #"{"server_id":"Srv"}"#) }
+    defer { server.stop() }
+    let elsewhere = server.base
+    let portal = try await TestServer { _ in (302, elsewhere + "/api/v1/server", "") }
+    defer { portal.stop() }
 
-    await APIClient.logout(token: "old", serverId: "Srv", serverURL: home.base, addresses: addresses, first: away.base + "/")
+    await APIClient.logout(token: "old", serverId: "Srv", serverURL: portal.base)
 
-    for server in [home, away] {
-      XCTAssertEqual(server.requests.map(\.line), ["GET /api/v1/server"])
-      XCTAssertEqual(server.requests.map(\.authorization), [nil])
+    XCTAssertEqual(portal.requests.map(\.line), ["GET /api/v1/server"])
+    XCTAssertEqual(server.requests.map(\.line), ["GET /api/v1/server"])
+    XCTAssertEqual((portal.requests + server.requests).compactMap(\.authorization), [])
+  }
+
+  // A logout redirected to another address is not followed there.
+  func testARedirectedLogoutGoesNoFurther() async throws {
+    let other = try await TestServer { _ in (204, nil, "") }
+    defer { other.stop() }
+    let elsewhere = other.base
+    let server = try await TestServer { line in
+      line == "GET /api/v1/server" ? (200, nil, #"{"server_id":"Srv"}"#) : (307, elsewhere + "/api/v1/auth/logout", "")
     }
+    defer { server.stop() }
+
+    await APIClient.logout(token: "old", serverId: "Srv", serverURL: server.base)
+
+    XCTAssertEqual(server.requests.map(\.line), ["GET /api/v1/server", "POST /api/v1/auth/logout"])
+    XCTAssertTrue(other.requests.isEmpty)
+  }
+
+  // MARK: - The order the addresses are asked in (`AddressPicker.logoutBase`)
+
+  private let home = "http://192.168.1.5:8080"
+  private let away = "https://away.example"
+
+  private func ask(_ inUse: String?, _ addresses: ServerAddresses?, quick: ProbeLog, patient: ProbeLog) async -> String? {
+    await AddressPicker.logoutBase(inUse: inUse, serverURL: home, addresses: addresses, serverId: "srv",
+                                   probe: quick.probe, patient: patient.probe)
+  }
+
+  func testThePickIsAskedFirstAndPatiently() async {
+    let quick = ProbeLog()
+    let patient = ProbeLog([away: "srv", home: "srv"])
+    let base = await ask(away, ServerAddresses(home: home, away: away), quick: quick, patient: patient)
+    XCTAssertEqual(base, away)
+    XCTAssertEqual(patient.asked, [away])
+    XCTAssertEqual(quick.asked, [])
+  }
+
+  func testEachAddressIsAskedOnceWhenNoneAnswersAsTheServer() async {
+    let quick = ProbeLog()
+    let patient = ProbeLog([home: "other"])
+    let base = await ask(away + "/", ServerAddresses(home: home, away: away), quick: quick, patient: patient)
+    XCTAssertNil(base)
+    XCTAssertEqual(patient.asked, [away + "/", home])
+    XCTAssertEqual(quick.asked, [])
+
+    // The only address, by its pick: nothing is left to ask.
+    let only = ProbeLog()
+    let none = await ask(home, nil, quick: only, patient: only)
+    XCTAssertNil(none)
+    XCTAssertEqual(only.asked, [home])
+  }
+
+  func testWithNoPickTheAddressesAreAskedAsAPickAsksThem() async {
+    let quick = ProbeLog()
+    let patient = ProbeLog([away: "srv"])
+    let base = await ask(nil, ServerAddresses(home: home, away: away), quick: quick, patient: patient)
+    XCTAssertEqual(base, away)
+    XCTAssertEqual(quick.asked, [home])
+    XCTAssertEqual(patient.asked, [away])
+  }
+
+  // The paired URL is none of `candidates` with a home and an away address known; as the pick it is asked.
+  func testAPickOutsideTheCandidatesIsAskedBeforeThem() async {
+    let quick = ProbeLog()
+    let patient = ProbeLog()
+    let addresses = ServerAddresses(home: "http://10.0.0.2:8080", away: away)
+    let base = await ask(home, addresses, quick: quick, patient: patient)
+    XCTAssertNil(base)
+    XCTAssertEqual(patient.asked, [home, away])
+    XCTAssertEqual(quick.asked, ["http://10.0.0.2:8080"])
+  }
+
+  func testAnIssuerWithNoIdIsAskedForNowhere() async {
+    let log = ProbeLog([home: ""])
+    let base = await AddressPicker.logoutBase(inUse: home, serverURL: home, addresses: nil, serverId: "",
+                                              probe: log.probe, patient: log.probe)
+    XCTAssertNil(base)
+    XCTAssertEqual(log.asked, [])
   }
 }

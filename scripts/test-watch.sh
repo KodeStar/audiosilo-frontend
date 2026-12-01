@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build and test the Apple Watch app's Foundation-only core (targets/watch/Core, compiled by the
-# SwiftPM package in watch-core/ through a symlink) on this machine. Skips, and passes, where
+# SwiftPM package in watch-core/ through a symlink, as is Net/APIClient.swift) on this machine. Skips, and passes, where
 # there is no Swift toolchain (Linux CI, Windows): the macOS CI job runs it.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)

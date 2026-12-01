@@ -202,15 +202,16 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
     try request("GET", "/libraries/\(libraryId)/stream", query: RenditionPlan.streamQuery(path: file, original: original))
   }
 
-  /// End a session best effort. An exchange or router pick can predate a network change,
-  /// so ask the address for the issuing server's ID immediately before sending the bearer.
+  /// `POST /auth/logout`: end a session on its server, best effort, once, at the address that answers as
+  /// that server now (`AddressPicker.logoutBase`); nowhere when none does. An exchange's or a pick's own
+  /// answer is not enough: the watch can have joined another network since (fe#560).
   static func logout(token: String, serverId: String, serverURL: String, addresses: ServerAddresses? = nil,
-                     first: String? = nil, marksUnauthorized: Bool? = nil) async {
-    guard !serverId.isEmpty,
-      let base = await AddressPicker.pick(serverURL: serverURL, addresses: addresses, serverId: serverId,
-                                          first: first, probe: probeServerId, patient: patientProbe)
+                     inUse: String? = nil) async
+  {
+    guard let base = await AddressPicker.logoutBase(inUse: inUse, serverURL: serverURL, addresses: addresses, serverId: serverId,
+                                                    probe: probeServerId, patient: patientProbe)
     else { return }
-    let client = APIClient(base: base, token: token, marksUnauthorized: marksUnauthorized)
+    let client = APIClient(base: base, token: token)
     _ = try? await client.answer(to: client.request("POST", "/auth/logout", timeout: PROBE_TIMEOUT * 2))
   }
 

@@ -325,14 +325,13 @@ final class AppModel: ObservableObject {
     account?.accountId == a.accountId && account?.signedInAt == a.signedInAt
   }
 
-  /// Capture the old account's pick before the router resets. Its logout probes that address first.
+  /// Ends the signed-in session on its server, best effort, as the account is forgotten: what it needs
+  /// is read now (the router is reset by then), and nothing waits for it (`APIClient.logout`).
   private func endSession() {
     guard let a = account, let token = Keychain.token() else { return }
-    let picked = router.tokenBase(for: a)
-    let marks = server?.marksUnauthorized
+    let inUse = router.tokenBase(for: a)
     Task {
-      await APIClient.logout(token: token, serverId: a.serverId, serverURL: a.serverURL, addresses: a.addresses,
-                             first: picked, marksUnauthorized: marks)
+      await APIClient.logout(token: token, serverId: a.serverId, serverURL: a.serverURL, addresses: a.addresses, inUse: inUse)
     }
   }
 
@@ -892,12 +891,13 @@ final class AppModel: ObservableObject {
       /// Where the exchange proved the server; nil when another address than the one asked did (the
       /// system's own change to https; a redirect elsewhere is never followed).
       let proven = answer.itself ? base : nil
-      func end(_ token: String) async {
+      /// Ends a session there, best effort; nothing waits for it (a turn, a wake).
+      func end(_ token: String) {
         guard let proven else { return }
-        await APIClient.logout(token: token, serverId: session.serverId, serverURL: proven)
+        Task { await APIClient.logout(token: token, serverId: session.serverId, serverURL: proven) }
       }
       guard exchangingPair == p else {
-        Task { await end(session.token) }
+        end(session.token)
         return
       }
       if change == .replace {
@@ -915,7 +915,7 @@ final class AppModel: ObservableObject {
       guard Keychain.setToken(session.token) else {
         failed("The watch could not keep its sign-in.")
         // The session the exchange just made is kept nowhere: ended on its server, best effort.
-        Task { await end(session.token) }
+        end(session.token)
         // The account may be gone already (above): the phone is told, and its titles leave.
         publishState()
         return
@@ -935,7 +935,7 @@ final class AppModel: ObservableObject {
         // no download goes on with it (one refused 401 after this would fail its book as signed out).
         Task {
           await downloads.tokenReplaced()
-          await end(keptToken)
+          end(keptToken)
         }
       }
       receivedPairId = p.pairId
