@@ -651,6 +651,7 @@ class TokenStoreTest {
     assertFalse(full.unkept(account, "t", "https://home.invalid") { _, _ -> tries++; throw java.io.IOException("offline") })
     assertEquals(1, tries)
     assertFalse(full.endUnkept("srv", "t", "https://home.invalid", { "another" }) { _, _ -> throw AssertionError("another server") })
+    assertFalse(full.endUnkept("", "t", "https://home.invalid", { "" }) { _, _ -> throw AssertionError("no server named") })
   }
 
   /** The process dies here: thrown through `decide`, no line after it runs. */

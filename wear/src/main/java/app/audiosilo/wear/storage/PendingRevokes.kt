@@ -454,6 +454,8 @@ internal class PendingRevokes(
     probe: ServerIdProbe,
     logout: suspend (String, String) -> Unit,
   ): Boolean {
+    // An empty id names no server (`endStray` takes the issuer's as it comes).
+    if (serverId.isEmpty()) return false
     val base = addresses.firstOrNull { probe(it) == serverId } ?: return false
     return try {
       logout(base, token)
