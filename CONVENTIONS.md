@@ -5095,8 +5095,9 @@ on first need). NOT device-verified (no Cast device yet).
   is held for its landing, or past `PLAY_HOLD_MS` sends the queue again, a seek sends it again
   there, the speed goes as it lands; a play held so (one over a pause while the load is out too)
   is shown `loading`, for the next press to turn off and the store's watchdog to end; a pause is
-  sent, as it only stops that media (not again
-  while the receiver last said it does not play, and its rejection is no error), shows the book
+  sent, as it only stops that media (not where
+  the receiver last said it is paused, nor again while it last said it does not play, the load
+  since sent again included, and its rejection is no error), shows the book
   paused at once unless it shows playing (what the receiver says of that media need not be this
   book's, and nothing else ends the spinner) and the receiver last said it plays (`lastPlaying`;
   once the load's wait is over too, its `paused` hidden meanwhile by `holdingAsked`), and is owed
@@ -5106,7 +5107,8 @@ on first need). NOT device-verified (no Cast device yet).
   whose late `interrupted` is no stop either (`queueMayLand`), and the file asked for, buffering
   first, is then that queue taken, at the place it asked for, not the receiver running on
   (`followIntent`; unless the status names an item known before that queue went out,
-  `namesEarlierItem`). Nor do that
+  `namesEarlierItem`), told as a move of the listener's, or the store would drop its place as a
+  report from before the follow (`staleSinceSeek`) and save none. Nor do that
   media's statuses make the book another sender's, `replaced` (any book loaded since one landed), nor, paused within the 25 s
   with a play held, do they land the queue (the very file asked for from another URL) or drop that
   play (where it was, the queue sent paused or a pause owed to it) (`underUnlanded`). A move made

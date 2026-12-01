@@ -907,6 +907,33 @@ describe('a load still out on the receiver', () => {
     expect(rx.remote.play).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['answered', true],
+    ['never answered', false],
+  ])(
+    'turned off in the load sent again past the hold, %s, A is not paused again',
+    async (_n, ok) => {
+      const { rx, answers, url } = await unansweredStart();
+      await usePlayer.getState().toggle();
+      await jest.advanceTimersByTimeAsync(6_000);
+      const out = answers.length;
+      void usePlayer.getState().toggle();
+      await flush();
+      await usePlayer.getState().toggle();
+      expect(shown()).toBe('paused');
+      expect(rx.remote.pause).toHaveBeenCalledTimes(1);
+      // B is paused as it is taken: at its answer, or as it lands.
+      if (ok) answers[out]();
+      await jest.advanceTimersByTimeAsync(ok ? 100 : 20_000);
+      rx.status({ playerState: 'playing', contentId: url(), position: 0 });
+      await flush();
+      expect(rx.remote.pause).toHaveBeenCalledTimes(2);
+      expect(rx.remote.play).not.toHaveBeenCalled();
+      rx.status({ playerState: 'paused', contentId: url(), position: 0 });
+      expect(shown()).toBe('paused');
+    },
+  );
+
   it('a pause on the spinner of a handover never answered shows Play, its refusal no error', async () => {
     const rx = await unansweredHandover();
     jest.mocked(rx.remote.pause).mockRejectedValue(new Error('No media on the receiver'));
@@ -944,6 +971,34 @@ describe('a load still out on the receiver', () => {
     expect(shown()).toBe('playing');
     expect(rx.remote.play).toHaveBeenCalledTimes(1);
     expect(rx.remote.pause).not.toHaveBeenCalled();
+  });
+
+  it('a row tapped in a paused book, off and on again on the spinner, plays as it lands', async () => {
+    const { rx, url } = await castPaused();
+    const aUrl = url();
+    jest
+      .mocked(rx.remote.pause)
+      .mockImplementation(async () =>
+        rx.status({ playerState: 'paused', contentId: aUrl, position: 12 }),
+      );
+    const { result } = await renderHook(() => usePlayBook());
+    const a = { connectionId: 'c1', libraryId: 2, path: 'A' };
+    const tap = result.current(a, { at: { position: 100 } });
+    await flush();
+    await jest.advanceTimersByTimeAsync(20_300);
+    await tap;
+    expect(shown()).toBe('loading');
+    await usePlayer.getState().toggle();
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'paused', trackIndex: 1 });
+    await usePlayer.getState().toggle();
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'loading', trackIndex: 1 });
+    expect(rx.remote.pause).not.toHaveBeenCalled();
+    expect(rx.remote.play).not.toHaveBeenCalled();
+    rx.status({ playerState: 'buffering', contentId: url(), position: 0 });
+    rx.status({ playerState: 'paused', contentId: url(), position: 0 });
+    expect(rx.remote.play).toHaveBeenCalledTimes(1);
+    rx.status({ playerState: 'playing', contentId: url(), position: 1 });
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'playing', trackIndex: 1 });
   });
 
   /** The book playing on the receiver at 12 s, its next file asked for and the load never answered:

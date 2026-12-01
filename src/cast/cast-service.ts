@@ -976,12 +976,14 @@ export class CastPlaybackService implements PlaybackService {
     // So too shown playing, once the receiver's last word is that this media does not.
     if (out && (silent || this.snapshot.state !== 'playing')) this.update({ state: 'paused' });
     // Sent all the same (it stops what the receiver still plays), and owed to a queue never
-    // answered that lands playing. Not sent again while one owed to that queue went there already,
-    // unless the receiver last said that media plays.
+    // answered that lands playing. Not to media the receiver last said is paused (its answer would
+    // be followed, and the next play sent there), nor again once one owed went there, unless the
+    // receiver last said that media plays: the queue's answer or its landing takes the pause.
     const owed = this.queueMayLand();
-    const sentAlready = silent && !!this.unlandedQueue() && this.pauseOwed?.queue === queue;
+    const paused = this.lastWord?.playerState === 'paused';
+    const needless = silent && !!out && (paused || !!this.pauseOwed);
     if (owed) this.owePause(queue, ask);
-    if (sentAlready) return;
+    if (needless) return;
     try {
       await this.remote.pause();
     } catch (err) {

@@ -5665,7 +5665,7 @@ describe('CastPlaybackService', () => {
       });
 
       it('a pause rejected once it landed paused is owed no more', async () => {
-        const { t, jump } = await jumpHeld(false);
+        const { t, jump } = await jumpHeld(true);
         t.tick(20_000);
         jest.advanceTimersByTime(20_000);
         await jump;
