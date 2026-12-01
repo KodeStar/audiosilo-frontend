@@ -86,5 +86,77 @@
     "next_method": "GET",
     "next": "https://cdn.example.com/a",
     "followed": true
+  },
+  {
+    "name": "a POST to the same address, its host in capitals and its default port said",
+    "method": "POST",
+    "asked": "https://books.example.com/api/v1/auth/exchange",
+    "next_method": "POST",
+    "next": "https://Books.Example.COM:443/api/v1/auth/exchange/",
+    "followed": true
+  },
+  {
+    "name": "a POST to the same host's https, both default ports said",
+    "method": "POST",
+    "asked": "http://books.example.com:80/api/v1/auth/exchange",
+    "next_method": "POST",
+    "next": "https://books.example.com:443/api/v1/auth/exchange",
+    "followed": true
+  },
+  {
+    "name": "a POST to another host that has this one as its user name",
+    "method": "POST",
+    "asked": "https://books.example.com/api/v1/auth/exchange",
+    "next_method": "POST",
+    "next": "https://books.example.com:443@other.example.com/api/v1/auth/exchange",
+    "followed": false
+  },
+  {
+    "name": "a POST to another host that has this one in its path, query or fragment",
+    "method": "POST",
+    "asked": "https://books.example.com/api/v1/auth/exchange",
+    "next_method": "POST",
+    "next": "https://other.example.com?@books.example.com/#@books.example.com",
+    "followed": false
+  },
+  {
+    "name": "a POST to the host with a trailing dot (another spelling is another host)",
+    "method": "POST",
+    "asked": "https://books.example.com/api/v1/auth/exchange",
+    "next_method": "POST",
+    "next": "https://books.example.com./api/v1/auth/exchange",
+    "followed": false
+  },
+  {
+    "name": "a POST to a subdomain of the host",
+    "method": "POST",
+    "asked": "https://example.com/api/v1/auth/exchange",
+    "next_method": "POST",
+    "next": "https://login.example.com/api/v1/auth/exchange",
+    "followed": false
+  },
+  {
+    "name": "a POST to the same IPv6 address",
+    "method": "POST",
+    "asked": "http://[fd00::5]:8080/api/v1/me/listening/sync",
+    "next_method": "POST",
+    "next": "http://[fd00::5]:8080/api/v1/me/listening/sync/",
+    "followed": true
+  },
+  {
+    "name": "a POST to another port of the same IPv6 address",
+    "method": "POST",
+    "asked": "http://[fd00::5]:8080/api/v1/me/listening/sync",
+    "next_method": "POST",
+    "next": "http://[fd00::5]/api/v1/me/listening/sync",
+    "followed": false
+  },
+  {
+    "name": "a POST to another IPv6 address",
+    "method": "POST",
+    "asked": "http://[fd00::5]:8080/api/v1/me/listening/sync",
+    "next_method": "POST",
+    "next": "http://[fd00::6]:8080/api/v1/me/listening/sync",
+    "followed": false
   }
 ]
