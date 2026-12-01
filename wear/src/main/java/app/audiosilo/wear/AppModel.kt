@@ -1121,7 +1121,7 @@ class AppModel private constructor(private val context: Context) {
             val asked = AddressRouter.SINCE_BOOT()
             val s = ApiClient(url, null, marksUnauthorized = marks).exchange(p.pairingToken, deviceName)
             if (s.serverId != p.serverId || s.user.id != p.userId) {
-              endStray(s, url, asked)
+              endStray(s, url)
               throw WrongServer()
             }
             s to asked
@@ -1144,8 +1144,6 @@ class AppModel private constructor(private val context: Context) {
         }
       }
     val (session, asked) = exchanged.answer
-    // Where the exchange proved the server; null once its answer is too old (a freeze: fe#560).
-    fun proven() = exchanged.base.takeUnless { AddressRouter.aged(asked) }
     val a =
       Account(
         serverId = p.serverId,
@@ -1158,8 +1156,7 @@ class AppModel private constructor(private val context: Context) {
         passwordEpoch = p.passwordEpoch,
       )
     val replaced = replacedSession(change, tokens.load(), accountFile.load(), session.token)
-    // Recorded before the watch keeps its token or not, and before the phone is told (fe#555). The passes ask
-    // each address again before the token goes there, so the base is recorded however old its answer is.
+    // Recorded before the watch keeps its token or not, and before the phone is told (fe#555).
     val end =
       revokes.takeExchanged(a, session.token, exchanged.base, replaced) {
         when {
@@ -1172,7 +1169,7 @@ class AppModel private constructor(private val context: Context) {
         }
       }
     if (end != SignInEnd.KEPT) {
-      endUnkept(session.token, ::proven)
+      endUnkept(a, session.token, exchanged.base)
       if (replaced != null) retryRevokes()
     }
     when (end) {
@@ -1187,13 +1184,14 @@ class AppModel private constructor(private val context: Context) {
     }
     _account.value = a
     outbox.recoverListening(a.accountId, places, spans)
-    router.start(proven()?.takeIf { AddressPicker.isOwn(it, a.serverUrl, a.addresses) }, asked)
+    val proven = exchanged.base.takeIf { !AddressRouter.aged(asked) && AddressPicker.isOwn(it, a.serverUrl, a.addresses) }
+    router.start(proven, asked)
     _phase.value = Phase.Ready
     _pendingReplace.value = null
     settlePair(p, refused = false)
     publishState()
     // Once it is no session of this account any more: what still runs with it ends as offline (`isSession`).
-    replaced?.let { endUnkept(it.token) { it.at(a, proven()) } }
+    replaced?.let { endUnkept(it.account, it.token, it.at(a, exchanged.base)) }
     if (inForeground) {
       becameActive()
     } else {
@@ -1209,9 +1207,9 @@ class AppModel private constructor(private val context: Context) {
    * A session the watch does not keep (any more) ends on its server too, as Sign out ends one
    * (`leaveAccount`): a logout that gets no answer is tried again (fe#540).
    */
-  private fun endUnkept(token: String, base: () -> String?) {
+  private fun endUnkept(account: Account, token: String, base: String?) {
     scope.launch {
-      if (withContext(Dispatchers.IO) { revokes.endUnkept(token, base()) }) retryRevokes()
+      if (withContext(Dispatchers.IO) { revokes.endUnkept(account, token, base) }) retryRevokes()
     }
   }
 
@@ -1219,11 +1217,11 @@ class AppModel private constructor(private val context: Context) {
    * A session issued as another server or user than the pair names (`WrongServer`, fe#555): never the
    * watch's, so it is recorded and ended at `url`, the address that issued it.
    */
-  private fun endStray(s: AuthSession, url: String, asked: Instant) {
+  private fun endStray(s: AuthSession, url: String) {
     val user = s.user
     val issuer = Account(s.serverId, "", user.id, user.username, serverUrl = url, signedInAt = Instant.now())
     revokes.takeExchanged(issuer, s.token, null) { SignInEnd.MOVED_ON }
-    endUnkept(s.token) { url.takeUnless { AddressRouter.aged(asked) } }
+    endUnkept(issuer, s.token, url)
   }
 
   /** Whether the previous account's files are out of the way of the one `p` signs in to. */
