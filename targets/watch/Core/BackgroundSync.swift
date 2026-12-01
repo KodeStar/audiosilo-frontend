@@ -66,6 +66,42 @@ enum BackgroundSync {
   }
 }
 
+/// Whose turn the upload is: one snapshot at a time. A hand-over first waits for the session to list
+/// its tasks, so a newer snapshot, a sign-out or its address's disproof meanwhile ends its turn.
+final class UploadTurn: @unchecked Sendable {
+  private let lock = NSLock()
+  /// The newest snapshot's number; 0 once it is taken back.
+  private var newest: UInt64 = 0
+  private var base: URLEndpoint?
+
+  /// The next snapshot's number.
+  func next(now: Date = Date()) -> UInt64 {
+    lock.withLock { max(UInt64(now.timeIntervalSince1970 * 1_000_000), newest + 1) }
+  }
+
+  func begin(_ number: UInt64, to base: String) {
+    lock.withLock {
+      newest = number
+      self.base = URLEndpoint(base)
+    }
+  }
+
+  /// Runs `handOver` when it is still `number`'s turn. Ended before it, none goes; ended after it, its
+  /// task is there to be cancelled.
+  func take(_ number: UInt64, _ handOver: () -> Void) {
+    lock.withLock { if newest == number { handOver() } }
+  }
+
+  /// No snapshot's turn any more: wherever it goes, or (`base`) only when it goes there.
+  func end() {
+    lock.withLock { newest = 0 }
+  }
+
+  func end(to base: URLEndpoint) {
+    lock.withLock { if self.base == base { newest = 0 } }
+  }
+}
+
 /// Start the server's encode once per queued copy during a phone wake. Metadata, polling and
 /// transfers can carry on in the foreground. Expiration cancels any request still in flight.
 enum PhoneBookWake {

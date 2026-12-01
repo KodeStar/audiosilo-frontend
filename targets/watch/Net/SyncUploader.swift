@@ -27,8 +27,8 @@ final class SyncUploader: NSObject, URLSessionDataDelegate, @unchecked Sendable 
   private let lock = NSLock()
   private var bodies: [Int: Data] = [:]
   private var waiting: [SyncUploadAnswer] = []
-  /// The newest snapshot's number (its body file is `sync-upload-<number>.json`); 0 after cancelAll.
-  private var newest: UInt64 = 0
+  /// The newest snapshot (its body file is `sync-upload-<number>.json`).
+  private let turn = UploadTurn()
   private let backgroundWake = BackgroundWake()
 
   private lazy var session: URLSession = URLSession(configuration: BackgroundSession.configuration(Self.identifier), delegate: self,
@@ -45,39 +45,31 @@ final class SyncUploader: NSObject, URLSessionDataDelegate, @unchecked Sendable 
     request.httpBody = nil
     // A background upload goes from a file; each snapshot has its own (the system copies it),
     // numbered in order, so a callback can tell it was overtaken and never deletes a newer body.
-    lock.lock()
-    let number = max(UInt64(Date().timeIntervalSince1970 * 1_000_000), newest + 1)
-    lock.unlock()
+    let number = turn.next()
     let file = Self.body(number)
     guard (try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil else {
       return
     }
-    lock.lock()
-    newest = number
-    lock.unlock()
+    turn.begin(number, to: api.base)
     session.getAllTasks { tasks in
-      self.lock.lock()
-      let overtaken = self.newest != number
-      self.lock.unlock()
-      // A newer snapshot (or a sign-out) came meanwhile: its own callback does the work.
-      guard !overtaken else { return }
-      for t in tasks { t.cancel() }
-      // A missing body raises (NSInvalidArgumentException) on a background session.
-      guard FileManager.default.fileExists(atPath: file.path) else { return }
-      let task = self.session.uploadTask(with: request, fromFile: file)
-      task.taskDescription = tagText
-      task.countOfBytesClientExpectsToSend = Int64(data.count)
-      task.countOfBytesClientExpectsToReceive = 64 * 1024
-      task.resume()
-      Self.removeBodies(before: number)
+      // A newer snapshot came meanwhile (its own callback does the work), or this one was taken back.
+      self.turn.take(number) {
+        for t in tasks { t.cancel() }
+        // A missing body raises (NSInvalidArgumentException) on a background session.
+        guard FileManager.default.fileExists(atPath: file.path) else { return }
+        let task = self.session.uploadTask(with: request, fromFile: file)
+        task.taskDescription = tagText
+        task.countOfBytesClientExpectsToSend = Int64(data.count)
+        task.countOfBytesClientExpectsToReceive = 64 * 1024
+        task.resume()
+        Self.removeBodies(before: number)
+      }
     }
   }
 
   /// Take back any upload (signed out or in again: its token is not this sign-in's).
   func cancelAll() {
-    lock.lock()
-    newest = 0
-    lock.unlock()
+    turn.end()
     session.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
     Self.removeBodies(before: .max)
   }
@@ -85,6 +77,7 @@ final class SyncUploader: NSObject, URLSessionDataDelegate, @unchecked Sendable 
   /// Take back an upload handed over to `base`, its address no longer (the outbox keeps the events).
   func cancel(to base: String) {
     guard let at = URLEndpoint(base) else { return }
+    turn.end(to: at)
     session.getAllTasks { tasks in
       for t in tasks where t.originalRequest?.url.flatMap({ URLEndpoint($0.absoluteString) }) == at { t.cancel() }
     }

@@ -535,6 +535,40 @@ final class BackgroundSyncTests: XCTestCase {
     XCTAssertEqual(BackgroundSync.outcome(status: 200, body: Data("<html>".utf8)), .keep)
   }
 
+  // fe#568: a hand-over waits for the session's tasks to be listed.
+  func testAnUploadTakenBackBeforeItsTaskIsMadeIsNotSent() throws {
+    let turn = UploadTurn()
+    var sent: [UInt64] = []
+    func begin(_ base: String) -> UInt64 {
+      let number = turn.next()
+      turn.begin(number, to: base)
+      return number
+    }
+    func take(_ number: UInt64) -> Bool {
+      turn.take(number) { sent.append(number) }
+      return sent.last == number
+    }
+    let at = try XCTUnwrap(URLEndpoint("https://books.example.com:443/"))
+    let other = try XCTUnwrap(URLEndpoint("https://away.example.com"))
+
+    XCTAssertTrue(take(begin("https://books.example.com")), "handed over")
+    let disproved = begin("https://books.example.com")
+    turn.end(to: at)
+    XCTAssertFalse(take(disproved), "its address disproved meanwhile")
+    let elsewhere = begin("https://books.example.com")
+    turn.end(to: other)
+    XCTAssertTrue(take(elsewhere), "another address disproved")
+    let ended = begin("https://books.example.com")
+    turn.end()
+    XCTAssertFalse(take(ended), "signed out")
+    let older = begin("https://books.example.com")
+    let newer = begin("https://away.example.com")
+    turn.end(to: at)
+    XCTAssertFalse(take(older), "overtaken")
+    XCTAssertTrue(take(newer), "the older one's address is not its own")
+    XCTAssertGreaterThan(newer, older)
+  }
+
   func testTheTagRoundTripsAndAppliesOnlyToItsAccount() {
     let tag = SyncUploadTag(accountId: "s.1", events: [listen("a"), listen("b")])
     XCTAssertEqual(BackgroundSync.tag(BackgroundSync.describe(tag)), tag)
