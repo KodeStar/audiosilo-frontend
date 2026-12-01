@@ -44,6 +44,9 @@ const EARLY_END_FRESH_MS = 15_000;
  * never answers keeps no play from it for good. Also how long after a queue was asked its
  * paused landing still has a standing play sent again (`pausedLanding`). */
 const PLAY_HOLD_MS = 25_000;
+/** How long after a pause not sent (`pause`) the receiver's `playing` reads as a word that crossed
+ * it. */
+const PAUSE_CROSS_MS = 2_000;
 /** How long after the receiver began to buffer a file a skip on to a later one still reads as
  * the stall's end (`stalledPlace`): the Default Media Receiver retries a refused range for about
  * half a minute; a stall older than this is no word on where the book is. */
@@ -585,6 +588,12 @@ export class CastPlaybackService implements PlaybackService {
   /** The receiver's last status this phone took, sent or read (`onStatus`): a stuck window
    * whose read finds nothing ends on it alone (`stuckLapsed`). */
   private lastWord: CastMediaStatus | null = null;
+  /** A play went to the receiver (`sendPlay`), and since then neither a pause (`pause`) nor a word
+   * from it other than `paused`, which can be from before that play. */
+  private playSent = false;
+  /** The pause not sent last, as the receiver's word was that nothing plays (`pause`), by its ask
+   * (`asks`), and when. */
+  private pauseSkipped: { ask: number; at: number } | null = null;
   private polling = false;
   /** The wait for a word from the receiver after a reload it answered (`reload`). */
   private answerTimer: ReturnType<typeof setTimeout> | null = null;
@@ -845,7 +854,7 @@ export class CastPlaybackService implements PlaybackService {
           if (this.needsReload && err.queue === this.queueSeq) {
             void this.reloadPlaying().catch(() => undefined);
           } else {
-            void this.remote.play().catch(() => undefined);
+            void this.sendPlay().catch(() => undefined);
           }
         }
         return;
@@ -909,7 +918,7 @@ export class CastPlaybackService implements PlaybackService {
     const seq = this.loadSeq;
     const starting = !this.bookPlayed && !!this.pendingIntent()?.queued;
     try {
-      await this.remote.play();
+      await this.sendPlay();
     } catch (err) {
       // Android can acknowledge the queue before the receiver tries its URL. A Play on
       // that media may reject while its refusal and replacement load are in flight.
@@ -978,12 +987,17 @@ export class CastPlaybackService implements PlaybackService {
     // Sent all the same (it stops what the receiver still plays), and owed to a queue never
     // answered that lands playing. Not to media the receiver last said is paused (its answer would
     // be followed, and the next play sent there), nor again once one owed went there, unless the
-    // receiver last said that media plays: the queue's answer or its landing takes the pause.
+    // receiver last said that media plays or a play went there since: the queue's answer or its
+    // landing takes the pause, and that media's `playing` crossing it gets one (`crossesPause`).
     const owed = this.queueMayLand();
     const paused = this.lastWord?.playerState === 'paused';
-    const needless = silent && !!out && (paused || !!this.pauseOwed);
+    const needless = silent && !this.playSent && !!out && (paused || !!this.pauseOwed);
     if (owed) this.owePause(queue, ask);
-    if (needless) return;
+    if (needless) {
+      this.pauseSkipped = { ask, at: this.now() };
+      return;
+    }
+    this.playSent = false;
     try {
       await this.remote.pause();
     } catch (err) {
@@ -1088,6 +1102,8 @@ export class CastPlaybackService implements PlaybackService {
     this.stall = null;
     this.commanded = null;
     this.pauseOwed = null;
+    this.playSent = false;
+    this.pauseSkipped = null;
     this.landingPlay = null;
     this.foreignHeld = false;
     // The next book's play state is its own (`adoptQueue` takes the one it is taken over in).
@@ -1153,6 +1169,27 @@ export class CastPlaybackService implements PlaybackService {
     return (
       this.playIntent ?? (this.snapshot.state === 'playing' || this.snapshot.state === 'loading')
     );
+  }
+
+  /** Whether `status` is the media a queue not landed replaces (`queueOut`), playing after all just
+   * after a pause was not sent there (`pauseSkipped`), no play or pause asked since: resumed by the
+   * TV remote before that pause, its word on the way. Never another sender's media. */
+  private crossesPause(status: CastMediaStatus, index: number | null): boolean {
+    const skipped = this.pauseSkipped;
+    const loaded = this.loaded;
+    if (!skipped || !loaded || status.playerState !== 'playing') return false;
+    this.pauseSkipped = null;
+    const want = this.queueOut();
+    if (!want || this.foreignMedia || skipped.ask !== this.asks) return false;
+    if (this.now() - skipped.at >= PAUSE_CROSS_MS) return false;
+    if (isForeign(status, loaded)) return this.replaced.some((r) => !isForeign(status, r));
+    if (index === null) return false;
+    return index !== want.trackIndex || otherStream(status, index, loaded);
+  }
+
+  private sendPlay(): Promise<void> {
+    this.playSent = true;
+    return this.remote.play();
   }
 
   /** A play or pause this phone sent (`commanded`). One the snapshot already shows (a play
@@ -1835,7 +1872,7 @@ export class CastPlaybackService implements PlaybackService {
       // Rejected: no play went, so the load's answer still sends one, or, once that answer sent
       // none for it (`answered`), the play goes now: still meant, no play or pause asked and no
       // queue sent since.
-      void this.remote.play().catch(() => {
+      void this.sendPlay().catch(() => {
         if (this.landingPlay !== sent) return;
         this.landingPlay = null;
         if (
@@ -1845,7 +1882,7 @@ export class CastPlaybackService implements PlaybackService {
           sent.queue === this.queueSeq &&
           !this.ending
         ) {
-          void this.remote.play().catch(() => undefined);
+          void this.sendPlay().catch(() => undefined);
         }
       });
     }
@@ -2346,7 +2383,7 @@ export class CastPlaybackService implements PlaybackService {
             }
           }
         } else if (!(this.playIntent && played)) {
-          void (this.playIntent ? this.remote.play() : this.remote.pause()).catch(() => undefined);
+          void (this.playIntent ? this.sendPlay() : this.remote.pause()).catch(() => undefined);
         } else if (landing) {
           landing.answered = true;
         }
@@ -2428,12 +2465,16 @@ export class CastPlaybackService implements PlaybackService {
     if (!read) {
       this.heard++;
       this.lastReceived = status;
+      if (status?.playerState !== 'paused') this.playSent = false;
       if (status) this.noteItems(status);
     }
     this.lastWord = status;
     const loaded = this.loaded;
     const index = status && loaded ? castTrackIndex(status, loaded.urls, loaded.adopted) : null;
     this.traceStatus(status, index, read);
+    if (status && !read && this.crossesPause(status, index)) {
+      void this.remote.pause().catch(() => undefined);
+    }
     if (!status) {
       // No media on the receiver: a play reaches none from now. Whatever was playing was
       // stopped from elsewhere, unless a word of ours follows (`holdStop`).

@@ -5876,6 +5876,78 @@ describe('CastPlaybackService', () => {
         },
       );
 
+      it('a pause reaches the file it replaces over a play sent there and not yet answered', async () => {
+        const t = setup();
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        t.status({ playerState: 'paused', contentId: t.url(0), position: 5 });
+        await t.svc.play();
+        expect(t.remote.play).toHaveBeenCalledTimes(1);
+        holdLoad(t);
+        void t.svc.skipToTrack(2, 0);
+        await flush();
+        // From before the play: no word on it.
+        t.status({ playerState: 'paused', contentId: t.url(0), position: 5 });
+        await t.svc.pause();
+        expect(t.remote.pause).toHaveBeenCalledTimes(1);
+        // Paused there by its own word: nothing more to send.
+        t.status({ playerState: 'paused', contentId: t.url(0), position: 6 });
+        await t.svc.pause();
+        expect(t.remote.pause).toHaveBeenCalledTimes(1);
+      });
+
+      it.each([
+        ['just after, its word on the way', 500, false, 1],
+        ['later, by the TV remote', 3_000, false, 0],
+        ['just after, a play asked since', 500, true, 0],
+      ])(
+        'the file it replaces playing after a pause not sent there: %s',
+        async (_name, ms, again, pauses) => {
+          const { t } = await jumpHeld(false, 2);
+          await t.svc.play();
+          await t.svc.pause();
+          if (again) await t.svc.play();
+          expect(t.remote.pause).not.toHaveBeenCalled();
+          t.tick(ms);
+          t.status({ playerState: 'playing', contentId: t.url(0), position: 6 });
+          t.status({ playerState: 'playing', contentId: t.url(0), position: 6 });
+          expect(t.remote.pause).toHaveBeenCalledTimes(pauses);
+        },
+      );
+
+      it('landing playing just after a pause not sent, it is paused once', async () => {
+        const { t, jump } = await jumpHeld(false);
+        await t.svc.play();
+        t.tick(20_000);
+        jest.advanceTimersByTime(20_000);
+        await jump;
+        await t.svc.pause();
+        expect(t.remote.pause).not.toHaveBeenCalled();
+        t.tick(500);
+        t.status({ playerState: 'playing', contentId: t.url(2), position: 0 });
+        expect(t.remote.pause).toHaveBeenCalledTimes(1);
+      });
+
+      it('the book it replaces playing just after a pause not sent there is paused, another never', async () => {
+        for (const [theirs, pauses] of [
+          [false, 1],
+          [true, 0],
+        ] as const) {
+          const t = setup();
+          await t.svc.load(TRACKS, 0, 0, [], BOOK);
+          const before = { contentId: t.url(0), book: BOOK };
+          t.status({ ...before, playerState: 'paused', position: 5 });
+          holdLoad(t);
+          void t.svc.load(TRACKS, 0, 0, [], { ...BOOK, path: 'Other' });
+          await flush();
+          await t.svc.play();
+          await t.svc.pause();
+          expect(t.remote.pause).not.toHaveBeenCalled();
+          const book = theirs ? { ...BOOK, path: 'Theirs' } : BOOK;
+          t.status({ ...before, book, playerState: 'playing', position: 6 });
+          expect(t.remote.pause).toHaveBeenCalledTimes(pauses);
+        }
+      });
+
       it('stopped by the TV remote before it is taken, it is no move to where it is stopped', async () => {
         const t = await jumpFollowedOff(1, 300);
         t.status({

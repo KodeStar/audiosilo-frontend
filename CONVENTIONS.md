@@ -5097,7 +5097,8 @@ on first need). NOT device-verified (no Cast device yet).
   is shown `loading`, for the next press to turn off and the store's watchdog to end; a pause is
   sent, as it only stops that media (not where
   the receiver last said it is paused, nor again while it last said it does not play, the load
-  since sent again included, and its rejection is no error), shows the book
+  since sent again included, unless a play went there since (`playSent`); its `playing` crossing
+  such a pause not sent gets one, `crossesPause`; and its rejection is no error), shows the book
   paused at once unless it shows playing (what the receiver says of that media need not be this
   book's, and nothing else ends the spinner) and the receiver last said it plays (`lastPlaying`;
   once the load's wait is over too, its `paused` hidden meanwhile by `holdingAsked`), and is owed
