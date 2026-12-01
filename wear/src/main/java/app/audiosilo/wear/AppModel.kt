@@ -316,6 +316,7 @@ class AppModel private constructor(private val context: Context) {
   /** Whether the backstop is scheduled, as far as this process knows (null: not asked yet). */
   private var backstopOn: Boolean? = null
   private var storageRetry: Job? = null
+  private var frontRevokes: Job? = null
 
   /** Waiting for the storage to read (fe#505): its count toward Start over, and the retries. */
   private val storageWait = StorageWait(files.storageGate)
@@ -479,12 +480,17 @@ class AppModel private constructor(private val context: Context) {
   private fun revokeRecorded(session: JsonLoad<String>): Boolean = (session as? JsonLoad.Value)?.value?.let(revokes::contains) == true
 
   /**
-   * A pass over the pending sign-outs: at launch, on a network, after a sign-out, and when the
-   * wall clock is set ([clockSet]).
+   * A pass over the pending sign-outs: at launch, on coming to the foreground, on a network, after a
+   * sign-out, and when the wall clock is set ([clockSet]). In front, what it leaves is tried again from
+   * the first wait on (`PendingRevokes.retryInFront`).
    */
   private fun retryRevokes() {
     scope.launch(Dispatchers.IO) { revokes.retry(tokens::load) }
+    frontRevokes?.cancel()
+    frontRevokes = if (inForeground) scope.launch(Dispatchers.IO) { revokes.retryInFront(tokens::load, ::online) } else null
   }
+
+  private fun online(): Boolean = context.getSystemService(ConnectivityManager::class.java)?.activeNetwork != null
 
   /**
    * The wall clock was set (`ClockChangeReceiver`, fe#555): the pending sign-outs' write times move
@@ -592,6 +598,7 @@ class AppModel private constructor(private val context: Context) {
     router.stopRechecks()
     retryTimer?.cancel()
     retryTimer = null
+    frontRevokes?.cancel()
     _account.value?.let { router.leaveHome(it) }
     // Sync v2: the playing span is cut, then the SyncWorker takes what waits.
     engine.cutForBackground()

@@ -42,6 +42,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
@@ -394,6 +396,81 @@ class TokenStoreTest {
     assertTrue(store.contains("old"))
     store.retry({ JsonLoad.Missing }, { probes++; null }) { _, _ -> throw AssertionError("no server answers") }
     assertEquals("a later ask is a pass of its own", 3, probes)
+  }
+
+  // fe#568: a sign-out whose logout failed waited for the app to come forward again. In front it is tried
+  // again: one address a try, in turn, backing off.
+  @Test
+  fun inFrontAWaitingSignOutIsTriedAgain() = runTest {
+    val told = mutableListOf<Boolean>()
+    val store = PendingRevokes(File(dir, "front"), PlainCipher(), sinceBootMs = { testScheduler.currentTime }, waiting = { told += it })
+    val account =
+      Account("srv", "Home", 1, "reader", "https://paired.invalid", ServerAddresses("http://home.invalid", "https://away.invalid/"), Instant.EPOCH)
+    assertTrue(store.remember(account, "old"))
+    assertTrue(store.remember(account, "older"))
+    var up: String? = null
+    val probed = mutableListOf<Pair<Long, String>>()
+    val ended = mutableListOf<Pair<String, String>>()
+    val tries =
+      launch {
+        store.retryInFront({ JsonLoad.Missing }, { true }, { probed += testScheduler.currentTime to it; if (it == up) "srv" else null }) { base, token ->
+          ended += base to token
+        }
+      }
+    advanceTimeBy(106_000)
+    assertEquals(
+      listOf(15_000L to "http://home.invalid", 45_000L to "https://away.invalid/", 105_000L to "https://paired.invalid"),
+      probed,
+    )
+    assertTrue(ended.isEmpty() && store.contains("old"))
+    // The server is back, at the away address: its turn comes, and one answer does for both.
+    up = "https://away.invalid/"
+    advanceUntilIdle()
+    assertEquals(listOf(225_000L to "http://home.invalid", 465_000L to "https://away.invalid/"), probed.drop(3))
+    assertEquals(setOf(up to "old", up to "older"), ended.toSet())
+    assertTrue("none waits: no more tries", tries.isCompleted)
+    assertEquals(465_000L, testScheduler.currentTime)
+    assertEquals(false, told.last())
+  }
+
+  // Denied: with nothing waiting, no network or another server there, nothing is sent, and it ends.
+  @Test
+  fun inFrontTheTriesEndAndSendNothingToAnotherServer() = runTest {
+    val store = PendingRevokes(File(dir, "front"), PlainCipher(), sinceBootMs = { testScheduler.currentTime })
+    suspend fun tries(online: Boolean, session: JsonLoad<String> = JsonLoad.Missing): Int {
+      var probes = 0
+      store.retryInFront({ session }, { online }, { probes++; "other" }) { _, _ -> throw AssertionError("another server") }
+      return probes
+    }
+    assertEquals("nothing waits", 0, tries(online = true))
+    assertEquals(0L, testScheduler.currentTime)
+    assertTrue(store.remember(Account("srv", "Home", 1, "reader", "https://away.invalid", signedInAt = Instant.EPOCH), "old"))
+    assertEquals("no network: the radio stays off", 0, tries(online = false))
+    assertEquals(6, tries(online = true))
+    assertEquals("the session on disk says nothing", 0, tries(online = true, session = JsonLoad.Unreadable))
+    assertTrue(store.contains("old"))
+    File(File(dir, "front"), "${sha256Hex("old")}.bin").writeBytes(ByteArray(0))
+    val now = testScheduler.currentTime
+    assertEquals("an emptied mark waits for nothing", 0, tries(online = true))
+    assertEquals(now, testScheduler.currentTime)
+  }
+
+  // The answer proves its address for 90 s (fe#560): a logout that took longer leaves the rest to the next try.
+  @Test
+  fun inFrontAnOldAnswerIsNoProofForTheNextSignOut() = runTest {
+    var since = 0L
+    val store = PendingRevokes(File(dir, "front"), PlainCipher(), sinceBootMs = { since })
+    val account = Account("srv", "Home", 1, "reader", "https://away.invalid", signedInAt = Instant.EPOCH)
+    assertTrue(store.remember(account, "a"))
+    assertTrue(store.remember(account, "b"))
+    var probes = 0
+    val sentAfter = mutableListOf<Int>()
+    store.retryInFront({ JsonLoad.Missing }, { true }, { probes++; "srv" }) { _, _ ->
+      sentAfter += probes
+      since += 90_000
+    }
+    assertEquals("asked again first", listOf(1, 2), sentAfter)
+    assertFalse(store.contains("a") || store.contains("b"))
   }
 
   // fe#555: what the receiver holds the broadcast for. The clock set right after the writing boot's

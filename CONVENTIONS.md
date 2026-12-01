@@ -4982,7 +4982,10 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   (`PendingRevokes`'s `waiting`: on before one is sealed, then what each pass, and each exchanged
   session once kept or ended, leaves, under one lock), so a watch with none is not woken for every
   clock set. A pass asked for while another waits to start is that pass (a cold start's launch,
-  network and clock-set asks probe once more).
+  network and clock-set asks probe once more). While the app stays in front, what a pass leaves is
+  tried again (fe#568, `PendingRevokes.retryInFront`, `FRONT_RETRY_MS`: 15 s, doubling, six tries from the
+  last ask for a pass, none in the background or with no network): each asks one address, the next
+  in turn, and its answer does for every request that has it, for 90 s.
   A successful logout or the server's confirmation that the token has expired removes the request,
   and so does 30 days without either (`PendingRevokes.MAX_AGE_MS`). The age is monotonic within
   the boot that wrote the request (fe#540): it carries the boot's identity (the kernel's

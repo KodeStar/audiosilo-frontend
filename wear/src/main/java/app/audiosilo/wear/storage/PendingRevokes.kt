@@ -11,12 +11,15 @@ import app.audiosilo.wear.core.JsonLoad
 import app.audiosilo.wear.core.JsonFile
 import app.audiosilo.wear.core.Wire
 import app.audiosilo.wear.core.sha256Hex
+import app.audiosilo.wear.net.AddressRouter
 import app.audiosilo.wear.net.ApiClient
 import java.io.File
 import java.io.FileOutputStream
+import java.time.Instant
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.BadPaddingException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -152,8 +155,11 @@ internal class PendingRevokes(
     }
   }
 
-  /** Under `lock`. An emptied request (`empty`) waits for no time: only a session's leaving ends it. */
-  private fun tellWaiting() = waiting(requests().any { it.length() > 0 })
+  /** An emptied request (`empty`) waits for no time: only a session's leaving ends it. */
+  private fun waits(): Boolean = requests().any { it.length() > 0 }
+
+  /** Under `lock`. */
+  private fun tellWaiting() = waiting(waits())
 
   /**
    * Write `request` sealed at `kept`, its boot stamp in the clear before it (`clearStamp`): false
@@ -179,6 +185,14 @@ internal class PendingRevokes(
 
   private fun open(kept: File): RevokeRequest =
     Wire.json.decodeFromString(RevokeRequest.serializer(), cipher.open(split(kept.readBytes()).second).decodeToString())
+
+  /** Null when it does not open this time. */
+  private fun opened(kept: File): RevokeRequest? =
+    try {
+      open(kept)
+    } catch (_: Exception) {
+      null
+    }
 
   /** When a request was written on the monotonic clock: the boot, and the ms since it. */
   private class Stamp(val boot: String, val sinceBootMs: Long)
@@ -228,14 +242,8 @@ internal class PendingRevokes(
    */
   fun reanchor() {
     for (kept in requests()) {
-      val request =
-        try {
-          open(kept)
-        } catch (_: Exception) {
-          null
-        }
       try {
-        inBootAge(kept, stamp(kept, request))
+        inBootAge(kept, stamp(kept, opened(kept)))
       } catch (_: Exception) {
         // Its write time could not be moved: the next pass.
       }
@@ -266,6 +274,58 @@ internal class PendingRevokes(
       if (!started) passQueued.set(false)
     }
   }
+
+  /**
+   * The app in front tries what is left again (fe#568): nothing else does while it stays there and the
+   * network stands (a server that was restarting). Never a pass like the others, which asks every
+   * address of every request: each try asks one address, the next one in turn, and only with a network
+   * (`online`). The tries back off and end (`FRONT_RETRY_MS`), at once when none waits.
+   */
+  suspend fun retryInFront(
+    session: () -> JsonLoad<String>,
+    online: () -> Boolean,
+    probe: suspend (String) -> String? = { ApiClient.probeServerId(it) },
+    logout: suspend (String, String) -> Unit = { base, token -> ApiClient(base, token).logout() },
+  ) {
+    for ((turn, wait) in FRONT_RETRY_MS.withIndex()) {
+      if (!waits()) return
+      delay(wait)
+      if (online()) sending.withLock { passAsking(turn, session, probe, logout) }
+    }
+  }
+
+  /** A pass with one probe at most, its answer used for every request that has the address. */
+  private suspend fun passAsking(
+    turn: Int,
+    session: () -> JsonLoad<String>,
+    probe: suspend (String) -> String?,
+    logout: suspend (String, String) -> Unit,
+  ) {
+    val all = requests().mapNotNull(::opened).flatMap { it.addresses }.map(AddressPicker::trimSlashes).distinct()
+    if (all.isEmpty()) return
+    val url = all[turn % all.size]
+    var asked: Instant? = null
+    var answer: String? = null
+    pass(
+      session,
+      {
+        val at = asked
+        when {
+          AddressPicker.trimSlashes(it) != url -> null
+          at == null -> {
+            asked = sinceBoot()
+            probe(it).also { id -> answer = id }
+          }
+          // After another's logout, which can take its time: an old answer proves nothing (fe#560).
+          else -> answer.takeUnless { _ -> AddressRouter.aged(at, sinceBoot()) }
+        }
+      },
+      logout,
+    )
+    synchronized(lock) { tellWaiting() }
+  }
+
+  private fun sinceBoot() = Instant.ofEpochMilli(sinceBootMs())
 
   private suspend fun pass(
     session: () -> JsonLoad<String>,
@@ -448,6 +508,9 @@ internal class PendingRevokes(
 
     /** How long a request is tried before it is dropped: 30 days. */
     const val MAX_AGE_MS = 30L * 24 * 60 * 60 * 1000
+
+    /** The waits between the app's own tries while it stays in front (`retryInFront`), about 16 min in all. */
+    val FRONT_RETRY_MS = listOf(15_000L, 30_000L, 60_000L, 120_000L, 240_000L, 480_000L)
 
     /** How far the file's write time may sit behind the wall clock's view of the write before it is moved on. */
     private const val ANCHOR_SLACK_MS = 60_000L
