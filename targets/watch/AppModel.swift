@@ -517,8 +517,8 @@ final class AppModel: ObservableObject {
     // After the first unlock it finds the account and the outbox, whatever else has woken.
     catchUp()
     guard BackgroundSync.applies(answer.tag, accountId: account?.accountId) else { return }
-    if let (base, error) = answer.unauthorized {
-      BackgroundSession.keepingAlive("sync") { await self.recheck(base, refusedWith: error) }
+    if let (base, unauthorized) = answer.refused {
+      BackgroundSession.keepingAlive("sync") { await self.recheck(base, unauthorized: unauthorized) }
     }
     guard case .answered(let response) = answer.outcome else { return }
     outbox.applyBackground(response, tag: answer.tag)
@@ -526,14 +526,14 @@ final class AppModel: ObservableObject {
   }
 
   /// The upload's 401 says nothing of the sign-in (the next foreground send does), but another server
-  /// may hold the address: asked with no token, and nothing more is handed over there if one does.
-  private func recheck(_ base: String, refusedWith error: APIError) async {
+  /// may hold the address, as with any answer that is not the batch's: asked with no token, and nothing
+  /// more is handed over there if one does.
+  private func recheck(_ base: String, unauthorized: APIError?) async {
     guard let a = account else { return }
-    let answered = await APIClient.patientProbe(base)
-    guard isSession(a),
-      !UnauthorizedOrigin.stands(fromProxy: error.fromProxy, answered: answered, serverId: a.serverId)
-    else { return }
-    router.disproved(base)
+    let answered = await APIClient.answerAt(base, timeout: APIClient.PATIENT_PROBE_TIMEOUT)
+    guard isSession(a) else { return }
+    let stands = BackgroundSync.addressStands(answered: answered, unauthorized: unauthorized, serverId: a.serverId)
+    if !stands { router.disproved(base) }
   }
 
   /// The best-effort refresh task (decision 10): flush, else leave the background upload.

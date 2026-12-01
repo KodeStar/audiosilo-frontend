@@ -10,8 +10,9 @@ import Foundation
 struct SyncUploadAnswer {
   var tag: SyncUploadTag
   var outcome: BackgroundSync.Outcome
-  /// A 401, and the address it was sent to: what it says of that address (`AppModel.recheck`).
-  var unauthorized: (base: String, error: APIError)?
+  /// An answer that is not the batch's, and the address it was sent to: what it says of that address
+  /// (`AppModel.recheck`). `unauthorized`: its 401.
+  var refused: (base: String, unauthorized: APIError?)?
 }
 
 final class SyncUploader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
@@ -128,10 +129,12 @@ final class SyncUploader: NSObject, URLSessionDataDelegate, @unchecked Sendable 
     guard let tag = BackgroundSync.tag(task.taskDescription, as: SyncUploadTag.self) else { return }
     let status = error == nil ? (task.response as? HTTPURLResponse)?.statusCode : nil
     var answer = SyncUploadAnswer(tag: tag, outcome: BackgroundSync.outcome(status: status, body: body))
-    if status == 401, let base = APIClient.base(of: task.originalRequest?.url) {
+    if let status, answer.outcome == .keep, let base = APIClient.base(of: task.originalRequest?.url) {
       let mark = (task.response as? HTTPURLResponse)?.value(forHTTPHeaderField: UnauthorizedOrigin.HEADER)
-      answer.unauthorized = (base, APIError(status: 401, body: body, retryAfterHeader: nil, markHeader: mark,
-                                            marksUnauthorized: ServerCache.load()?.marksUnauthorized))
+      let unauthorized = status != 401 ? nil : APIError(
+        status: status, body: body, retryAfterHeader: nil, markHeader: mark,
+        marksUnauthorized: ServerCache.load()?.marksUnauthorized)
+      answer.refused = (base, unauthorized)
     }
     lock.lock()
     waiting.append(answer)

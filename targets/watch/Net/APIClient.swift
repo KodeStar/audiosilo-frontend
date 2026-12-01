@@ -228,7 +228,7 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
       id = try await APIClient(base: url, token: nil).serverInfo(timeout: timeout).serverId ?? ""
     } catch is CancellationError {
       id = nil
-    } catch let e as URLError where e.code != .redirectToNonExistentLocation {
+    } catch let e as URLError where e.code != .redirectToNonExistentLocation && e.code != .httpTooManyRedirects {
       id = nil
     } catch {
       id = ""

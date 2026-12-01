@@ -40,6 +40,16 @@ enum BackgroundSync {
     return .answered(answer)
   }
 
+  /// Whether an address still passes for the account's server after it gave the upload an answer that
+  /// is not the batch's (`unauthorized`: its 401), given who answers there now, asked with no token
+  /// ("": something that is no server's). No answer says nothing, but to a 401 that reads as a
+  /// server's (`UnauthorizedOrigin.stands`).
+  static func addressStands(answered: String?, unauthorized: APIError?, serverId: String) -> Bool {
+    if let answered { return answered == serverId }
+    guard let unauthorized else { return true }
+    return UnauthorizedOrigin.stands(fromProxy: unauthorized.fromProxy, answered: nil, serverId: serverId)
+  }
+
   /// A task's tag as its `taskDescription` (JSON), and back (the upload's and the downloads').
   static func describe<T: Encodable>(_ tag: T) -> String? {
     (try? JSONEncoder().encode(tag)).flatMap { String(data: $0, encoding: .utf8) }

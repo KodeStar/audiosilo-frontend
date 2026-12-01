@@ -706,6 +706,24 @@ final class ProvenAddressesTests: XCTestCase {
     XCTAssertEqual(p.urls, ["https://away.example"])
   }
 
+  // Asked again with no token after an answer to the upload that is not the batch's.
+  func testWhatAnUploadsRefusalLeavesOfItsAddress() {
+    func error(_ body: String) -> APIError {
+      APIError(status: 401, body: Data(body.utf8), retryAfterHeader: nil, markHeader: nil, marksUnauthorized: nil)
+    }
+    let servers = error(#"{"error":"unauthorized"}"#)
+    let proxys = error("<html>")
+    for (answered, unauthorized, stands) in [
+      ("srv", servers, true), ("srv", proxys, true), ("srv", nil, true),
+      ("other", servers, false), ("other", proxys, false), ("other", nil, false),
+      ("", servers, false), ("", proxys, false), ("", nil, false),
+      (nil, servers, false), (nil, proxys, true), (nil, nil, true),
+    ] as [(String?, APIError?, Bool)] {
+      XCTAssertEqual(BackgroundSync.addressStands(answered: answered, unauthorized: unauthorized, serverId: "srv"), stands,
+                     "\(answered ?? "no answer"), 401: \(unauthorized.map { $0.fromProxy ? "a proxy's" : "a server's" } ?? "no")")
+    }
+  }
+
   func testNothingIsRememberedWithNobodySignedInOrBeforeItReads() {
     let nobody = proven(nil)
     nobody.note(paired, asked: .now)
