@@ -730,12 +730,15 @@ class AppModel private constructor(private val context: Context) {
       val base = if (inApp) router.proven(a) { inForeground } else tokenlessPick(a)
       // Signed out or switched while it picked: this account's token goes nowhere now.
       if (_account.value?.accountId != a.accountId) return SyncSchedule.Outcome.DONE
+      // Signed in again while it picked: with the new token, from the start. A flush here would end as
+      // offline, and end one the app makes meanwhile (`Outbox.flush` goes on with the last call's server).
+      if (!isSession(a)) return SyncSchedule.Outcome.RETRY
       // No address answered as this server: a failed attempt, as offline. The next run picks.
       val api = base?.let { tokenClient(a, it) { if (inApp) router.holds(it) else !AddressRouter.aged(asked) } } ?: NoServer
       _syncing.value = true
       try {
         for (round in 1..SyncSchedule.WORKER_ROUNDS) {
-          if (_account.value?.accountId != a.accountId) break
+          if (!isSession(a)) break
           outbox.flush(api)
           if (outbox.unsentCount == 0 || outbox.lastFlushFailed) break
         }
