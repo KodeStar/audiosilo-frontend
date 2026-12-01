@@ -712,6 +712,24 @@ class TokenStoreTest {
     }
   }
 
+  // A server that moved, at an address that only redirects (no `first`): what the new sign-in says of its
+  // addresses ends the session it wrote over, where the old ones no longer answer. Not another server's.
+  @Test
+  fun aSessionSignedInOverIsAskedForAtTheNewOnesAddressesToo() = runTest {
+    for (sameServer in listOf(true, false)) {
+      val p = SignInProcess(File(dir, "moved-$sameServer").apply { mkdirs() }, PlainCipher()).signedIn()
+      val moved = p.account.copy(serverId = if (sameServer) "srv" else "other", serverUrl = "https://moved.invalid")
+      val replaced = replacedSession(AccountChange.SignIn, p.tokens.load(), p.accountFile.load(), "new")
+      p.revokes.takeExchanged(moved, "new", null, replaced) { assertTrue(p.keep()); SignInEnd.KEPT }
+      val probed = mutableListOf<String>()
+      val ended = mutableListOf<String>()
+      val probe: suspend (String) -> String? = { url -> probed += url; "srv".takeIf { url == "https://moved.invalid" } }
+      p.revokes.retry(p.tokens::load, probe) { url, token -> ended += "$token $url" }
+      assertEquals(if (sameServer) listOf("https://moved.invalid") else listOf("https://away.invalid"), probed)
+      assertEquals(if (sameServer) listOf("old https://moved.invalid") else emptyList(), ended)
+    }
+  }
+
   // The same with no kill: kept, the old session gets one logout where the exchange was answered, and
   // the retries after it; a pass at any point leaves both alone.
   @Test
@@ -973,6 +991,18 @@ class TokenStoreTest {
     pending.writeText("in the way")
     assertEquals(SignInEnd.KEPT, p.take { assertTrue(p.keep()); SignInEnd.KEPT })
     assertEquals(JsonLoad.Value("new"), p.tokens.load())
+    // The session signed in over too, kept or not: the one on disk lives.
+    for (kept in listOf(true, false)) {
+      val over = SignInProcess(File(dir, "full-$kept").apply { mkdirs() }, PlainCipher()).signedIn()
+      val blocked = File(over.folder, "pending").apply { writeText("in the way") }
+      over.takeOver {
+        assertTrue(blocked.delete())
+        if (kept) assertTrue(over.keep())
+        if (kept) SignInEnd.KEPT else SignInEnd.NOT_KEPT
+      }
+      assertEquals(listOf(if (kept) "old" else "new"), over.pass())
+      assertEquals(emptyList<String>(), over.records())
+    }
   }
 
   // The rename to a sign-out's request refused: the record stays as it was made, and is still ended.

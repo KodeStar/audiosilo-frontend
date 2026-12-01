@@ -5022,9 +5022,10 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   (`replacedSession`: a Send again whose `GET /me` got no word, or a session that did not open at
   launch and does now) is recorded and in hand with it, also as `.exchanged`: whichever of the two is
   the session on disk lives, and the other ends. The replaced one gets one logout where the exchange
-  was answered once the new one is kept, then the passes; a book's run with it ends as offline and is
+  was answered once the new one is kept, then the passes (on the same server at the new account's
+  addresses too, before its own); a book's run with it ends as offline and is
   retried with the new token, and no request of it reads its 401 as a sign-out (`ApiClient`'s
-  `holds`). One issued as another server or user than the pair names is recorded and ended the same
+  `signedIn`). One issued as another server or user than the pair names is recorded and ended the same
   way, at the address that issued it alone (`endStray`; nowhere when that one only redirected).
   Start over's moves hold `TokenStore`'s lock, so a pass never finds a session that goes back as gone,
   and a token opened before the move goes with its file. A pair for the account on disk signs in over

@@ -41,7 +41,10 @@ internal enum class SignInEnd {
 /** A session on disk that a sign-in writes over or empties with no sign-out of its own, and whose it is. */
 internal class ReplacedSession(val account: Account, val token: String) {
   /** `base`, where `next`'s sign-in was answered: for this session's token only when it is the same server's. */
-  fun at(next: Account, base: String?): String? = base.takeIf { account.serverId == next.serverId }
+  fun at(next: Account, base: String?): String? = base.takeIf { sameServer(next) }
+
+  /** Then `next`'s addresses are this session's too (a server that moved, and the pair that says where). */
+  fun sameServer(next: Account): Boolean = account.serverId == next.serverId
 }
 
 /**
@@ -101,10 +104,11 @@ internal class PendingRevokes(
   /** `first`: an address tried before the account's own (the one that answered an exchange). */
   fun remember(account: Account, token: String, first: String? = null): Boolean = record(file(token), account, token, first)
 
-  private fun record(kept: File, account: Account, token: String, first: String?): Boolean {
+  /** `newer`: an account on the same server whose addresses are fresher than `account`'s, tried before them. */
+  private fun record(kept: File, account: Account, token: String, first: String?, newer: Account? = null): Boolean {
+    val own = listOfNotNull(newer, account).flatMap { listOfNotNull(it.addresses?.home, it.addresses?.away, it.serverUrl) }
     // One probe per address: the exchange's base may differ from the account's by a trailing slash.
-    val addresses =
-      listOfNotNull(first, account.addresses?.home, account.addresses?.away, account.serverUrl).distinctBy(AddressPicker::trimSlashes)
+    val addresses = (listOfNotNull(first) + own).distinctBy(AddressPicker::trimSlashes)
     val written = boot()
     val request = RevokeRequest(account.serverId, addresses, token, written, written?.let { sinceBootMs() })
     return synchronized(lock) {
@@ -125,7 +129,7 @@ internal class PendingRevokes(
    * `replaced`: recorded the same way, and in hand with it (else a pass would take it for the kept one
    * and drop it before the new token is written). Whatever `decide` says, only the session on disk ends
    * or keeps it: still there, its record goes; gone, a pass logs it out (or `endUnkept`, once the new
-   * one is kept). Not one whose sign-out is recorded already.
+   * one is kept). One that can't be recorded is tried again too. Not one whose sign-out is recorded already.
    */
   fun takeExchanged(
     account: Account,
@@ -137,11 +141,15 @@ internal class PendingRevokes(
     val made = exchangedFile(token)
     val left = replaced?.takeUnless { contains(it.token) }
     val taken = listOfNotNull(made, left?.let { exchangedFile(it.token) }).map { it.name }.toSet()
+    fun recordLeft() =
+      left == null ||
+        record(exchangedFile(left.token), left.account, left.token, left.at(account, first), account.takeIf(left::sameServer))
     synchronized(lock) { inHand += taken }
     try {
       record(made, account, token, first)
-      left?.let { record(exchangedFile(it.token), it.account, it.token, it.at(account, first)) }
+      val leftRecorded = recordLeft()
       val end = decide()
+      if (!leftRecorded) recordLeft()
       synchronized(lock) {
         if (end == SignInEnd.KEPT) {
           // Not deleted this time: a pass finds it is the session on disk and drops it.
