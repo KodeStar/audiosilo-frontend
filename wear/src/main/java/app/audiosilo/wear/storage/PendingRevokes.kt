@@ -521,7 +521,7 @@ internal class PendingRevokes(
     const val MAX_AGE_MS = 30L * 24 * 60 * 60 * 1000
 
     /** The waits between the app's own tries while it stays in front (`retryInFront`), about 16 min in all. */
-    val FRONT_RETRY_MS = listOf(15_000L, 30_000L, 60_000L, 120_000L, 240_000L, 480_000L)
+    private val FRONT_RETRY_MS = listOf(15_000L, 30_000L, 60_000L, 120_000L, 240_000L, 480_000L)
 
     /** How far the file's write time may sit behind the wall clock's view of the write before it is moved on. */
     private const val ANCHOR_SLACK_MS = 60_000L

@@ -39,6 +39,7 @@ import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -76,6 +77,7 @@ private class RefusingCipher(private val inner: TokenCipher = PlainCipher()) : T
   }
 }
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class TokenStoreTest {
   private val dir: File = NioFiles.createTempDirectory("tokens").toFile()
 
