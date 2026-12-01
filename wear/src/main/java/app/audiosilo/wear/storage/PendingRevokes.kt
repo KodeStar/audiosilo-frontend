@@ -39,7 +39,10 @@ internal enum class SignInEnd {
 }
 
 /** A session on disk that a sign-in writes over or empties with no sign-out of its own, and whose it is. */
-internal class ReplacedSession(val account: Account, val token: String)
+internal class ReplacedSession(val account: Account, val token: String) {
+  /** `base`, where `next`'s sign-in was answered: for this session's token only when it is the same server's. */
+  fun at(next: Account, base: String?): String? = base.takeIf { account.serverId == next.serverId }
+}
 
 /**
  * Each former session has its own sealed request, kept across subsequent logins and sign-outs, for
@@ -137,7 +140,7 @@ internal class PendingRevokes(
     synchronized(lock) { inHand += taken }
     try {
       record(made, account, token, first)
-      left?.let { record(exchangedFile(it.token), it.account, it.token, if (it.account.serverId == account.serverId) first else null) }
+      left?.let { record(exchangedFile(it.token), it.account, it.token, it.at(account, first)) }
       val end = decide()
       synchronized(lock) {
         if (end == SignInEnd.KEPT) {
@@ -267,7 +270,6 @@ internal class PendingRevokes(
         started = true
         passQueued.set(false)
         pass(session, probe, logout)
-        synchronized(lock) { tellWaiting() }
       }
     } finally {
       // Cancelled while it waited for the pass in flight: the next ask queues one again.
@@ -290,7 +292,7 @@ internal class PendingRevokes(
     for ((turn, wait) in FRONT_RETRY_MS.withIndex()) {
       if (!waits()) return
       delay(wait)
-      if (online()) sending.withLock { passAsking(turn, session, probe, logout) }
+      if (waits() && online()) sending.withLock { passAsking(turn, session, probe, logout) }
     }
   }
 
@@ -311,7 +313,7 @@ internal class PendingRevokes(
       {
         val at = asked
         when {
-          AddressPicker.trimSlashes(it) != url -> null
+          !AddressPicker.sameURL(it, url) -> null
           at == null -> {
             asked = sinceBoot()
             probe(it).also { id -> answer = id }
@@ -322,7 +324,6 @@ internal class PendingRevokes(
       },
       logout,
     )
-    synchronized(lock) { tellWaiting() }
   }
 
   private fun sinceBoot() = Instant.ofEpochMilli(sinceBootMs())
@@ -384,6 +385,7 @@ internal class PendingRevokes(
         // A locked file, no network or a refused request stays for the next attempt.
       }
     }
+    synchronized(lock) { tellWaiting() }
   }
 
   /**

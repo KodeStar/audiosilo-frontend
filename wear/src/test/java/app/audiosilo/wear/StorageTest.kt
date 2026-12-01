@@ -629,6 +629,10 @@ class TokenStoreTest {
       return ended
     }
 
+    /** A pass during a sign-in: it reads no session (nothing there is its answer yet) and logs nothing out. */
+    suspend fun unreadPass() =
+      revokes.retry({ throw AssertionError("read before the sign-in ended") }, { "srv" }) { _, _ -> throw AssertionError("logged out") }
+
     /** `AppModel.restoreSession`'s rule: a departure mark for the session on disk signs it out. */
     fun launchesSignedOut() = (tokens.load() as? JsonLoad.Value)?.value?.let(revokes::contains) ?: true
   }
@@ -718,11 +722,10 @@ class TokenStoreTest {
     val end =
       p.takeOver {
         runBlocking {
-          suspend fun passes() = p.revokes.retry({ throw AssertionError("read before the sign-in ended") }, { "srv" }) { _, _ -> throw AssertionError("logged out") }
-          passes()
+          p.unreadPass()
           assertEquals("both recorded first", both, p.records().toSet())
           assertTrue(p.keep())
-          passes()
+          p.unreadPass()
           assertEquals(both, p.records().toSet())
         }
         SignInEnd.KEPT
@@ -780,11 +783,11 @@ class TokenStoreTest {
       p.take {
         runBlocking {
           // Not even read: what it reads here is not yet the sign-in's answer.
-          p.revokes.retry({ throw AssertionError("read before the sign-in ended") }, { "srv" }) { _, _ -> throw AssertionError("logged out") }
+          p.unreadPass()
           assertEquals("recorded first", listOf("${sha256Hex("new")}.exchanged"), p.records())
           assertEquals("the clock receiver is on", true, told.last())
           assertTrue(p.keep())
-          p.revokes.retry({ throw AssertionError("read before the sign-in ended") }, { "srv" }) { _, _ -> throw AssertionError("logged out") }
+          p.unreadPass()
         }
         SignInEnd.KEPT
       }

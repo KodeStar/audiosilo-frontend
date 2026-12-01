@@ -1190,7 +1190,7 @@ class AppModel private constructor(private val context: Context) {
     settlePair(p, refused = false)
     publishState()
     // Once it is no session of this account any more: what still runs with it ends as offline (`isSession`).
-    replaced?.let { endUnkept(it.token) { if (it.account.serverId == a.serverId) proven() else null } }
+    replaced?.let { endUnkept(it.token) { it.at(a, proven()) } }
     if (inForeground) {
       becameActive()
     } else {
