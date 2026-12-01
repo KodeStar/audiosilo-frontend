@@ -132,8 +132,8 @@ internal class PendingRevokes(
     }
   }
 
-  /** Under `lock`. */
-  private fun tellWaiting() = waiting(requests().isNotEmpty())
+  /** Under `lock`. An emptied request (`empty`) waits for no time: only a session's leaving ends it. */
+  private fun tellWaiting() = waiting(requests().any { it.length() > 0 })
 
   /**
    * Write `request` sealed at `kept`, its boot stamp in the clear before it (`clearStamp`): false
@@ -254,12 +254,13 @@ internal class PendingRevokes(
           if (exchanged) kept.delete()
           continue
         }
-        // An unreadable session can be any of these, a live one included: no logout, and a request
-        // past its age is only emptied, so the departure it may mark stays marked (`contains`).
-        val unread = local == JsonLoad.Unreadable
-        // One that reads but does not open can be a kept one the Keystore refuses this time.
-        val mayBeLive = unread || (exchanged && local == JsonLoad.Corrupt)
-        val drop = { if (unread && !exchanged) empty(kept) else kept.delete() }
+        // A session that does not read, or reads but does not open (a Keystore that refuses this
+        // time), can be any of these: one that may be live gets no logout, and a sign-out's request
+        // that can't be sent any more is only emptied, so the departure it may mark stays marked
+        // (`contains`). One that does not open still has its departures logged out.
+        val unsaid = local == JsonLoad.Unreadable || local == JsonLoad.Corrupt
+        val mayBeLive = if (exchanged) unsaid else local == JsonLoad.Unreadable
+        val drop = { if (unsaid && !exchanged) empty(kept) else kept.delete() }
         val request =
           try {
             open(kept)

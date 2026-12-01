@@ -4997,10 +4997,11 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   refuses) is tried again on the next and still ages: in the writing boot by the copy of the boot
   stamp its file has in the clear before the sealed bytes (`clearStamp`, never used for a request
   that opens), else by its write time. While `session.bin` does not read nothing is sent (any request
-  may be for it, and it may be live), but requests age: one past 30 days is emptied in place, so its
-  token goes and the departure it may mark stays (`contains` goes by the name). An exchanged session
-  is recorded before anything else is done with it (`PendingRevokes.takeExchanged`, fe#555:
-  synchronous, before the token is kept or not and before the phone is told), as
+  may be for it, and it may be live), but requests age: while it does not read or open, one past 30
+  days is emptied in place, so its token goes and the departure it may mark stays (`contains` goes by
+  the name). An exchanged session is recorded before anything else is done with it
+  (`PendingRevokes.takeExchanged`, fe#555: synchronous, before the token is kept or not and before
+  the phone is told), as
   `<sha256>.exchanged`, the address that answered first: never a departure mark, and left alone by a
   pass while the sign-in has it in hand (in memory). Kept, the record goes with no logout; not kept
   (the account changed meanwhile, or the watch could not clear the previous account or keep the new

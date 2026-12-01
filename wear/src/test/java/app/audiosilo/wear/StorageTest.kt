@@ -736,6 +736,29 @@ class TokenStoreTest {
     assertEquals(emptyList<String>(), p.records())
   }
 
+  // A session that reads but does not open may be the one a request marks: past thirty days the
+  // request is emptied, and the mark goes once that session does.
+  @Test
+  fun anAgedMarkStaysWhileTheSessionDoesNotOpen() = runTest {
+    val now = System.currentTimeMillis()
+    val told = mutableListOf<Boolean>()
+    val p = SignInProcess(File(dir, "refuses"), PlainCipher(), waiting = { told += it }, nowMs = { now })
+    assertTrue(p.revokes.remember(p.account, "old"))
+    assertTrue(p.revokes.remember(p.account, "recent"))
+    val old = File(p.folder, "pending/${sha256Hex("old")}.bin")
+    assertTrue(old.setLastModified(now - PendingRevokes.MAX_AGE_MS - 1_000))
+    val ended = mutableListOf<String>()
+    p.revokes.retry({ JsonLoad.Corrupt }, { "srv" }) { _, token -> ended += token }
+    assertEquals("a departed session is still logged out", listOf("recent"), ended)
+    assertEquals("its token is gone", 0L, old.length())
+    assertTrue("still marks the departure", p.revokes.contains("old"))
+    p.revokes.silentPass(JsonLoad.Corrupt)
+    assertTrue(p.revokes.contains("old"))
+    assertEquals("an emptied mark needs no clock", false, told.last())
+    p.revokes.silentPass(JsonLoad.Missing)
+    assertEquals(emptyList<String>(), p.records())
+  }
+
   // A request sealed by a key now gone: nothing to send, but it may mark the unread session.
   @Test
   fun aMarkNoKeyOpensStaysWhileTheSessionCannotBeRead() = runTest {
