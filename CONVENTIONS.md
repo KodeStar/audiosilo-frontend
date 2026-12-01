@@ -4996,9 +4996,14 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   sync or confirmed discard. If a retry sends it while the screen is open, the original tap
   completes sign-out. Pending listening also blocks an incoming replacement account. Before
   leaving, the watch seals the former session's logout request under `noBackupFilesDir/pending-revokes`.
+  If the request cannot be saved, local sign-out proceeds, and it is saved once the account's files
+  are gone if they made room. Not saved then either, the watch probes in the background: the address
+  in use first, then the account's other addresses, each without a token (`PendingRevokes.endUnrecorded`).
+  It sends one logout to the first address that answers with the issuing server's exact, nonempty
+  `server_id`.
   Launch, connectivity changes and a wall clock set (`ClockChangeReceiver`, a manifest receiver for
-  `TIME_SET`, not exported, which runs with the app closed too, fe#555) retry it after a tokenless check of the
-  issuing server's ID. The receiver is off in the manifest and on only while a request waits
+  `TIME_SET`, not exported, which runs with the app closed too, fe#555) retry saved requests after a tokenless
+  check of the issuing server's ID. The receiver is off in the manifest and on only while a request waits
   (`PendingRevokes`'s `waiting`: on before one is sealed, then what each pass, and each exchanged
   session once kept or ended, leaves, under one lock), so a watch with none is not woken for every
   clock set. A pass asked for while another waits to start is that pass (a cold start's launch,
@@ -5007,7 +5012,8 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   last ask for a pass, none in the background or with no network): each asks one address, the next
   in turn, and its answer does for every request that has it, for 90 s.
   A successful logout or the server's confirmation that the token has expired removes the request,
-  and so does 30 days without either (`PendingRevokes.MAX_AGE_MS`). The age is monotonic within
+  and so does 30 days without either (`PendingRevokes.MAX_AGE_MS`). One that names no server (an
+  exchange's empty `server_id`) goes on the first pass. The age is monotonic within
   the boot that wrote the request (fe#540): it carries the boot's identity (the kernel's
   `/proc/sys/kernel/random/boot_id`, else `Settings.Global.BOOT_COUNT`: `PendingRevokes.bootId`)
   and `elapsedRealtime`, so a wall clock behind at the write and set right since never drops it early,
@@ -5034,15 +5040,16 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   memory). Kept, the record goes with no logout; not kept
   (the account changed meanwhile, or the watch could not clear the previous account or keep the new
   token) it is renamed to a sign-out's `.bin`, then logged out once at that address
-  (`PendingRevokes.endUnkept`): the request goes when that lands, else the retries take it. After a
-  kill in between, a pass decides by the session on disk: that token there means kept (the record
-  goes, no logout), none or another means logged out, and a session that does not read or open says
+  (`PendingRevokes.endUnkept`), after the passes' tokenless `server_id` check (`endOnServer`): another box
+  can hold it by then. The request goes when that lands, else the retries take it. After a kill in
+  between, a pass decides by the session on disk: that token there means kept (the record goes, no
+  logout), none or another means logged out, and a session that does not read or open says
   nothing yet. The session a sign-in writes over or empties with no sign-out of its own
   (`replacedSession`: a Send again whose `GET /me` got no word, or a session that did not open at
   launch and does now) is recorded and in hand with it, also as `.exchanged`: whichever of the two is
-  the session on disk lives, and the other ends. The replaced one gets one logout where the exchange
-  was answered once the new one is kept, then the passes (on the same server at the new account's
-  addresses too, before its own); a book's run with it ends as offline and is
+  the session on disk lives, and the other ends. The replaced one gets the same one try once
+  the new one is kept (on the same server only), then the passes (there at the new account's addresses
+  too, before its own); a book's run with it ends as offline and is
   retried with the new token, and no request of it reads its 401 as a sign-out (`ApiClient`'s
   `signedIn`). One issued as another server or user than the pair names is recorded and ended the same
   way, at the address that issued it alone (`endStray`).

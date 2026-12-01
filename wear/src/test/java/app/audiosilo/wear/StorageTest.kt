@@ -18,11 +18,13 @@ import app.audiosilo.wear.core.PairMessage
 import app.audiosilo.wear.core.PhoneMessage
 import app.audiosilo.wear.core.PlaceStore
 import app.audiosilo.wear.core.ServerAddresses
+import app.audiosilo.wear.core.ServerIdProbe
 import app.audiosilo.wear.core.ServerInfo
 import app.audiosilo.wear.core.SpanEvent
 import app.audiosilo.wear.core.SpanRecorder
 import app.audiosilo.wear.core.WatchStateBook
 import app.audiosilo.wear.core.sha256Hex
+import app.audiosilo.wear.net.ApiClient
 import app.audiosilo.wear.storage.DeviceIdentity
 import app.audiosilo.wear.storage.Files
 import app.audiosilo.wear.storage.KeystoreCipher
@@ -49,6 +51,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -552,7 +555,153 @@ class TokenStoreTest {
   /** A session exchanged but not kept, as `AppModel.signIn` ends one. */
   private suspend fun PendingRevokes.unkept(account: Account, token: String, base: String?, logout: suspend (String, String) -> Unit): Boolean {
     takeExchanged(account, token, base) { SignInEnd.NOT_KEPT }
-    return endUnkept(token, base, logout)
+    return endUnkept(account.serverId, token, base, { account.serverId }, logout)
+  }
+
+  private fun MockWebServer.assertTokenlessProbe() {
+    val probe = checkNotNull(takeRequest(2, TimeUnit.SECONDS))
+    assertEquals("GET", probe.method)
+    assertEquals("/api/v1/server", probe.path)
+    assertNull(probe.getHeader("Authorization"))
+  }
+
+  private fun MockWebServer.assertLogout(token: String) {
+    val logout = checkNotNull(takeRequest(2, TimeUnit.SECONDS))
+    assertEquals("POST", logout.method)
+    assertEquals("/api/v1/auth/logout", logout.path)
+    assertEquals("Bearer $token", logout.getHeader("Authorization"))
+  }
+
+  /** What an address answers the tokenless probe with when it is not the server "srv". */
+  private fun notThisServersAnswers() =
+    listOf(
+      "different server" to MockResponse().setBody("""{"server_id":"SRV"}"""),
+      "no answer" to MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE),
+      "captive page" to MockResponse().setBody("<html>Sign in</html>"),
+      "missing id" to MockResponse().setBody("{}"),
+    )
+
+  /** Cut short only where nothing comes: a cold first call must not time out in an answer's place. */
+  private fun probeFor(case: String): ServerIdProbe =
+    { ApiClient.probeServerId(it, timeout = if (case == "no answer") 0.3 else ApiClient.PROBE_TIMEOUT) }
+
+  @Test
+  fun unrecordedSignOutProbesThePickPatientlyAndAttemptsOnlyOneLogout() = runTest {
+    val blocked = File(dir, "blocked").apply { writeText("") }
+    val store = PendingRevokes(File(blocked, "pending"), PlainCipher())
+    MockWebServer().use { home ->
+      MockWebServer().use { away ->
+        val picked = away.url("/").toString()
+        val account = Account("srv", "Home", 1, "reader", picked, ServerAddresses(home.url("/").toString(), picked), Instant.EPOCH)
+        assertFalse(store.remember(account, "old"))
+        // Even a slow pick gets its chance before home. A failed logout uses up the one try.
+        away.enqueue(MockResponse().setHeadersDelay(2800, TimeUnit.MILLISECONDS).setBody("""{"server_id":"srv"}"""))
+        away.enqueue(MockResponse().setResponseCode(500))
+        store.endUnrecorded(account, "old", picked)
+        away.assertTokenlessProbe()
+        away.assertLogout("old")
+        assertEquals(2, away.requestCount)
+        assertEquals(0, home.requestCount)
+      }
+    }
+  }
+
+  @Test
+  fun unrecordedSignOutSendsNoTokenWithoutAnExactServerId() = runTest {
+    val store = PendingRevokes(File(dir, "pending"), PlainCipher())
+    MockWebServer().use { server ->
+      val base = server.url("/").toString()
+      val account = Account("srv", "Home", 1, "reader", base, signedInAt = Instant.EPOCH)
+      for ((case, answer) in notThisServersAnswers()) {
+        val before = server.requestCount
+        server.enqueue(answer)
+        // In use or not, and a trailing slash apart: the one address, asked once.
+        store.endUnrecorded(account, "old", base.trimEnd('/').takeUnless { case == "missing id" }, probeFor(case))
+        server.assertTokenlessProbe()
+        assertEquals(case, before + 1, server.requestCount)
+      }
+
+      val before = server.requestCount
+      server.enqueue(MockResponse().setBody("""{"server_id":""}"""))
+      store.endUnrecorded(account.copy(serverId = ""), "old", inUse = null)
+      assertEquals(before, server.requestCount)
+    }
+  }
+
+  @Test
+  fun unrecordedSignOutLogsOutAtAnotherAddressWhenThePickHasChangedServers() = runTest {
+    val store = PendingRevokes(File(dir, "pending"), PlainCipher())
+    MockWebServer().use { away ->
+      MockWebServer().use { home ->
+        val picked = away.url("/").toString()
+        val other = home.url("/").toString()
+        val account = Account("srv", "Home", 1, "reader", other, ServerAddresses(other, picked), Instant.EPOCH)
+        away.enqueue(MockResponse().setBody("""{"server_id":"another"}"""))
+        home.enqueue(MockResponse().setBody("""{"server_id":"srv"}"""))
+        home.enqueue(MockResponse().setResponseCode(204))
+        store.endUnrecorded(account, "old", picked)
+        away.assertTokenlessProbe()
+        assertEquals(1, away.requestCount)
+        home.assertTokenlessProbe()
+        home.assertLogout("old")
+        assertEquals(2, home.requestCount)
+      }
+    }
+  }
+
+  @Test
+  fun immediateLogoutEndsTheRecordedSessionAfterASlowTokenlessProbeMatches() = runTest {
+    val store = PendingRevokes(File(dir, "pending"), PlainCipher())
+    MockWebServer().use { server ->
+      val base = server.url("/").toString()
+      val account = Account("srv", "Home", 1, "reader", base, signedInAt = Instant.EPOCH)
+      store.takeExchanged(account, "issued", base) { SignInEnd.NOT_KEPT }
+      assertTrue(store.contains("issued"))
+      // A slow link's: it outlasts `PROBE_TIMEOUT`, and there is no other address to try.
+      server.enqueue(MockResponse().setHeadersDelay(2800, TimeUnit.MILLISECONDS).setBody("""{"server_id":"srv"}"""))
+      server.enqueue(MockResponse().setResponseCode(204))
+
+      assertFalse(store.endUnkept("srv", "issued", base))
+      server.assertTokenlessProbe()
+      server.assertLogout("issued")
+      assertEquals(2, server.requestCount)
+      assertFalse(store.contains("issued"))
+    }
+  }
+
+  @Test
+  fun immediateLogoutKeepsTheRecordAndSendsNoTokenWhenTheProbeFails() = runTest {
+    val store = PendingRevokes(File(dir, "pending"), PlainCipher())
+    MockWebServer().use { server ->
+      val base = server.url("/").toString()
+      val account = Account("srv", "Home", 1, "reader", base, signedInAt = Instant.EPOCH)
+      for ((case, answer) in notThisServersAnswers()) {
+        store.takeExchanged(account, case, base) { SignInEnd.NOT_KEPT }
+        assertTrue(store.contains(case))
+        val before = server.requestCount
+        server.enqueue(answer)
+
+        assertTrue(case, store.endUnkept("srv", case, base, probeFor(case)))
+        server.assertTokenlessProbe()
+        assertEquals(case, before + 1, server.requestCount)
+        assertTrue(case, store.contains(case))
+      }
+    }
+  }
+
+  // A stray session's issuer (`AppModel.endStray`) may name no server: no pass could ever send its logout.
+  @Test
+  fun aRequestThatNamesNoServerIsDroppedUnsent() = runTest {
+    val told = mutableListOf<Boolean>()
+    val store = PendingRevokes(File(dir, "pending"), PlainCipher(), waiting = { told += it })
+    val issuer = Account("", "", 1, "reader", "https://stray.invalid", signedInAt = Instant.EPOCH)
+    assertTrue(store.remember(issuer, "stray"))
+    // While its session is on disk it still marks the departure.
+    store.silentPass(JsonLoad.Value("stray"))
+    assertTrue(store.contains("stray"))
+    store.silentPass(JsonLoad.Missing)
+    assertFalse(store.contains("stray"))
+    assertEquals("none waits", false, told.last())
   }
 
   // fe#540: a session exchanged but not kept was logged out once, unrecorded; a failure left it live.
@@ -582,14 +731,16 @@ class TokenStoreTest {
       },
     )
     assertFalse(store.contains("gone"))
-    // The answer of the address that gave it is too old: no token goes there, the retries ask.
-    assertTrue(store.unkept(account, "moved", null) { _, _ -> throw AssertionError("no address proven") })
-    assertTrue(store.contains("moved"))
+    // Its sign-in was answered by another server: the retries ask its own addresses.
+    assertTrue(store.unkept(account, "elsewhere", null) { _, _ -> throw AssertionError("no address to try") })
+    assertTrue(store.contains("elsewhere"))
     // Nowhere to record it (the folder can't be made): the one try, as before.
     val full = PendingRevokes(File(File(dir, "blocked").apply { writeText("") }, "pending"), PlainCipher())
     var tries = 0
     assertFalse(full.unkept(account, "t", "https://home.invalid") { _, _ -> tries++; throw java.io.IOException("offline") })
     assertEquals(1, tries)
+    assertFalse(full.endUnkept("srv", "t", "https://home.invalid", { "another" }) { _, _ -> throw AssertionError("another server") })
+    assertFalse(full.endUnkept("", "t", "https://home.invalid", { "" }) { _, _ -> throw AssertionError("no server named") })
   }
 
   /** The process dies here: thrown through `decide`, no line after it runs. */
@@ -754,12 +905,12 @@ class TokenStoreTest {
     assertEquals(listOf("${sha256Hex("old")}.exchanged"), p.records())
     assertEquals("it waits", true, told.last())
     assertFalse("no departure mark", p.launchesSignedOut())
-    assertTrue(p.revokes.endUnkept("old", "https://exchange.invalid") { _, _ -> throw java.io.IOException("offline") })
+    assertTrue(p.revokes.endUnkept("srv", "old", "https://exchange.invalid", { "srv" }) { _, _ -> throw java.io.IOException("offline") })
     val probed = mutableListOf<String>()
     p.revokes.retry(p.tokens::load, { probed += it; null }) { _, _ -> throw AssertionError("no server answers") }
     assertEquals(listOf("https://exchange.invalid", "https://away.invalid"), probed)
     val tried = mutableListOf<Pair<String, String>>()
-    assertFalse(p.revokes.endUnkept("old", "https://exchange.invalid") { base, token -> tried += base to token })
+    assertFalse(p.revokes.endUnkept("srv", "old", "https://exchange.invalid", { "srv" }) { base, token -> tried += base to token })
     assertEquals(listOf("https://exchange.invalid" to "old"), tried)
     assertEquals(emptyList<String>(), p.records())
     assertEquals("none waits", false, told.last())
