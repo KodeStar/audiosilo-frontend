@@ -4994,11 +4994,22 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   ahead of the clock (set back since, or a boot not given the time yet) counts again from now, stamped
   with this boot's identity where there is one, so the clock set right later in that boot never
   drops it untried. A request that does not open on a pass (a read that fails, a Keystore that
-  refuses) is tried again on the next and still ages by its write time. A session the watch
-  exchanged but does not keep (the account changed meanwhile, or it could not clear the previous
-  account or keep the new token) is recorded the same way, the address that answered first, then
-  logged out once there (`PendingRevokes.endUnkept`): the request goes when that lands, else the
-  retries take it. A pair for the account on disk signs in over it only when no sign-out of it is
+  refuses) is tried again on the next and still ages: in the writing boot by the copy of the boot
+  stamp its file has in the clear before the sealed bytes (`clearStamp`, never used for a request
+  that opens), else by its write time. While `session.bin` does not read nothing is sent (any request
+  may be for it, and it may be live), but requests age: one past 30 days is emptied in place, so its
+  token goes and the departure it may mark stays (`contains` goes by the name). An exchanged session
+  is recorded before anything else is done with it (`PendingRevokes.takeExchanged`, fe#555:
+  synchronous, before the token is kept or not and before the phone is told), as
+  `<sha256>.exchanged`, the address that answered first: never a departure mark, and left alone by a
+  pass while the sign-in has it in hand (in memory). Kept, the record goes with no logout; not kept
+  (the account changed meanwhile, or the watch could not clear the previous account or keep the new
+  token) it is renamed to a sign-out's `.bin`, then logged out once at that address
+  (`PendingRevokes.endUnkept`): the request goes when that lands, else the retries take it. After a
+  kill in between, a pass decides by the session on disk: that token there means kept (the record
+  goes, no logout), none or another means logged out, and a session that does not read or open says
+  nothing yet. Start over's moves hold `TokenStore`'s lock, so a pass never finds a session that
+  goes back as gone. A pair for the account on disk signs in over it only when no sign-out of it is
   under way (`signsInOverOwner`: no emptied session and no logout recorded for the token there,
   which then marks the sign-out as at launch), so the removals a sign-out left queued never land
   on the new sign-in.

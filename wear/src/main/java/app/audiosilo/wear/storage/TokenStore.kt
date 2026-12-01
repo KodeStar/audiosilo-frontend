@@ -98,6 +98,9 @@ class TokenStore(private val file: File, private val cipher: TokenCipher) {
     }
   }
 
+  /** No token is read or written meanwhile (Start over moves the file aside, and back if it reads). */
+  @Synchronized fun <T> holding(work: () -> T): T = work()
+
   /** On relaunch the account file identifies whose listening the token can send. Keep it first. */
   @Synchronized
   fun startSession(account: Account, accountFile: JsonFile<Account>, token: String): Boolean =
