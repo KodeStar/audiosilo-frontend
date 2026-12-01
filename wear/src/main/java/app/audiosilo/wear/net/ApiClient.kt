@@ -327,17 +327,21 @@ object NoServer : ListeningSyncTransport {
 }
 
 /**
- * Follows no redirect `AddressPicker.followsRedirect` would not, before anything of the request is sent
- * there: as no answer (a `ProtocolException` OkHttp does not try again on another route).
+ * Follows no redirect `AddressPicker.followsRedirect` would not, nor one that names no place OkHttp knows:
+ * no answer (a `ProtocolException`, which OkHttp does not try again on another route). Decided as the
+ * redirect comes, so nothing is looked up, opened or sent there.
  */
 private object OwnAddressOnly : Interceptor {
   override fun intercept(chain: Interceptor.Chain): Response {
     val asked = chain.call().request()
-    val next = chain.request()
-    if (!AddressPicker.followsRedirect(asked.method, asked.url.toString(), next.method, next.url.toString())) {
-      throw ProtocolException("${asked.url.host} redirects a ${asked.method}")
-    }
-    return chain.proceed(next)
+    val resp = chain.proceed(chain.request())
+    if (!resp.isRedirect) return resp
+    val next = resp.header("Location")?.let { resp.request.url.resolve(it) }
+    // As OkHttp goes on: a 307 or 308 as it was, any other as a GET.
+    val nextMethod = if (resp.code in 307..308) asked.method else "GET"
+    if (next != null && AddressPicker.followsRedirect(asked.method, asked.url.toString(), nextMethod, next.toString())) return resp
+    resp.close()
+    throw ProtocolException("${asked.url.host} redirects a ${asked.method}")
   }
 }
 

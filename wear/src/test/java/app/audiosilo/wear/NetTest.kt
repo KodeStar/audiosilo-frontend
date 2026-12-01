@@ -29,6 +29,8 @@ import app.audiosilo.wear.phone.dataLayerAnswer
 import app.audiosilo.wear.storage.Files
 import java.io.File
 import java.io.IOException
+import java.net.ServerSocket
+import java.net.SocketTimeoutException
 import java.net.URLDecoder
 import java.nio.file.Files as NioFiles
 import java.time.Instant
@@ -261,6 +263,48 @@ class ApiClientTest {
       assertEquals(0, real.requestCount)
     } finally {
       real.shutdown()
+    }
+  }
+
+  // Denied: refused as the redirect comes, so an address that can't be reached is not waited for (its
+  // timeout would leave the pairing token's home address untried).
+  @Test
+  fun aRefusedRedirectIsNotConnectedTo() = runTest {
+    ServerSocket(0).use { elsewhere ->
+      elsewhere.soTimeout = 200
+      for ((what, post) in posts) {
+        server.enqueue(MockResponse().setResponseCode(307).setHeader("Location", "http://127.0.0.1:${elsewhere.localPort}/x"))
+        try {
+          post(ApiClient(base(), "t"))
+          fail("$what followed")
+        } catch (e: IOException) {
+          assertFalse(what, ApiClient.isTimeout(e))
+        }
+        server.takeRequest()
+      }
+      try {
+        elsewhere.accept().close()
+        fail("connected")
+      } catch (_: SocketTimeoutException) {}
+    }
+  }
+
+  // Denied: a redirect that names no place, or none a request can go to, is no word of the server's (an
+  // exchange would give the pairing token up).
+  @Test
+  fun aRedirectNowhereIsNoAnswer() = runTest {
+    val all = posts + listOf<Pair<String, suspend (ApiClient) -> Unit>>("progress" to { it.allProgress() })
+    for (location in listOf(null, "market://details")) {
+      for ((what, request) in all) {
+        server.enqueue(MockResponse().setResponseCode(302).apply { if (location != null) setHeader("Location", location) })
+        try {
+          request(ApiClient(base(), "t"))
+          fail("$what $location answered")
+        } catch (e: IOException) {
+          assertTrue("$what $location", AddressPicker.noAnswer(e))
+        }
+        server.takeRequest()
+      }
     }
   }
 

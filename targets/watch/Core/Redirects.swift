@@ -13,16 +13,17 @@ final class Redirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
   }
 
   private let lock = NSLock()
-  private var refused = false
   private var bare = false
 
-  /// The answer to `r`; a redirect it may not follow is thrown as no answer.
+  /// The answer to `r`; a redirect left there (one it may not follow, or one that names no place) is
+  /// thrown as no answer.
   static func data(for r: URLRequest, on session: URLSession) async throws -> Answer {
     let redirects = Redirects()
     let (data, response) = try await session.data(for: r, delegate: redirects)
-    let (refused, bare) = redirects.lock.withLock { (redirects.refused, redirects.bare) }
-    if refused { throw URLError(.redirectToNonExistentLocation) }
-    return Answer(data: data, response: response, bare: bare)
+    if let http = response as? HTTPURLResponse, (300..<400).contains(http.statusCode) {
+      throw URLError(.redirectToNonExistentLocation)
+    }
+    return Answer(data: data, response: response, bare: redirects.lock.withLock { redirects.bare })
   }
 
   func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
@@ -32,7 +33,6 @@ final class Redirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     guard AddressPicker.followsRedirect(method: asked?.httpMethod, asked: asked?.url?.absoluteString,
                                         nextMethod: request.httpMethod, next: request.url?.absoluteString)
     else {
-      lock.withLock { refused = true }
       completionHandler(nil)
       return
     }
@@ -44,6 +44,8 @@ final class Redirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
       if stays, !lock.withLock({ bare }) {
         following.setValue(token, forHTTPHeaderField: "Authorization")
       } else {
+        // Dropped already (above); said here too, so `bare` holds whatever the system does.
+        following.setValue(nil, forHTTPHeaderField: "Authorization")
         lock.withLock { bare = true }
       }
     }
