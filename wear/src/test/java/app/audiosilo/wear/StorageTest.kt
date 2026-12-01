@@ -896,6 +896,50 @@ class TokenStoreTest {
     }
   }
 
+  // Carried into a boot whose clock is still behind, and the Keystore refuses it on that boot's first
+  // pass: stamped into this boot in the clear, so the clock set right an hour later never drops it
+  // untried, whether it opens by then or not.
+  @Test
+  fun aRequestRefusedInABootWhoseClockIsBehindIsNotDroppedOnceItIsSetRight() = runTest {
+    for (byPass in listOf(true, false)) for (heals in listOf(true, false)) {
+      val case = "by a pass $byPass, opens by then $heals"
+      val folder = File(dir, "behind-$byPass-$heals")
+      val hour = 3_600_000L
+      val written = System.currentTimeMillis()
+      var now = written
+      var sinceBoot = 1_000L
+      var boot: String? = "7"
+      val cipher = RefusingCipher()
+      val store = PendingRevokes(folder, cipher, sinceBootMs = { sinceBoot }, boot = { boot }) { now }
+      assertTrue(store.remember(Account("srv", "Home", 1, "reader", "https://old.invalid", signedInAt = Instant.EPOCH), "old"))
+      val old = File(folder, "${sha256Hex("old")}.bin")
+      val pass = suspend { store.retry({ JsonLoad.Missing }, { null }) { _, _ -> throw AssertionError("no server answers") } }
+      boot = "8"
+      sinceBoot = 5_000L
+      now = written - 365 * 24 * hour
+      cipher.refuses = true
+      pass()
+      // As the watch's file system has it: written by this boot's clock.
+      assertTrue(old.setLastModified(now))
+      now = written + hour
+      sinceBoot += hour
+      cipher.refuses = !heals
+      if (byPass) pass() else store.reanchor()
+      pass()
+      assertTrue("$case: an hour into this boot, not a year", store.contains("old"))
+      assertEquals(case, (now - hour).toDouble(), old.lastModified().toDouble(), 2_000.0)
+      // The next boot counts from there, and drops it past thirty days whether or not it opens.
+      boot = "9"
+      sinceBoot = 60_000L
+      now += hour
+      pass()
+      assertTrue(case, store.contains("old"))
+      now += PendingRevokes.MAX_AGE_MS
+      pass()
+      assertFalse(case, store.contains("old"))
+    }
+  }
+
   // The stamp in the clear never outweighs the sealed one, and a damaged one is no stamp.
   @Test
   fun theClearStampCountsOnlyForARequestThatDoesNotOpen() = runTest {

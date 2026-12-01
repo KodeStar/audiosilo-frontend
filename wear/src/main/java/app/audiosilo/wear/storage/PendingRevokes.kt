@@ -141,10 +141,18 @@ internal class PendingRevokes(
    * when it can't be (a full disk).
    */
   private fun seal(kept: File, request: RevokeRequest): Boolean =
+    put(kept, stampOf(request)) { cipher.seal(Wire.json.encodeToString(RevokeRequest.serializer(), request).encodeToByteArray()) }
+
+  /**
+   * Stamp `kept` into this boot in the clear only, its sealed bytes as they are: one that did not open
+   * this time, carried into a boot whose clock is behind (`ageMs`).
+   */
+  private fun restamp(kept: File, stamp: Stamp): Boolean = put(kept, stamp) { split(kept.readBytes()).second }
+
+  private fun put(kept: File, stamp: Stamp?, sealed: () -> ByteArray): Boolean =
     try {
-      val plain = Wire.json.encodeToString(RevokeRequest.serializer(), request).encodeToByteArray()
-      val stamp = stampOf(request)?.let { "$STAMP${it.sinceBootMs} ${it.boot}\n" }.orEmpty()
-      JsonFile.atomicWrite(kept, stamp.encodeToByteArray() + cipher.seal(plain), durable = true)
+      val clear = stamp?.let { "$STAMP${it.sinceBootMs} ${it.boot}\n" }.orEmpty()
+      JsonFile.atomicWrite(kept, clear.encodeToByteArray() + sealed(), durable = true)
       true
     } catch (_: Exception) {
       false
@@ -156,8 +164,12 @@ internal class PendingRevokes(
   /** When a request was written on the monotonic clock: the boot, and the ms since it. */
   private class Stamp(val boot: String, val sinceBootMs: Long)
 
-  /** `kept`'s stamp: the sealed one, or the one in the clear when it did not open (`request` null). */
-  private fun stamp(kept: File, request: RevokeRequest?): Stamp? = if (request != null) stampOf(request) else clearStamp(kept)
+  /**
+   * `kept`'s stamp: the sealed one within its boot, else the one in the clear: it did not open this time
+   * (`request` null), or not on the pass that stamped it into this boot (`restamp`).
+   */
+  private fun stamp(kept: File, request: RevokeRequest?): Stamp? =
+    request?.let(::stampOf)?.takeIf { it.boot == boot() } ?: clearStamp(kept)
 
   private fun stampOf(request: RevokeRequest): Stamp? =
     request.sinceBootMs?.let { since -> request.boot?.let { Stamp(it, since) } }
@@ -166,8 +178,8 @@ internal class PendingRevokes(
    * The stamp in the clear, for a request that does not open this time (a Keystore that refuses,
    * fe#555): without it, the writing boot would age it by a write time the clock has since
    * corrected. Only `inBootAge` reads it, so one changed by hand can at most keep the request
-   * through this boot or drop it, as changing the file's write time or removing it would. A request
-   * that opens goes by the sealed one. Null in a file an earlier build wrote, or one not read.
+   * through this boot or drop it, as changing the file's write time or removing it would. It never
+   * outweighs a sealed one of this boot. Null in a file an earlier build wrote, or one not read.
    */
   private fun clearStamp(kept: File): Stamp? =
     try {
@@ -365,9 +377,10 @@ internal class PendingRevokes(
    * later boot, no boot identity) by that write time (0: it can't be read, so it is kept). One ahead
    * of now (the clock was set back since, or this boot has not been given the time yet) starts the
    * count again from now: left alone it would keep the request, and probe its addresses, for as long
-   * as that gap. Stamped into this boot where it can be, so a clock set right later in this boot
-   * never ages it by that gap and drops it untried; else its write time is moved to now. `request`
-   * null: it did not open this time, so it goes by its stamp in the clear (`stamp`).
+   * as that gap. Stamped into this boot where it can be (in the clear alone when it does not open), so a
+   * clock set right later in this boot never ages it by that gap and drops it untried; else its write
+   * time is moved to now. `request` null: it did not open this time, so it goes by its stamp in the
+   * clear (`stamp`).
    */
   private fun ageMs(kept: File, request: RevokeRequest?, now: Long): Long {
     inBootAge(kept, stamp(kept, request))?.let { return it }
@@ -376,8 +389,12 @@ internal class PendingRevokes(
     val written = kept.lastModified()
     if (written > now) {
       val stamped =
-        request != null && current != null &&
-          seal(kept, RevokeRequest(request.serverId, request.addresses, request.token, current, sinceBoot))
+        when {
+          current == null -> false
+          // An emptied one stays empty.
+          request == null -> kept.length() > 0 && restamp(kept, Stamp(current, sinceBoot))
+          else -> seal(kept, RevokeRequest(request.serverId, request.addresses, request.token, current, sinceBoot))
+        }
       if (!stamped) kept.setLastModified(now)
       return 0
     }

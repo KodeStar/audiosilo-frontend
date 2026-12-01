@@ -4996,8 +4996,9 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   with this boot's identity where there is one, so the clock set right later in that boot never
   drops it untried. A request that does not open on a pass (a read that fails, a Keystore that
   refuses) is tried again on the next and still ages: in the writing boot by the copy of the boot
-  stamp its file has in the clear before the sealed bytes (`clearStamp`, never used for a request
-  that opens), else by its write time. While `session.bin` does not read nothing is sent (any request
+  stamp its file has in the clear before the sealed bytes (`clearStamp`, which never outweighs a
+  sealed one of this boot), else by its write time; one ahead of the clock is stamped into this boot
+  in the clear alone (`restamp`). While `session.bin` does not read nothing is sent (any request
   may be for it, and it may be live), but requests age: while it does not read or open, one past 30
   days, or whose logout has landed, is emptied in place, so its token goes and the departure it may
   mark stays (`contains` goes by the name). A kill inside a request's write leaves its sealed bytes
