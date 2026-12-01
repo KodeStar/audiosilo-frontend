@@ -51,7 +51,7 @@ internal class PendingRevokes(
   private val boot: () -> String? = { null },
   /**
    * Told whether a request waits, so `ClockChangeReceiver` is on only then (fe#555): true before
-   * one is sealed, then what each pass leaves.
+   * one is sealed, then what each pass, and each exchanged session once it is kept or ended, leaves.
    */
   private val waiting: (Boolean) -> Unit = {},
   /** Wall-clock ms (the tests' seam). */
@@ -314,7 +314,10 @@ internal class PendingRevokes(
     // The second where the rename to a sign-out's request was refused.
     val records = listOf(file(token), exchangedFile(token))
     if (base == null || !endsAt(base, token, logout)) return records.any(File::isFile)
-    records.forEach(File::delete)
+    synchronized(lock) {
+      records.forEach(File::delete)
+      tellWaiting()
+    }
     return false
   }
 

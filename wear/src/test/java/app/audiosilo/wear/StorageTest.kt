@@ -706,6 +706,34 @@ class TokenStoreTest {
     assertEquals(JsonLoad.Value("new"), p.tokens.load())
   }
 
+  // The rename to a sign-out's request refused: the record stays as it was made, and is still ended.
+  @Test
+  fun aRecordThatCannotBecomeASignOutIsStillLoggedOut() = runTest {
+    val p = SignInProcess(File(dir, "refused"), PlainCipher())
+    val inTheWay = File(p.folder, "pending/${sha256Hex("new")}.bin/kept")
+    assertTrue(inTheWay.mkdirs())
+    val record = File(p.folder, "pending/${sha256Hex("new")}.exchanged")
+    assertTrue(p.revokes.unkept(p.account, "new", "https://home.invalid") { _, _ -> throw java.io.IOException("offline") })
+    assertTrue(record.isFile)
+    assertFalse("marks no departure", p.revokes.contains("new"))
+    assertEquals(listOf("new"), p.pass())
+    assertFalse(record.exists())
+    assertFalse(p.revokes.unkept(p.account, "new", "https://home.invalid") { _, _ -> })
+    assertFalse("ended by its own logout", record.exists())
+  }
+
+  // Ended by its own logout, with no pass to say so: the clock receiver goes off.
+  @Test
+  fun theClockChangeReceiverGoesOffOnceAnUnkeptSessionHasEnded() = runTest {
+    val told = mutableListOf<Boolean>()
+    val p = SignInProcess(File(dir, "ended"), PlainCipher(), waiting = { told += it })
+    assertTrue(p.revokes.unkept(p.account, "new", "https://home.invalid") { _, _ -> throw java.io.IOException("offline") })
+    assertEquals("left for the retries", true, told.last())
+    assertEquals(listOf("new"), p.pass())
+    assertFalse(p.revokes.unkept(p.account, "other", "https://home.invalid") { _, _ -> })
+    assertEquals("none waits", false, told.last())
+  }
+
   // fe#555: while session.bin does not read nothing is sent, but a request still ages: past thirty
   // days its token goes, and the departure it may mark stays marked.
   @Test
