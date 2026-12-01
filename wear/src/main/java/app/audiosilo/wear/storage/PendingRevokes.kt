@@ -135,7 +135,7 @@ internal class PendingRevokes(
     decide: () -> SignInEnd,
   ): SignInEnd {
     val made = exchangedFile(token)
-    val left = replaced?.takeUnless { it.token == token || contains(it.token) }
+    val left = replaced?.takeUnless { contains(it.token) }
     val taken = listOfNotNull(made, left?.let { exchangedFile(it.token) }).map { it.name }.toSet()
     synchronized(lock) { inHand += taken }
     try {
@@ -345,7 +345,8 @@ internal class PendingRevokes(
           // A kill came after the exchanged session was kept, or the one to be replaced was not: it is
           // live, so its record goes with no logout. A sign-out's request instead marks the departure, if
           // both local markers failed: kept until the old session file has been removed or replaced.
-          if (exchanged) kept.delete()
+          // Asked again under the lock: a sign-in over it since has recorded it anew.
+          if (exchanged) synchronized(lock) { if (kept.name !in inHand && session() == local) kept.delete() }
           continue
         }
         // A session that does not read, or reads but does not open (a Keystore that refuses this

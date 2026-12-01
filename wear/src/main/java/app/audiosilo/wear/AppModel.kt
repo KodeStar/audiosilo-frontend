@@ -175,10 +175,10 @@ internal fun signsInOverOwner(owner: Account, pair: PairMessage, signOutPending:
  * The session a sign-in is about to write over or empty, recorded so it ends on its server (fe#555): a
  * Send again whose `GET /me` got no word, or one that did not open at launch (setup showed) and does now.
  * `owner`: the account kept on disk, whose session it is. Not a Replace's, which signs that account out
- * itself (`leaveAccount`).
+ * itself (`leaveAccount`), and never the token now kept (`issued`).
  */
-internal fun replacedSession(change: AccountChange, session: JsonLoad<String>, owner: JsonLoad<Account>): ReplacedSession? =
-  if (change == AccountChange.Replace || session !is JsonLoad.Value || owner !is JsonLoad.Value) null
+internal fun replacedSession(change: AccountChange, session: JsonLoad<String>, owner: JsonLoad<Account>, issued: String): ReplacedSession? =
+  if (change == AccountChange.Replace || session !is JsonLoad.Value || session.value == issued || owner !is JsonLoad.Value) null
   else ReplacedSession(owner.value, session.value)
 
 class AppModel private constructor(private val context: Context) {
@@ -1154,7 +1154,7 @@ class AppModel private constructor(private val context: Context) {
         signedInAt = Instant.now(),
         passwordEpoch = p.passwordEpoch,
       )
-    val replaced = replacedSession(change, tokens.load(), accountFile.load())
+    val replaced = replacedSession(change, tokens.load(), accountFile.load(), session.token)
     // Recorded before the watch keeps its token or not, and before the phone is told (fe#555). The passes ask
     // each address again before the token goes there, so the base is recorded however old its answer is.
     val end =

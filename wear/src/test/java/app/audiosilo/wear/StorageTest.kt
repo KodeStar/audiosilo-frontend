@@ -613,7 +613,7 @@ class TokenStoreTest {
 
     /** The same over the session on disk, as `AppModel.signIn` passes it. */
     fun takeOver(decide: () -> SignInEnd): SignInEnd {
-      val replaced = replacedSession(AccountChange.SameAccount, tokens.load(), accountFile.load())
+      val replaced = replacedSession(AccountChange.SameAccount, tokens.load(), accountFile.load(), "new")
       return revokes.takeExchanged(account, "new", "https://exchange.invalid", replaced, decide)
     }
 
@@ -746,6 +746,23 @@ class TokenStoreTest {
     assertEquals(JsonLoad.Value("new"), p.tokens.load())
   }
 
+  // A pass that read the session just before a sign-in over it: the record there by then is that sign-in's.
+  @Test
+  fun aPassThatReadTheSessionBeforeASignInOverItKeepsItsRecord() = runTest {
+    val p = SignInProcess(File(dir, "late"), PlainCipher()).signedIn()
+    // One left from before, the session it names still on disk.
+    p.takeOver { SignInEnd.KEPT }
+    val old = listOf("${sha256Hex("old")}.exchanged")
+    assertEquals(old, p.records())
+    var reads = 0
+    p.revokes.retry(
+      { p.tokens.load().also { if (reads++ == 0) p.takeOver { assertTrue(p.keep()); SignInEnd.KEPT } } },
+      { null },
+    ) { _, _ -> throw AssertionError("no server answers") }
+    assertEquals(old, p.records())
+    assertEquals("its logout is still to come", listOf("old"), p.pass())
+  }
+
   // One already leaving keeps its sign-out's record alone; another server's is not given the exchange's
   // address; and whose session it is comes from the disk, a Replace ending its own.
   @Test
@@ -764,12 +781,13 @@ class TokenStoreTest {
     assertEquals(listOf("https://other.invalid"), probed)
     val session = JsonLoad.Value("old")
     val owner = JsonLoad.Value(p.account)
-    assertEquals("old", replacedSession(AccountChange.SameAccount, session, owner)?.token)
-    assertEquals("did not open at launch, does now", "old", replacedSession(AccountChange.SignIn, session, owner)?.token)
-    assertNull(replacedSession(AccountChange.Replace, session, owner))
+    assertEquals("old", replacedSession(AccountChange.SameAccount, session, owner, "new")?.token)
+    assertEquals("did not open at launch, does now", "old", replacedSession(AccountChange.SignIn, session, owner, "new")?.token)
+    assertNull(replacedSession(AccountChange.Replace, session, owner, "new"))
+    assertNull("never the token now kept", replacedSession(AccountChange.SameAccount, session, owner, "old"))
     for (none in listOf(JsonLoad.Missing, JsonLoad.Unreadable, JsonLoad.Corrupt)) {
-      assertNull(replacedSession(AccountChange.SameAccount, none, owner))
-      assertNull(replacedSession(AccountChange.SameAccount, session, none))
+      assertNull(replacedSession(AccountChange.SameAccount, none, owner, "new"))
+      assertNull(replacedSession(AccountChange.SameAccount, session, none, "new"))
     }
   }
 
