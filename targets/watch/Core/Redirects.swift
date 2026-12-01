@@ -29,9 +29,8 @@ final class Redirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
                   newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void)
   {
     let asked = task.originalRequest
-    let next = request.url?.absoluteString
     guard AddressPicker.followsRedirect(method: asked?.httpMethod, asked: asked?.url?.absoluteString,
-                                        nextMethod: request.httpMethod, next: next)
+                                        nextMethod: request.httpMethod, next: request.url?.absoluteString)
     else {
       lock.withLock { refused = true }
       completionHandler(nil)
@@ -40,8 +39,8 @@ final class Redirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     var following = request
     if let token = asked?.value(forHTTPHeaderField: "Authorization") {
       // Back on its way to the very address it was for, from there (as OkHttp keeps it); nowhere else.
-      let at = asked?.url.flatMap { URLEndpoint($0.absoluteString) }
-      let stays = at != nil && at == response.url.flatMap { URLEndpoint($0.absoluteString) } && at == next.flatMap(URLEndpoint.init)
+      let at = URLEndpoint(asked?.url)
+      let stays = at != nil && at == URLEndpoint(response.url) && at == URLEndpoint(request.url)
       if stays, !lock.withLock({ bare }) {
         following.setValue(token, forHTTPHeaderField: "Authorization")
       } else {

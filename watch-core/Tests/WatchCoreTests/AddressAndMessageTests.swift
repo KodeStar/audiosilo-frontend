@@ -1061,9 +1061,7 @@ final class AddressPickerTests: XCTestCase {
       var followed: Bool
     }
     let url = try XCTUnwrap(Bundle.module.url(forResource: "redirect-followed", withExtension: "json"))
-    let decoder = JSONDecoder()
-    decoder.keyDecodingStrategy = .convertFromSnakeCase
-    let vectors = try decoder.decode([Vector].self, from: Data(contentsOf: url))
+    let vectors = try Wire.decoder.decode([Vector].self, from: Data(contentsOf: url))
     XCTAssertFalse(vectors.isEmpty)
     for v in vectors {
       XCTAssertEqual(AddressPicker.followsRedirect(method: v.method, asked: v.asked, nextMethod: v.nextMethod, next: v.next),

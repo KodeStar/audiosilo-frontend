@@ -165,9 +165,8 @@ object AddressPicker {
    * Whether the answer came from the address asked (`asked`, a request's URL), given the URL that
    * answered in the end. A redirect to another host or port is no proof of this address (fe#560): its
    * box only points at the server, and the token would go to that box first. (OkHttp drops the token
-   * on such a redirect, so nothing signed in works there anyway: the server's 401 to the bare request
-   * would read as signed out.) The same host's https is its own answer (the Apple Watch's system makes
-   * that change itself too). Shared cases in
+   * on such a redirect, so nothing signed in works there anyway.) The same host's https is its own answer
+   * (the Apple Watch's system makes that change itself too). Shared cases in
    * watch-core/Tests/WatchCoreTests/Fixtures/redirected-answer.json.
    */
   fun answersItself(asked: String, answered: String): Boolean {

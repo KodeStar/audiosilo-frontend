@@ -90,9 +90,11 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
     return try Wire.decoder.decode(T.self, from: try await answer(to: r).data)
   }
 
-  /// The answer to `r`, its redirects followed by `Redirects`' rule, when `check` takes it.
-  private func answer(to r: URLRequest) async throws -> Redirects.Answer {
+  /// The answer to `r`, its redirects followed by `Redirects`' rule, when `check` takes it. `itself`:
+  /// only this address's own (`AddressPicker.answersItself`).
+  private func answer(to r: URLRequest, itself: Bool = false) async throws -> Redirects.Answer {
     let answer = try await Redirects.data(for: r, on: session)
+    if itself, !Self.answersItself(r, answer.response) { throw URLError(.redirectToNonExistentLocation) }
     try await check(answer)
     return answer
   }
@@ -135,14 +137,11 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
   /// Who answers at this address itself (`AddressPicker.answersItself`).
   func serverInfo(timeout: TimeInterval = APIClient.TIMEOUT) async throws -> ServerInfo {
     let r = try request("GET", "/server", timeout: timeout)
-    let answer = try await Redirects.data(for: r, on: session)
-    guard Self.answersItself(r, answer.response) else { throw URLError(.redirectToNonExistentLocation) }
-    try await check(answer)
-    return try Wire.decoder.decode(ServerInfo.self, from: answer.data)
+    return try Wire.decoder.decode(ServerInfo.self, from: try await answer(to: r, itself: true).data)
   }
 
-  /// `itself`: whether this address answered (`AddressPicker.answersItself`). Else it only points at
-  /// the server, and no session token goes to it.
+  /// `itself`: whether this address answered (`AddressPicker.answersItself`). Not by the system's own
+  /// change to https on another port, which no session token goes to.
   func exchange(pairingToken: String, deviceName: String) async throws -> (session: AuthSession, itself: Bool) {
     struct Body: Encodable { var pairingToken: String; var deviceName: String }
     let r = try request("POST", "/auth/exchange", body: json(Body(pairingToken: pairingToken, deviceName: deviceName)))

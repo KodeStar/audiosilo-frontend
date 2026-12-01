@@ -43,6 +43,11 @@ struct URLEndpoint: Equatable, Sendable {
     self.host = host.lowercased()
     self.port = port.map(String.init) ?? (scheme == "https" ? "443" : scheme == "http" ? "80" : "")
   }
+
+  init?(_ url: URL?) {
+    guard let url else { return nil }
+    self.init(url.absoluteString)
+  }
 }
 
 /// Asks an address who it is with NO token; the `server_id` it answered, else nil. `AddressPick`'s tell
@@ -168,10 +173,10 @@ enum AddressPicker {
 
   /// Whether the answer came from the address asked (`asked`, a request's URL), given the URL that
   /// answered in the end. A redirect to another host or port is no proof of this address (fe#560):
-  /// its box only points at the server, and the token would go to that box first. (The system drops
-  /// the token on such a redirect, so nothing signed in works there anyway: the server's 401 to the
-  /// bare request would read as signed out.) The same host's https is its own answer: the system
-  /// makes that change itself too (HSTS, the host's HTTPS record), with no redirect. Shared cases in
+  /// its box only points at the server, and the token would go to that box first. (The token does not
+  /// follow such a redirect, so nothing signed in works there anyway.) The same host's https is its own
+  /// answer: the system makes that change itself too (HSTS, the host's HTTPS record), with no redirect.
+  /// Shared cases in
   /// watch-core/Tests/WatchCoreTests/Fixtures/redirected-answer.json.
   static func answersItself(asked: String?, answered: String?) -> Bool {
     guard let a = asked.flatMap(URLEndpoint.init), let b = answered.flatMap(URLEndpoint.init) else { return false }

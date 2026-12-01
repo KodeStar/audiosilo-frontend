@@ -31,8 +31,14 @@ private final class TestServer: @unchecked Sendable {
       connection.start(queue: self.queue)
       self.read(connection, Data())
     }
-    await withCheckedContinuation { (ready: CheckedContinuation<Void, Never>) in
-      listener.stateUpdateHandler = { if case .ready = $0 { ready.resume() } }
+    try await withCheckedThrowingContinuation { (ready: CheckedContinuation<Void, Error>) in
+      listener.stateUpdateHandler = { state in
+        switch state {
+        case .ready: ready.resume()
+        case .failed(let e): ready.resume(throwing: e)
+        default: break
+        }
+      }
       listener.start(queue: queue)
     }
     listener.stateUpdateHandler = nil
@@ -72,6 +78,8 @@ private final class TestServer: @unchecked Sendable {
 final class RedirectsTests: XCTestCase {
   private let session = URLSession(configuration: .ephemeral)
 
+  override func tearDown() { session.invalidateAndCancel() }
+
   private func request(_ method: String, _ url: String) -> URLRequest {
     var r = URLRequest(url: URL(string: url)!, timeoutInterval: 10)
     r.httpMethod = method
@@ -85,8 +93,8 @@ final class RedirectsTests: XCTestCase {
     let other = try await TestServer { _ in (200, nil, "{}") }
     defer { other.stop() }
     for status in [301, 302, 303, 307, 308] {
-      let port = other.base
-      let server = try await TestServer { line in line == "POST /a" ? (status, port + "/a", "") : (200, nil, "{}") }
+      let server = try await TestServer { line in line == "POST /a" ? (status, other.base + "/a", "") : (200, nil, "{}") }
+      defer { server.stop() }
       do {
         _ = try await Redirects.data(for: request("POST", server.base + "/a"), on: session)
         XCTFail("\(status) followed")
@@ -95,7 +103,6 @@ final class RedirectsTests: XCTestCase {
         XCTAssertTrue(AddressPicker.noAnswer(e))
       }
       XCTAssertEqual(server.requests.map(\.line), ["POST /a"])
-      server.stop()
     }
     XCTAssertTrue(other.requests.isEmpty)
     // Another spelling of this Mac is another host.
@@ -109,10 +116,10 @@ final class RedirectsTests: XCTestCase {
   func testAPostMadeAGetIsNoAnswer() async throws {
     for status in [301, 302, 303] {
       let server = try await TestServer { line in line == "POST /a" ? (status, "/a/", "") : (200, nil, "{}") }
+      defer { server.stop() }
       let answer = try? await Redirects.data(for: request("POST", server.base + "/a"), on: session)
       XCTAssertNil(answer, "\(status)")
       XCTAssertEqual(server.requests.map(\.line), ["POST /a"])
-      server.stop()
     }
   }
 
@@ -120,8 +127,7 @@ final class RedirectsTests: XCTestCase {
   func testAPostSentElsewhereByItsOwnAddressLater() async throws {
     let other = try await TestServer { _ in (200, nil, "{}") }
     defer { other.stop() }
-    let port = other.base
-    let server = try await TestServer { line in line == "POST /a" ? (308, "/a/", "") : (307, port + "/a", "") }
+    let server = try await TestServer { line in line == "POST /a" ? (308, "/a/", "") : (307, other.base + "/a", "") }
     defer { server.stop() }
     let answer = try? await Redirects.data(for: request("POST", server.base + "/a"), on: session)
     XCTAssertNil(answer)
@@ -133,12 +139,12 @@ final class RedirectsTests: XCTestCase {
   func testAPostRedirectedAtItsOwnAddressKeepsTokenAndBody() async throws {
     for status in [307, 308] {
       let server = try await TestServer { line in line == "POST /a" ? (status, "/a/", "") : (200, nil, "{}") }
+      defer { server.stop() }
       let answer = try await Redirects.data(for: request("POST", server.base + "/a"), on: session)
       XCTAssertFalse(answer.bare)
       XCTAssertEqual(server.requests.map(\.line), ["POST /a", "POST /a/"])
       XCTAssertEqual(server.requests.map(\.authorization), ["Bearer t", "Bearer t"])
       XCTAssertEqual(server.requests.map(\.body), ["listened", "listened"])
-      server.stop()
     }
   }
 
@@ -146,13 +152,12 @@ final class RedirectsTests: XCTestCase {
   func testAGetRedirectedElsewhereLeavesItsTokenBehind() async throws {
     let other = try await TestServer { line in line == "GET /a" ? (200, nil, "{}") : (302, nil, "") }
     defer { other.stop() }
-    let port = other.base
     for status in [301, 302, 303, 307, 308] {
-      let server = try await TestServer { line in line == "GET /a" ? (status, "/a/", "") : (status, port + "/a", "") }
+      let server = try await TestServer { line in line == "GET /a" ? (status, "/a/", "") : (status, other.base + "/a", "") }
+      defer { server.stop() }
       let answer = try await Redirects.data(for: request("GET", server.base + "/a"), on: session)
       XCTAssertTrue(answer.bare, "\(status)")
       XCTAssertEqual(server.requests.map(\.authorization), ["Bearer t", "Bearer t"], "\(status)")
-      server.stop()
     }
     XCTAssertEqual(other.requests.map(\.line), Array(repeating: "GET /a", count: 5))
     XCTAssertEqual(other.requests.compactMap(\.authorization), [])
@@ -162,10 +167,9 @@ final class RedirectsTests: XCTestCase {
     let home = Back()
     let other = try await TestServer { _ in (302, home.url, "") }
     defer { other.stop() }
-    let port = other.base
     let server = try await TestServer { line in
       switch line {
-      case "GET /a": return (302, port + "/a", "")
+      case "GET /a": return (302, other.base + "/a", "")
       case "GET /b": return (302, "/c", "")
       default: return (200, nil, "{}")
       }

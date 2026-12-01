@@ -348,7 +348,7 @@ class ApiClientTest {
     }
   }
 
-  // The same for a logout, whose 401 otherwise counts as the session ended already.
+  // The same from a client with no server to ask (`serverId`).
   @Test
   fun a401ToTheBareRequestIsNoWordWithNoServerToAsk() = runTest {
     val real = MockWebServer()

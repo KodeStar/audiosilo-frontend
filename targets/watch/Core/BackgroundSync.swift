@@ -77,8 +77,8 @@ final class UploadTurn: @unchecked Sendable {
   private var base: URLEndpoint?
 
   /// The next snapshot's number.
-  func next(now: Date = Date()) -> UInt64 {
-    lock.withLock { max(UInt64(now.timeIntervalSince1970 * 1_000_000), newest + 1) }
+  func next() -> UInt64 {
+    lock.withLock { max(UInt64(Date().timeIntervalSince1970 * 1_000_000), newest + 1) }
   }
 
   func begin(_ number: UInt64, to base: String) {
@@ -88,17 +88,22 @@ final class UploadTurn: @unchecked Sendable {
     }
   }
 
-  /// Runs `handOver` when it is still `number`'s turn. Ended before it, none goes; ended after it, its
-  /// task is there to be cancelled.
-  func take(_ number: UInt64, _ handOver: () -> Void) {
-    lock.withLock { if newest == number { handOver() } }
+  /// Runs `handOver` when it is still `number`'s turn (its answer: whether it is). Ended before it, none
+  /// goes; ended after it, its task is there to be cancelled.
+  func take(_ number: UInt64, _ handOver: () -> Void) -> Bool {
+    lock.withLock {
+      guard newest == number else { return false }
+      handOver()
+      return true
+    }
   }
 
-  /// No snapshot's turn any more: wherever it goes, or (`base`) only when it goes there.
+  /// No snapshot's turn any more, wherever it goes.
   func end() {
     lock.withLock { newest = 0 }
   }
 
+  /// The same, only when it goes to `base`.
   func end(to base: URLEndpoint) {
     lock.withLock { if self.base == base { newest = 0 } }
   }

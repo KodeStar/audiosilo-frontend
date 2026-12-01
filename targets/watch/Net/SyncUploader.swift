@@ -53,7 +53,7 @@ final class SyncUploader: NSObject, URLSessionDataDelegate, @unchecked Sendable 
     turn.begin(number, to: api.base)
     session.getAllTasks { tasks in
       // A newer snapshot came meanwhile (its own callback does the work), or this one was taken back.
-      self.turn.take(number) {
+      let taken = self.turn.take(number) {
         for t in tasks { t.cancel() }
         // A missing body raises (NSInvalidArgumentException) on a background session.
         guard FileManager.default.fileExists(atPath: file.path) else { return }
@@ -62,7 +62,11 @@ final class SyncUploader: NSObject, URLSessionDataDelegate, @unchecked Sendable 
         task.countOfBytesClientExpectsToSend = Int64(data.count)
         task.countOfBytesClientExpectsToReceive = 64 * 1024
         task.resume()
+      }
+      if taken {
         Self.removeBodies(before: number)
+      } else {
+        try? FileManager.default.removeItem(at: file)
       }
     }
   }
@@ -79,7 +83,7 @@ final class SyncUploader: NSObject, URLSessionDataDelegate, @unchecked Sendable 
     guard let at = URLEndpoint(base) else { return }
     turn.end(to: at)
     session.getAllTasks { tasks in
-      for t in tasks where t.originalRequest?.url.flatMap({ URLEndpoint($0.absoluteString) }) == at { t.cancel() }
+      for t in tasks where URLEndpoint(t.originalRequest?.url) == at { t.cancel() }
     }
   }
 

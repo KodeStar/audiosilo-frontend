@@ -547,8 +547,9 @@ final class BackgroundSyncTests: XCTestCase {
       return number
     }
     func take(_ number: UInt64) -> Bool {
-      turn.take(number) { sent.append(number) }
-      return sent.last == number
+      let taken = turn.take(number) { sent.append(number) }
+      XCTAssertEqual(taken, sent.last == number)
+      return taken
     }
     let at = try XCTUnwrap(URLEndpoint("https://books.example.com:443/"))
     let other = try XCTUnwrap(URLEndpoint("https://away.example.com"))
