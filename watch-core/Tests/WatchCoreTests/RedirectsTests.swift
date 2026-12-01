@@ -5,8 +5,8 @@ import XCTest
 
 @testable import WatchCore
 
-/// A small HTTP server: remembers each request, answers what `answer` says.
-private final class TestServer: @unchecked Sendable {
+/// A small HTTP server. Records each request and closes without a response if `answer` returns nil.
+final class TestServer: @unchecked Sendable {
   struct Request {
     var line: String
     var authorization: String?
@@ -19,9 +19,9 @@ private final class TestServer: @unchecked Sendable {
   private let queue = DispatchQueue(label: "test-server")
   private let lock = NSLock()
   private var seen: [Request] = []
-  private let answer: @Sendable (String) -> Answer
+  private let answer: @Sendable (String) -> Answer?
 
-  init(_ answer: @escaping @Sendable (String) -> Answer) async throws {
+  init(_ answer: @escaping @Sendable (String) -> Answer?) async throws {
     self.answer = answer
     let parameters = NWParameters.tcp
     parameters.requiredInterfaceType = .loopback
@@ -67,7 +67,7 @@ private final class TestServer: @unchecked Sendable {
       }
       let line = head[0].components(separatedBy: " ").prefix(2).joined(separator: " ")
       self.lock.withLock { self.seen.append(Request(line: line, authorization: header("authorization"), body: body)) }
-      let a = self.answer(line)
+      guard let a = self.answer(line) else { connection.cancel(); return }
       let location = a.location.map { "Location: \($0)\r\n" } ?? ""
       let reply = "HTTP/1.1 \(a.status) X\r\n\(location)Content-Length: \(a.body.utf8.count)\r\nConnection: close\r\n\r\n\(a.body)"
       connection.send(content: Data(reply.utf8), completion: .contentProcessed { _ in connection.cancel() })

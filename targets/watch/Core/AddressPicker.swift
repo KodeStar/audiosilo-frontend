@@ -133,13 +133,16 @@ enum AddressPicker {
   /// So a sign-in made through away when the paired URL gave a captive page or a gateway error
   /// stays there until the paired URL works again.
   static func pick(serverURL: String, addresses: ServerAddresses?, serverId: String, home: Bool = true,
-                   probe: ServerIdProbe, patient: ServerIdProbe? = nil) async -> String?
+                   first: String? = nil, probe: ServerIdProbe, patient: ServerIdProbe? = nil) async -> String?
   {
-    let all = candidates(serverURL: serverURL, addresses: addresses, home: home)
-    for url in all.dropLast() where await probe(url) == serverId { return url }
-    guard let last = all.last else { return nil }
-    let id = if let patient { await patient(last) } else { await probe(last) }
-    return id == serverId ? last : nil
+    var all = candidates(serverURL: serverURL, addresses: addresses, home: home)
+    // At sign-out give the last working address the patient probe before trying alternatives.
+    if let first { all = [first] + all.filter { !sameURL($0, first) } }
+    for url in all {
+      let id = if let patient, url == first || url == all.last { await patient(url) } else { await probe(url) }
+      if id == serverId { return url }
+    }
+    return nil
   }
 
   /// Whether the foreground asks the pick again every `HOME_RECHECK` (walking in the door, or the

@@ -202,9 +202,16 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
     try request("GET", "/libraries/\(libraryId)/stream", query: RenditionPlan.streamQuery(path: file, original: original))
   }
 
-  /// `POST /auth/logout`: end this watch's token on the server (signing out).
-  func logout() async throws {
-    _ = try await answer(to: request("POST", "/auth/logout", timeout: Self.PROBE_TIMEOUT * 2))
+  /// End a session best effort. An exchange or router pick can predate a network change,
+  /// so ask the address for the issuing server's ID immediately before sending the bearer.
+  static func logout(token: String, serverId: String, serverURL: String, addresses: ServerAddresses? = nil,
+                     first: String? = nil, marksUnauthorized: Bool? = nil) async {
+    guard !serverId.isEmpty,
+      let base = await AddressPicker.pick(serverURL: serverURL, addresses: addresses, serverId: serverId,
+                                          first: first, probe: probeServerId, patient: patientProbe)
+    else { return }
+    let client = APIClient(base: base, token: token, marksUnauthorized: marksUnauthorized)
+    _ = try? await client.answer(to: client.request("POST", "/auth/logout", timeout: PROBE_TIMEOUT * 2))
   }
 
   /// The same JSON request goes directly in the foreground or from a file in the background.

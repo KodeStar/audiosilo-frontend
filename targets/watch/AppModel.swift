@@ -325,20 +325,14 @@ final class AppModel: ObservableObject {
     account?.accountId == a.accountId && account?.signedInAt == a.signedInAt
   }
 
-  /// Ends the signed-in session on its server, best effort, as the account is forgotten: at the
-  /// pick, else where a tokenless pick proves now (the router is reset by then, so it is not
-  /// asked); nowhere when no address answers as the server.
+  /// Capture the old account's pick before the router resets. Its logout probes that address first.
   private func endSession() {
     guard let a = account, let token = Keychain.token() else { return }
     let picked = router.tokenBase(for: a)
     let marks = server?.marksUnauthorized
     Task {
-      let base = if let picked { picked } else {
-        await AddressPicker.pick(serverURL: a.serverURL, addresses: a.addresses, serverId: a.serverId,
-                                 probe: APIClient.probeServerId, patient: APIClient.patientProbe)
-      }
-      guard let base else { return }
-      try? await APIClient(base: base, token: token, marksUnauthorized: marks).logout()
+      await APIClient.logout(token: token, serverId: a.serverId, serverURL: a.serverURL, addresses: a.addresses,
+                             first: picked, marksUnauthorized: marks)
     }
   }
 
@@ -898,13 +892,12 @@ final class AppModel: ObservableObject {
       /// Where the exchange proved the server; nil when another address than the one asked did (the
       /// system's own change to https; a redirect elsewhere is never followed).
       let proven = answer.itself ? base : nil
-      /// Ends a session there, best effort; not once that proof is too old (a suspension: fe#560).
       func end(_ token: String) async {
-        guard let proven, AddressPick.isProof(asked: answer.asked) else { return }
-        try? await APIClient(base: proven, token: token).logout()
+        guard let proven else { return }
+        await APIClient.logout(token: token, serverId: session.serverId, serverURL: proven)
       }
       guard exchangingPair == p else {
-        await end(session.token)
+        Task { await end(session.token) }
         return
       }
       if change == .replace {
