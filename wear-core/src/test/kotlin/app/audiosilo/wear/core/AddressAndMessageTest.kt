@@ -1,7 +1,7 @@
 // Ported from watch-core/Tests/WatchCoreTests/AddressAndMessageTests.swift: address picking
 // (server-address.test.ts, url-host.test.ts and connect-model.test.ts's pairingFallback), the
 // rendition state machine, the phone-watch messages, the client header and the wire shapes. Not
-// ported: `unattended` and `keepsTransfer` (the Apple Watch's background URLSession sends with no
+// ported: `unattended`, `remembered` and `keepsTransfer` (the Apple Watch's background URLSession sends with no
 // probe first; every Wear request is made by the app after the pick, decision 9) and
 // `BackgroundWake` (a URLSession wake). Wear's own: the Data Layer paths, the book key, `sent_at`
 // and the remove ordering, the worker's poll rules.
@@ -96,6 +96,30 @@ class AddressPickerTest {
       val inBackground = AddressPicker.pick(v.serverUrl, v.addresses, "srv", home = false, probe = ProbeLog(v.answers).probe)
       assertEquals(v.name, v.backgroundPick, inBackground)
       assertEquals(v.name, v.pick, AddressPicker.tokenBase(v.pick, v.serverUrl, v.addresses))
+    }
+  }
+
+  @Serializable
+  private data class UploadVector(
+    val name: String,
+    @SerialName("server_url") val serverUrl: String,
+    val addresses: ServerAddresses? = null,
+    val events: List<String>,
+    @SerialName("hand_over") val handOver: String? = null,
+  )
+
+  // The Apple Watch hands its background upload to the system at an https address that answered
+  // earlier in the sign-in (`AddressPicker.remembered`). Wear hands nothing over: its worker waits for
+  // a network and asks first, so with nothing proven now no case has an address for the token.
+  @Test
+  fun theSharedUnattendedUploadCasesHaveNoAddressOnWear() = runBlocking {
+    val json = requireNotNull(javaClass.getResource("/unattended-upload.json")).readText()
+    val vectors = Json.decodeFromString<List<UploadVector>>(json)
+    assertTrue(vectors.any { it.handOver != null } && vectors.any { it.handOver == null })
+    for (v in vectors) {
+      assertNull(v.name, AddressPicker.tokenBase(null, v.serverUrl, v.addresses))
+      assertNull(v.name, AddressPicker.pick(v.serverUrl, v.addresses, "srv", home = false, probe = ProbeLog().probe))
+      v.handOver?.let { assertTrue(v.name, AddressPicker.isOwn(it, v.serverUrl, v.addresses)) }
     }
   }
 

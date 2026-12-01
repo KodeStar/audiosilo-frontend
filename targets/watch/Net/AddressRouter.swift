@@ -14,10 +14,14 @@ final class AddressRouter: ObservableObject {
   @Published private(set) var current: String?
   /// The pick's state and rules (Core, tested on the host).
   private let pick: AddressPick
+  /// What has answered as the server in this sign-in (Core).
+  private let kept = ProvenAddresses(url: Files.provenAddresses)
   private var timer: Timer?
 
   init() {
-    pick = AddressPick(probe: APIClient.probeServerId, patient: APIClient.patientProbe)
+    pick = AddressPick(
+      probe: { await APIClient.answerAt($0, timeout: APIClient.PROBE_TIMEOUT) },
+      patient: { await APIClient.answerAt($0, timeout: APIClient.PATIENT_PROBE_TIMEOUT) }, kept: kept)
     pick.changed = { [weak self] in self?.current = $0 }
   }
 
@@ -42,6 +46,26 @@ final class AddressRouter: ObservableObject {
   /// Whether `url` has answered as this server, asked now unless it is the pick.
   func proves(_ url: String, for account: Account) async -> Bool {
     await pick.proves(url, serverURL: account.serverURL, addresses: account.addresses, serverId: account.serverId)
+  }
+
+  /// Where the background upload may be handed over with nothing proven now (`AddressPicker.remembered`).
+  func remembered(for account: Account) -> String? {
+    pick.remembered(serverURL: account.serverURL, addresses: account.addresses)
+  }
+
+  /// Whose sign-in is remembered.
+  func follow(_ account: @escaping () -> Account?) {
+    kept.signIn = { account().map { ProvenAddresses.signIn(accountId: $0.accountId, at: $0.signedInAt) } }
+  }
+
+  /// The phone sent the pair again, for the sign-in kept.
+  func sentAgain() {
+    pick.sentAgain()
+  }
+
+  /// The account's addresses changed (`AddressPick.moved`).
+  func moved(from old: ServerAddresses?, to next: ServerAddresses?) {
+    pick.moved(from: old, to: next)
   }
 
   /// Whether a client made for `url` may send the token there now (`AddressPick.holds`).

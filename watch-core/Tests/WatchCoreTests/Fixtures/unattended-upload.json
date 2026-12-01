@@ -1,0 +1,229 @@
+[
+  {
+    "name": "the only address, https, answered earlier",
+    "server_url": "https://paired.example",
+    "addresses": null,
+    "events": ["proved https://paired.example"],
+    "hand_over": "https://paired.example"
+  },
+  {
+    "name": "away, answered earlier, the pick being home",
+    "server_url": "https://paired.example",
+    "addresses": {
+      "home": "http://192.168.0.5:8080",
+      "away": "https://away.example"
+    },
+    "events": ["proved http://192.168.0.5:8080", "proved https://away.example"],
+    "hand_over": "https://away.example"
+  },
+  {
+    "name": "away stands in for the paired URL: away is where it goes",
+    "server_url": "https://paired.example",
+    "addresses": {
+      "home": null,
+      "away": "https://away.example"
+    },
+    "events": ["proved https://paired.example", "proved https://away.example"],
+    "hand_over": "https://away.example"
+  },
+  {
+    "name": "home known, no away: the paired URL",
+    "server_url": "https://paired.example",
+    "addresses": {
+      "home": "http://192.168.0.5:8080",
+      "away": null
+    },
+    "events": ["proved https://paired.example"],
+    "hand_over": "https://paired.example"
+  },
+  {
+    "name": "no answer since (offline) says nothing",
+    "server_url": "https://paired.example",
+    "addresses": null,
+    "events": ["proved https://paired.example", "silent https://paired.example"],
+    "hand_over": "https://paired.example"
+  },
+  {
+    "name": "spelled with a trailing slash",
+    "server_url": "https://paired.example/",
+    "addresses": null,
+    "events": ["proved https://paired.example"],
+    "hand_over": "https://paired.example/"
+  },
+  {
+    "name": "only stored, never asked",
+    "server_url": "https://paired.example",
+    "addresses": null,
+    "events": [],
+    "hand_over": null
+  },
+  {
+    "name": "asked, no answer",
+    "server_url": "https://paired.example",
+    "addresses": null,
+    "events": ["silent https://paired.example"],
+    "hand_over": null
+  },
+  {
+    "name": "asked, another server answered",
+    "server_url": "https://paired.example",
+    "addresses": null,
+    "events": ["another https://paired.example"],
+    "hand_over": null
+  },
+  {
+    "name": "another of its addresses answered, not away",
+    "server_url": "https://paired.example",
+    "addresses": {
+      "home": null,
+      "away": "https://away.example"
+    },
+    "events": ["proved https://paired.example"],
+    "hand_over": null
+  },
+  {
+    "name": "http",
+    "server_url": "http://192.168.0.5:8080",
+    "addresses": null,
+    "events": ["proved http://192.168.0.5:8080"],
+    "hand_over": null
+  },
+  {
+    "name": "http away",
+    "server_url": "https://paired.example",
+    "addresses": {
+      "home": null,
+      "away": "http://away.example"
+    },
+    "events": ["proved http://away.example"],
+    "hand_over": null
+  },
+  {
+    "name": "the home address, also https",
+    "server_url": "https://nas.example",
+    "addresses": {
+      "home": "https://nas.example",
+      "away": null
+    },
+    "events": ["proved https://nas.example"],
+    "hand_over": null
+  },
+  {
+    "name": "where home is, spelled otherwise",
+    "server_url": "https://nas.example:443",
+    "addresses": {
+      "home": "https://NAS.example/",
+      "away": null
+    },
+    "events": ["proved https://nas.example:443"],
+    "hand_over": null
+  },
+  {
+    "name": "an address of another account",
+    "server_url": "https://paired.example",
+    "addresses": null,
+    "events": ["proved https://elsewhere.example"],
+    "hand_over": null
+  },
+  {
+    "name": "another server answered since",
+    "server_url": "https://paired.example",
+    "addresses": null,
+    "events": ["proved https://paired.example", "another https://paired.example"],
+    "hand_over": null
+  },
+  {
+    "name": "a page, a refusal or a redirect answered since",
+    "server_url": "https://paired.example",
+    "addresses": null,
+    "events": ["proved https://paired.example", "page https://paired.example"],
+    "hand_over": null
+  },
+  {
+    "name": "disproved since (a 401 that is not the server's)",
+    "server_url": "https://paired.example",
+    "addresses": null,
+    "events": ["proved https://paired.example", "disproved https://paired.example"],
+    "hand_over": null
+  },
+  {
+    "name": "disproved, then answered as the server again",
+    "server_url": "https://paired.example",
+    "addresses": null,
+    "events": [
+      "proved https://paired.example",
+      "disproved https://paired.example",
+      "proved https://paired.example"
+    ],
+    "hand_over": "https://paired.example"
+  },
+  {
+    "name": "another of its addresses disproved",
+    "server_url": "https://paired.example",
+    "addresses": {
+      "home": "http://192.168.0.5:8080",
+      "away": "https://away.example"
+    },
+    "events": ["proved https://away.example", "another http://192.168.0.5:8080"],
+    "hand_over": "https://away.example"
+  },
+  {
+    "name": "signed out since",
+    "server_url": "https://paired.example",
+    "addresses": null,
+    "events": ["proved https://paired.example", "sign_out"],
+    "hand_over": null
+  },
+  {
+    "name": "signed in again since, through a redirect",
+    "server_url": "https://paired.example",
+    "addresses": null,
+    "events": ["proved https://paired.example", "sign_in"],
+    "hand_over": null
+  },
+  {
+    "name": "signed in again since, the exchange answered there",
+    "server_url": "https://paired.example",
+    "addresses": null,
+    "events": ["proved https://paired.example", "sign_in https://paired.example"],
+    "hand_over": "https://paired.example"
+  },
+  {
+    "name": "sent again since",
+    "server_url": "https://paired.example",
+    "addresses": null,
+    "events": ["proved https://paired.example", "sent_again"],
+    "hand_over": null
+  },
+  {
+    "name": "sent again, then answered",
+    "server_url": "https://paired.example",
+    "addresses": null,
+    "events": ["proved https://paired.example", "sent_again", "proved https://paired.example"],
+    "hand_over": "https://paired.example"
+  },
+  {
+    "name": "the away address changed since",
+    "server_url": "https://paired.example",
+    "addresses": {
+      "home": null,
+      "away": "https://away.example"
+    },
+    "events": ["proved https://away.example", "away_moved"],
+    "hand_over": null
+  },
+  {
+    "name": "another sign-in's",
+    "server_url": "https://paired.example",
+    "addresses": null,
+    "events": ["proved https://paired.example", "other_sign_in"],
+    "hand_over": null
+  },
+  {
+    "name": "what answered as home, home no longer",
+    "server_url": "https://paired.example",
+    "addresses": null,
+    "events": ["proved https://paired.example", "home_moved https://paired.example"],
+    "hand_over": null
+  }
+]

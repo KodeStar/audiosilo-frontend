@@ -1,0 +1,64 @@
+// The addresses that have answered as the account's server since this sign-in, kept on disk: where
+// listening recorded with no network may be handed to the system (`AddressPicker.remembered`), which
+// sends it later with nothing to ask first. Never where the app itself sends the token now (that takes
+// a proof of the last 90 s, `AddressPick`).
+import Foundation
+
+@MainActor
+final class ProvenAddresses {
+  struct Kept: Codable, Equatable {
+    /// Whose they are (`signIn(accountId:at:)`): another sign-in's are none.
+    var signIn: String
+    var urls: [String]
+  }
+
+  /// The sign-in kept here now; nil while signed out, and before what is kept has been read.
+  var signIn: () -> String? = { nil }
+
+  private let file: JSONFile<Kept>
+  /// An answer asked for before the last drop, or before its address was disproved, is not kept.
+  private var dropped: ContinuousClock.Instant?
+  private var disproofs: [String: ContinuousClock.Instant] = [:]
+
+  init(url: URL) {
+    file = JSONFile(url: url)
+  }
+
+  /// A sign-in's name, the same after the date was written and read back.
+  nonisolated static func signIn(accountId: String, at: Date) -> String {
+    "\(accountId)@\(Int64((at.timeIntervalSince1970 * 1000).rounded()))"
+  }
+
+  var urls: [String] {
+    guard let id = signIn(), let kept = file.read(), kept.signIn == id else { return [] }
+    return kept.urls
+  }
+
+  /// `url` answered as this server, asked then.
+  func note(_ url: String, asked: ContinuousClock.Instant) {
+    let key = AddressPicker.trimSlashes(url)
+    if let dropped, asked < dropped { return }
+    if let at = disproofs[key], asked < at { return }
+    guard let id = signIn() else { return }
+    let known = urls
+    guard !known.contains(key) else { return }
+    file.write(Kept(signIn: id, urls: known + [key]))
+  }
+
+  /// Something else answers at `url`.
+  func disprove(_ url: String, at: ContinuousClock.Instant) {
+    let key = AddressPicker.trimSlashes(url)
+    disproofs[key] = at
+    let known = urls
+    guard known.contains(key), let id = signIn() else { return }
+    let left = known.filter { $0 != key }
+    // Not stored (a full disk): none rather than the one disproved.
+    if left.isEmpty || !file.write(Kept(signIn: id, urls: left)) { file.write(nil) }
+  }
+
+  /// Signed out or in, the pair sent again, or the away address moved.
+  func drop(at: ContinuousClock.Instant) {
+    dropped = at
+    file.write(nil)
+  }
+}

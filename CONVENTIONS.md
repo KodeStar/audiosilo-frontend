@@ -4344,9 +4344,18 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   home probe still in flight, are dropped on backgrounding), so a server with only a home address
   syncs in the foreground. It is built only once that address has answered as the account's server:
   the pick, else asked then (`AddressPick.proves`, under `BackgroundSession.keepingAlive` on going to
-  the background); the system's own later send or retry cannot be probed. Offline nothing is handed
-  over, so a refresh is scheduled for what still waits (`handOverUnsent`), and before a background
-  send too: the wake can end, or the app be suspended, during it. A launch in the background that
+  the background); the system's own later send or retry cannot be probed. With nothing proven now (offline,
+  as after a run without the phone) it is handed over where the server is remembered to answer
+  (`uploadClient`, `AddressPicker.remembered`, shared cases in `unattended-upload.json`): the same
+  address, only when it is https, not where home is, and answered as the account's server earlier in
+  this sign-in. `ProvenAddresses` keeps that on disk (`proven-addresses.json`), written where a pick, an
+  upload's ask or the exchange proves an address, and dropped at sign-out, any sign-in, a Send again,
+  another away address, and by any answer there that is not this server's: a pick's (`hearing`; a page, a
+  refusal or a redirect too, no answer not), `disproved`, or the upload's own 401 asked again with no
+  token (`recheck`, which signs nobody out). It is the upload's only: no request of the app's own, no download and
+  nothing on Wear takes an address from it. Otherwise nothing is handed over. A refresh is scheduled
+  for what still waits (`handOverUnsent`), and before a background send too: the wake can end, or the
+  app be suspended, during it. watchOS decides when that refresh comes, and can refuse it. A launch in the background that
   reads back listening a crash left asks for one as well (`scheduleRecovered`). With no pick yet there is
   no client ("No token to an address not proven" below). `GET /addresses` is read at each foreground under the capability
   (`mergeAddresses`, the phone's `refreshAddresses`; shared cases in `address-merge.json`, read by
@@ -4457,7 +4466,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   an Apple Watch background download's included (`DownloadEvent.settled`): never signed out. Another
   server's answer to `checkServer` or the download probe ends it the same way, and an answer asked
   for before that proves nothing (a pick in flight). A new sender of the token takes its base from
-  one of these, never from the account's addresses.
+  one of these, never from the account's addresses (the Apple Watch's background upload alone may take
+  `AddressPicker.remembered`, above).
 - **The phone's side (Track W3b, `modules/audiosilo-watch`, `src/watch/`)**: a local module, iOS
   first (Android's half is the next bullet). `ios/WatchLink.swift` is the phone's only `WCSessionDelegate` (nothing else may set
   `WCSession.default.delegate`), activated by `AudiosiloWatchAppDelegateSubscriber`

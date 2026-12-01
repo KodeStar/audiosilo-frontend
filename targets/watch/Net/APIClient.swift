@@ -215,10 +215,26 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
   }
 
   static func probeServerId(_ url: String, timeout: TimeInterval) async -> String? {
+    let id = await answerAt(url, timeout: timeout)
+    return id?.isEmpty == true ? nil : id
+  }
+
+  /// The same for the pick, telling "something else answered there" (a page, a refusal, a redirect
+  /// elsewhere: "", no server's id) from no answer (nil): `AddressPick.heardAnother`.
+  static func answerAt(_ url: String, timeout: TimeInterval) async -> String? {
     let asked = ContinuousClock.now
-    let info = try? await APIClient(base: url, token: nil).serverInfo(timeout: timeout)
+    let id: String?
+    do {
+      id = try await APIClient(base: url, token: nil).serverInfo(timeout: timeout).serverId ?? ""
+    } catch is CancellationError {
+      id = nil
+    } catch let e as URLError where e.code != .redirectToNonExistentLocation {
+      id = nil
+    } catch {
+      id = ""
+    }
     // Read much later (a suspension), its answer may be another network's.
-    return AddressPick.isProof(asked: asked) ? info?.serverId : nil
+    return AddressPick.isProof(asked: asked) ? id : nil
   }
 
   /// The probe of an address with none left to try: a slow link's first connection can outlast

@@ -26,6 +26,8 @@ final class AddressPick {
   private let probe: ServerIdProbe
   /// The same with a longer wait, for an address with none left to try after it (`AddressPicker.pick`).
   private let patient: ServerIdProbe
+  /// What answered as this server in this sign-in, kept past its proof (`remembered`).
+  private let kept: ProvenAddresses?
   /// Runs on while the watch sleeps, and no one can set it.
   private let now: () -> ContinuousClock.Instant
   /// When each address that answered as this server was asked. Not when its answer was read: a
@@ -43,11 +45,12 @@ final class AddressPick {
   /// The requests waiting (`changes`), each resumed at the next thing that can end its wait.
   private var waiting: [UUID: CheckedContinuation<Void, Never>] = [:]
 
-  init(probe: @escaping ServerIdProbe, patient: ServerIdProbe? = nil,
+  init(probe: @escaping ServerIdProbe, patient: ServerIdProbe? = nil, kept: ProvenAddresses? = nil,
        now: @escaping () -> ContinuousClock.Instant = { .now })
   {
     self.probe = probe
     self.patient = patient ?? probe
+    self.kept = kept
     self.now = now
   }
 
@@ -87,7 +90,42 @@ final class AddressPick {
     if let at = disproofs[key], asked < at { return false }
     // A slow pick's answer is no older than one asked for since.
     proofs[key] = max(asked, proofs[key] ?? asked)
+    if Self.isProof(asked: asked, now: now()) { kept?.note(key, asked: asked) }
     return true
+  }
+
+  /// `probe`, an answer there that is not this server's noted as it comes. No answer says nothing.
+  private func hearing(_ probe: @escaping ServerIdProbe, serverId: String) -> ServerIdProbe {
+    { @MainActor [weak self] url in
+      let id = await probe(url)
+      if let id, id != serverId { self?.heardAnother(url) }
+      return id
+    }
+  }
+
+  private func heardAnother(_ url: String) {
+    kept?.disprove(url, at: now())
+  }
+
+  /// Where the background upload may be handed over with nothing proven now (offline):
+  /// `AddressPicker.remembered`.
+  func remembered(serverURL: String, addresses: ServerAddresses?) -> String? {
+    AddressPicker.remembered(serverURL: serverURL, addresses: addresses, proven: kept?.urls ?? [])
+  }
+
+  /// The phone sent the pair again: what is remembered of the sign-in before goes.
+  func sentAgain() {
+    kept?.drop(at: now())
+  }
+
+  /// The account's addresses are `next` now: with another away address nothing is remembered, and
+  /// not what answered as home.
+  func moved(from old: ServerAddresses?, to next: ServerAddresses?) {
+    if old?.away != next?.away {
+      kept?.drop(at: now())
+    } else if let home = old?.home, home != next?.home {
+      kept?.disprove(home, at: now())
+    }
   }
 
   /// Where a token may go, once the pick allows it: the pick in flight is joined (a launch's, or a
@@ -138,7 +176,9 @@ final class AddressPick {
       let joined = generation
       guard picking else {
         let asked = now()
-        guard await patient(url) == serverId, session == signOuts, Self.isProof(asked: asked, now: now()) else { return false }
+        guard await hearing(patient, serverId: serverId)(url) == serverId, session == signOuts,
+          Self.isProof(asked: asked, now: now())
+        else { return false }
         let none = tokenBase(serverURL: serverURL, addresses: addresses) == nil
         guard proof(url, asked: asked) else { return false }
         if joined == generation, none { current = url }
@@ -156,6 +196,7 @@ final class AddressPick {
     let key = AddressPicker.trimSlashes(url)
     proofs[key] = nil
     disproofs[key] = now()
+    kept?.disprove(key, at: now())
     if let c = current, AddressPicker.sameURL(c, url) { current = nil }
   }
 
@@ -166,6 +207,7 @@ final class AddressPick {
     // What an account before this one proved is not this one's.
     proofs = [:]
     let asked = asked ?? now()
+    kept?.drop(at: asked)
     current = url.flatMap { proof($0, asked: asked) ? $0 : nil }
   }
 
@@ -184,6 +226,7 @@ final class AddressPick {
     drop()
     proofs = [:]
     disproofs = [:]
+    kept?.drop(at: now())
     current = nil
   }
 
@@ -205,13 +248,14 @@ final class AddressPick {
     picking = true
     let mine = generation
     let asked = now()
+    let probe = hearing(self.probe, serverId: serverId)
+    let patient = hearing(self.patient, serverId: serverId)
     var askLast = patient
     let all = AddressPicker.candidates(serverURL: serverURL, addresses: addresses, home: home)
     let lasts = tokenBase(serverURL: serverURL, addresses: addresses).map { holds($0, for: Self.PICK) } ?? false
     if addresses?.home != nil, all.count > 1, let last = all.last, !lasts,
       current.map({ AddressPicker.isHome($0, addresses) }) != true
     {
-      let patient = self.patient
       let early = Task { @MainActor [weak self] in
         let id = await patient(last)
         if let self, mine == self.generation, id == serverId {
@@ -222,7 +266,7 @@ final class AddressPick {
       }
       askLast = { _ in await early.value }
     }
-    return Task { @MainActor [weak self, probe, askLast] in
+    return Task { @MainActor [weak self, askLast] in
       let url = await AddressPicker.pick(
         serverURL: serverURL, addresses: addresses, serverId: serverId, home: home, probe: probe, patient: askLast)
       guard let self, mine == self.generation else { return }

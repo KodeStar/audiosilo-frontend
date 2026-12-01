@@ -80,6 +80,18 @@ enum AddressPicker {
     return url
   }
 
+  /// The address for the background upload when none is proven now (offline: the system sends it when
+  /// a network appears): `unattended`'s, when it is https (its certificate says whose it is, on any
+  /// network), not where home is, and one that answered as this server earlier in this sign-in
+  /// (`proven`, `ProvenAddresses`). Nil otherwise: the listening waits. Shared cases in
+  /// watch-core/Tests/WatchCoreTests/Fixtures/unattended-upload.json.
+  static func remembered(serverURL: String, addresses: ServerAddresses?, proven: [String]) -> String? {
+    guard let url = unattended(serverURL: serverURL, addresses: addresses), let at = URLEndpoint(url), at.scheme == "https",
+      addresses?.home.flatMap(URLEndpoint.init) != at, proven.contains(where: { sameURL($0, url) })
+    else { return nil }
+    return url
+  }
+
   /// The addresses a token may go to, best first, each only once it has answered as this server
   /// (fe#560): home, then away (else the paired URL); with no home address the paired URL, then the
   /// away address that stands in for it when it is another one (fe#519). `home` false leaves the

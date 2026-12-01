@@ -562,6 +562,173 @@ final class AddressPickTests: XCTestCase {
   }
 }
 
+// Where the background upload may be handed over with nothing proven now (offline).
+@MainActor
+final class ProvenAddressesTests: XCTestCase {
+  private let paired = "https://paired.example"
+  private var file = URL(fileURLWithPath: "/")
+
+  override func setUp() async throws {
+    file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+  }
+
+  override func tearDown() async throws {
+    try? FileManager.default.removeItem(at: file)
+  }
+
+  private func proven(_ signIn: String? = "srv.1@1") -> ProvenAddresses {
+    let p = ProvenAddresses(url: file)
+    p.signIn = { signIn }
+    return p
+  }
+
+  // Allowed and denied, each also after a relaunch. Wear reads the same cases: it hands nothing over.
+  func testTheSharedUnattendedUploadCases() async throws {
+    struct Vector: Decodable {
+      var name: String
+      var serverURL: String
+      var addresses: ServerAddresses?
+      var events: [String]
+      var handOver: String?
+      enum CodingKeys: String, CodingKey {
+        case name, addresses, events
+        case serverURL = "server_url"
+        case handOver = "hand_over"
+      }
+    }
+    let url = try XCTUnwrap(Bundle.module.url(forResource: "unattended-upload", withExtension: "json"))
+    let vectors = try JSONDecoder().decode([Vector].self, from: Data(contentsOf: url))
+    XCTAssertTrue(vectors.contains { $0.handOver != nil } && vectors.contains { $0.handOver == nil })
+    for v in vectors {
+      try? FileManager.default.removeItem(at: file)
+      let log = ProbeLog()
+      var now = ContinuousClock.now
+      let pick = AddressPick(probe: log.probe, kept: proven(), now: { now })
+      var signIn = "srv.1@1"
+      for event in v.events {
+        let part = event.split(separator: " ", maxSplits: 1).map(String.init)
+        // Nothing proven before this stands now.
+        now += .seconds(100)
+        switch (part[0], part.count > 1 ? part[1] : nil) {
+        case ("proved", let at?), ("another", let at?), ("silent", let at?), ("page", let at?):
+          log.ids[at] = ["proved": "srv", "another": "other", "page": ""][part[0]]
+          let proves = await pick.proves(at, serverURL: v.serverURL, addresses: v.addresses, serverId: "srv")
+          XCTAssertEqual(proves, part[0] == "proved", v.name)
+        case ("disproved", let at?): pick.disproved(at)
+        case ("sign_out", nil): pick.reset()
+        case ("sign_in", let at): pick.start(at: at, asked: now)
+        case ("sent_again", nil): pick.sentAgain()
+        case ("away_moved", nil):
+          pick.moved(from: ServerAddresses(home: v.addresses?.home, away: "https://old.example"), to: v.addresses)
+        case ("home_moved", let home?): pick.moved(from: ServerAddresses(home: home), to: v.addresses)
+        case ("other_sign_in", nil): signIn = "srv.1@2"
+        default: XCTFail(event)
+        }
+      }
+      now += .seconds(100)
+      XCTAssertNil(pick.tokenBase(serverURL: v.serverURL, addresses: v.addresses), "\(v.name): nothing is proven now")
+      if signIn == "srv.1@1" {
+        XCTAssertEqual(pick.remembered(serverURL: v.serverURL, addresses: v.addresses), v.handOver, v.name)
+      }
+      let relaunched = AddressPick(probe: ProbeLog().probe, kept: proven(signIn), now: { now })
+      XCTAssertEqual(relaunched.remembered(serverURL: v.serverURL, addresses: v.addresses), v.handOver, "\(v.name), relaunched")
+      XCTAssertNil(relaunched.tokenBase(serverURL: v.serverURL, addresses: v.addresses), v.name)
+      XCTAssertFalse(relaunched.holds(v.serverURL), "\(v.name): never for the app's own requests")
+    }
+  }
+
+  // The pick itself writes it, each address it heard; a pick that hears another server takes it back.
+  func testAPickRemembersWhatItProvedUntilItHearsAnotherServer() async {
+    let log = ProbeLog([paired: "srv"])
+    var now = ContinuousClock.now
+    let pick = AddressPick(probe: log.probe, kept: proven(), now: { now })
+    await pick.repick(serverURL: paired, addresses: nil, serverId: "srv")
+    log.ids = [:]
+    now += .seconds(100)
+    await pick.repick(serverURL: paired, addresses: nil, serverId: "srv")
+    XCTAssertNil(pick.current)
+    XCTAssertEqual(pick.remembered(serverURL: paired, addresses: nil), paired, "offline")
+    log.ids = [paired: "other"]
+    await pick.repick(serverURL: paired, addresses: nil, serverId: "srv")
+    XCTAssertNil(pick.remembered(serverURL: paired, addresses: nil))
+    let away = "https://away.example"
+    let both = ServerAddresses(home: "http://192.168.1.10:8080", away: away)
+    log.ids = [away: "srv"]
+    await pick.repick(serverURL: paired, addresses: both, serverId: "srv")
+    XCTAssertEqual(pick.remembered(serverURL: paired, addresses: both), away, "asked beside home")
+    log.ids = [away: "other"]
+    now += .seconds(100)
+    await pick.repick(serverURL: paired, addresses: both, serverId: "srv")
+    XCTAssertNil(pick.remembered(serverURL: paired, addresses: both))
+    // Also at an address with another left to try.
+    log.ids = [paired: "srv"]
+    await pick.repick(serverURL: paired, addresses: ServerAddresses(away: away), serverId: "srv")
+    XCTAssertEqual(pick.remembered(serverURL: paired, addresses: nil), paired)
+    log.ids = [paired: "other"]
+    await pick.repick(serverURL: paired, addresses: ServerAddresses(away: away), serverId: "srv")
+    XCTAssertNil(pick.remembered(serverURL: paired, addresses: nil))
+  }
+
+  // An answer asked for before the pair was sent again, or before its address was disproved, and one
+  // read only after a suspension.
+  func testAnAnswerFromBeforeIsNotRemembered() async {
+    for before in ["sent again", "moved", "signed out", "disproved", "suspended"] {
+      let held = HeldProbe()
+      var now = ContinuousClock.now
+      let pick = AddressPick(probe: held.probe, kept: proven(), now: { now })
+      let ask = Task { await pick.repick(serverURL: paired, addresses: nil, serverId: "srv") }
+      await held.asks(1)
+      now += .seconds(1)
+      switch before {
+      case "sent again": pick.sentAgain()
+      case "moved": pick.moved(from: ServerAddresses(away: "https://old.example"), to: nil)
+      case "signed out": pick.reset()
+      case "disproved": pick.disproved(paired)
+      default: now += .seconds(90)
+      }
+      await held.answer(paired, "srv")
+      await ask.value
+      XCTAssertNil(pick.remembered(serverURL: paired, addresses: nil), before)
+    }
+  }
+
+  // Two asks at once: the later one's other answer stands over the earlier one's.
+  func testAnAnswerAskedBeforeAnotherServersIsNotRemembered() {
+    let p = proven()
+    let t = ContinuousClock.now
+    p.disprove(paired + "/", at: t + .seconds(1))
+    p.note(paired, asked: t)
+    XCTAssertEqual(p.urls, [])
+    p.note("https://away.example", asked: t)
+    p.note(paired, asked: t + .seconds(2))
+    XCTAssertEqual(p.urls, ["https://away.example", paired])
+    p.disprove(paired, at: t + .seconds(3))
+    XCTAssertEqual(p.urls, ["https://away.example"])
+  }
+
+  func testNothingIsRememberedWithNobodySignedInOrBeforeItReads() {
+    let nobody = proven(nil)
+    nobody.note(paired, asked: .now)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    let p = proven()
+    p.note(paired, asked: .now)
+    XCTAssertEqual(p.urls, [paired])
+    XCTAssertEqual(nobody.urls, [])
+  }
+
+  // The account is written and read back between the two, and a date may move by less than it shows.
+  func testASignInIsNamedTheSameAfterARelaunch() throws {
+    let at = Date(timeIntervalSince1970: 1_796_083_200.123)
+    let account = JSONFile<Date>(url: file)
+    let name = ProvenAddresses.signIn(accountId: "srv.1", at: at)
+    account.write(at)
+    XCTAssertEqual(ProvenAddresses.signIn(accountId: "srv.1", at: try XCTUnwrap(account.read())), name)
+    XCTAssertEqual(ProvenAddresses.signIn(accountId: "srv.1", at: at.addingTimeInterval(0.000_001)), name)
+    XCTAssertNotEqual(ProvenAddresses.signIn(accountId: "srv.2", at: at), name)
+    XCTAssertNotEqual(ProvenAddresses.signIn(accountId: "srv.1", at: at.addingTimeInterval(1)), name)
+  }
+}
+
 final class URLEndpointTests: XCTestCase {
   func testReadsSchemeHostAndPortWithTheSchemesDefault() {
     XCTAssertEqual(URLEndpoint("HTTPS://Books.Example.com:8443/api"), URLEndpoint(scheme: "https", host: "books.example.com", port: "8443"))

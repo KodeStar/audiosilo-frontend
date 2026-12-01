@@ -140,6 +140,7 @@ final class AppModel: ObservableObject {
     account = kept?.account
     server = kept?.server
     phase = Self.phase(account: kept?.account, server: kept?.server)
+    router.follow { [weak self] in self?.account }
     relay.call = { [weak self] in self?.spanClosed() }
     engine.reachable = { [weak self] in !(self?.outbox.lastFlushFailed ?? true) }
     engine.onPickedUp = { [weak self] in
@@ -429,6 +430,7 @@ final class AppModel: ObservableObject {
   /// and wait on the connection: the runs start again once it has.
   private func keep(_ next: Account, over old: Account) async {
     guard next != old else { return }
+    router.moved(from: old.addresses, to: next.addresses)
     Account.save(next)
     account = next
     guard inForeground, next.addresses != old.addresses || next.serverURL != old.serverURL else { return }
@@ -472,24 +474,35 @@ final class AppModel: ObservableObject {
     publishState()
   }
 
-  /// After a flush in the background: what still waits goes to the background upload, if the flush's
-  /// pick proved an address (it is not asked again for this). A refresh tries again later: offline
-  /// nothing is handed over, so the system sends nothing when a network appears.
+  /// After a flush in the background: what still waits goes to the background upload, where the
+  /// flush's pick proved an address, else (offline) where the server is remembered to answer, for the
+  /// system to send when a network appears. The address is not asked again for this. A refresh tries
+  /// later too, if watchOS wakes the app for it.
   private func handOverUnsent() async {
     guard outbox.unsentCount > 0 else { return }
-    if let a = account, router.tokenBase(for: a) != nil { await uploadInBackground() }
+    await uploadInBackground(asking: account.flatMap(router.tokenBase) != nil)
     scheduleRefresh()
   }
 
   /// Decision 10: the outbox's first chunk, with `clock_offset`, for the system to send. Never
   /// to the home address, whatever the pick: the system may send it on another network, where
   /// nothing runs the `server_id` probe first (a home-only server syncs in the foreground).
-  private func uploadInBackground() async {
-    guard canSync, outbox.unsentCount > 0, let a = account, let api = await unattendedClient(a), canSync,
+  private func uploadInBackground(asking: Bool = true) async {
+    guard canSync, outbox.unsentCount > 0, let a = account, let api = await uploadClient(a, asking: asking), canSync,
       // Back in front while the address was asked: the foreground's flush sends it.
       !inForeground, let body = outbox.backgroundBody()
     else { return }
     SyncUploader.shared.enqueue(body, api: api, accountId: a.accountId)
+  }
+
+  /// The upload's client: `unattendedClient` (`asking`), else, with nothing proven now, one for the
+  /// https address remembered to answer as this server (`AddressPicker.remembered`). The upload only:
+  /// the app's own requests never go there (`holds`).
+  private func uploadClient(_ a: Account, asking: Bool) async -> APIClient? {
+    if asking, let api = await unattendedClient(a) { return api }
+    // The account as it is now: its addresses may have moved meanwhile.
+    guard isSession(a), let now = account, let base = router.remembered(for: now) else { return nil }
+    return tokenClient(now, base: base)
   }
 
   /// The client for work the watch does in the background: never the home address, and only once
@@ -505,11 +518,24 @@ final class AppModel: ObservableObject {
   private func applyUpload(_ answer: SyncUploadAnswer) {
     // After the first unlock it finds the account and the outbox, whatever else has woken.
     catchUp()
-    guard BackgroundSync.applies(answer.tag, accountId: account?.accountId),
-      case .answered(let response) = answer.outcome
-    else { return }
+    guard BackgroundSync.applies(answer.tag, accountId: account?.accountId) else { return }
+    if let (base, error) = answer.unauthorized {
+      BackgroundSession.keepingAlive("sync") { await self.recheck(base, refusedWith: error) }
+    }
+    guard case .answered(let response) = answer.outcome else { return }
     outbox.applyBackground(response, tag: answer.tag)
     if !inForeground, outbox.unsentCount > 0 { BackgroundSession.keepingAlive("sync") { await self.uploadInBackground() } }
+  }
+
+  /// The upload's 401 says nothing of the sign-in (the next foreground send does), but another server
+  /// may hold the address: asked with no token, and nothing more is handed over there if one does.
+  private func recheck(_ base: String, refusedWith error: APIError) async {
+    guard let a = account else { return }
+    let answered = await APIClient.patientProbe(base)
+    guard isSession(a),
+      !UnauthorizedOrigin.stands(fromProxy: error.fromProxy, answered: answered, serverId: a.serverId)
+    else { return }
+    router.disproved(base)
   }
 
   /// The best-effort refresh task (decision 10): flush, else leave the background upload.
@@ -975,6 +1001,7 @@ final class AppModel: ObservableObject {
       userName: p.userName.isEmpty ? current.userName : p.userName, serverURL: p.serverURL,
       addresses: AddressPicker.merge(prior: current.addresses, fresh: p.addresses), signedInAt: current.signedInAt,
       passwordEpoch: p.passwordEpoch ?? current.passwordEpoch)
+    router.sentAgain()
     await keep(a, over: current)
     // The gate is asked again, as a sign-in asks it, unless it stands: a server that was too old
     // may serve the watch now, and a book behind this pair waits for that word (`releaseHeld`).
