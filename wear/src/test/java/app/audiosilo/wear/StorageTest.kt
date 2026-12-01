@@ -565,14 +565,15 @@ class TokenStoreTest {
   }
 
   @Test
-  fun immediateLogoutEndsTheRecordedSessionAfterATokenlessProbeMatches() = runTest {
+  fun immediateLogoutEndsTheRecordedSessionAfterASlowTokenlessProbeMatches() = runTest {
     val store = PendingRevokes(File(dir, "pending"), PlainCipher())
     MockWebServer().use { server ->
       val base = server.url("/").toString()
       val account = Account("srv", "Home", 1, "reader", base, signedInAt = Instant.EPOCH)
       store.takeExchanged(account, "issued", base) { SignInEnd.NOT_KEPT }
       assertTrue(store.contains("issued"))
-      server.enqueue(MockResponse().setBody("""{"server_id":"srv"}"""))
+      // A slow link's: it outlasts `PROBE_TIMEOUT`, and there is no other address to try.
+      server.enqueue(MockResponse().setHeadersDelay(2800, TimeUnit.MILLISECONDS).setBody("""{"server_id":"srv"}"""))
       server.enqueue(MockResponse().setResponseCode(204))
 
       assertFalse(store.endUnkept("srv", "issued", base))

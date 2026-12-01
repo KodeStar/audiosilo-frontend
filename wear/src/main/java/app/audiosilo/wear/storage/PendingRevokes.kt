@@ -427,7 +427,8 @@ internal class PendingRevokes(
     serverId: String,
     token: String,
     base: String?,
-    probe: ServerIdProbe = { ApiClient.probeServerId(it) },
+    // The one address, with nothing left to try after it.
+    probe: ServerIdProbe = { ApiClient.patientProbe(it) },
     logout: suspend (String, String) -> Unit = { b, t -> ApiClient(b, t).logout() },
   ): Boolean {
     // The second where the rename to a sign-out's request was refused.
