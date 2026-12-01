@@ -9,6 +9,7 @@ import app.audiosilo.wear.core.AddressPicker
 import app.audiosilo.wear.core.RevokeRequest
 import app.audiosilo.wear.core.JsonLoad
 import app.audiosilo.wear.core.JsonFile
+import app.audiosilo.wear.core.ServerIdProbe
 import app.audiosilo.wear.core.Wire
 import app.audiosilo.wear.core.sha256Hex
 import app.audiosilo.wear.net.AddressRouter
@@ -104,11 +105,17 @@ internal class PendingRevokes(
   /** `first`: an address tried before the account's own (the one that answered an exchange). */
   fun remember(account: Account, token: String, first: String? = null): Boolean = record(file(token), account, token, first)
 
-  /** `newer`: an account on the same server whose addresses are fresher than `account`'s, tried before them. */
-  private fun record(kept: File, account: Account, token: String, first: String?, newer: Account? = null): Boolean {
+  /**
+   * `first`, then `newer`'s (an account on the same server whose addresses are fresher), then the account's
+   * own, each once: the address that answered an exchange may differ from the account's by a trailing slash.
+   */
+  private fun logoutAddresses(account: Account, first: String?, newer: Account? = null): List<String> {
     val own = listOfNotNull(newer, account).flatMap { listOfNotNull(it.addresses?.home, it.addresses?.away, it.serverUrl) }
-    // One probe per address: the exchange's base may differ from the account's by a trailing slash.
-    val addresses = (listOfNotNull(first) + own).distinctBy(AddressPicker::trimSlashes)
+    return (listOfNotNull(first) + own).distinctBy(AddressPicker::trimSlashes)
+  }
+
+  private fun record(kept: File, account: Account, token: String, first: String?, newer: Account? = null): Boolean {
+    val addresses = logoutAddresses(account, first, newer)
     val written = boot()
     val request = RevokeRequest(account.serverId, addresses, token, written, written?.let { sinceBootMs() })
     return synchronized(lock) {
@@ -268,7 +275,7 @@ internal class PendingRevokes(
    */
   suspend fun retry(
     session: () -> JsonLoad<String>,
-    probe: suspend (String) -> String? = { ApiClient.probeServerId(it) },
+    probe: ServerIdProbe = { ApiClient.probeServerId(it) },
     logout: suspend (String, String) -> Unit = { base, token -> ApiClient(base, token).logout() },
   ) {
     if (!passQueued.compareAndSet(false, true)) return
@@ -294,7 +301,7 @@ internal class PendingRevokes(
   suspend fun retryInFront(
     session: () -> JsonLoad<String>,
     online: () -> Boolean,
-    probe: suspend (String) -> String? = { ApiClient.probeServerId(it) },
+    probe: ServerIdProbe = { ApiClient.probeServerId(it) },
     logout: suspend (String, String) -> Unit = { base, token -> ApiClient(base, token).logout() },
   ) {
     for ((turn, wait) in FRONT_RETRY_MS.withIndex()) {
@@ -308,7 +315,7 @@ internal class PendingRevokes(
   private suspend fun passAsking(
     turn: Int,
     session: () -> JsonLoad<String>,
-    probe: suspend (String) -> String?,
+    probe: ServerIdProbe,
     logout: suspend (String, String) -> Unit,
   ) {
     val all = requests().mapNotNull(::opened).flatMap { it.addresses }.map(AddressPicker::trimSlashes).distinct()
@@ -338,7 +345,7 @@ internal class PendingRevokes(
 
   private suspend fun pass(
     session: () -> JsonLoad<String>,
-    probe: suspend (String) -> String?,
+    probe: ServerIdProbe,
     logout: suspend (String, String) -> Unit,
   ) {
     takeCutShort()
@@ -380,14 +387,13 @@ internal class PendingRevokes(
             // again on the next pass, and aged meanwhile (`ageMs`), never kept for good.
             null
           }
-        if (ageMs(kept, request, nowMs()) > MAX_AGE_MS) {
+        // One that names no server (`endOnServer`) can never be sent.
+        if (request?.serverId?.isEmpty() == true || ageMs(kept, request, nowMs()) > MAX_AGE_MS) {
           drop()
           continue
         }
         if (request == null || mayBeLive) continue
-        // A saved address can belong to another server when the network comes back.
-        val base = request.addresses.firstOrNull { probe(it) == request.serverId } ?: continue
-        if (endsAt(base, request.token, logout)) drop()
+        if (endOnServer(request.serverId, request.token, request.addresses, probe, logout)) drop()
       } catch (e: CancellationException) {
         throw e
       } catch (_: Exception) {
@@ -419,22 +425,22 @@ internal class PendingRevokes(
   }
 
   /**
-   * A session exchanged but not kept (fe#540: the account changed meanwhile, or the watch could not
-   * clear the previous one or keep the new one), recorded by `takeExchanged`, the address that
-   * answered the exchange first (the account's own may not reach the server): its logout tried once
-   * there (`base` null: its answer is too old, so it is not). Ended there, the request goes; otherwise
-   * it waits for `retry`, and the answer is true.
-   * A replaced session (`takeExchanged`) is ended the same way once the new one is kept. One that
-   * can't be recorded (a full disk) still gets the one try, as before.
+   * A session exchanged but not kept (fe#540), or one replaced once the new one is kept, recorded by
+   * `takeExchanged` (or not: a full disk still gets this one try): its logout tried once at `base`, the
+   * address that answered the exchange (null: another server's), if that still answers as `serverId`.
+   * True when its request is left for `retry`.
    */
   suspend fun endUnkept(
+    serverId: String,
     token: String,
     base: String?,
+    // The one address, with nothing left to try after it.
+    probe: ServerIdProbe = { ApiClient.patientProbe(it) },
     logout: suspend (String, String) -> Unit = { b, t -> ApiClient(b, t).logout() },
   ): Boolean {
     // The second where the rename to a sign-out's request was refused.
     val records = listOf(file(token), exchangedFile(token))
-    val ended = base != null && endsAt(base, token, logout)
+    val ended = endOnServer(serverId, token, listOfNotNull(base), probe, logout)
     return synchronized(lock) {
       if (ended) records.forEach(File::delete)
       tellWaiting()
@@ -442,12 +448,34 @@ internal class PendingRevokes(
     }
   }
 
+  /** A sign-out whose request could not be recorded: one logout at most, the address in use asked first. */
+  suspend fun endUnrecorded(
+    account: Account,
+    token: String,
+    inUse: String?,
+    // Patient at each: there is no other try.
+    probe: ServerIdProbe = { ApiClient.patientProbe(it) },
+  ) {
+    endOnServer(account.serverId, token, logoutAddresses(account, inUse), probe) { b, t -> ApiClient(b, t).logout() }
+  }
+
   /**
-   * Whether the session ends at `base`: its logout lands, or the server no longer knows the token
-   * (the first logout may have landed just before a kill or a lost response). No answer is false.
+   * Whether the session ends at the first address that, asked with no token, answers as `serverId`: an
+   * address, the one that answered the exchange too, can be another box's by now (a network switch). Its
+   * logout lands, or the server no longer knows the token (the first logout may have landed just before a
+   * kill or a lost response). No answer is false.
    */
-  private suspend fun endsAt(base: String, token: String, logout: suspend (String, String) -> Unit): Boolean =
-    try {
+  private suspend fun endOnServer(
+    serverId: String,
+    token: String,
+    addresses: List<String>,
+    probe: ServerIdProbe,
+    logout: suspend (String, String) -> Unit,
+  ): Boolean {
+    // An empty id names no server (`endStray` takes the issuer's as it comes).
+    if (serverId.isEmpty()) return false
+    val base = addresses.firstOrNull { probe(it) == serverId } ?: return false
+    return try {
       logout(base, token)
       true
     } catch (e: CancellationException) {
@@ -457,6 +485,7 @@ internal class PendingRevokes(
     } catch (_: Exception) {
       false
     }
+  }
 
   /**
    * How long ago `kept` was written (fe#540). Within the boot that wrote it, by the monotonic
