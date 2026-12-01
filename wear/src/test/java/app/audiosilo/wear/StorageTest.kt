@@ -2,6 +2,7 @@
 // the device id, and the file names.
 package app.audiosilo.wear
 
+import android.content.Intent
 import app.audiosilo.wear.core.Account
 import app.audiosilo.wear.core.AckStore
 import app.audiosilo.wear.core.BookRef
@@ -34,6 +35,10 @@ import java.time.Instant
 import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -122,6 +127,20 @@ class TokenStoreTest {
     assertEquals(AppModel.Phase.StorageUnavailable, restoredPhase(token, JsonLoad.Unreadable, oldServer))
     assertEquals(AppModel.Phase.TooOld("2.5"), restoredPhase(token, owner, oldServer))
     assertEquals(AppModel.Phase.Setup(AppModel.SetupStatus.Waiting), restoredPhase(JsonLoad.Missing, owner, oldServer))
+  }
+
+  // fe#552: an answer an earlier build kept from another server now at the paired URL neither puts
+  // up the too-old screen nor decides whose a 401 is after the update; the account's own stays.
+  @Test
+  fun aKeptAnswerFromAnotherServerCountsAsMissing() {
+    val owner = Account("srv", "Home", 1, "reader", "https://away.invalid", signedInAt = Instant.EPOCH)
+    val token = JsonLoad.Value("token")
+    val other = JsonLoad.Value(ServerInfo(serverId = "other", version = "2.5"))
+    assertEquals(JsonLoad.Missing, keptServerOf(owner, other))
+    assertEquals(AppModel.Phase.Ready, restoredPhase(token, JsonLoad.Value(owner), keptServerOf(owner, other)))
+    val own = JsonLoad.Value(ServerInfo(serverId = "srv", version = "2.5"))
+    assertEquals(own, keptServerOf(owner, own))
+    assertEquals(own, keptServerOf(null, own))
   }
 
   @Test
@@ -307,6 +326,83 @@ class TokenStoreTest {
     now = written + 2 * day
     store.retry({ JsonLoad.Missing }, { null }) { _, _ -> throw AssertionError("no server answers") }
     assertTrue("an hour into this boot, not a year", store.contains("old"))
+  }
+
+  // fe#555: the receiver is declared in the manifest for the system's clock broadcast, so a clock
+  // set right after the writing boot's last pass moves the write time on (the test below), with
+  // the app closed too (the module's directory is the unit tests' working directory). Off there:
+  // on only while a request waits (the test after it).
+  @Test
+  fun theClockChangeReceiverIsDeclaredForTheTimeSetBroadcast() {
+    val manifest = File("src/main/AndroidManifest.xml").readText()
+    val receiver = Regex("<receiver\\b[^>]*ClockChangeReceiver[\\s\\S]*?</receiver>").find(manifest)?.value
+    assertNotNull("ClockChangeReceiver is declared", receiver)
+    assertTrue(receiver!!.contains("android:name=\"${Intent.ACTION_TIME_CHANGED}\""))
+    assertTrue("no other app's broadcast reaches it", receiver.contains("android:exported=\"false\""))
+    assertTrue("a watch with no request waiting is not woken", receiver.contains("android:enabled=\"false\""))
+  }
+
+  // The receiver is on from before a request is sealed until a pass leaves none.
+  @Test
+  fun theClockChangeReceiverIsOnOnlyWhileARequestWaits() = runTest {
+    val told = mutableListOf<Boolean>()
+    val store = PendingRevokes(File(dir, "pending"), PlainCipher(), waiting = { told += it })
+    assertTrue(store.remember(Account("srv", "Home", 1, "reader", "https://away.invalid", signedInAt = Instant.EPOCH), "old"))
+    assertEquals(listOf(true), told)
+    store.retry({ JsonLoad.Missing }, { null }) { _, _ -> throw AssertionError("no server answers") }
+    assertEquals("still waiting", true, told.last())
+    store.retry({ JsonLoad.Missing }, { "srv" }) { _, _ -> }
+    assertFalse(store.contains("old"))
+    assertEquals("none waits", false, told.last())
+  }
+
+  // A pass asked for while another waits to start is that pass (a cold start's launch, network and
+  // clock-set asks come together): the addresses are probed once more, not twice.
+  @Test
+  fun aPassAskedForWhileOneWaitsIsThatPass() = runTest {
+    val store = PendingRevokes(File(dir, "pending"), PlainCipher())
+    assertTrue(store.remember(Account("srv", "Home", 1, "reader", "https://away.invalid", signedInAt = Instant.EPOCH), "old"))
+    val inFlight = CompletableDeferred<Unit>()
+    var probes = 0
+    val passes =
+      List(3) {
+        launch {
+          store.retry({ JsonLoad.Missing }, { probes++; inFlight.await(); null }) { _, _ -> throw AssertionError("no server answers") }
+        }
+      }
+    runCurrent()
+    assertEquals("the first pass is in flight", 1, probes)
+    inFlight.complete(Unit)
+    passes.joinAll()
+    assertEquals("one more pass, not two", 2, probes)
+    assertTrue(store.contains("old"))
+    store.retry({ JsonLoad.Missing }, { probes++; null }) { _, _ -> throw AssertionError("no server answers") }
+    assertEquals("a later ask is a pass of its own", 3, probes)
+  }
+
+  // fe#555: what the receiver holds the broadcast for. The clock set right after the writing boot's
+  // last pass moves the write time on at once, with no probe or logout (no pass runs here), so the
+  // next boot counts from the corrected write time.
+  @Test
+  fun aClockSetMovesTheWriteTimeOnWithoutAPass() = runTest {
+    val folder = File(dir, "pending")
+    val hour = 3_600_000L
+    var now = System.currentTimeMillis()
+    var sinceBoot = 1_000L
+    var boot = "7"
+    val store = PendingRevokes(folder, PlainCipher(), sinceBootMs = { sinceBoot }, boot = { boot }) { now }
+    assertTrue(store.remember(Account("srv", "Home", 1, "reader", "https://old.invalid", signedInAt = Instant.EPOCH), "old"))
+    val old = File(folder, "${sha256Hex("old")}.bin")
+    assertTrue(old.setLastModified(now - 365L * 24 * hour))
+    now += hour
+    sinceBoot += hour
+    store.reanchor()
+    assertEquals((now - hour).toDouble(), old.lastModified().toDouble(), 2_000.0)
+    boot = "8"
+    sinceBoot = 60_000L
+    now += hour
+    store.retry({ JsonLoad.Missing }, { null }) { _, _ -> throw AssertionError("no server answers") }
+    assertTrue("the next boot counts from the corrected write time", store.contains("old"))
   }
 
   // A request that does not open this time (a Keystore that refuses, a read that fails) is tried

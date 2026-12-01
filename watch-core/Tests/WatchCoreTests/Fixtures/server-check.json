@@ -1,0 +1,30 @@
+[
+  {
+    "name": "the account's own server: kept",
+    "answer": {
+      "server_id": "srv",
+      "version": "2.7.0",
+      "capabilities": { "unauthorized_mark": true }
+    },
+    "this_server": true
+  },
+  {
+    "name": "another server now at the address: not kept, its unauthorized_mark included",
+    "answer": {
+      "server_id": "other",
+      "version": "2.7.0",
+      "capabilities": { "unauthorized_mark": true }
+    },
+    "this_server": false
+  },
+  {
+    "name": "an answer naming no server_id is not this server's (every supported server sends one)",
+    "answer": { "version": "2.5.0", "capabilities": { "listening_sync": true } },
+    "this_server": false
+  },
+  {
+    "name": "a blank server_id is not this server's",
+    "answer": { "server_id": "", "version": "2.7.0" },
+    "this_server": false
+  }
+]

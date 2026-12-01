@@ -65,6 +65,7 @@ import app.audiosilo.wear.net.WorkRequests
 import app.audiosilo.wear.playback.LoadedBook
 import app.audiosilo.wear.playback.PlayerEngine
 import app.audiosilo.wear.phone.PhoneLink
+import app.audiosilo.wear.storage.ClockChangeReceiver
 import app.audiosilo.wear.storage.DeviceIdentity
 import app.audiosilo.wear.storage.Files
 import app.audiosilo.wear.storage.KeystoreCipher
@@ -130,6 +131,13 @@ internal fun restoredPhase(token: JsonLoad<String>, owner: JsonLoad<Account>, se
   val info = (server as? JsonLoad.Value)?.value
   return if (info != null && !info.supportsWatch) AppModel.Phase.TooOld(info.version) else AppModel.Phase.Ready
 }
+
+/**
+ * The kept `/server` answer as a launch takes it: one an earlier build kept from another server now
+ * at the address is not the account's (fe#552, `checkServer`'s rule), so it counts as missing.
+ */
+internal fun keptServerOf(owner: Account?, kept: JsonLoad<ServerInfo>): JsonLoad<ServerInfo> =
+  if (kept is JsonLoad.Value && owner != null && !AddressPicker.isThisServer(kept.value, owner.serverId)) JsonLoad.Missing else kept
 
 /**
  * Whether the listening a launch recovers from has been read (fe#505, fe#540): the places, acks
@@ -200,7 +208,12 @@ class AppModel private constructor(private val context: Context) {
   val files = Files(context)
   private val tokens = TokenStore(files.session, KeystoreCipher())
   private val revokes =
-    PendingRevokes(files.pendingRevokes, KeystoreCipher("audiosilo.revokes"), boot = { PendingRevokes.bootId(context) })
+    PendingRevokes(
+      files.pendingRevokes,
+      KeystoreCipher("audiosilo.revokes"),
+      boot = { PendingRevokes.bootId(context) },
+      waiting = { ClockChangeReceiver.enable(context, it) },
+    )
   val deviceId: String = DeviceIdentity.deviceId(files.deviceIdFile)
   /** Durable: it names whose listening a launch recovers and which token it sends (`startSession`). */
   private val accountFile = JsonFile(files.account, Account.serializer(), durable = true)
@@ -395,7 +408,7 @@ class AppModel private constructor(private val context: Context) {
     val storedAccount = accountFile.load()
     val owner = (storedAccount as? JsonLoad.Value)?.value
     val account = owner.takeIf { token != null }
-    val keptServer = serverFile.load()
+    val keptServer = keptServerOf(owner, serverFile.load())
     val revokeRecorded = revokeRecorded(session)
     val leaving = tokens.signOutPending || revokeRecorded || (token != null && storedAccount == JsonLoad.Missing)
     val phase = restoredPhase(session, storedAccount, keptServer)
@@ -452,8 +465,23 @@ class AppModel private constructor(private val context: Context) {
   /** A logout is recorded for the session's token: its sign-out is under way (`restoreSession`'s `leaving`). */
   private fun revokeRecorded(session: JsonLoad<String>): Boolean = (session as? JsonLoad.Value)?.value?.let(revokes::contains) == true
 
+  /**
+   * A pass over the pending sign-outs: at launch, on a network, after a sign-out, and when the
+   * wall clock is set ([clockSet]).
+   */
   private fun retryRevokes() {
     scope.launch(Dispatchers.IO) { revokes.retry(tokens::load) }
+  }
+
+  /**
+   * The wall clock was set (`ClockChangeReceiver`, fe#555): the pending sign-outs' write times move
+   * on to it at once (`PendingRevokes.reanchor`, the job returned, which needs no network), then a
+   * pass as on a network, which may take its probes' time and is not waited for.
+   */
+  internal fun clockSet(): Job {
+    val moved = scope.launch(Dispatchers.IO) { revokes.reanchor() }
+    retryRevokes()
+    return moved
   }
 
   /** The session token, null when signed out (or it no longer opens). */
@@ -555,6 +583,9 @@ class AppModel private constructor(private val context: Context) {
     val info = orNull { ApiClient(router.base(a), null).serverInfo() } ?: return
     // Signed out (or switched) while it was asked: the answer is no longer this account's.
     if (_account.value?.accountId != a.accountId) return
+    // Another server now at the address (fe#552): not this one, so its answer is not kept (its
+    // `unauthorized_mark` would decide whose a 401 is), as if it had not answered.
+    if (!AddressPicker.isThisServer(info, a.serverId)) return
     _server.value = info
     serverFile.write(info)
     _phase.value = if (info.supportsWatch) Phase.Ready else Phase.TooOld(info.version)

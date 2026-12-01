@@ -179,10 +179,21 @@ final class AppModel: ObservableObject {
     publishState()
   }
 
-  /// The account and server kept here; nil before the watch's first unlock, when none reads.
+  /// The account and server kept here; nil before the watch's first unlock, when none reads. A
+  /// server answer an earlier build kept from another server now at the address is not the
+  /// account's (fe#552, `checkServer`'s rule): dropped, on disk too, where a background download
+  /// reads it. Checked against the account kept even with no token (Wear's `keptServerOf`): a
+  /// sign-in again for that account keeps the server answer it finds.
   private static func readKept() -> (account: Account?, server: ServerInfo?)? {
     guard let hasToken = Keychain.hasToken() else { return nil }
-    return (hasToken ? Account.load() : nil, ServerCache.load())
+    let stored = Account.load()
+    let account = hasToken ? stored : nil
+    var server = ServerCache.load()
+    if let a = stored, let s = server, !AddressPicker.isThisServer(s, serverId: a.serverId) {
+      server = nil
+      ServerCache.save(nil)
+    }
+    return (account, server)
   }
 
   /// What the screens start on for what is kept.
@@ -350,7 +361,10 @@ final class AppModel: ObservableObject {
     guard let a = account else { return }
     guard let info = try? await APIClient(base: router.base(for: a), token: nil).serverInfo(),
       // Signed out (or switched) while it was asked: the answer is no longer this account's.
-      !Task.isCancelled, account?.accountId == a.accountId, account?.signedInAt == a.signedInAt
+      !Task.isCancelled, account?.accountId == a.accountId, account?.signedInAt == a.signedInAt,
+      // Another server now at the address (fe#552): not this one, so its answer is not kept (its
+      // `unauthorized_mark` would decide whose a 401 is), as if it had not answered.
+      AddressPicker.isThisServer(info, serverId: a.serverId)
     else { return }
     server = info
     ServerCache.save(info)

@@ -4403,7 +4403,12 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   too): a 401 marked `X-AudioSilo-Unauthorized` is the server's; on a server whose last `/server`
   said `unauthorized_mark` an unmarked one is a sign-in proxy's, whatever its body; else the body
   decides (the server's JSON `error`, or the proxy's). The client carries the flag
-  (`APIClient`/`ApiClient` `marksUnauthorized`, from the kept `/server`; the Apple Watch's
+  (`APIClient`/`ApiClient` `marksUnauthorized`, from the kept `/server`, which `checkServer` keeps
+  only when its `server_id` is the account's: another server now at the paired URL counts as not
+  this one and its answer is dropped, as is one that names none (the phone's
+  `acceptsServerAnswer`; every server the watch supports sends it), fe#552,
+  `AddressPicker.isThisServer`, shared cases in `server-check.json`; a launch drops a kept answer
+  the same rule turns down, one an earlier build kept from another server; the Apple Watch's
   background download reads `ServerCache`, and a refused download whose body can't be read (before
   the first unlock) counts as the server's unless it marks its 401s; a sign-in only for the server
   already read) and sets `APIError.fromProxy`. A proxy's 401 never signs out: a book fails with the
@@ -4924,16 +4929,23 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   sync or confirmed discard. If a retry sends it while the screen is open, the original tap
   completes sign-out. Pending listening also blocks an incoming replacement account. Before
   leaving, the watch seals the former session's logout request under `noBackupFilesDir/pending-revokes`.
-  Launch and connectivity changes retry it after a tokenless check of the issuing server's ID.
+  Launch, connectivity changes and a wall clock set (`ClockChangeReceiver`, a manifest receiver for
+  `TIME_SET`, not exported, which runs with the app closed too, fe#555) retry it after a tokenless check of the
+  issuing server's ID. The receiver is off in the manifest and on only while a request waits
+  (`PendingRevokes`'s `waiting`: on before one is sealed, then what each pass leaves, under one
+  lock), so a watch with none is not woken for every clock set. A pass asked for while another
+  waits to start is that pass (a cold start's launch, network and clock-set asks probe once more).
   A successful logout or the server's confirmation that the token has expired removes the request,
   and so does 30 days without either (`PendingRevokes.MAX_AGE_MS`). The age is monotonic within
   the boot that wrote the request (fe#540): it carries the boot's identity (the kernel's
   `/proc/sys/kernel/random/boot_id`, else `Settings.Global.BOOT_COUNT`: `PendingRevokes.bootId`)
   and `elapsedRealtime`, so a wall clock behind at the write and set right since never drops it early,
   and each pass in that boot moves the file's write time on to where the wall clock now puts the
-  write (never back: a clock set back since would make a later boot drop it early). In a later
-  boot (or with no boot identity) the age is the file's write time; one ahead of the clock (set
-  back since, or a boot not given the time yet) counts again from now, stamped
+  write (never back: a clock set back since would make a later boot drop it early); when the clock
+  is set right after the writing boot's last pass, the clock receiver does this at once
+  (`PendingRevokes.reanchor`: no network, so the broadcast is held only for it, not for the pass
+  that follows). In a later boot (or with no boot identity) the age is the file's write time; one
+  ahead of the clock (set back since, or a boot not given the time yet) counts again from now, stamped
   with this boot's identity where there is one, so the clock set right later in that boot never
   drops it untried. A request that does not open on a pass (a read that fails, a Keystore that
   refuses) is tried again on the next and still ages by its write time. A session the watch

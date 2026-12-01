@@ -13,6 +13,7 @@ import app.audiosilo.wear.core.Wire
 import app.audiosilo.wear.core.sha256Hex
 import app.audiosilo.wear.net.ApiClient
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.BadPaddingException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
@@ -31,10 +32,25 @@ internal class PendingRevokes(
   private val sinceBootMs: () -> Long = SystemClock::elapsedRealtime,
   /** This boot's identity (`bootId`), null when unknown: the age is then the wall clock's. */
   private val boot: () -> String? = { null },
+  /**
+   * Told whether a request waits, so `ClockChangeReceiver` is on only then (fe#555): true before
+   * one is sealed, then what each pass leaves.
+   */
+  private val waiting: (Boolean) -> Unit = {},
   /** Wall-clock ms (the tests' seam). */
   private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
   private val sending = Mutex()
+
+  /** A pass asked for that has not started: one asked for meanwhile is that pass. */
+  private val passQueued = AtomicBoolean(false)
+
+  /**
+   * Held while `waiting` is told (a request sealed meanwhile never finds the receiver turned off
+   * after it), and while a write time moves (`inBootAge`: a pass and `reanchor` never put back the
+   * time the other moved on).
+   */
+  private val lock = Any()
 
   private fun file(token: String): File = File(directory, "${sha256Hex(token)}.bin")
 
@@ -46,7 +62,11 @@ internal class PendingRevokes(
     val addresses =
       listOfNotNull(first, account.addresses?.home, account.addresses?.away, account.serverUrl).distinctBy(AddressPicker::trimSlashes)
     val written = boot()
-    return seal(file(token), RevokeRequest(account.serverId, addresses, token, written, written?.let { sinceBootMs() }))
+    val request = RevokeRequest(account.serverId, addresses, token, written, written?.let { sinceBootMs() })
+    return synchronized(lock) {
+      waiting(true)
+      seal(file(token), request)
+    }
   }
 
   /** Write `request` sealed at `kept`: false when it can't be (a full disk). */
@@ -59,11 +79,57 @@ internal class PendingRevokes(
       false
     }
 
+  private fun open(kept: File): RevokeRequest =
+    Wire.json.decodeFromString(RevokeRequest.serializer(), cipher.open(kept.readBytes()).decodeToString())
+
+  /**
+   * The wall clock was set (fe#555, `ClockChangeReceiver`): each request this boot wrote has its
+   * file's write time moved on to where the clock now puts the write, as a pass does (`ageMs`), but
+   * at once: no probe, no logout, and no wait for a pass in flight (its network calls can outlast
+   * the broadcast). Moving it on only, it never undoes what a pass does meanwhile. A request that
+   * does not open now waits for the next pass.
+   */
+  fun reanchor() {
+    for (kept in directory.listFiles().orEmpty()) {
+      if (kept.extension != "bin") continue
+      try {
+        inBootAge(kept, open(kept))
+      } catch (_: Exception) {
+        // Not opened this time (a Keystore that refuses, a read that fails): the next pass.
+      }
+    }
+  }
+
+  /**
+   * A pass over the requests. One asked for while another waits to start is that pass, which reads
+   * everything after the ask: a cold start's launch, network and clock-set asks probe once more,
+   * not three times.
+   */
   suspend fun retry(
     session: () -> JsonLoad<String>,
     probe: suspend (String) -> String? = { ApiClient.probeServerId(it) },
     logout: suspend (String, String) -> Unit = { base, token -> ApiClient(base, token).logout() },
-  ) = sending.withLock {
+  ) {
+    if (!passQueued.compareAndSet(false, true)) return
+    var started = false
+    try {
+      sending.withLock {
+        started = true
+        passQueued.set(false)
+        pass(session, probe, logout)
+        synchronized(lock) { waiting(directory.listFiles().orEmpty().any { it.extension == "bin" }) }
+      }
+    } finally {
+      // Cancelled while it waited for the pass in flight: the next ask queues one again.
+      if (!started) passQueued.set(false)
+    }
+  }
+
+  private suspend fun pass(
+    session: () -> JsonLoad<String>,
+    probe: suspend (String) -> String?,
+    logout: suspend (String, String) -> Unit,
+  ) {
     for (kept in directory.listFiles().orEmpty()) {
       if (kept.extension != "bin") continue
       try {
@@ -73,7 +139,7 @@ internal class PendingRevokes(
         if (local == JsonLoad.Unreadable || (local is JsonLoad.Value && kept == file(local.value))) continue
         val request =
           try {
-            Wire.json.decodeFromString(RevokeRequest.serializer(), cipher.open(kept.readBytes()).decodeToString())
+            open(kept)
           } catch (_: BadPaddingException) {
             // Sealed by a key the Keystore no longer holds, or damaged: no server can ever be told.
             kept.delete()
@@ -153,16 +219,9 @@ internal class PendingRevokes(
    * it untried; else its write time is moved to now.
    */
   private fun ageMs(kept: File, request: RevokeRequest?, now: Long): Long {
-    val writtenBoot = request?.boot
-    val writtenSinceBoot = request?.sinceBootMs
+    inBootAge(kept, request)?.let { return it }
     val current = boot()
     val sinceBoot = sinceBootMs()
-    if (writtenBoot != null && writtenSinceBoot != null && writtenBoot == current && sinceBoot >= writtenSinceBoot) {
-      val age = sinceBoot - writtenSinceBoot
-      val anchor = now - age
-      if (anchor - kept.lastModified() > ANCHOR_SLACK_MS) kept.setLastModified(anchor)
-      return age
-    }
     val written = kept.lastModified()
     if (written > now) {
       val stamped =
@@ -172,6 +231,25 @@ internal class PendingRevokes(
       return 0
     }
     return if (written > 0) now - written else 0
+  }
+
+  /**
+   * `ageMs` within the boot that wrote `request`: its age by the monotonic clock, the file's write
+   * time moved on (never back) to where the wall clock now puts the write. Null in a later boot,
+   * with no boot identity, or with `request` null. The clock is read under `lock`: a pass that read
+   * it just before the clock was set never puts back the time `reanchor` moved on since.
+   */
+  private fun inBootAge(kept: File, request: RevokeRequest?): Long? {
+    val writtenBoot = request?.boot ?: return null
+    val writtenSinceBoot = request.sinceBootMs ?: return null
+    synchronized(lock) {
+      val sinceBoot = sinceBootMs()
+      if (writtenBoot != boot() || sinceBoot < writtenSinceBoot) return null
+      val age = sinceBoot - writtenSinceBoot
+      val anchor = nowMs() - age
+      if (anchor - kept.lastModified() > ANCHOR_SLACK_MS) kept.setLastModified(anchor)
+      return age
+    }
   }
 
   companion object {

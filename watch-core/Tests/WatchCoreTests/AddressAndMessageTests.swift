@@ -248,6 +248,23 @@ final class AddressPickerTests: XCTestCase {
     }
   }
 
+  // fe#552: a `/server` answer is kept only from the account's own server, so another server now at
+  // the paired URL never leaves its `unauthorized_mark` to decide whose a 401 is. Wear reads the
+  // same cases, each answer through the real wire decoder.
+  func testTheSharedServerCheckCases() throws {
+    struct Vector: Decodable {
+      var name: String
+      var answer: ServerInfo
+      var thisServer: Bool
+    }
+    let url = try XCTUnwrap(Bundle.module.url(forResource: "server-check", withExtension: "json"))
+    let vectors = try Wire.decoder.decode([Vector].self, from: Data(contentsOf: url))
+    XCTAssertFalse(vectors.isEmpty)
+    for v in vectors {
+      XCTAssertEqual(AddressPicker.isThisServer(v.answer, serverId: "srv"), v.thisServer, v.name)
+    }
+  }
+
   func testOwnAddresses() {
     XCTAssertTrue(AddressPicker.isOwn("http://192.168.0.5:8080/", serverURL: "https://paired", addresses: addrs))
     XCTAssertTrue(AddressPicker.isOwn("https://paired", serverURL: "https://paired/", addresses: nil))
