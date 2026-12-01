@@ -70,6 +70,7 @@ import app.audiosilo.wear.storage.DeviceIdentity
 import app.audiosilo.wear.storage.Files
 import app.audiosilo.wear.storage.KeystoreCipher
 import app.audiosilo.wear.storage.PendingRevokes
+import app.audiosilo.wear.storage.ReplacedSession
 import app.audiosilo.wear.storage.SignInEnd
 import app.audiosilo.wear.storage.StorageWait
 import app.audiosilo.wear.storage.TokenStore
@@ -169,6 +170,16 @@ internal fun PairMessage.wasTaken(taken: String?): Boolean = receiptKey != null 
  */
 internal fun signsInOverOwner(owner: Account, pair: PairMessage, signOutPending: Boolean, revokeRecorded: Boolean): Boolean =
   !signOutPending && !revokeRecorded && owner.accountId == pair.accountId
+
+/**
+ * The session a sign-in is about to write over or empty, recorded so it ends on its server (fe#555): a
+ * Send again whose `GET /me` got no word, or one that did not open at launch (setup showed) and does now.
+ * `owner`: the account kept on disk, whose session it is. Not a Replace's, which signs that account out
+ * itself (`leaveAccount`), and never the token now kept (`issued`).
+ */
+internal fun replacedSession(change: AccountChange, session: JsonLoad<String>, owner: JsonLoad<Account>, issued: String): ReplacedSession? =
+  if (change == AccountChange.Replace || session !is JsonLoad.Value || session.value == issued || owner !is JsonLoad.Value) null
+  else ReplacedSession(owner.value, session.value)
 
 class AppModel private constructor(private val context: Context) {
   sealed interface SetupStatus {
@@ -305,6 +316,7 @@ class AppModel private constructor(private val context: Context) {
   /** Whether the backstop is scheduled, as far as this process knows (null: not asked yet). */
   private var backstopOn: Boolean? = null
   private var storageRetry: Job? = null
+  private var frontRevokes: Job? = null
 
   /** Waiting for the storage to read (fe#505): its count toward Start over, and the retries. */
   private val storageWait = StorageWait(files.storageGate)
@@ -468,12 +480,17 @@ class AppModel private constructor(private val context: Context) {
   private fun revokeRecorded(session: JsonLoad<String>): Boolean = (session as? JsonLoad.Value)?.value?.let(revokes::contains) == true
 
   /**
-   * A pass over the pending sign-outs: at launch, on a network, after a sign-out, and when the
-   * wall clock is set ([clockSet]).
+   * A pass over the pending sign-outs: at launch, on coming to the foreground, on a network, after a
+   * sign-out, and when the wall clock is set ([clockSet]). In front, what it leaves is tried again from
+   * the first wait on (`PendingRevokes.retryInFront`).
    */
   private fun retryRevokes() {
     scope.launch(Dispatchers.IO) { revokes.retry(tokens::load) }
+    frontRevokes?.cancel()
+    frontRevokes = if (inForeground) scope.launch(Dispatchers.IO) { revokes.retryInFront(tokens::load, ::online) } else null
   }
+
+  private fun online(): Boolean = context.getSystemService(ConnectivityManager::class.java)?.activeNetwork != null
 
   /**
    * The wall clock was set (`ClockChangeReceiver`, fe#555): the pending sign-outs' write times move
@@ -518,14 +535,14 @@ class AppModel private constructor(private val context: Context) {
     AddressPicker.pick(a.serverUrl, a.addresses, a.serverId, patient = { ApiClient.patientProbe(it) }) { ApiClient.probeServerId(it) }
 
   /** Whether `a` is still the session signed in (not signed out, switched or signed in again). */
-  private fun isSession(a: Account): Boolean {
+  fun isSession(a: Account): Boolean {
     val now = _account.value
     return now?.accountId == a.accountId && now.signedInAt == a.signedInAt
   }
 
   /**
-   * The kept session's client; `base` has answered as `a`'s server, and sends while `a` is signed in and
-   * `holds` (the router's proof of it). Asked and told on the main thread, which the router's pick lives on.
+   * The kept session's client; `base` has answered as `a`'s server, and sends while `holds` (the router's
+   * proof of it, asked and told on the main thread, which its pick lives on) and `a` is signed in.
    */
   private fun tokenClient(a: Account, base: String, holds: () -> Boolean = { router.holds(base) }): ApiClient? {
     val token = tokens.token() ?: return null
@@ -534,7 +551,8 @@ class AppModel private constructor(private val context: Context) {
       token,
       marksUnauthorized = _server.value?.marksUnauthorized,
       serverId = a.serverId,
-      holds = { withContext(Dispatchers.Main.immediate) { isSession(a) && holds() } },
+      holds = { withContext(Dispatchers.Main.immediate) { holds() } },
+      signedIn = { isSession(a) },
     ) {
       withContext(Dispatchers.Main.immediate) { router.disproved(it) }
     }
@@ -581,6 +599,7 @@ class AppModel private constructor(private val context: Context) {
     router.stopRechecks()
     retryTimer?.cancel()
     retryTimer = null
+    frontRevokes?.cancel()
     _account.value?.let { router.leaveHome(it) }
     // Sync v2: the playing span is cut, then the SyncWorker takes what waits.
     engine.cutForBackground()
@@ -711,13 +730,15 @@ class AppModel private constructor(private val context: Context) {
       val base = if (inApp) router.proven(a) { inForeground } else tokenlessPick(a)
       // Signed out or switched while it picked: this account's token goes nowhere now.
       if (_account.value?.accountId != a.accountId) return SyncSchedule.Outcome.DONE
-      // No address answered as this server: a failed attempt, as offline. Nor when the pick it waited
-      // for was dropped (the app went to the background). The next run picks.
+      // Signed in again while it picked: with the new token, from the start. A flush here would end as
+      // offline, and end one the app makes meanwhile (`Outbox.flush` goes on with the last call's server).
+      if (!isSession(a)) return SyncSchedule.Outcome.RETRY
+      // No address answered as this server: a failed attempt, as offline. The next run picks.
       val api = base?.let { tokenClient(a, it) { if (inApp) router.holds(it) else !AddressRouter.aged(asked) } } ?: NoServer
       _syncing.value = true
       try {
         for (round in 1..SyncSchedule.WORKER_ROUNDS) {
-          if (_account.value?.accountId != a.accountId) break
+          if (!isSession(a)) break
           outbox.flush(api)
           if (outbox.unsentCount == 0 || outbox.lastFlushFailed) break
         }
@@ -1137,10 +1158,11 @@ class AppModel private constructor(private val context: Context) {
         signedInAt = Instant.now(),
         passwordEpoch = p.passwordEpoch,
       )
+    val replaced = replacedSession(change, tokens.load(), accountFile.load(), session.token)
     // Recorded before the watch keeps its token or not, and before the phone is told (fe#555). The passes ask
     // each address again before the token goes there, so the base is recorded however old its answer is.
     val end =
-      revokes.takeExchanged(a, session.token, exchanged.base.takeIf { signedIn.itself }) {
+      revokes.takeExchanged(a, session.token, exchanged.base.takeIf { signedIn.itself }, replaced) {
         when {
           // Signed out or switched while it was exchanged: not for the watch as it is now.
           _account.value?.accountId != current?.accountId -> SignInEnd.MOVED_ON
@@ -1150,7 +1172,10 @@ class AppModel private constructor(private val context: Context) {
           else -> SignInEnd.KEPT
         }
       }
-    if (end != SignInEnd.KEPT) endUnkept(session.token, ::proven)
+    if (end != SignInEnd.KEPT) {
+      endUnkept(session.token, ::proven)
+      if (replaced != null) retryRevokes()
+    }
     when (end) {
       SignInEnd.KEPT -> Unit
       SignInEnd.MOVED_ON -> {
@@ -1168,6 +1193,8 @@ class AppModel private constructor(private val context: Context) {
     _pendingReplace.value = null
     settlePair(p, refused = false)
     publishState()
+    // Once it is no session of this account any more: what still runs with it ends as offline (`isSession`).
+    replaced?.let { endUnkept(it.token) { it.at(a, proven()) } }
     if (inForeground) {
       becameActive()
     } else {
@@ -1180,8 +1207,8 @@ class AppModel private constructor(private val context: Context) {
   }
 
   /**
-   * A session the watch does not keep ends on its server too, as Sign out ends one (`leaveAccount`): a
-   * logout that gets no answer is tried again (fe#540).
+   * A session the watch does not keep (any more) ends on its server too, as Sign out ends one
+   * (`leaveAccount`): a logout that gets no answer is tried again (fe#540).
    */
   private fun endUnkept(token: String, base: () -> String?) {
     scope.launch {

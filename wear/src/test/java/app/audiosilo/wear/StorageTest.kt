@@ -4,6 +4,7 @@ package app.audiosilo.wear
 
 import android.content.Intent
 import app.audiosilo.wear.core.Account
+import app.audiosilo.wear.core.AccountChange
 import app.audiosilo.wear.core.AckStore
 import app.audiosilo.wear.core.BookRef
 import app.audiosilo.wear.core.DownloadIndex
@@ -26,6 +27,7 @@ import app.audiosilo.wear.storage.DeviceIdentity
 import app.audiosilo.wear.storage.Files
 import app.audiosilo.wear.storage.KeystoreCipher
 import app.audiosilo.wear.storage.PendingRevokes
+import app.audiosilo.wear.storage.ReplacedSession
 import app.audiosilo.wear.storage.SignInEnd
 import app.audiosilo.wear.storage.StorageWait
 import app.audiosilo.wear.storage.TokenCipher
@@ -37,9 +39,12 @@ import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
@@ -72,6 +77,7 @@ private class RefusingCipher(private val inner: TokenCipher = PlainCipher()) : T
   }
 }
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class TokenStoreTest {
   private val dir: File = NioFiles.createTempDirectory("tokens").toFile()
 
@@ -394,6 +400,81 @@ class TokenStoreTest {
     assertEquals("a later ask is a pass of its own", 3, probes)
   }
 
+  // fe#568: a sign-out whose logout failed waited for the app to come forward again. In front it is tried
+  // again: one address a try, in turn, backing off.
+  @Test
+  fun inFrontAWaitingSignOutIsTriedAgain() = runTest {
+    val told = mutableListOf<Boolean>()
+    val store = PendingRevokes(File(dir, "front"), PlainCipher(), sinceBootMs = { testScheduler.currentTime }, waiting = { told += it })
+    val account =
+      Account("srv", "Home", 1, "reader", "https://paired.invalid", ServerAddresses("http://home.invalid", "https://away.invalid/"), Instant.EPOCH)
+    assertTrue(store.remember(account, "old"))
+    assertTrue(store.remember(account, "older"))
+    var up: String? = null
+    val probed = mutableListOf<Pair<Long, String>>()
+    val ended = mutableListOf<Pair<String, String>>()
+    val tries =
+      launch {
+        store.retryInFront({ JsonLoad.Missing }, { true }, { probed += testScheduler.currentTime to it; if (it == up) "srv" else null }) { base, token ->
+          ended += base to token
+        }
+      }
+    advanceTimeBy(106_000)
+    assertEquals(
+      listOf(15_000L to "http://home.invalid", 45_000L to "https://away.invalid/", 105_000L to "https://paired.invalid"),
+      probed,
+    )
+    assertTrue(ended.isEmpty() && store.contains("old"))
+    // The server is back, at the away address: its turn comes, and one answer does for both.
+    up = "https://away.invalid/"
+    advanceUntilIdle()
+    assertEquals(listOf(225_000L to "http://home.invalid", 465_000L to "https://away.invalid/"), probed.drop(3))
+    assertEquals(setOf(up to "old", up to "older"), ended.toSet())
+    assertTrue("none waits: no more tries", tries.isCompleted)
+    assertEquals(465_000L, testScheduler.currentTime)
+    assertEquals(false, told.last())
+  }
+
+  // Denied: with nothing waiting, no network or another server there, nothing is sent, and it ends.
+  @Test
+  fun inFrontTheTriesEndAndSendNothingToAnotherServer() = runTest {
+    val store = PendingRevokes(File(dir, "front"), PlainCipher(), sinceBootMs = { testScheduler.currentTime })
+    suspend fun tries(online: Boolean, session: JsonLoad<String> = JsonLoad.Missing): Int {
+      var probes = 0
+      store.retryInFront({ session }, { online }, { probes++; "other" }) { _, _ -> throw AssertionError("another server") }
+      return probes
+    }
+    assertEquals("nothing waits", 0, tries(online = true))
+    assertEquals(0L, testScheduler.currentTime)
+    assertTrue(store.remember(Account("srv", "Home", 1, "reader", "https://away.invalid", signedInAt = Instant.EPOCH), "old"))
+    assertEquals("no network: the radio stays off", 0, tries(online = false))
+    assertEquals(6, tries(online = true))
+    assertEquals("the session on disk says nothing", 0, tries(online = true, session = JsonLoad.Unreadable))
+    assertTrue(store.contains("old"))
+    File(File(dir, "front"), "${sha256Hex("old")}.bin").writeBytes(ByteArray(0))
+    val now = testScheduler.currentTime
+    assertEquals("an emptied mark waits for nothing", 0, tries(online = true))
+    assertEquals(now, testScheduler.currentTime)
+  }
+
+  // The answer proves its address for 90 s (fe#560): a logout that took longer leaves the rest to the next try.
+  @Test
+  fun inFrontAnOldAnswerIsNoProofForTheNextSignOut() = runTest {
+    var since = 0L
+    val store = PendingRevokes(File(dir, "front"), PlainCipher(), sinceBootMs = { since })
+    val account = Account("srv", "Home", 1, "reader", "https://away.invalid", signedInAt = Instant.EPOCH)
+    assertTrue(store.remember(account, "a"))
+    assertTrue(store.remember(account, "b"))
+    var probes = 0
+    val sentAfter = mutableListOf<Int>()
+    store.retryInFront({ JsonLoad.Missing }, { true }, { probes++; "srv" }) { _, _ ->
+      sentAfter += probes
+      since += 90_000
+    }
+    assertEquals("asked again first", listOf(1, 2), sentAfter)
+    assertFalse(store.contains("a") || store.contains("b"))
+  }
+
   // fe#555: what the receiver holds the broadcast for. The clock set right after the writing boot's
   // last pass moves the write time on at once, with no probe or logout (no pass runs here), so the
   // next boot counts from the corrected write time.
@@ -530,7 +611,16 @@ class TokenStoreTest {
 
     fun keep() = tokens.startSession(account, accountFile, "new")
 
-    fun take(decide: () -> SignInEnd) = revokes.takeExchanged(account, "new", null, decide)
+    fun take(decide: () -> SignInEnd) = revokes.takeExchanged(account, "new", null, decide = decide)
+
+    /** The same over the session on disk, as `AppModel.signIn` passes it. */
+    fun takeOver(decide: () -> SignInEnd): SignInEnd {
+      val replaced = replacedSession(AccountChange.SameAccount, tokens.load(), accountFile.load(), "new")
+      return revokes.takeExchanged(account, "new", "https://exchange.invalid", replaced, decide)
+    }
+
+    /** Signed in as `account` with the token "old". */
+    fun signedIn() = also { assertTrue(accountFile.write(account) && tokens.setToken("old")) }
 
     fun records() = File(folder, "pending").listFiles().orEmpty().map { it.name }
 
@@ -540,6 +630,10 @@ class TokenStoreTest {
       revokes.retry(tokens::load, { "srv" }) { _, token -> ended += token }
       return ended
     }
+
+    /** A pass during a sign-in: it reads no session (nothing there is its answer yet) and logs nothing out. */
+    suspend fun unreadPass() =
+      revokes.retry({ throw AssertionError("read before the sign-in ended") }, { "srv" }) { _, _ -> throw AssertionError("logged out") }
 
     /** `AppModel.restoreSession`'s rule: a departure mark for the session on disk signs it out. */
     fun launchesSignedOut() = (tokens.load() as? JsonLoad.Value)?.value?.let(revokes::contains) ?: true
@@ -586,6 +680,137 @@ class TokenStoreTest {
     }
   }
 
+  // fe#555: a Send again whose GET /me got no word wrote over the old session without ending it. Killed
+  // at each point: whichever is on disk stays live, the other ends.
+  @Test
+  fun aSignInOverASessionKilledAnywhereEndsTheOneNotOnDisk() = runTest {
+    val kills = mapOf<String, Triple<String?, List<String>, SignInProcess.() -> Unit>>(
+      "once recorded" to Triple("old", listOf("new"), { takeOver { throw Killed() } }),
+      "between the account and the token" to Triple("old", listOf("new"), { takeOver { accountFile.write(account); throw Killed() } }),
+      "once the token is kept" to Triple("new", listOf("old"), { takeOver { assertTrue(keep()); throw Killed() } }),
+      "once kept, its record gone" to Triple("new", listOf("old"), { takeOver { assertTrue(keep()); SignInEnd.KEPT }; throw Killed() }),
+      "once not kept" to Triple("old", listOf("new"), { takeOver { SignInEnd.NOT_KEPT }; throw Killed() }),
+      "the account changed" to Triple("old", listOf("new"), { takeOver { SignInEnd.MOVED_ON }; throw Killed() }),
+      "cleared, then not kept" to
+        Triple(null, listOf("new", "old"), { takeOver { assertTrue(tokens.beginSignOut()); SignInEnd.NOT_KEPT }; throw Killed() }),
+      "cleared, then kept" to
+        Triple("new", listOf("old"), { takeOver { assertTrue(tokens.beginSignOut() && keep()); SignInEnd.KEPT }; throw Killed() }),
+    )
+    for ((case, kill) in kills) {
+      val (live, ended, run) = kill
+      val cipher = PlainCipher()
+      val folder = NioFiles.createTempDirectory(dir.toPath(), "over").toFile()
+      try {
+        SignInProcess(folder, cipher).signedIn().run()
+        throw AssertionError("not killed: $case")
+      } catch (_: Killed) {
+      }
+      val again = SignInProcess(folder, cipher)
+      if (live != null) assertFalse("$case: a launch keeps it signed in", again.launchesSignedOut())
+      assertEquals(case, ended, again.pass().sorted())
+      assertEquals(case, emptyList<String>(), again.records())
+      assertEquals(case, live?.let { JsonLoad.Value(it) } ?: JsonLoad.Missing, again.tokens.load())
+      assertEquals("$case: once only", emptyList<String>(), again.pass())
+    }
+  }
+
+  // A server that moved, at an address that only redirects (no `first`): what the new sign-in says of its
+  // addresses ends the session it wrote over, where the old ones no longer answer. Not another server's.
+  @Test
+  fun aSessionSignedInOverIsAskedForAtTheNewOnesAddressesToo() = runTest {
+    for (sameServer in listOf(true, false)) {
+      val p = SignInProcess(File(dir, "moved-$sameServer").apply { mkdirs() }, PlainCipher()).signedIn()
+      val moved = p.account.copy(serverId = if (sameServer) "srv" else "other", serverUrl = "https://moved.invalid")
+      val replaced = replacedSession(AccountChange.SignIn, p.tokens.load(), p.accountFile.load(), "new")
+      p.revokes.takeExchanged(moved, "new", null, replaced) { assertTrue(p.keep()); SignInEnd.KEPT }
+      val probed = mutableListOf<String>()
+      val ended = mutableListOf<String>()
+      val probe: suspend (String) -> String? = { url -> probed += url; "srv".takeIf { url == "https://moved.invalid" } }
+      p.revokes.retry(p.tokens::load, probe) { url, token -> ended += "$token $url" }
+      assertEquals(if (sameServer) listOf("https://moved.invalid") else listOf("https://away.invalid"), probed)
+      assertEquals(if (sameServer) listOf("old https://moved.invalid") else emptyList(), ended)
+    }
+  }
+
+  // The same with no kill: kept, the old session gets one logout where the exchange was answered, and
+  // the retries after it; a pass at any point leaves both alone.
+  @Test
+  fun aSessionSignedInOverIsLoggedOutOnceTheNewOneIsKept() = runTest {
+    val told = mutableListOf<Boolean>()
+    val p = SignInProcess(File(dir, "over"), PlainCipher(), waiting = { told += it }).signedIn()
+    val both = setOf("${sha256Hex("new")}.exchanged", "${sha256Hex("old")}.exchanged")
+    val end =
+      p.takeOver {
+        runBlocking {
+          p.unreadPass()
+          assertEquals("both recorded first", both, p.records().toSet())
+          assertTrue(p.keep())
+          p.unreadPass()
+          assertEquals(both, p.records().toSet())
+        }
+        SignInEnd.KEPT
+      }
+    assertEquals(SignInEnd.KEPT, end)
+    assertEquals(listOf("${sha256Hex("old")}.exchanged"), p.records())
+    assertEquals("it waits", true, told.last())
+    assertFalse("no departure mark", p.launchesSignedOut())
+    assertTrue(p.revokes.endUnkept("old", "https://exchange.invalid") { _, _ -> throw java.io.IOException("offline") })
+    val probed = mutableListOf<String>()
+    p.revokes.retry(p.tokens::load, { probed += it; null }) { _, _ -> throw AssertionError("no server answers") }
+    assertEquals(listOf("https://exchange.invalid", "https://away.invalid"), probed)
+    val tried = mutableListOf<Pair<String, String>>()
+    assertFalse(p.revokes.endUnkept("old", "https://exchange.invalid") { base, token -> tried += base to token })
+    assertEquals(listOf("https://exchange.invalid" to "old"), tried)
+    assertEquals(emptyList<String>(), p.records())
+    assertEquals("none waits", false, told.last())
+    assertEquals(JsonLoad.Value("new"), p.tokens.load())
+  }
+
+  // A pass that read the session just before a sign-in over it: the record there by then is that sign-in's.
+  @Test
+  fun aPassThatReadTheSessionBeforeASignInOverItKeepsItsRecord() = runTest {
+    val p = SignInProcess(File(dir, "late"), PlainCipher()).signedIn()
+    // One left from before, the session it names still on disk.
+    p.takeOver { SignInEnd.KEPT }
+    val old = listOf("${sha256Hex("old")}.exchanged")
+    assertEquals(old, p.records())
+    var reads = 0
+    p.revokes.retry(
+      { p.tokens.load().also { if (reads++ == 0) p.takeOver { assertTrue(p.keep()); SignInEnd.KEPT } } },
+      { null },
+    ) { _, _ -> throw AssertionError("no server answers") }
+    assertEquals(old, p.records())
+    assertEquals("its logout is still to come", listOf("old"), p.pass())
+  }
+
+  // One already leaving keeps its sign-out's record alone; another server's is not given the exchange's
+  // address; and whose session it is comes from the disk, a Replace ending its own.
+  @Test
+  fun onlyASessionWithNoSignOutOfItsOwnIsReplaced() = runTest {
+    val p = SignInProcess(File(dir, "leaving"), PlainCipher()).signedIn()
+    assertTrue(p.revokes.remember(p.account, "old"))
+    p.takeOver { assertEquals(setOf("${sha256Hex("new")}.exchanged", "${sha256Hex("old")}.bin"), p.records().toSet()); SignInEnd.KEPT }
+    val other = SignInProcess(File(dir, "other"), PlainCipher())
+    val elsewhere = Account("other", "Home", 1, "reader", "https://other.invalid", signedInAt = Instant.EPOCH)
+    other.revokes.takeExchanged(other.account, "new", "https://exchange.invalid", ReplacedSession(elsewhere, "old")) {
+      assertTrue(other.keep())
+      SignInEnd.KEPT
+    }
+    val probed = mutableListOf<String>()
+    other.revokes.retry(other.tokens::load, { probed += it; "srv" }) { _, _ -> throw AssertionError("not its server") }
+    assertEquals(listOf("https://other.invalid"), probed)
+    val session = JsonLoad.Value("old")
+    val owner = JsonLoad.Value(p.account)
+    assertEquals("old", replacedSession(AccountChange.SameAccount, session, owner, "new")?.token)
+    assertEquals("did not open at launch, does now", "old", replacedSession(AccountChange.SignIn, session, owner, "new")?.token)
+    assertNull(replacedSession(AccountChange.Replace, session, owner, "new"))
+    assertNull("never the token now kept", replacedSession(AccountChange.SameAccount, session, owner, "old"))
+    for (none in listOf(JsonLoad.Missing, JsonLoad.Unreadable, JsonLoad.Corrupt)) {
+      assertNull(replacedSession(AccountChange.SameAccount, none, owner, "new"))
+      assertNull(replacedSession(AccountChange.SameAccount, session, none, "new"))
+    }
+  }
+
   // The same with no kill: a pass at any point of the sign-in (a network return, the one Replace's
   // sign-out asks for) never ends the session it is about to keep.
   @Test
@@ -596,11 +821,11 @@ class TokenStoreTest {
       p.take {
         runBlocking {
           // Not even read: what it reads here is not yet the sign-in's answer.
-          p.revokes.retry({ throw AssertionError("read before the sign-in ended") }, { "srv" }) { _, _ -> throw AssertionError("logged out") }
+          p.unreadPass()
           assertEquals("recorded first", listOf("${sha256Hex("new")}.exchanged"), p.records())
           assertEquals("the clock receiver is on", true, told.last())
           assertTrue(p.keep())
-          p.revokes.retry({ throw AssertionError("read before the sign-in ended") }, { "srv" }) { _, _ -> throw AssertionError("logged out") }
+          p.unreadPass()
         }
         SignInEnd.KEPT
       }
@@ -768,6 +993,18 @@ class TokenStoreTest {
     pending.writeText("in the way")
     assertEquals(SignInEnd.KEPT, p.take { assertTrue(p.keep()); SignInEnd.KEPT })
     assertEquals(JsonLoad.Value("new"), p.tokens.load())
+    // The session signed in over too, kept or not: the one on disk lives.
+    for (kept in listOf(true, false)) {
+      val over = SignInProcess(File(dir, "full-$kept").apply { mkdirs() }, PlainCipher()).signedIn()
+      val blocked = File(over.folder, "pending").apply { writeText("in the way") }
+      over.takeOver {
+        assertTrue(blocked.delete())
+        if (kept) assertTrue(over.keep())
+        if (kept) SignInEnd.KEPT else SignInEnd.NOT_KEPT
+      }
+      assertEquals(listOf(if (kept) "old" else "new"), over.pass())
+      assertEquals(emptyList<String>(), over.records())
+    }
   }
 
   // The rename to a sign-out's request refused: the record stays as it was made, and is still ended.

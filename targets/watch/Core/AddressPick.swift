@@ -38,6 +38,8 @@ final class AddressPick {
   private var generation = 0
   /// Counts sign-outs: a request still waiting for the pick then sends nothing.
   private var signOuts = 0
+  /// Counts sign-ins: a request of the sign-in before makes no pick any more (`proven`).
+  private var signIns = 0
   /// A pick is in flight, which a request waiting for its address joins (`proven`).
   private var picking = false
   /// What the last pick to land proved (nil: nothing), by its generation, and when it asked.
@@ -129,27 +131,35 @@ final class AddressPick {
 
   /// Where a token may go, once the pick allows it: the pick in flight is joined (a launch's, or a
   /// newer one that dropped it), else one is made (`home`, asked as it begins: false for a background
-  /// one, `AddressPicker.candidates`). Nil when no address answered as this server, after a sign-out
-  /// meanwhile, when the pick it made was dropped, or once the waiting task is cancelled (the pull
-  /// before play's timeout).
+  /// one, `AddressPicker.candidates`). Its own pick dropped (leaving home), it makes one more: nil
+  /// there was no word on an address, and a Send again exchanged anew for it (fe#552). Nil when no
+  /// address answered as this server, after a sign-out or another sign-in meanwhile, when the second
+  /// pick was dropped too, or once the waiting task is cancelled (the pull before play's timeout).
   func proven(serverURL: String, addresses: ServerAddresses?, serverId: String,
               home: @MainActor () -> Bool = { true }) async -> String?
   {
     let session = signOuts
-    var made = false
+    let signIn = signIns
+    var made: Int?
+    var again = false
     while session == signOuts {
       if let url = tokenBase(serverURL: serverURL, addresses: addresses) { return url }
-      if Task.isCancelled { return nil }
+      // After a sign-in these are the addresses of the one before: a pick of them would move the new one's.
+      if Task.isCancelled || signIn != signIns { return nil }
       if !picking {
-        if made { return nil }
-        made = true
+        // Its own landed too old to count, or was dropped for the second time.
+        if made == generation || again { return nil }
+        again = made != nil
         begin(serverURL: serverURL, addresses: addresses, serverId: serverId, home: home())
+        made = generation
       }
       let joined = generation
       await changes()
-      // It landed: its answer is as new as one of our own, also when nothing answered (unless it was
-      // read only after a suspension).
-      if let landed, landed.generation == joined, session == signOuts, Self.isProof(asked: landed.asked, now: now()) {
+      // It landed, or one made since: its answer is as new as one of our own, also when nothing answered
+      // (unless it was read only after a suspension, or its address was let go since: leaving home).
+      if let landed, landed.generation >= joined, session == signOuts, Self.isProof(asked: landed.asked, now: now()),
+        landed.url.map({ holds($0) }) ?? true
+      {
         return AddressPicker.tokenBase(current: landed.url, serverURL: serverURL, addresses: addresses)
       }
     }
@@ -203,6 +213,7 @@ final class AddressPick {
   /// checked it). A probe still in flight is dropped: its answer is older than the exchange's. So is
   /// every upload handed over before it (`ProvenAddresses.end`).
   func start(at url: String?, asked: ContinuousClock.Instant? = nil) {
+    signIns += 1
     drop()
     // What an account before this one proved is not this one's.
     proofs = [:]

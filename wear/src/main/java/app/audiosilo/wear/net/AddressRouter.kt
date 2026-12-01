@@ -53,6 +53,9 @@ class AddressRouter(
   /** Counts sign-outs: a request still waiting for the pick then sends nothing. */
   private val signOuts = AtomicInteger()
 
+  /** Counts sign-ins: a request of the sign-in before makes no pick any more ([proven]). */
+  private val signIns = AtomicInteger()
+
   /** A pick is in flight, which a request waiting for its address joins ([proven]). */
   @Volatile private var picking = false
 
@@ -109,27 +112,35 @@ class AddressRouter(
   /**
    * Where the token may go, once the pick allows it: the pick in flight is joined (a launch's, or a
    * newer one that dropped it), else one is made (`home`, asked as it begins: false for a background
-   * one, `AddressPicker.candidates`). Null when no address answered as this server, after a sign-out
-   * meanwhile, or when the pick it made was dropped.
+   * one, `AddressPicker.candidates`). Its own pick dropped (leaving home), it makes one more: null
+   * there was no word on an address, and a Send again exchanged anew for it (fe#552). Null when no
+   * address answered as this server, after a sign-out or another sign-in meanwhile, or when the second
+   * pick was dropped too.
    */
   suspend fun proven(account: Account, home: () -> Boolean = { true }): String? {
     val session = signOuts.get()
-    var made = false
+    val signIn = signIns.get()
+    var made: Int? = null
+    var again = false
     while (session == signOuts.get()) {
       // Read before the state it waits on.
       val seen = changes.value
       tokenBase(account)?.let { return it }
+      // These are the addresses of the sign-in before: a pick of them would move the new one's.
+      if (signIn != signIns.get()) return null
       if (!picking) {
-        if (made) return null
-        made = true
+        // Its own landed too old to count, or was dropped for the second time.
+        if (made == generation.get() || again) return null
+        again = made != null
         begin(account, home())
+        made = generation.get()
       }
       val joined = generation.get()
       changes.first { it != seen }
-      // It landed: its answer is as new as one of our own, also when nothing answered (unless it was
-      // read only after a freeze).
+      // It landed, or one made since: its answer is as new as one of our own, also when nothing answered
+      // (unless it was read only after a freeze, or its address was let go since: leaving home).
       val l = landed
-      if (l != null && l.generation == joined && session == signOuts.get() && !aged(l.asked, clock())) {
+      if (l != null && l.generation >= joined && session == signOuts.get() && !aged(l.asked, clock()) && l.url?.let { holds(it) } != false) {
         return AddressPicker.tokenBase(l.url, account.serverUrl, account.addresses)
       }
     }
@@ -158,6 +169,7 @@ class AddressRouter(
    * it; null when it did not answer there itself).
    */
   fun start(at: String?, asked: Instant = clock()) {
+    signIns.incrementAndGet()
     drop()
     // What an account before this one proved is not this one's.
     proofs.clear()
@@ -245,7 +257,7 @@ class AddressRouter(
   fun leaveHome(account: Account) {
     drop()
     account.addresses?.home?.let { proofs.remove(AddressPicker.trimSlashes(it)) }
-    if (pick.value?.let { AddressPicker.isHome(it, account.addresses) } == true) move(null)
+    move(pick.value?.takeUnless { AddressPicker.isHome(it, account.addresses) })
   }
 
   /** Signed out: no pick. */
@@ -257,10 +269,10 @@ class AddressRouter(
     move(null)
   }
 
+  /** The caller's [move] then wakes what waits: last, as a waiter on the main thread runs inside it. */
   private fun drop() {
     generation.incrementAndGet()
     picking = false
-    changes.update { it + 1 }
   }
 
   companion object {
@@ -288,7 +300,8 @@ class AddressRouter(
  * proven on the network its probe ran over, and a run can outlast that network: on the phone's
  * connection the watch leaves the house mid-book, where the same private address (home, or the paired
  * URL) may be another box. So a pick `HOME_RECHECK` old is made again with no token, as the foreground
- * does, before the next request carries the token. One that proves nothing ends the run.
+ * does, before the next request carries the token. One that proves nothing ends the run. So does a session
+ * that is no longer the one signed in (the client's `signedIn`).
  */
 class ProvenBookServer(
   private val account: Account,

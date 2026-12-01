@@ -34,13 +34,16 @@ import java.time.Instant
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
@@ -313,6 +316,68 @@ class ApiClientTest {
       } catch (_: IOException) {}
     }
     assertEquals(1, server.requestCount)
+  }
+
+  // fe#555: a Send again ends the token it replaces. What still runs with it ends as offline: its 401
+  // would fail a book as signed out, or say so over Continue listening.
+  @Test
+  fun a401ThatCrossedTheEndOfItsSessionIsNoAnswer() = runTest {
+    var live = true
+    val api = ApiClient(base(), "t", serverId = "srv", signedIn = { live })
+    val calls = listOf<suspend () -> Unit>({ api.allProgress() }, { api.item(BookRef(1, "A/B")) }, { api.download(1, "A/B/1.mp3", 0, null).close() })
+    for (call in calls) {
+      for (replaced in listOf(true, false)) {
+        live = true
+        server.dispatcher =
+          object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+              if (request.path == "/api/v1/server") return json("""{"server_id":"srv"}""")
+              live = !replaced
+              return json("""{"error":"invalid or expired token"}""", 401).setHeader(UnauthorizedOrigin.HEADER, "unauthorized")
+            }
+          }
+        try {
+          call()
+          fail("no error")
+        } catch (_: IOException) {
+          assertTrue(replaced)
+        } catch (e: APIError) {
+          assertFalse("a 401 of the session signed in stays one", replaced)
+        }
+      }
+      live = false
+      val sent = server.requestCount
+      try {
+        call()
+        fail("no error")
+      } catch (_: IOException) {}
+      assertEquals("the token goes nowhere", sent, server.requestCount)
+    }
+  }
+
+  // The address's proof ended while the request was out (90 s, home left): whose the 401 is was asked since,
+  // so a sign-out, or a proxy's refusal, is said as one, never as "can't reach".
+  @Test
+  fun a401ThatOutlivedItsAddressesProofIsStillOne() = runTest {
+    for (proxy in listOf(false, true)) {
+      var proven = true
+      server.dispatcher =
+        object : Dispatcher() {
+          override fun dispatch(request: RecordedRequest): MockResponse {
+            if (request.path == "/api/v1/server" && !proxy) return json("""{"server_id":"srv"}""")
+            proven = false
+            val refusal = json("""{"error":"invalid or expired token"}""", 401)
+            return if (proxy) refusal else refusal.setHeader(UnauthorizedOrigin.HEADER, "unauthorized")
+          }
+        }
+      try {
+        ApiClient(base(), "t", marksUnauthorized = true, serverId = "srv", holds = { proven }).allProgress()
+        fail("no error")
+      } catch (e: APIError) {
+        assertEquals(401, e.status)
+        assertEquals(proxy, e.fromProxy)
+      }
+    }
   }
 
   @Test
@@ -719,6 +784,142 @@ class AddressRouterTest {
     launch.join()
     assertEquals(away, router.current.value)
     assertEquals("home only by the foreground's pick", 1, held.asked.count { it == home })
+  }
+
+  // fe#552: the wrist drops during a Send again's own pick. Null was no word from the server, so the
+  // watch exchanged again for a session it had.
+  @Test
+  fun aWaiterWhoseOwnPickWasDroppedOnLeavingAsksOnceMore() = runTest {
+    val held = HeldProbe()
+    val router = AddressRouter(this, probe = held.probe)
+    val again = async { router.proven(standIn) { false } }
+    runCurrent()
+    router.leaveHome(standIn)
+    runCurrent()
+    assertEquals("its own pick dropped: asked once more", listOf(paired, paired), held.asked)
+    held.gate(paired).complete(null)
+    held.gate(away).complete("srv")
+    assertEquals(away, again.await())
+    assertEquals(away, router.current.value)
+    // With a home address, home not again.
+    val both = HeldProbe()
+    val second = AddressRouter(this, probe = both.probe)
+    var inFront = true
+    val pull = async { second.proven(account) { inFront } }
+    runCurrent()
+    inFront = false
+    second.leaveHome(account)
+    runCurrent()
+    assertEquals(away, both.asked.last())
+    both.gate(away).complete("srv")
+    assertEquals(away, pull.await())
+    both.gate(home).complete("srv")
+    runCurrent()
+    assertEquals(away, second.current.value)
+    assertEquals(1, both.asked.count { it == home })
+  }
+
+  // Denied: another server there by then gets no token, and nothing is asked a third time.
+  @Test
+  fun aWaiterWhosePickWasDroppedGetsNoAddressUnasked() = runTest {
+    val stranger = HeldProbe()
+    val router = AddressRouter(this, probe = stranger.probe)
+    val again = async { router.proven(only) { false } }
+    runCurrent()
+    router.leaveHome(only)
+    runCurrent()
+    stranger.gate(paired).complete("other")
+    assertNull(again.await())
+    assertNull(router.current.value)
+    val held = HeldProbe()
+    val twice = AddressRouter(this, probe = held.probe)
+    val dropped = async { twice.proven(only) { false } }
+    runCurrent()
+    twice.leaveHome(only)
+    runCurrent()
+    twice.leaveHome(only)
+    assertNull(dropped.await())
+    assertEquals(listOf(paired, paired), held.asked)
+    held.gate(paired).complete("srv")
+    runCurrent()
+    assertNull("a dropped pick's answer", twice.current.value)
+  }
+
+  // Home answered, and the app left before the waiter heard: that address is not handed out.
+  @Test
+  fun aWaiterWhosePickLandedHomeAsTheAppLeftAsksAgainAway() = runTest {
+    val held = HeldProbe()
+    val router = AddressRouter(this, probe = held.probe)
+    var inFront = true
+    val again = async { router.proven(account) { inFront } }
+    runCurrent()
+    val leaves =
+      launch(UnconfinedTestDispatcher(testScheduler)) {
+        router.current.first { it == home }
+        inFront = false
+        router.leaveHome(account)
+      }
+    held.gate(home).complete("srv")
+    runCurrent()
+    leaves.join()
+    held.gate(away).complete("srv")
+    assertEquals(away, again.await())
+    assertEquals(1, held.asked.count { it == home })
+  }
+
+  // Only leaving home: a newer pick that took its own's place is its answer, also when it proved nothing,
+  // and after a sign-in its addresses are the ones before.
+  @Test
+  fun aWaiterWhosePickWasDroppedOtherwiseAsksNothingMore() = runTest {
+    val held = HeldProbe()
+    val router = AddressRouter(this, probe = held.probe)
+    val own = async { router.proven(only) }
+    runCurrent()
+    val newer = launch { router.repick(only) }
+    runCurrent()
+    held.gate(paired).complete(null)
+    assertNull(own.await())
+    newer.join()
+    assertEquals(listOf(paired, paired), held.asked)
+    val signedIn = HeldProbe()
+    val second = AddressRouter(this, probe = signedIn.probe)
+    val before = async { second.proven(only) }
+    runCurrent()
+    second.start(away)
+    assertNull(before.await())
+    signedIn.gate(paired).complete("srv")
+    runCurrent()
+    assertEquals(listOf(paired), signedIn.asked)
+    assertEquals(away, second.current.value)
+    // Nor one that only joined the pick, woken inside the sign-in itself (on the main thread): asked again
+    // for the account by then, it finds the sign-in's address, with no pick of its own.
+    val launched = HeldProbe()
+    val third = AddressRouter(this, probe = launched.probe)
+    val launch = launch { third.repick(only) }
+    runCurrent()
+    val next = only.copy(serverUrl = away)
+    val joined = async(UnconfinedTestDispatcher(testScheduler)) { third.proven(only) to third.proven(next) }
+    third.start(away)
+    assertEquals(null to away, joined.await())
+    launched.gate(paired).complete("srv")
+    launch.join()
+    assertEquals(listOf(paired), launched.asked)
+    assertEquals(away, third.current.value)
+  }
+
+  // A home-only server: asked again for this request, the pick never staying on home.
+  @Test
+  fun aWaiterWhosePickWasDroppedNeverKeepsHome() = runTest {
+    val homeOnly = account.copy(serverUrl = home, addresses = ServerAddresses(home))
+    val held = HeldProbe()
+    val router = AddressRouter(this, probe = held.probe)
+    val again = async { router.proven(homeOnly) { false } }
+    runCurrent()
+    router.leaveHome(homeOnly)
+    runCurrent()
+    held.gate(home).complete("srv")
+    assertEquals(home, again.await())
+    assertNull(router.current.value)
   }
 
   // A slow link: the last address to try gets the longer wait, the ones before it don't.

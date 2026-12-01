@@ -4392,7 +4392,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   session on the server each time (D6, fe#219). A 401, any other refusal or no answer at all
   exchanges the pair's token as a first sign-in does (with no answer the watch may only be at an
   address it can't reach, and the exchange tries the pair's `base_url`, away and home; the token
-  kept is then ended there, best effort: on the Apple Watch, `AccountRules.endsKeptToken`, fe#322,
+  kept is then ended there: on Wear recorded first, `replacedSession`; on the Apple Watch best
+  effort, `AccountRules.endsKeptToken`, fe#322,
   once the transfers and runs still carrying it are cancelled and asked for again
   (`DownloadManager.tokenReplaced`): refused 401 after it ended, one would fail its book as signed
   out; a refusal or break of a request sent with another token changes no book, but ends that
@@ -4459,7 +4460,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   `redirected-answer.json`), in an exchange neither: that sign-in stands, with no pick and no logout
   sent there. What a person or a wake waits on goes through `provenClient()`, which joins the pick
   in flight or makes one (`Core/AddressPick.swift`, Wear `AddressRouter.proven`), takes one that
-  proved nothing for its answer, and returns at once when given up on. A local start waits no longer
+  proved nothing for its answer, makes one more when leaving home dropped its own (a background one
+  by then; fe#552), and returns at once when given up on. A local start waits no longer
   than the pull before play always did: with nothing proven, or a proof with less than 15 s left
   (each recheck's), and a home address, the address to fall back to is asked beside home and used as
   soon as it answers (not while the pick is home, only its proof too old: it would flip to away and
@@ -4981,7 +4983,10 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   (`PendingRevokes`'s `waiting`: on before one is sealed, then what each pass, and each exchanged
   session once kept or ended, leaves, under one lock), so a watch with none is not woken for every
   clock set. A pass asked for while another waits to start is that pass (a cold start's launch,
-  network and clock-set asks probe once more).
+  network and clock-set asks probe once more). While the app stays in front, what a pass leaves is
+  tried again (fe#568, `PendingRevokes.retryInFront`, `FRONT_RETRY_MS`: 15 s, doubling, six tries from the
+  last ask for a pass, none in the background or with no network): each asks one address, the next
+  in turn, and its answer does for every request that has it, for 90 s.
   A successful logout or the server's confirmation that the token has expired removes the request,
   and so does 30 days without either (`PendingRevokes.MAX_AGE_MS`). The age is monotonic within
   the boot that wrote the request (fe#540): it carries the boot's identity (the kernel's
@@ -5013,8 +5018,15 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   (`PendingRevokes.endUnkept`): the request goes when that lands, else the retries take it. After a
   kill in between, a pass decides by the session on disk: that token there means kept (the record
   goes, no logout), none or another means logged out, and a session that does not read or open says
-  nothing yet. One issued as another server or user than the pair names is recorded and ended the
-  same way, at the address that issued it alone (`endStray`; nowhere when that one only redirected).
+  nothing yet. The session a sign-in writes over or empties with no sign-out of its own
+  (`replacedSession`: a Send again whose `GET /me` got no word, or a session that did not open at
+  launch and does now) is recorded and in hand with it, also as `.exchanged`: whichever of the two is
+  the session on disk lives, and the other ends. The replaced one gets one logout where the exchange
+  was answered once the new one is kept, then the passes (on the same server at the new account's
+  addresses too, before its own); a book's run with it ends as offline and is
+  retried with the new token, and no request of it reads its 401 as a sign-out (`ApiClient`'s
+  `signedIn`). One issued as another server or user than the pair names is recorded and ended the same
+  way, at the address that issued it alone (`endStray`; nowhere when that one only redirected).
   Start over's moves hold `TokenStore`'s lock, so a pass never finds a session that goes back as gone,
   and a token opened before the move goes with its file. A pair for the account on disk signs in over
   it only when no sign-out of it is under way (`signsInOverOwner`: no emptied session and no logout
