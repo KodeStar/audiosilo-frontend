@@ -721,6 +721,80 @@ class AddressRouterTest {
     assertEquals("home only by the foreground's pick", 1, held.asked.count { it == home })
   }
 
+  // fe#552: the wrist drops during a Send again's own pick. Null was no word from the server, so the
+  // watch exchanged again for a session it had.
+  @Test
+  fun aWaiterWhoseOwnPickWasDroppedOnLeavingAsksOnceMore() = runTest {
+    val held = HeldProbe()
+    val router = AddressRouter(this, probe = held.probe)
+    val again = async { router.proven(standIn) { false } }
+    runCurrent()
+    router.leaveHome(standIn)
+    runCurrent()
+    assertEquals("its own pick dropped: asked once more", listOf(paired, paired), held.asked)
+    held.gate(paired).complete(null)
+    held.gate(away).complete("srv")
+    assertEquals(away, again.await())
+    assertEquals(away, router.current.value)
+    // With a home address, home not again.
+    val both = HeldProbe()
+    val second = AddressRouter(this, probe = both.probe)
+    var inFront = true
+    val pull = async { second.proven(account) { inFront } }
+    runCurrent()
+    inFront = false
+    second.leaveHome(account)
+    runCurrent()
+    assertEquals(away, both.asked.last())
+    both.gate(away).complete("srv")
+    assertEquals(away, pull.await())
+    both.gate(home).complete("srv")
+    runCurrent()
+    assertEquals(away, second.current.value)
+    assertEquals(1, both.asked.count { it == home })
+  }
+
+  // Denied: another server there by then gets no token, and nothing is asked a third time.
+  @Test
+  fun aWaiterWhosePickWasDroppedGetsNoAddressUnasked() = runTest {
+    val stranger = HeldProbe()
+    val router = AddressRouter(this, probe = stranger.probe)
+    val again = async { router.proven(only) { false } }
+    runCurrent()
+    router.leaveHome(only)
+    runCurrent()
+    stranger.gate(paired).complete("other")
+    assertNull(again.await())
+    assertNull(router.current.value)
+    val held = HeldProbe()
+    val twice = AddressRouter(this, probe = held.probe)
+    val dropped = async { twice.proven(only) { false } }
+    runCurrent()
+    twice.leaveHome(only)
+    runCurrent()
+    twice.leaveHome(only)
+    assertNull(dropped.await())
+    assertEquals(listOf(paired, paired), held.asked)
+    held.gate(paired).complete("srv")
+    runCurrent()
+    assertNull("a dropped pick's answer", twice.current.value)
+  }
+
+  // A home-only server: asked again for this request, the pick never staying on home.
+  @Test
+  fun aWaiterWhosePickWasDroppedNeverKeepsHome() = runTest {
+    val homeOnly = account.copy(serverUrl = home, addresses = ServerAddresses(home))
+    val held = HeldProbe()
+    val router = AddressRouter(this, probe = held.probe)
+    val again = async { router.proven(homeOnly) { false } }
+    runCurrent()
+    router.leaveHome(homeOnly)
+    runCurrent()
+    held.gate(home).complete("srv")
+    assertEquals(home, again.await())
+    assertNull(router.current.value)
+  }
+
   // A slow link: the last address to try gets the longer wait, the ones before it don't.
   @Test
   fun onlyTheLastAddressIsWaitedForLonger() = runTest {

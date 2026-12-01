@@ -109,20 +109,25 @@ class AddressRouter(
   /**
    * Where the token may go, once the pick allows it: the pick in flight is joined (a launch's, or a
    * newer one that dropped it), else one is made (`home`, asked as it begins: false for a background
-   * one, `AddressPicker.candidates`). Null when no address answered as this server, after a sign-out
-   * meanwhile, or when the pick it made was dropped.
+   * one, `AddressPicker.candidates`). Its own pick dropped (leaving home), it makes one more: null
+   * there was no word on an address, and a Send again exchanged anew for it (fe#552). Null when no
+   * address answered as this server, after a sign-out meanwhile, or when the second pick was dropped
+   * too.
    */
   suspend fun proven(account: Account, home: () -> Boolean = { true }): String? {
     val session = signOuts.get()
-    var made = false
+    var made: Int? = null
+    var again = false
     while (session == signOuts.get()) {
       // Read before the state it waits on.
       val seen = changes.value
       tokenBase(account)?.let { return it }
       if (!picking) {
-        if (made) return null
-        made = true
+        // Its own landed too old to count, or was dropped for the second time.
+        if (made == generation.get() || again) return null
+        again = made != null
         begin(account, home())
+        made = generation.get()
       }
       val joined = generation.get()
       changes.first { it != seen }

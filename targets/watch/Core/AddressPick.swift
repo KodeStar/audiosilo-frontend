@@ -129,21 +129,25 @@ final class AddressPick {
 
   /// Where a token may go, once the pick allows it: the pick in flight is joined (a launch's, or a
   /// newer one that dropped it), else one is made (`home`, asked as it begins: false for a background
-  /// one, `AddressPicker.candidates`). Nil when no address answered as this server, after a sign-out
-  /// meanwhile, when the pick it made was dropped, or once the waiting task is cancelled (the pull
-  /// before play's timeout).
+  /// one, `AddressPicker.candidates`). Its own pick dropped (leaving home), it makes one more: nil
+  /// there was no word on an address, and a Send again exchanged anew for it (fe#552). Nil when no
+  /// address answered as this server, after a sign-out meanwhile, when the second pick was dropped
+  /// too, or once the waiting task is cancelled (the pull before play's timeout).
   func proven(serverURL: String, addresses: ServerAddresses?, serverId: String,
               home: @MainActor () -> Bool = { true }) async -> String?
   {
     let session = signOuts
-    var made = false
+    var made: Int?
+    var again = false
     while session == signOuts {
       if let url = tokenBase(serverURL: serverURL, addresses: addresses) { return url }
       if Task.isCancelled { return nil }
       if !picking {
-        if made { return nil }
-        made = true
+        // Its own landed too old to count, or was dropped for the second time.
+        if made == generation || again { return nil }
+        again = made != nil
         begin(serverURL: serverURL, addresses: addresses, serverId: serverId, home: home())
+        made = generation
       }
       let joined = generation
       await changes()

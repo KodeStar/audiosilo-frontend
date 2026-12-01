@@ -711,8 +711,7 @@ class AppModel private constructor(private val context: Context) {
       val base = if (inApp) router.proven(a) { inForeground } else tokenlessPick(a)
       // Signed out or switched while it picked: this account's token goes nowhere now.
       if (_account.value?.accountId != a.accountId) return SyncSchedule.Outcome.DONE
-      // No address answered as this server: a failed attempt, as offline. Nor when the pick it waited
-      // for was dropped (the app went to the background). The next run picks.
+      // No address answered as this server: a failed attempt, as offline. The next run picks.
       val api = base?.let { tokenClient(a, it) { if (inApp) router.holds(it) else !AddressRouter.aged(asked) } } ?: NoServer
       _syncing.value = true
       try {

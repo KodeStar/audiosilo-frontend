@@ -4459,7 +4459,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   `redirected-answer.json`), in an exchange neither: that sign-in stands, with no pick and no logout
   sent there. What a person or a wake waits on goes through `provenClient()`, which joins the pick
   in flight or makes one (`Core/AddressPick.swift`, Wear `AddressRouter.proven`), takes one that
-  proved nothing for its answer, and returns at once when given up on. A local start waits no longer
+  proved nothing for its answer, makes one more when leaving home dropped its own (a background one
+  by then; fe#552), and returns at once when given up on. A local start waits no longer
   than the pull before play always did: with nothing proven, or a proof with less than 15 s left
   (each recheck's), and a home address, the address to fall back to is asked beside home and used as
   soon as it answers (not while the pick is home, only its proof too old: it would flip to away and

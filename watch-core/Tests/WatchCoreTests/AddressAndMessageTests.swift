@@ -410,14 +410,18 @@ final class AddressPickTests: XCTestCase {
     await held.asks(2)
     inFront = false
     pick.leaveHome(serverURL: lan, addresses: both)
+    await held.asks(3)
+    XCTAssertEqual(held.asked.last, away, "its own pick dropped: asked once more")
+    await held.answer(away, "srv")
     let url = await refresh.value
-    XCTAssertNil(url, "its own pick was dropped")
+    XCTAssertEqual(url, away)
+    pick.disproved(away)
     let launch = Task { await pick.repick(serverURL: lan, addresses: both, serverId: "srv") }
-    await held.asks(4)
+    await held.asks(5)
     let joined = Task { await pick.proven(serverURL: lan, addresses: both, serverId: "srv") { inFront } }
     for _ in 0..<10 { await Task.yield() }
     pick.leaveHome(serverURL: lan, addresses: both)
-    await held.asks(5)
+    await held.asks(6)
     XCTAssertEqual(held.asked.last, away)
     await held.answer(away, "srv")
     let got = await joined.value
@@ -426,6 +430,64 @@ final class AddressPickTests: XCTestCase {
     await launch.value
     XCTAssertEqual(pick.current, away)
     XCTAssertEqual(held.asked.filter { $0 == lan }.count, 2, "home only by the two foreground picks")
+  }
+
+  // fe#552: the wrist drops during a Send again's own pick. Nil was no word from the server, so the
+  // watch exchanged again for a session it had.
+  func testAWaiterWhoseOwnPickWasDroppedOnLeavingAsksOnceMore() async {
+    let held = HeldProbe()
+    let pick = AddressPick(probe: held.probe)
+    let again = Task { await pick.proven(serverURL: paired, addresses: addrs, serverId: "srv") { false } }
+    await held.asks(1)
+    pick.leaveHome(serverURL: paired, addresses: addrs)
+    await held.asks(2)
+    await held.answer(paired, nil)
+    await held.asks(4)  // the dropped pick's away too: its answer is no pick
+    XCTAssertEqual(held.asked, [paired, paired, away, away])
+    await held.answer(away, "srv")
+    let url = await again.value
+    XCTAssertEqual(url, away)
+    XCTAssertEqual(pick.current, away)
+  }
+
+  // Denied: another server there by then gets no token, and nothing is asked a third time.
+  func testAWaiterWhosePickWasDroppedGetsNoAddressUnasked() async {
+    let held = HeldProbe()
+    let pick = AddressPick(probe: held.probe)
+    let stranger = Task { await pick.proven(serverURL: paired, addresses: nil, serverId: "srv") { false } }
+    await held.asks(1)
+    pick.leaveHome(serverURL: paired, addresses: nil)
+    await held.asks(2)
+    await held.answer(paired, "other")
+    var url = await stranger.value
+    XCTAssertNil(url)
+    XCTAssertNil(pick.current)
+    let twice = Task { await pick.proven(serverURL: paired, addresses: nil, serverId: "srv") { false } }
+    await held.asks(3)
+    pick.leaveHome(serverURL: paired, addresses: nil)
+    await held.asks(4)
+    pick.leaveHome(serverURL: paired, addresses: nil)
+    url = await twice.value
+    XCTAssertNil(url)
+    XCTAssertEqual(held.asked.count, 4)
+    await held.answer(paired, "srv")
+    for _ in 0..<10 { await Task.yield() }
+    XCTAssertNil(pick.current, "a dropped pick's answer")
+  }
+
+  // A home-only server: asked again for this request, the pick never staying on home.
+  func testAWaiterWhosePickWasDroppedNeverKeepsHome() async {
+    let held = HeldProbe()
+    let pick = AddressPick(probe: held.probe)
+    let only = ServerAddresses(home: lan, away: nil)
+    let again = Task { await pick.proven(serverURL: lan, addresses: only, serverId: "srv") { false } }
+    await held.asks(1)
+    pick.leaveHome(serverURL: lan, addresses: only)
+    await held.asks(2)
+    await held.answer(lan, "srv")
+    let url = await again.value
+    XCTAssertEqual(url, lan)
+    XCTAssertNil(pick.current)
   }
 
   // A home-only server: a background flush asks it each time, and the pick never stays on it.
