@@ -294,14 +294,15 @@ class ApiClientTest {
   @Test
   fun aRedirectNowhereIsNoAnswer() = runTest {
     val all = posts + listOf<Pair<String, suspend (ApiClient) -> Unit>>("progress" to { it.allProgress() })
-    for (location in listOf(null, "market://details")) {
+    // A 304, 305 or 306 is followed nowhere, a Location or not.
+    for ((status, location) in listOf(302 to null, 302 to "market://details", 304 to null, 305 to "/x", 306 to null)) {
       for ((what, request) in all) {
-        server.enqueue(MockResponse().setResponseCode(302).apply { if (location != null) setHeader("Location", location) })
+        server.enqueue(MockResponse().setResponseCode(status).apply { if (location != null) setHeader("Location", location) })
         try {
           request(ApiClient(base(), "t"))
-          fail("$what $location answered")
+          fail("$what $status $location answered")
         } catch (e: IOException) {
-          assertTrue("$what $location", AddressPicker.noAnswer(e))
+          assertTrue("$what $status $location", AddressPicker.noAnswer(e))
         }
         server.takeRequest()
       }

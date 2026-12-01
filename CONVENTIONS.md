@@ -4484,8 +4484,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   same host's https from http on the default ports), and only as a POST: a 301, 302 or 303 makes it a GET
   without its body, whose answer is none to it. Otherwise it is no answer, as offline, and nothing is sent
   there: the outbox and the pairing token are kept, the exchange tries the other addresses, a logout
-  waits (Wear), and nothing reads as signed out. So is a redirect, of any request, that names no place it
-  can go to (never an `APIError` of the server's). A GET goes on anywhere (a file's storage, a trailing
+  waits (Wear), and nothing reads as signed out. So is any other 3xx, of any request: a redirect that
+  names no place it can go to, a 304 (never an `APIError` of the server's). A GET goes on anywhere (a file's storage, a trailing
   slash), but its token does not leave the scheme, host and port asked: OkHttp drops it itself; the
   system on the Apple Watch drops it on every redirect, so `Core/Redirects.swift` puts it back on one that
   stays there. In the app's own requests a server's 401 to a request whose token a redirect dropped (http

@@ -115,14 +115,16 @@ final class RedirectsTests: XCTestCase {
 
   // Denied: a redirect that names no place, or none a request can go to, is no word of the server's.
   func testARedirectNowhereIsNoAnswer() async throws {
-    for location in [nil, " ", "market://details"] {
+    // A 304, 305 or 306 is followed nowhere, a Location or not.
+    let answers: [(Int, String?)] = [(302, nil), (302, " "), (302, "market://details"), (304, nil), (305, "/x"), (306, nil)]
+    for (status, location) in answers {
       for method in ["GET", "POST"] {
-        let server = try await TestServer { _ in (302, location, "{}") }
+        let server = try await TestServer { _ in (status, location, status == 304 ? "" : "{}") }
         defer { server.stop() }
         do {
           _ = try await Redirects.data(for: request(method, server.base + "/a"), on: session)
-          XCTFail("\(method) \(location ?? "-") answered")
-        } catch { XCTAssertTrue(AddressPicker.noAnswer(error), "\(method) \(location ?? "-")") }
+          XCTFail("\(method) \(status) \(location ?? "-") answered")
+        } catch { XCTAssertTrue(AddressPicker.noAnswer(error), "\(method) \(status) \(location ?? "-")") }
         XCTAssertEqual(server.requests.map(\.line), ["\(method) /a"])
       }
     }

@@ -335,8 +335,9 @@ private object OwnAddressOnly : Interceptor {
   override fun intercept(chain: Interceptor.Chain): Response {
     val asked = chain.call().request()
     val resp = chain.proceed(chain.request())
-    if (!resp.isRedirect) return resp
-    val next = resp.header("Location")?.let { resp.request.url.resolve(it) }
+    if (resp.code !in 300..399) return resp
+    // A code OkHttp does not follow (304, 305, 306) goes nowhere either.
+    val next = if (resp.isRedirect) resp.header("Location")?.let { resp.request.url.resolve(it) } else null
     // As OkHttp goes on: a 307 or 308 as it was, any other as a GET.
     val nextMethod = if (resp.code in 307..308) asked.method else "GET"
     if (next != null && AddressPicker.followsRedirect(asked.method, asked.url.toString(), nextMethod, next.toString())) return resp
