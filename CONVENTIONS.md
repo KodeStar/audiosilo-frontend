@@ -4978,9 +4978,10 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   Launch, connectivity changes and a wall clock set (`ClockChangeReceiver`, a manifest receiver for
   `TIME_SET`, not exported, which runs with the app closed too, fe#555) retry it after a tokenless check of the
   issuing server's ID. The receiver is off in the manifest and on only while a request waits
-  (`PendingRevokes`'s `waiting`: on before one is sealed, then what each pass leaves, under one
-  lock), so a watch with none is not woken for every clock set. A pass asked for while another
-  waits to start is that pass (a cold start's launch, network and clock-set asks probe once more).
+  (`PendingRevokes`'s `waiting`: on before one is sealed, then what each pass, and each exchanged
+  session once kept or ended, leaves, under one lock), so a watch with none is not woken for every
+  clock set. A pass asked for while another waits to start is that pass (a cold start's launch,
+  network and clock-set asks probe once more).
   A successful logout or the server's confirmation that the token has expired removes the request,
   and so does 30 days without either (`PendingRevokes.MAX_AGE_MS`). The age is monotonic within
   the boot that wrote the request (fe#540): it carries the boot's identity (the kernel's
@@ -4994,14 +4995,31 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   ahead of the clock (set back since, or a boot not given the time yet) counts again from now, stamped
   with this boot's identity where there is one, so the clock set right later in that boot never
   drops it untried. A request that does not open on a pass (a read that fails, a Keystore that
-  refuses) is tried again on the next and still ages by its write time. A session the watch
-  exchanged but does not keep (the account changed meanwhile, or it could not clear the previous
-  account or keep the new token) is recorded the same way, the address that answered first, then
-  logged out once there (`PendingRevokes.endUnkept`): the request goes when that lands, else the
-  retries take it. A pair for the account on disk signs in over it only when no sign-out of it is
-  under way (`signsInOverOwner`: no emptied session and no logout recorded for the token there,
-  which then marks the sign-out as at launch), so the removals a sign-out left queued never land
-  on the new sign-in.
+  refuses) is tried again on the next and still ages: in the writing boot by the copy of the boot
+  stamp its file has in the clear before the sealed bytes (`clearStamp`, which never outweighs a
+  sealed one of this boot), else by its write time; one ahead of the clock is stamped into this boot
+  in the clear alone (`restamp`). While `session.bin` does not read nothing is sent (any request
+  may be for it, and it may be live), but requests age: while it does not read or open, one past 30
+  days, or whose logout has landed, is emptied in place, so its token goes and the departure it may
+  mark stays (`contains` goes by the name). A kill inside a request's write leaves its sealed bytes
+  under `JsonFile.temporary`'s name: the next pass drops them beside a request of that token, else
+  takes them as an exchanged session's record (`takeCutShort`). An exchanged session is recorded before
+  anything else is done with it (`PendingRevokes.takeExchanged`, fe#555: synchronous, before the token
+  is kept or not and before the phone is told), as `<sha256>.exchanged`, the address that answered
+  first: never a departure mark, and left alone by a pass while the sign-in has it in hand (in
+  memory). Kept, the record goes with no logout; not kept
+  (the account changed meanwhile, or the watch could not clear the previous account or keep the new
+  token) it is renamed to a sign-out's `.bin`, then logged out once at that address
+  (`PendingRevokes.endUnkept`): the request goes when that lands, else the retries take it. After a
+  kill in between, a pass decides by the session on disk: that token there means kept (the record
+  goes, no logout), none or another means logged out, and a session that does not read or open says
+  nothing yet. One issued as another server or user than the pair names is recorded and ended the
+  same way, at the address that issued it alone (`endStray`; nowhere when that one only redirected).
+  Start over's moves hold `TokenStore`'s lock, so a pass never finds a session that goes back as gone,
+  and a token opened before the move goes with its file. A pair for the account on disk signs in over
+  it only when no sign-out of it is under way (`signsInOverOwner`: no emptied session and no logout
+  recorded for the token there, which then marks the sign-out as at launch), so the removals a
+  sign-out left queued never land on the new sign-in.
 - **Debug sign-in (debug builds only)**: `src/debug/.../debug/DebugSignIn.kt` reads intent
   extras on MainActivity (`debug_pair`, `debug_book`, `debug_remove`: v1 messages as JSON taken
   as if the phone sent them; `--es debug_play 1` plays the first book on the watch).

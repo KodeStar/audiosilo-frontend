@@ -29,6 +29,11 @@ interface TokenCipher {
 
 /** AES-256-GCM under an Android Keystore key that never leaves the secure hardware. */
 class KeystoreCipher(private val alias: String = ALIAS) : TokenCipher {
+  /**
+   * One at a time: two threads that find no key at once (a sign-in's record and a pass) would each make
+   * one, and the bytes sealed by the first would never open.
+   */
+  @Synchronized
   private fun key(): SecretKey {
     val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }
     (ks.getKey(alias, null) as? SecretKey)?.let { return it }
@@ -76,7 +81,8 @@ class KeystoreCipher(private val alias: String = ALIAS) : TokenCipher {
 class TokenStore(private val file: File, private val cipher: TokenCipher) {
   /**
    * The token once opened, for this process: every request asks for it, and opening it is a trip
-   * to the Keystore each time. Only this store writes the file, so it is never stale.
+   * to the Keystore each time. Only this store writes the file, and Start over moves it only in
+   * `holding`, so it is never stale.
    */
   private var opened: String? = null
 
@@ -97,6 +103,18 @@ class TokenStore(private val file: File, private val cipher: TokenCipher) {
       false
     }
   }
+
+  /**
+   * No token is read or written meanwhile (Start over moves the file aside, and back if it reads). One
+   * opened before is gone with its file.
+   */
+  @Synchronized
+  fun <T> holding(work: () -> T): T =
+    try {
+      work()
+    } finally {
+      if (JsonFile.gone(file)) opened = null
+    }
 
   /** On relaunch the account file identifies whose listening the token can send. Keep it first. */
   @Synchronized

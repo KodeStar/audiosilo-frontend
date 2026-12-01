@@ -70,6 +70,7 @@ import app.audiosilo.wear.storage.DeviceIdentity
 import app.audiosilo.wear.storage.Files
 import app.audiosilo.wear.storage.KeystoreCipher
 import app.audiosilo.wear.storage.PendingRevokes
+import app.audiosilo.wear.storage.SignInEnd
 import app.audiosilo.wear.storage.StorageWait
 import app.audiosilo.wear.storage.TokenStore
 import java.io.File
@@ -454,7 +455,8 @@ class AppModel private constructor(private val context: Context) {
    */
   fun startOver(): Boolean {
     if (_phase.value != Phase.StorageUnavailable) return true
-    storageWait.setAside()
+    // Held from a pending sign-outs pass: the session file can be out of its place for a moment.
+    tokens.holding { storageWait.setAside() }
     if (!restoreSession()) return false
     storageLoop?.cancel()
     storageLoop = null
@@ -1096,7 +1098,10 @@ class AppModel private constructor(private val context: Context) {
           attempt = { url ->
             val asked = AddressRouter.SINCE_BOOT()
             val s = ApiClient(url, null, marksUnauthorized = marks).exchange(p.pairingToken, deviceName)
-            if (s.session.serverId != p.serverId || s.session.user.id != p.userId) throw WrongServer()
+            if (s.session.serverId != p.serverId || s.session.user.id != p.userId) {
+              endStray(s, url, asked)
+              throw WrongServer()
+            }
             s to asked
           },
           isTimeout = ApiClient::isTimeout,
@@ -1132,41 +1137,29 @@ class AppModel private constructor(private val context: Context) {
         signedInAt = Instant.now(),
         passwordEpoch = p.passwordEpoch,
       )
-    // A session the watch does not keep ends on its server too, as Sign out ends one (`leaveAccount`):
-    // recorded first, so a logout that gets no answer is tried again (fe#540).
-    fun endSession() {
-      scope.launch {
-        if (withContext(Dispatchers.IO) { revokes.endUnkept(a, session.token, proven()) }) retryRevokes()
-      }
-    }
-    if (_account.value?.accountId != current?.accountId) {
-      // Signed out or switched while it was exchanged: not for the watch as it is now.
-      endSession()
-      settlePair(p, refused = true)
-      return true
-    }
-    val cleared =
-      when {
-        change == AccountChange.Replace -> leaveAccount()
-        change == AccountChange.SignIn -> when (val owner = accountFile.load()) {
-          JsonLoad.Unreadable -> false
-          is JsonLoad.Value -> {
-            // A logout recorded for the token there marks that sign-out, as at launch (`restoreSession`).
-            val recorded = revokeRecorded(tokens.load())
-            signsInOverOwner(owner.value, p, tokens.signOutPending, recorded) || forgetAccount(revokeRecorded = recorded)
-          }
-          else -> forgetAccount()
+    // Recorded before the watch keeps its token or not, and before the phone is told (fe#555). The passes ask
+    // each address again before the token goes there, so the base is recorded however old its answer is.
+    val end =
+      revokes.takeExchanged(a, session.token, exchanged.base.takeIf { signedIn.itself }) {
+        when {
+          // Signed out or switched while it was exchanged: not for the watch as it is now.
+          _account.value?.accountId != current?.accountId -> SignInEnd.MOVED_ON
+          !clearFor(p, change) -> SignInEnd.NOT_CLEARED
+          // The token was not kept (`setToken` moves it in whole or not at all).
+          !tokens.startSession(a, accountFile, session.token) -> SignInEnd.NOT_KEPT
+          else -> SignInEnd.KEPT
         }
-        else -> true
       }
-    if (!cleared) {
-      endSession()
-      return failed("The watch could not remove the previous account's listening. Free some space and send again from your phone.")
-    }
-    if (!tokens.startSession(a, accountFile, session.token)) {
-      // The token was not kept (`setToken` moves it in whole or not at all).
-      endSession()
-      return failed("The watch could not keep its sign-in.")
+    if (end != SignInEnd.KEPT) endUnkept(session.token, ::proven)
+    when (end) {
+      SignInEnd.KEPT -> Unit
+      SignInEnd.MOVED_ON -> {
+        settlePair(p, refused = true)
+        return true
+      }
+      SignInEnd.NOT_CLEARED ->
+        return failed("The watch could not remove the previous account's listening. Free some space and send again from your phone.")
+      SignInEnd.NOT_KEPT -> return failed("The watch could not keep its sign-in.")
     }
     _account.value = a
     outbox.recoverListening(a.accountId, places, spans)
@@ -1185,6 +1178,45 @@ class AppModel private constructor(private val context: Context) {
     }
     return true
   }
+
+  /**
+   * A session the watch does not keep ends on its server too, as Sign out ends one (`leaveAccount`): a
+   * logout that gets no answer is tried again (fe#540).
+   */
+  private fun endUnkept(token: String, base: () -> String?) {
+    scope.launch {
+      if (withContext(Dispatchers.IO) { revokes.endUnkept(token, base()) }) retryRevokes()
+    }
+  }
+
+  /**
+   * A session issued as another server or user than the pair names (`WrongServer`, fe#555): never the
+   * watch's, so it is recorded and ended at `url`, the address that issued it. Not where that address
+   * only redirects: the token goes nowhere then.
+   */
+  private fun endStray(s: ApiClient.SignIn, url: String, asked: Instant) {
+    if (!s.itself) return
+    val user = s.session.user
+    val issuer = Account(s.session.serverId, "", user.id, user.username, serverUrl = url, signedInAt = Instant.now())
+    revokes.takeExchanged(issuer, s.session.token, null) { SignInEnd.MOVED_ON }
+    endUnkept(s.session.token) { url.takeUnless { AddressRouter.aged(asked) } }
+  }
+
+  /** Whether the previous account's files are out of the way of the one `p` signs in to. */
+  private fun clearFor(p: PairMessage, change: AccountChange): Boolean =
+    when {
+      change == AccountChange.Replace -> leaveAccount()
+      change == AccountChange.SignIn -> when (val owner = accountFile.load()) {
+        JsonLoad.Unreadable -> false
+        is JsonLoad.Value -> {
+          // A logout recorded for the token there marks that sign-out, as at launch (`restoreSession`).
+          val recorded = revokeRecorded(tokens.load())
+          signsInOverOwner(owner.value, p, tokens.signOutPending, recorded) || forgetAccount(revokeRecorded = recorded)
+        }
+        else -> forgetAccount()
+      }
+      else -> true
+    }
 
   /**
    * A `pair` for this account while its token still signs in as that user (D6): no exchange, so no
