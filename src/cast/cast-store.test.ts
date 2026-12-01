@@ -1,6 +1,6 @@
 import { renderHook } from '@testing-library/react-native';
 
-import type { Book, ChaptersResponse } from '@/api/types';
+import type { Book, ChaptersResponse, ListeningEvent } from '@/api/types';
 import { INITIAL_SNAPSHOT, type PlaybackService, type PlaybackSnapshot } from '@/playback/types';
 
 // The REAL player store driving a cast through the route switch (decision 7: the store is
@@ -45,25 +45,34 @@ jest.mock('@/playback/service', () => ({
     jest.requireActual('@/cast/routed-service').routed(mockLocal as unknown as PlaybackService),
 }));
 
+let mockSync = false;
 const mockSaveProgress = jest.fn(async (..._args: unknown[]) => {});
 const mockLoadInitial = jest.fn(async (..._args: unknown[]): Promise<unknown> => ({
   kind: 'empty',
 }));
 jest.mock('@/playback/progress-sync', () => ({
   saveProgress: (...args: unknown[]) => mockSaveProgress(...args),
+  writeMirror: jest.fn(async () => {}),
   flushQueue: jest.fn(async () => {}),
   flushConnection: jest.fn(async () => {}),
   getDeviceId: jest.fn(async () => 'dev-1'),
   loadInitialProgress: (...args: unknown[]) => mockLoadInitial(...args),
   readMirror: jest.fn(async () => null),
 }));
+// A move made paused, as it waits to be sent.
+const mockSent: ListeningEvent[] = [];
+jest.mock('@/playback/listening-outbox', () => ({
+  ...jest.requireActual('@/playback/listening-outbox'),
+  appendInTurn: async (_cid: string, events: ListeningEvent[]) => void mockSent.push(...events),
+  flushOutbox: async () => {},
+}));
 jest.mock('@/api/provider', () => ({
   queryClient: {
     invalidateQueries: jest.fn(),
     setQueryData: jest.fn(),
-    // A server without listening_sync: the place is saved by PUT.
+    // A server without listening_sync (`mockSync`): the place is saved by PUT.
     getQueryData: jest.fn((k: readonly unknown[]) =>
-      k?.[0] === 'server' ? { capabilities: {} } : undefined,
+      k?.[0] === 'server' ? { capabilities: { listening_sync: mockSync } } : undefined,
     ),
     fetchQuery: jest.fn(async () => ({})),
   },
@@ -648,6 +657,7 @@ describe('a load still out on the receiver', () => {
   afterEach(async () => {
     await currentRouter()?.endCast();
     await usePlayer.getState().stop();
+    mockSync = false;
     jest.useRealTimers();
   });
 
@@ -933,6 +943,83 @@ describe('a load still out on the receiver', () => {
     await jest.advanceTimersByTimeAsync(1_000);
     expect(shown()).toBe('playing');
     expect(rx.remote.play).toHaveBeenCalledTimes(1);
+    expect(rx.remote.pause).not.toHaveBeenCalled();
+  });
+
+  /** The book playing on the receiver at 12 s, its next file asked for and the load never answered:
+   * the receiver plays on in the first file, and the player is back there (20.7 s). */
+  async function unansweredNextFile() {
+    const cast = await castPaused();
+    const { rx, url } = cast;
+    await usePlayer.getState().toggle();
+    const aUrl = url();
+    rx.status({ contentId: aUrl, position: 12, currentItemId: 1 });
+    jest.mocked(rx.remote.pause).mockClear();
+    const skipping = usePlayer.getState().seekBook(100);
+    await flush();
+    expect(rx.loads.at(-1)).toMatchObject({ startIndex: 1, startTime: 0 });
+    await jest.advanceTimersByTimeAsync(20_700);
+    await skipping;
+    rx.status({ contentId: aUrl, position: 32, currentItemId: 1 });
+    expect(usePlayer.getState().snapshot).toMatchObject({ trackIndex: 0, position: 32 });
+    return { ...cast, aUrl };
+  }
+
+  /** Paused at 22 s, the queue taken `at` ms after the press, playing at once. */
+  async function takenLate(at: number, buffers = true) {
+    const { rx, url, aUrl } = await unansweredNextFile();
+    await jest.advanceTimersByTimeAsync(1_300);
+    await usePlayer.getState().toggle();
+    rx.status({ playerState: 'paused', contentId: aUrl, position: 33, currentItemId: 1 });
+    await flush();
+    await jest.advanceTimersByTimeAsync(at - 22_000);
+    mockSaveProgress.mockClear();
+    mockSent.length = 0;
+    jest.mocked(rx.remote.pause).mockClear();
+    const took = (playerState: CastMediaStatus['playerState']) =>
+      rx.status({ playerState, contentId: url(), position: 0, currentItemId: 8 });
+    if (buffers) took('buffering');
+    took('playing');
+    expect(usePlayer.getState().snapshot).toMatchObject({ trackIndex: 1, position: 0 });
+    expect(rx.remote.pause).toHaveBeenCalledTimes(1);
+    took('paused');
+    await flush();
+    const landed = { state: 'paused', trackIndex: 1, position: 0 };
+    expect(usePlayer.getState().snapshot).toMatchObject(landed);
+  }
+
+  it.each([
+    ['buffering first', 24_000, true],
+    ['settled at once', 24_000, false],
+    ['long after', 36_000, true],
+  ])(
+    'a queue taken late, paused meanwhile, is the place shown and saved (%s)',
+    async (_n, at, b) => {
+      await takenLate(at, b);
+      expect(mockSaveProgress).toHaveBeenLastCalledWith(
+        mockClient,
+        expect.objectContaining({ path: 'A', position: 100 }),
+      );
+    },
+  );
+
+  it.each([24_000, 36_000])(
+    'a queue taken late, paused meanwhile, is the place sent as listening (%s)',
+    async (at) => {
+      mockSync = true;
+      await takenLate(at);
+      expect(mockSent.at(-1)).toMatchObject({ start: 'jump', from_pos: 100, to_pos: 100 });
+    },
+  );
+
+  it('a queue taken late with nothing pressed is where it plays on from, at once', async () => {
+    const { rx, url } = await unansweredNextFile();
+    await jest.advanceTimersByTimeAsync(3_300);
+    const took = (position: number, playerState: CastMediaStatus['playerState'] = 'playing') =>
+      rx.status({ playerState, contentId: url(), position, currentItemId: 8 });
+    took(0, 'buffering');
+    took(0);
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'playing', trackIndex: 1 });
     expect(rx.remote.pause).not.toHaveBeenCalled();
   });
 });

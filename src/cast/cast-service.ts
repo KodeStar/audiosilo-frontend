@@ -2647,6 +2647,7 @@ export class CastPlaybackService implements PlaybackService {
     if (afterRefusal && askedAt !== undefined && this.playsThere(status, askedAt) === 'carried') {
       position = 0;
     }
+    let took = false;
     if (settledOurs && !stalled) {
       if (ofReplacedMedia) return;
       // As in flight (`skippedPast`), once the load answered: only just after the move, as a
@@ -2656,6 +2657,7 @@ export class CastPlaybackService implements PlaybackService {
         return;
       }
       if (this.onItsWay(status, index)) return;
+      const late = this.intended?.late;
       const short = this.followIntent(status, index, position, loaded.items.length - 1);
       this.notePlayed(status, loaded, index);
       if (short) {
@@ -2676,6 +2678,14 @@ export class CastPlaybackService implements PlaybackService {
       // replaces, read as the place, would make its landing a jump from there.
       const taking = isStuck(status) ? this.unlandedQueue() : null;
       if (taking?.trackIndex === index) position = taking.position;
+      // That queue taken at last, the file before followed meanwhile: the move this phone asked
+      // for, made only now, so told as one. Its next file would read as that file running on
+      // (`isUnaskedJump`), and the store would drop it as a report from before the follow.
+      took =
+        index === late?.trackIndex &&
+        index === this.intended?.trackIndex &&
+        index !== this.snapshot.trackIndex &&
+        !this.namesEarlierItem(status);
     }
     const stuck = this.stuck;
     if (
@@ -2753,7 +2763,7 @@ export class CastPlaybackService implements PlaybackService {
     this.place(
       patch,
       index !== null && (!idleOrLoadingOn(status) || index < before || index > before + 1),
-      !!afterRefusal,
+      !!afterRefusal || took,
     );
     // Coming out of a buffer with fresh progress starts a new no-progress window.
     if (

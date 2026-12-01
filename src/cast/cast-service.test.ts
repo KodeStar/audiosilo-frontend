@@ -5820,11 +5820,80 @@ describe('CastPlaybackService', () => {
           t.status({ playerState: first, loadingItemId, contentId: t.url(1), position });
           expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 300 });
           t.status({ playerState: 'playing', contentId: t.url(1), position: 300 });
-          // Off the file followed: told at most once, where it was asked, never from 0 on landing.
-          expect(moved.mock.calls).toEqual(first === 'buffering' ? [[1, 300]] : []);
+          // Off the file followed: told once, where it was asked, never from 0 on landing.
+          expect(moved.mock.calls).toEqual([[1, 300]]);
           expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 300 });
         },
       );
+
+      it.each([
+        ['the file after it', 1],
+        ['a later file', 2],
+      ])('taken so, settled at once on %s, it is told as a move once', async (_name, to) => {
+        const { t, jump } = await jumpHeld(true, to);
+        t.tick(20_000);
+        jest.advanceTimersByTime(20_000);
+        await jump;
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 26 });
+        t.moves.length = 0;
+        t.tick(2_000);
+        t.status({ playerState: 'playing', contentId: t.url(to), position: 0 });
+        t.status({ playerState: 'playing', contentId: t.url(to), position: 1 });
+        expect(t.moves).toEqual([[to, 0]]);
+      });
+
+      it.each(['buffering', 'loading'] as const)(
+        'taken so on a later file, %s first, it is told as a move once',
+        async (first) => {
+          const { t, jump } = await jumpHeld(true, 2);
+          t.tick(20_000);
+          jest.advanceTimersByTime(20_000);
+          await jump;
+          t.status({ playerState: 'playing', contentId: t.url(0), position: 26 });
+          t.moves.length = 0;
+          t.status({ playerState: first, contentId: t.url(2), position: 0 });
+          t.status({ playerState: 'playing', contentId: t.url(2), position: 0 });
+          t.status({ playerState: 'playing', contentId: t.url(2), position: 1 });
+          expect(t.moves).toEqual([[2, 0]]);
+        },
+      );
+
+      it('stopped by the TV remote before it is taken, it is no move to where it is stopped', async () => {
+        const { t, jump } = await jumpHeld(true, 1, 300);
+        t.tick(20_000);
+        jest.advanceTimersByTime(20_000);
+        await jump;
+        t.status({ playerState: 'playing', contentId: t.url(0), position: 26 });
+        t.moves.length = 0;
+        t.status({
+          playerState: 'idle',
+          idleReason: 'cancelled',
+          contentId: t.url(1),
+          position: 0,
+        });
+        expect(t.moves).toEqual([]);
+      });
+
+      it('the file it replaces running on at its end, by a known item, is no move', async () => {
+        const t = setup();
+        await t.svc.load(TRACKS, 0, 0, [], BOOK);
+        await t.svc.play();
+        const queue = { queueItemIds: [1, 2, 3] };
+        const on = (s: Partial<CastMediaStatus>) => t.status({ ...queue, ...s });
+        on({ playerState: 'playing', currentItemId: 1, contentId: t.url(0), position: 570 });
+        holdLoad(t);
+        const jump = t.svc.skipToTrack(1, 0);
+        await flush();
+        t.tick(20_000);
+        jest.advanceTimersByTime(20_000);
+        await jump;
+        on({ playerState: 'playing', currentItemId: 1, contentId: t.url(0), position: 590 });
+        t.moves.length = 0;
+        t.tick(10_000);
+        on({ playerState: 'playing', currentItemId: 2, contentId: t.url(1), position: 0 });
+        expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 0 });
+        expect(t.moves).toEqual([]);
+      });
 
       it('the file it replaces, refused mid-way and run on from, is held as ever', async () => {
         const t = setup();
