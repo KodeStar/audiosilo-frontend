@@ -710,7 +710,7 @@ final class ProvenAddressesTests: XCTestCase {
   func testADisprovedAddressIsToldOf() async {
     let away = "https://away.example"
     let p = proven()
-    var told: [String] = []
+    var told: [String?] = []
     p.forgot = { told.append($0) }
     let pick = AddressPick(probe: ProbeLog([paired: "other"]).probe, kept: p)
     await pick.repick(serverURL: paired, addresses: nil, serverId: "srv")
@@ -721,8 +721,25 @@ final class ProvenAddressesTests: XCTestCase {
     pick.moved(from: nil, to: ServerAddresses(away: away))
     XCTAssertEqual(told.count, 3, "the same address, the same session")
     pick.sentAgain(from: paired, to: away)
-    XCTAssertEqual(told.last, paired, "another paired URL")
+    XCTAssertEqual(told.last, .some(paired), "another paired URL")
     XCTAssertEqual(told.count, 4)
+  }
+
+  // A Send again that exchanged: what was handed over carries the token replaced, so it goes wherever
+  // it was handed over to, the address the exchange answered at too. A sign-out's goes the same way.
+  func testASignInAndASignOutTakeBackEveryUpload() {
+    for (next, what) in [(paired, "the same address"), ("https://next.example", "another"), (nil, "a redirect's")] {
+      let p = proven()
+      p.note(paired, asked: .now)
+      var told: [String?] = []
+      p.forgot = { told.append($0) }
+      let pick = AddressPick(probe: ProbeLog().probe, kept: p)
+      pick.start(at: next)
+      XCTAssertEqual(told, [nil], what)
+      XCTAssertEqual(p.urls, [next].compactMap { $0 }, what)
+      pick.reset()
+      XCTAssertEqual(told, [nil, nil], "signed out")
+    }
   }
 
   // Asked again with no token after an answer to the upload that is not the batch's.

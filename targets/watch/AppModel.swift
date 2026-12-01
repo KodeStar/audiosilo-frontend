@@ -1076,7 +1076,6 @@ final class AppModel: ObservableObject {
     places.clear()
     spans.forgetMove()
     outbox.discardAll()
-    SyncUploader.shared.cancelAll()
     router.reset()
     ServerCache.save(nil)
     server = nil

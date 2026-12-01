@@ -109,8 +109,8 @@ final class AddressPick {
     AddressPicker.remembered(serverURL: serverURL, addresses: addresses, proven: kept?.urls ?? [])
   }
 
-  /// The phone sent the pair again: what is remembered of the sign-in before goes, and what was handed
-  /// over to its paired URL when that is another one now.
+  /// The phone sent the pair again, the token kept: what is remembered goes, and what was handed over to
+  /// the old paired URL when that is another one now.
   func sentAgain(from old: String, to next: String) {
     if !AddressPicker.sameURL(old, next) { kept?.disprove(old, at: now()) }
     kept?.drop(at: now())
@@ -200,13 +200,14 @@ final class AddressPick {
   }
 
   /// Start on the address the sign-in answered at (already proven: the exchange, sent at `asked`,
-  /// checked it). A probe still in flight is dropped: its answer is older than the exchange's.
+  /// checked it). A probe still in flight is dropped: its answer is older than the exchange's. So is
+  /// every upload handed over before it (`ProvenAddresses.end`).
   func start(at url: String?, asked: ContinuousClock.Instant? = nil) {
     drop()
     // What an account before this one proved is not this one's.
     proofs = [:]
     let asked = asked ?? now()
-    kept?.drop(at: asked)
+    kept?.end(at: asked)
     current = url.flatMap { proof($0, asked: asked) ? $0 : nil }
   }
 
@@ -225,7 +226,7 @@ final class AddressPick {
     drop()
     proofs = [:]
     disproofs = [:]
-    kept?.drop(at: now())
+    kept?.end(at: now())
     current = nil
   }
 

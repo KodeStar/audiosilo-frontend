@@ -73,7 +73,7 @@ final class SyncUploader: NSObject, URLSessionDataDelegate, @unchecked Sendable 
     }
   }
 
-  /// Forget any upload (signed out).
+  /// Take back any upload (signed out or in again: its token is not this sign-in's).
   func cancelAll() {
     lock.lock()
     newest = 0

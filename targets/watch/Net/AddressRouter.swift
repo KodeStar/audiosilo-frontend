@@ -23,7 +23,9 @@ final class AddressRouter: ObservableObject {
       probe: { await APIClient.answerAt($0, timeout: APIClient.PROBE_TIMEOUT) },
       patient: { await APIClient.answerAt($0, timeout: APIClient.PATIENT_PROBE_TIMEOUT) }, kept: kept)
     pick.changed = { [weak self] in self?.current = $0 }
-    kept.forgot = { SyncUploader.shared.cancel(to: $0) }
+    kept.forgot = { base in
+      if let base { SyncUploader.shared.cancel(to: base) } else { SyncUploader.shared.cancelAll() }
+    }
   }
 
   /// The address for `account` now, for what carries no token (the server check, the address
@@ -118,7 +120,7 @@ final class AddressRouter: ObservableObject {
     pick.leaveHome(serverURL: account.serverURL, addresses: account.addresses)
   }
 
-  /// Signed out: no pick.
+  /// Signed out: no pick, and no upload left with the system (`ProvenAddresses.end`).
   func reset() {
     pick.reset()
   }

@@ -14,8 +14,9 @@ final class ProvenAddresses {
 
   /// The sign-in kept here now; nil while signed out, and before what is kept has been read.
   var signIn: () -> String? = { nil }
-  /// Told of an address disproved: an upload already handed over to it goes too.
-  var forgot: ((String) -> Void)?
+  /// Told of an address disproved, or nil for every address (`end`): an upload already handed over
+  /// there goes too.
+  var forgot: ((String?) -> Void)?
 
   private let file: JSONFile<Kept>
   /// An answer asked for before the last drop, or before its address was disproved, is not kept.
@@ -64,7 +65,14 @@ final class ProvenAddresses {
     if !file.write(Kept(signIn: id, urls: left)) { file.write(nil) }
   }
 
-  /// Signed out or in, the pair sent again, or the away address moved.
+  /// Signed out or in: an upload already handed over carries a token that is not this sign-in's, so it
+  /// goes wherever it was handed over to.
+  func end(at: ContinuousClock.Instant) {
+    drop(at: at)
+    forgot?(nil)
+  }
+
+  /// The pair sent again, its token kept, or the away address moved.
   func drop(at: ContinuousClock.Instant) {
     dropped = at
     file.write(nil)

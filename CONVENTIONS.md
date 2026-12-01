@@ -4354,7 +4354,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   refusal or a redirect too, no answer not), `disproved`, or what the address says, asked again with no
   token, after any answer to the upload that is not the batch's (`recheck`, which signs nobody out). An
   upload already handed over to an address disproved, or to an away address or a Send again's old paired
-  URL, is taken back (`ProvenAddresses.forgot`, `SyncUploader.cancel`). It is the upload's only: no request of the app's own, no download and
+  URL, is taken back (`ProvenAddresses.forgot`, `SyncUploader.cancel`), and one under the token of a
+  sign-in since ended or replaced (signed out, or a Send again that exchanged: `ProvenAddresses.end`,
+  `cancelAll`) wherever it was going; its events stay in the outbox until a sign-out discards them. It is the upload's only: no request of the app's own, no download and
   nothing on Wear takes an address from it. Otherwise nothing is handed over. A refresh is scheduled
   for what still waits (`handOverUnsent`), and before a background send too: the wake can end, or the
   app be suspended, during it. watchOS decides when that refresh comes, and can refuse it. A launch in the background that
