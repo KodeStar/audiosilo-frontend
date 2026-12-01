@@ -24,6 +24,7 @@ import app.audiosilo.wear.core.AccountChange
 import app.audiosilo.wear.core.AccountRules
 import app.audiosilo.wear.core.AckStore
 import app.audiosilo.wear.core.AddressPicker
+import app.audiosilo.wear.core.AuthSession
 import app.audiosilo.wear.core.BookRef
 import app.audiosilo.wear.core.ContinueRow
 import app.audiosilo.wear.core.DownloadIndex
@@ -1119,7 +1120,7 @@ class AppModel private constructor(private val context: Context) {
           attempt = { url ->
             val asked = AddressRouter.SINCE_BOOT()
             val s = ApiClient(url, null, marksUnauthorized = marks).exchange(p.pairingToken, deviceName)
-            if (s.session.serverId != p.serverId || s.session.user.id != p.userId) {
+            if (s.serverId != p.serverId || s.user.id != p.userId) {
               endStray(s, url, asked)
               throw WrongServer()
             }
@@ -1142,11 +1143,9 @@ class AppModel private constructor(private val context: Context) {
           else -> failed("The sign-in answer could not be read. Send again from your phone.")
         }
       }
-    val (signedIn, asked) = exchanged.answer
-    val session = signedIn.session
-    // Where the exchange proved the server; null when the address only redirected to it, and once its
-    // answer is too old (a freeze: fe#560).
-    fun proven() = exchanged.base.takeIf { signedIn.itself && !AddressRouter.aged(asked) }
+    val (session, asked) = exchanged.answer
+    // Where the exchange proved the server; null once its answer is too old (a freeze: fe#560).
+    fun proven() = exchanged.base.takeUnless { AddressRouter.aged(asked) }
     val a =
       Account(
         serverId = p.serverId,
@@ -1162,7 +1161,7 @@ class AppModel private constructor(private val context: Context) {
     // Recorded before the watch keeps its token or not, and before the phone is told (fe#555). The passes ask
     // each address again before the token goes there, so the base is recorded however old its answer is.
     val end =
-      revokes.takeExchanged(a, session.token, exchanged.base.takeIf { signedIn.itself }, replaced) {
+      revokes.takeExchanged(a, session.token, exchanged.base, replaced) {
         when {
           // Signed out or switched while it was exchanged: not for the watch as it is now.
           _account.value?.accountId != current?.accountId -> SignInEnd.MOVED_ON
@@ -1218,15 +1217,13 @@ class AppModel private constructor(private val context: Context) {
 
   /**
    * A session issued as another server or user than the pair names (`WrongServer`, fe#555): never the
-   * watch's, so it is recorded and ended at `url`, the address that issued it. Not where that address
-   * only redirects: the token goes nowhere then.
+   * watch's, so it is recorded and ended at `url`, the address that issued it.
    */
-  private fun endStray(s: ApiClient.SignIn, url: String, asked: Instant) {
-    if (!s.itself) return
-    val user = s.session.user
-    val issuer = Account(s.session.serverId, "", user.id, user.username, serverUrl = url, signedInAt = Instant.now())
-    revokes.takeExchanged(issuer, s.session.token, null) { SignInEnd.MOVED_ON }
-    endUnkept(s.session.token) { url.takeUnless { AddressRouter.aged(asked) } }
+  private fun endStray(s: AuthSession, url: String, asked: Instant) {
+    val user = s.user
+    val issuer = Account(s.serverId, "", user.id, user.username, serverUrl = url, signedInAt = Instant.now())
+    revokes.takeExchanged(issuer, s.token, null) { SignInEnd.MOVED_ON }
+    endUnkept(s.token) { url.takeUnless { AddressRouter.aged(asked) } }
   }
 
   /** Whether the previous account's files are out of the way of the one `p` signs in to. */

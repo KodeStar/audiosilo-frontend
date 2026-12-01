@@ -6,6 +6,7 @@ package app.audiosilo.wear
 
 import app.audiosilo.wear.core.APIError
 import app.audiosilo.wear.core.Account
+import app.audiosilo.wear.core.AddressPicker
 import app.audiosilo.wear.core.Book
 import app.audiosilo.wear.core.BookRef
 import app.audiosilo.wear.core.BookServer
@@ -131,8 +132,7 @@ class ApiClientTest {
 
     server.enqueue(json("""{"token":"as_new","server_id":"srv","user":{"id":2,"username":"ann"}}"""))
     val s = ApiClient(base(), null).exchange("pt-1", "Pixel Watch")
-    assertEquals("as_new", s.session.token)
-    assertTrue(s.itself)
+    assertEquals("as_new", s.token)
     val ex = server.takeRequest()
     assertEquals("""{"pairing_token":"pt-1","device_name":"Pixel Watch"}""", ex.body.readUtf8())
     assertNull(ex.getHeader("Authorization"))
@@ -227,17 +227,139 @@ class ApiClientTest {
     }
   }
 
-  // A sign-in at a box that only points at the server: its session is the server's, its token not the box's.
+  private val posts =
+    listOf<Pair<String, suspend (ApiClient) -> Unit>>(
+      "exchange" to { it.exchange("pt-1", "Pixel Watch") },
+      "sync" to { it.syncListening(SyncRequest(deviceId = "D1", events = emptyList())) },
+      "renditions" to { it.prepareRenditions(BookRef(1, "A/B")) },
+      "logout" to { it.logout() },
+    )
+
+  // Denied (fe#568): the pairing token, what was listened to and the session's token stay here. Never a
+  // refusal of the server's (a sign-out, a logout done), so the outbox and the pairing token are kept.
   @Test
-  fun anExchangeThatWasRedirectedSaysSo() = runTest {
+  fun aPostRedirectedElsewhereGoesNowhere() = runTest {
     val real = MockWebServer()
     real.start()
     try {
-      server.enqueue(MockResponse().setResponseCode(307).setHeader("Location", real.url("/api/v1/auth/exchange")))
-      real.enqueue(json("""{"token":"as_new","server_id":"srv","user":{"id":2,"username":"ann"}}"""))
-      val s = ApiClient(base(), null).exchange("pt-1", "Pixel Watch")
-      assertEquals("as_new", s.session.token)
-      assertFalse(s.itself)
+      val elsewhere = real.url("/x")
+      // The same port's other spelling is another host.
+      for (to in listOf(elsewhere, elsewhere.newBuilder().host(if (elsewhere.host == "localhost") "127.0.0.1" else "localhost").build())) {
+        for (status in listOf(301, 302, 303, 307, 308)) {
+          for ((what, post) in posts) {
+            server.enqueue(MockResponse().setResponseCode(status).setHeader("Location", to))
+            try {
+              post(ApiClient(base(), "t", serverId = "srv", disproved = { fail("disproved") }))
+              fail("$what $status followed")
+            } catch (e: IOException) {
+              assertTrue("$what $status: no answer, the pairing token unused", AddressPicker.noAnswer(e))
+            }
+            server.takeRequest()
+          }
+        }
+      }
+      assertEquals(0, real.requestCount)
+    } finally {
+      real.shutdown()
+    }
+  }
+
+  // Denied: a 301, 302 or 303 makes it a GET without its body, whose answer is none to it.
+  @Test
+  fun aPostMadeAGetIsNoAnswer() = runTest {
+    for (status in listOf(301, 302, 303)) {
+      for ((what, post) in posts) {
+        val asked = server.requestCount
+        server.enqueue(MockResponse().setResponseCode(status).setHeader("Location", "/x/"))
+        try {
+          post(ApiClient(base(), "t"))
+          fail("$what $status followed")
+        } catch (_: IOException) {}
+        assertEquals("$what $status", asked + 1, server.requestCount)
+        server.takeRequest()
+      }
+    }
+  }
+
+  // Denied: its own address sends it on elsewhere at the second hop.
+  @Test
+  fun aPostSentElsewhereByItsOwnAddressLater() = runTest {
+    val real = MockWebServer()
+    real.start()
+    try {
+      server.enqueue(MockResponse().setResponseCode(308).setHeader("Location", "/x/"))
+      server.enqueue(MockResponse().setResponseCode(307).setHeader("Location", real.url("/x")))
+      try {
+        ApiClient(base(), null).exchange("pt-1", "Pixel Watch")
+        fail("followed")
+      } catch (_: IOException) {}
+      assertEquals(2, server.requestCount)
+      assertEquals(0, real.requestCount)
+    } finally {
+      real.shutdown()
+    }
+  }
+
+  // Allowed: the same address under another path, with the token and the body.
+  @Test
+  fun aPostRedirectedAtItsOwnAddressKeepsTokenAndBody() = runTest {
+    for (status in listOf(307, 308)) {
+      server.enqueue(MockResponse().setResponseCode(status).setHeader("Location", "/api/v1/me/listening/sync/"))
+      server.enqueue(json("""{"server_time":"2026-11-12T00:00:00Z","results":[]}"""))
+      ApiClient(base(), "t").syncListening(SyncRequest(deviceId = "D1", events = emptyList()))
+      val sent = List(2) { server.takeRequest() }
+      assertEquals(listOf("/api/v1/me/listening/sync", "/api/v1/me/listening/sync/"), sent.map { it.path })
+      assertEquals(listOf("Bearer t", "Bearer t"), sent.map { it.getHeader("Authorization") })
+      assertEquals(1, sent.map { it.body.readUtf8() }.toSet().size)
+    }
+  }
+
+  // Allowed: a GET goes on elsewhere without its token. Denied: the server's own 401 to the bare request
+  // (a server behind its https) reads as signed out; a sign-in proxy's keeps its words.
+  @Test
+  fun aGetRedirectedElsewhereLeavesItsTokenBehind() = runTest {
+    val real = MockWebServer()
+    real.start()
+    try {
+      val api = ApiClient(base(), "t", marksUnauthorized = true, serverId = "srv", disproved = { fail("disproved") })
+      for (status in listOf(301, 302, 303, 307, 308)) {
+        server.enqueue(MockResponse().setResponseCode(status).setHeader("Location", real.url("/a")))
+        real.enqueue(json("""{"progress":[]}"""))
+        api.allProgress()
+        assertEquals("Bearer t", server.takeRequest().getHeader("Authorization"))
+        assertNull(real.takeRequest().getHeader("Authorization"))
+      }
+      for (marked in listOf(true, false)) {
+        server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", real.url("/a")))
+        val refusal = json("""{"error":"missing token"}""", 401)
+        real.enqueue(if (marked) refusal.setHeader(UnauthorizedOrigin.HEADER, "unauthorized") else refusal)
+        server.enqueue(json("""{"server_id":"srv"}"""))
+        try {
+          api.allProgress()
+          fail("no error")
+        } catch (e: IOException) {
+          assertTrue("no answer", marked)
+        } catch (e: APIError) {
+          assertTrue("a proxy's", !marked && e.fromProxy)
+        }
+      }
+    } finally {
+      real.shutdown()
+    }
+  }
+
+  // The same for a logout, whose 401 otherwise counts as the session ended already.
+  @Test
+  fun a401ToTheBareRequestIsNoWordWithNoServerToAsk() = runTest {
+    val real = MockWebServer()
+    real.start()
+    try {
+      server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", real.url("/a")))
+      real.enqueue(json("""{"error":"invalid or expired token"}""", 401))
+      try {
+        ApiClient(base(), "t").allProgress()
+        fail("no error")
+      } catch (_: IOException) {}
     } finally {
       real.shutdown()
     }

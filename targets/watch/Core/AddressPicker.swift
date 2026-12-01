@@ -178,6 +178,15 @@ enum AddressPicker {
     return a == b || (a.host == b.host && a.scheme == "http" && a.port == "80" && b.scheme == "https" && b.port == "443")
   }
 
+  /// Whether a request may be redirected to `next` (fe#568). A GET may: both watches' HTTP stacks drop
+  /// the token on the way to another address. A POST carries a body, the pairing token or what was
+  /// listened to, so it goes only to its own address (`answersItself`), and only as itself: a 301, 302 or
+  /// 303 makes it a GET without its body, whose answer is none to it. Shared cases in
+  /// watch-core/Tests/WatchCoreTests/Fixtures/redirect-followed.json.
+  static func followsRedirect(method: String?, asked: String?, nextMethod: String?, next: String?) -> Bool {
+    method == "GET" || (method == nextMethod && answersItself(asked: asked, answered: next))
+  }
+
   /// Whether `url` is the account's home address.
   static func isHome(_ url: String, _ addresses: ServerAddresses?) -> Bool {
     addresses?.home.map { sameURL(url, $0) } == true

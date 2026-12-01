@@ -1,0 +1,90 @@
+[
+  {
+    "name": "a POST to another path of the same address (a trailing slash)",
+    "method": "POST",
+    "asked": "http://192.168.0.5:8080/api/v1/me/listening/sync",
+    "next_method": "POST",
+    "next": "http://192.168.0.5:8080/api/v1/me/listening/sync/",
+    "followed": true
+  },
+  {
+    "name": "a POST to the same host's https",
+    "method": "POST",
+    "asked": "http://books.example.com/api/v1/auth/exchange",
+    "next_method": "POST",
+    "next": "https://books.example.com/api/v1/auth/exchange",
+    "followed": true
+  },
+  {
+    "name": "a POST to another host",
+    "method": "POST",
+    "asked": "https://books.example.com/api/v1/auth/exchange",
+    "next_method": "POST",
+    "next": "https://other.example.com/api/v1/auth/exchange",
+    "followed": false
+  },
+  {
+    "name": "a POST to another port of the same host",
+    "method": "POST",
+    "asked": "http://192.168.0.5:8080/api/v1/me/listening/sync",
+    "next_method": "POST",
+    "next": "http://192.168.0.5:8081/api/v1/me/listening/sync",
+    "followed": false
+  },
+  {
+    "name": "a POST from https to plain http",
+    "method": "POST",
+    "asked": "https://books.example.com/api/v1/auth/exchange",
+    "next_method": "POST",
+    "next": "http://books.example.com/api/v1/auth/exchange",
+    "followed": false
+  },
+  {
+    "name": "a POST to https on another port than the host's own",
+    "method": "POST",
+    "asked": "http://192.168.0.5:8080/api/v1/me/listening/sync",
+    "next_method": "POST",
+    "next": "https://192.168.0.5:8443/api/v1/me/listening/sync",
+    "followed": false
+  },
+  {
+    "name": "a POST made a GET at the same address (301, 302, 303)",
+    "method": "POST",
+    "asked": "https://books.example.com/api/v1/auth/exchange",
+    "next_method": "GET",
+    "next": "https://books.example.com/api/v1/auth/exchange/",
+    "followed": false
+  },
+  {
+    "name": "a POST made a GET at the same host's https",
+    "method": "POST",
+    "asked": "http://books.example.com/api/v1/auth/exchange",
+    "next_method": "GET",
+    "next": "https://books.example.com/api/v1/auth/exchange",
+    "followed": false
+  },
+  {
+    "name": "a POST made a GET elsewhere (a login page)",
+    "method": "POST",
+    "asked": "https://books.example.com/api/v1/auth/exchange",
+    "next_method": "GET",
+    "next": "https://login.example.com/",
+    "followed": false
+  },
+  {
+    "name": "a GET to another path of the same address",
+    "method": "GET",
+    "asked": "http://192.168.0.5:8080/api/v1/me/listening/sync",
+    "next_method": "GET",
+    "next": "http://192.168.0.5:8080/api/v1/me/listening/sync/",
+    "followed": true
+  },
+  {
+    "name": "a GET to another host (an audio file's storage)",
+    "method": "GET",
+    "asked": "https://books.example.com/api/v1/libraries/1/stream",
+    "next_method": "GET",
+    "next": "https://cdn.example.com/a",
+    "followed": true
+  }
+]

@@ -4458,8 +4458,7 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   whether that is still signed in and its address still proven (`AddressPick.holds`, Wear
   `AddressRouter.holds`), and fails as offline when not. It never asks the server again inside a request, whose `sent_at` is already written. An
   address that only redirects to the server is no proof (`answersItself`, shared cases in
-  `redirected-answer.json`), in an exchange neither: that sign-in stands, with no pick and no logout
-  sent there. What a person or a wake waits on goes through `provenClient()`, which joins the pick
+  `redirected-answer.json`). What a person or a wake waits on goes through `provenClient()`, which joins the pick
   in flight or makes one (`Core/AddressPick.swift`, Wear `AddressRouter.proven`), takes one that
   proved nothing for its answer, makes one more when leaving home dropped its own (a background one
   by then; fe#552), and returns at once when given up on. A local start waits no longer
@@ -4479,6 +4478,22 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   for before that proves nothing (a pick in flight). A new sender of the token takes its base from
   one of these, never from the account's addresses (the Apple Watch's background upload alone may take
   `AddressPicker.remembered`, above).
+- **A redirect takes no body or token elsewhere** (fe#568, both watches, `AddressPicker.followsRedirect`,
+  shared cases in `redirect-followed.json`): a POST (the exchange, a sync, a rendition, a logout) follows
+  a redirect only to its own address, as `answersItself` reads it (the same scheme, host and port, or the
+  same host's https from http on the default ports), and only as a POST: a 301, 302 or 303 makes it a GET
+  without its body, whose answer is none to it. Otherwise it is no answer, as offline, and nothing is sent
+  there: the outbox and the pairing token are kept, the exchange tries the other addresses, a logout
+  waits (Wear), and nothing reads as signed out. A GET goes on anywhere (a file's storage, a trailing
+  slash), but its token does not leave the scheme, host and port asked: OkHttp drops it itself; the
+  system on the Apple Watch drops it on every redirect, so `Core/Redirects.swift` puts it back on one that
+  stays there. In the app's own requests a server's 401 to a request whose token a redirect dropped (http
+  to the same host's https included) is no answer either, never a sign-out or a logout done. Each of them
+  goes through `Redirects.data` (Apple) or `ApiClient.shared`'s interceptor (Wear, also the workers and a
+  client bound to a network); a new client must too. A background URLSession's redirects can't be
+  refused: the system follows them all without asking its delegate, with no token, a 307 or 308 of the
+  upload with its body. An answer that came by a redirect the rule refuses is not the batch's
+  (`BackgroundSync.outcome`, `itself`): the events wait, and the address is asked again (`recheck`).
 - **The phone's side (Track W3b, `modules/audiosilo-watch`, `src/watch/`)**: a local module, iOS
   first (Android's half is the next bullet). `ios/WatchLink.swift` is the phone's only `WCSessionDelegate` (nothing else may set
   `WCSession.default.delegate`), activated by `AudiosiloWatchAppDelegateSubscriber`
@@ -5027,7 +5042,7 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   addresses too, before its own); a book's run with it ends as offline and is
   retried with the new token, and no request of it reads its 401 as a sign-out (`ApiClient`'s
   `signedIn`). One issued as another server or user than the pair names is recorded and ended the same
-  way, at the address that issued it alone (`endStray`; nowhere when that one only redirected).
+  way, at the address that issued it alone (`endStray`).
   Start over's moves hold `TokenStore`'s lock, so a pass never finds a session that goes back as gone,
   and a token opened before the move goes with its file. A pair for the account on disk signs in over
   it only when no sign-out of it is under way (`signsInOverOwner`: no emptied session and no logout

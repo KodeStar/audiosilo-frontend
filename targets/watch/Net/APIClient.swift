@@ -87,24 +87,34 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
   func send<T: Decodable>(_ r: URLRequest, as: T.Type = T.self) async throws -> T {
     // No answer, as if it were offline: the next client asks who answers first.
     if let holds, await !holds(base) { throw URLError(.cannotConnectToHost) }
-    let (data, response) = try await session.data(for: r)
-    try await check(response, data)
-    return try Wire.decoder.decode(T.self, from: data)
+    return try Wire.decoder.decode(T.self, from: try await answer(to: r).data)
+  }
+
+  /// The answer to `r`, its redirects followed by `Redirects`' rule, when `check` takes it.
+  private func answer(to r: URLRequest) async throws -> Redirects.Answer {
+    let answer = try await Redirects.data(for: r, on: session)
+    try await check(answer)
+    return answer
   }
 
   /// `check`, then whose a 401 to the token is: one that says nothing of this account
-  /// (`UnauthorizedOrigin.stands`, the base asked again with no token) is thrown as no answer.
-  private func check(_ response: URLResponse, _ data: Data?) async throws {
+  /// (`UnauthorizedOrigin.stands`, the base asked again with no token) is thrown as no answer. So is the
+  /// server's own to a request redirected without the token.
+  private func check(_ answer: Redirects.Answer) async throws {
     do {
-      try Self.check(response, data, marksUnauthorized: marksUnauthorized)
+      try Self.check(answer.response, answer.data, marksUnauthorized: marksUnauthorized)
     } catch let e as APIError where e.status == 401 && token != nil {
-      guard let serverId else { throw e }
-      let answered = await Self.patientProbe(base)
-      // Given up on while it was asked (the pull before play's timeout): no word on the address.
-      try Task.checkCancellation()
-      if UnauthorizedOrigin.stands(fromProxy: e.fromProxy, answered: answered, serverId: serverId) { throw e }
-      await disproved?(base)
-      throw URLError(.cannotConnectToHost)
+      if let serverId {
+        let answered = await Self.patientProbe(base)
+        // Given up on while it was asked (the pull before play's timeout): no word on the address.
+        try Task.checkCancellation()
+        if !UnauthorizedOrigin.stands(fromProxy: e.fromProxy, answered: answered, serverId: serverId) {
+          await disproved?(base)
+          throw URLError(.cannotConnectToHost)
+        }
+      }
+      if answer.bare, !e.fromProxy { throw URLError(.cannotConnectToHost) }
+      throw e
     }
   }
 
@@ -125,10 +135,10 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
   /// Who answers at this address itself (`AddressPicker.answersItself`).
   func serverInfo(timeout: TimeInterval = APIClient.TIMEOUT) async throws -> ServerInfo {
     let r = try request("GET", "/server", timeout: timeout)
-    let (data, response) = try await session.data(for: r)
-    guard Self.answersItself(r, response) else { throw URLError(.redirectToNonExistentLocation) }
-    try await check(response, data)
-    return try Wire.decoder.decode(ServerInfo.self, from: data)
+    let answer = try await Redirects.data(for: r, on: session)
+    guard Self.answersItself(r, answer.response) else { throw URLError(.redirectToNonExistentLocation) }
+    try await check(answer)
+    return try Wire.decoder.decode(ServerInfo.self, from: answer.data)
   }
 
   /// `itself`: whether this address answered (`AddressPicker.answersItself`). Else it only points at
@@ -136,9 +146,8 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
   func exchange(pairingToken: String, deviceName: String) async throws -> (session: AuthSession, itself: Bool) {
     struct Body: Encodable { var pairingToken: String; var deviceName: String }
     let r = try request("POST", "/auth/exchange", body: json(Body(pairingToken: pairingToken, deviceName: deviceName)))
-    let (data, response) = try await session.data(for: r)
-    try await check(response, data)
-    return (try Wire.decoder.decode(AuthSession.self, from: data), Self.answersItself(r, response))
+    let answer = try await answer(to: r)
+    return (try Wire.decoder.decode(AuthSession.self, from: answer.data), Self.answersItself(r, answer.response))
   }
 
   private static func answersItself(_ r: URLRequest, _ response: URLResponse) -> Bool {
@@ -196,8 +205,7 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
 
   /// `POST /auth/logout`: end this watch's token on the server (signing out).
   func logout() async throws {
-    let (data, response) = try await session.data(for: request("POST", "/auth/logout", timeout: Self.PROBE_TIMEOUT * 2))
-    try await check(response, data)
+    _ = try await answer(to: request("POST", "/auth/logout", timeout: Self.PROBE_TIMEOUT * 2))
   }
 
   /// The same JSON request goes directly in the foreground or from a file in the background.

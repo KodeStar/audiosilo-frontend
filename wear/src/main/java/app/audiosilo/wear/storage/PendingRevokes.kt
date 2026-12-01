@@ -422,8 +422,7 @@ internal class PendingRevokes(
    * A session exchanged but not kept (fe#540: the account changed meanwhile, or the watch could not
    * clear the previous one or keep the new one), recorded by `takeExchanged`, the address that
    * answered the exchange first (the account's own may not reach the server): its logout tried once
-   * there (`base` null: that address only redirected to the server, or its answer is too old, so it
-   * is not). Ended there, the request goes; otherwise it waits for `retry`, and the answer is true.
+   * there (`base` null: its answer is too old, so it is not). Ended there, the request goes; otherwise it waits for `retry`, and the answer is true.
    * A replaced session (`takeExchanged`) is ended the same way once the new one is kept. One that
    * can't be recorded (a full disk) still gets the one try, as before.
    */

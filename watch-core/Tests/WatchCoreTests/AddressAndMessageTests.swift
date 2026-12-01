@@ -1050,6 +1050,28 @@ final class AddressPickerTests: XCTestCase {
     XCTAssertFalse(AddressPicker.answersItself(asked: vectors[0].asked, answered: nil))
   }
 
+  // fe#568: what a POST carries stays at its own address. Wear reads the same cases.
+  func testTheSharedRedirectRule() throws {
+    struct Vector: Decodable {
+      var name: String
+      var method: String
+      var asked: String
+      var nextMethod: String
+      var next: String
+      var followed: Bool
+    }
+    let url = try XCTUnwrap(Bundle.module.url(forResource: "redirect-followed", withExtension: "json"))
+    let decoder = JSONDecoder()
+    decoder.keyDecodingStrategy = .convertFromSnakeCase
+    let vectors = try decoder.decode([Vector].self, from: Data(contentsOf: url))
+    XCTAssertFalse(vectors.isEmpty)
+    for v in vectors {
+      XCTAssertEqual(AddressPicker.followsRedirect(method: v.method, asked: v.asked, nextMethod: v.nextMethod, next: v.next),
+                     v.followed, v.name)
+    }
+    XCTAssertFalse(AddressPicker.followsRedirect(method: "POST", asked: vectors[0].asked, nextMethod: "POST", next: nil))
+  }
+
   func testOwnAddresses() {
     XCTAssertTrue(AddressPicker.isOwn("http://192.168.0.5:8080/", serverURL: "https://paired", addresses: addrs))
     XCTAssertTrue(AddressPicker.isOwn("https://paired", serverURL: "https://paired/", addresses: nil))

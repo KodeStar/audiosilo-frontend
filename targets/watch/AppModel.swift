@@ -895,7 +895,8 @@ final class AppModel: ObservableObject {
         },
         probe: APIClient.probeServerId)
       let session = answer.session
-      /// Where the exchange proved the server; nil when the address only redirected to it.
+      /// Where the exchange proved the server; nil when another address than the one asked did (the
+      /// system's own change to https; a redirect elsewhere is never followed).
       let proven = answer.itself ? base : nil
       /// Ends a session there, best effort; not once that proof is too old (a suspension: fe#560).
       func end(_ token: String) async {

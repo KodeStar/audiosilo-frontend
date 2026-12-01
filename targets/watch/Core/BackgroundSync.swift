@@ -32,9 +32,11 @@ enum BackgroundSync {
     case keep
   }
 
-  /// What a finished upload means: `status` nil when no answer came.
-  static func outcome(status: Int?, body: Data?) -> Outcome {
-    guard let status, (200..<300).contains(status), let body,
+  /// What a finished upload means: `status` nil when no answer came. Not `itself`: the system followed a
+  /// redirect `AddressPicker.followsRedirect` would not have, so the answer is another address's, or one
+  /// to a request without the batch.
+  static func outcome(status: Int?, body: Data?, itself: Bool) -> Outcome {
+    guard itself, let status, (200..<300).contains(status), let body,
       let answer = try? Wire.decoder.decode(SyncResponse.self, from: body)
     else { return .keep }
     return .answered(answer)

@@ -31,6 +31,7 @@ import app.audiosilo.wear.core.Wire
 import app.audiosilo.wear.core.orNull
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.net.ProtocolException
 import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
@@ -47,6 +48,7 @@ import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -89,15 +91,12 @@ class ApiClient(
     return b.build()
   }
 
-  /** A success's body, and whether this address gave it itself (`AddressPicker.answersItself`). */
-  private class Answer(val body: String, val itself: Boolean)
-
   /**
    * The answer's body when it is a success; else the server's answer as an `APIError`. The body is
    * read off the caller's thread: the model calls from the main thread, where a body still on the
-   * wire must not be read. `itself`: only this address's own answer.
+   * wire must not be read. `itself`: only this address's own answer (`AddressPicker.answersItself`).
    */
-  private suspend fun execute(r: Request, timeout: Double, itself: Boolean = false): Answer =
+  private suspend fun execute(r: Request, timeout: Double, itself: Boolean = false): String =
     withContext(Dispatchers.IO) {
       // The client's read timeout cuts a slow answer whatever the call's budget, so a longer
       // budget (an unscanned book indexed on demand) needs a client that waits as long.
@@ -105,11 +104,12 @@ class ApiClient(
       val call = client.newCall(r)
       call.timeout().timeout((timeout * 1000).toLong(), TimeUnit.MILLISECONDS)
       call.await().use { resp ->
-        val own = AddressPicker.answersItself(r.url.toString(), resp.request.url.toString())
-        if (itself && !own) throw IOException("another address answers for $base")
+        if (itself && !AddressPicker.answersItself(r.url.toString(), resp.request.url.toString())) {
+          throw IOException("another address answers for $base")
+        }
         val text = resp.body?.string()
         checked(resp, text)
-        Answer(text ?: "", own)
+        text ?: ""
       }
     }
 
@@ -118,17 +118,22 @@ class ApiClient(
    * (`UnauthorizedOrigin.stands`, the base asked again with no token) is thrown as no answer. So is one
    * that crossed the end of its session: a Send again ends the token it replaces (fe#555), which is no
    * sign-out. The address's proof ending meanwhile changes nothing: whose the 401 is was asked just now.
+   * So is the server's own to a request redirected without the token (OkHttp drops it on the way to
+   * another host, port or scheme).
    */
   private suspend fun checked(resp: Response, body: String?) {
     try {
       check(resp, body, marksUnauthorized)
     } catch (e: APIError) {
-      if (e.status != 401 || token == null || serverId == null) throw e
-      if (!UnauthorizedOrigin.stands(e.fromProxy, patientProbe(base, http), serverId)) {
-        disproved(base)
-        throw IOException("another server at $base")
+      if (e.status != 401 || token == null) throw e
+      if (serverId != null) {
+        if (!UnauthorizedOrigin.stands(e.fromProxy, patientProbe(base, http), serverId)) {
+          disproved(base)
+          throw IOException("another server at $base")
+        }
+        stillSignedIn()
       }
-      stillSignedIn()
+      if (resp.request.header("Authorization") == null && !e.fromProxy) throw IOException("redirected without the token")
       throw e
     }
   }
@@ -149,29 +154,26 @@ class ApiClient(
   private suspend fun <T> send(r: Request, serializer: KSerializer<T>, timeout: Double = TIMEOUT): T =
     withContext(Dispatchers.IO) {
       stillHolds()
-      Wire.json.decodeFromString(serializer, execute(r, timeout).body)
+      Wire.json.decodeFromString(serializer, execute(r, timeout))
     }
 
   // Routes
 
   /** Who answers at this address itself (`AddressPicker.answersItself`). */
   suspend fun serverInfo(timeout: Double = TIMEOUT): ServerInfo =
-    withContext(Dispatchers.IO) { Wire.json.decodeFromString(ServerInfo.serializer(), execute(request("GET", "/server"), timeout, itself = true).body) }
+    withContext(Dispatchers.IO) { Wire.json.decodeFromString(ServerInfo.serializer(), execute(request("GET", "/server"), timeout, itself = true)) }
 
-  /**
-   * A sign-in's session. `itself`: whether this address answered (`AddressPicker.answersItself`). Else
-   * it only points at the server, and no session token goes to it.
-   */
-  class SignIn(val session: AuthSession, val itself: Boolean)
-
-  suspend fun exchange(pairingToken: String, deviceName: String): SignIn {
+  /** A sign-in's session, issued at this address itself ([OwnAddressOnly]). */
+  suspend fun exchange(pairingToken: String, deviceName: String): AuthSession {
     val body = buildJsonObject {
       put("pairing_token", pairingToken)
       put("device_name", deviceName)
     }
     return withContext(Dispatchers.IO) {
-      val answer = execute(request("POST", "/auth/exchange", body = body.toString()), TIMEOUT)
-      SignIn(Wire.json.decodeFromString(AuthSession.serializer(), answer.body), answer.itself)
+      Wire.json.decodeFromString(
+        AuthSession.serializer(),
+        execute(request("POST", "/auth/exchange", body = body.toString()), TIMEOUT),
+      )
     }
   }
 
@@ -270,6 +272,7 @@ class ApiClient(
         .readTimeout(TIMEOUT.toLong(), TimeUnit.SECONDS)
         .writeTimeout(TIMEOUT.toLong(), TimeUnit.SECONDS)
         .cache(null)
+        .addNetworkInterceptor(OwnAddressOnly)
         .build()
 
     /** Throw the server's answer as an `APIError` unless it is a success. */
@@ -321,6 +324,21 @@ class ApiClient(
  */
 object NoServer : ListeningSyncTransport {
   override suspend fun syncListening(request: SyncRequest): SyncResponse = throw IOException("no address of the server answers")
+}
+
+/**
+ * Follows no redirect `AddressPicker.followsRedirect` would not, before anything of the request is sent
+ * there: as no answer (a `ProtocolException` OkHttp does not try again on another route).
+ */
+private object OwnAddressOnly : Interceptor {
+  override fun intercept(chain: Interceptor.Chain): Response {
+    val asked = chain.call().request()
+    val next = chain.request()
+    if (!AddressPicker.followsRedirect(asked.method, asked.url.toString(), next.method, next.url.toString())) {
+      throw ProtocolException("${asked.url.host} redirects a ${asked.method}")
+    }
+    return chain.proceed(next)
+  }
 }
 
 /** Run a call without blocking a thread; a cancelled coroutine cancels the call. */

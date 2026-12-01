@@ -176,6 +176,16 @@ object AddressPicker {
     return a == b || (a.host == b.host && a.scheme == "http" && a.port == "80" && b.scheme == "https" && b.port == "443")
   }
 
+  /**
+   * Whether a request may be redirected to `next` (fe#568). A GET may: both watches' HTTP stacks drop
+   * the token on the way to another address. A POST carries a body, the pairing token or what was
+   * listened to, so it goes only to its own address (`answersItself`), and only as itself: a 301, 302 or
+   * 303 makes it a GET without its body, whose answer is none to it. Shared cases in
+   * watch-core/Tests/WatchCoreTests/Fixtures/redirect-followed.json.
+   */
+  fun followsRedirect(method: String, asked: String, nextMethod: String, next: String): Boolean =
+    method == "GET" || (method == nextMethod && answersItself(asked, next))
+
   /** Whether `url` is the account's home address. */
   fun isHome(url: String, addresses: ServerAddresses?): Boolean = addresses?.home?.let { sameURL(url, it) } == true
 

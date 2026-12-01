@@ -129,7 +129,13 @@ final class SyncUploader: NSObject, URLSessionDataDelegate, @unchecked Sendable 
     if (error as? URLError)?.code == .cancelled { return }
     guard let tag = BackgroundSync.tag(task.taskDescription, as: SyncUploadTag.self) else { return }
     let status = error == nil ? (task.response as? HTTPURLResponse)?.statusCode : nil
-    var answer = SyncUploadAnswer(tag: tag, outcome: BackgroundSync.outcome(status: status, body: body))
+    // The system follows a background session's redirects without asking, a 307 or 308 with the body
+    // (never the token): what another address answered is not the server's answer to the batch.
+    let sent = task.originalRequest
+    let itself = AddressPicker.followsRedirect(
+      method: sent?.httpMethod, asked: sent?.url?.absoluteString,
+      nextMethod: task.currentRequest?.httpMethod ?? sent?.httpMethod, next: task.response?.url?.absoluteString)
+    var answer = SyncUploadAnswer(tag: tag, outcome: BackgroundSync.outcome(status: status, body: body, itself: itself))
     if let status, answer.outcome == .keep, let base = APIClient.base(of: task.originalRequest?.url) {
       let mark = (task.response as? HTTPURLResponse)?.value(forHTTPHeaderField: UnauthorizedOrigin.HEADER)
       let unauthorized = status != 401 ? nil : APIError(

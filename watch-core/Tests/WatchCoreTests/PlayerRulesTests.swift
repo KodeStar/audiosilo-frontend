@@ -527,12 +527,14 @@ final class AccountRulesTests: XCTestCase {
 final class BackgroundSyncTests: XCTestCase {
   func testOnlyASuccessWithAnAnswerIsApplied() throws {
     let body = try Wire.encoder.encode(SyncResponse(serverTime: "2026-10-25T08:00:00Z", results: [], progress: nil))
-    XCTAssertEqual(BackgroundSync.outcome(status: 200, body: body),
+    XCTAssertEqual(BackgroundSync.outcome(status: 200, body: body, itself: true),
                    .answered(SyncResponse(serverTime: "2026-10-25T08:00:00Z", results: [], progress: nil)))
-    XCTAssertEqual(BackgroundSync.outcome(status: nil, body: nil), .keep)
-    XCTAssertEqual(BackgroundSync.outcome(status: 413, body: body), .keep)
-    XCTAssertEqual(BackgroundSync.outcome(status: 401, body: body), .keep)
-    XCTAssertEqual(BackgroundSync.outcome(status: 200, body: Data("<html>".utf8)), .keep)
+    XCTAssertEqual(BackgroundSync.outcome(status: nil, body: nil, itself: true), .keep)
+    XCTAssertEqual(BackgroundSync.outcome(status: 413, body: body, itself: true), .keep)
+    XCTAssertEqual(BackgroundSync.outcome(status: 401, body: body, itself: true), .keep)
+    XCTAssertEqual(BackgroundSync.outcome(status: 200, body: Data("<html>".utf8), itself: true), .keep)
+    // fe#568: the system followed a redirect elsewhere by itself. No answer to the batch, whatever it says.
+    XCTAssertEqual(BackgroundSync.outcome(status: 200, body: body, itself: false), .keep)
   }
 
   // fe#568: a hand-over waits for the session's tasks to be listed.
