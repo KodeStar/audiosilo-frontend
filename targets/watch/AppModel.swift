@@ -872,7 +872,6 @@ final class AppModel: ObservableObject {
         releaseHeld()
       }
     }
-    struct WrongServer: Error {}
     let deviceName = WKInterfaceDevice.current().name
     // Whose a 401 is (fe#499): known only for the server this watch already reads.
     let marks = server?.serverId == p.serverId ? server?.marksUnauthorized : nil
@@ -882,8 +881,7 @@ final class AppModel: ObservableObject {
         attempt: { url in
           let asked = ContinuousClock.now
           let a = try await APIClient(base: url, token: nil, marksUnauthorized: marks)
-            .exchange(pairingToken: p.pairingToken, deviceName: deviceName)
-          guard a.session.serverId == p.serverId, a.session.user.id == p.userId else { throw WrongServer() }
+            .exchange(p, deviceName: deviceName)
           return (session: a.session, itself: a.itself, asked: asked)
         },
         probe: APIClient.probeServerId)
@@ -977,7 +975,7 @@ final class AppModel: ObservableObject {
       failed(UnauthorizedOrigin.SIGN_IN_REFUSED)
     } catch let e as APIError {
       failed(e.status == 401 || e.status == 404 ? "That sign-in has expired. Send again from your iPhone." : "Your server refused the sign-in (\(e.status)).")
-    } catch is WrongServer {
+    } catch is APIClient.WrongServer {
       failed("Another server answered. Send again from your iPhone.")
     } catch {
       failed("The sign-in answer could not be read. Send again from your iPhone.")

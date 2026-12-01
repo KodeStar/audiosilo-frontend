@@ -141,13 +141,30 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
     return try Wire.decoder.decode(ServerInfo.self, from: try await answer(to: r, itself: true).data)
   }
 
+  /// The session an exchange got is for another server or user than the pair names.
+  struct WrongServer: Error {}
+
+  /// The pair's session; one for anyone else is ended, waiting for nothing, and thrown as `WrongServer`.
   /// `itself`: whether this address answered (`AddressPicker.answersItself`). Not by the system's own
   /// change to https on another port, which no session token goes to.
-  func exchange(pairingToken: String, deviceName: String) async throws -> (session: AuthSession, itself: Bool) {
+  func exchange(_ pair: PairMessage, deviceName: String) async throws -> (session: AuthSession, itself: Bool) {
     struct Body: Encodable { var pairingToken: String; var deviceName: String }
-    let r = try request("POST", "/auth/exchange", body: json(Body(pairingToken: pairingToken, deviceName: deviceName)))
+    let r = try request("POST", "/auth/exchange", body: json(Body(pairingToken: pair.pairingToken, deviceName: deviceName)))
     let answer = try await answer(to: r)
-    return (try Wire.decoder.decode(AuthSession.self, from: answer.data), Self.answersItself(r, answer.response))
+    let issued = try Wire.decoder.decode(AuthSession.self, from: answer.data)
+    let itself = Self.answersItself(r, answer.response)
+    guard issued.serverId == pair.serverId, issued.user.id == pair.userId else {
+      Task { await Self.endStray(issued, at: base, itself: itself) }
+      throw WrongServer()
+    }
+    return (issued, itself)
+  }
+
+  /// At the address that issued it, and only there, end a session the watch never takes. Its issuer may be
+  /// anything, and an id no server mints (they are base64url) names none.
+  static func endStray(_ issued: AuthSession, at base: String, itself: Bool) async {
+    guard itself, issued.serverId.wholeMatch(of: #/[A-Za-z0-9_-]+/#) != nil else { return }
+    await logout(token: issued.token, serverId: issued.serverId, serverURL: base)
   }
 
   private static func answersItself(_ r: URLRequest, _ response: URLResponse) -> Bool {

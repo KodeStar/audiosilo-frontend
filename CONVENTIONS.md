@@ -4394,8 +4394,10 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   `APIClient.logout` asks the pick while its proof stands, patiently, then the other addresses, home
   included, each with no token, and sends one logout to the first that answers with the account's
   exact, nonempty `server_id` (`AddressPicker.logoutBase`). A session an exchange made that is not
-  kept (signed out meanwhile, a Keychain write that failed) ends the same way, at the exchange's
-  address alone. A `pair` for the account signed in
+  kept (signed out meanwhile, a Keychain write that failed, one for another server or user than the
+  pair's) ends the same way, at the exchange's address alone and only when that address answered
+  itself. For another server's or user's, the id asked for is the issuer's, and one outside the
+  base64url alphabet is asked for nowhere (`APIClient.endStray`). A `pair` for the account signed in
   (Send again) first asks `GET /me` with the token kept: it stays only when the server answers
   with the pair's own user (`AccountRules.keepsToken`), so a Send again no longer leaves another
   session on the server each time (D6, fe#219). A 401, any other refusal or no answer at all
