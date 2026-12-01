@@ -222,6 +222,12 @@ let seekPlayOn: {
   timer: ReturnType<typeof setTimeout>;
   holding: boolean;
 } | null = null;
+/** Counts the pauses that end a play-on (`stopPlayOnThroughStall`), also one still on its way
+ * (`playOnDue`). */
+let playOnStops = 0;
+/** The play attempt (`playAttempts`) the last of those pauses came in: no play asked since while
+ * it is still the latest (`retry`). */
+let pausedAttempt = -1;
 /** How long a move asked to play on keeps its stalled engine waiting (ms, from the ask). */
 const SEEK_PLAY_ON_MS = 30_000;
 /** A play asked of the engine from outside the app that the store follows
@@ -941,6 +947,7 @@ async function pressDuringStart(
     usePlayer.setState({ snapshot: { ...snapshot, state: 'loading' } });
     return;
   }
+  stopPlayOnThroughStall();
   clearPlaybackIntent();
   showStartPaused();
   if (!castRouted()) await svc.pause();
@@ -4091,11 +4098,22 @@ export function playOnThroughStall(): void {
   seekPlayOn = { np, moves: localMoves, timer, holding: false };
 }
 
-/** The listener paused, or the sleep timer ran out, while a move asked to play on was held in
- * its stall (`seekPlayOn`): its engine is stopped now, or it would start playing once the move
- * lands, with nothing in the store asking it to (`pause` no-ops on an error). */
+/** The listener paused, or the sleep timer ran out, while a move asked to play on was on its way
+ * (`playOnDue`) or held in its stall (`seekPlayOn`): an engine held so is stopped now, or it would
+ * start playing once the move lands, with nothing in the store asking it to (`pause` no-ops on an
+ * error). */
 export function stopPlayOnThroughStall(): void {
+  playOnStops++;
+  pausedAttempt = playAttempts;
   endSeekPlayOn(true);
+}
+
+/** Taken as a play-on begins (a chapter or bookmark row's Play, or past a partial download's end,
+ * `playOnPastPart`): whether it still plays on, which no pause since ended. A Cast receiver answers
+ * the move only once it took the file, and the pause pressed meanwhile is the later ask. */
+export function playOnDue(): () => boolean {
+  const stops = playOnStops;
+  return () => stops === playOnStops;
 }
 
 /** The watchdog fired on the move asked to play on (`seekPlayOn`), the same book and no move
@@ -5466,7 +5484,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
         // Nothing plays: the book shows the place its start asked for, where a Retry loads it
         // (`resumeFloor`), in its error state at once. Never the snapshot it had, which is
         // another book's place, or Part 1 at 0:00 for the first book since the app opened.
-        // Not once another start took the player (a chapter tap of this same book): its intent
+        // Not once another start took the player (of this same book too): its intent
         // and its place stand.
         if (current() && get().nowPlaying === nowPlaying) {
           clearPlaybackIntent();
@@ -5530,9 +5548,10 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
         await svc.pause();
         return;
       }
-      // A later start of this book (a chapter tap while this one loaded) that reached its play
-      // attempt plays it, or not, once its own load lands (a press meanwhile is that start's),
-      // and one already over (played, pressed off, failed) stands: this one plays over neither.
+      // A later start of this book (the car's Play while this one loaded, shown in error) that
+      // reached its play attempt plays it, or not, once its own load lands (a press meanwhile is
+      // that start's), and one already over (played, pressed off, failed) stands: this one plays
+      // over neither.
       // Still the book started: its flush and auto-download run, whatever the later start comes
       // to. One still looking up its place (`attemptedStart` is not it yet) leaves this one to
       // play meanwhile, as before.
@@ -5585,8 +5604,8 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     // or mid-playback stall) cancels the attempt instead of re-arming a new one.
     const st = get().snapshot.state;
     if (st === 'playing' || st === 'loading') {
+      stopPlayOnThroughStall();
       clearPlaybackIntent();
-      if (playingOn) playOnStopped = true;
       // Before the engine is asked: its `paused` is then no transition (nothing to save).
       if (pickUpWait) settlePickUpWaitPaused();
       await pauseOwnBook(svc);
@@ -5634,7 +5653,6 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
   pause: async () => {
     stopPlayOnThroughStall();
     clearPlaybackIntent();
-    if (playingOn) playOnStopped = true;
     // A start's load on its way (the sleep timer firing then): it loads paused, never played
     // over this pause once loaded, and a press from here turns its play on again
     // (`pressDuringStart`).
@@ -5762,6 +5780,13 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       true,
     );
     await svc.setRate(get().rate);
+    // Paused while it loaded (a Cast receiver answers only once it took the queue), and no play
+    // pressed since: that stands, as over a start (`playBook`), not the engine's own play. A play
+    // since stands though the stall watchdog ended its attempt, as the Retry's own does.
+    if (pausedAttempt === playAttempts) {
+      await svc.pause();
+      return;
+    }
     await startLoadedEngine(svc);
   },
 
@@ -6773,7 +6798,6 @@ async function playOnPastPart(evenMarkedDown: boolean, askedAt = playAskedAt): P
   // One at a time: the engine re-reports its end while one asks (a press joins it). The
   // first caller alone tells the listener when it can't, so the notice comes once.
   if (playingOn) return playingOn.then(() => true);
-  playOnStopped = false;
   playingOn = playOnNow(evenMarkedDown, askedAt).finally(() => {
     playingOn = null;
   });
@@ -6782,8 +6806,6 @@ async function playOnPastPart(evenMarkedDown: boolean, askedAt = playAskedAt): P
 
 /** The `playOnPastPart` on its way, if any. */
 let playingOn: Promise<boolean> | null = null;
-/** The listener paused while that asked its server (a press on its spinner): it stands. */
-let playOnStopped = false;
 
 async function playOnNow(evenMarkedDown: boolean, askedAt: number): Promise<boolean> {
   const np = usePlayer.getState().nowPlaying;
@@ -6792,6 +6814,7 @@ async function playOnNow(evenMarkedDown: boolean, askedAt: number): Promise<bool
   const manifest = downloadedEntryOf(np)?.manifest;
   if (!api || !manifest) return false;
   const ref = bookRefOf(np);
+  const due = playOnDue();
   const before = usePlayer.getState().snapshot;
   usePlayer.setState({ snapshot: { ...before, state: 'loading' } });
   const served = await serverChaptersOf(ref, api, evenMarkedDown);
@@ -6803,7 +6826,7 @@ async function playOnNow(evenMarkedDown: boolean, askedAt: number): Promise<bool
     if (now.state === 'loading') usePlayer.setState({ snapshot: { ...now, state: before.state } });
   };
   // Moved off the end meanwhile (a seek back), or paused on the spinner: that stands.
-  if (!atPartialEnd || playOnStopped) {
+  if (!atPartialEnd || !due()) {
     settle();
     return true;
   }
