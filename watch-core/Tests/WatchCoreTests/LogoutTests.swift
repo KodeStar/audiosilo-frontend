@@ -5,6 +5,60 @@ import XCTest
 @testable import WatchCore
 
 final class LogoutTests: XCTestCase {
+  func testRejectedExchangeEndsItsIssuedTokenWithoutWaitingForTheProbe() async throws {
+    for (serverId, userId) in [("Other_1-A", 1), ("Paired", 2)] {
+      let releaseProbe = DispatchSemaphore(value: 0)
+      let ended = expectation(description: "logout for \(serverId) user \(userId)")
+      let alternate = try await TestServer { _ in (500, nil, "") }
+      defer { alternate.stop() }
+      let addresses = ServerAddresses(home: alternate.base, away: alternate.base)
+      let issued = AuthSession(token: "stray", serverId: serverId, user: WireUser(id: userId, username: "reader"),
+                               addresses: addresses)
+      let body = String(decoding: try Wire.encoder.encode(issued), as: UTF8.self)
+      let server = try await TestServer { line in
+        switch line {
+        case "POST /api/v1/auth/exchange": return (200, nil, body)
+        case "GET /api/v1/server":
+          XCTAssertEqual(releaseProbe.wait(timeout: .now() + 4), .success)
+          return (200, nil, #"{"server_id":"\#(serverId)"}"#)
+        case "POST /api/v1/auth/logout":
+          ended.fulfill()
+          return (204, nil, "")
+        default: return (404, nil, "")
+        }
+      }
+      defer { server.stop() }
+      let pair = PairMessage(serverId: "Paired", serverName: "", userId: 1, userName: "", baseURL: server.base,
+                             serverURL: alternate.base, addresses: addresses, pairingToken: "pair", expiresAt: .distantFuture, phoneName: "")
+      do {
+        _ = try await APIClient(base: server.base, token: nil).exchange(pair, deviceName: "Watch")
+        XCTFail("Accepted a session for another account")
+      } catch is APIClient.WrongServer {}
+      releaseProbe.signal()
+      await fulfillment(of: [ended], timeout: 4)
+      XCTAssertEqual(server.requests.map(\.line), ["POST /api/v1/auth/exchange", "GET /api/v1/server", "POST /api/v1/auth/logout"])
+      XCTAssertEqual(server.requests.map(\.authorization), [nil, nil, "Bearer stray"])
+      XCTAssertTrue(alternate.requests.isEmpty)
+    }
+  }
+
+  func testStrayNeedsItsOwnAddressAndAUsableIssuerId() async throws {
+    let server = try await TestServer { _ in (200, nil, #"{"server_id":"Paired"}"#) }
+    defer { server.stop() }
+    var issued = AuthSession(token: "stray", serverId: "Issuer", user: WireUser(id: 2, username: "reader"))
+    await APIClient.endStray(issued, at: server.base, itself: false)
+    for id in ["", " ", " Issuer", "Issuer\n", "a.b", "a/b", "é"] {
+      issued.serverId = id
+      await APIClient.endStray(issued, at: server.base, itself: true)
+    }
+    XCTAssertTrue(server.requests.isEmpty)
+
+    issued.serverId = "Issuer"
+    await APIClient.endStray(issued, at: server.base, itself: true)
+    XCTAssertEqual(server.requests.map(\.line), ["GET /api/v1/server"])
+    XCTAssertEqual(server.requests.map(\.authorization), [nil])
+  }
+
   func testExchangeAddressGetsTokenOnlyAfterIdentifyingItself() async throws {
     let server = try await TestServer { line in
       guard line == "GET /api/v1/server" else { return (204, nil, "") }

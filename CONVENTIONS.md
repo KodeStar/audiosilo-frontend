@@ -4395,7 +4395,10 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   included, each with no token, and sends one logout to the first that answers with the account's
   exact, nonempty `server_id` (`AddressPicker.logoutBase`). A session an exchange made that is not
   kept (signed out meanwhile, a Keychain write that failed) ends the same way, at the exchange's
-  address alone. A `pair` for the account signed in
+  address alone. When the exchange names another server or user, the watch rejects the pair and
+  attempts the same cleanup with the issued token and the issuer's ID. It only asks the address
+  that answered the exchange itself, and only for a nonempty ID in the base64url alphabet.
+  A `pair` for the account signed in
   (Send again) first asks `GET /me` with the token kept: it stays only when the server answers
   with the pair's own user (`AccountRules.keepsToken`), so a Send again no longer leaves another
   session on the server each time (D6, fe#219). A 401, any other refusal or no answer at all
