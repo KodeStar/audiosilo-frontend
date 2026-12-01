@@ -180,8 +180,11 @@ internal class PendingRevokes(
     val mark = STAMP.encodeToByteArray()
     val end = bytes.indexOf('\n'.code.toByte())
     if (end < mark.size || !bytes.copyOf(mark.size).contentEquals(mark)) return null to bytes
-    val (since, boot) = bytes.decodeToString(mark.size, end).split(' ', limit = 2).let { it[0].toLongOrNull() to it.getOrNull(1) }
-    return (if (since != null && boot != null) Stamp(boot, since) else null) to bytes.copyOfRange(end + 1, bytes.size)
+    val stamp = bytes.decodeToString(mark.size, end).split(' ', limit = 2)
+    // None is written before its boot: one changed to say so could overflow the age (`inBootAge`).
+    val since = stamp[0].toLongOrNull()?.takeIf { it >= 0 }
+    val writtenBoot = stamp.getOrNull(1)
+    return (if (since != null && writtenBoot != null) Stamp(writtenBoot, since) else null) to bytes.copyOfRange(end + 1, bytes.size)
   }
 
   /**
@@ -199,7 +202,11 @@ internal class PendingRevokes(
         } catch (_: Exception) {
           null
         }
-      inBootAge(kept, stamp(kept, request))
+      try {
+        inBootAge(kept, stamp(kept, request))
+      } catch (_: Exception) {
+        // Its write time could not be moved: the next pass.
+      }
     }
   }
 

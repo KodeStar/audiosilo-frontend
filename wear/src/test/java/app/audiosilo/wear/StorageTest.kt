@@ -787,7 +787,7 @@ class TokenStoreTest {
     val folder = File(dir, "pending")
     val now = System.currentTimeMillis()
     var sinceBoot = 1_000L
-    val cipher = PlainCipher()
+    val cipher = RefusingCipher()
     val store = PendingRevokes(folder, cipher, sinceBootMs = { sinceBoot }, boot = { "7" }) { now }
     assertTrue(store.remember(Account("srv", "Home", 1, "reader", "https://old.invalid", signedInAt = Instant.EPOCH), "old"))
     val old = File(folder, "${sha256Hex("old")}.bin")
@@ -799,6 +799,16 @@ class TokenStoreTest {
     old.writeBytes("audiosilo-boot $sinceBoot 7\n".encodeToByteArray() + bytes.copyOfRange(head.size, bytes.size))
     store.silentPass(JsonLoad.Missing)
     assertFalse(store.contains("old"))
+    // One that puts the write before the boot is no stamp: the age would overflow, and a clock set
+    // would end the process (`reanchor` has no caller to tell).
+    cipher.refuses = true
+    old.writeBytes("audiosilo-boot ${Long.MIN_VALUE} 7\n".encodeToByteArray() + bytes.copyOfRange(head.size, bytes.size))
+    val written = old.lastModified()
+    store.reanchor()
+    assertEquals("not moved", written, old.lastModified())
+    store.silentPass(JsonLoad.Missing)
+    assertTrue("aged by its write time", store.contains("old"))
+    cipher.refuses = false
     // One an earlier build wrote has none, and a garbled one is skipped: both still open and are sent.
     for (stamp in listOf("", "audiosilo-boot x\n", "audiosilo-boot \n")) {
       old.writeBytes(stamp.encodeToByteArray() + bytes.copyOfRange(head.size, bytes.size))
