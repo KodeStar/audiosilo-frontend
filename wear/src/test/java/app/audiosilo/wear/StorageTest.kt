@@ -23,6 +23,7 @@ import app.audiosilo.wear.core.SpanEvent
 import app.audiosilo.wear.core.SpanRecorder
 import app.audiosilo.wear.core.WatchStateBook
 import app.audiosilo.wear.core.sha256Hex
+import app.audiosilo.wear.net.ApiClient
 import app.audiosilo.wear.storage.DeviceIdentity
 import app.audiosilo.wear.storage.Files
 import app.audiosilo.wear.storage.KeystoreCipher
@@ -553,7 +554,14 @@ class TokenStoreTest {
   /** A session exchanged but not kept, as `AppModel.signIn` ends one. */
   private suspend fun PendingRevokes.unkept(account: Account, token: String, base: String?, logout: suspend (String, String) -> Unit): Boolean {
     takeExchanged(account, token, base) { SignInEnd.NOT_KEPT }
-    return endUnkept(account, token, base, { account.serverId }, logout)
+    return endUnkept(account.serverId, token, base, { account.serverId }, logout)
+  }
+
+  private fun MockWebServer.assertTokenlessProbe() {
+    val probe = checkNotNull(takeRequest(2, TimeUnit.SECONDS))
+    assertEquals("GET", probe.method)
+    assertEquals("/api/v1/server", probe.path)
+    assertNull(probe.getHeader("Authorization"))
   }
 
   @Test
@@ -567,11 +575,8 @@ class TokenStoreTest {
       server.enqueue(MockResponse().setBody("""{"server_id":"srv"}"""))
       server.enqueue(MockResponse().setResponseCode(204))
 
-      assertFalse(store.endUnkept(account, "issued", base))
-      val probe = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
-      assertEquals("GET", probe.method)
-      assertEquals("/api/v1/server", probe.path)
-      assertNull(probe.getHeader("Authorization"))
+      assertFalse(store.endUnkept("srv", "issued", base))
+      server.assertTokenlessProbe()
       val logout = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
       assertEquals("POST", logout.method)
       assertEquals("/api/v1/auth/logout", logout.path)
@@ -599,11 +604,10 @@ class TokenStoreTest {
         val before = server.requestCount
         server.enqueue(answer)
 
-        assertTrue(token, store.endUnkept(account, token, base))
-        val probe = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
-        assertEquals("GET", probe.method)
-        assertEquals("/api/v1/server", probe.path)
-        assertNull(probe.getHeader("Authorization"))
+        // Cut short only where nothing comes: a cold first call must not time out in an answer's place.
+        val timeout = if (token == "no answer") 0.3 else ApiClient.PROBE_TIMEOUT
+        assertTrue(token, store.endUnkept("srv", token, base, { ApiClient.probeServerId(it, timeout = timeout) }))
+        server.assertTokenlessProbe()
         assertEquals(token, before + 1, server.requestCount)
         assertTrue(token, store.contains(token))
       }
@@ -637,15 +641,15 @@ class TokenStoreTest {
       },
     )
     assertFalse(store.contains("gone"))
-    // No exchange address for this token: the retries ask its recorded addresses.
-    assertTrue(store.unkept(account, "moved", null) { _, _ -> throw AssertionError("no address proven") })
-    assertTrue(store.contains("moved"))
+    // Its sign-in was answered by another server: the retries ask its own addresses.
+    assertTrue(store.unkept(account, "elsewhere", null) { _, _ -> throw AssertionError("no address to try") })
+    assertTrue(store.contains("elsewhere"))
     // Nowhere to record it (the folder can't be made): the one try, as before.
     val full = PendingRevokes(File(File(dir, "blocked").apply { writeText("") }, "pending"), PlainCipher())
     var tries = 0
     assertFalse(full.unkept(account, "t", "https://home.invalid") { _, _ -> tries++; throw java.io.IOException("offline") })
     assertEquals(1, tries)
-    assertFalse(full.endUnkept(account, "t", "https://home.invalid", { "another" }) { _, _ -> throw AssertionError("another server") })
+    assertFalse(full.endUnkept("srv", "t", "https://home.invalid", { "another" }) { _, _ -> throw AssertionError("another server") })
   }
 
   /** The process dies here: thrown through `decide`, no line after it runs. */
@@ -810,12 +814,12 @@ class TokenStoreTest {
     assertEquals(listOf("${sha256Hex("old")}.exchanged"), p.records())
     assertEquals("it waits", true, told.last())
     assertFalse("no departure mark", p.launchesSignedOut())
-    assertTrue(p.revokes.endUnkept(p.account, "old", "https://exchange.invalid", { "srv" }) { _, _ -> throw java.io.IOException("offline") })
+    assertTrue(p.revokes.endUnkept("srv", "old", "https://exchange.invalid", { "srv" }) { _, _ -> throw java.io.IOException("offline") })
     val probed = mutableListOf<String>()
     p.revokes.retry(p.tokens::load, { probed += it; null }) { _, _ -> throw AssertionError("no server answers") }
     assertEquals(listOf("https://exchange.invalid", "https://away.invalid"), probed)
     val tried = mutableListOf<Pair<String, String>>()
-    assertFalse(p.revokes.endUnkept(p.account, "old", "https://exchange.invalid", { "srv" }) { base, token -> tried += base to token })
+    assertFalse(p.revokes.endUnkept("srv", "old", "https://exchange.invalid", { "srv" }) { base, token -> tried += base to token })
     assertEquals(listOf("https://exchange.invalid" to "old"), tried)
     assertEquals(emptyList<String>(), p.records())
     assertEquals("none waits", false, told.last())

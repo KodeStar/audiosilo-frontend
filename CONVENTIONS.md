@@ -5033,18 +5033,17 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   first: never a departure mark, and left alone by a pass while the sign-in has it in hand (in
   memory). Kept, the record goes with no logout; not kept
   (the account changed meanwhile, or the watch could not clear the previous account or keep the new
-  token) it is renamed to a sign-out's `.bin`. Before the immediate logout, Wear asks the exchange
-  address for `/server` without a token. It sends the logout only when the reply names the issuing
-  `server_id` (`PendingRevokes.endUnkept`). If the probe or logout fails, the request waits for a retry.
-  After a kill in between, a pass decides by the session on disk: that token there means kept (the record
-  goes, no logout), none or another means logged out, and a session that does not read or open says
+  token) it is renamed to a sign-out's `.bin`, then logged out once at that address
+  (`PendingRevokes.endUnkept`), after the passes' tokenless `server_id` check (`endOnServer`): another box
+  can hold it by then. The request goes when that lands, else the retries take it. After a kill in
+  between, a pass decides by the session on disk: that token there means kept (the record goes, no
+  logout), none or another means logged out, and a session that does not read or open says
   nothing yet. The session a sign-in writes over or empties with no sign-out of its own
   (`replacedSession`: a Send again whose `GET /me` got no word, or a session that did not open at
   launch and does now) is recorded and in hand with it, also as `.exchanged`: whichever of the two is
-  the session on disk lives, and the other ends. Once the new one is kept, Wear applies the same
-  probe to the exchange address for a replaced session on that server. The passes then try the new
-  account's addresses before the old ones if both accounts share a server. A book's run with the
-  replaced token ends as offline and is
+  the session on disk lives, and the other ends. The replaced one gets the same one try once
+  the new one is kept (on the same server only), then the passes (there at the new account's addresses
+  too, before its own); a book's run with it ends as offline and is
   retried with the new token, and no request of it reads its 401 as a sign-out (`ApiClient`'s
   `signedIn`). One issued as another server or user than the pair names is recorded and ended the same
   way, at the address that issued it alone (`endStray`).

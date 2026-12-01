@@ -269,7 +269,7 @@ internal class PendingRevokes(
    */
   suspend fun retry(
     session: () -> JsonLoad<String>,
-    probe: suspend (String) -> String? = { ApiClient.probeServerId(it) },
+    probe: ServerIdProbe = { ApiClient.probeServerId(it) },
     logout: suspend (String, String) -> Unit = { base, token -> ApiClient(base, token).logout() },
   ) {
     if (!passQueued.compareAndSet(false, true)) return
@@ -295,7 +295,7 @@ internal class PendingRevokes(
   suspend fun retryInFront(
     session: () -> JsonLoad<String>,
     online: () -> Boolean,
-    probe: suspend (String) -> String? = { ApiClient.probeServerId(it) },
+    probe: ServerIdProbe = { ApiClient.probeServerId(it) },
     logout: suspend (String, String) -> Unit = { base, token -> ApiClient(base, token).logout() },
   ) {
     for ((turn, wait) in FRONT_RETRY_MS.withIndex()) {
@@ -309,7 +309,7 @@ internal class PendingRevokes(
   private suspend fun passAsking(
     turn: Int,
     session: () -> JsonLoad<String>,
-    probe: suspend (String) -> String?,
+    probe: ServerIdProbe,
     logout: suspend (String, String) -> Unit,
   ) {
     val all = requests().mapNotNull(::opened).flatMap { it.addresses }.map(AddressPicker::trimSlashes).distinct()
@@ -339,7 +339,7 @@ internal class PendingRevokes(
 
   private suspend fun pass(
     session: () -> JsonLoad<String>,
-    probe: suspend (String) -> String?,
+    probe: ServerIdProbe,
     logout: suspend (String, String) -> Unit,
   ) {
     takeCutShort()
@@ -418,12 +418,13 @@ internal class PendingRevokes(
   }
 
   /**
-   * Try the exchange address once for a session the watch did not keep, or one it replaced on the
-   * same server. Take the expected ID from the account so even a session that could not be recorded
-   * gets this try. Return true when a recorded request still waits for `retry`.
+   * A session exchanged but not kept (fe#540), or one replaced once the new one is kept, recorded by
+   * `takeExchanged` (or not: a full disk still gets this one try): its logout tried once at `base`, the
+   * address that answered the exchange (null: another server's), if that still answers as `serverId`.
+   * True when its request is left for `retry`.
    */
   suspend fun endUnkept(
-    account: Account,
+    serverId: String,
     token: String,
     base: String?,
     probe: ServerIdProbe = { ApiClient.probeServerId(it) },
@@ -431,7 +432,7 @@ internal class PendingRevokes(
   ): Boolean {
     // The second where the rename to a sign-out's request was refused.
     val records = listOf(file(token), exchangedFile(token))
-    val ended = endOnServer(account.serverId, token, listOfNotNull(base), probe, logout)
+    val ended = endOnServer(serverId, token, listOfNotNull(base), probe, logout)
     return synchronized(lock) {
       if (ended) records.forEach(File::delete)
       tellWaiting()
@@ -440,8 +441,10 @@ internal class PendingRevokes(
   }
 
   /**
-   * Send the logout only to the first address that answers a tokenless probe with this server's ID.
-   * A logout that landed before a kill or a lost response can come back as already ended.
+   * Whether the session ends at the first address that, asked with no token, answers as `serverId`: an
+   * address, the one that answered the exchange too, can be another box's by now (a network switch). Its
+   * logout lands, or the server no longer knows the token (the first logout may have landed just before a
+   * kill or a lost response). No answer is false.
    */
   private suspend fun endOnServer(
     serverId: String,

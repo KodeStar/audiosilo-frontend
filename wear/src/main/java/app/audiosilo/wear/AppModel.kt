@@ -1156,7 +1156,8 @@ class AppModel private constructor(private val context: Context) {
         passwordEpoch = p.passwordEpoch,
       )
     val replaced = replacedSession(change, tokens.load(), accountFile.load(), session.token)
-    // Recorded before the watch keeps its token or not, and before the phone is told (fe#555).
+    // Recorded before the watch keeps its token or not, and before the phone is told (fe#555). Each address
+    // is asked again before the token goes there, so the base is recorded however old its answer is.
     val end =
       revokes.takeExchanged(a, session.token, exchanged.base, replaced) {
         when {
@@ -1169,7 +1170,7 @@ class AppModel private constructor(private val context: Context) {
         }
       }
     if (end != SignInEnd.KEPT) {
-      endUnkept(a, session.token, exchanged.base)
+      endUnkept(a.serverId, session.token, exchanged.base)
       if (replaced != null) retryRevokes()
     }
     when (end) {
@@ -1184,6 +1185,7 @@ class AppModel private constructor(private val context: Context) {
     }
     _account.value = a
     outbox.recoverListening(a.accountId, places, spans)
+    // Where the exchange proved the server; null once its answer is too old (a freeze: fe#560).
     val proven = exchanged.base.takeIf { !AddressRouter.aged(asked) && AddressPicker.isOwn(it, a.serverUrl, a.addresses) }
     router.start(proven, asked)
     _phase.value = Phase.Ready
@@ -1191,7 +1193,7 @@ class AppModel private constructor(private val context: Context) {
     settlePair(p, refused = false)
     publishState()
     // Once it is no session of this account any more: what still runs with it ends as offline (`isSession`).
-    replaced?.let { endUnkept(it.account, it.token, it.at(a, exchanged.base)) }
+    replaced?.let { endUnkept(it.account.serverId, it.token, it.at(a, exchanged.base)) }
     if (inForeground) {
       becameActive()
     } else {
@@ -1207,9 +1209,9 @@ class AppModel private constructor(private val context: Context) {
    * A session the watch does not keep (any more) ends on its server too, as Sign out ends one
    * (`leaveAccount`): a logout that gets no answer is tried again (fe#540).
    */
-  private fun endUnkept(account: Account, token: String, base: String?) {
+  private fun endUnkept(serverId: String, token: String, base: String?) {
     scope.launch {
-      if (withContext(Dispatchers.IO) { revokes.endUnkept(account, token, base) }) retryRevokes()
+      if (withContext(Dispatchers.IO) { revokes.endUnkept(serverId, token, base) }) retryRevokes()
     }
   }
 
@@ -1221,7 +1223,7 @@ class AppModel private constructor(private val context: Context) {
     val user = s.user
     val issuer = Account(s.serverId, "", user.id, user.username, serverUrl = url, signedInAt = Instant.now())
     revokes.takeExchanged(issuer, s.token, null) { SignInEnd.MOVED_ON }
-    endUnkept(issuer, s.token, url)
+    endUnkept(s.serverId, s.token, url)
   }
 
   /** Whether the previous account's files are out of the way of the one `p` signs in to. */
