@@ -1009,7 +1009,6 @@ describe('a load still out on the receiver', () => {
     await usePlayer.getState().toggle();
     const aUrl = url();
     rx.status({ contentId: aUrl, position: 12, currentItemId: 1 });
-    jest.mocked(rx.remote.pause).mockClear();
     const skipping = usePlayer.getState().seekBook(100);
     await flush();
     expect(rx.loads.at(-1)).toMatchObject({ startIndex: 1, startTime: 0 });
@@ -1017,12 +1016,14 @@ describe('a load still out on the receiver', () => {
     await skipping;
     rx.status({ contentId: aUrl, position: 32, currentItemId: 1 });
     expect(usePlayer.getState().snapshot).toMatchObject({ trackIndex: 0, position: 32 });
-    return { ...cast, aUrl };
+    const took = (playerState: CastMediaStatus['playerState']) =>
+      rx.status({ playerState, contentId: url(), position: 0, currentItemId: 8 });
+    return { ...cast, aUrl, took };
   }
 
   /** Paused at 22 s, the queue taken `at` ms after the press, playing at once. */
   async function takenLate(at: number, buffers = true) {
-    const { rx, url, aUrl } = await unansweredNextFile();
+    const { rx, aUrl, took } = await unansweredNextFile();
     await jest.advanceTimersByTimeAsync(1_300);
     await usePlayer.getState().toggle();
     rx.status({ playerState: 'paused', contentId: aUrl, position: 33, currentItemId: 1 });
@@ -1031,16 +1032,17 @@ describe('a load still out on the receiver', () => {
     mockSaveProgress.mockClear();
     mockSent.length = 0;
     jest.mocked(rx.remote.pause).mockClear();
-    const took = (playerState: CastMediaStatus['playerState']) =>
-      rx.status({ playerState, contentId: url(), position: 0, currentItemId: 8 });
     if (buffers) took('buffering');
     took('playing');
     expect(usePlayer.getState().snapshot).toMatchObject({ trackIndex: 1, position: 0 });
     expect(rx.remote.pause).toHaveBeenCalledTimes(1);
     took('paused');
     await flush();
-    const landed = { state: 'paused', trackIndex: 1, position: 0 };
-    expect(usePlayer.getState().snapshot).toMatchObject(landed);
+    expect(usePlayer.getState().snapshot).toMatchObject({
+      state: 'paused',
+      trackIndex: 1,
+      position: 0,
+    });
   }
 
   it.each([
@@ -1068,12 +1070,10 @@ describe('a load still out on the receiver', () => {
   );
 
   it('a queue taken late with nothing pressed is where it plays on from, at once', async () => {
-    const { rx, url } = await unansweredNextFile();
+    const { rx, took } = await unansweredNextFile();
     await jest.advanceTimersByTimeAsync(3_300);
-    const took = (position: number, playerState: CastMediaStatus['playerState'] = 'playing') =>
-      rx.status({ playerState, contentId: url(), position, currentItemId: 8 });
-    took(0, 'buffering');
-    took(0);
+    took('buffering');
+    took('playing');
     expect(usePlayer.getState().snapshot).toMatchObject({ state: 'playing', trackIndex: 1 });
     expect(rx.remote.pause).not.toHaveBeenCalled();
   });

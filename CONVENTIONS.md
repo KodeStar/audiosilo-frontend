@@ -5105,7 +5105,7 @@ on first need). NOT device-verified (no Cast device yet).
   `over`, its answer to that very pause first, settles nothing, but a play of the TV remote's there
   ends it. So does one pressed once the receiver was followed back to that file (`Intent.late`),
   whose late `interrupted` is no stop either (`queueMayLand`), and the file asked for, buffering
-  first, is then that queue taken, at the place it asked for, not the receiver running on
+  first, is then that queue taken (`takesLate`), at the place it asked for, not the receiver running on
   (`followIntent`; unless the status names an item known before that queue went out,
   `namesEarlierItem`), told as a move of the listener's, or the store would drop its place as a
   report from before the follow (`staleSinceSeek`) and save none. Nor do that

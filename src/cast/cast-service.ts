@@ -1308,13 +1308,13 @@ export class CastPlaybackService implements PlaybackService {
     const want = this.intended;
     const settled = isSettled(status);
     const next = !!want?.landed && index === want.trackIndex + 1;
+    if (want?.late && isStuck(status) && this.takesLate(status, index)) {
+      // Not landed yet (`unlandedQueue`), so a pause is owed to it and the replaced file's stop is
+      // none.
+      this.intend(index, want.late.position, { queued: true, unanswered: want.unanswered });
+      return null;
+    }
     const runOn = (reported = 0) => {
-      if (want?.late?.trackIndex === index && !this.namesEarlierItem(status)) {
-        // The queue never answered, taken at last while the file before was followed: not landed
-        // yet (`unlandedQueue`), so a pause is owed to it and that file's stop is none.
-        this.intend(index, want.late.position, { queued: true, unanswered: want.unanswered });
-        return null;
-      }
       const short = this.shortOf(index - 1, reported);
       this.intend(index, 0, { ranOn: { short } });
       return short;
@@ -1443,6 +1443,12 @@ export class CastPlaybackService implements PlaybackService {
    * (`unlandedQueue`), or the receiver was followed off it (`Intent.late`). */
   private queueMayLand(): boolean {
     return !!this.unlandedQueue() || !!this.intended?.late;
+  }
+
+  /** Whether `status` on file `index` is a queue never answered, taken at last while the file it
+   * replaces was followed (`Intent.late`). */
+  private takesLate(status: CastMediaStatus, index: number): boolean {
+    return this.intended?.late?.trackIndex === index && !this.namesEarlierItem(status);
   }
 
   /** Whether `status` on file `index` is the media a queue never answered replaces
@@ -2659,7 +2665,7 @@ export class CastPlaybackService implements PlaybackService {
         return;
       }
       if (this.onItsWay(status, index)) return;
-      const late = this.intended?.late;
+      const late = this.takesLate(status, index);
       const short = this.followIntent(status, index, position, loaded.items.length - 1);
       this.notePlayed(status, loaded, index);
       if (short) {
@@ -2683,11 +2689,7 @@ export class CastPlaybackService implements PlaybackService {
       // That queue taken at last, the file before followed meanwhile: the move this phone asked
       // for, made only now, so told as one. Its next file would read as that file running on
       // (`isUnaskedJump`), and the store would drop it as a report from before the follow.
-      took =
-        index === late?.trackIndex &&
-        index === this.intended?.trackIndex &&
-        index !== this.snapshot.trackIndex &&
-        !this.namesEarlierItem(status);
+      took = late && index === this.intended?.trackIndex && index !== this.snapshot.trackIndex;
     }
     const stuck = this.stuck;
     if (
@@ -3345,12 +3347,12 @@ export class CastPlaybackService implements PlaybackService {
     });
   }
 
-  /** Take a new place from the receiver. A jump nobody here asked for is reported as a
-   * remote move before the listeners take it, as the native engines do (fe#211: the store
+  /** Take a new place from the receiver. A jump nobody here asked for (or `told`: a file gone on to
+   * after a refusal, a queue taken late) is reported as a remote move before the listeners take it, as the native engines do (fe#211: the store
    * ends the listening span where the receiver was before any save, cut or keep sees the
    * landed place); the snapshot (`getSnapshot`) already holds it, and the listeners take it
    * whatever the handler does. */
-  private place(patch: Partial<PlaybackSnapshot>, trustworthy: boolean, skipped = false) {
+  private place(patch: Partial<PlaybackSnapshot>, trustworthy: boolean, told = false) {
     const next = { ...this.snapshot, ...patch };
     const at = this.now();
     let jumped = false;
@@ -3367,7 +3369,7 @@ export class CastPlaybackService implements PlaybackService {
     }
     this.snapshot = next;
     this.see();
-    if ((!jumped && !skipped) || next.state === 'ended') {
+    if ((!jumped && !told) || next.state === 'ended') {
       this.emit();
       return;
     }
