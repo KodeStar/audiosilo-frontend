@@ -425,6 +425,8 @@ class JsonFile<T>(
   }
 
   companion object {
+    private const val TEMPORARY = ".tmp"
+
     /** The watch's own files: the wire's spelling, so a stored event is the event it sends. */
     val FORMAT: Json = Wire.json
 
@@ -441,6 +443,13 @@ class JsonFile<T>(
     /** Told of each durable write's (or removal's) file once it is synced (the tests' seam). */
     @Volatile internal var onSynced: ((File) -> Unit)? = null
 
+    /** Where `atomicWrite` writes `file`'s bytes before it moves them in. */
+    fun temporary(file: File): File = File(file.absoluteFile.parentFile, ".${file.name}$TEMPORARY")
+
+    /** The file `tmp` is the `temporary` of, null when it is none: a kill inside `atomicWrite` leaves one. */
+    fun ofTemporary(tmp: File): File? =
+      tmp.name.removeSurrounding(".", TEMPORARY).takeIf { it != tmp.name }?.let { File(tmp.absoluteFile.parentFile, it) }
+
     /**
      * Write `bytes` beside `file` and move them in, so a reader sees the old file or the new one,
      * never half of either, and a write that fails leaves what was there. `durable` also syncs
@@ -449,7 +458,7 @@ class JsonFile<T>(
     fun atomicWrite(file: File, bytes: ByteArray, durable: Boolean = false) {
       val dir = file.absoluteFile.parentFile
       dir?.mkdirs()
-      val tmp = File(dir, ".${file.name}.tmp")
+      val tmp = temporary(file)
       try {
         FileOutputStream(tmp).use { out ->
           out.write(bytes)

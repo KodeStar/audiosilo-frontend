@@ -69,9 +69,10 @@ internal class PendingRevokes(
   private val inHand = mutableSetOf<String>()
 
   /**
-   * Held while `inHand` changes, while `waiting` is told (a request sealed meanwhile never finds the
-   * receiver turned off after it), and while a write time moves (`inBootAge`: a pass and `reanchor`
-   * never put back the time the other moved on).
+   * Held while `inHand` changes, while a request is written and a kill's leftovers are taken
+   * (`takeCutShort`), while `waiting` is told (a request sealed meanwhile never finds the receiver
+   * turned off after it), and while a write time moves (`inBootAge`: a pass and `reanchor` never put
+   * back the time the other moved on).
    */
   private val lock = Any()
 
@@ -240,6 +241,7 @@ internal class PendingRevokes(
     probe: suspend (String) -> String?,
     logout: suspend (String, String) -> Unit,
   ) {
+    takeCutShort()
     for (kept in requests()) {
       try {
         val exchanged = kept.extension == EXCHANGED
@@ -292,6 +294,22 @@ internal class PendingRevokes(
       }
     }
   }
+
+  /**
+   * The sealed bytes a kill inside a record's write left under the temporary name, which nothing else
+   * reads or ages. Beside a request of its token they are that one's; else they can be all there is of a
+   * live session (a sign-in's, or a sign-out's not yet begun), so they become an exchanged session's
+   * record, which the session on disk decides and which marks no departure. Cut short, it does not open
+   * and goes. Under `lock`, as every write is that is not this pass's own: none is under way.
+   */
+  private fun takeCutShort() =
+    synchronized(lock) {
+      for (tmp in directory.listFiles().orEmpty()) {
+        val token = JsonFile.ofTemporary(tmp)?.nameWithoutExtension ?: continue
+        val made = File(directory, "$token.$EXCHANGED")
+        if (made.isFile || File(directory, "$token.$SIGN_OUT").isFile) tmp.delete() else tmp.renameTo(made)
+      }
+    }
 
   /** Emptied in place, as `TokenStore.beginSignOut` does: no token kept, still there. */
   private fun empty(kept: File) {

@@ -706,6 +706,54 @@ class TokenStoreTest {
     assertEquals(emptyList<String>(), p.records())
   }
 
+  // A kill inside a record's write leaves its sealed bytes under the temporary name: a session on disk
+  // was kept (no logout), any other is logged out, and nothing stays there for good.
+  @Test
+  fun aRecordAKillCutShortIsSettledByTheNextPass() = runTest {
+    for (name in listOf("exchanged", "bin")) for (kept in listOf(true, false)) {
+      val case = "$name, kept $kept"
+      val p = SignInProcess(File(dir, "cut-$name-$kept"), PlainCipher())
+      runCatching { p.take { if (kept) assertTrue(p.keep()); throw Killed() } }
+      val record = File(p.folder, "pending/${sha256Hex("new")}.exchanged")
+      val tmp = JsonFile.temporary(File(p.folder, "pending/${sha256Hex("new")}.$name"))
+      assertTrue(record.renameTo(tmp))
+      assertFalse("$case: marks no departure", p.revokes.contains("new"))
+      // Not while the session can't say, whichever write it was.
+      p.revokes.silentPass(JsonLoad.Unreadable)
+      p.revokes.silentPass(JsonLoad.Corrupt)
+      assertFalse("$case: marks no departure", p.revokes.contains("new"))
+      assertEquals(case, if (kept) emptyList() else listOf("new"), p.pass())
+      assertEquals(case, emptyList<String>(), p.records())
+    }
+    // Beside the request it was to replace (stamped again), or cut short: gone.
+    val p = SignInProcess(File(dir, "cut"), PlainCipher())
+    assertTrue(p.revokes.remember(p.account, "old"))
+    val old = File(p.folder, "pending/${sha256Hex("old")}.bin")
+    old.copyTo(JsonFile.temporary(old))
+    JsonFile.temporary(File(p.folder, "pending/${sha256Hex("part")}.bin")).writeBytes(old.readBytes().copyOf(60))
+    JsonFile.temporary(File(p.folder, "pending/${sha256Hex("none")}.exchanged")).writeBytes(ByteArray(0))
+    p.revokes.retry({ JsonLoad.Missing }, { null }) { _, _ -> throw AssertionError("no server answers") }
+    assertEquals(listOf(old.name), p.records())
+    assertEquals(listOf("old"), p.pass())
+  }
+
+  // One a Keystore refuses waits, and ages like any other.
+  @Test
+  fun aRecordAKillCutShortAgesWhileTheKeystoreRefusesIt() = runTest {
+    val cipher = RefusingCipher()
+    val now = System.currentTimeMillis()
+    val p = SignInProcess(File(dir, "cut-refused"), cipher, nowMs = { now })
+    runCatching { p.take { throw Killed() } }
+    val record = File(p.folder, "pending/${sha256Hex("new")}.exchanged")
+    assertTrue(record.renameTo(JsonFile.temporary(record)))
+    cipher.refuses = true
+    p.revokes.silentPass(JsonLoad.Missing)
+    assertEquals("waits", 1, p.records().size)
+    for (file in File(p.folder, "pending").listFiles()!!) assertTrue(file.setLastModified(now - PendingRevokes.MAX_AGE_MS - 1_000))
+    p.revokes.silentPass(JsonLoad.Missing)
+    assertEquals(emptyList<String>(), p.records())
+  }
+
   // A full disk refuses the record, then the previous account's files make room: recorded once it is
   // not kept. A record that is only refused (nothing could be written) never holds the sign-in back.
   @Test
