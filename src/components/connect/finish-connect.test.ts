@@ -915,6 +915,61 @@ describe('the addresses a pairing taught (link merged with the answer, once)', (
   });
 });
 
+describe('an HTTPS sign-in at a home the answer names, through none of the base addresses', () => {
+  const lan = 'http://192.168.1.5:8080';
+  const nas = 'https://nas.local:8443';
+  const signIn = (extra: Partial<AuthSession> = {}) =>
+    finishConnect({
+      serverUrl: nas,
+      session: session('srv-9', { token: 'nas', addresses: { home: nas }, ...extra }),
+    });
+
+  async function requestsAfter(id: string): Promise<[string, string | null][]> {
+    const requests: [string, string | null][] = [];
+    const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      requests.push([String(url), new Headers(init?.headers).get('Authorization')]);
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ server_id: 'srv-9' }),
+      } as Response;
+    });
+    try {
+      await resolveClient(id)!.me();
+      await repick(id);
+      await resolveClient(id)!.me();
+    } finally {
+      fetch.mockRestore();
+    }
+    return requests;
+  }
+
+  it.each(['remembered server', 'new person'] as const)(
+    "never makes the %s's HTTP URL this connection's, so no token goes there",
+    async (path) => {
+      const first = await finishConnect({ serverUrl: lan, session: session('srv-9') });
+      if (path === 'remembered server') await useSession.getState().removeConnection(first);
+      const id = await signIn(
+        path === 'new person' ? { user: { ...user, id: 2, username: 'sam' } } : {},
+      );
+      const c = useSession.getState().connections.find((item) => item.id === id)!;
+      expect(c.serverUrl).toBe(nas);
+      expect(c.addresses).toEqual({ home: nas });
+      const requests = await requestsAfter(id);
+      expect(requests.filter(([url]) => url.startsWith(lan))).toEqual([]);
+      expect(requests).toContainEqual([nas + '/api/v1/me', 'Bearer nas']);
+    },
+  );
+
+  it("keeps the signer's own HTTP URL, as #577 does", async () => {
+    const id = await finishConnect({ serverUrl: lan, session: session('srv-9') });
+    expect(await signIn()).toBe(id);
+    expect(useSession.getState().connections).toMatchObject([
+      { id, serverUrl: lan, token: 'nas', addresses: { home: nas } },
+    ]);
+  });
+});
+
 it('another user on the server gets their own connection at the HTTPS address they signed in to', async () => {
   await finishConnect({
     serverUrl: HOME,

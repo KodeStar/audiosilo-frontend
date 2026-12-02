@@ -42,6 +42,7 @@ import {
 import {
   addressesAfterUpgrade,
   isHttpsUpgrade,
+  isOwnAddress,
   mergeAddresses,
   sameAddresses,
   sameUrl,
@@ -1436,8 +1437,10 @@ export const useSession = create<SessionState>()((set, get) => ({
       const remembered =
         !prior && !otherAddresses && !reset ? await knownServer(serverId) : undefined;
       // Only the signer gets a new token. Another account, a remembered server or a
-      // confirmed reset can supply the previous HTTP route for an HTTPS sign-in.
-      const base = prior ?? (signedInAt ? (sameServer[0] ?? reset ?? remembered) : undefined);
+      // confirmed reset can supply the previous HTTP route for an HTTPS sign-in, and only
+      // one signed in through its own addresses: never an HTTP URL this sign-in did not reach.
+      const other = signedInAt ? (sameServer[0] ?? reset ?? remembered) : undefined;
+      const base = prior ?? (other && isOwnAddress(plannedUrl, other) ? other : undefined);
       const knew = prior
         ? prior.addresses
         : (otherAddresses ?? reset?.addresses ?? remembered?.addresses);

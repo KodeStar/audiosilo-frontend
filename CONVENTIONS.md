@@ -701,7 +701,9 @@ home address keeps the old URL as its home when it looks like one (`looksLikeHom
 server's rule) and the HTTPS address does not, so it is probed before use as any home is. A
 sign-in at a home address in either the stored routes or the new answer keeps the saved URL.
 The same upgrade applies to a new person on the server, a remembered server, and a confirmed
-reset when HTTPS authenticated the account. A link that used its HTTP fallback keeps the
+reset when HTTPS authenticated the account. Another person's connection or the remembered
+server lends its paired URL only to a sign-in through one of its own addresses, so an HTTP URL
+the sign-in never reached is never saved. A link that used its HTTP fallback keeps the
 previous paired URL. A reset still identifies the old account at its former paired URL, and
 a sign-in through another person's (or the remembered server's) address still looks for the
 signer's stale identity at that connection's paired URL (`repairPlan`'s `staleAt`).

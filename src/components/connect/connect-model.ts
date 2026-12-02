@@ -53,7 +53,9 @@ export type RepairConnection = AddressedConnection & {
  * the HTTPS address this sign-in upgrades to.
  *
  * Signing in at HTTPS upgrades a saved HTTP URL unless that HTTPS address is a home
- * or only the link's HTTP fallback answered. Within one scheme a known address keeps
+ * or only the link's HTTP fallback answered. Another person's connection or the remembered
+ * server lends its URL only when the sign-in came through one of its own addresses; else
+ * the address signed in at is saved. Within one scheme a known address keeps
  * the paired URL. The store merges the answer and retains a local HTTP home under the
  * list lock. The plan's `addresses` (a reset's merged with the answer) only name the
  * origins a typed proxy set may belong to; `setSession` gets the answer itself.
@@ -89,8 +91,11 @@ export function repairPlan(input: {
   if (!base) return { serverUrl: pending, addresses: answer };
 
   const own = isOwnAddress(pending, base);
+  const upgrade = isHttpsUpgrade(base.serverUrl, pending);
   let serverUrl = own ? base.serverUrl : pending;
-  if (isHttpsUpgrade(base.serverUrl, pending) || (prior && !own)) {
+  // Another person's or the remembered server's URL is kept only for a sign-in through one
+  // of its own addresses: never an HTTP URL this sign-in did not reach.
+  if (prior ? upgrade || !own : own && upgrade) {
     serverUrl = savedUrlAfterSignIn(base, pending, answer, input.answeredAt);
   }
   // Where the stale identities are: the URL this sign-in would have kept without an upgrade.
