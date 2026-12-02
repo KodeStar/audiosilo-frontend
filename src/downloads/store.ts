@@ -337,9 +337,11 @@ export const useDownloads = create<DownloadsState>()((set, get) => ({
     declined.add(key);
     if (askOwnerToStop(key, { connectionId, libraryId, path, remove: true })) return;
     stopRun(key);
-    // Tell the loaded player while its files are still there. The registry change also
-    // reaches any other web tab playing this book.
+    // Tell the loaded player while its files are still there. Another web tab playing this
+    // book hears of it only from the stored registry (its `storage` event), so the save
+    // lands before the files go.
     const saved = removeEntry(key);
+    await saved.catch(() => undefined);
     await engine.removeBook(connectionId, libraryId, path);
     releaseOfflineBook(connectionId, libraryId, path);
     await saved;
