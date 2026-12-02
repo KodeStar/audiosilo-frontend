@@ -47,8 +47,8 @@ import { probeServerId } from './server-id-probe';
  *   app stays open; and an idle app on its home address sends nothing that would fail
  *   when home goes away); one probe per connection at a time, none in the background. When the device leaves its network (`movedNetwork`: another type, no
  *   connection, or `ipChanged`: another IP address of its own, one Wi-Fi to another), a
- *   home pick is dropped first (`leaveHome`), so the token never goes to a home address
- *   checked on another network;
+ *   home pick (or an HTTP away pick over an HTTPS paired URL) is dropped first
+ *   (`leaveHome`), so the token never goes to an address checked on another network;
  * - refreshes the addresses the device keeps from `GET /addresses` (servers with
  *   `addresses`) at launch, for a new connection and on reconnect;
  * - keeps the playing book playing when its connection switches address: a streamed
@@ -122,8 +122,9 @@ function recheckHome(): void {
 /**
  * The device moved to another network: a home address it checked on the previous one
  * proves nothing here (another box can sit at the same private IP), so every connection
- * using its home address goes back to its away address (else its paired URL) at once,
- * before anything else is sent, and the re-pick that follows checks home again.
+ * using its home address, or an HTTP away address in place of its HTTPS paired URL, goes
+ * back to `fallbackAddress` at once, before anything else is sent, and the re-pick that
+ * follows checks both again.
  */
 export function leaveHome(): void {
   for (const c of useSession.getState().connections) {
