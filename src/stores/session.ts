@@ -1416,7 +1416,8 @@ export const useSession = create<SessionState>()((set, get) => ({
       // dead). The person signing in's own (`retire`) is dropped here, or re-pairing leaves a
       // zombie the reconnect banner keeps re-flagging on every /server hit. Anyone else's
       // stays, flagged 'server-reset' for them: never delete another person from the device.
-      const candidates = staleIdentities(existing, serverId, serverUrl, retire).filter(
+      // Read at the URL the connect flow planned, where it named `retire`, not a kept HTTPS one.
+      const candidates = staleIdentities(existing, serverId, plannedUrl, retire).filter(
         (c) => c !== prior,
       );
       const stale = candidates.filter((c) => retire?.includes(c.id));

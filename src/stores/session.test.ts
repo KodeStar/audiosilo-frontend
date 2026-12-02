@@ -585,6 +585,34 @@ describe('session store (multi-connection)', () => {
       expect(order).toEqual(['stop srv-a.1', 'cleanup srv-a.1']);
     });
 
+    it('retires the identity named at the planned HTTP URL when the account kept an HTTPS one', async () => {
+      const { setSession } = useSession.getState();
+      await setSession({
+        serverUrl: 'http://a',
+        serverId: 'srv-a',
+        token: 't1',
+        user: mkUser('a'),
+      });
+      // The same account's sign-in to the rebuilt server finished first, over HTTPS.
+      await setSession({
+        serverUrl: 'https://b',
+        serverId: 'srv-b',
+        token: 't2',
+        user: mkUser('b'),
+      });
+      await setSession({
+        serverUrl: 'http://a',
+        serverId: 'srv-b',
+        token: 't3',
+        user: mkUser('b'),
+        retire: ['srv-a.1'],
+      });
+      expect(
+        useSession.getState().connections.map((c) => [c.id, c.serverUrl, c.needsReconnect]),
+      ).toEqual([['srv-b.1', 'https://b', undefined]]);
+      expect(await SecureStore.getItemAsync('audiosilo.token.srv-a.1')).toBeNull();
+    });
+
     it('names and matches servers with the shared URL helpers (hostOf, sameUrl)', async () => {
       await useSession.getState().setSession({
         serverUrl: 'HTTPS://Books.example.com/',
