@@ -246,6 +246,9 @@ final class AddressProofTests: XCTestCase {
     redirected.sentAgain(from: "http://host.test", to: "https://host.test", addresses: nil)
     XCTAssertEqual(disproved, ["http://host.test"], "the http goes, not the https it is paired at now")
     XCTAssertTrue(redirected.holds("https://host.test"))
+    XCTAssertEqual(redirected.tokenBase(serverURL: "https://host.test", addresses: nil), "https://host.test",
+                   "its own address now, not the departed http's")
+    XCTAssertFalse(redirected.rechecks(serverURL: "https://host.test", addresses: nil))
 
     disproved = []
     pick.moved(from: ServerAddresses(home: lan, away: away), to: ServerAddresses(home: "http://10.0.0.2", away: "https://new.test"),

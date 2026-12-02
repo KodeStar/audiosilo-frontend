@@ -52,6 +52,9 @@ final class AddressPick {
     let proved = sources.filter { AddressPicker.sameURL($0.value, url) }.map(\.key)
     for address in [url] + proved {
       if own(url) || own(address) { kept?.disprove(address, at: now()) } else { disproved(address) }
+      // Its source left the account: an https base still the account's stands as its own address
+      // (`eligible`), not as the departed one's.
+      if !own(url) { sources[AddressPicker.trimSlashes(address)] = nil }
     }
   }
 
