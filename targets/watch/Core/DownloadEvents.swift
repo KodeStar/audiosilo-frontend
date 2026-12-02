@@ -9,18 +9,20 @@ struct DownloadTaskTag: Codable, Hashable {
   var folder: String? = nil
 }
 
-/// Capture the pick's evidence before asking watchOS for the tasks it still owns.
+/// What the pick tells the system's downloads (fe#568). Only evidence takes a transfer back: its
+/// address answered the tokenless check as another server or as none (a page, a refusal, a redirect
+/// elsewhere). No answer, a gateway error, a cancel, or an address the pick never asked (home in a
+/// background pick, fe#216) ends the live proof for new requests and leaves transfers with the system.
 enum DownloadAddressCheck {
-  case lost(String)
-  case picked(Set<String>)
+  /// This address is another server's now: its transfers go.
+  case disproved(String)
+  /// A pick landed: what was taken back may be handed over again once an address is proven.
+  case picked
 
   func takesBack(_ base: String?) -> Bool {
+    guard case .disproved(let address) = self else { return false }
     guard let base else { return true }
-    let key = AddressPicker.trimSlashes(base)
-    switch self {
-    case .lost(let address): return key == address
-    case .picked(let addresses): return !addresses.contains(key)
-    }
+    return AddressPicker.trimSlashes(base) == address
   }
 }
 

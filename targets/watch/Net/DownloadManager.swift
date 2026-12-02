@@ -325,8 +325,13 @@ final class DownloadManager: ObservableObject {
     sweepStaging(olderThan: 0)
   }
 
-  /// Take back known tasks immediately, then check tasks restored by watchOS from a previous launch.
+  /// Take back known tasks at a disproved address immediately, then check tasks restored by watchOS
+  /// from a previous launch. A pick that landed hands over again what was taken back.
   func checkTransfers(_ check: DownloadAddressCheck) {
+    guard case .disproved = check else {
+      if client() != nil { resumeWithdrawn() }
+      return
+    }
     reconcile(handedOff.map { ($0.key, $0.value) }, against: [check])
     pendingChecks.append(check)
     guard listing == nil else { return }
@@ -354,7 +359,6 @@ final class DownloadManager: ObservableObject {
       stopWork(tag.book)
       waitOnConnection(tag.book)
     }
-    if case .picked = checks.last, client() != nil { resumeWithdrawn() }
   }
 
   private func resumeWithdrawn() {

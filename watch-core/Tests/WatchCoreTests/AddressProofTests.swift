@@ -142,6 +142,39 @@ final class AddressProofTests: XCTestCase {
     XCTAssertTrue(checks.isEmpty, "\(checks)")
   }
 
+  // fe#216, fe#568: a background pick never asks home, and an address that does not answer says
+  // nothing of who is there: a home transfer stays with the system. Only home answering as another
+  // server takes it back.
+  func testOnlyAnotherServerAtHomeTakesBackItsDownloads() async {
+    let home = "http://192.168.1.5:8080"
+    let away = "https://books.example"
+    let addrs = ServerAddresses(home: home, away: away)
+    let log = ProbeLog([home: "srv", away: "srv"])
+    let pick = AddressPick(probe: log.probe)
+    var checks: [DownloadAddressCheck] = []
+    pick.checkDownloads = { checks.append($0) }
+    await pick.repick(serverURL: home, addresses: addrs, serverId: "srv")
+    XCTAssertEqual(pick.current, home)
+
+    pick.leaveHome(serverURL: home, addresses: addrs)
+    log.asked = []
+    let background = await pick.proven(serverURL: home, addresses: addrs, serverId: "srv", home: { false })
+    XCTAssertEqual(background, away)
+    XCTAssertFalse(log.asked.contains(home), "\(log.asked)")
+    XCTAssertFalse(checks.contains { $0.takesBack(home) }, "a background pick leaves home transfers running: \(checks)")
+
+    log.ids[home] = nil
+    await pick.repick(serverURL: home, addresses: addrs, serverId: "srv")
+    XCTAssertTrue(log.asked.contains(home))
+    XCTAssertFalse(pick.holds(home))
+    XCTAssertFalse(checks.contains { $0.takesBack(home) }, "no answer at home takes nothing back: \(checks)")
+
+    log.ids[home] = "other"
+    await pick.repick(serverURL: home, addresses: addrs, serverId: "srv")
+    XCTAssertTrue(checks.contains { $0.takesBack(home) }, "another server at home: \(checks)")
+    XCTAssertFalse(checks.contains { $0.takesBack(away) })
+  }
+
   func testWithdrawnDownloadWaitsForFreshProof() async throws {
     let base = "https://books.test"
     let log = ProbeLog([base: "srv"])
@@ -189,7 +222,7 @@ final class AddressProofTests: XCTestCase {
     await pick.repick(serverURL: base, addresses: nil, serverId: "srv")
     var checks: [DownloadAddressCheck] = []
     pick.checkDownloads = { checks.append($0) }
-    log.ids[base] = nil
+    log.ids[base] = "other"
     await pick.repick(serverURL: base, addresses: nil, serverId: "srv")
     log.ids[base] = "srv"
     await pick.repick(serverURL: base, addresses: nil, serverId: "srv")

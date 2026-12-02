@@ -23,7 +23,7 @@ final class AddressPick {
   /// Told of each new pick (the router publishes it).
   var changed: ((String?) -> Void)?
 
-  /// Reconcile system downloads after a probe withdraws a proof or a pick finishes.
+  /// Reconcile system downloads when an address is disproved or a pick finishes (`DownloadAddressCheck`).
   var checkDownloads: ((DownloadAddressCheck) -> Void)?
   /// The configured candidate for a proof obtained through its HTTP to HTTPS redirect.
   private var sources: [String: String] = [:]
@@ -250,14 +250,19 @@ final class AddressPick {
     withdraw(url, forget: true)
   }
 
-  /// A gateway error or timeout ends the live proof too. The upload keeps its separate memory.
+  /// No token goes to `url` until its next proof. `forget`: there is evidence it is not this server
+  /// (another or no `server_id`, a refusal, a redirect elsewhere), so what is remembered there goes and
+  /// the system's transfers there are taken back. A timeout or gateway error forgets nothing.
   func withdraw(_ url: String, forget: Bool) {
     let key = AddressPicker.trimSlashes(url)
     proofs[key] = nil
     disproofs[key] = now()
-    if forget { kept?.disprove(key, at: now()) }
     if let c = current, AddressPicker.sameURL(c, key) { current = nil }
-    checkDownloads?(.lost(key))
+    // Only evidence against the address takes back what the system already holds there.
+    if forget {
+      kept?.disprove(key, at: now())
+      checkDownloads?(.disproved(key))
+    }
   }
 
   /// Start on the address the sign-in answered at (already proven: the exchange, sent at `asked`,
@@ -340,7 +345,7 @@ final class AddressPick {
       let proven = url.flatMap { self.proof($0, asked: asked) ? $0 : nil }
       self.landed = (mine, proven, asked)
       self.current = proven.flatMap { !home && AddressPicker.isHome(self.source($0), addresses) ? nil : $0 }
-      self.checkDownloads?(.picked(Set(self.proofs.keys.filter { self.holds($0) })))
+      self.checkDownloads?(.picked)
     }
   }
 

@@ -4113,8 +4113,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   with all of them handed over still shows the wait, and while a book waits on the connection after
   10 s, doubling to every 60 s per check with no answer (`DownloadWait.retryDelay`), at once on
   coming back to the front. It asks the pick as patiently as an address with none left to try
-  (`APIClient.patientProbe`): no answer ends that address's proof and takes back its transfers (fe#568),
-  so a link kept busy by those transfers is not cut by a short wait. An answer from the account's own server starts each waiting book's run
+  (`APIClient.patientProbe`), so a link kept busy by those transfers is not cut by a short wait: no
+  answer ends that address's proof for new requests and leaves its transfers with the system; another
+  server's answer takes them back (fe#568). An answer from the account's own server starts each waiting book's run
   again, which hands over the remaining files and keeps a transfer still usable. Content identical to the session's last
   context returns success and sends nothing (seen in the watchOS 26.5 framework), so it is no error.
 - **Before the first unlock** (fe#216, fe#219): every file is
@@ -4180,9 +4181,12 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   The watch keeps up to 32 entries of 256 KiB each. It checks the copy, file, expected size,
   URL and token before resuming. A transfer in flight is cancelled and asked for again when the app sees it
   would go on with another token, or at the account's first address (home, else the paired URL)
-  after the pick left it (`RenditionPlan.keepsTransfer`). When a pick loses proof for a transfer's
-  address, the watch cancels its system task, including one from a previous launch. The book keeps
-  its completed files and progress. A fresh proof lets the watch start its missing files again. A suspended watch's
+  after the pick left it (`RenditionPlan.keepsTransfer`). Only evidence takes back a system task, one
+  from a previous launch too (fe#568, `DownloadAddressCheck`): its address answered the tokenless check
+  as another server or as none (a page, a refusal, a redirect elsewhere). No answer, a 502, 503 or 504,
+  a cancelled ask, or an address the pick never asked (home in a background pick) ends the proof for
+  new requests only. The book keeps its completed files and progress, and a pick that lands starts its
+  missing files again. A suspended watch's
   live task at home can't be reached until then: its request, token and all, went out on the home
   network when it began, and a retry the system makes on a foreign network with the same private
   address would send it there. Accepted (fe#216, owner decision): cancelling home transfers on
