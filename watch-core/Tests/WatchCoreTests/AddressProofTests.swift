@@ -187,35 +187,38 @@ final class AddressProofTests: XCTestCase {
     let tag = DownloadTaskTag(book: "book", path: "track.mp3")
     let task = session.downloadTask(with: URL(string: old + "/api/v1/libraries/1/stream")!)
     task.taskDescription = BackgroundSync.describe(tag)
+    // The transfer the system holds now, at `live`.
+    var (live, at) = (task, old)
     var requeue = DownloadRequeue()
-    var restartedAt: [String] = []
+    var withdrawn = 0
+    var restarted: [String] = []
     pick.checkDownloads = { check in
-      _ = check.takesBack(APIClient.base(of: task.originalRequest?.url)) && requeue.withdraw(task, tag: tag)
-      if case .picked = check, let at = pick.tokenBase(serverURL: new, addresses: nil), !requeue.ready().isEmpty {
-        restartedAt.append(at)
+      if check.takesBack(at), requeue.withdraw(live, tag: tag) { withdrawn += 1 }
+      if case .picked = check, let base = pick.tokenBase(serverURL: new, addresses: nil) {
+        restarted += requeue.ready().map { "\($0) at \(base)" }
       }
     }
     await pick.repick(serverURL: old, addresses: nil, serverId: "srv")
     XCTAssertEqual(pick.current, old)
 
     pick.sentAgain(from: old, to: new)
-    XCTAssertNil(task.taskDescription, "the old address's transfer is taken back")
-    XCTAssertTrue(requeue.waiting(tag.book))
+    XCTAssertEqual(withdrawn, 1, "the old address's transfer is taken back")
+    XCTAssertNil(task.taskDescription)
     XCTAssertFalse(pick.holds(old))
     XCTAssertNil(pick.current)
     await pick.repick(serverURL: new, addresses: nil, serverId: "srv")
-    XCTAssertEqual(restartedAt, [new])
+    XCTAssertEqual(restarted, ["book at \(new)"])
+    XCTAssertFalse(requeue.waiting(tag.book))
 
-    // At the address still known, silence is no evidence.
-    let next = session.downloadTask(with: URL(string: new + "/api/v1/libraries/1/stream")!)
-    next.taskDescription = BackgroundSync.describe(tag)
-    var takenBack = false
-    pick.checkDownloads = { if $0.takesBack(new) { takenBack = true } }
+    // Handed over again at the new address, where a timeout is no evidence: the transfer stays.
+    live = session.downloadTask(with: URL(string: new + "/api/v1/libraries/1/stream")!)
+    live.taskDescription = BackgroundSync.describe(tag)
+    at = new
     log.ids[new] = nil
     await pick.repick(serverURL: new, addresses: nil, serverId: "srv")
     XCTAssertFalse(pick.holds(new))
-    XCTAssertFalse(takenBack)
-    XCTAssertNotNil(next.taskDescription)
+    XCTAssertEqual(withdrawn, 1)
+    XCTAssertNotNil(live.taskDescription)
   }
 
   func testWithdrawnDownloadWaitsForFreshProof() async throws {

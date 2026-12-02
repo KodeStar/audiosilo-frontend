@@ -45,9 +45,8 @@ final class AddressPick {
   /// downloads handed over to either are taken back (`ProvenAddresses.forgot`, `.disproved`), to be
   /// handed over again at the next proven address, never left retrying there with the token.
   private func forget(_ url: String) {
-    let proved = sources.filter { AddressPicker.sameURL($0.value, url) }.map(\.key)
-    withdraw(url, forget: true)
-    for base in proved { withdraw(base, forget: true) }
+    disproved(url)
+    for (base, candidate) in sources where AddressPicker.sameURL(candidate, url) { disproved(base) }
   }
 
   /// Whether the foreground asks the pick again (`AddressPicker.rechecks`), read for the configured
