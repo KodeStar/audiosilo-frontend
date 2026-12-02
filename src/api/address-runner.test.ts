@@ -57,6 +57,7 @@ import { NETWORK_CHECK_MAX_MS, networkChecked, useAddressRoute } from '@/api/add
 import {
   followPlayingBook,
   HOME_RECHECK_MS,
+  leaveHome,
   NETWORK_SETTLE_MS,
   refreshAddresses,
   repick,
@@ -191,6 +192,37 @@ describe('picking the address', () => {
     await resolveClient('srv-a')!.libraries();
     expect(requestsTo(HOME)).toEqual([{ path: '/api/v1/server', auth: undefined }]);
     expect(requestsTo(AWAY).every((r) => r.auth === 'Bearer secret')).toBe(true);
+  });
+
+  it('checks an HTTP away address before sending it the token and forgets that check on a move', async () => {
+    const httpAway = 'http://books.example.com';
+    servers = { [HOME]: { id: 'wrong' }, [httpAway]: { id: 'wrong' }, [AWAY]: { id: 'srv-a' } };
+    setConnections([mkConn({ addresses: { home: HOME, away: httpAway } })]);
+    await repick('srv-a');
+    await resolveClient('srv-a')!.me();
+    expect(requestsTo(AWAY).at(-1)).toEqual({ path: '/api/v1/me', auth: 'Bearer secret' });
+    expect(requestsTo(httpAway)).toEqual([{ path: '/api/v1/server', auth: undefined }]);
+
+    servers[httpAway].id = 'srv-a';
+    await repick('srv-a');
+    await resolveClient('srv-a')!.me();
+    expect(requestsTo(httpAway).slice(1)).toEqual([
+      { path: '/api/v1/server', auth: undefined },
+      { path: '/api/v1/me', auth: 'Bearer secret' },
+    ]);
+    leaveHome();
+    await resolveClient('srv-a')!.me();
+    expect(requestsTo(AWAY)).toHaveLength(2);
+    expect(requestsTo(httpAway)).toHaveLength(3);
+  });
+
+  it('keeps HTTPS if the same HTTP address is both the retained home and the advertised away', async () => {
+    servers = { [HOME]: { id: 'wrong' }, [AWAY]: { id: 'srv-a' } };
+    setConnections([mkConn({ addresses: { home: HOME, away: HOME } })]);
+    await repick('srv-a');
+    await resolveClient('srv-a')!.me();
+    expect(requestsTo(HOME)).toEqual([{ path: '/api/v1/server', auth: undefined }]);
+    expect(requestsTo(AWAY)).toEqual([{ path: '/api/v1/me', auth: 'Bearer secret' }]);
   });
 
   it('falls back to away, else the paired URL, when home does not answer', async () => {

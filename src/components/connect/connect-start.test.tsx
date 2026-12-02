@@ -185,8 +185,12 @@ describe('a pairing link', () => {
     };
     beforeEach(() => {
       useSession.setState({ status: 'authenticated', connections: [old] as never });
+      seedProfile({ connectionIds: [old.id] });
       mockApi.exchange.mockResolvedValue({ token: 'session', server_id: 'srv-2', user });
       mockApi.serverInfo.mockResolvedValue(info({ server_id: 'srv-2' }));
+    });
+    afterEach(async () => {
+      await act(async () => resetProfilesForTests());
     });
     const paired = () => useSession.getState().connections.find((c) => c.id === 'srv-2.1');
 
@@ -198,13 +202,13 @@ describe('a pairing link', () => {
     });
 
     it("re-pairs the connection a reconnect's scanner held the code for", async () => {
-      // Scanned from the reconnect's sign-in step: the reconnect's own sign-in, so the
-      // connection keeps the address it was paired with (`repairPlan`'s reset rule).
+      // The scan belongs to this reconnect and the account signed in at the HTTPS away URL.
       holdScanReconnect('scanned', 'srv-old.1');
       mockParams = { token: 'scanned', server: AWAY };
       await render(<ConnectStart />);
       await waitFor(() => expect(paired()).toBeTruthy());
-      expect(paired()?.serverUrl).toBe(HOME);
+      expect(paired()?.serverUrl).toBe(AWAY);
+      expect(useSession.getState().connections.some((c) => c.id === old.id)).toBe(false);
     });
 
     it("keeps no reconnect for the scanned token at an address that isn't the connection's", async () => {

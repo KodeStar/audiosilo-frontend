@@ -44,26 +44,15 @@ export type RepairConnection = AddressedConnection & {
  * names its user). `userId` (who signed in) picks that user's connection when the device
  * has several on the server, else any of them: what is read here is server-level.
  *
- * - **The same connection again**: upgrade its saved HTTP URL when the account signs in
- *   over HTTPS (a home-network HTTP URL becomes its home address when it has none and the
- *   HTTPS address is not on the home network itself). A link that only answered at its
- *   HTTP home, or a sign-in at the connection's own home address, keeps the saved URL.
- *   Signing in over HTTP keeps a saved HTTPS URL. Within one scheme, keep the paired URL
- *   for a known address and accept a newly entered address.
- * - **A server that was reset** (the banner's connection, reached through one of its own
- *   addresses, answered with a NEW `server_id`): store the old connection's `serverUrl`,
- *   so the session store retires the dead identity (it drops a connection to another
- *   `server_id` at the same `serverUrl`), and carry its addresses over (the home address is
- *   probed against the new `server_id` before it is used, so this never sends a token to
- *   another box).
- * - **A remembered server signed in to again** (`known`, the known-servers entry with the
- *   answering `server_id`, reached through one of its addresses: a "Reconnect to <server>"
- *   row signs in through the home address when it answers as that server): keep the
- *   `serverUrl` it was paired with, so a sign-in at home never turns the home address into
- *   the connection's paired one (away from home that would be the fallback).
- * - Anything else: the address signed in through, as typed or linked.
+ * The account can use server addresses from its own connection, another person on the
+ * same server, or the remembered server. A reconnect to a reset server can also use
+ * the old connection's addresses. Its old paired URL identifies the stale accounts
+ * even when this sign-in saves a different URL.
  *
- * `addresses` is what to hand `setSession` (it merges with what the connection kept).
+ * Signing in at HTTPS upgrades a saved HTTP URL unless that HTTPS address is a home
+ * or only the link's HTTP fallback answered. Within one scheme a known address keeps
+ * the paired URL. The store merges the answer and retains a local HTTP home under the
+ * list lock.
  */
 export function repairPlan(input: {
   pending: string;
@@ -75,48 +64,39 @@ export function repairPlan(input: {
   known?: KnownServer;
   userId?: number;
   username?: string;
-}): { serverUrl: string; addresses: ServerAddresses | undefined } {
+}): {
+  serverUrl: string;
+  addresses: ServerAddresses | undefined;
+  resetFrom?: Pick<RepairConnection, 'id' | 'serverUrl'>;
+} {
   const { pending, serverId, connections, reconnectId, answer, known, userId, username } = input;
-  // `prior`: the account's own connection (any on the server without a `userId`). `same`
-  // falls back to another user's: the addresses read below are the server's own.
   const onServer = connections.find((c) => serverIdOf(c) === serverId);
   const prior =
     userId === undefined ? onServer : priorConnection(connections, serverId, userId, username);
-  if (prior) {
-    // The scheme rules (`savedUrlAfterSignIn`); `setSession` applies them again, with the
-    // home address kept on an upgrade, against the list as stored when it writes.
-    const saved = savedUrlAfterSignIn(prior, pending);
-    if (isHttpsUpgrade(prior.serverUrl, saved)) {
-      // Only when the HTTPS address itself answered, never a link's HTTP fallback.
-      const viaFallback = !!input.answeredAt && !sameUrl(input.answeredAt, pending);
-      return { serverUrl: viaFallback ? prior.serverUrl : pending, addresses: answer };
-    }
-    if (!sameUrl(saved, pending)) return { serverUrl: saved, addresses: answer };
-  }
-  const same = prior ?? onServer;
-  if (same && isOwnAddress(pending, same)) {
-    return { serverUrl: same.serverUrl, addresses: answer };
-  }
-  if (
-    !same &&
-    known?.serverId === serverId &&
-    isOwnAddress(pending, {
-      id: serverId,
-      serverId,
-      serverUrl: known.serverUrl,
-      addresses: known.addresses,
-    })
-  ) {
-    return { serverUrl: known.serverUrl, addresses: answer };
-  }
-  const target = reconnectId ? connections.find((c) => c.id === reconnectId) : undefined;
-  if (!same && target && isOwnAddress(pending, target)) {
-    return {
-      serverUrl: target.serverUrl,
-      addresses: mergeAddresses(target.addresses, answer),
-    };
-  }
-  return { serverUrl: pending, addresses: answer };
+  const remembered = known?.serverId === serverId ? known : undefined;
+  const same =
+    prior ?? onServer ?? (remembered && isOwnAddress(pending, remembered) ? remembered : undefined);
+  const reset =
+    !same && reconnectId
+      ? connections.find((c) => c.id === reconnectId && isOwnAddress(pending, c))
+      : undefined;
+  const base = same ?? reset ?? remembered;
+  if (!base) return { serverUrl: pending, addresses: answer };
+
+  const own = isOwnAddress(pending, base);
+  const serverUrl =
+    isHttpsUpgrade(base.serverUrl, pending) || (prior && !own)
+      ? savedUrlAfterSignIn(base, pending, answer, input.answeredAt)
+      : own
+        ? base.serverUrl
+        : pending;
+  return reset
+    ? {
+        serverUrl,
+        addresses: mergeAddresses(reset.addresses, answer),
+        resetFrom: { id: reset.id, serverUrl: reset.serverUrl },
+      }
+    : { serverUrl, addresses: answer };
 }
 
 /**

@@ -58,6 +58,26 @@ describe('repairPlan', () => {
     ).toEqual({ serverUrl: 'http://books.example.com', addresses: { home } });
   });
 
+  it.each([
+    ['stored', AWAY, 'https://new-home.example.com', AWAY],
+    ['in the answer', 'https://old-home.example.com', AWAY, AWAY],
+    [
+      'neither',
+      'https://old-home.example.com',
+      'https://new-home.example.com',
+      'https://moved.example.com',
+    ],
+  ])('checks both homes before an HTTPS upgrade (%s)', (_, stored, fresh, pending) => {
+    const c = { ...conn, addresses: { home: stored } };
+    const plan = repairPlan({
+      pending,
+      serverId: 'srv-1',
+      connections: [c],
+      answer: { home: fresh + '/' },
+    });
+    expect(plan.serverUrl).toBe(pending === stored || pending === fresh ? HOME : pending);
+  });
+
   it('keeps no HTTP home when the HTTPS address it upgrades to is on the home network', () => {
     const lan = 'https://nas.local:8443';
     expect(
@@ -88,7 +108,7 @@ describe('repairPlan', () => {
     });
   });
 
-  it('carries a reset server over to its new identity: old serverUrl and addresses', () => {
+  it('saves HTTPS for a reset and identifies the old account by its former paired URL', () => {
     expect(
       repairPlan({
         pending: AWAY,
@@ -97,7 +117,11 @@ describe('repairPlan', () => {
         reconnectId: 'srv-1',
         answer: { away: AWAY },
       }),
-    ).toEqual({ serverUrl: HOME, addresses: { home: HOME, away: AWAY } });
+    ).toEqual({
+      serverUrl: AWAY,
+      addresses: { home: HOME, away: AWAY },
+      resetFrom: { id: conn.id, serverUrl: HOME },
+    });
   });
 
   it('does not carry anything over without the reconnect it was started for', () => {
@@ -173,7 +197,7 @@ describe('repairPlan', () => {
       // Another user signing in through one of the server's addresses: that server's.
       expect(
         repairPlan({ pending: AWAY, serverId: 'srv-1', connections: [sam, kit], userId: 9 }),
-      ).toEqual({ serverUrl: HOME, addresses: undefined });
+      ).toEqual({ serverUrl: AWAY, addresses: undefined });
     });
 
     it('carries a reset server over from the reconnect it was started for', () => {
@@ -186,7 +210,11 @@ describe('repairPlan', () => {
           answer: { away: AWAY },
           userId: 3,
         }),
-      ).toEqual({ serverUrl: HOME, addresses: { home: HOME, away: AWAY } });
+      ).toEqual({
+        serverUrl: AWAY,
+        addresses: { home: HOME, away: AWAY },
+        resetFrom: { id: sam.id, serverUrl: HOME },
+      });
     });
   });
 });

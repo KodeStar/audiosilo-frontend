@@ -6,6 +6,7 @@ import { isAway } from '@/lib/app-activity';
 import { sameConnection } from '@/lib/connection-id';
 import {
   fallbackAddress,
+  isHttpsUpgrade,
   pickAddress,
   sameAddresses,
   sameUrl,
@@ -126,7 +127,9 @@ function recheckHome(): void {
 export function leaveHome(): void {
   for (const c of useSession.getState().connections) {
     const home = c.addresses?.home;
-    if (!home || !sameUrl(effectiveUrl(c), home)) continue;
+    const url = effectiveUrl(c);
+    // An HTTP away pick was also verified on the network we just left.
+    if (!(home && sameUrl(url, home)) && !isHttpsUpgrade(url, c.serverUrl)) continue;
     generations.set(c.id, (generations.get(c.id) ?? 0) + 1); // a probe in flight is stale too
     const fallback = fallbackAddress(c);
     setAddressPick(c.id, sameUrl(fallback, c.serverUrl) ? null : fallback);

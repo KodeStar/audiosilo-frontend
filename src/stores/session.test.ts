@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
+import * as knownServers from '@/lib/known-servers';
 import { AppState, type AppStateStatus, Platform } from 'react-native';
 
 import { sessionReady } from '@/api/connection-clients';
@@ -486,6 +487,40 @@ describe('session store (multi-connection)', () => {
       expect(
         useSession.getState().connections.find((x) => x.id === 'srv-a.1')!.needsReconnect,
       ).toBeUndefined();
+    });
+
+    it('keeps a flag set and a flag cleared while another sign-in writes storage', async () => {
+      const { setSession, markNeedsReconnect, clearNeedsReconnect } = useSession.getState();
+      const a = await addA();
+      const b = await setSession({
+        serverUrl: 'https://b',
+        serverId: 'srv-b',
+        token: 'tB',
+        user: mkUser('b'),
+      });
+      markNeedsReconnect(b, 'auth');
+      const remember = knownServers.remember;
+      const write = jest.spyOn(knownServers, 'remember').mockImplementationOnce(async (entry) => {
+        await remember(entry);
+        markNeedsReconnect(a, 'auth');
+        clearNeedsReconnect(b);
+      });
+      try {
+        await setSession({
+          serverUrl: 'https://c',
+          serverId: 'srv-c',
+          token: 'tC',
+          user: mkUser('c'),
+        });
+        expect(useSession.getState().connections.map((c) => [c.id, c.needsReconnect])).toEqual([
+          [a, 'auth'],
+          [b, undefined],
+          ['srv-c.1', undefined],
+        ]);
+        expect(await AsyncStorage.getItem('audiosilo.connections')).not.toContain('needsReconnect');
+      } finally {
+        write.mockRestore();
+      }
     });
 
     it('re-pairing (setSession) clears the flag, and it never persists across a hydrate', async () => {

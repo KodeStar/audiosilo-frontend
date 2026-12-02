@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import {
   forget,
-  knownAddresses,
+  knownServer,
   list,
   remember,
   rememberAddresses,
@@ -95,23 +95,23 @@ describe('known-servers', () => {
 
     it('stores them as given (the session merges them before it remembers)', async () => {
       await remember({ ...mk('srv-a'), addresses: { home: HOME, away: AWAY } });
-      expect(await knownAddresses('srv-a')).toEqual({ home: HOME, away: AWAY });
+      expect((await knownServer('srv-a'))?.addresses).toEqual({ home: HOME, away: AWAY });
       await remember({ ...mk('srv-a'), addresses: { away: 'https://new.example.com' } });
-      expect(await knownAddresses('srv-a')).toEqual({ away: 'https://new.example.com' });
+      expect((await knownServer('srv-a'))?.addresses).toEqual({ away: 'https://new.example.com' });
     });
 
     it('another server never inherits them', async () => {
       await remember({ ...mk('old-id', 'https://same.example'), addresses: { home: HOME } });
       await remember(mk('new-id', 'https://same.example'));
-      expect(await knownAddresses('new-id')).toBeUndefined();
-      expect(await knownAddresses('old-id')).toBeUndefined();
+      expect((await knownServer('new-id'))?.addresses).toBeUndefined();
+      expect((await knownServer('old-id'))?.addresses).toBeUndefined();
     });
 
     it('rememberAddresses replaces them in place, and ignores an unknown server', async () => {
       await remember(mk('srv-a'));
       await remember(mk('srv-b'));
       await rememberAddresses('srv-a', { away: AWAY });
-      expect(await knownAddresses('srv-a')).toEqual({ away: AWAY });
+      expect((await knownServer('srv-a'))?.addresses).toEqual({ away: AWAY });
       expect((await list()).map((e) => e.serverId)).toEqual(['srv-b', 'srv-a']);
       await rememberAddresses('srv-a', undefined);
       expect((await list()).find((e) => e.serverId === 'srv-a')).not.toHaveProperty('addresses');
@@ -129,8 +129,8 @@ describe('known-servers', () => {
       ]);
       const l = await list();
       expect(l.map((e) => e.serverId)).toEqual(['srv-c', 'srv-b', 'srv-a']);
-      expect(await knownAddresses('srv-a')).toEqual({ home: HOME });
-      expect(await knownAddresses('srv-b')).toEqual({ away: AWAY });
+      expect((await knownServer('srv-a'))?.addresses).toEqual({ home: HOME });
+      expect((await knownServer('srv-b'))?.addresses).toEqual({ away: AWAY });
     });
   });
 });

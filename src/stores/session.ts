@@ -4,7 +4,7 @@ import { create } from 'zustand';
 import { ApiError } from '@/api/client';
 import type { ServerAddresses, User } from '@/api/types';
 import {
-  knownAddresses,
+  knownServer,
   list as listKnownServers,
   remember as rememberServer,
   rememberAddresses,
@@ -1109,6 +1109,11 @@ type SessionState = {
        * erase what a newer pairing taught it); present is merged with it
        * (`mergeAddresses`). */
       addresses?: ServerAddresses;
+      /** The address that actually authenticated the account, when the connect flow
+       * planned a different saved URL (for example, a link used its HTTP fallback). */
+      signedInAt?: string;
+      /** The reconnect's former identity and paired URL when the server was reset. */
+      resetFrom?: Pick<Connection, 'id' | 'serverUrl'>;
       /** The stale identities at this address (`staleIdentities`: a server that was reset)
        * this sign-in retires: the person signing in's own (`finishConnect` names them). Each
        * is dropped with its token and scoped state, and the new connection takes its place in
@@ -1378,6 +1383,8 @@ export const useSession = create<SessionState>()((set, get) => ({
   setSession: async (
     {
       serverUrl: plannedUrl,
+      signedInAt,
+      resetFrom,
       serverId,
       token,
       user,
@@ -1414,23 +1421,52 @@ export const useSession = create<SessionState>()((set, get) => ({
       const sameServer = existing.filter((c) => serverIdOf(c) === serverId);
       const prior = priorConnection(existing, serverId, user.id, user.username);
       const id = prior?.id ?? connectionIdOf(serverId, user.id);
-      // The saved URL by the scheme rules (`savedUrlAfterSignIn`: never HTTP over HTTPS, an
-      // HTTPS upgrade keeps the HTTP way in at home), decided here against the list as stored
-      // now, never the connect flow's earlier read: another sign-in, or a home address the
-      // server named (`learnAddresses`), may have landed since.
-      const serverUrl = prior ? savedUrlAfterSignIn(prior, plannedUrl) : plannedUrl;
-      const upgradedFrom = prior && isHttpsUpgrade(prior.serverUrl, serverUrl) ? prior : null;
+      const reset =
+        resetFrom &&
+        existing.find(
+          (c) =>
+            c.id === resetFrom.id &&
+            sameUrl(c.serverUrl, resetFrom.serverUrl) &&
+            serverIdOf(c) !== serverId,
+        );
+      const otherAddresses = sameServer.find((c) => c.addresses)?.addresses;
+      const remembered =
+        !prior && !otherAddresses && !reset ? await knownServer(serverId) : undefined;
+      // Only the signer gets a new token. Another account, a remembered server or a
+      // confirmed reset can supply the previous HTTP route for an HTTPS sign-in.
+      const base = prior ?? (signedInAt ? (sameServer[0] ?? reset ?? remembered) : undefined);
+      const knew = prior
+        ? prior.addresses
+        : (otherAddresses ?? reset?.addresses ?? remembered?.addresses);
+      const serverUrl =
+        base && (prior || isHttpsUpgrade(base.serverUrl, plannedUrl))
+          ? savedUrlAfterSignIn(
+              { serverUrl: base.serverUrl, addresses: knew },
+              plannedUrl,
+              addresses,
+              signedInAt,
+            )
+          : plannedUrl;
+      const merged = mergeAddresses(knew, addresses);
+      const known =
+        base && isHttpsUpgrade(base.serverUrl, serverUrl)
+          ? addressesAfterUpgrade(merged, base.serverUrl, serverUrl)
+          : merged;
       // A rebuilt server mints a NEW server_id at the SAME URL, so a connection to this URL
       // whose server_id differs is a stale identity of the same physical server (its token is
       // dead). The person signing in's own (`retire`) is dropped here, or re-pairing leaves a
       // zombie the reconnect banner keeps re-flagging on every /server hit. Anyone else's
       // stays, flagged 'server-reset' for them: never delete another person from the device.
-      // Read at the URL the connect flow planned, where it named `retire`, not a kept HTTPS one.
-      const candidates = staleIdentities(existing, serverId, plannedUrl, retire).filter(
-        (c) => c !== prior,
-      );
+      // The former paired URL still identifies a reset when the new sign-in upgrades it.
+      const candidates = staleIdentities(
+        existing,
+        serverId,
+        resetFrom?.serverUrl ?? plannedUrl,
+        retire,
+      ).filter((c) => c !== prior);
       const stale = candidates.filter((c) => retire?.includes(c.id));
-      const kept = new Set(candidates.filter((c) => !stale.includes(c)));
+      const staleIds = new Set(stale.map((c) => c.id));
+      const kept = new Set(candidates.filter((c) => !staleIds.has(c.id)).map((c) => c.id));
       // The proxy headers typed for this sign-in (fe#167), against the list and the sets as
       // stored now (another tab's sign-in included): kept as their origin's set for everyone
       // here who reaches it (fe#295), or used by this sign-in alone (`proxyChoice`). First, so
@@ -1444,17 +1480,6 @@ export const useSession = create<SessionState>()((set, get) => ({
       // A keep removes and moves nothing, so `setProxySet` never takes the list's lock again
       // (`forgetLegacyProxySets` has no origin to forget): the sets' own lock only.
       if (proxy?.keep) await get().setProxySet(proxy.keep.origin, proxy.keep);
-      // What the device knew of this server's addresses: the connection's, else another
-      // user's connection to the same server, else (a sign-in again after signing out, from
-      // the connect screen's remembered servers) the remembered server's, so a sign-in
-      // through the away address doesn't forget the home one.
-      const knew = prior
-        ? prior.addresses
-        : (sameServer.find((c) => c.addresses)?.addresses ?? (await knownAddresses(serverId)));
-      const merged = mergeAddresses(knew, addresses);
-      const known = upgradedFrom
-        ? addressesAfterUpgrade(merged, upgradedFrom.serverUrl, serverUrl)
-        : merged;
       const conn: Connection = {
         id,
         serverId,
@@ -1464,12 +1489,6 @@ export const useSession = create<SessionState>()((set, get) => ({
         user,
         addresses: known,
       };
-      const surviving = existing
-        .filter((c) => !stale.includes(c))
-        .map((c) => (kept.has(c) ? { ...c, needsReconnect: 'server-reset' as const } : c));
-      const connections = prior
-        ? surviving.map((c) => (c === prior ? conn : c))
-        : [...surviving, conn];
       await setSecure(tokenKey(id), token);
       // Best-effort drop each stale identity's dead token. No server revoke - the token is
       // already dead, so there's nothing to call.
@@ -1484,20 +1503,37 @@ export const useSession = create<SessionState>()((set, get) => ({
           forgetProxyHeaders(c.id),
         ]),
       );
-      // The default: this connection, unless the caller keeps the current one (which must
-      // still be signed in; a retired stale identity can't stay the default).
-      const current = get().defaultConnectionId;
+      const withSignIn = (list: Connection[]) => {
+        const next = list
+          .filter((c) => !staleIds.has(c.id))
+          .map((c) => {
+            if (c.id === id) return conn;
+            return kept.has(c.id) ? { ...c, needsReconnect: 'server-reset' as const } : c;
+          });
+        if (!next.includes(conn)) next.push(conn);
+        return next;
+      };
+      const { connections: beforeWrite, defaultConnectionId: current } = get();
+      const saved = withSignIn(beforeWrite);
+      // A caller can keep the current default while it is still signed in.
       const defaultId =
-        makeDefault || !current || !connections.some((c) => c.id === current) ? id : current;
-      await persist(connections, defaultId);
+        makeDefault || !current || !saved.some((c) => c.id === current) ? id : current;
+      await persist(saved, defaultId);
       // The list just written is the one in memory: settled, even when the hydrate above failed
       // again (unreadable storage, not a locked phone: a sign-in means it is unlocked).
       if (hydrateFailed) hydrateEnded(false);
       // Remember this server durably (no token) so the connect screen can offer a one-tap
       // reconnect after a full logout. Upserts by serverId; best-effort (storage swallows).
-      await rememberServer({ serverUrl, name: conn.name, serverId, addresses: known });
+      await rememberServer(
+        { serverUrl, name: conn.name, serverId, addresses: known },
+        reset ? serverIdOf(reset) : undefined,
+      );
       // The person keeps their profile: the new connection takes the retired one's place.
       for (const c of stale) replaced(c.id, id);
+      // Reconnect flags are memory-only and can change during either storage write.
+      // Apply the sign-in to the live list synchronously with publishing it.
+      const live = get().connections;
+      const connections = live === beforeWrite ? saved : withSignIn(live);
       // This sign-in's own set (`proxyChoice`), or none: a set the connection's sign-in before
       // used goes with it, as do a retired identity's. Read with the list it goes with, after
       // the awaits above; the same object when nothing changed.

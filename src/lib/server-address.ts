@@ -13,7 +13,8 @@ import { looksLikeHomeAddress, urlEndpoint } from '@/lib/url-host';
  * - With a `home`, the player asks `GET <home>/api/v1/server` WITHOUT a token and uses
  *   `home` only when it answers with this connection's server's `server_id`. Another box at
  *   the same private IP on someone else's network must never receive the token.
- *   Otherwise it uses `away`, else `serverUrl`.
+ *   Otherwise it uses `away`, else `serverUrl`. An HTTP away address also needs a
+ *   matching probe before it can take requests off a paired HTTPS URL.
  */
 
 /** Which of a connection's addresses a URL is: its home or away address, or neither
@@ -50,14 +51,20 @@ export function isHttpsUpgrade(from: string, to: string): boolean {
 }
 
 /**
- * The URL a connection that saved `c.serverUrl` keeps after its account signs in at `url`:
- * never an HTTP one over a saved HTTPS one, nor its own home address over a saved HTTP one
- * (the home address is never the one used when home is not an option). Else `url`.
+ * A saved HTTPS URL survives an HTTP sign-in. Upgrade a saved HTTP URL only when the
+ * account actually signed in at the proposed HTTPS address and neither the saved routes
+ * nor the current answer name it as home. A home can be unreachable when away.
  */
-export function savedUrlAfterSignIn(c: AddressedConnection, url: string): string {
+export function savedUrlAfterSignIn(
+  c: Pick<AddressedConnection, 'serverUrl' | 'addresses'>,
+  url: string,
+  answer?: ServerAddresses,
+  signedInAt = url,
+): string {
   if (isHttpsUpgrade(url, c.serverUrl)) return c.serverUrl;
-  const atHome = !!c.addresses?.home && sameUrl(url, c.addresses.home);
-  return atHome && isHttpsUpgrade(c.serverUrl, url) ? c.serverUrl : url;
+  if (!isHttpsUpgrade(c.serverUrl, url)) return url;
+  const atHome = [c.addresses?.home, answer?.home].some((home) => home && sameUrl(url, home));
+  return atHome || !sameUrl(url, signedInAt) ? c.serverUrl : url;
 }
 
 /**
@@ -110,7 +117,10 @@ export function mergeAddresses(
 
 /** Whether `url` is one of the connection's own addresses (its paired URL, home or
  * away): a pick that no longer is (the addresses changed) is ignored. */
-export function isOwnAddress(url: string, c: AddressedConnection): boolean {
+export function isOwnAddress(
+  url: string,
+  c: Pick<AddressedConnection, 'serverUrl' | 'addresses'>,
+): boolean {
   return (
     sameUrl(url, c.serverUrl) ||
     (!!c.addresses?.home && sameUrl(url, c.addresses.home)) ||
@@ -118,9 +128,11 @@ export function isOwnAddress(url: string, c: AddressedConnection): boolean {
   );
 }
 
-/** The address to use when home is not an option: away, else the paired URL. */
+/** The fallback that can be used immediately, including on a network change. An HTTP
+ * away address needs its own identity check before leaving a paired HTTPS URL. */
 export function fallbackAddress(c: AddressedConnection): string {
-  return c.addresses?.away ?? c.serverUrl;
+  const away = c.addresses?.away;
+  return away && !isHttpsUpgrade(away, c.serverUrl) ? away : c.serverUrl;
 }
 
 /**
@@ -136,11 +148,17 @@ export function chooseAddress(c: AddressedConnection, homeServerId: string | nul
   return fallbackAddress(c);
 }
 
-/** Pick the address for a connection now: probes its home address (when it has one)
- * through `probe` (which never throws), then applies `chooseAddress`. */
+/** Probe home when present. If it fails, leaving a paired HTTPS URL for HTTP away
+ * requires that away address to answer as this server too. */
 export async function pickAddress(c: AddressedConnection, probe: ServerIdProbe): Promise<string> {
-  const home = c.addresses?.home;
-  return home ? chooseAddress(c, await probe(home)) : c.serverUrl;
+  const { home, away } = c.addresses ?? {};
+  if (!home) return c.serverUrl;
+  const homeId = await probe(home);
+  const serverId = serverIdOf(c);
+  if (homeId !== serverId && away && isHttpsUpgrade(away, c.serverUrl) && !sameUrl(home, away)) {
+    if ((await probe(away)) === serverId) return away;
+  }
+  return chooseAddress(c, homeId);
 }
 
 /** Which of `addresses` `url` is ('paired': neither). Home wins over away when the
