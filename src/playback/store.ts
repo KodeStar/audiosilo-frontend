@@ -3250,6 +3250,15 @@ async function listenerMove(
     if (usePlayer.getState().nowPlaying === np) placeShown(np, trackIndex, position);
     return;
   }
+  // A book kept at its end on the stream when its download went (`switchCurrentBookSource`):
+  // the engine still holds the download's items, in their order, and the fault that has the
+  // next press reload the stream is held by no error (`reportsUnheard`), so an ask would end
+  // it. The engine is not asked: the move shows its place, the fault kept.
+  if (loadedFaulted() && usePlayer.getState().snapshot.state === 'ended') {
+    dropSeeks();
+    if (usePlayer.getState().nowPlaying === np) showPlace(np, trackIndex, position, false);
+    return;
+  }
   const moves = localMoves;
   const ask = askEngineTo(np, trackIndex, position, true);
   // Did the move call off a fault (whose pause may not have landed yet)?

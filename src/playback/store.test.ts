@@ -2660,6 +2660,22 @@ describe('the download hot-swap across file orders', () => {
       expect(swapLoad().url).toBe(streams[1]);
     });
 
+    it('keeps the reload for the next press over a move made at the end', async () => {
+      await loadDownload(false);
+      pushSnapshot(snap('ended', 30, { trackIndex: 1, duration: 30 }));
+      await flushMicrotasks();
+      await remove();
+      await flushMicrotasks();
+      (mockSvc.seekTo as jest.Mock).mockClear();
+      (mockSvc.skipToTrack as jest.Mock).mockClear();
+      // 75 s into the book: 5 s into its second file.
+      await usePlayer.getState().seekBook(75);
+      expect(mockSvc.seekTo).not.toHaveBeenCalled();
+      expect(mockSvc.skipToTrack).not.toHaveBeenCalled();
+      await usePlayer.getState().toggle();
+      expect(swapLoad()).toEqual({ url: streams[1], index: 1, position: 5 });
+    });
+
     it.each([
       ['online', true],
       ['offline', false],
