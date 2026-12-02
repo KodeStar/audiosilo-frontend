@@ -39,6 +39,17 @@ describe('repairPlan', () => {
     ).toEqual({ serverUrl: AWAY, addresses: { away: AWAY } });
   });
 
+  it("leaves the HTTP home to setSession: an upgrade plans the server's answer as it is", () => {
+    expect(
+      repairPlan({
+        pending: AWAY,
+        serverId: 'srv-1',
+        connections: [{ id: 'srv-1', serverUrl: HOME }],
+        answer: { away: AWAY },
+      }),
+    ).toEqual({ serverUrl: AWAY, addresses: { away: AWAY } });
+  });
+
   it('keeps the saved HTTP URL when the account signs in at its own HTTPS home address', () => {
     const home = 'https://nas.local:8443';
     const atHome = { ...conn, serverUrl: 'http://books.example.com', addresses: { home } };

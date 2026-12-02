@@ -306,6 +306,22 @@ it('keeps the HTTPS upgrade when two sign-ins finish together on a phone', async
   expect(conn('srv-1')).toMatchObject({ serverUrl: AWAY, token: 'late-http-sign-in' });
 });
 
+it('keeps the HTTP way in at home when an HTTP sign-in stores first on a phone', async () => {
+  const { setSession } = useSession.getState();
+  const account = { serverId: 'srv-1', user };
+  // The HTTPS sign-in was planned with no connection on the device (`repairPlan` saw none).
+  await Promise.all([
+    setSession({ ...account, serverUrl: HOME, token: 'http-sign-in' }),
+    setSession({ ...account, serverUrl: AWAY, token: 'https-sign-in', addresses: { away: AWAY } }),
+  ]);
+  await useSession.getState().hydrate();
+  expect(conn('srv-1')).toMatchObject({
+    serverUrl: AWAY,
+    token: 'https-sign-in',
+    addresses: { home: HOME, away: AWAY },
+  });
+});
+
 it("upgrades no other person's connection when they sign in over HTTPS from its reconnect", async () => {
   const chris = await finishConnect({
     serverUrl: HOME,

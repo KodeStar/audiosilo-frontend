@@ -39,7 +39,14 @@ import {
   readProxySets,
   saveProxySets,
 } from '@/lib/proxy-headers-store';
-import { isHttpsUpgrade, mergeAddresses, sameAddresses, sameUrl } from '@/lib/server-address';
+import {
+  addressesAfterUpgrade,
+  isHttpsUpgrade,
+  mergeAddresses,
+  sameAddresses,
+  sameUrl,
+  savedUrlAfterSignIn,
+} from '@/lib/server-address';
 import { onStoredChange, tabChannel, type TabChannel, type TabChannelEnv } from '@/lib/tab-channel';
 import { tabLock } from '@/lib/tab-lock';
 import { looksLikeHomeAddress } from '@/lib/url-host';
@@ -1407,10 +1414,12 @@ export const useSession = create<SessionState>()((set, get) => ({
       const sameServer = existing.filter((c) => serverIdOf(c) === serverId);
       const prior = priorConnection(existing, serverId, user.id, user.username);
       const id = prior?.id ?? connectionIdOf(serverId, user.id);
-      // Another sign-in may have upgraded this account since the connect flow chose its URL.
-      // This is the guard that keeps a saved HTTPS URL: it reads the list as stored now.
-      const serverUrl =
-        prior && isHttpsUpgrade(plannedUrl, prior.serverUrl) ? prior.serverUrl : plannedUrl;
+      // The saved URL by the scheme rules (`savedUrlAfterSignIn`: never HTTP over HTTPS, an
+      // HTTPS upgrade keeps the HTTP way in at home), decided here against the list as stored
+      // now, never the connect flow's earlier read: another sign-in, or a home address the
+      // server named (`learnAddresses`), may have landed since.
+      const serverUrl = prior ? savedUrlAfterSignIn(prior, plannedUrl) : plannedUrl;
+      const upgradedFrom = prior && isHttpsUpgrade(prior.serverUrl, serverUrl) ? prior : null;
       // A rebuilt server mints a NEW server_id at the SAME URL, so a connection to this URL
       // whose server_id differs is a stale identity of the same physical server (its token is
       // dead). The person signing in's own (`retire`) is dropped here, or re-pairing leaves a
@@ -1442,7 +1451,10 @@ export const useSession = create<SessionState>()((set, get) => ({
       const knew = prior
         ? prior.addresses
         : (sameServer.find((c) => c.addresses)?.addresses ?? (await knownAddresses(serverId)));
-      const known = mergeAddresses(knew, addresses);
+      const merged = mergeAddresses(knew, addresses);
+      const known = upgradedFrom
+        ? addressesAfterUpgrade(merged, upgradedFrom.serverUrl, serverUrl)
+        : merged;
       const conn: Connection = {
         id,
         serverId,

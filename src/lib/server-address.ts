@@ -1,6 +1,6 @@
 import type { ServerAddresses } from '@/api/types';
 import { serverIdOf } from '@/lib/connection-id';
-import { urlEndpoint } from '@/lib/url-host';
+import { looksLikeHomeAddress, urlEndpoint } from '@/lib/url-host';
 
 /**
  * Home and away addresses (capability `addresses`): which of a server's addresses the
@@ -47,6 +47,36 @@ export function sameUrl(a: string, b: string): boolean {
 /** Whether switching from one server address to the other upgrades HTTP to HTTPS. */
 export function isHttpsUpgrade(from: string, to: string): boolean {
   return urlEndpoint(from)?.scheme === 'http' && urlEndpoint(to)?.scheme === 'https';
+}
+
+/**
+ * The URL a connection that saved `c.serverUrl` keeps after its account signs in at `url`:
+ * never an HTTP one over a saved HTTPS one, nor its own home address over a saved HTTP one
+ * (the home address is never the one used when home is not an option). Else `url`.
+ */
+export function savedUrlAfterSignIn(c: AddressedConnection, url: string): string {
+  if (isHttpsUpgrade(url, c.serverUrl)) return c.serverUrl;
+  const atHome = !!c.addresses?.home && sameUrl(url, c.addresses.home);
+  return atHome && isHttpsUpgrade(c.serverUrl, url) ? c.serverUrl : url;
+}
+
+/**
+ * The addresses a connection keeps once its saved HTTP URL `http` moved to `https`: the
+ * HTTP URL stays the way in at home when the server named no home, as a home address by
+ * the server's own rule for one, so it is used only once it answers as this server. A
+ * public HTTP URL is dropped (it would answer from anywhere), and so is any HTTP URL when
+ * the HTTPS one is on the home network itself (it answers there, and the HTTP one would
+ * only carry the token in the clear).
+ */
+export function addressesAfterUpgrade(
+  addresses: ServerAddresses | undefined,
+  http: string,
+  https: string,
+): ServerAddresses | undefined {
+  if (addresses?.home || !looksLikeHomeAddress(http) || looksLikeHomeAddress(https)) {
+    return addresses;
+  }
+  return { ...addresses, home: http };
 }
 
 /** Two address pairs say the same. */

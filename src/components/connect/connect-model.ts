@@ -11,11 +11,12 @@ import {
   mergeAddresses,
   pickAddress,
   sameUrl,
+  savedUrlAfterSignIn,
   type ServerIdProbe,
 } from '@/lib/server-address';
 import { connectBookParams } from '@/lib/paths';
 import { isInProgress } from '@/lib/progress-view';
-import { looksLikeHomeAddress, urlEndpoint } from '@/lib/url-host';
+import { urlEndpoint } from '@/lib/url-host';
 
 /**
  * The connect flow's rules (onboarding: connect, sign in, "Your library is ready."),
@@ -82,29 +83,15 @@ export function repairPlan(input: {
   const prior =
     userId === undefined ? onServer : priorConnection(connections, serverId, userId, username);
   if (prior) {
-    // A sign-in at the connection's own home address keeps the saved URL (below), whatever
-    // its scheme: the home address never becomes the one used when home is not an option.
-    const atHome = !!prior.addresses?.home && sameUrl(pending, prior.addresses.home);
-    if (!atHome && isHttpsUpgrade(prior.serverUrl, pending)) {
+    // The scheme rules (`savedUrlAfterSignIn`); `setSession` applies them again, with the
+    // home address kept on an upgrade, against the list as stored when it writes.
+    const saved = savedUrlAfterSignIn(prior, pending);
+    if (isHttpsUpgrade(prior.serverUrl, saved)) {
       // Only when the HTTPS address itself answered, never a link's HTTP fallback.
       const viaFallback = !!input.answeredAt && !sameUrl(input.answeredAt, pending);
-      if (viaFallback) return { serverUrl: prior.serverUrl, addresses: answer };
-      // The HTTP URL stays the way in at home when the server named no home: as a home
-      // address, by the server's own rule for one, so it is used only once it answers as
-      // this server. A public HTTP URL is dropped (it would answer from anywhere), and so is
-      // any HTTP URL when the HTTPS one is on the home network itself (it answers there, and
-      // the HTTP one would only carry the token in the clear).
-      const kept = mergeAddresses(prior.addresses, answer);
-      const home =
-        !kept?.home && looksLikeHomeAddress(prior.serverUrl) && !looksLikeHomeAddress(pending)
-          ? prior.serverUrl
-          : null;
-      return { serverUrl: pending, addresses: home ? { ...kept, home } : answer };
+      return { serverUrl: viaFallback ? prior.serverUrl : pending, addresses: answer };
     }
-    // `setSession` enforces this against the stored list too (a sign-in finishing meanwhile).
-    if (isHttpsUpgrade(pending, prior.serverUrl)) {
-      return { serverUrl: prior.serverUrl, addresses: answer };
-    }
+    if (!sameUrl(saved, pending)) return { serverUrl: saved, addresses: answer };
   }
   const same = prior ?? onServer;
   if (same && isOwnAddress(pending, same)) {
