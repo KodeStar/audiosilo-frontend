@@ -68,12 +68,12 @@ final class AddressRouter: ObservableObject {
 
   /// The phone sent the pair again, for the sign-in kept.
   func sentAgain(from old: Account, to next: Account) {
-    pick.sentAgain(from: old.serverURL, to: next.serverURL)
+    pick.sentAgain(from: old.serverURL, to: next.serverURL, addresses: next.addresses)
   }
 
   /// The account's addresses changed (`AddressPick.moved`).
-  func moved(from old: ServerAddresses?, to next: ServerAddresses?) {
-    pick.moved(from: old, to: next)
+  func moved(from old: Account, to next: Account) {
+    pick.moved(from: old.addresses, to: next.addresses, serverURL: next.serverURL)
   }
 
   /// Whether a client made for `url` may send the token there now (`AddressPick.holds`).

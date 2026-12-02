@@ -40,13 +40,19 @@ final class AddressPick {
     return base
   }
 
-  /// `url` is not the account's any more, which is evidence as good as another server's answer: it and
-  /// each base it proved by its redirect to https are withdrawn and forgotten, and the uploads and system
-  /// downloads handed over to either are taken back (`ProvenAddresses.forgot`, `.disproved`), to be
-  /// handed over again at the next proven address, never left retrying there with the token.
-  private func forget(_ url: String) {
-    disproved(url)
-    for (base, candidate) in sources where AddressPicker.sameURL(candidate, url) { disproved(base) }
+  /// `url` left the account's addresses (`serverURL` and `addresses` now), which is evidence as good as
+  /// another server's answer: it and each base it proved by its redirect to https are withdrawn and
+  /// forgotten, and the uploads and system downloads handed over to either are taken back
+  /// (`ProvenAddresses.forgot`, `.disproved`), to be handed over again at the next proven address, never
+  /// left retrying there with the token. An address still the account's (the old paired URL now its home,
+  /// the old away its paired URL, an https base the new paired URL itself) keeps its proof and transfers:
+  /// only what it is remembered for goes (what answered as home, home no longer).
+  private func forget(_ url: String, serverURL: String, addresses: ServerAddresses?) {
+    let own = { AddressPicker.isOwn($0, serverURL: serverURL, addresses: addresses) }
+    let proved = sources.filter { AddressPicker.sameURL($0.value, url) }.map(\.key)
+    for address in [url] + proved {
+      if own(url) || own(address) { kept?.disprove(address, at: now()) } else { disproved(address) }
+    }
   }
 
   /// Whether the foreground asks the pick again (`AddressPicker.rechecks`), read for the configured
@@ -161,21 +167,20 @@ final class AddressPick {
   }
 
   /// The phone sent the pair again, the token kept: what is remembered goes, and what was handed over to
-  /// the old paired URL when that is another one now.
-  func sentAgain(from old: String, to next: String) {
-    if !AddressPicker.sameURL(old, next) { forget(old) }
+  /// the old paired URL when that is none of the account's addresses now (`addresses`, the new ones).
+  func sentAgain(from old: String, to next: String, addresses: ServerAddresses?) {
+    if !AddressPicker.sameURL(old, next) { forget(old, serverURL: next, addresses: addresses) }
     kept?.drop(at: now())
   }
 
-  /// The account's addresses are `next` now: with another away address nothing is remembered, and
-  /// not what answered as home.
-  func moved(from old: ServerAddresses?, to next: ServerAddresses?) {
+  /// The account's addresses are `next` now (its paired URL `serverURL`): with another away address
+  /// nothing is remembered, and an away or home address that left them is forgotten.
+  func moved(from old: ServerAddresses?, to next: ServerAddresses?, serverURL: String) {
     if old?.away != next?.away {
-      if let away = old?.away { forget(away) }
+      if let away = old?.away { forget(away, serverURL: serverURL, addresses: next) }
       kept?.drop(at: now())
-    } else if let home = old?.home, home != next?.home {
-      forget(home)
     }
+    if let home = old?.home, home != next?.home { forget(home, serverURL: serverURL, addresses: next) }
   }
 
   /// Where a token may go, once the pick allows it: the pick in flight is joined (a launch's, or a
@@ -253,7 +258,8 @@ final class AddressPick {
   }
 
   /// No token goes to `url` until its next proof. `forget`: there is evidence it is not this server
-  /// (another or no `server_id`, a refusal, a redirect elsewhere), so what is remembered there goes and
+  /// (another or no `server_id`, a refusal, a redirect elsewhere, or it left the account's addresses:
+  /// `forget(_:serverURL:addresses:)`), so what is remembered there goes and
   /// the system's transfers there are taken back. A timeout or gateway error forgets nothing.
   func withdraw(_ url: String, forget: Bool) {
     let key = AddressPicker.trimSlashes(url)

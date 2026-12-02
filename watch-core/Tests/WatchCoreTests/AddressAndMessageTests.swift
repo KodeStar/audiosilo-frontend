@@ -742,10 +742,10 @@ final class ProvenAddressesTests: XCTestCase {
         case ("disproved", let at?): pick.disproved(at)
         case ("sign_out", nil): pick.reset()
         case ("sign_in", let at): pick.start(at: at, asked: now)
-        case ("sent_again", nil): pick.sentAgain(from: v.serverURL, to: v.serverURL)
+        case ("sent_again", nil): pick.sentAgain(from: v.serverURL, to: v.serverURL, addresses: v.addresses)
         case ("away_moved", nil):
-          pick.moved(from: ServerAddresses(home: v.addresses?.home, away: "https://old.example"), to: v.addresses)
-        case ("home_moved", let home?): pick.moved(from: ServerAddresses(home: home), to: v.addresses)
+          pick.moved(from: ServerAddresses(home: v.addresses?.home, away: "https://old.example"), to: v.addresses, serverURL: v.serverURL)
+        case ("home_moved", let home?): pick.moved(from: ServerAddresses(home: home), to: v.addresses, serverURL: v.serverURL)
         case ("other_sign_in", nil): signIn = "srv.1@2"
         default: XCTFail(event)
         }
@@ -803,8 +803,8 @@ final class ProvenAddressesTests: XCTestCase {
       await held.asks(1)
       now += .seconds(1)
       switch before {
-      case "sent again": pick.sentAgain(from: paired, to: paired)
-      case "moved": pick.moved(from: ServerAddresses(away: "https://old.example"), to: nil)
+      case "sent again": pick.sentAgain(from: paired, to: paired, addresses: nil)
+      case "moved": pick.moved(from: ServerAddresses(away: "https://old.example"), to: nil, serverURL: paired)
       case "signed out": pick.reset()
       case "disproved": pick.disproved(paired)
       default: now += .seconds(90)
@@ -838,12 +838,12 @@ final class ProvenAddressesTests: XCTestCase {
     let pick = AddressPick(probe: ProbeLog([paired: "other"]).probe, kept: p)
     await pick.repick(serverURL: paired, addresses: nil, serverId: "srv")
     pick.disproved(away + "/")
-    pick.moved(from: ServerAddresses(away: away), to: nil)
+    pick.moved(from: ServerAddresses(away: away), to: nil, serverURL: paired)
     XCTAssertEqual(told, [paired, away, away])
-    pick.sentAgain(from: paired, to: paired)
-    pick.moved(from: nil, to: ServerAddresses(away: away))
+    pick.sentAgain(from: paired, to: paired, addresses: nil)
+    pick.moved(from: nil, to: ServerAddresses(away: away), serverURL: paired)
     XCTAssertEqual(told.count, 3, "the same address, the same session")
-    pick.sentAgain(from: paired, to: away)
+    pick.sentAgain(from: paired, to: away, addresses: nil)
     XCTAssertEqual(told.last, .some(paired), "another paired URL")
     XCTAssertEqual(told.count, 4)
   }

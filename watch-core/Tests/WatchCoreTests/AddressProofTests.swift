@@ -104,13 +104,13 @@ final class AddressProofTests: XCTestCase {
 
     let proven = await pick.provenBase(away, serverURL: paired, addresses: addrs, serverId: "srv")
     XCTAssertEqual(proven, "https://away.test:8443")
-    pick.moved(from: addrs, to: ServerAddresses(home: nil, away: "https://new.test"))
+    pick.moved(from: addrs, to: ServerAddresses(home: nil, away: "https://new.test"), serverURL: paired)
     XCTAssertTrue(forgot.contains("https://away.test:8443"), "\(forgot)")
 
     forgot = []
     let picked = await pick.proven(serverURL: paired, addresses: nil, serverId: "srv")
     XCTAssertEqual(picked, "https://paired.test:8443")
-    pick.sentAgain(from: paired, to: "https://other.test")
+    pick.sentAgain(from: paired, to: "https://other.test", addresses: nil)
     XCTAssertTrue(forgot.contains("https://paired.test:8443"), "\(forgot)")
   }
 
@@ -201,7 +201,7 @@ final class AddressProofTests: XCTestCase {
     await pick.repick(serverURL: old, addresses: nil, serverId: "srv")
     XCTAssertEqual(pick.current, old)
 
-    pick.sentAgain(from: old, to: new)
+    pick.sentAgain(from: old, to: new, addresses: nil)
     XCTAssertEqual(withdrawn, 1, "the old address's transfer is taken back")
     XCTAssertNil(task.taskDescription)
     XCTAssertFalse(pick.holds(old))
@@ -219,6 +219,37 @@ final class AddressProofTests: XCTestCase {
     XCTAssertFalse(pick.holds(new))
     XCTAssertEqual(withdrawn, 1)
     XCTAssertNotNil(live.taskDescription)
+  }
+
+  // An address that is still one of the account's is not forgotten: the old paired URL now its home,
+  // the old away now its paired URL, the https the old paired URL redirected to now the paired URL.
+  // When away and home both move, both are forgotten.
+  func testAnAddressStillTheAccountsIsNotForgotten() async {
+    var disproved: [String] = []
+    let lan = "http://192.168.1.5:8080"
+    let away = "https://away.test"
+    let pick = AddressPick(probe: ProbeLog([lan: "srv", away: "srv"]).probe)
+    pick.checkDownloads = { if case .disproved(let a) = $0 { disproved.append(a) } }
+    await pick.repick(serverURL: lan, addresses: nil, serverId: "srv")
+    pick.sentAgain(from: lan, to: away, addresses: ServerAddresses(home: lan, away: nil))
+    XCTAssertEqual(pick.current, lan)
+    XCTAssertTrue(pick.holds(lan))
+    pick.moved(from: ServerAddresses(home: lan, away: away), to: ServerAddresses(home: lan, away: nil), serverURL: away)
+    XCTAssertEqual(disproved, [])
+
+    let upgrade = ["http://host.test": "https://host.test"]
+    let redirected = AddressPick(probe: { url in upgrade[url].map { ServerAnswer(base: $0, id: "srv") } })
+    redirected.checkDownloads = { if case .disproved(let a) = $0 { disproved.append(a) } }
+    let base = await redirected.proven(serverURL: "http://host.test", addresses: nil, serverId: "srv")
+    XCTAssertEqual(base, "https://host.test")
+    redirected.sentAgain(from: "http://host.test", to: "https://host.test", addresses: nil)
+    XCTAssertEqual(disproved, ["http://host.test"], "the http goes, not the https it is paired at now")
+    XCTAssertTrue(redirected.holds("https://host.test"))
+
+    disproved = []
+    pick.moved(from: ServerAddresses(home: lan, away: away), to: ServerAddresses(home: "http://10.0.0.2", away: "https://new.test"),
+               serverURL: "https://paired.test")
+    XCTAssertEqual(Set(disproved), [lan, away])
   }
 
   func testWithdrawnDownloadWaitsForFreshProof() async throws {

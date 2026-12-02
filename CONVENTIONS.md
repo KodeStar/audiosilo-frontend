@@ -4185,7 +4185,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   from a previous launch too (fe#568, `DownloadAddressCheck`): its address answered the tokenless check
   as another server or as none (a page, a refusal, a redirect elsewhere), or the watch forgot the address
   (a Send again's old paired URL, an away or home address moved or removed: `AddressPick.forget`, with
-  the https it proved), so none keeps retrying there with the token. No answer, a 502, 503 or 504,
+  the https it proved; not one still among the account's addresses), so none keeps retrying there with
+  the token. No answer, a 502, 503 or 504,
   or an address the pick never asked (home in a background pick) ends the proof for new requests
   only; a cancelled ask, or one read only after a suspension, changes nothing. The book keeps its completed files and progress, and a pick that lands starts its
   missing files again. A download's 401, 403 or 404 asks the address who it is with no token before it

@@ -434,7 +434,7 @@ final class AppModel: ObservableObject {
   /// and wait on the connection: the runs start again once it has.
   private func keep(_ next: Account, over old: Account) async {
     guard next != old else { return }
-    router.moved(from: old.addresses, to: next.addresses)
+    router.moved(from: old, to: next)
     Account.save(next)
     account = next
     guard inForeground, next.addresses != old.addresses || next.serverURL != old.serverURL else { return }
