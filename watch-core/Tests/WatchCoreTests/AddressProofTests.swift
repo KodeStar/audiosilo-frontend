@@ -86,6 +86,34 @@ final class AddressProofTests: XCTestCase {
     }
   }
 
+  // A wake whose time ran out while it asked heard nothing: the address keeps its proof, and no
+  // transfer there is taken back.
+  func testACancelledWakesProbeWithdrawsNothing() async {
+    let paired = "https://paired.example"
+    let away = "https://away.example"
+    let addrs = ServerAddresses(home: nil, away: away)
+    let log = ProbeLog([paired: "srv", away: "srv"])
+    let held = HeldProbe()
+    var useHeld = false
+    let pick = AddressPick(probe: { useHeld ? await held.probe($0) : await log.probe($0) })
+    await pick.repick(serverURL: paired, addresses: addrs, serverId: "srv")
+    _ = await pick.provenBase(away, serverURL: paired, addresses: addrs, serverId: "srv")
+    XCTAssertTrue(pick.holds(away))
+    var checks: [DownloadAddressCheck] = []
+    pick.checkDownloads = { checks.append($0) }
+    useHeld = true
+    pick.withdraw(paired, forget: false)
+    checks = []
+    let upload = Task { await pick.provenBase(away, serverURL: paired, addresses: addrs, serverId: "srv") }
+    await held.asks(1)
+    upload.cancel()
+    await held.answer(away, nil)
+    let base = await upload.value
+    XCTAssertNil(base)
+    XCTAssertTrue(pick.holds(away), "no word, not silence")
+    XCTAssertTrue(checks.isEmpty, "\(checks)")
+  }
+
   func testWithdrawnDownloadWaitsForFreshProof() async throws {
     let base = "https://books.test"
     let log = ProbeLog([base: "srv"])

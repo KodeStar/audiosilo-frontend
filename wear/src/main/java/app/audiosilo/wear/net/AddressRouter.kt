@@ -216,8 +216,10 @@ class AddressRouter(
     val lasts = tokenBase(account)?.let { holds(it, PICK) } == true
     val last = all.last().takeIf { account.addresses?.home != null && all.size > 1 && !lasts && !atHome }
     fun hearing(ask: ServerProbe): ServerProbe = { url ->
+      val sent = clock()
       val answer = ask(url)
-      if (mine == generation.get()) {
+      // Read only after a freeze: no word on the address, not its silence (a cancel throws past this).
+      if (mine == generation.get() && (answer != null || !aged(sent, clock()))) {
         val base = answer?.proven(account.serverId)
         val previous = sources.filterValues { AddressPicker.sameURL(it, url) }.keys.toMutableSet()
         previous += AddressPicker.trimSlashes(url)

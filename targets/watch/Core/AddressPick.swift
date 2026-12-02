@@ -117,8 +117,12 @@ final class AddressPick {
   private func hearing(_ probe: @escaping ServerProbe, serverId: String) -> ServerProbe {
     let mine = generation
     return { @MainActor [weak self] url in
+      let asked = self?.now()
       let answer = await probe(url)
       guard let self, mine == self.generation else { return answer }
+      // Given up on (a wake's time ran out), or read only after a suspension: no word on the address,
+      // not its silence, so nothing it proved is withdrawn.
+      if answer == nil, Task.isCancelled || asked.map({ !Self.isProof(asked: $0, now: self.now()) }) ?? true { return answer }
       let base = answer?.proven(for: serverId)
       var previous = Set(self.sources.keys.filter { AddressPicker.sameURL(self.source($0), url) })
       previous.insert(AddressPicker.trimSlashes(url))
