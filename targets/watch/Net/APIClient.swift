@@ -271,8 +271,9 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
     await answerAt(url, timeout: PROBE_TIMEOUT)
   }
 
-  /// Nil for a timeout or a gateway that cannot reach its upstream. Any other refusal, a page
-  /// or a forbidden redirect is evidence against the address.
+  /// Nil for a timeout (a 408 too) or any 5xx (a gateway that cannot reach its upstream, a server
+  /// busy or failing): no word on who is there (fe#568). Any other refusal, a page or a forbidden
+  /// redirect is evidence against the address.
   static func answerAt(_ url: String, timeout: TimeInterval, session: URLSession = sharedSession) async -> ServerAnswer? {
     let asked = ContinuousClock.now
     let answer: ServerAnswer
@@ -283,7 +284,7 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
       return nil
     } catch let e as URLError where e.code != .redirectToNonExistentLocation && e.code != .httpTooManyRedirects {
       return nil
-    } catch let e as APIError where AddressPicker.noAnswer(e) {
+    } catch let e as APIError where e.status >= 500 || e.status == 408 {
       return nil
     } catch {
       answer = ServerAnswer(base: url, id: "")

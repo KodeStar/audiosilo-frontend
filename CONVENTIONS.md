@@ -4369,7 +4369,7 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   this sign-in. `ProvenAddresses` keeps that on disk (`proven-addresses.json`), written where a pick, an
   upload's ask or the exchange proves an address, and dropped at sign-out, any sign-in, a Send again,
   another away address, and by any answer there that is not this server's: a pick's (`hearing`; a page, a
-  refusal or a foreign redirect). A timeout or HTTP 502, 503 or 504 ends the live proof while preserving
+  refusal or a foreign redirect). A timeout (a 408 too) or any 5xx ends the live proof while preserving
   the remembered upload address. The watch also drops it when a 401 recheck disproves it or a
   tokenless recheck after a rejected upload finds a different server (`recheck`). An
   upload already handed over to an address disproved, or to an away address or a Send again's old paired

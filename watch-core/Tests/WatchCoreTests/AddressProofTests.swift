@@ -77,7 +77,8 @@ final class AddressProofTests: XCTestCase {
     let kept = ProvenAddresses(url: file)
     kept.signIn = { "srv.1" }
     let pick = AddressPick(probe: { await APIClient.answerAt($0, timeout: 2, session: session) }, kept: kept)
-    for status in [502, 503, 504, 403] {
+    // Any 5xx (a Cloudflare 520 too) or a 408 is no word on who is there; a 403 is a refusal.
+    for status in [500, 502, 503, 504, 520, 408, 403] {
       let base = "https://\(status).test"
       pick.start(at: base)
       await pick.repick(serverURL: base, addresses: nil, serverId: "srv")

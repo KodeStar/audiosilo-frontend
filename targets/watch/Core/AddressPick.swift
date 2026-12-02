@@ -260,7 +260,7 @@ final class AddressPick {
   /// No token goes to `url` until its next proof. `forget`: there is evidence it is not this server
   /// (another or no `server_id`, a refusal, a redirect elsewhere, or it left the account's addresses:
   /// `forget(_:serverURL:addresses:)`), so what is remembered there goes and
-  /// the system's transfers there are taken back. A timeout or gateway error forgets nothing.
+  /// the system's transfers there are taken back. A timeout or a 5xx forgets nothing.
   func withdraw(_ url: String, forget: Bool) {
     let key = AddressPicker.trimSlashes(url)
     proofs[key] = nil

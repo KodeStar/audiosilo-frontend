@@ -11,9 +11,9 @@ struct DownloadTaskTag: Codable, Hashable {
 
 /// What the pick tells the system's downloads (fe#568). Only evidence takes a transfer back: its
 /// address answered the tokenless check as another server or as none (a page, a refusal, a redirect
-/// elsewhere), or is no longer one of the account's (`AddressPick.forget`). No answer, a gateway
-/// error, or an address the pick never asked (home in a background pick, fe#216) ends the live proof
-/// for new requests and leaves transfers with the system; a cancelled ask changes nothing.
+/// elsewhere), or is no longer one of the account's (`AddressPick.forget`). No answer, a 5xx, or an
+/// address the pick never asked (home in a background pick, fe#216) ends the live proof for new
+/// requests and leaves transfers with the system; a cancelled ask changes nothing.
 enum DownloadAddressCheck {
   /// This address is another server's now, or none of the account's: its transfers go.
   case disproved(String)
