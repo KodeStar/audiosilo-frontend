@@ -256,40 +256,63 @@ class ApiClientTest {
     }
   }
 
+  /** One pairing case: its away address ("home" for the home address), and what it allows. */
+  private data class PairCase(val away: String?, val allowed: Boolean, val home: Boolean, val post: String?, val used: Boolean = false)
+
   @Test
   fun pairingCheckTimeoutAllowsMatchingHomeButRefusalAndWrongIdentityStop() = runTest {
     val base = "https://pair.test:8080"
     val home = "http://pair.test:8080"
-    for (mode in listOf("timeout", "408", "504", "refusal", "other", "home-other", "away-post-timeout", "proxy", "proxy-away")) {
-      val away = when (mode) {
-        "away-post-timeout" -> "https://away.test"
-        "proxy-away" -> "https://bypass.test"
-        "proxy" -> home
-        else -> null
-      }
-      val triesHome = mode in listOf("timeout", "408", "504")
-      val allowed = triesHome || mode == "proxy-away"
+    val good = "https://good-away.test"
+    val cases = mapOf(
+      // No word from the base's check: 429 and any 5xx, like a timeout, fall through to a proven home.
+      "timeout" to PairCase(null, allowed = true, home = true, post = "home"),
+      "408" to PairCase(null, allowed = true, home = true, post = "home"),
+      "429" to PairCase(null, allowed = true, home = true, post = "home"),
+      "500" to PairCase(null, allowed = true, home = true, post = "home"),
+      "504" to PairCase(null, allowed = true, home = true, post = "home"),
+      "511" to PairCase(null, allowed = true, home = true, post = "home"),
+      // A refusal or another server at the base rules out its home, not away.
+      "refusal" to PairCase(null, allowed = false, home = false, post = null),
+      "refusal-away" to PairCase(good, allowed = true, home = false, post = good),
+      "other" to PairCase(null, allowed = false, home = false, post = null),
+      "other-away" to PairCase(good, allowed = true, home = false, post = good),
+      "home-other" to PairCase(null, allowed = false, home = true, post = null),
+      "away-post-timeout" to PairCase("https://away.test", allowed = false, home = false, post = "https://away.test"),
+      "proxy" to PairCase("home", allowed = false, home = false, post = null),
+      "proxy-away" to PairCase("https://bypass.test", allowed = true, home = false, post = "https://bypass.test"),
+      // At away, before the POST: a proxy's refusal or another server goes on, the server's own refusal stops.
+      "away-proxy" to PairCase("https://proxied-away.test", allowed = true, home = true, post = "home"),
+      "away-other" to PairCase("https://other-away.test", allowed = true, home = true, post = "home"),
+      "away-refusal" to PairCase("https://refusing-away.test", allowed = false, home = false, post = null),
+      // An earlier POST of this token timed out: home never gets it.
+      "used" to PairCase(null, allowed = false, home = false, post = null, used = true),
+    )
+    for ((mode, c) in cases) {
+      val away = if (c.away == "home") home else c.away
       val posts = mutableListOf<String>()
       val probes = mutableListOf<String>()
       val http = ApiClient.shared.newBuilder().addInterceptor { chain ->
         val req = chain.request()
-        val paired = req.url.isHttps && req.url.host == "pair.test"
+        val host = req.url.host
+        val paired = req.url.isHttps && host == "pair.test"
         assertNull(req.header("Authorization"))
         val code = when {
-          paired && mode == "408" -> 408
-          paired && mode == "504" -> 504
-          paired && mode in listOf("proxy", "proxy-away") -> 401
-          paired && mode == "refusal" -> 403
+          paired && mode in listOf("408", "429", "500", "504", "511") -> mode.toInt()
+          paired && mode in listOf("proxy", "proxy-away") || host == "proxied-away.test" -> 401
+          paired && mode in listOf("refusal", "refusal-away") || host == "refusing-away.test" -> 403
           else -> 200
         }
         val body = if (req.method == "GET") {
           assertEquals("/api/v1/server", req.url.encodedPath)
-          if (paired && mode in listOf("timeout", "home-other", "away-post-timeout")) throw SocketTimeoutException()
-          val id = if ((paired && mode == "other") || (!paired && mode == "home-other")) "elsewhere" else "srv"
-          """{"server_id":"$id"}"""
+          val timesOut = listOf("timeout", "home-other", "away-post-timeout", "away-proxy", "away-other", "away-refusal", "used")
+          if (paired && mode in timesOut) throw SocketTimeoutException()
+          val other = (paired && mode in listOf("other", "other-away")) || (!req.url.isHttps && mode == "home-other") ||
+            host == "other-away.test"
+          """{"server_id":"${if (other) "elsewhere" else "srv"}"}"""
         } else {
           posts += req.url.toString()
-          if (req.url.host == "away.test") throw SocketTimeoutException()
+          if (host == "away.test") throw SocketTimeoutException()
           """{"token":"session","server_id":"srv","user":{"id":7,"username":"reader"}}"""
         }
         Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(code).message("test").body(body.toResponseBody()).build()
@@ -301,13 +324,13 @@ class ApiClientTest {
         }, isTimeout = ApiClient::isTimeout, probe = {
           probes += it
           ApiClient.probeServer(it, http)
-        })
-        assertTrue(mode, allowed)
+        }, tokenMaybeUsed = c.used)
+        assertTrue(mode, c.allowed)
         assertEquals("session", result.answer.token)
-      } catch (e: Exception) { assertFalse("$mode: $e", allowed) }
-      assertEquals(mode, if (triesHome || mode == "home-other") listOf(home) else emptyList(), probes)
-      val expectedPost = if (triesHome) home else away.takeUnless { mode == "proxy" }
-      assertEquals(mode, listOfNotNull(expectedPost?.let { "$it/api/v1/auth/exchange" }), posts)
+      } catch (e: Exception) { assertFalse("$mode: $e", c.allowed) }
+      assertEquals(mode, if (c.home) listOf(home) else emptyList(), probes)
+      val post = if (c.post == "home") home else c.post
+      assertEquals(mode, listOfNotNull(post?.let { "$it/api/v1/auth/exchange" }), posts)
     }
   }
 

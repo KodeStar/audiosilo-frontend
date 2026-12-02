@@ -4525,10 +4525,13 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   both watches, shared cases in `probe-redirect.json`). The 90 s recheck reads such an HTTPS pick as the
   configured address that proved it (`AddressPick.rechecks`, Wear `AddressRouter.rechecks`). A sign-in
   through the home fallback starts at the proven base and keeps the configured home as its source.
-  A timeout during the tokenless pairing check (including HTTP 408 or 504) permits the same-host,
-  same-port HTTP home fallback. A refusal or mismatched ID blocks that fallback. A timeout after
-  posting the pairing token also blocks it within that exchange, since the server may have used the
-  token; the pair's 30 s retry starts a fresh exchange that does not remember it.
+  No word from the tokenless pairing check (a timeout, 408, 429 or any 5xx, `AddressPicker.noWord`,
+  as `answerAt`) leaves the token unused: the pair waits and retries, and the same-host, same-port
+  HTTP home fallback is still tried. A refusal or another `server_id` at the base's check blocks that
+  fallback but still goes on to away; at away, a proxy's refusal or another `server_id` before the
+  POST goes on, the server's own refusal stops. A timeout after posting the pairing token (a 504
+  too, `AddressPicker.postTimedOut`) blocks home for that token from then on, the pair's retries
+  included (`postTimedOutToken`, in memory), since the server may have used it.
   What a person or a wake waits on goes through `provenClient()`, which joins the pick
   in flight or makes one (`Core/AddressPick.swift`, Wear `AddressRouter.proven`), takes one that
   proved nothing for its answer, makes one more when leaving home dropped its own (a background one

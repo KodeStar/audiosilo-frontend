@@ -339,6 +339,12 @@ class AppModel private constructor(private val context: Context) {
    * (PhoneLink reads the item again) keeps that choice instead of asking again.
    */
   @Volatile private var discardingPair: PairMessage? = null
+
+  /**
+   * The pairing token whose POST timed out at some address: the server may have used it, so no later
+   * attempt with it (the retained pair read again) falls back to the http home.
+   */
+  @Volatile private var postTimedOutToken: String? = null
   /** The events waiting when that Discard was chosen (`AccountRules.keepsDiscard`). */
   @Volatile private var discardingEvents: Set<String> = emptySet()
   private val receipts = context.getSharedPreferences("audiosilo.watch.pairReceipts", Context.MODE_PRIVATE)
@@ -1139,7 +1145,13 @@ class AppModel private constructor(private val context: Context) {
           attempt = { url ->
             val asked = AddressRouter.SINCE_BOOT()
             val at = ApiClient(url, null, marksUnauthorized = marks).pairingBase(p.serverId)
-            val s = ApiClient(at, null, marksUnauthorized = marks).exchange(p.pairingToken, deviceName)
+            val s =
+              try {
+                ApiClient(at, null, marksUnauthorized = marks).exchange(p.pairingToken, deviceName)
+              } catch (e: Exception) {
+                if (AddressPicker.postTimedOut(e, ApiClient::isTimeout)) postTimedOutToken = p.pairingToken
+                throw e
+              }
             if (s.serverId != p.serverId || s.user.id != p.userId) {
               endStray(s, at)
               throw AddressPicker.WrongServer()
@@ -1148,6 +1160,7 @@ class AppModel private constructor(private val context: Context) {
           },
           isTimeout = ApiClient::isTimeout,
           probe = { ApiClient.probeServer(it) },
+          tokenMaybeUsed = postTimedOutToken == p.pairingToken,
         )
       } catch (e: CancellationException) {
         throw e

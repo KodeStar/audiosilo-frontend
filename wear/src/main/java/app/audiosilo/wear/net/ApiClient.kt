@@ -180,14 +180,13 @@ class ApiClient(
       if (isTimeout(e)) throw AddressPicker.ProbeTimeout(e)
       throw e
     } catch (e: APIError) {
-      if (e.status == 408 || e.status == 504) throw AddressPicker.ProbeTimeout(e)
-      if (AddressPicker.noAnswer(e)) throw e
+      if (AddressPicker.noWord(e.status)) throw AddressPicker.ProbeTimeout(e)
       throw AddressPicker.ProbeRefusal(e)
     } catch (e: kotlinx.serialization.SerializationException) {
       throw IOException("no proof from $base", e)
     }
     if (AddressRouter.aged(asked)) throw IOException("no proof from $base")
-    if (!AddressPicker.isThisServer(info, serverId)) throw AddressPicker.WrongServer()
+    if (!AddressPicker.isThisServer(info, serverId)) throw AddressPicker.WrongServer(tokenSent = false)
     return at
   }
 

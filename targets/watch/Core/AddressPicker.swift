@@ -78,10 +78,24 @@ struct ServerAnswer {
 typealias ServerProbe = (String) async -> ServerAnswer?
 
 enum AddressPicker {
-  /// The GET timed out before any pairing token was sent.
+  /// The tokenless check before the pairing POST got no word (`noWord`): the token is unused.
   struct ProbeTimeout: Error {}
+  /// The server or a sign-in proxy refused the tokenless check: the token was not sent.
   struct ProbeRefusal: Error { let response: APIError }
-  struct WrongServer: Error {}
+  /// Another server or user. `tokenSent` false: the tokenless check named another `server_id`.
+  struct WrongServer: Error { var tokenSent = true }
+
+  /// A tokenless check's status that says nothing about who is there: a 408, 429 or 5xx
+  /// (`APIClient.answerAt`).
+  static func noWord(status: Int) -> Bool {
+    status >= 500 || status == 408 || status == 429
+  }
+
+  /// A timeout after the pairing POST, a gateway's 504 too: the server may have used the token.
+  /// The tokenless check reports its own as `ProbeTimeout`.
+  static func postTimedOut(_ error: Error) -> Bool {
+    (error as? URLError)?.code == .timedOut || (error as? APIError)?.status == 504
+  }
 
   /// Two URLs say the same, trailing slashes aside.
   static func sameURL(_ a: String, _ b: String) -> Bool {
@@ -300,40 +314,35 @@ enum AddressPicker {
   /// Exchange a pairing token (decision: the pair message's `base_url`, then `away`, then the
   /// home http address under `pairingFallback`'s rule). A server's own answer (`APIError`, not a
   /// gateway's, `noAnswer`, nor a proxy's) at any address ends it: the token is single use.
-  /// A failed identity check stops on a refusal or a different ID. A proxy refusal can still
-  /// try a distinct configured away address. A timeout on the check leaves the token unused.
-  /// `attempt` exchanges at a base. Returns the answer and the configured candidate that led to it, or throws the
-  /// base's own error, or away's when its answer or timeout ends the exchange.
+  /// Anything else at the base goes on to away, but a refusal of its tokenless check or another
+  /// `server_id` there rules out home, on the base's own host. At away, no answer, a proxy's refusal
+  /// or another `server_id` before the POST goes on; a timeout after it ends it. `tokenMaybeUsed`:
+  /// an earlier POST of this token timed out, so it never goes to home. `attempt` exchanges at a
+  /// base. Returns the answer and the configured candidate that led to it, or throws the base's own
+  /// error, or away's when its answer or timeout ends the exchange.
   static func exchange<T>(
-    base: String, addresses: ServerAddresses?, serverId: String,
+    base: String, addresses: ServerAddresses?, serverId: String, tokenMaybeUsed: Bool = false,
     attempt: (String) async throws -> T, probe: ServerProbe
   ) async throws -> (answer: T, candidate: String) {
-    // A timeout after the POST can mean the token was used. The tokenless GET reports ProbeTimeout.
-    func exchangeTimedOut(_ error: Error) -> Bool {
-      (error as? URLError)?.code == .timedOut || (error as? APIError)?.status == 504
-    }
     let firstError: Error
     do {
       return (try await attempt(base), base)
-    } catch let e as WrongServer {
-      throw e
-    } catch let e as ProbeRefusal where !e.response.fromProxy {
+    } catch let e as WrongServer where e.tokenSent {
       throw e
     } catch let e as APIError where !tokenUnused(e) {
       throw e
     } catch {
       firstError = error
     }
-    if let away = addresses?.away, !sameURL(away, base) {
-      if let refusal = firstError as? ProbeRefusal, isHome(away, addresses) { throw refusal }
+    let checkFailed = firstError is ProbeRefusal || firstError is WrongServer
+    if let away = addresses?.away, !sameURL(away, base), !(checkFailed && isHome(away, addresses)) {
       do {
         return (try await attempt(away), away)
-      } catch let e where tokenUnused(e) && !exchangeTimedOut(e) {}
+      } catch let e where !postTimedOut(e) && (tokenUnused(e) || (e as? ProbeRefusal)?.response.fromProxy == true
+        || (e as? WrongServer)?.tokenSent == false) {}
     }
-    // A proxy may have a configured away address around it. Its refusal never permits a downgrade.
-    if let refusal = firstError as? ProbeRefusal { throw refusal }
-    if let home = addresses?.home, let proven = await pairingFallback(
-      base: base, home: home, serverId: serverId, timedOut: exchangeTimedOut(firstError), probe: probe)
+    if !checkFailed, let home = addresses?.home, let proven = await pairingFallback(
+      base: base, home: home, serverId: serverId, timedOut: tokenMaybeUsed || postTimedOut(firstError), probe: probe)
     {
       do {
         return (try await attempt(proven), home)

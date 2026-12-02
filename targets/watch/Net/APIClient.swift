@@ -155,13 +155,13 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
     do {
       let (info, at) = try await serverAnswer(timeout: Self.PATIENT_PROBE_TIMEOUT)
       guard AddressPick.isProof(asked: asked) else { throw URLError(.cannotConnectToHost) }
-      guard AddressPicker.isThisServer(info, serverId: serverId) else { throw AddressPicker.WrongServer() }
+      guard AddressPicker.isThisServer(info, serverId: serverId) else { throw AddressPicker.WrongServer(tokenSent: false) }
       return at
     } catch let error as URLError where error.code == .timedOut {
       throw AddressPicker.ProbeTimeout()
-    } catch let error as APIError where error.status == 408 || error.status == 504 {
+    } catch let error as APIError where AddressPicker.noWord(status: error.status) {
       throw AddressPicker.ProbeTimeout()
-    } catch let error as APIError where !AddressPicker.noAnswer(error) {
+    } catch let error as APIError {
       throw AddressPicker.ProbeRefusal(response: error)
     } catch is DecodingError {
       throw URLError(.cannotConnectToHost)
@@ -282,7 +282,7 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
       return nil
     } catch let e as URLError where e.code != .redirectToNonExistentLocation && e.code != .httpTooManyRedirects {
       return nil
-    } catch let e as APIError where e.status >= 500 || e.status == 408 || e.status == 429 {
+    } catch let e as APIError where AddressPicker.noWord(status: e.status) {
       return nil
     } catch {
       answer = ServerAnswer(base: url, id: "")

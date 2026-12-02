@@ -99,6 +99,9 @@ final class AppModel: ObservableObject {
     set { UserDefaults.standard.set(newValue, forKey: "watch.receivedPairId") }
   }
   private var retryingPair: PairMessage?
+  /// The pairing token whose POST timed out at some address: the server may have used it, so no
+  /// later attempt with it (the 30 s retry, the context read again) falls back to the http home.
+  private var postTimedOutToken: String?
   /// A replace the listener confirmed with Discard whose exchange got no answer: its next attempt
   /// (the retry, or the context read again) keeps that choice instead of asking again.
   private var discardingPair: PairMessage?
@@ -904,11 +907,17 @@ final class AppModel: ObservableObject {
     do {
       let (answer, candidate) = try await AddressPicker.exchange(
         base: p.baseURL, addresses: p.addresses, serverId: p.serverId,
+        tokenMaybeUsed: postTimedOutToken == p.pairingToken,
         attempt: { url in
           let asked = ContinuousClock.now
           let at = try await APIClient(base: url, token: nil, marksUnauthorized: marks).pairingBase(serverId: p.serverId)
-          let a = try await APIClient(base: at, token: nil, marksUnauthorized: marks)
-            .exchange(p, deviceName: deviceName)
+          let a: (session: AuthSession, itself: Bool)
+          do {
+            a = try await APIClient(base: at, token: nil, marksUnauthorized: marks).exchange(p, deviceName: deviceName)
+          } catch {
+            if AddressPicker.postTimedOut(error) { postTimedOutToken = p.pairingToken }
+            throw error
+          }
           return (session: a.session, base: a.itself ? at : nil, asked: asked)
         },
         probe: APIClient.probeServer)

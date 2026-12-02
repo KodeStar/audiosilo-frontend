@@ -362,6 +362,18 @@ class AddressPickerTest {
     assertEquals(listOf(base), tried)
   }
 
+  @Test
+  fun aTimedOutPairingPostIsRememberedAsPossiblyUsed() {
+    val isTimeout = { e: Throwable -> e is Timeout }
+    assertTrue(AddressPicker.postTimedOut(Timeout(), isTimeout))
+    assertTrue(AddressPicker.postTimedOut(APIError(504), isTimeout))
+    assertFalse(AddressPicker.postTimedOut(AddressPicker.ProbeTimeout(Timeout()), isTimeout))
+    assertFalse(AddressPicker.postTimedOut(java.io.IOException("refused"), isTimeout))
+    assertFalse(AddressPicker.postTimedOut(APIError(503), isTimeout))
+    for (status in listOf(408, 429, 500, 503, 511)) assertTrue("$status", AddressPicker.noWord(status))
+    for (status in listOf(400, 401, 403, 404)) assertFalse("$status", AddressPicker.noWord(status))
+  }
+
   private class CaptivePage : IllegalStateException("not JSON")
 
   @Test
