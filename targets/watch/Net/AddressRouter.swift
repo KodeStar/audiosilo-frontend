@@ -28,6 +28,11 @@ final class AddressRouter: ObservableObject {
     }
   }
 
+  /// Told when a proof is withdrawn and when a pick lands, to take back system downloads.
+  func checkDownloads(_ check: @escaping (DownloadAddressCheck) -> Void) {
+    pick.checkDownloads = check
+  }
+
   /// The address for `account` now, for what carries no token (the server check, the address
   /// shown): the pick while it is still one of its own; with none, `AddressPicker.unproven`.
   func base(for account: Account) -> String {
@@ -47,8 +52,8 @@ final class AddressRouter: ObservableObject {
   }
 
   /// Whether `url` has answered as this server, asked now unless it is the pick.
-  func proves(_ url: String, for account: Account) async -> Bool {
-    await pick.proves(url, serverURL: account.serverURL, addresses: account.addresses, serverId: account.serverId)
+  func provenBase(_ url: String, for account: Account) async -> String? {
+    await pick.provenBase(url, serverURL: account.serverURL, addresses: account.addresses, serverId: account.serverId)
   }
 
   /// Where the background upload may be handed over with nothing proven now (`AddressPicker.remembered`).
@@ -63,12 +68,12 @@ final class AddressRouter: ObservableObject {
 
   /// The phone sent the pair again, for the sign-in kept.
   func sentAgain(from old: Account, to next: Account) {
-    pick.sentAgain(from: old.serverURL, to: next.serverURL)
+    pick.sentAgain(from: old.serverURL, to: next.serverURL, addresses: next.addresses)
   }
 
   /// The account's addresses changed (`AddressPick.moved`).
-  func moved(from old: ServerAddresses?, to next: ServerAddresses?) {
-    pick.moved(from: old, to: next)
+  func moved(from old: Account, to next: Account) {
+    pick.moved(from: old.addresses, to: next.addresses, serverURL: next.serverURL)
   }
 
   /// Whether a client made for `url` may send the token there now (`AddressPick.holds`).
@@ -81,11 +86,17 @@ final class AddressRouter: ObservableObject {
     pick.disproved(url)
   }
 
+  /// No proof at `url` now (no answer, or this server's only at another base): requests stop there
+  /// until the next live proof, and the address stays remembered.
+  func unreachable(_ url: String) {
+    pick.withdraw(url, forget: false)
+  }
+
   /// Start on the address the sign-in answered at (already proven: the exchange, sent at `asked`,
   /// checked it; nil when it did not answer there itself). A probe still in flight is dropped (Wear's
   /// `start`): its answer is older than the exchange's.
-  func start(at url: String?, asked: ContinuousClock.Instant) {
-    pick.start(at: url, asked: asked)
+  func start(at url: String?, via candidate: String?, asked: ContinuousClock.Instant) {
+    pick.start(at: url, via: candidate, asked: asked)
   }
 
   func repick(_ account: Account) async {
@@ -98,8 +109,7 @@ final class AddressRouter: ObservableObject {
     timer?.invalidate()
     timer = Timer.scheduledTimer(withTimeInterval: Self.HOME_RECHECK, repeats: true) { [weak self] _ in
       Task { @MainActor in
-        guard let self, let a = account(),
-          AddressPicker.rechecks(current: self.current, serverURL: a.serverURL, addresses: a.addresses)
+        guard let self, let a = account(), self.pick.rechecks(serverURL: a.serverURL, addresses: a.addresses)
         else { return }
         await self.repick(a)
       }

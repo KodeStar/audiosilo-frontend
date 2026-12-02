@@ -9,6 +9,57 @@ struct DownloadTaskTag: Codable, Hashable {
   var folder: String? = nil
 }
 
+/// What the pick tells the system's downloads (fe#568). Only evidence takes a transfer back: its
+/// address answered the tokenless check as another server or as none (a page, a refusal, a redirect
+/// elsewhere), or is no longer one of the account's (`AddressPick.forget`). No answer, a 5xx, or an
+/// address the pick never asked (home in a background pick, fe#216) ends the live proof for new
+/// requests and leaves transfers with the system; a cancelled ask changes nothing.
+enum DownloadAddressCheck {
+  /// This address is another server's now, or none of the account's: its transfers go.
+  case disproved(String)
+  /// A pick landed: what was taken back may be handed over again once an address is proven.
+  case picked
+
+  func takesBack(_ base: String?) -> Bool {
+    guard case .disproved(let address) = self else { return false }
+    guard let base else { return true }
+    return AddressPicker.trimSlashes(base) == address
+  }
+}
+
+/// Files whose system task was taken back on evidence (`DownloadAddressCheck`) stay in their
+/// existing book record, the book waiting for a fresh proof.
+struct DownloadRequeue {
+  private var books: Set<String> = []
+
+  mutating func withdraw(_ task: URLSessionTask, tag: DownloadTaskTag) -> Bool {
+    guard task.taskDescription != nil else { return false }
+    task.retire()
+    books.insert(tag.book)
+    return true
+  }
+
+  func waiting(_ book: String) -> Bool { books.contains(book) }
+
+  /// The book left the watch: the same book queued again starts at once.
+  mutating func drop(_ book: String) { books.remove(book) }
+
+  /// The books to hand over again, once an address is proven.
+  mutating func ready() -> Set<String> {
+    defer { books.removeAll() }
+    return books
+  }
+}
+
+extension URLSessionTask {
+  /// Cancel with no event: the delegate drops callbacks already on their way for a task with no
+  /// description (read as removed by hand), even after a replacement starts.
+  func retire() {
+    taskDescription = nil
+    cancel()
+  }
+}
+
 /// What a finished task brought.
 enum DownloadEvent {
   /// The file, moved out of the system's temporary location to `staged`.
@@ -35,11 +86,18 @@ enum DownloadEvent {
     }
   }
 
+  /// Refusals asked about before they change a book: a 401 could sign out, any other 4xx fail it or
+  /// drop its files (`RenditionPlan.refusal`), and each may come from another box at a stale address
+  /// (fe#560, fe#568). A 408 or 429, like a 5xx, is only tried again: nothing to ask.
+  static func asks(_ status: Int) -> Bool {
+    (400..<500).contains(status) && status != 408 && status != 429
+  }
+
   /// What a refusal is once its base was asked again who it is (`answered`, nil for no answer;
-  /// `serverId` nil with no account read yet): a 401 that says nothing of this account
+  /// `serverId` nil with no account read yet): one `asks` that says nothing of this account
   /// (`UnauthorizedOrigin.stands`) is a broken transfer, tried again. Anything else is itself.
   func settled(answered: String?, serverId: String?) -> DownloadEvent {
-    guard case .refused(let tag, let error, let sent, _) = self, error.status == 401 else { return self }
+    guard case .refused(let tag, let error, let sent, _) = self, Self.asks(error.status) else { return self }
     if let serverId, UnauthorizedOrigin.stands(fromProxy: error.fromProxy, answered: answered, serverId: serverId) {
       return self
     }
@@ -61,18 +119,18 @@ enum DownloadEvent {
 /// Before the index reads, keep terminal events in delivery order. Progress is transient and
 /// can arrive many times while locked. A staged file stays where the delegate put it.
 struct DeferredDownloadEvents {
-  private var events: [DownloadEvent] = []
+  private var events: [(DownloadEvent, URLSessionTask?)] = []
 
-  mutating func hold(_ event: DownloadEvent) {
+  mutating func hold(_ event: DownloadEvent, from task: URLSessionTask? = nil) {
     if case .progress = event { return }
-    events.append(event)
+    events.append((event, task))
   }
 
   /// Only the account and books actually recovered from disk can own a pre-unlock transfer.
   /// A newly queued book with the same path must fetch its own audio.
-  mutating func take(ownedBy books: Set<String>) -> [DownloadEvent] {
+  mutating func take(ownedBy books: Set<String>) -> [(DownloadEvent, URLSessionTask?)] {
     defer { events.removeAll() }
-    return events.filter { event in
+    return events.filter { event, _ in
       switch event {
       case .finished(let tag, let staged):
         if books.contains(tag.book) { return true }

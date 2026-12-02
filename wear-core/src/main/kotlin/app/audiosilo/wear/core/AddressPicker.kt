@@ -57,8 +57,14 @@ data class URLEndpoint(val scheme: String, val host: String, val port: String) {
   }
 }
 
-/** Asks an address who it is with NO token; the `server_id` it answered, else null. Never throws. */
-typealias ServerIdProbe = suspend (String) -> String?
+/** The base that served a tokenless server check and the `server_id` it named ("": none). */
+data class ServerAnswer(val base: String, val id: String) {
+  fun proven(serverId: String): String? = base.takeIf { id.isNotEmpty() && id == serverId }
+  fun idAt(address: String): String? = id.takeIf { AddressPicker.sameURL(base, address) }
+}
+
+/** Asks an address who it is with NO token; its answer, else null. Never throws. */
+typealias ServerProbe = suspend (String) -> ServerAnswer?
 
 /** An exchange's answer and the base that gave it. */
 data class Exchanged<T>(val answer: T, val base: String)
@@ -100,7 +106,7 @@ object AddressPicker {
    * answer that names no `server_id` is not this server's: every server the watch supports sends it
    * (since 1.9.0).
    */
-  fun isThisServer(info: ServerInfo, serverId: String): Boolean = info.serverId == serverId
+  fun isThisServer(info: ServerInfo, serverId: String): Boolean = serverId.isNotEmpty() && info.serverId == serverId
 
   /**
    * The address a token may go to given the pick (`current`, null while none has answered): the pick
@@ -123,11 +129,11 @@ object AddressPicker {
     addresses: ServerAddresses?,
     serverId: String,
     home: Boolean = true,
-    patient: ServerIdProbe? = null,
-    probe: ServerIdProbe,
+    patient: ServerProbe? = null,
+    probe: ServerProbe,
   ): String? {
     val all = candidates(serverURL, addresses, home)
-    return all.firstOrNull { (if (it == all.last()) patient ?: probe else probe)(it) == serverId }
+    return all.firstNotNullOfOrNull { (if (it == all.last()) patient ?: probe else probe)(it)?.proven(serverId) }
   }
 
   /**
@@ -176,6 +182,17 @@ object AddressPicker {
   }
 
   /**
+   * Whether a tokenless probe may follow a redirect hop: its own address, or https on the same host
+   * (a reverse proxy on a custom port too). Never a downgrade or another host. Shared cases in
+   * watch-core/Tests/WatchCoreTests/Fixtures/probe-redirect.json.
+   */
+  fun probeRedirect(from: String, to: String): Boolean {
+    val a = URLEndpoint.parse(from) ?: return false
+    val b = URLEndpoint.parse(to) ?: return false
+    return a == b || (a.scheme == "http" && b.scheme == "https" && a.host == b.host)
+  }
+
+  /**
    * Whether a request may be redirected to `next` (fe#568). A GET may: both watches' HTTP stacks drop
    * the token on the way to another address. A POST carries a body, the pairing token or what was
    * listened to, so it goes only to its own address (`answersItself`), and only as itself: a 301, 302 or
@@ -198,14 +215,14 @@ object AddressPicker {
     home: String?,
     serverId: String?,
     timedOut: Boolean,
-    probe: ServerIdProbe,
+    probe: ServerProbe,
   ): String? {
     if (home == null || serverId.isNullOrEmpty() || timedOut) return null
     val b = URLEndpoint.parse(base) ?: return null
     val h = URLEndpoint.parse(home) ?: return null
     if (b.scheme != "https" || h.scheme != "http") return null
     if (h.host != b.host || h.port != b.port) return null
-    return if (probe(home) == serverId) home else null
+    return probe(home)?.proven(serverId)
   }
 
   /**
@@ -236,7 +253,7 @@ object AddressPicker {
     serverId: String,
     attempt: suspend (String) -> T,
     isTimeout: (Throwable) -> Boolean,
-    probe: ServerIdProbe,
+    probe: ServerProbe,
   ): Exchanged<T> {
     val firstError: Exception
     try {

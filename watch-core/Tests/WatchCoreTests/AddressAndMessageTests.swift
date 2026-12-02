@@ -12,11 +12,11 @@ final class ProbeLog: @unchecked Sendable {
   var ids: [String: String]
   private let lock = NSLock()
   init(_ ids: [String: String] = [:]) { self.ids = ids }
-  var probe: ServerIdProbe {
+  var probe: ServerProbe {
     { url in
       self.lock.withLock {
         self.asked.append(url)
-        return self.ids[url]
+        return self.ids[url].map { ServerAnswer(base: url, id: $0) }
       }
     }
   }
@@ -27,8 +27,8 @@ final class ProbeLog: @unchecked Sendable {
 final class HeldProbe {
   var asked: [String] = []
   private var waiting: [(url: String, c: CheckedContinuation<String?, Never>)] = []
-  var probe: ServerIdProbe {
-    { url in await self.ask(url) }
+  var probe: ServerProbe {
+    { url in await self.ask(url).map { ServerAnswer(base: url, id: $0) } }
   }
 
   private func ask(_ url: String) async -> String? {
@@ -104,7 +104,7 @@ final class AddressPickTests: XCTestCase {
     log.ids = [paired: "other"]
     let elsewhere = await pick.proven(serverURL: paired, addresses: nil, serverId: "srv")
     XCTAssertNil(elsewhere, "another box holds the address on this network")
-    let upload = await pick.proves(paired, serverURL: paired, addresses: nil, serverId: "srv")
+    let upload = await pick.provenBase(paired, serverURL: paired, addresses: nil, serverId: "srv") != nil
     XCTAssertFalse(upload)
   }
 
@@ -120,7 +120,7 @@ final class AddressPickTests: XCTestCase {
     let url = await wake.value
     XCTAssertNil(url)
     XCTAssertNil(pick.tokenBase(serverURL: paired, addresses: nil))
-    let upload = Task { await pick.proves(paired, serverURL: paired, addresses: nil, serverId: "srv") }
+    let upload = Task { await pick.provenBase(paired, serverURL: paired, addresses: nil, serverId: "srv") != nil }
     await held.asks(2)
     now += .seconds(90)
     await held.answer(paired, "srv")
@@ -223,7 +223,7 @@ final class AddressPickTests: XCTestCase {
     // An upload's address beside the pick.
     log.ids = [paired: "srv", away: "srv"]
     await pick.repick(serverURL: paired, addresses: addrs, serverId: "srv")
-    _ = await pick.proves(away, serverURL: paired, addresses: addrs, serverId: "srv")
+    _ = await pick.provenBase(away, serverURL: paired, addresses: addrs, serverId: "srv")
     XCTAssertEqual(pick.current, paired)
     XCTAssertTrue(pick.holds(away))
   }
@@ -262,7 +262,7 @@ final class AddressPickTests: XCTestCase {
     XCTAssertEqual(url, away, "asked since")
     await held.answer(lan, nil)
     // And an upload's own ask.
-    let upload = Task { await pick.proves(paired, serverURL: paired, addresses: addrs, serverId: "srv") }
+    let upload = Task { await pick.provenBase(paired, serverURL: paired, addresses: addrs, serverId: "srv") != nil }
     await held.asks(5)
     now += .seconds(1)
     pick.disproved(paired)
@@ -570,15 +570,15 @@ final class AddressPickTests: XCTestCase {
     let pick = AddressPick(probe: log.probe)
     await pick.repick(serverURL: paired, addresses: addrs, serverId: "srv")
     log.asked = []
-    let other = await pick.proves(away, serverURL: paired, addresses: addrs, serverId: "srv")
+    let other = await pick.provenBase(away, serverURL: paired, addresses: addrs, serverId: "srv") != nil
     XCTAssertTrue(other)
     XCTAssertEqual(log.asked, [away])
     XCTAssertEqual(pick.current, paired, "the pick stands")
-    let same = await pick.proves(paired, serverURL: paired, addresses: addrs, serverId: "srv")
+    let same = await pick.provenBase(paired, serverURL: paired, addresses: addrs, serverId: "srv") != nil
     XCTAssertTrue(same)
     XCTAssertEqual(log.asked, [away], "the pick is proof")
     log.ids = [away: "other"]
-    let stranger = await pick.proves(away, serverURL: paired, addresses: addrs, serverId: "srv")
+    let stranger = await pick.provenBase(away, serverURL: paired, addresses: addrs, serverId: "srv") != nil
     XCTAssertFalse(stranger)
   }
 
@@ -590,8 +590,8 @@ final class AddressPickTests: XCTestCase {
     log.asked = []
     let wake = Task {
       withUnsafeCurrentTask { $0?.cancel() }
-      let same = await pick.proves(paired, serverURL: paired, addresses: addrs, serverId: "srv")
-      let other = await pick.proves(away, serverURL: paired, addresses: addrs, serverId: "srv")
+      let same = await pick.provenBase(paired, serverURL: paired, addresses: addrs, serverId: "srv") != nil
+      let other = await pick.provenBase(away, serverURL: paired, addresses: addrs, serverId: "srv") != nil
       return (same, other)
     }
     let (same, other) = await wake.value
@@ -603,7 +603,7 @@ final class AddressPickTests: XCTestCase {
   func testAnUploadsAddressAnsweringAfterASignOutProvesNothing() async {
     let held = HeldProbe()
     let pick = AddressPick(probe: held.probe)
-    let upload = Task { await pick.proves(paired, serverURL: paired, addresses: nil, serverId: "srv") }
+    let upload = Task { await pick.provenBase(paired, serverURL: paired, addresses: nil, serverId: "srv") != nil }
     await held.asks(1)
     pick.reset()
     await held.answer(paired, "srv")
@@ -638,7 +638,7 @@ final class AddressPickTests: XCTestCase {
     let pick = AddressPick(probe: held.probe)
     let flush = Task { await pick.proven(serverURL: paired, addresses: nil, serverId: "srv") }
     await held.asks(1)
-    let upload = Task { await pick.proves(paired, serverURL: paired, addresses: nil, serverId: "srv") }
+    let upload = Task { await pick.provenBase(paired, serverURL: paired, addresses: nil, serverId: "srv") != nil }
     for _ in 0..<10 { await Task.yield() }
     await held.answer(paired, "srv")
     _ = await flush.value
@@ -648,7 +648,7 @@ final class AddressPickTests: XCTestCase {
     pick.reset()
     let again = Task { await pick.proven(serverURL: paired, addresses: nil, serverId: "srv") }
     await held.asks(2)
-    let denied = Task { await pick.proves(paired, serverURL: paired, addresses: nil, serverId: "srv") }
+    let denied = Task { await pick.provenBase(paired, serverURL: paired, addresses: nil, serverId: "srv") != nil }
     for _ in 0..<10 { await Task.yield() }
     await held.answer(paired, "other")
     _ = await again.value
@@ -661,12 +661,12 @@ final class AddressPickTests: XCTestCase {
   func testAnUploadsAddressIsThePickOnlyWhileThereIsNone() async {
     let held = HeldProbe()
     let pick = AddressPick(probe: held.probe)
-    let first = Task { await pick.proves(away, serverURL: paired, addresses: addrs, serverId: "srv") }
+    let first = Task { await pick.provenBase(away, serverURL: paired, addresses: addrs, serverId: "srv") != nil }
     await held.answer(away, "srv")
     _ = await first.value
     XCTAssertEqual(pick.current, away)
     pick.disproved(away)
-    let second = Task { await pick.proves(away, serverURL: paired, addresses: addrs, serverId: "srv") }
+    let second = Task { await pick.provenBase(away, serverURL: paired, addresses: addrs, serverId: "srv") != nil }
     await held.asks(2)
     pick.start(at: paired)
     await held.answer(away, "srv")
@@ -737,15 +737,15 @@ final class ProvenAddressesTests: XCTestCase {
         switch (part[0], part.count > 1 ? part[1] : nil) {
         case ("proved", let at?), ("another", let at?), ("silent", let at?), ("page", let at?):
           log.ids[at] = ["proved": "srv", "another": "other", "page": ""][part[0]]
-          let proves = await pick.proves(at, serverURL: v.serverURL, addresses: v.addresses, serverId: "srv")
+          let proves = await pick.provenBase(at, serverURL: v.serverURL, addresses: v.addresses, serverId: "srv") != nil
           XCTAssertEqual(proves, part[0] == "proved", v.name)
         case ("disproved", let at?): pick.disproved(at)
         case ("sign_out", nil): pick.reset()
         case ("sign_in", let at): pick.start(at: at, asked: now)
-        case ("sent_again", nil): pick.sentAgain(from: v.serverURL, to: v.serverURL)
+        case ("sent_again", nil): pick.sentAgain(from: v.serverURL, to: v.serverURL, addresses: v.addresses)
         case ("away_moved", nil):
-          pick.moved(from: ServerAddresses(home: v.addresses?.home, away: "https://old.example"), to: v.addresses)
-        case ("home_moved", let home?): pick.moved(from: ServerAddresses(home: home), to: v.addresses)
+          pick.moved(from: ServerAddresses(home: v.addresses?.home, away: "https://old.example"), to: v.addresses, serverURL: v.serverURL)
+        case ("home_moved", let home?): pick.moved(from: ServerAddresses(home: home), to: v.addresses, serverURL: v.serverURL)
         case ("other_sign_in", nil): signIn = "srv.1@2"
         default: XCTFail(event)
         }
@@ -803,8 +803,8 @@ final class ProvenAddressesTests: XCTestCase {
       await held.asks(1)
       now += .seconds(1)
       switch before {
-      case "sent again": pick.sentAgain(from: paired, to: paired)
-      case "moved": pick.moved(from: ServerAddresses(away: "https://old.example"), to: nil)
+      case "sent again": pick.sentAgain(from: paired, to: paired, addresses: nil)
+      case "moved": pick.moved(from: ServerAddresses(away: "https://old.example"), to: nil, serverURL: paired)
       case "signed out": pick.reset()
       case "disproved": pick.disproved(paired)
       default: now += .seconds(90)
@@ -838,12 +838,12 @@ final class ProvenAddressesTests: XCTestCase {
     let pick = AddressPick(probe: ProbeLog([paired: "other"]).probe, kept: p)
     await pick.repick(serverURL: paired, addresses: nil, serverId: "srv")
     pick.disproved(away + "/")
-    pick.moved(from: ServerAddresses(away: away), to: nil)
+    pick.moved(from: ServerAddresses(away: away), to: nil, serverURL: paired)
     XCTAssertEqual(told, [paired, away, away])
-    pick.sentAgain(from: paired, to: paired)
-    pick.moved(from: nil, to: ServerAddresses(away: away))
+    pick.sentAgain(from: paired, to: paired, addresses: nil)
+    pick.moved(from: nil, to: ServerAddresses(away: away), serverURL: paired)
     XCTAssertEqual(told.count, 3, "the same address, the same session")
-    pick.sentAgain(from: paired, to: away)
+    pick.sentAgain(from: paired, to: away, addresses: nil)
     XCTAssertEqual(told.last, .some(paired), "another paired URL")
     XCTAssertEqual(told.count, 4)
   }
@@ -1048,6 +1048,22 @@ final class AddressPickerTests: XCTestCase {
       XCTAssertEqual(AddressPicker.answersItself(asked: v.asked, answered: v.answered), v.itself, v.name)
     }
     XCTAssertFalse(AddressPicker.answersItself(asked: vectors[0].asked, answered: nil))
+  }
+
+  // fe#568: a tokenless probe follows only its own address or the same host's https. Wear reads the same cases.
+  func testTheSharedProbeRedirectRule() throws {
+    struct Vector: Decodable {
+      var name: String
+      var from: String
+      var to: String
+      var followed: Bool
+    }
+    let url = try XCTUnwrap(Bundle.module.url(forResource: "probe-redirect", withExtension: "json"))
+    let vectors = try JSONDecoder().decode([Vector].self, from: Data(contentsOf: url))
+    XCTAssertFalse(vectors.isEmpty)
+    for v in vectors {
+      XCTAssertEqual(AddressPicker.probeRedirect(from: URL(string: v.from), to: URL(string: v.to)), v.followed, v.name)
+    }
   }
 
   // fe#568: what a POST carries stays at its own address. Wear reads the same cases.
@@ -1397,8 +1413,17 @@ final class RenditionPlanTests: XCTestCase {
     }
   }
 
-  // A download's 401 fails its book only as the account's server's; another's is a broken transfer.
-  func testADownloads401FromAnotherServerIsABrokenTransfer() {
+  // A download's 401, 403 or 404 changes its book only as the account's server's; another's, or one
+  // with no answer, is a broken transfer (fe#560, fe#568).
+  func testADownloadsRefusalFromAnotherServerIsABrokenTransfer() {
+    // What disproves the address the refusal came from: another box's answer, not silence.
+    XCTAssertFalse(ServerAnswer.disproves(nil, serverId: "srv"), "no answer")
+    XCTAssertFalse(ServerAnswer.disproves(ServerAnswer(base: "https://paired", id: "srv"), serverId: "srv"))
+    XCTAssertFalse(ServerAnswer.disproves(ServerAnswer(base: "https://paired:8443", id: "srv"), serverId: "srv"), "its own https")
+    XCTAssertTrue(ServerAnswer.disproves(ServerAnswer(base: "https://paired", id: "other"), serverId: "srv"))
+    XCTAssertTrue(ServerAnswer.disproves(ServerAnswer(base: "https://paired", id: ""), serverId: "srv"), "a page")
+    XCTAssertTrue(ServerAnswer.disproves(ServerAnswer(base: "https://paired", id: "srv"), serverId: nil), "no account read")
+
     let tag = DownloadTaskTag(book: "b", path: "p")
     let signedOut = DownloadEvent.refused(tag, APIError(status: 401), authorization: "Bearer t", base: "https://paired")
     guard case .refused = signedOut.settled(answered: "srv", serverId: "srv") else { return XCTFail("the server's own") }
@@ -1408,8 +1433,21 @@ final class RenditionPlanTests: XCTestCase {
       }
     }
     guard case .failed = signedOut.settled(answered: "srv", serverId: nil) else { return XCTFail("no account read") }
-    let gone = DownloadEvent.refused(tag, APIError(status: 404), authorization: "Bearer t", base: "https://paired")
-    guard case .refused = gone.settled(answered: nil, serverId: "srv") else { return XCTFail("only a 401 is asked about") }
+    // Any refusal that fails a book or drops its files (a 422 or 410 too), not only a 403 or 404.
+    for status in [403, 404, 400, 410, 422] {
+      let gone = DownloadEvent.refused(tag, APIError(status: status), authorization: "Bearer t", base: "https://paired")
+      guard case .refused = gone.settled(answered: "srv", serverId: "srv") else { return XCTFail("\(status): the server's own") }
+      for answered in ["other", nil] {
+        guard case .failed(_, nil, "Bearer t") = gone.settled(answered: answered, serverId: "srv") else {
+          return XCTFail("\(status): \(answered ?? "no answer")")
+        }
+      }
+    }
+    // Only tried again (`RenditionPlan.refusal`): nothing to ask.
+    for status in [500, 503, 408, 429] {
+      let busy = DownloadEvent.refused(tag, APIError(status: status), authorization: "Bearer t", base: "https://paired")
+      guard case .refused = busy.settled(answered: nil, serverId: "srv") else { return XCTFail("a \(status) is not asked about") }
+    }
   }
 
   func testADownloadsUnreadBodyIsTheServersUnlessItMarks() {

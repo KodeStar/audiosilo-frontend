@@ -1,0 +1,56 @@
+[
+  {
+    "name": "no redirect",
+    "from": "https://books.example.com/api/v1/server",
+    "to": "https://books.example.com/api/v1/server",
+    "followed": true
+  },
+  {
+    "name": "another path of the same address",
+    "from": "http://192.168.0.5:8080/api/v1/server",
+    "to": "http://192.168.0.5:8080/books/api/v1/server",
+    "followed": true
+  },
+  {
+    "name": "the same host's https",
+    "from": "http://books.example.com/api/v1/server",
+    "to": "https://books.example.com/api/v1/server",
+    "followed": true
+  },
+  {
+    "name": "the same host's https on a custom port",
+    "from": "http://books.example.com:8080/api/v1/server",
+    "to": "https://books.example.com:8443/api/v1/server",
+    "followed": true
+  },
+  {
+    "name": "a downgrade to http",
+    "from": "https://books.example.com/api/v1/server",
+    "to": "http://books.example.com/api/v1/server",
+    "followed": false
+  },
+  {
+    "name": "another port of the same scheme",
+    "from": "http://books.example.com/api/v1/server",
+    "to": "http://books.example.com:8080/api/v1/server",
+    "followed": false
+  },
+  {
+    "name": "another host's https",
+    "from": "http://books.example.com/api/v1/server",
+    "to": "https://evil.example.com/api/v1/server",
+    "followed": false
+  },
+  {
+    "name": "another host",
+    "from": "https://books.example.com/api/v1/server",
+    "to": "https://evil.example.com/api/v1/server",
+    "followed": false
+  },
+  {
+    "name": "a subdomain",
+    "from": "http://example.com/api/v1/server",
+    "to": "https://books.example.com/api/v1/server",
+    "followed": false
+  }
+]

@@ -59,7 +59,7 @@ extension DownloadIndexJoinTests {
     pending.hold(.progress(tag, fraction: 0.5))
     pending.hold(.failed(tag, resumeData: Data([1]), authorization: "Bearer first"))
     pending.hold(.finished(tag, staged: staged))
-    let events = pending.take(ownedBy: [tag.book])
+    let events = pending.take(ownedBy: [tag.book]).map { $0.0 }
     XCTAssertEqual(events.count, 2)
     guard events.count == 2, case .failed(let first, let resume, let authorization) = events[0],
           case .finished(let second, let file) = events[1] else { return XCTFail("lost or reordered transfer") }
@@ -95,7 +95,7 @@ extension DownloadIndexJoinTests {
     pending.hold(broken("current"))
     pending.hold(.failed(tag, resumeData: nil, authorization: "current")) // Could not stage the completed file.
     pending.hold(.finished(tag, staged: URL(fileURLWithPath: "/staging/audio")))
-    let delivered = pending.take(ownedBy: [tag.book])
+    let delivered = pending.take(ownedBy: [tag.book]).map { $0.0 }
     XCTAssertEqual(delivered.map { $0.applies(currentAuthorization: "current") }, [false, false, true, true, true, true])
     XCTAssertEqual(delivered.map(\.authorization), ["old", "old", "current", "current", "current", nil])
     XCTAssertFalse(refusal(nil).applies(currentAuthorization: "current"))

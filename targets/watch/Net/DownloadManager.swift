@@ -62,9 +62,13 @@ final class DownloadManager: ObservableObject {
   private var clearOnRead = false
   private var deferred = DeferredDownloadEvents()
   /// The files handed to or found in the background session (`DownloadTaskTag`), each with the
-  /// `Authorization` header its request sends: a refusal or break rejected for a replaced token
+  /// system task: a refusal or break rejected for a replaced token
   /// (`DownloadEvent.applies`) still ends its own hand-off, never a newer run's of the same file.
-  private var handedOff: [DownloadTaskTag: String] = [:]
+  private var handedOff: [DownloadTaskTag: URLSessionTask] = [:]
+  private var requeue = DownloadRequeue()
+  private var pendingChecks: [DownloadAddressCheck] = []
+  private var listing: Task<Void, Never>?
+  var holds: (String) -> Bool = { _ in false }
 
   private let index = JSONFile<[DownloadRecord]>(url: Files.downloadsIndex)
   /// The client for the account's current address, nil when signed out and while no address has
@@ -73,6 +77,7 @@ final class DownloadManager: ObservableObject {
   /// The same, after waiting for the pick; throws why there is none (`AppModel.serverClient`).
   var serverClient: () async throws -> APIClient? = { nil }
   /// Told an address that no longer answers as the account's server.
+  var unreachable: (String) -> Void = { _ in }
   var disproved: (String) -> Void = { _ in }
   var account: () -> Account? = { nil }
   /// Told whenever the list changes (watch-state).
@@ -103,7 +108,7 @@ final class DownloadManager: ObservableObject {
   init() {
     records = []
     reload()
-    BackgroundDownloads.shared.handler = { [weak self] e in self?.handle(e) }
+    BackgroundDownloads.shared.handler = { [weak self] e, task in self?.handle(e, from: task) }
   }
 
   /// Read the index, until it has been: at launch, and again once the watch is unlocked
@@ -145,7 +150,7 @@ final class DownloadManager: ObservableObject {
       DownloadIndexJoin.removeOrphans(in: Files.downloads, keeping: Set(records.map(\.folder)))
     }
     indexSaved = records == kept || index.write(records)
-    for event in deferred.take(ownedBy: owners) { handle(event) }
+    for (event, task) in deferred.take(ownedBy: owners) { handle(event, from: task) }
     for r in records { refreshPercent(r.id) }
     onChange?()
     if active { resumeAll() }
@@ -263,6 +268,7 @@ final class DownloadManager: ObservableObject {
   /// Everything of a book on the watch but its record: its run, its tasks, its files, its item cache.
   private func discard(_ r: DownloadRecord) {
     stopWork(r.id)
+    requeue.drop(r.id)
     dropTransfers(r)
     percents[r.id] = nil
     try? FileManager.default.removeItem(at: Files.item(r.ref))
@@ -300,6 +306,9 @@ final class DownloadManager: ObservableObject {
   /// either is dropped once it reads (`reload`).
   func removeAll() {
     stopProbe()
+    // A listing still under way takes back nothing for the account that left.
+    requeue = DownloadRequeue()
+    pendingChecks.removeAll()
     resumes.removeAll()
     for r in records { remove(r.ref) }
     BackgroundDownloads.shared.cancelAll()
@@ -315,6 +324,51 @@ final class DownloadManager: ObservableObject {
       reload()
     }
     sweepStaging(olderThan: 0)
+  }
+
+  /// Take back known tasks at a disproved address immediately, then check tasks restored by watchOS
+  /// from a previous launch. A pick that landed hands over again what was taken back.
+  func checkTransfers(_ check: DownloadAddressCheck) {
+    if case .disproved = check { reconcile(handedOff.map { ($0.key, $0.value) }, against: [check]) }
+    // A pick landing while the system's tasks are listed hands over again once they are reconciled:
+    // what the listing takes back would otherwise wait for the next pick.
+    if listing == nil, case .picked = check {
+      if client() != nil { resumeWithdrawn() }
+      return
+    }
+    pendingChecks.append(check)
+    guard listing == nil else { return }
+    listing = Task {
+      let tasks = await BackgroundDownloads.shared.inFlight()
+      reconcile(tasks, against: pendingChecks)
+      let picked = pendingChecks.contains { if case .picked = $0 { true } else { false } }
+      pendingChecks.removeAll()
+      listing = nil
+      if picked, client() != nil { resumeWithdrawn() }
+    }
+  }
+
+  private func reconcile(_ tasks: [(DownloadTaskTag, URLSessionTask)], against checks: [DownloadAddressCheck]) {
+    for (tag, task) in tasks {
+      let base = APIClient.base(of: task.originalRequest?.url)
+      guard checks.contains(where: { $0.takesBack(base) }) else { continue }
+      // An older duplicate of a newer hand-off: it goes, and the book's run and newer transfer stay.
+      if let newer = handedOff[tag], newer.taskIdentifier != task.taskIdentifier {
+        task.retire()
+        continue
+      }
+      guard requeue.withdraw(task, tag: tag) else { continue }
+      handedOff[tag] = nil
+      resumes.remove(tag)
+      fractions[tag.book]?[tag.path] = nil
+      stopWork(tag.book)
+      waitOnConnection(tag.book)
+    }
+  }
+
+  private func resumeWithdrawn() {
+    guard active else { return }
+    for key in requeue.ready() { process(key) }
   }
 
   /// The account's token was replaced (a Send again that exchanged, `AppModel.signIn`) and the old
@@ -368,7 +422,7 @@ final class DownloadManager: ObservableObject {
   /// Start a book's run (`after` seconds from now: a `rendition_pending` refusal's wait), unless
   /// it has one.
   private func process(_ key: String, after wait: TimeInterval = 0) {
-    guard loaded, active, working[key] == nil else { return }
+    guard loaded, active, working[key] == nil, !requeue.waiting(key) else { return }
     let run = UUID()
     runs[key] = run
     working[key] = Task { [weak self] in
@@ -525,8 +579,22 @@ final class DownloadManager: ObservableObject {
     noteServerReady(key, files)
     guard !files.isEmpty else { return }
     let api = try await current()
-    let inFlight = await BackgroundDownloads.shared.inFlight()
+    // Drain checks of the previous tasks before handing over a replacement at a freshly proven base.
+    while let listing { await listing.value }
+    // Listed after them: a task they took back is no transfer to keep. A duplicate a previous launch
+    // left goes (its events are dropped, `handle`), the one handed over kept when either is.
+    var inFlight: [DownloadTaskTag: URLSessionTask] = [:]
+    for (tag, task) in await BackgroundDownloads.shared.inFlight() where task.taskDescription != nil {
+      guard let other = inFlight[tag] else {
+        inFlight[tag] = task
+        continue
+      }
+      let keep = handedOff[tag]?.taskIdentifier == task.taskIdentifier ? task : other
+      (keep === task ? other : task).retire()
+      inFlight[tag] = keep
+    }
     try Task.checkCancellation()
+    guard holds(api.base) else { throw URLError(.cannotConnectToHost) }
     for file in files { try startFile(key, file, api: api, inFlight: inFlight) }
   }
 
@@ -538,17 +606,18 @@ final class DownloadManager: ObservableObject {
     let request = try api.audioDownload(libraryId: r.ref.libraryId, file: file.path, original: r.isOriginal)
     if let task = inFlight[tag] {
       let auth = "Authorization"
+      // An address with no live proof now (asked in vain, or not asked since) keeps its transfer: only
+      // evidence takes one back (`DownloadAddressCheck`, fe#568).
       let keeps = RenditionPlan.keepsTransfer(
         url: task.originalRequest?.url?.absoluteString, authorization: task.originalRequest?.value(forHTTPHeaderField: auth),
         wantedURL: request.url?.absoluteString, wantedAuthorization: request.value(forHTTPHeaderField: auth),
         first: account().flatMap { AddressPicker.candidates(serverURL: $0.serverURL, addresses: $0.addresses).first })
       if keeps {
-        handedOff[tag] = request.value(forHTTPHeaderField: auth) ?? ""
+        handedOff[tag] = task
         if r.state != .downloading { update(key) { $0.state = .downloading } }
         return
       }
-      // A plain cancel brings no event (the delegate reads it as removed by hand).
-      task.cancel()
+      task.retire()
       handedOff[tag] = nil
       resumes.remove(tag)
       fractions[key]?[file.path] = nil
@@ -557,12 +626,11 @@ final class DownloadManager: ObservableObject {
     }
     // Taken before the file's new size is saved: a changed file's resume data is dropped.
     let resume = resumes.take(tag, previousBytes: f.bytes, expectedBytes: file.bytes)
-    handedOff[tag] = request.value(forHTTPHeaderField: "Authorization") ?? ""
     update(key) { rec in
       rec.state = .downloading
       if let i = rec.files.firstIndex(where: { $0.path == file.path }) { rec.files[i].bytes = file.bytes }
     }
-    BackgroundDownloads.shared.start(request, tag: tag, expectedBytes: file.bytes, resumeData: resume)
+    handedOff[tag] = BackgroundDownloads.shared.start(request, tag: tag, expectedBytes: file.bytes, resumeData: resume)
   }
 
   private func markIfDone(_ key: String) {
@@ -572,9 +640,13 @@ final class DownloadManager: ObservableObject {
   // MARK: - The background session's events
 
   /// `asked`: whose a 401 is has been asked (below).
-  private func handle(_ e: DownloadEvent, asked: Bool = false) {
+  private func handle(_ e: DownloadEvent, from task: URLSessionTask? = nil, asked: Bool = false) {
+    if let task, task.taskDescription == nil || handedOff[e.tag].map({ $0.taskIdentifier != task.taskIdentifier }) == true {
+      if case .finished(_, let staged) = e { try? FileManager.default.removeItem(at: staged) }
+      return
+    }
     if !loaded {
-      deferred.hold(e)
+      deferred.hold(e, from: task)
       reload()
       return
     }
@@ -589,22 +661,31 @@ final class DownloadManager: ObservableObject {
     guard e.applies(currentAuthorization: APIClient.authorization(for: Keychain.token())) else {
       // Its own hand-off ends with it, so the file is handed over again (with the token kept now);
       // a newer run's hand-off of the same file stays.
-      if handedOff[tag] == (e.authorization ?? "") {
+      if let prior = handedOff[tag], BackgroundDownloads.authorization(of: prior) == e.authorization {
         handedOff[tag] = nil
         process(tag.book)
       }
       return
     }
-    if case .refused(_, let error, _, let base) = e, error.status == 401, !asked {
-      // Another server may hold the address since the file was handed over (fe#560): its 401 fails
-      // no book as signed out. The hand-off stays while it is asked, so no run starts the file.
+    if case .refused(_, let error, _, let base) = e, DownloadEvent.asks(error.status), !asked {
+      // Another server may hold the address since the file was handed over (fe#560): its 401 signs no
+      // one out, and its other 4xx fails no book (fe#568). The hand-off stays while it is asked, so
+      // no run starts the file.
       let serverId = account()?.serverId
       Task {
-        var answered: String?
-        if let base { answered = await APIClient.patientProbe(base) }
-        let settled = e.settled(answered: answered, serverId: serverId)
-        if let base, case .failed = settled { disproved(base) }
-        handle(settled, asked: true)
+        var answer: ServerAnswer?
+        // Asked after the refusal, never joined to an ask already under way: an answer from before it
+        // (another network) would say nothing of who refused.
+        if let base { answer = await APIClient.patientProbe(base) }
+        let settled = e.settled(answered: base.flatMap { answer?.serverId(at: $0) }, serverId: serverId)
+        if let task, task.taskDescription == nil { return }
+        // Asked for the account read before the ask: another's since says nothing of its addresses.
+        if let base, case .failed = settled, account()?.serverId == serverId {
+          // Another box answered there: no token goes there, and its transfers go. No answer, or this
+          // server's own at its https: only the proof ends.
+          if ServerAnswer.disproves(answer, serverId: serverId) { disproved(base) } else { unreachable(base) }
+        }
+        handle(settled, from: task, asked: true)
       }
       return
     }
@@ -691,6 +772,7 @@ final class DownloadManager: ObservableObject {
 
   private func probeWork(_ r: DownloadRecord) -> DownloadProbe? {
     guard working[r.id] == nil else { return nil }
+    if requeue.waiting(r.id), r.wantsWork { return .retry }
     let allHanded = !r.files.isEmpty && r.files.allSatisfy {
       $0.done || handedOff[r.tag(for: $0.path)] != nil
     }
@@ -706,7 +788,7 @@ final class DownloadManager: ObservableObject {
   private func scheduleProbe(resuming: Bool = false) {
     guard loaded, active, account() != nil else { return }
     let copies = records.filter { probeWork($0) != nil }
-    let waiting = copies.contains { DownloadWait(message: $0.message) == .connection }
+    let waiting = copies.contains { requeue.waiting($0.id) || DownloadWait(message: $0.message) == .connection }
     if probe != nil {
       guard DownloadProbe.replaces(scheduledWaiting: probeWaiting, waiting: waiting, resuming: resuming) else { return }
       probe?.cancel()
@@ -725,16 +807,22 @@ final class DownloadManager: ObservableObject {
         let base = client()?.base
         var online = false
         if let base {
-          let answered = await APIClient.probeServerId(base)
-          online = answered == owner.serverId
-          // Another server's answer: no token goes there any more (fe#560).
-          if answered != nil, !online { disproved(base) }
+          // Patient, as for an address with none left to try: the transfers going on there are what
+          // keeps a slow link busy, and no answer ends the address's proof.
+          let answered = await APIClient.patientProbe(base)
+          online = answered?.proven(for: owner.serverId).map { AddressPicker.sameURL($0, base) } == true
+          // Another server's answer: no token goes there any more, and its transfers go (fe#560). No
+          // answer, or this server's own at another base (its https), only ends the proof.
+          if !online, !Task.isCancelled, account() == owner {
+            if ServerAnswer.disproves(answered, serverId: owner.serverId) { disproved(base) } else { unreachable(base) }
+          }
         } else {
           online = (try? await serverClient()) != nil
         }
         guard !Task.isCancelled else { return }
         missedProbes = DownloadProbe.missed(missedProbes, online: online, waiting: waiting)
         let now = client()?.base
+        if online, let base, now == base, account() == owner { resumeWithdrawn() }
         if account()?.accountId == owner.accountId, base == nil || now == nil || now == base {
           for before in copies {
             guard let r = record(before.ref), r.folder == before.folder,

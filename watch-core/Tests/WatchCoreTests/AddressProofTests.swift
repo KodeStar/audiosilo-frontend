@@ -1,0 +1,318 @@
+import XCTest
+
+@testable import WatchCore
+
+/// Return the URL that served the probe, as URLSession does after a redirect or an HSTS upgrade.
+private final class ProbeProtocol: URLProtocol {
+  override class func canInit(with request: URLRequest) -> Bool { true }
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+  override func startLoading() {
+    let url = request.url!
+    let me = url.path.hasSuffix("/me")
+    XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), me ? "Bearer t" : nil)
+    if me { XCTAssertEqual(url.absoluteString, "https://same.test:8443/books/api/v1/me") }
+    let destination: String
+    switch url.host {
+    case "same.test", "wrong.test", "empty.test":
+      destination = me ? url.absoluteString : "https://\(url.host!):8443/books/api/v1/server"
+    case "downgrade.test": destination = "http://downgrade.test/api/v1/server"
+    case "foreign.test": destination = "https://elsewhere.test/api/v1/server"
+    default: destination = url.absoluteString
+    }
+    let response = HTTPURLResponse(url: URL(string: destination)!, statusCode: Int(url.host!.components(separatedBy: ".")[0]) ?? 200,
+                                   httpVersion: "HTTP/1.1", headerFields: nil)!
+    let id = url.host == "wrong.test" ? "another" : url.host == "empty.test" ? "" : "srv"
+    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    client?.urlProtocol(self, didLoad: Data((me ? #"{"id":7}"# : "{\"server_id\":\"\(id)\"}").utf8))
+    client?.urlProtocolDidFinishLoading(self)
+  }
+
+  override func stopLoading() {}
+}
+
+@MainActor
+final class AddressProofTests: XCTestCase {
+  private func session() -> URLSession {
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [ProbeProtocol.self]
+    return URLSession(configuration: config)
+  }
+
+  func testOnlyTheMatchingHTTPSAnswerGetsTheToken() async throws {
+    let session = session()
+    defer { session.invalidateAndCancel() }
+    let pick = AddressPick(probe: { await APIClient.answerAt($0, timeout: 2, session: session) })
+    let http = "http://same.test"
+    let https = "https://same.test:8443/books"
+    let base = await pick.proven(serverURL: http, addresses: nil, serverId: "srv")
+    XCTAssertEqual(base, https)
+    XCTAssertEqual(pick.tokenBase(serverURL: http, addresses: nil), https)
+    XCTAssertFalse(pick.holds(http))
+    XCTAssertFalse(pick.rechecks(serverURL: http, addresses: nil), "the paired URL's own pick is not asked again each recheck")
+    let pairing = try await APIClient(base: http, token: nil, session: session).pairingBase(serverId: "srv")
+    XCTAssertEqual(pairing, https)
+    pick.start(at: pairing, via: http)
+    XCTAssertEqual(pick.tokenBase(serverURL: http, addresses: nil), https)
+    XCTAssertFalse(pick.holds(http))
+    let me = try await APIClient(base: XCTUnwrap(base), token: "t", session: session).me()
+    XCTAssertEqual(me, 7)
+
+    for (url, expected) in [("http://wrong.test", "srv"), ("http://foreign.test", "srv"),
+                            ("https://downgrade.test", "srv"), ("http://empty.test", "")] {
+      await pick.repick(serverURL: url, addresses: nil, serverId: expected)
+      XCTAssertNil(pick.tokenBase(serverURL: url, addresses: nil), url)
+      do {
+        _ = try await APIClient(base: url, token: nil, session: session).pairingBase(serverId: expected)
+        XCTFail("Allowed pairing at \(url)")
+      } catch {}
+    }
+  }
+
+  func testGatewayFailureWithdrawsLiveProofAndOnlyDefinitiveAnswersForgetTheAddress() async {
+    let session = session()
+    defer { session.invalidateAndCancel() }
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let kept = ProvenAddresses(url: file)
+    kept.signIn = { "srv.1" }
+    let pick = AddressPick(probe: { await APIClient.answerAt($0, timeout: 2, session: session) }, kept: kept)
+    // Any 5xx (a Cloudflare 520 too) or a 408 is no word on who is there; a 403 is a refusal.
+    for status in [500, 502, 503, 504, 520, 408, 403] {
+      let base = "https://\(status).test"
+      pick.start(at: base)
+      await pick.repick(serverURL: base, addresses: nil, serverId: "srv")
+      XCTAssertFalse(pick.holds(base))
+      XCTAssertNil(pick.tokenBase(serverURL: base, addresses: nil))
+      XCTAssertEqual(pick.remembered(serverURL: base, addresses: nil), status == 403 ? nil : base)
+    }
+  }
+
+  // An upload handed over at the https an address redirected to is taken back with that address,
+  // when the away address moves or a Send again names another paired URL.
+  func testAnAddressLeftTakesBackWhatItsHTTPSProved() async {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let kept = ProvenAddresses(url: file)
+    kept.signIn = { "srv.1" }
+    var forgot: [String?] = []
+    kept.forgot = { forgot.append($0) }
+    let paired = "http://paired.test"
+    let away = "http://away.test"
+    let upgrade = ["http://paired.test": "https://paired.test:8443", "http://away.test": "https://away.test:8443"]
+    let pick = AddressPick(probe: { url in upgrade[url].map { ServerAnswer(base: $0, id: "srv") } }, kept: kept)
+    let addrs = ServerAddresses(home: nil, away: away)
+
+    let proven = await pick.provenBase(away, serverURL: paired, addresses: addrs, serverId: "srv")
+    XCTAssertEqual(proven, "https://away.test:8443")
+    pick.moved(from: addrs, to: ServerAddresses(home: nil, away: "https://new.test"), serverURL: paired)
+    XCTAssertTrue(forgot.contains("https://away.test:8443"), "\(forgot)")
+
+    forgot = []
+    let picked = await pick.proven(serverURL: paired, addresses: nil, serverId: "srv")
+    XCTAssertEqual(picked, "https://paired.test:8443")
+    pick.sentAgain(from: paired, to: "https://other.test", addresses: nil)
+    XCTAssertTrue(forgot.contains("https://paired.test:8443"), "\(forgot)")
+  }
+
+  // A wake whose time ran out while it asked heard nothing: the address keeps its proof, and no
+  // transfer there is taken back.
+  func testACancelledWakesProbeWithdrawsNothing() async {
+    let paired = "https://paired.example"
+    let away = "https://away.example"
+    let addrs = ServerAddresses(home: nil, away: away)
+    let log = ProbeLog([paired: "srv", away: "srv"])
+    let held = HeldProbe()
+    var useHeld = false
+    let pick = AddressPick(probe: { useHeld ? await held.probe($0) : await log.probe($0) })
+    await pick.repick(serverURL: paired, addresses: addrs, serverId: "srv")
+    _ = await pick.provenBase(away, serverURL: paired, addresses: addrs, serverId: "srv")
+    XCTAssertTrue(pick.holds(away))
+    var checks: [DownloadAddressCheck] = []
+    pick.checkDownloads = { checks.append($0) }
+    useHeld = true
+    pick.withdraw(paired, forget: false)
+    checks = []
+    let upload = Task { await pick.provenBase(away, serverURL: paired, addresses: addrs, serverId: "srv") }
+    await held.asks(1)
+    upload.cancel()
+    await held.answer(away, nil)
+    let base = await upload.value
+    XCTAssertNil(base)
+    XCTAssertTrue(pick.holds(away), "no word, not silence")
+    XCTAssertTrue(checks.isEmpty, "\(checks)")
+  }
+
+  // fe#216, fe#568: a background pick never asks home, and an address that does not answer says
+  // nothing of who is there: a home transfer stays with the system. Only home answering as another
+  // server takes it back.
+  func testOnlyAnotherServerAtHomeTakesBackItsDownloads() async {
+    let home = "http://192.168.1.5:8080"
+    let away = "https://books.example"
+    let addrs = ServerAddresses(home: home, away: away)
+    let log = ProbeLog([home: "srv", away: "srv"])
+    let pick = AddressPick(probe: log.probe)
+    var checks: [DownloadAddressCheck] = []
+    pick.checkDownloads = { checks.append($0) }
+    await pick.repick(serverURL: home, addresses: addrs, serverId: "srv")
+    XCTAssertEqual(pick.current, home)
+
+    pick.leaveHome(serverURL: home, addresses: addrs)
+    log.asked = []
+    let background = await pick.proven(serverURL: home, addresses: addrs, serverId: "srv", home: { false })
+    XCTAssertEqual(background, away)
+    XCTAssertFalse(log.asked.contains(home), "\(log.asked)")
+    XCTAssertFalse(checks.contains { $0.takesBack(home) }, "a background pick leaves home transfers running: \(checks)")
+
+    log.ids[home] = nil
+    await pick.repick(serverURL: home, addresses: addrs, serverId: "srv")
+    XCTAssertTrue(log.asked.contains(home))
+    XCTAssertFalse(pick.holds(home))
+    XCTAssertFalse(checks.contains { $0.takesBack(home) }, "no answer at home takes nothing back: \(checks)")
+
+    log.ids[home] = "other"
+    await pick.repick(serverURL: home, addresses: addrs, serverId: "srv")
+    XCTAssertTrue(checks.contains { $0.takesBack(home) }, "another server at home: \(checks)")
+    XCTAssertFalse(checks.contains { $0.takesBack(away) })
+  }
+
+  // A Send again to a new paired URL forgets the old one: its system download goes and is handed over
+  // again once the new address is proven. A timeout at the address still known takes nothing back.
+  func testAForgottenAddressTakesItsDownloadsBackAndRequeuesAtTheNewOne() async throws {
+    let old = "https://old.test"
+    let new = "https://new.test"
+    let log = ProbeLog([old: "srv", new: "srv"])
+    let pick = AddressPick(probe: log.probe)
+    let session = session()
+    defer { session.invalidateAndCancel() }
+    let tag = DownloadTaskTag(book: "book", path: "track.mp3")
+    let task = session.downloadTask(with: URL(string: old + "/api/v1/libraries/1/stream")!)
+    task.taskDescription = BackgroundSync.describe(tag)
+    // The transfer the system holds now, at `live`.
+    var (live, at) = (task, old)
+    var requeue = DownloadRequeue()
+    var withdrawn = 0
+    var restarted: [String] = []
+    pick.checkDownloads = { check in
+      if check.takesBack(at), requeue.withdraw(live, tag: tag) { withdrawn += 1 }
+      if case .picked = check, let base = pick.tokenBase(serverURL: new, addresses: nil) {
+        restarted += requeue.ready().map { "\($0) at \(base)" }
+      }
+    }
+    await pick.repick(serverURL: old, addresses: nil, serverId: "srv")
+    XCTAssertEqual(pick.current, old)
+
+    pick.sentAgain(from: old, to: new, addresses: nil)
+    XCTAssertEqual(withdrawn, 1, "the old address's transfer is taken back")
+    XCTAssertNil(task.taskDescription)
+    XCTAssertFalse(pick.holds(old))
+    XCTAssertNil(pick.current)
+    await pick.repick(serverURL: new, addresses: nil, serverId: "srv")
+    XCTAssertEqual(restarted, ["book at \(new)"])
+    XCTAssertFalse(requeue.waiting(tag.book))
+
+    // Handed over again at the new address, where a timeout is no evidence: the transfer stays.
+    live = session.downloadTask(with: URL(string: new + "/api/v1/libraries/1/stream")!)
+    live.taskDescription = BackgroundSync.describe(tag)
+    at = new
+    log.ids[new] = nil
+    await pick.repick(serverURL: new, addresses: nil, serverId: "srv")
+    XCTAssertFalse(pick.holds(new))
+    XCTAssertEqual(withdrawn, 1)
+    XCTAssertNotNil(live.taskDescription)
+  }
+
+  // An address that is still one of the account's is not forgotten: the old paired URL now its home,
+  // the old away now its paired URL, the https the old paired URL redirected to now the paired URL.
+  // When away and home both move, both are forgotten.
+  func testAnAddressStillTheAccountsIsNotForgotten() async {
+    var disproved: [String] = []
+    let lan = "http://192.168.1.5:8080"
+    let away = "https://away.test"
+    let pick = AddressPick(probe: ProbeLog([lan: "srv", away: "srv"]).probe)
+    pick.checkDownloads = { if case .disproved(let a) = $0 { disproved.append(a) } }
+    await pick.repick(serverURL: lan, addresses: nil, serverId: "srv")
+    pick.sentAgain(from: lan, to: away, addresses: ServerAddresses(home: lan, away: nil))
+    XCTAssertEqual(pick.current, lan)
+    XCTAssertTrue(pick.holds(lan))
+    pick.moved(from: ServerAddresses(home: lan, away: away), to: ServerAddresses(home: lan, away: nil), serverURL: away)
+    XCTAssertEqual(disproved, [])
+
+    let upgrade = ["http://host.test": "https://host.test"]
+    let redirected = AddressPick(probe: { url in upgrade[url].map { ServerAnswer(base: $0, id: "srv") } })
+    redirected.checkDownloads = { if case .disproved(let a) = $0 { disproved.append(a) } }
+    let base = await redirected.proven(serverURL: "http://host.test", addresses: nil, serverId: "srv")
+    XCTAssertEqual(base, "https://host.test")
+    redirected.sentAgain(from: "http://host.test", to: "https://host.test", addresses: nil)
+    XCTAssertEqual(disproved, ["http://host.test"], "the http goes, not the https it is paired at now")
+    XCTAssertTrue(redirected.holds("https://host.test"))
+    XCTAssertEqual(redirected.tokenBase(serverURL: "https://host.test", addresses: nil), "https://host.test",
+                   "its own address now, not the departed http's")
+    XCTAssertFalse(redirected.rechecks(serverURL: "https://host.test", addresses: nil))
+
+    disproved = []
+    pick.moved(from: ServerAddresses(home: lan, away: away), to: ServerAddresses(home: "http://10.0.0.2", away: "https://new.test"),
+               serverURL: "https://paired.test")
+    XCTAssertEqual(Set(disproved), [lan, away])
+  }
+
+  func testWithdrawnDownloadWaitsForFreshProof() async throws {
+    let base = "https://books.test"
+    let log = ProbeLog([base: "srv"])
+    let pick = AddressPick(probe: log.probe)
+    let session = session()
+    defer { session.invalidateAndCancel() }
+    let api = APIClient(base: base, token: "t", session: session)
+    let tag = DownloadTaskTag(book: "book", path: "track.mp3")
+    let task = session.downloadTask(with: try api.audioDownload(libraryId: 1, file: tag.path, original: true))
+    task.taskDescription = BackgroundSync.describe(tag)
+    var requeue = DownloadRequeue()
+    var cancelled = 0
+    var restarted: [String] = []
+    pick.checkDownloads = { check in
+      if check.takesBack(base), requeue.withdraw(task, tag: tag) { cancelled += 1 }
+      if case .picked = check, pick.tokenBase(serverURL: base, addresses: nil) != nil { restarted += requeue.ready() }
+    }
+    await pick.repick(serverURL: base, addresses: nil, serverId: "srv")
+    XCTAssertEqual(cancelled, 0)
+    log.ids[base] = "other"
+    await pick.repick(serverURL: base, addresses: nil, serverId: "srv")
+    XCTAssertEqual(cancelled, 1)
+    XCTAssertNil(task.taskDescription)
+    XCTAssertTrue(task.state == .canceling || task.state == .completed)
+    log.ids[base] = nil
+    await pick.repick(serverURL: base, addresses: nil, serverId: "srv")
+    XCTAssertTrue(restarted.isEmpty)
+    XCTAssertTrue(requeue.waiting(tag.book))
+    log.ids[base] = "srv"
+    await pick.repick(serverURL: base, addresses: nil, serverId: "srv")
+    XCTAssertEqual(restarted, [tag.book])
+    XCTAssertFalse(requeue.waiting(tag.book))
+    XCTAssertEqual(cancelled, 1)
+  }
+
+  func testRestoredTaskListedAfterReproofStillGoesBack() async throws {
+    let base = "https://books.test"
+    let log = ProbeLog([base: "srv"])
+    let pick = AddressPick(probe: log.probe)
+    let session = session()
+    defer { session.invalidateAndCancel() }
+    let task = session.downloadTask(with: URL(string: base + "/api/v1/libraries/1/stream")!)
+    let tag = DownloadTaskTag(book: "book", path: "file")
+    task.taskDescription = BackgroundSync.describe(tag)
+    await pick.repick(serverURL: base, addresses: nil, serverId: "srv")
+    var checks: [DownloadAddressCheck] = []
+    pick.checkDownloads = { checks.append($0) }
+    log.ids[base] = "other"
+    await pick.repick(serverURL: base, addresses: nil, serverId: "srv")
+    log.ids[base] = "srv"
+    await pick.repick(serverURL: base, addresses: nil, serverId: "srv")
+    // watchOS now returns the original task. Its earlier cancellation still applies.
+    XCTAssertTrue(pick.holds(base))
+    var requeue = DownloadRequeue()
+    let at = APIClient.base(of: task.originalRequest?.url)
+    XCTAssertTrue(checks.contains { $0.takesBack(at) } && requeue.withdraw(task, tag: tag))
+    XCTAssertEqual(requeue.ready(), [tag.book])
+  }
+
+}

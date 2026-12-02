@@ -23,9 +23,50 @@ final class AddressPick {
   /// Told of each new pick (the router publishes it).
   var changed: ((String?) -> Void)?
 
-  private let probe: ServerIdProbe
+  /// Reconcile system downloads when an address is disproved or a pick finishes (`DownloadAddressCheck`).
+  var checkDownloads: ((DownloadAddressCheck) -> Void)?
+  /// The configured candidate for a proof obtained through its HTTP to HTTPS redirect.
+  private var sources: [String: String] = [:]
+
+  private func source(_ base: String) -> String { sources[AddressPicker.trimSlashes(base)] ?? base }
+
+  /// Record that `candidate` proved `base` (nothing when it answered there itself).
+  private func note(_ base: String, via candidate: String) {
+    sources[AddressPicker.trimSlashes(base)] = AddressPicker.sameURL(base, candidate) ? nil : candidate
+  }
+
+  private func eligible(_ base: String?, serverURL: String, addresses: ServerAddresses?) -> String? {
+    guard let base, AddressPicker.isOwn(source(base), serverURL: serverURL, addresses: addresses) else { return nil }
+    return base
+  }
+
+  /// `url` left the account's addresses (`serverURL` and `addresses` now), which is evidence as good as
+  /// another server's answer: it and each base it proved by its redirect to https are withdrawn and
+  /// forgotten, and the uploads and system downloads handed over to either are taken back
+  /// (`ProvenAddresses.forgot`, `.disproved`), to be handed over again at the next proven address, never
+  /// left retrying there with the token. An address still the account's (the old paired URL now its home,
+  /// the old away its paired URL, an https base the new paired URL itself) keeps its proof and transfers:
+  /// only what it is remembered for goes (what answered as home, home no longer).
+  private func forget(_ url: String, serverURL: String, addresses: ServerAddresses?) {
+    let own = { AddressPicker.isOwn($0, serverURL: serverURL, addresses: addresses) }
+    let proved = sources.filter { AddressPicker.sameURL($0.value, url) }.map(\.key)
+    for address in [url] + proved {
+      if own(url) || own(address) { kept?.disprove(address, at: now()) } else { disproved(address) }
+      // Its source left the account: an https base still the account's stands as its own address
+      // (`eligible`), not as the departed one's.
+      if !own(url) { sources[AddressPicker.trimSlashes(address)] = nil }
+    }
+  }
+
+  /// Whether the foreground asks the pick again (`AddressPicker.rechecks`), read for the configured
+  /// address that proved it: an https base its paired http URL redirected to is that URL's pick.
+  func rechecks(serverURL: String, addresses: ServerAddresses?) -> Bool {
+    AddressPicker.rechecks(current: current.map(source), serverURL: serverURL, addresses: addresses)
+  }
+
+  private let probe: ServerProbe
   /// The same with a longer wait, for an address with none left to try after it (`AddressPicker.pick`).
-  private let patient: ServerIdProbe
+  private let patient: ServerProbe
   /// What answered as this server in this sign-in, kept past its proof (`remembered`).
   private let kept: ProvenAddresses?
   /// Runs on while the watch sleeps, and no one can set it.
@@ -47,7 +88,7 @@ final class AddressPick {
   /// The requests waiting (`changes`), each resumed at the next thing that can end its wait.
   private var waiting: [UUID: CheckedContinuation<Void, Never>] = [:]
 
-  init(probe: @escaping ServerIdProbe, patient: ServerIdProbe? = nil, kept: ProvenAddresses? = nil,
+  init(probe: @escaping ServerProbe, patient: ServerProbe? = nil, kept: ProvenAddresses? = nil,
        now: @escaping () -> ContinuousClock.Instant = { .now })
   {
     self.probe = probe
@@ -59,7 +100,7 @@ final class AddressPick {
   /// The address for the account now, for what carries no token (the server check, the address
   /// shown): the pick while it is one of its own, else `AddressPicker.unproven`.
   func base(serverURL: String, addresses: ServerAddresses?) -> String {
-    AddressPicker.tokenBase(current: current, serverURL: serverURL, addresses: addresses)
+    eligible(current, serverURL: serverURL, addresses: addresses)
       ?? AddressPicker.unproven(serverURL: serverURL, addresses: addresses)
   }
 
@@ -68,7 +109,7 @@ final class AddressPick {
   /// network, where the paired URL of its home network can be another box (fe#560).
   func tokenBase(serverURL: String, addresses: ServerAddresses?) -> String? {
     guard let current, holds(current) else { return nil }
-    return AddressPicker.tokenBase(current: current, serverURL: serverURL, addresses: addresses)
+    return eligible(current, serverURL: serverURL, addresses: addresses)
   }
 
   /// Whether a client made for `url` may send the token there now, asked before each of its requests:
@@ -96,12 +137,29 @@ final class AddressPick {
     return true
   }
 
-  /// `probe`, an answer there that is not this server's noted as it comes. No answer says nothing.
-  private func hearing(_ probe: @escaping ServerIdProbe, serverId: String) -> ServerIdProbe {
-    { @MainActor [kept, now] url in
-      let id = await probe(url)
-      if let id, id != serverId { kept?.disprove(url, at: now()) }
-      return id
+  /// Withdraw live proofs as each candidate answers. Only a definitive answer clears its upload history.
+  private func hearing(_ probe: @escaping ServerProbe, serverId: String) -> ServerProbe {
+    let mine = generation
+    return { @MainActor [weak self] url in
+      let asked = self?.now()
+      let answer = await probe(url)
+      guard let self, mine == self.generation else { return answer }
+      // Given up on (a wake's time ran out), or read only after a suspension: no word on the address,
+      // not its silence, so nothing it proved is withdrawn.
+      if answer == nil, Task.isCancelled || asked.map({ !Self.isProof(asked: $0, now: self.now()) }) ?? true { return answer }
+      let base = answer?.proven(for: serverId)
+      var previous = Set(self.sources.keys.filter { AddressPicker.sameURL(self.source($0), url) })
+      previous.insert(AddressPicker.trimSlashes(url))
+      if let answer { previous.insert(AddressPicker.trimSlashes(answer.base)) }
+      if let base {
+        previous.remove(AddressPicker.trimSlashes(base))
+        self.note(base, via: url)
+      }
+      for old in previous {
+        self.sources[old] = nil
+        self.withdraw(old, forget: ServerAnswer.disproves(answer, serverId: serverId))
+      }
+      return answer
     }
   }
 
@@ -112,21 +170,20 @@ final class AddressPick {
   }
 
   /// The phone sent the pair again, the token kept: what is remembered goes, and what was handed over to
-  /// the old paired URL when that is another one now.
-  func sentAgain(from old: String, to next: String) {
-    if !AddressPicker.sameURL(old, next) { kept?.disprove(old, at: now()) }
+  /// the old paired URL when that is none of the account's addresses now (`addresses`, the new ones).
+  func sentAgain(from old: String, to next: String, addresses: ServerAddresses?) {
+    if !AddressPicker.sameURL(old, next) { forget(old, serverURL: next, addresses: addresses) }
     kept?.drop(at: now())
   }
 
-  /// The account's addresses are `next` now: with another away address nothing is remembered, and
-  /// not what answered as home.
-  func moved(from old: ServerAddresses?, to next: ServerAddresses?) {
+  /// The account's addresses are `next` now (its paired URL `serverURL`): with another away address
+  /// nothing is remembered, and an away or home address that left them is forgotten.
+  func moved(from old: ServerAddresses?, to next: ServerAddresses?, serverURL: String) {
     if old?.away != next?.away {
-      if let away = old?.away { kept?.disprove(away, at: now()) }
+      if let away = old?.away { forget(away, serverURL: serverURL, addresses: next) }
       kept?.drop(at: now())
-    } else if let home = old?.home, home != next?.home {
-      kept?.disprove(home, at: now())
     }
+    if let home = old?.home, home != next?.home { forget(home, serverURL: serverURL, addresses: next) }
   }
 
   /// Where a token may go, once the pick allows it: the pick in flight is joined (a launch's, or a
@@ -160,7 +217,7 @@ final class AddressPick {
       if let landed, landed.generation >= joined, session == signOuts, Self.isProof(asked: landed.asked, now: now()),
         landed.url.map({ holds($0) }) ?? true
       {
-        return AddressPicker.tokenBase(current: landed.url, serverURL: serverURL, addresses: addresses)
+        return eligible(landed.url, serverURL: serverURL, addresses: addresses)
       }
     }
     return nil
@@ -172,53 +229,65 @@ final class AddressPick {
     await begin(serverURL: serverURL, addresses: addresses, serverId: serverId, home: true).value
   }
 
-  /// Whether `url` (a background upload's address, never home) has answered as this server: the pick
-  /// did, a pick in flight is waited for, and any other is asked now, with no token (also while the
-  /// pick is another one). It is then the pick while nothing else is. False after a sign-out
-  /// meanwhile, and when the pick waited for proved nothing (it asked `url` too).
-  func proves(_ url: String, serverURL: String, addresses: ServerAddresses?, serverId: String) async -> Bool {
+  /// Join a pick in flight or probe the upload candidate directly. Return its proven base, which
+  /// may be HTTPS after a redirect. A sign-out or a pick that proved nothing ends the wait.
+  func provenBase(_ url: String, serverURL: String, addresses: ServerAddresses?, serverId: String) async -> String? {
     let session = signOuts
     while session == signOuts {
-      if let c = tokenBase(serverURL: serverURL, addresses: addresses), AddressPicker.sameURL(c, url) { return true }
+      if let c = tokenBase(serverURL: serverURL, addresses: addresses), AddressPicker.sameURL(source(c), url) { return c }
       // A wake that ran out still hands over to the pick, but asks nothing more.
-      if Task.isCancelled { return false }
+      if Task.isCancelled { return nil }
       let joined = generation
       guard picking else {
         let asked = now()
-        guard await hearing(patient, serverId: serverId)(url) == serverId, session == signOuts,
+        guard let base = await hearing(patient, serverId: serverId)(url)?.proven(for: serverId), session == signOuts,
           Self.isProof(asked: asked, now: now())
-        else { return false }
+        else { return nil }
         let none = tokenBase(serverURL: serverURL, addresses: addresses) == nil
-        guard proof(url, asked: asked) else { return false }
-        if joined == generation, none { current = url }
-        return true
+        guard proof(base, asked: asked) else { return nil }
+        if joined == generation, none { current = base }
+        return base
       }
       await changes()
-      if let landed, landed.generation == joined, landed.url == nil { return false }
+      if let landed, landed.generation == joined, landed.url == nil { return nil }
     }
-    return false
+    return nil
   }
 
   /// `url` no longer answers as this server (`UnauthorizedOrigin.stands`): not the pick any more, and
   /// no answer it gave before this makes it one again (a pick in flight).
   func disproved(_ url: String) {
+    withdraw(url, forget: true)
+  }
+
+  /// No token goes to `url` until its next proof. `forget`: there is evidence it is not this server
+  /// (another or no `server_id`, a refusal, a redirect elsewhere, or it left the account's addresses:
+  /// `forget(_:serverURL:addresses:)`), so what is remembered there goes and
+  /// the system's transfers there are taken back. A timeout or a 5xx forgets nothing.
+  func withdraw(_ url: String, forget: Bool) {
     let key = AddressPicker.trimSlashes(url)
     proofs[key] = nil
     disproofs[key] = now()
-    kept?.disprove(key, at: now())
-    if let c = current, AddressPicker.sameURL(c, url) { current = nil }
+    if let c = current, AddressPicker.sameURL(c, key) { current = nil }
+    // Only evidence against the address takes back what the system already holds there.
+    if forget {
+      kept?.disprove(key, at: now())
+      checkDownloads?(.disproved(key))
+    }
   }
 
   /// Start on the address the sign-in answered at (already proven: the exchange, sent at `asked`,
   /// checked it). A probe still in flight is dropped: its answer is older than the exchange's. So is
   /// every upload handed over before it (`ProvenAddresses.end`).
-  func start(at url: String?, asked: ContinuousClock.Instant? = nil) {
+  func start(at url: String?, via candidate: String? = nil, asked: ContinuousClock.Instant? = nil) {
     signIns += 1
     drop()
     // What an account before this one proved is not this one's.
+    sources = [:]
     proofs = [:]
     let asked = asked ?? now()
     kept?.end(at: asked)
+    if let url, let candidate { note(url, via: candidate) }
     current = url.flatMap { proof($0, asked: asked) ? $0 : nil }
   }
 
@@ -227,14 +296,15 @@ final class AddressPick {
   /// still in flight with it. Nothing takes its place unasked.
   func leaveHome(serverURL: String, addresses: ServerAddresses?) {
     drop()
-    if let home = addresses?.home { proofs[AddressPicker.trimSlashes(home)] = nil }
-    if let c = current, AddressPicker.isHome(c, addresses) { current = nil }
+    for key in proofs.keys where AddressPicker.isHome(source(key), addresses) { proofs[key] = nil }
+    if let c = current, AddressPicker.isHome(source(c), addresses) { current = nil }
   }
 
   /// Signed out: no pick.
   func reset() {
     signOuts += 1
     drop()
+    sources = [:]
     proofs = [:]
     disproofs = [:]
     kept?.end(at: now())
@@ -265,15 +335,15 @@ final class AddressPick {
     let all = AddressPicker.candidates(serverURL: serverURL, addresses: addresses, home: home)
     let lasts = tokenBase(serverURL: serverURL, addresses: addresses).map { holds($0, for: Self.PICK) } ?? false
     if addresses?.home != nil, all.count > 1, let last = all.last, !lasts,
-      current.map({ AddressPicker.isHome($0, addresses) }) != true
+      current.map({ AddressPicker.isHome(source($0), addresses) }) != true
     {
       let early = Task { @MainActor [weak self] in
-        let id = await patient(last)
-        if let self, mine == self.generation, id == serverId {
+        let answer = await patient(last)
+        if let self, mine == self.generation, let base = answer?.proven(for: serverId) {
           let none = self.tokenBase(serverURL: serverURL, addresses: addresses) == nil
-          if self.proof(last, asked: asked), none { self.current = last }
+          if self.proof(base, asked: asked), none { self.current = base }
         }
-        return id
+        return answer
       }
       askLast = { _ in await early.value }
     }
@@ -283,10 +353,10 @@ final class AddressPick {
       guard let self, mine == self.generation else { return }
       // In the same step: a request joining the pick finds it made.
       self.picking = false
-      for silent in all.prefix(while: { $0 != url }) { self.proofs[AddressPicker.trimSlashes(silent)] = nil }
       let proven = url.flatMap { self.proof($0, asked: asked) ? $0 : nil }
       self.landed = (mine, proven, asked)
-      self.current = proven.flatMap { !home && AddressPicker.isHome($0, addresses) ? nil : $0 }
+      self.current = proven.flatMap { !home && AddressPicker.isHome(self.source($0), addresses) ? nil : $0 }
+      self.checkDownloads?(.picked)
     }
   }
 

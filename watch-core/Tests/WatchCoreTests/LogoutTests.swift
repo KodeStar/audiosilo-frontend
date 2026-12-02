@@ -188,6 +188,8 @@ final class LogoutTests: XCTestCase {
   }
 
   // An address that only redirects to the server is no proof of it, and the token goes to neither.
+  // The probe does not follow a redirect to another host (`AddressPicker.probeRedirect`), so the
+  // server is not even asked.
   func testAnAddressThatRedirectsToTheServerGetsNoToken() async throws {
     let server = try await TestServer { _ in (200, nil, #"{"server_id":"Srv"}"#) }
     defer { server.stop() }
@@ -198,8 +200,8 @@ final class LogoutTests: XCTestCase {
     await APIClient.logout(token: "old", serverId: "Srv", serverURL: portal.base)
 
     XCTAssertEqual(portal.requests.map(\.line), ["GET /api/v1/server"])
-    XCTAssertEqual(server.requests.map(\.line), ["GET /api/v1/server"])
-    XCTAssertEqual((portal.requests + server.requests).compactMap(\.authorization), [])
+    XCTAssertTrue(server.requests.isEmpty)
+    XCTAssertEqual(portal.requests.compactMap(\.authorization), [])
   }
 
   // A logout redirected to another address is not followed there.
