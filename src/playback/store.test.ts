@@ -3292,6 +3292,28 @@ describe('the download hot-swap across file orders', () => {
       expect(swapLoad()).toEqual({ url: urlOf('A/Folder/2.mp3'), index: 0, position: 20 });
     });
 
+    it('a Retry still plays when the copy swaps in while its reload is out', async () => {
+      await streamIn(newOrder, { at: 20 });
+      pushSnapshot(snap('error', 20, { trackIndex: 0, duration: 70 }));
+      await flushMicrotasks();
+      let reloaded: () => void = () => {};
+      (mockSvc.load as jest.Mock).mockImplementationOnce(
+        () => new Promise<void>((resolve) => (reloaded = resolve)),
+      );
+      (mockSvc.play as jest.Mock).mockClear();
+      const retrying = usePlayer.getState().retry();
+      await flushMicrotasks();
+      expect(mockSvc.load).toHaveBeenCalledTimes(1);
+      // The reload brought the stream back to life: the copy buffers and swaps in.
+      web.swapTo = jest.fn(async () => 'swapped');
+      downloadLands(newOrder);
+      await flushMicrotasks();
+      expect(queueUrls()).toEqual(newOrder.map(urlOf));
+      reloaded();
+      await retrying;
+      expect(mockSvc.play).toHaveBeenCalledTimes(1);
+    });
+
     it('a Retry onto the download is a reload, not a fresh start (fe#278)', async () => {
       web.swapTo = jest.fn(async () => 'refused');
       let pickedUp = 0;

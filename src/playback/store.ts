@@ -5811,7 +5811,11 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       failedStreamLoad(svc, loaded, at.index, at.positionInTrack);
       return;
     }
-    if (get().nowPlaying !== loaded) return;
+    // A stop or another book stands. A source swap of this book committed meanwhile (a
+    // download a Cast route remembers, or a gapless web swap) does not play by itself: the
+    // press still plays.
+    const now = get().nowPlaying;
+    if (!now || !sameBook(now, loaded)) return;
     await svc.setRate(get().rate);
     // Paused while it loaded (a Cast receiver answers only once it took the queue), and no play
     // pressed since: that stands, as over a start (`playBook`), not the engine's own play. A play
