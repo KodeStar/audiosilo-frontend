@@ -14,7 +14,7 @@ final class Redirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
 
   private let lock = NSLock()
   private var bare = false
-  private var allowedProbe = true
+  /// A tokenless probe: it follows only `AddressPicker.probeRedirect`'s hops.
   private let probing: Bool
 
   private init(probing: Bool) { self.probing = probing }
@@ -27,7 +27,6 @@ final class Redirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     if let http = response as? HTTPURLResponse, (300..<400).contains(http.statusCode) {
       throw URLError(.redirectToNonExistentLocation)
     }
-    guard redirects.lock.withLock({ redirects.allowedProbe }) else { throw URLError(.redirectToNonExistentLocation) }
     return Answer(data: data, response: response, bare: redirects.lock.withLock { redirects.bare })
   }
 
@@ -35,11 +34,9 @@ final class Redirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
                   newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void)
   {
     let asked = task.originalRequest
-    if probing, !AddressPicker.probeRedirect(from: response.url, to: request.url) {
-      lock.withLock { allowedProbe = false }
-    }
-    guard AddressPicker.followsRedirect(method: asked?.httpMethod, asked: asked?.url?.absoluteString,
-                                        nextMethod: request.httpMethod, next: request.url?.absoluteString)
+    guard !probing || AddressPicker.probeRedirect(from: response.url, to: request.url),
+      AddressPicker.followsRedirect(method: asked?.httpMethod, asked: asked?.url?.absoluteString,
+                                    nextMethod: request.httpMethod, next: request.url?.absoluteString)
     else {
       completionHandler(nil)
       return
