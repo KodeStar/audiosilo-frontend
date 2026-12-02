@@ -4507,7 +4507,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   `ContinueListening.reachedServer`). If that read fails, Home retries while the connection note is
   visible after 10, 20, 40 and then 60 seconds between attempts. Each read gets a client at the time
   it runs. With an expired proof it waits for the regular address recheck or renews the paired URL's
-  proof when the timer would skip it. Leaving Home or the foreground ends the wait.
+  proof when the timer would skip it. Leaving Home or the foreground ends the wait (on the Apple Watch
+  a lowered wrist too, as the scene goes inactive; Wear's waits only while resumed).
   A pick's proof lasts 90 s from the ask, not the answer, which
   a suspended app can read much later (`AddressPick.PROOF`, Wear's `HOME_RECHECK` by `SINCE_BOOT`;
   `ProvenBookServer`, the exchange's own answer and each probe are aged the same way), or until a

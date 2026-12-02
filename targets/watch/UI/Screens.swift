@@ -110,6 +110,9 @@ struct HomeView: View {
   @EnvironmentObject var model: AppModel
   @ObservedObject var engine: WatchAudioEngine
   @ObservedObject var library: ContinueListening
+  // A lowered wrist leaves the app frontmost but inactive until watchOS returns to the clock:
+  // the retry stops there too, as Wear's waits only while resumed.
+  @Environment(\.scenePhase) private var scenePhase
 
   var body: some View {
     NavigationStack {
@@ -138,7 +141,7 @@ struct HomeView: View {
         }
       }
       .navigationTitle("AudioSilo")
-      .task(id: model.inForeground && library.problem == ContinueOrder.cantReach ? model.account?.signedInAt : nil) {
+      .task(id: scenePhase == .active && model.inForeground && library.problem == ContinueOrder.cantReach ? model.account?.signedInAt : nil) {
         await model.retryContinue()
       }
     }

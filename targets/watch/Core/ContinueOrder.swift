@@ -19,7 +19,7 @@ enum ContinueOrder {
                     sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
                     read: () async -> Void) async {
     var seconds = 10
-    while needed() && !Task.isCancelled {
+    while needed() {
       do { try await sleep(.seconds(seconds)) } catch { return }
       guard needed(), !Task.isCancelled else { return }
       await read()
