@@ -175,6 +175,49 @@ final class AddressProofTests: XCTestCase {
     XCTAssertFalse(checks.contains { $0.takesBack(away) })
   }
 
+  // A Send again to a new paired URL forgets the old one: its system download goes and is handed over
+  // again once the new address is proven. A timeout at the address still known takes nothing back.
+  func testAForgottenAddressTakesItsDownloadsBackAndRequeuesAtTheNewOne() async throws {
+    let old = "https://old.test"
+    let new = "https://new.test"
+    let log = ProbeLog([old: "srv", new: "srv"])
+    let pick = AddressPick(probe: log.probe)
+    let session = session()
+    defer { session.invalidateAndCancel() }
+    let tag = DownloadTaskTag(book: "book", path: "track.mp3")
+    let task = session.downloadTask(with: URL(string: old + "/api/v1/libraries/1/stream")!)
+    task.taskDescription = BackgroundSync.describe(tag)
+    var requeue = DownloadRequeue()
+    var restartedAt: [String] = []
+    pick.checkDownloads = { check in
+      _ = check.takesBack(APIClient.base(of: task.originalRequest?.url)) && requeue.withdraw(task, tag: tag)
+      if case .picked = check, let at = pick.tokenBase(serverURL: new, addresses: nil), !requeue.ready().isEmpty {
+        restartedAt.append(at)
+      }
+    }
+    await pick.repick(serverURL: old, addresses: nil, serverId: "srv")
+    XCTAssertEqual(pick.current, old)
+
+    pick.sentAgain(from: old, to: new)
+    XCTAssertNil(task.taskDescription, "the old address's transfer is taken back")
+    XCTAssertTrue(requeue.waiting(tag.book))
+    XCTAssertFalse(pick.holds(old))
+    XCTAssertNil(pick.current)
+    await pick.repick(serverURL: new, addresses: nil, serverId: "srv")
+    XCTAssertEqual(restartedAt, [new])
+
+    // At the address still known, silence is no evidence.
+    let next = session.downloadTask(with: URL(string: new + "/api/v1/libraries/1/stream")!)
+    next.taskDescription = BackgroundSync.describe(tag)
+    var takenBack = false
+    pick.checkDownloads = { if $0.takesBack(new) { takenBack = true } }
+    log.ids[new] = nil
+    await pick.repick(serverURL: new, addresses: nil, serverId: "srv")
+    XCTAssertFalse(pick.holds(new))
+    XCTAssertFalse(takenBack)
+    XCTAssertNotNil(next.taskDescription)
+  }
+
   func testWithdrawnDownloadWaitsForFreshProof() async throws {
     let base = "https://books.test"
     let log = ProbeLog([base: "srv"])

@@ -40,11 +40,14 @@ final class AddressPick {
     return base
   }
 
-  /// `url` is not the account's any more: what is remembered there goes, with each base it proved by
-  /// its redirect to https, and an upload handed over to either (`ProvenAddresses.forgot`).
+  /// `url` is not the account's any more, which is evidence as good as another server's answer: it and
+  /// each base it proved by its redirect to https are withdrawn and forgotten, and the uploads and system
+  /// downloads handed over to either are taken back (`ProvenAddresses.forgot`, `.disproved`), to be
+  /// handed over again at the next proven address, never left retrying there with the token.
   private func forget(_ url: String) {
-    kept?.disprove(url, at: now())
-    for (base, candidate) in sources where AddressPicker.sameURL(candidate, url) { kept?.disprove(base, at: now()) }
+    let proved = sources.filter { AddressPicker.sameURL($0.value, url) }.map(\.key)
+    withdraw(url, forget: true)
+    for base in proved { withdraw(base, forget: true) }
   }
 
   /// Whether the foreground asks the pick again (`AddressPicker.rechecks`), read for the configured
