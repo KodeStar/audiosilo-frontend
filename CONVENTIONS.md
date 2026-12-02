@@ -332,8 +332,9 @@ The flag is a per-connection `Connection.needsReconnect?: 'auth' | 'server-reset
 never removes the connection or its token (only a successful `setSession` re-pair replaces
 the token) - and `markNeedsReconnect` never downgrades a `server-reset` flag to `auth`, so
 frequent authed 401s can't clobber the rarer, more informative server-reset reason.
-A sign-in merges with the live connection list after its storage writes. Flags raised
-or cleared for other accounts during those writes keep their latest value. A
+A sign-in, a user refresh and a removal apply their change to the live connection list
+after their storage writes. Flags raised or cleared for other accounts during those writes
+keep their latest value. A
 re-pair of a reset server (a *stale same-URL connection under a different `server_id`*,
 `staleIdentities`) retires **only the signer's own** stale identity (`setSession({ retire })`;
 `finishConnect` names them with `staleToRetire`: the reconnect banner's person, else the person

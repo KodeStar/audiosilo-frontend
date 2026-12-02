@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
 import * as knownServers from '@/lib/known-servers';
+import * as storage from '@/lib/storage';
 import { AppState, type AppStateStatus, Platform } from 'react-native';
 
 import { sessionReady } from '@/api/connection-clients';
@@ -518,6 +519,41 @@ describe('session store (multi-connection)', () => {
           ['srv-c.1', undefined],
         ]);
         expect(await AsyncStorage.getItem('audiosilo.connections')).not.toContain('needsReconnect');
+      } finally {
+        write.mockRestore();
+      }
+    });
+
+    it('keeps a flag raised while a user refresh or a removal writes the list', async () => {
+      const { setSession, markNeedsReconnect } = useSession.getState();
+      const a = await addA();
+      const b = await setSession({
+        serverUrl: 'https://b',
+        serverId: 'srv-b',
+        token: 'tB',
+        user: mkUser('b'),
+      });
+      const c = await setSession({
+        serverUrl: 'https://c',
+        serverId: 'srv-c',
+        token: 'tC',
+        user: mkUser('c'),
+      });
+      const setItem = storage.setItem;
+      let onWrite: (() => void) | null = null;
+      const write = jest.spyOn(storage, 'setItem').mockImplementation(async (key, value) => {
+        await setItem(key, value);
+        if (key === 'audiosilo.connections') onWrite?.();
+      });
+      try {
+        onWrite = () => markNeedsReconnect(b, 'auth');
+        await useSession.getState().setConnectionUser(a, { ...mkUser('a'), username: 'renamed' });
+        onWrite = () => markNeedsReconnect(c, 'server-reset');
+        await useSession.getState().removeConnection(a);
+        expect(useSession.getState().connections.map((x) => [x.id, x.needsReconnect])).toEqual([
+          [b, 'auth'],
+          [c, 'server-reset'],
+        ]);
       } finally {
         write.mockRestore();
       }

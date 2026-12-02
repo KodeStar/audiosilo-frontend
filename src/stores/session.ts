@@ -1594,8 +1594,11 @@ export const useSession = create<SessionState>()((set, get) => ({
     writingList(async () => {
       const { connections, defaultConnectionId } = get();
       if (!connections.some((c) => c.id === id)) return;
-      const next = connections.map((c) => (c.id === id ? { ...c, user } : c));
-      await persist(next, defaultConnectionId);
+      const withUser = (list: readonly Connection[]) =>
+        list.map((c) => (c.id === id ? { ...c, user } : c));
+      await persist(withUser(connections), defaultConnectionId);
+      // On the live list: reconnect flags raised or cleared during the write stay.
+      const next = withUser(get().connections);
       set({ connections: next, ...mirror(next, defaultConnectionId) });
     }),
 
@@ -1647,11 +1650,13 @@ export const useSession = create<SessionState>()((set, get) => ({
       const { connections, defaultConnectionId } = get();
       const { next, nextDefault } = withoutConnection(connections, defaultConnectionId, id);
       await persist(next, nextDefault);
+      // On the live list: reconnect flags raised or cleared during the write stay.
+      const live = get().connections.filter((c) => c.id !== id);
       set({
-        connections: next,
+        connections: live,
         // Its sign-in's own proxy headers (`signInProxySets`) go with it.
-        signInProxySets: ownSetsStill(get().signInProxySets, next),
-        ...mirror(next, nextDefault),
+        signInProxySets: ownSetsStill(get().signInProxySets, live),
+        ...mirror(live, nextDefault),
       });
     });
     // The web's other tabs forget it too, and purge what they hold of it
