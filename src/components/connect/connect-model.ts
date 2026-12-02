@@ -81,11 +81,9 @@ export function repairPlan(input: {
     userId === undefined ? onServer : priorConnection(connections, serverId, userId, username);
   if (prior) {
     if (isHttpsUpgrade(prior.serverUrl, pending)) {
-      const reached = input.answeredAt ?? pending;
-      return {
-        serverUrl: sameUrl(reached, pending) ? pending : prior.serverUrl,
-        addresses: answer,
-      };
+      // Only when the HTTPS address itself answered, never a link's HTTP fallback.
+      const viaFallback = !!input.answeredAt && !sameUrl(input.answeredAt, pending);
+      return { serverUrl: viaFallback ? prior.serverUrl : pending, addresses: answer };
     }
     // `setSession` enforces this against the stored list too (a sign-in finishing meanwhile).
     if (isHttpsUpgrade(pending, prior.serverUrl)) {

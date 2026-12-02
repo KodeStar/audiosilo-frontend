@@ -267,6 +267,22 @@ it('keeps the HTTPS upgrade when two sign-ins finish together on a phone', async
   expect(conn('srv-1')).toMatchObject({ serverUrl: AWAY, token: 'late-http-sign-in' });
 });
 
+it("upgrades no other person's connection when they sign in over HTTPS from its reconnect", async () => {
+  const chris = await finishConnect({
+    serverUrl: HOME,
+    session: session('srv-1'),
+    linkAddresses: { home: HOME, away: AWAY },
+  });
+  const sam = { ...user, id: 2, username: 'sam' };
+  const samId = await finishConnect({
+    serverUrl: AWAY,
+    session: session('srv-1', { user: sam, token: 'tok-sam' }),
+    reconnectId: chris,
+  });
+  expect(samId).toBe('srv-1.2');
+  expect(conn('srv-1')).toMatchObject({ id: chris, serverUrl: HOME, token: 'tok-srv-1' });
+});
+
 it('keeps the HTTP connection when another server answers the HTTPS sign-in', async () => {
   const id = await finishConnect({ serverUrl: HOME, session: session('mine') });
   const other = await finishConnect({
