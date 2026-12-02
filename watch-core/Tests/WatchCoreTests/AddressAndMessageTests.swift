@@ -1433,7 +1433,8 @@ final class RenditionPlanTests: XCTestCase {
       }
     }
     guard case .failed = signedOut.settled(answered: "srv", serverId: nil) else { return XCTFail("no account read") }
-    for status in [403, 404] {
+    // Any refusal that fails a book or drops its files (a 422 or 410 too), not only a 403 or 404.
+    for status in [403, 404, 400, 410, 422] {
       let gone = DownloadEvent.refused(tag, APIError(status: status), authorization: "Bearer t", base: "https://paired")
       guard case .refused = gone.settled(answered: "srv", serverId: "srv") else { return XCTFail("\(status): the server's own") }
       for answered in ["other", nil] {
@@ -1442,8 +1443,11 @@ final class RenditionPlanTests: XCTestCase {
         }
       }
     }
-    let busy = DownloadEvent.refused(tag, APIError(status: 500), authorization: "Bearer t", base: "https://paired")
-    guard case .refused = busy.settled(answered: nil, serverId: "srv") else { return XCTFail("a 500 is not asked about") }
+    // Only tried again (`RenditionPlan.refusal`): nothing to ask.
+    for status in [500, 503, 408, 429] {
+      let busy = DownloadEvent.refused(tag, APIError(status: status), authorization: "Bearer t", base: "https://paired")
+      guard case .refused = busy.settled(answered: nil, serverId: "srv") else { return XCTFail("a \(status) is not asked about") }
+    }
   }
 
   func testADownloadsUnreadBodyIsTheServersUnlessItMarks() {

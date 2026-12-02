@@ -82,15 +82,18 @@ enum DownloadEvent {
     }
   }
 
-  /// Refusals asked about before they change a book: a 401 could sign out, a 403 or 404 fail it or
-  /// drop its files, and each may come from another box at a stale address (fe#560, fe#568).
-  static let ASKED: Set<Int> = [401, 403, 404]
+  /// Refusals asked about before they change a book: a 401 could sign out, any other 4xx fail it or
+  /// drop its files (`RenditionPlan.refusal`), and each may come from another box at a stale address
+  /// (fe#560, fe#568). A 408 or 429, like a 5xx, is only tried again: nothing to ask.
+  static func asks(_ status: Int) -> Bool {
+    (400..<500).contains(status) && status != 408 && status != 429
+  }
 
   /// What a refusal is once its base was asked again who it is (`answered`, nil for no answer;
-  /// `serverId` nil with no account read yet): a 401, 403 or 404 that says nothing of this account
+  /// `serverId` nil with no account read yet): one `asks` that says nothing of this account
   /// (`UnauthorizedOrigin.stands`) is a broken transfer, tried again. Anything else is itself.
   func settled(answered: String?, serverId: String?) -> DownloadEvent {
-    guard case .refused(let tag, let error, let sent, _) = self, Self.ASKED.contains(error.status) else { return self }
+    guard case .refused(let tag, let error, let sent, _) = self, Self.asks(error.status) else { return self }
     if let serverId, UnauthorizedOrigin.stands(fromProxy: error.fromProxy, answered: answered, serverId: serverId) {
       return self
     }

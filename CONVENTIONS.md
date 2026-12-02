@@ -4186,11 +4186,12 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   as another server or as none (a page, a refusal, a redirect elsewhere), or the watch forgot the address
   (a Send again's old paired URL, an away or home address moved or removed: `AddressPick.forget`, with
   the https it proved; not one still among the account's addresses), so none keeps retrying there with
-  the token. No answer, a 502, 503 or 504,
+  the token. No answer (a timeout, a 408), any 5xx,
   or an address the pick never asked (home in a background pick) ends the proof for new requests
   only; a cancelled ask, or one read only after a suspension, changes nothing. The book keeps its completed files and progress, and a pick that lands starts its
-  missing files again. A download's 401, 403 or 404 asks the address who it is with no token before it
-  signs out, fails the book or drops its files (`DownloadEvent.settled`): another box there, or no
+  missing files again. A download's 401, or any other 4xx but a 408 or 429, asks the address who it is
+  with no token before it signs out, fails the book or drops its files (`DownloadEvent.settled`):
+  another box there, or no
   answer, is a broken transfer that waits on the connection. A suspended watch's
   live task at home can't be reached until then: its request, token and all, went out on the home
   network when it began, and a retry the system makes on a foreign network with the same private

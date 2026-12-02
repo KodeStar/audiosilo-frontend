@@ -655,9 +655,9 @@ final class DownloadManager: ObservableObject {
       }
       return
     }
-    if case .refused(_, let error, _, let base) = e, DownloadEvent.ASKED.contains(error.status), !asked {
+    if case .refused(_, let error, _, let base) = e, DownloadEvent.asks(error.status), !asked {
       // Another server may hold the address since the file was handed over (fe#560): its 401 signs no
-      // one out, and its 403 or 404 fails no book (fe#568). The hand-off stays while it is asked, so
+      // one out, and its other 4xx fails no book (fe#568). The hand-off stays while it is asked, so
       // no run starts the file.
       let serverId = account()?.serverId
       Task {
