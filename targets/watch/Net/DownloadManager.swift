@@ -350,6 +350,7 @@ final class DownloadManager: ObservableObject {
 
   private func reconcile(_ tasks: [(DownloadTaskTag, URLSessionTask)], against checks: [DownloadAddressCheck]) {
     var withdrawn: [DownloadTaskTag] = []
+    var requeued = false
     for (tag, task) in tasks {
       let base = APIClient.base(of: task.originalRequest?.url)
       guard checks.contains(where: { $0.takesBack(base) }) else { continue }
@@ -359,6 +360,7 @@ final class DownloadManager: ObservableObject {
         continue
       }
       guard requeue.withdraw(task, tag: tag) else { continue }
+      requeued = true
       handedOff[tag] = nil
       resumes.remove(tag)
       // Another copy's task leaves this copy's share of the same path alone.
@@ -370,7 +372,9 @@ final class DownloadManager: ObservableObject {
     }
     // A failed book keeps saying why; Try again starts the file at byte zero too.
     restart(withdrawn) { if $0.wantsWork { $0.message = DownloadWait.connection.message } }
-    if !withdrawn.isEmpty { scheduleProbe() }
+    // Also when only another copy's or a landed file's task went: its book now waits for the requeue
+    // (`process`), which the probe hands over again once the server answers.
+    if requeued { scheduleProbe() }
   }
 
   /// Files whose transfer begins again at byte zero (taken back, refused, broken with nothing to resume
