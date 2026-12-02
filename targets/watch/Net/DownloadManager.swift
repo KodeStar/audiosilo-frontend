@@ -779,11 +779,15 @@ final class DownloadManager: ObservableObject {
         let base = client()?.base
         var online = false
         if let base {
-          let answered = await APIClient.probeServer(base)
-          online = answered?.proven(for: owner.serverId).map { AddressPicker.sameURL($0, base) } == true
-          // Another server's answer: no token goes there any more (fe#560).
+          // Patient, as for an address with none left to try: no answer here takes back every
+          // transfer going on there, and those transfers are what keeps a slow link busy.
+          let answered = await APIClient.patientProbe(base)
+          let proven = answered?.proven(for: owner.serverId)
+          online = proven.map { AddressPicker.sameURL($0, base) } == true
+          // Another server's answer: no token goes there any more (fe#560). No answer, or this
+          // server's own at another base (its https), ends the proof without forgetting the address.
           if !online, !Task.isCancelled, account() == owner {
-            if answered == nil { unreachable(base) } else { disproved(base) }
+            if answered == nil || proven != nil { unreachable(base) } else { disproved(base) }
           }
         } else {
           online = (try? await serverClient()) != nil

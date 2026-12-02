@@ -4112,7 +4112,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   (`DownloadProbe`): every 30 s while every file of a book is with the session, so a server gone
   with all of them handed over still shows the wait, and while a book waits on the connection after
   10 s, doubling to every 60 s per check with no answer (`DownloadWait.retryDelay`), at once on
-  coming back to the front. An answer from the account's own server starts each waiting book's run
+  coming back to the front. It asks the pick as patiently as an address with none left to try
+  (`APIClient.patientProbe`): no answer ends that address's proof and takes back its transfers (fe#568),
+  so a link kept busy by those transfers is not cut by a short wait. An answer from the account's own server starts each waiting book's run
   again, which hands over the remaining files and keeps a transfer still usable. Content identical to the session's last
   context returns success and sends nothing (seen in the watchOS 26.5 framework), so it is no error.
 - **Before the first unlock** (fe#216, fe#219): every file is

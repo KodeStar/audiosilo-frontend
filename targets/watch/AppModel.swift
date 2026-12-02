@@ -397,8 +397,13 @@ final class AppModel: ObservableObject {
     // Another server now at the address (fe#552): not this one, so its answer is not kept (its
     // `unauthorized_mark` would decide whose a 401 is), as if it had not answered, and no token goes
     // there (fe#560).
-    if !AddressPicker.sameURL(base, answered) { router.disproved(base) }
-    guard AddressPicker.isThisServer(info, serverId: a.serverId) else {
+    let mine = AddressPicker.isThisServer(info, serverId: a.serverId)
+    // Asked at one address, answered at its https: no proof of the address asked. Forgotten only
+    // when what answered is not this server.
+    if !AddressPicker.sameURL(base, answered) {
+      if mine { router.unreachable(base) } else { router.disproved(base) }
+    }
+    guard mine else {
       router.disproved(answered)
       return
     }
