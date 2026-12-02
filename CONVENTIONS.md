@@ -2543,7 +2543,7 @@ media GETs only.
   `persistedDocument('audiosilo.timeSaved')`, flushed on a halt, on leaving the foreground and
   every 30 s (an `engineTicker`), purged per connection; read through `useTimeSaved` /
   `useBookTimeSaved`.
-- **The download hot-swap plays on from intent, not from `playing`** (`switchCurrentBookToLocal`:
+- **The download hot-swap plays on from intent, not from `playing`** (`switchCurrentBookSource`:
   `wasPlaying` is `playing` or `wantsPlayback`). A short book's automatic download
   (`autoDownloadNext`, `'wifi'` in the apps) can land while its start is still `loading`, or just
   after the engine began playing but before its `playing` reached JS; iOS's `load` pauses the
@@ -2591,12 +2591,24 @@ media GETs only.
   A file change retries with the new file. An unplayable copy, stop or replacement book
   ends the attempt. A stream in `error` refuses a gapless swap, so **Retry
   takes a download that landed meanwhile** (fe#278, `retry`): its reload moves the store
-  onto the download's queue first (`localSwapOf`, `commitLocalSwap`, the swap's own plan and
+  onto the download's queue first (`localSwapOf`, `commitSourceSwap`, the swap's own plan and
   commit), at the same file and place in it, in whatever order the download plays (nothing
   is playing for a new order to cut into). It stays the reload it was, never a fresh
   `playBook`: no place is saved or looked up first (this device's old place, dated now, would
   be the newest one), and the resume floor, the place another tab left and the pick-up check
   of a long stop all stand.
+  Removing the loaded download replaces its files and cover with the streams for its
+  connection. The file order, chapter clips, place, speed and play intent stay with the
+  book. Web uses a regular load here since the old source is being deleted. Cast keeps
+  the streams for hand-back. An unreachable stream leaves the place in the player's
+  error state for Retry. With no signed-in connection the player saves and closes.
+  A paused book's reload saves no place until it plays or the listener moves it
+  (`quietAdopted`). A book at its end keeps its end: the stream is committed with no load,
+  the book faulted so the next press reloads it. A playing book reloads at a seek still on
+  its way (`pendingSeek`), not the place it left.
+  Retry checks the selected local file on disk or in the browser cache before using it; a
+  book still streaming (the gone copy was only the one it would have moved onto) reloads
+  its own streams.
 - **Native counts go through `nativeNumber`** (`src/lib/native-number.ts`): since SDK 58 the iOS
   bridge sends a Swift `Int64`/`UInt64` as a JS `bigint` (typed `number`), and a bigint throws
   where it meets a number. expo-file-system's `File.size`, `Paths.totalDiskSpace` /
@@ -2798,7 +2810,7 @@ media GETs only.
   none. Jump undo samples such an `error` as a settled place (`showsFaultPlace`; no other
   `error`), so a jump from a fault's place offers the way back to it. A Cast checkpoint
   (`onRemoteMove`'s `checkpoint`, as iOS suspends the app) never is, nor calls off a held run. A
-  fault outlives the download hot-swap's new `NowPlaying` (`commitLocalSwap`, `moveAsk`): a
+  fault outlives a source swap's new `NowPlaying` (the download hot-swap, or a removal back onto the stream: `commitSourceSwap`, `moveAsk`): a
   press still reloads. So does a fault an ask called off, and an ask still standing, in the same file of the download's queue (`moveAsk`),
   a run held for the listener's move with it (`EngineAsk.held`, its report the engine's own,
   read through the swap when its wait ends). A start whose load rejects shows the place it
@@ -3567,7 +3579,7 @@ media GETs only.
   report of its own book in between ends that deadline, and a play press then reloads it, as
   Retry does, from its download when one landed meanwhile; the deadline is the book's, so a
   `NowPlaying` replaced for the same book in the window still shows paused, and the download
-  hot swap never loads the store's book over the other one: `switchCurrentBookToLocal`; nor
+  hot swap never loads the store's book over the other one: `switchCurrentBookSource`; nor
   does the place reconcile move or offer anything while the engine holds another book,
   `engineHoldsOtherBook`, a late place included: its seek would land in that book; nor do
   the app's own seek, skip and chapter jump ask the engine then: the store's book shows the

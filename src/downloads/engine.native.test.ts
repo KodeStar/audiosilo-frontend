@@ -111,6 +111,8 @@ jest.mock('expo-file-system', () => {
 });
 
 /* eslint-disable import/first */
+import { File } from 'expo-file-system';
+
 import { engine } from './engine.native';
 /* eslint-enable import/first */
 
@@ -200,6 +202,28 @@ describe('engine.native moveConnection', () => {
     await engine.moveConnection!('srv', 'srv.3');
     await engine.moveConnection!('srv.3', 'srv');
     expect(files()).toEqual({ 'srv/1/A-1/0.mp3': 'a' });
+  });
+});
+
+describe('engine.native fileExists', () => {
+  const uri = `${ROOT}/srv/1/Book-abc/0.mp3`;
+
+  it('a missing file is missing, whatever the caller takes an error for', async () => {
+    expect(await engine.fileExists(uri, true)).toBe(false);
+    seed({ 'srv/1/Book-abc/0.mp3': 'a' });
+    expect(await engine.fileExists(uri)).toBe(true);
+  });
+
+  it('a file that cannot be read answers what the caller asked for', async () => {
+    const exists = jest.spyOn(File.prototype, 'exists', 'get').mockImplementation(() => {
+      throw new Error('EACCES');
+    });
+    try {
+      expect(await engine.fileExists(uri)).toBe(false);
+      expect(await engine.fileExists(uri, true)).toBe(true);
+    } finally {
+      exists.mockRestore();
+    }
   });
 });
 

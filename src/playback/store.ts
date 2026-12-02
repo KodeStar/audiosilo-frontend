@@ -8,6 +8,7 @@ import { invalidateFinishedProgress, qk } from '@/api/hooks';
 import { queryClient } from '@/api/provider';
 import { isReachable, noteFailure, noteSuccess } from '@/api/reachability';
 import type { Book, Chapter, ChaptersResponse, ListeningStart, Progress } from '@/api/types';
+import { engine as downloadEngine } from '@/downloads/engine';
 import {
   adoptStartedChapters,
   downloadedEntryOf,
@@ -47,6 +48,7 @@ import {
   locateBookPlace,
   queueEndsBook,
   restreamQueue,
+  restreamTracks,
   shortOfFileEnd,
   toBookPosition,
   trackIdOf,
@@ -122,7 +124,7 @@ import { spanRecovered } from './span-recovery';
 import { bookSpeed } from './time-left';
 import { flushTimeSaved, noteSilenceSaved, silenceDelta } from './time-saved';
 import { mayNeedWebTranscode } from './transcode';
-import { resolveWebTranscode } from './transcode-capability';
+import { resolveWebTranscode, webTranscodeFromCache } from './transcode-capability';
 import {
   AutoplayBlockedError,
   bookRefOf,
@@ -664,7 +666,7 @@ const savesHeld = (): boolean => saveHold !== null && Date.now() < saveHold.expi
 const SAVE_HOLD_MAX_MS = 5_000;
 /**
  * The download hot-swap onto another file order (a download that holds other files than the
- * stream, `switchCurrentBookToLocal`, whether or not the playing file's index moves): the
+ * stream, `switchCurrentBookSource`, whether or not the playing file's index moves): the
  * book, the file's index in the stream's queue, and the download's queue. The engine reports the download's
  * index before its swap or load returns, while the store still holds the stream's queue: the
  * engine's reports are read back through the download's queue onto the stream's
@@ -694,7 +696,9 @@ let swapHold: {
  * transitions that would otherwise save that place dated now, over another device's newer
  * one. By its key, so the download hot-swap's new `NowPlaying` keeps it. Cleared by the next
  * `playing` (one reported while the reload's load holds the store only once the reload's own
- * play stands) and by `userMoved` (every book switch is one).
+ * play stands) and by `userMoved` (every book switch is one). Also set for a paused book the
+ * removal of its download reloads onto the stream (`switchCurrentBookSource`): nothing was
+ * heard there since its pause saved the place.
  */
 let quietAdopted: string | null = null;
 const heldBySwap = (np: NowPlaying, trackIndex: number) =>
@@ -1388,7 +1392,7 @@ function invalidateProgressLists() {
 
 /** Download the book the user just started listening to, if they've opted in. Because the
  * player hot-swaps to the local copy the moment a download finishes
- * (`switchCurrentBookToLocal`), downloading on start covers a whole series - the next book
+ * (`switchCurrentBookSource`), downloading on start covers a whole series - the next book
  * downloads as soon as "Play next" starts it. Honours the `autoDownloadNext` preference
  * and the network policy (`canAutoDownload`), a podcast episode only with
  * `autoDownloadEpisodes` on too (fe#166, D4b: off by default; one not on its server yet
@@ -3051,12 +3055,20 @@ function pauseFaultedEngine(svc: PlaybackService, np: NowPlaying, state: Playbac
  * book in error, which Android takes up to a second to rebuild), the move the listener made
  * last; else the place the book shows, never below the resume floor, in the playing file when
  * files share its start (`locate`). */
-function reloadPlace(np: NowPlaying): { index: number; positionInTrack: number } {
+function reloadPlace(np: NowPlaying, keepFile = false): { index: number; positionInTrack: number } {
   const ask = askedPlace;
   if (ask?.np === np && ask.landedAt === null)
     return { index: ask.trackIndex, positionInTrack: ask.position };
   const player = usePlayer.getState();
+  // A source change reloads a playing book: a seek the engine took whose target has not
+  // reached the snapshot yet is the place (`pendingSeek`), not the one it left.
+  const seeking = keepFile && !seekReported ? seekOf(np) : null;
+  if (seeking) return { index: seeking.trackIndex, positionInTrack: seeking.position };
   const live = selectBookPosition(player);
+  // A source change keeps the current file even at its exact end, where a lookup by
+  // whole-book seconds would choose the next file.
+  if (keepFile && Number.isFinite(live) && live >= resumeFloor.position)
+    return { index: player.snapshot.trackIndex, positionInTrack: player.snapshot.position };
   // Not `<`: an engine with no place yet (NaN) reloads at the floor, not at NaN.
   const { position, trackIndex: index } = !(live >= resumeFloor.position)
     ? resumeFloor
@@ -3242,6 +3254,15 @@ async function listenerMove(
     if (usePlayer.getState().nowPlaying === np) placeShown(np, trackIndex, position);
     return;
   }
+  // A book kept at its end on the stream when its download went (`switchCurrentBookSource`):
+  // the engine still holds the download's items, in their order, and the fault that has the
+  // next press reload the stream is held by no error (`reportsUnheard`), so an ask would end
+  // it. The engine is not asked: the move shows its place, the fault kept.
+  if (loadedFaulted() && usePlayer.getState().snapshot.state === 'ended') {
+    dropSeeks();
+    if (usePlayer.getState().nowPlaying === np) showPlace(np, trackIndex, position, false);
+    return;
+  }
   const moves = localMoves;
   const ask = askEngineTo(np, trackIndex, position, true);
   // Did the move call off a fault (whose pause may not have landed yet)?
@@ -3295,7 +3316,7 @@ function moveLateTabSeek(from: NowPlaying, to: NowPlaying) {
 }
 
 /** The engine's record of `from` is `to`'s from here, the same book on another queue (the
- * download hot-swap's commit, `commitLocalSwap`): its fault (`faultedBook`), a fault an ask
+ * commit of a source swap, `commitSourceSwap`: the download hot-swap, or a removal back onto the stream): its fault (`faultedBook`), a fault an ask
  * called off (`calledOff`: a late refusal brings it back there), and the ask standing, in the
  * same file, as the store's place moves (`ontoQueue`), and at `lost` for a file that queue
  * lacks. Left on `from` they would stand for nothing: a press would resume a faulted engine,
@@ -4806,7 +4827,7 @@ async function createService(): Promise<PlaybackService> {
     // Before any cut or save that this same report drives.
     const lateLanding = landTabPlaceLate(prev);
     if (lateLanding === 'failed') return;
-    // A download that landed while another book held the engine (`switchCurrentBookToLocal`)
+    // A download that landed while another book held the engine (`switchCurrentBookSource`)
     // is swapped in once a report naming the store's book is taken as its place, past the
     // holds above (a fault's press, an adoption under way, a held error reload it themselves).
     // A load or a start still on its way keeps it (`runDueSwap`).
@@ -5523,9 +5544,9 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       // The engine holds this book at its place now: a place its server answers with later
       // (another device's, newer) is moved to or offered from here.
       if (late) followLatePlace(late, key);
-      // A download that landed before this book was the store's (while its place was looked
-      // up) was seen by nothing: the book streams, and is swapped in as this start ends.
-      if (!dl && downloadedEntryOf(ref)) swapDue = key;
+      // The download may have arrived or been removed while this start looked up the
+      // place, before the registry listener could see this book.
+      if (!!dl !== !!downloadedEntryOf(ref)) swapDue = key;
       // The engine holds the queue built from these chapters now: a download takes them,
       // with a new file order when its server re-ordered the files (`adoptStartedChapters`).
       if (dl && queueChapters) adoptStartedChapters(ref, queueChapters);
@@ -5712,6 +5733,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     // in error at its place, nothing played, until the listener moves it back. Not when a
     // download of the book landed meanwhile (the reload would be of its files, another
     // engine's measure), nor where another tab played it on (`otherTabPlayed`, read below).
+    // Before the attempt begins: a refused press leaves the play state as it found it.
     if (stuckPastMeasure(asked)) {
       clearPlaybackIntent();
       // Faulted: a play the engine makes by itself is paused again (and asks this again), as
@@ -5728,6 +5750,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     // even if the reload's event stream is noisy it still surfaces an error if it
     // never plays.
     beginPlaybackAttempt(askedAt);
+    const attempt = playAttempts;
     const svc = await ensureService();
     // Reloaded where another tab left the book, when one played it on meanwhile.
     const behind = otherTabPlayed;
@@ -5742,7 +5765,6 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     // A move to another tab's place still out, on that book: the hot-swap moved it onto its
     // queue (`moveLateTabSeek`).
     const place = shared ?? (lateTabSeek?.np === np ? lateTabSeek.place : null);
-    if (place) adoptTabPlace(np, place);
     let at: { index: number; positionInTrack: number } = place ?? reloadPlace(np);
     let loaded = np;
     // A download of this book that landed while it failed, one the hot-swap could not take
@@ -5757,28 +5779,68 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
         : null;
     // A book another tab finished starts again from its start, which in another order is
     // not where its first file is (the floor stays 0: `adoptTabPlace`).
-    const local = onto && place?.finished ? { ...onto, index: 0, positionInTrack: 0 } : onto;
-    const moved = local && commitLocalSwap(np, local, true);
-    if (moved) {
+    let swap = onto && place?.finished ? { ...onto, index: 0, positionInTrack: 0 } : onto;
+    const track = swap ? swap.queue.tracks[swap.index] : np.queue.tracks[at.index];
+    // The reload is onto the stream for a download that is gone (`streamSwapOf`).
+    let toStream = false;
+    if (track?.local) {
+      // The registry can outlive the bytes (including an evicted browser cache). A store that
+      // can't be read is no miss: the download is still taken.
+      const moves = localMoves;
+      const present = await downloadEngine.fileExists(track.url, true);
+      if (get().nowPlaying !== np || playAttempts !== attempt || !wantsPlayback) return;
+      // The listener moved while it was checked: the press reloads from there.
+      if (localMoves !== moves) return get().retry(askedAt);
+      if (!present || !downloadedEntryOf(np)) {
+        const api = resolveClient(np.connectionId);
+        if (!api) return get().stop();
+        // A book still streaming (the gone copy was only `onto`) reloads its own streams, as
+        // its start addressed them (a transcoded one stays transcoded).
+        swap = np.queue.tracks.some((t) => t.local)
+          ? streamSwapOf(np, api, at.index, at.positionInTrack)
+          : null;
+        toStream = swap !== null;
+      }
+    }
+    // Taken only once the press goes on to reload: a check above that gave up leaves the
+    // floor and the next start's reason as they were.
+    if (place) adoptTabPlace(np, place);
+    if (swap) {
+      const moved = commitSourceSwap(np, swap, true);
+      if (!moved) return;
       loaded = moved;
-      at = local;
+      at = swap;
     }
     ownLoadTakesEngine();
+    const movesBeforeLoad = localMoves;
     // A seek: its transient zero is no move to the start (`pendingSeek`).
-    await engineMove(
-      loaded,
-      at.index,
-      at.positionInTrack,
-      () =>
-        svc.load(
-          loaded.queue.tracks,
-          at.index,
-          at.positionInTrack,
-          loaded.queue.chapterClips,
-          bookRefOf(loaded),
-        ),
-      true,
-    );
+    try {
+      await engineMove(
+        loaded,
+        at.index,
+        at.positionInTrack,
+        () =>
+          svc.load(
+            loaded.queue.tracks,
+            at.index,
+            at.positionInTrack,
+            loaded.queue.chapterClips,
+            bookRefOf(loaded),
+          ),
+        true,
+      );
+    } catch (err) {
+      // Only a reload onto the stream for a gone download holds its error here; any other
+      // reload's rejection is the caller's, as it always was.
+      if (!toStream) throw err;
+      failedStreamLoad(svc, loaded, at, movesBeforeLoad);
+      return;
+    }
+    // A stop or another book stands. A source swap of this book committed meanwhile (a
+    // download a Cast route remembers, or a gapless web swap) does not play by itself: the
+    // press still plays.
+    const now = get().nowPlaying;
+    if (!now || !sameBook(now, loaded)) return;
     await svc.setRate(get().rate);
     // Paused while it loaded (a Cast receiver answers only once it took the queue), and no play
     // pressed since: that stands, as over a start (`playBook`), not the engine's own play. A play
@@ -6149,10 +6211,9 @@ const idsOf = (queue: Pick<BookQueue, 'tracks'>) => queue.tracks.map((t) => t.id
 const specIds = (specs: { path: string }[], libraryId: number) =>
   specs.map((s) => trackIdOf(libraryId, s.path));
 
-/** The loaded book on its download's queue (`localSwapOf`): the queue, the local cover, the
- * place on it, how far that place moved on the whole-book timeline (`shift`), and whether
- * the queue plays the loaded one's files in its order. */
-type LocalSwap = {
+/** The replacement source and place. A download with a different set of files can shift
+ * the position on the whole-book timeline. Removal keeps the loaded order and offsets. */
+type SourceSwap = {
   queue: BookQueue;
   cover: string | undefined;
   index: number;
@@ -6167,13 +6228,13 @@ type LocalSwap = {
  * track local already, or a download of the same files in an order the engine doesn't play
  * (unless `anyOrder`: a reload, with nothing playing for a new order to cut into). The
  * download takes the chapters the book was started from when they give it the loaded
- * queue's order (`adoptStartedChapters`). See `switchCurrentBookToLocal`.
+ * queue's order (`adoptStartedChapters`). See `switchCurrentBookSource`.
  */
 function localSwapOf(
   nowPlaying: NowPlaying,
   at: { trackIndex: number; position: number },
   anyOrder = false,
-): LocalSwap | null {
+): SourceSwap | null {
   const landed = downloadedEntryOf(nowPlaying);
   if (!landed || landed.manifest.files.length === 0) return null;
 
@@ -6226,15 +6287,60 @@ function localSwapOf(
   return { queue, cover: local.artwork, index, positionInTrack, shift, sameOrder };
 }
 
+/** Readdress the loaded files in place on the timeline, including files from an older
+ * download whose order differs from the server's. */
+function streamSwapOf(
+  np: NowPlaying,
+  api: ApiClient,
+  index: number,
+  positionInTrack: number,
+): SourceSwap | null {
+  const request = lastPlayRequestFor(np);
+  const transcode =
+    !!request && webTranscodeFromCache(np.connectionId, request.book, request.chapterData);
+  const tracks = restreamTracks(np.queue.tracks, api, np.libraryId, np.path, { transcode });
+  if (!tracks) return null;
+  return {
+    queue: { ...np.queue, tracks },
+    cover: tracks[0].artwork,
+    index,
+    positionInTrack,
+    shift: 0,
+    sameOrder: true,
+  };
+}
+
+/** Keep the stream and the chosen place for Retry when a replacement source can't load.
+ * The engine may still have the deleted file open. `at` is the place the load was asked for,
+ * when the listener made no move since `moves`; else the move stands (`reloadPlace`). */
+function failedStreamLoad(
+  svc: PlaybackService,
+  np: NowPlaying,
+  at: { index: number; positionInTrack: number },
+  moves: number,
+) {
+  const { nowPlaying, snapshot } = usePlayer.getState();
+  if (nowPlaying !== np) return;
+  const { index, positionInTrack } = localMoves === moves ? at : reloadPlace(np);
+  endHistory();
+  closeListeningSpan();
+  clearPlaybackIntent();
+  pauseFaultedEngine(svc, np, snapshot.state);
+  usePlayer.setState({
+    snapshot: { ...snapshot, ...shownAt(np, index, positionInTrack, snapshot), state: 'error' },
+  });
+  haltAndPersist();
+}
+
 /**
- * The store moves onto the download's queue (`swap`), only while `nowPlaying` is still its
+ * The store moves onto the replacement queue (`swap`), only while `nowPlaying` is still its
  * book: a stop, a sign-out, a switch of person or another start while the swap was out
  * must not bring it back, nor move another book's floor. The book as committed, or null
  * when it is no longer the store's.
  */
-function commitLocalSwap(
+function commitSourceSwap(
   nowPlaying: NowPlaying,
-  swap: LocalSwap,
+  swap: SourceSwap,
   reloading = false,
 ): NowPlaying | null {
   releaseSwapHold(nowPlaying);
@@ -6284,7 +6390,8 @@ function commitLocalSwap(
  * finishes, in the same file at the same place in it and in the same play state.
  * `playBook` already prefers local when a book is downloaded *before* playback starts;
  * this covers the other order - downloading while it streams - so playback keeps going
- * when the network drops instead of dying with the live stream. Shared by web + native.
+ * when the network drops. Removal switches back to the stream in the loaded file order.
+ * Shared by web and native.
  *
  * The download plays its files in the order the engine already plays them. One made in
  * another order (before the server's v2.4.0 natural order, retried while the new order
@@ -6302,10 +6409,12 @@ function commitLocalSwap(
  * file or a Cast transition retries from the place and route the listener reached.
  * A stop, a replacement book or a copy that never became playable ends the attempt.
  */
-async function switchCurrentBookToLocal() {
+async function switchCurrentBookSource() {
   const state = usePlayer.getState();
   const { nowPlaying, snapshot } = state;
-  if (!nowPlaying || !resolveClient(nowPlaying.connectionId)) return;
+  if (!nowPlaying) return;
+  const toStream = !downloadedEntryOf(nowPlaying);
+  if (toStream && !nowPlaying.queue.tracks.some((t) => t.local)) return;
   // A load holding the store (a start, an adoption's reload: `loadingBook`) leaves the
   // snapshot the PREVIOUS place until it lands, and so does a start of this same book at
   // another place, which holds nothing (`startsInFlight`): the swap runs once they are
@@ -6319,7 +6428,21 @@ async function switchCurrentBookToLocal() {
     swapDue = contentKeyOf(nowPlaying);
     return;
   }
-  const swap = localSwapOf(nowPlaying, snapshot);
+  const api = resolveClient(nowPlaying.connectionId);
+  if (!api) {
+    // A download could play without its sign-in. Save the place and unload it now.
+    if (toStream) await state.stop();
+    return;
+  }
+  const at = toStream
+    ? reloadPlace(nowPlaying, true)
+    : {
+        index: snapshot.trackIndex,
+        positionInTrack: snapshot.position,
+      };
+  const swap = toStream
+    ? streamSwapOf(nowPlaying, api, at.index, at.positionInTrack)
+    : localSwapOf(nowPlaying, snapshot);
   if (!swap) return;
   const { queue, index, positionInTrack, sameOrder } = swap;
   // Playing on means the listener's intent, not an engine at `playing`. A short book
@@ -6329,15 +6452,13 @@ async function switchCurrentBookToLocal() {
   // play left the story stopped on a Play button after a single tap (8b-1, a kid's first
   // story on an iPhone). And an engine still at `playing` with the intent gone is a pause or
   // a stop it has not reported yet (a stop saves the place first): playing on would undo it.
-  const svc = await ensureService();
-
-  // Committed (`commitLocalSwap`) only once the engine has actually moved onto the local
-  // files.
+  const svc = toStream && service ? service : await ensureService();
 
   if (usePlayer.getState().nowPlaying !== nowPlaying) return;
+  if (!toStream && !downloadedEntryOf(nowPlaying)) return;
   if (
     svc.deferLocalSwap?.(sameOrder, () => {
-      if (usePlayer.getState().nowPlaying === nowPlaying) moveOntoDownload();
+      if (usePlayer.getState().nowPlaying === nowPlaying) syncLoadedDownload();
     })
   )
     return;
@@ -6354,14 +6475,27 @@ async function switchCurrentBookToLocal() {
       chapters: queue.chapterClips,
       book: bookRefOf(nowPlaying),
     });
-    commitLocalSwap(nowPlaying, swap);
+    commitSourceSwap(nowPlaying, swap);
+    return;
+  }
+
+  // A book at its end plays nothing: the stream is committed for the next press, which
+  // reloads it (`faultedBook`), and no load runs the end of the book again.
+  if (toStream && usePlayer.getState().snapshot.state === 'ended') {
+    const moved = commitSourceSwap(nowPlaying, swap);
+    if (moved) markFaulted(moved, false);
     return;
   }
 
   // The engine reports the download's track index before its swap or load returns: a load
   // from its call, a gapless swap from its switch (the stream reports its own until then).
   let committed: NowPlaying | null = null;
-  const commit = () => (committed ??= commitLocalSwap(nowPlaying, swap));
+  const commit = () => {
+    committed ??= commitSourceSwap(nowPlaying, swap);
+    // A copy that finished buffering just after removal needs its stream back too.
+    if (!toStream && committed && !downloadedEntryOf(committed)) syncLoadedDownload();
+    return committed;
+  };
   const hold: typeof swapHold = !sameOrder
     ? {
         nowPlaying,
@@ -6375,7 +6509,7 @@ async function switchCurrentBookToLocal() {
   if (hold) swapHold = hold;
   let outcome: SwapOutcome | undefined;
   try {
-    if (svc.swapTo) {
+    if (svc.swapTo && !toStream) {
       // Gapless: keep streaming until the local file is buffered at this position. The
       // swap can be refused (e.g. the local source isn't servable on web) - in that
       // case leave nowPlaying on the streaming queue so playback keeps going.
@@ -6389,8 +6523,21 @@ async function switchCurrentBookToLocal() {
           if (hold) hold.live = true;
         },
       );
-      if (outcome === 'swapped') commitLocalSwap(nowPlaying, swap);
+      if (outcome === 'swapped') commit();
     } else {
+      // Onto the stream, the local files are going away: the stream is committed first, so
+      // later presses keep it even if this load fails. Web loads too, since a refused gapless
+      // swap would leave the active audio element on its deleted URL.
+      const loadingBook = toStream ? commit() : nowPlaying;
+      if (!loadingBook) return;
+      // A paused book's place is not new: the load's `ready` and `paused`, or its failure,
+      // would save it dated now, over another device's newer one. Quiet until it plays or
+      // the listener moves it, as an adoption's reload is (`quietAdopted`).
+      if (toStream && !wantsPlayback) quietAdopted = contentKeyOf(loadingBook);
+      if (toStream && (isDeviceOnline() === false || !isReachable(loadingBook.connectionId))) {
+        failedStreamLoad(svc, loadingBook, swap, localMoves);
+        return;
+      }
       // A play goes on through the load as a start's does: iOS's `load` pauses the player,
       // and that pause must read as the load's, not the listener's (`reloadAdopted`).
       if (wantsPlayback) beginPlaybackAttempt(playAskedAt, playIntent);
@@ -6409,17 +6556,23 @@ async function switchCurrentBookToLocal() {
       // measures the download's file short runs off it the same way: it is asked for the
       // place, in the queue the store holds until the commit (which moves the ask with the
       // place, `moveAsk`). Not a faulted book's: its fault stands, and an ask would end it.
-      const asks = usePlayer.getState().nowPlaying === nowPlaying && faultedBook !== nowPlaying;
-      await (asks ? engineMove(nowPlaying, snapshot.trackIndex, snapshot.position, load) : load());
+      const asks = usePlayer.getState().nowPlaying === loadingBook && faultedBook !== loadingBook;
+      const moves = localMoves;
+      try {
+        await (asks ? engineMove(loadingBook, at.index, at.positionInTrack, load) : load());
+      } catch (err) {
+        if (toStream) failedStreamLoad(svc, loadingBook, swap, moves);
+        throw err;
+      }
       // Committed before the rate and the play, so the play's `playing` (and the save loop
       // it starts) reads the engine's index through the download's queue.
-      const landed = commit();
+      const landed = toStream ? loadingBook : commit();
       if (!landed || usePlayer.getState().nowPlaying !== landed) return;
       // The speed and the intent as they stand now: a speed set or a pause made while the
       // load was out reached the engine before it landed, and stands. So does a play asked
       // for while a paused book's load was out: iOS's `load` paused it again.
       await svc.setRate(usePlayer.getState().rate);
-      if (wantsPlayback && usePlayer.getState().nowPlaying === landed) await svc.play();
+      if (wantsPlayback && usePlayer.getState().nowPlaying === landed) await startLoadedEngine(svc);
     }
   } finally {
     // A refused swap or a failed load: the hold must not outlive it. Only this swap's own:
@@ -6436,7 +6589,7 @@ async function switchCurrentBookToLocal() {
   // Returned, not awaited: this attempt's queue and download map are freed while the
   // next one buffers.
   if (outcome === 'moved' && now && sameBook(now, nowPlaying)) {
-    return switchCurrentBookToLocal();
+    return switchCurrentBookSource();
   }
 }
 
@@ -6706,6 +6859,9 @@ async function adoptNow(
   pausedAt = playing && !startsLoading ? null : 0;
   svc.adoptPlace?.(snapshot);
   const nowPlaying = nowPlayingOf(loaded, book, queue, api, local);
+  // A removal during the service read could not see this book yet. Reload its stream
+  // once the adoption has set the place and play intent.
+  if (local && !downloadedEntryOf(ref)) swapDue = contentKeyOf(nowPlaying);
   // Nor checked for the replay guard (fe#198): offline, a place the car started from an
   // old snapshot must not move another device's further one back. Its PUT saves are
   // guarded until one is PUT, as an unchecked resume's.
@@ -6744,6 +6900,7 @@ async function adoptNow(
     // The store set this `playing` itself, so no engine transition opens its span.
     openListeningSpan();
   }
+  runDueSwap();
   return true;
 }
 
@@ -6811,8 +6968,8 @@ async function playOnNow(evenMarkedDown: boolean, askedAt: number): Promise<bool
   const np = usePlayer.getState().nowPlaying;
   if (!np || !endsPartial(np) || !isDeviceOnline()) return false;
   const api = resolveClient(np.connectionId);
-  const manifest = downloadedEntryOf(np)?.manifest;
-  if (!api || !manifest) return false;
+  const bookSource = downloadedEntryOf(np)?.manifest.book ?? lastPlayRequestFor(np)?.book;
+  if (!api || !bookSource) return false;
   const ref = bookRefOf(np);
   const due = playOnDue();
   const before = usePlayer.getState().snapshot;
@@ -6831,8 +6988,7 @@ async function playOnNow(evenMarkedDown: boolean, askedAt: number): Promise<bool
     return true;
   }
   const book =
-    queryClient.getQueryData<Book>(qk.item(np.connectionId, np.libraryId, np.path)) ??
-    manifest.book;
+    queryClient.getQueryData<Book>(qk.item(np.connectionId, np.libraryId, np.path)) ?? bookSource;
   const specs = served ? bookFileSpecs(book, served) : [];
   const ids = specs.map((f) => trackIdOf(np.libraryId, f.path));
   const last = np.queue.tracks[np.queue.tracks.length - 1]?.id;
@@ -7054,9 +7210,9 @@ function streamsDownloadedFile(np: NowPlaying): boolean {
   return np.queue.tracks.some((t) => !t.local && held.has(t.id));
 }
 
-function moveOntoDownload() {
-  switchCurrentBookToLocal().catch((err) =>
-    console.warn('[player] could not move onto the downloaded copy', err),
+function syncLoadedDownload() {
+  switchCurrentBookSource().catch((err) =>
+    console.warn('[player] could not switch the audio source', err),
   );
 }
 
@@ -7070,22 +7226,24 @@ function runDueSwap() {
   if (loadingBook) return;
   const due = swapDue;
   swapDue = null;
-  if (nowPlaying && contentKeyOf(nowPlaying) === due) moveOntoDownload();
+  if (nowPlaying && contentKeyOf(nowPlaying) === due) syncLoadedDownload();
 }
 usePlayer.subscribe((state, prev) => {
   if (prev.loadingBook && !state.loadingBook) runDueSwap();
 });
 
-// When a download completes for the book that's currently playing, switch it to the
-// local copy (see above).
+// A completed or removed download changes the loaded book's source on every platform.
 useDownloads.subscribe((state, prev) => {
   const np = usePlayer.getState().nowPlaying;
   if (!np) return;
   // Scope by the playing book's own connection so a completing download on ANOTHER
   // server with the same (libraryId, path) can't hot-swap this book to its files.
   const key = downloadKey(np.connectionId, np.libraryId, np.path);
-  if (state.entries[key]?.status === 'downloaded' && prev.entries[key]?.status !== 'downloaded') {
-    moveOntoDownload();
+  if (
+    (state.entries[key]?.status === 'downloaded') !==
+    (prev.entries[key]?.status === 'downloaded')
+  ) {
+    syncLoadedDownload();
   }
 });
 

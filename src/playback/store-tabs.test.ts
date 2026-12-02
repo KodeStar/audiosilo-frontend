@@ -16,6 +16,14 @@ import type { PlaybackService, PlaybackSnapshot, PlaybackTrack } from './types';
 let mockTab: FakeTab;
 /** The engine the tab being loaded gets. */
 let mockEngine: Engine;
+// The browser's downloaded bytes are shared by its tabs, as is its registry.
+const mockDownloadedFiles = new Set<string>();
+jest.mock('@/downloads/engine', () => ({
+  engine: {
+    ...jest.requireActual('@/downloads/engine').engine,
+    fileExists: async (uri: string) => mockDownloadedFiles.has(uri),
+  },
+}));
 /** Every `listen` and `finish` the tabs sent, in the order the server got them, and every
  * span a tab posted to `POST /history` (a server that takes no listening events). */
 const mockServer: { events: ListeningEvent[]; history: { from_pos: number; to_pos: number }[] } = {
@@ -436,6 +444,8 @@ async function openTab(browser: ReturnType<typeof fakeBrowser>, { lateNotice = f
       const path = which.book.rel_path;
       const byPath = new Map(which.chapters.files.map((f) => [f.rel_path, f]));
       const files = order.map((rel, seq) => ({ ...byPath.get(rel)!, seq }));
+      const localFiles = order.map((relPath) => ({ relPath, localUri: `file:///dl/${relPath}` }));
+      for (const file of localFiles) mockDownloadedFiles.add(file.localUri);
       downloads.useDownloads.setState({
         entries: {
           [`c1:2:${path}`]: {
@@ -461,7 +471,7 @@ async function openTab(browser: ReturnType<typeof fakeBrowser>, { lateNotice = f
                   book_offset: index * byPath.get(rel)!.duration,
                 })),
               },
-              files: order.map((relPath) => ({ relPath, localUri: `file:///dl/${relPath}` })),
+              files: localFiles,
               coverUri: null,
               savedAt: '2026-01-01T00:00:00Z',
             },
@@ -531,6 +541,7 @@ afterAll(() => {
 });
 
 beforeEach(() => {
+  mockDownloadedFiles.clear();
   mockServerCaps = undefined;
   mockServer.events = [];
   mockServer.history = [];

@@ -216,8 +216,9 @@ export interface DownloadEngine {
    * reader reads a downloaded book's ebook with it (the app's reads it in chunks itself).
    * Omitted on native. */
   readFile?(localUri: string): Promise<ArrayBuffer | null>;
-  /** Whether a previously downloaded local file still exists on disk. */
-  fileExists(localUri: string): Promise<boolean>;
+  /** Whether a previously downloaded local file still exists on disk. `unreadable` is the
+   * answer when the store itself can't be read (an error, not a miss): false by default. */
+  fileExists(localUri: string, unreadable?: boolean): Promise<boolean>;
   /**
    * Whether a just-downloaded file can actually be *played back offline* right now -
    * stronger than `fileExists`. On web, having bytes in the cache isn't enough: the

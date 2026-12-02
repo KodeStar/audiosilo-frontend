@@ -100,11 +100,11 @@ export const engine: DownloadEngine = {
     return dest.uri;
   },
 
-  async fileExists(localUri) {
+  async fileExists(localUri, unreadable = false) {
     try {
       return new File(localUri).exists;
     } catch {
-      return false;
+      return unreadable;
     }
   },
 

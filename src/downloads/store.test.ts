@@ -2661,6 +2661,20 @@ describe('hydrate holds off what needs the registry', () => {
     expect(await readPersisted()).toEqual({});
   });
 
+  // Another web tab playing the book hears of the removal only from the stored registry.
+  it('a removal is saved before its files are deleted', async () => {
+    await seed({ [savedKey]: downloadedEntry() });
+    await useDownloads.getState().hydrate();
+    const save = AsyncStorage.setItem as jest.Mock;
+    save.mockClear();
+    mockEngine.removeBook.mockClear();
+    await useDownloads.getState().remove('c1', 2, 'A/Book');
+    const writes = save.mock.invocationCallOrder.filter((_, i) => save.mock.calls[i][0] === KEY);
+    expect(writes).not.toHaveLength(0);
+    expect(writes[0]).toBeLessThan(mockEngine.removeBook.mock.invocationCallOrder[0]);
+    expect(await readPersisted()).toEqual({});
+  });
+
   it('a save during hydrate never writes over the saved registry', async () => {
     await seed({ [savedKey]: downloadedEntry() });
     let mid: Record<string, DownloadEntry> | undefined;
