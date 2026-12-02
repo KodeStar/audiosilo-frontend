@@ -3902,6 +3902,52 @@ describe('web transcode negotiation', () => {
     // The engine re-requests at this position (`&t=42`, see service.web.test.ts).
     expect((mockSvc.load as jest.Mock).mock.calls[0][2]).toBe(42);
   });
+
+  it('a Retry whose landed copy is gone reloads the stream as its start chose it', async () => {
+    // The dead stream refuses the copy's gapless swap, so the book still streams.
+    const web = mockSvc as unknown as { swapTo?: jest.Mock };
+    web.swapTo = jest.fn(async () => 'refused');
+    try {
+      const book = undecodable();
+      await startBook(book, 0);
+      pushSnapshot(snap('error', 42));
+      await Promise.resolve();
+      useDownloads.setState({
+        entries: {
+          [`c1:2:${book.rel_path}`]: {
+            connectionId: 'c1',
+            libraryId: 2,
+            path: book.rel_path,
+            title: book.title,
+            status: 'downloaded',
+            progress: 1,
+            bytes: 0,
+            totalBytes: 0,
+            manifest: {
+              book,
+              chapters: null,
+              files: [{ relPath: book.rel_path, localUri: 'file:///dl/0.m4b' }],
+              coverUri: null,
+              savedAt: '2026-01-01T00:00:00Z',
+            },
+          },
+        },
+      });
+      await flushMicrotasks();
+      jest.mocked(downloadEngine.fileExists).mockResolvedValue(false);
+      (mockSvc.load as jest.Mock).mockClear();
+      await usePlayer.getState().retry();
+      expect(downloadEngine.fileExists).toHaveBeenCalledWith('file:///dl/0.m4b', true);
+      // The cached capability is not known here: the start's own answer stands.
+      expect(loadedTracks()[0]).toMatchObject({
+        url: 'stream:2:A/Book.m4b:transcode',
+        transcoded: true,
+      });
+    } finally {
+      delete web.swapTo;
+      useDownloads.setState({ entries: {} });
+    }
+  });
 });
 
 // --- finishBook (mark the current book finished) -----------------------------

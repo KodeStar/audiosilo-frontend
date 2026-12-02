@@ -2602,7 +2602,13 @@ media GETs only.
   book. Web uses a regular load here since the old source is being deleted. Cast keeps
   the streams for hand-back. An unreachable stream leaves the place in the player's
   error state for Retry. With no signed-in connection the player saves and closes.
-  Retry checks the selected local file on disk or in the browser cache before using it.
+  A paused book's reload saves no place until it plays or the listener moves it
+  (`quietAdopted`). A book at its end keeps its end: the stream is committed with no load,
+  the book faulted so the next press reloads it. A playing book reloads at a seek still on
+  its way (`pendingSeek`), not the place it left.
+  Retry checks the selected local file on disk or in the browser cache before using it; a
+  book still streaming (the gone copy was only the one it would have moved onto) reloads
+  its own streams.
 - **Native counts go through `nativeNumber`** (`src/lib/native-number.ts`): since SDK 58 the iOS
   bridge sends a Swift `Int64`/`UInt64` as a JS `bigint` (typed `number`), and a bigint throws
   where it meets a number. expo-file-system's `File.size`, `Paths.totalDiskSpace` /

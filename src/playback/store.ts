@@ -5794,7 +5794,11 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       if (!present || !downloadedEntryOf(np)) {
         const api = resolveClient(np.connectionId);
         if (!api) return get().stop();
-        swap = streamSwapOf(np, api, at.index, at.positionInTrack);
+        // A book still streaming (the gone copy was only `onto`) reloads its own streams, as
+        // its start addressed them (a transcoded one stays transcoded).
+        swap = np.queue.tracks.some((t) => t.local)
+          ? streamSwapOf(np, api, at.index, at.positionInTrack)
+          : null;
         toStream = swap !== null;
       }
     }
