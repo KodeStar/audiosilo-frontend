@@ -1415,7 +1415,15 @@ final class RenditionPlanTests: XCTestCase {
 
   // A download's 401, 403 or 404 changes its book only as the account's server's; another's, or one
   // with no answer, is a broken transfer (fe#560, fe#568).
-  func testADownloads401FromAnotherServerIsABrokenTransfer() {
+  func testADownloadsRefusalFromAnotherServerIsABrokenTransfer() {
+    // What disproves the address the refusal came from: another box's answer, not silence.
+    XCTAssertFalse(ServerAnswer.disproves(nil, serverId: "srv"), "no answer")
+    XCTAssertFalse(ServerAnswer.disproves(ServerAnswer(base: "https://paired", id: "srv"), serverId: "srv"))
+    XCTAssertFalse(ServerAnswer.disproves(ServerAnswer(base: "https://paired:8443", id: "srv"), serverId: "srv"), "its own https")
+    XCTAssertTrue(ServerAnswer.disproves(ServerAnswer(base: "https://paired", id: "other"), serverId: "srv"))
+    XCTAssertTrue(ServerAnswer.disproves(ServerAnswer(base: "https://paired", id: ""), serverId: "srv"), "a page")
+    XCTAssertTrue(ServerAnswer.disproves(ServerAnswer(base: "https://paired", id: "srv"), serverId: nil), "no account read")
+
     let tag = DownloadTaskTag(book: "b", path: "p")
     let signedOut = DownloadEvent.refused(tag, APIError(status: 401), authorization: "Bearer t", base: "https://paired")
     guard case .refused = signedOut.settled(answered: "srv", serverId: "srv") else { return XCTFail("the server's own") }

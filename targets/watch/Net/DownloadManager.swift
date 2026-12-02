@@ -67,6 +67,8 @@ final class DownloadManager: ObservableObject {
   private var handedOff: [DownloadTaskTag: URLSessionTask] = [:]
   private var requeue = DownloadRequeue()
   private var pendingChecks: [DownloadAddressCheck] = []
+  /// The tokenless ask under way at each address (`whoAnswers`).
+  private var asking: [String: Task<ServerAnswer?, Never>] = [:]
   private var listing: Task<Void, Never>?
   var holds: (String) -> Bool = { _ in false }
 
@@ -323,6 +325,18 @@ final class DownloadManager: ObservableObject {
       reload()
     }
     sweepStaging(olderThan: 0)
+  }
+
+  /// Who answers at `base`, asked patiently with no token. A book's refused files, and the connection
+  /// probe, share one ask per address rather than each sending its own.
+  private func whoAnswers(_ base: String) async -> ServerAnswer? {
+    let key = AddressPicker.trimSlashes(base)
+    if let ask = asking[key] { return await ask.value }
+    let ask = Task { await APIClient.patientProbe(base) }
+    asking[key] = ask
+    let answer = await ask.value
+    if asking[key] == ask { asking[key] = nil }
+    return answer
   }
 
   /// Take back known tasks at a disproved address immediately, then check tasks restored by watchOS
@@ -658,13 +672,13 @@ final class DownloadManager: ObservableObject {
       let serverId = account()?.serverId
       Task {
         var answer: ServerAnswer?
-        if let base { answer = await APIClient.patientProbe(base) }
+        if let base { answer = await whoAnswers(base) }
         let settled = e.settled(answered: base.flatMap { answer?.serverId(at: $0) }, serverId: serverId)
         if let task, task.taskDescription == nil { return }
         if let base, case .failed = settled {
           // Another box answered there: no token goes there, and its transfers go. No answer, or this
           // server's own at its https: only the proof ends.
-          if let answer, serverId.map({ answer.proven(for: $0) == nil }) ?? true { disproved(base) } else { unreachable(base) }
+          if ServerAnswer.disproves(answer, serverId: serverId) { disproved(base) } else { unreachable(base) }
         }
         handle(settled, from: task, asked: true)
       }
@@ -788,15 +802,14 @@ final class DownloadManager: ObservableObject {
         let base = client()?.base
         var online = false
         if let base {
-          // Patient, as for an address with none left to try: no answer here takes back every
-          // transfer going on there, and those transfers are what keeps a slow link busy.
-          let answered = await APIClient.patientProbe(base)
-          let proven = answered?.proven(for: owner.serverId)
-          online = proven.map { AddressPicker.sameURL($0, base) } == true
-          // Another server's answer: no token goes there any more (fe#560). No answer, or this
-          // server's own at another base (its https), ends the proof without forgetting the address.
+          // Patient, as for an address with none left to try: the transfers going on there are what
+          // keeps a slow link busy, and no answer ends the address's proof.
+          let answered = await whoAnswers(base)
+          online = answered?.proven(for: owner.serverId).map { AddressPicker.sameURL($0, base) } == true
+          // Another server's answer: no token goes there any more, and its transfers go (fe#560). No
+          // answer, or this server's own at another base (its https), only ends the proof.
           if !online, !Task.isCancelled, account() == owner {
-            if answered == nil || proven != nil { unreachable(base) } else { disproved(base) }
+            if ServerAnswer.disproves(answered, serverId: owner.serverId) { disproved(base) } else { unreachable(base) }
           }
         } else {
           online = (try? await serverClient()) != nil

@@ -146,7 +146,7 @@ final class AddressPick {
       }
       for old in previous {
         self.sources[old] = nil
-        self.withdraw(old, forget: answer != nil && base == nil)
+        self.withdraw(old, forget: ServerAnswer.disproves(answer, serverId: serverId))
       }
       return answer
     }

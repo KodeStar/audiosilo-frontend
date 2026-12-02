@@ -66,6 +66,13 @@ struct ServerAnswer {
   func proven(for serverId: String) -> String? {
     !id.isEmpty && id == serverId ? base : nil
   }
+
+  /// Whether `answer` is evidence its address is not `serverId`'s: another or no `server_id` (with no
+  /// account read, any answer). No answer is none, nor this server's own at another base (fe#568).
+  static func disproves(_ answer: ServerAnswer?, serverId: String?) -> Bool {
+    guard let answer else { return false }
+    return serverId.map { answer.proven(for: $0) == nil } ?? true
+  }
 }
 
 typealias ServerProbe = (String) async -> ServerAnswer?
