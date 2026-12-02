@@ -2564,7 +2564,7 @@ describe('the download hot-swap across file orders', () => {
       for (let retry = 0; retry < 2; retry++) {
         pushSnapshot(snap('error', 12, { trackIndex: 1, duration: 30 }));
         await usePlayer.getState().retry();
-        expect(downloadEngine.fileExists).toHaveBeenCalledWith(urlOf(file));
+        expect(downloadEngine.fileExists).toHaveBeenCalledWith(urlOf(file), true);
         expect(swapLoad()).toEqual(place);
         expect(queueUrls()).toEqual(streams);
       }

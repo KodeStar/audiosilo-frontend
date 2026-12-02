@@ -5769,9 +5769,10 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     // The reload is onto the stream for a download that is gone (`streamSwapOf`).
     let toStream = false;
     if (track?.local) {
-      // The registry can outlive the bytes (including an evicted browser cache).
+      // The registry can outlive the bytes (including an evicted browser cache). A store that
+      // can't be read is no miss: the download is still taken.
       const moves = localMoves;
-      const present = await downloadEngine.fileExists(track.url);
+      const present = await downloadEngine.fileExists(track.url, true);
       if (get().nowPlaying !== np || playAttempts !== attempt || !wantsPlayback) return;
       // The listener moved while it was checked: the press reloads from there.
       if (localMoves !== moves) return get().retry(askedAt);
