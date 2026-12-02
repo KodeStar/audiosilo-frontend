@@ -4,7 +4,9 @@ import { AppState, type AppStateStatus, Platform } from 'react-native';
 
 import { sessionReady } from '@/api/connection-clients';
 import type { User } from '@/api/types';
+import * as knownServers from '@/lib/known-servers';
 import { forgetProxySets, PROXY_SETS_KEY, PROXY_SETS_MARKER_KEY } from '@/lib/proxy-headers-store';
+import * as storage from '@/lib/storage';
 import { readCalendarLink, saveCalendarLink } from '@/lib/upcoming-calendar';
 import {
   connectProxyHeaders,
@@ -486,6 +488,104 @@ describe('session store (multi-connection)', () => {
       expect(
         useSession.getState().connections.find((x) => x.id === 'srv-a.1')!.needsReconnect,
       ).toBeUndefined();
+    });
+
+    it('keeps a flag set and a flag cleared while another sign-in writes storage', async () => {
+      const { setSession, markNeedsReconnect, clearNeedsReconnect } = useSession.getState();
+      const a = await addA();
+      const b = await setSession({
+        serverUrl: 'https://b',
+        serverId: 'srv-b',
+        token: 'tB',
+        user: mkUser('b'),
+      });
+      markNeedsReconnect(b, 'auth');
+      const remember = knownServers.remember;
+      const write = jest.spyOn(knownServers, 'remember').mockImplementationOnce(async (entry) => {
+        await remember(entry);
+        markNeedsReconnect(a, 'auth');
+        clearNeedsReconnect(b);
+      });
+      try {
+        await setSession({
+          serverUrl: 'https://c',
+          serverId: 'srv-c',
+          token: 'tC',
+          user: mkUser('c'),
+        });
+        expect(useSession.getState().connections.map((c) => [c.id, c.needsReconnect])).toEqual([
+          [a, 'auth'],
+          [b, undefined],
+          ['srv-c.1', undefined],
+        ]);
+        expect(await AsyncStorage.getItem('audiosilo.connections')).not.toContain('needsReconnect');
+      } finally {
+        write.mockRestore();
+      }
+    });
+
+    it('keeps a flag raised while a user refresh or a removal writes the list', async () => {
+      const { setSession, markNeedsReconnect } = useSession.getState();
+      const a = await addA();
+      const b = await setSession({
+        serverUrl: 'https://b',
+        serverId: 'srv-b',
+        token: 'tB',
+        user: mkUser('b'),
+      });
+      const c = await setSession({
+        serverUrl: 'https://c',
+        serverId: 'srv-c',
+        token: 'tC',
+        user: mkUser('c'),
+      });
+      const setItem = storage.setItem;
+      let onWrite: (() => void) | null = null;
+      const write = jest.spyOn(storage, 'setItem').mockImplementation(async (key, value) => {
+        await setItem(key, value);
+        if (key === 'audiosilo.connections') onWrite?.();
+      });
+      try {
+        onWrite = () => markNeedsReconnect(b, 'auth');
+        await useSession.getState().setConnectionUser(a, { ...mkUser('a'), username: 'renamed' });
+        onWrite = () => markNeedsReconnect(c, 'server-reset');
+        await useSession.getState().removeConnection(a);
+        expect(useSession.getState().connections.map((x) => [x.id, x.needsReconnect])).toEqual([
+          [b, 'auth'],
+          [c, 'server-reset'],
+        ]);
+      } finally {
+        write.mockRestore();
+      }
+    });
+
+    it("keeps the remembered server's addresses for a reset whose old connection kept none", async () => {
+      const { setSession } = useSession.getState();
+      const home = 'http://192.168.1.9:8080';
+      await knownServers.remember({
+        serverUrl: 'https://new.example',
+        name: 'New',
+        serverId: 'srv-new',
+        addresses: { home },
+      });
+      const old = await setSession({
+        serverUrl: 'https://box.example',
+        serverId: 'srv-old',
+        token: 'tOld',
+        user: mkUser('a'),
+      });
+      const id = await setSession({
+        serverUrl: 'https://box.example',
+        serverId: 'srv-new',
+        token: 'tNew',
+        user: mkUser('a'),
+        signedInAt: 'https://box.example',
+        resetFrom: { id: old, serverUrl: 'https://box.example' },
+        retire: [old],
+      });
+      expect(useSession.getState().connections).toMatchObject([
+        { id, serverUrl: 'https://box.example', addresses: { home } },
+      ]);
     });
 
     it('re-pairing (setSession) clears the flag, and it never persists across a hydrate', async () => {

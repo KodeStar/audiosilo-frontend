@@ -906,6 +906,35 @@ describe('two tabs writing at once (web, Web Locks)', () => {
     }
   });
 
+  it('keeps local reconnect changes during a sign-in after catching up with another tab', async () => {
+    const { a, b, alex, sam, browser } = await twoTabs();
+    const release = browser.hold();
+    const storage = b.env.localStorage;
+    const setItem = storage.setItem;
+    try {
+      const newId = await signIn(a, 3, 'kit', 'kit-token');
+      b.useSession.getState().markNeedsReconnect(sam, 'auth');
+      storage.setItem = (key, value) => {
+        setItem(key, value);
+        if (key === CONNECTIONS_KEY) {
+          b.useSession.getState().markNeedsReconnect(alex, 'server-reset');
+          b.useSession.getState().clearNeedsReconnect(sam);
+        }
+      };
+      const renewed = await signIn(b, 3, 'kit', 'renewed');
+      expect(renewed).toBe(newId);
+      expect(b.useSession.getState().connections.map((c) => [c.id, c.needsReconnect])).toEqual([
+        [sam, undefined],
+        [alex, 'server-reset'],
+        [newId, undefined],
+      ]);
+      expect(browser.data.get(CONNECTIONS_KEY)).not.toContain('needsReconnect');
+    } finally {
+      storage.setItem = setItem;
+      release();
+    }
+  });
+
   describe('an HTTPS upgrade decided against the list as stored', () => {
     const lan = 'http://192.168.1.20:8080';
     const away = 'https://books.example.com';
@@ -931,6 +960,29 @@ describe('two tabs writing at once (web, Web Locks)', () => {
         await upgrade(b);
         expect(b.useSession.getState().connections).toMatchObject([
           { id, serverUrl: away, token: 'https-sign-in', addresses: { home: lan, away } },
+        ]);
+      } finally {
+        release();
+      }
+    });
+
+    it('keeps the paired HTTP URL when the HTTPS sign-in names itself as home for the first time', async () => {
+      const browser = fakeBrowser();
+      const a = openTab(browser);
+      const b = openTab(browser);
+      await b.useSession.getState().hydrate();
+      const release = browser.hold();
+      try {
+        const id = await signIn(a, 1, 'alex', 'http-sign-in', 'srv', lan);
+        await b.useSession.getState().setSession({
+          serverUrl: away,
+          serverId: 'srv',
+          token: 'renewed',
+          user: mkUser(1, 'alex'),
+          addresses: { home: away },
+        });
+        expect(b.useSession.getState().connections).toMatchObject([
+          { id, serverUrl: lan, token: 'renewed', addresses: { home: away } },
         ]);
       } finally {
         release();

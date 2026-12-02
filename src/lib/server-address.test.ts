@@ -5,6 +5,7 @@ import {
   chooseAddress,
   fallbackAddress,
   isOwnAddress,
+  lentUrlAfterSignIn,
   mergeAddresses,
   pickAddress,
   sameAddresses,
@@ -137,6 +138,22 @@ describe('addressKind / isOwnAddress', () => {
     expect(isOwnAddress(HOME, c)).toBe(true);
     expect(isOwnAddress(AWAY, c)).toBe(true);
     expect(isOwnAddress('http://10.0.0.9', c)).toBe(false);
+  });
+});
+
+describe('lentUrlAfterSignIn', () => {
+  it('lends an HTTP URL to an HTTPS sign-in only when the account signed in at that URL', () => {
+    // Through the lender's HTTPS home or away address: the address signed in at.
+    expect(lentUrlAfterSignIn(HOME, AWAY)).toBe(AWAY);
+    expect(lentUrlAfterSignIn(HOME, AWAY, AWAY)).toBe(AWAY);
+    // A link's HTTP fallback answered at another HTTP address: still never the lender's.
+    expect(lentUrlAfterSignIn(HOME, AWAY, 'http://10.0.0.9:8080')).toBe(AWAY);
+    // The fallback answered at the lender's URL itself (a trailing slash does not matter).
+    expect(lentUrlAfterSignIn(HOME, AWAY, `${HOME}/`)).toBe(HOME);
+  });
+  it('gives the address signed in at when it is no HTTPS upgrade', () => {
+    expect(lentUrlAfterSignIn(AWAY, HOME, AWAY)).toBe(HOME);
+    expect(lentUrlAfterSignIn(HOME, 'http://10.0.0.9:8080', HOME)).toBe('http://10.0.0.9:8080');
   });
 });
 

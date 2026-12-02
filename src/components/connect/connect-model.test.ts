@@ -58,6 +58,27 @@ describe('repairPlan', () => {
     ).toEqual({ serverUrl: 'http://books.example.com', addresses: { home } });
   });
 
+  it.each([
+    ['stored', AWAY, 'https://new-home.example.com', AWAY, HOME],
+    ['in the answer', 'https://old-home.example.com', AWAY, AWAY, HOME],
+    [
+      'neither',
+      'https://old-home.example.com',
+      'https://new-home.example.com',
+      'https://moved.example.com',
+      'https://moved.example.com',
+    ],
+  ])('checks both homes before an HTTPS upgrade (%s)', (_, stored, fresh, pending, saved) => {
+    const c = { ...conn, addresses: { home: stored } };
+    const plan = repairPlan({
+      pending,
+      serverId: 'srv-1',
+      connections: [c],
+      answer: { home: fresh + '/' },
+    });
+    expect(plan.serverUrl).toBe(saved);
+  });
+
   it('keeps no HTTP home when the HTTPS address it upgrades to is on the home network', () => {
     const lan = 'https://nas.local:8443';
     expect(
@@ -88,7 +109,7 @@ describe('repairPlan', () => {
     });
   });
 
-  it('carries a reset server over to its new identity: old serverUrl and addresses', () => {
+  it('saves HTTPS for a reset and identifies the old account by its former paired URL', () => {
     expect(
       repairPlan({
         pending: AWAY,
@@ -97,7 +118,12 @@ describe('repairPlan', () => {
         reconnectId: 'srv-1',
         answer: { away: AWAY },
       }),
-    ).toEqual({ serverUrl: HOME, addresses: { home: HOME, away: AWAY } });
+    ).toEqual({
+      serverUrl: AWAY,
+      addresses: { home: HOME, away: AWAY },
+      resetFrom: { id: conn.id, serverUrl: HOME },
+      staleAt: HOME,
+    });
   });
 
   it('does not carry anything over without the reconnect it was started for', () => {
@@ -124,6 +150,78 @@ describe('repairPlan', () => {
     expect(repairPlan({ pending: AWAY, serverId: 'srv-9', connections: [], known })).toEqual({
       serverUrl: AWAY,
       addresses: undefined,
+    });
+  });
+
+  describe('an HTTPS sign-in at a home the answer names', () => {
+    const lan = 'http://192.168.1.5:8080';
+    const nas = 'https://nas.local:8443';
+    const plan = (input: Partial<Parameters<typeof repairPlan>[0]>) =>
+      repairPlan({
+        pending: nas,
+        serverId: 'srv-9',
+        connections: [],
+        answer: { home: nas },
+        ...input,
+      });
+
+    it('saves the HTTPS address, never an HTTP URL of a base it did not come through', () => {
+      const known = { serverId: 'srv-9', serverUrl: lan, name: 'NAS' };
+      expect(plan({ known }).serverUrl).toBe(nas);
+      const other = { id: 'srv-9.2', serverId: 'srv-9', serverUrl: lan, user: { id: 2 } };
+      expect(plan({ connections: [other], userId: 1 }).serverUrl).toBe(nas);
+    });
+
+    it("keeps the signer's own HTTP URL (#577)", () => {
+      const own = { id: 'srv-9.1', serverId: 'srv-9', serverUrl: lan, user: { id: 1 } };
+      expect(plan({ connections: [own], userId: 1 }).serverUrl).toBe(lan);
+    });
+
+    describe("the remembered server's or another person's HTTP URL, its home being the HTTPS one", () => {
+      const addresses = { home: nas };
+      const known = { serverId: 'srv-9', serverUrl: lan, name: 'NAS', addresses };
+      const other = {
+        id: 'srv-9.2',
+        serverId: 'srv-9',
+        serverUrl: lan,
+        addresses,
+        user: { id: 2 },
+      };
+
+      it('is not lent to a sign-in at that home: the HTTPS address is saved', () => {
+        // Stale identities are still looked for at the URL it no longer lends.
+        const saved = { serverUrl: nas, addresses: { home: nas }, staleAt: lan };
+        expect(plan({ known })).toEqual(saved);
+        expect(plan({ connections: [other], userId: 1 })).toEqual(saved);
+        // Nor when a link's fallback answered at another HTTP address.
+        expect(plan({ known, answeredAt: 'http://10.0.0.9:8080' })).toEqual(saved);
+      });
+
+      it('is lent when the account signed in at that URL itself (a link fallback)', () => {
+        const lent = { serverUrl: lan, addresses: { home: nas } };
+        expect(plan({ known, answeredAt: lan })).toEqual(lent);
+        expect(plan({ connections: [other], userId: 1, answeredAt: lan })).toEqual(lent);
+      });
+    });
+
+    describe("a reset's HTTP URL, its home being the HTTPS one", () => {
+      const old = { id: 'srv-1.1', serverId: 'srv-1', serverUrl: lan, addresses: { home: nas } };
+      const reset = (answeredAt?: string) =>
+        plan({ connections: [old], reconnectId: old.id, userId: 1, answeredAt });
+      const resetFrom = { id: old.id, serverUrl: lan };
+
+      it('is not lent to a sign-in at that home: the HTTPS address is saved', () => {
+        expect(reset()).toEqual({
+          serverUrl: nas,
+          addresses: { home: nas },
+          resetFrom,
+          staleAt: lan,
+        });
+      });
+
+      it('is lent when the account signed in at that URL itself (a link fallback)', () => {
+        expect(reset(lan)).toEqual({ serverUrl: lan, addresses: { home: nas }, resetFrom });
+      });
     });
   });
 
@@ -170,10 +268,11 @@ describe('repairPlan', () => {
           userId: 5,
         }),
       ).toEqual({ serverUrl: 'https://kit.example', addresses: undefined });
-      // Another user signing in through one of the server's addresses: that server's.
+      // Another user signing in through one of the server's addresses saves HTTPS, and
+      // looks for their stale identity at that connection's paired URL.
       expect(
         repairPlan({ pending: AWAY, serverId: 'srv-1', connections: [sam, kit], userId: 9 }),
-      ).toEqual({ serverUrl: HOME, addresses: undefined });
+      ).toEqual({ serverUrl: AWAY, addresses: undefined, staleAt: HOME });
     });
 
     it('carries a reset server over from the reconnect it was started for', () => {
@@ -186,7 +285,12 @@ describe('repairPlan', () => {
           answer: { away: AWAY },
           userId: 3,
         }),
-      ).toEqual({ serverUrl: HOME, addresses: { home: HOME, away: AWAY } });
+      ).toEqual({
+        serverUrl: AWAY,
+        addresses: { home: HOME, away: AWAY },
+        resetFrom: { id: sam.id, serverUrl: HOME },
+        staleAt: HOME,
+      });
     });
   });
 });

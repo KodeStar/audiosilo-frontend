@@ -57,12 +57,18 @@ function update(next: (current: KnownServer[]) => KnownServer[] | undefined): Pr
  * when the server minted a fresh `serverId` (a rebuilt/reset server) - otherwise
  * that address would show two identical "Reconnect to <name>" rows, one pointing at
  * a dead identity. The entry is stored as given: the session merges its addresses
- * with what the device knew before handing them over. */
-export async function remember(entry: KnownServer): Promise<void> {
+ * with what the device knew before handing them over. A confirmed reset also replaces
+ * its former server ID when its new paired URL differs. */
+export async function remember(entry: KnownServer, resetServerId?: string): Promise<void> {
   if (!entry.serverId) return;
   await update((current) => [
     entry,
-    ...current.filter((e) => e.serverId !== entry.serverId && e.serverUrl !== entry.serverUrl),
+    ...current.filter(
+      (e) =>
+        e.serverId !== entry.serverId &&
+        e.serverUrl !== entry.serverUrl &&
+        e.serverId !== resetServerId,
+    ),
   ]);
 }
 
@@ -79,9 +85,9 @@ export async function rememberAddresses(
   );
 }
 
-/** The addresses a remembered server had, if any. */
-export async function knownAddresses(serverId: string): Promise<ServerAddresses | undefined> {
-  return (await list()).find((e) => e.serverId === serverId)?.addresses;
+/** The saved URL and routes a sign-in to this server can use after signing out. */
+export async function knownServer(serverId: string): Promise<KnownServer | undefined> {
+  return (await list()).find((e) => e.serverId === serverId);
 }
 
 /** Drop a remembered server (the connect screen's "forget" affordance). */

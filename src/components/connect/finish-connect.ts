@@ -1,6 +1,6 @@
 import { router } from 'expo-router';
 
-import { setAddressPick } from '@/api/address-route';
+import { setAddressPick, useAddressRoute } from '@/api/address-route';
 import { keptSetRefused } from '@/api/connect-client';
 import type { AuthSession, ServerAddresses } from '@/api/types';
 import { KIDS_PATH } from '@/components/kids/kids-model';
@@ -9,11 +9,11 @@ import { leaveOnboarding } from '@/components/shell/leave-onboarding';
 import i18n from '@/i18n';
 import { isKidAccount } from '@/lib/account';
 import { connectionIdOf, priorConnection } from '@/lib/connection-id';
-import { list as listKnownServers } from '@/lib/known-servers';
+import { knownServer } from '@/lib/known-servers';
 import { bookHref, type ConnectBook } from '@/lib/paths';
 import { currentNavState, type NavRoute, popTabToRoot, stackRoutesOf } from '@/lib/root-stack';
 import { type ProxyHeaders, proxyOriginChoices, sameProxyHeaders } from '@/lib/proxy-headers';
-import { mergeAddresses } from '@/lib/server-address';
+import { isHttpsUpgrade, mergeAddresses } from '@/lib/server-address';
 import {
   activeProfile,
   DEFAULT_BEDTIME,
@@ -55,11 +55,12 @@ export function readyHref(connectionId: string) {
  * for this sign-in when it isn't `serverUrl` (a pairing link's plain-http home, after its
  * https base could not connect): it becomes the connection's address pick before anything
  * else is sent, so the first requests go where the server answers; the address runner
- * checks it as for any home pick (and leaves it on another network). It never becomes the
- * connection's `serverUrl`, the address used when home is not an option (a connection this
- * device has keeps the one it saved, `repairPlan`). `book` is the
- * book the link asked to open (the admin console's "Listen in player"): the flow ends on its
- * page instead, first connection or not. `carried` is the proxy headers set (fe#167) the
+ * checks it as for any home pick (and leaves it on another network). It becomes the
+ * connection's `serverUrl`, the address used when home is not an option, only as the paired
+ * URL another person's connection, the remembered server or a reset lends
+ * (`lentUrlAfterSignIn`); the signer's own connection keeps the one it saved (`repairPlan`).
+ * `book` is the book the link asked to open (the admin console's "Listen in player"): the
+ * flow ends on its page instead, first connection or not. `carried` is the proxy headers set (fe#167) the
  * successful exchange or sign-in went out with (`connectClientFor`): kept as its origin's
  * set only when it is the one typed on the connect screen (`pendingProxyHeaders`), never a
  * kept set written back, and never over a set a full account here reaches when the sign-in is
@@ -85,23 +86,25 @@ export async function finishConnect(input: {
   // person's profile, their PIN with it, into the one listening).
   if (sessionHydrateFailed()) await useSession.getState().hydrate();
   // The remembered server, for a sign-in again after signing out (`repairPlan`).
-  const known = (await listKnownServers()).find((k) => k.serverId === serverId);
+  const known = await knownServer(serverId);
   const { connections, setSession } = useSession.getState();
   const first = isFirstConnection(connections);
   // Still a reconnect of the banner's connection? Decided by the server that answered, not
   // the address (fe#298).
+  const signedInAt = input.answeredAt ?? input.serverUrl;
   const reconnectId = reconnectFor(
     input.reconnectId,
-    { serverId, username: input.session.user.username, base: input.serverUrl },
+    { serverId, username: input.session.user.username, base: signedInAt },
     connections,
   );
+  const answer = mergeAddresses(input.linkAddresses, input.session.addresses);
   const plan = repairPlan({
     pending: input.serverUrl,
     answeredAt: input.answeredAt,
     serverId,
     connections,
     reconnectId,
-    answer: mergeAddresses(input.linkAddresses, input.session.addresses),
+    answer,
     known,
     userId: input.session.user.id,
     username: input.session.user.username,
@@ -128,7 +131,7 @@ export async function finishConnect(input: {
           staleIdentities(
             connections,
             serverId,
-            plan.serverUrl,
+            plan.staleAt ? [plan.serverUrl, plan.staleAt] : plan.serverUrl,
             reconnectId !== undefined ? [reconnectId] : [],
           ).map((c) => c.id),
           useProfiles.getState(),
@@ -181,20 +184,35 @@ export async function finishConnect(input: {
     (await keptSetRefused(kept))
       ? kept
       : undefined;
-  if (input.answeredAt) setAddressPick(pickId, input.answeredAt);
+  // A sign-in at an HTTPS home can keep an HTTP paired URL. Start at the address
+  // that just authenticated this account. An old HTTP pick also yields to that HTTPS
+  // sign-in until the runner checks it for the new session.
+  const previousPick = useAddressRoute.getState().picks[pickId];
+  const upgradesPick =
+    isHttpsUpgrade(plan.serverUrl, signedInAt) ||
+    (!!previousPick && isHttpsUpgrade(previousPick, signedInAt));
+  const firstPick = input.answeredAt ?? (upgradesPick ? signedInAt : undefined);
+  if (firstPick) setAddressPick(pickId, firstPick);
   const id = await setSession({
     serverUrl: plan.serverUrl,
     serverId,
     token: input.session.token,
     user: input.session.user,
     ...(input.name ? { name: input.name } : {}),
-    addresses: plan.addresses,
+    addresses: answer,
+    signedInAt,
+    resetFrom: plan.resetFrom,
+    staleAt: plan.staleAt,
     retire,
     ...(proxyHeaders ? { proxyHeaders, proxyUnsent: !gotIn } : {}),
     ...(keptRefused ? { proxyKeptRefused: keptRefused } : {}),
   }).catch((e: unknown) => {
-    // Nothing was stored: a new connection's pick goes with it.
-    if (input.answeredAt && !existing) setAddressPick(pickId, null);
+    // Nothing was stored: a new connection's pick goes with it, and a re-pair's goes
+    // back to the one it had. Not over one the runner made meanwhile: after a network move
+    // the old pick was checked on the network the device left.
+    if (firstPick && useAddressRoute.getState().picks[pickId] === firstPick) {
+      setAddressPick(pickId, (existing && previousPick) || null);
+    }
     throw e;
   });
   await placeSignedIn(id, hadProfile?.id ?? null, newPerson);

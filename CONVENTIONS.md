@@ -331,7 +331,10 @@ The flag is a per-connection `Connection.needsReconnect?: 'auth' | 'server-reset
 (stripped from the persisted shape, recomputed from the next failure), and marking it
 never removes the connection or its token (only a successful `setSession` re-pair replaces
 the token) - and `markNeedsReconnect` never downgrades a `server-reset` flag to `auth`, so
-frequent authed 401s can't clobber the rarer, more informative server-reset reason. A
+frequent authed 401s can't clobber the rarer, more informative server-reset reason.
+A sign-in, a user refresh and a removal apply their change to the live connection list
+after their storage writes. Flags raised or cleared for other accounts during those writes
+keep their latest value. A
 re-pair of a reset server (a *stale same-URL connection under a different `server_id`*,
 `staleIdentities`) retires **only the signer's own** stale identity (`setSession({ retire })`;
 `finishConnect` names them with `staleToRetire`: the reconnect banner's person, else the person
@@ -366,7 +369,9 @@ an in-memory pick (`src/api/address-route.ts`: `useAddressRoute`, `effectiveUrl(
 one from `serverUrl`. The pick rule is pure (`pickAddress`): home only when a tokenless
 `GET <home>/api/v1/server` (`probeServerId`, `src/api/server-id-probe.ts`) answers with this
 connection's `server_id` (another box at the same private IP must never get the token), else away,
-else `serverUrl`; the web never switches (the served player is same-origin). The runner
+else `serverUrl`. Before switching from a paired HTTPS URL to an HTTP away address, the
+player checks that away address's `server_id` tokenlessly too. A network move drops either
+probed HTTP pick. The web never switches (the served player is same-origin). The runner
 (`src/api/address-runner.ts`, `startAddressRouting` from the root layout, native only) re-picks at
 launch, on foreground, on a network change and when reachability marks a connection offline, asks
 home again every `HOME_RECHECK_MS` in the foreground (away, to come home; on home, to notice it
@@ -694,7 +699,19 @@ signs in over HTTPS, its saved HTTP `serverUrl` is upgraded in place (`savedUrlA
 the connect flow's earlier read; `repairPlan` plans the same URL); a connection with no
 home address keeps the old URL as its home when it looks like one (`looksLikeHomeAddress`, the
 server's rule) and the HTTPS address does not, so it is probed before use as any home is. A
-sign-in at the connection's own home address keeps the saved URL whatever its scheme. Signing in at an
+sign-in at a home address in either the stored routes or the new answer keeps the saved URL.
+The same upgrade applies to a new person on the server, a remembered server, and a confirmed
+reset when HTTPS authenticated the account. Another person's connection, the remembered
+server or a reset lends its paired URL only to a sign-in through one of its own addresses, and
+its HTTP URL to an HTTPS sign-in only when the account signed in at that URL itself (a link's
+HTTP fallback): an HTTPS sign-in at the lender's home or away address saves that address, so
+the new account's token never goes to an HTTP URL it did not reach. Only the signer's own
+connection keeps its HTTP URL at its HTTPS home. A link that used its HTTP fallback keeps the
+signer's previous paired URL. A reset still identifies the old account at its former paired
+URL, and a sign-in through another person's (or the remembered server's) address still looks for the
+signer's stale identity at that connection's paired URL (`repairPlan`'s `staleAt`), as well
+as at the URL it saves.
+Signing in at an
 HTTP address keeps a saved HTTPS URL. Within one scheme, signing in through one of the
 connection's own addresses keeps its paired URL. The reconnect
 banner signs in through `effectiveUrl` and hands the sign-in step the connection it re-pairs in

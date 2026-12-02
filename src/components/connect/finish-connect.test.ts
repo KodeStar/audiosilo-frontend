@@ -2,10 +2,12 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
 
 import { effectiveUrl, useAddressRoute } from '@/api/address-route';
+import { repick } from '@/api/address-runner';
 import { connectionProxyFor, resolveClient } from '@/api/connection-clients';
 import type { AuthSession, User } from '@/api/types';
 import { downloadedEntryOf, useDownloads } from '@/downloads/store';
 import { contentKeyOf } from '@/lib/content-key';
+import { list as listKnownServers } from '@/lib/known-servers';
 import { checkPin, setPin } from '@/lib/profile-pin';
 import { chooseAddress } from '@/lib/server-address';
 import { forgetProxySets, readProxySets } from '@/lib/proxy-headers-store';
@@ -15,6 +17,7 @@ import { useLibrarySelection } from '@/stores/library-selection';
 import { useSession } from '@/stores/session';
 import { seriesBook } from '@/testing/series-fixtures';
 
+import { reconnectAddress } from './connect-model';
 import { finishConnect } from './finish-connect';
 
 // A change of person unloads the previous person's book (the player store, reduced).
@@ -281,6 +284,34 @@ it.each([HOME, 'http://other-address.example.com'])(
   },
 );
 
+it('starts requests at the HTTPS home named by the sign-in while retaining the paired URL', async () => {
+  const paired = 'http://paired.example.com';
+  const id = await finishConnect({ serverUrl: paired, session: session('srv-1') });
+  const home = 'https://nas.local:8443';
+  let firstUrl: string | undefined;
+  const stop = useSession.subscribe((s) => {
+    if (s.connections[0]?.token === 'renewed') firstUrl ??= resolveClient(id)?.baseUrl;
+  });
+  try {
+    await finishConnect({
+      serverUrl: home,
+      session: session('srv-1', { token: 'renewed', addresses: { home } }),
+    });
+    expect(conn('srv-1')?.serverUrl).toBe(paired);
+    expect(firstUrl).toBe(home);
+  } finally {
+    stop();
+  }
+});
+
+it('rechecks an old HTTP pick before letting it carry a renewed token after an HTTPS upgrade', async () => {
+  const id = await finishConnect({ serverUrl: HOME, session: session('srv-1') });
+  useAddressRoute.setState({ picks: { [id]: HOME } });
+  await finishConnect({ serverUrl: AWAY, session: session('srv-1', { token: 'renewed' }) });
+  expect(conn('srv-1')?.addresses?.home).toBe(HOME);
+  expect(resolveClient(id)?.baseUrl).toBe(AWAY);
+});
+
 it('keeps the saved HTTP URL when a pairing link signs in through its HTTP fallback', async () => {
   const base = 'https://192.168.1.20:8080';
   const id = await finishConnect({ serverUrl: HOME, session: session('srv-1') });
@@ -338,6 +369,110 @@ it("upgrades no other person's connection when they sign in over HTTPS from its 
   expect(conn('srv-1')).toMatchObject({ id: chris, serverUrl: HOME, token: 'tok-srv-1' });
 });
 
+/** Each request `run` sends, with its Authorization header; every server answers as
+ * `serverId()`. */
+async function recordRequests(
+  serverId: () => string,
+  run: () => Promise<void>,
+): Promise<[string, string | null][]> {
+  const requests: [string, string | null][] = [];
+  const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    requests.push([String(url), new Headers(init?.headers).get('Authorization')]);
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ server_id: serverId() }),
+    } as Response;
+  });
+  try {
+    await run();
+  } finally {
+    fetch.mockRestore();
+  }
+  return requests;
+}
+
+describe.each(['new person', 'remembered server', 'reset server'] as const)('%s', (path) => {
+  async function signIn(https: string, answeredAt?: string) {
+    const remembered = path === 'remembered server';
+    const original = await finishConnect({
+      serverUrl: HOME,
+      session: session('old', {
+        addresses: remembered ? { home: HOME, away: https } : { away: https },
+      }),
+    });
+    let base = https;
+    if (remembered) {
+      await useSession.getState().removeConnection(original);
+      const [entry] = await listKnownServers();
+      base = await reconnectAddress(entry, async () => null, false);
+      expect(base).toBe(https);
+    }
+    return finishConnect({
+      serverUrl: base,
+      answeredAt,
+      linkAddresses: answeredAt ? { home: answeredAt } : undefined,
+      reconnectId: path === 'reset server' ? original : undefined,
+      session: session(path === 'reset server' ? 'rebuilt' : 'old', {
+        user: path === 'new person' ? { ...user, id: 2, username: 'sam' } : user,
+        token: 'renewed',
+      }),
+    });
+  }
+
+  it('uses HTTPS until the retained HTTP home answers as the signed-in server without a token', async () => {
+    const id = await signIn(AWAY);
+    const c = useSession.getState().connections.find((item) => item.id === id)!;
+    expect(c).toMatchObject({ serverUrl: AWAY, addresses: { home: HOME, away: AWAY } });
+    let homeId = 'another-box';
+    const requests = await recordRequests(
+      () => homeId,
+      async () => {
+        await resolveClient(id)!.me();
+        await repick(id);
+        await resolveClient(id)!.me();
+        homeId = c.serverId!;
+        await repick(id);
+        await resolveClient(id)!.me();
+      },
+    );
+    expect(requests).toEqual([
+      [AWAY + '/api/v1/me', 'Bearer renewed'],
+      [HOME + '/api/v1/server', null],
+      [AWAY + '/api/v1/me', 'Bearer renewed'],
+      [HOME + '/api/v1/server', null],
+      [HOME + '/api/v1/me', 'Bearer renewed'],
+    ]);
+  });
+
+  it('keeps the saved HTTP URL when only the pairing fallback answered', async () => {
+    const id = await signIn('https://192.168.1.20:8080', HOME);
+    const c = useSession.getState().connections.find((item) => item.id === id);
+    expect(c).toMatchObject({ serverUrl: HOME, token: 'renewed' });
+  });
+});
+
+it('a pairing fallback at a home-only address cannot retire the server behind the HTTPS base', async () => {
+  const https = 'https://192.168.1.20:8080';
+  const id = await finishConnect({
+    serverUrl: 'http://original.example.com',
+    session: session('old', { addresses: { home: HOME, away: https } }),
+  });
+  await finishConnect({
+    serverUrl: https,
+    answeredAt: HOME,
+    linkAddresses: { home: HOME },
+    session: session('other'),
+    reconnectId: id,
+  });
+  expect(
+    useSession.getState().connections.map((c) => [c.id, c.serverUrl, c.needsReconnect]),
+  ).toEqual([
+    [id, 'http://original.example.com', undefined],
+    ['other.1', https, undefined],
+  ]);
+});
+
 it('keeps the HTTP connection when another server answers the HTTPS sign-in', async () => {
   const id = await finishConnect({ serverUrl: HOME, session: session('mine') });
   const other = await finishConnect({
@@ -370,10 +505,108 @@ it('a reset server reached through its away address retires the dead identity', 
   });
   const ids = useSession.getState().connections.map((c) => c.id);
   expect(ids).toEqual(['new.1']);
+  expect((await listKnownServers()).map((k) => k.serverId)).toEqual(['new']);
   expect(conn('new')).toMatchObject({
-    serverUrl: HOME,
+    serverUrl: AWAY,
     addresses: { home: HOME, away: AWAY },
   });
+});
+
+it("retires the signer's stale identity at the paired URL another person re-paired the reset server at", async () => {
+  /* eslint-disable-next-line @typescript-eslint/no-require-imports */
+  const { resetProfilesForTests, useProfiles, profileOf } = require('@/stores/profiles');
+  resetProfilesForTests();
+  await useProfiles.getState().hydrate();
+  const paired = 'http://books.example.com';
+  const sam = { ...user, id: 2, username: 'sam' };
+  await finishConnect({
+    serverUrl: paired,
+    session: session('old'),
+    linkAddresses: { away: AWAY },
+  });
+  await finishConnect({
+    serverUrl: paired,
+    session: session('old', { user: sam, token: 'tok-sam' }),
+  });
+  const samProfile = profileOf('old.2')?.id;
+  // The server was reset: Chris signs in again at the paired URL first.
+  await finishConnect({
+    serverUrl: paired,
+    session: session('new', { addresses: { away: AWAY } }),
+    reconnectId: 'old.1',
+  });
+  // Sam's reconnect then signs in over HTTPS through the away address.
+  await finishConnect({
+    serverUrl: AWAY,
+    session: session('new', { user: sam, token: 'tok-sam-new', addresses: { away: AWAY } }),
+    reconnectId: 'old.2',
+  });
+  expect(useSession.getState().connections.map((c) => [c.id, c.serverUrl])).toEqual([
+    ['new.1', paired],
+    ['new.2', AWAY],
+  ]);
+  expect(profileOf('new.2')?.id).toBe(samProfile);
+});
+
+it("retires the signer's stale identity at the HTTPS URL they signed in at, past another person's paired URL", async () => {
+  /* eslint-disable-next-line @typescript-eslint/no-require-imports */
+  const { resetProfilesForTests, useProfiles, profileOf } = require('@/stores/profiles');
+  resetProfilesForTests();
+  await useProfiles.getState().hydrate();
+  const paired = 'http://books.example.com';
+  const sam = { ...user, id: 2, username: 'sam' };
+  await finishConnect({
+    serverUrl: paired,
+    session: session('old'),
+    linkAddresses: { away: AWAY },
+  });
+  // Sam paired at the HTTPS address.
+  await finishConnect({
+    serverUrl: AWAY,
+    session: session('old', { user: sam, token: 'tok-sam' }),
+  });
+  const samProfile = profileOf('old.2')?.id;
+  // The server was reset: Chris signs in again at the paired URL first.
+  await finishConnect({
+    serverUrl: paired,
+    session: session('new', { addresses: { away: AWAY } }),
+    reconnectId: 'old.1',
+  });
+  // Sam's reconnect signs in at the HTTPS address their dead identity sits at.
+  await finishConnect({
+    serverUrl: AWAY,
+    session: session('new', { user: sam, token: 'tok-sam-new', addresses: { away: AWAY } }),
+    reconnectId: 'old.2',
+  });
+  expect(useSession.getState().connections.map((c) => [c.id, c.serverUrl])).toEqual([
+    ['new.1', paired],
+    ['new.2', AWAY],
+  ]);
+  expect(profileOf('new.2')?.id).toBe(samProfile);
+});
+
+it('puts back the pick a re-pair had when storing the HTTPS sign-in fails', async () => {
+  const id = await finishConnect({ serverUrl: HOME, session: session('srv-1') });
+  useAddressRoute.setState({ picks: { [id]: HOME } });
+  (SecureStore.setItemAsync as jest.Mock).mockRejectedValueOnce(new Error('locked'));
+  await expect(
+    finishConnect({ serverUrl: AWAY, session: session('srv-1', { token: 'renewed' }) }),
+  ).rejects.toThrow('locked');
+  expect(useAddressRoute.getState().picks).toEqual({ [id]: HOME });
+});
+
+it('leaves a pick the runner made while the failed sign-in was storing', async () => {
+  const id = await finishConnect({ serverUrl: HOME, session: session('srv-1') });
+  useAddressRoute.setState({ picks: { [id]: HOME } });
+  // The device moved network meanwhile: the runner dropped the pick.
+  (SecureStore.setItemAsync as jest.Mock).mockImplementationOnce(async () => {
+    useAddressRoute.setState({ picks: {} });
+    throw new Error('locked');
+  });
+  await expect(
+    finishConnect({ serverUrl: AWAY, session: session('srv-1', { token: 'renewed' }) }),
+  ).rejects.toThrow('locked');
+  expect(useAddressRoute.getState().picks).toEqual({});
 });
 
 it("another box at a connection's private address is a new server, not that one reset (fe#298)", async () => {
@@ -748,7 +981,89 @@ describe('the addresses a pairing taught (link merged with the answer, once)', (
   });
 });
 
-it('another user on a server the device has gets a connection of their own, on its paired address', async () => {
+describe('an HTTPS sign-in at a home the answer names', () => {
+  const lan = 'http://192.168.1.5:8080';
+  const nas = 'https://nas.local:8443';
+  const signIn = (extra: Partial<AuthSession> = {}, answeredAt?: string) =>
+    finishConnect({
+      serverUrl: nas,
+      answeredAt,
+      session: session('srv-9', { token: 'nas', addresses: { home: nas }, ...extra }),
+    });
+
+  const lenders = [
+    ['remembered server', undefined],
+    ['new person', undefined],
+    ['remembered server', { home: nas }],
+    ['new person', { home: nas }],
+  ] as const;
+
+  it.each(lenders)(
+    "never makes the %s's HTTP URL the new account's (its addresses: %j)",
+    async (path, addresses) => {
+      const first = await finishConnect({
+        serverUrl: lan,
+        session: session('srv-9', addresses ? { addresses } : {}),
+      });
+      if (path === 'remembered server') await useSession.getState().removeConnection(first);
+      const id = await signIn(
+        path === 'new person' ? { user: { ...user, id: 2, username: 'sam' } } : {},
+      );
+      const c = useSession.getState().connections.find((item) => item.id === id)!;
+      expect(c).toMatchObject({ serverUrl: nas, token: 'nas', addresses: { home: nas } });
+      const requests = await recordRequests(
+        () => 'srv-9',
+        async () => {
+          await resolveClient(id)!.me();
+          await repick(id);
+          await resolveClient(id)!.me();
+        },
+      );
+      // Nothing reaches the HTTP URL: the token stays on the HTTPS address.
+      expect(requests).toEqual([
+        [nas + '/api/v1/me', 'Bearer nas'],
+        [nas + '/api/v1/server', null],
+        [nas + '/api/v1/me', 'Bearer nas'],
+      ]);
+    },
+  );
+
+  it.each(['remembered server', 'new person'] as const)(
+    "lends the %s's HTTP URL when a link's fallback signed in at that URL itself",
+    async (path) => {
+      const first = await finishConnect({
+        serverUrl: lan,
+        session: session('srv-9', { addresses: { home: nas } }),
+      });
+      if (path === 'remembered server') await useSession.getState().removeConnection(first);
+      const id = await signIn(
+        path === 'new person' ? { user: { ...user, id: 2, username: 'sam' } } : {},
+        lan,
+      );
+      const c = useSession.getState().connections.find((item) => item.id === id)!;
+      expect(c).toMatchObject({ serverUrl: lan, token: 'nas', addresses: { home: nas } });
+      // The token goes first only where it was issued: the URL that answered.
+      const requests = await recordRequests(
+        () => 'srv-9',
+        () =>
+          resolveClient(id)!
+            .me()
+            .then(() => undefined),
+      );
+      expect(requests).toEqual([[lan + '/api/v1/me', 'Bearer nas']]);
+    },
+  );
+
+  it("keeps the signer's own HTTP URL, as #577 does", async () => {
+    const id = await finishConnect({ serverUrl: lan, session: session('srv-9') });
+    expect(await signIn()).toBe(id);
+    expect(useSession.getState().connections).toMatchObject([
+      { id, serverUrl: lan, token: 'nas', addresses: { home: nas } },
+    ]);
+  });
+});
+
+it('another user on the server gets their own connection at the HTTPS address they signed in to', async () => {
   await finishConnect({
     serverUrl: HOME,
     session: session('srv-1'),
@@ -764,9 +1079,8 @@ it('another user on a server the device has gets a connection of their own, on i
     ['srv-1.1', 'tok-srv-1'],
     ['srv-1.7', 'kit'],
   ]);
-  // Signed in through the away address of a server already paired at home: the paired
-  // address stays the server's, and the home address carries over.
-  expect(conns[1]).toMatchObject({ serverUrl: HOME, addresses: { home: HOME, away: AWAY } });
+  expect(conns[0].serverUrl).toBe(HOME);
+  expect(conns[1]).toMatchObject({ serverUrl: AWAY, addresses: { home: HOME, away: AWAY } });
 });
 
 describe('placing the new connection in a profile (Phase 8)', () => {
