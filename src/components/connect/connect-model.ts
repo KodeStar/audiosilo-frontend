@@ -87,7 +87,8 @@ export function repairPlan(input: {
     !same && reconnectId
       ? connections.find((c) => c.id === reconnectId && isOwnAddress(pending, c))
       : undefined;
-  const base = same ?? reset ?? remembered;
+  // A remembered server reached through none of its addresses lends nothing.
+  const base = same ?? reset;
   if (!base) return { serverUrl: pending, addresses: answer };
 
   const own = isOwnAddress(pending, base);
@@ -96,9 +97,10 @@ export function repairPlan(input: {
   if (own ? isHttpsUpgrade(base.serverUrl, pending) : !!prior) {
     serverUrl = savedUrlAfterSignIn(base, pending, answer, input.answeredAt);
   }
-  // Where the stale identities are: the URL this sign-in would have kept without an upgrade.
-  const before = prior ? serverUrl : own ? base.serverUrl : pending;
-  const staleAt = sameUrl(before, serverUrl) ? {} : { staleAt: before };
+  // Where else stale identities are: the lent URL this sign-in would have kept without an
+  // upgrade (only another person's, the remembered server's or a reset's moves).
+  const staleAt =
+    !prior && own && !sameUrl(base.serverUrl, serverUrl) ? { staleAt: base.serverUrl } : {};
   return reset
     ? {
         serverUrl,
