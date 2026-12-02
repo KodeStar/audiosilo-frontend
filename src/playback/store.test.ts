@@ -304,6 +304,7 @@ async function startBook(book: Book = makeBook(), startPos = 0, cid = 'c1') {
 beforeEach(() => {
   jest.clearAllMocks();
   jest.useFakeTimers();
+  jest.spyOn(downloadEngine, 'fileExists').mockResolvedValue(true);
   mockCanAutoDownload.mockResolvedValue(true);
   mockReadMirror.mockResolvedValue(null);
   // Default the start-of-book auto-download OFF so the many startBook() calls below don't
@@ -319,6 +320,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  jest.mocked(downloadEngine.fileExists).mockRestore();
   jest.clearAllTimers();
   jest.useRealTimers();
 });
@@ -2143,7 +2145,7 @@ describe('connection scoping', () => {
       manifest,
     };
     // The subscribe listener sees prev (no entry) → downloaded, but the key is scoped to
-    // c2, not the playing book's c1, so switchCurrentBookToLocal must not fire.
+    // c2, not the playing book's c1, so switchCurrentBookSource must not fire.
     useDownloads.setState({ entries: { 'c2:2:A/Book.m4b': c2Entry } });
     await Promise.resolve();
     await Promise.resolve();
@@ -2512,6 +2514,140 @@ describe('the download hot-swap across file orders', () => {
     mockSaveProgress.mockClear();
   }
 
+  describe('removing the loaded download', () => {
+    const file = newOrder[1];
+    const streams = newOrder.map((path) => fakeClient.streamUrl(2, path));
+    const place = { url: streams[1], index: 1, position: 12 };
+    const remove = () => useDownloads.getState().remove('c1', 2, folder);
+    async function loadDownload(paused = true) {
+      downloadLands(newOrder);
+      await streamIn(newOrder, { file, at: 12, paused });
+      expect(queueUrls()).toEqual(newOrder.map(urlOf));
+      (mockSvc.play as jest.Mock).mockClear();
+    }
+
+    it.each([true, false])(
+      'replaces the files at the same chapter and place (paused=%s)',
+      async (paused) => {
+        await loadDownload(paused);
+        const before = usePlayer.getState();
+        const unlink = jest.spyOn(downloadEngine, 'removeBook').mockResolvedValue(undefined);
+        try {
+          await remove();
+          await flushMicrotasks();
+          expect(queueUrls()).toEqual(streams);
+          expect(swapLoad()).toEqual(place);
+          expect((mockSvc.load as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(
+            unlink.mock.invocationCallOrder[0],
+          );
+          expect(mockSvc.play).toHaveBeenCalledTimes(paused ? 0 : 1);
+          expect(selectCurrentChapter(usePlayer.getState())).toEqual(selectCurrentChapter(before));
+          expect(selectBookPosition(usePlayer.getState())).toBe(82);
+          expect(usePlayer.getState().nowPlaying?.queue.tracks[1]).toMatchObject({
+            artwork: fakeClient.coverUrl(2, folder),
+            headers: fakeClient.authHeaders(),
+          });
+          if (paused) {
+            await usePlayer.getState().toggle();
+            expect(mockSvc.play).toHaveBeenCalledTimes(1);
+            expect(mockSvc.load).toHaveBeenCalledTimes(1);
+          }
+        } finally {
+          unlink.mockRestore();
+        }
+      },
+    );
+
+    it('uses the stream on successive retries when the file is gone but still listed', async () => {
+      await loadDownload();
+      jest.mocked(downloadEngine.fileExists).mockResolvedValue(false);
+      for (let retry = 0; retry < 2; retry++) {
+        pushSnapshot(snap('error', 12, { trackIndex: 1, duration: 30 }));
+        await usePlayer.getState().retry();
+        expect(downloadEngine.fileExists).toHaveBeenCalledWith(urlOf(file));
+        expect(swapLoad()).toEqual(place);
+        expect(queueUrls()).toEqual(streams);
+      }
+      expect(mockSvc.play).toHaveBeenCalledTimes(2);
+    });
+
+    it('holds the place offline and retries the stream once reconnected', async () => {
+      await loadDownload(false);
+      const online = jest.spyOn(deviceNetwork, 'isDeviceOnline').mockReturnValue(false);
+      try {
+        await remove();
+        expect(mockSvc.pause).toHaveBeenCalled();
+        expect(mockSvc.play).not.toHaveBeenCalled();
+        expect(mockSvc.load).not.toHaveBeenCalled();
+        expect(usePlayer.getState().snapshot).toMatchObject({
+          state: 'error',
+          trackIndex: 1,
+          position: 12,
+        });
+        expect(savedPositions()).toContain(82);
+        online.mockReturnValue(true);
+        await usePlayer.getState().retry();
+        expect(swapLoad()).toEqual(place);
+        expect(mockSvc.play).toHaveBeenCalledTimes(1);
+      } finally {
+        online.mockRestore();
+      }
+    });
+
+    it('keeps the stream for Retry when the first replacement load rejects', async () => {
+      await loadDownload();
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        (mockSvc.load as jest.Mock).mockRejectedValueOnce(new Error('unreachable'));
+        await remove();
+        await flushMicrotasks();
+        expect(usePlayer.getState().snapshot).toMatchObject({
+          state: 'error',
+          trackIndex: 1,
+          position: 12,
+        });
+        expect(queueUrls()).toEqual(streams);
+        await usePlayer.getState().retry();
+        expect(swapLoad()).toEqual(place);
+        expect(mockSvc.play).toHaveBeenCalledTimes(1);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('replaces the web audio source even when the gapless swap would be refused', async () => {
+      const platform = Platform.OS;
+      Platform.OS = 'web';
+      const web = mockSvc as unknown as { swapTo?: jest.Mock };
+      web.swapTo = jest.fn(async () => 'refused');
+      try {
+        await loadDownload();
+        await remove();
+        expect(swapLoad()).toEqual(place);
+        expect(web.swapTo).not.toHaveBeenCalled();
+        expect(queueUrls()).toEqual(streams);
+        expect(usePlayer.getState().nowPlaying?.queue.tracks[1].headers).toBeUndefined();
+      } finally {
+        Platform.OS = platform;
+        delete web.swapTo;
+      }
+    });
+
+    it('saves the place and closes the player when the download has no signed-in server', async () => {
+      await loadDownload();
+      mockResolveClient.mockReturnValue(null);
+      try {
+        await remove();
+        await flushMicrotasks();
+        expect(writeMirror).toHaveBeenCalledWith(expect.objectContaining({ position: 82 }));
+        expect(usePlayer.getState().nowPlaying).toBeNull();
+        expect(mockSvc.load).not.toHaveBeenCalled();
+      } finally {
+        mockResolveClient.mockReturnValue(fakeClient);
+      }
+    });
+  });
+
   it('gives the download the order the engine plays, and swaps at the same place', async () => {
     await streamIn(newOrder);
     downloadLands(oldOrder);
@@ -2672,7 +2808,7 @@ describe('the download hot-swap across file orders', () => {
       downloadLands(renamed);
       await flushMicrotasks();
       expect(warn).toHaveBeenCalledWith(
-        '[player] could not move onto the downloaded copy',
+        '[player] could not switch the audio source',
         expect.any(Error),
       );
     } finally {
@@ -3339,6 +3475,23 @@ describe('the download hot-swap across file orders', () => {
       await flushMicrotasks();
       expect(web.swapTo).toHaveBeenCalledTimes(1);
       expect(queueUrls()?.[0]).toBe('stream:2:A/Folder/2.mp3');
+    });
+
+    it('restores the stream if the buffered copy switches just as it is removed', async () => {
+      const swap = bufferingSwap();
+      await streamIn(newOrder);
+      downloadLands(oldOrder);
+      await flushMicrotasks();
+      swap.switched();
+      useDownloads.setState({ entries: {} });
+      swap.swapped('swapped');
+      await flushMicrotasks();
+      expect(queueUrls()).toEqual(newOrder.map((path) => fakeClient.streamUrl(2, path)));
+      expect(swapLoad()).toEqual({
+        url: fakeClient.streamUrl(2, newOrder[0]),
+        index: 0,
+        position: 20,
+      });
     });
 
     it('does not swap again after a stop while the copy buffered', async () => {

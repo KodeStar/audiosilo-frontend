@@ -39,7 +39,7 @@ import {
  *   never the engine's (clamped at a file it measured short), so it is sampled like a
  *   `paused`, and a jump from there is undone back to it. A failed resume lookup's `error`
  *   at 0 is no such place.
- * - The downloads hot-swap (`switchCurrentBookToLocal`): same book, same position (it keeps
+ * - The downloads hot-swap (`switchCurrentBookSource`): same book, same position (it keeps
  *   the engine's file order; only a download holding other files can move the place). A
  *   swap or a Retry onto a queue in another order or with other offsets re-samples from
  *   scratch and drops a live chip: its whole-book "from" means another place there.

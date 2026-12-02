@@ -139,6 +139,7 @@ jest.mock('@/api/connection-clients', () => ({
 /* eslint-disable import/first */
 import { qk } from '@/api/hooks';
 import { useReachability } from '@/api/reachability';
+import { engine as downloadEngine } from '@/downloads/engine';
 import { startChapterRefresh, useDownloads } from '@/downloads/store';
 import type { DownloadEntry } from '@/downloads/types';
 import { setConnectionAliases } from '@/lib/connection-id';
@@ -260,6 +261,7 @@ function expectNothingSaved() {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  jest.spyOn(downloadEngine, 'fileExists').mockResolvedValue(true);
   jest.useFakeTimers();
   engineBook = null;
   useSettings.setState({ autoDownloadNext: 'never' });
@@ -268,12 +270,26 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  jest.mocked(downloadEngine.fileExists).mockRestore();
   jest.clearAllTimers();
   jest.useRealTimers();
   mockDeviceOnline.mockReturnValue(true);
 });
 
 describe('adoptLoaded', () => {
+  it('loads the stream at the service place if the download goes during adoption', async () => {
+    useDownloads.setState({ entries: { 'c1:2:B': downloadedB() } });
+    const book = loadedB({ playing: false });
+    await usePlayer.getState().adoptLoaded(book, async () => {
+      await useDownloads.getState().remove('c1', 2, 'B');
+      return book;
+    });
+    await flushMicrotasks();
+    const [tracks, index, position] = (mockSvc.load as jest.Mock).mock.lastCall;
+    expect([tracks[index].url, index, position]).toEqual(['stream:2:B/2.mp3', 1, 30]);
+    expect(mockSvc.play).not.toHaveBeenCalled();
+  });
+
   it('finding 5: switching profiles invalidates an adoption awaiting its source', async () => {
     useDownloads.setState({ entries: { 'c1:2:B': downloadedB() } });
     useProfiles.setState({
@@ -1318,6 +1334,22 @@ describe('adoptLoaded', () => {
         expect(mockSvc.load).not.toHaveBeenCalled();
         expect(usePlayer.getState().snapshot.state).toBe('paused');
         stopTelling();
+      });
+
+      it('continues into the next server file after the short download is removed', async () => {
+        const stopTelling = onPartialDownloadEnd(jest.fn());
+        await atPartialEnd();
+        stopTelling();
+        await useDownloads.getState().remove('c1', 2, 'B');
+        serverAnswers(withB3);
+        await usePlayer.getState().toggle();
+        expect(usePlayer.getState().nowPlaying?.queue.tracks.map((t) => t.url)).toEqual([
+          'stream:2:B/1.mp3',
+          'stream:2:B/2.mp3',
+          'stream:2:B/3.mp3',
+        ]);
+        expect((mockSvc.load as jest.Mock).mock.lastCall.slice(1, 3)).toEqual([2, 0]);
+        await usePlayer.getState().pause();
       });
 
       it('a pause on the spinner while it asks stands: nothing starts when the answer lands', async () => {

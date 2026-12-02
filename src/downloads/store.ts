@@ -337,8 +337,10 @@ export const useDownloads = create<DownloadsState>()((set, get) => ({
     declined.add(key);
     if (askOwnerToStop(key, { connectionId, libraryId, path, remove: true })) return;
     stopRun(key);
-    await engine.removeBook(connectionId, libraryId, path);
+    // Tell the loaded player while its files are still there. The registry change also
+    // reaches any other web tab playing this book.
     const saved = removeEntry(key);
+    await engine.removeBook(connectionId, libraryId, path);
     releaseOfflineBook(connectionId, libraryId, path);
     await saved;
   },

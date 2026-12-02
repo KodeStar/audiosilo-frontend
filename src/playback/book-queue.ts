@@ -404,13 +404,14 @@ const addressOf = (url: string) => url.split('?')[0];
  * and, on native, the headers carry a re-pair's new token, and so does the server's cover. A
  * downloaded file (`local`) and its cover stay. The ids and the order stay, so a place in
  * the queue reads the same. Null when nothing changes (no client, the same token), so a
- * caller swaps nothing in.
+ * caller swaps nothing in. When replacing a download, address its files and cover too.
  */
 export function restreamTracks(
   tracks: PlaybackTrack[],
   api: ApiClient | null,
   libraryId: number,
   bookPath: string,
+  removedDownload?: { transcode: boolean },
 ): PlaybackTrack[] | null {
   if (!api) return null;
   const headers = Platform.OS !== 'web' ? api.authHeaders() : undefined;
@@ -420,14 +421,17 @@ export function restreamTracks(
   const prefix = `${libraryId}:`;
   let changed = false;
   const next = tracks.map((t) => {
-    if (t.local || !t.id.startsWith(prefix)) return t;
-    const url = streamUrlOf(api, libraryId, t.id.slice(prefix.length), t.transcoded);
+    if ((t.local && !removedDownload) || !t.id.startsWith(prefix)) return t;
+    const transcoded = removedDownload ? removedDownload.transcode : t.transcoded;
+    const url = streamUrlOf(api, libraryId, t.id.slice(prefix.length), transcoded);
     const artwork =
-      t.artwork !== undefined && addressOf(t.artwork) === coverAddress ? cover : t.artwork;
+      removedDownload || (t.artwork !== undefined && addressOf(t.artwork) === coverAddress)
+        ? cover
+        : t.artwork;
     const sameHeaders = JSON.stringify(t.headers ?? null) === headersKey;
-    if (url === t.url && artwork === t.artwork && sameHeaders) return t;
+    if (!t.local && url === t.url && artwork === t.artwork && sameHeaders) return t;
     changed = true;
-    return { ...t, url, headers, artwork };
+    return { ...t, url, headers, artwork, local: undefined, transcoded: transcoded || undefined };
   });
   return changed ? next : null;
 }

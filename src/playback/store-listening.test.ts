@@ -838,6 +838,35 @@ describe('with listening_sync', () => {
     ]);
   });
 
+  it.each([true, false])(
+    'records only heard audio across download removal (paused=%s)',
+    async (paused) => {
+      useDownloads.setState({ entries: { [`c1:2:${folder}`]: downloadedEntry() } });
+      await start();
+      pushSnapshot(snap('playing', 1, 5));
+      pushSnapshot(snap(paused ? 'paused' : 'playing', 1, 9));
+      (mockSvc.load as jest.Mock).mockImplementationOnce(async () => {
+        pushSnapshot(snap('ready', 1, 9));
+      });
+      await useDownloads.getState().remove('c1', 2, folder);
+      await settle();
+      if (!paused) {
+        pushSnapshot(snap('playing', 1, 9));
+        pushSnapshot(snap('paused', 1, 12));
+      }
+      await settle();
+      expect(mockClosed.map((s) => [s.from.filePos, s.to.filePos])).toEqual(
+        paused
+          ? [[5, 9]]
+          : [
+              [5, 9],
+              [9, 12],
+            ],
+      );
+      expect(mockAppended).toEqual([]);
+    },
+  );
+
   it('a play to a pause is one span with both file places, and no PUT and no POST /history', async () => {
     await start();
     pushSnapshot(snap('playing', 0, 5));
