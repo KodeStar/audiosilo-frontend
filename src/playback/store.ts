@@ -5791,6 +5791,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       at = swap;
     }
     ownLoadTakesEngine();
+    const movesBeforeLoad = localMoves;
     // A seek: its transient zero is no move to the start (`pendingSeek`).
     try {
       await engineMove(
@@ -5808,7 +5809,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
         true,
       );
     } catch {
-      failedStreamLoad(svc, loaded, at.index, at.positionInTrack);
+      failedStreamLoad(svc, loaded, at, movesBeforeLoad);
       return;
     }
     // A stop or another book stands. A source swap of this book committed meanwhile (a
@@ -6286,16 +6287,23 @@ function streamSwapOf(
 }
 
 /** Keep the stream and the chosen place for Retry when a replacement source can't load.
- * The engine may still have the deleted file open. */
-function failedStreamLoad(svc: PlaybackService, np: NowPlaying, index: number, pos: number) {
+ * The engine may still have the deleted file open. `at` is the place the load was asked for,
+ * when the listener made no move since `moves`; else the move stands (`reloadPlace`). */
+function failedStreamLoad(
+  svc: PlaybackService,
+  np: NowPlaying,
+  at: { index: number; positionInTrack: number },
+  moves: number,
+) {
   const { nowPlaying, snapshot } = usePlayer.getState();
   if (nowPlaying !== np) return;
+  const { index, positionInTrack } = localMoves === moves ? at : reloadPlace(np);
   endHistory();
   closeListeningSpan();
   clearPlaybackIntent();
   pauseFaultedEngine(svc, np, snapshot.state);
   usePlayer.setState({
-    snapshot: { ...snapshot, ...shownAt(np, index, pos, snapshot), state: 'error' },
+    snapshot: { ...snapshot, ...shownAt(np, index, positionInTrack, snapshot), state: 'error' },
   });
   haltAndPersist();
 }
@@ -6490,8 +6498,9 @@ async function switchCurrentBookSource() {
       // swap would leave the active audio element on its deleted URL.
       const loadingBook = toStream ? commit() : nowPlaying;
       if (!loadingBook) return;
+      const moves = localMoves;
       if (toStream && (isDeviceOnline() === false || !isReachable(loadingBook.connectionId))) {
-        failedStreamLoad(svc, loadingBook, index, positionInTrack);
+        failedStreamLoad(svc, loadingBook, swap, moves);
         return;
       }
       // A play goes on through the load as a start's does: iOS's `load` pauses the player,
@@ -6516,7 +6525,7 @@ async function switchCurrentBookSource() {
       try {
         await (asks ? engineMove(loadingBook, at.index, at.positionInTrack, load) : load());
       } catch (err) {
-        if (toStream) failedStreamLoad(svc, loadingBook, index, positionInTrack);
+        if (toStream) failedStreamLoad(svc, loadingBook, swap, moves);
         throw err;
       }
       // Committed before the rate and the play, so the play's `playing` (and the save loop

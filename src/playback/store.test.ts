@@ -2646,6 +2646,32 @@ describe('the download hot-swap across file orders', () => {
         mockResolveClient.mockReturnValue(fakeClient);
       }
     });
+
+    it("shows the listener's move when the stream load fails after it", async () => {
+      await loadDownload(false);
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      let fail: () => void = () => {};
+      (mockSvc.load as jest.Mock).mockImplementationOnce(
+        () => new Promise<void>((_, reject) => (fail = () => reject(new Error('timeout')))),
+      );
+      try {
+        await remove();
+        await flushMicrotasks();
+        (mockSvc.seekTo as jest.Mock).mockImplementationOnce(async () => {
+          pushSnapshot(snap('loading', 5, { trackIndex: 1, duration: 30 }));
+        });
+        await usePlayer.getState().seekBook(75);
+        fail();
+        await flushMicrotasks();
+        expect(usePlayer.getState().snapshot).toMatchObject({
+          state: 'error',
+          trackIndex: 1,
+          position: 5,
+        });
+      } finally {
+        warn.mockRestore();
+      }
+    });
   });
 
   it('gives the download the order the engine plays, and swaps at the same place', async () => {

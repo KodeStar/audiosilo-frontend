@@ -82,6 +82,24 @@ const at = (id: string, rest: string) => `${ORIGIN}/_offline/${id}/${rest}`;
 const put = (url: string, body: string) =>
   store.set(url, { body, headers: { 'Content-Length': String(body.length) }, status: 200 });
 
+describe('engine.web fileExists', () => {
+  const uri = at('srv', '1/Book/0.mp3');
+
+  it('a file missing from the cache is missing, whatever the caller takes an error for', async () => {
+    expect(await engine.fileExists(uri)).toBe(false);
+    expect(await engine.fileExists(uri, true)).toBe(false);
+    put(uri, 'audio');
+    expect(await engine.fileExists(uri, true)).toBe(true);
+  });
+
+  it('a cache that cannot be read answers what the caller asked for', async () => {
+    cache.match.mockRejectedValueOnce(new Error('SecurityError'));
+    expect(await engine.fileExists(uri)).toBe(false);
+    cache.match.mockRejectedValueOnce(new Error('SecurityError'));
+    expect(await engine.fileExists(uri, true)).toBe(true);
+  });
+});
+
 describe('engine.web, a connection the identity migration moved', () => {
   afterEach(() => setConnectionAliases({}));
 

@@ -139,12 +139,12 @@ export const engine: DownloadEngine = {
     return virtualUri;
   },
 
-  async fileExists(localUri) {
+  async fileExists(localUri, unreadable = false) {
     try {
       const cache = await caches.open(MEDIA_CACHE);
       return !!(await cache.match(localUri));
     } catch {
-      return false;
+      return unreadable;
     }
   },
 
