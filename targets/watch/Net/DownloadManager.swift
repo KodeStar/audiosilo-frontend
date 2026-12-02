@@ -268,6 +268,7 @@ final class DownloadManager: ObservableObject {
   /// Everything of a book on the watch but its record: its run, its tasks, its files, its item cache.
   private func discard(_ r: DownloadRecord) {
     stopWork(r.id)
+    requeue.drop(r.id)
     dropTransfers(r)
     percents[r.id] = nil
     try? FileManager.default.removeItem(at: Files.item(r.ref))

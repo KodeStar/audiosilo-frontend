@@ -27,7 +27,8 @@ enum DownloadAddressCheck {
   }
 }
 
-/// Files whose system task lost its address proof stay in their existing book record.
+/// Files whose system task was taken back on evidence (`DownloadAddressCheck`) stay in their
+/// existing book record, the book waiting for a fresh proof.
 struct DownloadRequeue {
   private var books: Set<String> = []
 
@@ -39,6 +40,9 @@ struct DownloadRequeue {
   }
 
   func waiting(_ book: String) -> Bool { books.contains(book) }
+
+  /// The book left the watch: the same book queued again starts at once.
+  mutating func drop(_ book: String) { books.remove(book) }
 
   /// The books to hand over again, once an address is proven.
   mutating func ready() -> Set<String> {
