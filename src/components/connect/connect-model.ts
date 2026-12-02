@@ -44,10 +44,11 @@ export type RepairConnection = AddressedConnection & {
  * has several on the server, else any of them: what is read here is server-level.
  *
  * - **The same connection again**: upgrade its saved HTTP URL when the account signs in
- *   over HTTPS (a home-network HTTP URL becomes its home address when it has none). A link
- *   that only answered at its HTTP home, or a sign-in at the connection's own home address,
- *   keeps the saved URL. Signing in over HTTP keeps a saved HTTPS URL. Within one scheme,
- *   keep the paired URL for a known address and accept a newly entered address.
+ *   over HTTPS (a home-network HTTP URL becomes its home address when it has none and the
+ *   HTTPS address is not on the home network itself). A link that only answered at its
+ *   HTTP home, or a sign-in at the connection's own home address, keeps the saved URL.
+ *   Signing in over HTTP keeps a saved HTTPS URL. Within one scheme, keep the paired URL
+ *   for a known address and accept a newly entered address.
  * - **A server that was reset** (the banner's connection, reached through one of its own
  *   addresses, answered with a NEW `server_id`): store the old connection's `serverUrl`,
  *   so the session store retires the dead identity (it drops a connection to another
@@ -90,9 +91,14 @@ export function repairPlan(input: {
       if (viaFallback) return { serverUrl: prior.serverUrl, addresses: answer };
       // The HTTP URL stays the way in at home when the server named no home: as a home
       // address, by the server's own rule for one, so it is used only once it answers as
-      // this server. A public HTTP URL is dropped (it would answer from anywhere).
+      // this server. A public HTTP URL is dropped (it would answer from anywhere), and so is
+      // any HTTP URL when the HTTPS one is on the home network itself (it answers there, and
+      // the HTTP one would only carry the token in the clear).
       const kept = mergeAddresses(prior.addresses, answer);
-      const home = !kept?.home && looksLikeHomeAddress(prior.serverUrl) ? prior.serverUrl : null;
+      const home =
+        !kept?.home && looksLikeHomeAddress(prior.serverUrl) && !looksLikeHomeAddress(pending)
+          ? prior.serverUrl
+          : null;
       return { serverUrl: pending, addresses: home ? { ...kept, home } : answer };
     }
     // `setSession` enforces this against the stored list too (a sign-in finishing meanwhile).

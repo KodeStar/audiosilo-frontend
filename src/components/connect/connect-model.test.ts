@@ -47,6 +47,17 @@ describe('repairPlan', () => {
     ).toEqual({ serverUrl: 'http://books.example.com', addresses: { home } });
   });
 
+  it('keeps no HTTP home when the HTTPS address it upgrades to is on the home network', () => {
+    const lan = 'https://nas.local:8443';
+    expect(
+      repairPlan({
+        pending: lan,
+        serverId: 'srv-1',
+        connections: [{ id: 'srv-1', serverUrl: HOME }],
+      }),
+    ).toEqual({ serverUrl: lan, addresses: undefined });
+  });
+
   it('keeps the paired URL for another known HTTPS address', () => {
     const paired = 'https://original.example.com';
     expect(
