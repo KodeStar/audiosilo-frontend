@@ -1038,7 +1038,7 @@ export type Connection = {
    * rest of the metadata (a connection saved before they existed simply has none: no
    * storage-version bump). The player picks which one to use by itself
    * (`src/api/address-route.ts`) and never rewrites `serverUrl`: only a sign-in does
-   * (`repairPlan`, an HTTPS sign-in upgrading a saved HTTP URL). */
+   * (`repairPlan`: an HTTPS sign-in upgrading a saved HTTP URL, or a newly entered address). */
   addresses?: ServerAddresses;
 };
 

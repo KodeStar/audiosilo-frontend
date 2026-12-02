@@ -55,8 +55,9 @@ export function readyHref(connectionId: string) {
  * for this sign-in when it isn't `serverUrl` (a pairing link's plain-http home, after its
  * https base could not connect): it becomes the connection's address pick before anything
  * else is sent, so the first requests go where the server answers; the address runner
- * checks it as for any home pick (and leaves it on another network). It is never stored as
- * the connection's `serverUrl`, the address used when home is not an option. `book` is the
+ * checks it as for any home pick (and leaves it on another network). It never becomes the
+ * connection's `serverUrl`, the address used when home is not an option (a connection this
+ * device has keeps the one it saved, `repairPlan`). `book` is the
  * book the link asked to open (the admin console's "Listen in player"): the flow ends on its
  * page instead, first connection or not. `carried` is the proxy headers set (fe#167) the
  * successful exchange or sign-in went out with (`connectClientFor`): kept as its origin's
