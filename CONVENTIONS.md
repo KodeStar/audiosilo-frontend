@@ -4184,8 +4184,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   after the pick left it (`RenditionPlan.keepsTransfer`). Only evidence takes back a system task, one
   from a previous launch too (fe#568, `DownloadAddressCheck`): its address answered the tokenless check
   as another server or as none (a page, a refusal, a redirect elsewhere). No answer, a 502, 503 or 504,
-  a cancelled ask, or an address the pick never asked (home in a background pick) ends the proof for
-  new requests only. The book keeps its completed files and progress, and a pick that lands starts its
+  or an address the pick never asked (home in a background pick) ends the proof for new requests
+  only; a cancelled ask, or one read only after a suspension, changes nothing. The book keeps its completed files and progress, and a pick that lands starts its
   missing files again. A download's 401, 403 or 404 asks the address who it is with no token before it
   signs out, fails the book or drops its files (`DownloadEvent.settled`): another box there, or no
   answer, is a broken transfer that waits on the connection. A suspended watch's
