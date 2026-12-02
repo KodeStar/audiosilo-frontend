@@ -5,8 +5,11 @@ import Foundation
 enum ContinueOrder {
   static let cantReach = "Can't reach your server."
 
-  static func problemAfterProof(_ problem: String) -> String {
-    problem == cantReach ? "" : problem
+  /// The problem left once an address proves the server again: only the connection's own goes, and
+  /// only over rows to show. An empty list keeps it until it is read again: a list never read is not
+  /// said to hold nothing (Wear's `ContinueOrder.problemAfterProof`).
+  static func problemAfterProof(_ problem: String, rows: Int) -> String {
+    problem == cantReach && rows > 0 ? "" : problem
   }
 
   /// The note above Continue listening's rows, nil with rows to show. An empty list says it is

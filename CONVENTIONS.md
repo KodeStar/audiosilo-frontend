@@ -4484,7 +4484,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   outbox counts a failed attempt (`NoServer`), a book waits on the connection, a logout waits (Wear)
   or is not sent (Apple Watch), and the foreground asks again every 90 s, as it does with a home
   address or while away stands in. On both watches a fresh proof clears Home's "Can't reach your server."
-  A pick's proof lasts 90 s from the ask, not the answer, which
+  over the rows it shows and, in the foreground, reads Continue listening again; an empty list keeps
+  the note until then, as a list never read is not said to hold nothing (`ContinueOrder.problemAfterProof`,
+  `ContinueListening.reachedServer`). A pick's proof lasts 90 s from the ask, not the answer, which
   a suspended app can read much later (`AddressPick.PROOF`, Wear's `HOME_RECHECK` by `SINCE_BOOT`;
   `ProvenBookServer`, the exchange's own answer and each probe are aged the same way), or until a
   pick asks it in vain, going to the background (a home pick; nothing takes its place unasked) or

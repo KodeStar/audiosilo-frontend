@@ -141,7 +141,7 @@ final class AppModel: ObservableObject {
     server = kept?.server
     phase = Self.phase(account: kept?.account, server: kept?.server)
     router.follow { [weak self] in self?.account }
-    router.onProof = library.reachedServer
+    router.onProof = { [weak self] in self?.reachedServer() }
     relay.call = { [weak self] in self?.spanClosed() }
     engine.reachable = { [weak self] in !(self?.outbox.lastFlushFailed ?? true) }
     engine.onPickedUp = { [weak self] in
@@ -373,6 +373,13 @@ final class AppModel: ObservableObject {
       }
       await library.refresh { try await self.serverClient() }
     }
+  }
+
+  /// A fresh proof after Continue listening got no answer: read again while the app is in front
+  /// (`ContinueListening.reachedServer`), so its rows and note say what the server holds now.
+  private func reachedServer() {
+    guard library.reachedServer(), inForeground, phase == .ready, account != nil else { return }
+    Task { await library.refresh { try await self.serverClient() } }
   }
 
   func wentToBackground() {

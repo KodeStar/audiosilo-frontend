@@ -357,7 +357,14 @@ class AppModel private constructor(private val context: Context) {
   private var retryTimer: Job? = null
 
   init {
-    router.onProof = library::reachedServer
+    // A fresh proof after Continue listening got no answer: read again while the app is in front
+    // (`ContinueListening.reachedServer`), so its rows and note say what the server holds now.
+    router.onProof = {
+      val a = _account.value
+      if (library.reachedServer() && inForeground && a != null && _phase.value == Phase.Ready) {
+        scope.launch { if (isSession(a)) library.refresh { serverClient() } }
+      }
+    }
     outbox.onChange = {
       // Read and set under one lock: a worker's answer and a span closed on the main thread can
       // both call this, and a stale count written last would leave the sign-out wait stuck.

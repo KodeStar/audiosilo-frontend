@@ -132,8 +132,16 @@ class ContinueListening(private val files: Files, private val onItemRead: (BookR
     if (!file.write(null)) writer?.submit(JsonFile.writerKey(file.file)) { file.write(null) }
   }
 
-  fun reachedServer() {
-    _problem.value = ContinueOrder.problemAfterProof(_problem.value)
+  /**
+   * A fresh proof ([AddressRouter.onProof]): "Can't reach your server." goes over the rows shown
+   * (`ContinueOrder.problemAfterProof`). True when the list is to be read again: the last refresh got
+   * no answer (or a server error), and none is under way.
+   */
+  fun reachedServer(): Boolean {
+    val problem = _problem.value
+    if (problem != CANT_REACH) return false
+    _problem.value = ContinueOrder.problemAfterProof(problem, _rows.value.size)
+    return !_loading.value
   }
 
   companion object {

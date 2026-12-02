@@ -120,12 +120,26 @@ final class AddressProofTests: XCTestCase {
     let log = ProbeLog([base: "other"])
     let pick = AddressPick(probe: log.probe)
     var problem = ContinueOrder.cantReach
-    pick.onProof = { problem = ContinueOrder.problemAfterProof(problem) }
-    await pick.repick(serverURL: base, addresses: nil, serverId: "srv")
-    XCTAssertEqual(problem, ContinueOrder.cantReach)
+    var rows = 2
+    var proofs = 0
+    pick.onProof = {
+      proofs += 1
+      problem = ContinueOrder.problemAfterProof(problem, rows: rows)
+    }
+    // An answer read only after a suspension proves nothing now (before any disproof, which would
+    // turn it away on its own).
     pick.start(at: base, asked: .now - .seconds(90))
+    XCTAssertEqual(proofs, 0)
+    await pick.repick(serverURL: base, addresses: nil, serverId: "srv")
+    XCTAssertEqual(proofs, 0)
     XCTAssertEqual(problem, ContinueOrder.cantReach)
     log.ids[base] = "srv"
+    // A list never read is not said to hold nothing: the note stays until it is read again.
+    rows = 0
+    await pick.repick(serverURL: base, addresses: nil, serverId: "srv")
+    XCTAssertEqual(proofs, 1)
+    XCTAssertEqual(problem, ContinueOrder.cantReach)
+    rows = 2
     await pick.repick(serverURL: base, addresses: nil, serverId: "srv")
     XCTAssertEqual(problem, "")
     problem = UnauthorizedOrigin.REFUSED

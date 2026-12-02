@@ -1402,19 +1402,38 @@ class ContinueListeningTest {
     val a = Account("srv", "Books", 1, "ann", serverUrl = base, signedInAt = Instant.EPOCH)
     val list = ContinueListening(files())
     val router = AddressRouter(this) { ApiClient.probeServer(it) }
-    router.onProof = list::reachedServer
+    var rereads = 0
+    router.onProof = { if (list.reachedServer()) rereads++ }
     list.refresh { throw IOException("offline") }
+    // An answer read only after a freeze proves nothing now (before any disproof, which would turn
+    // it away on its own).
+    router.start(base, Instant.now().minusSeconds(90))
+    assertEquals(0, rereads)
     server.enqueue(json("""{"server_id":"other"}"""))
     router.repick(a)
     assertEquals(ContinueListening.CANT_REACH, list.problem.value)
+    assertEquals(0, rereads)
+    // A list never read is not said to hold nothing: the note stays, and the list is read again.
+    server.enqueue(json("""{"server_id":"srv"}"""))
+    router.repick(a)
+    assertEquals(ContinueListening.CANT_REACH, list.problem.value)
+    assertEquals(1, rereads)
+    server.enqueue(json("""{"progress":[${progressRow("A/One", "2026-11-02T00:00:00Z")}]}"""))
+    server.enqueue(json("""{"rel_path":"A/One","title":"One","duration":100}"""))
+    list.refresh { ApiClient(base, "t") }
+    list.refresh { throw IOException("offline") }
     server.enqueue(json("""{"server_id":"srv"}"""))
     router.repick(a)
     assertEquals("", list.problem.value)
+    assertEquals(2, rereads)
     list.refresh { throw APIError(401, fromProxy = true) }
     server.enqueue(json("""{"server_id":"srv"}"""))
     router.repick(a)
     assertEquals(UnauthorizedOrigin.REFUSED, list.problem.value)
-    repeat(3) { assertNull(server.takeRequest().getHeader("Authorization")) }
+    assertEquals(2, rereads)
+    val probes = List(6) { server.takeRequest() }.filter { it.path!!.endsWith("/server") }
+    assertEquals(4, probes.size)
+    probes.forEach { assertNull(it.getHeader("Authorization")) }
   }
 
   private fun progressRow(path: String, updated: String) =

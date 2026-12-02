@@ -72,9 +72,14 @@ final class ContinueListening: ObservableObject {
     }
   }
 
-  func reachedServer() {
-    let next = ContinueOrder.problemAfterProof(problem)
+  /// A fresh proof (`AddressPick.onProof`): "Can't reach your server." goes over the rows shown
+  /// (`ContinueOrder.problemAfterProof`). True when the list is to be read again: the last refresh got
+  /// no answer (or a server error), and none is under way.
+  func reachedServer() -> Bool {
+    guard problem == ContinueOrder.cantReach else { return false }
+    let next = ContinueOrder.problemAfterProof(problem, rows: rows.count)
     if next != problem { problem = next }
+    return !loading
   }
 
   /// The items for `refs`, read at once; one that fails is left out.
