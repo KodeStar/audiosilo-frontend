@@ -78,6 +78,11 @@ struct ServerAnswer {
 typealias ServerProbe = (String) async -> ServerAnswer?
 
 enum AddressPicker {
+  /// The GET timed out before any pairing token was sent.
+  struct ProbeTimeout: Error {}
+  struct ProbeRefusal: Error { let response: APIError }
+  struct WrongServer: Error {}
+
   /// Two URLs say the same, trailing slashes aside.
   static func sameURL(_ a: String, _ b: String) -> Bool {
     trimSlashes(a) == trimSlashes(b)
@@ -265,8 +270,8 @@ enum AddressPicker {
     addresses?.home.map { sameURL(url, $0) } == true
   }
 
-  /// Where to exchange when `base` could not connect without a server answering (and not a
-  /// timeout): the `home` address, only when it is plain http on the base's own https host and
+  /// The home fallback after a connection failure. A timeout after the pairing POST blocks it.
+  /// The home address must be plain http on the base's own https host and
   /// port and, asked with no token, answers as exactly `serverId`. Else nil.
   static func pairingFallback(base: String, home: String?, serverId: String?, timedOut: Bool, probe: ServerProbe) async
     -> String?
@@ -281,7 +286,7 @@ enum AddressPicker {
   /// `URLError`), or a gateway in front of the server said 502, 503 or 504. The pairing token may
   /// be unused, so another address, or the same one later, is tried with it.
   static func noAnswer(_ error: Error) -> Bool {
-    if error is URLError { return true }
+    if error is URLError || error is ProbeTimeout { return true }
     if let e = error as? APIError { return (502...504).contains(e.status) }
     return false
   }
@@ -295,31 +300,40 @@ enum AddressPicker {
   /// Exchange a pairing token (decision: the pair message's `base_url`, then `away`, then the
   /// home http address under `pairingFallback`'s rule). A server's own answer (`APIError`, not a
   /// gateway's, `noAnswer`, nor a proxy's) at any address ends it: the token is single use.
-  /// Anything else at the base (no answer, a captive portal's page, a proxy's 401) goes on to the
-  /// other addresses; at those, only an answer that left the token unused does (`tokenUnused`).
+  /// A failed identity check stops on a refusal or a different ID. A proxy refusal can still
+  /// try a distinct configured away address. A timeout on the check leaves the token unused.
   /// `attempt` exchanges at a base. Returns the answer and the configured candidate that led to it, or throws the
   /// base's own error.
   static func exchange<T>(
     base: String, addresses: ServerAddresses?, serverId: String,
     attempt: (String) async throws -> T, probe: ServerProbe
   ) async throws -> (answer: T, candidate: String) {
+    // A timeout after the POST can mean the token was used. The tokenless GET reports ProbeTimeout.
+    func exchangeTimedOut(_ error: Error) -> Bool {
+      (error as? URLError)?.code == .timedOut || (error as? APIError)?.status == 504
+    }
     let firstError: Error
     do {
       return (try await attempt(base), base)
+    } catch let e as WrongServer {
+      throw e
+    } catch let e as ProbeRefusal where !e.response.fromProxy {
+      throw e
     } catch let e as APIError where !tokenUnused(e) {
       throw e
     } catch {
       firstError = error
     }
     if let away = addresses?.away, !sameURL(away, base) {
+      if let refusal = firstError as? ProbeRefusal, isHome(away, addresses) { throw refusal }
       do {
         return (try await attempt(away), away)
-      } catch let e where tokenUnused(e) {}
+      } catch let e where tokenUnused(e) && !exchangeTimedOut(e) {}
     }
-    // A gateway's 504 is a timeout too: the token may have reached the server behind it.
-    let timedOut = (firstError as? URLError)?.code == .timedOut || (firstError as? APIError)?.status == 504
+    // A proxy may have a configured away address around it. Its refusal never permits a downgrade.
+    if let refusal = firstError as? ProbeRefusal { throw refusal }
     if let home = addresses?.home, let proven = await pairingFallback(
-      base: base, home: home, serverId: serverId, timedOut: timedOut, probe: probe)
+      base: base, home: home, serverId: serverId, timedOut: exchangeTimedOut(firstError), probe: probe)
     {
       do {
         return (try await attempt(proven), home)

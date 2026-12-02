@@ -381,8 +381,19 @@ final class AppModel: ObservableObject {
   /// then finds the first read under way, not two reads.
   private func reachedServer() {
     Task {
-      guard library.reachedServer(), inForeground, phase == .ready, account != nil else { return }
-      await library.refresh { try await self.serverClient() }
+      guard inForeground, phase == .ready, let a = account, router.tokenBase(for: a) != nil,
+        library.reachedServer() else { return }
+      await library.refresh(afterProof: true) { self.client() }
+    }
+  }
+
+  /// Reuse the live proof for each retry. Renew it on demand only when the regular address
+  /// recheck skips the paired URL.
+  func retryContinue() async {
+    guard let a = account else { return }
+    await ContinueOrder.retry(while: { self.inForeground && self.isSession(a) && self.library.problem == ContinueOrder.cantReach }) {
+      guard !library.loading, router.canRetryContinue(a) else { return }
+      await library.refresh(afterProof: true) { await self.provenClient() }
     }
   }
 
@@ -404,23 +415,11 @@ final class AppModel: ObservableObject {
   func checkServer() async {
     guard let a = account else { return }
     let base = router.base(for: a)
+    let asked = ContinuousClock.now
     guard let (info, answered) = try? await APIClient(base: base, token: nil).serverAnswer(),
-      // Signed out (or switched) while it was asked: the answer is no longer this account's.
-      !Task.isCancelled, isSession(a)
+      !Task.isCancelled, isSession(a),
+      router.acceptsServerInfo(info, serverId: a.serverId, from: base, at: answered, asked: asked)
     else { return }
-    // Another server now at the address (fe#552): not this one, so its answer is not kept (its
-    // `unauthorized_mark` would decide whose a 401 is), as if it had not answered, and no token goes
-    // there (fe#560).
-    let mine = AddressPicker.isThisServer(info, serverId: a.serverId)
-    // Asked at one address, answered at its https: no proof of the address asked. Forgotten only
-    // when what answered is not this server.
-    if !AddressPicker.sameURL(base, answered) {
-      if mine { router.unreachable(base) } else { router.disproved(base) }
-    }
-    guard mine else {
-      router.disproved(answered)
-      return
-    }
     server = info
     ServerCache.save(info)
     phase = info.supportsWatch ? .ready : .tooOld(version: info.version)
@@ -1002,7 +1001,9 @@ final class AppModel: ObservableObject {
       failed(UnauthorizedOrigin.SIGN_IN_REFUSED)
     } catch let e as APIError {
       failed(e.status == 401 || e.status == 404 ? "That sign-in has expired. Send again from your iPhone." : "Your server refused the sign-in (\(e.status)).")
-    } catch is APIClient.WrongServer {
+    } catch let e as AddressPicker.ProbeRefusal {
+      failed(e.response.fromProxy ? UnauthorizedOrigin.SIGN_IN_REFUSED : "Your server refused the sign-in check (\(e.response.status)).")
+    } catch is AddressPicker.WrongServer {
       failed("Another server answered. Send again from your iPhone.")
     } catch {
       failed("The sign-in answer could not be read. Send again from your iPhone.")

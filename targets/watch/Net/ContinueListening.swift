@@ -20,6 +20,8 @@ final class ContinueListening: ObservableObject {
   /// Bumped by each refresh and by `clear`: an answer an older one was waiting for (an account
   /// since signed out or replaced, or just an older read) is dropped.
   private var generation = 0
+  /// A read after proof failed. Further proofs during Home's backoff must not start another read.
+  private var waitingForRetry = false
 
   init() { reload() }
 
@@ -31,11 +33,16 @@ final class ContinueListening: ObservableObject {
 
   /// `client`: the account's server, waited for while it is asked who answers; throws why none does
   /// (`AppModel.serverClient`), nil once signed out.
-  func refresh(refreshTitles: Bool = false, client: () async throws -> APIClient?) async {
+  func refresh(refreshTitles: Bool = false, afterProof: Bool = false, client: () async throws -> APIClient?) async {
     generation += 1
     let mine = generation
     loading = true
-    defer { if mine == generation { loading = false } }
+    defer {
+      if mine == generation {
+        waitingForRetry = afterProof && problem == ContinueOrder.cantReach
+        loading = false
+      }
+    }
     do {
       guard let api = try await client() else { return }
       let all = try await api.allProgress()
@@ -76,10 +83,10 @@ final class ContinueListening: ObservableObject {
   /// (`ContinueOrder.problemAfterProof`). True when the list is to be read again: the last refresh got
   /// no answer (or a server error), and none is under way.
   func reachedServer() -> Bool {
-    guard problem == ContinueOrder.cantReach else { return false }
+    guard !loading, !waitingForRetry, problem == ContinueOrder.cantReach else { return false }
     let next = ContinueOrder.problemAfterProof(problem, rows: rows.count)
     if next != problem { problem = next }
-    return !loading
+    return true
   }
 
   /// The items for `refs`, read at once; one that fails is left out.
@@ -101,6 +108,7 @@ final class ContinueListening: ObservableObject {
 
   func clear() {
     generation += 1
+    waitingForRetry = false
     loading = false
     rows = []
     problem = ""

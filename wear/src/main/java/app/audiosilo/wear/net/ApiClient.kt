@@ -175,13 +175,19 @@ class ApiClient(
     val asked = AddressRouter.SINCE_BOOT()
     val (info, at) = try {
       serverAnswer(PATIENT_PROBE_TIMEOUT)
+    } catch (e: IOException) {
+      // Only the GET timed out. An exchange timeout keeps its original type.
+      if (isTimeout(e)) throw AddressPicker.ProbeTimeout(e)
+      throw e
     } catch (e: APIError) {
-      if (AddressPicker.tokenUnused(e)) throw e
-      throw IOException("no proof from $base", e)
+      if (e.status == 408 || e.status == 504) throw AddressPicker.ProbeTimeout(e)
+      if (AddressPicker.noAnswer(e)) throw e
+      throw AddressPicker.ProbeRefusal(e)
     } catch (e: kotlinx.serialization.SerializationException) {
       throw IOException("no proof from $base", e)
     }
-    if (!AddressPicker.isThisServer(info, serverId) || AddressRouter.aged(asked)) throw IOException("no proof from $base")
+    if (AddressRouter.aged(asked)) throw IOException("no proof from $base")
+    if (!AddressPicker.isThisServer(info, serverId)) throw AddressPicker.WrongServer()
     return at
   }
 

@@ -1,3 +1,4 @@
+import os
 import XCTest
 
 @testable import WatchCore
@@ -31,11 +32,54 @@ private final class ProbeProtocol: URLProtocol {
   override func stopLoading() {}
 }
 
+/// Script the HTTPS check, HTTP home and optional away endpoint independently of DNS or TLS.
+private final class PairingProtocol: URLProtocol {
+  override class func canInit(with request: URLRequest) -> Bool { true }
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+  override func stopLoading() {}
+
+  override func startLoading() {
+    let url = request.url!
+    let host = url.host!
+    XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+    var code = 200
+    let body: String
+    if request.httpMethod == "GET" {
+      XCTAssertEqual(url.path, "/api/v1/server")
+      var id = "srv"
+      switch (url.scheme, host) {
+      case ("https", "pair-timeout.test"), ("https", "pair-home-other.test"), ("https", "pair-away-post-timeout.test"):
+        client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
+        return
+      case ("https", "pair-408.test"): code = 408
+      case ("https", "pair-504.test"): code = 504
+      case ("https", "pair-refusal.test"): code = 403
+      case ("https", "pair-proxy.test"), ("https", "pair-proxy-away.test"): code = 401
+      case ("https", "pair-other.test"), ("http", "pair-home-other.test"): id = "elsewhere"
+      default: break
+      }
+      body = #"{"server_id":"\#(id)"}"#
+    } else {
+      XCTAssertEqual(request.httpMethod, "POST")
+      XCTAssertEqual(url.path, "/api/v1/auth/exchange")
+      if host == "pair-away.test" {
+        client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
+        return
+      }
+      body = #"{"token":"session","server_id":"srv","user":{"id":7,"username":"reader"}}"#
+    }
+    let response = HTTPURLResponse(url: url, statusCode: code, httpVersion: nil, headerFields: nil)!
+    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    client?.urlProtocol(self, didLoad: Data(body.utf8))
+    client?.urlProtocolDidFinishLoading(self)
+  }
+}
+
 @MainActor
 final class AddressProofTests: XCTestCase {
-  private func session() -> URLSession {
+  private func session(_ protocolClass: URLProtocol.Type = ProbeProtocol.self) -> URLSession {
     let config = URLSessionConfiguration.ephemeral
-    config.protocolClasses = [ProbeProtocol.self]
+    config.protocolClasses = [protocolClass]
     return URLSession(configuration: config)
   }
 
@@ -66,6 +110,70 @@ final class AddressProofTests: XCTestCase {
         _ = try await APIClient(base: url, token: nil, session: session).pairingBase(serverId: expected)
         XCTFail("Allowed pairing at \(url)")
       } catch {}
+    }
+  }
+
+  func testCapabilityCheckOnlyUsesFreshAnswersAtTheSourceAndHTTPSBase() {
+    let base = "http://books.test"
+    let https = "https://books.test:8443"
+    let now = ContinuousClock.now
+    for current in [base, https] {
+      let pick = AddressPick(probe: { _ in nil }, now: { now })
+      pick.start(at: current)
+      var takenBack: [String] = []
+      pick.checkDownloads = { if case .disproved(let url) = $0 { takenBack.append(url) } }
+      func accepts(_ id: String, age: Int) -> Bool {
+        pick.acceptsServerInfo(ServerInfo(serverId: id), serverId: "srv", from: base, at: https, asked: now - .seconds(age))
+      }
+      XCTAssertFalse(accepts("other", age: 90))
+      XCTAssertFalse(accepts("srv", age: 90))
+      XCTAssertTrue(pick.holds(current))
+      XCTAssertTrue(takenBack.isEmpty)
+      XCTAssertTrue(accepts("srv", age: 89))
+      XCTAssertEqual(pick.holds(current), current == https)
+      XCTAssertTrue(takenBack.isEmpty)
+      pick.start(at: current)
+      XCTAssertFalse(accepts("other", age: 0))
+      XCTAssertFalse(pick.holds(current))
+      XCTAssertEqual(takenBack, [base, https])
+    }
+  }
+
+  func testPairingCheckTimeoutAllowsMatchingHomeButRefusalAndWrongIdentityStop() async throws {
+    let session = session(PairingProtocol.self)
+    defer { session.invalidateAndCancel() }
+    for mode in ["timeout", "408", "504", "refusal", "other", "home-other", "away-post-timeout", "proxy", "proxy-away"] {
+      let base = "https://pair-\(mode).test:8080"
+      let home = "http://pair-\(mode).test:8080"
+      let away: String?
+      switch mode {
+      case "away-post-timeout": away = "https://pair-away.test"
+      case "proxy-away": away = "https://bypass.test"
+      case "proxy": away = home
+      default: away = nil
+      }
+      let pair = PairMessage(serverId: "srv", serverName: "", userId: 7, userName: "", baseURL: base, serverURL: base,
+                             addresses: ServerAddresses(home: home, away: away), pairingToken: "pair", expiresAt: .distantFuture, phoneName: "")
+      var probes: [String] = []
+      var posts: [String] = []
+      let triesHome = ["timeout", "408", "504"].contains(mode)
+      let allowed = triesHome || mode == "proxy-away"
+      do {
+        let result = try await AddressPicker.exchange(base: base, addresses: pair.addresses, serverId: pair.serverId,
+          attempt: { url in
+            let at = try await APIClient(base: url, token: nil, session: session).pairingBase(serverId: pair.serverId)
+            posts.append(at)
+            return try await APIClient(base: at, token: nil, session: session).exchange(pair, deviceName: "Watch").session
+          }, probe: {
+            probes.append($0)
+            return await APIClient.answerAt($0, timeout: 2, session: session)
+          })
+        XCTAssertTrue(allowed, mode)
+        XCTAssertEqual(result.answer.token, "session")
+      } catch { XCTAssertFalse(allowed, "\(mode): \(error)") }
+      XCTAssertEqual(probes, triesHome || mode == "home-other" ? [home] : [], mode)
+      let expectedPost = triesHome ? home : mode == "proxy" ? nil : away
+      XCTAssertEqual(posts, expectedPost.map { [$0] } ?? [], mode)
     }
   }
 
@@ -113,6 +221,64 @@ final class AddressProofTests: XCTestCase {
     XCTAssertFalse(pick.holds(home))
     pick.leaveHome(serverURL: paired, addresses: addresses)
     XCTAssertNil(pick.tokenBase(serverURL: paired, addresses: addresses))
+  }
+
+  func testHomeRetriesProgressWithBackoffAndRenewsOnlyAnExpiredProof() async throws {
+    for sameServer in [true, false] {
+      let probes = OSAllocatedUnfairLock(initialState: 0)
+      let reads = OSAllocatedUnfairLock(initialState: 0)
+      let server = try await TestServer { line in
+        if line == "GET /api/v1/server" {
+          let first = probes.withLock { count in count += 1; return count == 1 }
+          return (200, nil, first || sameServer ? #"{"server_id":"srv"}"# : #"{"server_id":"other"}"#)
+        }
+        XCTAssertEqual(line, "GET /api/v1/me/progress")
+        let success = reads.withLock { count in count += 1; return count == 6 }
+        return success ? (200, nil, #"{"progress":[]}"#) : (502, nil, "")
+      }
+      defer { server.stop() }
+      var now = ContinuousClock.now
+      let pick = AddressPick(probe: APIClient.probeServer, now: { now })
+      let base = server.base
+      var problem = ContinueOrder.cantReach
+      func read() async {
+        guard pick.canRetryContinue(serverURL: base, addresses: nil),
+          let at = await pick.proven(serverURL: base, addresses: nil, serverId: "srv") else { return }
+        do {
+          _ = try await APIClient(base: at, token: "home", holds: { await pick.holds($0) }).allProgress()
+          problem = ""
+        } catch {}
+      }
+      await pick.repick(serverURL: base, addresses: nil, serverId: "srv")
+      await read()
+      XCTAssertEqual(problem, ContinueOrder.cantReach)
+      var waits: [Duration] = []
+      var homeVisible = true
+      await ContinueOrder.retry(while: { homeVisible && problem == ContinueOrder.cantReach }, sleep: { delay in
+        waits.append(delay)
+        now += delay
+        if waits.count == 6 { homeVisible = false }
+      }, read: read)
+      let delays: [Duration] = [10, 20, 40, 60, 60].map { .seconds($0) }
+      XCTAssertEqual(waits, sameServer ? delays : delays + [.seconds(60)])
+      XCTAssertEqual(problem, sameServer ? "" : ContinueOrder.cantReach)
+      let requests = server.requests
+      XCTAssertEqual(requests.filter { $0.authorization == nil }.map(\.line), Array(repeating: "GET /api/v1/server", count: 2))
+      XCTAssertEqual(requests.filter { $0.authorization == "Bearer home" }.map(\.line),
+                     Array(repeating: "GET /api/v1/me/progress", count: sameServer ? 6 : 4))
+      if !sameServer { XCTAssertEqual(requests.last?.line, "GET /api/v1/server") }
+    }
+  }
+
+  func testClearingTheNoteDuringBackoffSkipsTheRead() async {
+    var problem = ContinueOrder.cantReach
+    await ContinueOrder.retry(while: { problem == ContinueOrder.cantReach }, sleep: { delay in
+      XCTAssertEqual(delay, .seconds(10))
+      problem = ""
+    }) {
+      XCTFail("Home no longer needs a read")
+    }
+    XCTAssertEqual(problem, "")
   }
 
   func testFreshProofClearsOnlyTheConnectionProblem() async {

@@ -12,12 +12,14 @@ import app.audiosilo.wear.core.BookRef
 import app.audiosilo.wear.core.BookServer
 import app.audiosilo.wear.core.ChaptersResponse
 import app.audiosilo.wear.core.ItemCache
+import app.audiosilo.wear.core.ContinueOrder
 import app.audiosilo.wear.core.DownloadIndex
 import app.audiosilo.wear.core.Fetched
 import app.audiosilo.wear.core.ProgressRow
 import app.audiosilo.wear.core.RenditionsAnswer
 import app.audiosilo.wear.core.ServerAddresses
 import app.audiosilo.wear.core.ServerAnswer
+import app.audiosilo.wear.core.ServerInfo
 import app.audiosilo.wear.core.ServerProbe
 import app.audiosilo.wear.core.SyncRequest
 import app.audiosilo.wear.core.UnauthorizedOrigin
@@ -248,7 +250,64 @@ class ApiClientTest {
       try {
         ApiClient(url, null, http).pairingBase(id)
         fail("Allowed pairing at $url")
-      } catch (_: IOException) {}
+      } catch (e: Exception) {
+        assertTrue(url, e is IOException || e is AddressPicker.WrongServer)
+      }
+    }
+  }
+
+  @Test
+  fun pairingCheckTimeoutAllowsMatchingHomeButRefusalAndWrongIdentityStop() = runTest {
+    val base = "https://pair.test:8080"
+    val home = "http://pair.test:8080"
+    for (mode in listOf("timeout", "408", "504", "refusal", "other", "home-other", "away-post-timeout", "proxy", "proxy-away")) {
+      val away = when (mode) {
+        "away-post-timeout" -> "https://away.test"
+        "proxy-away" -> "https://bypass.test"
+        "proxy" -> home
+        else -> null
+      }
+      val triesHome = mode in listOf("timeout", "408", "504")
+      val allowed = triesHome || mode == "proxy-away"
+      val posts = mutableListOf<String>()
+      val probes = mutableListOf<String>()
+      val http = ApiClient.shared.newBuilder().addInterceptor { chain ->
+        val req = chain.request()
+        val paired = req.url.isHttps && req.url.host == "pair.test"
+        assertNull(req.header("Authorization"))
+        val code = when {
+          paired && mode == "408" -> 408
+          paired && mode == "504" -> 504
+          paired && mode in listOf("proxy", "proxy-away") -> 401
+          paired && mode == "refusal" -> 403
+          else -> 200
+        }
+        val body = if (req.method == "GET") {
+          assertEquals("/api/v1/server", req.url.encodedPath)
+          if (paired && mode in listOf("timeout", "home-other", "away-post-timeout")) throw SocketTimeoutException()
+          val id = if ((paired && mode == "other") || (!paired && mode == "home-other")) "elsewhere" else "srv"
+          """{"server_id":"$id"}"""
+        } else {
+          posts += req.url.toString()
+          if (req.url.host == "away.test") throw SocketTimeoutException()
+          """{"token":"session","server_id":"srv","user":{"id":7,"username":"reader"}}"""
+        }
+        Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(code).message("test").body(body.toResponseBody()).build()
+      }.build()
+      try {
+        val result = AddressPicker.exchange(base, ServerAddresses(home = home, away = away), "srv", attempt = { url ->
+          val at = ApiClient(url, null, http).pairingBase("srv")
+          ApiClient(at, null, http).exchange("pair", "Watch")
+        }, isTimeout = ApiClient::isTimeout, probe = {
+          probes += it
+          ApiClient.probeServer(it, http)
+        })
+        assertTrue(mode, allowed)
+        assertEquals("session", result.answer.token)
+      } catch (e: Exception) { assertFalse("$mode: $e", allowed) }
+      assertEquals(mode, if (triesHome || mode == "home-other") listOf(home) else emptyList(), probes)
+      val expectedPost = if (triesHome) home else away.takeUnless { mode == "proxy" }
+      assertEquals(mode, listOfNotNull(expectedPost?.let { "$it/api/v1/auth/exchange" }), posts)
     }
   }
 
@@ -648,6 +707,26 @@ class AddressRouterTest {
     Account("srv", "Home", 1, "ann", serverUrl = away, addresses = ServerAddresses(home, away), signedInAt = Instant.EPOCH)
 
   private val bothAnswer = mapOf(home to "srv", away to "srv")
+
+  @Test
+  fun capabilityCheckOnlyUsesFreshAnswersAtTheSourceAndHttpsBase() = runTest {
+    val now = Instant.EPOCH.plusSeconds(1000)
+    val https = "https://192.168.1.10:8443"
+    for (current in listOf(home, https)) {
+      val router = AddressRouter(this, clock = { now }) { null }
+      router.start(current)
+      fun accepts(id: String, age: Long) =
+        router.acceptsServerInfo(ServerInfo(serverId = id), "srv", home, https, now.minusSeconds(age))
+      assertFalse(accepts("other", 90))
+      assertFalse(accepts("srv", 90))
+      assertTrue(router.holds(current))
+      assertTrue(accepts("srv", 89))
+      assertEquals(current == https, router.holds(current))
+      router.start(current)
+      assertFalse(accepts("other", 0))
+      assertFalse(router.holds(current))
+    }
+  }
 
   @Test
   fun signInStartsAtTheHttpsBaseProvenByTheHomeFallback() = runTest {
@@ -1434,6 +1513,52 @@ class ContinueListeningTest {
     val probes = List(6) { server.takeRequest() }.filter { it.path!!.endsWith("/server") }
     assertEquals(4, probes.size)
     probes.forEach { assertNull(it.getHeader("Authorization")) }
+  }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  @Test
+  fun homeRetriesProgressWithBackoffAndRenewsOnlyAnExpiredProof() = runTest {
+    val base = server.url("/").toString()
+    val a = Account("srv", "Books", 1, "ann", serverUrl = base, signedInAt = Instant.EPOCH)
+    for (sameServer in listOf(true, false)) {
+      val list = ContinueListening(files())
+      val initialRequests = server.requestCount
+      val started = testScheduler.currentTime
+      fun elapsed() = testScheduler.currentTime - started
+      val router = AddressRouter(this, clock = { Instant.EPOCH.plusMillis(elapsed()) }) { ApiClient.probeServer(it) }
+      server.enqueue(json("""{"server_id":"srv"}"""))
+      repeat(4) { server.enqueue(json("{}", 502)) }
+      server.enqueue(json(if (sameServer) """{"server_id":"srv"}""" else """{"server_id":"other"}"""))
+      if (sameServer) {
+        server.enqueue(json("{}", 502))
+        server.enqueue(json("""{"progress":[]}"""))
+      }
+      suspend fun read() {
+        if (!list.loading.value && router.canRetryContinue(a)) {
+          list.refresh(afterProof = true) {
+            router.proven(a)?.let { at -> ApiClient(at, "home", holds = { router.holds(at) }) }
+          }
+        }
+      }
+      router.repick(a)
+      read()
+      assertEquals(ContinueListening.CANT_REACH, list.problem.value)
+      assertFalse("a second proof must respect the backoff", list.reachedServer())
+      val times = mutableListOf<Long>()
+      ContinueOrder.retry(needed = { elapsed() < 250_000 && list.problem.value == ContinueListening.CANT_REACH }) {
+        times += elapsed()
+        read()
+      }
+      assertEquals(listOf(10_000L, 30_000L, 70_000L, 130_000L, 190_000L), times)
+      assertEquals(if (sameServer) "" else ContinueListening.CANT_REACH, list.problem.value)
+      val count = server.requestCount - initialRequests
+      assertEquals(if (sameServer) 8 else 6, count)
+      val requests = List(count) { server.takeRequest() }
+      assertEquals(List(2) { "/api/v1/server" }, requests.filter { it.getHeader("Authorization") == null }.map { it.path })
+      assertEquals(List(if (sameServer) 6 else 4) { "/api/v1/me/progress" },
+        requests.filter { it.getHeader("Authorization") == "Bearer home" }.map { it.path })
+      if (!sameServer) assertEquals("/api/v1/server", requests.last().path)
+    }
   }
 
   private fun progressRow(path: String, updated: String) =

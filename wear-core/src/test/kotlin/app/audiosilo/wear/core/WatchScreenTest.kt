@@ -1,6 +1,9 @@
 // Ported from watch-core/Tests/WatchCoreTests/WatchScreenTests.swift (the screens' Core rules).
 package app.audiosilo.wear.core
 
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -36,6 +39,17 @@ class WatchScreenTest {
     // A refresh under way after a failed one: an empty list says Loading, rows keep the problem.
     assertEquals("Loading", ContinueOrder.status(total = 0, visible = 0, loading = true, problem = "Offline"))
     assertEquals("Offline", ContinueOrder.status(total = 2, visible = 2, loading = true, problem = "Offline"))
+  }
+
+  @Test
+  fun clearingTheNoteDuringBackoffSkipsTheRead() = runTest {
+    var problem = ContinueOrder.CANT_REACH
+    var reads = 0
+    val retry = launch { ContinueOrder.retry(needed = { problem == ContinueOrder.CANT_REACH }) { reads++ } }
+    delay(5_000)
+    problem = ""
+    retry.join()
+    assertEquals(0, reads)
   }
 
   @Test

@@ -70,6 +70,10 @@ typealias ServerProbe = suspend (String) -> ServerAnswer?
 data class Exchanged<T>(val answer: T, val candidate: String)
 
 object AddressPicker {
+  class ProbeTimeout(cause: Exception) : IOException("pairing check timed out", cause)
+  class ProbeRefusal(val response: APIError) : Exception(response)
+  class WrongServer : Exception("another server answered")
+
   /** Two URLs say the same, trailing slashes aside. */
   fun sameURL(a: String, b: String): Boolean = trimSlashes(a) == trimSlashes(b)
 
@@ -206,8 +210,8 @@ object AddressPicker {
   fun isHome(url: String, addresses: ServerAddresses?): Boolean = addresses?.home?.let { sameURL(url, it) } == true
 
   /**
-   * Where to exchange when `base` could not connect without a server answering (and not a timeout):
-   * the `home` address, only when it is plain http on the base's own https host and port and, asked
+   * The home fallback after a connection failure. A timeout after the pairing POST blocks it.
+   * The home address must be plain http on the base's own https host and port and, asked
    * with no token, answers as exactly `serverId`. Else null.
    */
   suspend fun pairingFallback(
@@ -241,10 +245,9 @@ object AddressPicker {
   /**
    * Exchange a pairing token (W4 decision 12: the pair message's `base_url`, then `away`, then the
    * home http address under `pairingFallback`'s rule). A server's own answer (`APIError`, not a
-   * gateway's, [noAnswer], nor a proxy's) at any address ends it: the token is single use. Anything
-   * else at the base (no answer, a captive portal's page, a proxy's 401) goes on to the other
-   * addresses; at those, only an answer that left the token unused does ([tokenUnused]). `attempt`
-   * exchanges at a base; `isTimeout` tells a timeout from other failures.
+   * gateway's, [noAnswer], nor a proxy's) ends it. A failed identity check stops on a refusal or
+   * a different ID. A proxy refusal can still try a distinct configured away address. A timeout on
+   * the check leaves the token unused. `attempt` proves and exchanges at a base.
    * Returns the answer and the configured candidate that led to it, or throws the base's own error.
    */
   suspend fun <T> exchange(
@@ -255,27 +258,31 @@ object AddressPicker {
     isTimeout: (Throwable) -> Boolean,
     probe: ServerProbe,
   ): Exchanged<T> {
+    // A timeout after the POST can mean the token was used. The tokenless GET reports its own failure.
+    fun exchangeTimedOut(e: Throwable) = isTimeout(e) || (e is APIError && e.status == 504)
     val firstError: Exception
     try {
       return Exchanged(attempt(base), base)
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
+      if (e is WrongServer || (e is ProbeRefusal && !e.response.fromProxy)) throw e
       if (e is APIError && !tokenUnused(e)) throw e
       firstError = e
     }
     val away = addresses?.away
     if (away != null && !sameURL(away, base)) {
+      if (firstError is ProbeRefusal && isHome(away, addresses)) throw firstError
       try {
         return Exchanged(attempt(away), away)
       } catch (e: Exception) {
-        if (!tokenUnused(e)) throw e
+        if (!tokenUnused(e) || exchangeTimedOut(e)) throw e
       }
     }
-    // A gateway's 504 is a timeout too: the token may have reached the server behind it.
-    val timedOut = isTimeout(firstError) || (firstError is APIError && firstError.status == 504)
+    // The configured away address can bypass a proxy. Its refusal never permits a downgrade.
+    if (firstError is ProbeRefusal) throw firstError
     val home = addresses?.home
-    val proven = home?.let { pairingFallback(base, it, serverId, timedOut, probe) }
+    val proven = home?.let { pairingFallback(base, it, serverId, exchangeTimedOut(firstError), probe) }
     if (home != null && proven != null) {
       try {
         return Exchanged(attempt(proven), home)

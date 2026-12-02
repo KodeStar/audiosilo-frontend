@@ -36,7 +36,7 @@ struct RootView: View {
       switch model.phase {
       case .setup(let status): SetupView(status: status)
       case .tooOld(let version): TooOldView(version: version)
-      case .ready: HomeView(engine: engine)
+      case .ready: HomeView(engine: engine, library: model.library)
       }
     }
     .sheet(item: prompt) { p in
@@ -109,6 +109,7 @@ struct TooOldView: View {
 struct HomeView: View {
   @EnvironmentObject var model: AppModel
   @ObservedObject var engine: WatchAudioEngine
+  @ObservedObject var library: ContinueListening
 
   var body: some View {
     NavigationStack {
@@ -129,7 +130,7 @@ struct HomeView: View {
           NavigationLink("On this watch") { OnThisWatchView(downloads: model.downloads, engine: engine) }
         }
         Section("Continue listening") {
-          ContinueSection(library: model.library, downloads: model.downloads)
+          ContinueSection(library: library, downloads: model.downloads)
         }
         Section {
           NavigationLink("Sync") { SyncStatusView(router: model.router) }
@@ -137,6 +138,9 @@ struct HomeView: View {
         }
       }
       .navigationTitle("AudioSilo")
+      .task(id: model.inForeground && library.problem == ContinueOrder.cantReach ? model.account?.signedInAt : nil) {
+        await model.retryContinue()
+      }
     }
   }
 }
