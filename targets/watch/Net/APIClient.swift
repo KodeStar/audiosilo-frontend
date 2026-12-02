@@ -29,8 +29,9 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
   /// Whether the base is still proven for the token, asked before each request (nil: made for one
   /// request, as its address was proven).
   private let holds: (@Sendable (String) async -> Bool)?
-  /// Told the base when it no longer answers as that server.
-  private let disproved: (@Sendable (String) async -> Void)?
+  /// Told the base when it no longer answers as that server: `forget` when another box answered there
+  /// (`ServerAnswer.disproves`), false for no answer or this server's own at another base (fe#568).
+  private let disproved: (@Sendable (String, _ forget: Bool) async -> Void)?
 
   static let sharedSession: URLSession = {
     let c = URLSessionConfiguration.default
@@ -43,7 +44,7 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
   }()
 
   init(base: String, token: String?, marksUnauthorized: Bool? = nil, serverId: String? = nil,
-       holds: (@Sendable (String) async -> Bool)? = nil, disproved: (@Sendable (String) async -> Void)? = nil,
+       holds: (@Sendable (String) async -> Bool)? = nil, disproved: (@Sendable (String, _ forget: Bool) async -> Void)? = nil,
        session: URLSession = APIClient.sharedSession)
   {
     self.base = AddressPicker.trimSlashes(base)
@@ -106,11 +107,11 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
       try Self.check(answer.response, answer.data, marksUnauthorized: marksUnauthorized)
     } catch let e as APIError where e.status == 401 && token != nil {
       if let serverId {
-        let answered = await Self.patientProbe(base)?.serverId(at: base)
+        let answer = await Self.patientProbe(base)
         // Given up on while it was asked (the pull before play's timeout): no word on the address.
         try Task.checkCancellation()
-        if !UnauthorizedOrigin.stands(fromProxy: e.fromProxy, answered: answered, serverId: serverId) {
-          await disproved?(base)
+        if !UnauthorizedOrigin.stands(fromProxy: e.fromProxy, answered: answer?.serverId(at: base), serverId: serverId) {
+          await disproved?(base, ServerAnswer.disproves(answer, serverId: serverId))
           throw URLError(.cannotConnectToHost)
         }
       }

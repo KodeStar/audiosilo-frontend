@@ -294,7 +294,9 @@ final class AppModel: ObservableObject {
     guard let token = Keychain.token() else { return nil }
     return APIClient(base: base, token: token, marksUnauthorized: server?.marksUnauthorized, serverId: a.serverId,
                      holds: { [weak self] url in await self?.holds(url, for: a) == true },
-                     disproved: { [weak router] url in await router?.disproved(url) })
+                     disproved: { [weak router] url, forget in
+                       if forget { await router?.disproved(url) } else { await router?.unreachable(url) }
+                     })
   }
 
   /// Whether a client made for `a` may send its token to `url` now: still the session signed in, whose

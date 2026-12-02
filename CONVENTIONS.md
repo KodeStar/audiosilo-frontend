@@ -4498,7 +4498,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   **A 401 later** (the address changed hands after it proved itself): the client asks the base again
   with no token, and a 401 that is not the account's server's (`UnauthorizedOrigin.stands`, shared
   cases in `unauthorized-server.json`) is thrown as no answer and ends the pick there (`disproved`),
-  an Apple Watch background download's included (`DownloadEvent.settled`): never signed out. Another
+  an Apple Watch background download's included (`DownloadEvent.settled`): never signed out. On the
+  Apple Watch only another box's answer forgets the address and takes back its transfers; no answer,
+  or this server's own at its https, ends only its proof (`unreachable`, fe#568). Another
   server's answer to `checkServer` or the download probe ends it the same way, and an answer asked
   for before that proves nothing (a pick in flight). A new sender of the token takes its base from
   one of these, never from the account's addresses (an Apple Watch logout's is
