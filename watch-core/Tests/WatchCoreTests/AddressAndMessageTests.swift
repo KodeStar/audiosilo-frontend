@@ -1252,7 +1252,7 @@ final class AddressPickerTests: XCTestCase {
     do {
       _ = try await AddressPicker.exchange(
         base: base, addresses: ServerAddresses(home: home, away: "https://away"), serverId: "srv",
-        postTimedOut: { told += 1 },
+        postMaybeUsed: { told += 1 },
         attempt: { url -> String in
           tried.append(url)
           if url == self.base { throw URLError(.timedOut) }
@@ -1268,7 +1268,7 @@ final class AddressPickerTests: XCTestCase {
     do {
       _ = try await AddressPicker.exchange(
         base: base, addresses: ServerAddresses(home: home, away: "https://away"), serverId: "srv",
-        postTimedOut: { told += 1 },
+        postMaybeUsed: { told += 1 },
         attempt: { url -> String in
           if url == self.base { throw AddressPicker.ProbeNoWord() }
           throw APIError(status: 504)
@@ -1282,7 +1282,7 @@ final class AddressPickerTests: XCTestCase {
     tried = []
     let result = try await AddressPicker.exchange(
       base: base, addresses: ServerAddresses(home: home), serverId: "srv",
-      postTimedOut: { told += 1 },
+      postMaybeUsed: { told += 1 },
       attempt: { url -> String in
         tried.append(url)
         if url == self.base { throw AddressPicker.ProbeNoWord() }
@@ -1291,6 +1291,32 @@ final class AddressPickerTests: XCTestCase {
     XCTAssertEqual(result.candidate, home)
     XCTAssertEqual(told, 0)
     XCTAssertEqual(tried, [base, home])
+  }
+
+  // A POST whose answer was lost after the token went (a dropped connection, an answer that could not
+  // be read) may have used it, as a timed-out one may: the caller is told, and home never gets it.
+  func testALostPostAnswerIsToldAndKeepsTheTokenFromHome() async {
+    struct Unreadable: Error {}
+    let losses: [Error] = [URLError(.networkConnectionLost), Unreadable()]
+    for lost in losses {
+      var told = 0
+      var tried: [String] = []
+      let log = ProbeLog([home: "srv"])
+      do {
+        _ = try await AddressPicker.exchange(
+          base: base, addresses: ServerAddresses(home: home, away: "https://away"), serverId: "srv",
+          postMaybeUsed: { told += 1 },
+          attempt: { url -> String in
+            tried.append(url)
+            if url == self.base { throw lost }
+            throw URLError(.cannotConnectToHost)
+          }, probe: log.probe)
+        XCTFail("should throw")
+      } catch {}
+      XCTAssertEqual(told, 1, "\(lost)")
+      XCTAssertEqual(tried, [base, "https://away"], "away is https: it still gets the token")
+      XCTAssertEqual(log.asked, [], "\(lost)")
+    }
   }
 
   func testAnUnreadableAnswerAtTheBaseStillTriesTheOtherAddresses() async throws {

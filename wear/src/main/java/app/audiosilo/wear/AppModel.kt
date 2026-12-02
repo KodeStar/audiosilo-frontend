@@ -341,10 +341,11 @@ class AppModel private constructor(private val context: Context) {
   @Volatile private var discardingPair: PairMessage? = null
 
   /**
-   * The pairing token whose POST timed out at some address: the server may have used it, so no later
-   * attempt with it (the retained pair read again) falls back to the http home.
+   * The pairing token whose POST lost its answer at some address (`AddressPicker.postMaybeUsed`): the
+   * server may have used it, so no later attempt with it (the retained pair read again) falls back to
+   * the http home.
    */
-  @Volatile private var postTimedOutToken: String? = null
+  @Volatile private var maybeUsedToken: String? = null
   /** The events waiting when that Discard was chosen (`AccountRules.keepsDiscard`). */
   @Volatile private var discardingEvents: Set<String> = emptySet()
   private val receipts = context.getSharedPreferences("audiosilo.watch.pairReceipts", Context.MODE_PRIVATE)
@@ -1152,10 +1153,10 @@ class AppModel private constructor(private val context: Context) {
             }
             Triple(s, at, asked)
           },
-          isTimeout = ApiClient::isTimeout,
+          answerLost = ApiClient::answerLost,
           probe = { ApiClient.probeServer(it) },
-          tokenMaybeUsed = postTimedOutToken == p.pairingToken,
-          onPostTimedOut = { postTimedOutToken = p.pairingToken },
+          tokenMaybeUsed = maybeUsedToken == p.pairingToken,
+          onPostMaybeUsed = { maybeUsedToken = p.pairingToken },
         )
       } catch (e: CancellationException) {
         throw e

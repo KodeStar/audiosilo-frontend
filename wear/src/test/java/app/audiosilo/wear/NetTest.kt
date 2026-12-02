@@ -272,6 +272,10 @@ class ApiClientTest {
       "500" to PairCase(null, allowed = true, home = true, post = "home"),
       "504" to PairCase(null, allowed = true, home = true, post = "home"),
       "511" to PairCase(null, allowed = true, home = true, post = "home"),
+      // A connection lost before the check answered: no word, the token never left.
+      "lost" to PairCase(null, allowed = true, home = true, post = "home"),
+      // A connection lost after the POST went: the server may have used the token, so home never gets it.
+      "post-lost" to PairCase(null, allowed = false, home = false, post = base),
       // A refusal or another server at the base rules out its home, not away.
       "refusal" to PairCase(null, allowed = false, home = false, post = null),
       "refusal-away" to PairCase(good, allowed = true, home = false, post = good),
@@ -308,12 +312,14 @@ class ApiClientTest {
           assertEquals("/api/v1/server", req.url.encodedPath)
           val timesOut = listOf("timeout", "home-other", "away-post-timeout", "away-proxy", "away-other", "away-refusal", "used", "used-away")
           if (paired && mode in timesOut) throw SocketTimeoutException()
+          if (paired && mode == "lost") throw java.net.SocketException("Connection reset")
           val other = (paired && mode in listOf("other", "other-away")) || (!req.url.isHttps && mode == "home-other") ||
             host == "other-away.test"
           """{"server_id":"${if (other) "elsewhere" else "srv"}"}"""
         } else {
           posts += req.url.toString()
           if (host == "away.test") throw SocketTimeoutException()
+          if (paired && mode == "post-lost") throw java.net.SocketException("Connection reset")
           """{"token":"session","server_id":"srv","user":{"id":7,"username":"reader"}}"""
         }
         Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(code).message("test").body(body.toResponseBody()).build()
@@ -322,7 +328,7 @@ class ApiClientTest {
         val result = AddressPicker.exchange(base, ServerAddresses(home = home, away = away), "srv", attempt = { url ->
           val at = ApiClient(url, null, http).pairingBase("srv")
           ApiClient(at, null, http).exchange("pair", "Watch")
-        }, isTimeout = ApiClient::isTimeout, probe = {
+        }, answerLost = ApiClient::answerLost, probe = {
           probes += it
           ApiClient.probeServer(it, http)
         }, tokenMaybeUsed = c.used)
@@ -434,7 +440,7 @@ class ApiClientTest {
           post(ApiClient(base(), "t"))
           fail("$what followed")
         } catch (e: IOException) {
-          assertFalse(what, ApiClient.isTimeout(e))
+          assertFalse(what, ApiClient.answerLost(e))
         }
         server.takeRequest()
       }
@@ -717,9 +723,13 @@ class ApiClientTest {
       ApiClient("http://127.0.0.1:1", "t").allProgress()
       fail("no error")
     } catch (_: IOException) {}
-    assertTrue(ApiClient.isTimeout(java.net.SocketTimeoutException()))
-    assertTrue(ApiClient.isTimeout(java.io.InterruptedIOException("timeout")))
-    assertFalse(ApiClient.isTimeout(java.net.ConnectException()))
+    assertTrue(ApiClient.answerLost(java.net.SocketTimeoutException()))
+    assertTrue(ApiClient.answerLost(java.io.InterruptedIOException("timeout")))
+    assertTrue(ApiClient.answerLost(java.net.SocketException("Connection reset")))
+    assertTrue(ApiClient.answerLost(java.io.EOFException()))
+    assertFalse(ApiClient.answerLost(java.net.ConnectException()))
+    assertFalse(ApiClient.answerLost(java.net.UnknownHostException()))
+    assertFalse(ApiClient.answerLost(javax.net.ssl.SSLHandshakeException("untrusted")))
   }
 }
 
@@ -761,7 +771,7 @@ class AddressRouterTest {
       if (url == paired) throw IOException("unavailable")
       assertEquals(https, url)
       url
-    }, isTimeout = { false }, probe = {
+    }, answerLost = { false }, probe = {
       assertEquals(home, it)
       ServerAnswer(https, a.serverId)
     })

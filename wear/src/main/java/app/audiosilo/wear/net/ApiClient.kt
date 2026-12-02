@@ -31,10 +31,15 @@ import app.audiosilo.wear.core.UnauthorizedOrigin
 import app.audiosilo.wear.core.Wire
 import app.audiosilo.wear.core.orNull
 import java.io.IOException
-import java.io.InterruptedIOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.PortUnreachableException
 import java.net.ProtocolException
-import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.net.UnknownServiceException
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -170,22 +175,25 @@ class ApiClient(
     Wire.json.decodeFromString(ServerInfo.serializer(), body) to at
   }
 
-  /** Prove the destination before putting the single-use pairing token in a POST. */
+  /**
+   * Prove the destination before putting the single-use pairing token in a POST. It throws only the
+   * check's own failures, never one `AddressPicker.postMaybeUsed` counts: no word (`ProbeNoWord`: no
+   * answer, a 408, 429 or 5xx, a page that is not the server's, a redirect elsewhere or a late answer),
+   * a refusal (`ProbeRefusal`), or another `server_id` (`WrongServer`).
+   */
   suspend fun pairingBase(serverId: String): String {
     val asked = AddressRouter.SINCE_BOOT()
     val (info, at) = try {
       serverAnswer(PATIENT_PROBE_TIMEOUT)
     } catch (e: IOException) {
-      // Only the GET timed out. An exchange timeout keeps its original type.
-      if (isTimeout(e)) throw AddressPicker.ProbeNoWord(e)
-      throw e
+      throw AddressPicker.ProbeNoWord(e)
     } catch (e: APIError) {
       if (AddressPicker.noWord(e.status)) throw AddressPicker.ProbeNoWord(e)
       throw AddressPicker.ProbeRefusal(e)
     } catch (e: kotlinx.serialization.SerializationException) {
-      throw IOException("no proof from $base", e)
+      throw AddressPicker.ProbeNoWord(e)
     }
-    if (AddressRouter.aged(asked)) throw IOException("no proof from $base")
+    if (AddressRouter.aged(asked)) throw AddressPicker.ProbeNoWord(IOException("a late answer from $base"))
     if (!AddressPicker.isThisServer(info, serverId)) throw AddressPicker.WrongServer(tokenSent = false)
     return at
   }
@@ -351,9 +359,16 @@ class ApiClient(
       return IOException("no address of the server answers")
     }
 
-    /** Whether an error means the request timed out (no fallback to a home address after one). */
-    fun isTimeout(e: Throwable): Boolean =
-      e is SocketTimeoutException || (e is InterruptedIOException && e.message == "timeout")
+    /**
+     * Whether a request's failure may have lost its answer after it went out (`AddressPicker.postMaybeUsed`,
+     * no fallback to a home address after one): a timeout, or a connection that dropped or garbled
+     * mid-answer. Not one that sent nothing: no host, route or connection, a TLS handshake or
+     * certificate refused, cleartext not allowed, or a redirect not followed ([OwnAddressOnly]).
+     */
+    fun answerLost(e: Throwable): Boolean =
+      e is IOException && e !is UnknownHostException && e !is ConnectException && e !is NoRouteToHostException &&
+        e !is PortUnreachableException && e !is UnknownServiceException && e !is SSLHandshakeException &&
+        e !is SSLPeerUnverifiedException && e !is RedirectRefused
   }
 }
 
@@ -390,9 +405,12 @@ private object OwnAddressOnly : Interceptor {
       return resp
     }
     resp.close()
-    throw ProtocolException("${asked.url.host} redirects a ${asked.method}")
+    throw RedirectRefused("${asked.url.host} redirects a ${asked.method}")
   }
 }
+
+/** A redirect [OwnAddressOnly] does not follow: a 3xx answered, so no exchange took the pairing token. */
+private class RedirectRefused(message: String) : ProtocolException(message)
 
 /** Run a call without blocking a thread; a cancelled coroutine cancels the call. */
 suspend fun Call.await(): Response = suspendCancellableCoroutine { cont ->

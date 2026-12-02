@@ -277,6 +277,8 @@ class AddressPickerTest {
 
   private class Timeout : java.io.IOException()
 
+  private class Lost : java.io.IOException("connection reset")
+
   @Test
   fun exchangeTriesBaseThenAwayThenHomeAndNeverSendsTheTokenHomeBeforeTheProbe() = runBlocking {
     val tried = ArrayList<String>()
@@ -295,7 +297,7 @@ class AddressPickerTest {
             throw TLSFailure()
           }
         },
-        isTimeout = { it is Timeout },
+        answerLost = { it is Timeout },
         probe = log.probe,
       )
     assertEquals(listOf(base, "https://books.example.com", home), tried)
@@ -308,7 +310,7 @@ class AddressPickerTest {
     try {
       AddressPicker.exchange<String>(base, ServerAddresses(home, "https://away"), "srv",
         attempt = { url -> if (url == base) throw TLSFailure() else throw wrongAccount },
-        isTimeout = { false }, probe = { fail("definitive answer"); null })
+        answerLost = { false }, probe = { fail("definitive answer"); null })
       fail("exchange succeeded")
     } catch (e: IllegalStateException) {
       assertEquals(wrongAccount, e)
@@ -328,7 +330,7 @@ class AddressPickerTest {
           tried += url
           throw APIError(401, message = "invalid pairing token")
         },
-        isTimeout = { false },
+        answerLost = { false },
         probe = log.probe,
       )
       fail("should throw")
@@ -352,7 +354,7 @@ class AddressPickerTest {
           tried += url
           throw Timeout()
         },
-        isTimeout = { it is Timeout },
+        answerLost = { it is Timeout },
         probe = log.probe,
       )
       fail("should throw")
@@ -381,9 +383,9 @@ class AddressPickerTest {
           if (url == base) throw Timeout()
           throw TLSFailure()
         },
-        isTimeout = { it is Timeout },
+        answerLost = { it is Timeout },
         probe = log.probe,
-        onPostTimedOut = { told++ },
+        onPostMaybeUsed = { told++ },
       )
       fail("should throw")
     } catch (e: Timeout) {
@@ -400,9 +402,9 @@ class AddressPickerTest {
         ServerAddresses(home, "https://away"),
         "srv",
         attempt = { url -> if (url == base) throw AddressPicker.ProbeNoWord(Timeout()) else throw APIError(504) },
-        isTimeout = { it is Timeout },
+        answerLost = { it is Timeout },
         probe = log.probe,
-        onPostTimedOut = { told++ },
+        onPostMaybeUsed = { told++ },
       )
       fail("should throw")
     } catch (e: APIError) {
@@ -423,23 +425,61 @@ class AddressPickerTest {
           if (url == base) throw AddressPicker.ProbeNoWord(Timeout())
           "session"
         },
-        isTimeout = { it is Timeout },
+        answerLost = { it is Timeout },
         probe = log.probe,
-        onPostTimedOut = { told++ },
+        onPostMaybeUsed = { told++ },
       )
     assertEquals(home, result.candidate)
     assertEquals(0, told)
     assertEquals(listOf(base, home), tried)
   }
 
+  /**
+   * A POST whose answer was lost after the token went (a dropped connection, an answer that could not
+   * be read) may have used it, as a timed-out one may: the caller is told, and home never gets it.
+   */
   @Test
-  fun aTimedOutPairingPostIsRememberedAsPossiblyUsed() {
-    val isTimeout = { e: Throwable -> e is Timeout }
-    assertTrue(AddressPicker.postTimedOut(Timeout(), isTimeout))
-    assertTrue(AddressPicker.postTimedOut(APIError(504), isTimeout))
-    assertFalse(AddressPicker.postTimedOut(AddressPicker.ProbeNoWord(Timeout()), isTimeout))
-    assertFalse(AddressPicker.postTimedOut(java.io.IOException("refused"), isTimeout))
-    assertFalse(AddressPicker.postTimedOut(APIError(503), isTimeout))
+  fun aLostPostAnswerIsToldAndKeepsTheTokenFromHome() = runBlocking {
+    for (lost in listOf<Exception>(Lost(), CaptivePage())) {
+      var told = 0
+      val tried = ArrayList<String>()
+      val log = ProbeLog(mapOf(home to "srv"))
+      try {
+        AddressPicker.exchange<String>(
+          base,
+          ServerAddresses(home, "https://away"),
+          "srv",
+          attempt = { url ->
+            tried += url
+            if (url == base) throw lost
+            throw TLSFailure()
+          },
+          answerLost = { it is Timeout || it is Lost },
+          probe = log.probe,
+          onPostMaybeUsed = { told++ },
+        )
+        fail("should throw")
+      } catch (e: Exception) {
+        assertEquals("the base's own error is reported", lost, e)
+      }
+      assertEquals("$lost", 1, told)
+      assertEquals("away is https: it still gets the token", listOf(base, "https://away"), tried)
+      assertEquals("$lost", emptyList<String>(), log.asked)
+    }
+  }
+
+  @Test
+  fun aPairingPostThatLostItsAnswerIsRememberedAsPossiblyUsed() {
+    val lost = { e: Throwable -> e is Timeout || e is Lost }
+    assertTrue(AddressPicker.postMaybeUsed(Timeout(), lost))
+    assertTrue(AddressPicker.postMaybeUsed(Lost(), lost))
+    assertTrue(AddressPicker.postMaybeUsed(APIError(504), lost))
+    assertTrue("an answer that could not be read", AddressPicker.postMaybeUsed(CaptivePage(), lost))
+    assertFalse(AddressPicker.postMaybeUsed(AddressPicker.ProbeNoWord(Timeout()), lost))
+    assertFalse(AddressPicker.postMaybeUsed(AddressPicker.ProbeRefusal(APIError(403)), lost))
+    assertFalse(AddressPicker.postMaybeUsed(AddressPicker.WrongServer(tokenSent = false), lost))
+    assertFalse(AddressPicker.postMaybeUsed(java.io.IOException("refused"), lost))
+    assertFalse(AddressPicker.postMaybeUsed(APIError(503), lost))
     for (status in listOf(408, 429, 500, 503, 511)) assertTrue("$status", AddressPicker.noWord(status))
     for (status in listOf(400, 401, 403, 404)) assertFalse("$status", AddressPicker.noWord(status))
   }
@@ -459,7 +499,7 @@ class AddressPickerTest {
           if (url == base) throw CaptivePage()
           "session"
         },
-        isTimeout = { false },
+        answerLost = { false },
         probe = { fail("away answered first"); null },
       )
     assertEquals(listOf(base, "https://away"), tried)
@@ -471,7 +511,7 @@ class AddressPickerTest {
     try {
       AddressPicker.exchange<String>(base, ServerAddresses(null, "https://away"), "srv",
         attempt = { url -> if (url == base) throw CaptivePage() else throw TLSFailure() },
-        isTimeout = { false }, probe = { null })
+        answerLost = { false }, probe = { null })
       fail("exchange succeeded")
     } catch (_: CaptivePage) {}
   }
@@ -490,13 +530,13 @@ class AddressPickerTest {
           if (url == base) throw APIError(502)
           "session"
         },
-        isTimeout = { false }, probe = { null })
+        answerLost = { false }, probe = { null })
     assertEquals(listOf(base, "https://away"), tried)
     assertEquals("https://away", result.candidate)
     try {
       AddressPicker.exchange<String>(base, ServerAddresses(null, "https://away"), "srv",
         attempt = { url -> if (url == base) throw TLSFailure() else throw APIError(503) },
-        isTimeout = { false }, probe = { null })
+        answerLost = { false }, probe = { null })
       fail("exchange succeeded")
     } catch (_: TLSFailure) {
       // a gateway at an alternate is no answer: the base's error stands
@@ -518,12 +558,12 @@ class AddressPickerTest {
           if (url == base) throw proxy
           "session"
         },
-        isTimeout = { false }, probe = { null })
+        answerLost = { false }, probe = { null })
     assertEquals(listOf(base, "https://away"), tried)
     assertEquals("https://away", result.candidate)
     try {
       AddressPicker.exchange<String>(base, ServerAddresses(null, "https://away"), "srv",
-        attempt = { throw proxy }, isTimeout = { false }, probe = { null })
+        attempt = { throw proxy }, answerLost = { false }, probe = { null })
       fail("exchange succeeded")
     } catch (e: APIError) {
       assertTrue(e.fromProxy)
@@ -540,7 +580,7 @@ class AddressPickerTest {
           tried += url
           throw APIError(504)
         },
-        isTimeout = { false }, probe = log.probe)
+        answerLost = { false }, probe = log.probe)
       fail("should throw")
     } catch (e: APIError) {
       assertEquals(504, e.status)

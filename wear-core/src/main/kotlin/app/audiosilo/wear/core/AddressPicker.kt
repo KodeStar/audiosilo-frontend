@@ -70,7 +70,10 @@ typealias ServerProbe = suspend (String) -> ServerAnswer?
 data class Exchanged<T>(val answer: T, val candidate: String)
 
 object AddressPicker {
-  /** The tokenless check before the pairing POST got no word ([noWord]): the token is unused. */
+  /**
+   * The tokenless check before the pairing POST got no word (no answer, a [noWord] status, a page that
+   * is not the server's, or a late answer): the token is unused.
+   */
   class ProbeNoWord(cause: Exception) : IOException("no word from the pairing check", cause)
 
   /** The server or a sign-in proxy refused the tokenless check: the token was not sent. */
@@ -83,11 +86,18 @@ object AddressPicker {
   fun noWord(status: Int): Boolean = status >= 500 || status == 408 || status == 429
 
   /**
-   * A timeout after the pairing POST, a gateway's 504 too: the server may have used the token. The
-   * tokenless check reports its own as [ProbeNoWord].
+   * A pairing POST whose answer was lost after the token may have reached the server: a failure
+   * [answerLost] tells from one that sent nothing (a timeout, a dropped connection), a gateway's 504,
+   * or an answer that could not be read. Never the tokenless check's own ([ProbeNoWord],
+   * [ProbeRefusal], the [WrongServer] it names).
    */
-  fun postTimedOut(e: Throwable, isTimeout: (Throwable) -> Boolean): Boolean =
-    isTimeout(e) || (e is APIError && e.status == 504)
+  fun postMaybeUsed(e: Throwable, answerLost: (Throwable) -> Boolean): Boolean =
+    when (e) {
+      is ProbeNoWord, is ProbeRefusal, is WrongServer, is CancellationException -> false
+      is APIError -> e.status == 504
+      is IOException -> answerLost(e)
+      else -> true
+    }
 
   /** Two URLs say the same, trailing slashes aside. */
   fun sameURL(a: String, b: String): Boolean = trimSlashes(a) == trimSlashes(b)
@@ -225,7 +235,7 @@ object AddressPicker {
   fun isHome(url: String, addresses: ServerAddresses?): Boolean = addresses?.home?.let { sameURL(url, it) } == true
 
   /**
-   * The home fallback after a connection failure. A POST of this token that timed out, now or
+   * The home fallback after a connection failure. A POST of this token that lost its answer, now or
    * earlier ([tokenMaybeUsed]), blocks it. The home address must be plain http on the base's own
    * https host and port and, asked with no token, answers as exactly `serverId`. Else null.
    */
@@ -263,31 +273,33 @@ object AddressPicker {
    * gateway's, [noAnswer], nor a proxy's) ends it. Anything else at the base goes on to away, but a
    * refusal of its tokenless check or another `server_id` there rules out home, on the base's own
    * host. At away, no answer, a proxy's refusal or another `server_id` before the POST goes on; a
-   * timeout after it ends it. [tokenMaybeUsed]: an earlier POST of this token timed out, so it never
-   * goes to home. [onPostTimedOut] is told each time a POST of the token times out here
-   * ([postTimedOut]), for the caller to remember it. `attempt` proves and exchanges at a base.
-   * Returns the answer and the configured candidate that led to it, or throws the base's own error,
-   * or away's when its answer or timeout ends the exchange.
+   * lost answer after it ends it.
+   * [tokenMaybeUsed]: an earlier POST of this token lost its answer, so it never goes to home.
+   * [onPostMaybeUsed] is told each time a POST of the token loses its answer here ([postMaybeUsed]),
+   * for the caller to remember it. `attempt` proves and exchanges at a base; `answerLost` tells an
+   * `IOException` that may have lost the POST's answer from one that sent nothing. Returns the answer
+   * and the configured candidate that led to it, or throws the base's own error, or away's when its
+   * answer or lost answer ends the exchange.
    */
   suspend fun <T> exchange(
     base: String,
     addresses: ServerAddresses?,
     serverId: String,
     attempt: suspend (String) -> T,
-    isTimeout: (Throwable) -> Boolean,
+    answerLost: (Throwable) -> Boolean,
     probe: ServerProbe,
     tokenMaybeUsed: Boolean = false,
-    onPostTimedOut: () -> Unit = {},
+    onPostMaybeUsed: () -> Unit = {},
   ): Exchanged<T> {
-    // The tokenless check reports its own failures as [ProbeNoWord]: a timeout here followed the POST.
+    // The tokenless check throws only its own failures (`ApiClient.pairingBase`): any other followed the POST.
     var maybeUsed = tokenMaybeUsed
     suspend fun at(url: String): T =
       try {
         attempt(url)
       } catch (e: Exception) {
-        if (postTimedOut(e, isTimeout)) {
+        if (postMaybeUsed(e, answerLost)) {
           maybeUsed = true
-          onPostTimedOut()
+          onPostMaybeUsed()
         }
         throw e
       }
@@ -308,7 +320,7 @@ object AddressPicker {
         return Exchanged(at(away), away)
       } catch (e: Exception) {
         val goesOn = tokenUnused(e) || (e is ProbeRefusal && e.response.fromProxy) || (e is WrongServer && !e.tokenSent)
-        if (!goesOn || postTimedOut(e, isTimeout)) throw e
+        if (!goesOn || postMaybeUsed(e, answerLost)) throw e
       }
     }
     val home = addresses?.home

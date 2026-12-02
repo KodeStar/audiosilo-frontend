@@ -53,6 +53,9 @@ private final class PairingProtocol: URLProtocol {
         ("https", "pair-used.test"), ("https", "pair-used-away.test"):
         client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
         return
+      case ("https", "pair-lost.test"):
+        client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+        return
       case ("https", "pair-408.test"): code = 408
       case ("https", "pair-429.test"): code = 429
       case ("https", "pair-500.test"): code = 500
@@ -71,6 +74,10 @@ private final class PairingProtocol: URLProtocol {
       XCTAssertEqual(url.path, "/api/v1/auth/exchange")
       if host == "pair-away.test" {
         client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
+        return
+      }
+      if host == "pair-post-lost.test" {
+        client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
         return
       }
       body = #"{"token":"session","server_id":"srv","user":{"id":7,"username":"reader"}}"#
@@ -160,6 +167,10 @@ final class AddressProofTests: XCTestCase {
       "500": Case(away: nil, allowed: true, home: true, post: "home"),
       "504": Case(away: nil, allowed: true, home: true, post: "home"),
       "511": Case(away: nil, allowed: true, home: true, post: "home"),
+      // A connection lost before the check answered: no word, the token never left.
+      "lost": Case(away: nil, allowed: true, home: true, post: "home"),
+      // A connection lost after the POST went: the server may have used the token, so home never gets it.
+      "post-lost": Case(away: nil, allowed: false, home: false, post: "https://pair-post-lost.test:8080"),
       // A refusal or another server at the base rules out its home, not away.
       "refusal": Case(away: nil, allowed: false, home: false, post: nil),
       "refusal-away": Case(away: good, allowed: true, home: false, post: good),
@@ -204,12 +215,21 @@ final class AddressProofTests: XCTestCase {
     }
   }
 
-  func testATimedOutPairingPostIsRememberedAsPossiblyUsed() {
-    XCTAssertTrue(AddressPicker.postTimedOut(URLError(.timedOut)))
-    XCTAssertTrue(AddressPicker.postTimedOut(APIError(status: 504)))
-    XCTAssertFalse(AddressPicker.postTimedOut(AddressPicker.ProbeNoWord()))
-    XCTAssertFalse(AddressPicker.postTimedOut(URLError(.cannotConnectToHost)))
-    XCTAssertFalse(AddressPicker.postTimedOut(APIError(status: 503)))
+  func testAPairingPostThatLostItsAnswerIsRememberedAsPossiblyUsed() {
+    struct Unreadable: Error {}
+    for code: URLError.Code in [.timedOut, .networkConnectionLost, .cannotParseResponse, .badServerResponse] {
+      XCTAssertTrue(AddressPicker.postMaybeUsed(URLError(code)), "\(code)")
+    }
+    XCTAssertTrue(AddressPicker.postMaybeUsed(APIError(status: 504)))
+    XCTAssertTrue(AddressPicker.postMaybeUsed(Unreadable()), "an answer that could not be read")
+    for code: URLError.Code in [.cannotConnectToHost, .cannotFindHost, .notConnectedToInternet, .secureConnectionFailed,
+                                .serverCertificateUntrusted, .redirectToNonExistentLocation] {
+      XCTAssertFalse(AddressPicker.postMaybeUsed(URLError(code)), "\(code): nothing went out")
+    }
+    XCTAssertFalse(AddressPicker.postMaybeUsed(AddressPicker.ProbeNoWord()))
+    XCTAssertFalse(AddressPicker.postMaybeUsed(AddressPicker.ProbeRefusal(response: APIError(status: 403))))
+    XCTAssertFalse(AddressPicker.postMaybeUsed(AddressPicker.WrongServer(tokenSent: false)))
+    XCTAssertFalse(AddressPicker.postMaybeUsed(APIError(status: 503)))
     for status in [408, 429, 500, 503, 511] { XCTAssertTrue(AddressPicker.noWord(status: status), "\(status)") }
     for status in [400, 401, 403, 404] { XCTAssertFalse(AddressPicker.noWord(status: status), "\(status)") }
   }

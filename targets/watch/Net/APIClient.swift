@@ -149,23 +149,23 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
     return (try Wire.decoder.decode(ServerInfo.self, from: answer.data), base)
   }
 
-  /// Prove the destination before putting the single-use pairing token in a POST.
+  /// Prove the destination before putting the single-use pairing token in a POST. It throws only the
+  /// check's own failures, never one `AddressPicker.postMaybeUsed` counts: no word (`ProbeNoWord`: no
+  /// answer, a 408, 429 or 5xx, a page that is not the server's, a redirect elsewhere or a late
+  /// answer), a refusal (`ProbeRefusal`), or another `server_id` (`WrongServer`).
   func pairingBase(serverId: String) async throws -> String {
     let asked = ContinuousClock.now
+    let answer: (info: ServerInfo, base: String)
     do {
-      let (info, at) = try await serverAnswer(timeout: Self.PATIENT_PROBE_TIMEOUT)
-      guard AddressPick.isProof(asked: asked) else { throw URLError(.cannotConnectToHost) }
-      guard AddressPicker.isThisServer(info, serverId: serverId) else { throw AddressPicker.WrongServer(tokenSent: false) }
-      return at
-    } catch let error as URLError where error.code == .timedOut {
-      throw AddressPicker.ProbeNoWord()
-    } catch let error as APIError where AddressPicker.noWord(status: error.status) {
-      throw AddressPicker.ProbeNoWord()
-    } catch let error as APIError {
+      answer = try await serverAnswer(timeout: Self.PATIENT_PROBE_TIMEOUT)
+    } catch let error as APIError where !AddressPicker.noWord(status: error.status) {
       throw AddressPicker.ProbeRefusal(response: error)
-    } catch is DecodingError {
-      throw URLError(.cannotConnectToHost)
+    } catch is APIError, is URLError, is DecodingError {
+      throw AddressPicker.ProbeNoWord()
     }
+    guard AddressPick.isProof(asked: asked) else { throw AddressPicker.ProbeNoWord() }
+    guard AddressPicker.isThisServer(answer.info, serverId: serverId) else { throw AddressPicker.WrongServer(tokenSent: false) }
+    return answer.base
   }
 
   /// The pair's session; one for anyone else is ended, waiting for nothing, and thrown as `WrongServer`.
