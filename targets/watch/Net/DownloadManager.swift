@@ -580,9 +580,18 @@ final class DownloadManager: ObservableObject {
     let api = try await current()
     // Drain checks of the previous tasks before handing over a replacement at a freshly proven base.
     while let listing { await listing.value }
-    // Listed after them, and a live one first: a task they took back is no transfer to keep.
-    let inFlight = Dictionary(await BackgroundDownloads.shared.inFlight().filter { $0.1.taskDescription != nil },
-                              uniquingKeysWith: { first, _ in first })
+    // Listed after them: a task they took back is no transfer to keep. A duplicate a previous launch
+    // left goes (its events are dropped, `handle`), the one handed over kept when either is.
+    var inFlight: [DownloadTaskTag: URLSessionTask] = [:]
+    for (tag, task) in await BackgroundDownloads.shared.inFlight() where task.taskDescription != nil {
+      guard let other = inFlight[tag] else {
+        inFlight[tag] = task
+        continue
+      }
+      let keep = handedOff[tag]?.taskIdentifier == task.taskIdentifier ? task : other
+      (keep === task ? other : task).retire()
+      inFlight[tag] = keep
+    }
     try Task.checkCancellation()
     guard holds(api.base) else { throw URLError(.cannotConnectToHost) }
     for file in files { try startFile(key, file, api: api, inFlight: inFlight) }
