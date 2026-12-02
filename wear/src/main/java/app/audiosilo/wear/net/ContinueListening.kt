@@ -7,6 +7,7 @@ package app.audiosilo.wear.net
 
 import app.audiosilo.wear.core.APIError
 import app.audiosilo.wear.core.BookRef
+import app.audiosilo.wear.core.ContinueOrder
 import app.audiosilo.wear.core.ContinueRow
 import app.audiosilo.wear.core.ContinueRows
 import app.audiosilo.wear.core.Book
@@ -132,10 +133,10 @@ class ContinueListening(private val files: Files, private val onItemRead: (BookR
   }
 
   fun reachedServer() {
-    if (_problem.value == CANT_REACH) _problem.value = ""
+    _problem.value = ContinueOrder.problemAfterProof(_problem.value)
   }
 
   companion object {
-    const val CANT_REACH = "Can't reach your server."
+    const val CANT_REACH = ContinueOrder.CANT_REACH
   }
 }

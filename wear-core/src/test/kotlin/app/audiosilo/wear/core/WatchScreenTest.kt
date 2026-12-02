@@ -37,4 +37,11 @@ class WatchScreenTest {
     assertEquals("Loading", ContinueOrder.status(total = 0, visible = 0, loading = true, problem = "Offline"))
     assertEquals("Offline", ContinueOrder.status(total = 2, visible = 2, loading = true, problem = "Offline"))
   }
+
+  @Test
+  fun aFreshProofClearsOnlyTheConnectionProblem() {
+    assertEquals("", ContinueOrder.problemAfterProof(ContinueOrder.CANT_REACH))
+    assertEquals(UnauthorizedOrigin.REFUSED, ContinueOrder.problemAfterProof(UnauthorizedOrigin.REFUSED))
+    assertEquals("", ContinueOrder.problemAfterProof(""))
+  }
 }

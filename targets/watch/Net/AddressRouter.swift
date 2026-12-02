@@ -61,10 +61,15 @@ final class AddressRouter: ObservableObject {
     pick.remembered(serverURL: account.serverURL, addresses: account.addresses)
   }
 
+  /// Told of each fresh proof, even one at the URL already picked (`AddressPick.onProof`).
+  var onProof: (() -> Void)? {
+    get { pick.onProof }
+    set { pick.onProof = newValue }
+  }
+
   /// Whose sign-in is remembered.
-  func follow(_ account: @escaping () -> Account?, onProof: @escaping () -> Void) {
+  func follow(_ account: @escaping () -> Account?) {
     kept.signIn = { account().map { ProvenAddresses.signIn(accountId: $0.accountId, at: $0.signedInAt) } }
-    pick.onProof = onProof
   }
 
   /// The phone sent the pair again, for the sign-in kept.

@@ -275,8 +275,8 @@ object AddressPicker {
     // A gateway's 504 is a timeout too: the token may have reached the server behind it.
     val timedOut = isTimeout(firstError) || (firstError is APIError && firstError.status == 504)
     val home = addresses?.home
-    if (home != null) {
-      val proven = pairingFallback(base, home, serverId, timedOut, probe) ?: throw firstError
+    val proven = home?.let { pairingFallback(base, it, serverId, timedOut, probe) }
+    if (home != null && proven != null) {
       try {
         return Exchanged(attempt(proven), home)
       } catch (e: Exception) {

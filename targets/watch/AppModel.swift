@@ -140,7 +140,8 @@ final class AppModel: ObservableObject {
     account = kept?.account
     server = kept?.server
     phase = Self.phase(account: kept?.account, server: kept?.server)
-    router.follow({ [weak self] in self?.account }, onProof: library.reachedServer)
+    router.follow { [weak self] in self?.account }
+    router.onProof = library.reachedServer
     relay.call = { [weak self] in self?.spanClosed() }
     engine.reachable = { [weak self] in !(self?.outbox.lastFlushFailed ?? true) }
     engine.onPickedUp = { [weak self] in
