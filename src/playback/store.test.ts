@@ -2647,6 +2647,20 @@ describe('the download hot-swap across file orders', () => {
       }
     });
 
+    it('keeps a book at its end there, and a press reloads it from the stream', async () => {
+      await loadDownload(false);
+      pushSnapshot(snap('ended', 30, { trackIndex: 1, duration: 30 }));
+      await flushMicrotasks();
+      (mockSvc.load as jest.Mock).mockClear();
+      await remove();
+      await flushMicrotasks();
+      expect(mockSvc.load).not.toHaveBeenCalled();
+      expect(queueUrls()).toEqual(streams);
+      expect(usePlayer.getState().snapshot).toMatchObject({ state: 'ended', trackIndex: 1 });
+      await usePlayer.getState().toggle();
+      expect(swapLoad().url).toBe(streams[1]);
+    });
+
     it("shows the listener's move when the stream load fails after it", async () => {
       await loadDownload(false);
       const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});

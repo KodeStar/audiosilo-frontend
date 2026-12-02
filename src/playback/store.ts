@@ -6455,6 +6455,14 @@ async function switchCurrentBookSource() {
     return;
   }
 
+  // A book at its end plays nothing: the stream is committed for the next press, which
+  // reloads it (`faultedBook`), and no load runs the end of the book again.
+  if (toStream && usePlayer.getState().snapshot.state === 'ended') {
+    const moved = commitSourceSwap(nowPlaying, swap);
+    if (moved) markFaulted(moved, false);
+    return;
+  }
+
   // The engine reports the download's track index before its swap or load returns: a load
   // from its call, a gapless swap from its switch (the stream reports its own until then).
   let committed: NowPlaying | null = null;
