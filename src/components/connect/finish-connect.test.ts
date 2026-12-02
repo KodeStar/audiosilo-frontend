@@ -533,6 +533,16 @@ it("retires the signer's stale identity at the paired URL another person re-pair
   expect(profileOf('new.2')?.id).toBe(samProfile);
 });
 
+it('puts back the pick a re-pair had when storing the HTTPS sign-in fails', async () => {
+  const id = await finishConnect({ serverUrl: HOME, session: session('srv-1') });
+  useAddressRoute.setState({ picks: { [id]: HOME } });
+  (SecureStore.setItemAsync as jest.Mock).mockRejectedValueOnce(new Error('locked'));
+  await expect(
+    finishConnect({ serverUrl: AWAY, session: session('srv-1', { token: 'renewed' }) }),
+  ).rejects.toThrow('locked');
+  expect(useAddressRoute.getState().picks).toEqual({ [id]: HOME });
+});
+
 it("another box at a connection's private address is a new server, not that one reset (fe#298)", async () => {
   /* eslint-disable-next-line @typescript-eslint/no-require-imports */
   const { resetProfilesForTests, useProfiles } = require('@/stores/profiles');

@@ -206,8 +206,9 @@ export async function finishConnect(input: {
     ...(proxyHeaders ? { proxyHeaders, proxyUnsent: !gotIn } : {}),
     ...(keptRefused ? { proxyKeptRefused: keptRefused } : {}),
   }).catch((e: unknown) => {
-    // Nothing was stored: a new connection's pick goes with it.
-    if (firstPick && !existing) setAddressPick(pickId, null);
+    // Nothing was stored: a new connection's pick goes with it, and a re-pair's goes
+    // back to the one it had.
+    if (firstPick) setAddressPick(pickId, (existing && previousPick) || null);
     throw e;
   });
   await placeSignedIn(id, hadProfile?.id ?? null, newPerson);
