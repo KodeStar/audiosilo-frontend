@@ -51,6 +51,17 @@ export function isHttpsUpgrade(from: string, to: string): boolean {
 }
 
 /**
+ * The URL another person's connection, the remembered server or a reset (`lenderUrl`, its
+ * paired URL) gives a sign-in at `url`: its HTTP URL to an HTTPS sign-in only when the
+ * account signed in at that URL itself (a link's HTTP fallback), never through its HTTPS
+ * home or away address, where the new account's token would go to an HTTP URL it never
+ * reached. Else `url`. The signer's own connection follows `savedUrlAfterSignIn`.
+ */
+export function lentUrlAfterSignIn(lenderUrl: string, url: string, signedInAt = url): string {
+  return isHttpsUpgrade(lenderUrl, url) && sameUrl(signedInAt, lenderUrl) ? lenderUrl : url;
+}
+
+/**
  * A saved HTTPS URL survives an HTTP sign-in. Upgrade a saved HTTP URL only when the
  * account actually signed in at the proposed HTTPS address and neither the saved routes
  * nor the current answer name it as home. A home can be unreachable when away.

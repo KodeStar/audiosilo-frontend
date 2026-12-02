@@ -984,9 +984,10 @@ describe('the addresses a pairing taught (link merged with the answer, once)', (
 describe('an HTTPS sign-in at a home the answer names', () => {
   const lan = 'http://192.168.1.5:8080';
   const nas = 'https://nas.local:8443';
-  const signIn = (extra: Partial<AuthSession> = {}) =>
+  const signIn = (extra: Partial<AuthSession> = {}, answeredAt?: string) =>
     finishConnect({
       serverUrl: nas,
+      answeredAt,
       session: session('srv-9', { token: 'nas', addresses: { home: nas }, ...extra }),
     });
 
@@ -1035,15 +1036,10 @@ describe('an HTTPS sign-in at a home the answer names', () => {
         session: session('srv-9', { addresses: { home: nas } }),
       });
       if (path === 'remembered server') await useSession.getState().removeConnection(first);
-      const id = await finishConnect({
-        serverUrl: nas,
-        answeredAt: lan,
-        session: session('srv-9', {
-          token: 'nas',
-          addresses: { home: nas },
-          ...(path === 'new person' ? { user: { ...user, id: 2, username: 'sam' } } : {}),
-        }),
-      });
+      const id = await signIn(
+        path === 'new person' ? { user: { ...user, id: 2, username: 'sam' } } : {},
+        lan,
+      );
       const c = useSession.getState().connections.find((item) => item.id === id)!;
       expect(c).toMatchObject({ serverUrl: lan, token: 'nas', addresses: { home: nas } });
     },

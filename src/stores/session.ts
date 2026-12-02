@@ -43,6 +43,7 @@ import {
   addressesAfterUpgrade,
   isHttpsUpgrade,
   isOwnAddress,
+  lentUrlAfterSignIn,
   mergeAddresses,
   sameAddresses,
   sameUrl,
@@ -1442,10 +1443,8 @@ export const useSession = create<SessionState>()((set, get) => ({
       const remembered =
         !prior && !otherAddresses && !reset?.addresses ? await knownServer(serverId) : undefined;
       // Only the signer gets a new token. Another account, a remembered server or a
-      // confirmed reset lends its URL only to a sign-in through one of its addresses, and
-      // its HTTP URL to an HTTPS sign-in only when the account signed in at that URL itself
-      // (`repairPlan`'s rule): never through its HTTPS home, where the new account's token
-      // would go to an HTTP URL it never reached.
+      // confirmed reset lends its URL only to a sign-in through one of its addresses, as
+      // `repairPlan` does (`lentUrlAfterSignIn`).
       const lender = signedInAt ? (sameServer[0] ?? reset ?? remembered) : undefined;
       const base = prior ?? (lender && isOwnAddress(plannedUrl, lender) ? lender : undefined);
       const knew = prior
@@ -1458,10 +1457,8 @@ export const useSession = create<SessionState>()((set, get) => ({
             addresses,
             signedInAt,
           )
-        : base &&
-            isHttpsUpgrade(base.serverUrl, plannedUrl) &&
-            sameUrl(signedInAt ?? plannedUrl, base.serverUrl)
-          ? base.serverUrl
+        : base
+          ? lentUrlAfterSignIn(base.serverUrl, plannedUrl, signedInAt)
           : plannedUrl;
       const merged = mergeAddresses(knew, addresses);
       const known =

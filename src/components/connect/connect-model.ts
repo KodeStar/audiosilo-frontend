@@ -8,6 +8,7 @@ import {
   type AddressedConnection,
   isHttpsUpgrade,
   isOwnAddress,
+  lentUrlAfterSignIn,
   mergeAddresses,
   pickAddress,
   sameUrl,
@@ -53,11 +54,11 @@ export type RepairConnection = AddressedConnection & {
  * well as at the HTTPS address this sign-in upgrades to, and both are searched.
  *
  * Signing in at HTTPS upgrades the signer's saved HTTP URL unless that HTTPS address is a
- * home or only the link's HTTP fallback answered. Another person's connection, the
- * remembered server or a reset lends its URL only to a sign-in through one of its own
- * addresses, and its HTTP URL to an HTTPS sign-in only when the account signed in at that
- * URL itself (a link's HTTP fallback); else the address signed in at is saved. Within one scheme a known address keeps
- * the paired URL. The store merges the answer and retains a local HTTP home under the
+ * home or only the link's HTTP fallback answered (`savedUrlAfterSignIn`). Another person's
+ * connection, the remembered server or a reset lends its URL only to a sign-in through one
+ * of its own addresses, and its HTTP URL to an HTTPS sign-in only when the account signed
+ * in at that URL itself (`lentUrlAfterSignIn`); else the address signed in at is saved.
+ * Within one scheme a known address keeps the paired URL. The store merges the answer and retains a local HTTP home under the
  * list lock. The plan's `addresses` (a reset's merged with the answer) only name the
  * origins a typed proxy set may belong to; `setSession` gets the answer itself.
  */
@@ -98,10 +99,8 @@ export function repairPlan(input: {
   if (prior) {
     // The signer's own connection: #577's rules (its HTTPS home keeps the HTTP URL).
     if (upgrade || !own) serverUrl = savedUrlAfterSignIn(base, pending, answer, input.answeredAt);
-  } else if (own && upgrade && !sameUrl(input.answeredAt ?? pending, base.serverUrl)) {
-    // Another person's connection or a reset lends its HTTP paired URL only to a sign-in
-    // that reached it (a link's HTTP fallback), never through its HTTPS home or away.
-    serverUrl = pending;
+  } else if (own && upgrade) {
+    serverUrl = lentUrlAfterSignIn(base.serverUrl, pending, input.answeredAt);
   }
   // Where else stale identities are: the lent URL this sign-in would have kept without an
   // upgrade (only another person's, the remembered server's or a reset's moves).
