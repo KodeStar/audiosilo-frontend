@@ -17,7 +17,7 @@ import { urlEndpoint } from '@/lib/url-host';
  */
 
 /** Which of a connection's addresses a URL is: its home or away address, or neither
- * (the address it was paired with). */
+ * (its saved `serverUrl`). */
 export type AddressKind = 'home' | 'away' | 'paired';
 
 /** The part of a connection the address rules read. */

@@ -80,9 +80,16 @@ const mkUser = (id: number, name: string): User => ({
 
 const settle = () => new Promise((r) => setTimeout(r, 10));
 
-const signIn = (tab: Tab, userId: number, name: string, token: string, serverId = 'srv') =>
+const signIn = (
+  tab: Tab,
+  userId: number,
+  name: string,
+  token: string,
+  serverId = 'srv',
+  serverUrl = `https://${serverId}`,
+) =>
   tab.useSession.getState().setSession({
-    serverUrl: `https://${serverId}`,
+    serverUrl,
     serverId,
     token,
     user: mkUser(userId, name),
@@ -884,13 +891,13 @@ describe('two tabs writing at once (web, Web Locks)', () => {
     const browser = fakeBrowser();
     const a = openTab(browser);
     const b = openTab(browser);
-    const session = { serverUrl: 'http://home.local', serverId: 'srv', user: mkUser(1, 'alex') };
-    const id = await a.useSession.getState().setSession({ ...session, token: 'first' });
+    const home = 'http://home.local';
+    const id = await signIn(a, 1, 'alex', 'first', 'srv', home);
     await b.useSession.getState().hydrate();
     const release = browser.hold();
     try {
       await signIn(a, 1, 'alex', 'https-sign-in');
-      await b.useSession.getState().setSession({ ...session, token: 'late-sign-in' });
+      await signIn(b, 1, 'alex', 'late-sign-in', 'srv', home);
       expect(b.useSession.getState().connections).toMatchObject([
         { id, serverUrl: 'https://srv', token: 'late-sign-in' },
       ]);

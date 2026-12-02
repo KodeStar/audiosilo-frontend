@@ -1037,7 +1037,8 @@ export type Connection = {
   /** The server's home and away addresses (capability `addresses`), persisted with the
    * rest of the metadata (a connection saved before they existed simply has none: no
    * storage-version bump). The player picks which one to use by itself
-   * (`src/api/address-route.ts`); `serverUrl` stays what the user paired with or typed. */
+   * (`src/api/address-route.ts`) and never rewrites `serverUrl`: only a sign-in does
+   * (`repairPlan`, an HTTPS sign-in upgrading a saved HTTP URL). */
   addresses?: ServerAddresses;
 };
 
@@ -1407,6 +1408,7 @@ export const useSession = create<SessionState>()((set, get) => ({
       const prior = priorConnection(existing, serverId, user.id, user.username);
       const id = prior?.id ?? connectionIdOf(serverId, user.id);
       // Another sign-in may have upgraded this account since the connect flow chose its URL.
+      // This is the guard that keeps a saved HTTPS URL: it reads the list as stored now.
       const serverUrl =
         prior && isHttpsUpgrade(plannedUrl, prior.serverUrl) ? prior.serverUrl : plannedUrl;
       // A rebuilt server mints a NEW server_id at the SAME URL, so a connection to this URL

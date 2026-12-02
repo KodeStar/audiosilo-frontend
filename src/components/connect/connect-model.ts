@@ -74,6 +74,8 @@ export function repairPlan(input: {
   username?: string;
 }): { serverUrl: string; addresses: ServerAddresses | undefined } {
   const { pending, serverId, connections, reconnectId, answer, known, userId, username } = input;
+  // `prior`: the account's own connection (any on the server without a `userId`). `same`
+  // falls back to another user's: the addresses read below are the server's own.
   const onServer = connections.find((c) => serverIdOf(c) === serverId);
   const prior =
     userId === undefined ? onServer : priorConnection(connections, serverId, userId, username);
@@ -85,6 +87,7 @@ export function repairPlan(input: {
         addresses: answer,
       };
     }
+    // `setSession` enforces this against the stored list too (a sign-in finishing meanwhile).
     if (isHttpsUpgrade(pending, prior.serverUrl)) {
       return { serverUrl: prior.serverUrl, addresses: answer };
     }
