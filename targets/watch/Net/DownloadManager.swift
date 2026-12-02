@@ -305,7 +305,9 @@ final class DownloadManager: ObservableObject {
   /// either is dropped once it reads (`reload`).
   func removeAll() {
     stopProbe()
+    // A listing still under way takes back nothing for the account that left.
     requeue = DownloadRequeue()
+    pendingChecks.removeAll()
     resumes.removeAll()
     for r in records { remove(r.ref) }
     BackgroundDownloads.shared.cancelAll()
@@ -339,8 +341,13 @@ final class DownloadManager: ObservableObject {
   private func reconcile(_ tasks: [(DownloadTaskTag, URLSessionTask)], against checks: [DownloadAddressCheck]) {
     for (tag, task) in tasks {
       let base = APIClient.base(of: task.originalRequest?.url)
-      guard checks.contains(where: { $0.takesBack(base) }), requeue.withdraw(task, tag: tag) else { continue }
-      if let newer = handedOff[tag], newer.taskIdentifier != task.taskIdentifier { continue }
+      guard checks.contains(where: { $0.takesBack(base) }) else { continue }
+      // An older duplicate of a newer hand-off: it goes, and the book's run and newer transfer stay.
+      if let newer = handedOff[tag], newer.taskIdentifier != task.taskIdentifier {
+        task.retire()
+        continue
+      }
+      guard requeue.withdraw(task, tag: tag) else { continue }
       handedOff[tag] = nil
       resumes.remove(tag)
       fractions[tag.book]?[tag.path] = nil
@@ -563,9 +570,11 @@ final class DownloadManager: ObservableObject {
     noteServerReady(key, files)
     guard !files.isEmpty else { return }
     let api = try await current()
-    let inFlight = Dictionary(await BackgroundDownloads.shared.inFlight(), uniquingKeysWith: { first, _ in first })
     // Drain checks of the previous tasks before handing over a replacement at a freshly proven base.
     while let listing { await listing.value }
+    // Listed after them, and a live one first: a task they took back is no transfer to keep.
+    let inFlight = Dictionary(await BackgroundDownloads.shared.inFlight().filter { $0.1.taskDescription != nil },
+                              uniquingKeysWith: { first, _ in first })
     try Task.checkCancellation()
     guard holds(api.base) else { throw URLError(.cannotConnectToHost) }
     for file in files { try startFile(key, file, api: api, inFlight: inFlight) }
