@@ -33,10 +33,21 @@ describe('repairPlan', () => {
     addresses: { home: HOME, away: AWAY },
   };
 
-  it('keeps the paired address when the same server answers through its away address', () => {
+  it('upgrades a saved HTTP address when the same server answers at its HTTPS away address', () => {
     expect(
       repairPlan({ pending: AWAY, serverId: 'srv-1', connections: [conn], answer: { away: AWAY } }),
-    ).toEqual({ serverUrl: HOME, addresses: { away: AWAY } });
+    ).toEqual({ serverUrl: AWAY, addresses: { away: AWAY } });
+  });
+
+  it('keeps the paired URL for another known HTTPS address', () => {
+    const paired = 'https://original.example.com';
+    expect(
+      repairPlan({
+        pending: AWAY,
+        serverId: 'srv-1',
+        connections: [{ ...conn, serverUrl: paired }],
+      }),
+    ).toEqual({ serverUrl: paired, addresses: undefined });
   });
 
   it('stores a new address for the same server when it is not one of its own', () => {
@@ -103,18 +114,19 @@ describe('repairPlan', () => {
     };
 
     it('matches the connection to the server by its server_id, never its id', () => {
+      const paired = { ...sam, serverUrl: 'https://paired.example.com' };
       expect(
         repairPlan({
           pending: AWAY,
           serverId: 'srv-1',
-          connections: [sam],
+          connections: [paired],
           answer: { away: AWAY },
         }),
-      ).toEqual({ serverUrl: HOME, addresses: { away: AWAY } });
+      ).toEqual({ serverUrl: paired.serverUrl, addresses: { away: AWAY } });
       // The id alone (a fixture without serverId) is read the same way.
-      const { serverId: _s, ...bare } = sam;
+      const { serverId: _s, ...bare } = paired;
       expect(repairPlan({ pending: AWAY, serverId: 'srv-1', connections: [bare] })).toEqual({
-        serverUrl: HOME,
+        serverUrl: paired.serverUrl,
         addresses: undefined,
       });
     });

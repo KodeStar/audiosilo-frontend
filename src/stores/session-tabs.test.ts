@@ -880,6 +880,25 @@ describe('two tabs writing at once (web, Web Locks)', () => {
     }
   });
 
+  it('keeps the HTTPS address another tab saved while an HTTP sign-in was in progress', async () => {
+    const browser = fakeBrowser();
+    const a = openTab(browser);
+    const b = openTab(browser);
+    const session = { serverUrl: 'http://home.local', serverId: 'srv', user: mkUser(1, 'alex') };
+    const id = await a.useSession.getState().setSession({ ...session, token: 'first' });
+    await b.useSession.getState().hydrate();
+    const release = browser.hold();
+    try {
+      await signIn(a, 1, 'alex', 'https-sign-in');
+      await b.useSession.getState().setSession({ ...session, token: 'late-sign-in' });
+      expect(b.useSession.getState().connections).toMatchObject([
+        { id, serverUrl: 'https://srv', token: 'late-sign-in' },
+      ]);
+    } finally {
+      release();
+    }
+  });
+
   it("keeps both tabs' changes to the people", async () => {
     const { a, b, alex, sam, browser } = await twoTabs();
     for (const t of [a, b]) await t.profiles.useProfiles.getState().hydrate();

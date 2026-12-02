@@ -6,6 +6,7 @@ import { normalizeUrl, type PairingScan } from '@/lib/pairing';
 import { type ProxyHeaders, proxyOriginChoices, type ProxySets } from '@/lib/proxy-headers';
 import {
   type AddressedConnection,
+  isHttpsUpgrade,
   isOwnAddress,
   mergeAddresses,
   pickAddress,
@@ -42,11 +43,10 @@ export type RepairConnection = AddressedConnection & {
  * names its user). `userId` (who signed in) picks that user's connection when the device
  * has several on the server, else any of them: what is read here is server-level.
  *
- * - **The same connection again** (its `server_id` answered, through one of its own
- *   addresses: the reconnect banner signs in through the address in use now, which away
- *   from home is the away address): keep its `serverUrl`, the address it was paired
- *   with. `serverUrl` is never rewritten by the address switching, and the switching
- *   picks the right address by itself.
+ * - **The same connection again**: upgrade its saved HTTP URL when the account signs in
+ *   over HTTPS. A link that only answered at its HTTP home keeps the saved URL. Signing
+ *   in over HTTP keeps a saved HTTPS URL. Within one scheme, keep the paired URL for a
+ *   known address and accept a newly entered address.
  * - **A server that was reset** (the banner's connection, reached through one of its own
  *   addresses, answered with a NEW `server_id`): store the old connection's `serverUrl`,
  *   so the session store retires the dead identity (it drops a connection to another
@@ -64,6 +64,7 @@ export type RepairConnection = AddressedConnection & {
  */
 export function repairPlan(input: {
   pending: string;
+  answeredAt?: string;
   serverId: string;
   connections: readonly RepairConnection[];
   reconnectId?: string;
@@ -73,11 +74,22 @@ export function repairPlan(input: {
   username?: string;
 }): { serverUrl: string; addresses: ServerAddresses | undefined } {
   const { pending, serverId, connections, reconnectId, answer, known, userId, username } = input;
-  // The connection the session will update (`priorConnection`, by the same rule), else
-  // another user's on the same server (its address is the server's own all the same).
-  const same =
-    (userId !== undefined ? priorConnection(connections, serverId, userId, username) : undefined) ??
-    connections.find((c) => serverIdOf(c) === serverId);
+  const onServer = connections.find((c) => serverIdOf(c) === serverId);
+  const prior =
+    userId === undefined ? onServer : priorConnection(connections, serverId, userId, username);
+  if (prior) {
+    if (isHttpsUpgrade(prior.serverUrl, pending)) {
+      const reached = input.answeredAt ?? pending;
+      return {
+        serverUrl: sameUrl(reached, pending) ? pending : prior.serverUrl,
+        addresses: answer,
+      };
+    }
+    if (isHttpsUpgrade(pending, prior.serverUrl)) {
+      return { serverUrl: prior.serverUrl, addresses: answer };
+    }
+  }
+  const same = prior ?? onServer;
   if (same && isOwnAddress(pending, same)) {
     return { serverUrl: same.serverUrl, addresses: answer };
   }

@@ -1,5 +1,6 @@
 import type { ServerAddresses } from '@/api/types';
 import { serverIdOf } from '@/lib/connection-id';
+import { urlEndpoint } from '@/lib/url-host';
 
 /**
  * Home and away addresses (capability `addresses`): which of a server's addresses the
@@ -7,7 +8,7 @@ import { serverIdOf } from '@/lib/connection-id';
  * the store and the runner that apply it are `src/api/address-route.ts` and
  * `src/api/address-runner.ts`.
  *
- * - `serverUrl` is what the listener paired with or typed. It is never rewritten.
+ * - Automatic address switching leaves the saved `serverUrl` alone.
  * - With no `home`, the player uses `serverUrl`.
  * - With a `home`, the player asks `GET <home>/api/v1/server` WITHOUT a token and uses
  *   `home` only when it answers with this connection's server's `server_id`. Another box at
@@ -41,6 +42,11 @@ const trimSlashes = (url: string) => url.replace(/\/+$/, '');
  * slash must not tell them apart). */
 export function sameUrl(a: string, b: string): boolean {
   return trimSlashes(a) === trimSlashes(b);
+}
+
+/** Whether switching from one server address to the other upgrades HTTP to HTTPS. */
+export function isHttpsUpgrade(from: string, to: string): boolean {
+  return urlEndpoint(from)?.scheme === 'http' && urlEndpoint(to)?.scheme === 'https';
 }
 
 /** Two address pairs say the same. */

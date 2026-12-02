@@ -41,8 +41,8 @@ export function readyHref(connectionId: string) {
  * device's first (not for a kid's account, which goes straight to kids mode), else go
  * straight back to the app (`leaveOnboarding`).
  *
- * `serverUrl` is the address signed in through; `repairPlan` decides what is stored (a
- * re-pair of a known connection keeps the address it was paired with). `linkAddresses`
+ * `serverUrl` is the address the sign-in started at. `repairPlan` chooses the saved URL
+ * using the account and the address that answered. `linkAddresses`
  * is what the pairing link (`parsePairingScan`) or the redeem payload carried; merged
  * here with the session's own (`mergeAddresses`: the answer's `away` wins, a `home` only
  * the link knew is kept, since an answer read through the away address cannot know it).
@@ -96,6 +96,7 @@ export async function finishConnect(input: {
   );
   const plan = repairPlan({
     pending: input.serverUrl,
+    answeredAt: input.answeredAt,
     serverId,
     connections,
     reconnectId,

@@ -4,10 +4,15 @@ import * as SecureStore from 'expo-secure-store';
 import { effectiveUrl, useAddressRoute } from '@/api/address-route';
 import { connectionProxyFor, resolveClient } from '@/api/connection-clients';
 import type { AuthSession, User } from '@/api/types';
+import { downloadedEntryOf, useDownloads } from '@/downloads/store';
+import { contentKeyOf } from '@/lib/content-key';
 import { checkPin, setPin } from '@/lib/profile-pin';
 import { forgetProxySets, readProxySets } from '@/lib/proxy-headers-store';
 import { CONNECTIONS_KEY, PROFILES_KEY } from '@/lib/storage-keys';
+import { readMirror, writeMirror } from '@/playback/progress-sync';
+import { useLibrarySelection } from '@/stores/library-selection';
 import { useSession } from '@/stores/session';
+import { seriesBook } from '@/testing/series-fixtures';
 
 import { finishConnect } from './finish-connect';
 
@@ -57,6 +62,8 @@ const AWAY = 'https://books.example.com';
 
 beforeEach(async () => {
   await AsyncStorage.clear();
+  useDownloads.setState({ entries: {} });
+  useLibrarySelection.setState({ selection: null });
   useAddressRoute.setState({ picks: {} });
   mockReplace.mockClear();
   mockDismissTo.mockClear();
@@ -162,23 +169,116 @@ it('names the connection after its host when the flow does not know the name', a
   expect(conn('srv-1')?.name).toBe('books.example.com');
 });
 
-it('a reconnect through the away address keeps the address the server was paired with', async () => {
-  await finishConnect({
+it('upgrades the saved URL on reconnect and keeps the downloaded book, place and selected library', async () => {
+  const id = await finishConnect({
     serverUrl: HOME,
     session: session('srv-1'),
     linkAddresses: { home: HOME, away: AWAY },
   });
-  await finishConnect({
+  const book = seriesBook('Leviathan Wakes', 1);
+  const ref = { connectionId: id, libraryId: book.library_id, path: book.rel_path };
+  const files = [{ relPath: `${book.rel_path}/1.m4b`, localUri: 'file:///downloads/1.m4b' }];
+  useDownloads.setState({
+    entries: {
+      [contentKeyOf(ref)]: {
+        ...ref,
+        title: book.title,
+        status: 'downloaded',
+        progress: 1,
+        bytes: 1,
+        totalBytes: 1,
+        manifest: { book, chapters: null, files, coverUri: null, savedAt: '2026-01-01T00:00:00Z' },
+      },
+    },
+  });
+  await writeMirror({
+    ...ref,
+    position: 372,
+    duration: book.duration,
+    finished: false,
+    playback_speed: 1.5,
+    device_id: 'phone',
+    updated_at: '2026-01-02T00:00:00Z',
+  });
+  useLibrarySelection.getState().select({ connectionId: id, libraryId: ref.libraryId });
+  useSession.getState().markNeedsReconnect(id, 'auth');
+  const repaired = await finishConnect({
     serverUrl: AWAY,
     session: session('srv-1', { token: 'fresh', addresses: { away: AWAY } }),
-    reconnectId: 'srv-1.1',
+    reconnectId: id,
   });
+  expect(repaired).toBe(id);
+  await useSession.getState().hydrate();
   expect(useSession.getState().connections).toHaveLength(1);
   expect(conn('srv-1')).toMatchObject({
-    serverUrl: HOME,
+    id,
+    serverUrl: AWAY,
     token: 'fresh',
     addresses: { home: HOME, away: AWAY },
   });
+  expect(downloadedEntryOf({ ...ref, connectionId: repaired })?.manifest.files).toEqual(files);
+  expect(await readMirror(repaired, ref.libraryId, ref.path)).toMatchObject({ position: 372 });
+  expect(useLibrarySelection.getState().selection).toEqual({
+    connectionId: repaired,
+    libraryId: ref.libraryId,
+  });
+});
+
+it.each([HOME, 'http://other-address.example.com'])(
+  'keeps the saved HTTPS URL after signing in at %s',
+  async (serverUrl) => {
+    const id = await finishConnect({
+      serverUrl: AWAY,
+      session: session('srv-1', { addresses: { home: HOME } }),
+    });
+    expect(
+      await finishConnect({
+        serverUrl,
+        session: session('srv-1', { token: 'renewed' }),
+        reconnectId: id,
+      }),
+    ).toBe(id);
+    expect(conn('srv-1')).toMatchObject({ serverUrl: AWAY, token: 'renewed' });
+  },
+);
+
+it('keeps the saved HTTP URL when a pairing link signs in through its HTTP fallback', async () => {
+  const base = 'https://192.168.1.20:8080';
+  const id = await finishConnect({ serverUrl: HOME, session: session('srv-1') });
+  await finishConnect({
+    serverUrl: base,
+    answeredAt: HOME,
+    linkAddresses: { home: HOME },
+    session: session('srv-1', { token: 'fresh' }),
+    reconnectId: id,
+  });
+  expect(conn('srv-1')).toMatchObject({ id, serverUrl: HOME, token: 'fresh' });
+});
+
+it('keeps the HTTPS upgrade when two sign-ins finish together on a phone', async () => {
+  await finishConnect({ serverUrl: HOME, session: session('srv-1') });
+  const { setSession } = useSession.getState();
+  const account = { serverId: 'srv-1', user };
+  await Promise.all([
+    setSession({ ...account, serverUrl: AWAY, token: 'https-sign-in' }),
+    setSession({ ...account, serverUrl: HOME, token: 'late-http-sign-in' }),
+  ]);
+  await useSession.getState().hydrate();
+  expect(conn('srv-1')).toMatchObject({ serverUrl: AWAY, token: 'late-http-sign-in' });
+});
+
+it('keeps the HTTP connection when another server answers the HTTPS sign-in', async () => {
+  const id = await finishConnect({ serverUrl: HOME, session: session('mine') });
+  const other = await finishConnect({
+    serverUrl: AWAY,
+    session: session('other'),
+    reconnectId: id,
+  });
+  expect(useSession.getState().connections.map((c) => [c.id, c.serverUrl, c.token])).toEqual([
+    [id, HOME, 'tok-mine'],
+    [other, AWAY, 'tok-other'],
+  ]);
+  expect(other).toBe('other.1');
 });
 
 it('a reset server reached through its away address retires the dead identity', async () => {

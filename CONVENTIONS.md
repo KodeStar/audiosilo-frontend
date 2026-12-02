@@ -359,7 +359,7 @@ cleaned once where they arrive (`parsePairingScan`, and the `ApiClient` methods 
 value when absent, and `learnAddresses` does the same for a `GET /addresses` answer;
 `mergeAddresses` (`src/lib/server-address.ts`) keeps a known `home` an answer lacks, because the
 server derives home from the request (an answer read through the away address can't know it).
-`serverUrl` stays what the user paired with and is never rewritten. Which address requests go to is
+Automatic address switching leaves the saved `serverUrl` alone. Which address requests go to is
 an in-memory pick (`src/api/address-route.ts`: `useAddressRoute`, `effectiveUrl(c)`, and
 `useActiveAddress(cid)` plus `ADDRESS_KIND_LABEL`/`ADDRESS_IN_USE_LABEL` for UI); `ApiProvider` and
 `resolveClient` are the only places that build a connection client and both use it, so never build
@@ -625,7 +625,7 @@ host and port, never after an `ApiError` or a timeout, and only when the link na
 (`sid=<server_id>`, `PairingScan.serverId`; an older server's link has none, so no fallback) and
 home, asked with no token (`probeServerId`), answers as exactly that server (`pairingFallback`); a
 session another server issues there is not kept. The token crosses the network in the clear, so
-it goes to that server only. The connection is still stored with the https base as its `serverUrl`
+it goes to that server only. A new connection is stored with the https base as its `serverUrl`
 (the address used when home is not an option fails safely by TLS on another network, where a
 plain-http address could be another box), and `finishConnect`'s `answeredAt` makes home its first
 address pick so the first requests go there; the address runner re-checks it as any home pick.
@@ -688,8 +688,10 @@ It shares the stamp and the drop as the flow is left, is taken once by `finishOi
 the server's session; a `?reconnect=` in the return's address does nothing.
 iOS does NOT allow arbitrary loads: Expo's ATS default is `NSAllowsArbitraryLoads: false` with
 `NSAllowsLocalNetworking: true`, so plain http works there for IP addresses, `.local` and
-single-label names, but not for a `.lan`, `.home.arpa` or `.internal` home. `repairPlan`: a
-re-pair through one of a connection's own addresses keeps its paired `serverUrl`; the reconnect
+single-label names, but not for a `.lan`, `.home.arpa` or `.internal` home. When the same account
+signs in over HTTPS, `repairPlan` upgrades its saved HTTP `serverUrl` in place. Signing in at an
+HTTP address keeps a saved HTTPS URL. Within one scheme, signing in through one of the
+connection's own addresses keeps its paired URL. The reconnect
 banner signs in through `effectiveUrl` and hands the sign-in step the connection it re-pairs in
 memory, by that address (`holdReconnect` / `takeReconnect`, taken once as the step opens: read as
 the screen renders and taken once it is on screen, `useHandoff`, as every hand-off of the flow is,
