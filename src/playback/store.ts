@@ -3077,9 +3077,9 @@ function reloadPlace(np: NowPlaying, keepFile = false): { index: number; positio
 }
 
 /** Would a reload of `np` put its engine past its own measure of the file (`pastMeasure`), where
- * it clamps and runs on into the next file, heard before the fault stops it? Not when the reload
- * would be of a download that landed meanwhile (another engine's measure, `retry`), nor at the
- * place another tab played the book on to (read as the reload starts). */
+ * it clamps and runs on into the next file, heard before the fault stops it? Not at the place
+ * another tab played the book on to (read as the reload starts). `retry` asks only when the
+ * reload keeps the loaded queue (no source swap). */
 function stuckPastMeasure(np: NowPlaying): boolean {
   const played = otherTabPlayed;
   if (played && sameConnection(played.connectionId, np.connectionId)) return false;
@@ -5770,9 +5770,9 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     }
     // A place the engine can't play (past its own measure of the file, `pastMeasure`): it would
     // clamp there and run on into the next file, heard before its fault stops it. The book stays
-    // in error at its place, nothing played, until the listener moves it back. Not when a
-    // download of the book landed meanwhile (the reload would be of its files, another
-    // engine's measure), nor where another tab played it on (`otherTabPlayed`, read below).
+    // in error at its place, nothing played, until the listener moves it back. Not when the
+    // reload swaps the source (a download that landed, or the stream for a removed one: another
+    // engine's measure), nor at a place another tab left (`place`, `otherTabPlayed`).
     if (!swap && !place && stuckPastMeasure(np)) {
       clearPlaybackIntent();
       // Faulted: a play the engine makes by itself is paused again (and asks this again), as
@@ -6479,9 +6479,9 @@ async function switchCurrentBookSource() {
       );
       if (outcome === 'swapped') commit();
     } else {
-      // The local files are going away. Keep the stream for subsequent presses even if
-      // this load fails. Web also uses load here, since a refused gapless swap would
-      // leave the active audio element on its deleted URL.
+      // Onto the stream, the local files are going away: the stream is committed first, so
+      // later presses keep it even if this load fails. Web loads too, since a refused gapless
+      // swap would leave the active audio element on its deleted URL.
       const loadingBook = toStream ? commit() : nowPlaying;
       if (!loadingBook) return;
       if (toStream && (isDeviceOnline() === false || !isReachable(loadingBook.connectionId))) {
