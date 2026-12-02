@@ -707,8 +707,8 @@ its HTTP URL to an HTTPS sign-in only when the account signed in at that URL its
 HTTP fallback): an HTTPS sign-in at the lender's home or away address saves that address, so
 the new account's token never goes to an HTTP URL it did not reach. Only the signer's own
 connection keeps its HTTP URL at its HTTPS home. A link that used its HTTP fallback keeps the
-previous paired URL. A reset still identifies the old account at its former paired URL, and
-a sign-in through another person's (or the remembered server's) address still looks for the
+signer's previous paired URL. A reset still identifies the old account at its former paired
+URL, and a sign-in through another person's (or the remembered server's) address still looks for the
 signer's stale identity at that connection's paired URL (`repairPlan`'s `staleAt`), as well
 as at the URL it saves.
 Signing in at an

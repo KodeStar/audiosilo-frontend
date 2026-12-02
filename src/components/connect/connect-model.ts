@@ -58,9 +58,10 @@ export type RepairConnection = AddressedConnection & {
  * connection, the remembered server or a reset lends its URL only to a sign-in through one
  * of its own addresses, and its HTTP URL to an HTTPS sign-in only when the account signed
  * in at that URL itself (`lentUrlAfterSignIn`); else the address signed in at is saved.
- * Within one scheme a known address keeps the paired URL. The store merges the answer and retains a local HTTP home under the
- * list lock. The plan's `addresses` (a reset's merged with the answer) only name the
- * origins a typed proxy set may belong to; `setSession` gets the answer itself.
+ * Within one scheme a known address keeps the paired URL. The store merges the answer and
+ * retains a local HTTP home under the list lock. The plan's `addresses` (a reset's merged
+ * with the answer) only name the origins a typed proxy set may belong to; `setSession`
+ * gets the answer itself.
  */
 export function repairPlan(input: {
   pending: string;

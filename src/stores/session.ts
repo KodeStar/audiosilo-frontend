@@ -1451,12 +1451,7 @@ export const useSession = create<SessionState>()((set, get) => ({
         ? prior.addresses
         : (otherAddresses ?? reset?.addresses ?? remembered?.addresses);
       const serverUrl = prior
-        ? savedUrlAfterSignIn(
-            { serverUrl: prior.serverUrl, addresses: knew },
-            plannedUrl,
-            addresses,
-            signedInAt,
-          )
+        ? savedUrlAfterSignIn(prior, plannedUrl, addresses, signedInAt)
         : base
           ? lentUrlAfterSignIn(base.serverUrl, plannedUrl, signedInAt)
           : plannedUrl;

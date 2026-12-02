@@ -189,13 +189,38 @@ describe('repairPlan', () => {
       };
 
       it('is not lent to a sign-in at that home: the HTTPS address is saved', () => {
-        expect(plan({ known }).serverUrl).toBe(nas);
-        expect(plan({ connections: [other], userId: 1 }).serverUrl).toBe(nas);
+        // Stale identities are still looked for at the URL it no longer lends.
+        const saved = { serverUrl: nas, addresses: { home: nas }, staleAt: lan };
+        expect(plan({ known })).toEqual(saved);
+        expect(plan({ connections: [other], userId: 1 })).toEqual(saved);
+        // Nor when a link's fallback answered at another HTTP address.
+        expect(plan({ known, answeredAt: 'http://10.0.0.9:8080' })).toEqual(saved);
       });
 
       it('is lent when the account signed in at that URL itself (a link fallback)', () => {
-        expect(plan({ known, answeredAt: lan }).serverUrl).toBe(lan);
-        expect(plan({ connections: [other], userId: 1, answeredAt: lan }).serverUrl).toBe(lan);
+        const lent = { serverUrl: lan, addresses: { home: nas } };
+        expect(plan({ known, answeredAt: lan })).toEqual(lent);
+        expect(plan({ connections: [other], userId: 1, answeredAt: lan })).toEqual(lent);
+      });
+    });
+
+    describe("a reset's HTTP URL, its home being the HTTPS one", () => {
+      const old = { id: 'srv-1.1', serverId: 'srv-1', serverUrl: lan, addresses: { home: nas } };
+      const reset = (answeredAt?: string) =>
+        plan({ connections: [old], reconnectId: old.id, userId: 1, answeredAt });
+      const resetFrom = { id: old.id, serverUrl: lan };
+
+      it('is not lent to a sign-in at that home: the HTTPS address is saved', () => {
+        expect(reset()).toEqual({
+          serverUrl: nas,
+          addresses: { home: nas },
+          resetFrom,
+          staleAt: lan,
+        });
+      });
+
+      it('is lent when the account signed in at that URL itself (a link fallback)', () => {
+        expect(reset(lan)).toEqual({ serverUrl: lan, addresses: { home: nas }, resetFrom });
       });
     });
   });

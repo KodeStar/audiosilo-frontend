@@ -1042,6 +1042,15 @@ describe('an HTTPS sign-in at a home the answer names', () => {
       );
       const c = useSession.getState().connections.find((item) => item.id === id)!;
       expect(c).toMatchObject({ serverUrl: lan, token: 'nas', addresses: { home: nas } });
+      // The token goes first only where it was issued: the URL that answered.
+      const requests = await recordRequests(
+        () => 'srv-9',
+        () =>
+          resolveClient(id)!
+            .me()
+            .then(() => undefined),
+      );
+      expect(requests).toEqual([[lan + '/api/v1/me', 'Bearer nas']]);
     },
   );
 
