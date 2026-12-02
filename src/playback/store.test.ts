@@ -2558,6 +2558,16 @@ describe('the download hot-swap across file orders', () => {
       },
     );
 
+    it('reloads a playing book at a seek the engine took before its target is reported', async () => {
+      await loadDownload(false);
+      await usePlayer.getState().seekInTrack(25);
+      expect(mockSvc.seekTo).toHaveBeenCalled();
+      await remove();
+      await flushMicrotasks();
+      expect(queueUrls()).toEqual(streams);
+      expect(swapLoad()).toEqual({ ...place, position: 25 });
+    });
+
     it('uses the stream on successive retries when the file is gone but still listed', async () => {
       await loadDownload();
       jest.mocked(downloadEngine.fileExists).mockResolvedValue(false);

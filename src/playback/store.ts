@@ -3060,6 +3060,10 @@ function reloadPlace(np: NowPlaying, keepFile = false): { index: number; positio
   if (ask?.np === np && ask.landedAt === null)
     return { index: ask.trackIndex, positionInTrack: ask.position };
   const player = usePlayer.getState();
+  // A source change reloads a playing book: a seek the engine took whose target has not
+  // reached the snapshot yet is the place (`pendingSeek`), not the one it left.
+  const seeking = keepFile && !seekReported ? seekOf(np) : null;
+  if (seeking) return { index: seeking.trackIndex, positionInTrack: seeking.position };
   const live = selectBookPosition(player);
   // A source change keeps the current file even at its exact end, where a lookup by
   // whole-book seconds would choose the next file.
