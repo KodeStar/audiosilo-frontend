@@ -67,8 +67,6 @@ final class DownloadManager: ObservableObject {
   private var handedOff: [DownloadTaskTag: URLSessionTask] = [:]
   private var requeue = DownloadRequeue()
   private var pendingChecks: [DownloadAddressCheck] = []
-  /// The tokenless ask under way at each address (`whoAnswers`).
-  private var asking: [String: Task<ServerAnswer?, Never>] = [:]
   private var listing: Task<Void, Never>?
   var holds: (String) -> Bool = { _ in false }
 
@@ -327,33 +325,25 @@ final class DownloadManager: ObservableObject {
     sweepStaging(olderThan: 0)
   }
 
-  /// Who answers at `base`, asked patiently with no token. A book's refused files, and the connection
-  /// probe, share one ask per address rather than each sending its own.
-  private func whoAnswers(_ base: String) async -> ServerAnswer? {
-    let key = AddressPicker.trimSlashes(base)
-    if let ask = asking[key] { return await ask.value }
-    let ask = Task { await APIClient.patientProbe(base) }
-    asking[key] = ask
-    let answer = await ask.value
-    if asking[key] == ask { asking[key] = nil }
-    return answer
-  }
-
   /// Take back known tasks at a disproved address immediately, then check tasks restored by watchOS
   /// from a previous launch. A pick that landed hands over again what was taken back.
   func checkTransfers(_ check: DownloadAddressCheck) {
-    guard case .disproved = check else {
+    if case .disproved = check { reconcile(handedOff.map { ($0.key, $0.value) }, against: [check]) }
+    // A pick landing while the system's tasks are listed hands over again once they are reconciled:
+    // what the listing takes back would otherwise wait for the next pick.
+    if listing == nil, case .picked = check {
       if client() != nil { resumeWithdrawn() }
       return
     }
-    reconcile(handedOff.map { ($0.key, $0.value) }, against: [check])
     pendingChecks.append(check)
     guard listing == nil else { return }
     listing = Task {
       let tasks = await BackgroundDownloads.shared.inFlight()
       reconcile(tasks, against: pendingChecks)
+      let picked = pendingChecks.contains { if case .picked = $0 { true } else { false } }
       pendingChecks.removeAll()
       listing = nil
+      if picked, client() != nil { resumeWithdrawn() }
     }
   }
 
@@ -672,10 +662,13 @@ final class DownloadManager: ObservableObject {
       let serverId = account()?.serverId
       Task {
         var answer: ServerAnswer?
-        if let base { answer = await whoAnswers(base) }
+        // Asked after the refusal, never joined to an ask already under way: an answer from before it
+        // (another network) would say nothing of who refused.
+        if let base { answer = await APIClient.patientProbe(base) }
         let settled = e.settled(answered: base.flatMap { answer?.serverId(at: $0) }, serverId: serverId)
         if let task, task.taskDescription == nil { return }
-        if let base, case .failed = settled {
+        // Asked for the account read before the ask: another's since says nothing of its addresses.
+        if let base, case .failed = settled, account()?.serverId == serverId {
           // Another box answered there: no token goes there, and its transfers go. No answer, or this
           // server's own at its https: only the proof ends.
           if ServerAnswer.disproves(answer, serverId: serverId) { disproved(base) } else { unreachable(base) }
@@ -804,7 +797,7 @@ final class DownloadManager: ObservableObject {
         if let base {
           // Patient, as for an address with none left to try: the transfers going on there are what
           // keeps a slow link busy, and no answer ends the address's proof.
-          let answered = await whoAnswers(base)
+          let answered = await APIClient.patientProbe(base)
           online = answered?.proven(for: owner.serverId).map { AddressPicker.sameURL($0, base) } == true
           // Another server's answer: no token goes there any more, and its transfers go (fe#560). No
           // answer, or this server's own at another base (its https), only ends the proof.
