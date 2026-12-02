@@ -146,7 +146,7 @@ final class AddressProofTests: XCTestCase {
     }
   }
 
-  func testPairingCheckTimeoutAllowsMatchingHomeButRefusalAndWrongIdentityStop() async throws {
+  func testPairingCheckWithNoWordAllowsProvenHomeAndARefusalOrAnotherServerOnlyAway() async throws {
     let session = session(PairingProtocol.self)
     defer { session.invalidateAndCancel() }
     /// Each mode's base is `https://pair-<mode>.test:8080`, its home the same host over http.
@@ -206,7 +206,7 @@ final class AddressProofTests: XCTestCase {
   func testATimedOutPairingPostIsRememberedAsPossiblyUsed() {
     XCTAssertTrue(AddressPicker.postTimedOut(URLError(.timedOut)))
     XCTAssertTrue(AddressPicker.postTimedOut(APIError(status: 504)))
-    XCTAssertFalse(AddressPicker.postTimedOut(AddressPicker.ProbeTimeout()))
+    XCTAssertFalse(AddressPicker.postTimedOut(AddressPicker.ProbeNoWord()))
     XCTAssertFalse(AddressPicker.postTimedOut(URLError(.cannotConnectToHost)))
     XCTAssertFalse(AddressPicker.postTimedOut(APIError(status: 503)))
     for status in [408, 429, 500, 503, 511] { XCTAssertTrue(AddressPicker.noWord(status: status), "\(status)") }

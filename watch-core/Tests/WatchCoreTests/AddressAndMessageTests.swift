@@ -1130,18 +1130,18 @@ final class AddressPickerTests: XCTestCase {
 
   func testFallbackToHomeHttpOnTheSameHostAndPortWhenTheProbeMatches() async {
     let log = ProbeLog([home: "srv"])
-    let got = await AddressPicker.pairingFallback(base: base, home: home, serverId: "srv", timedOut: false, probe: log.probe)
+    let got = await AddressPicker.pairingFallback(base: base, home: home, serverId: "srv", tokenMaybeUsed: false, probe: log.probe)
     XCTAssertEqual(got, home)
   }
 
   func testNoFallbackOnATimeoutAnotherHostOrPortAnHttpsHomeOrAnotherServer() async {
     let log = ProbeLog([home: "srv", "http://192.168.0.6:8443": "srv", "http://192.168.0.5:80": "srv"])
     let p = log.probe
-    let timeout = await AddressPicker.pairingFallback(base: base, home: home, serverId: "srv", timedOut: true, probe: p)
-    let otherHost = await AddressPicker.pairingFallback(base: base, home: "http://192.168.0.6:8443", serverId: "srv", timedOut: false, probe: p)
-    let otherPort = await AddressPicker.pairingFallback(base: base, home: "http://192.168.0.5:80", serverId: "srv", timedOut: false, probe: p)
-    let httpBase = await AddressPicker.pairingFallback(base: "http://192.168.0.5:8443", home: home, serverId: "srv", timedOut: false, probe: p)
-    let noId = await AddressPicker.pairingFallback(base: base, home: home, serverId: nil, timedOut: false, probe: p)
+    let timeout = await AddressPicker.pairingFallback(base: base, home: home, serverId: "srv", tokenMaybeUsed: true, probe: p)
+    let otherHost = await AddressPicker.pairingFallback(base: base, home: "http://192.168.0.6:8443", serverId: "srv", tokenMaybeUsed: false, probe: p)
+    let otherPort = await AddressPicker.pairingFallback(base: base, home: "http://192.168.0.5:80", serverId: "srv", tokenMaybeUsed: false, probe: p)
+    let httpBase = await AddressPicker.pairingFallback(base: "http://192.168.0.5:8443", home: home, serverId: "srv", tokenMaybeUsed: false, probe: p)
+    let noId = await AddressPicker.pairingFallback(base: base, home: home, serverId: nil, tokenMaybeUsed: false, probe: p)
     XCTAssertNil(timeout)
     XCTAssertNil(otherHost)
     XCTAssertNil(otherPort)
@@ -1149,7 +1149,7 @@ final class AddressPickerTests: XCTestCase {
     XCTAssertNil(noId)
     XCTAssertEqual(log.asked, [], "never asked: nothing qualified")
     let wrong = ProbeLog([home: "someone-else"])
-    let mismatch = await AddressPicker.pairingFallback(base: base, home: home, serverId: "srv", timedOut: false, probe: wrong.probe)
+    let mismatch = await AddressPicker.pairingFallback(base: base, home: home, serverId: "srv", tokenMaybeUsed: false, probe: wrong.probe)
     XCTAssertNil(mismatch)
   }
 

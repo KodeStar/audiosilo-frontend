@@ -367,7 +367,7 @@ class AddressPickerTest {
     val isTimeout = { e: Throwable -> e is Timeout }
     assertTrue(AddressPicker.postTimedOut(Timeout(), isTimeout))
     assertTrue(AddressPicker.postTimedOut(APIError(504), isTimeout))
-    assertFalse(AddressPicker.postTimedOut(AddressPicker.ProbeTimeout(Timeout()), isTimeout))
+    assertFalse(AddressPicker.postTimedOut(AddressPicker.ProbeNoWord(Timeout()), isTimeout))
     assertFalse(AddressPicker.postTimedOut(java.io.IOException("refused"), isTimeout))
     assertFalse(AddressPicker.postTimedOut(APIError(503), isTimeout))
     for (status in listOf(408, 429, 500, 503, 511)) assertTrue("$status", AddressPicker.noWord(status))

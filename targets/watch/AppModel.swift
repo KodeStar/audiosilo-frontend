@@ -990,7 +990,7 @@ final class AppModel: ObservableObject {
         becameActive()
       }
     } catch let e where AddressPicker.noAnswer(e) {
-      // No answer, or a gateway's 502/503/504: the token may be unused.
+      // No answer, a gateway's 502/503/504, or no word from the tokenless check: the token may be unused.
       guard exchangingPair == p else { return }
       failed("Waiting for your server to sign in.", definitive: false)
       // Re-read the phone's retained pair in its turn. An older phone's transfer can retry

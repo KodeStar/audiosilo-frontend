@@ -158,9 +158,9 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
       guard AddressPicker.isThisServer(info, serverId: serverId) else { throw AddressPicker.WrongServer(tokenSent: false) }
       return at
     } catch let error as URLError where error.code == .timedOut {
-      throw AddressPicker.ProbeTimeout()
+      throw AddressPicker.ProbeNoWord()
     } catch let error as APIError where AddressPicker.noWord(status: error.status) {
-      throw AddressPicker.ProbeTimeout()
+      throw AddressPicker.ProbeNoWord()
     } catch let error as APIError {
       throw AddressPicker.ProbeRefusal(response: error)
     } catch is DecodingError {

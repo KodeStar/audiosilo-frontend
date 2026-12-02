@@ -177,10 +177,10 @@ class ApiClient(
       serverAnswer(PATIENT_PROBE_TIMEOUT)
     } catch (e: IOException) {
       // Only the GET timed out. An exchange timeout keeps its original type.
-      if (isTimeout(e)) throw AddressPicker.ProbeTimeout(e)
+      if (isTimeout(e)) throw AddressPicker.ProbeNoWord(e)
       throw e
     } catch (e: APIError) {
-      if (AddressPicker.noWord(e.status)) throw AddressPicker.ProbeTimeout(e)
+      if (AddressPicker.noWord(e.status)) throw AddressPicker.ProbeNoWord(e)
       throw AddressPicker.ProbeRefusal(e)
     } catch (e: kotlinx.serialization.SerializationException) {
       throw IOException("no proof from $base", e)

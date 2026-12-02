@@ -71,7 +71,7 @@ data class Exchanged<T>(val answer: T, val candidate: String)
 
 object AddressPicker {
   /** The tokenless check before the pairing POST got no word ([noWord]): the token is unused. */
-  class ProbeTimeout(cause: Exception) : IOException("pairing check timed out", cause)
+  class ProbeNoWord(cause: Exception) : IOException("no word from the pairing check", cause)
 
   /** The server or a sign-in proxy refused the tokenless check: the token was not sent. */
   class ProbeRefusal(val response: APIError) : Exception(response)
@@ -84,7 +84,7 @@ object AddressPicker {
 
   /**
    * A timeout after the pairing POST, a gateway's 504 too: the server may have used the token. The
-   * tokenless check reports its own as [ProbeTimeout].
+   * tokenless check reports its own as [ProbeNoWord].
    */
   fun postTimedOut(e: Throwable, isTimeout: (Throwable) -> Boolean): Boolean =
     isTimeout(e) || (e is APIError && e.status == 504)
@@ -225,18 +225,18 @@ object AddressPicker {
   fun isHome(url: String, addresses: ServerAddresses?): Boolean = addresses?.home?.let { sameURL(url, it) } == true
 
   /**
-   * The home fallback after a connection failure. A timeout after the pairing POST blocks it.
-   * The home address must be plain http on the base's own https host and port and, asked
-   * with no token, answers as exactly `serverId`. Else null.
+   * The home fallback after a connection failure. A POST of this token that timed out, now or
+   * earlier ([tokenMaybeUsed]), blocks it. The home address must be plain http on the base's own
+   * https host and port and, asked with no token, answers as exactly `serverId`. Else null.
    */
   suspend fun pairingFallback(
     base: String,
     home: String?,
     serverId: String?,
-    timedOut: Boolean,
+    tokenMaybeUsed: Boolean,
     probe: ServerProbe,
   ): String? {
-    if (home == null || serverId.isNullOrEmpty() || timedOut) return null
+    if (home == null || serverId.isNullOrEmpty() || tokenMaybeUsed) return null
     val b = URLEndpoint.parse(base) ?: return null
     val h = URLEndpoint.parse(home) ?: return null
     if (b.scheme != "https" || h.scheme != "http") return null
@@ -292,23 +292,20 @@ object AddressPicker {
     if (away != null && !sameURL(away, base) && !(checkFailed && isHome(away, addresses))) {
       try {
         return Exchanged(attempt(away), away)
-      } catch (e: CancellationException) {
-        throw e
       } catch (e: Exception) {
         val goesOn = tokenUnused(e) || (e is ProbeRefusal && e.response.fromProxy) || (e is WrongServer && !e.tokenSent)
         if (!goesOn || postTimedOut(e, isTimeout)) throw e
       }
     }
     val home = addresses?.home
-    val proven =
-      home?.takeUnless { checkFailed }?.let {
-        pairingFallback(base, it, serverId, tokenMaybeUsed || postTimedOut(firstError, isTimeout), probe)
-      }
-    if (home != null && proven != null) {
-      try {
-        return Exchanged(attempt(proven), home)
-      } catch (e: Exception) {
-        if (!tokenUnused(e)) throw e
+    if (!checkFailed && home != null) {
+      val proven = pairingFallback(base, home, serverId, tokenMaybeUsed || postTimedOut(firstError, isTimeout), probe)
+      if (proven != null) {
+        try {
+          return Exchanged(attempt(proven), home)
+        } catch (e: Exception) {
+          if (!tokenUnused(e)) throw e
+        }
       }
     }
     throw firstError

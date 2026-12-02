@@ -1165,7 +1165,8 @@ class AppModel private constructor(private val context: Context) {
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
-        // No answer, or a gateway's 502/503/504 (`AddressPicker.noAnswer`): the token may be unused.
+        // No answer, a gateway's 502/503/504 or no word from the tokenless check (`AddressPicker.noAnswer`):
+        // the token may be unused.
         return when {
           AddressPicker.noAnswer(e) -> failed("Waiting for your server to sign in.", definitive = false)
           // A sign-in proxy's 401 at every address: the sign-in never reached the server (fe#499).

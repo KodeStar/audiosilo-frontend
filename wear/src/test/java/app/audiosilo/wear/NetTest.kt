@@ -260,7 +260,7 @@ class ApiClientTest {
   private data class PairCase(val away: String?, val allowed: Boolean, val home: Boolean, val post: String?, val used: Boolean = false)
 
   @Test
-  fun pairingCheckTimeoutAllowsMatchingHomeButRefusalAndWrongIdentityStop() = runTest {
+  fun pairingCheckWithNoWordAllowsProvenHomeAndARefusalOrAnotherServerOnlyAway() = runTest {
     val base = "https://pair.test:8080"
     val home = "http://pair.test:8080"
     val good = "https://good-away.test"

@@ -79,7 +79,7 @@ typealias ServerProbe = (String) async -> ServerAnswer?
 
 enum AddressPicker {
   /// The tokenless check before the pairing POST got no word (`noWord`): the token is unused.
-  struct ProbeTimeout: Error {}
+  struct ProbeNoWord: Error {}
   /// The server or a sign-in proxy refused the tokenless check: the token was not sent.
   struct ProbeRefusal: Error { let response: APIError }
   /// Another server or user. `tokenSent` false: the tokenless check named another `server_id`.
@@ -92,7 +92,7 @@ enum AddressPicker {
   }
 
   /// A timeout after the pairing POST, a gateway's 504 too: the server may have used the token.
-  /// The tokenless check reports its own as `ProbeTimeout`.
+  /// The tokenless check reports its own as `ProbeNoWord`.
   static func postTimedOut(_ error: Error) -> Bool {
     (error as? URLError)?.code == .timedOut || (error as? APIError)?.status == 504
   }
@@ -284,13 +284,13 @@ enum AddressPicker {
     addresses?.home.map { sameURL(url, $0) } == true
   }
 
-  /// The home fallback after a connection failure. A timeout after the pairing POST blocks it.
-  /// The home address must be plain http on the base's own https host and
-  /// port and, asked with no token, answers as exactly `serverId`. Else nil.
-  static func pairingFallback(base: String, home: String?, serverId: String?, timedOut: Bool, probe: ServerProbe) async
+  /// The home fallback after a connection failure. A POST of this token that timed out, now or
+  /// earlier (`tokenMaybeUsed`), blocks it. The home address must be plain http on the base's own
+  /// https host and port and, asked with no token, answers as exactly `serverId`. Else nil.
+  static func pairingFallback(base: String, home: String?, serverId: String?, tokenMaybeUsed: Bool, probe: ServerProbe) async
     -> String?
   {
-    guard let home, let serverId, !serverId.isEmpty, !timedOut else { return nil }
+    guard let home, let serverId, !serverId.isEmpty, !tokenMaybeUsed else { return nil }
     guard let b = URLEndpoint(base), let h = URLEndpoint(home), b.scheme == "https", h.scheme == "http" else { return nil }
     guard h.host == b.host, h.port == b.port else { return nil }
     return await probe(home)?.proven(for: serverId)
@@ -300,7 +300,7 @@ enum AddressPicker {
   /// `URLError`), or a gateway in front of the server said 502, 503 or 504. The pairing token may
   /// be unused, so another address, or the same one later, is tried with it.
   static func noAnswer(_ error: Error) -> Bool {
-    if error is URLError || error is ProbeTimeout { return true }
+    if error is URLError || error is ProbeNoWord { return true }
     if let e = error as? APIError { return (502...504).contains(e.status) }
     return false
   }
@@ -342,7 +342,8 @@ enum AddressPicker {
         || (e as? WrongServer)?.tokenSent == false) {}
     }
     if !checkFailed, let home = addresses?.home, let proven = await pairingFallback(
-      base: base, home: home, serverId: serverId, timedOut: tokenMaybeUsed || postTimedOut(firstError), probe: probe)
+      base: base, home: home, serverId: serverId, tokenMaybeUsed: tokenMaybeUsed || postTimedOut(firstError),
+      probe: probe)
     {
       do {
         return (try await attempt(proven), home)
