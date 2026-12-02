@@ -131,6 +131,10 @@ class ContinueListening(private val files: Files, private val onItemRead: (BookR
     if (!file.write(null)) writer?.submit(JsonFile.writerKey(file.file)) { file.write(null) }
   }
 
+  fun reachedServer() {
+    if (_problem.value == CANT_REACH) _problem.value = ""
+  }
+
   companion object {
     const val CANT_REACH = "Can't reach your server."
   }

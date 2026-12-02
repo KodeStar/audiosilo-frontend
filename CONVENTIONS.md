@@ -4109,10 +4109,10 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   file has one, under 100 until every file has landed) in 5% steps, so the phone hears of a
   download about 20 times. The bytes in flight come from the session's `didWriteData` (told per
   1%, a refusal's body left out), only while the app runs: a suspended app hears of a file when it
-  lands. The percent never goes back: the record keeps the furthest it got (`reached`, saved with
-  the index at each step, `DownloadProgress.shown`), so a launch, which has lost the bytes in
-  flight, or a transfer begun again starts from there. A wait ends only when the server answers
-  the renditions request, or (a connection wait) a file lands while no other file's transfer is
+  lands. The record keeps the last percent across launches (`reached`, saved with the index at
+  each step). When the watch takes a transfer back from a disproved address, it recalculates the
+  percent from completed files and the known fractions of transfers still running. A wait ends only
+  when the server answers the renditions request, or (a connection wait) a file lands while no other file's transfer is
   broken, never on bytes in flight (`DownloadWait.ends`): a transfer the server dropped still
   delivers what was on the wire, and one file's bytes say nothing of another's broken transfer.
   While the app is in front, the books with no run of their own share one tokenless `GET /server`
@@ -4193,11 +4193,12 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   as another server or as none (a page, a refusal, a redirect elsewhere), or the watch forgot the address
   (a Send again's old paired URL, an away or home address moved or removed: `AddressPick.forget`, with
   the https it proved; not one still among the account's addresses), so none keeps retrying there with
-  the token. No answer (a timeout, a 408), any 5xx,
+  the token. No answer (a timeout, HTTP 408, 429 or any 5xx),
   or an address the pick never asked (home in a background pick) ends the proof for new requests
-  only; a cancelled ask, or one read only after a suspension, changes nothing. The book keeps its completed files and progress, and a pick that lands starts its
-  missing files again. A download's 401, or any other 4xx but a 408 or 429, asks the address who it is
-  with no token before it signs out, fails the book or drops its files (`DownloadEvent.settled`):
+  only. A cancelled ask or one read only after a suspension changes nothing. The book keeps its
+  completed files. In the foreground, the next successful pick restarts withdrawn files from byte zero.
+  A download's 401, or any other 4xx but a 408 or 429, asks the address who it is with no token
+  before it signs out, fails the book or drops its files (`DownloadEvent.settled`):
   another box there, or no
   answer, is a broken transfer that waits on the connection. A suspended watch's
   live task at home can't be reached until then: its request, token and all, went out on the home
@@ -4377,7 +4378,7 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   this sign-in. `ProvenAddresses` keeps that on disk (`proven-addresses.json`), written where a pick, an
   upload's ask or the exchange proves an address, and dropped at sign-out, any sign-in, a Send again,
   another away address, and by any answer there that is not this server's: a pick's (`hearing`; a page, a
-  refusal or a foreign redirect). A timeout (a 408 too) or any 5xx ends the live proof while preserving
+  refusal or a foreign redirect). A timeout, HTTP 408, 429 or any 5xx ends the live proof while preserving
   the remembered upload address. The watch also drops it when a 401 recheck disproves it or a
   tokenless recheck after a rejected upload finds a different server (`recheck`). An
   upload already handed over to an address disproved, or to an away address or a Send again's old paired
@@ -4480,7 +4481,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   `serverClient`, `whyNoAnswer`), the
   outbox counts a failed attempt (`NoServer`), a book waits on the connection, a logout waits (Wear)
   or is not sent (Apple Watch), and the foreground asks again every 90 s, as it does with a home
-  address or while away stands in. A pick's proof lasts 90 s from the ask, not the answer, which
+  address or while away stands in. On both watches a fresh proof clears Home's "Can't reach your server."
+  A pick's proof lasts 90 s from the ask, not the answer, which
   a suspended app can read much later (`AddressPick.PROOF`, Wear's `HOME_RECHECK` by `SINCE_BOOT`;
   `ProvenBookServer`, the exchange's own answer and each probe are aged the same way), or until a
   pick asks it in vain, going to the background (a home pick; nothing takes its place unasked) or
@@ -4493,7 +4495,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   the tokenless check with the expected nonempty ID. A redirect through another host or back to
   HTTP gives no proof, and the check stops at that hop, asking nothing there (`AddressPicker.probeRedirect`,
   both watches, shared cases in `probe-redirect.json`). The 90 s recheck reads such an HTTPS pick as the
-  configured address that proved it (`AddressPick.rechecks`, Wear `AddressRouter.rechecks`). What a person or a wake waits on goes through `provenClient()`, which joins the pick
+  configured address that proved it (`AddressPick.rechecks`, Wear `AddressRouter.rechecks`). A sign-in
+  through the home fallback starts at the proven base and keeps the configured home as its source.
+  What a person or a wake waits on goes through `provenClient()`, which joins the pick
   in flight or makes one (`Core/AddressPick.swift`, Wear `AddressRouter.proven`), takes one that
   proved nothing for its answer, makes one more when leaving home dropped its own (a background one
   by then; fe#552), and returns at once when given up on. A local start waits no longer

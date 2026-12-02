@@ -360,9 +360,15 @@ final class DownloadManager: ObservableObject {
       guard requeue.withdraw(task, tag: tag) else { continue }
       handedOff[tag] = nil
       resumes.remove(tag)
-      fractions[tag.book]?[tag.path] = nil
+      guard let r = records.first(where: { $0.id == tag.book }), tag == r.tag(for: tag.path),
+        r.wantsWork, r.files.contains(where: { $0.path == tag.path && !$0.done })
+      else { continue }
       stopWork(tag.book)
-      waitOnConnection(tag.book)
+      update(tag.book) {
+        $0.withdrewFile(tag.path, fractions: &fractions[tag.book, default: [:]])
+        $0.message = DownloadWait.connection.message
+      }
+      scheduleProbe()
     }
   }
 
@@ -856,22 +862,11 @@ final class DownloadManager: ObservableObject {
     let was = percents[key]
     var now: Int?
     if let i = records.firstIndex(where: { $0.id == key }) {
-      now = percent(records[i])
+      now = records[i].percent(fractions: fractions[key] ?? [:])
       if let now, records[i].reached != now { records[i].reached = now }
     }
     if now != was { percents[key] = now }
     return now.map(DownloadProgress.published) != was.map(DownloadProgress.published)
-  }
-
-  /// A downloading book's share of its audio on the watch, nil for any other: under 100 and never
-  /// behind what it reached before (`DownloadProgress.shown`).
-  private func percent(_ r: DownloadRecord) -> Int? {
-    guard r.state == .downloading, !r.files.isEmpty else { return nil }
-    let coming = fractions[r.id] ?? [:]
-    let now = DownloadProgress.percent(r.files.map { f in
-      DownloadProgress.File(duration: f.duration ?? 0, done: f.done, fraction: coming[f.path] ?? 0)
-    })
-    return DownloadProgress.shown(now, reached: r.reached)
   }
 
   /// What `watch-state` says of a book: its stage, its size once ready, and while on its way how

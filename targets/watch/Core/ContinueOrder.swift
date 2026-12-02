@@ -3,6 +3,12 @@
 import Foundation
 
 enum ContinueOrder {
+  static let cantReach = "Can't reach your server."
+
+  static func problemAfterProof(_ problem: String) -> String {
+    problem == cantReach ? "" : problem
+  }
+
   /// The note above Continue listening's rows, nil with rows to show. An empty list says it is
   /// loading before a failed refresh's problem, as a refresh is already under way.
   static func status(total: Int, visible: Int, loading: Bool, problem: String) -> String? {

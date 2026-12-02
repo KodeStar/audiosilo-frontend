@@ -297,12 +297,12 @@ enum AddressPicker {
   /// gateway's, `noAnswer`, nor a proxy's) at any address ends it: the token is single use.
   /// Anything else at the base (no answer, a captive portal's page, a proxy's 401) goes on to the
   /// other addresses; at those, only an answer that left the token unused does (`tokenUnused`).
-  /// `attempt` exchanges at a base. Returns the answer and the base that gave it, or throws the
+  /// `attempt` exchanges at a base. Returns the answer and the configured candidate that led to it, or throws the
   /// base's own error.
   static func exchange<T>(
     base: String, addresses: ServerAddresses?, serverId: String,
     attempt: (String) async throws -> T, probe: ServerProbe
-  ) async throws -> (answer: T, base: String) {
+  ) async throws -> (answer: T, candidate: String) {
     let firstError: Error
     do {
       return (try await attempt(base), base)
@@ -318,11 +318,11 @@ enum AddressPicker {
     }
     // A gateway's 504 is a timeout too: the token may have reached the server behind it.
     let timedOut = (firstError as? URLError)?.code == .timedOut || (firstError as? APIError)?.status == 504
-    if let home = await pairingFallback(
-      base: base, home: addresses?.home, serverId: serverId, timedOut: timedOut, probe: probe)
+    if let home = addresses?.home, let proven = await pairingFallback(
+      base: base, home: home, serverId: serverId, timedOut: timedOut, probe: probe)
     {
       do {
-        return (try await attempt(home), home)
+        return (try await attempt(proven), home)
       } catch let e where tokenUnused(e) {}
     }
     throw firstError

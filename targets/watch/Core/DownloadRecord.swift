@@ -29,8 +29,7 @@ struct DownloadRecord: Codable, Equatable, Identifiable {
   /// before it leaves it alone, `RemoveMessage.covers`), else the watch's clock. `watch-state`'s
   /// `added_at`.
   var addedAt: Date
-  /// The furthest its percent has got while downloading (0...99), kept so the row never says less
-  /// than it did: a launch has lost the bytes in flight, and a transfer begun again has fewer.
+  /// The furthest percent reached by the current transfers (0...99), kept across launches.
   /// Nil until it downloads, and on a record written before 2.7.0.
   var reached: Int? = nil
   var originalFilesSha256: String? = nil
@@ -39,6 +38,20 @@ struct DownloadRecord: Codable, Equatable, Identifiable {
   /// on one written before, so it reattaches to its untagged transfers.
   var taskFolder: String? = nil
   func tag(for path: String) -> DownloadTaskTag { DownloadTaskTag(book: id, path: path, folder: taskFolder) }
+
+  /// A cancelled file starts at byte zero. The next percent counts the files and partial transfers kept.
+  mutating func withdrewFile(_ path: String, fractions: inout [String: Double]) {
+    fractions[path] = nil
+    reached = nil
+  }
+
+  func percent(fractions: [String: Double]) -> Int? {
+    guard state == .downloading, !files.isEmpty else { return nil }
+    let now = DownloadProgress.percent(files.map { file in
+      DownloadProgress.File(duration: file.duration ?? 0, done: file.done, fraction: fractions[file.path] ?? 0)
+    })
+    return DownloadProgress.shown(now, reached: reached)
+  }
 
   /// Read the item again on the next run, under a new task tag: an event of a transfer begun
   /// before (still finishing as it is cancelled) is no longer this copy's.

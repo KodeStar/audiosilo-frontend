@@ -299,7 +299,7 @@ class AddressPickerTest {
         probe = log.probe,
       )
     assertEquals(listOf(base, "https://books.example.com", home), tried)
-    assertEquals(home, result.base)
+    assertEquals(home, result.candidate)
   }
 
   @Test
@@ -381,7 +381,7 @@ class AddressPickerTest {
         probe = { fail("away answered first"); null },
       )
     assertEquals(listOf(base, "https://away"), tried)
-    assertEquals("https://away", result.base)
+    assertEquals("https://away", result.candidate)
   }
 
   @Test
@@ -410,7 +410,7 @@ class AddressPickerTest {
         },
         isTimeout = { false }, probe = { null })
     assertEquals(listOf(base, "https://away"), tried)
-    assertEquals("https://away", result.base)
+    assertEquals("https://away", result.candidate)
     try {
       AddressPicker.exchange<String>(base, ServerAddresses(null, "https://away"), "srv",
         attempt = { url -> if (url == base) throw TLSFailure() else throw APIError(503) },
@@ -438,7 +438,7 @@ class AddressPickerTest {
         },
         isTimeout = { false }, probe = { null })
     assertEquals(listOf(base, "https://away"), tried)
-    assertEquals("https://away", result.base)
+    assertEquals("https://away", result.candidate)
     try {
       AddressPicker.exchange<String>(base, ServerAddresses(null, "https://away"), "srv",
         attempt = { throw proxy }, isTimeout = { false }, probe = { null })

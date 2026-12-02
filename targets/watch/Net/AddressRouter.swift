@@ -62,8 +62,9 @@ final class AddressRouter: ObservableObject {
   }
 
   /// Whose sign-in is remembered.
-  func follow(_ account: @escaping () -> Account?) {
+  func follow(_ account: @escaping () -> Account?, onProof: @escaping () -> Void) {
     kept.signIn = { account().map { ProvenAddresses.signIn(accountId: $0.accountId, at: $0.signedInAt) } }
+    pick.onProof = onProof
   }
 
   /// The phone sent the pair again, for the sign-in kept.

@@ -66,8 +66,8 @@ data class ServerAnswer(val base: String, val id: String) {
 /** Asks an address who it is with NO token; its answer, else null. Never throws. */
 typealias ServerProbe = suspend (String) -> ServerAnswer?
 
-/** An exchange's answer and the base that gave it. */
-data class Exchanged<T>(val answer: T, val base: String)
+/** An exchange's answer and the configured candidate that led to it. */
+data class Exchanged<T>(val answer: T, val candidate: String)
 
 object AddressPicker {
   /** Two URLs say the same, trailing slashes aside. */
@@ -245,7 +245,7 @@ object AddressPicker {
    * else at the base (no answer, a captive portal's page, a proxy's 401) goes on to the other
    * addresses; at those, only an answer that left the token unused does ([tokenUnused]). `attempt`
    * exchanges at a base; `isTimeout` tells a timeout from other failures.
-   * Returns the answer and the base that gave it, or throws the base's own error.
+   * Returns the answer and the configured candidate that led to it, or throws the base's own error.
    */
   suspend fun <T> exchange(
     base: String,
@@ -274,10 +274,11 @@ object AddressPicker {
     }
     // A gateway's 504 is a timeout too: the token may have reached the server behind it.
     val timedOut = isTimeout(firstError) || (firstError is APIError && firstError.status == 504)
-    val home = pairingFallback(base, addresses?.home, serverId, timedOut, probe)
+    val home = addresses?.home
     if (home != null) {
+      val proven = pairingFallback(base, home, serverId, timedOut, probe) ?: throw firstError
       try {
-        return Exchanged(attempt(home), home)
+        return Exchanged(attempt(proven), home)
       } catch (e: Exception) {
         if (!tokenUnused(e)) throw e
       }

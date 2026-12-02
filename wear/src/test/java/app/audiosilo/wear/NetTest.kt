@@ -650,6 +650,27 @@ class AddressRouterTest {
   private val bothAnswer = mapOf(home to "srv", away to "srv")
 
   @Test
+  fun signInStartsAtTheHttpsBaseProvenByTheHomeFallback() = runTest {
+    val paired = "https://192.168.1.10:8080"
+    val https = "https://192.168.1.10:8443/books"
+    val a = account.copy(serverUrl = paired, addresses = ServerAddresses(home))
+    val result = AddressPicker.exchange(paired, a.addresses, a.serverId, attempt = { url ->
+      if (url == paired) throw IOException("unavailable")
+      assertEquals(https, url)
+      url
+    }, isTimeout = { false }, probe = {
+      assertEquals(home, it)
+      ServerAnswer(https, a.serverId)
+    })
+    val router = AddressRouter(this) { fail("a fresh sign-in already has a pick"); null }
+    router.start(result.answer, candidate = result.candidate)
+    assertEquals(https, router.tokenBase(a))
+    assertFalse(router.holds(home))
+    router.leaveHome(a)
+    assertNull(router.tokenBase(a))
+  }
+
+  @Test
   fun neverHomeBeforeTheProbe() = runTest {
     var answers = bothAnswer
     val router = AddressRouter(this) { answers[it]?.let { id -> ServerAnswer(it, id) } }
@@ -1374,6 +1395,27 @@ class ContinueListeningTest {
   }
 
   private fun files() = Files(dir, File(dir, "nb"))
+
+  @Test
+  fun freshProofClearsOnlyTheConnectionProblem() = runTest {
+    val base = server.url("/").toString()
+    val a = Account("srv", "Books", 1, "ann", serverUrl = base, signedInAt = Instant.EPOCH)
+    val list = ContinueListening(files())
+    val router = AddressRouter(this) { ApiClient.probeServer(it) }
+    router.onProof = list::reachedServer
+    list.refresh { throw IOException("offline") }
+    server.enqueue(json("""{"server_id":"other"}"""))
+    router.repick(a)
+    assertEquals(ContinueListening.CANT_REACH, list.problem.value)
+    server.enqueue(json("""{"server_id":"srv"}"""))
+    router.repick(a)
+    assertEquals("", list.problem.value)
+    list.refresh { throw APIError(401, fromProxy = true) }
+    server.enqueue(json("""{"server_id":"srv"}"""))
+    router.repick(a)
+    assertEquals(UnauthorizedOrigin.REFUSED, list.problem.value)
+    repeat(3) { assertNull(server.takeRequest().getHeader("Authorization")) }
+  }
 
   private fun progressRow(path: String, updated: String) =
     """{"library_id":1,"path":"$path","position":30,"duration":100,"finished":false,"version":2,"updated_at":"$updated"}"""

@@ -6,7 +6,6 @@ import Foundation
 @MainActor
 final class ContinueListening: ObservableObject {
   static let LIMIT = 10
-  static let CANT_REACH = "Can't reach your server."
 
   @Published private(set) var rows: [ContinueRow] = []
   @Published private(set) var loading = false
@@ -69,8 +68,13 @@ final class ContinueListening: ObservableObject {
       problem = RenditionPlan.message(RenditionPlan.refusal(e)) ?? ""
     } catch {
       guard mine == generation else { return }
-      problem = Self.CANT_REACH
+      problem = ContinueOrder.cantReach
     }
+  }
+
+  func reachedServer() {
+    let next = ContinueOrder.problemAfterProof(problem)
+    if next != problem { problem = next }
   }
 
   /// The items for `refs`, read at once; one that fails is left out.

@@ -357,6 +357,7 @@ class AppModel private constructor(private val context: Context) {
   private var retryTimer: Job? = null
 
   init {
+    router.onProof = library::reachedServer
     outbox.onChange = {
       // Read and set under one lock: a worker's answer and a span closed on the main thread can
       // both call this, and a stale count written last would leave the sign-out wait stuck.
@@ -1188,7 +1189,7 @@ class AppModel private constructor(private val context: Context) {
     _account.value = a
     outbox.recoverListening(a.accountId, places, spans)
     // Where the exchange proved the server; null once its answer is too old (a freeze: fe#560).
-    val source = listOf(exchanged.base, at).firstOrNull { AddressPicker.isOwn(it, a.serverUrl, a.addresses) }
+    val source = listOf(exchanged.candidate, at).firstOrNull { AddressPicker.isOwn(it, a.serverUrl, a.addresses) }
     router.start(at.takeIf { source != null && !AddressRouter.aged(asked) }, asked, source)
     _phase.value = Phase.Ready
     _pendingReplace.value = null
