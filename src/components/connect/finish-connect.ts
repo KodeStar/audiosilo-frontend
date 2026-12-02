@@ -207,8 +207,11 @@ export async function finishConnect(input: {
     ...(keptRefused ? { proxyKeptRefused: keptRefused } : {}),
   }).catch((e: unknown) => {
     // Nothing was stored: a new connection's pick goes with it, and a re-pair's goes
-    // back to the one it had.
-    if (firstPick) setAddressPick(pickId, (existing && previousPick) || null);
+    // back to the one it had. Not over one the runner made meanwhile: after a network move
+    // the old pick was checked on the network the device left.
+    if (firstPick && useAddressRoute.getState().picks[pickId] === firstPick) {
+      setAddressPick(pickId, (existing && previousPick) || null);
+    }
     throw e;
   });
   await placeSignedIn(id, hadProfile?.id ?? null, newPerson);
