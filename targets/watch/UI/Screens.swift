@@ -115,6 +115,9 @@ struct HomeView: View {
   @Environment(\.scenePhase) private var scenePhase
 
   var body: some View {
+    // The session Home waits for while the note shows on an active screen; nil ends the wait.
+    let retryFor = scenePhase == .active && model.inForeground && library.problem == ContinueOrder.cantReach
+      ? model.account?.signedInAt : nil
     NavigationStack {
       List {
         if let pending = model.pendingReplace { ReplaceSection(state: pending) }
@@ -141,7 +144,9 @@ struct HomeView: View {
         }
       }
       .navigationTitle("AudioSilo")
-      .task(id: scenePhase == .active && model.inForeground && library.problem == ContinueOrder.cantReach ? model.account?.signedInAt : nil) {
+      .task(id: retryFor) {
+        // `task(id:)` runs for a nil id too: a lowered wrist would otherwise start the wait again.
+        guard retryFor != nil else { return }
         await model.retryContinue()
       }
     }
