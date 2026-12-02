@@ -6,10 +6,12 @@ import { normalizeUrl, type PairingScan } from '@/lib/pairing';
 import { type ProxyHeaders, proxyOriginChoices, type ProxySets } from '@/lib/proxy-headers';
 import {
   type AddressedConnection,
+  isHttpsUpgrade,
   isOwnAddress,
   mergeAddresses,
   pickAddress,
   sameUrl,
+  savedUrlAfterSignIn,
   type ServerIdProbe,
 } from '@/lib/server-address';
 import { connectBookParams } from '@/lib/paths';
@@ -42,11 +44,12 @@ export type RepairConnection = AddressedConnection & {
  * names its user). `userId` (who signed in) picks that user's connection when the device
  * has several on the server, else any of them: what is read here is server-level.
  *
- * - **The same connection again** (its `server_id` answered, through one of its own
- *   addresses: the reconnect banner signs in through the address in use now, which away
- *   from home is the away address): keep its `serverUrl`, the address it was paired
- *   with. `serverUrl` is never rewritten by the address switching, and the switching
- *   picks the right address by itself.
+ * - **The same connection again**: upgrade its saved HTTP URL when the account signs in
+ *   over HTTPS (a home-network HTTP URL becomes its home address when it has none and the
+ *   HTTPS address is not on the home network itself). A link that only answered at its
+ *   HTTP home, or a sign-in at the connection's own home address, keeps the saved URL.
+ *   Signing in over HTTP keeps a saved HTTPS URL. Within one scheme, keep the paired URL
+ *   for a known address and accept a newly entered address.
  * - **A server that was reset** (the banner's connection, reached through one of its own
  *   addresses, answered with a NEW `server_id`): store the old connection's `serverUrl`,
  *   so the session store retires the dead identity (it drops a connection to another
@@ -64,6 +67,7 @@ export type RepairConnection = AddressedConnection & {
  */
 export function repairPlan(input: {
   pending: string;
+  answeredAt?: string;
   serverId: string;
   connections: readonly RepairConnection[];
   reconnectId?: string;
@@ -73,11 +77,23 @@ export function repairPlan(input: {
   username?: string;
 }): { serverUrl: string; addresses: ServerAddresses | undefined } {
   const { pending, serverId, connections, reconnectId, answer, known, userId, username } = input;
-  // The connection the session will update (`priorConnection`, by the same rule), else
-  // another user's on the same server (its address is the server's own all the same).
-  const same =
-    (userId !== undefined ? priorConnection(connections, serverId, userId, username) : undefined) ??
-    connections.find((c) => serverIdOf(c) === serverId);
+  // `prior`: the account's own connection (any on the server without a `userId`). `same`
+  // falls back to another user's: the addresses read below are the server's own.
+  const onServer = connections.find((c) => serverIdOf(c) === serverId);
+  const prior =
+    userId === undefined ? onServer : priorConnection(connections, serverId, userId, username);
+  if (prior) {
+    // The scheme rules (`savedUrlAfterSignIn`); `setSession` applies them again, with the
+    // home address kept on an upgrade, against the list as stored when it writes.
+    const saved = savedUrlAfterSignIn(prior, pending);
+    if (isHttpsUpgrade(prior.serverUrl, saved)) {
+      // Only when the HTTPS address itself answered, never a link's HTTP fallback.
+      const viaFallback = !!input.answeredAt && !sameUrl(input.answeredAt, pending);
+      return { serverUrl: viaFallback ? prior.serverUrl : pending, addresses: answer };
+    }
+    if (!sameUrl(saved, pending)) return { serverUrl: saved, addresses: answer };
+  }
+  const same = prior ?? onServer;
   if (same && isOwnAddress(pending, same)) {
     return { serverUrl: same.serverUrl, addresses: answer };
   }

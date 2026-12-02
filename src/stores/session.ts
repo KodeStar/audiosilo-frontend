@@ -39,7 +39,14 @@ import {
   readProxySets,
   saveProxySets,
 } from '@/lib/proxy-headers-store';
-import { mergeAddresses, sameAddresses, sameUrl } from '@/lib/server-address';
+import {
+  addressesAfterUpgrade,
+  isHttpsUpgrade,
+  mergeAddresses,
+  sameAddresses,
+  sameUrl,
+  savedUrlAfterSignIn,
+} from '@/lib/server-address';
 import { onStoredChange, tabChannel, type TabChannel, type TabChannelEnv } from '@/lib/tab-channel';
 import { tabLock } from '@/lib/tab-lock';
 import { looksLikeHomeAddress } from '@/lib/url-host';
@@ -770,18 +777,17 @@ export async function catchUpWithOtherTabs(): Promise<void> {
   if (otherTabsEnv()) await catchUp();
 }
 
-/** The lock every tab takes to write the stored list (`writingList`). */
+/** Serializes connection writes on the phone and across browser tabs. */
 const withListLock = tabLock(CONNECTIONS_KEY);
 
 /** Run `job`, a read of this tab's list and a write of it (`persist`): on the web holding the
  * lock the tabs share for it, the list caught up with the stored one first (`catchUp`), so two
  * tabs writing at once never write over each other's change (each reads the other's write
- * before it makes its own). Off the web, `job` as it is. `job` must never wait on another
- * `writingList` (the lock is held while it runs). */
+ * before it makes its own). On the phone, overlapping writes share the local queue.
+ * A job must never wait for another `writingList` while it holds the lock. */
 function writingList<T>(job: () => Promise<T>): Promise<T> {
-  if (!otherTabsEnv()) return job();
   return withListLock(async () => {
-    await catchUp();
+    if (otherTabsEnv()) await catchUp();
     return job();
   });
 }
@@ -1038,7 +1044,8 @@ export type Connection = {
   /** The server's home and away addresses (capability `addresses`), persisted with the
    * rest of the metadata (a connection saved before they existed simply has none: no
    * storage-version bump). The player picks which one to use by itself
-   * (`src/api/address-route.ts`); `serverUrl` stays what the user paired with or typed. */
+   * (`src/api/address-route.ts`) and never rewrites `serverUrl`: only a sign-in does
+   * (`repairPlan`: an HTTPS sign-in upgrading a saved HTTP URL, or a newly entered address). */
   addresses?: ServerAddresses;
 };
 
@@ -1370,7 +1377,7 @@ export const useSession = create<SessionState>()((set, get) => ({
 
   setSession: async (
     {
-      serverUrl,
+      serverUrl: plannedUrl,
       serverId,
       token,
       user,
@@ -1407,12 +1414,19 @@ export const useSession = create<SessionState>()((set, get) => ({
       const sameServer = existing.filter((c) => serverIdOf(c) === serverId);
       const prior = priorConnection(existing, serverId, user.id, user.username);
       const id = prior?.id ?? connectionIdOf(serverId, user.id);
+      // The saved URL by the scheme rules (`savedUrlAfterSignIn`: never HTTP over HTTPS, an
+      // HTTPS upgrade keeps the HTTP way in at home), decided here against the list as stored
+      // now, never the connect flow's earlier read: another sign-in, or a home address the
+      // server named (`learnAddresses`), may have landed since.
+      const serverUrl = prior ? savedUrlAfterSignIn(prior, plannedUrl) : plannedUrl;
+      const upgradedFrom = prior && isHttpsUpgrade(prior.serverUrl, serverUrl) ? prior : null;
       // A rebuilt server mints a NEW server_id at the SAME URL, so a connection to this URL
       // whose server_id differs is a stale identity of the same physical server (its token is
       // dead). The person signing in's own (`retire`) is dropped here, or re-pairing leaves a
       // zombie the reconnect banner keeps re-flagging on every /server hit. Anyone else's
       // stays, flagged 'server-reset' for them: never delete another person from the device.
-      const candidates = staleIdentities(existing, serverId, serverUrl, retire).filter(
+      // Read at the URL the connect flow planned, where it named `retire`, not a kept HTTPS one.
+      const candidates = staleIdentities(existing, serverId, plannedUrl, retire).filter(
         (c) => c !== prior,
       );
       const stale = candidates.filter((c) => retire?.includes(c.id));
@@ -1437,7 +1451,10 @@ export const useSession = create<SessionState>()((set, get) => ({
       const knew = prior
         ? prior.addresses
         : (sameServer.find((c) => c.addresses)?.addresses ?? (await knownAddresses(serverId)));
-      const known = mergeAddresses(knew, addresses);
+      const merged = mergeAddresses(knew, addresses);
+      const known = upgradedFrom
+        ? addressesAfterUpgrade(merged, upgradedFrom.serverUrl, serverUrl)
+        : merged;
       const conn: Connection = {
         id,
         serverId,

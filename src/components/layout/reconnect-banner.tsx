@@ -36,7 +36,7 @@ let pushed: { id: string; at: number } | null = null;
 /** Start the reconnect flow for `conn`: the sign-in step for its server, through the
  * address the connection uses NOW (`effectiveUrl`; away from home that is its away
  * address, not the home address it may have been paired with, which can't answer).
- * Signing in keeps the connection's own `serverUrl` (`repairPlan`). The connection it
+ * Signing in over HTTPS can upgrade the saved HTTP URL (`repairPlan`). The connection it
  * re-pairs is handed over in memory (`holdReconnect`). One at a time: a double tap while
  * one is on its way, while its pushed step has yet to reach the stack, or once that step is
  * on screen, pushes no second step. A tap on another server takes over: its step replaces

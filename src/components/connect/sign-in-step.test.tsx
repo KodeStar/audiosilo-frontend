@@ -536,7 +536,7 @@ it('prompts for an empty username, then an empty password, and sends nothing', a
   expect(mockApi.login).not.toHaveBeenCalled();
 });
 
-it('a reconnect away from home: "At home and away" up front, and the paired address kept', async () => {
+it('shows both addresses and saves the HTTPS away address after signing in there', async () => {
   await useSession.getState().setSession({
     serverUrl: HOME,
     serverId: 'srv-1',
@@ -553,7 +553,7 @@ it('a reconnect away from home: "At home and away" up front, and the paired addr
   await signInWith('chris', 'pw');
   // Not the first connection: straight back to the app.
   await waitFor(() => expect(mockDismissTo).toHaveBeenCalledWith('/'));
-  expect(conn('srv-1')).toMatchObject({ serverUrl: HOME, token: 'fresh' });
+  expect(conn('srv-1')).toMatchObject({ id: 'srv-1.1', serverUrl: AWAY, token: 'fresh' });
 });
 
 // Sign in again (the reconnect banner, the proxy banner) opens on the account's own way in.

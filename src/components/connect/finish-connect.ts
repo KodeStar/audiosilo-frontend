@@ -41,8 +41,8 @@ export function readyHref(connectionId: string) {
  * device's first (not for a kid's account, which goes straight to kids mode), else go
  * straight back to the app (`leaveOnboarding`).
  *
- * `serverUrl` is the address signed in through; `repairPlan` decides what is stored (a
- * re-pair of a known connection keeps the address it was paired with). `linkAddresses`
+ * `serverUrl` is the address the sign-in started at. `repairPlan` chooses the saved URL
+ * using the account and the address that answered. `linkAddresses`
  * is what the pairing link (`parsePairingScan`) or the redeem payload carried; merged
  * here with the session's own (`mergeAddresses`: the answer's `away` wins, a `home` only
  * the link knew is kept, since an answer read through the away address cannot know it).
@@ -55,8 +55,9 @@ export function readyHref(connectionId: string) {
  * for this sign-in when it isn't `serverUrl` (a pairing link's plain-http home, after its
  * https base could not connect): it becomes the connection's address pick before anything
  * else is sent, so the first requests go where the server answers; the address runner
- * checks it as for any home pick (and leaves it on another network). It is never stored as
- * the connection's `serverUrl`, the address used when home is not an option. `book` is the
+ * checks it as for any home pick (and leaves it on another network). It never becomes the
+ * connection's `serverUrl`, the address used when home is not an option (a connection this
+ * device has keeps the one it saved, `repairPlan`). `book` is the
  * book the link asked to open (the admin console's "Listen in player"): the flow ends on its
  * page instead, first connection or not. `carried` is the proxy headers set (fe#167) the
  * successful exchange or sign-in went out with (`connectClientFor`): kept as its origin's
@@ -96,6 +97,7 @@ export async function finishConnect(input: {
   );
   const plan = repairPlan({
     pending: input.serverUrl,
+    answeredAt: input.answeredAt,
     serverId,
     connections,
     reconnectId,

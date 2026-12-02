@@ -80,9 +80,16 @@ const mkUser = (id: number, name: string): User => ({
 
 const settle = () => new Promise((r) => setTimeout(r, 10));
 
-const signIn = (tab: Tab, userId: number, name: string, token: string, serverId = 'srv') =>
+const signIn = (
+  tab: Tab,
+  userId: number,
+  name: string,
+  token: string,
+  serverId = 'srv',
+  serverUrl = `https://${serverId}`,
+) =>
   tab.useSession.getState().setSession({
-    serverUrl: `https://${serverId}`,
+    serverUrl,
     serverId,
     token,
     user: mkUser(userId, name),
@@ -878,6 +885,75 @@ describe('two tabs writing at once (web, Web Locks)', () => {
         expect.arrayContaining([jo, kim]),
       );
     }
+  });
+
+  it('keeps the HTTPS address another tab saved while an HTTP sign-in was in progress', async () => {
+    const browser = fakeBrowser();
+    const a = openTab(browser);
+    const b = openTab(browser);
+    const home = 'http://home.local';
+    const id = await signIn(a, 1, 'alex', 'first', 'srv', home);
+    await b.useSession.getState().hydrate();
+    const release = browser.hold();
+    try {
+      await signIn(a, 1, 'alex', 'https-sign-in');
+      await signIn(b, 1, 'alex', 'late-sign-in', 'srv', home);
+      expect(b.useSession.getState().connections).toMatchObject([
+        { id, serverUrl: 'https://srv', token: 'late-sign-in' },
+      ]);
+    } finally {
+      release();
+    }
+  });
+
+  describe('an HTTPS upgrade decided against the list as stored', () => {
+    const lan = 'http://192.168.1.20:8080';
+    const away = 'https://books.example.com';
+    const upgrade = (tab: Tab) =>
+      tab.useSession.getState().setSession({
+        serverUrl: away,
+        serverId: 'srv',
+        token: 'https-sign-in',
+        user: mkUser(1, 'alex'),
+        addresses: { away },
+      });
+
+    it("keeps the HTTP way in at home when another tab's HTTP sign-in stored first", async () => {
+      const browser = fakeBrowser();
+      const a = openTab(browser);
+      const b = openTab(browser);
+      await b.useSession.getState().hydrate();
+      const release = browser.hold();
+      try {
+        // B never heard of A's sign-in when its own HTTPS one started.
+        const id = await signIn(a, 1, 'alex', 'http-sign-in', 'srv', lan);
+        expect(b.useSession.getState().connections).toEqual([]);
+        await upgrade(b);
+        expect(b.useSession.getState().connections).toMatchObject([
+          { id, serverUrl: away, token: 'https-sign-in', addresses: { home: lan, away } },
+        ]);
+      } finally {
+        release();
+      }
+    });
+
+    it('never puts the HTTP URL over a home the server named meanwhile', async () => {
+      const browser = fakeBrowser();
+      const a = openTab(browser);
+      const b = openTab(browser);
+      const id = await signIn(a, 1, 'alex', 'http-sign-in', 'srv', lan);
+      await b.useSession.getState().hydrate();
+      const release = browser.hold();
+      try {
+        await a.useSession.getState().learnAddresses(id, { home: 'http://nas.local:8080' });
+        await upgrade(b);
+        expect(b.useSession.getState().connections).toMatchObject([
+          { id, serverUrl: away, addresses: { home: 'http://nas.local:8080', away } },
+        ]);
+      } finally {
+        release();
+      }
+    });
   });
 
   it("keeps both tabs' changes to the people", async () => {
