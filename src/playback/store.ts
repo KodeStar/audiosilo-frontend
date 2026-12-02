@@ -3077,12 +3077,13 @@ function reloadPlace(np: NowPlaying, keepFile = false): { index: number; positio
 }
 
 /** Would a reload of `np` put its engine past its own measure of the file (`pastMeasure`), where
- * it clamps and runs on into the next file, heard before the fault stops it? Not at the place
- * another tab played the book on to (read as the reload starts). `retry` asks only when the
- * reload keeps the loaded queue (no source swap). */
+ * it clamps and runs on into the next file, heard before the fault stops it? Not when the reload
+ * would be of a download that landed meanwhile (another engine's measure, `retry`), nor at the
+ * place another tab played the book on to (read as the reload starts). */
 function stuckPastMeasure(np: NowPlaying): boolean {
   const played = otherTabPlayed;
-  if (played && sameConnection(played.connectionId, np.connectionId)) return false;
+  if ((played && sameConnection(played.connectionId, np.connectionId)) || streamsDownloadedFile(np))
+    return false;
   const at = reloadPlace(np);
   return pastMeasure(np, at.index, at.positionInTrack, engineLength(np, at.index));
 }
@@ -5712,6 +5713,21 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     }
     const asked = get().nowPlaying;
     if (!asked) return;
+    // A place the engine can't play (past its own measure of the file, `pastMeasure`): it would
+    // clamp there and run on into the next file, heard before its fault stops it. The book stays
+    // in error at its place, nothing played, until the listener moves it back. Not when a
+    // download of the book landed meanwhile (the reload would be of its files, another
+    // engine's measure), nor where another tab played it on (`otherTabPlayed`, read below).
+    // Before the attempt begins: a refused press leaves the play state as it found it.
+    if (stuckPastMeasure(asked)) {
+      clearPlaybackIntent();
+      // Faulted: a play the engine makes by itself is paused again (and asks this again), as
+      // the engine sits paused at its measure; its pause, if one is out, is of no play of ours.
+      markFaulted(asked, false);
+      const { snapshot } = get();
+      if (snapshot.state !== 'error') set({ snapshot: { ...snapshot, state: 'error' } });
+      return;
+    }
     // Rebuild the engine's items from the known-good book position so a failed/
     // unreachable stream is re-requested (a dead AVPlayerItem can't recover via
     // play() alone), then resume. Never reload below the resume floor, so a transient
@@ -5773,20 +5789,6 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     // Taken only once the press goes on to reload: a check above that gave up leaves the
     // floor and the next start's reason as they were.
     if (place) adoptTabPlace(np, place);
-    // A place the engine can't play (past its own measure of the file, `pastMeasure`): it would
-    // clamp there and run on into the next file, heard before its fault stops it. The book stays
-    // in error at its place, nothing played, until the listener moves it back. Not when the
-    // reload swaps the source (a download that landed, or the stream for a removed one: another
-    // engine's measure), nor at a place another tab left (`place`, `otherTabPlayed`).
-    if (!swap && !place && stuckPastMeasure(np)) {
-      clearPlaybackIntent();
-      // Faulted: a play the engine makes by itself is paused again (and asks this again), as
-      // the engine sits paused at its measure; its pause, if one is out, is of no play of ours.
-      markFaulted(np, false);
-      const { snapshot } = get();
-      if (snapshot.state !== 'error') set({ snapshot: { ...snapshot, state: 'error' } });
-      return;
-    }
     if (swap) {
       const moved = commitSourceSwap(np, swap, true);
       if (!moved) return;
