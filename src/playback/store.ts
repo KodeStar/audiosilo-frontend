@@ -5772,13 +5772,9 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       // The registry can outlive the bytes (including an evicted browser cache).
       const moves = localMoves;
       const present = await downloadEngine.fileExists(track.url);
-      if (
-        get().nowPlaying !== np ||
-        playAttempts !== attempt ||
-        !wantsPlayback ||
-        localMoves !== moves
-      )
-        return;
+      if (get().nowPlaying !== np || playAttempts !== attempt || !wantsPlayback) return;
+      // The listener moved while it was checked: the press reloads from there.
+      if (localMoves !== moves) return get().retry(askedAt);
       if (!present || !downloadedEntryOf(np)) {
         const api = resolveClient(np.connectionId);
         if (!api) return get().stop();

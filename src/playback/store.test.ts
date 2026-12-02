@@ -2681,6 +2681,28 @@ describe('the download hot-swap across file orders', () => {
       }
     });
 
+    it('a Retry goes on from a move made while its file was checked', async () => {
+      await loadDownload();
+      pushSnapshot(snap('error', 12, { trackIndex: 1, duration: 30 }));
+      await flushMicrotasks();
+      let checked: (present: boolean) => void = () => {};
+      jest
+        .mocked(downloadEngine.fileExists)
+        .mockImplementationOnce(() => new Promise((resolve) => (checked = resolve)));
+      (mockSvc.load as jest.Mock).mockClear();
+      const retrying = usePlayer.getState().retry();
+      await flushMicrotasks();
+      // 75 s into the book: 5 s into its second file, where the engine reports it.
+      (mockSvc.seekTo as jest.Mock).mockImplementationOnce(async () => {
+        pushSnapshot(snap('error', 5, { trackIndex: 1, duration: 30 }));
+      });
+      await usePlayer.getState().seekBook(75);
+      checked(true);
+      await retrying;
+      expect(swapLoad()).toEqual({ url: urlOf(file), index: 1, position: 5 });
+      expect(mockSvc.play).toHaveBeenCalledTimes(1);
+    });
+
     it("shows the listener's move when the stream load fails after it", async () => {
       await loadDownload(false);
       const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
