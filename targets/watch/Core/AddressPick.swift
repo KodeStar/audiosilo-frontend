@@ -22,6 +22,8 @@ final class AddressPick {
 
   /// Told of each new pick (the router publishes it).
   var changed: ((String?) -> Void)?
+  /// A fresh proof can restore reachability even when the selected URL stays the same.
+  var onProof: (() -> Void)?
 
   /// Reconcile system downloads when an address is disproved or a pick finishes (`DownloadAddressCheck`).
   var checkDownloads: ((DownloadAddressCheck) -> Void)?
@@ -133,7 +135,10 @@ final class AddressPick {
     if let at = disproofs[key], asked < at { return false }
     // A slow pick's answer is no older than one asked for since.
     proofs[key] = max(asked, proofs[key] ?? asked)
-    if Self.isProof(asked: asked, now: now()) { kept?.note(key, asked: asked) }
+    if Self.isProof(asked: asked, now: now()) {
+      kept?.note(key, asked: asked)
+      onProof?()
+    }
     return true
   }
 

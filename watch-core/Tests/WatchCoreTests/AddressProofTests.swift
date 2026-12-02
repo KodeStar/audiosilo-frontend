@@ -77,15 +77,74 @@ final class AddressProofTests: XCTestCase {
     let kept = ProvenAddresses(url: file)
     kept.signIn = { "srv.1" }
     let pick = AddressPick(probe: { await APIClient.answerAt($0, timeout: 2, session: session) }, kept: kept)
-    // Any 5xx (a Cloudflare 520 too) or a 408 is no word on who is there; a 403 is a refusal.
-    for status in [500, 502, 503, 504, 520, 408, 403] {
+    var checks: [DownloadAddressCheck] = []
+    var forgotten: [String?] = []
+    pick.checkDownloads = { checks.append($0) }
+    kept.forgot = { forgotten.append($0) }
+    for status in [500, 502, 503, 504, 520, 408, 429, 403] {
       let base = "https://\(status).test"
       pick.start(at: base)
+      checks = []
+      forgotten = []
       await pick.repick(serverURL: base, addresses: nil, serverId: "srv")
       XCTAssertFalse(pick.holds(base))
       XCTAssertNil(pick.tokenBase(serverURL: base, addresses: nil))
       XCTAssertEqual(pick.remembered(serverURL: base, addresses: nil), status == 403 ? nil : base)
+      XCTAssertEqual(checks.contains { $0.takesBack(base) }, status == 403)
+      XCTAssertEqual(forgotten.contains(base), status == 403)
     }
+  }
+
+  func testSignInStartsAtTheHTTPSBaseProvenByTheHomeFallback() async throws {
+    let session = session()
+    defer { session.invalidateAndCancel() }
+    let paired = "https://same.test:8080"
+    let home = "http://same.test:8080"
+    let https = "https://same.test:8443/books"
+    let addresses = ServerAddresses(home: home)
+    let result = try await AddressPicker.exchange(base: paired, addresses: addresses, serverId: "srv", attempt: { url in
+      if url == paired { throw URLError(.secureConnectionFailed) }
+      XCTAssertEqual(url, https)
+      return try await APIClient(base: url, token: nil, session: session).pairingBase(serverId: "srv")
+    }, probe: { await APIClient.answerAt($0, timeout: 2, session: session) })
+    let pick = AddressPick(probe: { _ in XCTFail("a fresh sign-in already has a pick"); return nil })
+    pick.start(at: result.answer, via: result.candidate)
+    XCTAssertEqual(pick.tokenBase(serverURL: paired, addresses: addresses), https)
+    XCTAssertFalse(pick.holds(home))
+    pick.leaveHome(serverURL: paired, addresses: addresses)
+    XCTAssertNil(pick.tokenBase(serverURL: paired, addresses: addresses))
+  }
+
+  func testFreshProofClearsOnlyTheConnectionProblem() async {
+    let base = "https://books.test"
+    let log = ProbeLog([base: "other"])
+    let pick = AddressPick(probe: log.probe)
+    var problem = ContinueOrder.cantReach
+    var rows = 2
+    var proofs = 0
+    pick.onProof = {
+      proofs += 1
+      problem = ContinueOrder.problemAfterProof(problem, rows: rows)
+    }
+    // An answer read only after a suspension proves nothing now (before any disproof, which would
+    // turn it away on its own).
+    pick.start(at: base, asked: .now - .seconds(90))
+    XCTAssertEqual(proofs, 0)
+    await pick.repick(serverURL: base, addresses: nil, serverId: "srv")
+    XCTAssertEqual(proofs, 0)
+    XCTAssertEqual(problem, ContinueOrder.cantReach)
+    log.ids[base] = "srv"
+    // A list never read is not said to hold nothing: the note stays until it is read again.
+    rows = 0
+    await pick.repick(serverURL: base, addresses: nil, serverId: "srv")
+    XCTAssertEqual(proofs, 1)
+    XCTAssertEqual(problem, ContinueOrder.cantReach)
+    rows = 2
+    await pick.repick(serverURL: base, addresses: nil, serverId: "srv")
+    XCTAssertEqual(problem, "")
+    problem = UnauthorizedOrigin.REFUSED
+    await pick.repick(serverURL: base, addresses: nil, serverId: "srv")
+    XCTAssertEqual(problem, UnauthorizedOrigin.REFUSED)
   }
 
   // An upload handed over at the https an address redirected to is taken back with that address,

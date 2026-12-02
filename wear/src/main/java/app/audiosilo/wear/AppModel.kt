@@ -357,6 +357,17 @@ class AppModel private constructor(private val context: Context) {
   private var retryTimer: Job? = null
 
   init {
+    // A fresh proof after Continue listening got no answer: read again while the app is in front
+    // (`ContinueListening.reachedServer`), so its rows and note say what the server holds now. Posted,
+    // not run inside the router's proof (`scope` is immediate): the pick moves first, so the read joins
+    // it rather than starting another pick, and a second proof finds the read under way.
+    router.onProof = {
+      scope.launch(Dispatchers.Main) {
+        if (library.reachedServer() && inForeground && _account.value != null && _phase.value == Phase.Ready) {
+          library.refresh { serverClient() }
+        }
+      }
+    }
     outbox.onChange = {
       // Read and set under one lock: a worker's answer and a span closed on the main thread can
       // both call this, and a stale count written last would leave the sign-out wait stuck.
@@ -1188,7 +1199,7 @@ class AppModel private constructor(private val context: Context) {
     _account.value = a
     outbox.recoverListening(a.accountId, places, spans)
     // Where the exchange proved the server; null once its answer is too old (a freeze: fe#560).
-    val source = listOf(exchanged.base, at).firstOrNull { AddressPicker.isOwn(it, a.serverUrl, a.addresses) }
+    val source = listOf(exchanged.candidate, at).firstOrNull { AddressPicker.isOwn(it, a.serverUrl, a.addresses) }
     router.start(at.takeIf { source != null && !AddressRouter.aged(asked) }, asked, source)
     _phase.value = Phase.Ready
     _pendingReplace.value = null

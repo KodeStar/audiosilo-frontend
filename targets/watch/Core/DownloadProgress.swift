@@ -37,7 +37,8 @@ enum DownloadProgress {
   }
 
   /// What a book still downloading says: never behind what it `reached` before (a launch has lost
-  /// the bytes in flight, a transfer begun again has fewer), and under 100 whatever has landed (its
+  /// the bytes in flight; a file begun again at byte zero clears `reached` first,
+  /// `DownloadManager.restart`), and under 100 whatever has landed (its
   /// last file makes it ready, never "100%" and still downloading).
   static func shown(_ percent: Int, reached: Int?) -> Int {
     min(99, max(0, percent, reached ?? 0))

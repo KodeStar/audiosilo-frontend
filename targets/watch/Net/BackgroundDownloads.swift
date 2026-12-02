@@ -35,13 +35,17 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
   /// Reconnect to the session at launch, so a previous launch's events arrive.
   func attach() { _ = session }
 
-  /// Start (or resume) one file's download.
-  func start(_ request: URLRequest, tag: DownloadTaskTag, expectedBytes: Int64?, resumeData: Data?) -> URLSessionDownloadTask {
-    let task = resumeData.flatMap { resumed($0, sending: request) } ?? session.downloadTask(with: request)
+  /// Start (or resume) one file's download. `resumed` is false when it begins at byte zero: no resume
+  /// data, or data that would send another request (`resumed(_:sending:)`).
+  func start(_ request: URLRequest, tag: DownloadTaskTag, expectedBytes: Int64?, resumeData: Data?)
+    -> (task: URLSessionDownloadTask, resumed: Bool)
+  {
+    let resumedTask = resumeData.flatMap { resumed($0, sending: request) }
+    let task = resumedTask ?? session.downloadTask(with: request)
     task.taskDescription = BackgroundSync.describe(tag)
     if let b = expectedBytes, b > 0 { task.countOfBytesClientExpectsToReceive = b }
     task.resume()
-    return task
+    return (task, resumedTask != nil)
   }
 
   /// A task from resume data only when it sends what `request` does. Resume data replays its
@@ -84,13 +88,14 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
   /// Cancel every transfer that does not send `authorization`: the files they were for. The token
   /// was replaced and the one they carry ends on the server next, so a request the system makes
   /// for one later (not begun yet, or tried again after a broken connection) would be refused 401.
-  /// A plain cancel brings no event.
+  /// Retired, so it brings no event: not even a progress step already on its way, which would count
+  /// its bytes again after the manager cleared them (`DownloadManager.restart`).
   func cancel(notSending authorization: String?) async -> [DownloadTaskTag] {
     var cancelled: [DownloadTaskTag] = []
     for task in await session.allTasks
     where Self.authorization(of: task) != authorization {
-      task.cancel()
       if let tag = Self.tag(task) { cancelled.append(tag) }
+      task.retire()
     }
     return cancelled
   }

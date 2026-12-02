@@ -37,4 +37,13 @@ class WatchScreenTest {
     assertEquals("Loading", ContinueOrder.status(total = 0, visible = 0, loading = true, problem = "Offline"))
     assertEquals("Offline", ContinueOrder.status(total = 2, visible = 2, loading = true, problem = "Offline"))
   }
+
+  @Test
+  fun aFreshProofClearsOnlyTheConnectionProblem() {
+    assertEquals("", ContinueOrder.problemAfterProof(ContinueOrder.CANT_REACH, rows = 2))
+    // A list never read is not said to hold nothing: the note stays until it is read again.
+    assertEquals(ContinueOrder.CANT_REACH, ContinueOrder.problemAfterProof(ContinueOrder.CANT_REACH, rows = 0))
+    assertEquals(UnauthorizedOrigin.REFUSED, ContinueOrder.problemAfterProof(UnauthorizedOrigin.REFUSED, rows = 2))
+    assertEquals("", ContinueOrder.problemAfterProof("", rows = 0))
+  }
 }

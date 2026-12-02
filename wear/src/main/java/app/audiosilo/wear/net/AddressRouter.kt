@@ -48,6 +48,9 @@ class AddressRouter(
   /** The address in use (Sync and account shows it). */
   val current: StateFlow<String?> = pick.asStateFlow()
 
+  /** A fresh proof can restore reachability even when the selected URL stays the same. */
+  var onProof: (() -> Unit)? = null
+
   private val generation = AtomicInteger()
 
   /** Counts sign-outs: a request still waiting for the pick then sends nothing. */
@@ -127,6 +130,7 @@ class AddressRouter(
     if (disproofs[key]?.let { asked < it } == true) return false
     // A slow pick's answer is no older than one asked for since.
     proofs[key] = maxOf(asked, proofs[key] ?: asked)
+    if (!aged(asked, clock())) onProof?.invoke()
     return true
   }
 

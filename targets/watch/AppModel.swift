@@ -141,6 +141,7 @@ final class AppModel: ObservableObject {
     server = kept?.server
     phase = Self.phase(account: kept?.account, server: kept?.server)
     router.follow { [weak self] in self?.account }
+    router.onProof = { [weak self] in self?.reachedServer() }
     relay.call = { [weak self] in self?.spanClosed() }
     engine.reachable = { [weak self] in !(self?.outbox.lastFlushFailed ?? true) }
     engine.onPickedUp = { [weak self] in
@@ -370,6 +371,17 @@ final class AppModel: ObservableObject {
         downloads.resumeAll()
         if !engine.playing && !engine.starting { await reconcileLoaded() }
       }
+      await library.refresh { try await self.serverClient() }
+    }
+  }
+
+  /// A fresh proof after Continue listening got no answer: read again while the app is in front
+  /// (`ContinueListening.reachedServer`), so its rows and note say what the server holds now. Asked
+  /// in a Task, after the proof's pick has moved (Wear posts it the same way): a second proof before
+  /// then finds the first read under way, not two reads.
+  private func reachedServer() {
+    Task {
+      guard library.reachedServer(), inForeground, phase == .ready, account != nil else { return }
       await library.refresh { try await self.serverClient() }
     }
   }

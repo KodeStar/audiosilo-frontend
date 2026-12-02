@@ -4,6 +4,15 @@
 package app.audiosilo.wear.core
 
 object ContinueOrder {
+  const val CANT_REACH = "Can't reach your server."
+
+  /**
+   * The problem left once an address proves the server again: only the connection's own goes, and
+   * only over rows to show. An empty list keeps it until it is read again: a list never read is not
+   * said to hold nothing (`problemAfterProof` in targets/watch/Core/ContinueOrder.swift).
+   */
+  fun problemAfterProof(problem: String, rows: Int): String = if (problem == CANT_REACH && rows > 0) "" else problem
+
   /**
    * The note above Continue listening's rows, null with rows to show. An empty list says it is
    * loading before a failed refresh's problem, as a refresh is already under way.

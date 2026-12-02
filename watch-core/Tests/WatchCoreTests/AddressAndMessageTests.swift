@@ -1168,7 +1168,7 @@ final class AddressPickerTests: XCTestCase {
       },
       probe: log.probe)
     XCTAssertEqual(tried, [base, "https://books.example.com", home])
-    XCTAssertEqual(result.base, home)
+    XCTAssertEqual(result.candidate, home)
   }
 
   func testAnAnswerFromTheSecondAddressEndsRedelivery() async {
@@ -1215,7 +1215,7 @@ final class AddressPickerTests: XCTestCase {
         return "session"
       }, probe: { _ in nil })
     XCTAssertEqual(tried, [base, "https://away"])
-    XCTAssertEqual(result.base, "https://away")
+    XCTAssertEqual(result.candidate, "https://away")
     do {
       _ = try await AddressPicker.exchange(
         base: base, addresses: ServerAddresses(away: "https://away"), serverId: "srv",
@@ -1254,7 +1254,7 @@ final class AddressPickerTests: XCTestCase {
         return "session"
       }, probe: { _ in XCTFail("away answered first"); return nil })
     XCTAssertEqual(tried, [base, "https://away"])
-    XCTAssertEqual(result.base, "https://away")
+    XCTAssertEqual(result.candidate, "https://away")
   }
 
   func testAnUnreadableAnswerAtTheBaseIsReportedWhenNoOtherAddressAnswers() async {
@@ -1285,7 +1285,7 @@ final class AddressPickerTests: XCTestCase {
         return "session"
       }, probe: { _ in nil })
     XCTAssertEqual(tried, [base, "https://away"])
-    XCTAssertEqual(result.base, "https://away")
+    XCTAssertEqual(result.candidate, "https://away")
     do {
       _ = try await AddressPicker.exchange(
         base: base, addresses: ServerAddresses(away: "https://away"), serverId: "srv",

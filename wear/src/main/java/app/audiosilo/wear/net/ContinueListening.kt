@@ -7,6 +7,7 @@ package app.audiosilo.wear.net
 
 import app.audiosilo.wear.core.APIError
 import app.audiosilo.wear.core.BookRef
+import app.audiosilo.wear.core.ContinueOrder
 import app.audiosilo.wear.core.ContinueRow
 import app.audiosilo.wear.core.ContinueRows
 import app.audiosilo.wear.core.Book
@@ -131,7 +132,19 @@ class ContinueListening(private val files: Files, private val onItemRead: (BookR
     if (!file.write(null)) writer?.submit(JsonFile.writerKey(file.file)) { file.write(null) }
   }
 
+  /**
+   * A fresh proof ([AddressRouter.onProof]): "Can't reach your server." goes over the rows shown
+   * (`ContinueOrder.problemAfterProof`). True when the list is to be read again: the last refresh got
+   * no answer (or a server error), and none is under way.
+   */
+  fun reachedServer(): Boolean {
+    val problem = _problem.value
+    if (problem != CANT_REACH) return false
+    _problem.value = ContinueOrder.problemAfterProof(problem, _rows.value.size)
+    return !_loading.value
+  }
+
   companion object {
-    const val CANT_REACH = "Can't reach your server."
+    const val CANT_REACH = ContinueOrder.CANT_REACH
   }
 }

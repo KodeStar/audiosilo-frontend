@@ -49,6 +49,23 @@ final class DownloadProgressTests: XCTestCase {
     XCTAssertEqual(DownloadProgress.published(140), 100)
   }
 
+  func testTakingBackOneFileCountsOnlyTheAudioStillHeld() {
+    let files = ["one", "two", "three"].map {
+      DownloadedFile(path: $0, local: $0, done: $0 == "one", duration: 100)
+    }
+    var book = DownloadRecord(ref: BookRef(libraryId: 1, path: "book"), title: "Book", folder: "copy",
+                              state: .downloading, files: files, addedAt: Date(), reached: 80)
+    var fractions = ["two": 0.9, "three": 0.5]
+    XCTAssertEqual(book.percent(fractions: fractions), 80)
+    // What `DownloadManager.reconcile` does when it takes a transfer back.
+    fractions["two"] = nil
+    book.reached = nil
+    XCTAssertEqual(book.percent(fractions: fractions), 50)
+    fractions["two"] = 0.3
+    XCTAssertEqual(book.percent(fractions: fractions), 60)
+    XCTAssertEqual(book.doneCount, 1)
+  }
+
   func testATransfersShareFromItsBytes() {
     XCTAssertEqual(DownloadProgress.fraction(received: 25, expected: 100), 0.25)
     XCTAssertEqual(DownloadProgress.fraction(received: 150, expected: 100), 1)

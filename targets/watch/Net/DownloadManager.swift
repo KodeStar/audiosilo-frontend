@@ -349,6 +349,8 @@ final class DownloadManager: ObservableObject {
   }
 
   private func reconcile(_ tasks: [(DownloadTaskTag, URLSessionTask)], against checks: [DownloadAddressCheck]) {
+    var withdrawn: [DownloadTaskTag] = []
+    var requeued = false
     for (tag, task) in tasks {
       let base = APIClient.base(of: task.originalRequest?.url)
       guard checks.contains(where: { $0.takesBack(base) }) else { continue }
@@ -358,11 +360,35 @@ final class DownloadManager: ObservableObject {
         continue
       }
       guard requeue.withdraw(task, tag: tag) else { continue }
+      requeued = true
       handedOff[tag] = nil
       resumes.remove(tag)
-      fractions[tag.book]?[tag.path] = nil
-      stopWork(tag.book)
-      waitOnConnection(tag.book)
+      // Another copy's task leaves this copy's share of the same path alone.
+      guard let r = records.first(where: { $0.id == tag.book }), tag == r.tag(for: tag.path),
+        r.files.contains(where: { $0.path == tag.path && !$0.done })
+      else { continue }
+      if r.wantsWork { stopWork(tag.book) }
+      withdrawn.append(tag)
+    }
+    // A failed book keeps saying why; Try again starts the file at byte zero too.
+    restart(withdrawn) { if $0.wantsWork { $0.message = DownloadWait.connection.message } }
+    // Also when only another copy's or a landed file's task went: its book now waits for the requeue
+    // (`process`), which the probe hands over again once the server answers.
+    if requeued { scheduleProbe() }
+  }
+
+  /// Files whose transfer begins again at byte zero (taken back, refused, broken with nothing to resume
+  /// from, cancelled for another address or token, or handed over again without usable resume data):
+  /// their shares go, and so does the furthest each book got (`reached`), which counted them, so its
+  /// row says what is still held. One save a book; another copy's tag is no file of this copy's.
+  private func restart(_ tags: [DownloadTaskTag], _ change: (inout DownloadRecord) -> Void = { _ in }) {
+    let mine = tags.filter { tag in records.first { $0.id == tag.book }?.tag(for: tag.path) == tag }
+    for tag in mine { fractions[tag.book]?[tag.path] = nil }
+    for key in Set(mine.map(\.book)) {
+      update(key) {
+        $0.reached = nil
+        change(&$0)
+      }
     }
   }
 
@@ -383,11 +409,9 @@ final class DownloadManager: ObservableObject {
     resumes.removeAll()
     handedOff.removeAll() // The next run reattaches to the session's surviving tasks.
     for key in Array(working.keys) { stopWork(key) }
-    for tag in await BackgroundDownloads.shared.cancel(notSending: APIClient.authorization(for: Keychain.token())) {
-      // A cancelled task brings no event (as in `startFile`). Its hand-off went above: one noted
-      // during the await is a new run's transfer with the token kept now.
-      fractions[tag.book]?[tag.path] = nil
-    }
+    // A cancelled task brings no event (as in `startFile`). Its hand-off went above: one noted
+    // during the await is a new run's transfer with the token kept now.
+    restart(await BackgroundDownloads.shared.cancel(notSending: APIClient.authorization(for: Keychain.token())))
     for r in records where r.state == .failed && RenditionPlan.resumesWithNewToken(r.message) {
       update(r.id) {
         $0.state = .queued
@@ -620,7 +644,7 @@ final class DownloadManager: ObservableObject {
       task.retire()
       handedOff[tag] = nil
       resumes.remove(tag)
-      fractions[key]?[file.path] = nil
+      restart([tag])
     } else if handedOff[tag] != nil {
       return
     }
@@ -630,7 +654,11 @@ final class DownloadManager: ObservableObject {
       rec.state = .downloading
       if let i = rec.files.firstIndex(where: { $0.path == file.path }) { rec.files[i].bytes = file.bytes }
     }
-    handedOff[tag] = BackgroundDownloads.shared.start(request, tag: tag, expectedBytes: file.bytes, resumeData: resume)
+    let started = BackgroundDownloads.shared.start(request, tag: tag, expectedBytes: file.bytes, resumeData: resume)
+    handedOff[tag] = started.task
+    // Begun at byte zero after a transfer of it before (its resume data dropped for a changed size, or
+    // made for another address or token): what that one brought no longer counts.
+    if !started.resumed, f.bytes != nil || fractions[key]?[file.path] != nil { restart([tag]) }
   }
 
   private func markIfDone(_ key: String) {
@@ -719,7 +747,7 @@ final class DownloadManager: ObservableObject {
     case .refused(_, let error, _, _):
       handedOff[tag] = nil
       resumes.remove(tag)
-      fractions[tag.book]?[tag.path] = nil
+      restart([tag])
       let refusal = RenditionPlan.refusal(error)
       if case .retry(let after) = refusal {
         // Not ready after all (`rendition_pending`): poll again, after the server's wait (the
@@ -741,7 +769,7 @@ final class DownloadManager: ObservableObject {
       }
     case .failed(_, let data, _):
       handedOff[tag] = nil
-      if !resumes.save(data, for: tag) { fractions[tag.book]?[tag.path] = nil }
+      if !resumes.save(data, for: tag) { restart([tag]) }
       // A failed book keeps saying why.
       guard r.state != .failed else { return }
       broken[tag.book, default: []].insert(tag.path)
@@ -856,22 +884,11 @@ final class DownloadManager: ObservableObject {
     let was = percents[key]
     var now: Int?
     if let i = records.firstIndex(where: { $0.id == key }) {
-      now = percent(records[i])
+      now = records[i].percent(fractions: fractions[key] ?? [:])
       if let now, records[i].reached != now { records[i].reached = now }
     }
     if now != was { percents[key] = now }
     return now.map(DownloadProgress.published) != was.map(DownloadProgress.published)
-  }
-
-  /// A downloading book's share of its audio on the watch, nil for any other: under 100 and never
-  /// behind what it reached before (`DownloadProgress.shown`).
-  private func percent(_ r: DownloadRecord) -> Int? {
-    guard r.state == .downloading, !r.files.isEmpty else { return nil }
-    let coming = fractions[r.id] ?? [:]
-    let now = DownloadProgress.percent(r.files.map { f in
-      DownloadProgress.File(duration: f.duration ?? 0, done: f.done, fraction: coming[f.path] ?? 0)
-    })
-    return DownloadProgress.shown(now, reached: r.reached)
   }
 
   /// What `watch-state` says of a book: its stage, its size once ready, and while on its way how
