@@ -57,7 +57,9 @@ final class DownloadProgressTests: XCTestCase {
                               state: .downloading, files: files, addedAt: Date(), reached: 80)
     var fractions = ["two": 0.9, "three": 0.5]
     XCTAssertEqual(book.percent(fractions: fractions), 80)
-    book.withdrewFile("two", fractions: &fractions)
+    // What `DownloadManager.reconcile` does when it takes a transfer back.
+    fractions["two"] = nil
+    book.reached = nil
     XCTAssertEqual(book.percent(fractions: fractions), 50)
     fractions["two"] = 0.3
     XCTAssertEqual(book.percent(fractions: fractions), 60)

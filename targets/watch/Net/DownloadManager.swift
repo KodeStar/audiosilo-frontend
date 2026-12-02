@@ -349,6 +349,7 @@ final class DownloadManager: ObservableObject {
   }
 
   private func reconcile(_ tasks: [(DownloadTaskTag, URLSessionTask)], against checks: [DownloadAddressCheck]) {
+    var withdrawn: Set<String> = []
     for (tag, task) in tasks {
       let base = APIClient.base(of: task.originalRequest?.url)
       guard checks.contains(where: { $0.takesBack(base) }) else { continue }
@@ -364,12 +365,17 @@ final class DownloadManager: ObservableObject {
         r.wantsWork, r.files.contains(where: { $0.path == tag.path && !$0.done })
       else { continue }
       stopWork(tag.book)
-      update(tag.book) {
-        $0.withdrewFile(tag.path, fractions: &fractions[tag.book, default: [:]])
+      fractions[tag.book]?[tag.path] = nil
+      withdrawn.insert(tag.book)
+    }
+    // The file starts again at byte zero: the percent counts only what is still held.
+    for key in withdrawn {
+      update(key) {
+        $0.reached = nil
         $0.message = DownloadWait.connection.message
       }
-      scheduleProbe()
     }
+    if !withdrawn.isEmpty { scheduleProbe() }
   }
 
   private func resumeWithdrawn() {

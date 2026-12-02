@@ -39,12 +39,8 @@ struct DownloadRecord: Codable, Equatable, Identifiable {
   var taskFolder: String? = nil
   func tag(for path: String) -> DownloadTaskTag { DownloadTaskTag(book: id, path: path, folder: taskFolder) }
 
-  /// A cancelled file starts at byte zero. The next percent counts the files and partial transfers kept.
-  mutating func withdrewFile(_ path: String, fractions: inout [String: Double]) {
-    fractions[path] = nil
-    reached = nil
-  }
-
+  /// A downloading book's share of its audio on the watch, nil for any other: under 100 and not
+  /// behind `reached` (`DownloadProgress.shown`).
   func percent(fractions: [String: Double]) -> Int? {
     guard state == .downloading, !files.isEmpty else { return nil }
     let now = DownloadProgress.percent(files.map { file in
