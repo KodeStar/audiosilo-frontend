@@ -4111,7 +4111,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   1%, a refusal's body left out), only while the app runs: a suspended app hears of a file when it
   lands. The record keeps the last percent across launches (`reached`, saved with the index at
   each step). When a file's transfer begins again at byte zero (taken back from a disproved address,
-  refused, broken with nothing to resume from, or cancelled for another address or token,
+  refused, broken with nothing to resume from, cancelled for another address or token, or handed over
+  again when its resume data was dropped or made for another address or token,
   `DownloadManager.restart`), the percent is worked out again from completed files and the known
   fractions of transfers still running. A wait ends only when the server answers the renditions
   request, or (a connection wait) a file lands while no other file's transfer is broken, never on

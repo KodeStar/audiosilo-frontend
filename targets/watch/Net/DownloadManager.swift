@@ -378,9 +378,9 @@ final class DownloadManager: ObservableObject {
   }
 
   /// Files whose transfer begins again at byte zero (taken back, refused, broken with nothing to resume
-  /// from, or cancelled for another address or token): their shares go, and so does the furthest each
-  /// book got (`reached`), which counted them, so its row says what is still held. One save a book;
-  /// another copy's tag is no file of this copy's.
+  /// from, cancelled for another address or token, or handed over again without usable resume data):
+  /// their shares go, and so does the furthest each book got (`reached`), which counted them, so its
+  /// row says what is still held. One save a book; another copy's tag is no file of this copy's.
   private func restart(_ tags: [DownloadTaskTag], _ change: (inout DownloadRecord) -> Void = { _ in }) {
     let mine = tags.filter { tag in records.first { $0.id == tag.book }?.tag(for: tag.path) == tag }
     for tag in mine { fractions[tag.book]?[tag.path] = nil }
@@ -654,7 +654,11 @@ final class DownloadManager: ObservableObject {
       rec.state = .downloading
       if let i = rec.files.firstIndex(where: { $0.path == file.path }) { rec.files[i].bytes = file.bytes }
     }
-    handedOff[tag] = BackgroundDownloads.shared.start(request, tag: tag, expectedBytes: file.bytes, resumeData: resume)
+    let started = BackgroundDownloads.shared.start(request, tag: tag, expectedBytes: file.bytes, resumeData: resume)
+    handedOff[tag] = started.task
+    // Begun at byte zero after a transfer of it before (its resume data dropped for a changed size, or
+    // made for another address or token): what that one brought no longer counts.
+    if !started.resumed, f.bytes != nil || fractions[key]?[file.path] != nil { restart([tag]) }
   }
 
   private func markIfDone(_ key: String) {

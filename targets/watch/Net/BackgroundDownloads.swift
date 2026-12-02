@@ -35,13 +35,17 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
   /// Reconnect to the session at launch, so a previous launch's events arrive.
   func attach() { _ = session }
 
-  /// Start (or resume) one file's download.
-  func start(_ request: URLRequest, tag: DownloadTaskTag, expectedBytes: Int64?, resumeData: Data?) -> URLSessionDownloadTask {
-    let task = resumeData.flatMap { resumed($0, sending: request) } ?? session.downloadTask(with: request)
+  /// Start (or resume) one file's download. `resumed` is false when it begins at byte zero: no resume
+  /// data, or data that would send another request (`resumed(_:sending:)`).
+  func start(_ request: URLRequest, tag: DownloadTaskTag, expectedBytes: Int64?, resumeData: Data?)
+    -> (task: URLSessionDownloadTask, resumed: Bool)
+  {
+    let resumedTask = resumeData.flatMap { resumed($0, sending: request) }
+    let task = resumedTask ?? session.downloadTask(with: request)
     task.taskDescription = BackgroundSync.describe(tag)
     if let b = expectedBytes, b > 0 { task.countOfBytesClientExpectsToReceive = b }
     task.resume()
-    return task
+    return (task, resumedTask != nil)
   }
 
   /// A task from resume data only when it sends what `request` does. Resume data replays its
