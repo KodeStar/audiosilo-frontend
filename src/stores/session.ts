@@ -1437,12 +1437,14 @@ export const useSession = create<SessionState>()((set, get) => ({
           (c) => c.id === resetFrom.id,
         );
       const otherAddresses = sameServer.find((c) => c.addresses)?.addresses;
+      // Also for a reset whose old connection kept no addresses: the remembered server's
+      // routes are this server's (`knownServer` is keyed by the new `server_id`).
       const remembered =
-        !prior && !otherAddresses && !reset ? await knownServer(serverId) : undefined;
+        !prior && !otherAddresses && !reset?.addresses ? await knownServer(serverId) : undefined;
       // Only the signer gets a new token. Another account, a remembered server or a
       // confirmed reset lends its previous HTTP route to an HTTPS sign-in only when the
-      // sign-in came through one of its addresses (`repairPlan`'s rule): never an HTTP URL
-      // this sign-in did not reach.
+      // sign-in came through one of its addresses (`repairPlan`'s rule): never to a sign-in
+      // through an address it does not know.
       const lender = signedInAt ? (sameServer[0] ?? reset ?? remembered) : undefined;
       const base = prior ?? (lender && isOwnAddress(plannedUrl, lender) ? lender : undefined);
       const knew = prior

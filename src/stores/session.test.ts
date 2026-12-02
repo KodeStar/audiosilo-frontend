@@ -1,12 +1,12 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
-import * as knownServers from '@/lib/known-servers';
-import * as storage from '@/lib/storage';
 import { AppState, type AppStateStatus, Platform } from 'react-native';
 
 import { sessionReady } from '@/api/connection-clients';
 import type { User } from '@/api/types';
+import * as knownServers from '@/lib/known-servers';
 import { forgetProxySets, PROXY_SETS_KEY, PROXY_SETS_MARKER_KEY } from '@/lib/proxy-headers-store';
+import * as storage from '@/lib/storage';
 import { readCalendarLink, saveCalendarLink } from '@/lib/upcoming-calendar';
 import {
   connectProxyHeaders,
@@ -557,6 +557,35 @@ describe('session store (multi-connection)', () => {
       } finally {
         write.mockRestore();
       }
+    });
+
+    it("keeps the remembered server's addresses for a reset whose old connection kept none", async () => {
+      const { setSession } = useSession.getState();
+      const home = 'http://192.168.1.9:8080';
+      await knownServers.remember({
+        serverUrl: 'https://new.example',
+        name: 'New',
+        serverId: 'srv-new',
+        addresses: { home },
+      });
+      const old = await setSession({
+        serverUrl: 'https://box.example',
+        serverId: 'srv-old',
+        token: 'tOld',
+        user: mkUser('a'),
+      });
+      const id = await setSession({
+        serverUrl: 'https://box.example',
+        serverId: 'srv-new',
+        token: 'tNew',
+        user: mkUser('a'),
+        signedInAt: 'https://box.example',
+        resetFrom: { id: old, serverUrl: 'https://box.example' },
+        retire: [old],
+      });
+      expect(useSession.getState().connections).toMatchObject([
+        { id, serverUrl: 'https://box.example', addresses: { home } },
+      ]);
     });
 
     it('re-pairing (setSession) clears the flag, and it never persists across a hydrate', async () => {
