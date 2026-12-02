@@ -78,6 +78,43 @@ struct ServerAnswer {
 typealias ServerProbe = (String) async -> ServerAnswer?
 
 enum AddressPicker {
+  /// The tokenless check before the pairing POST got no word (no answer, a `noWord` status, a page
+  /// that is not the server's, or a late answer): the token is unused.
+  struct ProbeNoWord: Error {}
+  /// The server or a sign-in proxy refused the tokenless check: the token was not sent.
+  struct ProbeRefusal: Error { let response: APIError }
+  /// Another server or user. `tokenSent` false: the tokenless check named another `server_id`.
+  struct WrongServer: Error { var tokenSent = true }
+
+  /// A tokenless check's status that says nothing about who is there: a 408, 429 or 5xx
+  /// (`APIClient.answerAt`).
+  static func noWord(status: Int) -> Bool {
+    status >= 500 || status == 408 || status == 429
+  }
+
+  /// A pairing POST whose answer was lost after the token may have reached the server: a timeout
+  /// (a gateway's 504 too), a dropped connection, or an answer that could not be read. Not a
+  /// failure that sent nothing (`notSent`), nor the tokenless check's own (`ProbeNoWord`,
+  /// `ProbeRefusal`, the `WrongServer` it names).
+  static func postMaybeUsed(_ error: Error) -> Bool {
+    switch error {
+    case let e as URLError: return !notSent.contains(e.code)
+    case let e as APIError: return e.status == 504
+    case is ProbeNoWord, is ProbeRefusal, is WrongServer, is CancellationError: return false
+    default: return true
+    }
+  }
+
+  /// A request's failures before it went out: no host, route or connection, a TLS handshake or
+  /// certificate refused, or a redirect not followed (`Redirects`).
+  private static let notSent: Set<URLError.Code> = [
+    .badURL, .unsupportedURL, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost, .notConnectedToInternet,
+    .internationalRoamingOff, .callIsActive, .dataNotAllowed, .appTransportSecurityRequiresSecureConnection,
+    .secureConnectionFailed, .serverCertificateHasBadDate, .serverCertificateUntrusted, .serverCertificateHasUnknownRoot,
+    .serverCertificateNotYetValid, .clientCertificateRejected, .clientCertificateRequired,
+    .redirectToNonExistentLocation, .httpTooManyRedirects,
+  ]
+
   /// Two URLs say the same, trailing slashes aside.
   static func sameURL(_ a: String, _ b: String) -> Bool {
     trimSlashes(a) == trimSlashes(b)
@@ -265,13 +302,13 @@ enum AddressPicker {
     addresses?.home.map { sameURL(url, $0) } == true
   }
 
-  /// Where to exchange when `base` could not connect without a server answering (and not a
-  /// timeout): the `home` address, only when it is plain http on the base's own https host and
-  /// port and, asked with no token, answers as exactly `serverId`. Else nil.
-  static func pairingFallback(base: String, home: String?, serverId: String?, timedOut: Bool, probe: ServerProbe) async
+  /// The home fallback after a connection failure. A POST of this token that lost its answer, now
+  /// or earlier (`tokenMaybeUsed`), blocks it. The home address must be plain http on the base's own
+  /// https host and port and, asked with no token, answers as exactly `serverId`. Else nil.
+  static func pairingFallback(base: String, home: String?, serverId: String?, tokenMaybeUsed: Bool, probe: ServerProbe) async
     -> String?
   {
-    guard let home, let serverId, !serverId.isEmpty, !timedOut else { return nil }
+    guard let home, let serverId, !serverId.isEmpty, !tokenMaybeUsed else { return nil }
     guard let b = URLEndpoint(base), let h = URLEndpoint(home), b.scheme == "https", h.scheme == "http" else { return nil }
     guard h.host == b.host, h.port == b.port else { return nil }
     return await probe(home)?.proven(for: serverId)
@@ -281,7 +318,7 @@ enum AddressPicker {
   /// `URLError`), or a gateway in front of the server said 502, 503 or 504. The pairing token may
   /// be unused, so another address, or the same one later, is tried with it.
   static func noAnswer(_ error: Error) -> Bool {
-    if error is URLError { return true }
+    if error is URLError || error is ProbeNoWord { return true }
     if let e = error as? APIError { return (502...504).contains(e.status) }
     return false
   }
@@ -295,34 +332,57 @@ enum AddressPicker {
   /// Exchange a pairing token (decision: the pair message's `base_url`, then `away`, then the
   /// home http address under `pairingFallback`'s rule). A server's own answer (`APIError`, not a
   /// gateway's, `noAnswer`, nor a proxy's) at any address ends it: the token is single use.
-  /// Anything else at the base (no answer, a captive portal's page, a proxy's 401) goes on to the
-  /// other addresses; at those, only an answer that left the token unused does (`tokenUnused`).
-  /// `attempt` exchanges at a base. Returns the answer and the configured candidate that led to it, or throws the
-  /// base's own error.
+  /// Anything else at the base goes on to away, but a refusal of its tokenless check or another
+  /// `server_id` there rules out home, on the base's own host, and then away's no word leaves the
+  /// pair waiting for it. At away, no answer, a proxy's refusal or another `server_id` before the
+  /// POST goes on; a lost answer after it ends it. `tokenMaybeUsed`: an earlier POST of this token
+  /// lost its answer, so it never goes to home. `postMaybeUsed` is told each time a POST of the token
+  /// loses its answer here (`postMaybeUsed(_:)`), for the caller to remember it. `attempt` exchanges
+  /// at a base. Returns the answer and the configured candidate that led to it, or throws the base's
+  /// own error, or away's when its answer, lost answer or no word ends the exchange.
   static func exchange<T>(
-    base: String, addresses: ServerAddresses?, serverId: String,
+    base: String, addresses: ServerAddresses?, serverId: String, tokenMaybeUsed: Bool = false,
+    postMaybeUsed maybeUsed: () async -> Void = {},
     attempt: (String) async throws -> T, probe: ServerProbe
   ) async throws -> (answer: T, candidate: String) {
+    // The tokenless check throws only its own failures (`APIClient.pairingBase`): any other followed the POST.
+    var tokenMaybeUsed = tokenMaybeUsed
+    func at(_ url: String) async throws -> T {
+      do {
+        return try await attempt(url)
+      } catch {
+        if postMaybeUsed(error) {
+          tokenMaybeUsed = true
+          await maybeUsed()
+        }
+        throw error
+      }
+    }
     let firstError: Error
     do {
-      return (try await attempt(base), base)
+      return (try await at(base), base)
+    } catch let e as WrongServer where e.tokenSent {
+      throw e
     } catch let e as APIError where !tokenUnused(e) {
       throw e
     } catch {
       firstError = error
     }
-    if let away = addresses?.away, !sameURL(away, base) {
+    let checkFailed = firstError is ProbeRefusal || firstError is WrongServer
+    if let away = addresses?.away, !sameURL(away, base), !(checkFailed && isHome(away, addresses)) {
       do {
-        return (try await attempt(away), away)
-      } catch let e where tokenUnused(e) {}
+        return (try await at(away), away)
+      } catch let e where !postMaybeUsed(e) && (tokenUnused(e) || (e as? ProbeRefusal)?.response.fromProxy == true
+        || (e as? WrongServer)?.tokenSent == false) {
+        // The base is not the way in, and away may answer later: the pair waits for it.
+        if checkFailed, noAnswer(e) { throw e }
+      }
     }
-    // A gateway's 504 is a timeout too: the token may have reached the server behind it.
-    let timedOut = (firstError as? URLError)?.code == .timedOut || (firstError as? APIError)?.status == 504
-    if let home = addresses?.home, let proven = await pairingFallback(
-      base: base, home: home, serverId: serverId, timedOut: timedOut, probe: probe)
+    if !checkFailed, let home = addresses?.home, let proven = await pairingFallback(
+      base: base, home: home, serverId: serverId, tokenMaybeUsed: tokenMaybeUsed, probe: probe)
     {
       do {
-        return (try await attempt(proven), home)
+        return (try await at(proven), home)
       } catch let e where tokenUnused(e) {}
     }
     throw firstError

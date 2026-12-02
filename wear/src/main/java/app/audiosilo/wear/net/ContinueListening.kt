@@ -60,6 +60,8 @@ class ContinueListening(private val files: Files, private val onItemRead: (BookR
    * since signed out or replaced, or just an older read) is dropped.
    */
   private val generation = AtomicInteger()
+  /** A failed read after proof waits for Home's backoff even when another proof arrives. */
+  private var waitingForRetry = false
 
   /**
    * Read the rows again. The kept file is only a cache of `/me/progress` (fe#540): one that does
@@ -68,7 +70,7 @@ class ContinueListening(private val files: Files, private val onItemRead: (BookR
    * `client`: the account's server, waited for while it is asked who answers; throws why none does
    * (`AppModel.serverClient`), null once signed out.
    */
-  suspend fun refresh(refreshTitles: Boolean = false, client: suspend () -> ApiClient?) {
+  suspend fun refresh(refreshTitles: Boolean = false, afterProof: Boolean = false, client: suspend () -> ApiClient?) {
     reload()
     val mine = generation.incrementAndGet()
     fun current() = mine == generation.get()
@@ -109,7 +111,10 @@ class ContinueListening(private val files: Files, private val onItemRead: (BookR
     } catch (_: Exception) {
       if (current()) _problem.value = CANT_REACH
     } finally {
-      if (current()) _loading.value = false
+      if (current()) {
+        waitingForRetry = afterProof && _problem.value == CANT_REACH
+        _loading.value = false
+      }
     }
   }
 
@@ -125,6 +130,7 @@ class ContinueListening(private val files: Files, private val onItemRead: (BookR
 
   fun clear(writer: DurableWriter? = null) {
     generation.incrementAndGet()
+    waitingForRetry = false
     loaded = true
     _loading.value = false
     _rows.value = emptyList()
@@ -139,9 +145,9 @@ class ContinueListening(private val files: Files, private val onItemRead: (BookR
    */
   fun reachedServer(): Boolean {
     val problem = _problem.value
-    if (problem != CANT_REACH) return false
+    if (_loading.value || waitingForRetry || problem != CANT_REACH) return false
     _problem.value = ContinueOrder.problemAfterProof(problem, _rows.value.size)
-    return !_loading.value
+    return true
   }
 
   companion object {

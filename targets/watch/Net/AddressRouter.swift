@@ -87,6 +87,15 @@ final class AddressRouter: ObservableObject {
     pick.holds(url)
   }
 
+  func canRetryContinue(_ account: Account) -> Bool {
+    pick.canRetryContinue(serverURL: account.serverURL, addresses: account.addresses)
+  }
+
+  func acceptsServerInfo(_ info: ServerInfo, serverId: String, from base: String, at answered: String,
+                         asked: ContinuousClock.Instant) -> Bool {
+    pick.acceptsServerInfo(info, serverId: serverId, from: base, at: answered, asked: asked)
+  }
+
   /// Another server answers at `url` now: not the pick any more.
   func disproved(_ url: String) {
     pick.disproved(url)

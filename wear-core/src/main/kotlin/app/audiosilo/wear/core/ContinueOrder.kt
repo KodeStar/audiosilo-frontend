@@ -3,6 +3,8 @@
 // finished, newest `updated_at` first.
 package app.audiosilo.wear.core
 
+import kotlinx.coroutines.delay
+
 object ContinueOrder {
   const val CANT_REACH = "Can't reach your server."
 
@@ -12,6 +14,17 @@ object ContinueOrder {
    * said to hold nothing (`problemAfterProof` in targets/watch/Core/ContinueOrder.swift).
    */
   fun problemAfterProof(problem: String, rows: Int): String = if (problem == CANT_REACH && rows > 0) "" else problem
+
+  /** Home owns the wait. Recheck after sleeping before obtaining a client for this read. */
+  suspend fun retry(needed: () -> Boolean, read: suspend () -> Unit) {
+    var seconds = 10L
+    while (needed()) {
+      delay(seconds * 1000)
+      if (!needed()) return
+      read()
+      seconds = (seconds * 2).coerceAtMost(60)
+    }
+  }
 
   /**
    * The note above Continue listening's rows, null with rows to show. An empty list says it is

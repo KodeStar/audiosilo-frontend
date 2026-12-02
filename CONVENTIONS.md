@@ -4501,10 +4501,16 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   `serverClient`, `whyNoAnswer`), the
   outbox counts a failed attempt (`NoServer`), a book waits on the connection, a logout waits (Wear)
   or is not sent (Apple Watch), and the foreground asks again every 90 s, as it does with a home
-  address or while away stands in. On both watches a fresh proof clears Home's "Can't reach your server."
-  over the rows it shows and, in the foreground, reads Continue listening again; an empty list keeps
+  address or while away stands in. On both watches a fresh proof in the foreground, with no read under
+  way and none waiting to be retried, clears Home's "Can't reach your server."
+  over the rows it shows and reads Continue listening again; an empty list keeps
   the note until then, as a list never read is not said to hold nothing (`ContinueOrder.problemAfterProof`,
-  `ContinueListening.reachedServer`). A pick's proof lasts 90 s from the ask, not the answer, which
+  `ContinueListening.reachedServer`). If that read fails, Home retries while the connection note is
+  visible after 10, 20, 40 and then 60 seconds between attempts. Each read gets a client at the time
+  it runs. With an expired proof it waits for the regular address recheck or renews the paired URL's
+  proof when the timer would skip it. Leaving Home or the foreground ends the wait (on the Apple Watch
+  a lowered wrist too, as the scene goes inactive; Wear's waits only while resumed).
+  A pick's proof lasts 90 s from the ask, not the answer, which
   a suspended app can read much later (`AddressPick.PROOF`, Wear's `HOME_RECHECK` by `SINCE_BOOT`;
   `ProvenBookServer`, the exchange's own answer and each probe are aged the same way), or until a
   pick asks it in vain, going to the background (a home pick; nothing takes its place unasked) or
@@ -4519,6 +4525,16 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   both watches, shared cases in `probe-redirect.json`). The 90 s recheck reads such an HTTPS pick as the
   configured address that proved it (`AddressPick.rechecks`, Wear `AddressRouter.rechecks`). A sign-in
   through the home fallback starts at the proven base and keeps the configured home as its source.
+  No word from the tokenless pairing check (no answer, a timeout, 408, 429 or any 5xx,
+  `AddressPicker.noWord` as `answerAt`, a page that is not the server's or a late answer: `ProbeNoWord`)
+  leaves the token unused: the pair waits and retries, and the same-host, same-port HTTP home
+  fallback is still tried. A refusal or another `server_id` at the base's check blocks that fallback
+  but still goes on to away, and with no word from away the pair waits for it; at away, a proxy's
+  refusal or another `server_id` before the POST goes on, the server's own refusal stops. A pairing
+  POST whose answer was lost (a timeout or a 504, a dropped connection, an answer that could not be
+  read: `AddressPicker.postMaybeUsed`, Wear's `ApiClient.answerLost`; never a failure that sent
+  nothing) blocks home for that token from then on, the pair's retries included (`maybeUsedToken`, in
+  memory), since the server may have used it.
   What a person or a wake waits on goes through `provenClient()`, which joins the pick
   in flight or makes one (`Core/AddressPick.swift`, Wear `AddressRouter.proven`), takes one that
   proved nothing for its answer, makes one more when leaving home dropped its own (a background one
@@ -4538,7 +4554,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   an Apple Watch background download's included (`DownloadEvent.settled`): never signed out. On the
   Apple Watch only another box's answer forgets the address and takes back its transfers; no answer,
   or this server's own at its https, ends only its proof (`unreachable`, fe#568). Another
-  server's answer to `checkServer` or the download probe ends it the same way, and an answer asked
+  server's fresh answer to `checkServer` or the download probe ends it the same way. Both watches
+  discard a capability check read 90 seconds or more after the request started, including an answer
+  from the configured address's HTTPS destination. An answer asked
   for before that proves nothing (a pick in flight). A new sender of the token takes its base from
   one of these, never from the account's addresses (an Apple Watch logout's is
   `AddressPicker.logoutBase`; the Apple Watch's background upload alone may take

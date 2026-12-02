@@ -24,6 +24,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
 import androidx.wear.compose.foundation.lazy.ScalingLazyListScope
 import androidx.wear.compose.foundation.lazy.items
@@ -304,6 +307,12 @@ fun HomeScreen(
   val rows by model.library.rows.collectAsState()
   val loading by model.library.loading.collectAsState()
   val problem by model.library.problem.collectAsState()
+  val lifecycle = LocalLifecycleOwner.current.lifecycle
+  LaunchedEffect(lifecycle, problem == ContinueOrder.CANT_REACH, account?.signedInAt) {
+    if (problem == ContinueOrder.CANT_REACH) {
+      lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { model.retryContinue() }
+    }
+  }
   val scope = rememberCoroutineScope()
 
   val coming = records.filter { it.state.onTheWay }

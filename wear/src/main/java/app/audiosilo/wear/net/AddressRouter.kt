@@ -18,6 +18,7 @@ import app.audiosilo.wear.core.ChaptersResponse
 import app.audiosilo.wear.core.Fetched
 import app.audiosilo.wear.core.ProgressRow
 import app.audiosilo.wear.core.RenditionsAnswer
+import app.audiosilo.wear.core.ServerInfo
 import app.audiosilo.wear.core.ServerProbe
 import app.audiosilo.wear.core.secondsSince
 import java.io.IOException
@@ -93,6 +94,9 @@ class AddressRouter(
    */
   fun rechecks(account: Account): Boolean =
     AddressPicker.rechecks(pick.value?.let(::source), account.serverUrl, account.addresses)
+
+  /** Use a live proof, or renew the paired URL when the regular timer will skip it. */
+  fun canRetryContinue(account: Account): Boolean = tokenBase(account) != null || !rechecks(account)
 
   /** When an address was last disproved: an answer asked for before that proves nothing. */
   private val disproofs = HashMap<String, Instant>()
@@ -170,6 +174,15 @@ class AddressRouter(
       }
     }
     return null
+  }
+
+  /** A late capability check says nothing about the configured address or its HTTPS base. */
+  fun acceptsServerInfo(info: ServerInfo, serverId: String, base: String, answered: String, asked: Instant): Boolean {
+    if (aged(asked, clock())) return false
+    val mine = AddressPicker.isThisServer(info, serverId)
+    if (!AddressPicker.sameURL(base, answered)) disproved(base)
+    if (!mine) disproved(answered)
+    return mine
   }
 
   /**

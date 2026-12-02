@@ -12,12 +12,14 @@ import app.audiosilo.wear.core.BookRef
 import app.audiosilo.wear.core.BookServer
 import app.audiosilo.wear.core.ChaptersResponse
 import app.audiosilo.wear.core.ItemCache
+import app.audiosilo.wear.core.ContinueOrder
 import app.audiosilo.wear.core.DownloadIndex
 import app.audiosilo.wear.core.Fetched
 import app.audiosilo.wear.core.ProgressRow
 import app.audiosilo.wear.core.RenditionsAnswer
 import app.audiosilo.wear.core.ServerAddresses
 import app.audiosilo.wear.core.ServerAnswer
+import app.audiosilo.wear.core.ServerInfo
 import app.audiosilo.wear.core.ServerProbe
 import app.audiosilo.wear.core.SyncRequest
 import app.audiosilo.wear.core.UnauthorizedOrigin
@@ -248,7 +250,95 @@ class ApiClientTest {
       try {
         ApiClient(url, null, http).pairingBase(id)
         fail("Allowed pairing at $url")
-      } catch (_: IOException) {}
+      } catch (e: Exception) {
+        assertTrue(url, e is IOException || e is AddressPicker.WrongServer)
+      }
+    }
+  }
+
+  /** One pairing case: its away address ("home" for the home address), and what it allows. */
+  private data class PairCase(val away: String?, val allowed: Boolean, val home: Boolean, val post: String?, val used: Boolean = false)
+
+  @Test
+  fun pairingCheckWithNoWordAllowsProvenHomeAndARefusalOrAnotherServerOnlyAway() = runTest {
+    val base = "https://pair.test:8080"
+    val home = "http://pair.test:8080"
+    val good = "https://good-away.test"
+    val cases = mapOf(
+      // No word from the base's check: 429 and any 5xx, like a timeout, fall through to a proven home.
+      "timeout" to PairCase(null, allowed = true, home = true, post = "home"),
+      "408" to PairCase(null, allowed = true, home = true, post = "home"),
+      "429" to PairCase(null, allowed = true, home = true, post = "home"),
+      "500" to PairCase(null, allowed = true, home = true, post = "home"),
+      "504" to PairCase(null, allowed = true, home = true, post = "home"),
+      "511" to PairCase(null, allowed = true, home = true, post = "home"),
+      // A connection lost before the check answered: no word, the token never left.
+      "lost" to PairCase(null, allowed = true, home = true, post = "home"),
+      // A connection lost after the POST went: the server may have used the token, so home never gets it.
+      "post-lost" to PairCase(null, allowed = false, home = false, post = base),
+      // A refusal or another server at the base rules out its home, not away.
+      "refusal" to PairCase(null, allowed = false, home = false, post = null),
+      "refusal-away" to PairCase(good, allowed = true, home = false, post = good),
+      "other" to PairCase(null, allowed = false, home = false, post = null),
+      "other-away" to PairCase(good, allowed = true, home = false, post = good),
+      "refusal-silent-away" to PairCase("https://silent-away.test", allowed = false, home = false, post = null),
+      "home-other" to PairCase(null, allowed = false, home = true, post = null),
+      "away-post-timeout" to PairCase("https://away.test", allowed = false, home = false, post = "https://away.test"),
+      "proxy" to PairCase("home", allowed = false, home = false, post = null),
+      "proxy-away" to PairCase("https://bypass.test", allowed = true, home = false, post = "https://bypass.test"),
+      // At away, before the POST: a proxy's refusal or another server goes on, the server's own refusal stops.
+      "away-proxy" to PairCase("https://proxied-away.test", allowed = true, home = true, post = "home"),
+      "away-other" to PairCase("https://other-away.test", allowed = true, home = true, post = "home"),
+      "away-refusal" to PairCase("https://refusing-away.test", allowed = false, home = false, post = null),
+      // An earlier POST of this token timed out: home never gets it, an https away still does.
+      "used" to PairCase(null, allowed = false, home = false, post = null, used = true),
+      "used-away" to PairCase(good, allowed = true, home = false, post = good, used = true),
+    )
+    for ((mode, c) in cases) {
+      val away = if (c.away == "home") home else c.away
+      val posts = mutableListOf<String>()
+      val probes = mutableListOf<String>()
+      val http = ApiClient.shared.newBuilder().addInterceptor { chain ->
+        val req = chain.request()
+        val host = req.url.host
+        val paired = req.url.isHttps && host == "pair.test"
+        assertNull(req.header("Authorization"))
+        val code = when {
+          paired && mode in listOf("408", "429", "500", "504", "511") -> mode.toInt()
+          paired && mode in listOf("proxy", "proxy-away") || host == "proxied-away.test" -> 401
+          paired && mode in listOf("refusal", "refusal-away", "refusal-silent-away") || host == "refusing-away.test" -> 403
+          else -> 200
+        }
+        val body = if (req.method == "GET") {
+          assertEquals("/api/v1/server", req.url.encodedPath)
+          val timesOut = listOf("timeout", "home-other", "away-post-timeout", "away-proxy", "away-other", "away-refusal", "used", "used-away")
+          if (paired && mode in timesOut || host == "silent-away.test") throw SocketTimeoutException()
+          if (paired && mode == "lost") throw java.net.SocketException("Connection reset")
+          val other = (paired && mode in listOf("other", "other-away")) || (!req.url.isHttps && mode == "home-other") ||
+            host == "other-away.test"
+          """{"server_id":"${if (other) "elsewhere" else "srv"}"}"""
+        } else {
+          posts += req.url.toString()
+          if (host == "away.test") throw SocketTimeoutException()
+          if (paired && mode == "post-lost") throw java.net.SocketException("Connection reset")
+          """{"token":"session","server_id":"srv","user":{"id":7,"username":"reader"}}"""
+        }
+        Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(code).message("test").body(body.toResponseBody()).build()
+      }.build()
+      try {
+        val result = AddressPicker.exchange(base, ServerAddresses(home = home, away = away), "srv", attempt = { url ->
+          val at = ApiClient(url, null, http).pairingBase("srv")
+          ApiClient(at, null, http).exchange("pair", "Watch")
+        }, answerLost = ApiClient::answerLost, probe = {
+          probes += it
+          ApiClient.probeServer(it, http)
+        }, tokenMaybeUsed = c.used)
+        assertTrue(mode, c.allowed)
+        assertEquals("session", result.answer.token)
+      } catch (e: Exception) { assertFalse("$mode: $e", c.allowed) }
+      assertEquals(mode, if (c.home) listOf(home) else emptyList(), probes)
+      val post = if (c.post == "home") home else c.post
+      assertEquals(mode, listOfNotNull(post?.let { "$it/api/v1/auth/exchange" }), posts)
     }
   }
 
@@ -351,7 +441,7 @@ class ApiClientTest {
           post(ApiClient(base(), "t"))
           fail("$what followed")
         } catch (e: IOException) {
-          assertFalse(what, ApiClient.isTimeout(e))
+          assertFalse(what, ApiClient.answerLost(e))
         }
         server.takeRequest()
       }
@@ -634,9 +724,13 @@ class ApiClientTest {
       ApiClient("http://127.0.0.1:1", "t").allProgress()
       fail("no error")
     } catch (_: IOException) {}
-    assertTrue(ApiClient.isTimeout(java.net.SocketTimeoutException()))
-    assertTrue(ApiClient.isTimeout(java.io.InterruptedIOException("timeout")))
-    assertFalse(ApiClient.isTimeout(java.net.ConnectException()))
+    assertTrue(ApiClient.answerLost(java.net.SocketTimeoutException()))
+    assertTrue(ApiClient.answerLost(java.io.InterruptedIOException("timeout")))
+    assertTrue(ApiClient.answerLost(java.net.SocketException("Connection reset")))
+    assertTrue(ApiClient.answerLost(java.io.EOFException()))
+    assertFalse(ApiClient.answerLost(java.net.ConnectException()))
+    assertFalse(ApiClient.answerLost(java.net.UnknownHostException()))
+    assertFalse(ApiClient.answerLost(javax.net.ssl.SSLHandshakeException("untrusted")))
   }
 }
 
@@ -650,6 +744,26 @@ class AddressRouterTest {
   private val bothAnswer = mapOf(home to "srv", away to "srv")
 
   @Test
+  fun capabilityCheckOnlyUsesFreshAnswersAtTheSourceAndHttpsBase() = runTest {
+    val now = Instant.EPOCH.plusSeconds(1000)
+    val https = "https://192.168.1.10:8443"
+    for (current in listOf(home, https)) {
+      val router = AddressRouter(this, clock = { now }) { null }
+      router.start(current)
+      fun accepts(id: String, age: Long) =
+        router.acceptsServerInfo(ServerInfo(serverId = id), "srv", home, https, now.minusSeconds(age))
+      assertFalse(accepts("other", 90))
+      assertFalse(accepts("srv", 90))
+      assertTrue(router.holds(current))
+      assertTrue(accepts("srv", 89))
+      assertEquals(current == https, router.holds(current))
+      router.start(current)
+      assertFalse(accepts("other", 0))
+      assertFalse(router.holds(current))
+    }
+  }
+
+  @Test
   fun signInStartsAtTheHttpsBaseProvenByTheHomeFallback() = runTest {
     val paired = "https://192.168.1.10:8080"
     val https = "https://192.168.1.10:8443/books"
@@ -658,7 +772,7 @@ class AddressRouterTest {
       if (url == paired) throw IOException("unavailable")
       assertEquals(https, url)
       url
-    }, isTimeout = { false }, probe = {
+    }, answerLost = { false }, probe = {
       assertEquals(home, it)
       ServerAnswer(https, a.serverId)
     })
@@ -1434,6 +1548,52 @@ class ContinueListeningTest {
     val probes = List(6) { server.takeRequest() }.filter { it.path!!.endsWith("/server") }
     assertEquals(4, probes.size)
     probes.forEach { assertNull(it.getHeader("Authorization")) }
+  }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  @Test
+  fun homeRetriesProgressWithBackoffAndRenewsOnlyAnExpiredProof() = runTest {
+    val base = server.url("/").toString()
+    val a = Account("srv", "Books", 1, "ann", serverUrl = base, signedInAt = Instant.EPOCH)
+    for (sameServer in listOf(true, false)) {
+      val list = ContinueListening(files())
+      val initialRequests = server.requestCount
+      val started = testScheduler.currentTime
+      fun elapsed() = testScheduler.currentTime - started
+      val router = AddressRouter(this, clock = { Instant.EPOCH.plusMillis(elapsed()) }) { ApiClient.probeServer(it) }
+      server.enqueue(json("""{"server_id":"srv"}"""))
+      repeat(4) { server.enqueue(json("{}", 502)) }
+      server.enqueue(json(if (sameServer) """{"server_id":"srv"}""" else """{"server_id":"other"}"""))
+      if (sameServer) {
+        server.enqueue(json("{}", 502))
+        server.enqueue(json("""{"progress":[]}"""))
+      }
+      suspend fun read() {
+        if (!list.loading.value && router.canRetryContinue(a)) {
+          list.refresh(afterProof = true) {
+            router.proven(a)?.let { at -> ApiClient(at, "home", holds = { router.holds(at) }) }
+          }
+        }
+      }
+      router.repick(a)
+      read()
+      assertEquals(ContinueListening.CANT_REACH, list.problem.value)
+      assertFalse("a second proof must respect the backoff", list.reachedServer())
+      val times = mutableListOf<Long>()
+      ContinueOrder.retry(needed = { elapsed() < 250_000 && list.problem.value == ContinueListening.CANT_REACH }) {
+        times += elapsed()
+        read()
+      }
+      assertEquals(listOf(10_000L, 30_000L, 70_000L, 130_000L, 190_000L), times)
+      assertEquals(if (sameServer) "" else ContinueListening.CANT_REACH, list.problem.value)
+      val count = server.requestCount - initialRequests
+      assertEquals(if (sameServer) 8 else 6, count)
+      val requests = List(count) { server.takeRequest() }
+      assertEquals(List(2) { "/api/v1/server" }, requests.filter { it.getHeader("Authorization") == null }.map { it.path })
+      assertEquals(List(if (sameServer) 6 else 4) { "/api/v1/me/progress" },
+        requests.filter { it.getHeader("Authorization") == "Bearer home" }.map { it.path })
+      if (!sameServer) assertEquals("/api/v1/server", requests.last().path)
+    }
   }
 
   private fun progressRow(path: String, updated: String) =

@@ -26,6 +26,7 @@ import app.audiosilo.wear.core.AckStore
 import app.audiosilo.wear.core.AddressPicker
 import app.audiosilo.wear.core.AuthSession
 import app.audiosilo.wear.core.BookRef
+import app.audiosilo.wear.core.ContinueOrder
 import app.audiosilo.wear.core.ContinueRow
 import app.audiosilo.wear.core.DownloadIndex
 import app.audiosilo.wear.core.DownloadRecord
@@ -338,6 +339,13 @@ class AppModel private constructor(private val context: Context) {
    * (PhoneLink reads the item again) keeps that choice instead of asking again.
    */
   @Volatile private var discardingPair: PairMessage? = null
+
+  /**
+   * The pairing token whose POST lost its answer at some address (`AddressPicker.postMaybeUsed`): the
+   * server may have used it, so no later attempt with it (the retained pair read again) falls back to
+   * the http home.
+   */
+  @Volatile private var maybeUsedToken: String? = null
   /** The events waiting when that Discard was chosen (`AccountRules.keepsDiscard`). */
   @Volatile private var discardingEvents: Set<String> = emptySet()
   private val receipts = context.getSharedPreferences("audiosilo.watch.pairReceipts", Context.MODE_PRIVATE)
@@ -359,12 +367,13 @@ class AppModel private constructor(private val context: Context) {
   init {
     // A fresh proof after Continue listening got no answer: read again while the app is in front
     // (`ContinueListening.reachedServer`), so its rows and note say what the server holds now. Posted,
-    // not run inside the router's proof (`scope` is immediate): the pick moves first, so the read joins
-    // it rather than starting another pick, and a second proof finds the read under way.
+    // after the pick moves so the read uses its proven base. Later proofs respect a failed read's backoff.
     router.onProof = {
       scope.launch(Dispatchers.Main) {
-        if (library.reachedServer() && inForeground && _account.value != null && _phase.value == Phase.Ready) {
-          library.refresh { serverClient() }
+        val a = _account.value ?: return@launch
+        val base = router.tokenBase(a) ?: return@launch
+        if (inForeground && _phase.value == Phase.Ready && library.reachedServer()) {
+          library.refresh(afterProof = true) { tokenClient(a, base) }
         }
       }
     }
@@ -606,6 +615,18 @@ class AppModel private constructor(private val context: Context) {
     }
   }
 
+  /** Wait for the regular recheck when one is due. Only the paired-only pick needs renewal on demand. */
+  suspend fun retryContinue() {
+    val a = _account.value ?: return
+    ContinueOrder.retry(needed = { inForeground && isSession(a) && library.problem.value == ContinueOrder.CANT_REACH }) {
+      // The account as it is now: its addresses may have moved since the wait began (`keep`).
+      val now = _account.value
+      if (!library.loading.value && now != null && router.canRetryContinue(now)) {
+        library.refresh(afterProof = true) { provenClient() }
+      }
+    }
+  }
+
   fun wentToBackground() {
     inForeground = false
     router.stopRechecks()
@@ -639,14 +660,9 @@ class AppModel private constructor(private val context: Context) {
   suspend fun checkServer() {
     val a = _account.value ?: return
     val base = router.base(a)
+    val asked = AddressRouter.SINCE_BOOT()
     val (info, answered) = orNull { ApiClient(base, null).serverAnswer() } ?: return
-    // Signed out (or switched) while it was asked: the answer is no longer this account's.
-    if (!isSession(a)) return
-    // Another server now at the address (fe#552): not this one, so its answer is not kept (its
-    // `unauthorized_mark` would decide whose a 401 is), as if it had not answered, and no token goes
-    // there (fe#560).
-    if (!AddressPicker.sameURL(base, answered)) router.disproved(base)
-    if (!AddressPicker.isThisServer(info, a.serverId)) return router.disproved(answered)
+    if (!isSession(a) || !router.acceptsServerInfo(info, a.serverId, base, answered, asked)) return
     _server.value = info
     serverFile.write(info)
     _phase.value = if (info.supportsWatch) Phase.Ready else Phase.TooOld(info.version)
@@ -1041,8 +1057,6 @@ class AppModel private constructor(private val context: Context) {
     publishState()
   }
 
-  private class WrongServer : Exception("another server answered")
-
   /**
    * Sign in from a `pair` message (decision 12): exchange its token at `base_url`, then away, then
    * home http under pairingFallback's rule; keep the token sealed; then gate on the server. Past
@@ -1135,24 +1149,29 @@ class AppModel private constructor(private val context: Context) {
             val s = ApiClient(at, null, marksUnauthorized = marks).exchange(p.pairingToken, deviceName)
             if (s.serverId != p.serverId || s.user.id != p.userId) {
               endStray(s, at)
-              throw WrongServer()
+              throw AddressPicker.WrongServer()
             }
             Triple(s, at, asked)
           },
-          isTimeout = ApiClient::isTimeout,
+          answerLost = ApiClient::answerLost,
           probe = { ApiClient.probeServer(it) },
+          tokenMaybeUsed = maybeUsedToken == p.pairingToken,
+          onPostMaybeUsed = { maybeUsedToken = p.pairingToken },
         )
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
-        // No answer, or a gateway's 502/503/504 (`AddressPicker.noAnswer`): the token may be unused.
+        // No answer, a gateway's 502/503/504 or no word from the tokenless check (`AddressPicker.noAnswer`):
+        // the token may be unused.
         return when {
           AddressPicker.noAnswer(e) -> failed("Waiting for your server to sign in.", definitive = false)
           // A sign-in proxy's 401 at every address: the sign-in never reached the server (fe#499).
           e is APIError && e.fromProxy -> failed(UnauthorizedOrigin.SIGN_IN_REFUSED)
           e is APIError ->
             failed(if (e.status == 401 || e.status == 404) EXPIRED else "Your server refused the sign-in (${e.status}).")
-          e is WrongServer -> failed("Another server answered. Send again from your phone.")
+          e is AddressPicker.ProbeRefusal ->
+            failed(if (e.response.fromProxy) UnauthorizedOrigin.SIGN_IN_REFUSED else "Your server refused the sign-in check (${e.response.status}).")
+          e is AddressPicker.WrongServer -> failed("Another server answered. Send again from your phone.")
           else -> failed("The sign-in answer could not be read. Send again from your phone.")
         }
       }

@@ -66,6 +66,11 @@ final class AddressPick {
     AddressPicker.rechecks(current: current.map(source), serverURL: serverURL, addresses: addresses)
   }
 
+  /// Home can use a live proof or renew the paired URL when the regular timer will skip it.
+  func canRetryContinue(serverURL: String, addresses: ServerAddresses?) -> Bool {
+    tokenBase(serverURL: serverURL, addresses: addresses) != nil || !rechecks(serverURL: serverURL, addresses: addresses)
+  }
+
   private let probe: ServerProbe
   /// The same with a longer wait, for an address with none left to try after it (`AddressPicker.pick`).
   private let patient: ServerProbe
@@ -257,6 +262,17 @@ final class AddressPick {
       if let landed, landed.generation == joined, landed.url == nil { return nil }
     }
     return nil
+  }
+
+  /// Apply the tokenless capability check on the same clock as a pick. A late answer says
+  /// nothing about either the configured address or the HTTPS base that answered.
+  func acceptsServerInfo(_ info: ServerInfo, serverId: String, from base: String, at answered: String,
+                         asked: ContinuousClock.Instant) -> Bool {
+    guard Self.isProof(asked: asked, now: now()) else { return false }
+    let mine = AddressPicker.isThisServer(info, serverId: serverId)
+    if !AddressPicker.sameURL(base, answered) { withdraw(base, forget: !mine) }
+    if !mine { disproved(answered) }
+    return mine
   }
 
   /// `url` no longer answers as this server (`UnauthorizedOrigin.stands`): not the pick any more, and

@@ -36,7 +36,7 @@ struct RootView: View {
       switch model.phase {
       case .setup(let status): SetupView(status: status)
       case .tooOld(let version): TooOldView(version: version)
-      case .ready: HomeView(engine: engine)
+      case .ready: HomeView(engine: engine, library: model.library)
       }
     }
     .sheet(item: prompt) { p in
@@ -109,8 +109,15 @@ struct TooOldView: View {
 struct HomeView: View {
   @EnvironmentObject var model: AppModel
   @ObservedObject var engine: WatchAudioEngine
+  @ObservedObject var library: ContinueListening
+  // A lowered wrist leaves the app frontmost but inactive until watchOS returns to the clock:
+  // the retry stops there too, as Wear's waits only while resumed.
+  @Environment(\.scenePhase) private var scenePhase
 
   var body: some View {
+    // The session Home waits for while the note shows on an active screen; nil ends the wait.
+    let retryFor = scenePhase == .active && model.inForeground && library.problem == ContinueOrder.cantReach
+      ? model.account?.signedInAt : nil
     NavigationStack {
       List {
         if let pending = model.pendingReplace { ReplaceSection(state: pending) }
@@ -129,7 +136,7 @@ struct HomeView: View {
           NavigationLink("On this watch") { OnThisWatchView(downloads: model.downloads, engine: engine) }
         }
         Section("Continue listening") {
-          ContinueSection(library: model.library, downloads: model.downloads)
+          ContinueSection(library: library, downloads: model.downloads)
         }
         Section {
           NavigationLink("Sync") { SyncStatusView(router: model.router) }
@@ -137,6 +144,11 @@ struct HomeView: View {
         }
       }
       .navigationTitle("AudioSilo")
+      .task(id: retryFor) {
+        // `task(id:)` runs for a nil id too: a lowered wrist would otherwise start the wait again.
+        guard retryFor != nil else { return }
+        await model.retryContinue()
+      }
     }
   }
 }

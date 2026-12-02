@@ -149,25 +149,24 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
     return (try Wire.decoder.decode(ServerInfo.self, from: answer.data), base)
   }
 
-  /// Prove the destination before putting the single-use pairing token in a POST.
+  /// Prove the destination before putting the single-use pairing token in a POST. It throws only the
+  /// check's own failures, never one `AddressPicker.postMaybeUsed` counts: no word (`ProbeNoWord`: no
+  /// answer, a 408, 429 or 5xx, a page that is not the server's, a redirect elsewhere or a late
+  /// answer), a refusal (`ProbeRefusal`), or another `server_id` (`WrongServer`).
   func pairingBase(serverId: String) async throws -> String {
     let asked = ContinuousClock.now
+    let answer: (info: ServerInfo, base: String)
     do {
-      let (info, at) = try await serverAnswer(timeout: Self.PATIENT_PROBE_TIMEOUT)
-      guard AddressPicker.isThisServer(info, serverId: serverId), AddressPick.isProof(asked: asked) else {
-        throw URLError(.cannotConnectToHost)
-      }
-      return at
-    } catch let error as APIError where !AddressPicker.tokenUnused(error) {
-      // A refusal of the tokenless check says nothing about the unused pairing token.
-      throw URLError(.cannotConnectToHost)
-    } catch is DecodingError {
-      throw URLError(.cannotConnectToHost)
+      answer = try await serverAnswer(timeout: Self.PATIENT_PROBE_TIMEOUT)
+    } catch let error as APIError where !AddressPicker.noWord(status: error.status) {
+      throw AddressPicker.ProbeRefusal(response: error)
+    } catch is APIError, is URLError, is DecodingError {
+      throw AddressPicker.ProbeNoWord()
     }
+    guard AddressPick.isProof(asked: asked) else { throw AddressPicker.ProbeNoWord() }
+    guard AddressPicker.isThisServer(answer.info, serverId: serverId) else { throw AddressPicker.WrongServer(tokenSent: false) }
+    return answer.base
   }
-
-  /// The session an exchange got is for another server or user than the pair names.
-  struct WrongServer: Error {}
 
   /// The pair's session; one for anyone else is ended, waiting for nothing, and thrown as `WrongServer`.
   /// `itself`: whether this address answered (`AddressPicker.answersItself`). Not by the system's own
@@ -180,7 +179,7 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
     let itself = Self.answersItself(r, answer.response)
     guard issued.serverId == pair.serverId, issued.user.id == pair.userId else {
       Task { await Self.endStray(issued, at: base, itself: itself) }
-      throw WrongServer()
+      throw AddressPicker.WrongServer()
     }
     return (issued, itself)
   }
@@ -283,7 +282,7 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
       return nil
     } catch let e as URLError where e.code != .redirectToNonExistentLocation && e.code != .httpTooManyRedirects {
       return nil
-    } catch let e as APIError where e.status >= 500 || e.status == 408 || e.status == 429 {
+    } catch let e as APIError where AddressPicker.noWord(status: e.status) {
       return nil
     } catch {
       answer = ServerAnswer(base: url, id: "")

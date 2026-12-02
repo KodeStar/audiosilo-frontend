@@ -1130,18 +1130,18 @@ final class AddressPickerTests: XCTestCase {
 
   func testFallbackToHomeHttpOnTheSameHostAndPortWhenTheProbeMatches() async {
     let log = ProbeLog([home: "srv"])
-    let got = await AddressPicker.pairingFallback(base: base, home: home, serverId: "srv", timedOut: false, probe: log.probe)
+    let got = await AddressPicker.pairingFallback(base: base, home: home, serverId: "srv", tokenMaybeUsed: false, probe: log.probe)
     XCTAssertEqual(got, home)
   }
 
   func testNoFallbackOnATimeoutAnotherHostOrPortAnHttpsHomeOrAnotherServer() async {
     let log = ProbeLog([home: "srv", "http://192.168.0.6:8443": "srv", "http://192.168.0.5:80": "srv"])
     let p = log.probe
-    let timeout = await AddressPicker.pairingFallback(base: base, home: home, serverId: "srv", timedOut: true, probe: p)
-    let otherHost = await AddressPicker.pairingFallback(base: base, home: "http://192.168.0.6:8443", serverId: "srv", timedOut: false, probe: p)
-    let otherPort = await AddressPicker.pairingFallback(base: base, home: "http://192.168.0.5:80", serverId: "srv", timedOut: false, probe: p)
-    let httpBase = await AddressPicker.pairingFallback(base: "http://192.168.0.5:8443", home: home, serverId: "srv", timedOut: false, probe: p)
-    let noId = await AddressPicker.pairingFallback(base: base, home: home, serverId: nil, timedOut: false, probe: p)
+    let timeout = await AddressPicker.pairingFallback(base: base, home: home, serverId: "srv", tokenMaybeUsed: true, probe: p)
+    let otherHost = await AddressPicker.pairingFallback(base: base, home: "http://192.168.0.6:8443", serverId: "srv", tokenMaybeUsed: false, probe: p)
+    let otherPort = await AddressPicker.pairingFallback(base: base, home: "http://192.168.0.5:80", serverId: "srv", tokenMaybeUsed: false, probe: p)
+    let httpBase = await AddressPicker.pairingFallback(base: "http://192.168.0.5:8443", home: home, serverId: "srv", tokenMaybeUsed: false, probe: p)
+    let noId = await AddressPicker.pairingFallback(base: base, home: home, serverId: nil, tokenMaybeUsed: false, probe: p)
     XCTAssertNil(timeout)
     XCTAssertNil(otherHost)
     XCTAssertNil(otherPort)
@@ -1149,7 +1149,7 @@ final class AddressPickerTests: XCTestCase {
     XCTAssertNil(noId)
     XCTAssertEqual(log.asked, [], "never asked: nothing qualified")
     let wrong = ProbeLog([home: "someone-else"])
-    let mismatch = await AddressPicker.pairingFallback(base: base, home: home, serverId: "srv", timedOut: false, probe: wrong.probe)
+    let mismatch = await AddressPicker.pairingFallback(base: base, home: home, serverId: "srv", tokenMaybeUsed: false, probe: wrong.probe)
     XCTAssertNil(mismatch)
   }
 
@@ -1241,6 +1241,115 @@ final class AddressPickerTests: XCTestCase {
       XCTAssertEqual((error as? URLError)?.code, .timedOut, "the base's own error is reported")
     }
     XCTAssertEqual(tried, [base])
+  }
+
+  // A POST that timed out may have used the token: the caller is told, and home never gets it.
+  // No word from the tokenless check is no POST: nothing is told, and a proven home still gets it.
+  func testATimedOutPostIsToldAndKeepsTheTokenFromHome() async throws {
+    var told = 0
+    var tried: [String] = []
+    let log = ProbeLog([home: "srv"])
+    do {
+      _ = try await AddressPicker.exchange(
+        base: base, addresses: ServerAddresses(home: home, away: "https://away"), serverId: "srv",
+        postMaybeUsed: { told += 1 },
+        attempt: { url -> String in
+          tried.append(url)
+          if url == self.base { throw URLError(.timedOut) }
+          throw URLError(.cannotConnectToHost)
+        }, probe: log.probe)
+      XCTFail("should throw")
+    } catch { XCTAssertEqual((error as? URLError)?.code, .timedOut, "the base's own error is reported") }
+    XCTAssertEqual(told, 1)
+    XCTAssertEqual(tried, [base, "https://away"], "away is https: it still gets the token")
+    XCTAssertEqual(log.asked, [])
+
+    told = 0
+    do {
+      _ = try await AddressPicker.exchange(
+        base: base, addresses: ServerAddresses(home: home, away: "https://away"), serverId: "srv",
+        postMaybeUsed: { told += 1 },
+        attempt: { url -> String in
+          if url == self.base { throw AddressPicker.ProbeNoWord() }
+          throw APIError(status: 504)
+        }, probe: log.probe)
+      XCTFail("should throw")
+    } catch { XCTAssertEqual((error as? APIError)?.status, 504, "away's gateway timeout ends it") }
+    XCTAssertEqual(told, 1)
+    XCTAssertEqual(log.asked, [])
+
+    told = 0
+    tried = []
+    let result = try await AddressPicker.exchange(
+      base: base, addresses: ServerAddresses(home: home), serverId: "srv",
+      postMaybeUsed: { told += 1 },
+      attempt: { url -> String in
+        tried.append(url)
+        if url == self.base { throw AddressPicker.ProbeNoWord() }
+        return "session"
+      }, probe: log.probe)
+    XCTAssertEqual(result.candidate, home)
+    XCTAssertEqual(told, 0)
+    XCTAssertEqual(tried, [base, home])
+  }
+
+  // A POST whose answer was lost after the token went (a dropped connection, an answer that could not
+  // be read) may have used it, as a timed-out one may: the caller is told, and home never gets it.
+  func testALostPostAnswerIsToldAndKeepsTheTokenFromHome() async {
+    struct Unreadable: Error {}
+    let losses: [Error] = [URLError(.networkConnectionLost), Unreadable()]
+    for lost in losses {
+      var told = 0
+      var tried: [String] = []
+      let log = ProbeLog([home: "srv"])
+      do {
+        _ = try await AddressPicker.exchange(
+          base: base, addresses: ServerAddresses(home: home, away: "https://away"), serverId: "srv",
+          postMaybeUsed: { told += 1 },
+          attempt: { url -> String in
+            tried.append(url)
+            if url == self.base { throw lost }
+            throw URLError(.cannotConnectToHost)
+          }, probe: log.probe)
+        XCTFail("should throw")
+      } catch {}
+      XCTAssertEqual(told, 1, "\(lost)")
+      XCTAssertEqual(tried, [base, "https://away"], "away is https: it still gets the token")
+      XCTAssertEqual(log.asked, [], "\(lost)")
+    }
+  }
+
+  // A base whose check refused or named another server is not the way in: with no word from away, the
+  // pair waits for it (no answer) rather than ending on the base's refusal. Home stays ruled out.
+  func testARefusedBaseCheckWaitsForAnAwayWithNoWord() async {
+    let refusals: [Error] = [AddressPicker.ProbeRefusal(response: APIError(status: 403)), AddressPicker.WrongServer(tokenSent: false)]
+    for refused in refusals {
+      let log = ProbeLog([home: "srv"])
+      do {
+        _ = try await AddressPicker.exchange(
+          base: base, addresses: ServerAddresses(home: home, away: "https://away"), serverId: "srv",
+          attempt: { url -> String in
+            if url == self.base { throw refused }
+            throw AddressPicker.ProbeNoWord()
+          }, probe: log.probe)
+        XCTFail("should throw")
+      } catch {
+        XCTAssertTrue(error is AddressPicker.ProbeNoWord, "\(refused): \(error)")
+        XCTAssertTrue(AddressPicker.noAnswer(error), "the pair waits")
+      }
+      XCTAssertEqual(log.asked, [], "\(refused)")
+      do {
+        _ = try await AddressPicker.exchange(
+          base: base, addresses: ServerAddresses(home: home, away: "https://away"), serverId: "srv",
+          attempt: { url -> String in
+            if url == self.base { throw refused }
+            throw AddressPicker.WrongServer(tokenSent: false)
+          }, probe: log.probe)
+        XCTFail("should throw")
+      } catch {
+        XCTAssertFalse(AddressPicker.noAnswer(error), "away answered too: the base's error stands")
+      }
+    }
   }
 
   func testAnUnreadableAnswerAtTheBaseStillTriesTheOtherAddresses() async throws {

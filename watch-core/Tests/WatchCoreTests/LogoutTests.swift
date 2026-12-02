@@ -37,7 +37,7 @@ final class LogoutTests: XCTestCase {
         _ = try await APIClient(base: server.base, token: nil)
           .exchange(pair(at: server.base, serverURL: alternate.base, addresses: addresses), deviceName: "Watch")
         XCTFail("Accepted a session for another account")
-      } catch is APIClient.WrongServer {}
+      } catch is AddressPicker.WrongServer {}
       releaseProbe.signal()
       await fulfillment(of: [ended], timeout: 4)
       XCTAssertEqual(server.requests.map(\.line), ["POST /api/v1/auth/exchange", "GET /api/v1/server", "POST /api/v1/auth/logout"])

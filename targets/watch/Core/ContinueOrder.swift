@@ -12,6 +12,21 @@ enum ContinueOrder {
     problem == cantReach && rows > 0 ? "" : problem
   }
 
+  /// Home owns the wait. Check again after sleeping so leaving Home, switching accounts
+  /// or a successful manual refresh ends it before any client is obtained.
+  @MainActor
+  static func retry(while needed: () -> Bool,
+                    sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+                    read: () async -> Void) async {
+    var seconds = 10
+    while needed() {
+      do { try await sleep(.seconds(seconds)) } catch { return }
+      guard needed(), !Task.isCancelled else { return }
+      await read()
+      seconds = min(seconds * 2, 60)
+    }
+  }
+
   /// The note above Continue listening's rows, nil with rows to show. An empty list says it is
   /// loading before a failed refresh's problem, as a refresh is already under way.
   static func status(total: Int, visible: Int, loading: Bool, problem: String) -> String? {
