@@ -303,7 +303,7 @@ enum AddressPicker {
   /// A failed identity check stops on a refusal or a different ID. A proxy refusal can still
   /// try a distinct configured away address. A timeout on the check leaves the token unused.
   /// `attempt` exchanges at a base. Returns the answer and the configured candidate that led to it, or throws the
-  /// base's own error.
+  /// base's own error, or away's when its answer or timeout ends the exchange.
   static func exchange<T>(
     base: String, addresses: ServerAddresses?, serverId: String,
     attempt: (String) async throws -> T, probe: ServerProbe

@@ -248,7 +248,8 @@ object AddressPicker {
    * gateway's, [noAnswer], nor a proxy's) ends it. A failed identity check stops on a refusal or
    * a different ID. A proxy refusal can still try a distinct configured away address. A timeout on
    * the check leaves the token unused. `attempt` proves and exchanges at a base.
-   * Returns the answer and the configured candidate that led to it, or throws the base's own error.
+   * Returns the answer and the configured candidate that led to it, or throws the base's own error,
+   * or away's when its answer or timeout ends the exchange.
    */
   suspend fun <T> exchange(
     base: String,

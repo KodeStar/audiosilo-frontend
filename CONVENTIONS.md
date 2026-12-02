@@ -4501,8 +4501,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   `serverClient`, `whyNoAnswer`), the
   outbox counts a failed attempt (`NoServer`), a book waits on the connection, a logout waits (Wear)
   or is not sent (Apple Watch), and the foreground asks again every 90 s, as it does with a home
-  address or while away stands in. On both watches a fresh proof clears Home's "Can't reach your server."
-  over the rows it shows and, in the foreground, reads Continue listening again; an empty list keeps
+  address or while away stands in. On both watches a fresh proof in the foreground, with no read under
+  way and none waiting to be retried, clears Home's "Can't reach your server."
+  over the rows it shows and reads Continue listening again; an empty list keeps
   the note until then, as a list never read is not said to hold nothing (`ContinueOrder.problemAfterProof`,
   `ContinueListening.reachedServer`). If that read fails, Home retries while the connection note is
   visible after 10, 20, 40 and then 60 seconds between attempts. Each read gets a client at the time
@@ -4526,7 +4527,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   through the home fallback starts at the proven base and keeps the configured home as its source.
   A timeout during the tokenless pairing check (including HTTP 408 or 504) permits the same-host,
   same-port HTTP home fallback. A refusal or mismatched ID blocks that fallback. A timeout after
-  posting the pairing token also blocks it, since the server may have used the token.
+  posting the pairing token also blocks it within that exchange, since the server may have used the
+  token; the pair's 30 s retry starts a fresh exchange that does not remember it.
   What a person or a wake waits on goes through `provenClient()`, which joins the pick
   in flight or makes one (`Core/AddressPick.swift`, Wear `AddressRouter.proven`), takes one that
   proved nothing for its answer, makes one more when leaving home dropped its own (a background one
