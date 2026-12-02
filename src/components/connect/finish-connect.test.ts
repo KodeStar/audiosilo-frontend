@@ -369,6 +369,29 @@ it("upgrades no other person's connection when they sign in over HTTPS from its 
   expect(conn('srv-1')).toMatchObject({ id: chris, serverUrl: HOME, token: 'tok-srv-1' });
 });
 
+/** Each request `run` sends, with its Authorization header; every server answers as
+ * `serverId()`. */
+async function recordRequests(
+  serverId: () => string,
+  run: () => Promise<void>,
+): Promise<[string, string | null][]> {
+  const requests: [string, string | null][] = [];
+  const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    requests.push([String(url), new Headers(init?.headers).get('Authorization')]);
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ server_id: serverId() }),
+    } as Response;
+  });
+  try {
+    await run();
+  } finally {
+    fetch.mockRestore();
+  }
+  return requests;
+}
+
 describe.each(['new person', 'remembered server', 'reset server'] as const)('%s', (path) => {
   async function signIn(https: string, answeredAt?: string) {
     const remembered = path === 'remembered server';
@@ -402,32 +425,24 @@ describe.each(['new person', 'remembered server', 'reset server'] as const)('%s'
     const c = useSession.getState().connections.find((item) => item.id === id)!;
     expect(c).toMatchObject({ serverUrl: AWAY, addresses: { home: HOME, away: AWAY } });
     let homeId = 'another-box';
-    const requests: [string, string | null][] = [];
-    const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
-      requests.push([String(url), new Headers(init?.headers).get('Authorization')]);
-      return {
-        ok: true,
-        status: 200,
-        text: async () => JSON.stringify({ server_id: homeId }),
-      } as Response;
-    });
-    try {
-      await resolveClient(id)!.me();
-      await repick(id);
-      await resolveClient(id)!.me();
-      homeId = c.serverId!;
-      await repick(id);
-      await resolveClient(id)!.me();
-      expect(requests).toEqual([
-        [AWAY + '/api/v1/me', 'Bearer renewed'],
-        [HOME + '/api/v1/server', null],
-        [AWAY + '/api/v1/me', 'Bearer renewed'],
-        [HOME + '/api/v1/server', null],
-        [HOME + '/api/v1/me', 'Bearer renewed'],
-      ]);
-    } finally {
-      fetch.mockRestore();
-    }
+    const requests = await recordRequests(
+      () => homeId,
+      async () => {
+        await resolveClient(id)!.me();
+        await repick(id);
+        await resolveClient(id)!.me();
+        homeId = c.serverId!;
+        await repick(id);
+        await resolveClient(id)!.me();
+      },
+    );
+    expect(requests).toEqual([
+      [AWAY + '/api/v1/me', 'Bearer renewed'],
+      [HOME + '/api/v1/server', null],
+      [AWAY + '/api/v1/me', 'Bearer renewed'],
+      [HOME + '/api/v1/server', null],
+      [HOME + '/api/v1/me', 'Bearer renewed'],
+    ]);
   });
 
   it('keeps the saved HTTP URL when only the pairing fallback answered', async () => {
@@ -924,26 +939,6 @@ describe('an HTTPS sign-in at a home the answer names, through none of the base 
       session: session('srv-9', { token: 'nas', addresses: { home: nas }, ...extra }),
     });
 
-  async function requestsAfter(id: string): Promise<[string, string | null][]> {
-    const requests: [string, string | null][] = [];
-    const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
-      requests.push([String(url), new Headers(init?.headers).get('Authorization')]);
-      return {
-        ok: true,
-        status: 200,
-        text: async () => JSON.stringify({ server_id: 'srv-9' }),
-      } as Response;
-    });
-    try {
-      await resolveClient(id)!.me();
-      await repick(id);
-      await resolveClient(id)!.me();
-    } finally {
-      fetch.mockRestore();
-    }
-    return requests;
-  }
-
   it.each(['remembered server', 'new person'] as const)(
     "never makes the %s's HTTP URL this connection's, so no token goes there",
     async (path) => {
@@ -955,9 +950,20 @@ describe('an HTTPS sign-in at a home the answer names, through none of the base 
       const c = useSession.getState().connections.find((item) => item.id === id)!;
       expect(c.serverUrl).toBe(nas);
       expect(c.addresses).toEqual({ home: nas });
-      const requests = await requestsAfter(id);
-      expect(requests.filter(([url]) => url.startsWith(lan))).toEqual([]);
-      expect(requests).toContainEqual([nas + '/api/v1/me', 'Bearer nas']);
+      const requests = await recordRequests(
+        () => 'srv-9',
+        async () => {
+          await resolveClient(id)!.me();
+          await repick(id);
+          await resolveClient(id)!.me();
+        },
+      );
+      // Nothing reaches the HTTP URL: the token stays on the HTTPS address.
+      expect(requests).toEqual([
+        [nas + '/api/v1/me', 'Bearer nas'],
+        [nas + '/api/v1/server', null],
+        [nas + '/api/v1/me', 'Bearer nas'],
+      ]);
     },
   );
 

@@ -91,11 +91,9 @@ export function repairPlan(input: {
   if (!base) return { serverUrl: pending, addresses: answer };
 
   const own = isOwnAddress(pending, base);
-  const upgrade = isHttpsUpgrade(base.serverUrl, pending);
   let serverUrl = own ? base.serverUrl : pending;
-  // Another person's or the remembered server's URL is kept only for a sign-in through one
-  // of its own addresses: never an HTTP URL this sign-in did not reach.
-  if (prior ? upgrade || !own : own && upgrade) {
+  // Through the base's own address: only an HTTPS upgrade moves it. Else only the signer's.
+  if (own ? isHttpsUpgrade(base.serverUrl, pending) : !!prior) {
     serverUrl = savedUrlAfterSignIn(base, pending, answer, input.answeredAt);
   }
   // Where the stale identities are: the URL this sign-in would have kept without an upgrade.
