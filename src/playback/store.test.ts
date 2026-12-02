@@ -2651,7 +2651,6 @@ describe('the download hot-swap across file orders', () => {
       await loadDownload(false);
       pushSnapshot(snap('ended', 30, { trackIndex: 1, duration: 30 }));
       await flushMicrotasks();
-      (mockSvc.load as jest.Mock).mockClear();
       await remove();
       await flushMicrotasks();
       expect(mockSvc.load).not.toHaveBeenCalled();

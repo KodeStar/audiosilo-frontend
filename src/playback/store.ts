@@ -696,7 +696,9 @@ let swapHold: {
  * transitions that would otherwise save that place dated now, over another device's newer
  * one. By its key, so the download hot-swap's new `NowPlaying` keeps it. Cleared by the next
  * `playing` (one reported while the reload's load holds the store only once the reload's own
- * play stands) and by `userMoved` (every book switch is one).
+ * play stands) and by `userMoved` (every book switch is one). Also set for a paused book the
+ * removal of its download reloads onto the stream (`switchCurrentBookSource`): nothing was
+ * heard there since its pause saved the place.
  */
 let quietAdopted: string | null = null;
 const heldBySwap = (np: NowPlaying, trackIndex: number) =>
@@ -6515,9 +6517,8 @@ async function switchCurrentBookSource() {
       // would save it dated now, over another device's newer one. Quiet until it plays or
       // the listener moves it, as an adoption's reload is (`quietAdopted`).
       if (toStream && !wantsPlayback) quietAdopted = contentKeyOf(loadingBook);
-      const moves = localMoves;
       if (toStream && (isDeviceOnline() === false || !isReachable(loadingBook.connectionId))) {
-        failedStreamLoad(svc, loadingBook, swap, moves);
+        failedStreamLoad(svc, loadingBook, swap, localMoves);
         return;
       }
       // A play goes on through the load as a start's does: iOS's `load` pauses the player,
@@ -6539,6 +6540,7 @@ async function switchCurrentBookSource() {
       // place, in the queue the store holds until the commit (which moves the ask with the
       // place, `moveAsk`). Not a faulted book's: its fault stands, and an ask would end it.
       const asks = usePlayer.getState().nowPlaying === loadingBook && faultedBook !== loadingBook;
+      const moves = localMoves;
       try {
         await (asks ? engineMove(loadingBook, at.index, at.positionInTrack, load) : load());
       } catch (err) {
