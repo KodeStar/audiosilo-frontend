@@ -2661,6 +2661,26 @@ describe('the download hot-swap across file orders', () => {
       expect(swapLoad().url).toBe(streams[1]);
     });
 
+    it.each([
+      ['online', true],
+      ['offline', false],
+    ])('saves no place for a paused book whose download goes %s', async (_, online) => {
+      await loadDownload(true);
+      const device = jest.spyOn(deviceNetwork, 'isDeviceOnline').mockReturnValue(online);
+      (mockSvc.load as jest.Mock).mockImplementationOnce(async () => {
+        pushSnapshot(snap('ready', 12, { trackIndex: 1, duration: 30 }));
+        pushSnapshot(snap('paused', 12, { trackIndex: 1, duration: 30 }));
+      });
+      try {
+        await remove();
+        await flushMicrotasks();
+        expect(queueUrls()).toEqual(streams);
+        expect(mockSaveProgress).not.toHaveBeenCalled();
+      } finally {
+        device.mockRestore();
+      }
+    });
+
     it("shows the listener's move when the stream load fails after it", async () => {
       await loadDownload(false);
       const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});

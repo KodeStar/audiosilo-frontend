@@ -6506,6 +6506,10 @@ async function switchCurrentBookSource() {
       // swap would leave the active audio element on its deleted URL.
       const loadingBook = toStream ? commit() : nowPlaying;
       if (!loadingBook) return;
+      // A paused book's place is not new: the load's `ready` and `paused`, or its failure,
+      // would save it dated now, over another device's newer one. Quiet until it plays or
+      // the listener moves it, as an adoption's reload is (`quietAdopted`).
+      if (toStream && !wantsPlayback) quietAdopted = contentKeyOf(loadingBook);
       const moves = localMoves;
       if (toStream && (isDeviceOnline() === false || !isReachable(loadingBook.connectionId))) {
         failedStreamLoad(svc, loadingBook, swap, moves);
