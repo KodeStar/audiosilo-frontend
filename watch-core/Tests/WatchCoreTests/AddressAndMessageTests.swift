@@ -1413,7 +1413,8 @@ final class RenditionPlanTests: XCTestCase {
     }
   }
 
-  // A download's 401 fails its book only as the account's server's; another's is a broken transfer.
+  // A download's 401, 403 or 404 changes its book only as the account's server's; another's, or one
+  // with no answer, is a broken transfer (fe#560, fe#568).
   func testADownloads401FromAnotherServerIsABrokenTransfer() {
     let tag = DownloadTaskTag(book: "b", path: "p")
     let signedOut = DownloadEvent.refused(tag, APIError(status: 401), authorization: "Bearer t", base: "https://paired")
@@ -1424,8 +1425,17 @@ final class RenditionPlanTests: XCTestCase {
       }
     }
     guard case .failed = signedOut.settled(answered: "srv", serverId: nil) else { return XCTFail("no account read") }
-    let gone = DownloadEvent.refused(tag, APIError(status: 404), authorization: "Bearer t", base: "https://paired")
-    guard case .refused = gone.settled(answered: nil, serverId: "srv") else { return XCTFail("only a 401 is asked about") }
+    for status in [403, 404] {
+      let gone = DownloadEvent.refused(tag, APIError(status: status), authorization: "Bearer t", base: "https://paired")
+      guard case .refused = gone.settled(answered: "srv", serverId: "srv") else { return XCTFail("\(status): the server's own") }
+      for answered in ["other", nil] {
+        guard case .failed(_, nil, "Bearer t") = gone.settled(answered: answered, serverId: "srv") else {
+          return XCTFail("\(status): \(answered ?? "no answer")")
+        }
+      }
+    }
+    let busy = DownloadEvent.refused(tag, APIError(status: 500), authorization: "Bearer t", base: "https://paired")
+    guard case .refused = busy.settled(answered: nil, serverId: "srv") else { return XCTFail("a 500 is not asked about") }
   }
 
   func testADownloadsUnreadBodyIsTheServersUnlessItMarks() {

@@ -4186,7 +4186,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   as another server or as none (a page, a refusal, a redirect elsewhere). No answer, a 502, 503 or 504,
   a cancelled ask, or an address the pick never asked (home in a background pick) ends the proof for
   new requests only. The book keeps its completed files and progress, and a pick that lands starts its
-  missing files again. A suspended watch's
+  missing files again. A download's 401, 403 or 404 asks the address who it is with no token before it
+  signs out, fails the book or drops its files (`DownloadEvent.settled`): another box there, or no
+  answer, is a broken transfer that waits on the connection. A suspended watch's
   live task at home can't be reached until then: its request, token and all, went out on the home
   network when it began, and a retry the system makes on a foreign network with the same private
   address would send it there. Accepted (fe#216, owner decision): cancelling home transfers on

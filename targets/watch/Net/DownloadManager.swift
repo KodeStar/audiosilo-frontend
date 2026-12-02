@@ -651,16 +651,21 @@ final class DownloadManager: ObservableObject {
       }
       return
     }
-    if case .refused(_, let error, _, let base) = e, error.status == 401, !asked {
-      // Another server may hold the address since the file was handed over (fe#560): its 401 fails
-      // no book as signed out. The hand-off stays while it is asked, so no run starts the file.
+    if case .refused(_, let error, _, let base) = e, DownloadEvent.ASKED.contains(error.status), !asked {
+      // Another server may hold the address since the file was handed over (fe#560): its 401 signs no
+      // one out, and its 403 or 404 fails no book (fe#568). The hand-off stays while it is asked, so
+      // no run starts the file.
       let serverId = account()?.serverId
       Task {
-        var answered: String?
-        if let base { answered = await APIClient.patientProbe(base)?.serverId(at: base) }
-        let settled = e.settled(answered: answered, serverId: serverId)
+        var answer: ServerAnswer?
+        if let base { answer = await APIClient.patientProbe(base) }
+        let settled = e.settled(answered: base.flatMap { answer?.serverId(at: $0) }, serverId: serverId)
         if let task, task.taskDescription == nil { return }
-        if let base, case .failed = settled { disproved(base) }
+        if let base, case .failed = settled {
+          // Another box answered there: no token goes there, and its transfers go. No answer, or this
+          // server's own at its https: only the proof ends.
+          if let answer, serverId.map({ answer.proven(for: $0) == nil }) ?? true { disproved(base) } else { unreachable(base) }
+        }
         handle(settled, from: task, asked: true)
       }
       return
