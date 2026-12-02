@@ -272,14 +272,14 @@ object AddressPicker {
    * home http address under `pairingFallback`'s rule). A server's own answer (`APIError`, not a
    * gateway's, [noAnswer], nor a proxy's) ends it. Anything else at the base goes on to away, but a
    * refusal of its tokenless check or another `server_id` there rules out home, on the base's own
-   * host. At away, no answer, a proxy's refusal or another `server_id` before the POST goes on; a
-   * lost answer after it ends it.
+   * host, and then away's no word leaves the pair waiting for it. At away, no answer, a proxy's
+   * refusal or another `server_id` before the POST goes on; a lost answer after it ends it.
    * [tokenMaybeUsed]: an earlier POST of this token lost its answer, so it never goes to home.
    * [onPostMaybeUsed] is told each time a POST of the token loses its answer here ([postMaybeUsed]),
    * for the caller to remember it. `attempt` proves and exchanges at a base; `answerLost` tells an
    * `IOException` that may have lost the POST's answer from one that sent nothing. Returns the answer
    * and the configured candidate that led to it, or throws the base's own error, or away's when its
-   * answer or lost answer ends the exchange.
+   * answer, lost answer or no word ends the exchange.
    */
   suspend fun <T> exchange(
     base: String,
@@ -321,6 +321,8 @@ object AddressPicker {
       } catch (e: Exception) {
         val goesOn = tokenUnused(e) || (e is ProbeRefusal && e.response.fromProxy) || (e is WrongServer && !e.tokenSent)
         if (!goesOn || postMaybeUsed(e, answerLost)) throw e
+        // The base is not the way in, and away may answer later: the pair waits for it.
+        if (checkFailed && noAnswer(e)) throw e
       }
     }
     val home = addresses?.home

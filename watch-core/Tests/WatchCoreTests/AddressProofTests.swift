@@ -50,7 +50,7 @@ private final class PairingProtocol: URLProtocol {
       switch (url.scheme, host) {
       case ("https", "pair-timeout.test"), ("https", "pair-home-other.test"), ("https", "pair-away-post-timeout.test"),
         ("https", "pair-away-proxy.test"), ("https", "pair-away-refusal.test"), ("https", "pair-away-other.test"),
-        ("https", "pair-used.test"), ("https", "pair-used-away.test"):
+        ("https", "pair-used.test"), ("https", "pair-used-away.test"), ("https", "silent-away.test"):
         client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
         return
       case ("https", "pair-lost.test"):
@@ -61,7 +61,8 @@ private final class PairingProtocol: URLProtocol {
       case ("https", "pair-500.test"): code = 500
       case ("https", "pair-504.test"): code = 504
       case ("https", "pair-511.test"): code = 511
-      case ("https", "pair-refusal.test"), ("https", "pair-refusal-away.test"), ("https", "refusing-away.test"): code = 403
+      case ("https", "pair-refusal.test"), ("https", "pair-refusal-away.test"), ("https", "refusing-away.test"),
+        ("https", "pair-refusal-silent-away.test"): code = 403
       case ("https", "pair-proxy.test"), ("https", "pair-proxy-away.test"), ("https", "proxied-away.test"): code = 401
       case ("https", "pair-other.test"), ("https", "pair-other-away.test"), ("http", "pair-home-other.test"),
         ("https", "other-away.test"):
@@ -176,6 +177,7 @@ final class AddressProofTests: XCTestCase {
       "refusal-away": Case(away: good, allowed: true, home: false, post: good),
       "other": Case(away: nil, allowed: false, home: false, post: nil),
       "other-away": Case(away: good, allowed: true, home: false, post: good),
+      "refusal-silent-away": Case(away: "https://silent-away.test", allowed: false, home: false, post: nil),
       "home-other": Case(away: nil, allowed: false, home: true, post: nil),
       "away-post-timeout": Case(away: "https://pair-away.test", allowed: false, home: false, post: "https://pair-away.test"),
       "proxy": Case(away: "home", allowed: false, home: false, post: nil),

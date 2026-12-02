@@ -4529,8 +4529,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   `AddressPicker.noWord` as `answerAt`, a page that is not the server's or a late answer: `ProbeNoWord`)
   leaves the token unused: the pair waits and retries, and the same-host, same-port HTTP home
   fallback is still tried. A refusal or another `server_id` at the base's check blocks that fallback
-  but still goes on to away; at away, a proxy's refusal or another `server_id` before the POST goes
-  on, the server's own refusal stops. A pairing POST whose answer was lost (a timeout or a 504, a dropped connection, an answer that could not be
+  but still goes on to away, and with no word from away the pair waits for it; at away, a proxy's
+  refusal or another `server_id` before the POST goes on, the server's own refusal stops. A pairing
+  POST whose answer was lost (a timeout or a 504, a dropped connection, an answer that could not be
   read: `AddressPicker.postMaybeUsed`, Wear's `ApiClient.answerLost`; never a failure that sent
   nothing) blocks home for that token from then on, the pair's retries included (`maybeUsedToken`, in
   memory), since the server may have used it.

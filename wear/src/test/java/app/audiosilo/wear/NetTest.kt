@@ -281,6 +281,7 @@ class ApiClientTest {
       "refusal-away" to PairCase(good, allowed = true, home = false, post = good),
       "other" to PairCase(null, allowed = false, home = false, post = null),
       "other-away" to PairCase(good, allowed = true, home = false, post = good),
+      "refusal-silent-away" to PairCase("https://silent-away.test", allowed = false, home = false, post = null),
       "home-other" to PairCase(null, allowed = false, home = true, post = null),
       "away-post-timeout" to PairCase("https://away.test", allowed = false, home = false, post = "https://away.test"),
       "proxy" to PairCase("home", allowed = false, home = false, post = null),
@@ -305,13 +306,13 @@ class ApiClientTest {
         val code = when {
           paired && mode in listOf("408", "429", "500", "504", "511") -> mode.toInt()
           paired && mode in listOf("proxy", "proxy-away") || host == "proxied-away.test" -> 401
-          paired && mode in listOf("refusal", "refusal-away") || host == "refusing-away.test" -> 403
+          paired && mode in listOf("refusal", "refusal-away", "refusal-silent-away") || host == "refusing-away.test" -> 403
           else -> 200
         }
         val body = if (req.method == "GET") {
           assertEquals("/api/v1/server", req.url.encodedPath)
           val timesOut = listOf("timeout", "home-other", "away-post-timeout", "away-proxy", "away-other", "away-refusal", "used", "used-away")
-          if (paired && mode in timesOut) throw SocketTimeoutException()
+          if (paired && mode in timesOut || host == "silent-away.test") throw SocketTimeoutException()
           if (paired && mode == "lost") throw java.net.SocketException("Connection reset")
           val other = (paired && mode in listOf("other", "other-away")) || (!req.url.isHttps && mode == "home-other") ||
             host == "other-away.test"

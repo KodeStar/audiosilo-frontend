@@ -468,6 +468,45 @@ class AddressPickerTest {
     }
   }
 
+  /**
+   * A base whose check refused or named another server is not the way in: with no word from away, the
+   * pair waits for it (no answer) rather than ending on the base's refusal. Home stays ruled out.
+   */
+  @Test
+  fun aRefusedBaseCheckWaitsForAnAwayWithNoWord() = runBlocking {
+    for (refused in listOf<Exception>(AddressPicker.ProbeRefusal(APIError(403)), AddressPicker.WrongServer(tokenSent = false))) {
+      val log = ProbeLog(mapOf(home to "srv"))
+      try {
+        AddressPicker.exchange<String>(
+          base,
+          ServerAddresses(home, "https://away"),
+          "srv",
+          attempt = { url -> if (url == base) throw refused else throw AddressPicker.ProbeNoWord(Timeout()) },
+          answerLost = { it is Timeout },
+          probe = log.probe,
+        )
+        fail("should throw")
+      } catch (e: Exception) {
+        assertTrue("$refused: $e", e is AddressPicker.ProbeNoWord)
+        assertTrue("the pair waits", AddressPicker.noAnswer(e))
+      }
+      assertEquals("$refused", emptyList<String>(), log.asked)
+      try {
+        AddressPicker.exchange<String>(
+          base,
+          ServerAddresses(home, "https://away"),
+          "srv",
+          attempt = { url -> if (url == base) throw refused else throw AddressPicker.WrongServer(tokenSent = false) },
+          answerLost = { it is Timeout },
+          probe = log.probe,
+        )
+        fail("should throw")
+      } catch (e: Exception) {
+        assertFalse("away answered too: the base's error stands", AddressPicker.noAnswer(e))
+      }
+    }
+  }
+
   @Test
   fun aPairingPostThatLostItsAnswerIsRememberedAsPossiblyUsed() {
     val lost = { e: Throwable -> e is Timeout || e is Lost }

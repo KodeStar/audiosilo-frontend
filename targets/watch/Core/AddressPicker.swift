@@ -333,12 +333,13 @@ enum AddressPicker {
   /// home http address under `pairingFallback`'s rule). A server's own answer (`APIError`, not a
   /// gateway's, `noAnswer`, nor a proxy's) at any address ends it: the token is single use.
   /// Anything else at the base goes on to away, but a refusal of its tokenless check or another
-  /// `server_id` there rules out home, on the base's own host. At away, no answer, a proxy's refusal
-  /// or another `server_id` before the POST goes on; a lost answer after it ends it. `tokenMaybeUsed`: an earlier POST of this token
+  /// `server_id` there rules out home, on the base's own host, and then away's no word leaves the
+  /// pair waiting for it. At away, no answer, a proxy's refusal or another `server_id` before the
+  /// POST goes on; a lost answer after it ends it. `tokenMaybeUsed`: an earlier POST of this token
   /// lost its answer, so it never goes to home. `postMaybeUsed` is told each time a POST of the token
   /// loses its answer here (`postMaybeUsed(_:)`), for the caller to remember it. `attempt` exchanges
   /// at a base. Returns the answer and the configured candidate that led to it, or throws the base's
-  /// own error, or away's when its answer or lost answer ends the exchange.
+  /// own error, or away's when its answer, lost answer or no word ends the exchange.
   static func exchange<T>(
     base: String, addresses: ServerAddresses?, serverId: String, tokenMaybeUsed: Bool = false,
     postMaybeUsed maybeUsed: () async -> Void = {},
@@ -372,7 +373,10 @@ enum AddressPicker {
       do {
         return (try await at(away), away)
       } catch let e where !postMaybeUsed(e) && (tokenUnused(e) || (e as? ProbeRefusal)?.response.fromProxy == true
-        || (e as? WrongServer)?.tokenSent == false) {}
+        || (e as? WrongServer)?.tokenSent == false) {
+        // The base is not the way in, and away may answer later: the pair waits for it.
+        if checkFailed, noAnswer(e) { throw e }
+      }
     }
     if !checkFailed, let home = addresses?.home, let proven = await pairingFallback(
       base: base, home: home, serverId: serverId, tokenMaybeUsed: tokenMaybeUsed, probe: probe)

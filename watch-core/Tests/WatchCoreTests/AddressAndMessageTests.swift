@@ -1319,6 +1319,39 @@ final class AddressPickerTests: XCTestCase {
     }
   }
 
+  // A base whose check refused or named another server is not the way in: with no word from away, the
+  // pair waits for it (no answer) rather than ending on the base's refusal. Home stays ruled out.
+  func testARefusedBaseCheckWaitsForAnAwayWithNoWord() async {
+    let refusals: [Error] = [AddressPicker.ProbeRefusal(response: APIError(status: 403)), AddressPicker.WrongServer(tokenSent: false)]
+    for refused in refusals {
+      let log = ProbeLog([home: "srv"])
+      do {
+        _ = try await AddressPicker.exchange(
+          base: base, addresses: ServerAddresses(home: home, away: "https://away"), serverId: "srv",
+          attempt: { url -> String in
+            if url == self.base { throw refused }
+            throw AddressPicker.ProbeNoWord()
+          }, probe: log.probe)
+        XCTFail("should throw")
+      } catch {
+        XCTAssertTrue(error is AddressPicker.ProbeNoWord, "\(refused): \(error)")
+        XCTAssertTrue(AddressPicker.noAnswer(error), "the pair waits")
+      }
+      XCTAssertEqual(log.asked, [], "\(refused)")
+      do {
+        _ = try await AddressPicker.exchange(
+          base: base, addresses: ServerAddresses(home: home, away: "https://away"), serverId: "srv",
+          attempt: { url -> String in
+            if url == self.base { throw refused }
+            throw AddressPicker.WrongServer(tokenSent: false)
+          }, probe: log.probe)
+        XCTFail("should throw")
+      } catch {
+        XCTAssertFalse(AddressPicker.noAnswer(error), "away answered too: the base's error stands")
+      }
+    }
+  }
+
   func testAnUnreadableAnswerAtTheBaseStillTriesTheOtherAddresses() async throws {
     struct CaptivePage: Error {}
     var tried: [String] = []
