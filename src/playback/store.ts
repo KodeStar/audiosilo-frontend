@@ -5734,7 +5734,6 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     // A move to another tab's place still out, on that book: the hot-swap moved it onto its
     // queue (`moveLateTabSeek`).
     const place = shared ?? (lateTabSeek?.np === np ? lateTabSeek.place : null);
-    if (place) adoptTabPlace(np, place);
     let at: { index: number; positionInTrack: number } = place ?? reloadPlace(np);
     let loaded = np;
     // A download of this book that landed while it failed, one the hot-swap could not take
@@ -5768,6 +5767,9 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
         swap = streamSwapOf(np, api, at.index, at.positionInTrack);
       }
     }
+    // Taken only once the press goes on to reload: a check above that gave up leaves the
+    // floor and the next start's reason as they were.
+    if (place) adoptTabPlace(np, place);
     // A place the engine can't play (past its own measure of the file, `pastMeasure`): it would
     // clamp there and run on into the next file, heard before its fault stops it. The book stays
     // in error at its place, nothing played, until the listener moves it back. Not when the
