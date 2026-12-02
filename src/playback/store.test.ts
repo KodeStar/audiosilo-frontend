@@ -2706,6 +2706,19 @@ describe('the download hot-swap across file orders', () => {
         warn.mockRestore();
       }
     });
+
+    it("a stream Retry's failed load rejects as it always did, the book not faulted", async () => {
+      await streamIn(newOrder, { at: 20 });
+      pushSnapshot(snap('error', 20, { trackIndex: 0, duration: 70 }));
+      await flushMicrotasks();
+      (mockSvc.load as jest.Mock).mockRejectedValueOnce(new Error('unreachable'));
+      await expect(usePlayer.getState().retry()).rejects.toThrow('unreachable');
+      (mockSvc.pause as jest.Mock).mockClear();
+      // A play the engine makes by itself is the listener's, not a fault's to pause again.
+      pushSnapshot(snap('playing', 20, { trackIndex: 0, duration: 70 }));
+      await flushMicrotasks();
+      expect(mockSvc.pause).not.toHaveBeenCalled();
+    });
   });
 
   it('gives the download the order the engine plays, and swaps at the same place', async () => {

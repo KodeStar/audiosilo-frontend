@@ -5750,6 +5750,8 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     // not where its first file is (the floor stays 0: `adoptTabPlace`).
     let swap = onto && place?.finished ? { ...onto, index: 0, positionInTrack: 0 } : onto;
     const track = swap ? swap.queue.tracks[swap.index] : np.queue.tracks[at.index];
+    // The reload is onto the stream for a download that is gone (`streamSwapOf`).
+    let toStream = false;
     if (track?.local) {
       // The registry can outlive the bytes (including an evicted browser cache).
       const moves = localMoves;
@@ -5765,6 +5767,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
         const api = resolveClient(np.connectionId);
         if (!api) return get().stop();
         swap = streamSwapOf(np, api, at.index, at.positionInTrack);
+        toStream = swap !== null;
       }
     }
     // Taken only once the press goes on to reload: a check above that gave up leaves the
@@ -5808,7 +5811,10 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
           ),
         true,
       );
-    } catch {
+    } catch (err) {
+      // Only a reload onto the stream for a gone download holds its error here; any other
+      // reload's rejection is the caller's, as it always was.
+      if (!toStream) throw err;
       failedStreamLoad(svc, loaded, at, movesBeforeLoad);
       return;
     }
