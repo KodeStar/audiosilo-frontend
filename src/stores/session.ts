@@ -1116,6 +1116,9 @@ type SessionState = {
       signedInAt?: string;
       /** The reconnect's former identity and paired URL when the server was reset. */
       resetFrom?: Pick<Connection, 'id' | 'serverUrl'>;
+      /** Where the stale identities `retire` names sit when that is not `serverUrl`
+       * (`repairPlan`): the paired URL an HTTPS upgrade moved this sign-in off. */
+      staleAt?: string;
       /** The stale identities at this address (`staleIdentities`: a server that was reset)
        * this sign-in retires: the person signing in's own (`finishConnect` names them). Each
        * is dropped with its token and scoped state, and the new connection takes its place in
@@ -1387,6 +1390,7 @@ export const useSession = create<SessionState>()((set, get) => ({
       serverUrl: plannedUrl,
       signedInAt,
       resetFrom,
+      staleAt,
       serverId,
       token,
       user,
@@ -1457,12 +1461,9 @@ export const useSession = create<SessionState>()((set, get) => ({
       // zombie the reconnect banner keeps re-flagging on every /server hit. Anyone else's
       // stays, flagged 'server-reset' for them: never delete another person from the device.
       // The former paired URL still identifies a reset when the new sign-in upgrades it.
-      const candidates = staleIdentities(
-        existing,
-        serverId,
-        resetFrom?.serverUrl ?? plannedUrl,
-        retire,
-      ).filter((c) => c !== prior);
+      const candidates = staleIdentities(existing, serverId, staleAt ?? plannedUrl, retire).filter(
+        (c) => c !== prior,
+      );
       const stale = candidates.filter((c) => retire?.includes(c.id));
       const staleIds = new Set(stale.map((c) => c.id));
       const kept = new Set(candidates.filter((c) => !staleIds.has(c.id)).map((c) => c.id));

@@ -130,7 +130,7 @@ export async function finishConnect(input: {
           staleIdentities(
             connections,
             serverId,
-            plan.resetFrom?.serverUrl ?? plan.serverUrl,
+            plan.staleAt ?? plan.serverUrl,
             reconnectId !== undefined ? [reconnectId] : [],
           ).map((c) => c.id),
           useProfiles.getState(),
@@ -201,6 +201,7 @@ export async function finishConnect(input: {
     addresses: answer,
     signedInAt,
     resetFrom: plan.resetFrom,
+    staleAt: plan.staleAt,
     retire,
     ...(proxyHeaders ? { proxyHeaders, proxyUnsent: !gotIn } : {}),
     ...(keptRefused ? { proxyKeptRefused: keptRefused } : {}),

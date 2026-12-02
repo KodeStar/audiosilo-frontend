@@ -702,7 +702,9 @@ server's rule) and the HTTPS address does not, so it is probed before use as any
 sign-in at a home address in either the stored routes or the new answer keeps the saved URL.
 The same upgrade applies to a new person on the server, a remembered server, and a confirmed
 reset when HTTPS authenticated the account. A link that used its HTTP fallback keeps the
-previous paired URL. A reset still identifies the old account at its former paired URL.
+previous paired URL. A reset still identifies the old account at its former paired URL, and
+a sign-in through another person's (or the remembered server's) address still looks for the
+signer's stale identity at that connection's paired URL (`repairPlan`'s `staleAt`).
 Signing in at an
 HTTP address keeps a saved HTTPS URL. Within one scheme, signing in through one of the
 connection's own addresses keeps its paired URL. The reconnect

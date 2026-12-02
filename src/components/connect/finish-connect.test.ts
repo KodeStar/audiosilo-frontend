@@ -497,6 +497,42 @@ it('a reset server reached through its away address retires the dead identity', 
   });
 });
 
+it("retires the signer's stale identity at the paired URL another person re-paired the reset server at", async () => {
+  /* eslint-disable-next-line @typescript-eslint/no-require-imports */
+  const { resetProfilesForTests, useProfiles, profileOf } = require('@/stores/profiles');
+  resetProfilesForTests();
+  await useProfiles.getState().hydrate();
+  const paired = 'http://books.example.com';
+  const sam = { ...user, id: 2, username: 'sam' };
+  await finishConnect({
+    serverUrl: paired,
+    session: session('old'),
+    linkAddresses: { away: AWAY },
+  });
+  await finishConnect({
+    serverUrl: paired,
+    session: session('old', { user: sam, token: 'tok-sam' }),
+  });
+  const samProfile = profileOf('old.2')?.id;
+  // The server was reset: Chris signs in again at the paired URL first.
+  await finishConnect({
+    serverUrl: paired,
+    session: session('new', { addresses: { away: AWAY } }),
+    reconnectId: 'old.1',
+  });
+  // Sam's reconnect then signs in over HTTPS through the away address.
+  await finishConnect({
+    serverUrl: AWAY,
+    session: session('new', { user: sam, token: 'tok-sam-new', addresses: { away: AWAY } }),
+    reconnectId: 'old.2',
+  });
+  expect(useSession.getState().connections.map((c) => [c.id, c.serverUrl])).toEqual([
+    ['new.1', paired],
+    ['new.2', AWAY],
+  ]);
+  expect(profileOf('new.2')?.id).toBe(samProfile);
+});
+
 it("another box at a connection's private address is a new server, not that one reset (fe#298)", async () => {
   /* eslint-disable-next-line @typescript-eslint/no-require-imports */
   const { resetProfilesForTests, useProfiles } = require('@/stores/profiles');

@@ -122,6 +122,7 @@ describe('repairPlan', () => {
       serverUrl: AWAY,
       addresses: { home: HOME, away: AWAY },
       resetFrom: { id: conn.id, serverUrl: HOME },
+      staleAt: HOME,
     });
   });
 
@@ -195,10 +196,11 @@ describe('repairPlan', () => {
           userId: 5,
         }),
       ).toEqual({ serverUrl: 'https://kit.example', addresses: undefined });
-      // Another user signing in through one of the server's addresses: that server's.
+      // Another user signing in through one of the server's addresses saves HTTPS, and
+      // looks for their stale identity at that connection's paired URL.
       expect(
         repairPlan({ pending: AWAY, serverId: 'srv-1', connections: [sam, kit], userId: 9 }),
-      ).toEqual({ serverUrl: AWAY, addresses: undefined });
+      ).toEqual({ serverUrl: AWAY, addresses: undefined, staleAt: HOME });
     });
 
     it('carries a reset server over from the reconnect it was started for', () => {
@@ -215,6 +217,7 @@ describe('repairPlan', () => {
         serverUrl: AWAY,
         addresses: { home: HOME, away: AWAY },
         resetFrom: { id: sam.id, serverUrl: HOME },
+        staleAt: HOME,
       });
     });
   });
