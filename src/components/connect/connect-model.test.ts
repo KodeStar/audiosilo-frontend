@@ -153,7 +153,7 @@ describe('repairPlan', () => {
     });
   });
 
-  describe('an HTTPS sign-in at a home the answer names, through none of the base addresses', () => {
+  describe('an HTTPS sign-in at a home the answer names', () => {
     const lan = 'http://192.168.1.5:8080';
     const nas = 'https://nas.local:8443';
     const plan = (input: Partial<Parameters<typeof repairPlan>[0]>) =>
@@ -165,7 +165,7 @@ describe('repairPlan', () => {
         ...input,
       });
 
-    it("saves the HTTPS address, never the remembered server's or another person's HTTP URL", () => {
+    it('saves the HTTPS address, never an HTTP URL of a base it did not come through', () => {
       const known = { serverId: 'srv-9', serverUrl: lan, name: 'NAS' };
       expect(plan({ known }).serverUrl).toBe(nas);
       const other = { id: 'srv-9.2', serverId: 'srv-9', serverUrl: lan, user: { id: 2 } };
@@ -175,6 +175,20 @@ describe('repairPlan', () => {
     it("keeps the signer's own HTTP URL (#577)", () => {
       const own = { id: 'srv-9.1', serverId: 'srv-9', serverUrl: lan, user: { id: 1 } };
       expect(plan({ connections: [own], userId: 1 }).serverUrl).toBe(lan);
+    });
+
+    it("lends the remembered server's or another person's HTTP URL through its own home", () => {
+      const addresses = { home: nas };
+      const known = { serverId: 'srv-9', serverUrl: lan, name: 'NAS', addresses };
+      expect(plan({ known }).serverUrl).toBe(lan);
+      const other = {
+        id: 'srv-9.2',
+        serverId: 'srv-9',
+        serverUrl: lan,
+        addresses,
+        user: { id: 2 },
+      };
+      expect(plan({ connections: [other], userId: 1 }).serverUrl).toBe(lan);
     });
   });
 

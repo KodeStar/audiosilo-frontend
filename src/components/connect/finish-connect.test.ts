@@ -930,7 +930,7 @@ describe('the addresses a pairing taught (link merged with the answer, once)', (
   });
 });
 
-describe('an HTTPS sign-in at a home the answer names, through none of the base addresses', () => {
+describe('an HTTPS sign-in at a home the answer names', () => {
   const lan = 'http://192.168.1.5:8080';
   const nas = 'https://nas.local:8443';
   const signIn = (extra: Partial<AuthSession> = {}) =>
@@ -940,7 +940,7 @@ describe('an HTTPS sign-in at a home the answer names, through none of the base 
     });
 
   it.each(['remembered server', 'new person'] as const)(
-    "never makes the %s's HTTP URL this connection's, so no token goes there",
+    "never makes the %s's HTTP URL this connection's through none of its addresses",
     async (path) => {
       const first = await finishConnect({ serverUrl: lan, session: session('srv-9') });
       if (path === 'remembered server') await useSession.getState().removeConnection(first);
@@ -959,6 +959,36 @@ describe('an HTTPS sign-in at a home the answer names, through none of the base 
         },
       );
       // Nothing reaches the HTTP URL: the token stays on the HTTPS address.
+      expect(requests).toEqual([
+        [nas + '/api/v1/me', 'Bearer nas'],
+        [nas + '/api/v1/server', null],
+        [nas + '/api/v1/me', 'Bearer nas'],
+      ]);
+    },
+  );
+
+  it.each(['remembered server', 'new person'] as const)(
+    "keeps the %s's HTTP URL when the sign-in came through its home, the token on HTTPS first",
+    async (path) => {
+      const first = await finishConnect({
+        serverUrl: lan,
+        session: session('srv-9', { addresses: { home: nas } }),
+      });
+      if (path === 'remembered server') await useSession.getState().removeConnection(first);
+      const id = await signIn(
+        path === 'new person' ? { user: { ...user, id: 2, username: 'sam' } } : {},
+      );
+      const c = useSession.getState().connections.find((item) => item.id === id)!;
+      expect(c).toMatchObject({ serverUrl: lan, token: 'nas', addresses: { home: nas } });
+      const requests = await recordRequests(
+        () => 'srv-9',
+        async () => {
+          await resolveClient(id)!.me();
+          await repick(id);
+          await resolveClient(id)!.me();
+        },
+      );
+      // The home answered as this server: the token never went to the lent HTTP URL.
       expect(requests).toEqual([
         [nas + '/api/v1/me', 'Bearer nas'],
         [nas + '/api/v1/server', null],
