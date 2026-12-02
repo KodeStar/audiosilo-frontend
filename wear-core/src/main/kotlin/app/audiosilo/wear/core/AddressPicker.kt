@@ -57,12 +57,13 @@ data class URLEndpoint(val scheme: String, val host: String, val port: String) {
   }
 }
 
-/** Asks an address who it is with NO token; the `server_id` it answered, else null. Never throws. */
+/** The base that served a tokenless server check and the `server_id` it named ("": none). */
 data class ServerAnswer(val base: String, val id: String) {
   fun proven(serverId: String): String? = base.takeIf { id.isNotEmpty() && id == serverId }
   fun idAt(address: String): String? = id.takeIf { AddressPicker.sameURL(base, address) }
 }
 
+/** Asks an address who it is with NO token; its answer, else null. Never throws. */
 typealias ServerProbe = suspend (String) -> ServerAnswer?
 
 /** An exchange's answer and the base that gave it. */
@@ -178,6 +179,17 @@ object AddressPicker {
     val a = URLEndpoint.parse(asked) ?: return false
     val b = URLEndpoint.parse(answered) ?: return false
     return a == b || (a.host == b.host && a.scheme == "http" && a.port == "80" && b.scheme == "https" && b.port == "443")
+  }
+
+  /**
+   * Whether a tokenless probe may follow a redirect hop: its own address, or https on the same host
+   * (a reverse proxy on a custom port too). Never a downgrade or another host. Shared cases in
+   * watch-core/Tests/WatchCoreTests/Fixtures/probe-redirect.json.
+   */
+  fun probeRedirect(from: String, to: String): Boolean {
+    val a = URLEndpoint.parse(from) ?: return false
+    val b = URLEndpoint.parse(to) ?: return false
+    return a == b || (a.scheme == "http" && b.scheme == "https" && a.host == b.host)
   }
 
   /**

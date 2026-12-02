@@ -163,6 +163,19 @@ class AddressPickerTest {
     val followed: Boolean,
   )
 
+  @Serializable
+  private data class ProbeRedirectVector(val name: String, val from: String, val to: String, val followed: Boolean)
+
+  // fe#568: a tokenless probe follows only its own address or the same host's https. The Apple Watch
+  // reads the same cases.
+  @Test
+  fun theSharedProbeRedirectRule() {
+    val json = requireNotNull(javaClass.getResource("/probe-redirect.json")).readText()
+    val vectors = Json.decodeFromString<List<ProbeRedirectVector>>(json)
+    assertTrue(vectors.isNotEmpty())
+    for (v in vectors) assertEquals(v.name, v.followed, AddressPicker.probeRedirect(v.from, v.to))
+  }
+
   // fe#568: what a POST carries stays at its own address. The Apple Watch reads the same cases.
   @Test
   fun theSharedRedirectRule() {

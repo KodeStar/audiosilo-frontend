@@ -95,9 +95,12 @@ class ApiClient(
   /**
    * The answer's body when it is a success; else the server's answer as an `APIError`. The body is
    * read off the caller's thread: the model calls from the main thread, where a body still on the
-   * wire must not be read. A probe checks each redirect before accepting the final URL.
+   * wire must not be read.
    */
-  private suspend fun execute(r: Request, timeout: Double, probing: Boolean = false): Pair<String, HttpUrl> =
+  private suspend fun execute(r: Request, timeout: Double): String = answer(r, timeout).first
+
+  /** [execute]'s body and the URL that answered. A probe checks each redirect hop (`AddressPicker.probeRedirect`). */
+  private suspend fun answer(r: Request, timeout: Double, probing: Boolean = false): Pair<String, HttpUrl> =
     withContext(Dispatchers.IO) {
       // The client's read timeout cuts a slow answer whatever the call's budget, so a longer
       // budget (an unscanned book indexed on demand) needs a client that waits as long.
@@ -109,7 +112,7 @@ class ApiClient(
           var hop: Response? = resp
           while (hop != null) {
             val previous = hop.priorResponse?.request?.url ?: r.url
-            if (!probeRedirect(previous, hop.request.url)) throw IOException("another address answers for $base")
+            if (!AddressPicker.probeRedirect(previous.toString(), hop.request.url.toString())) throw IOException("another address answers for $base")
             hop = hop.priorResponse
           }
         }
@@ -160,7 +163,7 @@ class ApiClient(
   private suspend fun <T> send(r: Request, serializer: KSerializer<T>, timeout: Double = TIMEOUT): T =
     withContext(Dispatchers.IO) {
       stillHolds()
-      Wire.json.decodeFromString(serializer, execute(r, timeout).first)
+      Wire.json.decodeFromString(serializer, execute(r, timeout))
     }
 
   // Routes
@@ -170,7 +173,7 @@ class ApiClient(
 
   suspend fun serverAnswer(timeout: Double = TIMEOUT): Pair<ServerInfo, String> = withContext(Dispatchers.IO) {
     val request = request("GET", "/server")
-    val (body, answered) = execute(request, timeout, probing = true)
+    val (body, answered) = answer(request, timeout, probing = true)
     val at = probeBase(base, request.url, answered) ?: throw IOException("another address answers for $base")
     Wire.json.decodeFromString(ServerInfo.serializer(), body) to at
   }
@@ -199,7 +202,7 @@ class ApiClient(
     return withContext(Dispatchers.IO) {
       Wire.json.decodeFromString(
         AuthSession.serializer(),
-        execute(request("POST", "/auth/exchange", body = body.toString()), TIMEOUT).first,
+        execute(request("POST", "/auth/exchange", body = body.toString()), TIMEOUT),
       )
     }
   }
@@ -308,11 +311,8 @@ class ApiClient(
       throw APIError.of(resp.code, body, resp.header("Retry-After"), resp.header(UnauthorizedOrigin.HEADER), marksUnauthorized)
     }
 
-    private fun probeRedirect(from: HttpUrl, to: HttpUrl): Boolean = from.host == to.host &&
-      ((from.scheme == to.scheme && from.port == to.port) || (!from.isHttps && to.isHttps))
-
     internal fun probeBase(base: String, from: HttpUrl, answered: HttpUrl): String? {
-      if (!probeRedirect(from, answered)) return null
+      if (!AddressPicker.probeRedirect(from.toString(), answered.toString())) return null
       if (from.scheme == answered.scheme) return base
       val path = answered.encodedPath.trimEnd('/')
       val suffix = "/api/v1/server"

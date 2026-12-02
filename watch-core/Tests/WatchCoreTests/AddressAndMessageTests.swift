@@ -223,7 +223,7 @@ final class AddressPickTests: XCTestCase {
     // An upload's address beside the pick.
     log.ids = [paired: "srv", away: "srv"]
     await pick.repick(serverURL: paired, addresses: addrs, serverId: "srv")
-    _ = await pick.provenBase(away, serverURL: paired, addresses: addrs, serverId: "srv") != nil
+    _ = await pick.provenBase(away, serverURL: paired, addresses: addrs, serverId: "srv")
     XCTAssertEqual(pick.current, paired)
     XCTAssertTrue(pick.holds(away))
   }
@@ -1048,6 +1048,22 @@ final class AddressPickerTests: XCTestCase {
       XCTAssertEqual(AddressPicker.answersItself(asked: v.asked, answered: v.answered), v.itself, v.name)
     }
     XCTAssertFalse(AddressPicker.answersItself(asked: vectors[0].asked, answered: nil))
+  }
+
+  // fe#568: a tokenless probe follows only its own address or the same host's https. Wear reads the same cases.
+  func testTheSharedProbeRedirectRule() throws {
+    struct Vector: Decodable {
+      var name: String
+      var from: String
+      var to: String
+      var followed: Bool
+    }
+    let url = try XCTUnwrap(Bundle.module.url(forResource: "probe-redirect", withExtension: "json"))
+    let vectors = try JSONDecoder().decode([Vector].self, from: Data(contentsOf: url))
+    XCTAssertFalse(vectors.isEmpty)
+    for v in vectors {
+      XCTAssertEqual(AddressPicker.probeRedirect(from: URL(string: v.from), to: URL(string: v.to)), v.followed, v.name)
+    }
   }
 
   // fe#568: what a POST carries stays at its own address. Wear reads the same cases.

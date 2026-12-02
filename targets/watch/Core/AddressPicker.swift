@@ -221,7 +221,8 @@ enum AddressPicker {
     return a == b || (a.host == b.host && a.scheme == "http" && a.port == "80" && b.scheme == "https" && b.port == "443")
   }
 
-  /// A probe can move to HTTPS on the same host, including a reverse proxy on a custom port.
+  /// A probe can move to HTTPS on the same host, including a reverse proxy on a custom port. Shared
+  /// cases in watch-core/Tests/WatchCoreTests/Fixtures/probe-redirect.json.
   static func probeRedirect(from: URL?, to: URL?) -> Bool {
     guard let a = URLEndpoint(from), let b = URLEndpoint(to) else { return false }
     return a == b || (a.scheme == "http" && b.scheme == "https" && a.host == b.host)
