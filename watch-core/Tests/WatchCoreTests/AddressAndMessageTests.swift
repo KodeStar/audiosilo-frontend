@@ -1243,6 +1243,56 @@ final class AddressPickerTests: XCTestCase {
     XCTAssertEqual(tried, [base])
   }
 
+  // A POST that timed out may have used the token: the caller is told, and home never gets it.
+  // No word from the tokenless check is no POST: nothing is told, and a proven home still gets it.
+  func testATimedOutPostIsToldAndKeepsTheTokenFromHome() async throws {
+    var told = 0
+    var tried: [String] = []
+    let log = ProbeLog([home: "srv"])
+    do {
+      _ = try await AddressPicker.exchange(
+        base: base, addresses: ServerAddresses(home: home, away: "https://away"), serverId: "srv",
+        postTimedOut: { told += 1 },
+        attempt: { url -> String in
+          tried.append(url)
+          if url == self.base { throw URLError(.timedOut) }
+          throw URLError(.cannotConnectToHost)
+        }, probe: log.probe)
+      XCTFail("should throw")
+    } catch { XCTAssertEqual((error as? URLError)?.code, .timedOut, "the base's own error is reported") }
+    XCTAssertEqual(told, 1)
+    XCTAssertEqual(tried, [base, "https://away"], "away is https: it still gets the token")
+    XCTAssertEqual(log.asked, [])
+
+    told = 0
+    do {
+      _ = try await AddressPicker.exchange(
+        base: base, addresses: ServerAddresses(home: home, away: "https://away"), serverId: "srv",
+        postTimedOut: { told += 1 },
+        attempt: { url -> String in
+          if url == self.base { throw AddressPicker.ProbeNoWord() }
+          throw APIError(status: 504)
+        }, probe: log.probe)
+      XCTFail("should throw")
+    } catch { XCTAssertEqual((error as? APIError)?.status, 504, "away's gateway timeout ends it") }
+    XCTAssertEqual(told, 1)
+    XCTAssertEqual(log.asked, [])
+
+    told = 0
+    tried = []
+    let result = try await AddressPicker.exchange(
+      base: base, addresses: ServerAddresses(home: home), serverId: "srv",
+      postTimedOut: { told += 1 },
+      attempt: { url -> String in
+        tried.append(url)
+        if url == self.base { throw AddressPicker.ProbeNoWord() }
+        return "session"
+      }, probe: log.probe)
+    XCTAssertEqual(result.candidate, home)
+    XCTAssertEqual(told, 0)
+    XCTAssertEqual(tried, [base, home])
+  }
+
   func testAnUnreadableAnswerAtTheBaseStillTriesTheOtherAddresses() async throws {
     struct CaptivePage: Error {}
     var tried: [String] = []

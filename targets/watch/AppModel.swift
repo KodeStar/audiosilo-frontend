@@ -908,16 +908,12 @@ final class AppModel: ObservableObject {
       let (answer, candidate) = try await AddressPicker.exchange(
         base: p.baseURL, addresses: p.addresses, serverId: p.serverId,
         tokenMaybeUsed: postTimedOutToken == p.pairingToken,
+        postTimedOut: { postTimedOutToken = p.pairingToken },
         attempt: { url in
           let asked = ContinuousClock.now
           let at = try await APIClient(base: url, token: nil, marksUnauthorized: marks).pairingBase(serverId: p.serverId)
-          let a: (session: AuthSession, itself: Bool)
-          do {
-            a = try await APIClient(base: at, token: nil, marksUnauthorized: marks).exchange(p, deviceName: deviceName)
-          } catch {
-            if AddressPicker.postTimedOut(error) { postTimedOutToken = p.pairingToken }
-            throw error
-          }
+          let a = try await APIClient(base: at, token: nil, marksUnauthorized: marks)
+            .exchange(p, deviceName: deviceName)
           return (session: a.session, base: a.itself ? at : nil, asked: asked)
         },
         probe: APIClient.probeServer)

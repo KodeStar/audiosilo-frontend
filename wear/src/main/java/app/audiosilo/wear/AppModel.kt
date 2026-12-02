@@ -1145,13 +1145,7 @@ class AppModel private constructor(private val context: Context) {
           attempt = { url ->
             val asked = AddressRouter.SINCE_BOOT()
             val at = ApiClient(url, null, marksUnauthorized = marks).pairingBase(p.serverId)
-            val s =
-              try {
-                ApiClient(at, null, marksUnauthorized = marks).exchange(p.pairingToken, deviceName)
-              } catch (e: Exception) {
-                if (AddressPicker.postTimedOut(e, ApiClient::isTimeout)) postTimedOutToken = p.pairingToken
-                throw e
-              }
+            val s = ApiClient(at, null, marksUnauthorized = marks).exchange(p.pairingToken, deviceName)
             if (s.serverId != p.serverId || s.user.id != p.userId) {
               endStray(s, at)
               throw AddressPicker.WrongServer()
@@ -1161,6 +1155,7 @@ class AppModel private constructor(private val context: Context) {
           isTimeout = ApiClient::isTimeout,
           probe = { ApiClient.probeServer(it) },
           tokenMaybeUsed = postTimedOutToken == p.pairingToken,
+          onPostTimedOut = { postTimedOutToken = p.pairingToken },
         )
       } catch (e: CancellationException) {
         throw e

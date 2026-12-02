@@ -264,9 +264,10 @@ object AddressPicker {
    * refusal of its tokenless check or another `server_id` there rules out home, on the base's own
    * host. At away, no answer, a proxy's refusal or another `server_id` before the POST goes on; a
    * timeout after it ends it. [tokenMaybeUsed]: an earlier POST of this token timed out, so it never
-   * goes to home. `attempt` proves and exchanges at a base. Returns the answer and the configured
-   * candidate that led to it, or throws the base's own error, or away's when its answer or timeout
-   * ends the exchange.
+   * goes to home. [onPostTimedOut] is told each time a POST of the token times out here
+   * ([postTimedOut]), for the caller to remember it. `attempt` proves and exchanges at a base.
+   * Returns the answer and the configured candidate that led to it, or throws the base's own error,
+   * or away's when its answer or timeout ends the exchange.
    */
   suspend fun <T> exchange(
     base: String,
@@ -276,10 +277,23 @@ object AddressPicker {
     isTimeout: (Throwable) -> Boolean,
     probe: ServerProbe,
     tokenMaybeUsed: Boolean = false,
+    onPostTimedOut: () -> Unit = {},
   ): Exchanged<T> {
+    // The tokenless check reports its own failures as [ProbeNoWord]: a timeout here followed the POST.
+    var maybeUsed = tokenMaybeUsed
+    suspend fun at(url: String): T =
+      try {
+        attempt(url)
+      } catch (e: Exception) {
+        if (postTimedOut(e, isTimeout)) {
+          maybeUsed = true
+          onPostTimedOut()
+        }
+        throw e
+      }
     val firstError: Exception
     try {
-      return Exchanged(attempt(base), base)
+      return Exchanged(at(base), base)
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
@@ -291,7 +305,7 @@ object AddressPicker {
     val away = addresses?.away
     if (away != null && !sameURL(away, base) && !(checkFailed && isHome(away, addresses))) {
       try {
-        return Exchanged(attempt(away), away)
+        return Exchanged(at(away), away)
       } catch (e: Exception) {
         val goesOn = tokenUnused(e) || (e is ProbeRefusal && e.response.fromProxy) || (e is WrongServer && !e.tokenSent)
         if (!goesOn || postTimedOut(e, isTimeout)) throw e
@@ -299,10 +313,10 @@ object AddressPicker {
     }
     val home = addresses?.home
     if (!checkFailed && home != null) {
-      val proven = pairingFallback(base, home, serverId, tokenMaybeUsed || postTimedOut(firstError, isTimeout), probe)
+      val proven = pairingFallback(base, home, serverId, maybeUsed, probe)
       if (proven != null) {
         try {
-          return Exchanged(attempt(proven), home)
+          return Exchanged(at(proven), home)
         } catch (e: Exception) {
           if (!tokenUnused(e)) throw e
         }

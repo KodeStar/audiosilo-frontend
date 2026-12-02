@@ -285,8 +285,9 @@ class ApiClientTest {
       "away-proxy" to PairCase("https://proxied-away.test", allowed = true, home = true, post = "home"),
       "away-other" to PairCase("https://other-away.test", allowed = true, home = true, post = "home"),
       "away-refusal" to PairCase("https://refusing-away.test", allowed = false, home = false, post = null),
-      // An earlier POST of this token timed out: home never gets it.
+      // An earlier POST of this token timed out: home never gets it, an https away still does.
       "used" to PairCase(null, allowed = false, home = false, post = null, used = true),
+      "used-away" to PairCase(good, allowed = true, home = false, post = good, used = true),
     )
     for ((mode, c) in cases) {
       val away = if (c.away == "home") home else c.away
@@ -305,7 +306,7 @@ class ApiClientTest {
         }
         val body = if (req.method == "GET") {
           assertEquals("/api/v1/server", req.url.encodedPath)
-          val timesOut = listOf("timeout", "home-other", "away-post-timeout", "away-proxy", "away-other", "away-refusal", "used")
+          val timesOut = listOf("timeout", "home-other", "away-post-timeout", "away-proxy", "away-other", "away-refusal", "used", "used-away")
           if (paired && mode in timesOut) throw SocketTimeoutException()
           val other = (paired && mode in listOf("other", "other-away")) || (!req.url.isHttps && mode == "home-other") ||
             host == "other-away.test"

@@ -317,16 +317,31 @@ enum AddressPicker {
   /// Anything else at the base goes on to away, but a refusal of its tokenless check or another
   /// `server_id` there rules out home, on the base's own host. At away, no answer, a proxy's refusal
   /// or another `server_id` before the POST goes on; a timeout after it ends it. `tokenMaybeUsed`:
-  /// an earlier POST of this token timed out, so it never goes to home. `attempt` exchanges at a
-  /// base. Returns the answer and the configured candidate that led to it, or throws the base's own
-  /// error, or away's when its answer or timeout ends the exchange.
+  /// an earlier POST of this token timed out, so it never goes to home. `postTimedOut` is told each
+  /// time a POST of the token times out here (`postTimedOut(_:)`), for the caller to remember it.
+  /// `attempt` exchanges at a base. Returns the answer and the configured candidate that led to it,
+  /// or throws the base's own error, or away's when its answer or timeout ends the exchange.
   static func exchange<T>(
     base: String, addresses: ServerAddresses?, serverId: String, tokenMaybeUsed: Bool = false,
+    postTimedOut timedOut: () async -> Void = {},
     attempt: (String) async throws -> T, probe: ServerProbe
   ) async throws -> (answer: T, candidate: String) {
+    // The tokenless check reports its own failures as `ProbeNoWord`: a timeout here followed the POST.
+    var tokenMaybeUsed = tokenMaybeUsed
+    func at(_ url: String) async throws -> T {
+      do {
+        return try await attempt(url)
+      } catch {
+        if postTimedOut(error) {
+          tokenMaybeUsed = true
+          await timedOut()
+        }
+        throw error
+      }
+    }
     let firstError: Error
     do {
-      return (try await attempt(base), base)
+      return (try await at(base), base)
     } catch let e as WrongServer where e.tokenSent {
       throw e
     } catch let e as APIError where !tokenUnused(e) {
@@ -337,16 +352,15 @@ enum AddressPicker {
     let checkFailed = firstError is ProbeRefusal || firstError is WrongServer
     if let away = addresses?.away, !sameURL(away, base), !(checkFailed && isHome(away, addresses)) {
       do {
-        return (try await attempt(away), away)
+        return (try await at(away), away)
       } catch let e where !postTimedOut(e) && (tokenUnused(e) || (e as? ProbeRefusal)?.response.fromProxy == true
         || (e as? WrongServer)?.tokenSent == false) {}
     }
     if !checkFailed, let home = addresses?.home, let proven = await pairingFallback(
-      base: base, home: home, serverId: serverId, tokenMaybeUsed: tokenMaybeUsed || postTimedOut(firstError),
-      probe: probe)
+      base: base, home: home, serverId: serverId, tokenMaybeUsed: tokenMaybeUsed, probe: probe)
     {
       do {
-        return (try await attempt(proven), home)
+        return (try await at(proven), home)
       } catch let e where tokenUnused(e) {}
     }
     throw firstError

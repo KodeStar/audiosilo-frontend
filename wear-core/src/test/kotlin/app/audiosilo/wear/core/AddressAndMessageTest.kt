@@ -362,6 +362,76 @@ class AddressPickerTest {
     assertEquals(listOf(base), tried)
   }
 
+  /**
+   * A POST that timed out may have used the token: the caller is told, and home never gets it. No word
+   * from the tokenless check is no POST: nothing is told, and a proven home still gets it.
+   */
+  @Test
+  fun aTimedOutPostIsToldAndKeepsTheTokenFromHome() = runBlocking {
+    var told = 0
+    val tried = ArrayList<String>()
+    val log = ProbeLog(mapOf(home to "srv"))
+    try {
+      AddressPicker.exchange<String>(
+        base,
+        ServerAddresses(home, "https://away"),
+        "srv",
+        attempt = { url ->
+          tried += url
+          if (url == base) throw Timeout()
+          throw TLSFailure()
+        },
+        isTimeout = { it is Timeout },
+        probe = log.probe,
+        onPostTimedOut = { told++ },
+      )
+      fail("should throw")
+    } catch (e: Timeout) {
+      // the base's own error is reported
+    }
+    assertEquals(1, told)
+    assertEquals("away is https: it still gets the token", listOf(base, "https://away"), tried)
+    assertEquals(emptyList<String>(), log.asked)
+
+    told = 0
+    try {
+      AddressPicker.exchange<String>(
+        base,
+        ServerAddresses(home, "https://away"),
+        "srv",
+        attempt = { url -> if (url == base) throw AddressPicker.ProbeNoWord(Timeout()) else throw APIError(504) },
+        isTimeout = { it is Timeout },
+        probe = log.probe,
+        onPostTimedOut = { told++ },
+      )
+      fail("should throw")
+    } catch (e: APIError) {
+      assertEquals("away's gateway timeout ends it", 504, e.status)
+    }
+    assertEquals(1, told)
+    assertEquals(emptyList<String>(), log.asked)
+
+    told = 0
+    tried.clear()
+    val result =
+      AddressPicker.exchange(
+        base,
+        ServerAddresses(home),
+        "srv",
+        attempt = { url ->
+          tried += url
+          if (url == base) throw AddressPicker.ProbeNoWord(Timeout())
+          "session"
+        },
+        isTimeout = { it is Timeout },
+        probe = log.probe,
+        onPostTimedOut = { told++ },
+      )
+    assertEquals(home, result.candidate)
+    assertEquals(0, told)
+    assertEquals(listOf(base, home), tried)
+  }
+
   @Test
   fun aTimedOutPairingPostIsRememberedAsPossiblyUsed() {
     val isTimeout = { e: Throwable -> e is Timeout }

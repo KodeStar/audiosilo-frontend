@@ -50,7 +50,7 @@ private final class PairingProtocol: URLProtocol {
       switch (url.scheme, host) {
       case ("https", "pair-timeout.test"), ("https", "pair-home-other.test"), ("https", "pair-away-post-timeout.test"),
         ("https", "pair-away-proxy.test"), ("https", "pair-away-refusal.test"), ("https", "pair-away-other.test"),
-        ("https", "pair-used.test"):
+        ("https", "pair-used.test"), ("https", "pair-used-away.test"):
         client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
         return
       case ("https", "pair-408.test"): code = 408
@@ -173,8 +173,9 @@ final class AddressProofTests: XCTestCase {
       "away-proxy": Case(away: "https://proxied-away.test", allowed: true, home: true, post: "home"),
       "away-other": Case(away: "https://other-away.test", allowed: true, home: true, post: "home"),
       "away-refusal": Case(away: "https://refusing-away.test", allowed: false, home: false, post: nil),
-      // An earlier POST of this token timed out: home never gets it.
+      // An earlier POST of this token timed out: home never gets it, an https away still does.
       "used": Case(away: nil, used: true, allowed: false, home: false, post: nil),
+      "used-away": Case(away: good, used: true, allowed: true, home: false, post: good),
     ]
     for (mode, c) in cases {
       let base = "https://pair-\(mode).test:8080"
