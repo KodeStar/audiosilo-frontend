@@ -39,6 +39,14 @@ describe('repairPlan', () => {
     ).toEqual({ serverUrl: AWAY, addresses: { away: AWAY } });
   });
 
+  it('keeps the saved HTTP URL when the account signs in at its own HTTPS home address', () => {
+    const home = 'https://nas.local:8443';
+    const atHome = { ...conn, serverUrl: 'http://books.example.com', addresses: { home } };
+    expect(
+      repairPlan({ pending: home, serverId: 'srv-1', connections: [atHome], answer: { home } }),
+    ).toEqual({ serverUrl: 'http://books.example.com', addresses: { home } });
+  });
+
   it('keeps the paired URL for another known HTTPS address', () => {
     const paired = 'https://original.example.com';
     expect(

@@ -45,9 +45,9 @@ export type RepairConnection = AddressedConnection & {
  *
  * - **The same connection again**: upgrade its saved HTTP URL when the account signs in
  *   over HTTPS (a home-network HTTP URL becomes its home address when it has none). A link
- *   that only answered at its HTTP home keeps the saved URL. Signing in over HTTP keeps a
- *   saved HTTPS URL. Within one scheme, keep the paired URL for a known address and accept
- *   a newly entered address.
+ *   that only answered at its HTTP home, or a sign-in at the connection's own home address,
+ *   keeps the saved URL. Signing in over HTTP keeps a saved HTTPS URL. Within one scheme,
+ *   keep the paired URL for a known address and accept a newly entered address.
  * - **A server that was reset** (the banner's connection, reached through one of its own
  *   addresses, answered with a NEW `server_id`): store the old connection's `serverUrl`,
  *   so the session store retires the dead identity (it drops a connection to another
@@ -81,7 +81,10 @@ export function repairPlan(input: {
   const prior =
     userId === undefined ? onServer : priorConnection(connections, serverId, userId, username);
   if (prior) {
-    if (isHttpsUpgrade(prior.serverUrl, pending)) {
+    // A sign-in at the connection's own home address keeps the saved URL (below), whatever
+    // its scheme: the home address never becomes the one used when home is not an option.
+    const atHome = !!prior.addresses?.home && sameUrl(pending, prior.addresses.home);
+    if (!atHome && isHttpsUpgrade(prior.serverUrl, pending)) {
       // Only when the HTTPS address itself answered, never a link's HTTP fallback.
       const viaFallback = !!input.answeredAt && !sameUrl(input.answeredAt, pending);
       if (viaFallback) return { serverUrl: prior.serverUrl, addresses: answer };
