@@ -49,8 +49,8 @@ export type RepairConnection = AddressedConnection & {
  * the old connection's addresses. Its old paired URL identifies the stale accounts
  * even when this sign-in saves a different URL. So does the paired URL of another
  * person's connection or the remembered server when the sign-in came in through one of
- * their addresses (`staleAt`): a reset server's dead identities sit at that URL, not at
- * the HTTPS address this sign-in upgrades to.
+ * their addresses (`staleAt`): a reset server's dead identities can sit at that URL as
+ * well as at the HTTPS address this sign-in upgrades to, and both are searched.
  *
  * Signing in at HTTPS upgrades a saved HTTP URL unless that HTTPS address is a home
  * or only the link's HTTP fallback answered. Another person's connection or the remembered

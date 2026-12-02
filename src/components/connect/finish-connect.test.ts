@@ -548,6 +548,43 @@ it("retires the signer's stale identity at the paired URL another person re-pair
   expect(profileOf('new.2')?.id).toBe(samProfile);
 });
 
+it("retires the signer's stale identity at the HTTPS URL they signed in at, past another person's paired URL", async () => {
+  /* eslint-disable-next-line @typescript-eslint/no-require-imports */
+  const { resetProfilesForTests, useProfiles, profileOf } = require('@/stores/profiles');
+  resetProfilesForTests();
+  await useProfiles.getState().hydrate();
+  const paired = 'http://books.example.com';
+  const sam = { ...user, id: 2, username: 'sam' };
+  await finishConnect({
+    serverUrl: paired,
+    session: session('old'),
+    linkAddresses: { away: AWAY },
+  });
+  // Sam paired at the HTTPS address.
+  await finishConnect({
+    serverUrl: AWAY,
+    session: session('old', { user: sam, token: 'tok-sam' }),
+  });
+  const samProfile = profileOf('old.2')?.id;
+  // The server was reset: Chris signs in again at the paired URL first.
+  await finishConnect({
+    serverUrl: paired,
+    session: session('new', { addresses: { away: AWAY } }),
+    reconnectId: 'old.1',
+  });
+  // Sam's reconnect signs in at the HTTPS address their dead identity sits at.
+  await finishConnect({
+    serverUrl: AWAY,
+    session: session('new', { user: sam, token: 'tok-sam-new', addresses: { away: AWAY } }),
+    reconnectId: 'old.2',
+  });
+  expect(useSession.getState().connections.map((c) => [c.id, c.serverUrl])).toEqual([
+    ['new.1', paired],
+    ['new.2', AWAY],
+  ]);
+  expect(profileOf('new.2')?.id).toBe(samProfile);
+});
+
 it('puts back the pick a re-pair had when storing the HTTPS sign-in fails', async () => {
   const id = await finishConnect({ serverUrl: HOME, session: session('srv-1') });
   useAddressRoute.setState({ picks: { [id]: HOME } });

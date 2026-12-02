@@ -130,7 +130,7 @@ export async function finishConnect(input: {
           staleIdentities(
             connections,
             serverId,
-            plan.staleAt ?? plan.serverUrl,
+            plan.staleAt ? [plan.serverUrl, plan.staleAt] : plan.serverUrl,
             reconnectId !== undefined ? [reconnectId] : [],
           ).map((c) => c.id),
           useProfiles.getState(),

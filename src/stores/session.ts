@@ -992,6 +992,8 @@ export function onConnectionRenamed(fn: (oldId: string, newId: string) => void):
  * same address under ANOTHER `server_id` (a rebuilt server mints a new id at the same URL,
  * so their tokens are dead). Never because the user differs: a second person on the same
  * server is not stale. Which of them the sign-in may retire is the caller's (`retire`).
+ * Several addresses (the URL a sign-in saves and the paired URL an HTTPS upgrade moved it
+ * off, `repairPlan`'s `staleAt`) find the connections at any of them.
  *
  * At a home-network address (`looksLikeHomeAddress`: a private IP, a `.local` name) another
  * `server_id` is as likely another box at the same address on another network as this
@@ -1001,15 +1003,16 @@ export function onConnectionRenamed(fn: (oldId: string, newId: string) => void):
 export function staleIdentities<C extends { id: string; serverId?: string; serverUrl: string }>(
   connections: readonly C[],
   serverId: string,
-  serverUrl: string,
+  serverUrl: string | readonly string[],
   named: readonly string[] = [],
 ): C[] {
-  const home = looksLikeHomeAddress(serverUrl);
+  const urls = typeof serverUrl === 'string' ? [serverUrl] : serverUrl;
   return connections.filter(
     (c) =>
       serverIdOf(c) !== serverId &&
-      sameUrl(c.serverUrl, serverUrl) &&
-      (!home || named.includes(c.id)),
+      urls.some(
+        (url) => sameUrl(c.serverUrl, url) && (!looksLikeHomeAddress(url) || named.includes(c.id)),
+      ),
   );
 }
 
@@ -1117,7 +1120,7 @@ type SessionState = {
       signedInAt?: string;
       /** The reconnect's former identity and paired URL when the server was reset. */
       resetFrom?: Pick<Connection, 'id' | 'serverUrl'>;
-      /** Where the stale identities `retire` names sit when that is not `serverUrl`
+      /** Where else the stale identities `retire` names can sit besides `serverUrl`
        * (`repairPlan`): the paired URL an HTTPS upgrade moved this sign-in off. */
       staleAt?: string;
       /** The stale identities at this address (`staleIdentities`: a server that was reset)
@@ -1464,10 +1467,14 @@ export const useSession = create<SessionState>()((set, get) => ({
       // dead). The person signing in's own (`retire`) is dropped here, or re-pairing leaves a
       // zombie the reconnect banner keeps re-flagging on every /server hit. Anyone else's
       // stays, flagged 'server-reset' for them: never delete another person from the device.
-      // The former paired URL still identifies a reset when the new sign-in upgrades it.
-      const candidates = staleIdentities(existing, serverId, staleAt ?? plannedUrl, retire).filter(
-        (c) => c !== prior,
-      );
+      // The former paired URL still identifies a reset when the new sign-in upgrades it, as
+      // the URL it saves does.
+      const candidates = staleIdentities(
+        existing,
+        serverId,
+        staleAt ? [plannedUrl, staleAt] : plannedUrl,
+        retire,
+      ).filter((c) => c !== prior);
       const stale = candidates.filter((c) => retire?.includes(c.id));
       const staleIds = new Set(stale.map((c) => c.id));
       const kept = new Set(candidates.filter((c) => !staleIds.has(c.id)).map((c) => c.id));
