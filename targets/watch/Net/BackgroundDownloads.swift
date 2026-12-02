@@ -102,7 +102,7 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
     BackgroundSync.tag(task.taskDescription, as: DownloadTaskTag.self)
   }
 
-  private static func authorization(of task: URLSessionTask) -> String? {
+  static func authorization(of task: URLSessionTask) -> String? {
     task.originalRequest?.value(forHTTPHeaderField: "Authorization") ?? task.currentRequest?.value(forHTTPHeaderField: "Authorization")
   }
 

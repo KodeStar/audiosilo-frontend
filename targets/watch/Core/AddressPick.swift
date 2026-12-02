@@ -30,6 +30,11 @@ final class AddressPick {
 
   private func source(_ base: String) -> String { sources[AddressPicker.trimSlashes(base)] ?? base }
 
+  /// Record that `candidate` proved `base` (nothing when it answered there itself).
+  private func note(_ base: String, via candidate: String) {
+    sources[AddressPicker.trimSlashes(base)] = AddressPicker.sameURL(base, candidate) ? nil : candidate
+  }
+
   private func eligible(_ base: String?, serverURL: String, addresses: ServerAddresses?) -> String? {
     guard let base, AddressPicker.isOwn(source(base), serverURL: serverURL, addresses: addresses) else { return nil }
     return base
@@ -119,9 +124,8 @@ final class AddressPick {
       previous.insert(AddressPicker.trimSlashes(url))
       if let answer { previous.insert(AddressPicker.trimSlashes(answer.base)) }
       if let base {
-        let key = AddressPicker.trimSlashes(base)
-        previous.remove(key)
-        self.sources[key] = AddressPicker.sameURL(base, url) ? nil : url
+        previous.remove(AddressPicker.trimSlashes(base))
+        self.note(base, via: url)
       }
       for old in previous {
         self.sources[old] = nil
@@ -226,11 +230,12 @@ final class AddressPick {
   /// `url` no longer answers as this server (`UnauthorizedOrigin.stands`): not the pick any more, and
   /// no answer it gave before this makes it one again (a pick in flight).
   func disproved(_ url: String) {
-    withdraw(AddressPicker.trimSlashes(url), forget: true)
+    withdraw(url, forget: true)
   }
 
   /// A gateway error or timeout ends the live proof too. The upload keeps its separate memory.
-  func withdraw(_ key: String, forget: Bool) {
+  func withdraw(_ url: String, forget: Bool) {
+    let key = AddressPicker.trimSlashes(url)
     proofs[key] = nil
     disproofs[key] = now()
     if forget { kept?.disprove(key, at: now()) }
@@ -249,9 +254,7 @@ final class AddressPick {
     proofs = [:]
     let asked = asked ?? now()
     kept?.end(at: asked)
-    if let url, let candidate, !AddressPicker.sameURL(url, candidate) {
-      sources[AddressPicker.trimSlashes(url)] = candidate
-    }
+    if let url, let candidate { note(url, via: candidate) }
     current = url.flatMap { proof($0, asked: asked) ? $0 : nil }
   }
 

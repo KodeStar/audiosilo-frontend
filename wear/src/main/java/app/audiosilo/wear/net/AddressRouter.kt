@@ -75,6 +75,12 @@ class AddressRouter(
 
   private fun source(url: String): String = sources[AddressPicker.trimSlashes(url)] ?: url
 
+  /** Record that `candidate` proved `base` (nothing when it answered there itself). */
+  private fun note(base: String, candidate: String) {
+    val key = AddressPicker.trimSlashes(base)
+    if (AddressPicker.sameURL(base, candidate)) sources.remove(key) else sources[key] = candidate
+  }
+
   private fun eligible(base: String?, account: Account): String? =
     base?.takeIf { AddressPicker.isOwn(source(it), account.serverUrl, account.addresses) }
 
@@ -182,7 +188,7 @@ class AddressRouter(
     // What an account before this one proved is not this one's.
     sources.clear()
     proofs.clear()
-    if (at != null && candidate != null && !AddressPicker.sameURL(at, candidate)) sources[AddressPicker.trimSlashes(at)] = candidate
+    if (at != null && candidate != null) note(at, candidate)
     move(at?.takeIf { proof(it, asked) })
   }
 
@@ -219,13 +225,9 @@ class AddressRouter(
         base?.let { previous.remove(AddressPicker.trimSlashes(it)) }
         for (key in previous) {
           sources.remove(key)
-          proofs.remove(key)
-          disproofs[key] = clock()
+          disproved(key)
         }
-        if (base != null) {
-          val key = AddressPicker.trimSlashes(base)
-          if (AddressPicker.sameURL(base, url)) sources.remove(key) else sources[key] = url
-        }
+        base?.let { note(it, url) }
       }
       answer
     }

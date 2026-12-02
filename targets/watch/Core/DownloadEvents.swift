@@ -30,19 +30,26 @@ struct DownloadRequeue {
 
   mutating func withdraw(_ task: URLSessionTask, tag: DownloadTaskTag) -> Bool {
     guard task.taskDescription != nil else { return false }
-    // Ignore delegate callbacks already on their way for this task, even after a replacement starts.
-    task.taskDescription = nil
-    task.cancel()
+    task.retire()
     books.insert(tag.book)
     return true
   }
 
   func waiting(_ book: String) -> Bool { books.contains(book) }
 
-  mutating func ready(at provenBase: String?) -> Set<String> {
-    guard provenBase != nil else { return [] }
+  /// The books to hand over again, once an address is proven.
+  mutating func ready() -> Set<String> {
     defer { books.removeAll() }
     return books
+  }
+}
+
+extension URLSessionTask {
+  /// Cancel with no event: the delegate drops callbacks already on their way for a task with no
+  /// description (read as removed by hand), even after a replacement starts.
+  func retire() {
+    taskDescription = nil
+    cancel()
   }
 }
 

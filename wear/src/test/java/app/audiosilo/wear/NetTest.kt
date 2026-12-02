@@ -200,7 +200,7 @@ class ApiClientTest {
     assertEquals("srv-home", ApiClient.probeServer(base())?.id)
     assertNull(server.takeRequest().getHeader("Authorization"))
     server.enqueue(json("{}", 500))
-    assertNull(ApiClient.probeServer(base())?.id)
+    assertNull(ApiClient.probeServer(base()))
     assertNull(ApiClient.probeServer("http://127.0.0.1:1"))
   }
 
@@ -282,7 +282,7 @@ class ApiClientTest {
       val moved = { MockResponse().setResponseCode(307).setHeader("Location", real.url("/api/v1/server")) }
       server.enqueue(moved())
       real.enqueue(json("""{"server_id":"srv"}"""))
-      assertNull(ApiClient.probeServer(base())?.id)
+      assertNull(ApiClient.probeServer(base()))
       assertEquals(1, real.requestCount)
 
       val disproved = ArrayList<String>()

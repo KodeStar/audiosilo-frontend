@@ -28,7 +28,8 @@ final class AddressRouter: ObservableObject {
     }
   }
 
-  func checkDownloads(afterPick check: @escaping (DownloadAddressCheck) -> Void) {
+  /// Told when a proof is withdrawn and when a pick lands, to take back system downloads.
+  func checkDownloads(_ check: @escaping (DownloadAddressCheck) -> Void) {
     pick.checkDownloads = check
   }
 
@@ -87,7 +88,7 @@ final class AddressRouter: ObservableObject {
 
   /// The file monitor heard no answer. Stop requests there until the next live proof.
   func unreachable(_ url: String) {
-    pick.withdraw(AddressPicker.trimSlashes(url), forget: false)
+    pick.withdraw(url, forget: false)
   }
 
   /// Start on the address the sign-in answered at (already proven: the exchange, sent at `asked`,

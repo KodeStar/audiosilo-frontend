@@ -101,7 +101,7 @@ final class AddressProofTests: XCTestCase {
     var restarted: [String] = []
     pick.checkDownloads = { check in
       if check.takesBack(base), requeue.withdraw(task, tag: tag) { cancelled += 1 }
-      if case .picked = check { restarted += requeue.ready(at: pick.tokenBase(serverURL: base, addresses: nil)) }
+      if case .picked = check, pick.tokenBase(serverURL: base, addresses: nil) != nil { restarted += requeue.ready() }
     }
     await pick.repick(serverURL: base, addresses: nil, serverId: "srv")
     XCTAssertEqual(cancelled, 0)
@@ -142,7 +142,7 @@ final class AddressProofTests: XCTestCase {
     var requeue = DownloadRequeue()
     let at = APIClient.base(of: task.originalRequest?.url)
     XCTAssertTrue(checks.contains { $0.takesBack(at) } && requeue.withdraw(task, tag: tag))
-    XCTAssertEqual(requeue.ready(at: pick.tokenBase(serverURL: base, addresses: nil)), [tag.book])
+    XCTAssertEqual(requeue.ready(), [tag.book])
   }
 
 }

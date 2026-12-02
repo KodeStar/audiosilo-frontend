@@ -347,12 +347,12 @@ final class DownloadManager: ObservableObject {
       stopWork(tag.book)
       waitOnConnection(tag.book)
     }
-    if case .picked = checks.last { resumeWithdrawn(at: client()?.base) }
+    if case .picked = checks.last, client() != nil { resumeWithdrawn() }
   }
 
-  private func resumeWithdrawn(at provenBase: String?) {
+  private func resumeWithdrawn() {
     guard active else { return }
-    for key in requeue.ready(at: provenBase) { process(key) }
+    for key in requeue.ready() { process(key) }
   }
 
   /// The account's token was replaced (a Send again that exchanged, `AppModel.signIn`) and the old
@@ -588,9 +588,7 @@ final class DownloadManager: ObservableObject {
         if r.state != .downloading { update(key) { $0.state = .downloading } }
         return
       }
-      // A plain cancel brings no event (the delegate reads it as removed by hand).
-      task.taskDescription = nil
-      task.cancel()
+      task.retire()
       handedOff[tag] = nil
       resumes.remove(tag)
       fractions[key]?[file.path] = nil
@@ -634,7 +632,7 @@ final class DownloadManager: ObservableObject {
     guard e.applies(currentAuthorization: APIClient.authorization(for: Keychain.token())) else {
       // Its own hand-off ends with it, so the file is handed over again (with the token kept now);
       // a newer run's hand-off of the same file stays.
-      if let prior = handedOff[tag], prior.originalRequest?.value(forHTTPHeaderField: "Authorization") == e.authorization {
+      if let prior = handedOff[tag], BackgroundDownloads.authorization(of: prior) == e.authorization {
         handedOff[tag] = nil
         process(tag.book)
       }
@@ -784,7 +782,7 @@ final class DownloadManager: ObservableObject {
         guard !Task.isCancelled else { return }
         missedProbes = DownloadProbe.missed(missedProbes, online: online, waiting: waiting)
         let now = client()?.base
-        if online, let base, now == base, account() == owner { resumeWithdrawn(at: base) }
+        if online, let base, now == base, account() == owner { resumeWithdrawn() }
         if account()?.accountId == owner.accountId, base == nil || now == nil || now == base {
           for before in copies {
             guard let r = record(before.ref), r.folder == before.folder,
