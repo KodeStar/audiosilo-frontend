@@ -9,6 +9,43 @@ struct DownloadTaskTag: Codable, Hashable {
   var folder: String? = nil
 }
 
+/// Capture the pick's evidence before asking watchOS for the tasks it still owns.
+enum DownloadAddressCheck {
+  case lost(String)
+  case picked(Set<String>)
+
+  func takesBack(_ base: String?) -> Bool {
+    guard let base else { return true }
+    let key = AddressPicker.trimSlashes(base)
+    switch self {
+    case .lost(let address): return key == address
+    case .picked(let addresses): return !addresses.contains(key)
+    }
+  }
+}
+
+/// Files whose system task lost its address proof stay in their existing book record.
+struct DownloadRequeue {
+  private var books: Set<String> = []
+
+  mutating func withdraw(_ task: URLSessionTask, tag: DownloadTaskTag) -> Bool {
+    guard task.taskDescription != nil else { return false }
+    // Ignore delegate callbacks already on their way for this task, even after a replacement starts.
+    task.taskDescription = nil
+    task.cancel()
+    books.insert(tag.book)
+    return true
+  }
+
+  func waiting(_ book: String) -> Bool { books.contains(book) }
+
+  mutating func ready(at provenBase: String?) -> Set<String> {
+    guard provenBase != nil else { return [] }
+    defer { books.removeAll() }
+    return books
+  }
+}
+
 /// What a finished task brought.
 enum DownloadEvent {
   /// The file, moved out of the system's temporary location to `staged`.
@@ -61,18 +98,18 @@ enum DownloadEvent {
 /// Before the index reads, keep terminal events in delivery order. Progress is transient and
 /// can arrive many times while locked. A staged file stays where the delegate put it.
 struct DeferredDownloadEvents {
-  private var events: [DownloadEvent] = []
+  private var events: [(DownloadEvent, URLSessionTask?)] = []
 
-  mutating func hold(_ event: DownloadEvent) {
+  mutating func hold(_ event: DownloadEvent, from task: URLSessionTask? = nil) {
     if case .progress = event { return }
-    events.append(event)
+    events.append((event, task))
   }
 
   /// Only the account and books actually recovered from disk can own a pre-unlock transfer.
   /// A newly queued book with the same path must fetch its own audio.
-  mutating func take(ownedBy books: Set<String>) -> [DownloadEvent] {
+  mutating func take(ownedBy books: Set<String>) -> [(DownloadEvent, URLSessionTask?)] {
     defer { events.removeAll() }
-    return events.filter { event in
+    return events.filter { event, _ in
       switch event {
       case .finished(let tag, let staged):
         if books.contains(tag.book) { return true }

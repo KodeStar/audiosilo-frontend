@@ -149,7 +149,10 @@ final class AppModel: ObservableObject {
     }
     downloads.client = { [weak self] in self?.client() }
     downloads.serverClient = { [weak self] in try await self?.serverClient() }
+    downloads.unreachable = { [weak self] in self?.router.unreachable($0) }
     downloads.disproved = { [weak self] in self?.router.disproved($0) }
+    downloads.holds = { [weak self] in self?.router.holds($0) == true }
+    router.checkDownloads { [weak self] in self?.downloads.checkTransfers($0) }
     downloads.account = { [weak self] in self?.account }
     downloads.willRemove = { [weak self] ref in
       // Removing the playing book stops it and closes its span first (decision 8).
@@ -387,15 +390,16 @@ final class AppModel: ObservableObject {
   func checkServer() async {
     guard let a = account else { return }
     let base = router.base(for: a)
-    guard let info = try? await APIClient(base: base, token: nil).serverInfo(),
+    guard let (info, answered) = try? await APIClient(base: base, token: nil).serverAnswer(),
       // Signed out (or switched) while it was asked: the answer is no longer this account's.
       !Task.isCancelled, isSession(a)
     else { return }
     // Another server now at the address (fe#552): not this one, so its answer is not kept (its
     // `unauthorized_mark` would decide whose a 401 is), as if it had not answered, and no token goes
     // there (fe#560).
+    if !AddressPicker.sameURL(base, answered) { router.disproved(base) }
     guard AddressPicker.isThisServer(info, serverId: a.serverId) else {
-      router.disproved(base)
+      router.disproved(answered)
       return
     }
     server = info
@@ -500,9 +504,9 @@ final class AppModel: ObservableObject {
   /// the address has answered as this server (asked now, with no token, unless it is the pick).
   private func unattendedClient(_ a: Account) async -> APIClient? {
     guard let base = AddressPicker.unattended(serverURL: a.serverURL, addresses: a.addresses),
-      await router.proves(base, for: a), isSession(a)
+      let proven = await router.provenBase(base, for: a), !AddressPicker.isHome(proven, a.addresses), isSession(a)
     else { return nil }
-    return tokenClient(a, base: base)
+    return tokenClient(a, base: proven)
   }
 
   /// A background upload's answer (a later wake, or while running): applied like a foreground one.
@@ -525,7 +529,7 @@ final class AppModel: ObservableObject {
     guard let a = account else { return }
     let answered = await APIClient.answerAt(base, timeout: APIClient.PATIENT_PROBE_TIMEOUT)
     guard isSession(a) else { return }
-    let stands = BackgroundSync.addressStands(answered: answered, unauthorized: unauthorized, serverId: a.serverId)
+    let stands = BackgroundSync.addressStands(answered: answered?.id(at: base), unauthorized: unauthorized, serverId: a.serverId)
     if !stands { router.disproved(base) }
   }
 
@@ -876,19 +880,20 @@ final class AppModel: ObservableObject {
     // Whose a 401 is (fe#499): known only for the server this watch already reads.
     let marks = server?.serverId == p.serverId ? server?.marksUnauthorized : nil
     do {
-      let (answer, base) = try await AddressPicker.exchange(
+      let (answer, candidate) = try await AddressPicker.exchange(
         base: p.baseURL, addresses: p.addresses, serverId: p.serverId,
         attempt: { url in
           let asked = ContinuousClock.now
-          let a = try await APIClient(base: url, token: nil, marksUnauthorized: marks)
+          let at = try await APIClient(base: url, token: nil, marksUnauthorized: marks).pairingBase(serverId: p.serverId)
+          let a = try await APIClient(base: at, token: nil, marksUnauthorized: marks)
             .exchange(p, deviceName: deviceName)
-          return (session: a.session, itself: a.itself, asked: asked)
+          return (session: a.session, base: a.itself ? at : nil, asked: asked)
         },
-        probe: APIClient.probeServerId)
+        probe: APIClient.probeServer)
       let session = answer.session
       /// Where the exchange proved the server; nil when another address than the one asked did (the
       /// system's own change to https; a redirect elsewhere is never followed).
-      let proven = answer.itself ? base : nil
+      let proven = answer.base
       /// Ends a session there, best effort; nothing waits for it (a turn, a wake).
       func end(_ token: String) {
         guard let proven else { return }
@@ -926,8 +931,8 @@ final class AppModel: ObservableObject {
       Account.save(a)
       account = a
       outbox.restorePlaces(for: a.accountId, into: places)
-      router.start(at: proven.flatMap { AddressPicker.isOwn($0, serverURL: a.serverURL, addresses: a.addresses) ? $0 : nil },
-                   asked: answer.asked)
+      let source = [candidate, proven].compactMap { $0 }.first { AddressPicker.isOwn($0, serverURL: a.serverURL, addresses: a.addresses) }
+      router.start(at: source == nil ? nil : proven, via: source, asked: answer.asked)
       if let keptToken, AccountRules.endsKeptToken(change, kept: keptToken, new: session.token) {
         // A Send again whose `GET /me` got no word: the session the old token holds ends too, once
         // no download goes on with it (one refused 401 after this would fail its book as signed out).

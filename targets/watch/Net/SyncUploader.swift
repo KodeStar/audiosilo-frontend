@@ -57,6 +57,8 @@ final class SyncUploader: NSObject, URLSessionDataDelegate, @unchecked Sendable 
         for t in tasks { t.cancel() }
         // A missing body raises (NSInvalidArgumentException) on a background session.
         guard FileManager.default.fileExists(atPath: file.path) else { return }
+        // watchOS may start or retry this upload later. It follows redirects itself and can
+        // forward the listening body on a 307 or 308. This background delivery is accepted (fe#568).
         let task = self.session.uploadTask(with: request, fromFile: file)
         task.taskDescription = tagText
         task.countOfBytesClientExpectsToSend = Int64(data.count)

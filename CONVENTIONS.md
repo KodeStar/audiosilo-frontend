@@ -4178,8 +4178,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   The watch keeps up to 32 entries of 256 KiB each. It checks the copy, file, expected size,
   URL and token before resuming. A transfer in flight is cancelled and asked for again when the app sees it
   would go on with another token, or at the account's first address (home, else the paired URL)
-  after the pick left it
-  (`RenditionPlan.keepsTransfer`; a run re-reads the client per request). A suspended watch's
+  after the pick left it (`RenditionPlan.keepsTransfer`). When a pick loses proof for a transfer's
+  address, the watch cancels its system task, including one from a previous launch. The book keeps
+  its completed files and progress. A fresh proof lets the watch start its missing files again. A suspended watch's
   live task at home can't be reached until then: its request, token and all, went out on the home
   network when it began, and a retry the system makes on a foreign network with the same private
   address would send it there. Accepted (fe#216, owner decision): cancelling home transfers on
@@ -4349,7 +4350,7 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   `AddressPicker.unattended`, nil when the paired URL is the home address; the home pick, and a
   home probe still in flight, are dropped on backgrounding), so a server with only a home address
   syncs in the foreground. It is built only once that address has answered as the account's server:
-  the pick, else asked then (`AddressPick.proves`, under `BackgroundSession.keepingAlive` on going to
+  the pick, else asked then (`AddressPick.provenBase`, under `BackgroundSession.keepingAlive` on going to
   the background); the system's own later send or retry cannot be probed. With nothing proven now (offline,
   as after a run without the phone) it is handed over where the server is remembered to answer
   (`uploadClient`, `AddressPicker.remembered`, shared cases in `unattended-upload.json`): the same
@@ -4357,8 +4358,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   this sign-in. `ProvenAddresses` keeps that on disk (`proven-addresses.json`), written where a pick, an
   upload's ask or the exchange proves an address, and dropped at sign-out, any sign-in, a Send again,
   another away address, and by any answer there that is not this server's: a pick's (`hearing`; a page, a
-  refusal or a redirect too, no answer not), `disproved`, or what the address says, asked again with no
-  token, after any answer to the upload that is not the batch's (`recheck`, which signs nobody out). An
+  refusal or a foreign redirect). A timeout or HTTP 502, 503 or 504 ends the live proof while preserving
+  the remembered upload address. The watch also drops it when a 401 recheck disproves it or a
+  tokenless recheck after a rejected upload finds a different server (`recheck`). An
   upload already handed over to an address disproved, or to an away address or a Send again's old paired
   URL, is taken back (`ProvenAddresses.forgot`, `SyncUploader.cancel`; one whose task is not made yet, the
   session still listing its tasks, never is: `UploadTurn`), and one under the token of a
@@ -4467,8 +4469,10 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   is another box. A client outlives none of these, nor its session: before each request it asks
   whether that is still signed in and its address still proven (`AddressPick.holds`, Wear
   `AddressRouter.holds`), and fails as offline when not. It never asks the server again inside a request, whose `sent_at` is already written. An
-  address that only redirects to the server is no proof (`answersItself`, shared cases in
-  `redirected-answer.json`). What a person or a wake waits on goes through `provenClient()`, which joins the pick
+  HTTP address that redirects to HTTPS on the same host can prove the HTTPS base, including its port
+  and base path. Pairing, foreground requests, workers and logouts use the address that answered
+  the tokenless check with the expected nonempty ID. A redirect through another host or back to
+  HTTP gives no proof. What a person or a wake waits on goes through `provenClient()`, which joins the pick
   in flight or makes one (`Core/AddressPick.swift`, Wear `AddressRouter.proven`), takes one that
   proved nothing for its answer, makes one more when leaving home dropped its own (a background one
   by then; fe#552), and returns at once when given up on. A local start waits no longer

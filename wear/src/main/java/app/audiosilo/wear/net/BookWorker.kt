@@ -30,7 +30,7 @@ import app.audiosilo.wear.core.AddressPicker
 import app.audiosilo.wear.core.BookDownload
 import app.audiosilo.wear.core.BookRef
 import app.audiosilo.wear.core.DownloadRecord
-import app.audiosilo.wear.core.ServerIdProbe
+import app.audiosilo.wear.core.ServerProbe
 import app.audiosilo.wear.core.orNull
 import app.audiosilo.wear.storage.Files
 import java.util.concurrent.TimeUnit
@@ -71,8 +71,8 @@ class BookWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
       // 9). None answering, the run is as offline: the row waits on the connection and the backoff
       // takes over.
       val client = http
-      val probe: ServerIdProbe = { ApiClient.probeServerId(it, client) }
-      val patient: ServerIdProbe = { ApiClient.patientProbe(it, client) }
+      val probe: ServerProbe = { ApiClient.probeServer(it, client) }
+      val patient: ServerProbe = { ApiClient.patientProbe(it, client) }
       val asked = AddressRouter.SINCE_BOOT()
       val base = AddressPicker.pick(account.serverUrl, account.addresses, account.serverId, patient = patient, probe = probe)
       // Signed out or switched while it waited: this account's token goes nowhere now.

@@ -28,6 +28,10 @@ final class AddressRouter: ObservableObject {
     }
   }
 
+  func checkDownloads(afterPick check: @escaping (DownloadAddressCheck) -> Void) {
+    pick.checkDownloads = check
+  }
+
   /// The address for `account` now, for what carries no token (the server check, the address
   /// shown): the pick while it is still one of its own; with none, `AddressPicker.unproven`.
   func base(for account: Account) -> String {
@@ -47,8 +51,8 @@ final class AddressRouter: ObservableObject {
   }
 
   /// Whether `url` has answered as this server, asked now unless it is the pick.
-  func proves(_ url: String, for account: Account) async -> Bool {
-    await pick.proves(url, serverURL: account.serverURL, addresses: account.addresses, serverId: account.serverId)
+  func provenBase(_ url: String, for account: Account) async -> String? {
+    await pick.provenBase(url, serverURL: account.serverURL, addresses: account.addresses, serverId: account.serverId)
   }
 
   /// Where the background upload may be handed over with nothing proven now (`AddressPicker.remembered`).
@@ -81,11 +85,16 @@ final class AddressRouter: ObservableObject {
     pick.disproved(url)
   }
 
+  /// The file monitor heard no answer. Stop requests there until the next live proof.
+  func unreachable(_ url: String) {
+    pick.withdraw(AddressPicker.trimSlashes(url), forget: false)
+  }
+
   /// Start on the address the sign-in answered at (already proven: the exchange, sent at `asked`,
   /// checked it; nil when it did not answer there itself). A probe still in flight is dropped (Wear's
   /// `start`): its answer is older than the exchange's.
-  func start(at url: String?, asked: ContinuousClock.Instant) {
-    pick.start(at: url, asked: asked)
+  func start(at url: String?, via candidate: String?, asked: ContinuousClock.Instant) {
+    pick.start(at: url, via: candidate, asked: asked)
   }
 
   func repick(_ account: Account) async {

@@ -1,0 +1,148 @@
+import XCTest
+
+@testable import WatchCore
+
+/// Return the URL that served the probe, as URLSession does after a redirect or an HSTS upgrade.
+private final class ProbeProtocol: URLProtocol {
+  override class func canInit(with request: URLRequest) -> Bool { true }
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+  override func startLoading() {
+    let url = request.url!
+    let me = url.path.hasSuffix("/me")
+    XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), me ? "Bearer t" : nil)
+    if me { XCTAssertEqual(url.absoluteString, "https://same.test:8443/books/api/v1/me") }
+    let destination: String
+    switch url.host {
+    case "same.test", "wrong.test", "empty.test":
+      destination = me ? url.absoluteString : "https://\(url.host!):8443/books/api/v1/server"
+    case "downgrade.test": destination = "http://downgrade.test/api/v1/server"
+    case "foreign.test": destination = "https://elsewhere.test/api/v1/server"
+    default: destination = url.absoluteString
+    }
+    let response = HTTPURLResponse(url: URL(string: destination)!, statusCode: Int(url.host!.components(separatedBy: ".")[0]) ?? 200,
+                                   httpVersion: "HTTP/1.1", headerFields: nil)!
+    let id = url.host == "wrong.test" ? "another" : url.host == "empty.test" ? "" : "srv"
+    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    client?.urlProtocol(self, didLoad: Data((me ? #"{"id":7}"# : "{\"server_id\":\"\(id)\"}").utf8))
+    client?.urlProtocolDidFinishLoading(self)
+  }
+
+  override func stopLoading() {}
+}
+
+@MainActor
+final class AddressProofTests: XCTestCase {
+  private func session() -> URLSession {
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [ProbeProtocol.self]
+    return URLSession(configuration: config)
+  }
+
+  func testOnlyTheMatchingHTTPSAnswerGetsTheToken() async throws {
+    let session = session()
+    defer { session.invalidateAndCancel() }
+    let pick = AddressPick(probe: { await APIClient.answerAt($0, timeout: 2, session: session) })
+    let http = "http://same.test"
+    let https = "https://same.test:8443/books"
+    let base = await pick.proven(serverURL: http, addresses: nil, serverId: "srv")
+    XCTAssertEqual(base, https)
+    XCTAssertEqual(pick.tokenBase(serverURL: http, addresses: nil), https)
+    XCTAssertFalse(pick.holds(http))
+    let pairing = try await APIClient(base: http, token: nil, session: session).pairingBase(serverId: "srv")
+    XCTAssertEqual(pairing, https)
+    pick.start(at: pairing, via: http)
+    XCTAssertEqual(pick.tokenBase(serverURL: http, addresses: nil), https)
+    XCTAssertFalse(pick.holds(http))
+    let me = try await APIClient(base: XCTUnwrap(base), token: "t", session: session).me()
+    XCTAssertEqual(me, 7)
+
+    for (url, expected) in [("http://wrong.test", "srv"), ("http://foreign.test", "srv"),
+                            ("https://downgrade.test", "srv"), ("http://empty.test", "")] {
+      await pick.repick(serverURL: url, addresses: nil, serverId: expected)
+      XCTAssertNil(pick.tokenBase(serverURL: url, addresses: nil), url)
+      do {
+        _ = try await APIClient(base: url, token: nil, session: session).pairingBase(serverId: expected)
+        XCTFail("Allowed pairing at \(url)")
+      } catch {}
+    }
+  }
+
+  func testGatewayFailureWithdrawsLiveProofAndOnlyDefinitiveAnswersForgetTheAddress() async {
+    let session = session()
+    defer { session.invalidateAndCancel() }
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let kept = ProvenAddresses(url: file)
+    kept.signIn = { "srv.1" }
+    let pick = AddressPick(probe: { await APIClient.answerAt($0, timeout: 2, session: session) }, kept: kept)
+    for status in [502, 503, 504, 403] {
+      let base = "https://\(status).test"
+      pick.start(at: base)
+      await pick.repick(serverURL: base, addresses: nil, serverId: "srv")
+      XCTAssertFalse(pick.holds(base))
+      XCTAssertNil(pick.tokenBase(serverURL: base, addresses: nil))
+      XCTAssertEqual(pick.remembered(serverURL: base, addresses: nil), status == 403 ? nil : base)
+    }
+  }
+
+  func testWithdrawnDownloadWaitsForFreshProof() async throws {
+    let base = "https://books.test"
+    let log = ProbeLog([base: "srv"])
+    let pick = AddressPick(probe: log.probe)
+    let session = session()
+    defer { session.invalidateAndCancel() }
+    let api = APIClient(base: base, token: "t", session: session)
+    let tag = DownloadTaskTag(book: "book", path: "track.mp3")
+    let task = session.downloadTask(with: try api.audioDownload(libraryId: 1, file: tag.path, original: true))
+    task.taskDescription = BackgroundSync.describe(tag)
+    var requeue = DownloadRequeue()
+    var cancelled = 0
+    var restarted: [String] = []
+    pick.checkDownloads = { check in
+      if check.takesBack(base), requeue.withdraw(task, tag: tag) { cancelled += 1 }
+      if case .picked = check { restarted += requeue.ready(at: pick.tokenBase(serverURL: base, addresses: nil)) }
+    }
+    await pick.repick(serverURL: base, addresses: nil, serverId: "srv")
+    XCTAssertEqual(cancelled, 0)
+    log.ids[base] = "other"
+    await pick.repick(serverURL: base, addresses: nil, serverId: "srv")
+    XCTAssertEqual(cancelled, 1)
+    XCTAssertNil(task.taskDescription)
+    XCTAssertTrue(task.state == .canceling || task.state == .completed)
+    log.ids[base] = nil
+    await pick.repick(serverURL: base, addresses: nil, serverId: "srv")
+    XCTAssertTrue(restarted.isEmpty)
+    XCTAssertTrue(requeue.waiting(tag.book))
+    log.ids[base] = "srv"
+    await pick.repick(serverURL: base, addresses: nil, serverId: "srv")
+    XCTAssertEqual(restarted, [tag.book])
+    XCTAssertFalse(requeue.waiting(tag.book))
+    XCTAssertEqual(cancelled, 1)
+  }
+
+  func testRestoredTaskListedAfterReproofStillGoesBack() async throws {
+    let base = "https://books.test"
+    let log = ProbeLog([base: "srv"])
+    let pick = AddressPick(probe: log.probe)
+    let session = session()
+    defer { session.invalidateAndCancel() }
+    let task = session.downloadTask(with: URL(string: base + "/api/v1/libraries/1/stream")!)
+    let tag = DownloadTaskTag(book: "book", path: "file")
+    task.taskDescription = BackgroundSync.describe(tag)
+    await pick.repick(serverURL: base, addresses: nil, serverId: "srv")
+    var checks: [DownloadAddressCheck] = []
+    pick.checkDownloads = { checks.append($0) }
+    log.ids[base] = nil
+    await pick.repick(serverURL: base, addresses: nil, serverId: "srv")
+    log.ids[base] = "srv"
+    await pick.repick(serverURL: base, addresses: nil, serverId: "srv")
+    // watchOS now returns the original task. Its earlier cancellation still applies.
+    XCTAssertTrue(pick.holds(base))
+    var requeue = DownloadRequeue()
+    let at = APIClient.base(of: task.originalRequest?.url)
+    XCTAssertTrue(checks.contains { $0.takesBack(at) } && requeue.withdraw(task, tag: tag))
+    XCTAssertEqual(requeue.ready(at: pick.tokenBase(serverURL: base, addresses: nil)), [tag.book])
+  }
+
+}

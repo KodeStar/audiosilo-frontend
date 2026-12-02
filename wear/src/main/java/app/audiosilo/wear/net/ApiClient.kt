@@ -23,6 +23,7 @@ import app.audiosilo.wear.core.QueryString
 import app.audiosilo.wear.core.RenditionPlan
 import app.audiosilo.wear.core.RenditionsAnswer
 import app.audiosilo.wear.core.ServerAddresses
+import app.audiosilo.wear.core.ServerAnswer
 import app.audiosilo.wear.core.ServerInfo
 import app.audiosilo.wear.core.SyncRequest
 import app.audiosilo.wear.core.SyncResponse
@@ -94,9 +95,9 @@ class ApiClient(
   /**
    * The answer's body when it is a success; else the server's answer as an `APIError`. The body is
    * read off the caller's thread: the model calls from the main thread, where a body still on the
-   * wire must not be read. `itself`: only this address's own answer (`AddressPicker.answersItself`).
+   * wire must not be read. A probe checks each redirect before accepting the final URL.
    */
-  private suspend fun execute(r: Request, timeout: Double, itself: Boolean = false): String =
+  private suspend fun execute(r: Request, timeout: Double, probing: Boolean = false): Pair<String, HttpUrl> =
     withContext(Dispatchers.IO) {
       // The client's read timeout cuts a slow answer whatever the call's budget, so a longer
       // budget (an unscanned book indexed on demand) needs a client that waits as long.
@@ -104,12 +105,17 @@ class ApiClient(
       val call = client.newCall(r)
       call.timeout().timeout((timeout * 1000).toLong(), TimeUnit.MILLISECONDS)
       call.await().use { resp ->
-        if (itself && !AddressPicker.answersItself(r.url.toString(), resp.request.url.toString())) {
-          throw IOException("another address answers for $base")
+        if (probing) {
+          var hop: Response? = resp
+          while (hop != null) {
+            val previous = hop.priorResponse?.request?.url ?: r.url
+            if (!probeRedirect(previous, hop.request.url)) throw IOException("another address answers for $base")
+            hop = hop.priorResponse
+          }
         }
         val text = resp.body?.string()
         checked(resp, text)
-        text ?: ""
+        (text ?: "") to resp.request.url
       }
     }
 
@@ -127,7 +133,7 @@ class ApiClient(
     } catch (e: APIError) {
       if (e.status != 401 || token == null) throw e
       if (serverId != null) {
-        if (!UnauthorizedOrigin.stands(e.fromProxy, patientProbe(base, http), serverId)) {
+        if (!UnauthorizedOrigin.stands(e.fromProxy, patientProbe(base, http)?.idAt(base), serverId)) {
           disproved(base)
           throw IOException("another server at $base")
         }
@@ -154,14 +160,35 @@ class ApiClient(
   private suspend fun <T> send(r: Request, serializer: KSerializer<T>, timeout: Double = TIMEOUT): T =
     withContext(Dispatchers.IO) {
       stillHolds()
-      Wire.json.decodeFromString(serializer, execute(r, timeout))
+      Wire.json.decodeFromString(serializer, execute(r, timeout).first)
     }
 
   // Routes
 
-  /** Who answers at this address itself (`AddressPicker.answersItself`). */
-  suspend fun serverInfo(timeout: Double = TIMEOUT): ServerInfo =
-    withContext(Dispatchers.IO) { Wire.json.decodeFromString(ServerInfo.serializer(), execute(request("GET", "/server"), timeout, itself = true)) }
+  /** The server information at an allowed probe destination. */
+  suspend fun serverInfo(timeout: Double = TIMEOUT): ServerInfo = serverAnswer(timeout).first
+
+  suspend fun serverAnswer(timeout: Double = TIMEOUT): Pair<ServerInfo, String> = withContext(Dispatchers.IO) {
+    val request = request("GET", "/server")
+    val (body, answered) = execute(request, timeout, probing = true)
+    val at = probeBase(base, request.url, answered) ?: throw IOException("another address answers for $base")
+    Wire.json.decodeFromString(ServerInfo.serializer(), body) to at
+  }
+
+  /** Prove the destination before putting the single-use pairing token in a POST. */
+  suspend fun pairingBase(serverId: String): String {
+    val asked = AddressRouter.SINCE_BOOT()
+    val (info, at) = try {
+      serverAnswer(PATIENT_PROBE_TIMEOUT)
+    } catch (e: APIError) {
+      if (AddressPicker.tokenUnused(e)) throw e
+      throw IOException("no proof from $base", e)
+    } catch (e: kotlinx.serialization.SerializationException) {
+      throw IOException("no proof from $base", e)
+    }
+    if (!AddressPicker.isThisServer(info, serverId) || AddressRouter.aged(asked)) throw IOException("no proof from $base")
+    return at
+  }
 
   /** A sign-in's session, issued at this address itself ([OwnAddressOnly]). */
   suspend fun exchange(pairingToken: String, deviceName: String): AuthSession {
@@ -172,7 +199,7 @@ class ApiClient(
     return withContext(Dispatchers.IO) {
       Wire.json.decodeFromString(
         AuthSession.serializer(),
-        execute(request("POST", "/auth/exchange", body = body.toString()), TIMEOUT),
+        execute(request("POST", "/auth/exchange", body = body.toString()), TIMEOUT).first,
       )
     }
   }
@@ -281,19 +308,34 @@ class ApiClient(
       throw APIError.of(resp.code, body, resp.header("Retry-After"), resp.header(UnauthorizedOrigin.HEADER), marksUnauthorized)
     }
 
-    /** Ask `url` who it is with NO token: its `server_id`, else null. Never throws but a cancel. */
-    suspend fun probeServerId(url: String, http: OkHttpClient = shared, timeout: Double = PROBE_TIMEOUT): String? {
+    private fun probeRedirect(from: HttpUrl, to: HttpUrl): Boolean = from.host == to.host &&
+      ((from.scheme == to.scheme && from.port == to.port) || (!from.isHttps && to.isHttps))
+
+    internal fun probeBase(base: String, from: HttpUrl, answered: HttpUrl): String? {
+      if (!probeRedirect(from, answered)) return null
+      if (from.scheme == answered.scheme) return base
+      val path = answered.encodedPath.trimEnd('/')
+      val suffix = "/api/v1/server"
+      if (!path.endsWith(suffix) || answered.username.isNotEmpty() || answered.password.isNotEmpty()) return null
+      return answered.newBuilder().encodedPath(path.removeSuffix(suffix).ifEmpty { "/" })
+        .query(null).fragment(null).build().toString().trimEnd('/')
+    }
+
+    /** The address that answered the tokenless probe, within the lifetime of its proof. */
+    suspend fun probeServer(url: String, http: OkHttpClient = shared, timeout: Double = PROBE_TIMEOUT): ServerAnswer? {
       val asked = AddressRouter.SINCE_BOOT()
-      val id = orNull { ApiClient(url, null, http).serverInfo(timeout).serverId }
-      // Read much later (a freeze), its answer may be another network's.
-      return id.takeUnless { AddressRouter.aged(asked) }
+      val answer = orNull {
+        val (info, base) = ApiClient(url, null, http).serverAnswer(timeout)
+        info.serverId?.let { ServerAnswer(base, it) }
+      }
+      return answer.takeUnless { AddressRouter.aged(asked) }
     }
 
     /**
      * The probe of an address with none left to try: a slow link's first connection can outlast
      * `PROBE_TIMEOUT`.
      */
-    suspend fun patientProbe(url: String, http: OkHttpClient = shared): String? = probeServerId(url, http, PATIENT_PROBE_TIMEOUT)
+    suspend fun patientProbe(url: String, http: OkHttpClient = shared): ServerAnswer? = probeServer(url, http, PATIENT_PROBE_TIMEOUT)
 
     /**
      * Why no address answered as the account's server, `base` asked again with no token: a sign-in

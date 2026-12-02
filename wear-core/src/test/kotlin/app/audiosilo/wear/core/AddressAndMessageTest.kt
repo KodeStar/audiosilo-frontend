@@ -31,9 +31,9 @@ import org.junit.Test
 /** A probe that records every address it was asked (it is given only a URL) and answers from `ids`. */
 class ProbeLog(private val ids: Map<String, String> = emptyMap()) {
   val asked = ArrayList<String>()
-  val probe: ServerIdProbe = { url ->
+  val probe: ServerProbe = { url ->
     asked += url
-    ids[url]
+    ids[url]?.let { ServerAnswer(url, it) }
   }
 }
 

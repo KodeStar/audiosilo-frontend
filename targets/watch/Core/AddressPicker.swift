@@ -50,9 +50,25 @@ struct URLEndpoint: Equatable, Sendable {
   }
 }
 
-/// Asks an address who it is with NO token; the `server_id` it answered, else nil. `AddressPick`'s tell
-/// an answer that is no server's ("") from none (nil), as `APIClient.answerAt` does. Never throws.
-typealias ServerIdProbe = (String) async -> String?
+/// The base that served the tokenless server check. An empty id means something else answered.
+struct ServerAnswer {
+  let base: String
+  let id: String
+
+  func id(at address: String) -> String? {
+    AddressPicker.sameURL(base, address) ? id : nil
+  }
+
+  func serverId(at address: String) -> String? {
+    id.isEmpty ? nil : id(at: address)
+  }
+
+  func proven(for serverId: String) -> String? {
+    !id.isEmpty && id == serverId ? base : nil
+  }
+}
+
+typealias ServerProbe = (String) async -> ServerAnswer?
 
 enum AddressPicker {
   /// Two URLs say the same, trailing slashes aside.
@@ -116,7 +132,7 @@ enum AddressPicker {
   /// `acceptsServerAnswer`, an answer that names no `server_id` is not this server's: every server
   /// the watch supports sends it (since 1.9.0).
   static func isThisServer(_ info: ServerInfo, serverId: String) -> Bool {
-    info.serverId == serverId
+    !serverId.isEmpty && info.serverId == serverId
   }
 
   /// The address a token may go to given the pick (`current`, nil while none has answered): the
@@ -133,17 +149,19 @@ enum AddressPicker {
   /// So a sign-in made through away when the paired URL gave a captive page or a gateway error
   /// stays there until the paired URL works again.
   static func pick(serverURL: String, addresses: ServerAddresses?, serverId: String, home: Bool = true,
-                   probe: ServerIdProbe, patient: ServerIdProbe? = nil) async -> String?
+                   probe: ServerProbe, patient: ServerProbe? = nil) async -> String?
   {
     await first(of: candidates(serverURL: serverURL, addresses: addresses, home: home), serverId: serverId,
                 probe: probe, patient: patient)
   }
 
-  private static func first(of all: [String], serverId: String, probe: ServerIdProbe, patient: ServerIdProbe?) async -> String? {
-    for url in all.dropLast() where await probe(url) == serverId { return url }
+  private static func first(of all: [String], serverId: String, probe: ServerProbe, patient: ServerProbe?) async -> String? {
+    for url in all.dropLast() {
+      if let base = await probe(url)?.proven(for: serverId) { return base }
+    }
     guard let last = all.last else { return nil }
-    let id = if let patient { await patient(last) } else { await probe(last) }
-    return id == serverId ? last : nil
+    let answer = if let patient { await patient(last) } else { await probe(last) }
+    return answer?.proven(for: serverId)
   }
 
   /// Where a session being ended gets its one logout: the first address that, asked now with no token,
@@ -151,12 +169,12 @@ enum AddressPicker {
   /// asked first, as patiently as the last one, then the rest of `candidates` as `pick` does, each once.
   /// Nil when none does, and for an issuer with no id.
   static func logoutBase(inUse: String?, serverURL: String, addresses: ServerAddresses?, serverId: String,
-                         probe: ServerIdProbe, patient: @escaping ServerIdProbe) async -> String?
+                         probe: ServerProbe, patient: @escaping ServerProbe) async -> String?
   {
     guard !serverId.isEmpty else { return nil }
     var rest = candidates(serverURL: serverURL, addresses: addresses)
     if let inUse {
-      if await patient(inUse) == serverId { return inUse }
+      if let base = await patient(inUse)?.proven(for: serverId) { return base }
       rest.removeAll { sameURL($0, inUse) }
     }
     return await first(of: rest, serverId: serverId, probe: probe, patient: patient)
@@ -203,6 +221,28 @@ enum AddressPicker {
     return a == b || (a.host == b.host && a.scheme == "http" && a.port == "80" && b.scheme == "https" && b.port == "443")
   }
 
+  /// A probe can move to HTTPS on the same host, including a reverse proxy on a custom port.
+  static func probeRedirect(from: URL?, to: URL?) -> Bool {
+    guard let a = URLEndpoint(from), let b = URLEndpoint(to) else { return false }
+    return a == b || (a.scheme == "http" && b.scheme == "https" && a.host == b.host)
+  }
+
+  /// Keep the configured spelling for its own endpoint. On upgrade, use the base path and port
+  /// that actually served /api/v1/server.
+  static func probeBase(_ base: String, answered: URL?) -> String? {
+    guard let from = URL(string: base), let answered, probeRedirect(from: from, to: answered) else { return nil }
+    if URLEndpoint(from) == URLEndpoint(answered) { return base }
+    guard var parts = URLComponents(url: answered, resolvingAgainstBaseURL: false),
+      parts.user == nil, parts.password == nil else { return nil }
+    let path = trimSlashes(parts.percentEncodedPath)
+    let suffix = "/api/v1/server"
+    guard path.hasSuffix(suffix) else { return nil }
+    parts.percentEncodedPath = String(path.dropLast(suffix.count))
+    parts.query = nil
+    parts.fragment = nil
+    return parts.string
+  }
+
   /// Whether a request may be redirected to `next` (fe#568). A GET may: both watches' HTTP stacks drop
   /// the token on the way to another address. A POST carries a body, the pairing token or what was
   /// listened to, so it goes only to its own address (`answersItself`), and only as itself: a 301, 302 or
@@ -220,13 +260,13 @@ enum AddressPicker {
   /// Where to exchange when `base` could not connect without a server answering (and not a
   /// timeout): the `home` address, only when it is plain http on the base's own https host and
   /// port and, asked with no token, answers as exactly `serverId`. Else nil.
-  static func pairingFallback(base: String, home: String?, serverId: String?, timedOut: Bool, probe: ServerIdProbe) async
+  static func pairingFallback(base: String, home: String?, serverId: String?, timedOut: Bool, probe: ServerProbe) async
     -> String?
   {
     guard let home, let serverId, !serverId.isEmpty, !timedOut else { return nil }
     guard let b = URLEndpoint(base), let h = URLEndpoint(home), b.scheme == "https", h.scheme == "http" else { return nil }
     guard h.host == b.host, h.port == b.port else { return nil }
-    return await probe(home) == serverId ? home : nil
+    return await probe(home)?.proven(for: serverId)
   }
 
   /// Whether a failed exchange may still get the server's own answer: none came at all (a
@@ -253,7 +293,7 @@ enum AddressPicker {
   /// base's own error.
   static func exchange<T>(
     base: String, addresses: ServerAddresses?, serverId: String,
-    attempt: (String) async throws -> T, probe: ServerIdProbe
+    attempt: (String) async throws -> T, probe: ServerProbe
   ) async throws -> (answer: T, base: String) {
     let firstError: Error
     do {

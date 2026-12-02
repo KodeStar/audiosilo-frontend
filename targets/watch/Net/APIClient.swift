@@ -91,11 +91,9 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
     return try Wire.decoder.decode(T.self, from: try await answer(to: r).data)
   }
 
-  /// The answer to `r`, its redirects followed by `Redirects`' rule, when `check` takes it. `itself`:
-  /// only this address's own (`AddressPicker.answersItself`).
-  private func answer(to r: URLRequest, itself: Bool = false) async throws -> Redirects.Answer {
+  /// The checked response after following the app's redirect rules.
+  private func answer(to r: URLRequest) async throws -> Redirects.Answer {
     let answer = try await Redirects.data(for: r, on: session)
-    if itself, !Self.answersItself(r, answer.response) { throw URLError(.redirectToNonExistentLocation) }
     try await check(answer)
     return answer
   }
@@ -108,7 +106,7 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
       try Self.check(answer.response, answer.data, marksUnauthorized: marksUnauthorized)
     } catch let e as APIError where e.status == 401 && token != nil {
       if let serverId {
-        let answered = await Self.patientProbe(base)
+        let answered = await Self.patientProbe(base)?.serverId(at: base)
         // Given up on while it was asked (the pull before play's timeout): no word on the address.
         try Task.checkCancellation()
         if !UnauthorizedOrigin.stands(fromProxy: e.fromProxy, answered: answered, serverId: serverId) {
@@ -135,10 +133,36 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
 
   // MARK: - Routes
 
-  /// Who answers at this address itself (`AddressPicker.answersItself`).
+  /// The server information at an allowed probe destination.
   func serverInfo(timeout: TimeInterval = APIClient.TIMEOUT) async throws -> ServerInfo {
-    let r = try request("GET", "/server", timeout: timeout)
-    return try Wire.decoder.decode(ServerInfo.self, from: try await answer(to: r, itself: true).data)
+    try await serverAnswer(timeout: timeout).info
+  }
+
+  func serverAnswer(timeout: TimeInterval = APIClient.TIMEOUT) async throws -> (info: ServerInfo, base: String) {
+    let request = try request("GET", "/server", timeout: timeout)
+    let answer = try await Redirects.data(for: request, on: session, probing: true)
+    guard let base = AddressPicker.probeBase(base, answered: answer.response.url) else {
+      throw URLError(.redirectToNonExistentLocation)
+    }
+    try await check(answer)
+    return (try Wire.decoder.decode(ServerInfo.self, from: answer.data), base)
+  }
+
+  /// Prove the destination before putting the single-use pairing token in a POST.
+  func pairingBase(serverId: String) async throws -> String {
+    let asked = ContinuousClock.now
+    do {
+      let (info, at) = try await serverAnswer(timeout: Self.PATIENT_PROBE_TIMEOUT)
+      guard AddressPicker.isThisServer(info, serverId: serverId), AddressPick.isProof(asked: asked) else {
+        throw URLError(.cannotConnectToHost)
+      }
+      return at
+    } catch let error as APIError where !AddressPicker.tokenUnused(error) {
+      // A refusal of the tokenless check says nothing about the unused pairing token.
+      throw URLError(.cannotConnectToHost)
+    } catch is DecodingError {
+      throw URLError(.cannotConnectToHost)
+    }
   }
 
   /// The session an exchange got is for another server or user than the pair names.
@@ -227,7 +251,7 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
                      inUse: String? = nil) async
   {
     guard let base = await AddressPicker.logoutBase(inUse: inUse, serverURL: serverURL, addresses: addresses, serverId: serverId,
-                                                    probe: probeServerId, patient: patientProbe)
+                                                    probe: probeServer, patient: patientProbe)
     else { return }
     let client = APIClient(base: base, token: token)
     _ = try? await client.answer(to: client.request("POST", "/auth/logout", timeout: PROBE_TIMEOUT * 2))
@@ -242,38 +266,32 @@ final class APIClient: ListeningSyncTransport, @unchecked Sendable {
     try await send(listeningSyncRequest(body))
   }
 
-  /// Ask `url` who it is with NO token: its `server_id`, else nil. Never throws.
-  static func probeServerId(_ url: String) async -> String? {
-    await probeServerId(url, timeout: PROBE_TIMEOUT)
+  static func probeServer(_ url: String) async -> ServerAnswer? {
+    await answerAt(url, timeout: PROBE_TIMEOUT)
   }
 
-  static func probeServerId(_ url: String, timeout: TimeInterval) async -> String? {
-    let id = await answerAt(url, timeout: timeout)
-    return id?.isEmpty == true ? nil : id
-  }
-
-  /// The same for the pick, telling "something else answered there" (a page, a refusal, a redirect
-  /// elsewhere: "", no server's id) from no answer (nil): `AddressPick.hearing`.
-  static func answerAt(_ url: String, timeout: TimeInterval) async -> String? {
+  /// Nil for a timeout or a gateway that cannot reach its upstream. Any other refusal, a page
+  /// or a forbidden redirect is evidence against the address.
+  static func answerAt(_ url: String, timeout: TimeInterval, session: URLSession = sharedSession) async -> ServerAnswer? {
     let asked = ContinuousClock.now
-    let id: String?
+    let answer: ServerAnswer
     do {
-      id = try await APIClient(base: url, token: nil).serverInfo(timeout: timeout).serverId ?? ""
+      let result = try await APIClient(base: url, token: nil, session: session).serverAnswer(timeout: timeout)
+      answer = ServerAnswer(base: result.base, id: result.info.serverId ?? "")
     } catch is CancellationError {
-      id = nil
+      return nil
     } catch let e as URLError where e.code != .redirectToNonExistentLocation && e.code != .httpTooManyRedirects {
-      id = nil
+      return nil
+    } catch let e as APIError where AddressPicker.noAnswer(e) {
+      return nil
     } catch {
-      id = ""
+      answer = ServerAnswer(base: url, id: "")
     }
-    // Read much later (a suspension), its answer may be another network's.
-    return AddressPick.isProof(asked: asked) ? id : nil
+    return AddressPick.isProof(asked: asked) ? answer : nil
   }
 
-  /// The probe of an address with none left to try: a slow link's first connection can outlast
-  /// `PROBE_TIMEOUT`.
-  static func patientProbe(_ url: String) async -> String? {
-    await probeServerId(url, timeout: PATIENT_PROBE_TIMEOUT)
+  static func patientProbe(_ url: String) async -> ServerAnswer? {
+    await answerAt(url, timeout: PATIENT_PROBE_TIMEOUT)
   }
 
   /// Why no address answered as the account's server, `base` asked again with no token: a sign-in

@@ -18,7 +18,8 @@ import app.audiosilo.wear.core.PairMessage
 import app.audiosilo.wear.core.PhoneMessage
 import app.audiosilo.wear.core.PlaceStore
 import app.audiosilo.wear.core.ServerAddresses
-import app.audiosilo.wear.core.ServerIdProbe
+import app.audiosilo.wear.core.ServerAnswer
+import app.audiosilo.wear.core.ServerProbe
 import app.audiosilo.wear.core.ServerInfo
 import app.audiosilo.wear.core.SpanEvent
 import app.audiosilo.wear.core.SpanRecorder
@@ -228,11 +229,11 @@ class TokenStoreTest {
     val store = PendingRevokes(File(dir, "pending"), PlainCipher())
     val account = Account("srv", "Home", 1, "reader", "https://away.invalid", signedInAt = Instant.EPOCH)
     assertTrue(store.remember(account, "old"))
-    store.retry({ JsonLoad.Missing }, { "srv" }) { _, _ -> throw java.io.IOException("offline") }
+    store.retry({ JsonLoad.Missing }, { ServerAnswer(it, "srv") }) { _, _ -> throw java.io.IOException("offline") }
     assertTrue(store.contains("old"))
-    store.retry({ JsonLoad.Missing }, { "srv" }) { _, _ -> throw app.audiosilo.wear.core.APIError(401) }
+    store.retry({ JsonLoad.Missing }, { ServerAnswer(it, "srv") }) { _, _ -> throw app.audiosilo.wear.core.APIError(401) }
     assertTrue(store.contains("old"))
-    store.retry({ JsonLoad.Missing }, { "srv" }) { _, _ ->
+    store.retry({ JsonLoad.Missing }, { ServerAnswer(it, "srv") }) { _, _ ->
       throw app.audiosilo.wear.core.APIError(401, message = "invalid or expired token")
     }
     assertFalse(store.contains("old"))
@@ -374,7 +375,7 @@ class TokenStoreTest {
     assertEquals(listOf(true), told)
     store.retry({ JsonLoad.Missing }, { null }) { _, _ -> throw AssertionError("no server answers") }
     assertEquals("still waiting", true, told.last())
-    store.retry({ JsonLoad.Missing }, { "srv" }) { _, _ -> }
+    store.retry({ JsonLoad.Missing }, { ServerAnswer(it, "srv") }) { _, _ -> }
     assertFalse(store.contains("old"))
     assertEquals("none waits", false, told.last())
   }
@@ -418,7 +419,7 @@ class TokenStoreTest {
     val ended = mutableListOf<Pair<String, String>>()
     val tries =
       launch {
-        store.retryInFront({ JsonLoad.Missing }, { true }, { probed += testScheduler.currentTime to it; if (it == up) "srv" else null }) { base, token ->
+        store.retryInFront({ JsonLoad.Missing }, { true }, { probed += testScheduler.currentTime to it; if (it == up) ServerAnswer(it, "srv") else null }) { base, token ->
           ended += base to token
         }
       }
@@ -444,7 +445,7 @@ class TokenStoreTest {
     val store = PendingRevokes(File(dir, "front"), PlainCipher(), sinceBootMs = { testScheduler.currentTime })
     suspend fun tries(online: Boolean, session: JsonLoad<String> = JsonLoad.Missing): Int {
       var probes = 0
-      store.retryInFront({ session }, { online }, { probes++; "other" }) { _, _ -> throw AssertionError("another server") }
+      store.retryInFront({ session }, { online }, { probes++; ServerAnswer(it, "other") }) { _, _ -> throw AssertionError("another server") }
       return probes
     }
     assertEquals("nothing waits", 0, tries(online = true))
@@ -470,7 +471,7 @@ class TokenStoreTest {
     assertTrue(store.remember(account, "b"))
     var probes = 0
     val sentAfter = mutableListOf<Int>()
-    store.retryInFront({ JsonLoad.Missing }, { true }, { probes++; "srv" }) { _, _ ->
+    store.retryInFront({ JsonLoad.Missing }, { true }, { probes++; ServerAnswer(it, "srv") }) { _, _ ->
       sentAfter += probes
       since += 90_000
     }
@@ -555,7 +556,7 @@ class TokenStoreTest {
   /** A session exchanged but not kept, as `AppModel.signIn` ends one. */
   private suspend fun PendingRevokes.unkept(account: Account, token: String, base: String?, logout: suspend (String, String) -> Unit): Boolean {
     takeExchanged(account, token, base) { SignInEnd.NOT_KEPT }
-    return endUnkept(account.serverId, token, base, { account.serverId }, logout)
+    return endUnkept(account.serverId, token, base, { ServerAnswer(it, account.serverId) }, logout)
   }
 
   private fun MockWebServer.assertTokenlessProbe() {
@@ -582,8 +583,8 @@ class TokenStoreTest {
     )
 
   /** Cut short only where nothing comes: a cold first call must not time out in an answer's place. */
-  private fun probeFor(case: String): ServerIdProbe =
-    { ApiClient.probeServerId(it, timeout = if (case == "no answer") 0.3 else ApiClient.PROBE_TIMEOUT) }
+  private fun probeFor(case: String): ServerProbe =
+    { ApiClient.probeServer(it, timeout = if (case == "no answer") 0.3 else ApiClient.PROBE_TIMEOUT) }
 
   @Test
   fun unrecordedSignOutProbesThePickPatientlyAndAttemptsOnlyOneLogout() = runTest {
@@ -739,8 +740,8 @@ class TokenStoreTest {
     var tries = 0
     assertFalse(full.unkept(account, "t", "https://home.invalid") { _, _ -> tries++; throw java.io.IOException("offline") })
     assertEquals(1, tries)
-    assertFalse(full.endUnkept("srv", "t", "https://home.invalid", { "another" }) { _, _ -> throw AssertionError("another server") })
-    assertFalse(full.endUnkept("", "t", "https://home.invalid", { "" }) { _, _ -> throw AssertionError("no server named") })
+    assertFalse(full.endUnkept("srv", "t", "https://home.invalid", { ServerAnswer(it, "another") }) { _, _ -> throw AssertionError("another server") })
+    assertFalse(full.endUnkept("", "t", "https://home.invalid", { ServerAnswer(it, "") }) { _, _ -> throw AssertionError("no server named") })
   }
 
   /** The process dies here: thrown through `decide`, no line after it runs. */
@@ -778,13 +779,13 @@ class TokenStoreTest {
     /** A pass with the server reachable: the tokens it logged out. */
     suspend fun pass(): List<String> {
       val ended = mutableListOf<String>()
-      revokes.retry(tokens::load, { "srv" }) { _, token -> ended += token }
+      revokes.retry(tokens::load, { ServerAnswer(it, "srv") }) { _, token -> ended += token }
       return ended
     }
 
     /** A pass during a sign-in: it reads no session (nothing there is its answer yet) and logs nothing out. */
     suspend fun unreadPass() =
-      revokes.retry({ throw AssertionError("read before the sign-in ended") }, { "srv" }) { _, _ -> throw AssertionError("logged out") }
+      revokes.retry({ throw AssertionError("read before the sign-in ended") }, { ServerAnswer(it, "srv") }) { _, _ -> throw AssertionError("logged out") }
 
     /** `AppModel.restoreSession`'s rule: a departure mark for the session on disk signs it out. */
     fun launchesSignedOut() = (tokens.load() as? JsonLoad.Value)?.value?.let(revokes::contains) ?: true
@@ -876,7 +877,7 @@ class TokenStoreTest {
       p.revokes.takeExchanged(moved, "new", null, replaced) { assertTrue(p.keep()); SignInEnd.KEPT }
       val probed = mutableListOf<String>()
       val ended = mutableListOf<String>()
-      val probe: suspend (String) -> String? = { url -> probed += url; "srv".takeIf { url == "https://moved.invalid" } }
+      val probe: ServerProbe = { url -> probed += url; ServerAnswer(url, "srv").takeIf { url == "https://moved.invalid" } }
       p.revokes.retry(p.tokens::load, probe) { url, token -> ended += "$token $url" }
       assertEquals(if (sameServer) listOf("https://moved.invalid") else listOf("https://away.invalid"), probed)
       assertEquals(if (sameServer) listOf("old https://moved.invalid") else emptyList(), ended)
@@ -905,12 +906,12 @@ class TokenStoreTest {
     assertEquals(listOf("${sha256Hex("old")}.exchanged"), p.records())
     assertEquals("it waits", true, told.last())
     assertFalse("no departure mark", p.launchesSignedOut())
-    assertTrue(p.revokes.endUnkept("srv", "old", "https://exchange.invalid", { "srv" }) { _, _ -> throw java.io.IOException("offline") })
+    assertTrue(p.revokes.endUnkept("srv", "old", "https://exchange.invalid", { ServerAnswer(it, "srv") }) { _, _ -> throw java.io.IOException("offline") })
     val probed = mutableListOf<String>()
     p.revokes.retry(p.tokens::load, { probed += it; null }) { _, _ -> throw AssertionError("no server answers") }
     assertEquals(listOf("https://exchange.invalid", "https://away.invalid"), probed)
     val tried = mutableListOf<Pair<String, String>>()
-    assertFalse(p.revokes.endUnkept("srv", "old", "https://exchange.invalid", { "srv" }) { base, token -> tried += base to token })
+    assertFalse(p.revokes.endUnkept("srv", "old", "https://exchange.invalid", { ServerAnswer(it, "srv") }) { base, token -> tried += base to token })
     assertEquals(listOf("https://exchange.invalid" to "old"), tried)
     assertEquals(emptyList<String>(), p.records())
     assertEquals("none waits", false, told.last())
@@ -948,7 +949,7 @@ class TokenStoreTest {
       SignInEnd.KEPT
     }
     val probed = mutableListOf<String>()
-    other.revokes.retry(other.tokens::load, { probed += it; "srv" }) { _, _ -> throw AssertionError("not its server") }
+    other.revokes.retry(other.tokens::load, { probed += it; ServerAnswer(it, "srv") }) { _, _ -> throw AssertionError("not its server") }
     assertEquals(listOf("https://other.invalid"), probed)
     val session = JsonLoad.Value("old")
     val owner = JsonLoad.Value(p.account)
@@ -1232,7 +1233,7 @@ class TokenStoreTest {
     val old = File(p.folder, "pending/${sha256Hex("old")}.bin")
     assertTrue(old.setLastModified(now - PendingRevokes.MAX_AGE_MS - 1_000))
     val ended = mutableListOf<String>()
-    p.revokes.retry({ JsonLoad.Corrupt }, { "srv" }) { _, token -> ended += token }
+    p.revokes.retry({ JsonLoad.Corrupt }, { ServerAnswer(it, "srv") }) { _, token -> ended += token }
     assertEquals("a departed session is still logged out", listOf("recent"), ended)
     assertEquals("its token is gone", 0L, old.length())
     assertTrue("still marks the departure", p.revokes.contains("old"))
@@ -1393,7 +1394,7 @@ class TokenStoreTest {
       old.writeBytes(stamp.encodeToByteArray() + bytes.copyOfRange(head.size, bytes.size))
       val ended = mutableListOf<String>()
       val reading = PendingRevokes(folder, cipher, boot = { "9" }) { now }
-      reading.retry({ JsonLoad.Missing }, { "srv" }) { _, token -> ended += token }
+      reading.retry({ JsonLoad.Missing }, { ServerAnswer(it, "srv") }) { _, token -> ended += token }
       assertEquals("stamp '$stamp'", listOf("old"), ended)
     }
   }

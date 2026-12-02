@@ -9,7 +9,8 @@ import app.audiosilo.wear.core.AddressPicker
 import app.audiosilo.wear.core.RevokeRequest
 import app.audiosilo.wear.core.JsonLoad
 import app.audiosilo.wear.core.JsonFile
-import app.audiosilo.wear.core.ServerIdProbe
+import app.audiosilo.wear.core.ServerAnswer
+import app.audiosilo.wear.core.ServerProbe
 import app.audiosilo.wear.core.Wire
 import app.audiosilo.wear.core.sha256Hex
 import app.audiosilo.wear.net.AddressRouter
@@ -275,7 +276,7 @@ internal class PendingRevokes(
    */
   suspend fun retry(
     session: () -> JsonLoad<String>,
-    probe: ServerIdProbe = { ApiClient.probeServerId(it) },
+    probe: ServerProbe = { ApiClient.probeServer(it) },
     logout: suspend (String, String) -> Unit = { base, token -> ApiClient(base, token).logout() },
   ) {
     if (!passQueued.compareAndSet(false, true)) return
@@ -301,7 +302,7 @@ internal class PendingRevokes(
   suspend fun retryInFront(
     session: () -> JsonLoad<String>,
     online: () -> Boolean,
-    probe: ServerIdProbe = { ApiClient.probeServerId(it) },
+    probe: ServerProbe = { ApiClient.probeServer(it) },
     logout: suspend (String, String) -> Unit = { base, token -> ApiClient(base, token).logout() },
   ) {
     for ((turn, wait) in FRONT_RETRY_MS.withIndex()) {
@@ -315,14 +316,14 @@ internal class PendingRevokes(
   private suspend fun passAsking(
     turn: Int,
     session: () -> JsonLoad<String>,
-    probe: ServerIdProbe,
+    probe: ServerProbe,
     logout: suspend (String, String) -> Unit,
   ) {
     val all = requests().mapNotNull(::opened).flatMap { it.addresses }.map(AddressPicker::trimSlashes).distinct()
     if (all.isEmpty()) return
     val url = all[turn % all.size]
     var asked: Instant? = null
-    var answer: String? = null
+    var answer: ServerAnswer? = null
     pass(
       session,
       {
@@ -345,7 +346,7 @@ internal class PendingRevokes(
 
   private suspend fun pass(
     session: () -> JsonLoad<String>,
-    probe: ServerIdProbe,
+    probe: ServerProbe,
     logout: suspend (String, String) -> Unit,
   ) {
     takeCutShort()
@@ -435,7 +436,7 @@ internal class PendingRevokes(
     token: String,
     base: String?,
     // The one address, with nothing left to try after it.
-    probe: ServerIdProbe = { ApiClient.patientProbe(it) },
+    probe: ServerProbe = { ApiClient.patientProbe(it) },
     logout: suspend (String, String) -> Unit = { b, t -> ApiClient(b, t).logout() },
   ): Boolean {
     // The second where the rename to a sign-out's request was refused.
@@ -454,7 +455,7 @@ internal class PendingRevokes(
     token: String,
     inUse: String?,
     // Patient at each: there is no other try.
-    probe: ServerIdProbe = { ApiClient.patientProbe(it) },
+    probe: ServerProbe = { ApiClient.patientProbe(it) },
   ) {
     endOnServer(account.serverId, token, logoutAddresses(account, inUse), probe) { b, t -> ApiClient(b, t).logout() }
   }
@@ -469,12 +470,12 @@ internal class PendingRevokes(
     serverId: String,
     token: String,
     addresses: List<String>,
-    probe: ServerIdProbe,
+    probe: ServerProbe,
     logout: suspend (String, String) -> Unit,
   ): Boolean {
     // An empty id names no server (`endStray` takes the issuer's as it comes).
     if (serverId.isEmpty()) return false
-    val base = addresses.firstOrNull { probe(it) == serverId } ?: return false
+    val base = addresses.firstNotNullOfOrNull { probe(it)?.proven(serverId) } ?: return false
     return try {
       logout(base, token)
       true

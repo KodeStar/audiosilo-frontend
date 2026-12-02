@@ -18,7 +18,7 @@ import app.audiosilo.wear.core.ChaptersResponse
 import app.audiosilo.wear.core.Fetched
 import app.audiosilo.wear.core.ProgressRow
 import app.audiosilo.wear.core.RenditionsAnswer
-import app.audiosilo.wear.core.ServerIdProbe
+import app.audiosilo.wear.core.ServerProbe
 import app.audiosilo.wear.core.secondsSince
 import java.io.IOException
 import java.time.Instant
@@ -40,8 +40,8 @@ class AddressRouter(
   private val scope: CoroutineScope,
   private val clock: () -> Instant = Instant::now,
   /** The probe with a longer wait, for an address with none left to try after it (`AddressPicker.pick`). */
-  private val patient: ServerIdProbe? = null,
-  private val probe: ServerIdProbe,
+  private val patient: ServerProbe? = null,
+  private val probe: ServerProbe,
 ) {
   private val pick = MutableStateFlow<String?>(null)
 
@@ -70,6 +70,14 @@ class AddressRouter(
    */
   private val proofs = HashMap<String, Instant>()
 
+  /** Which configured candidate redirected to this proven HTTPS base. */
+  private val sources = HashMap<String, String>()
+
+  private fun source(url: String): String = sources[AddressPicker.trimSlashes(url)] ?: url
+
+  private fun eligible(base: String?, account: Account): String? =
+    base?.takeIf { AddressPicker.isOwn(source(it), account.serverUrl, account.addresses) }
+
   /** When an address was last disproved: an answer asked for before that proves nothing. */
   private val disproofs = HashMap<String, Instant>()
 
@@ -82,7 +90,7 @@ class AddressRouter(
    * the pick while it is still one of its own; with none, `AddressPicker.unproven`.
    */
   fun base(account: Account): String =
-    AddressPicker.tokenBase(pick.value, account.serverUrl, account.addresses) ?: AddressPicker.unproven(account.serverUrl, account.addresses)
+    eligible(pick.value, account) ?: AddressPicker.unproven(account.serverUrl, account.addresses)
 
   /**
    * Where the token may go now (`AddressPicker.tokenBase`): null while no address has answered as this
@@ -90,7 +98,7 @@ class AddressRouter(
    * network by then, where the paired URL of its home network can be another box (fe#560).
    */
   fun tokenBase(account: Account): String? =
-    pick.value?.takeIf { holds(it) }?.let { AddressPicker.tokenBase(it, account.serverUrl, account.addresses) }
+    pick.value?.takeIf { holds(it) }?.let { eligible(it, account) }
 
   /**
    * Whether a client made for `url` may send the token there now, asked before each of its requests:
@@ -141,7 +149,7 @@ class AddressRouter(
       // (unless it was read only after a freeze, or its address was let go since: leaving home).
       val l = landed
       if (l != null && l.generation >= joined && session == signOuts.get() && !aged(l.asked, clock()) && l.url?.let { holds(it) } != false) {
-        return AddressPicker.tokenBase(l.url, account.serverUrl, account.addresses)
+        return eligible(l.url, account)
       }
     }
     return null
@@ -168,11 +176,13 @@ class AddressRouter(
    * Start on the address the sign-in answered at (already proven: the exchange, sent at `asked`, checked
    * it; null when it did not answer there itself).
    */
-  fun start(at: String?, asked: Instant = clock()) {
+  fun start(at: String?, asked: Instant = clock(), candidate: String? = null) {
     signIns.incrementAndGet()
     drop()
     // What an account before this one proved is not this one's.
+    sources.clear()
     proofs.clear()
+    if (at != null && candidate != null && !AddressPicker.sameURL(at, candidate)) sources[AddressPicker.trimSlashes(at)] = candidate
     move(at?.takeIf { proof(it, asked) })
   }
 
@@ -196,33 +206,55 @@ class AddressRouter(
     picking = true
     val asked = clock()
     val all = AddressPicker.candidates(account.serverUrl, account.addresses, home)
-    val atHome = pick.value?.let { AddressPicker.isHome(it, account.addresses) } == true
+    val atHome = pick.value?.let { AddressPicker.isHome(source(it), account.addresses) } == true
     val lasts = tokenBase(account)?.let { holds(it, PICK) } == true
     val last = all.last().takeIf { account.addresses?.home != null && all.size > 1 && !lasts && !atHome }
+    fun hearing(ask: ServerProbe): ServerProbe = { url ->
+      val answer = ask(url)
+      if (mine == generation.get()) {
+        val base = answer?.proven(account.serverId)
+        val previous = sources.filterValues { AddressPicker.sameURL(it, url) }.keys.toMutableSet()
+        previous += AddressPicker.trimSlashes(url)
+        answer?.let { previous += AddressPicker.trimSlashes(it.base) }
+        base?.let { previous.remove(AddressPicker.trimSlashes(it)) }
+        for (key in previous) {
+          sources.remove(key)
+          proofs.remove(key)
+          disproofs[key] = clock()
+        }
+        if (base != null) {
+          val key = AddressPicker.trimSlashes(base)
+          if (AddressPicker.sameURL(base, url)) sources.remove(key) else sources[key] = url
+        }
+      }
+      answer
+    }
+    val quick = hearing(probe)
+    val patientAsk = hearing(patient ?: probe)
     val early =
       last?.let {
         scope.async {
-          val id = (patient ?: probe)(last)
-          if (mine == generation.get() && id == account.serverId) {
+          val answer = patientAsk(last)
+          val base = answer?.proven(account.serverId)
+          if (mine == generation.get() && base != null) {
             val none = tokenBase(account) == null
-            if (proof(last, asked) && none) move(last)
+            if (proof(base, asked) && none) move(base)
           }
-          id
+          answer
         }
       }
     return scope.async {
       val url =
         AddressPicker.pick(
           account.serverUrl, account.addresses, account.serverId, home,
-          patient = if (early != null) { _ -> early.await() } else patient,
-          probe = probe,
+          patient = if (early != null) { _ -> early.await() } else patientAsk,
+          probe = quick,
         )
       if (mine == generation.get()) {
         picking = false
-        for (silent in all.takeWhile { it != url }) proofs.remove(AddressPicker.trimSlashes(silent))
         val proven = url?.takeIf { proof(it, asked) }
         landed = Landed(mine, proven, asked)
-        move(proven?.takeIf { home || !AddressPicker.isHome(it, account.addresses) })
+        move(proven?.takeIf { home || !AddressPicker.isHome(source(it), account.addresses) })
       }
     }
   }
@@ -256,14 +288,15 @@ class AddressRouter(
    */
   fun leaveHome(account: Account) {
     drop()
-    account.addresses?.home?.let { proofs.remove(AddressPicker.trimSlashes(it)) }
-    move(pick.value?.takeUnless { AddressPicker.isHome(it, account.addresses) })
+    proofs.keys.removeAll { AddressPicker.isHome(source(it), account.addresses) }
+    move(pick.value?.takeUnless { AddressPicker.isHome(source(it), account.addresses) })
   }
 
   /** Signed out: no pick. */
   fun reset() {
     signOuts.incrementAndGet()
     drop()
+    sources.clear()
     proofs.clear()
     disproofs.clear()
     move(null)
@@ -306,8 +339,8 @@ class AddressRouter(
 class ProvenBookServer(
   private val account: Account,
   first: String?,
-  private val probe: ServerIdProbe,
-  private val patient: ServerIdProbe? = null,
+  private val probe: ServerProbe,
+  private val patient: ServerProbe? = null,
   private val clock: () -> Instant = Instant::now,
   asked: Instant = clock(),
   private val whyNoAnswer: suspend () -> Exception = { IOException("no address of the server answers") },

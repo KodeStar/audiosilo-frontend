@@ -17,7 +17,8 @@ import app.audiosilo.wear.core.Fetched
 import app.audiosilo.wear.core.ProgressRow
 import app.audiosilo.wear.core.RenditionsAnswer
 import app.audiosilo.wear.core.ServerAddresses
-import app.audiosilo.wear.core.ServerIdProbe
+import app.audiosilo.wear.core.ServerAnswer
+import app.audiosilo.wear.core.ServerProbe
 import app.audiosilo.wear.core.SyncRequest
 import app.audiosilo.wear.core.UnauthorizedOrigin
 import app.audiosilo.wear.net.AddressRouter
@@ -46,6 +47,9 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -193,11 +197,79 @@ class ApiClientTest {
   @Test
   fun theProbeAsksWithNoTokenAndNeverThrows() = runTest {
     server.enqueue(json("""{"server_id":"srv-home"}"""))
-    assertEquals("srv-home", ApiClient.probeServerId(base()))
+    assertEquals("srv-home", ApiClient.probeServer(base())?.id)
     assertNull(server.takeRequest().getHeader("Authorization"))
     server.enqueue(json("{}", 500))
-    assertNull(ApiClient.probeServerId(base()))
-    assertNull(ApiClient.probeServerId("http://127.0.0.1:1"))
+    assertNull(ApiClient.probeServer(base())?.id)
+    assertNull(ApiClient.probeServer("http://127.0.0.1:1"))
+  }
+
+  @Test
+  fun onlyTheMatchingHttpsAnswerGetsTheToken() = runTest {
+    val http = ApiClient.shared.newBuilder().addInterceptor { chain ->
+      val request = chain.request()
+      val url = request.url
+      val me = url.encodedPath.endsWith("/me")
+      assertEquals(if (me) "Bearer t" else null, request.header("Authorization"))
+      if (me) assertEquals("https://same.test:8443/books/api/v1/me", url.toString())
+      val target = when {
+        me -> url
+        url.host == "foreign.test" -> url.newBuilder().scheme("https").host("elsewhere.test").build()
+        url.host == "downgrade.test" -> url.newBuilder().scheme("http").build()
+        else -> url.newBuilder().scheme("https").port(8443).encodedPath("/books/api/v1/server").build()
+      }
+      val id = when (url.host) {
+        "wrong.test" -> "another"
+        "empty.test" -> ""
+        else -> "srv"
+      }
+      Response.Builder().request(request.newBuilder().url(target).build()).protocol(Protocol.HTTP_1_1)
+        .code(200).message("OK").body((if (me) """{"id":7}""" else """{"server_id":"$id"}""").toResponseBody()).build()
+    }.build()
+    val router = AddressRouter(this) { ApiClient.probeServer(it, http) }
+    val account = Account("srv", "Books", 7, "reader", serverUrl = "http://same.test", signedInAt = Instant.EPOCH)
+    val at = router.proven(account)
+    assertEquals("https://same.test:8443/books", at)
+    assertEquals(at, router.tokenBase(account))
+    assertFalse(router.holds(account.serverUrl))
+    val pairing = ApiClient(account.serverUrl, null, http).pairingBase(account.serverId)
+    assertEquals(at, pairing)
+    router.start(pairing, candidate = account.serverUrl)
+    assertEquals(at, router.tokenBase(account))
+    assertFalse(router.holds(account.serverUrl))
+    assertEquals(7L, ApiClient(requireNotNull(at), "t", http).me())
+
+    for ((url, id) in listOf("http://wrong.test" to "srv", "http://foreign.test" to "srv",
+                             "https://downgrade.test" to "srv", "http://empty.test" to "")) {
+      val other = account.copy(serverUrl = url, serverId = id)
+      router.repick(other)
+      assertNull(url, router.tokenBase(other))
+      try {
+        ApiClient(url, null, http).pairingBase(id)
+        fail("Allowed pairing at $url")
+      } catch (_: IOException) {}
+    }
+  }
+
+  @Test
+  fun gatewayErrorsWithdrawLiveProofUntilTheServerAnswersAgain() = runTest {
+    val router = AddressRouter(this) { ApiClient.probeServer(it) }
+    val account = Account("srv", "Books", 1, "reader", serverUrl = base(), signedInAt = Instant.EPOCH)
+    for (status in listOf(502, 503, 504)) {
+      server.enqueue(json("""{"server_id":"srv"}"""))
+      router.repick(account)
+      assertTrue(router.holds(base()))
+      server.enqueue(json("{}", status))
+      router.repick(account)
+      assertNull(router.tokenBase(account))
+      server.enqueue(json("""{"server_id":"other"}"""))
+      router.repick(account)
+      assertNull(router.tokenBase(account))
+    }
+    server.enqueue(json("""{"server_id":"srv"}"""))
+    router.repick(account)
+    assertTrue(router.holds(base()))
+    repeat(server.requestCount) { assertNull(server.takeRequest().getHeader("Authorization")) }
   }
 
   // Denied: a box that only points at the server is not it, and would get the token first (OkHttp
@@ -210,7 +282,7 @@ class ApiClientTest {
       val moved = { MockResponse().setResponseCode(307).setHeader("Location", real.url("/api/v1/server")) }
       server.enqueue(moved())
       real.enqueue(json("""{"server_id":"srv"}"""))
-      assertNull(ApiClient.probeServerId(base()))
+      assertNull(ApiClient.probeServer(base())?.id)
       assertEquals(1, real.requestCount)
 
       val disproved = ArrayList<String>()
@@ -415,7 +487,7 @@ class ApiClientTest {
   fun aRedirectOnTheSameAddressIsItsOwnAnswer() = runTest {
     server.enqueue(MockResponse().setResponseCode(308).setHeader("Location", "/api/v1/server/"))
     server.enqueue(json("""{"server_id":"srv"}"""))
-    assertEquals("srv", ApiClient.probeServerId(base()))
+    assertEquals("srv", ApiClient.probeServer(base())?.id)
   }
 
   // fe#560: the address proved itself before the token went there, but another server may hold it
@@ -579,7 +651,7 @@ class AddressRouterTest {
   @Test
   fun neverHomeBeforeTheProbe() = runTest {
     var answers = bothAnswer
-    val router = AddressRouter(this) { answers[it] }
+    val router = AddressRouter(this) { answers[it]?.let { id -> ServerAnswer(it, id) } }
     assertNull(router.tokenBase(account))
     assertEquals("asked with no token: away", away, router.base(account))
     router.repick(account)
@@ -608,7 +680,7 @@ class AddressRouterTest {
   @Test
   fun aProbeAnsweredAfterLeavingHomeIsDropped() = runTest {
     val gate = CompletableDeferred<String?>()
-    val router = AddressRouter(this) { gate.await() }
+    val router = AddressRouter(this) { gate.await()?.let { id -> ServerAnswer(it, id) } }
     val job = launch { router.repick(account) }
     runCurrent()
     router.leaveHome(account)
@@ -624,9 +696,9 @@ class AddressRouterTest {
 
     fun gate(url: String) = gates.getOrPut(url) { CompletableDeferred() }
 
-    val probe: ServerIdProbe = {
+    val probe: ServerProbe = {
       asked += it
-      gate(it).await()
+      gate(it).await()?.let { id -> ServerAnswer(it, id) }
     }
   }
 
@@ -661,7 +733,7 @@ class AddressRouterTest {
     val router =
       AddressRouter(this) {
         asked += it
-        "srv"
+        ServerAnswer(it, "srv")
       }
     assertNull(router.tokenBase(only))
     assertEquals(paired, router.proven(only))
@@ -679,7 +751,7 @@ class AddressRouterTest {
     val router =
       AddressRouter(this, clock = { now }) {
         probes++
-        answer
+        answer?.let { id -> ServerAnswer(it, id) }
       }
     assertEquals(paired, router.proven(only))
     now = now.plusSeconds(89)
@@ -775,7 +847,7 @@ class AddressRouterTest {
   fun aClientStopsWithItsAddressesProof() = runTest {
     var answers = bothAnswer
     var now = Instant.EPOCH
-    val router = AddressRouter(this, clock = { now }) { answers[it] }
+    val router = AddressRouter(this, clock = { now }) { answers[it]?.let { id -> ServerAnswer(it, id) } }
     assertFalse(router.holds(home))
     router.repick(account)
     assertTrue(router.holds("$home/"))
@@ -840,7 +912,7 @@ class AddressRouterTest {
   @Test
   fun theOnlyAddressGetsNoTokenWhileAnotherServerHoldsIt() = runTest {
     var answer: String? = "other"
-    val router = AddressRouter(this) { answer }
+    val router = AddressRouter(this) { answer?.let { id -> ServerAnswer(it, id) } }
     assertNull(router.proven(only))
     assertNull(router.current.value)
     answer = null
@@ -922,7 +994,7 @@ class AddressRouterTest {
     val router =
       AddressRouter(this) {
         asked += it
-        "srv"
+        ServerAnswer(it, "srv")
       }
     assertEquals(away, router.proven(account) { false })
     assertEquals(listOf(away), asked)
@@ -1099,7 +1171,7 @@ class AddressRouterTest {
         this,
         patient = {
           patient += it
-          if (it == away) "srv" else null
+          if (it == away) ServerAnswer(it, "srv") else null
         },
       ) {
         quick += it
@@ -1152,7 +1224,7 @@ class AddressRouterTest {
     val asked = ArrayList<String>()
     val ref = BookRef(1, "A/B")
     val server =
-      ProvenBookServer(account, home, probe = { probes++; answers[it] }, clock = { now }) { AskedAt(it, asked) }
+      ProvenBookServer(account, home, probe = { probes++; answers[it]?.let { id -> ServerAnswer(it, id) } }, clock = { now }) { AskedAt(it, asked) }
     server.renditionStatus(ref)
     now = now.plusSeconds(89)
     server.renditionStatus(ref)
@@ -1175,7 +1247,7 @@ class AddressRouterTest {
     var now = Instant.EPOCH
     var answer: String? = "srv"
     val asked = ArrayList<String>()
-    val server = ProvenBookServer(only, paired, probe = { answer }, clock = { now }) { AskedAt(it, asked) }
+    val server = ProvenBookServer(only, paired, probe = { answer?.let { id -> ServerAnswer(it, id) } }, clock = { now }) { AskedAt(it, asked) }
     server.renditionStatus(BookRef(1, "A/B"))
     now = now.plusSeconds(90)
     server.renditionStatus(BookRef(1, "A/B"))
@@ -1193,7 +1265,7 @@ class AddressRouterTest {
   fun aBooksRunAsksAgainOnceAnotherServerAnswered() = runTest {
     val asked = ArrayList<String>()
     var probes = 0
-    val server = ProvenBookServer(only, paired, probe = { probes++; "other" }, clock = { Instant.EPOCH }) { AskedAt(it, asked) }
+    val server = ProvenBookServer(only, paired, probe = { probes++; ServerAnswer(it, "other") }, clock = { Instant.EPOCH }) { AskedAt(it, asked) }
     server.renditionStatus(BookRef(1, "A/B"))
     assertEquals(0, probes)
     server.disproved()
@@ -1212,7 +1284,7 @@ class AddressRouterTest {
     var probes = 0
     val asked = ArrayList<String>()
     val server =
-      ProvenBookServer(only, paired, probe = { probes++; "srv" }, clock = { now }, asked = Instant.EPOCH) { AskedAt(it, asked) }
+      ProvenBookServer(only, paired, probe = { probes++; ServerAnswer(it, "srv") }, clock = { now }, asked = Instant.EPOCH) { AskedAt(it, asked) }
     server.renditionStatus(BookRef(1, "A/B"))
     assertEquals(0, probes)
     now = now.plusSeconds(30)
@@ -1227,7 +1299,7 @@ class AddressRouterTest {
     var probes = 0
     val asked = ArrayList<String>()
     val server =
-      ProvenBookServer(only, paired, probe = { probes++; now = now.plusSeconds(60); "srv" }, clock = { now }) { AskedAt(it, asked) }
+      ProvenBookServer(only, paired, probe = { probes++; now = now.plusSeconds(60); ServerAnswer(it, "srv") }, clock = { now }) { AskedAt(it, asked) }
     now = now.plusSeconds(90)
     server.renditionStatus(BookRef(1, "A/B"))
     assertEquals(1, probes)
@@ -1258,7 +1330,7 @@ class AddressRouterTest {
     }
     // Home left mid-run, and another server at away.
     var now = Instant.EPOCH
-    val left = ProvenBookServer(account, home, probe = { "other" }, clock = { now }) { AskedAt(it, asked) }
+    val left = ProvenBookServer(account, home, probe = { ServerAnswer(it, "other") }, clock = { now }) { AskedAt(it, asked) }
     left.renditionStatus(ref)
     now = now.plusSeconds(90)
     refused(left)
@@ -1271,7 +1343,7 @@ class AddressRouterTest {
     var probes = 0
     val router = AddressRouter(scope) {
       if (it == home) probes++
-      "srv"
+      ServerAnswer(it, "srv")
     }
     router.startRechecks { account }
     scope.advanceTimeBy(89_000)

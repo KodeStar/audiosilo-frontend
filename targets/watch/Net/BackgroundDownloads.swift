@@ -7,11 +7,8 @@
 // starts again. A task that got a 503 or 422 still "finishes", with
 // the JSON error as its file, so the status is checked in `didFinishDownloadingTo`.
 //
-// While suspended, a task begun at the account's first address (home, else the paired URL) goes on
-// there with its token, on whatever network the system finds: cancelled and started again when the
-// app next sees the pick has left it (`RenditionPlan.keepsTransfer`, DownloadManager), not before.
-// Accepted (fe#216, owner decision): cancelling such tasks on going to the background would lose the
-// downloads of a server only reachable at home.
+// watchOS can start or retry a task while the app sleeps. When a pick runs again, DownloadManager
+// cancels transfers to unproven addresses and keeps their books queued for a fresh proof (fe#568).
 //
 // One delegate for the app's one background session; the DownloadManager sets `handler`.
 import Foundation
@@ -21,7 +18,7 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
   static let identifier = BackgroundSession.identifier(".downloads")
 
   /// Told of every event, on the main queue.
-  var handler: ((DownloadEvent) -> Void)?
+  var handler: ((DownloadEvent, URLSessionTask) -> Void)?
   private let backgroundWake = BackgroundWake()
   /// The share last told per task (by `taskIdentifier`), so a file's progress is told in steps of
   /// `PROGRESS_STEP`, not per chunk. Guarded by `lock`.
@@ -36,11 +33,12 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
   func attach() { _ = session }
 
   /// Start (or resume) one file's download.
-  func start(_ request: URLRequest, tag: DownloadTaskTag, expectedBytes: Int64?, resumeData: Data?) {
+  func start(_ request: URLRequest, tag: DownloadTaskTag, expectedBytes: Int64?, resumeData: Data?) -> URLSessionDownloadTask {
     let task = resumeData.flatMap { resumed($0, sending: request) } ?? session.downloadTask(with: request)
     task.taskDescription = BackgroundSync.describe(tag)
     if let b = expectedBytes, b > 0 { task.countOfBytesClientExpectsToReceive = b }
     task.resume()
+    return task
   }
 
   /// A task from resume data only when it sends what `request` does. Resume data replays its
@@ -56,11 +54,11 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
     return nil
   }
 
-  /// The transfers going on, by `DownloadTaskTag` (one being cancelled no longer is one).
-  func inFlight() async -> [DownloadTaskTag: URLSessionTask] {
-    var going: [DownloadTaskTag: URLSessionTask] = [:]
+  /// Every tagged live task, including any duplicate for the same file left by a previous launch.
+  func inFlight() async -> [(DownloadTaskTag, URLSessionTask)] {
+    var going: [(DownloadTaskTag, URLSessionTask)] = []
     for task in await session.allTasks where task.state == .running || task.state == .suspended {
-      if let tag = Self.tag(task) { going[tag] = task }
+      if let tag = Self.tag(task) { going.append((tag, task)) }
     }
     return going
   }
@@ -108,8 +106,8 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
     task.originalRequest?.value(forHTTPHeaderField: "Authorization") ?? task.currentRequest?.value(forHTTPHeaderField: "Authorization")
   }
 
-  private func emit(_ e: DownloadEvent) {
-    DispatchQueue.main.async { self.handler?(e) }
+  private func emit(_ e: DownloadEvent, from task: URLSessionTask) {
+    DispatchQueue.main.async { self.handler?(e, task) }
   }
 
   // MARK: - URLSessionDownloadDelegate
@@ -126,7 +124,7 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
         markHeader: http?.value(forHTTPHeaderField: UnauthorizedOrigin.HEADER),
         marksUnauthorized: status == 401 ? ServerCache.load()?.marksUnauthorized : nil)
       emit(.refused(tag, error, authorization: Self.authorization(of: downloadTask),
-                    base: APIClient.base(of: downloadTask.originalRequest?.url)))
+                    base: APIClient.base(of: downloadTask.originalRequest?.url)), from: downloadTask)
       return
     }
     // The system deletes `location` when this returns: move it now.
@@ -134,9 +132,9 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
     let staged = Files.staging.appendingPathComponent(UUID().uuidString)
     do {
       try FileManager.default.moveItem(at: location, to: staged)
-      emit(.finished(tag, staged: staged))
+      emit(.finished(tag, staged: staged), from: downloadTask)
     } catch {
-      emit(.failed(tag, resumeData: nil, authorization: Self.authorization(of: downloadTask)))
+      emit(.failed(tag, resumeData: nil, authorization: Self.authorization(of: downloadTask)), from: downloadTask)
     }
   }
 
@@ -155,7 +153,7 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
       told[downloadTask.taskIdentifier] = fraction
       return true
     }
-    if due { emit(.progress(tag, fraction: fraction)) }
+    if due { emit(.progress(tag, fraction: fraction), from: downloadTask) }
   }
 
   func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
@@ -165,7 +163,7 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
       return  // removed by hand
     }
     emit(.failed(tag, resumeData: (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data,
-                 authorization: Self.authorization(of: task)))
+                 authorization: Self.authorization(of: task)), from: task)
   }
 
   func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
