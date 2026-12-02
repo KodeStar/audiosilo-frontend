@@ -4472,7 +4472,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   HTTP address that redirects to HTTPS on the same host can prove the HTTPS base, including its port
   and base path. Pairing, foreground requests, workers and logouts use the address that answered
   the tokenless check with the expected nonempty ID. A redirect through another host or back to
-  HTTP gives no proof. What a person or a wake waits on goes through `provenClient()`, which joins the pick
+  HTTP gives no proof, and the check stops at that hop, asking nothing there (`AddressPicker.probeRedirect`,
+  both watches, shared cases in `probe-redirect.json`). The 90 s recheck reads such an HTTPS pick as the
+  configured address that proved it (`AddressPick.rechecks`, Wear `AddressRouter.rechecks`). What a person or a wake waits on goes through `provenClient()`, which joins the pick
   in flight or makes one (`Core/AddressPick.swift`, Wear `AddressRouter.proven`), takes one that
   proved nothing for its answer, makes one more when leaving home dropped its own (a background one
   by then; fe#552), and returns at once when given up on. A local start waits no longer

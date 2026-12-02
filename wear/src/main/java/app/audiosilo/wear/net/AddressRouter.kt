@@ -84,6 +84,13 @@ class AddressRouter(
   private fun eligible(base: String?, account: Account): String? =
     base?.takeIf { AddressPicker.isOwn(source(it), account.serverUrl, account.addresses) }
 
+  /**
+   * Whether the foreground asks the pick again (`AddressPicker.rechecks`), read for the configured
+   * address that proved it: an https base its paired http URL redirected to is that URL's pick.
+   */
+  fun rechecks(account: Account): Boolean =
+    AddressPicker.rechecks(pick.value?.let(::source), account.serverUrl, account.addresses)
+
   /** When an address was last disproved: an answer asked for before that proves nothing. */
   private val disproofs = HashMap<String, Instant>()
 
@@ -274,7 +281,7 @@ class AddressRouter(
         while (isActive) {
           delay((HOME_RECHECK * 1000).toLong())
           val a = account() ?: continue
-          if (AddressPicker.rechecks(pick.value, a.serverUrl, a.addresses)) repick(a)
+          if (rechecks(a)) repick(a)
         }
       }
   }

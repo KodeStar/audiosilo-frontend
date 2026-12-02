@@ -49,6 +49,7 @@ final class AddressProofTests: XCTestCase {
     XCTAssertEqual(base, https)
     XCTAssertEqual(pick.tokenBase(serverURL: http, addresses: nil), https)
     XCTAssertFalse(pick.holds(http))
+    XCTAssertFalse(pick.rechecks(serverURL: http, addresses: nil), "the paired URL's own pick is not asked again each recheck")
     let pairing = try await APIClient(base: http, token: nil, session: session).pairingBase(serverId: "srv")
     XCTAssertEqual(pairing, https)
     pick.start(at: pairing, via: http)
@@ -84,6 +85,33 @@ final class AddressProofTests: XCTestCase {
       XCTAssertNil(pick.tokenBase(serverURL: base, addresses: nil))
       XCTAssertEqual(pick.remembered(serverURL: base, addresses: nil), status == 403 ? nil : base)
     }
+  }
+
+  // An upload handed over at the https an address redirected to is taken back with that address,
+  // when the away address moves or a Send again names another paired URL.
+  func testAnAddressLeftTakesBackWhatItsHTTPSProved() async {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let kept = ProvenAddresses(url: file)
+    kept.signIn = { "srv.1" }
+    var forgot: [String?] = []
+    kept.forgot = { forgot.append($0) }
+    let paired = "http://paired.test"
+    let away = "http://away.test"
+    let upgrade = ["http://paired.test": "https://paired.test:8443", "http://away.test": "https://away.test:8443"]
+    let pick = AddressPick(probe: { url in upgrade[url].map { ServerAnswer(base: $0, id: "srv") } }, kept: kept)
+    let addrs = ServerAddresses(home: nil, away: away)
+
+    let proven = await pick.provenBase(away, serverURL: paired, addresses: addrs, serverId: "srv")
+    XCTAssertEqual(proven, "https://away.test:8443")
+    pick.moved(from: addrs, to: ServerAddresses(home: nil, away: "https://new.test"))
+    XCTAssertTrue(forgot.contains("https://away.test:8443"), "\(forgot)")
+
+    forgot = []
+    let picked = await pick.proven(serverURL: paired, addresses: nil, serverId: "srv")
+    XCTAssertEqual(picked, "https://paired.test:8443")
+    pick.sentAgain(from: paired, to: "https://other.test")
+    XCTAssertTrue(forgot.contains("https://paired.test:8443"), "\(forgot)")
   }
 
   // A wake whose time ran out while it asked heard nothing: the address keeps its proof, and no

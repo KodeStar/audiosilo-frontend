@@ -86,7 +86,8 @@ final class AddressRouter: ObservableObject {
     pick.disproved(url)
   }
 
-  /// The file monitor heard no answer. Stop requests there until the next live proof.
+  /// No proof at `url` now (no answer, or this server's only at another base): requests stop there
+  /// until the next live proof, and the address stays remembered.
   func unreachable(_ url: String) {
     pick.withdraw(url, forget: false)
   }
@@ -108,8 +109,7 @@ final class AddressRouter: ObservableObject {
     timer?.invalidate()
     timer = Timer.scheduledTimer(withTimeInterval: Self.HOME_RECHECK, repeats: true) { [weak self] _ in
       Task { @MainActor in
-        guard let self, let a = account(),
-          AddressPicker.rechecks(current: self.current, serverURL: a.serverURL, addresses: a.addresses)
+        guard let self, let a = account(), self.pick.rechecks(serverURL: a.serverURL, addresses: a.addresses)
         else { return }
         await self.repick(a)
       }

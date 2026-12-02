@@ -40,6 +40,19 @@ final class AddressPick {
     return base
   }
 
+  /// `url` is not the account's any more: what is remembered there goes, with each base it proved by
+  /// its redirect to https, and an upload handed over to either (`ProvenAddresses.forgot`).
+  private func forget(_ url: String) {
+    kept?.disprove(url, at: now())
+    for (base, candidate) in sources where AddressPicker.sameURL(candidate, url) { kept?.disprove(base, at: now()) }
+  }
+
+  /// Whether the foreground asks the pick again (`AddressPicker.rechecks`), read for the configured
+  /// address that proved it: an https base its paired http URL redirected to is that URL's pick.
+  func rechecks(serverURL: String, addresses: ServerAddresses?) -> Bool {
+    AddressPicker.rechecks(current: current.map(source), serverURL: serverURL, addresses: addresses)
+  }
+
   private let probe: ServerProbe
   /// The same with a longer wait, for an address with none left to try after it (`AddressPicker.pick`).
   private let patient: ServerProbe
@@ -148,7 +161,7 @@ final class AddressPick {
   /// The phone sent the pair again, the token kept: what is remembered goes, and what was handed over to
   /// the old paired URL when that is another one now.
   func sentAgain(from old: String, to next: String) {
-    if !AddressPicker.sameURL(old, next) { kept?.disprove(old, at: now()) }
+    if !AddressPicker.sameURL(old, next) { forget(old) }
     kept?.drop(at: now())
   }
 
@@ -156,10 +169,10 @@ final class AddressPick {
   /// not what answered as home.
   func moved(from old: ServerAddresses?, to next: ServerAddresses?) {
     if old?.away != next?.away {
-      if let away = old?.away { kept?.disprove(away, at: now()) }
+      if let away = old?.away { forget(away) }
       kept?.drop(at: now())
     } else if let home = old?.home, home != next?.home {
-      kept?.disprove(home, at: now())
+      forget(home)
     }
   }
 

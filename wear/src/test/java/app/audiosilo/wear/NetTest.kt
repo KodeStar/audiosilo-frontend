@@ -232,6 +232,7 @@ class ApiClientTest {
     assertEquals("https://same.test:8443/books", at)
     assertEquals(at, router.tokenBase(account))
     assertFalse(router.holds(account.serverUrl))
+    assertFalse("the paired URL's own pick is not asked again each recheck", router.rechecks(account))
     val pairing = ApiClient(account.serverUrl, null, http).pairingBase(account.serverId)
     assertEquals(at, pairing)
     router.start(pairing, candidate = account.serverUrl)
