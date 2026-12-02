@@ -689,7 +689,9 @@ the server's session; a `?reconnect=` in the return's address does nothing.
 iOS does NOT allow arbitrary loads: Expo's ATS default is `NSAllowsArbitraryLoads: false` with
 `NSAllowsLocalNetworking: true`, so plain http works there for IP addresses, `.local` and
 single-label names, but not for a `.lan`, `.home.arpa` or `.internal` home. When the same account
-signs in over HTTPS, `repairPlan` upgrades its saved HTTP `serverUrl` in place. Signing in at an
+signs in over HTTPS, `repairPlan` upgrades its saved HTTP `serverUrl` in place; a connection with no
+home address keeps the old URL as its home when it looks like one (`looksLikeHomeAddress`, the
+server's rule), so it is probed before use as any home is. Signing in at an
 HTTP address keeps a saved HTTPS URL. Within one scheme, signing in through one of the
 connection's own addresses keeps its paired URL. The reconnect
 banner signs in through `effectiveUrl` and hands the sign-in step the connection it re-pairs in

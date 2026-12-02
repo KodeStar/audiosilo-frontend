@@ -7,6 +7,7 @@ import type { AuthSession, User } from '@/api/types';
 import { downloadedEntryOf, useDownloads } from '@/downloads/store';
 import { contentKeyOf } from '@/lib/content-key';
 import { checkPin, setPin } from '@/lib/profile-pin';
+import { chooseAddress } from '@/lib/server-address';
 import { forgetProxySets, readProxySets } from '@/lib/proxy-headers-store';
 import { CONNECTIONS_KEY, PROFILES_KEY } from '@/lib/storage-keys';
 import { readMirror, writeMirror } from '@/playback/progress-sync';
@@ -221,6 +222,44 @@ it('upgrades the saved URL on reconnect and keeps the downloaded book, place and
   expect(useLibrarySelection.getState().selection).toEqual({
     connectionId: repaired,
     libraryId: ref.libraryId,
+  });
+});
+
+describe('an HTTPS upgrade keeps the way in at home', () => {
+  const upgrade = async (serverUrl: string, home?: string) => {
+    const id = await finishConnect({
+      serverUrl,
+      session: session('srv-1', home ? { addresses: { home } } : {}),
+    });
+    await finishConnect({
+      serverUrl: AWAY,
+      session: session('srv-1', { token: 'fresh', addresses: { away: AWAY } }),
+      reconnectId: id,
+    });
+    return conn('srv-1')!;
+  };
+
+  it('keeps the HTTP URL as the home address when the connection had none', async () => {
+    const c = await upgrade(HOME);
+    expect(c).toMatchObject({ serverUrl: AWAY, addresses: { home: HOME, away: AWAY } });
+    // Home only once it answers as this server, else the HTTPS address.
+    expect(chooseAddress(c, 'srv-1')).toBe(HOME);
+    expect(chooseAddress(c, 'another-box')).toBe(AWAY);
+    expect(chooseAddress(c, null)).toBe(AWAY);
+  });
+
+  it('leaves a home address the connection already has alone', async () => {
+    const c = await upgrade(HOME, 'http://nas.local:8080');
+    expect(c).toMatchObject({
+      serverUrl: AWAY,
+      addresses: { home: 'http://nas.local:8080', away: AWAY },
+    });
+  });
+
+  it('never makes a public HTTP URL the home address', async () => {
+    const c = await upgrade('http://books.example.com');
+    expect(c).toMatchObject({ serverUrl: AWAY, addresses: { away: AWAY } });
+    expect(c.addresses?.home).toBeUndefined();
   });
 });
 
