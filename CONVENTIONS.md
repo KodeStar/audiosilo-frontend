@@ -2810,7 +2810,7 @@ media GETs only.
   none. Jump undo samples such an `error` as a settled place (`showsFaultPlace`; no other
   `error`), so a jump from a fault's place offers the way back to it. A Cast checkpoint
   (`onRemoteMove`'s `checkpoint`, as iOS suspends the app) never is, nor calls off a held run. A
-  fault outlives the download hot-swap's new `NowPlaying` (`commitSourceSwap`, `moveAsk`): a
+  fault outlives a source swap's new `NowPlaying` (the download hot-swap, or a removal back onto the stream: `commitSourceSwap`, `moveAsk`): a
   press still reloads. So does a fault an ask called off, and an ask still standing, in the same file of the download's queue (`moveAsk`),
   a run held for the listener's move with it (`EngineAsk.held`, its report the engine's own,
   read through the swap when its wait ends). A start whose load rejects shows the place it

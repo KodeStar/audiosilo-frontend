@@ -3316,7 +3316,7 @@ function moveLateTabSeek(from: NowPlaying, to: NowPlaying) {
 }
 
 /** The engine's record of `from` is `to`'s from here, the same book on another queue (the
- * download hot-swap's commit, `commitSourceSwap`): its fault (`faultedBook`), a fault an ask
+ * commit of a source swap, `commitSourceSwap`: the download hot-swap, or a removal back onto the stream): its fault (`faultedBook`), a fault an ask
  * called off (`calledOff`: a late refusal brings it back there), and the ask standing, in the
  * same file, as the store's place moves (`ontoQueue`), and at `lost` for a file that queue
  * lacks. Left on `from` they would stand for nothing: a press would resume a faulted engine,
