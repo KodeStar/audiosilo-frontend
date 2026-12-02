@@ -376,10 +376,14 @@ final class AppModel: ObservableObject {
   }
 
   /// A fresh proof after Continue listening got no answer: read again while the app is in front
-  /// (`ContinueListening.reachedServer`), so its rows and note say what the server holds now.
+  /// (`ContinueListening.reachedServer`), so its rows and note say what the server holds now. Asked
+  /// in a Task, after the proof's pick has moved (Wear posts it the same way): a second proof before
+  /// then finds the first read under way, not two reads.
   private func reachedServer() {
-    guard library.reachedServer(), inForeground, phase == .ready, account != nil else { return }
-    Task { await library.refresh { try await self.serverClient() } }
+    Task {
+      guard library.reachedServer(), inForeground, phase == .ready, account != nil else { return }
+      await library.refresh { try await self.serverClient() }
+    }
   }
 
   func wentToBackground() {

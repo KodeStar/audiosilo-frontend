@@ -358,11 +358,14 @@ class AppModel private constructor(private val context: Context) {
 
   init {
     // A fresh proof after Continue listening got no answer: read again while the app is in front
-    // (`ContinueListening.reachedServer`), so its rows and note say what the server holds now.
+    // (`ContinueListening.reachedServer`), so its rows and note say what the server holds now. Posted,
+    // not run inside the router's proof (`scope` is immediate): the pick moves first, so the read joins
+    // it rather than starting another pick, and a second proof finds the read under way.
     router.onProof = {
-      val a = _account.value
-      if (library.reachedServer() && inForeground && a != null && _phase.value == Phase.Ready) {
-        scope.launch { if (isSession(a)) library.refresh { serverClient() } }
+      scope.launch(Dispatchers.Main) {
+        if (library.reachedServer() && inForeground && _account.value != null && _phase.value == Phase.Ready) {
+          library.refresh { serverClient() }
+        }
       }
     }
     outbox.onChange = {
