@@ -536,7 +536,10 @@ final class AppModel: ObservableObject {
     guard let a = account else { return }
     let answered = await APIClient.answerAt(base, timeout: APIClient.PATIENT_PROBE_TIMEOUT)
     guard isSession(a) else { return }
-    let stands = BackgroundSync.addressStands(answered: answered?.id(at: base), unauthorized: unauthorized, serverId: a.serverId)
+    // Another server at the https it redirects to disproves it too (`ServerAnswer.disproves`), as in
+    // the pick; this server's own there is no answer from the address itself.
+    let stands = !ServerAnswer.disproves(answered, serverId: a.serverId)
+      && BackgroundSync.addressStands(answered: answered?.id(at: base), unauthorized: unauthorized, serverId: a.serverId)
     if !stands { router.disproved(base) }
   }
 
