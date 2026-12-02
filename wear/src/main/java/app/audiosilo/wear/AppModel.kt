@@ -612,7 +612,9 @@ class AppModel private constructor(private val context: Context) {
   suspend fun retryContinue() {
     val a = _account.value ?: return
     ContinueOrder.retry(needed = { inForeground && isSession(a) && library.problem.value == ContinueOrder.CANT_REACH }) {
-      if (!library.loading.value && router.canRetryContinue(a)) {
+      // The account as it is now: its addresses may have moved since the wait began (`keep`).
+      val now = _account.value
+      if (!library.loading.value && now != null && router.canRetryContinue(now)) {
         library.refresh(afterProof = true) { provenClient() }
       }
     }

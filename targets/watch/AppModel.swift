@@ -392,7 +392,8 @@ final class AppModel: ObservableObject {
   func retryContinue() async {
     guard let a = account else { return }
     await ContinueOrder.retry(while: { self.inForeground && self.isSession(a) && self.library.problem == ContinueOrder.cantReach }) {
-      guard !library.loading, router.canRetryContinue(a) else { return }
+      // The account as it is now: its addresses may have moved since the wait began (`keep`).
+      guard !library.loading, let now = account, router.canRetryContinue(now) else { return }
       await library.refresh(afterProof: true) { await self.provenClient() }
     }
   }
