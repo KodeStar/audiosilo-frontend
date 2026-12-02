@@ -990,17 +990,26 @@ describe('an HTTPS sign-in at a home the answer names', () => {
       session: session('srv-9', { token: 'nas', addresses: { home: nas }, ...extra }),
     });
 
-  it.each(['remembered server', 'new person'] as const)(
-    "never makes the %s's HTTP URL this connection's through none of its addresses",
-    async (path) => {
-      const first = await finishConnect({ serverUrl: lan, session: session('srv-9') });
+  const lenders = [
+    ['remembered server', undefined],
+    ['new person', undefined],
+    ['remembered server', { home: nas }],
+    ['new person', { home: nas }],
+  ] as const;
+
+  it.each(lenders)(
+    "never makes the %s's HTTP URL the new account's (its addresses: %j)",
+    async (path, addresses) => {
+      const first = await finishConnect({
+        serverUrl: lan,
+        session: session('srv-9', addresses ? { addresses } : {}),
+      });
       if (path === 'remembered server') await useSession.getState().removeConnection(first);
       const id = await signIn(
         path === 'new person' ? { user: { ...user, id: 2, username: 'sam' } } : {},
       );
       const c = useSession.getState().connections.find((item) => item.id === id)!;
-      expect(c.serverUrl).toBe(nas);
-      expect(c.addresses).toEqual({ home: nas });
+      expect(c).toMatchObject({ serverUrl: nas, token: 'nas', addresses: { home: nas } });
       const requests = await recordRequests(
         () => 'srv-9',
         async () => {
@@ -1019,32 +1028,24 @@ describe('an HTTPS sign-in at a home the answer names', () => {
   );
 
   it.each(['remembered server', 'new person'] as const)(
-    "keeps the %s's HTTP URL when the sign-in came through its home, the token on HTTPS first",
+    "lends the %s's HTTP URL when a link's fallback signed in at that URL itself",
     async (path) => {
       const first = await finishConnect({
         serverUrl: lan,
         session: session('srv-9', { addresses: { home: nas } }),
       });
       if (path === 'remembered server') await useSession.getState().removeConnection(first);
-      const id = await signIn(
-        path === 'new person' ? { user: { ...user, id: 2, username: 'sam' } } : {},
-      );
+      const id = await finishConnect({
+        serverUrl: nas,
+        answeredAt: lan,
+        session: session('srv-9', {
+          token: 'nas',
+          addresses: { home: nas },
+          ...(path === 'new person' ? { user: { ...user, id: 2, username: 'sam' } } : {}),
+        }),
+      });
       const c = useSession.getState().connections.find((item) => item.id === id)!;
       expect(c).toMatchObject({ serverUrl: lan, token: 'nas', addresses: { home: nas } });
-      const requests = await recordRequests(
-        () => 'srv-9',
-        async () => {
-          await resolveClient(id)!.me();
-          await repick(id);
-          await resolveClient(id)!.me();
-        },
-      );
-      // The home answered as this server: the token never went to the lent HTTP URL.
-      expect(requests).toEqual([
-        [nas + '/api/v1/me', 'Bearer nas'],
-        [nas + '/api/v1/server', null],
-        [nas + '/api/v1/me', 'Bearer nas'],
-      ]);
     },
   );
 

@@ -177,10 +177,9 @@ describe('repairPlan', () => {
       expect(plan({ connections: [own], userId: 1 }).serverUrl).toBe(lan);
     });
 
-    it("lends the remembered server's or another person's HTTP URL through its own home", () => {
+    describe("the remembered server's or another person's HTTP URL, its home being the HTTPS one", () => {
       const addresses = { home: nas };
       const known = { serverId: 'srv-9', serverUrl: lan, name: 'NAS', addresses };
-      expect(plan({ known }).serverUrl).toBe(lan);
       const other = {
         id: 'srv-9.2',
         serverId: 'srv-9',
@@ -188,7 +187,16 @@ describe('repairPlan', () => {
         addresses,
         user: { id: 2 },
       };
-      expect(plan({ connections: [other], userId: 1 }).serverUrl).toBe(lan);
+
+      it('is not lent to a sign-in at that home: the HTTPS address is saved', () => {
+        expect(plan({ known }).serverUrl).toBe(nas);
+        expect(plan({ connections: [other], userId: 1 }).serverUrl).toBe(nas);
+      });
+
+      it('is lent when the account signed in at that URL itself (a link fallback)', () => {
+        expect(plan({ known, answeredAt: lan }).serverUrl).toBe(lan);
+        expect(plan({ connections: [other], userId: 1, answeredAt: lan }).serverUrl).toBe(lan);
+      });
     });
   });
 
