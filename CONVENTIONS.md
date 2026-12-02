@@ -4110,10 +4110,12 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   download about 20 times. The bytes in flight come from the session's `didWriteData` (told per
   1%, a refusal's body left out), only while the app runs: a suspended app hears of a file when it
   lands. The record keeps the last percent across launches (`reached`, saved with the index at
-  each step). When the watch takes a transfer back from a disproved address, it recalculates the
-  percent from completed files and the known fractions of transfers still running. A wait ends only
-  when the server answers the renditions request, or (a connection wait) a file lands while no other file's transfer is
-  broken, never on bytes in flight (`DownloadWait.ends`): a transfer the server dropped still
+  each step). When a file's transfer begins again at byte zero (taken back from a disproved address,
+  refused, broken with nothing to resume from, or cancelled for another address or token,
+  `DownloadManager.restart`), the percent is worked out again from completed files and the known
+  fractions of transfers still running. A wait ends only when the server answers the renditions
+  request, or (a connection wait) a file lands while no other file's transfer is broken, never on
+  bytes in flight (`DownloadWait.ends`): a transfer the server dropped still
   delivers what was on the wire, and one file's bytes say nothing of another's broken transfer.
   While the app is in front, the books with no run of their own share one tokenless `GET /server`
   (`DownloadProbe`): every 30 s while every file of a book is with the session, so a server gone

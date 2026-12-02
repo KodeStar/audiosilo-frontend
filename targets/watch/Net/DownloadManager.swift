@@ -349,7 +349,7 @@ final class DownloadManager: ObservableObject {
   }
 
   private func reconcile(_ tasks: [(DownloadTaskTag, URLSessionTask)], against checks: [DownloadAddressCheck]) {
-    var withdrawn: Set<String> = []
+    var withdrawn: [DownloadTaskTag] = []
     for (tag, task) in tasks {
       let base = APIClient.base(of: task.originalRequest?.url)
       guard checks.contains(where: { $0.takesBack(base) }) else { continue }
@@ -361,21 +361,31 @@ final class DownloadManager: ObservableObject {
       guard requeue.withdraw(task, tag: tag) else { continue }
       handedOff[tag] = nil
       resumes.remove(tag)
+      // Another copy's task leaves this copy's share of the same path alone.
       guard let r = records.first(where: { $0.id == tag.book }), tag == r.tag(for: tag.path),
-        r.wantsWork, r.files.contains(where: { $0.path == tag.path && !$0.done })
+        r.files.contains(where: { $0.path == tag.path && !$0.done })
       else { continue }
-      stopWork(tag.book)
-      fractions[tag.book]?[tag.path] = nil
-      withdrawn.insert(tag.book)
+      if r.wantsWork { stopWork(tag.book) }
+      withdrawn.append(tag)
     }
-    // The file starts again at byte zero: the percent counts only what is still held.
-    for key in withdrawn {
+    // A failed book keeps saying why; Try again starts the file at byte zero too.
+    restart(withdrawn) { if $0.wantsWork { $0.message = DownloadWait.connection.message } }
+    if !withdrawn.isEmpty { scheduleProbe() }
+  }
+
+  /// Files whose transfer begins again at byte zero (taken back, refused, broken with nothing to resume
+  /// from, or cancelled for another address or token): their shares go, and so does the furthest each
+  /// book got (`reached`), which counted them, so its row says what is still held. One save a book;
+  /// another copy's tag is no file of this copy's.
+  private func restart(_ tags: [DownloadTaskTag], _ change: (inout DownloadRecord) -> Void = { _ in }) {
+    let mine = tags.filter { tag in records.first { $0.id == tag.book }?.tag(for: tag.path) == tag }
+    for tag in mine { fractions[tag.book]?[tag.path] = nil }
+    for key in Set(mine.map(\.book)) {
       update(key) {
         $0.reached = nil
-        $0.message = DownloadWait.connection.message
+        change(&$0)
       }
     }
-    if !withdrawn.isEmpty { scheduleProbe() }
   }
 
   private func resumeWithdrawn() {
@@ -395,11 +405,9 @@ final class DownloadManager: ObservableObject {
     resumes.removeAll()
     handedOff.removeAll() // The next run reattaches to the session's surviving tasks.
     for key in Array(working.keys) { stopWork(key) }
-    for tag in await BackgroundDownloads.shared.cancel(notSending: APIClient.authorization(for: Keychain.token())) {
-      // A cancelled task brings no event (as in `startFile`). Its hand-off went above: one noted
-      // during the await is a new run's transfer with the token kept now.
-      fractions[tag.book]?[tag.path] = nil
-    }
+    // A cancelled task brings no event (as in `startFile`). Its hand-off went above: one noted
+    // during the await is a new run's transfer with the token kept now.
+    restart(await BackgroundDownloads.shared.cancel(notSending: APIClient.authorization(for: Keychain.token())))
     for r in records where r.state == .failed && RenditionPlan.resumesWithNewToken(r.message) {
       update(r.id) {
         $0.state = .queued
@@ -632,7 +640,7 @@ final class DownloadManager: ObservableObject {
       task.retire()
       handedOff[tag] = nil
       resumes.remove(tag)
-      fractions[key]?[file.path] = nil
+      restart([tag])
     } else if handedOff[tag] != nil {
       return
     }
@@ -731,7 +739,7 @@ final class DownloadManager: ObservableObject {
     case .refused(_, let error, _, _):
       handedOff[tag] = nil
       resumes.remove(tag)
-      fractions[tag.book]?[tag.path] = nil
+      restart([tag])
       let refusal = RenditionPlan.refusal(error)
       if case .retry(let after) = refusal {
         // Not ready after all (`rendition_pending`): poll again, after the server's wait (the
@@ -753,7 +761,7 @@ final class DownloadManager: ObservableObject {
       }
     case .failed(_, let data, _):
       handedOff[tag] = nil
-      if !resumes.save(data, for: tag) { fractions[tag.book]?[tag.path] = nil }
+      if !resumes.save(data, for: tag) { restart([tag]) }
       // A failed book keeps saying why.
       guard r.state != .failed else { return }
       broken[tag.book, default: []].insert(tag.path)
