@@ -7,8 +7,11 @@
 // starts again. A task that got a 503 or 422 still "finishes", with
 // the JSON error as its file, so the status is checked in `didFinishDownloadingTo`.
 //
-// watchOS can start or retry a task while the app sleeps. When a pick runs again, DownloadManager
-// cancels transfers to unproven addresses and keeps their books queued for a fresh proof (fe#568).
+// watchOS can start or retry a task while the app sleeps, token and all, on whatever network it
+// finds. DownloadManager takes a transfer back, its book queued for a fresh proof, only on evidence
+// against its address (`DownloadAddressCheck`, fe#568); no answer, a 5xx or home left unasked by a
+// background pick leaves it going. Accepted (fe#216, owner decision): cancelling home transfers on
+// going to the background would lose the downloads of a server only reachable at home.
 //
 // One delegate for the app's one background session; the DownloadManager sets `handler`.
 import Foundation

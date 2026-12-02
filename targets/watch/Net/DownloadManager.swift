@@ -594,13 +594,15 @@ final class DownloadManager: ObservableObject {
     else { return }
     let tag = r.tag(for: file.path)
     let request = try api.audioDownload(libraryId: r.ref.libraryId, file: file.path, original: r.isOriginal)
-    if let task = inFlight[tag], task.taskDescription != nil {
+    if let task = inFlight[tag] {
       let auth = "Authorization"
+      // An address with no live proof now (asked in vain, or not asked since) keeps its transfer: only
+      // evidence takes one back (`DownloadAddressCheck`, fe#568).
       let keeps = RenditionPlan.keepsTransfer(
         url: task.originalRequest?.url?.absoluteString, authorization: task.originalRequest?.value(forHTTPHeaderField: auth),
         wantedURL: request.url?.absoluteString, wantedAuthorization: request.value(forHTTPHeaderField: auth),
         first: account().flatMap { AddressPicker.candidates(serverURL: $0.serverURL, addresses: $0.addresses).first })
-      if keeps, APIClient.base(of: task.originalRequest?.url).map(holds) == true {
+      if keeps {
         handedOff[tag] = task
         if r.state != .downloading { update(key) { $0.state = .downloading } }
         return
