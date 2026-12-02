@@ -281,21 +281,21 @@ class ApiClientTest {
     try {
       val moved = { MockResponse().setResponseCode(307).setHeader("Location", real.url("/api/v1/server")) }
       server.enqueue(moved())
-      real.enqueue(json("""{"server_id":"srv"}"""))
       assertNull(ApiClient.probeServer(base()))
-      assertEquals(1, real.requestCount)
+      // fe#568: the probe stops at the hop, so the other address is not even asked.
+      assertEquals(0, real.requestCount)
 
       val disproved = ArrayList<String>()
       server.enqueue(moved())
       real.enqueue(json("""{"error":"missing token"}""", 401).setHeader(UnauthorizedOrigin.HEADER, "unauthorized"))
       server.enqueue(moved())
-      real.enqueue(json("""{"server_id":"srv"}"""))
       try {
         ApiClient(base(), "t", serverId = "srv", disproved = { disproved += it }).allProgress()
         fail("no error")
       } catch (_: IOException) {}
       assertEquals(1, disproved.size)
-      repeat(3) { assertNull("the token stays behind", real.takeRequest().getHeader("Authorization")) }
+      assertEquals("only the token's GET went there", 1, real.requestCount)
+      assertNull("the token stays behind", real.takeRequest().getHeader("Authorization"))
     } finally {
       real.shutdown()
     }

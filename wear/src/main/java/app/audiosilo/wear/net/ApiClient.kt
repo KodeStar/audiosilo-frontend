@@ -99,8 +99,8 @@ class ApiClient(
    */
   private suspend fun execute(r: Request, timeout: Double): String = answer(r, timeout).first
 
-  /** [execute]'s body and the URL that answered. A probe checks each redirect hop (`AddressPicker.probeRedirect`). */
-  private suspend fun answer(r: Request, timeout: Double, probing: Boolean = false): Pair<String, HttpUrl> =
+  /** [execute]'s body and the URL that answered (a probe's hops are checked as they come: [OwnAddressOnly]). */
+  private suspend fun answer(r: Request, timeout: Double): Pair<String, HttpUrl> =
     withContext(Dispatchers.IO) {
       // The client's read timeout cuts a slow answer whatever the call's budget, so a longer
       // budget (an unscanned book indexed on demand) needs a client that waits as long.
@@ -108,14 +108,6 @@ class ApiClient(
       val call = client.newCall(r)
       call.timeout().timeout((timeout * 1000).toLong(), TimeUnit.MILLISECONDS)
       call.await().use { resp ->
-        if (probing) {
-          var hop: Response? = resp
-          while (hop != null) {
-            val previous = hop.priorResponse?.request?.url ?: r.url
-            if (!AddressPicker.probeRedirect(previous.toString(), hop.request.url.toString())) throw IOException("another address answers for $base")
-            hop = hop.priorResponse
-          }
-        }
         val text = resp.body?.string()
         checked(resp, text)
         (text ?: "") to resp.request.url
@@ -172,8 +164,8 @@ class ApiClient(
   suspend fun serverInfo(timeout: Double = TIMEOUT): ServerInfo = serverAnswer(timeout).first
 
   suspend fun serverAnswer(timeout: Double = TIMEOUT): Pair<ServerInfo, String> = withContext(Dispatchers.IO) {
-    val request = request("GET", "/server")
-    val (body, answered) = answer(request, timeout, probing = true)
+    val request = request("GET", "/server").newBuilder().tag(Probing::class.java, Probing).build()
+    val (body, answered) = answer(request, timeout)
     val at = probeBase(base, request.url, answered) ?: throw IOException("another address answers for $base")
     Wire.json.decodeFromString(ServerInfo.serializer(), body) to at
   }
@@ -368,6 +360,9 @@ object NoServer : ListeningSyncTransport {
   override suspend fun syncListening(request: SyncRequest): SyncResponse = throw IOException("no address of the server answers")
 }
 
+/** Tags a tokenless server check: it follows only `AddressPicker.probeRedirect`'s hops ([OwnAddressOnly]). */
+private object Probing
+
 /**
  * Follows no redirect `AddressPicker.followsRedirect` would not, nor one that names no place OkHttp knows:
  * no answer (a `ProtocolException`, which OkHttp does not try again on another route). Decided as the
@@ -382,7 +377,13 @@ private object OwnAddressOnly : Interceptor {
     val next = if (resp.isRedirect) resp.header("Location")?.let { resp.request.url.resolve(it) } else null
     // As OkHttp goes on: a 307 or 308 as it was, any other as a GET.
     val nextMethod = if (resp.code in 307..308) asked.method else "GET"
-    if (next != null && AddressPicker.followsRedirect(asked.method, asked.url.toString(), nextMethod, next.toString())) return resp
+    // A tokenless server check asks nothing beyond its address and the same host's https (fe#568).
+    val probing = asked.tag(Probing::class.java) != null
+    if (next != null && (!probing || AddressPicker.probeRedirect(resp.request.url.toString(), next.toString())) &&
+      AddressPicker.followsRedirect(asked.method, asked.url.toString(), nextMethod, next.toString())
+    ) {
+      return resp
+    }
     resp.close()
     throw ProtocolException("${asked.url.host} redirects a ${asked.method}")
   }
