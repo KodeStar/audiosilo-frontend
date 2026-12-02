@@ -59,15 +59,16 @@ describe('repairPlan', () => {
   });
 
   it.each([
-    ['stored', AWAY, 'https://new-home.example.com', AWAY],
-    ['in the answer', 'https://old-home.example.com', AWAY, AWAY],
+    ['stored', AWAY, 'https://new-home.example.com', AWAY, HOME],
+    ['in the answer', 'https://old-home.example.com', AWAY, AWAY, HOME],
     [
       'neither',
       'https://old-home.example.com',
       'https://new-home.example.com',
       'https://moved.example.com',
+      'https://moved.example.com',
     ],
-  ])('checks both homes before an HTTPS upgrade (%s)', (_, stored, fresh, pending) => {
+  ])('checks both homes before an HTTPS upgrade (%s)', (_, stored, fresh, pending, saved) => {
     const c = { ...conn, addresses: { home: stored } };
     const plan = repairPlan({
       pending,
@@ -75,7 +76,7 @@ describe('repairPlan', () => {
       connections: [c],
       answer: { home: fresh + '/' },
     });
-    expect(plan.serverUrl).toBe(pending === stored || pending === fresh ? HOME : pending);
+    expect(plan.serverUrl).toBe(saved);
   });
 
   it('keeps no HTTP home when the HTTPS address it upgrades to is on the home network', () => {

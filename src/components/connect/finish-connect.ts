@@ -187,12 +187,10 @@ export async function finishConnect(input: {
   // that just authenticated this account. An old HTTP pick also yields to that HTTPS
   // sign-in until the runner checks it for the new session.
   const previousPick = useAddressRoute.getState().picks[pickId];
-  const firstPick =
-    input.answeredAt ??
-    (isHttpsUpgrade(plan.serverUrl, signedInAt) ||
-    (previousPick && isHttpsUpgrade(previousPick, signedInAt))
-      ? signedInAt
-      : undefined);
+  const upgradesPick =
+    isHttpsUpgrade(plan.serverUrl, signedInAt) ||
+    (!!previousPick && isHttpsUpgrade(previousPick, signedInAt));
+  const firstPick = input.answeredAt ?? (upgradesPick ? signedInAt : undefined);
   if (firstPick) setAddressPick(pickId, firstPick);
   const id = await setSession({
     serverUrl: plan.serverUrl,

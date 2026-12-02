@@ -1109,8 +1109,10 @@ type SessionState = {
        * erase what a newer pairing taught it); present is merged with it
        * (`mergeAddresses`). */
       addresses?: ServerAddresses;
-      /** The address that actually authenticated the account, when the connect flow
-       * planned a different saved URL (for example, a link used its HTTP fallback). */
+      /** The address that actually authenticated the account (`finishConnect` always
+       * passes it; a link that used its HTTP fallback differs from `serverUrl`). With it,
+       * an HTTPS sign-in can upgrade the paired URL of another person's connection, a
+       * confirmed reset or a remembered server, not only the signer's own. */
       signedInAt?: string;
       /** The reconnect's former identity and paired URL when the server was reset. */
       resetFrom?: Pick<Connection, 'id' | 'serverUrl'>;
@@ -1423,11 +1425,8 @@ export const useSession = create<SessionState>()((set, get) => ({
       const id = prior?.id ?? connectionIdOf(serverId, user.id);
       const reset =
         resetFrom &&
-        existing.find(
-          (c) =>
-            c.id === resetFrom.id &&
-            sameUrl(c.serverUrl, resetFrom.serverUrl) &&
-            serverIdOf(c) !== serverId,
+        staleIdentities(existing, serverId, resetFrom.serverUrl, [resetFrom.id]).find(
+          (c) => c.id === resetFrom.id,
         );
       const otherAddresses = sameServer.find((c) => c.addresses)?.addresses;
       const remembered =
@@ -1475,7 +1474,7 @@ export const useSession = create<SessionState>()((set, get) => ({
         proxyHeaders,
         get().proxySets,
         { unsent: !!proxyUnsent, keptRefused: proxyKeptRefused },
-        { user, id, others: existing.filter((c) => !stale.includes(c)) },
+        { user, id, others: existing.filter((c) => !staleIds.has(c.id)) },
       );
       // A keep removes and moves nothing, so `setProxySet` never takes the list's lock again
       // (`forgetLegacyProxySets` has no origin to forget): the sets' own lock only.
@@ -1532,8 +1531,7 @@ export const useSession = create<SessionState>()((set, get) => ({
       for (const c of stale) replaced(c.id, id);
       // Reconnect flags are memory-only and can change during either storage write.
       // Apply the sign-in to the live list synchronously with publishing it.
-      const live = get().connections;
-      const connections = live === beforeWrite ? saved : withSignIn(live);
+      const connections = withSignIn(get().connections);
       // This sign-in's own set (`proxyChoice`), or none: a set the connection's sign-in before
       // used goes with it, as do a retired identity's. Read with the list it goes with, after
       // the awaits above; the same object when nothing changed.

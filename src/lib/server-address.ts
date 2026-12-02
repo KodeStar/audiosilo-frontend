@@ -63,7 +63,7 @@ export function savedUrlAfterSignIn(
 ): string {
   if (isHttpsUpgrade(url, c.serverUrl)) return c.serverUrl;
   if (!isHttpsUpgrade(c.serverUrl, url)) return url;
-  const atHome = [c.addresses?.home, answer?.home].some((home) => home && sameUrl(url, home));
+  const atHome = addressKind(url, c.addresses) === 'home' || addressKind(url, answer) === 'home';
   return atHome || !sameUrl(url, signedInAt) ? c.serverUrl : url;
 }
 

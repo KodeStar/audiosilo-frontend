@@ -52,7 +52,8 @@ export type RepairConnection = AddressedConnection & {
  * Signing in at HTTPS upgrades a saved HTTP URL unless that HTTPS address is a home
  * or only the link's HTTP fallback answered. Within one scheme a known address keeps
  * the paired URL. The store merges the answer and retains a local HTTP home under the
- * list lock.
+ * list lock. The plan's `addresses` (a reset's merged with the answer) only name the
+ * origins a typed proxy set may belong to; `setSession` gets the answer itself.
  */
 export function repairPlan(input: {
   pending: string;
@@ -84,12 +85,10 @@ export function repairPlan(input: {
   if (!base) return { serverUrl: pending, addresses: answer };
 
   const own = isOwnAddress(pending, base);
-  const serverUrl =
-    isHttpsUpgrade(base.serverUrl, pending) || (prior && !own)
-      ? savedUrlAfterSignIn(base, pending, answer, input.answeredAt)
-      : own
-        ? base.serverUrl
-        : pending;
+  let serverUrl = own ? base.serverUrl : pending;
+  if (isHttpsUpgrade(base.serverUrl, pending) || (prior && !own)) {
+    serverUrl = savedUrlAfterSignIn(base, pending, answer, input.answeredAt);
+  }
   return reset
     ? {
         serverUrl,
