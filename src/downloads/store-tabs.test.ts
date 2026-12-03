@@ -7,6 +7,7 @@ import type { DownloadEntry } from '@/downloads/types';
 import { tabChannel } from '@/lib/tab-channel';
 import { fakeBrowser } from '@/testing/fake-browser';
 import { fakeWebLocks } from '@/testing/fake-web-locks';
+import { freshModules } from '@/testing/fresh-modules';
 
 /**
  * The web player's tabs share one stored downloads registry (`audiosilo.downloads`) but
@@ -134,6 +135,7 @@ jest.mock('@/api/hooks', () => ({
 }));
 
 type Store = typeof import('@/downloads/store');
+const loadStore = freshModules(() => jest.requireActual<Store>('@/downloads/store'));
 
 /** Each tab's removal purges (its copy of the store's, and of what it imports). */
 const purgesOf = new Map<Store, ((id: string) => Promise<void>)[]>();
@@ -144,15 +146,12 @@ const purgeC1 = (tab: Store) => Promise.all(purgesOf.get(tab)!.map((purge) => pu
 
 /** One tab: its own copy of the store (its own memory) over the shared storage. */
 function openTab(): Store {
-  let tab!: Store;
   const before = mockRemovalPurges.length;
-  jest.isolateModules(() => {
+  const tab = loadStore(() => {
     jest.doMock('@react-native-async-storage/async-storage', () => ({
       __esModule: true,
       default: AsyncStorage,
     }));
-    /* eslint-disable-next-line @typescript-eslint/no-require-imports */
-    tab = require('@/downloads/store') as Store;
   });
   purgesOf.set(tab, mockRemovalPurges.slice(before));
   return tab;

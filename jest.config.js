@@ -33,6 +33,10 @@ module.exports = {
   // every detector mount); the preset's setup files run first.
   setupFiles: ['react-native-gesture-handler/jestSetup.js'],
   setupFilesAfterEnv: ['<rootDir>/jest.setup.ts'],
+  // Recycle a worker whose heap passed 1 GiB after a suite. Under coverage a worker
+  // grew past 3.5 GiB and a 5 s garbage collection pause timed out a cleanup hook
+  // (#591); recycled workers stayed near 1 GiB with pauses under 0.5 s.
+  workerIdleMemoryLimit: '1GiB',
   moduleNameMapper: {
     '^@/assets/(.*)$': '<rootDir>/assets/$1',
     '^@/(.*)$': '<rootDir>/src/$1',

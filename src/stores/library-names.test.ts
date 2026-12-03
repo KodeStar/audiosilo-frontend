@@ -1,18 +1,18 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
+import { freshModules } from '@/testing/fresh-modules';
+
 const KEY = 'audiosilo.libraryNames';
+
+const loadNames = freshModules(() =>
+  jest.requireActual<typeof import('./library-names')>('./library-names'),
+);
 
 // The module hydrates once per load, so each test gets a fresh copy over the storage it set.
 async function load(stored?: unknown) {
   await AsyncStorage.clear();
   if (stored !== undefined) await AsyncStorage.setItem(KEY, JSON.stringify(stored));
-  let mod!: typeof import('./library-names');
-  let session!: typeof import('./session');
-  jest.isolateModules(() => {
-    mod = jest.requireActual('./library-names');
-    session = jest.requireActual('./session');
-  });
-  return { ...mod, session };
+  return loadNames();
 }
 
 const saved = async () => JSON.parse((await AsyncStorage.getItem(KEY)) ?? 'null');
