@@ -3341,7 +3341,9 @@ media GETs only.
     the modules (`jest.isolateModules`) over `src/testing/fake-browser.ts`, with
     `@/lib/storage` mocked per tab (`tabStorage`), not the AsyncStorage package: Babel
     requires that one lazily, after `isolateModules` has returned, so every copy would share
-    the first tab's.
+    the first tab's. Load the copies through `freshModules` (`src/testing/fresh-modules.ts`):
+    it builds the graph once in `beforeAll` (`COLD_MODULE_LOAD_MS`), so a cold first load
+    under a loaded coverage run is not timed against a test's 5 s (fe#591).
   - *The ack rule* (`ackVersion` in `progress-sync.ts`, never lowered): a sync answer's row that
     is this device's own after a non-rejected event of the batch for that book (`keptMine`), a
     resume from a server row (version > 0), the reconcile's auto-move, and an answered offer

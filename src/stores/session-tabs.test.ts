@@ -5,6 +5,7 @@ import { CONNECTIONS_KEY, DEFAULT_CONNECTION_KEY, PROFILES_KEY } from '@/lib/sto
 import { tabChannel } from '@/lib/tab-channel';
 import { fakeBrowser, type FakeTab, sleep, tabStorage, until } from '@/testing/fake-browser';
 import { fakeWebLocks } from '@/testing/fake-web-locks';
+import { freshModules } from '@/testing/fresh-modules';
 
 /**
  * The web player's tabs share the stored connections, tokens and profiles, each holding its
@@ -29,13 +30,16 @@ const REMOVAL_CHANNEL = 'audiosilo-connection-removed';
  * handed back once the gate opens, as a read that started before another tab's write. */
 type Gate = { wait: Promise<void> | null };
 
+const loadStores = freshModules(() => ({
+  ...jest.requireActual<Session>('@/stores/session'),
+  profiles: jest.requireActual<Profiles>('@/stores/profiles'),
+  clients: jest.requireActual<Tab['clients']>('@/api/connection-clients'),
+  ids: jest.requireActual<Tab['ids']>('@/lib/connection-id'),
+}));
+
 function openTab(browser: ReturnType<typeof fakeBrowser>, gate: Gate = { wait: null }): Tab {
   const env = browser.tab();
-  let session!: Session;
-  let profiles!: Profiles;
-  let clients!: Tab['clients'];
-  let ids!: Tab['ids'];
-  jest.isolateModules(() => {
+  const stores = loadStores(() => {
     jest.doMock('@/lib/storage', () => tabStorage(env.localStorage));
     jest.doMock('@/lib/secure-store', () => ({
       getSecure: async (key: string) => {
@@ -46,15 +50,9 @@ function openTab(browser: ReturnType<typeof fakeBrowser>, gate: Gate = { wait: n
       setSecure: async (key: string, value: string) => env.localStorage.setItem(key, value),
       deleteSecure: async (key: string) => env.localStorage.removeItem(key),
     }));
-    /* eslint-disable @typescript-eslint/no-require-imports */
-    session = require('@/stores/session') as Session;
-    profiles = require('@/stores/profiles') as Profiles;
-    clients = require('@/api/connection-clients') as Tab['clients'];
-    ids = require('@/lib/connection-id') as Tab['ids'];
-    /* eslint-enable @typescript-eslint/no-require-imports */
   });
-  session.setTabsForTests({ channel: asWeb(() => tabChannel(REMOVAL_CHANNEL, env)), env });
-  return { ...session, profiles, env, clients, ids };
+  stores.setTabsForTests({ channel: asWeb(() => tabChannel(REMOVAL_CHANNEL, env)), env });
+  return { ...stores, env };
 }
 
 /** Run `fn` as on the web, where a tab channel is made; the rest of the store runs as on the
