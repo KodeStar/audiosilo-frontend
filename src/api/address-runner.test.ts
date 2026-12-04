@@ -179,6 +179,9 @@ beforeEach(() => {
     appHandler = handler as (s: AppStateStatus) => void;
     return { remove: () => (appHandler = null) } as never;
   });
+  // The runner's stop clears its module state (`proven` among it), so no test inherits a
+  // proof from one that called `repick` without the runner.
+  startAddressRouting()();
 });
 
 afterEach(() => {
@@ -369,6 +372,35 @@ describe('when it re-picks', () => {
     setConnections([mkConn({ serverUrl: HOME })]);
     await repick('srv-a');
     expect(pickOf()).toBe(AWAY);
+  });
+
+  it('forgets a proof on any network event: a start gate there keeps nothing', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'queueMicrotask', 'nextTick'] });
+    try {
+      servers = { [HOME]: { id: 'srv-a' }, [AWAY]: { id: 'srv-a' } };
+      setConnections([mkConn()]);
+      stop = startAddressRouting();
+      await flush();
+      expect(inUse()).toBe(HOME);
+      // Another Wi-Fi that hands the device the same IP address: nothing shows the move,
+      // and the box at the home IP there answers at a start gate.
+      servers[HOME] = { id: 'srv-b', starting: true };
+      mockNetworkListener!({ type: 'WIFI', isConnected: true });
+      jest.advanceTimersByTime(NETWORK_SETTLE_MS);
+      await flush();
+      expect(inUse()).toBe(AWAY);
+      // Back on home, proven again; the same after a return to the foreground.
+      servers[HOME] = { id: 'srv-a' };
+      await repick('srv-a');
+      expect(inUse()).toBe(HOME);
+      servers[HOME] = { id: 'srv-b', starting: true };
+      appHandler!('background');
+      appHandler!('active');
+      await flush();
+      expect(inUse()).toBe(AWAY);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('on a network change and when the app comes back to the foreground', async () => {

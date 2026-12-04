@@ -67,8 +67,22 @@ const probing = new Map<string, number>();
 /** Each connection's home (or HTTP away) address a probe proved on this network: the only
  * address in use a start-gate answer may keep (`pickAddress`'s `current`). Empty at launch
  * (the paired URL in use then was checked on no network), never the fallback (a paired home
- * URL included), and dropped on a move (`leaveHome`). */
+ * URL included), dropped on a move (`leaveHome`) and on any other network event or return
+ * to the foreground (`forgetProofs`). */
 const proven = new Map<string, string>();
+
+/**
+ * Forget every proof: the device may be on another network it cannot tell from this one
+ * (one Wi-Fi to another that hands it the same IP address), where a box at the same private
+ * IP could answer at a start gate and so keep the token. A probe in flight is stale too.
+ * The re-pick that follows proves home again by its `server_id`; only a server still at its
+ * gate is left until it answers.
+ */
+function forgetProofs(): void {
+  proven.clear();
+  for (const c of useSession.getState().connections)
+    generations.set(c.id, (generations.get(c.id) ?? 0) + 1);
+}
 
 /** How often a connection with a home address asks home again, in the foreground: away,
  * to come home; on home, to notice it stopped answering. */
@@ -220,6 +234,7 @@ function onNetwork(state: Network.NetworkState): void {
     moved();
     return;
   }
+  forgetProofs();
   if (settling) clearTimeout(settling);
   settling = setTimeout(repickAll, NETWORK_SETTLE_MS);
   void changedIp.then((changed) => {
@@ -372,6 +387,7 @@ function runAddressRouting(opts: { probe?: ServerIdProbe }): () => void {
         ipChanged(),
       ]);
       if ((state && movedNetwork(state)) || changedIp) leaveHome();
+      else forgetProofs(); // suspended, the device may have moved where nothing shows it
       repickAll();
     } finally {
       endNetworkCheck();
