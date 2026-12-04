@@ -186,6 +186,7 @@ function combineContinuing(results: QueryObserverResult<Book>[]) {
 export function useKidsStories(): {
   stories: KidsStories;
   connectionId: string | null;
+  serverName: string;
   retry: () => void;
   loadMore: () => void;
 } {
@@ -326,5 +327,5 @@ export function useKidsStories(): {
     stories = { status: 'signed-out', serverName };
   }
 
-  return { stories, connectionId: cid, retry, loadMore };
+  return { stories, connectionId: cid, serverName, retry, loadMore };
 }

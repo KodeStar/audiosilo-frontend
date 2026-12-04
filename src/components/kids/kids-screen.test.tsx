@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react-native';
-import { StyleSheet } from 'react-native';
+import { Platform, StyleSheet } from 'react-native';
 
 import type { Book } from '@/api/types';
 
@@ -50,6 +50,7 @@ jest.mock('./use-kids', () => ({
   useKidsStories: () => ({
     stories: mockStories,
     connectionId: 'c',
+    serverName: 'Hearthside',
     retry: mockRetry,
     loadMore: jest.fn(),
   }),
@@ -260,6 +261,29 @@ it("asks a grown-up when the kid's sign-in ended, with no way into the connect f
   expect(labels).toEqual(['Grown-ups', 'Play A']);
   await fireEvent.press(screen.getByText('Ask a grown-up to sign Leo in again.'));
   expect(mockPush).not.toHaveBeenCalled();
+});
+
+it('offers a browser reload in kids mode and tells the grown-up they can pair again on a 401', async () => {
+  const os = jest.replaceProperty(Platform, 'OS', 'web');
+  const location = Object.getOwnPropertyDescriptor(globalThis, 'location');
+  const reload = jest.fn();
+  Object.defineProperty(globalThis, 'location', { configurable: true, value: { reload } });
+  try {
+    noteProxyAnswer('c', 401);
+    await render(<KidsScreen />);
+    await fireEvent.press(
+      screen.getByRole('button', {
+        name: 'Ask a grown-up to sign in to the proxy for Hearthside in this browser, then reload. They can also pair this device again.',
+      }),
+    );
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(mockPush).not.toHaveBeenCalled();
+  } finally {
+    os.restore();
+    if (location) Object.defineProperty(globalThis, 'location', location);
+    else delete (globalThis as { location?: unknown }).location;
+    resetProxyRefusalsForTests();
+  }
 });
 
 // A proxy in front of the server turns the kid's requests away (fe#295): its headers are a

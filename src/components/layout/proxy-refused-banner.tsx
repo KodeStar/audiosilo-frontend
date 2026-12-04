@@ -16,6 +16,7 @@ import { useProfileConnections } from '@/stores/profiles';
 import { type Connection, useSession } from '@/stores/session';
 import { useThemeColors } from '@/theme/use-theme-colors';
 
+import { browserProxyRefusalKey, reloadProxyPage } from './browser-proxy-refusal';
 import { BANNER_STRIP_CLASS, RECONNECT_STRIP_CLASS, SignInAgainButton } from './reconnect-banner';
 
 /** The Account page's route name in the shell's stacks (`src/app/(app)/.../account.tsx`). */
@@ -50,7 +51,8 @@ function bannerKey(
  * A slim bar, beside the reconnect banner, while a proxy in front of a server turns this
  * device's requests away (fe#295, `useProxyRefusals`: from the first refusal until the
  * server itself answers again, so once for the whole run, never once per request). It is not a sign-out:
- * the person listening's connection stays signed in, and the way past is the proxy headers.
+ * the person listening's connection stays signed in. In a browser they sign in to the
+ * proxy there and press the banner to reload. The apps use proxy headers.
  * Where they can change them (`canManageProxySet`, the Account card's own rule) it opens the
  * connection's Account page, whose Proxy headers card edits them; a kid's account that may
  * not (someone else here reaches that address through the same set) is told to ask a
@@ -80,6 +82,7 @@ export function ProxyRefusedBanner({ className }: { className?: string } = {}) {
   if (!conn) return null;
 
   const status = refused[conn.id];
+  const browserKey = browserProxyRefusalKey(isKidAccount(conn.user), status);
   const canManage =
     status !== undefined && canManageProxySet(conn, connectionProxySet(sets, conn), connections);
   // A 401 may be the server's refusal of the token with its mark dropped (WS-401-MARK): a
@@ -90,14 +93,14 @@ export function ProxyRefusedBanner({ className }: { className?: string } = {}) {
     <>
       <Icon name="key" size={13} color={themed.brand} />
       <Text variant="caption" className="flex-1 text-brand-ink">
-        {t(bannerKey(canManage, status, conn.user), { name: conn.name })}
+        {t(browserKey ?? bannerKey(canManage, status, conn.user), { name: conn.name })}
       </Text>
     </>
   );
 
   const strip = cn(BANNER_STRIP_CLASS, RECONNECT_STRIP_CLASS, className);
 
-  if (!canManage) {
+  if (!browserKey && !canManage) {
     return (
       <View testID="proxy-refused-banner" accessibilityRole="alert" className={strip}>
         {content}
@@ -107,15 +110,19 @@ export function ProxyRefusedBanner({ className }: { className?: string } = {}) {
   // Never a kid's or a demo's account (which may still manage a set no full account
   // reaches): they sign in some other way.
   const signInAgain = mayBeSignedOut && !isLimitedAccount(conn.user);
-  const openAccount = () => {
-    if (!onAccountPage(currentNavState(), conn.id)) pushInShell(accountHref(conn.id));
-  };
-  const toAccount = (
+  const onPress = browserKey
+    ? reloadProxyPage
+    : () => {
+        if (!onAccountPage(currentNavState(), conn.id)) pushInShell(accountHref(conn.id));
+      };
+  const action = (
     <Pressable
       testID="proxy-refused-banner"
       accessibilityRole="button"
-      accessibilityHint={t('proxyHeaders.refusedBannerHint')}
-      onPress={openAccount}
+      accessibilityHint={t(
+        browserKey ? 'proxyHeaders.reloadHint' : 'proxyHeaders.refusedBannerHint',
+      )}
+      onPress={onPress}
       className={cn(
         // Beside Sign in again: the strip's own row and padding, and on a phone the whole
         // first line, so the button wraps under the words rather than squeezing them into a
@@ -134,23 +141,22 @@ export function ProxyRefusedBanner({ className }: { className?: string } = {}) {
       {signInAgain ? null : <Icon name="chevron-right" size={13} color={themed.brand} />}
     </Pressable>
   );
-  if (!signInAgain) return toAccount;
-  // The whole strip but the button opens Account, its edges and the room around the button
-  // too. Only the words are the button screen readers meet: the strip around them is just more
-  // of it to tap.
+  if (!signInAgain) return action;
+  // The padding and edges also run the primary action. Only the words need a button
+  // for screen readers.
   return (
     <Pressable
       testID="proxy-refused-strip"
       accessible={false}
       focusable={false}
-      onPress={openAccount}
+      onPress={onPress}
       className={cn(
         'flex-row flex-wrap items-center border-b border-b-border',
         RECONNECT_STRIP_CLASS,
         className,
       )}
     >
-      {toAccount}
+      {action}
       <SignInAgainButton
         conn={conn}
         size="sm"

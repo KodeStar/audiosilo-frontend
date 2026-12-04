@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { Platform } from 'react-native';
 
 import { noteProxyAnswer, resetProxyRefusalsForTests } from '@/api/proxy-refusal';
 import type { User } from '@/api/types';
@@ -65,6 +66,73 @@ it('shows nothing while no proxy turns a connection away', async () => {
   await signIn(user);
   await render(<ProxyRefusedBanner />);
   expect(screen.queryByTestId('proxy-refused-banner')).toBeNull();
+});
+
+describe('in a browser', () => {
+  const reload = jest.fn();
+  const location = Object.getOwnPropertyDescriptor(globalThis, 'location');
+
+  beforeEach(() => {
+    jest.replaceProperty(Platform, 'OS', 'web');
+    Object.defineProperty(globalThis, 'location', {
+      configurable: true,
+      value: { origin: AWAY, reload },
+    });
+    reload.mockClear();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    if (location) Object.defineProperty(globalThis, 'location', location);
+    else delete (globalThis as { location?: unknown }).location;
+  });
+
+  it('reloads from the banner and its edges, and keeps Sign in again as a separate 401 action', async () => {
+    await signIn(user);
+    noteProxyAnswer('srv-1.1', 401);
+    await render(<ProxyRefusedBanner />);
+    const banner = screen.getByRole('button', {
+      name: 'The sign-in proxy for Hearthside turned this browser away: sign in to it in this browser, then reload',
+    });
+    expect(banner.props.accessibilityHint).toBe('Reloads this page');
+    await fireEvent.press(banner);
+    await fireEvent.press(screen.getByTestId('proxy-refused-strip'));
+    expect(reload).toHaveBeenCalledTimes(2);
+    await fireEvent.press(screen.getByLabelText('Sign in again to Hearthside'));
+    await waitFor(() =>
+      expect(mockRouterPush).toHaveBeenCalledWith({
+        pathname: '/connect/sign-in',
+        params: { serverName: 'Hearthside' },
+      }),
+    );
+    expect(reload).toHaveBeenCalledTimes(2);
+    expect(mockPush).not.toHaveBeenCalled();
+  });
+
+  it('lets a kid reload with a grown-up even when the proxy headers belong to a full account', async () => {
+    await signIn(user);
+    await signIn(kid);
+    noteProxyAnswer('srv-1.12', 403);
+    await render(<ProxyRefusedBanner />);
+    await fireEvent.press(
+      screen.getByRole('button', {
+        name: 'Ask a grown-up to sign in to the proxy for Hearthside in this browser, then reload.',
+      }),
+    );
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('Sign in again')).toBeNull();
+    expect(mockPush).not.toHaveBeenCalled();
+  });
+
+  it('lets a demo account reload without offering Sign in again', async () => {
+    await signIn({ ...user, is_demo: true });
+    noteProxyAnswer('srv-1.1', 401);
+    await render(<ProxyRefusedBanner />);
+    await fireEvent.press(screen.getByRole('button', { name: /sign in to it in this browser/ }));
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('Sign in again')).toBeNull();
+    expect(mockPush).not.toHaveBeenCalled();
+  });
 });
 
 it("says the proxy turned the device away and opens the connection's Account, until a request gets through", async () => {

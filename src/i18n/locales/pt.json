@@ -2413,6 +2413,10 @@
     "switches": "A app alterna entre eles sozinha."
   },
   "proxyHeaders": {
+    "refusedBannerWeb": "O proxy de início de sessão de {{name}} recusou este navegador. Inicia sessão no proxy neste navegador e recarrega a página.",
+    "refusedKidWeb": "Pede a um adulto para iniciar sessão no proxy de {{name}} neste navegador e recarregar a página.",
+    "refusedKidPairWeb": "Pede a um adulto para iniciar sessão no proxy de {{name}} neste navegador e recarregar a página. Também pode voltar a emparelhar este dispositivo.",
+    "reloadHint": "Recarrega esta página",
     "title": "Cabeçalhos do proxy",
     "body": "Para um servidor atrás de um proxy de início de sessão (Cloudflare Access, Authentik, Authelia e semelhantes): cabeçalhos que este dispositivo envia nos pedidos a um dos endereços https do servidor.",
     "sentTo": "Enviados nos pedidos a {{origin}}.",

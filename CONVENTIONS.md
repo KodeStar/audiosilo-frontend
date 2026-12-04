@@ -549,7 +549,9 @@ service tokens, Authentik, Authelia and the like; nothing changes on the server)
   `connectionClient`). Its end tells the stored queues (`onProxyRefusalsOver`, a signed-in
   connection only): bookmarks, progress, reading places and listening events each send what the
   refusals held at once, by the same kick as a 429's end. While it lasts the shell shows `ProxyRefusedBanner` beside the reconnect banner (not
-  for a connection that needs signing in again): it opens the connection's Account page when the
+  for a connection that needs signing in again). On the web, sign in to the proxy in the
+  same browser, then press the banner to reload. Kids mode also offers the reload and asks a
+  grown-up to handle sign-in. On iOS and Android the banner opens the connection's Account page when the
   listener may edit the set (`canManageProxySet`; on that page already a tap pushes nothing,
   `onAccountPage`), else asks a grown-up, as kids mode does over the stories (`useProxyNotice`,
   by the same rule: never for a connection that needs signing in again). A demo account that
@@ -560,8 +562,8 @@ service tokens, Authentik, Authelia and the like; nothing changes on the server)
   proxy dropping the mark turned into a refusal is otherwise a dead end. A proxy's 403 offers
   none (no sign-in gets past it); a kid's account, which never signs itself in, is told to ask a
   grown-up to pair the device again (`proxyHeaders.refusedBannerPair`,
-  `refusedAskGrownUpPair`, kids mode's `askGrownUpPair`). The whole strip but the button opens
-  Account, its padding and edges too; beside the button no chevron is drawn, and on a phone the
+  `refusedAskGrownUpPair`, kids mode's `askGrownUpPair`). The strip's padding and edges also
+  run the primary action. Beside the button no chevron is drawn, and on a phone the
   button always wraps under the words. Sign in again opens the sign-in step on the password for
   an account that has one (`has_password`), else on the code. The
   Library's load errors say the proxy refused, with their Retry (`proxyHeaders.refusedRetry`),

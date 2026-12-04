@@ -2,12 +2,13 @@ import type { FlashListRef } from '@shopify/flash-list';
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { BackHandler, View } from 'react-native';
+import { BackHandler, Pressable, View } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useProxyNotice, useProxyRefusals } from '@/api/proxy-refusal';
 import type { Book } from '@/api/types';
+import { browserProxyRefusalKey, reloadProxyPage } from '@/components/layout/browser-proxy-refusal';
 import type { PlayTarget } from '@/components/player/play-route';
 import { RECONNECT_STRIP_CLASS } from '@/components/layout/reconnect-banner';
 import { startBookInPlace } from '@/components/player/start-book';
@@ -60,13 +61,25 @@ function SignedOutNotice({ name }: { name: string }) {
   return <GrownUpNotice testID="kids-signed-out" text={askToSignIn(name, t)} />;
 }
 
-/** A line over the stories that only a grown-up can act on: a plain line, not a button. */
-function GrownUpNotice({ testID, text }: { testID: string; text: string }) {
+/** A notice above the stories. A browser proxy refusal also offers a page reload. */
+function GrownUpNotice({
+  testID,
+  text,
+  reload,
+}: {
+  testID: string;
+  text: string;
+  reload?: boolean;
+}) {
   const themed = useThemeColors();
+  const { t } = useTranslation();
+  const Container = reload ? Pressable : View;
   return (
-    <View
+    <Container
       testID={testID}
-      accessibilityRole="alert"
+      accessibilityRole={reload ? 'button' : 'alert'}
+      accessibilityHint={reload ? t('proxyHeaders.reloadHint') : undefined}
+      onPress={reload ? reloadProxyPage : undefined}
       className={cn(
         'mb-4 flex-row items-center gap-2.5 rounded-lg px-3.5 py-3',
         RECONNECT_STRIP_CLASS,
@@ -74,7 +87,7 @@ function GrownUpNotice({ testID, text }: { testID: string; text: string }) {
     >
       <Icon name="key" size={16} color={themed.brand} />
       <Text className="flex-1 font-sans-semibold text-base text-brand-ink">{text}</Text>
-    </View>
+    </Container>
   );
 }
 
@@ -98,7 +111,7 @@ export function KidsScreen() {
   const phone = layout === 'phone';
   const reduced = useReducedMotion();
   const profile = useKidsProfile();
-  const { stories, connectionId, retry, loadMore } = useKidsStories();
+  const { stories, connectionId, serverName, retry, loadMore } = useKidsStories();
   // The kid's sign-in ended, with stories still on screen (the downloaded ones, or what was
   // read before): a line over them asks a grown-up (the list's own state says it otherwise).
   const signedOut = stories.status === 'ready' && stories.signedOut;
@@ -108,9 +121,8 @@ export function KidsScreen() {
   const proxyRefused = useProxyNotice(connectionId ?? undefined);
   // A 401 may be the server's refusal of the kid's token with its mark dropped (WS-401-MARK):
   // pairing the device again is then a grown-up's other way out.
-  const mayBeSignedOut = useProxyRefusals((s) =>
-    connectionId ? s.refused[connectionId] === 401 : false,
-  );
+  const status = useProxyRefusals((s) => (connectionId ? s.refused[connectionId] : undefined));
+  const browserKey = browserProxyRefusalKey(true, status);
   const loaded = usePlayer((s) => s.nowPlaying !== null);
   const list = useRef<FlashListRef<KidsRow>>(null);
   const [outer, setOuter] = useState(0);
@@ -154,7 +166,12 @@ export function KidsScreen() {
       ) : proxyRefused ? (
         <GrownUpNotice
           testID="kids-proxy-refused"
-          text={t(mayBeSignedOut ? 'proxyHeaders.askGrownUpPair' : 'proxyHeaders.askGrownUp')}
+          reload={!!browserKey}
+          text={t(
+            browserKey ??
+              (status === 401 ? 'proxyHeaders.askGrownUpPair' : 'proxyHeaders.askGrownUp'),
+            { name: serverName },
+          )}
         />
       ) : null}
       <View className="flex-row flex-wrap items-center justify-between gap-3">
