@@ -65,6 +65,10 @@ describe('rate-limit', () => {
     expect(rateLimited('c1')).toBe(false);
     expect(stopsReplay('c1', new TypeError('offline'))).toBe(true);
     expect(rateLimited('c1')).toBe(false);
+    // The start gate answers every save the same way until the API is up.
+    expect(stopsReplay('c1', new ApiError(503, 'starting', 'server_starting'))).toBe(true);
+    expect(stopsReplay('c1', new ApiError(503, 'busy'))).toBe(false);
+    expect(rateLimited('c1')).toBe(false);
     expect(stopsReplay('c1', new ApiError(429, 'slow down'))).toBe(true);
     expect(rateLimited('c1')).toBe(true);
   });
