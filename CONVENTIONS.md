@@ -3210,9 +3210,10 @@ media GETs only.
     (`Withdrawal.unreachable`, `undoFinish`'s `'unreachable'`; fe#258: done on this device
     alone, a finish the server did hold won on reconnect), which offers Retry (the Undo run
     again); so does an edit that found the server away (`isServerAwayError` in `client.ts`:
-    no answer, a timeout, a proxy's 502 or 504 or Cloudflare's 520 to 524; the first edit
+    no answer, a timeout, a proxy's 502 or 504 or Cloudflare's 520 to 524, or the server's
+    start gate, its 503 `server_starting` (`isServerStartingError`); the first edit
     after the server died, before reachability noticed), the finish put back; the server's
-    own 503, busy, is an answer: the edit fails and says the server is busy, to try again in a
+    own other 503, busy, is an answer: the edit fails and says the server is busy, to try again in a
     moment (`failureTitle` in `src/lib/failure-title.ts`, `isServerBusyError`,
     `common.serverBusy`; a Mark as finished's edit too, and a rating or a listening goal saved;
     a proxy's 503 reads busy as well). Mark as not finished takes the same route at its own place (`unfinish` in
