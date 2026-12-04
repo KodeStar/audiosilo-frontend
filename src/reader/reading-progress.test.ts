@@ -488,6 +488,16 @@ describe('reading-progress', () => {
       expect(reachability.noteSuccess).toHaveBeenCalledWith('c1');
     });
 
+    it("takes the server's start gate as no answer, asking for a check", async () => {
+      await saveReadingPlace(null, save({ cfi: CFI_B }));
+      const starting = new ApiError(503, 'the server is starting', 'server_starting');
+      const api = fakeApi(undefined, () => Promise.reject(starting));
+      const found = await lookupReadingPlace(api, 'c1', 1, 'A/Book');
+      expect(found.place?.cfi).toBe(CFI_B);
+      expect(reachability.noteSuccess).not.toHaveBeenCalled();
+      expect(reachability.noteFailure).toHaveBeenCalledWith('c1', starting);
+    });
+
     it('fails rather than open at the start with no answer and nothing local', async () => {
       for (const failure of [new TypeError('offline'), new ApiError(500, 'db')]) {
         const api = fakeApi(undefined, () => Promise.reject(failure));
