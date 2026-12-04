@@ -8,8 +8,10 @@ import {
   lentUrlAfterSignIn,
   mergeAddresses,
   pickAddress,
+  PROBE_STARTING,
   sameAddresses,
   sameUrl,
+  type ServerIdProbe,
   streamBase,
 } from '@/lib/server-address';
 
@@ -112,6 +114,24 @@ describe('pickAddress', () => {
   });
   it('uses away when home does not answer', async () => {
     expect(await pickAddress(conn(), async () => null)).toBe(AWAY);
+  });
+
+  it('keeps home in use when it answers at the start gate, never picks it fresh', async () => {
+    const starting: ServerIdProbe = async () => PROBE_STARTING;
+    // Reached, but the answer names no server: only the address already in use keeps it.
+    expect(await pickAddress(conn(), starting, HOME)).toBe(HOME);
+    expect(await pickAddress(conn(), starting, `${HOME}/`)).toBe(HOME);
+    expect(await pickAddress(conn(), starting, AWAY)).toBe(AWAY);
+    expect(await pickAddress(conn(), starting)).toBe(AWAY);
+    // Unreachable home still falls to away, wherever the connection was.
+    expect(await pickAddress(conn(), async () => null, HOME)).toBe(AWAY);
+  });
+  it('keeps an HTTP away address in use when it answers at the start gate', async () => {
+    const httpAway = 'http://books.example.com';
+    const c = conn({ addresses: { home: HOME, away: httpAway } });
+    const probe: ServerIdProbe = async (url) => (url === HOME ? null : PROBE_STARTING);
+    expect(await pickAddress(c, probe, httpAway)).toBe(httpAway);
+    expect(await pickAddress(c, probe, AWAY)).toBe(AWAY); // the paired HTTPS URL
   });
 
   it("matches home against the connection's SERVER, not its id (which names the user too)", async () => {

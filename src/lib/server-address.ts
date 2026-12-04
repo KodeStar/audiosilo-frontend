@@ -31,11 +31,19 @@ export type AddressedConnection = {
   addresses?: ServerAddresses;
 };
 
+/** A probe's answer when the address reached a server at its start gate (503
+ * `server_starting`, while its database opens or migrates): the address answers, but the
+ * answer names no server. */
+export const PROBE_STARTING = Symbol('server starting');
+
+/** What a probe resolves: the `server_id` the address answered, `PROBE_STARTING`, or null. */
+export type ProbeAnswer = string | null | typeof PROBE_STARTING;
+
 /** Asks `GET <url>/api/v1/server` with no token and resolves the `server_id` it
- * answered, or null when nothing answered (unreachable, timed out, not a server). It
- * never rejects. It carries the proxy headers kept for `url`'s origin, if any
- * (`connectProxyHeaders`). */
-export type ServerIdProbe = (url: string) => Promise<string | null>;
+ * answered, `PROBE_STARTING` at a server's start gate, or null when nothing answered
+ * (unreachable, timed out, not a server). It never rejects. It carries the proxy headers
+ * kept for `url`'s origin, if any (`connectProxyHeaders`). */
+export type ServerIdProbe = (url: string) => Promise<ProbeAnswer>;
 
 const trimSlashes = (url: string) => url.replace(/\/+$/, '');
 
@@ -160,14 +168,29 @@ export function chooseAddress(c: AddressedConnection, homeServerId: string | nul
 }
 
 /** Probe home when present. If it fails, leaving a paired HTTPS URL for HTTP away
- * requires that away address to answer as this server too. */
-export async function pickAddress(c: AddressedConnection, probe: ServerIdProbe): Promise<string> {
+ * requires that away address to answer as this server too.
+ *
+ * `current` is the address the connection uses now. An address that answered at its start
+ * gate (`PROBE_STARTING`) was reached, but its answer names no server, so it never earns a
+ * pick; the one in use keeps it, though: it was checked on this network (a move drops it
+ * first, `leaveHome`), and leaving it would strand the connection on an away address that
+ * may not loop back in, until the next home check. */
+export async function pickAddress(
+  c: AddressedConnection,
+  probe: ServerIdProbe,
+  current?: string,
+): Promise<string> {
   const { home, away } = c.addresses ?? {};
   if (!home) return c.serverUrl;
-  const homeId = await probe(home);
+  const inUse = (url: string, answer: ProbeAnswer) =>
+    answer === PROBE_STARTING && current !== undefined && sameUrl(url, current);
+  const homeAnswer = await probe(home);
+  if (inUse(home, homeAnswer)) return home;
+  const homeId = homeAnswer === PROBE_STARTING ? null : homeAnswer;
   const serverId = serverIdOf(c);
   if (homeId !== serverId && away && isHttpsUpgrade(away, c.serverUrl) && !sameUrl(home, away)) {
-    if ((await probe(away)) === serverId) return away;
+    const awayAnswer = await probe(away);
+    if (awayAnswer === serverId || inUse(away, awayAnswer)) return away;
   }
   return chooseAddress(c, homeId);
 }

@@ -37,7 +37,8 @@ import { probeServerId } from './server-id-probe';
  * Framework-free, started once from the root layout like the other controllers
  * (`startAddressRouting`). It:
  * - re-picks each connection's address (`pickAddress`: probe home without a token, use
- *   it only on a matching `server_id`) at launch, when the app comes to the foreground,
+ *   it only on a matching `server_id`; a server at its start gate keeps the address in
+ *   use) at launch, when the app comes to the foreground,
  *   when the network changes (at once for a move, else once a burst of events settles,
  *   `NETWORK_SETTLE_MS`), when a connection's URL or addresses change, and at once
  *   when the reachability tracker marks a connection offline (its 20 s probe then runs
@@ -80,7 +81,7 @@ export async function repick(connectionId: string): Promise<void> {
   probing.set(connectionId, (probing.get(connectionId) ?? 0) + 1);
   let url: string;
   try {
-    url = await pickAddress(conn, probe);
+    url = await pickAddress(conn, probe, effectiveUrl(conn));
   } finally {
     const left = (probing.get(connectionId) ?? 1) - 1;
     if (left > 0) probing.set(connectionId, left);

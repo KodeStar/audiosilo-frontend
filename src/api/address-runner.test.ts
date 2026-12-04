@@ -64,16 +64,23 @@ import {
   startAddressRouting,
 } from '@/api/address-runner';
 import { resolveClient } from '@/api/connection-clients';
-import { noteSuccess, useReachability } from '@/api/reachability';
+import { checkReachability, noteSuccess, onReconnect, useReachability } from '@/api/reachability';
 import { probeServerId } from '@/api/server-id-probe';
 import { startBookInPlace } from '@/components/player/start-book';
+import { PROBE_STARTING } from '@/lib/server-address';
 import { usePlayer } from '@/playback/store';
 /* eslint-enable import/first */
 
 const HOME = 'http://192.168.1.20:8080';
 const AWAY = 'https://books.example.com';
 
-type Server = { id: string; addresses?: boolean; answer?: { home?: string; away?: string } };
+type Server = {
+  id: string;
+  addresses?: boolean;
+  answer?: { home?: string; away?: string };
+  /** At its start gate: every request is answered 503 `server_starting`. */
+  starting?: boolean;
+};
 /** Which server answers at each address (absent = unreachable). */
 let servers: Record<string, Server> = {};
 let fetchMock: jest.Mock;
@@ -84,6 +91,15 @@ function installFetch() {
     const base = Object.keys(servers).find((b) => url.startsWith(`${b}/api/v1/`));
     if (!base) throw new TypeError('Network request failed');
     const server = servers[base];
+    if (server.starting) {
+      const gate = { status: 'starting', error: 'the server is starting', code: 'server_starting' };
+      return {
+        ok: false,
+        status: 503,
+        statusText: 'Service Unavailable',
+        text: async () => JSON.stringify(gate),
+      } as Response;
+    }
     const path = url.slice(`${base}/api/v1`.length);
     const body =
       path === '/server'
@@ -265,6 +281,8 @@ describe('picking the address', () => {
     await expect(probeServerId(HOME)).resolves.toBe('srv-a');
     await expect(probeServerId('http://10.0.0.9')).resolves.toBeNull();
     expect(requestsTo(HOME)).toEqual([{ path: '/api/v1/server', auth: undefined }]);
+    servers[HOME].starting = true;
+    await expect(probeServerId(HOME)).resolves.toBe(PROBE_STARTING);
   });
 });
 
@@ -296,6 +314,39 @@ describe('when it re-picks', () => {
     useReachability.setState({ online: { 'srv-a': false } });
     await flush();
     expect(inUse()).toBe(AWAY);
+  });
+
+  it('keeps home while the server starts, offline until it answers, then refetches', async () => {
+    servers = {
+      [HOME]: { id: 'srv-a', addresses: true, answer: { home: HOME, away: AWAY } },
+      [AWAY]: { id: 'srv-a', addresses: true },
+    };
+    setConnections([mkConn()]);
+    stop = startAddressRouting();
+    await flush();
+    expect(inUse()).toBe(HOME);
+    const reconnected = jest.fn();
+    const unsub = onReconnect(reconnected);
+    // An upgrade's migration: home is at the start gate, and away does not loop back in.
+    servers[HOME].starting = true;
+    delete servers[AWAY];
+    fetchMock.mockClear();
+    await checkReachability('srv-a');
+    await flush();
+    expect(useReachability.getState().online['srv-a']).toBe(false);
+    // The re-pick asked home, which was reached: the connection stays there.
+    expect(requestsTo(HOME)).toContainEqual({ path: '/api/v1/server', auth: undefined });
+    expect(inUse()).toBe(HOME);
+    expect(reconnected).not.toHaveBeenCalled();
+
+    servers[HOME].starting = false; // the gate opens
+    await checkReachability('srv-a');
+    await flush();
+    unsub();
+    expect(useReachability.getState().online['srv-a']).toBe(true);
+    expect(reconnected).toHaveBeenCalledWith('srv-a', undefined);
+    expect(requestsTo(HOME).map((r) => r.path)).toContain('/api/v1/addresses');
+    expect(requestsTo(AWAY)).toEqual([]);
   });
 
   it('on a network change and when the app comes back to the foreground', async () => {

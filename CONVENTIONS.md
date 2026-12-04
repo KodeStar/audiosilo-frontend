@@ -371,7 +371,10 @@ one from `serverUrl`. The pick rule is pure (`pickAddress`): home only when a to
 connection's `server_id` (another box at the same private IP must never get the token), else away,
 else `serverUrl`. Before switching from a paired HTTPS URL to an HTTP away address, the
 player checks that away address's `server_id` tokenlessly too. A network move drops either
-probed HTTP pick. The web never switches (the served player is same-origin). The runner
+probed HTTP pick. A probe that meets the start gate (503 `server_starting`, `PROBE_STARTING`)
+reached the address but names no server: the address in use keeps its pick (it was checked on this
+network), any other is never picked on it, and reachability still keeps the connection offline
+until the API answers. The web never switches (the served player is same-origin). The runner
 (`src/api/address-runner.ts`, `startAddressRouting` from the root layout, native only) re-picks at
 launch, on foreground, on a network change and when reachability marks a connection offline, asks
 home again every `HOME_RECHECK_MS` in the foreground (away, to come home; on home, to notice it
