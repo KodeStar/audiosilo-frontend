@@ -297,6 +297,8 @@ describe('OpmlWaves', () => {
       [new ApiError(503, 'request timed out', undefined, undefined, false, true), 'server_timeout'],
       // A proxy's page says nothing of the import.
       [new ApiError(503, 'Service Unavailable'), null],
+      // The start gate refused it before any import began: not one that may carry on.
+      [new ApiError(503, 'the server is starting', 'server_starting'), 'server_starting'],
       // No answer: the server carries the import on (server#553).
       [new TypeError('Network request failed'), 'no_answer'],
       [new TimeoutError(330_000), 'no_answer'],

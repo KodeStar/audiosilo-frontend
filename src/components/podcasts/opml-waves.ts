@@ -1,4 +1,4 @@
-import { ApiError, isServerAwayError } from '@/api/client';
+import { ApiError, isServerAwayError, isServerStartingError } from '@/api/client';
 import type { OpmlImportResult, OpmlImportRow, PodcastRequest } from '@/api/types';
 import { FOLLOW_REQUEST_POLL_MS, isOpenRequest } from '@/lib/podcast-requests';
 
@@ -116,9 +116,11 @@ const PERMANENT_REFUSALS: readonly string[] = [
 export const NO_ANSWER = 'no_answer';
 export const SERVER_TIMEOUT = 'server_timeout';
 
-/** The failure code of an upload that failed for any reason but a busy answer. */
+/** The failure code of an upload that failed for any reason but a busy answer. The start
+ * gate's 503 (`isServerStartingError`) refused the upload before any import began, so it
+ * keeps its own code rather than `no_answer`, which says the import may carry on. */
 function uploadFailureCode(e: unknown): string | null {
-  if (isServerAwayError(e)) return NO_ANSWER;
+  if (isServerAwayError(e) && !isServerStartingError(e)) return NO_ANSWER;
   if (!(e instanceof ApiError)) return null;
   // The server's own 503 with no code: its import bound (or its stop) ended the import.
   return e.code ?? (e.status === 503 && e.fromServer ? SERVER_TIMEOUT : null);
