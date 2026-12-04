@@ -2413,7 +2413,7 @@
     "switches": "La app cambia entre ellas por sí sola."
   },
   "proxyHeaders": {
-    "refusedBannerWeb": "El proxy de inicio de sesión de {{name}} ha rechazado este navegador. Inicia sesión en el proxy desde este navegador y recarga la página.",
+    "refusedBannerWeb": "El proxy de inicio de sesión de {{name}} ha rechazado este navegador: inicia sesión en el proxy desde este navegador y recarga la página",
     "refusedKidWeb": "Pide a un adulto que inicie sesión en el proxy de {{name}} desde este navegador y recargue la página.",
     "refusedKidPairWeb": "Pide a un adulto que inicie sesión en el proxy de {{name}} desde este navegador y recargue la página. También puede volver a vincular este dispositivo.",
     "reloadHint": "Recarga esta página",

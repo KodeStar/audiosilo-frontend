@@ -2413,7 +2413,7 @@
     "switches": "L'app passa dall'uno all'altro da sola."
   },
   "proxyHeaders": {
-    "refusedBannerWeb": "Il proxy di accesso di {{name}} ha respinto questo browser. Accedi al proxy da questo browser e ricarica la pagina.",
+    "refusedBannerWeb": "Il proxy di accesso di {{name}} ha respinto questo browser: accedi al proxy da questo browser e ricarica la pagina",
     "refusedKidWeb": "Chiedi a un adulto di accedere al proxy di {{name}} da questo browser e di ricaricare la pagina.",
     "refusedKidPairWeb": "Chiedi a un adulto di accedere al proxy di {{name}} da questo browser e di ricaricare la pagina. Può anche abbinare di nuovo questo dispositivo.",
     "reloadHint": "Ricarica questa pagina",

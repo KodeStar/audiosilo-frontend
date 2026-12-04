@@ -2413,7 +2413,7 @@
     "switches": "Die App wechselt selbst zwischen beiden."
   },
   "proxyHeaders": {
-    "refusedBannerWeb": "Der Anmelde-Proxy für {{name}} hat diesen Browser abgewiesen. Melde dich in diesem Browser beim Proxy an und lade die Seite neu.",
+    "refusedBannerWeb": "Der Anmelde-Proxy für {{name}} hat diesen Browser abgewiesen: Melde dich in diesem Browser beim Proxy an und lade die Seite neu",
     "refusedKidWeb": "Bitte einen Erwachsenen, sich in diesem Browser beim Anmelde-Proxy für {{name}} anzumelden und die Seite neu zu laden.",
     "refusedKidPairWeb": "Bitte einen Erwachsenen, sich in diesem Browser beim Anmelde-Proxy für {{name}} anzumelden und die Seite neu zu laden. Er kann dieses Gerät auch erneut koppeln.",
     "reloadHint": "Lädt diese Seite neu",

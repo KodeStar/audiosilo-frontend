@@ -2413,7 +2413,7 @@
     "switches": "L'application passe de l'une à l'autre toute seule."
   },
   "proxyHeaders": {
-    "refusedBannerWeb": "Le proxy de connexion de {{name}} a refusé ce navigateur. Connectez-vous au proxy dans ce navigateur, puis rechargez la page.",
+    "refusedBannerWeb": "Le proxy de connexion de {{name}} a refusé ce navigateur : connectez-vous au proxy dans ce navigateur, puis rechargez la page",
     "refusedKidWeb": "Demande à un adulte de se connecter au proxy de {{name}} dans ce navigateur, puis de recharger la page.",
     "refusedKidPairWeb": "Demande à un adulte de se connecter au proxy de {{name}} dans ce navigateur, puis de recharger la page. Il peut aussi jumeler à nouveau cet appareil.",
     "reloadHint": "Recharge cette page",

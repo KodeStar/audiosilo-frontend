@@ -82,6 +82,7 @@ function GrownUpNotice({
       onPress={reload ? reloadProxyPage : undefined}
       className={cn(
         'mb-4 flex-row items-center gap-2.5 rounded-lg px-3.5 py-3',
+        reload && 'active:opacity-80',
         RECONNECT_STRIP_CLASS,
       )}
     >
