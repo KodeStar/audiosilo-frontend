@@ -1565,9 +1565,10 @@ async function flushGroup(
   const remaining: ProgressSave[] = [];
   // The finishes this replay landed: the lists, stats and goal read again once for them all.
   const delivered: ProgressSave[] = [];
-  // Stop the group only when the server is UNREACHABLE (no point hammering the rest of
-  // it) or asked to wait (a 429: later replays wait out its `Retry-After`, `queuedRoute`); a
-  // per-save server error still lets the rest of the group through.
+  // Stop the group only when the server is UNREACHABLE or at its start gate (no point
+  // hammering the rest of it) or asked to wait (a 429: later replays wait out its
+  // `Retry-After`, `queuedRoute`); a per-save server error still lets the rest of the group
+  // through (`stopsReplay`).
   let stop = false;
   for (const save of saves) {
     if (stop) {
