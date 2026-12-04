@@ -359,6 +359,18 @@ describe('when it re-picks', () => {
     expect(requestsTo(HOME)).toEqual([{ path: '/api/v1/server', auth: undefined }]);
   });
 
+  it('counts a paired home URL used as the fallback as proving nothing', async () => {
+    // Paired at home with no away address: the fallback is home itself, unchecked.
+    servers = { [HOME]: { id: 'srv-a', starting: true }, [AWAY]: { id: 'srv-a' } };
+    setConnections([mkConn({ serverUrl: HOME, addresses: { home: HOME } })]);
+    await repick('srv-a');
+    expect(inUse()).toBe(HOME);
+    // An away address learnt later: the starting home was never proven, so it is left.
+    setConnections([mkConn({ serverUrl: HOME })]);
+    await repick('srv-a');
+    expect(pickOf()).toBe(AWAY);
+  });
+
   it('on a network change and when the app comes back to the foreground', async () => {
     jest.useFakeTimers({ doNotFake: ['setImmediate', 'queueMicrotask', 'nextTick'] });
     try {

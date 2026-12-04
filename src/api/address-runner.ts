@@ -66,8 +66,8 @@ const generations = new Map<string, number>();
 const probing = new Map<string, number>();
 /** Each connection's home (or HTTP away) address a probe proved on this network: the only
  * address in use a start-gate answer may keep (`pickAddress`'s `current`). Empty at launch
- * (the paired URL in use then was checked on no network) and dropped on a move
- * (`leaveHome`). */
+ * (the paired URL in use then was checked on no network), never the fallback (a paired home
+ * URL included), and dropped on a move (`leaveHome`). */
 const proven = new Map<string, string>();
 
 /** How often a connection with a home address asks home again, in the foreground: away,
@@ -86,7 +86,8 @@ export async function repick(connectionId: string): Promise<void> {
   generations.set(connectionId, generation);
   probing.set(connectionId, (probing.get(connectionId) ?? 0) + 1);
   const inUse = effectiveUrl(conn);
-  const current = proven.get(connectionId) === inUse ? inUse : undefined;
+  const was = proven.get(connectionId);
+  const current = was !== undefined && sameUrl(was, inUse) ? inUse : undefined;
   let url: string;
   try {
     url = await pickAddress(conn, probe, current);
@@ -101,9 +102,12 @@ export async function repick(connectionId: string): Promise<void> {
   const now = connectionOf(connectionId);
   if (!now || now.serverUrl !== conn.serverUrl || !sameAddresses(now.addresses, conn.addresses))
     return;
-  // Home and an HTTP away address are only picked once proven (or kept, proven before).
-  if (addressKind(url, now.addresses) === 'home' || isHttpsUpgrade(url, now.serverUrl))
-    proven.set(connectionId, url);
+  // Home and an HTTP away address are only picked once proven (or kept, proven before). The
+  // fallback proves nothing, even when it is the home address (a connection paired there).
+  const pickedOnProof =
+    (addressKind(url, now.addresses) === 'home' || isHttpsUpgrade(url, now.serverUrl)) &&
+    !sameUrl(url, fallbackAddress(now));
+  if (pickedOnProof) proven.set(connectionId, url);
   else proven.delete(connectionId);
   setAddressPick(connectionId, sameUrl(url, now.serverUrl) ? null : url);
 }

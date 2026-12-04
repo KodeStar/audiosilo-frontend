@@ -373,8 +373,8 @@ else `serverUrl`. Before switching from a paired HTTPS URL to an HTTP away addre
 player checks that away address's `server_id` tokenlessly too. A network move drops either
 probed HTTP pick. A probe that meets the start gate (503 `server_starting`, `PROBE_STARTING`)
 reached the address but names no server: the address in use keeps its pick only when a probe
-proved it on this network (the runner's `proven`; never the paired URL at launch), any other is
-never picked on it, and reachability still keeps the connection offline until the API answers. The web never switches (the served player is same-origin). The runner
+proved it on this network (the runner's `proven`; never the paired URL at launch or as the
+fallback), any other is never picked on it, and reachability still keeps the connection offline until the API answers. The web never switches (the served player is same-origin). The runner
 (`src/api/address-runner.ts`, `startAddressRouting` from the root layout, native only) re-picks at
 launch, on foreground, on a network change and when reachability marks a connection offline, asks
 home again every `HOME_RECHECK_MS` in the foreground (away, to come home; on home, to notice it
