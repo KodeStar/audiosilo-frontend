@@ -631,10 +631,13 @@ export class NetworkError extends TypeError {
 }
 
 /** What a proxy or Cloudflare answers for a server behind it that is down or did not
- * answer in time (502, 504, Cloudflare's 520 to 524). */
+ * answer in time (502, 504, Cloudflare's 520 to 524). Not a 503: the server's own answer
+ * when it is busy (its request timeout, a restart), and it was reached. Its start gate's
+ * 503 is told by its code (`isServerStartingError`). */
 const SERVER_AWAY = new Set([502, 504, 520, 521, 522, 523, 524]);
 
-/** While StartGate is answering, the API is still unavailable. */
+/** Whether a failed request met the server's start gate (503 `server_starting`): the port
+ * is open while the database opens or migrates, and the API answers nothing yet. */
 export function isServerStartingError(e: unknown): boolean {
   return e instanceof ApiError && e.status === 503 && e.code === SERVER_STARTING;
 }
@@ -647,23 +650,29 @@ export function isUnreachableError(e: unknown): boolean {
   return e instanceof TimeoutError || e instanceof TypeError;
 }
 
+/** Whether a failed request got no answer from the API: none at all
+ * (`isUnreachableError`), or the start gate's (`isServerStartingError`). What reachability
+ * reads as the server down. */
+export function isNoAnswerError(e: unknown): boolean {
+  return isUnreachableError(e) || isServerStartingError(e);
+}
+
 /**
- * Whether a failed request found its server away rather than refused: no answer
- * (`isUnreachableError`), the start gate, or a gateway answering for a server that is down.
+ * Whether a failed request found its server away rather than refused: no answer from the
+ * API (`isNoAnswerError`), or a gateway answering for a server that is down (`SERVER_AWAY`).
  * For what a failure tells the listener: the first request after a server died fails so
  * before reachability has noticed. A busy server's 503 is never "can't be reached": it says
  * the server is busy (`isServerBusyError`).
  */
 export function isServerAwayError(e: unknown): boolean {
-  return (
-    isUnreachableError(e) ||
-    isServerStartingError(e) ||
-    (e instanceof ApiError && SERVER_AWAY.has(e.status))
-  );
+  return isNoAnswerError(e) || (e instanceof ApiError && SERVER_AWAY.has(e.status));
 }
 
-/** An ordinary 503 from the server or its proxy. Startup and pending episode fetches
- * carry their own codes and have their own recovery paths. */
+/** Whether a failed request found its server busy: its own 503 (its request timeout, a
+ * restart), or a proxy's in front of it, which reads busy too. It was reached, so not
+ * `isServerAwayError`; said as busy, to try again in a moment, rather than as the request's
+ * own failure (`failureTitle`). Not its start gate (`isServerStartingError`, away) nor an
+ * episode still on its way (`PodcastFetchPendingError`, a 503 of its own). */
 export function isServerBusyError(e: unknown): boolean {
   return (
     e instanceof ApiError &&

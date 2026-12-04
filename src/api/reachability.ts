@@ -4,12 +4,7 @@ import { create } from 'zustand';
 
 import { type Connection, onConnectionRemoved, useSession } from '@/stores/session';
 
-import {
-  type ApiClient,
-  isServerStartingError,
-  isUnreachableError,
-  UnexpectedServerAnswerError,
-} from './client';
+import { type ApiClient, isNoAnswerError, UnexpectedServerAnswerError } from './client';
 import { resolveClient } from './connection-clients';
 
 /**
@@ -120,20 +115,15 @@ function setOnline(connectionId: string, online: boolean, answeredQuery?: readon
   }
 }
 
-/** The start gate listens before the API can serve requests. */
-function noAnswer(e: unknown): boolean {
-  return isUnreachableError(e) || isServerStartingError(e);
-}
-
 /**
  * A request of `connectionId` failed with `e` (a query, a read with a local fallback, a
- * progress save, a listening span). No answer from the API has the server
+ * progress save, a listening span). No answer from the API (`isNoAnswerError`) has the server
  * checked (`checkReachability`) unless it is already marked down (the probe watches it
  * then): only the check marks it down, so one slow or broken request alone never does
  * (frontend#131). Anything else says nothing.
  */
 export function noteFailure(connectionId: string, e: unknown): void {
-  if (noAnswer(e) && isReachable(connectionId)) void checkReachability(connectionId);
+  if (isNoAnswerError(e) && isReachable(connectionId)) void checkReachability(connectionId);
 }
 
 /** A completed request proves that connection's server is reachable. */
@@ -185,7 +175,7 @@ export async function checkReachability(connectionId: string): Promise<void> {
   } catch (e) {
     // A different host at home, or an answer to an earlier address, says nothing
     // about this connection even if the provider still holds the previous client.
-    answered = e instanceof UnexpectedServerAnswerError ? null : !noAnswer(e);
+    answered = e instanceof UnexpectedServerAnswerError ? null : !isNoAnswerError(e);
   }
   // Removed while it ran (removal drops its entry): nothing to record.
   if (checking.get(connectionId) !== check) return;
