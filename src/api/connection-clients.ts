@@ -54,8 +54,8 @@ export function resolveClient(connectionId: string): ApiClient | null {
  * injects the dead-token callback, so a 401 on ANY request through it (query or mutation, on
  * screen or in the save loop) flags the connection for reconnect: the client is the one choke
  * point every request path shares. Not once the connection holds another token (a re-pair): a
- * client built before it is stale, and the connection's sign-in is not dead. Every answer it
- * gets counts for reachability (`noteAnswer`, FU-SLOWOK), by the address it came from, and
+ * client built before it is stale, and the connection's sign-in is not dead. Answers past
+ * the start gate count for reachability (`noteAnswer`, FU-SLOWOK), by address. The client also
  * tells whether a proxy in front of the server is turning the connection away
  * (`noteProxyAnswer`: the shell's notice, never a sign-out). A 401 is read by what the
  * connection's last `/server` answer said of the server's mark (`unauthorized_mark`,

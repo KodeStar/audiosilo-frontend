@@ -77,6 +77,33 @@ describe('per-connection reachability state machine', () => {
     expect(isReachable('c1')).toBe(true);
   });
 
+  it('checks a starting server, keeps probing it offline, and reconnects on the first ready answer', async () => {
+    const starting = new ApiError(503, 'the server is starting', 'server_starting');
+    const serverInfo = jest.fn().mockRejectedValue(starting);
+    mockResolveClient.mockReturnValue({ serverInfo });
+    const handler = jest.fn();
+    const off = onReconnect(handler);
+    try {
+      noteFailure('c1', starting);
+      expect(serverInfo).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(isReachable('c1')).toBe(false);
+      await jest.advanceTimersByTimeAsync(20_000);
+      expect(serverInfo).toHaveBeenCalledTimes(2);
+      expect(isReachable('c1')).toBe(false);
+      expect(handler).not.toHaveBeenCalled();
+
+      serverInfo.mockResolvedValue({ name: 'Hearthside' });
+      await jest.advanceTimersByTimeAsync(40_000);
+      expect(isReachable('c1')).toBe(true);
+      expect(serverInfo).toHaveBeenCalledTimes(3);
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect(handler).toHaveBeenCalledWith('c1', undefined);
+    } finally {
+      off();
+    }
+  });
+
   // FU-NOTEERR: one request with no answer never marks its server down by itself.
   it('has the server checked for a request with no answer, and only the check marks it down', async () => {
     const dead = deadClient();

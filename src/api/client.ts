@@ -116,6 +116,7 @@ import type {
   User,
   UserStatsResponse,
 } from './types';
+import { SERVER_STARTING } from './types';
 
 /** An answer with its `addresses` checked (`cleanAddresses`: normalised, a malformed
  * one dropped). The client is where addresses arrive from the wire, so this is the one
@@ -630,9 +631,13 @@ export class NetworkError extends TypeError {
 }
 
 /** What a proxy or Cloudflare answers for a server behind it that is down or did not
- * answer in time (502, 504, Cloudflare's 520 to 524). Not a 503: the server's own answer
- * when it is busy (its request timeout, a restart), and it was reached. */
+ * answer in time (502, 504, Cloudflare's 520 to 524). */
 const SERVER_AWAY = new Set([502, 504, 520, 521, 522, 523, 524]);
+
+/** While StartGate is answering, the API is still unavailable. */
+export function isServerStartingError(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 503 && e.code === SERVER_STARTING;
+}
 
 /** Whether a failed request got no answer from its server: our timeout, or the fetch
  * itself rejecting (a `TypeError`: the client's `NetworkError` on every platform, the
@@ -644,22 +649,28 @@ export function isUnreachableError(e: unknown): boolean {
 
 /**
  * Whether a failed request found its server away rather than refused: no answer
- * (`isUnreachableError`), or a gateway answering for a server that is down (`SERVER_AWAY`).
+ * (`isUnreachableError`), the start gate, or a gateway answering for a server that is down.
  * For what a failure tells the listener: the first request after a server died fails so
  * before reachability has noticed. A busy server's 503 is never "can't be reached": it says
  * the server is busy (`isServerBusyError`).
  */
 export function isServerAwayError(e: unknown): boolean {
-  return isUnreachableError(e) || (e instanceof ApiError && SERVER_AWAY.has(e.status));
+  return (
+    isUnreachableError(e) ||
+    isServerStartingError(e) ||
+    (e instanceof ApiError && SERVER_AWAY.has(e.status))
+  );
 }
 
-/** Whether a failed request found its server busy: its own 503 (its request timeout, a
- * restart), or a proxy's in front of it, which reads busy too. It was reached, so not
- * `isServerAwayError`; said as busy, to try again in a moment, rather than as the request's
- * own failure (`failureTitle`). Not an episode still on its way (`PodcastFetchPendingError`,
- * a 503 of its own). */
+/** An ordinary 503 from the server or its proxy. Startup and pending episode fetches
+ * carry their own codes and have their own recovery paths. */
 export function isServerBusyError(e: unknown): boolean {
-  return e instanceof ApiError && e.status === 503 && !(e instanceof PodcastFetchPendingError);
+  return (
+    e instanceof ApiError &&
+    e.status === 503 &&
+    !isServerStartingError(e) &&
+    !(e instanceof PodcastFetchPendingError)
+  );
 }
 
 type QueryValue = string | number | boolean | undefined | null;
@@ -833,8 +844,8 @@ export class ApiClient {
    * no status), a 401 `ApiError` inherently proves "server responded, token refused" -
    * cleanly distinct from offline (the reachability layer relies on the same invariant).
    *
-   * `onAnswer` is invoked whenever the server answers a request at all (the fetch
-   * resolved, any status), before the answer is read, with the address that answered (this
+   * `onAnswer` is invoked when the server answers, except for its startup 503. Only a
+   * 503 waits for its body to be read. The callback gets the address that answered (this
    * client's `baseUrl`): reachability counts it, so a check of a slow but healthy server
    * that timed out never marks it down while other requests were answered (FU-SLOWOK), and
    * an answer on an address the connection has since left counts for nothing (fe#147).
@@ -986,8 +997,8 @@ export class ApiClient {
       else opts.signal.addEventListener('abort', onCallerAbort);
     }
 
+    let res: Response | undefined;
     try {
-      let res: Response;
       try {
         // The app with no network (`isDeviceOnline`: only when the system says so, unknown
         // counts as online, so a server on the same Wi-Fi is always asked): nothing can
@@ -1013,7 +1024,7 @@ export class ApiClient {
         throw new NetworkError(e);
       }
       deviceNetworkAnswered();
-      this.onAnswer?.(this.baseUrl);
+      if (res.status !== 503) this.onAnswer?.(this.baseUrl);
       // A 401 to a request that carried proxy headers may be the proxy's (`unauthorizedOrigin`).
       if (!res.ok && this.sendsProxyHeadersTo(url)) proxiedAnswers.add(res);
       // And one from a server known to mark its own is told by the mark alone.
@@ -1022,6 +1033,9 @@ export class ApiClient {
       if (tokenChecked) this.onProxyAnswer?.(false);
       return answer;
     } catch (e) {
+      // A 503 needs its body to tell whether the API is ready. Counting the start gate
+      // here would make a reachability check count its own refusal as a live answer.
+      if (res?.status === 503 && !isServerStartingError(e)) this.onAnswer?.(this.baseUrl);
       // Our timeout fired (not a caller cancel, and not a real server answer in
       // the same tick): report it as a timeout so it's classified as unreachable.
       if (timedOut && !(e instanceof ApiError)) throw new TimeoutError(timeoutMs);
