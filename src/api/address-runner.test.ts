@@ -66,6 +66,7 @@ import {
 import { resolveClient } from '@/api/connection-clients';
 import { checkReachability, noteSuccess, onReconnect, useReachability } from '@/api/reachability';
 import { probeServerId } from '@/api/server-id-probe';
+import { SERVER_STARTING } from '@/api/types';
 import { startBookInPlace } from '@/components/player/start-book';
 import { PROBE_STARTING } from '@/lib/server-address';
 import { usePlayer } from '@/playback/store';
@@ -92,7 +93,7 @@ function installFetch() {
     if (!base) throw new TypeError('Network request failed');
     const server = servers[base];
     if (server.starting) {
-      const gate = { status: 'starting', error: 'the server is starting', code: 'server_starting' };
+      const gate = { status: 'starting', error: 'the server is starting', code: SERVER_STARTING };
       return {
         ok: false,
         status: 503,

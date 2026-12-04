@@ -37,7 +37,7 @@ export type AddressedConnection = {
 export const PROBE_STARTING = Symbol('server starting');
 
 /** What a probe resolves: the `server_id` the address answered, `PROBE_STARTING`, or null. */
-export type ProbeAnswer = string | null | typeof PROBE_STARTING;
+type ProbeAnswer = string | null | typeof PROBE_STARTING;
 
 /** Asks `GET <url>/api/v1/server` with no token and resolves the `server_id` it
  * answered, `PROBE_STARTING` at a server's start gate, or null when nothing answered
@@ -182,15 +182,14 @@ export async function pickAddress(
 ): Promise<string> {
   const { home, away } = c.addresses ?? {};
   if (!home) return c.serverUrl;
-  const inUse = (url: string, answer: ProbeAnswer) =>
-    answer === PROBE_STARTING && current !== undefined && sameUrl(url, current);
+  const isCurrent = (url: string) => current !== undefined && sameUrl(url, current);
   const homeAnswer = await probe(home);
-  if (inUse(home, homeAnswer)) return home;
+  if (homeAnswer === PROBE_STARTING && isCurrent(home)) return home;
   const homeId = homeAnswer === PROBE_STARTING ? null : homeAnswer;
   const serverId = serverIdOf(c);
   if (homeId !== serverId && away && isHttpsUpgrade(away, c.serverUrl) && !sameUrl(home, away)) {
     const awayAnswer = await probe(away);
-    if (awayAnswer === serverId || inUse(away, awayAnswer)) return away;
+    if (awayAnswer === serverId || (awayAnswer === PROBE_STARTING && isCurrent(away))) return away;
   }
   return chooseAddress(c, homeId);
 }
