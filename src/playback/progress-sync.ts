@@ -1,6 +1,12 @@
 import { Platform } from 'react-native';
 
-import { ApiError, type ApiClient, isRefusedForGood, TimeoutError } from '@/api/client';
+import {
+  ApiError,
+  type ApiClient,
+  isRefusedForGood,
+  isServerStartingError,
+  TimeoutError,
+} from '@/api/client';
 import { resolveClient, sessionReady } from '@/api/connection-clients';
 import { liveClient } from '@/api/live-client';
 import { onProxyRefusalsOver } from '@/api/proxy-refusal';
@@ -366,10 +372,11 @@ export async function loadInitialProgress(
   let server: Progress | null = null;
   let pending: Promise<Progress | null> | null = null;
   // Reachability is per-connection, so a failure is reported against THIS book's own
-  // server. An `ApiError` is an answer (it is up); anything else only asks for a check
-  // (`noteFailure`): one slow read never marks a healthy server down (frontend#131).
+  // server. An `ApiError` is an answer (it is up), except the start gate's, which is none;
+  // anything else only asks for a check (`noteFailure`): one slow read never marks a
+  // healthy server down (frontend#131).
   const noteError = (e: unknown) => {
-    if (e instanceof ApiError) noteSuccess(connectionId);
+    if (e instanceof ApiError && !isServerStartingError(e)) noteSuccess(connectionId);
     else noteFailure(connectionId, e);
   };
   // `api` is null when a downloaded book is played with no live connection (its token
@@ -425,8 +432,9 @@ export async function loadInitialProgress(
     },
     (e: unknown) => {
       // The wait's timeout already had the server checked: a read that then fails the same
-      // way asks for no second check. An HTTP answer still says it is up.
-      if (e instanceof ApiError) answered();
+      // way asks for no second check. An HTTP answer still says it is up (not the start
+      // gate's: the API is not up yet).
+      if (e instanceof ApiError && !isServerStartingError(e)) answered();
       return null;
     },
   );
@@ -1557,9 +1565,10 @@ async function flushGroup(
   const remaining: ProgressSave[] = [];
   // The finishes this replay landed: the lists, stats and goal read again once for them all.
   const delivered: ProgressSave[] = [];
-  // Stop the group only when the server is UNREACHABLE (no point hammering the rest of
-  // it) or asked to wait (a 429: later replays wait out its `Retry-After`, `queuedRoute`); a
-  // per-save server error still lets the rest of the group through.
+  // Stop the group only when the server is UNREACHABLE or at its start gate (no point
+  // hammering the rest of it) or asked to wait (a 429: later replays wait out its
+  // `Retry-After`, `queuedRoute`); a per-save server error still lets the rest of the group
+  // through (`stopsReplay`).
   let stop = false;
   for (const save of saves) {
     if (stop) {

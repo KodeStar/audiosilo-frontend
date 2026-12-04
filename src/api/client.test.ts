@@ -19,6 +19,7 @@ import {
   isPlainSeriesQuery,
   isProxyRefusal,
   isRefusedForGood,
+  isServerAwayError,
   isServerBusyError,
   isSignedOutError,
   NetworkError,
@@ -1060,8 +1061,8 @@ describe('ApiClient', () => {
     expect(onAuthError).not.toHaveBeenCalled();
   });
 
-  // --- onAnswer (FU-SLOWOK: every HTTP answer counts for reachability) -----------
-  it('fires onAnswer for every response, whatever its status', async () => {
+  // FU-SLOWOK: a regular HTTP response counts for reachability even on an error.
+  it('fires onAnswer for a success and a busy response', async () => {
     const onAnswer = jest.fn();
     installFetch(() => ({ status: 200, body: { name: 'AudioSilo' } }));
     const c = new ApiClient('https://h', 'tok', undefined, undefined, onAnswer);
@@ -1072,6 +1073,44 @@ describe('ApiClient', () => {
     // With the address that answered (fe#147).
     expect(onAnswer).toHaveBeenLastCalledWith('https://h');
   });
+
+  it.each([
+    [
+      'start gate',
+      {
+        status: 503,
+        body: {
+          status: 'starting',
+          error: 'the server is starting',
+          code: 'server_starting',
+          starting_for_seconds: 12,
+        },
+        headers: { 'Retry-After': '5' },
+      },
+      true,
+      false,
+    ],
+    ['plain 503', { status: 503 }, false, true],
+    ['proxy HTML', { status: 503, text: '<html>Service Unavailable</html>' }, false, true],
+    [
+      'another status with the same code',
+      { status: 500, body: { code: 'server_starting' } },
+      false,
+      false,
+    ],
+  ] as const)(
+    'classifies the %s for reachability and busy messages',
+    async (_kind, response, away, busy) => {
+      const onAnswer = jest.fn();
+      installFetch(() => response);
+      const client = new ApiClient('https://h', 'tok', undefined, undefined, onAnswer);
+      const error = await client.serverInfo().catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ApiError);
+      expect(isServerAwayError(error)).toBe(away);
+      expect(isServerBusyError(error)).toBe(busy);
+      expect(onAnswer).toHaveBeenCalledTimes(away ? 0 : 1);
+    },
+  );
 
   it('does NOT fire onAnswer when nothing answered (a timeout or a fetch rejection)', async () => {
     const onAnswer = jest.fn();

@@ -4,7 +4,7 @@ import { create } from 'zustand';
 
 import { type Connection, onConnectionRemoved, useSession } from '@/stores/session';
 
-import { type ApiClient, isUnreachableError, UnexpectedServerAnswerError } from './client';
+import { type ApiClient, isNoAnswerError, UnexpectedServerAnswerError } from './client';
 import { resolveClient } from './connection-clients';
 
 /**
@@ -85,7 +85,7 @@ export function onReconnect(cb: ReconnectHandler): () => void {
 }
 
 /**
- * The server of `connectionId` answered a request (any status; the ApiClient's
+ * The server of `connectionId` answered a request past its start gate (the ApiClient's
  * `onAnswer`). A check already waiting on this address then
  * leaves this server up (it is slow, not gone; FU-SLOWOK), while marking a down server up
  * stays the probe's job. `at`: the address that answered. An answer on an address the
@@ -117,13 +117,13 @@ function setOnline(connectionId: string, online: boolean, answeredQuery?: readon
 
 /**
  * A request of `connectionId` failed with `e` (a query, a read with a local fallback, a
- * progress save, a listening span). No answer (`isUnreachableError`) has the server
+ * progress save, a listening span). No answer from the API (`isNoAnswerError`) has the server
  * checked (`checkReachability`) unless it is already marked down (the probe watches it
  * then): only the check marks it down, so one slow or broken request alone never does
  * (frontend#131). Anything else says nothing.
  */
 export function noteFailure(connectionId: string, e: unknown): void {
-  if (isUnreachableError(e) && isReachable(connectionId)) void checkReachability(connectionId);
+  if (isNoAnswerError(e) && isReachable(connectionId)) void checkReachability(connectionId);
 }
 
 /** A completed request proves that connection's server is reachable. */
@@ -149,7 +149,7 @@ function clientFor(connectionId: string): ApiClient | null {
 
 /**
  * Ask one connection's server whether it answers (`GET /server`: public and cheap) and
- * record what that says: an answer (any status) is reachable, no answer is not. One check
+ * record what that says: the start gate counts as no answer until the API is ready. One check
  * per connection at a time.
  *
  * It is also how a query's outcome reaches this state (frontend#131): a query that got no
@@ -175,7 +175,7 @@ export async function checkReachability(connectionId: string): Promise<void> {
   } catch (e) {
     // A different host at home, or an answer to an earlier address, says nothing
     // about this connection even if the provider still holds the previous client.
-    answered = e instanceof UnexpectedServerAnswerError ? null : !isUnreachableError(e);
+    answered = e instanceof UnexpectedServerAnswerError ? null : !isNoAnswerError(e);
   }
   // Removed while it ran (removal drops its entry): nothing to record.
   if (checking.get(connectionId) !== check) return;

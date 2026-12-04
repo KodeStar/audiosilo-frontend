@@ -302,6 +302,9 @@ export type User = {
 /** The JSON body of a server error. A pending episode fetch also carries its status. */
 export type ApiErrorResponse = { error: string; code?: string; fetch?: PodcastFetchStatus };
 
+/** The 503 code from server.StartGate while the database opens or migrates. */
+export const SERVER_STARTING = 'server_starting';
+
 /** Response of /auth/exchange and /auth/login. The token is the session secret;
  * `server_id` is the paired server's stable identity (with `user.id`, the connection id:
  * `connectionIdOf`). */

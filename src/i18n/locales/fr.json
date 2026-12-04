@@ -2413,6 +2413,10 @@
     "switches": "L'application passe de l'une à l'autre toute seule."
   },
   "proxyHeaders": {
+    "refusedBannerWeb": "Le proxy de connexion de {{name}} a refusé ce navigateur : connectez-vous au proxy dans ce navigateur, puis rechargez la page",
+    "refusedKidWeb": "Demande à un adulte de se connecter au proxy de {{name}} dans ce navigateur, puis de recharger la page.",
+    "refusedKidPairWeb": "Demande à un adulte de se connecter au proxy de {{name}} dans ce navigateur, puis de recharger la page. Il peut aussi jumeler à nouveau cet appareil.",
+    "reloadHint": "Recharge cette page",
     "title": "En-têtes du proxy",
     "body": "Pour un serveur derrière un proxy de connexion (Cloudflare Access, Authentik, Authelia et autres) : des en-têtes que cet appareil envoie avec ses requêtes vers l'une des adresses https du serveur.",
     "sentTo": "Envoyés avec les requêtes vers {{origin}}.",

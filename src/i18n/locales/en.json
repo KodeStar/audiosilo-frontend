@@ -2413,6 +2413,10 @@
     "switches": "The app switches between them by itself."
   },
   "proxyHeaders": {
+    "refusedBannerWeb": "The sign-in proxy for {{name}} turned this browser away: sign in to it in this browser, then reload",
+    "refusedKidWeb": "Ask a grown-up to sign in to the proxy for {{name}} in this browser, then reload.",
+    "refusedKidPairWeb": "Ask a grown-up to sign in to the proxy for {{name}} in this browser, then reload. They can also pair this device again.",
+    "reloadHint": "Reloads this page",
     "title": "Proxy headers",
     "body": "For a server behind a sign-in proxy (Cloudflare Access, Authentik, Authelia and the like): headers this device sends with its requests to one of the server's https addresses.",
     "sentTo": "Sent with requests to {{origin}}.",

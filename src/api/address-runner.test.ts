@@ -64,16 +64,24 @@ import {
   startAddressRouting,
 } from '@/api/address-runner';
 import { resolveClient } from '@/api/connection-clients';
-import { noteSuccess, useReachability } from '@/api/reachability';
+import { checkReachability, noteSuccess, onReconnect, useReachability } from '@/api/reachability';
 import { probeServerId } from '@/api/server-id-probe';
+import { SERVER_STARTING } from '@/api/types';
 import { startBookInPlace } from '@/components/player/start-book';
+import { PROBE_STARTING } from '@/lib/server-address';
 import { usePlayer } from '@/playback/store';
 /* eslint-enable import/first */
 
 const HOME = 'http://192.168.1.20:8080';
 const AWAY = 'https://books.example.com';
 
-type Server = { id: string; addresses?: boolean; answer?: { home?: string; away?: string } };
+type Server = {
+  id: string;
+  addresses?: boolean;
+  answer?: { home?: string; away?: string };
+  /** At its start gate: every request is answered 503 `server_starting`. */
+  starting?: boolean;
+};
 /** Which server answers at each address (absent = unreachable). */
 let servers: Record<string, Server> = {};
 let fetchMock: jest.Mock;
@@ -84,6 +92,15 @@ function installFetch() {
     const base = Object.keys(servers).find((b) => url.startsWith(`${b}/api/v1/`));
     if (!base) throw new TypeError('Network request failed');
     const server = servers[base];
+    if (server.starting) {
+      const gate = { status: 'starting', error: 'the server is starting', code: SERVER_STARTING };
+      return {
+        ok: false,
+        status: 503,
+        statusText: 'Service Unavailable',
+        text: async () => JSON.stringify(gate),
+      } as Response;
+    }
     const path = url.slice(`${base}/api/v1`.length);
     const body =
       path === '/server'
@@ -162,6 +179,9 @@ beforeEach(() => {
     appHandler = handler as (s: AppStateStatus) => void;
     return { remove: () => (appHandler = null) } as never;
   });
+  // The runner's stop clears its module state (`proven` among it), so no test inherits a
+  // proof from one that called `repick` without the runner.
+  startAddressRouting()();
 });
 
 afterEach(() => {
@@ -265,6 +285,8 @@ describe('picking the address', () => {
     await expect(probeServerId(HOME)).resolves.toBe('srv-a');
     await expect(probeServerId('http://10.0.0.9')).resolves.toBeNull();
     expect(requestsTo(HOME)).toEqual([{ path: '/api/v1/server', auth: undefined }]);
+    servers[HOME].starting = true;
+    await expect(probeServerId(HOME)).resolves.toBe(PROBE_STARTING);
   });
 });
 
@@ -296,6 +318,89 @@ describe('when it re-picks', () => {
     useReachability.setState({ online: { 'srv-a': false } });
     await flush();
     expect(inUse()).toBe(AWAY);
+  });
+
+  it('keeps home while the server starts, offline until it answers, then refetches', async () => {
+    servers = {
+      [HOME]: { id: 'srv-a', addresses: true, answer: { home: HOME, away: AWAY } },
+      [AWAY]: { id: 'srv-a', addresses: true },
+    };
+    setConnections([mkConn()]);
+    stop = startAddressRouting();
+    await flush();
+    expect(inUse()).toBe(HOME);
+    const reconnected = jest.fn();
+    const unsub = onReconnect(reconnected);
+    // An upgrade's migration: home is at the start gate, and away does not loop back in.
+    servers[HOME].starting = true;
+    delete servers[AWAY];
+    fetchMock.mockClear();
+    await checkReachability('srv-a');
+    await flush();
+    expect(useReachability.getState().online['srv-a']).toBe(false);
+    // The re-pick asked home, which was reached: the connection stays there.
+    expect(requestsTo(HOME)).toContainEqual({ path: '/api/v1/server', auth: undefined });
+    expect(inUse()).toBe(HOME);
+    expect(reconnected).not.toHaveBeenCalled();
+
+    servers[HOME].starting = false; // the gate opens
+    await checkReachability('srv-a');
+    await flush();
+    unsub();
+    expect(useReachability.getState().online['srv-a']).toBe(true);
+    expect(reconnected).toHaveBeenCalledWith('srv-a', undefined);
+    expect(requestsTo(HOME).map((r) => r.path)).toContain('/api/v1/addresses');
+    expect(requestsTo(AWAY)).toEqual([]);
+  });
+
+  it('never keeps a paired home URL at the start gate before a probe proved it here', async () => {
+    // Launch on another network: the paired URL is home, and the box there is starting.
+    servers = { [HOME]: { id: 'srv-b', starting: true }, [AWAY]: { id: 'srv-a' } };
+    setConnections([mkConn({ serverUrl: HOME })]);
+    await repick('srv-a');
+    expect(pickOf()).toBe(AWAY);
+    expect(requestsTo(HOME)).toEqual([{ path: '/api/v1/server', auth: undefined }]);
+  });
+
+  it('counts a paired home URL used as the fallback as proving nothing', async () => {
+    // Paired at home with no away address: the fallback is home itself, unchecked.
+    servers = { [HOME]: { id: 'srv-a', starting: true }, [AWAY]: { id: 'srv-a' } };
+    setConnections([mkConn({ serverUrl: HOME, addresses: { home: HOME } })]);
+    await repick('srv-a');
+    expect(inUse()).toBe(HOME);
+    // An away address learnt later: the starting home was never proven, so it is left.
+    setConnections([mkConn({ serverUrl: HOME })]);
+    await repick('srv-a');
+    expect(pickOf()).toBe(AWAY);
+  });
+
+  it('forgets a proof on any network event: a start gate there keeps nothing', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'queueMicrotask', 'nextTick'] });
+    try {
+      servers = { [HOME]: { id: 'srv-a' }, [AWAY]: { id: 'srv-a' } };
+      setConnections([mkConn()]);
+      stop = startAddressRouting();
+      await flush();
+      expect(inUse()).toBe(HOME);
+      // Another Wi-Fi that hands the device the same IP address: nothing shows the move,
+      // and the box at the home IP there answers at a start gate.
+      servers[HOME] = { id: 'srv-b', starting: true };
+      mockNetworkListener!({ type: 'WIFI', isConnected: true });
+      jest.advanceTimersByTime(NETWORK_SETTLE_MS);
+      await flush();
+      expect(inUse()).toBe(AWAY);
+      // Back on home, proven again; the same after a return to the foreground.
+      servers[HOME] = { id: 'srv-a' };
+      await repick('srv-a');
+      expect(inUse()).toBe(HOME);
+      servers[HOME] = { id: 'srv-b', starting: true };
+      appHandler!('background');
+      appHandler!('active');
+      await flush();
+      expect(inUse()).toBe(AWAY);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('on a network change and when the app comes back to the foreground', async () => {

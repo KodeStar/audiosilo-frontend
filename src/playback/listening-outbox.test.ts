@@ -776,6 +776,14 @@ describe('flushOutbox', () => {
     });
     await flushOutbox('c1');
     expect(await outboxEvents('c1')).toHaveLength(1);
+    // The start gate's 503 keeps everything too, and asks for the check no answer does.
+    const starting = new ApiError(503, 'the server is starting', 'server_starting');
+    client(async () => {
+      throw starting;
+    });
+    await flushOutbox('c1');
+    expect(await outboxEvents('c1')).toHaveLength(1);
+    expect(reachability.noteFailure).toHaveBeenCalledWith('c1', starting);
   });
 
   it('sends in chunks of 200, round after round', async () => {

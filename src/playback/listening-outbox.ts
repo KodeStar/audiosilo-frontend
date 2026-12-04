@@ -1583,7 +1583,9 @@ async function sendChunk(
     if (e.status === 400) return sendOneByOne(connectionId, client, attempted);
     // A 429 (the rate limit) is the connection's: its flushes, and the legacy queue's
     // replays and live saves, wait out its `Retry-After` (`rateLimited`). 401 (the client
-    // has flagged the sign-in), 403, 5xx: keep them for a later try.
+    // has flagged the sign-in), 403, 5xx: keep them for a later try. The start gate's 503
+    // is no answer from the API, so it has the server checked as one (`noteFailure`).
+    noteFailure(connectionId, e);
     noteRateLimit(connectionId, e);
     return 'stop';
   }
@@ -1648,7 +1650,8 @@ async function sendAlone(
     return 'sent';
   } catch (e) {
     if (e instanceof ApiError && e.status === 400) return 'refused';
-    if (!(e instanceof ApiError)) noteFailure(connectionId, e);
+    // No answer, or the start gate's (`noteFailure` asks for a check on those alone).
+    noteFailure(connectionId, e);
     noteRateLimit(connectionId, e);
     return 'stop';
   }

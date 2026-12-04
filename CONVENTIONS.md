@@ -371,7 +371,11 @@ one from `serverUrl`. The pick rule is pure (`pickAddress`): home only when a to
 connection's `server_id` (another box at the same private IP must never get the token), else away,
 else `serverUrl`. Before switching from a paired HTTPS URL to an HTTP away address, the
 player checks that away address's `server_id` tokenlessly too. A network move drops either
-probed HTTP pick. The web never switches (the served player is same-origin). The runner
+probed HTTP pick. A probe that meets the start gate (503 `server_starting`, `PROBE_STARTING`)
+reached the address but names no server: the address in use keeps its pick only when a probe
+proved it on this network (the runner's `proven`; never the paired URL at launch or as the
+fallback, and forgotten on any network event or return to the foreground, since one Wi-Fi to
+another can keep the device's IP), any other is never picked on it, and reachability still keeps the connection offline until the API answers. The web never switches (the served player is same-origin). The runner
 (`src/api/address-runner.ts`, `startAddressRouting` from the root layout, native only) re-picks at
 launch, on foreground, on a network change and when reachability marks a connection offline, asks
 home again every `HOME_RECHECK_MS` in the foreground (away, to come home; on home, to notice it
@@ -549,7 +553,9 @@ service tokens, Authentik, Authelia and the like; nothing changes on the server)
   `connectionClient`). Its end tells the stored queues (`onProxyRefusalsOver`, a signed-in
   connection only): bookmarks, progress, reading places and listening events each send what the
   refusals held at once, by the same kick as a 429's end. While it lasts the shell shows `ProxyRefusedBanner` beside the reconnect banner (not
-  for a connection that needs signing in again): it opens the connection's Account page when the
+  for a connection that needs signing in again). On the web, sign in to the proxy in the
+  same browser, then press the banner to reload. Kids mode also offers the reload and asks a
+  grown-up to handle sign-in. On iOS and Android the banner opens the connection's Account page when the
   listener may edit the set (`canManageProxySet`; on that page already a tap pushes nothing,
   `onAccountPage`), else asks a grown-up, as kids mode does over the stories (`useProxyNotice`,
   by the same rule: never for a connection that needs signing in again). A demo account that
@@ -560,8 +566,8 @@ service tokens, Authentik, Authelia and the like; nothing changes on the server)
   proxy dropping the mark turned into a refusal is otherwise a dead end. A proxy's 403 offers
   none (no sign-in gets past it); a kid's account, which never signs itself in, is told to ask a
   grown-up to pair the device again (`proxyHeaders.refusedBannerPair`,
-  `refusedAskGrownUpPair`, kids mode's `askGrownUpPair`). The whole strip but the button opens
-  Account, its padding and edges too; beside the button no chevron is drawn, and on a phone the
+  `refusedAskGrownUpPair`, kids mode's `askGrownUpPair`). The strip's padding and edges also
+  run the primary action. Beside the button no chevron is drawn, and on a phone the
   button always wraps under the words. Sign in again opens the sign-in step on the password for
   an account that has one (`has_password`), else on the code. The
   Library's load errors say the proxy refused, with their Retry (`proxyHeaders.refusedRetry`),
@@ -3208,9 +3214,10 @@ media GETs only.
     (`Withdrawal.unreachable`, `undoFinish`'s `'unreachable'`; fe#258: done on this device
     alone, a finish the server did hold won on reconnect), which offers Retry (the Undo run
     again); so does an edit that found the server away (`isServerAwayError` in `client.ts`:
-    no answer, a timeout, a proxy's 502 or 504 or Cloudflare's 520 to 524; the first edit
+    no answer, a timeout, a proxy's 502 or 504 or Cloudflare's 520 to 524, or the server's
+    start gate, its 503 `server_starting` (`isServerStartingError`); the first edit
     after the server died, before reachability noticed), the finish put back; the server's
-    own 503, busy, is an answer: the edit fails and says the server is busy, to try again in a
+    own other 503, busy, is an answer: the edit fails and says the server is busy, to try again in a
     moment (`failureTitle` in `src/lib/failure-title.ts`, `isServerBusyError`,
     `common.serverBusy`; a Mark as finished's edit too, and a rating or a listening goal saved;
     a proxy's 503 reads busy as well). Mark as not finished takes the same route at its own place (`unfinish` in

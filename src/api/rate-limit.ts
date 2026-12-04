@@ -1,6 +1,6 @@
 import { resolveConnectionId } from '@/lib/connection-id';
 
-import { ApiError } from './client';
+import { ApiError, isServerStartingError } from './client';
 
 /**
  * The server's rate limit (a 429), held per connection: a replay of queued saves that hits
@@ -63,11 +63,12 @@ function wakeAfter(connectionId: string, ms: number): void {
 }
 
 /** Whether a replay's failed send of one save stops the rest of its group: no answer (the
- * server is unreachable), or the server's rate limit, the connection's and not this save's
- * (noted, so the connection waits out its `Retry-After`). Any other answer, even a 500, is
- * that save's own failure, and the rest still go. */
+ * server is unreachable, or its start gate answered: `isServerStartingError`), or the
+ * server's rate limit, the connection's and not this save's (noted, so the connection waits
+ * out its `Retry-After`). Any other answer, even a 500, is that save's own failure, and the
+ * rest still go. */
 export function stopsReplay(connectionId: string, e: unknown): boolean {
-  return !(e instanceof ApiError) || noteRateLimit(connectionId, e);
+  return !(e instanceof ApiError) || isServerStartingError(e) || noteRateLimit(connectionId, e);
 }
 
 /** Whether `connectionId`'s server asked to wait (a 429) and the wait is not over at `now`.
