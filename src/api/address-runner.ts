@@ -38,7 +38,8 @@ import { probeServerId } from './server-id-probe';
  * (`startAddressRouting`). It:
  * - re-picks each connection's address (`pickAddress`: probe home without a token, use
  *   it only on a matching `server_id`; a server at its start gate keeps the address in
- *   use) at launch, when the app comes to the foreground,
+ *   use only when a probe proved it on this network, `proven`) at launch, when the app
+ *   comes to the foreground,
  *   when the network changes (at once for a move, else once a burst of events settles,
  *   `NETWORK_SETTLE_MS`), when a connection's URL or addresses change, and at once
  *   when the reachability tracker marks a connection offline (its 20 s probe then runs
@@ -63,6 +64,11 @@ let probe: ServerIdProbe = probeServerId;
 const generations = new Map<string, number>();
 /** The connections with a re-pick in flight (the periodic re-check skips them). */
 const probing = new Map<string, number>();
+/** Each connection's home (or HTTP away) address a probe proved on this network: the only
+ * address in use a start-gate answer may keep (`pickAddress`'s `current`). Empty at launch
+ * (the paired URL in use then was checked on no network) and dropped on a move
+ * (`leaveHome`). */
+const proven = new Map<string, string>();
 
 /** How often a connection with a home address asks home again, in the foreground: away,
  * to come home; on home, to notice it stopped answering. */
@@ -79,9 +85,11 @@ export async function repick(connectionId: string): Promise<void> {
   const generation = (generations.get(connectionId) ?? 0) + 1;
   generations.set(connectionId, generation);
   probing.set(connectionId, (probing.get(connectionId) ?? 0) + 1);
+  const inUse = effectiveUrl(conn);
+  const current = proven.get(connectionId) === inUse ? inUse : undefined;
   let url: string;
   try {
-    url = await pickAddress(conn, probe, effectiveUrl(conn));
+    url = await pickAddress(conn, probe, current);
   } finally {
     const left = (probing.get(connectionId) ?? 1) - 1;
     if (left > 0) probing.set(connectionId, left);
@@ -93,6 +101,10 @@ export async function repick(connectionId: string): Promise<void> {
   const now = connectionOf(connectionId);
   if (!now || now.serverUrl !== conn.serverUrl || !sameAddresses(now.addresses, conn.addresses))
     return;
+  // Home and an HTTP away address are only picked once proven (or kept, proven before).
+  if (addressKind(url, now.addresses) === 'home' || isHttpsUpgrade(url, now.serverUrl))
+    proven.set(connectionId, url);
+  else proven.delete(connectionId);
   setAddressPick(connectionId, sameUrl(url, now.serverUrl) ? null : url);
 }
 
@@ -129,6 +141,7 @@ function recheckHome(): void {
  */
 export function leaveHome(): void {
   for (const c of useSession.getState().connections) {
+    proven.delete(c.id); // checked on the network just left
     const url = effectiveUrl(c);
     // An HTTP away pick was also verified on the network we just left.
     if (addressKind(url, c.addresses) !== 'home' && !isHttpsUpgrade(url, c.serverUrl)) continue;
@@ -335,6 +348,7 @@ function runAddressRouting(opts: { probe?: ServerIdProbe }): () => void {
       for (const p of prev.connections) {
         if (!s.connections.some((c) => c.id === p.id)) {
           generations.delete(p.id);
+          proven.delete(p.id);
           setAddressPick(p.id, null);
         }
       }
@@ -418,5 +432,6 @@ function runAddressRouting(opts: { probe?: ServerIdProbe }): () => void {
     if (settling) clearTimeout(settling);
     settling = null;
     probing.clear();
+    proven.clear();
   };
 }

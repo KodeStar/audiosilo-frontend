@@ -350,6 +350,15 @@ describe('when it re-picks', () => {
     expect(requestsTo(AWAY)).toEqual([]);
   });
 
+  it('never keeps a paired home URL at the start gate before a probe proved it here', async () => {
+    // Launch on another network: the paired URL is home, and the box there is starting.
+    servers = { [HOME]: { id: 'srv-b', starting: true }, [AWAY]: { id: 'srv-a' } };
+    setConnections([mkConn({ serverUrl: HOME })]);
+    await repick('srv-a');
+    expect(pickOf()).toBe(AWAY);
+    expect(requestsTo(HOME)).toEqual([{ path: '/api/v1/server', auth: undefined }]);
+  });
+
   it('on a network change and when the app comes back to the foreground', async () => {
     jest.useFakeTimers({ doNotFake: ['setImmediate', 'queueMicrotask', 'nextTick'] });
     try {

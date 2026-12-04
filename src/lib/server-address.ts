@@ -170,11 +170,12 @@ export function chooseAddress(c: AddressedConnection, homeServerId: string | nul
 /** Probe home when present. If it fails, leaving a paired HTTPS URL for HTTP away
  * requires that away address to answer as this server too.
  *
- * `current` is the address the connection uses now. An address that answered at its start
- * gate (`PROBE_STARTING`) was reached, but its answer names no server, so it never earns a
- * pick; the one in use keeps it, though: it was checked on this network (a move drops it
- * first, `leaveHome`), and leaving it would strand the connection on an away address that
- * may not loop back in, until the next home check. */
+ * `current` is the address the connection uses now, given only when a probe proved it on
+ * this network (the runner's `proven`, dropped on a move; never the paired URL at launch).
+ * An address that answered at its start gate (`PROBE_STARTING`) was reached, but its answer
+ * names no server, so it never earns a pick; `current` keeps it, though: leaving it would
+ * strand the connection on an away address that may not loop back in, until the next home
+ * check. */
 export async function pickAddress(
   c: AddressedConnection,
   probe: ServerIdProbe,
