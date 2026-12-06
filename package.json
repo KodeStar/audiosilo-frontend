@@ -73,7 +73,7 @@
   },
   "devDependencies": {
     "@bacons/apple-targets": "5.0.0",
-    "@bacons/xcode": "1.0.0-alpha.32",
+    "@bacons/xcode": "1.0.0-alpha.33",
     "@testing-library/react-native": "^14.1.1",
     "@types/jest": "30.0.0",
     "@types/react": "~19.3.0",
