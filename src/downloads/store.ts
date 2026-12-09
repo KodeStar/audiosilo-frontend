@@ -221,11 +221,8 @@ export const useDownloads = create<DownloadsState>()((set, get) => ({
     const checked: Promise<void> | null =
       engine.supported && probe
         ? Promise.all([probe().catch(() => false), reading])
-            .then(([ok]) => {
-              if (ok !== useDownloads.getState().supported) set({ supported: ok });
-            })
+            .then(([ok]) => set({ supported: ok, supportChecked: true }))
             .finally(() => {
-              set({ supportChecked: true });
               if (probing === checked) probing = null;
             })
         : null;

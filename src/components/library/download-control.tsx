@@ -5,7 +5,6 @@ import { Platform, View } from 'react-native';
 
 import { useCid } from '@/api/provider';
 import type { Book, ChaptersResponse } from '@/api/types';
-import { UNSUPPORTED_KEY } from '@/components/downloads/downloads-states';
 import { RemoveDownloadConfirm } from '@/components/downloads/remove-download-confirm';
 import { Button } from '@/components/ui/button';
 import {
@@ -27,7 +26,7 @@ import { Icon } from '@/components/ui/icon';
 import { ProgressBar } from '@/components/ui/progress-bar';
 import { ProgressRing } from '@/components/ui/progress-ring';
 import { Text } from '@/components/ui/text';
-import { webUnsupportedReason } from '@/downloads/downloads-view';
+import { UNSUPPORTED_KEY, webUnsupportedReason } from '@/downloads/downloads-view';
 import { failureText } from '@/downloads/failure';
 import {
   useDownloadBytes,

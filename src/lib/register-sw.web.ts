@@ -41,8 +41,8 @@ export function registerServiceWorker() {
   // No worker here, so downloads can't play offline: say so at once (fe#600). The
   // static-render pass (no navigator) is not a browser and notes nothing.
   if (typeof navigator === 'undefined') return;
-  if (!('serviceWorker' in navigator)) return noteSwRegistrationFailed();
-  if (typeof window !== 'undefined' && !window.isSecureContext) return noteSwRegistrationFailed();
+  const insecure = typeof window !== 'undefined' && !window.isSecureContext;
+  if (!('serviceWorker' in navigator) || insecure) return noteSwRegistrationFailed();
 
   const register = async () => {
     try {

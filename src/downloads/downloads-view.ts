@@ -293,6 +293,14 @@ export function grownSince(
  * one: a private window, fe#600), `no-worker` (the offline service worker isn't serving). */
 export type UnsupportedReason = 'insecure' | 'no-cache' | 'blocked' | 'no-worker';
 
+/** The sentence (an i18n key) that says why, for each `UnsupportedReason`. */
+export const UNSUPPORTED_KEY = {
+  insecure: 'downloads.unsupported.insecure',
+  'no-cache': 'downloads.unsupported.noCache',
+  blocked: 'downloads.unsupported.blocked',
+  'no-worker': 'downloads.unsupported.noWorker',
+} as const satisfies Record<UnsupportedReason, string>;
+
 export function unsupportedReason(env: {
   secure: boolean;
   caches: boolean;
