@@ -160,10 +160,12 @@ describe('sameSeriesTitle', () => {
     ah: ['Azarinth Healer'],
     jb: ['Disney Classics'],
     tjb: ['The Jungle Book'],
+    wing: ['Wing'],
     none: [],
   };
   const hl8 = 'Diary of a Wimpy Kid: Hard Luck (Book 8)';
   const ah5 = 'Azarinth Healer: A LitRPG Adventure (Book 5)';
+  const mt13 = 'The Meltdown: Diary of a Wimpy Kid Book 13';
   it.each([
     [hl8, 'Hard Luck', '8', 'wimpy', 'loose'],
     [hl8, 'Hard Luck', '', 'wimpy', 'loose'],
@@ -190,6 +192,27 @@ describe('sameSeriesTitle', () => {
     ['Notebook 2', 'Notebook 3', '', 'none', 'none'],
     ['', 'Hard Luck', '', 'wimpy', 'none'],
     ['!!!', '???', '', 'none', 'none'],
+    // The series name may also end the title, before its "Book <n>".
+    ['Hard Luck - Diary of a Wimpy Kid, Book 8', 'Hard Luck', '8', 'wimpy', 'loose'],
+    ['Hard Luck - Diary of a Wimpy Kid, Book 8', 'Hard Luck', '7', 'wimpy', 'none'],
+    [mt13, 'Diary of a Wimpy Kid: The Meltdown (Book 13)', '13', 'wimpy', 'loose'],
+    [mt13, 'Diary of a Wimpy Kid: The Meltdown (Book 13)', '12', 'wimpy', 'none'],
+    ['Hard Luck, Diary of a Wimpy Kid', 'Hard Luck', '8', 'wimpy', 'loose'],
+    ['Hard Luck Diary of a Wimpy Kid', 'Hard Luck', '', 'wimpy', 'loose'],
+    ['Hard Luck', 'Hard Luck - Diary of a Wimpy Kid', '8', 'wimpy', 'loose'],
+    ['Hard Luck - The Diary of a Wimpy Kid, Book 8', 'Hard Luck', '8', 'wimpy', 'loose'],
+    ['Last Ride - The Primal Hunter, Book 16', 'Last Ride', '16', 'ph', 'loose'],
+    ['Last Ride: Primal Hunter Book 16', 'The Primal Hunter: Last Ride', '16', 'ph', 'loose'],
+    // Neither a prefix nor a suffix: only "Book <n>" is read.
+    ['Cabin Fever (Book 6)', 'Cabin Fever', '6', 'wimpy', 'loose'],
+    ['Cabin Fever', 'The Long Haul', '9', 'wimpy', 'none'],
+    // A title that is only the series name keeps its key.
+    ['Diary of a Wimpy Kid', 'Diary of a Wimpy Kid', '1', 'wimpy', 'exact'],
+    ['Diary of a Wimpy Kid', 'Hard Luck', '8', 'wimpy', 'none'],
+    // Mid-title or inside a word, the name stays.
+    ['Hard Luck: Diary of a Wimpy Kid Extras', 'Hard Luck Extras', '', 'wimpy', 'none'],
+    ['Hard Luck: Diary of a Wimpy Kid Extras', 'Hard Luck', '8', 'wimpy', 'none'],
+    ['Redwing', 'Red', '', 'wing', 'none'],
   ])('%j names %j at %j (%s): %s', (book, member, position, set, want) => {
     expect(same(book, member, sets[set], position)).toBe(want);
   });
@@ -490,6 +513,22 @@ describe('other recordings of a work (server#241)', () => {
       ['w:dk21', 'ghost'],
     ]);
     expect(seriesStats(entries).missing).toBe(2);
+
+    // The series name after the title (edge QA): the same works, nothing left apart.
+    const after = railEntries(
+      rail,
+      [
+        wimpy('Hard Luck - Diary of a Wimpy Kid, Book 8'),
+        wimpy('The Meltdown: Diary of a Wimpy Kid Book 13'),
+      ],
+      src,
+    );
+    expect(after.map((e) => [e.key, e.kind])).toEqual([
+      ['w:dk7', 'ghost'],
+      ['w:dk8', 'owned'],
+      ['w:dk13', 'owned'],
+      ['w:dk21', 'ghost'],
+    ]);
   });
 
   it('places "X (Book 5)" at 5 or an unnumbered "X", never at "X" 1, an exact title first (server#665)', () => {
