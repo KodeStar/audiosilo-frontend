@@ -312,12 +312,15 @@ export function unsupportedReason(env: {
   return 'no-worker';
 }
 
-/** `unsupportedReason` for this browser (only asked on web: native always can). */
+/** `unsupportedReason` for this browser (only asked on web: native always can). A failed
+ * registration is `blocked` only with no worker in control, as the engine's check reads it
+ * (`engine.web.ts`): one in control still serves, so its check failed for another reason. */
 export function webUnsupportedReason(): UnsupportedReason {
   const secure = typeof window !== 'undefined' && window.isSecureContext !== false;
+  const controlled = typeof navigator !== 'undefined' && !!navigator.serviceWorker?.controller;
   return unsupportedReason({
     secure,
     caches: typeof caches !== 'undefined',
-    blocked: swRegistrationFailed(),
+    blocked: swRegistrationFailed() && !controlled,
   });
 }
