@@ -222,10 +222,17 @@ export function DownloadControl({
   );
 }
 
-/** A button's words on one line (or `lines`), giving way (ending in "...") in a tight row. */
+/**
+ * A button's words on one line (or `lines`), giving way (ending in "...") in a tight row.
+ * Two lines are set tighter so the button keeps its 46px height beside the icon buttons.
+ */
 function words(text: string, lines = 1) {
   return (
-    <Text numberOfLines={lines} className="shrink" style={tabularNums}>
+    <Text
+      numberOfLines={lines}
+      className={lines > 1 ? 'shrink leading-[20px] web:leading-[1.25rem]' : 'shrink'}
+      style={tabularNums}
+    >
       {text}
     </Text>
   );

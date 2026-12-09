@@ -230,6 +230,9 @@ describe('DownloadControl', () => {
     mockControlsOverride = { status: 'downloaded', progress: 1 };
     await mountWithPortal(<DownloadControl libraryId={1} path="b" book={book} short />);
     expect(screen.getByText('Downloaded').props.numberOfLines).toBe(1);
+    mockControlsOverride = { status: undefined, progress: 0 };
+    await mountWithPortal(<DownloadControl libraryId={1} path="b" book={book} short />);
+    expect(screen.getByText('Download').props.numberOfLines).toBe(1);
   });
 
   // fe#600: the offer showed, then turned into "Downloads unavailable" with no reason.
