@@ -52,26 +52,19 @@ export function coverCandidates(opts: {
 }
 
 /**
- * What this session already knows has no cover (fe#616), shared by every `BookCover` so a
- * tile, a row and a hero of one book don't each ask again: the URIs that failed to load,
- * and the books whose full art failed (`connectionId|libraryId|path|coverVersion`), for
- * which no thumbnail is asked either. A new cover changes `cover_version`, so it is asked
- * again. Only a failure while the device and the server are online counts (a failure
- * offline says nothing about the cover). Cleared past `MEMO_LIMIT` keys.
+ * The cover URIs that failed to load this session (fe#616), shared by every `BookCover` so
+ * a tile, a row and a hero of one book don't each ask again. A book whose full art is here
+ * has no cover, so no thumbnail is asked for it either. A new cover changes
+ * `cover_version` and so the URI, which is asked again. Only a failure while the device
+ * and the server are online counts (a failure offline says nothing about the cover).
+ * Cleared past `MEMO_LIMIT` URIs.
  */
 const failedUris = new Set<string>();
-const coverless = new Set<string>();
 const MEMO_LIMIT = 4000;
-
-function remember(set: Set<string>, key: string) {
-  if (set.size >= MEMO_LIMIT) set.clear();
-  set.add(key);
-}
 
 /** Forget what the session learned about missing covers (tests). */
 export function resetCoverMemo() {
   failedUris.clear();
-  coverless.clear();
 }
 
 export type BookCoverProps = {
@@ -110,7 +103,7 @@ export type BookCoverProps = {
  * flags are unknown it shows an empty frame rather than fetching the full art first.
  * With `noArt` it asks the server for nothing: the downloaded copy, else the title at once.
  * A source that failed is not asked again this session, by any cover (`failedUris`), and a
- * book whose full art failed is shown by its title at once (`coverless`).
+ * book whose full art failed is shown by its title at once.
  *
  * A cover URL carries the media token (`?token=`), so the web hands the browser the plain
  * URL: it caches it like any image, and a story card's share (html-to-image, which inlines
@@ -141,8 +134,8 @@ export function BookCover({
       ? false
       : undefined;
   const local = useDownloadedCoverUri(connectionId, libraryId, path);
-  const bookKey = `${connectionId}|${libraryId}|${path}|${coverVersion ?? ''}`;
-  const remote = noArt || coverless.has(bookKey) ? null : api;
+  const fullArt = noArt ? null : api?.coverUrl(libraryId, path, { version: coverVersion });
+  const remote = fullArt && !failedUris.has(fullArt) ? api : null;
   const candidates = coverCandidates({
     local,
     thumbnails: remote ? thumbnails : false,
@@ -171,9 +164,8 @@ export function BookCover({
           onError={() => {
             if (!uri) return;
             if (uri !== local && isDeviceOnline() !== false && isReachable(connectionId)) {
-              remember(failedUris, uri);
-              // The full art is the last remote source: this book has no cover to show.
-              if (uri === candidates[candidates.length - 1]) remember(coverless, bookKey);
+              if (failedUris.size >= MEMO_LIMIT) failedUris.clear();
+              failedUris.add(uri);
             }
             setFailed((f) => (f.includes(uri) ? f : [...f, uri]));
           }}
