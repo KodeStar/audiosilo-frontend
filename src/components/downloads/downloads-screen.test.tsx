@@ -48,6 +48,8 @@ jest.mock('@/stores/session', () => {
     useSession: (sel: (s: { connections: typeof connections; status: string }) => unknown) =>
       sel({ connections, status: mockSessionStatus }),
     sessionHydrateFailed: () => false,
+    // Read when the covers' reachability check loads.
+    onConnectionRemoved: () => () => {},
   };
 });
 jest.mock('@/downloads/engine', () => ({

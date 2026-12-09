@@ -3,9 +3,11 @@ import { PixelRatio, Platform, View } from 'react-native';
 
 import { useServerInfo } from '@/api/hooks';
 import { useOptionalApi } from '@/api/provider';
+import { isReachable } from '@/api/reachability';
 import type { CoverSize } from '@/api/types';
 import { Cover } from '@/components/ui/cover';
 import { useDownloadedCoverUri } from '@/downloads/store';
+import { isDeviceOnline } from '@/lib/device-online';
 import { cn } from '@/lib/utils';
 
 import { CoverFrame } from './cover-frame';
@@ -49,6 +51,29 @@ export function coverCandidates(opts: {
   return out;
 }
 
+/**
+ * What this session already knows has no cover (fe#616), shared by every `BookCover` so a
+ * tile, a row and a hero of one book don't each ask again: the URIs that failed to load,
+ * and the books whose full art failed (`connectionId|libraryId|path|coverVersion`), for
+ * which no thumbnail is asked either. A new cover changes `cover_version`, so it is asked
+ * again. Only a failure while the device and the server are online counts (a failure
+ * offline says nothing about the cover). Cleared past `MEMO_LIMIT` keys.
+ */
+const failedUris = new Set<string>();
+const coverless = new Set<string>();
+const MEMO_LIMIT = 4000;
+
+function remember(set: Set<string>, key: string) {
+  if (set.size >= MEMO_LIMIT) set.clear();
+  set.add(key);
+}
+
+/** Forget what the session learned about missing covers (tests). */
+export function resetCoverMemo() {
+  failedUris.clear();
+  coverless.clear();
+}
+
 export type BookCoverProps = {
   /** The book's own server (a cover always comes from the book's connection). */
   connectionId: string;
@@ -84,6 +109,8 @@ export type BookCoverProps = {
  * cache buster. With no art at all it shows the title and author. While the server's
  * flags are unknown it shows an empty frame rather than fetching the full art first.
  * With `noArt` it asks the server for nothing: the downloaded copy, else the title at once.
+ * A source that failed is not asked again this session, by any cover (`failedUris`), and a
+ * book whose full art failed is shown by its title at once (`coverless`).
  *
  * A cover URL carries the media token (`?token=`), so the web hands the browser the plain
  * URL: it caches it like any image, and a story card's share (html-to-image, which inlines
@@ -114,7 +141,8 @@ export function BookCover({
       ? false
       : undefined;
   const local = useDownloadedCoverUri(connectionId, libraryId, path);
-  const remote = noArt ? null : api;
+  const bookKey = `${connectionId}|${libraryId}|${path}|${coverVersion ?? ''}`;
+  const remote = noArt || coverless.has(bookKey) ? null : api;
   const candidates = coverCandidates({
     local,
     thumbnails: remote ? thumbnails : false,
@@ -125,7 +153,7 @@ export function BookCover({
   // URIs that failed to load. Keyed by URI, not reset: a recycled list cell moving to
   // another book gets new URIs, which none of these match.
   const [failed, setFailed] = useState<readonly string[]>([]);
-  const uri = candidates.find((c) => !failed.includes(c));
+  const uri = candidates.find((c) => !failed.includes(c) && !failedUris.has(c));
   const pending = !uri && thumbnails === undefined && !!remote;
   const plain = uri === local || Platform.OS === 'web';
   const source = uri ? (plain ? uri : { uri, headers: api?.authHeaders() }) : null;
@@ -141,7 +169,13 @@ export function BookCover({
           size={width}
           priority={firstScreen ? 'high' : undefined}
           onError={() => {
-            if (uri) setFailed((f) => (f.includes(uri) ? f : [...f, uri]));
+            if (!uri) return;
+            if (uri !== local && isDeviceOnline() !== false && isReachable(connectionId)) {
+              remember(failedUris, uri);
+              // The full art is the last remote source: this book has no cover to show.
+              if (uri === candidates[candidates.length - 1]) remember(coverless, bookKey);
+            }
+            setFailed((f) => (f.includes(uri) ? f : [...f, uri]));
           }}
         />
       </View>
