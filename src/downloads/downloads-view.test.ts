@@ -186,6 +186,45 @@ describe('unsupportedReason', () => {
     expect(unsupportedReason({ secure: false, caches: false })).toBe('insecure');
     expect(unsupportedReason({ secure: true, caches: false })).toBe('no-cache');
     expect(unsupportedReason({ secure: true, caches: true })).toBe('no-worker');
+    // fe#600: the browser has no worker or refused it (a private window).
+    expect(unsupportedReason({ secure: true, caches: true, blocked: true })).toBe('blocked');
+    expect(unsupportedReason({ secure: true, caches: false, blocked: true })).toBe('no-cache');
+  });
+});
+
+describe('webUnsupportedReason', () => {
+  const g = globalThis as Record<string, unknown>;
+  const nav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const hadCaches = 'caches' in g;
+  afterEach(() => {
+    if (nav) Object.defineProperty(globalThis, 'navigator', nav);
+    if (!hadCaches) delete g.caches;
+  });
+
+  // Read as the engine's check reads it: a worker in control still serves, so a failed
+  // registration is not why its check failed.
+  it('says blocked for a failed registration only with no worker in control', () => {
+    g.caches = {};
+    const reasonWith = (controller: object | null) => {
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: { serviceWorker: { controller } },
+      });
+      let reason = '';
+      jest.isolateModules(() => {
+        /* eslint-disable @typescript-eslint/no-require-imports */
+        (
+          require('@/lib/sw-registration') as typeof import('@/lib/sw-registration')
+        ).noteSwRegistrationFailed();
+        reason = (
+          require('./downloads-view') as typeof import('./downloads-view')
+        ).webUnsupportedReason();
+        /* eslint-enable @typescript-eslint/no-require-imports */
+      });
+      return reason;
+    };
+    expect(reasonWith(null)).toBe('blocked');
+    expect(reasonWith({})).toBe('no-worker');
   });
 });
 

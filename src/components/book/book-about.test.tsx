@@ -19,6 +19,7 @@ jest.mock('@/theme/theme-provider', () => ({
 
 /* eslint-disable import/first */
 import { formatReleaseDate } from '@/lib/format';
+import * as textScale from '@/lib/text-scale';
 import { useLibrarySelection } from '@/stores/library-selection';
 
 import { BookAbout, openLabelBooks } from './book-about';
@@ -67,6 +68,21 @@ beforeEach(() => {
 });
 
 describe('BookAbout', () => {
+  // fe#618: a fixed-width label beside its value left whole words no room at large text.
+  it('stacks each detail under its label at large text, side by side otherwise', async () => {
+    const ui = <BookAbout book={book()} meta={HOBBIT} work={HOBBIT.work} onOpenLabel={jest.fn()} />;
+    await mount(ui);
+    const row = () => screen.getByTestId('about-detail-Publisher');
+    expect(row().props.className).toContain('flex-row');
+    const large = jest.spyOn(textScale, 'useLargeText').mockReturnValue(true);
+    try {
+      await mount(ui);
+      expect(row().props.className).not.toContain('flex-row');
+    } finally {
+      large.mockRestore();
+    }
+  });
+
   it('renders the description, production details and the meta link', async () => {
     await mount(
       <BookAbout book={book()} meta={HOBBIT} work={HOBBIT.work} onOpenLabel={jest.fn()} />,

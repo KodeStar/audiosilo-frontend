@@ -1090,12 +1090,15 @@ in step.
   the Library tab's own page like Find shows (a browse page too, `BROWSE_PATHS`: opening it
   keeps the Library's scroll memory), opened from the Books mode's ... menu (`LibrivoxMenu`,
   beside sort and layout; nothing for anyone else). One scroller: the search (on submit only),
-  the works found, the opened work's recordings under it. A read with nothing to show and no
+  the works found (those in the app's language first, a stable ranking and never a filter,
+  `rankByLanguage`; each with its authors and its language by name, no date: server#676), the
+  opened work's recordings under it. A read with nothing to show and no
   network (`/server`, the search, a work) is `OfflineState` (`useUnreadQuery`), and a search or
   a work read again that failed keeps what it shows (the foreground refresh reads both again;
   the rows under them hold the fetches they follow). Add goes to the library the page was opened
   from, or the one picked when the server has several books libraries (podcast libraries are
-  never offered). A row follows the last job it queued or saw open on the work
+  never offered), and only after a confirm naming that library and the recording's length and
+  sections (`ConfirmDialog`, server#667; the console asks the same). A row follows the last job it queued or saw open on the work
   (`useFollowedFetch`, handed to the watcher), kept after the work stops naming it so a failure
   still says why
   (`fetchView`: steps `manifest|download|cover|place|rescan`, codes in `librivox.fetch.code.*`;
@@ -6009,7 +6012,16 @@ collection; the owner edits, shares read-only (not for demo accounts), reorders 
 ordered entry list from the owned books plus, when `useBookMeta` matched one of them, the rail in the
 chosen reading order: `owned`, `elsewhere` (a copy on another signed-in server, found by title and
 author) or `ghost` (a community entry nobody has; a local gap without community data is only
-"Book 3"). A series position may be a RANGE (an omnibus of books 1-3: `Book.series_index_end`,
+"Book 3"). A book the server did not place is matched to a rail work by title with
+`sameSeriesTitle` (server#665): `exact` for the whole title, `loose` for the title with the
+series' name (with and without "The") cut first and then a trailing "Book <n>" ("Book" a word
+of its own: "Notebook 2" carries none), never a bare number, and only when the work sits at
+position n (or has none) and its own title carries no other number (positions read as the
+server does, `strictSeriesSpan`); a book goes only to the work it names exactly, else the first
+it names loosely, never on to a later one (`titledWorkOf`, also for a copy on another server). The server's Upcoming (`internal/upcoming/classify.go`, `titleMatch`) holds a member
+by the same rule, with the same vectors in `TestTitleMatch` and the player's table test, so
+change both together (`looseKey` is the server's `match.SeriesKey`: NFKD, letters and
+numbers, each lowercased alone; `seriesTitlePrefixes` its `seriesPrefixes`). A series position may be a RANGE (an omnibus of books 1-3: `Book.series_index_end`,
 `SeriesMembership.position_end`, a rail entry's `"1-3"`; older servers send none): read, show
 and compare positions only through `src/lib/series-position.ts` (`parseSeriesPosition`,
 `bookSeriesNumber` -> "1-3", `spanCovers`; a range only within the server's bounds). A range is
@@ -6222,7 +6234,14 @@ are asked, at most 10,000 rows.
   change.
 - **Web**: the service worker now registers in the exported player even when the root layout loads
   after the page's load event (before, offline web playback never worked), and the download-support
-  probe waits at most 10 s for a worker (it used to hang, offering downloads that couldn't play).
+  probe waits at most 10 s for a worker (it used to hang, offering downloads that couldn't play),
+  and not at all once the registration failed or the browser has no worker (`sw-registration.ts`,
+  fe#600: a private window), unless a worker already controls the page (a new `?lang=` worker
+  URL fetched offline fails while the old worker still serves). Until the probe settles
+  (`supportChecked`) the book's `DownloadControl` is a blank placeholder of its size and a
+  book's actions menu offers no download; then an unavailable control opens a dialog with the
+  reason (`webUnsupportedReason`, the Downloads page's words, `blocked` for a refused worker
+  with none in control, or the transcode case's own).
   The probe starts with `hydrate`, and `download` waits for its answer (`probing`) and refuses
   (`unsupported`) while `supported` is false, so no byte is fetched for a download that could
   never play offline (v2.5.1 PLAYER-03).
@@ -6537,7 +6556,9 @@ under their empty state).
 - **Search** (`src/components/search/`, the `(search)` tab): the field, then recent searches (ONE list
   with the palette, `useRecentSearches` in `stores/search.ts`, key `audiosilo.paletteRecent`) and
   Browse cards (the selected library's counts, opening the Library modes), or the grouped results
-  (`useSearch`, shared with the palette): books from every server (`useSearchAll`, deduplicated),
+  (`useSearch`, shared with the palette): books from every server (`useSearchAll`, deduplicated;
+  each server is asked for `SEARCH_LIMIT` (50), and a full answer reads "50+" in the heading and
+  the Books count, its toggle "Show the first 50": `booksCapped`, fe#615),
   series/authors/narrators matched on the device against every library's browse lists
   (`usePeopleSources`, `browse_people`; a series result is the Library's `SeriesCard`, whose mini
   shelf fetches that series' books only once the card shows, batched with the other cards), and characters only once met (`useCharacterSources`: the
@@ -6548,7 +6569,10 @@ under their empty state).
   is only ever counted ("2 more matches after your place in the book", i18next `_one`/`_other`), never
   named, also not via an alias, and a name met in any book is not counted again. Failed capability,
   library and listening-progress reads surface the group's failure; Retry asks those failed reads
-  again along with its result queries, preserving successful servers' cached data.
+  again along with its result queries, preserving successful servers' cached data. The server's
+  search never looks in a podcast library, so with one connected the empty state says no books
+  are called that and where the shows are (`noBooksTitle`, server#666), never "nothing on your
+  servers".
 - **Profile menu** (`profile-menu.tsx`, tablet/desktop top bar): each server with its state
   (`serverStatus` in `src/api/reachability.ts`, also the top bar's server line and the dock's
   saved-locally line: needs signing in again > offline > signed in as), opening its account screen;

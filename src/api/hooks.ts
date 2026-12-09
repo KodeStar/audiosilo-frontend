@@ -294,12 +294,16 @@ export function collectionQuery(cid: string, client: MaybeClient, id: number) {
   });
 }
 
+/** The most books one server's search answers with: a full answer may have left more out. */
+export const SEARCH_LIMIT = 50;
+
 /** A book search (the server's search covers title, author, narrator and series); an
  * empty query asks nothing. */
 export function searchQuery(cid: string, client: MaybeClient, q: string) {
   return queryOptions({
     queryKey: qk.search(cid, q),
-    queryFn: client && q.length > 0 ? ({ signal }) => client.search(q, 50, signal) : skipToken,
+    queryFn:
+      client && q.length > 0 ? ({ signal }) => client.search(q, SEARCH_LIMIT, signal) : skipToken,
   });
 }
 
@@ -3554,6 +3558,8 @@ export function useSearchAll(query: string) {
     queries: apis.map(({ connection, client }) => searchQuery(connection.id, client, q)),
     combine: (results) => ({
       books: dedupBooks(tagBooks(results, apis), rank),
+      // A server answered with all it may: there may be more than it listed (fe#615).
+      capped: results.some((r) => (r.data?.length ?? 0) >= SEARCH_LIMIT),
       isFetching: results.some((r) => r.isFetching),
       error: fanOutError(results),
     }),

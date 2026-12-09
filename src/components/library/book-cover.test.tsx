@@ -30,7 +30,9 @@ jest.mock('@/downloads/store', () => ({ useDownloadedCoverUri: () => mockCoverUr
 jest.mock('@/theme/theme-provider', () => ({ useTheme: () => ({ scheme: 'light' }) }));
 
 /* eslint-disable import/first */
-import { BookCover, coverCandidates, coverSizeFor } from './book-cover';
+import { noteSuccess, useReachability } from '@/api/reachability';
+
+import { BookCover, coverCandidates, coverSizeFor, resetCoverMemo } from './book-cover';
 /* eslint-enable import/first */
 
 const url = (size?: number) => `u${size ?? ''}`;
@@ -77,6 +79,8 @@ describe('BookCover', () => {
     mockInfo = { data: { capabilities: { cover_sizes: true } } };
     mockCoverUri = null;
     mockApi.coverUrl.mockClear();
+    resetCoverMemo();
+    useReachability.setState({ online: {} });
   });
 
   const props = { connectionId: 'c', libraryId: 1, path: 'A/B', width: 132, title: 'Dune' };
@@ -99,6 +103,51 @@ describe('BookCover', () => {
     await fireEvent(screen.getByTestId('cover-image'), 'error');
     expect(screen.queryByText('Dune')).toBeTruthy();
     expect(screen.queryByTestId('cover-image')).toBeNull();
+  });
+
+  // fe#616: every tile, row and size of a coverless book asked again, thumbnail then full.
+  it('asks no more for a book whose cover failed, until its cover version changes', async () => {
+    await render(<BookCover {...props} coverVersion="v1" />);
+    await fireEvent(screen.getByTestId('cover-image'), 'error');
+    await fireEvent(screen.getByTestId('cover-image'), 'error');
+    expect(screen.queryByTestId('cover-image')).toBeNull();
+
+    // Another cover of the book, at another size: the title at once, nothing asked.
+    await render(<BookCover {...props} coverVersion="v1" width={300} />);
+    expect(screen.queryByTestId('cover-image')).toBeNull();
+    expect(screen.queryByText('Dune')).toBeTruthy();
+
+    // A new cover is asked for.
+    await render(<BookCover {...props} coverVersion="v2" />);
+    expect(source().uri).toBe('https://s/libraries/1/cover?path=A/B&size=320&v=v2');
+  });
+
+  it('skips a thumbnail another cover found missing, straight to the full art', async () => {
+    await render(<BookCover {...props} />);
+    await fireEvent(screen.getByTestId('cover-image'), 'error');
+    await render(<BookCover {...props} />);
+    expect(source().uri).toBe('https://s/libraries/1/cover?path=A/B');
+  });
+
+  it("doesn't remember a failure while the server isn't answering", async () => {
+    useReachability.setState({ online: { c: false } });
+    await render(<BookCover {...props} />);
+    await fireEvent(screen.getByTestId('cover-image'), 'error');
+    await fireEvent(screen.getByTestId('cover-image'), 'error');
+    useReachability.setState({ online: { c: true } });
+    await render(<BookCover {...props} />);
+    expect(source().uri).toBe('https://s/libraries/1/cover?path=A/B&size=320');
+  });
+
+  it('asks again once a server found down answers again', async () => {
+    // Failed while the server was still thought up: no check had found it down yet.
+    await render(<BookCover {...props} />);
+    await fireEvent(screen.getByTestId('cover-image'), 'error');
+    await fireEvent(screen.getByTestId('cover-image'), 'error');
+    useReachability.setState({ online: { c: false } });
+    noteSuccess('c');
+    await render(<BookCover {...props} />);
+    expect(source().uri).toBe('https://s/libraries/1/cover?path=A/B&size=320');
   });
 
   it("uses the downloaded copy of a book that's on this device", async () => {

@@ -166,6 +166,10 @@ type DownloadsState = {
   saveFailing: boolean;
   hydrated: boolean;
   supported: boolean;
+  /** `supported` is final: true at once on native and without the Cache API, else once the
+   * web's probe has settled (fe#600: until then a download control shows a placeholder,
+   * never an offer it may take back). */
+  supportChecked: boolean;
   hydrate: () => Promise<void>;
   /** Queue a book. `origin` says who asked (default: the listener, which also lifts a
    * cancel/remove mark from earlier in the session). An errored entry is retried,
@@ -194,6 +198,7 @@ export const useDownloads = create<DownloadsState>()((set, get) => ({
   saveFailing: false,
   hydrated: false,
   supported: engine.supported,
+  supportChecked: !(engine.supported && engine.probe),
 
   hydrate: async () => {
     let read!: () => void;
@@ -216,9 +221,7 @@ export const useDownloads = create<DownloadsState>()((set, get) => ({
     const checked: Promise<void> | null =
       engine.supported && probe
         ? Promise.all([probe().catch(() => false), reading])
-            .then(([ok]) => {
-              if (ok !== useDownloads.getState().supported) set({ supported: ok });
-            })
+            .then(([ok]) => set({ supported: ok, supportChecked: true }))
             .finally(() => {
               if (probing === checked) probing = null;
             })

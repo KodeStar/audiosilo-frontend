@@ -17,6 +17,7 @@ import { librivoxUrl } from '@/components/book/book-details-model';
 import { JobStatusLayout, type JobStatusTone } from '@/components/bridge/job-status-layout';
 import { OfflineState } from '@/components/layout/offline-state';
 import { Button } from '@/components/ui/button';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import type { IconName } from '@/components/ui/icon';
 import { Spinner } from '@/components/ui/spinner';
 import { Text } from '@/components/ui/text';
@@ -133,13 +134,14 @@ function RecordingRow({
   // Add again, never "Adding" for a fetch nothing polls, whatever the work last said of it.
   const state = rowState(!!here, fetch.job, r.job !== null && !fetch.refused);
   const readers = namesLine(r.narrators);
-  const facts = [
+  // Its length and sections: what the confirm names for its size (server#667: the server
+  // knows no byte size, the Bridge decides the folder).
+  const size = [
     r.runtime_min > 0 ? formatDuration(r.runtime_min * 60) : '',
     r.chapter_count > 0 ? t('librivox.recording.sections', { count: r.chapter_count }) : '',
-    t('librivox.recording.project', { id: r.librivox_id }),
-  ]
-    .filter(Boolean)
-    .join(' · ');
+  ].filter(Boolean);
+  const facts = [...size, t('librivox.recording.project', { id: r.librivox_id })].join(' · ');
+  const [confirming, setConfirming] = useState(false);
   const page = librivoxUrl({ librivox: { id: r.librivox_id, url: r.url } });
 
   const onAdd = () => {
@@ -212,11 +214,26 @@ function RecordingRow({
           })}
           disabled={!target || bridgeAway}
           loading={add.isPending}
-          onPress={onAdd}
+          onPress={() => setConfirming(true)}
           className="self-start"
           testID="librivox-add"
         />
       ) : null}
+      {/* A download into the library is not undone by a tap: ask first (server#667). */}
+      <ConfirmDialog
+        visible={confirming && !!target}
+        title={t('librivox.add.confirmTitle', { library: target?.name ?? '' })}
+        message={[size.join(' · '), t('librivox.add.confirmBody', { library: target?.name ?? '' })]
+          .filter(Boolean)
+          .join('\n')}
+        confirmLabel={t('librivox.add.confirm')}
+        confirmIcon="download"
+        onConfirm={() => {
+          setConfirming(false);
+          onAdd();
+        }}
+        onCancel={() => setConfirming(false)}
+      />
     </View>
   );
 }

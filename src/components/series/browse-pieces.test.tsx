@@ -37,6 +37,8 @@ jest.mock('@/stores/session', () => ({
   useSession: (sel: (s: unknown) => unknown) =>
     sel({ connections: [{ id: 'home', name: 'Home Library' }] }),
   useConnectionName: (id: string) => (id === 'home' ? 'Home Library' : ''),
+  // Read when the covers' reachability check loads.
+  onConnectionRemoved: () => () => {},
 }));
 let mockCaps: Record<string, boolean | undefined> = {};
 let mockProgressOf: ProgressLookup = () => undefined;

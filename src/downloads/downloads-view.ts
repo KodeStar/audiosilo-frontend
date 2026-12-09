@@ -1,4 +1,5 @@
 import { pathLeaf } from '@/lib/paths';
+import { swRegistrationFailed } from '@/lib/sw-registration';
 
 import type { DownloadEntry, StorageEstimate } from './types';
 
@@ -288,11 +289,38 @@ export function grownSince(
 
 /** Why downloads can't work in this browser, most fundamental first:
  * `insecure` (Cache API and service workers need https or localhost), `no-cache` (no
- * Cache API at all), `no-worker` (the offline service worker isn't serving). */
-export type UnsupportedReason = 'insecure' | 'no-cache' | 'no-worker';
+ * Cache API at all), `blocked` (the browser has no service worker or refused to register
+ * one: a private window, fe#600), `no-worker` (the offline service worker isn't serving). */
+export type UnsupportedReason = 'insecure' | 'no-cache' | 'blocked' | 'no-worker';
 
-export function unsupportedReason(env: { secure: boolean; caches: boolean }): UnsupportedReason {
+/** The sentence (an i18n key) that says why, for each `UnsupportedReason`. */
+export const UNSUPPORTED_KEY = {
+  insecure: 'downloads.unsupported.insecure',
+  'no-cache': 'downloads.unsupported.noCache',
+  blocked: 'downloads.unsupported.blocked',
+  'no-worker': 'downloads.unsupported.noWorker',
+} as const satisfies Record<UnsupportedReason, string>;
+
+export function unsupportedReason(env: {
+  secure: boolean;
+  caches: boolean;
+  blocked?: boolean;
+}): UnsupportedReason {
   if (!env.secure) return 'insecure';
   if (!env.caches) return 'no-cache';
+  if (env.blocked) return 'blocked';
   return 'no-worker';
+}
+
+/** `unsupportedReason` for this browser (only asked on web: native always can). A failed
+ * registration is `blocked` only with no worker in control, as the engine's check reads it
+ * (`engine.web.ts`): one in control still serves, so its check failed for another reason. */
+export function webUnsupportedReason(): UnsupportedReason {
+  const secure = typeof window !== 'undefined' && window.isSecureContext !== false;
+  const controlled = typeof navigator !== 'undefined' && !!navigator.serviceWorker?.controller;
+  return unsupportedReason({
+    secure,
+    caches: typeof caches !== 'undefined',
+    blocked: swRegistrationFailed() && !controlled,
+  });
 }

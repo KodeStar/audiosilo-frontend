@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Platform, Pressable, View } from 'react-native';
 
-import { type MergedBook, useProgressLookup } from '@/api/hooks';
+import { type MergedBook, useLibrariesAll, useProgressLookup } from '@/api/hooks';
 import { useApis } from '@/api/provider';
 import { useReachability } from '@/api/reachability';
 import { OfflineState } from '@/components/layout/offline-state';
@@ -23,6 +23,7 @@ import { FOCUS_RING_OFFSET_CLASS, Text } from '@/components/ui/text';
 import { contentKey } from '@/lib/content-key';
 import { useDeviceOnline } from '@/lib/device-online';
 import { useLayout } from '@/lib/layout';
+import { isPodcastLibrary } from '@/lib/library-kind';
 import { useOpen } from '@/lib/open';
 import { bookTitle } from '@/lib/paths';
 import { cn } from '@/lib/utils';
@@ -72,6 +73,10 @@ export function SearchResultsView({
   const offline = apis.filter((a) => online[a.connection.id] === false);
   const deviceOnline = useDeviceOnline();
   const { progressOf } = useProgressLookup();
+  // Search asks the servers' book search, which never looks in a podcast library
+  // (server#666): with one connected, "nothing called" would not be true.
+  const { libraries } = useLibrariesAll();
+  const podcastNames = [...new Set(libraries.filter(isPodcastLibrary).map((l) => l.name))];
   const r = results;
   const settled = r.settled && !pending;
 
@@ -101,14 +106,23 @@ export function SearchResultsView({
     .filter((a) => online[a.connection.id] !== false)
     .map((a) => a.connection.name);
   const downNames = offline.map((a) => a.connection.name);
+  const across = servers.length > 1;
+  const heading = { query, servers: servers.join(' + ') };
+  const podcasts = podcastNames.length > 0;
 
   return (
     <View className="gap-8 pt-1">
       {nothing ? null : settled ? (
         <Text variant="muted" accessibilityLiveRegion="polite" style={tabularNums}>
-          {servers.length > 1
-            ? t('search.resultsAcross', { count: r.total, query, servers: servers.join(' + ') })
-            : t('search.resultsFor', { count: r.total, query })}
+          {r.booksCapped
+            ? t(across ? 'search.resultsAcrossMore' : 'search.resultsForMore', {
+                ...heading,
+                total: r.total,
+              })
+            : t(across ? 'search.resultsAcross' : 'search.resultsFor', {
+                ...heading,
+                count: r.total,
+              })}
         </Text>
       ) : (
         <Text variant="muted" accessibilityLiveRegion="polite">
@@ -126,8 +140,15 @@ export function SearchResultsView({
       {nothing ? (
         <EmptyState
           icon="search"
-          title={t('search.noMatchesTitle', { query })}
-          hint={t('search.noMatchesHint')}
+          title={t(podcasts ? 'search.noBooksTitle' : 'search.noMatchesTitle', { query })}
+          hint={
+            podcasts
+              ? t('search.noPodcastsHint', {
+                  tab: t('nav.library'),
+                  library: podcastNames.join(', '),
+                })
+              : t('search.noMatchesHint')
+          }
           className="py-8"
         />
       ) : null}
@@ -135,6 +156,7 @@ export function SearchResultsView({
 
       <BooksGroup
         books={r.books}
+        capped={r.booksCapped}
         state={r.booksState}
         loading={(pending || r.booksState.isLoading) && r.books.length === 0}
         onOpened={onOpened}
@@ -252,7 +274,7 @@ function Group({
   children,
 }: {
   title: string;
-  count?: number;
+  count?: number | string;
   sub?: string;
   children: React.ReactNode;
 }) {
@@ -274,21 +296,25 @@ function Group({
   );
 }
 
-/** The first `limit` items, then a "Show all N" toggle. */
+/** The first `limit` items, then a "Show all N" toggle (`showLabel` in its place when the
+ * items are not all there are). */
 function Preview<T>({
   items,
   limit,
   label,
+  showLabel,
   children,
 }: {
   items: T[];
   limit: number;
   label: string;
+  showLabel?: string;
   children: (items: T[]) => React.ReactNode;
 }) {
   const { t } = useTranslation();
   const [all, setAll] = useState(false);
   const shown = all ? items : items.slice(0, limit);
+  const showAll = showLabel ?? t('search.showAll', { count: items.length });
   return (
     <>
       {children(shown)}
@@ -297,12 +323,8 @@ function Preview<T>({
           variant="outline"
           size="sm"
           className="self-start"
-          title={all ? t('search.showFewer') : t('search.showAll', { count: items.length })}
-          accessibilityLabel={
-            all
-              ? `${t('search.showFewer')}, ${label}`
-              : `${t('search.showAll', { count: items.length })}, ${label}`
-          }
+          title={all ? t('search.showFewer') : showAll}
+          accessibilityLabel={all ? `${t('search.showFewer')}, ${label}` : `${showAll}, ${label}`}
           onPress={() => setAll((v) => !v)}
         />
       ) : null}
@@ -330,11 +352,14 @@ function GroupError({ state, message }: { state: GroupState; message: string }) 
 
 function BooksGroup({
   books,
+  capped,
   state,
   loading,
   onOpened,
 }: {
   books: MergedBook[];
+  /** A server listed as many as Search asks for: there may be more (fe#615). */
+  capped: boolean;
   state: GroupState;
   /** Nothing to show yet, and an answer is on its way. */
   loading: boolean;
@@ -351,11 +376,15 @@ function BooksGroup({
     ) : null;
   }
   return (
-    <Group title={t('search.groups.books')} count={loading ? undefined : books.length}>
+    <Group
+      title={t('search.groups.books')}
+      count={loading ? undefined : capped ? `${books.length}+` : books.length}
+    >
       <Preview
         items={books}
         limit={Math.max(6, columns * BOOK_ROWS)}
         label={t('search.groups.books')}
+        showLabel={capped ? t('search.showFirst', { shown: books.length }) : undefined}
       >
         {(shown) => (
           <View

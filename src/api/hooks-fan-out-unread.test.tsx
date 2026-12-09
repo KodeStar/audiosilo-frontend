@@ -44,6 +44,7 @@ jest.mock('@/playback/progress-sync', () => ({
 /* eslint-disable import/first */
 import {
   qk,
+  SEARCH_LIMIT,
   useAllProgressAll,
   useFavouritesAll,
   useLibrariesAll,
@@ -139,4 +140,21 @@ it('shows a failure on another server when the first server refuses sign-in', as
     { wrapper },
   );
   await waitFor(() => expect(result.current).toEqual([down, down, down]));
+});
+
+// fe#615: a server that answers with as many books as Search asks for may have more.
+it("flags the search capped when a server's answer is full", async () => {
+  const books = (n: number, server: string) =>
+    Array.from({ length: n }, (_, i) => ({ library_id: 1, rel_path: `${server}/${i}`, title: '' }));
+  a.search.mockResolvedValue(books(SEARCH_LIMIT - 1, 'a'));
+  b.search.mockResolvedValue(books(SEARCH_LIMIT, 'b'));
+  const { result } = await renderHook(() => useSearchAll('book'), { wrapper });
+  await waitFor(() => expect(result.current.books).toHaveLength(2 * SEARCH_LIMIT - 1));
+  expect(a.search).toHaveBeenCalledWith('book', SEARCH_LIMIT, expect.anything());
+  expect(result.current.capped).toBe(true);
+
+  b.search.mockResolvedValue(books(3, 'b'));
+  const { result: fewer } = await renderHook(() => useSearchAll('other'), { wrapper });
+  await waitFor(() => expect(fewer.current.books).toHaveLength(SEARCH_LIMIT + 2));
+  expect(fewer.current.capped).toBe(false);
 });

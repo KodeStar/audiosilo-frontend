@@ -3,6 +3,7 @@ import { FALLBACK_CODE } from '@/i18n';
 import { readLanguagePref, resolveLanguage } from '@/i18n/language-provider';
 
 import { BASE_URL, IS_DEV } from './base-url';
+import { noteSwRegistrationFailed } from './sw-registration';
 
 // Registers the PWA service worker (public/sw.js) for offline app shell + offline
 // media playback. Web-only; the native counterpart (register-sw.ts) is a no-op.
@@ -37,8 +38,11 @@ function askOldWorkerOnFailedInstall(registration: ServiceWorkerRegistration | u
 }
 
 export function registerServiceWorker() {
-  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
-  if (typeof window !== 'undefined' && !window.isSecureContext) return;
+  // No worker here, so downloads can't play offline: say so at once (fe#600). The
+  // static-render pass (no navigator) is not a browser and notes nothing.
+  if (typeof navigator === 'undefined') return;
+  const insecure = typeof window !== 'undefined' && !window.isSecureContext;
+  if (!('serviceWorker' in navigator) || insecure) return noteSwRegistrationFailed();
 
   const register = async () => {
     try {
@@ -47,6 +51,7 @@ export function registerServiceWorker() {
       if (!IS_DEV) askOldWorkerOnFailedInstall(registration);
     } catch (err) {
       console.warn('[sw] registration failed', err);
+      noteSwRegistrationFailed();
     }
   };
   // This module runs when the root layout is first required, which is during React's

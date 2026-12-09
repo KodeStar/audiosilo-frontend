@@ -538,6 +538,16 @@ describe('bookTotal', () => {
     expect(bookTotal([list([3, 2], 1), list([4])])).toBe(10);
   });
 
+  it("takes the server's total_books, which counts a co-written book once (fe#614)", () => {
+    // Two authors credited on the same 3 books: the people sum is 6, the books are 3.
+    const coWritten: PeopleList = { ...list([3, 3]), total_books: 3 };
+    expect(bookTotal([coWritten, { ...list([4], 1), total_books: 5 }])).toBe(8);
+  });
+
+  it('falls back to the people sum for an older server without total_books', () => {
+    expect(bookTotal([list([3, 3])])).toBe(6);
+  });
+
   it('is null until every list has loaded', () => {
     expect(bookTotal([list([3]), undefined])).toBeNull();
   });

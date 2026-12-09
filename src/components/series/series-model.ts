@@ -8,7 +8,6 @@ import type {
   SeriesMembership,
 } from '@/api/types';
 import { contentKey } from '@/lib/content-key';
-import { foldAccents } from '@/lib/names';
 import { bookTitle } from '@/lib/paths';
 import { isInProgress, type SavedProgressView, savedProgressView } from '@/lib/progress-view';
 import { yearOf } from '@/lib/published';
@@ -19,11 +18,13 @@ import {
   parseSeriesPosition,
   placedPositionLabel,
   railPositionLabel,
+  samePosition,
   type SeriesSpan,
   seriesPositionValue,
   seriesSpan,
   spanCovers,
   spanEnd,
+  strictSeriesSpan,
 } from '@/lib/series-position';
 import type { SeriesView } from '@/lib/series-orderings';
 
@@ -107,11 +108,113 @@ export type ProgressLookup = (
 /** A book on another connection, as search returns it tagged with its source. */
 export type ElsewhereBook = Book & { connectionId: string; connectionName: string };
 
-/** Titles and names compared loosely: case, accents, punctuation and spacing ignored. */
+/**
+ * Titles and names compared loosely: case, accents, punctuation and spacing ignored. The
+ * server's `match.SeriesKey` (pkg/match/serieskey.go) to the letter, so the series page and
+ * the server's Upcoming hold the same books: NFKD ("Ⅱ", "ﬁ" and full-width letters meet
+ * their plain forms), every letter and number kept, each lowercased on its own (Go's
+ * `strings.ToLower`: an upper-case Greek title's last sigma is "σ", never a final "ς").
+ */
 export function looseKey(s: string | undefined): string {
-  return foldAccents(s ?? '')
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, '');
+  const v = s ?? '';
+  const kept = (typeof v.normalize === 'function' ? v.normalize('NFKD') : v).replace(
+    /[^\p{L}\p{N}]+/gu,
+    '',
+  );
+  let key = '';
+  for (const c of kept) key += c.toLowerCase();
+  return key;
+}
+
+/**
+ * The title-key prefixes a series' names give (`sameSeriesTitle`): each name's
+ * `looseKey`, and the same with a leading "the" word dropped when it has one or added
+ * when not, longest first so the longest is cut. The server's `seriesPrefixes`
+ * (`internal/upcoming/classify.go`) to the letter.
+ */
+export function seriesTitlePrefixes(seriesNames: readonly (string | undefined)[]): string[] {
+  const prefixes = new Set<string>();
+  for (const name of seriesNames) {
+    const key = looseKey(name);
+    if (!key) continue;
+    prefixes.add(key);
+    // "The Primal Hunter" and "Primal Hunter" both, never "Theodore" as "odore". "The"
+    // then any white space, as the server's `strings.Fields`.
+    const words = (name ?? '').split(/\s+/u).filter(Boolean);
+    if (words.length > 1 && words[0].toLowerCase() === 'the') {
+      const rest = looseKey(words.slice(1).join(' '));
+      if (rest) prefixes.add(rest);
+    } else {
+      prefixes.add(`the${key}`);
+    }
+  }
+  // The longest prefix first: "theexpanse" before "expanse" would leave "the" behind.
+  return [...prefixes].sort((x, y) => y.length - x.length);
+}
+
+/**
+ * A title's trailing "Book <n>" ("(Book 8)", ", Book #8.", "Book 8"), "Book" a word of its
+ * own: "Notebook 2" and "Book Five" carry none. The server's `bookNumber`
+ * (`internal/upcoming/classify.go`) to the letter.
+ */
+const BOOK_NUMBER = /(?:^|[^\p{L}\p{N}])book[^\p{L}\p{N}]*([0-9]+)[^\p{L}\p{N}]*$/iu;
+
+/** How a book's title names a series work (`sameSeriesTitle`): the same key, the same rest
+ * with the numbers agreeing, or not at all. */
+export type SeriesTitleMatch = 'exact' | 'loose' | 'none';
+
+/**
+ * A title as `sameSeriesTitle` reads it (the server's `readTitle`): its `looseKey`, its
+ * trailing "Book <n>"'s number (0 for none), and its rest: the key with the longest series
+ * prefix that fits cut, THEN that "Book <n>" dropped. The prefix goes first, so a series
+ * named "... Book" keeps its own word: "Jungle Book 2" in "The Jungle Book" leaves "2".
+ */
+function readSeriesTitle(title: string | undefined, prefixes: readonly string[]) {
+  const raw = title ?? '';
+  const key = looseKey(raw);
+  const prefix = prefixes.find((p) => key.startsWith(p));
+  let rest = prefix ? key.slice(prefix.length) : key;
+  const m = BOOK_NUMBER.exec(raw);
+  const n = m ? Number(m[1]) : 0;
+  const book = m && Number.isSafeInteger(n) && n > 0 ? n : 0;
+  if (m && book) {
+    const tail = looseKey(raw.slice(m.index));
+    if (rest.endsWith(tail)) rest = rest.slice(0, rest.length - tail.length);
+  }
+  return { key, rest, book };
+}
+
+/**
+ * How a book's title names a series work at `workPosition` (server#665): `exact` when
+ * their `looseKey`s are equal; `loose` when their rests (`readSeriesTitle`, with
+ * `seriesTitlePrefixes` of the rail's name and the book's series) are equal and not
+ * empty, and, when the book's title carries "Book <n>", the work sits at position n (or
+ * has none) and its own title carries no other number. So "Diary of a Wimpy Kid: Hard Luck (Book 8)" in "Diary of a Wimpy Kid" names
+ * "Hard Luck" at 8, while "Azarinth Healer: A LitRPG Adventure (Book 5)" never names the
+ * work at 1 of that title. A bare number is never dropped: "Primal Hunter 15" never names
+ * "Primal Hunter 16", and a title that is only the series' name names nothing. The
+ * server's Upcoming holds a member by the same rule (`titleMatch` in
+ * `internal/upcoming/classify.go`, the same vectors in its `TestTitleMatch`); change the
+ * two together.
+ */
+export function sameSeriesTitle(
+  bookTitle: string | undefined,
+  workTitle: string | undefined,
+  workPosition: string | undefined,
+  prefixes: readonly string[],
+): SeriesTitleMatch {
+  const b = readSeriesTitle(bookTitle, prefixes);
+  const w = readSeriesTitle(workTitle, prefixes);
+  if (!b.key || !w.key) return 'none';
+  if (b.key === w.key) return 'exact';
+  if (!b.rest || b.rest !== w.rest) return 'none';
+  if (b.book === 0) return 'loose';
+  if (w.book !== 0 && w.book !== b.book) return 'none';
+  // A range never matches; a single position must be n.
+  const span = strictSeriesSpan(workPosition);
+  if (!span) return 'loose';
+  const single = samePosition(span.start, span.end ?? span.start);
+  return single && samePosition(span.start, b.book) ? 'loose' : 'none';
 }
 
 function progressFields(copy: SeriesCopy, progressOf: ProgressLookup): SavedProgressView {
@@ -398,10 +501,12 @@ function sameAuthor(work: BookMetaSeriesWork, book: Book): boolean {
 /**
  * The page with a community rail: the shown reading order's works, each matched to the
  * listener's copy - by the server's placement (`local`) first, else by the work id a book
- * carries (`work_id`), else by title among the series' own books (a series named unlike
+ * carries (`work_id`), else by title (`sameSeriesTitle`) among the series' own books (a series named unlike
  * the rail is not placed by the server; never a book whose `work_id` is another of the
  * rail's works), neither fallback taking a book the server placed at another entry - then
- * to a copy on another server by title and author, else a ghost. A work the listener holds
+ * to a copy on another server by title and author, else a ghost. By title, a book goes only
+ * to the work its title names exactly when the rail has one, else the first it names
+ * loosely (`titledWorkOf`), as the server's Upcoming holds one (`titledWorks`). A work the listener holds
  * in several recordings (server#241: the server's `local_others`, and the series' own
  * books of the same `work_id`) is one entry (`workEntry`). Owned books the rail doesn't list keep their
  * place by `series_index` among the numbered entries (unnumbered ones go last), those of
@@ -431,6 +536,46 @@ export function railEntries(
     book: byKey.get(keyOf(r.library_id, r.path)),
   });
   const isRange = (w: BookMetaSeriesWork) => parseSeriesPosition(w.position)?.end !== undefined;
+  // A book's title prefixes (`sameSeriesTitle`): the rail's name and the book's own series,
+  // worked out once per series name rather than once per work the book is compared with.
+  const prefixes = new Map<string, string[]>();
+  const prefixesOf = (series: string | undefined) => {
+    let p = prefixes.get(series ?? '');
+    if (!p) prefixes.set(series ?? '', (p = seriesTitlePrefixes([view.name, series])));
+    return p;
+  };
+  // The one rail work a book's title names (each book read once), as the server's
+  // `titledWorks` gives it: the first it names exactly, else the first it names loosely.
+  // Only that work takes the book by title, so an earlier, unnumbered work titled "X" never
+  // takes "X (Book 5)" while the rail lists "X (Book 5)" too, and a book never moves on to
+  // a later work when its own is held by another book.
+  const titledWorks = new Map<Book, string | undefined>();
+  const titledWorkOf = (b: Book) => {
+    if (!titledWorks.has(b)) {
+      let loose: string | undefined;
+      let exact: string | undefined;
+      for (const w of view.works) {
+        const m = sameSeriesTitle(b.title, w.title, w.position, prefixesOf(b.series));
+        if (m === 'exact') {
+          exact = w.id;
+          break;
+        }
+        if (m === 'loose') loose ??= w.id;
+      }
+      titledWorks.set(b, exact ?? loose);
+    }
+    return titledWorks.get(b);
+  };
+  // A work's book by title among `candidates` that pass `ok`: one whose title names it
+  // exactly first, else one naming it loosely.
+  const titledBook = <T extends Book>(
+    candidates: readonly T[],
+    w: BookMetaSeriesWork,
+    ok: (b: T) => boolean,
+  ): T | undefined => {
+    const named = candidates.filter((b) => ok(b) && titledWorkOf(b) === w.id);
+    return named.find((b) => looseKey(b.title) === looseKey(w.title)) ?? named[0];
+  };
   // The server places an omnibus at its range entry ("1-3") AND at the single entry it
   // starts at ("1"): one entry, the range's (the single one is then a ghost it holds).
   const atRange = new Set(
@@ -469,14 +614,11 @@ export function railEntries(
         position = placedPositionLabel(w.position, own.get(k));
       }
     } else {
-      const title = looseKey(w.title);
-      // By title, never a book known to be another of the rail's works (two works can
-      // share a title: an adaptation): that one waits for its own entry.
+      // By title (`sameSeriesTitle`), never a book known to be another of the rail's works
+      // (two works can share a title: an adaptation): that one waits for its own entry.
       const b =
         sorted.find((x) => x.work_id === w.id && free(x)) ??
-        books.find(
-          (x) => free(x) && !(x.work_id && railWorks.has(x.work_id)) && looseKey(x.title) === title,
-        );
+        titledBook(books, w, (x) => free(x) && !(x.work_id && railWorks.has(x.work_id)));
       if (b) take(bookCopy(b, src.connectionId, src.connectionName));
     }
     const base = { key: `w:${w.id}`, position, workId: w.id, webUrl: w.web_url };
@@ -493,8 +635,7 @@ export function railEntries(
       out.push(workEntry(base, copies, src.progressOf, (c) => c.book?.title || w.title));
       continue;
     }
-    const title = looseKey(w.title);
-    const match = src.elsewhere?.find((b) => looseKey(b.title) === title && sameAuthor(w, b));
+    const match = titledBook(src.elsewhere ?? [], w, (b) => sameAuthor(w, b));
     if (match) {
       out.push(elsewhereEntry(base, match, src.progressOf));
     } else {

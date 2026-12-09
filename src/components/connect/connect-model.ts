@@ -357,14 +357,16 @@ export function revealSpan(field: Span | null, shown: readonly Span[]): Span | n
 
 /**
  * The number of books across a server's libraries, from each library's authors list
- * (capability `browse_people`): every book is counted once, under its one author value
- * or as `unknown`. Null until every list has loaded (a partial sum would undercount).
+ * (capability `browse_people`): the list's `total_books`, which counts every book once.
+ * An older server omits it; then the people's counts plus `unknown`, which counts a
+ * co-written book once per author (fe#614). Null until every list has loaded (a partial
+ * sum would undercount).
  */
 export function bookTotal(lists: readonly (PeopleList | undefined)[]): number | null {
   let total = 0;
   for (const l of lists) {
     if (!l) return null;
-    total += l.unknown + l.people.reduce((n, p) => n + p.books, 0);
+    total += l.total_books ?? l.unknown + l.people.reduce((n, p) => n + p.books, 0);
   }
   return total;
 }

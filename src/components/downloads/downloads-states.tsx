@@ -6,7 +6,7 @@ import { Notice } from '@/components/ui/notice';
 import { EmptyState } from '@/components/ui/empty-state';
 import { GhostCovers } from '@/components/ui/ghost-art';
 import { Skeleton } from '@/components/ui/skeleton';
-import type { UnsupportedReason } from '@/downloads/downloads-view';
+import { UNSUPPORTED_KEY, type UnsupportedReason } from '@/downloads/downloads-view';
 
 /** Nothing downloaded and nothing on its way: ghost covers, one headline, one sentence,
  * one action. */
@@ -21,12 +21,6 @@ export function DownloadsEmpty({ onBrowse }: { onBrowse: () => void }) {
     />
   );
 }
-
-const UNSUPPORTED_KEY = {
-  insecure: 'downloads.unsupported.insecure',
-  'no-cache': 'downloads.unsupported.noCache',
-  'no-worker': 'downloads.unsupported.noWorker',
-} as const satisfies Record<UnsupportedReason, string>;
 
 /** Downloads can't work here (web only): say why and what to do instead. */
 export function DownloadsUnsupported({ reason }: { reason: UnsupportedReason }) {

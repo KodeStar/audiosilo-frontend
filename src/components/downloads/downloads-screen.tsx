@@ -20,8 +20,8 @@ import {
   type ServerRef,
   statusSignature,
   storageBar,
-  unsupportedReason,
   visibleDownloads,
+  webUnsupportedReason,
 } from '@/downloads/downloads-view';
 import { type KeepAheadSlot } from '@/downloads/keep-ahead';
 import { useKeepAhead } from '@/downloads/keep-ahead-controller';
@@ -49,12 +49,6 @@ import { WatchSection } from './watch-section';
 type Planned = KeepAheadSlot & { state: 'waiting' | 'no-space' | 'later' };
 const isPlanned = (s: KeepAheadSlot): s is Planned =>
   s.state === 'waiting' || s.state === 'no-space' || s.state === 'later';
-
-/** Why downloads are off in this browser (only reached on web: native always can). */
-function webUnsupportedReason() {
-  const secure = typeof window !== 'undefined' && window.isSecureContext !== false;
-  return unsupportedReason({ secure, caches: typeof caches !== 'undefined' });
-}
 
 /** The listener's place in each book, keyed like the registry, for the ready rows. */
 function useProgressLabels(): Map<string, string> {

@@ -9,6 +9,7 @@ let mockControlsOverride: Record<string, unknown> = {};
 const mockDownload = () => ({
   connectionId: 'c',
   supported: true,
+  checked: true,
   needsTranscode: false,
   status: 'downloaded',
   failure: undefined,
@@ -68,6 +69,7 @@ jest.mock('@/downloads/store', () => ({
 
 /* eslint-disable import/first */
 import type { Book } from '@/api/types';
+import { noteSwRegistrationFailed } from '@/lib/sw-registration';
 
 import { DownloadControl, DownloadProgress } from './download-control';
 /* eslint-enable import/first */
@@ -214,8 +216,38 @@ describe('DownloadControl', () => {
   it('says why when this browser plays the book transcoded', async () => {
     mockControlsOverride = { supported: false, needsTranscode: true, status: undefined };
     await mountWithPortal(<DownloadControl libraryId={1} path="b" book={book} />);
-    const button = screen.getByRole('button', { name: "Can't download in this browser" });
-    expect(button).toBeDisabled();
+    await fireEvent.press(screen.getByRole('button', { name: "Can't download in this browser" }));
+    expect(screen.getByText(/This browser plays this book converted by the server/)).toBeTruthy();
+  });
+
+  // fe#600: the offer showed, then turned into "Downloads unavailable" with no reason.
+  it('shows a blank placeholder, never the offer, until the offline check has settled', async () => {
+    mockControlsOverride = { checked: false, status: undefined, progress: 0 };
+    await mountWithPortal(<DownloadControl libraryId={1} path="b" book={book} />);
+    expect(
+      screen.getByTestId('download-control-pending', { includeHiddenElements: true }),
+    ).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Download for offline' })).toBeNull();
+    expect(screen.queryByText('Download for offline')).toBeNull();
+  });
+
+  it('says why downloads are off in a browser that refused the worker', async () => {
+    const g = globalThis as Record<string, unknown>;
+    const had = 'caches' in g;
+    g.caches = {};
+    noteSwRegistrationFailed();
+    try {
+      mockControlsOverride = { supported: false, status: undefined, progress: 0 };
+      await mountWithPortal(<DownloadControl libraryId={1} path="b" book={book} />);
+      expect(screen.queryByText(/private window/)).toBeNull();
+      await fireEvent.press(screen.getByRole('button', { name: 'Downloads unavailable' }));
+      expect(screen.getByText("Downloads aren't available here")).toBeTruthy();
+      expect(
+        screen.getByText(/This browser can't keep downloads, for example in a private window/),
+      ).toBeTruthy();
+    } finally {
+      if (!had) delete g.caches;
+    }
   });
 });
 

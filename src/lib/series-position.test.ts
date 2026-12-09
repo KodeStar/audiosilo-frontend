@@ -4,11 +4,13 @@ import {
   parseSeriesPosition,
   placedPositionLabel,
   railPositionLabel,
+  samePosition,
   seriesNumber,
   seriesPositionValue,
   seriesSpan,
   spanCovers,
   spanEnd,
+  strictSeriesSpan,
 } from './series-position';
 
 describe('parseSeriesPosition', () => {
@@ -131,5 +133,29 @@ describe('placedPositionLabel', () => {
       'novella',
     );
     expect(placedPositionLabel('4', undefined)).toBe('4');
+  });
+});
+
+describe('strictSeriesSpan', () => {
+  it('reads a position as the server does: the whole text a number, or a range it takes', () => {
+    expect(strictSeriesSpan(' 8.0 ')).toEqual({ start: 8 });
+    expect(strictSeriesSpan('1e1')).toEqual({ start: 10 });
+    expect(strictSeriesSpan('1-3')).toEqual({ start: 1, end: 3 });
+    expect(strictSeriesSpan(' 1 – 3 ')).toEqual({ start: 1, end: 3 });
+    // Each side as Go's ParseFloat reads it (metadata.ParseSeriesRange).
+    for (const text of ['1.-3', '1-3.', '1e0-3', '1-3e0']) {
+      expect(strictSeriesSpan(text)).toEqual({ start: 1, end: 3 });
+    }
+    expect(strictSeriesSpan('.5-3')).toEqual({ start: 0.5, end: 3 });
+    expect(strictSeriesSpan('1e-3-4')).toEqual({ start: 0.001, end: 4 });
+    // parseSeriesPosition reads these as their start; the server reads none.
+    for (const text of ['3 (novella)', 'eight', '8-8', '3-1', '1--3', '1e400', '', undefined]) {
+      expect(strictSeriesSpan(text)).toBeUndefined();
+    }
+  });
+
+  it('compares positions with the server tolerance', () => {
+    expect(samePosition(8, 8.0000001)).toBe(true);
+    expect(samePosition(8, 8.00001)).toBe(false);
   });
 });

@@ -336,9 +336,12 @@ export function useBookActions(
     });
   }
   const s = download.status;
-  // A download already there stays manageable; a new one waits for the verdict.
+  // A download already there stays manageable; a new one waits for the verdict. Nothing
+  // until the web's offline check has settled (fe#600, as `DownloadControl`): offered
+  // before it, a Download in a browser that can't keep one said "Downloading" for nothing.
   if (
     download.supported &&
+    download.checked &&
     (offersDownload(current ?? null, podcastLibrary, podcastFetch, pending) ||
       (s !== undefined && s !== 'error'))
   ) {

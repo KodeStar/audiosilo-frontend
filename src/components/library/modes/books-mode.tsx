@@ -303,11 +303,20 @@ export function BooksMode({ connectionId, libraryId }: LibraryModeProps) {
         {otherLabels.length > 0 ? <ChipSeparator /> : null}
         {otherLabels.map(labelChip)}
       </ChipRow>
-      <View className="min-h-[38px] flex-row items-center justify-between gap-3">
-        <Text variant="muted" style={tabularNums} accessibilityLiveRegion="polite">
+      {/* The count on one line, never broken beside the phone's controls (fe#617): when
+          both don't fit, the controls move to a line of their own. */}
+      <View className="min-h-[38px] flex-row flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <Text
+          variant="muted"
+          className="shrink-0"
+          numberOfLines={1}
+          style={tabularNums}
+          accessibilityLiveRegion="polite"
+          testID="library-books-count"
+        >
           {countsUnknown ? ' ' : countLine}
         </Text>
-        {phone ? controls : null}
+        {phone ? <View className="ml-auto">{controls}</View> : null}
       </View>
       {whole.error && total > 0 ? (
         signedOut ? (

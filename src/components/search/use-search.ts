@@ -24,6 +24,8 @@ export type GroupState = {
 export type SearchResults = {
   refusals: RefusedServer[];
   books: MergedBook[];
+  /** A server answered with as many books as Search asks for: it may have more (fe#615). */
+  booksCapped: boolean;
   booksState: GroupState;
   series: SeriesHit[];
   authors: PersonHit[];
@@ -88,6 +90,7 @@ export function useSearch(
   return {
     refusals: people.refusals,
     books: q ? search.books : [],
+    booksCapped: !!q && search.capped,
     booksState,
     ...named,
     peopleState,

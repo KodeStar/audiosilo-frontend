@@ -4,6 +4,7 @@ import { FlatList, View } from 'react-native';
 
 import { useLibrariesOf, useLibrivoxSearch } from '@/api/hooks';
 import type { LibrivoxHit } from '@/api/types';
+import { languageName } from '@/components/book/book-details-model';
 import { OfflineState } from '@/components/layout/offline-state';
 import { pageGutter } from '@/components/library/cover-layout';
 import { useMiniPlayerInset } from '@/components/player/mini-player';
@@ -27,7 +28,7 @@ import { isPodcastLibrary } from '@/lib/library-kind';
 import { useUnreadQuery } from '@/lib/offline-state';
 import { useThemeColors } from '@/theme/use-theme-colors';
 
-import { namesLine, readErrorKey } from './librivox-model';
+import { namesLine, rankByLanguage, readErrorKey } from './librivox-model';
 import { LibrivoxWorkPanel } from './librivox-work';
 
 /**
@@ -53,7 +54,7 @@ export function LibrivoxSearch({
   /** The Bridge went away while the page was open: Add is held back. */
   bridgeAway: boolean;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const gutter = pageGutter(useLayout());
   const paddingBottom = useMiniPlayerInset();
   const [text, setText] = useState('');
@@ -92,7 +93,7 @@ export function LibrivoxSearch({
   // under them and the fetch each of its rows follows.
   const failure =
     asked && search.isError && !search.data && !offline ? readErrorKey(search.error) : null;
-  const hits = search.data?.results ?? [];
+  const hits = rankByLanguage(search.data?.results ?? [], i18n.resolvedLanguage ?? 'en');
 
   // Refused only on a settled list: a cached one read again (a library added since) may
   // hold it yet.
@@ -233,12 +234,12 @@ export function LibrivoxSearch({
   );
 }
 
-/** One work found: its title, then its authors, first release and language; pressing it
- * opens (or closes) its recordings under it. */
+/** One work found: its title, then its authors and its language by name (no bare date,
+ * server#676); pressing it opens (or closes) its recordings under it. */
 function HitRow({ hit, open, onPress }: { hit: LibrivoxHit; open: boolean; onPress: () => void }) {
   const { t } = useTranslation();
   const themed = useThemeColors();
-  const facts = [namesLine(hit.authors), hit.release_date, hit.language.toUpperCase()]
+  const facts = [namesLine(hit.authors), hit.language ? languageName(hit.language) : '']
     .filter(Boolean)
     .join(' · ');
   return (
