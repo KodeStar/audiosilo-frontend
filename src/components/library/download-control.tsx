@@ -56,7 +56,8 @@ const SHRINKS = 'max-w-full shrink';
  * Delete asks first (the Downloads page's confirm, with the size): the only undo is
  * downloading the book again. An outline button per state, so the hero's one pink thing
  * stays its progress bar. It may shrink (a phone's row keeps the hero's icon buttons
- * beside it), its words ending in "..." rather than wrapping the row.
+ * beside it), its words ending in "..." rather than wrapping the row; only the unavailable
+ * fallback's words take a second line in a short row, as they have no short form.
  */
 export function DownloadControl({
   libraryId,
@@ -124,7 +125,9 @@ export function DownloadControl({
           onPress={() => setExplaining(true)}
           className={SHRINKS}
         >
-          {words(unavailableLabel)}
+          {/* A phone's short row wraps it onto two lines: its words have no short form, and
+              cut they read as "Downloads un..." (edge QA). */}
+          {words(unavailableLabel, short ? 2 : 1)}
         </Button>
         <Dialog open={explaining} onOpenChange={setExplaining}>
           <DialogContent>
@@ -220,10 +223,10 @@ export function DownloadControl({
   );
 }
 
-/** A button's words on one line, giving way (ending in "...") in a tight row. */
-function words(text: string) {
+/** A button's words on one line (or `lines`), giving way (ending in "...") in a tight row. */
+function words(text: string, lines = 1) {
   return (
-    <Text numberOfLines={1} className="shrink" style={tabularNums}>
+    <Text numberOfLines={lines} className="shrink" style={tabularNums}>
       {text}
     </Text>
   );
