@@ -30,7 +30,7 @@ jest.mock('@/downloads/store', () => ({ useDownloadedCoverUri: () => mockCoverUr
 jest.mock('@/theme/theme-provider', () => ({ useTheme: () => ({ scheme: 'light' }) }));
 
 /* eslint-disable import/first */
-import { useReachability } from '@/api/reachability';
+import { noteSuccess, useReachability } from '@/api/reachability';
 
 import { BookCover, coverCandidates, coverSizeFor, resetCoverMemo } from './book-cover';
 /* eslint-enable import/first */
@@ -135,6 +135,17 @@ describe('BookCover', () => {
     await fireEvent(screen.getByTestId('cover-image'), 'error');
     await fireEvent(screen.getByTestId('cover-image'), 'error');
     useReachability.setState({ online: { c: true } });
+    await render(<BookCover {...props} />);
+    expect(source().uri).toBe('https://s/libraries/1/cover?path=A/B&size=320');
+  });
+
+  it('asks again once a server found down answers again', async () => {
+    // Failed while the server was still thought up: no check had found it down yet.
+    await render(<BookCover {...props} />);
+    await fireEvent(screen.getByTestId('cover-image'), 'error');
+    await fireEvent(screen.getByTestId('cover-image'), 'error');
+    useReachability.setState({ online: { c: false } });
+    noteSuccess('c');
     await render(<BookCover {...props} />);
     expect(source().uri).toBe('https://s/libraries/1/cover?path=A/B&size=320');
   });
