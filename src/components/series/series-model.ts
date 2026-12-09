@@ -8,7 +8,6 @@ import type {
   SeriesMembership,
 } from '@/api/types';
 import { contentKey } from '@/lib/content-key';
-import { foldAccents } from '@/lib/names';
 import { bookTitle } from '@/lib/paths';
 import { isInProgress, type SavedProgressView, savedProgressView } from '@/lib/progress-view';
 import { yearOf } from '@/lib/published';
@@ -107,25 +106,45 @@ export type ProgressLookup = (
 /** A book on another connection, as search returns it tagged with its source. */
 export type ElsewhereBook = Book & { connectionId: string; connectionName: string };
 
-/** Titles and names compared loosely: case, accents, punctuation and spacing ignored. */
+/**
+ * Titles and names compared loosely: case, accents, punctuation and spacing ignored. The
+ * server's `match.SeriesKey` (pkg/match/serieskey.go) to the letter, so the series page and
+ * the server's Upcoming hold the same books: NFKD ("Ⅱ", "ﬁ" and full-width letters meet
+ * their plain forms), every letter and number kept, each lowercased on its own (Go's
+ * `strings.ToLower`: an upper-case Greek title's last sigma is "σ", never a final "ς").
+ */
 export function looseKey(s: string | undefined): string {
-  return foldAccents(s ?? '')
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, '');
+  const v = s ?? '';
+  const kept = (typeof v.normalize === 'function' ? v.normalize('NFKD') : v).replace(
+    /[^\p{L}\p{N}]+/gu,
+    '',
+  );
+  let key = '';
+  for (const c of kept) key += c.toLowerCase();
+  return key;
 }
 
 /**
  * The title-key prefixes a series' names give (`sameSeriesTitle`): each name's
- * `looseKey`, with and without a leading "the", longest first so the longest is cut.
+ * `looseKey`, and the same with a leading "the" word dropped when it has one or added
+ * when not, longest first so the longest is cut. The server's `seriesPrefixes`
+ * (`internal/upcoming/classify.go`) to the letter.
  */
 export function seriesTitlePrefixes(seriesNames: readonly (string | undefined)[]): string[] {
   const prefixes = new Set<string>();
   for (const name of seriesNames) {
-    // "The Primal Hunter" and "Primal Hunter" both, never "Theodore" as "odore".
-    const bare = looseKey(name?.replace(/^\s*the\s+/iu, ''));
-    if (!bare) continue;
-    prefixes.add(bare);
-    prefixes.add(`the${bare}`);
+    const key = looseKey(name);
+    if (!key) continue;
+    prefixes.add(key);
+    // "The Primal Hunter" and "Primal Hunter" both, never "Theodore" as "odore". "The"
+    // then any white space, as the server's `strings.Fields`.
+    const words = (name ?? '').split(/\s+/u).filter(Boolean);
+    if (words.length > 1 && words[0].toLowerCase() === 'the') {
+      const rest = looseKey(words.slice(1).join(' '));
+      if (rest) prefixes.add(rest);
+    } else {
+      prefixes.add(`the${key}`);
+    }
   }
   // The longest prefix first: "theexpanse" before "expanse" would leave "the" behind.
   return [...prefixes].sort((x, y) => y.length - x.length);

@@ -6015,7 +6015,9 @@ author) or `ghost` (a community entry nobody has; a local gap without community 
 "Book 3"). A book the server did not place is matched to a rail work by title with
 `sameSeriesTitle` (server#665): the whole title, or the title with the series' name (with and
 without "The") and a trailing "Book <n>" dropped, never a bare number; the server's Upcoming
-(`internal/upcoming/classify.go`) holds a member by the same rule, so change both together. A series position may be a RANGE (an omnibus of books 1-3: `Book.series_index_end`,
+(`internal/upcoming/classify.go`) holds a member by the same rule, so change both together
+(`looseKey` is the server's `match.SeriesKey`: NFKD, letters and numbers, each lowercased
+alone; `seriesTitlePrefixes` its `seriesPrefixes`). A series position may be a RANGE (an omnibus of books 1-3: `Book.series_index_end`,
 `SeriesMembership.position_end`, a rail entry's `"1-3"`; older servers send none): read, show
 and compare positions only through `src/lib/series-position.ts` (`parseSeriesPosition`,
 `bookSeriesNumber` -> "1-3", `spanCovers`; a range only within the server's bounds). A range is

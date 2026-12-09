@@ -169,6 +169,15 @@ describe('sameSeriesTitle', () => {
     expect(same('Theodora: Rise', 'Rise', ['Theodora'])).toBe(true);
     expect(same('Odora: Rise', 'Rise', ['Theodora'])).toBe(false);
   });
+
+  it('gives the server\'s prefixes: a leading "the" word before any white space', () => {
+    expect(seriesTitlePrefixes(['The Expanse'])).toEqual(['theexpanse', 'expanse']);
+    expect(seriesTitlePrefixes(['Expanse'])).toEqual(['theexpanse', 'expanse']);
+    expect(seriesTitlePrefixes(['The\tExpanse'])).toEqual(['theexpanse', 'expanse']);
+    expect(seriesTitlePrefixes(['The\u00a0Expanse'])).toEqual(['theexpanse', 'expanse']);
+    expect(seriesTitlePrefixes(['The'])).toEqual(['thethe', 'the']);
+    expect(seriesTitlePrefixes(['The !!'])).toEqual(['the']);
+  });
 });
 
 describe('railEntries', () => {
@@ -614,6 +623,21 @@ describe('looseKey', () => {
     expect(looseKey("Caliban's War")).toBe(looseKey('CALIBANS  WAR'));
     expect(looseKey('J.K. Rowling')).toBe(looseKey('J. K. Rowling'));
     expect(looseKey('Émile')).toBe('emile');
+  });
+
+  // The server's match.SeriesKey cases (pkg/match/serieskey_test.go): Upcoming and the
+  // series page hold the same books only while the keys agree.
+  it("is the server's SeriesKey", () => {
+    expect(looseKey('  the expanse! ')).toBe('theexpanse');
+    expect(looseKey('Thé Éxpanse')).toBe('theexpanse');
+    expect(looseKey('Mistborn: Era 2')).toBe('mistbornera2');
+    expect(looseKey('Ⅻ Kingdoms')).toBe('xiikingdoms');
+    expect(looseKey('Война и мир')).toBe('воинаимир');
+    expect(looseKey('ﬁre')).toBe('fire');
+    expect(looseKey('第〇巻')).toBe('第〇巻');
+    expect(looseKey('--')).toBe('');
+    // Each letter lowercased alone, as Go's strings.ToLower: no final sigma.
+    expect(looseKey('ΟΔΥΣΣΕΙΑΣ')).toBe('οδυσσειασ');
   });
 });
 
