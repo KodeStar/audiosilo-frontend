@@ -6013,11 +6013,15 @@ ordered entry list from the owned books plus, when `useBookMeta` matched one of 
 chosen reading order: `owned`, `elsewhere` (a copy on another signed-in server, found by title and
 author) or `ghost` (a community entry nobody has; a local gap without community data is only
 "Book 3"). A book the server did not place is matched to a rail work by title with
-`sameSeriesTitle` (server#665): the whole title, or the title with the series' name (with and
-without "The") and a trailing "Book <n>" dropped, never a bare number; the server's Upcoming
-(`internal/upcoming/classify.go`) holds a member by the same rule, so change both together
-(`looseKey` is the server's `match.SeriesKey`: NFKD, letters and numbers, each lowercased
-alone; `seriesTitlePrefixes` its `seriesPrefixes`). A series position may be a RANGE (an omnibus of books 1-3: `Book.series_index_end`,
+`sameSeriesTitle` (server#665): `exact` for the whole title, `loose` for the title with the
+series' name (with and without "The") cut first and then a trailing "Book <n>" ("Book" a word
+of its own: "Notebook 2" carries none), never a bare number, and only when the work sits at
+position n (or has none) and its own title carries no other number; a book takes the work it
+names exactly before the first it names loosely (`titledBook`, also for a copy on another
+server). The server's Upcoming (`internal/upcoming/classify.go`, `titleMatch`) holds a member
+by the same rule, with the same vectors in `TestTitleMatch` and the player's table test, so
+change both together (`looseKey` is the server's `match.SeriesKey`: NFKD, letters and
+numbers, each lowercased alone; `seriesTitlePrefixes` its `seriesPrefixes`). A series position may be a RANGE (an omnibus of books 1-3: `Book.series_index_end`,
 `SeriesMembership.position_end`, a rail entry's `"1-3"`; older servers send none): read, show
 and compare positions only through `src/lib/series-position.ts` (`parseSeriesPosition`,
 `bookSeriesNumber` -> "1-3", `spanCovers`; a range only within the server's bounds). A range is

@@ -149,25 +149,76 @@ describe('localEntries', () => {
 
 describe('sameSeriesTitle', () => {
   const wimpy = ['Diary of a Wimpy Kid'];
-  const same = (book: string, work: string, names: string[]) =>
-    sameSeriesTitle(book, work, seriesTitlePrefixes(names));
+  const same = (book: string, work: string, names: string[], position = '') =>
+    sameSeriesTitle(book, work, position, seriesTitlePrefixes(names));
+
+  // The server's TestTitleMatch (internal/upcoming/classify_test.go), line for line:
+  // book title, member title, member position, prefix set, result.
+  const sets: Record<string, string[]> = {
+    wimpy,
+    ph: ['The Primal Hunter', 'Primal Hunter'],
+    ah: ['Azarinth Healer'],
+    jb: ['Disney Classics'],
+    tjb: ['The Jungle Book'],
+    none: [],
+  };
+  const hl8 = 'Diary of a Wimpy Kid: Hard Luck (Book 8)';
+  const ah5 = 'Azarinth Healer: A LitRPG Adventure (Book 5)';
+  it.each([
+    [hl8, 'Hard Luck', '8', 'wimpy', 'loose'],
+    [hl8, 'Hard Luck', '', 'wimpy', 'loose'],
+    [hl8, 'Hard Luck', '7', 'wimpy', 'none'],
+    [hl8, 'Hard Luck', '7-9', 'wimpy', 'none'],
+    [hl8, 'Hard Luck (Book 9)', '', 'wimpy', 'none'],
+    [hl8, 'Hard Luck, Book #8', '', 'wimpy', 'loose'],
+    ['Hard Luck, Book #8.', 'Hard Luck', '8', 'wimpy', 'loose'],
+    ['Hard Luck', 'Hard Luck (Book 8)', '8', 'wimpy', 'loose'],
+    ['Hard Luck (Book 8)', 'Hard Luck (Book 8)', '3', 'wimpy', 'exact'],
+    ['Hard Luck', 'Hard Luck', '', 'none', 'exact'],
+    ['Diary of a Wimpy Kid Book 8', 'Diary of a Wimpy Kid Book 9', '9', 'wimpy', 'none'],
+    ['The Diary of a Wimpy Kid: Old School', 'Old School', '10', 'wimpy', 'loose'],
+    ['Primal Hunter 15', 'The Primal Hunter 16', '16', 'ph', 'none'],
+    ['The Primal Hunter 16', 'Primal Hunter 16', '16', 'ph', 'loose'],
+    [ah5, 'Azarinth Healer: A LitRPG Adventure', '1', 'ah', 'none'],
+    [ah5, 'Azarinth Healer: A LitRPG Adventure', '5', 'ah', 'loose'],
+    [ah5, 'Azarinth Healer: Book Five', '5', 'ah', 'none'],
+    ['The Jungle Book 2', 'The Jungle Book 2', '14', 'jb', 'exact'],
+    ['The Jungle Book 2', 'The Jungle Book 3', '', 'jb', 'none'],
+    ['The Jungle Book 2', 'The Jungle Book', '1', 'jb', 'none'],
+    ['Jungle Book 2', 'The Jungle Book 2', '2', 'tjb', 'loose'],
+    ['Jungle Book 2', 'The Jungle Book 3', '3', 'tjb', 'none'],
+    ['Notebook 2', 'Notebook 3', '', 'none', 'none'],
+    ['', 'Hard Luck', '', 'wimpy', 'none'],
+    ['!!!', '???', '', 'none', 'none'],
+  ])('%j names %j at %j (%s): %s', (book, member, position, set, want) => {
+    expect(same(book, member, sets[set], position)).toBe(want);
+  });
 
   it('matches the whole title, or the title inside the series name and "Book N"', () => {
-    expect(same('Leviathan Wakes', 'leviathan  wakes!', [])).toBe(true);
-    expect(same('Diary of a Wimpy Kid: Hard Luck (Book 8)', 'Hard Luck', wimpy)).toBe(true);
+    expect(same('Leviathan Wakes', 'leviathan  wakes!', [])).toBe('exact');
+    expect(same('Diary of a Wimpy Kid: Hard Luck (Book 8)', 'Hard Luck', wimpy)).toBe('loose');
     // The series named with or without "The", on either side.
-    expect(same('The Primal Hunter: Last Ride', 'Last Ride', ['Primal Hunter'])).toBe(true);
-    expect(same('Primal Hunter - Last Ride', 'Last Ride', ['The Primal Hunter'])).toBe(true);
+    expect(same('The Primal Hunter: Last Ride', 'Last Ride', ['Primal Hunter'])).toBe('loose');
+    expect(same('Primal Hunter - Last Ride', 'Last Ride', ['The Primal Hunter'])).toBe('loose');
   });
 
   it('never drops a bare number, and a series name alone names nothing', () => {
-    expect(same('Primal Hunter 15', 'Primal Hunter 16', ['Primal Hunter'])).toBe(false);
-    expect(same('Primal Hunter 15', '16', ['Primal Hunter'])).toBe(false);
-    expect(same('Diary of a Wimpy Kid (Book 1)', 'Hard Luck', wimpy)).toBe(false);
-    expect(same('Hard Luck', 'Old School', wimpy)).toBe(false);
+    expect(same('Primal Hunter 15', 'Primal Hunter 16', ['Primal Hunter'])).toBe('none');
+    expect(same('Primal Hunter 15', '16', ['Primal Hunter'])).toBe('none');
+    expect(same('Diary of a Wimpy Kid (Book 1)', 'Hard Luck', wimpy)).toBe('none');
+    expect(same('Hard Luck', 'Old School', wimpy)).toBe('none');
     // A series that only starts with the letters "the" keeps them.
-    expect(same('Theodora: Rise', 'Rise', ['Theodora'])).toBe(true);
-    expect(same('Odora: Rise', 'Rise', ['Theodora'])).toBe(false);
+    expect(same('Theodora: Rise', 'Rise', ['Theodora'])).toBe('loose');
+    expect(same('Odora: Rise', 'Rise', ['Theodora'])).toBe('none');
+  });
+
+  it('reads "Book" only as a word of its own, and a position only as the server does', () => {
+    // "Notebook 8" carries no number, so its rest keeps the "8".
+    expect(same('Diary of a Wimpy Kid: Notebook 8', 'Notebook', wimpy, '8')).toBe('none');
+    // A position the server can't read is none: any Book number goes.
+    expect(same(hl8, 'Hard Luck', wimpy, 'eight')).toBe('loose');
+    expect(same(hl8, 'Hard Luck', wimpy, ' 8.0 ')).toBe('loose');
+    expect(same(hl8, 'Hard Luck', wimpy, '8-8')).toBe('loose');
   });
 
   it('gives the server\'s prefixes: a leading "the" word before any white space', () => {
@@ -440,6 +491,51 @@ describe('other recordings of a work (server#241)', () => {
       ['w:dk21', 'ghost'],
     ]);
     expect(seriesStats(entries).missing).toBe(2);
+  });
+
+  it('places "X (Book 5)" at 5 or an unnumbered "X", never at "X" 1, an exact title first (server#665)', () => {
+    const title = 'Azarinth Healer: A LitRPG Adventure (Book 5)';
+    const ah5 = book(title, 0, { series: 'Azarinth Healer', rel_path: 'Rhaegar/AH5' });
+    const rail = (...works: BookMetaSeriesWork[]) =>
+      seriesViews({ id: 'ah', name: 'Azarinth Healer', position: '1', works })[0];
+    const ah = (id: string, t: string, position: string) => ({
+      ...work(id, `Azarinth Healer: ${t}`, position),
+      authors: [],
+    });
+    const placed = (r: ReturnType<typeof rail>, elsewhere?: ElsewhereBook[]) =>
+      railEntries(r, elsewhere ? [] : [ah5], { ...src, elsewhere }).map((e) => [e.key, e.kind]);
+    // The member at 1 of the same title is book 1: the book stays apart, unnumbered, last.
+    const numbered = rail(
+      ah('ah1', 'A LitRPG Adventure', '1'),
+      ah('ah2', 'Book Two', '2'),
+      ah('ah5', 'Book Five', '5'),
+    );
+    expect(placed(numbered)).toEqual([
+      ['w:ah1', 'ghost'],
+      ['w:ah2', 'ghost'],
+      ['w:ah5', 'ghost'],
+      [`b:${contentKey(CID, ah5.library_id, ah5.rel_path)}`, 'owned'],
+    ]);
+    // An exact title beats an earlier, unnumbered member it names loosely.
+    const exact = rail(ah('ahx', 'A LitRPG Adventure', ''), ah('ah4', 'Book Four', '4'), {
+      ...work('ah5', title, '5'),
+      authors: [],
+    });
+    expect(placed(exact)).toEqual([
+      ['w:ahx', 'ghost'],
+      ['w:ah4', 'ghost'],
+      ['w:ah5', 'owned'],
+    ]);
+    // With no exact title, the unnumbered member takes it loosely.
+    const unnumbered = rail(ah('ahx', 'A LitRPG Adventure', ''), ah('ah4', 'Book Four', '4'));
+    expect(placed(unnumbered)).toEqual([
+      ['w:ahx', 'owned'],
+      ['w:ah4', 'ghost'],
+    ]);
+    // A copy on another server by the same rule.
+    const maya: ElsewhereBook = { ...ah5, connectionId: 'maya', connectionName: "Maya's Shelf" };
+    expect(placed(numbered, [maya]).map(([, kind]) => kind)).toEqual(['ghost', 'ghost', 'ghost']);
+    expect(placed(exact, [maya]).map(([, kind]) => kind)).toEqual(['ghost', 'ghost', 'elsewhere']);
   });
 
   it('never places a book by a stripped title on another number, or on another work', () => {
