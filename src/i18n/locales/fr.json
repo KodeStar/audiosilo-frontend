@@ -3508,6 +3508,9 @@
     "add": {
       "action": "Ajouter à {{library}}",
       "label": "Ajouter l'enregistrement lu par {{names}} à {{library}}",
+      "confirmTitle": "Ajouter cet enregistrement à {{library}} ?",
+      "confirmBody": "Le Bridge le télécharge depuis archive.org dans un nouveau dossier de livre de {{library}}.",
+      "confirm": "Ajouter",
       "inLibrary": "Cet enregistrement est déjà dans une bibliothèque.",
       "notBookLibrary": "Choisissez une bibliothèque de livres. Une bibliothèque de podcasts ne peut pas l'accueillir.",
       "unavailable": "Le Bridge ne peut pas ajouter de livres LibriVox. Mettez-le à jour, ou associez-en un dans la console d'administration.",

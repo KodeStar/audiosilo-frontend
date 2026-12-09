@@ -3508,6 +3508,9 @@
     "add": {
       "action": "Añadir a {{library}}",
       "label": "Añadir la grabación leída por {{names}} a {{library}}",
+      "confirmTitle": "¿Añadir esta grabación a {{library}}?",
+      "confirmBody": "El Bridge la descarga de archive.org en una nueva carpeta de libro en {{library}}.",
+      "confirm": "Añadir",
       "inLibrary": "Esa grabación ya está en una biblioteca.",
       "notBookLibrary": "Elige una biblioteca de libros. Una biblioteca de pódcasts no puede guardarla.",
       "unavailable": "El Bridge no puede añadir libros de LibriVox. Actualízalo o vincula uno en la consola de administración.",

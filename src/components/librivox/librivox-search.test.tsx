@@ -135,6 +135,12 @@ async function search(text: string) {
   await fireEvent.press(screen.getByTestId('librivox-search-submit'));
 }
 
+/** Press the recording's Add, then Add in the confirm it opens (server#667). */
+async function addAndConfirm() {
+  await fireEvent.press(await screen.findByTestId('librivox-add'));
+  await fireEvent.press(screen.getByText('Add'));
+}
+
 /** Search, then open the first result's recordings. */
 async function openWork() {
   await search('crow');
@@ -235,8 +241,18 @@ describe('LibrivoxSearch', () => {
     };
     await mount();
     await openWork();
-    const add = await screen.findByText('Add to Books');
-    await fireEvent.press(add);
+    await fireEvent.press(await screen.findByText('Add to Books'));
+    // server#667: nothing is queued until the confirm, which names the library and the size.
+    expect(mockAdd).not.toHaveBeenCalled();
+    expect(screen.getByText('Add this recording to Books?')).toBeTruthy();
+    expect(
+      screen.getByText(
+        // The matcher folds the line break into a space.
+        '12m · 3 sections The Bridge downloads it from archive.org into a new book folder in Books.',
+      ),
+    ).toBeTruthy();
+    await fireEvent.press(screen.getByText('Add'));
+    expect(mockAdd).toHaveBeenCalledTimes(1);
     expect(mockAdd).toHaveBeenCalledWith({ libraryId: 3, librivoxId: 192 });
     expect(await screen.findByText('Adding')).toBeTruthy();
     expect(screen.getByText('Downloading · 2 of 3')).toBeTruthy();
@@ -245,11 +261,20 @@ describe('LibrivoxSearch', () => {
     expect(mockCancel).toHaveBeenCalledWith(expect.objectContaining({ id: 41 }), expect.anything());
   });
 
+  it('queues nothing when the confirm is cancelled', async () => {
+    await mount();
+    await openWork();
+    await fireEvent.press(await screen.findByTestId('librivox-add'));
+    await fireEvent.press(screen.getByText('Cancel'));
+    expect(screen.queryByText('Add this recording to Books?')).toBeNull();
+    expect(mockAdd).not.toHaveBeenCalled();
+  });
+
   it("toasts a refused Add in the app's words", async () => {
     mockAdd.mockRejectedValue(new ApiError(409, 'English', 'in_library'));
     await mount();
     await openWork();
-    await fireEvent.press(await screen.findByText('Add to Books'));
+    await addAndConfirm();
     expect(mockToast).toHaveBeenCalledWith({ title: 'That recording is already in a library.' });
   });
 
@@ -287,7 +312,7 @@ describe('LibrivoxSearch', () => {
     await mount();
     await openWork();
     expect(screen.getByText("Couldn't add it")).toBeTruthy();
-    await fireEvent.press(await screen.findByTestId('librivox-add'));
+    await addAndConfirm();
     expect(await screen.findByText('Adding')).toBeTruthy();
     expect(screen.queryByText("Couldn't add it")).toBeNull();
     expect(screen.queryByTestId('librivox-add')).toBeNull();
@@ -322,7 +347,7 @@ describe('LibrivoxSearch', () => {
     mockJobs = { 41: { data: librivoxJob({ id: 41, state: 'queued' }) } };
     await mount();
     await openWork();
-    await fireEvent.press(await screen.findByTestId('librivox-add'));
+    await addAndConfirm();
     expect(await screen.findByText('Adding')).toBeTruthy();
     expect(useLibrivoxWatches.getState().watches).toEqual([
       { cid: 'c1', id: 41, at: expect.any(Number) },
@@ -407,7 +432,7 @@ describe('LibrivoxSearch', () => {
     mockAdd.mockReturnValue(new Promise((resolve) => (answer = resolve)));
     await mount();
     await openWork();
-    await fireEvent.press(await screen.findByTestId('librivox-add'));
+    await addAndConfirm();
     await screen.unmount();
     expect(useLibrivoxWatches.getState().watches).toEqual([]);
     await act(async () => answer({ job: librivoxJob({ id: 41, state: 'queued' }) }));
