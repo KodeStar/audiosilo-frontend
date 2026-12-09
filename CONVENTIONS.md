@@ -6016,9 +6016,9 @@ author) or `ghost` (a community entry nobody has; a local gap without community 
 `sameSeriesTitle` (server#665): `exact` for the whole title, `loose` for the title with the
 series' name (with and without "The") cut first and then a trailing "Book <n>" ("Book" a word
 of its own: "Notebook 2" carries none), never a bare number, and only when the work sits at
-position n (or has none) and its own title carries no other number; a book takes the work it
-names exactly before the first it names loosely (`titledBook`, also for a copy on another
-server). The server's Upcoming (`internal/upcoming/classify.go`, `titleMatch`) holds a member
+position n (or has none) and its own title carries no other number (positions read as the
+server does, `strictSeriesSpan`); a book goes only to the work it names exactly, else the first
+it names loosely, never on to a later one (`titledWorkOf`, also for a copy on another server). The server's Upcoming (`internal/upcoming/classify.go`, `titleMatch`) holds a member
 by the same rule, with the same vectors in `TestTitleMatch` and the player's table test, so
 change both together (`looseKey` is the server's `match.SeriesKey`: NFKD, letters and
 numbers, each lowercased alone; `seriesTitlePrefixes` its `seriesPrefixes`). A series position may be a RANGE (an omnibus of books 1-3: `Book.series_index_end`,

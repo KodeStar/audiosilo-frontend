@@ -196,7 +196,6 @@ describe('sameSeriesTitle', () => {
 
   it('matches the whole title, or the title inside the series name and "Book N"', () => {
     expect(same('Leviathan Wakes', 'leviathan  wakes!', [])).toBe('exact');
-    expect(same('Diary of a Wimpy Kid: Hard Luck (Book 8)', 'Hard Luck', wimpy)).toBe('loose');
     // The series named with or without "The", on either side.
     expect(same('The Primal Hunter: Last Ride', 'Last Ride', ['Primal Hunter'])).toBe('loose');
     expect(same('Primal Hunter - Last Ride', 'Last Ride', ['The Primal Hunter'])).toBe('loose');
@@ -536,6 +535,30 @@ describe('other recordings of a work (server#241)', () => {
     const maya: ElsewhereBook = { ...ah5, connectionId: 'maya', connectionName: "Maya's Shelf" };
     expect(placed(numbered, [maya]).map(([, kind]) => kind)).toEqual(['ghost', 'ghost', 'ghost']);
     expect(placed(exact, [maya]).map(([, kind]) => kind)).toEqual(['ghost', 'ghost', 'elsewhere']);
+  });
+
+  it('never moves a book on to a later work its title names when its own is held (server#665)', () => {
+    // "Hard Luck" unnumbered (held by the server's placement) and "Hard Luck" at 8 (an
+    // adaptation): the book names the first, as Upcoming holds it, so it stays apart.
+    const held = book('Hard Luck', 0, { series: 'Diary of a Wimpy Kid', rel_path: 'Kinney/HL' });
+    const hl8 = book('Diary of a Wimpy Kid: Hard Luck (Book 8)', 0, {
+      series: 'Diary of a Wimpy Kid',
+      rel_path: 'Kinney/HL8',
+    });
+    const rail = seriesViews({
+      id: 'wk',
+      name: 'Diary of a Wimpy Kid',
+      position: '8',
+      works: [
+        { ...work('hl', 'Hard Luck', '', held), authors: [] },
+        { ...work('hl8', 'Hard Luck', '8'), authors: [] },
+      ],
+    })[0];
+    expect(railEntries(rail, [held, hl8], src).map((e) => [e.key, e.kind])).toEqual([
+      ['w:hl', 'owned'],
+      ['w:hl8', 'ghost'],
+      [`b:${contentKey(CID, hl8.library_id, hl8.rel_path)}`, 'owned'],
+    ]);
   });
 
   it('never places a book by a stripped title on another number, or on another work', () => {

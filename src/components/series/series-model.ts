@@ -18,11 +18,13 @@ import {
   parseSeriesPosition,
   placedPositionLabel,
   railPositionLabel,
+  samePosition,
   type SeriesSpan,
   seriesPositionValue,
   seriesSpan,
   spanCovers,
   spanEnd,
+  strictSeriesSpan,
 } from '@/lib/series-position';
 import type { SeriesView } from '@/lib/series-orderings';
 
@@ -157,9 +159,6 @@ export function seriesTitlePrefixes(seriesNames: readonly (string | undefined)[]
  */
 const BOOK_NUMBER = /(?:^|[^\p{L}\p{N}])book[^\p{L}\p{N}]*([0-9]+)[^\p{L}\p{N}]*$/iu;
 
-/** A plain number as Go's `strconv.ParseFloat` reads a member position (`meta.ParseSpan`). */
-const PLAIN_POSITION = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
-
 /** How a book's title names a series work (`sameSeriesTitle`): the same key, the same rest
  * with the numbers agreeing, or not at all. */
 export type SeriesTitleMatch = 'exact' | 'loose' | 'none';
@@ -175,36 +174,22 @@ function readSeriesTitle(title: string | undefined, prefixes: readonly string[])
   const key = looseKey(raw);
   const prefix = prefixes.find((p) => key.startsWith(p));
   let rest = prefix ? key.slice(prefix.length) : key;
-  let book = 0;
   const m = BOOK_NUMBER.exec(raw);
   const n = m ? Number(m[1]) : 0;
-  if (m && Number.isSafeInteger(n) && n > 0) {
-    book = n;
+  const book = m && Number.isSafeInteger(n) && n > 0 ? n : 0;
+  if (m && book) {
     const tail = looseKey(raw.slice(m.index));
     if (rest.endsWith(tail)) rest = rest.slice(0, rest.length - tail.length);
   }
   return { key, rest, book };
 }
 
-/** A member's position as the server's `meta.ParseSpan` reads it: a number, or a range the
- * server takes ("1-3"); undefined for none (unnumbered). */
-function memberSpan(position: string | undefined): { start: number; end: number } | undefined {
-  const text = (position ?? '').trim();
-  if (PLAIN_POSITION.test(text)) {
-    const n = Number(text);
-    return Number.isFinite(n) ? { start: n, end: n } : undefined;
-  }
-  const span = parseSeriesPosition(text);
-  return span?.end !== undefined ? { start: span.start, end: span.end } : undefined;
-}
-
 /**
  * How a book's title names a series work at `workPosition` (server#665): `exact` when
- * their `looseKey`s are equal; `loose` when their rests (`readSeriesTitle`: the series'
- * name cut as a prefix, `seriesTitlePrefixes` of the rail's name and the book's series,
- * then a trailing "Book <n>") are equal and not empty, and, when the book's title carries
- * "Book <n>", the work sits at position n (or has none) and its own title carries no other
- * number. So "Diary of a Wimpy Kid: Hard Luck (Book 8)" in "Diary of a Wimpy Kid" names
+ * their `looseKey`s are equal; `loose` when their rests (`readSeriesTitle`, with
+ * `seriesTitlePrefixes` of the rail's name and the book's series) are equal and not
+ * empty, and, when the book's title carries "Book <n>", the work sits at position n (or
+ * has none) and its own title carries no other number. So "Diary of a Wimpy Kid: Hard Luck (Book 8)" in "Diary of a Wimpy Kid" names
  * "Hard Luck" at 8, while "Azarinth Healer: A LitRPG Adventure (Book 5)" never names the
  * work at 1 of that title. A bare number is never dropped: "Primal Hunter 15" never names
  * "Primal Hunter 16", and a title that is only the series' name names nothing. The
@@ -225,11 +210,11 @@ export function sameSeriesTitle(
   if (!b.rest || b.rest !== w.rest) return 'none';
   if (b.book === 0) return 'loose';
   if (w.book !== 0 && w.book !== b.book) return 'none';
-  const span = memberSpan(workPosition);
-  // A range never matches; a single position must be n (the server's `samePos`).
-  const off = (x: number, y: number) => Math.abs(x - y) >= 1e-6;
-  if (span && (off(span.start, span.end) || off(span.start, b.book))) return 'none';
-  return 'loose';
+  // A range never matches; a single position must be n.
+  const span = strictSeriesSpan(workPosition);
+  if (!span) return 'loose';
+  const single = samePosition(span.start, span.end ?? span.start);
+  return single && samePosition(span.start, b.book) ? 'loose' : 'none';
 }
 
 function progressFields(copy: SeriesCopy, progressOf: ProgressLookup): SavedProgressView {
@@ -519,9 +504,9 @@ function sameAuthor(work: BookMetaSeriesWork, book: Book): boolean {
  * carries (`work_id`), else by title (`sameSeriesTitle`) among the series' own books (a series named unlike
  * the rail is not placed by the server; never a book whose `work_id` is another of the
  * rail's works), neither fallback taking a book the server placed at another entry - then
- * to a copy on another server by title and author, else a ghost. By title, a book takes the
- * work its title names exactly when the rail has one, else the first it names loosely
- * (`titledBook`), as the server's Upcoming holds one (`titledWorks`). A work the listener holds
+ * to a copy on another server by title and author, else a ghost. By title, a book goes only
+ * to the work its title names exactly when the rail has one, else the first it names
+ * loosely (`titledWorkOf`), as the server's Upcoming holds one (`titledWorks`). A work the listener holds
  * in several recordings (server#241: the server's `local_others`, and the series' own
  * books of the same `work_id`) is one entry (`workEntry`). Owned books the rail doesn't list keep their
  * place by `series_index` among the numbered entries (unnumbered ones go last), those of
@@ -559,27 +544,38 @@ export function railEntries(
     if (!p) prefixes.set(series ?? '', (p = seriesTitlePrefixes([view.name, series])));
     return p;
   };
-  const titleMatch = (b: Book, w: BookMetaSeriesWork) =>
-    sameSeriesTitle(b.title, w.title, w.position, prefixesOf(b.series));
-  // The rail work a book's title names exactly, the first in rail order (each book once).
-  const exactWorks = new Map<Book, string | undefined>();
-  const exactWorkOf = (b: Book) => {
-    if (!exactWorks.has(b)) {
-      exactWorks.set(b, view.works.find((w) => titleMatch(b, w) === 'exact')?.id);
+  // The one rail work a book's title names (each book read once), as the server's
+  // `titledWorks` gives it: the first it names exactly, else the first it names loosely.
+  // Only that work takes the book by title, so an earlier, unnumbered work titled "X" never
+  // takes "X (Book 5)" while the rail lists "X (Book 5)" too, and a book never moves on to
+  // a later work when its own is held by another book.
+  const titledWorks = new Map<Book, string | undefined>();
+  const titledWorkOf = (b: Book) => {
+    if (!titledWorks.has(b)) {
+      let loose: string | undefined;
+      let exact: string | undefined;
+      for (const w of view.works) {
+        const m = sameSeriesTitle(b.title, w.title, w.position, prefixesOf(b.series));
+        if (m === 'exact') {
+          exact = w.id;
+          break;
+        }
+        if (m === 'loose') loose ??= w.id;
+      }
+      titledWorks.set(b, exact ?? loose);
     }
-    return exactWorks.get(b);
+    return titledWorks.get(b);
   };
-  // A work's book by title among `candidates` that pass `ok`: one whose title names the
-  // work exactly, else one naming it loosely whose title names none of the rail's works
-  // exactly (that one waits for its own entry): an earlier, unnumbered work titled "X" never
-  // takes "X (Book 5)" while the rail lists "X (Book 5)" too.
+  // A work's book by title among `candidates` that pass `ok`: one whose title names it
+  // exactly first, else one naming it loosely.
   const titledBook = <T extends Book>(
     candidates: readonly T[],
     w: BookMetaSeriesWork,
     ok: (b: T) => boolean,
-  ): T | undefined =>
-    candidates.find((b) => ok(b) && exactWorkOf(b) === w.id) ??
-    candidates.find((b) => ok(b) && exactWorkOf(b) === undefined && titleMatch(b, w) === 'loose');
+  ): T | undefined => {
+    const named = candidates.filter((b) => ok(b) && titledWorkOf(b) === w.id);
+    return named.find((b) => looseKey(b.title) === looseKey(w.title)) ?? named[0];
+  };
   // The server places an omnibus at its range entry ("1-3") AND at the single entry it
   // starts at ("1"): one entry, the range's (the single one is then a ghost it holds).
   const atRange = new Set(

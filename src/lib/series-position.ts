@@ -102,3 +102,27 @@ export function placedPositionLabel(
     ? seriesNumber(own.start, own.end)
     : railPositionLabel(text);
 }
+
+/** A plain number as Go's `strconv.ParseFloat` reads one (`strictSeriesSpan`). */
+const PLAIN_POSITION = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
+
+/**
+ * A rail position as the server's `meta.ParseSpan` reads it, stricter than
+ * `parseSeriesPosition`: the whole text a number ("3 (novella)" is none), or a range the
+ * server takes ("1-3"); undefined for anything else (unnumbered). A single position has
+ * `end` unset.
+ */
+export function strictSeriesSpan(text: string | undefined): SeriesSpan | undefined {
+  const t = (text ?? '').trim();
+  if (PLAIN_POSITION.test(t)) {
+    const n = Number(t);
+    return Number.isFinite(n) ? { start: n } : undefined;
+  }
+  const span = parseSeriesPosition(t);
+  return span?.end !== undefined ? span : undefined;
+}
+
+/** Whether two positions are the same place (the server's `meta.SamePosition`). */
+export function samePosition(a: number, b: number): boolean {
+  return Math.abs(a - b) < 1e-6;
+}
