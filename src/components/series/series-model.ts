@@ -185,9 +185,13 @@ function readSeriesTitle(title: string | undefined, prefixes: readonly string[])
     if (rest.endsWith(tail)) rest = rest.slice(0, rest.length - tail.length);
     head = raw.slice(0, m.index);
   }
-  const suffix = seriesTitleSuffix(head, prefixes);
-  if (suffix && rest.length > suffix.length && rest.endsWith(suffix)) {
-    rest = rest.slice(0, rest.length - suffix.length);
+  // Scanned only when some series name could still end the rest: the same answer as
+  // always scanning, without a `looseKey` per word of every title the rail compares.
+  if (prefixes.some((p) => rest.length > p.length && rest.endsWith(p))) {
+    const suffix = seriesTitleSuffix(head, prefixes);
+    if (suffix && rest.length > suffix.length && rest.endsWith(suffix)) {
+      rest = rest.slice(0, rest.length - suffix.length);
+    }
   }
   return { key, rest, book };
 }
