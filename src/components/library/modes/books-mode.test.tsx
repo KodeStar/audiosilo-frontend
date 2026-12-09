@@ -157,6 +157,10 @@ describe('BooksMode', () => {
     ];
     await mount();
     expect(screen.getByText('3 books')).toBeTruthy();
+    // fe#617: one line beside the phone's controls, never shrunk into two.
+    const count = screen.getByTestId('library-books-count');
+    expect(count.props.numberOfLines).toBe(1);
+    expect(count.props.className).toContain('shrink-0');
     expect(screen.getByRole('checkbox', { name: 'Not started, 1' })).toBeTruthy();
     expect(screen.getByRole('checkbox', { name: 'In progress, 1' })).toBeTruthy();
     expect(screen.getByRole('checkbox', { name: 'Finished, 1' })).toBeTruthy();
