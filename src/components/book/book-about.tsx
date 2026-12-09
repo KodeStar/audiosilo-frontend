@@ -17,6 +17,7 @@ import { CHIP_SLOP, chipClass } from '@/components/ui/filter-chip';
 import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
 import type { LabelKind } from '@/lib/labels';
+import { useLargeText } from '@/lib/text-scale';
 import { openLibraryRoot } from '@/lib/open';
 import { openExternalUrl } from '@/lib/support';
 import { cn } from '@/lib/utils';
@@ -84,6 +85,9 @@ export function BookAbout({
   const { t } = useTranslation();
   const themed = useThemeColors();
   const [expanded, setExpanded] = useState(false);
+  // Under large text the label's fixed width (rem) grows with the words and leaves the
+  // value too narrow for a whole word: stack them (fe#618).
+  const large = useLargeText();
   const { text, source, details, labels } = aboutContent(book, work, meta?.recording, t);
   const canCollapse = descriptionIsLong(text);
   // The credit comes from the same work as the text it credits.
@@ -129,11 +133,15 @@ export function BookAbout({
       {details.length > 0 ? (
         <View className="mt-1 gap-1.5">
           {details.map((d) => (
-            <View key={d.label} className="flex-row gap-3">
-              <Text variant="muted" className="w-28">
+            <View
+              key={d.label}
+              testID={`about-detail-${d.label}`}
+              className={large ? 'gap-0.5' : 'flex-row gap-3'}
+            >
+              <Text variant="muted" className={large ? undefined : 'w-28 shrink-0'}>
                 {d.label}
               </Text>
-              <Text variant="label" className="min-w-0 flex-1">
+              <Text variant="label" className={large ? undefined : 'min-w-0 flex-1'}>
                 {d.value}
               </Text>
             </View>
