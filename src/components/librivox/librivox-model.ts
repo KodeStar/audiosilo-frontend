@@ -1,5 +1,12 @@
 import { apiErrorKind } from '@/api/client';
-import type { BridgeJob, LibrivoxFetchResult, MetaPersonRef, ServerInfo, User } from '@/api/types';
+import type {
+  BridgeJob,
+  LibrivoxFetchResult,
+  LibrivoxHit,
+  MetaPersonRef,
+  ServerInfo,
+  User,
+} from '@/api/types';
 import {
   isBridgeAdmin,
   isOpenJob,
@@ -54,6 +61,22 @@ export function namesLine(people: readonly MetaPersonRef[] | null | undefined) {
     .map((p) => p.name.trim())
     .filter(Boolean)
     .join(', ');
+}
+
+/** A language tag's primary subtag, lowercased ("pt-BR" -> "pt"). */
+const primaryLanguage = (tag: string) => tag.trim().toLowerCase().split(/[-_]/)[0];
+
+/**
+ * The search's works with those in `language` (the app's) first, each group in the
+ * server's order (server#676): a ranking, never a filter, so a work in another language
+ * is still found.
+ */
+export function rankByLanguage(hits: readonly LibrivoxHit[], language: string): LibrivoxHit[] {
+  const mine = primaryLanguage(language);
+  const first = hits.filter((h) => primaryLanguage(h.language) === mine);
+  return first.length === 0 || first.length === hits.length
+    ? [...hits]
+    : [...first, ...hits.filter((h) => primaryLanguage(h.language) !== mine)];
 }
 
 // --- How a fetch reads ----------------------------------------------------------------

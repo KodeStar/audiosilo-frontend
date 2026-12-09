@@ -177,8 +177,31 @@ describe('LibrivoxSearch', () => {
     await fireEvent.press(screen.getByTestId('librivox-search-submit'));
     expect(mockAsked.at(-1)).toBe('crow');
     expect(screen.getByText("Johnny Crow's Garden")).toBeTruthy();
-    expect(screen.getByText('L. Leslie Brooke · 2006 · EN')).toBeTruthy();
+    // server#676: the language by name, and no bare date.
+    expect(screen.getByText('L. Leslie Brooke · English')).toBeTruthy();
+    expect(screen.queryByText(/2006/)).toBeNull();
     expect(screen.getByTestId('header')).toBeTruthy();
+  });
+
+  it("lists the works in the app's language first, each group in the server's order", async () => {
+    const hit = (id: string, language: string) => ({
+      ...librivoxHit(),
+      work_id: id,
+      title: id,
+      language,
+    });
+    mockSearch = {
+      data: {
+        results: [hit('de-1', 'de'), hit('en-1', 'en'), hit('fr-1', 'fr'), hit('en-2', 'en')],
+      },
+    };
+    await mount();
+    await search('crow');
+    expect(
+      screen
+        .getAllByTestId('librivox-hit')
+        .map((h) => within(h).getAllByText(/-\d/)[0].props.children),
+    ).toEqual(['en-1', 'en-2', 'de-1', 'fr-1']);
   });
 
   it('says when nothing matches', async () => {

@@ -1,4 +1,5 @@
 import { ApiError } from '@/api/client';
+import type { LibrivoxHit } from '@/api/types';
 import en from '@/i18n/locales/en.json';
 import { ADMIN } from '@/testing/bridge-fixtures';
 import { librivoxJob, librivoxServer } from '@/testing/librivox-fixtures';
@@ -11,6 +12,7 @@ import {
   librivoxAccess,
   mayAddLibrivox,
   namesLine,
+  rankByLanguage,
   readErrorKey,
   rowState,
 } from './librivox-model';
@@ -229,5 +231,25 @@ describe('refusals', () => {
     for (const e of [refused(404, 'metadata_off'), refused(400), refused(404), refused(500)]) {
       expect(hasKey(readErrorKey(e))).toBe(true);
     }
+  });
+});
+
+describe('rankByLanguage', () => {
+  const hit = (work_id: string, language: string): LibrivoxHit => ({
+    work_id,
+    title: work_id,
+    authors: [],
+    language,
+    release_date: '',
+  });
+
+  it("puts the app's language first, keeping the server's order within each group", () => {
+    const hits = [hit('a', 'de'), hit('b', 'en'), hit('c', 'fr'), hit('d', 'EN-gb')];
+    expect(rankByLanguage(hits, 'en-US').map((h) => h.work_id)).toEqual(['b', 'd', 'a', 'c']);
+  });
+
+  it('filters nothing out', () => {
+    const hits = [hit('a', 'de'), hit('b', 'fr')];
+    expect(rankByLanguage(hits, 'en').map((h) => h.work_id)).toEqual(['a', 'b']);
   });
 });
