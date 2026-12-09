@@ -106,22 +106,23 @@ export function SearchResultsView({
     .filter((a) => online[a.connection.id] !== false)
     .map((a) => a.connection.name);
   const downNames = offline.map((a) => a.connection.name);
+  const across = servers.length > 1;
+  const heading = { query, servers: servers.join(' + ') };
+  const podcasts = podcastNames.length > 0;
 
   return (
     <View className="gap-8 pt-1">
       {nothing ? null : settled ? (
         <Text variant="muted" accessibilityLiveRegion="polite" style={tabularNums}>
           {r.booksCapped
-            ? servers.length > 1
-              ? t('search.resultsAcrossMore', {
-                  total: r.total,
-                  query,
-                  servers: servers.join(' + '),
-                })
-              : t('search.resultsForMore', { total: r.total, query })
-            : servers.length > 1
-              ? t('search.resultsAcross', { count: r.total, query, servers: servers.join(' + ') })
-              : t('search.resultsFor', { count: r.total, query })}
+            ? t(across ? 'search.resultsAcrossMore' : 'search.resultsForMore', {
+                ...heading,
+                total: r.total,
+              })
+            : t(across ? 'search.resultsAcross' : 'search.resultsFor', {
+                ...heading,
+                count: r.total,
+              })}
         </Text>
       ) : (
         <Text variant="muted" accessibilityLiveRegion="polite">
@@ -139,13 +140,9 @@ export function SearchResultsView({
       {nothing ? (
         <EmptyState
           icon="search"
-          title={
-            podcastNames.length > 0
-              ? t('search.noBooksTitle', { query })
-              : t('search.noMatchesTitle', { query })
-          }
+          title={t(podcasts ? 'search.noBooksTitle' : 'search.noMatchesTitle', { query })}
           hint={
-            podcastNames.length > 0
+            podcasts
               ? t('search.noPodcastsHint', {
                   tab: t('nav.library'),
                   library: podcastNames.join(', '),
