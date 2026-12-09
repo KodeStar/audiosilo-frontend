@@ -125,8 +125,7 @@ export function DownloadControl({
           onPress={() => setExplaining(true)}
           className={SHRINKS}
         >
-          {/* A phone's short row wraps it onto two lines: its words have no short form, and
-              cut they read as "Downloads un..." (edge QA). */}
+          {/* Cut to one line they read "Downloads un..." (edge QA). */}
           {words(unavailableLabel, short ? 2 : 1)}
         </Button>
         <Dialog open={explaining} onOpenChange={setExplaining}>

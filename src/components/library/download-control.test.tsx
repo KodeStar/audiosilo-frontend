@@ -225,7 +225,6 @@ describe('DownloadControl', () => {
     mockControlsOverride = { supported: false, status: undefined, progress: 0 };
     await mountWithPortal(<DownloadControl libraryId={1} path="b" book={book} short />);
     expect(screen.getByText('Downloads unavailable').props.numberOfLines).toBe(2);
-    mockControlsOverride = { supported: false, status: undefined, progress: 0 };
     await mountWithPortal(<DownloadControl libraryId={1} path="b" book={book} />);
     expect(screen.getByText('Downloads unavailable').props.numberOfLines).toBe(1);
     mockControlsOverride = { status: 'downloaded', progress: 1 };
