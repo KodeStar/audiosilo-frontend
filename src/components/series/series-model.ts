@@ -114,6 +114,42 @@ export function looseKey(s: string | undefined): string {
     .replace(/[^\p{L}\p{N}]+/gu, '');
 }
 
+/**
+ * Whether a book's title names a series work (server#665): the same `looseKey`, or the
+ * same once each drops the series' name as a prefix (any of `seriesNames`, with and
+ * without a leading "the") and then a trailing "Book <n>". So "Diary of a Wimpy Kid:
+ * Hard Luck (Book 8)" in "Diary of a Wimpy Kid" names "Hard Luck". A bare number is
+ * never dropped: "Primal Hunter 15" never names "Primal Hunter 16", and a title that is
+ * only the series' name names nothing. The server's Upcoming holds a member by the same
+ * rule (`internal/upcoming/classify.go`); change the two together.
+ */
+export function sameSeriesTitle(
+  bookTitle: string | undefined,
+  workTitle: string | undefined,
+  seriesNames: readonly (string | undefined)[],
+): boolean {
+  const a = looseKey(bookTitle);
+  const b = looseKey(workTitle);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const prefixes = new Set<string>();
+  for (const name of seriesNames) {
+    // "The Primal Hunter" and "Primal Hunter" both, never "Theodore" as "odore".
+    const bare = looseKey(name?.replace(/^\s*the\s+/iu, ''));
+    if (!bare) continue;
+    prefixes.add(bare);
+    prefixes.add(`the${bare}`);
+  }
+  // The longest prefix first: "theexpanse" before "expanse" would leave "the" behind.
+  const ordered = [...prefixes].sort((x, y) => y.length - x.length);
+  const core = (k: string) => {
+    const p = ordered.find((x) => k.startsWith(x));
+    return (p ? k.slice(p.length) : k).replace(/book\d+$/u, '');
+  };
+  const ca = core(a);
+  return ca !== '' && ca === core(b);
+}
+
 function progressFields(copy: SeriesCopy, progressOf: ProgressLookup): SavedProgressView {
   return savedProgressView(
     progressOf(copy.connectionId, copy.libraryId, copy.path),
@@ -398,7 +434,7 @@ function sameAuthor(work: BookMetaSeriesWork, book: Book): boolean {
 /**
  * The page with a community rail: the shown reading order's works, each matched to the
  * listener's copy - by the server's placement (`local`) first, else by the work id a book
- * carries (`work_id`), else by title among the series' own books (a series named unlike
+ * carries (`work_id`), else by title (`sameSeriesTitle`) among the series' own books (a series named unlike
  * the rail is not placed by the server; never a book whose `work_id` is another of the
  * rail's works), neither fallback taking a book the server placed at another entry - then
  * to a copy on another server by title and author, else a ghost. A work the listener holds
@@ -469,13 +505,15 @@ export function railEntries(
         position = placedPositionLabel(w.position, own.get(k));
       }
     } else {
-      const title = looseKey(w.title);
-      // By title, never a book known to be another of the rail's works (two works can
-      // share a title: an adaptation): that one waits for its own entry.
+      // By title (`sameSeriesTitle`), never a book known to be another of the rail's works
+      // (two works can share a title: an adaptation): that one waits for its own entry.
       const b =
         sorted.find((x) => x.work_id === w.id && free(x)) ??
         books.find(
-          (x) => free(x) && !(x.work_id && railWorks.has(x.work_id)) && looseKey(x.title) === title,
+          (x) =>
+            free(x) &&
+            !(x.work_id && railWorks.has(x.work_id)) &&
+            sameSeriesTitle(x.title, w.title, [view.name, x.series]),
         );
       if (b) take(bookCopy(b, src.connectionId, src.connectionName));
     }
@@ -493,8 +531,9 @@ export function railEntries(
       out.push(workEntry(base, copies, src.progressOf, (c) => c.book?.title || w.title));
       continue;
     }
-    const title = looseKey(w.title);
-    const match = src.elsewhere?.find((b) => looseKey(b.title) === title && sameAuthor(w, b));
+    const match = src.elsewhere?.find(
+      (b) => sameSeriesTitle(b.title, w.title, [view.name, b.series]) && sameAuthor(w, b),
+    );
     if (match) {
       out.push(elsewhereEntry(base, match, src.progressOf));
     } else {

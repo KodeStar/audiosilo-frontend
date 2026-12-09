@@ -15,6 +15,7 @@ import {
   pickRail,
   type ProgressLike,
   railEntries,
+  sameSeriesTitle,
   type SeriesEntry,
   seriesOf,
   seriesStats,
@@ -142,6 +143,34 @@ describe('localEntries', () => {
     expect(entries[2]).toMatchObject({ kind: 'elsewhere', title: 'Three', position: '3' });
     expect(entries[2].copy).toMatchObject({ connectionId: 'maya', connectionName: "Maya's Shelf" });
     expect(entries[1]).toMatchObject({ kind: 'ghost', position: '2' });
+  });
+});
+
+describe('sameSeriesTitle', () => {
+  const wimpy = ['Diary of a Wimpy Kid'];
+
+  it('matches the whole title, or the title inside the series name and "Book N"', () => {
+    expect(sameSeriesTitle('Leviathan Wakes', 'leviathan  wakes!', [])).toBe(true);
+    expect(sameSeriesTitle('Diary of a Wimpy Kid: Hard Luck (Book 8)', 'Hard Luck', wimpy)).toBe(
+      true,
+    );
+    // The series named with or without "The", on either side.
+    expect(sameSeriesTitle('The Primal Hunter: Last Ride', 'Last Ride', ['Primal Hunter'])).toBe(
+      true,
+    );
+    expect(sameSeriesTitle('Primal Hunter - Last Ride', 'Last Ride', ['The Primal Hunter'])).toBe(
+      true,
+    );
+  });
+
+  it('never drops a bare number, and a series name alone names nothing', () => {
+    expect(sameSeriesTitle('Primal Hunter 15', 'Primal Hunter 16', ['Primal Hunter'])).toBe(false);
+    expect(sameSeriesTitle('Primal Hunter 15', '16', ['Primal Hunter'])).toBe(false);
+    expect(sameSeriesTitle('Diary of a Wimpy Kid (Book 1)', 'Hard Luck', wimpy)).toBe(false);
+    expect(sameSeriesTitle('Hard Luck', 'Old School', wimpy)).toBe(false);
+    // A series that only starts with the letters "the" keeps them.
+    expect(sameSeriesTitle('Theodora: Rise', 'Rise', ['Theodora'])).toBe(true);
+    expect(sameSeriesTitle('Odora: Rise', 'Rise', ['Theodora'])).toBe(false);
   });
 });
 
@@ -373,6 +402,64 @@ describe('other recordings of a work (server#241)', () => {
       ['w:lw', 'ghost'],
       ['w:lw-cast', 'owned'],
       ['w:cw', 'ghost'],
+    ]);
+  });
+
+  it('places an unmatched, unnumbered book by its title inside the series name (server#665)', () => {
+    const wimpy = (title: string, extra: Partial<Book> = {}) =>
+      book(title, 0, {
+        series: 'Diary of a Wimpy Kid',
+        author: 'Jeff Kinney',
+        rel_path: `Kinney/${title}`,
+        ...extra,
+      });
+    const hardLuck = wimpy('Diary of a Wimpy Kid: Hard Luck (Book 8)');
+    const meltdown = wimpy('Diary of a Wimpy Kid - The Meltdown, Book 13');
+    const rail = seriesViews({
+      id: 'wimpy',
+      name: 'Diary of a Wimpy Kid',
+      position: '8',
+      works: [
+        { ...work('dk7', 'The Third Wheel', '7'), authors: [] },
+        { ...work('dk8', 'Hard Luck', '8'), authors: [] },
+        { ...work('dk13', 'The Meltdown', '13'), authors: [] },
+        { ...work('dk21', 'Diper Överlöde', '21'), authors: [] },
+      ],
+    })[0];
+    const entries = railEntries(rail, [hardLuck, meltdown], src);
+    expect(entries.map((e) => [e.key, e.kind])).toEqual([
+      ['w:dk7', 'ghost'],
+      ['w:dk8', 'owned'],
+      ['w:dk13', 'owned'],
+      ['w:dk21', 'ghost'],
+    ]);
+    expect(seriesStats(entries).missing).toBe(2);
+  });
+
+  it('never places a book by a stripped title on another number, or on another work', () => {
+    const hunter = (title: string, extra: Partial<Book> = {}) =>
+      book(title, 0, { series: 'Primal Hunter', rel_path: `Zogarth/${title}`, ...extra });
+    const rail = seriesViews({
+      id: 'ph',
+      name: 'The Primal Hunter',
+      position: '16',
+      works: [
+        { ...work('ph16', 'The Primal Hunter 16', '16'), authors: [] },
+        { ...work('ph17', 'Last Ride', '17'), authors: [] },
+      ],
+    })[0];
+    // Book 15 is not book 16: a bare number is never dropped.
+    expect(railEntries(rail, [hunter('Primal Hunter 15')], src).map((e) => e.kind)).toEqual([
+      'ghost',
+      'ghost',
+      'owned',
+    ]);
+    // A title naming Last Ride, but the book is known to be the rail's other work.
+    const known = hunter('The Primal Hunter: Last Ride', { work_id: 'ph16' });
+    const entries = railEntries(rail, [known], src);
+    expect(entries.map((e) => [e.key, e.kind])).toEqual([
+      ['w:ph16', 'owned'],
+      ['w:ph17', 'ghost'],
     ]);
   });
 
