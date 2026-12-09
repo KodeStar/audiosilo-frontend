@@ -16,6 +16,7 @@ import {
   type ProgressLike,
   railEntries,
   sameSeriesTitle,
+  seriesTitlePrefixes,
   type SeriesEntry,
   seriesOf,
   seriesStats,
@@ -148,29 +149,25 @@ describe('localEntries', () => {
 
 describe('sameSeriesTitle', () => {
   const wimpy = ['Diary of a Wimpy Kid'];
+  const same = (book: string, work: string, names: string[]) =>
+    sameSeriesTitle(book, work, seriesTitlePrefixes(names));
 
   it('matches the whole title, or the title inside the series name and "Book N"', () => {
-    expect(sameSeriesTitle('Leviathan Wakes', 'leviathan  wakes!', [])).toBe(true);
-    expect(sameSeriesTitle('Diary of a Wimpy Kid: Hard Luck (Book 8)', 'Hard Luck', wimpy)).toBe(
-      true,
-    );
+    expect(same('Leviathan Wakes', 'leviathan  wakes!', [])).toBe(true);
+    expect(same('Diary of a Wimpy Kid: Hard Luck (Book 8)', 'Hard Luck', wimpy)).toBe(true);
     // The series named with or without "The", on either side.
-    expect(sameSeriesTitle('The Primal Hunter: Last Ride', 'Last Ride', ['Primal Hunter'])).toBe(
-      true,
-    );
-    expect(sameSeriesTitle('Primal Hunter - Last Ride', 'Last Ride', ['The Primal Hunter'])).toBe(
-      true,
-    );
+    expect(same('The Primal Hunter: Last Ride', 'Last Ride', ['Primal Hunter'])).toBe(true);
+    expect(same('Primal Hunter - Last Ride', 'Last Ride', ['The Primal Hunter'])).toBe(true);
   });
 
   it('never drops a bare number, and a series name alone names nothing', () => {
-    expect(sameSeriesTitle('Primal Hunter 15', 'Primal Hunter 16', ['Primal Hunter'])).toBe(false);
-    expect(sameSeriesTitle('Primal Hunter 15', '16', ['Primal Hunter'])).toBe(false);
-    expect(sameSeriesTitle('Diary of a Wimpy Kid (Book 1)', 'Hard Luck', wimpy)).toBe(false);
-    expect(sameSeriesTitle('Hard Luck', 'Old School', wimpy)).toBe(false);
+    expect(same('Primal Hunter 15', 'Primal Hunter 16', ['Primal Hunter'])).toBe(false);
+    expect(same('Primal Hunter 15', '16', ['Primal Hunter'])).toBe(false);
+    expect(same('Diary of a Wimpy Kid (Book 1)', 'Hard Luck', wimpy)).toBe(false);
+    expect(same('Hard Luck', 'Old School', wimpy)).toBe(false);
     // A series that only starts with the letters "the" keeps them.
-    expect(sameSeriesTitle('Theodora: Rise', 'Rise', ['Theodora'])).toBe(true);
-    expect(sameSeriesTitle('Odora: Rise', 'Rise', ['Theodora'])).toBe(false);
+    expect(same('Theodora: Rise', 'Rise', ['Theodora'])).toBe(true);
+    expect(same('Odora: Rise', 'Rise', ['Theodora'])).toBe(false);
   });
 });
 

@@ -115,23 +115,10 @@ export function looseKey(s: string | undefined): string {
 }
 
 /**
- * Whether a book's title names a series work (server#665): the same `looseKey`, or the
- * same once each drops the series' name as a prefix (any of `seriesNames`, with and
- * without a leading "the") and then a trailing "Book <n>". So "Diary of a Wimpy Kid:
- * Hard Luck (Book 8)" in "Diary of a Wimpy Kid" names "Hard Luck". A bare number is
- * never dropped: "Primal Hunter 15" never names "Primal Hunter 16", and a title that is
- * only the series' name names nothing. The server's Upcoming holds a member by the same
- * rule (`internal/upcoming/classify.go`); change the two together.
+ * The title-key prefixes a series' names give (`sameSeriesTitle`): each name's
+ * `looseKey`, with and without a leading "the", longest first so the longest is cut.
  */
-export function sameSeriesTitle(
-  bookTitle: string | undefined,
-  workTitle: string | undefined,
-  seriesNames: readonly (string | undefined)[],
-): boolean {
-  const a = looseKey(bookTitle);
-  const b = looseKey(workTitle);
-  if (!a || !b) return false;
-  if (a === b) return true;
+export function seriesTitlePrefixes(seriesNames: readonly (string | undefined)[]): string[] {
   const prefixes = new Set<string>();
   for (const name of seriesNames) {
     // "The Primal Hunter" and "Primal Hunter" both, never "Theodore" as "odore".
@@ -141,9 +128,29 @@ export function sameSeriesTitle(
     prefixes.add(`the${bare}`);
   }
   // The longest prefix first: "theexpanse" before "expanse" would leave "the" behind.
-  const ordered = [...prefixes].sort((x, y) => y.length - x.length);
+  return [...prefixes].sort((x, y) => y.length - x.length);
+}
+
+/**
+ * Whether a book's title names a series work (server#665): the same `looseKey`, or the
+ * same once each drops the series' name as a prefix (`seriesTitlePrefixes` of the rail's
+ * name and the book's series) and then a trailing "Book <n>". So "Diary of a Wimpy Kid:
+ * Hard Luck (Book 8)" in "Diary of a Wimpy Kid" names "Hard Luck". A bare number is
+ * never dropped: "Primal Hunter 15" never names "Primal Hunter 16", and a title that is
+ * only the series' name names nothing. The server's Upcoming holds a member by the same
+ * rule (`internal/upcoming/classify.go`); change the two together.
+ */
+export function sameSeriesTitle(
+  bookTitle: string | undefined,
+  workTitle: string | undefined,
+  prefixes: readonly string[],
+): boolean {
+  const a = looseKey(bookTitle);
+  const b = looseKey(workTitle);
+  if (!a || !b) return false;
+  if (a === b) return true;
   const core = (k: string) => {
-    const p = ordered.find((x) => k.startsWith(x));
+    const p = prefixes.find((x) => k.startsWith(x));
     return (p ? k.slice(p.length) : k).replace(/book\d+$/u, '');
   };
   const ca = core(a);
@@ -467,6 +474,14 @@ export function railEntries(
     book: byKey.get(keyOf(r.library_id, r.path)),
   });
   const isRange = (w: BookMetaSeriesWork) => parseSeriesPosition(w.position)?.end !== undefined;
+  // A book's title prefixes (`sameSeriesTitle`): the rail's name and the book's own series,
+  // worked out once per series name rather than once per work the book is compared with.
+  const prefixes = new Map<string, string[]>();
+  const prefixesOf = (series: string | undefined) => {
+    let p = prefixes.get(series ?? '');
+    if (!p) prefixes.set(series ?? '', (p = seriesTitlePrefixes([view.name, series])));
+    return p;
+  };
   // The server places an omnibus at its range entry ("1-3") AND at the single entry it
   // starts at ("1"): one entry, the range's (the single one is then a ghost it holds).
   const atRange = new Set(
@@ -513,7 +528,7 @@ export function railEntries(
           (x) =>
             free(x) &&
             !(x.work_id && railWorks.has(x.work_id)) &&
-            sameSeriesTitle(x.title, w.title, [view.name, x.series]),
+            sameSeriesTitle(x.title, w.title, prefixesOf(x.series)),
         );
       if (b) take(bookCopy(b, src.connectionId, src.connectionName));
     }
@@ -532,7 +547,7 @@ export function railEntries(
       continue;
     }
     const match = src.elsewhere?.find(
-      (b) => sameSeriesTitle(b.title, w.title, [view.name, b.series]) && sameAuthor(w, b),
+      (b) => sameSeriesTitle(b.title, w.title, prefixesOf(b.series)) && sameAuthor(w, b),
     );
     if (match) {
       out.push(elsewhereEntry(base, match, src.progressOf));
