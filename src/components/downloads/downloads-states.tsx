@@ -22,9 +22,10 @@ export function DownloadsEmpty({ onBrowse }: { onBrowse: () => void }) {
   );
 }
 
-const UNSUPPORTED_KEY = {
+export const UNSUPPORTED_KEY = {
   insecure: 'downloads.unsupported.insecure',
   'no-cache': 'downloads.unsupported.noCache',
+  blocked: 'downloads.unsupported.blocked',
   'no-worker': 'downloads.unsupported.noWorker',
 } as const satisfies Record<UnsupportedReason, string>;
 

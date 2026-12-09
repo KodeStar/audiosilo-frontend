@@ -11,6 +11,8 @@ export type DownloadControls = {
   /** The connection the download belongs to. */
   connectionId: string;
   supported: boolean;
+  /** `supported` is final (the web's offline check has settled; always on native). */
+  checked: boolean;
   /** Web only: this book streams through the server's transcoder here, so its raw
    * files would not play offline in this browser and downloading it is off (`supported`
    * is false too). Lets the UI say why instead of a generic "unavailable". */
@@ -41,6 +43,7 @@ export function useDownloadControls(
   // Reflects the SW serveability probe (downgraded after hydrate if the worker can't
   // serve offline media), not just the static Cache-API capability.
   const storeSupported = useDownloads((s) => s.supported);
+  const checked = useDownloads((s) => s.supportChecked);
   // A download already on disk stays manageable (remove), so only an absent or failed
   // one is blocked.
   const transcoded = useNeedsWebTranscode(book, chapterData, cid);
@@ -58,6 +61,7 @@ export function useDownloadControls(
   return {
     connectionId: cid,
     supported,
+    checked,
     needsTranscode,
     status,
     failure,

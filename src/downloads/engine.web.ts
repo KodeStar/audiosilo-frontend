@@ -2,6 +2,7 @@
 import { BASE_URL as BASE } from '@/lib/base-url';
 import { legacyIdOf } from '@/lib/connection-id';
 import { pathSlug } from '@/lib/path-slug';
+import { swRegistrationFailed, whenSwRegistrationFails } from '@/lib/sw-registration';
 
 import type { DownloadEngine, DownloadProgressCb } from './types';
 
@@ -27,17 +28,23 @@ function bookPrefix(connectionId: string, libraryId: number, path: string): stri
 
 /** Resolve true once our service worker controls this page (it serves the cached
  * `_offline/` bytes). On a first-ever load this can race SW activation, so wait
- * briefly for it to take control before giving up. */
+ * briefly for it to take control before giving up; false at once when the worker could
+ * not be registered (`swRegistrationFailed`, fe#600: a private window). */
 async function hasControllingSW(): Promise<boolean> {
   if (typeof navigator === 'undefined') return false;
   const sw = navigator.serviceWorker;
-  if (!sw) return false;
+  if (!sw || swRegistrationFailed()) return false;
   if (sw.controller) return true;
   // `ready` never settles when no worker registers at all (blocked by the browser or a
   // policy, or registration failed), so bound it: unbounded, the probe hung and the page
   // kept offering downloads that could never play offline. Generous, so a first visit's
-  // worker still has time to install.
-  await Promise.race([sw.ready.catch(() => undefined), new Promise((r) => setTimeout(r, 10_000))]);
+  // worker still has time to install; a registration that fails meanwhile ends it.
+  await Promise.race([
+    sw.ready.catch(() => undefined),
+    whenSwRegistrationFails(),
+    new Promise((r) => setTimeout(r, 10_000)),
+  ]);
+  if (swRegistrationFailed()) return false;
   if (!sw.controller) {
     await new Promise<void>((resolve) => {
       // Bound the wait so a never-activating worker can't hang the UI; on the

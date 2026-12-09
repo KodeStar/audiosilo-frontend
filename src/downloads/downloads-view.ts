@@ -1,4 +1,5 @@
 import { pathLeaf } from '@/lib/paths';
+import { swRegistrationFailed } from '@/lib/sw-registration';
 
 import type { DownloadEntry, StorageEstimate } from './types';
 
@@ -288,11 +289,27 @@ export function grownSince(
 
 /** Why downloads can't work in this browser, most fundamental first:
  * `insecure` (Cache API and service workers need https or localhost), `no-cache` (no
- * Cache API at all), `no-worker` (the offline service worker isn't serving). */
-export type UnsupportedReason = 'insecure' | 'no-cache' | 'no-worker';
+ * Cache API at all), `blocked` (the browser has no service worker or refused to register
+ * one: a private window, fe#600), `no-worker` (the offline service worker isn't serving). */
+export type UnsupportedReason = 'insecure' | 'no-cache' | 'blocked' | 'no-worker';
 
-export function unsupportedReason(env: { secure: boolean; caches: boolean }): UnsupportedReason {
+export function unsupportedReason(env: {
+  secure: boolean;
+  caches: boolean;
+  blocked?: boolean;
+}): UnsupportedReason {
   if (!env.secure) return 'insecure';
   if (!env.caches) return 'no-cache';
+  if (env.blocked) return 'blocked';
   return 'no-worker';
+}
+
+/** `unsupportedReason` for this browser (only asked on web: native always can). */
+export function webUnsupportedReason(): UnsupportedReason {
+  const secure = typeof window !== 'undefined' && window.isSecureContext !== false;
+  return unsupportedReason({
+    secure,
+    caches: typeof caches !== 'undefined',
+    blocked: swRegistrationFailed(),
+  });
 }

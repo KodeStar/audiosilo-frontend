@@ -180,3 +180,53 @@ describe('engine.web readFile', () => {
     await expect(engine.readFile!(epub())).resolves.toBeNull();
   });
 });
+
+// fe#600: with no worker registered (a private window, a blocked worker) the probe waited
+// 13 s for one before the download button could say downloads are off.
+describe('engine.web probe, when the worker could not be registered', () => {
+  const nav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  let probeEngine: DownloadEngine;
+  let noteFailed: () => void;
+  beforeEach(() => {
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        // A worker that never takes control: `ready` never settles.
+        serviceWorker: { controller: null, ready: new Promise(() => {}), addEventListener() {} },
+      },
+    });
+    jest.isolateModules(() => {
+      /* eslint-disable @typescript-eslint/no-require-imports */
+      probeEngine = (require('./engine.web') as { engine: DownloadEngine }).engine;
+      noteFailed = (require('@/lib/sw-registration') as typeof import('@/lib/sw-registration'))
+        .noteSwRegistrationFailed;
+      /* eslint-enable @typescript-eslint/no-require-imports */
+    });
+  });
+  afterEach(() => {
+    if (nav) Object.defineProperty(globalThis, 'navigator', nav);
+    jest.useRealTimers();
+  });
+
+  it('says unsupported at once once the registration failed', async () => {
+    noteFailed();
+    await expect(probeEngine.probe!()).resolves.toBe(false);
+  });
+
+  it('stops waiting for the worker when the registration fails meanwhile', async () => {
+    jest.useFakeTimers();
+    const answer = probeEngine.probe!();
+    noteFailed();
+    await expect(answer).resolves.toBe(false);
+  });
+
+  it('still waits for a worker while its registration may yet succeed', async () => {
+    jest.useFakeTimers();
+    let settled = false;
+    void probeEngine.probe!().then(() => (settled = true));
+    await jest.advanceTimersByTimeAsync(9_000);
+    expect(settled).toBe(false);
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(settled).toBe(true);
+  });
+});

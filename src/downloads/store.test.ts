@@ -2791,13 +2791,17 @@ describe("download() waits for the launch's offline check", () => {
     client();
     let answer!: (ok: boolean) => void;
     mockEngine.probe = () => new Promise<boolean>((r) => (answer = r));
+    // fe#600: what the store offers is final only once the check has settled.
+    useDownloads.setState({ supportChecked: false });
     const hydrated = useDownloads.getState().hydrate();
     await new Promise((r) => setTimeout(r, 0));
+    expect(useDownloads.getState().supportChecked).toBe(false);
 
     const outcome = useDownloads.getState().download('c1', 2, threeFileBook());
     answer(false);
     await expect(outcome).resolves.toBe('unsupported');
     await hydrated;
+    expect(useDownloads.getState().supportChecked).toBe(true);
 
     expect(mockEngine.downloadFile).not.toHaveBeenCalled();
     expect(useDownloads.getState().entries).toEqual({});

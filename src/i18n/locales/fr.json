@@ -898,6 +898,8 @@
     "download": {
       "unavailable": "Téléchargements indisponibles",
       "notInBrowser": "Téléchargement impossible dans ce navigateur",
+      "notInBrowserReason": "Ce navigateur lit ce livre converti par le serveur : ses fichiers ne se liraient donc pas hors ligne ici. L’app iOS ou Android peut le télécharger.",
+      "whyHint": "Indique pourquoi",
       "remove": "Supprimer le téléchargement",
       "cancel": "Annuler le téléchargement",
       "retry": "Réessayer le téléchargement",
@@ -1255,6 +1257,7 @@
       "title": "Les téléchargements ne sont pas disponibles ici",
       "insecure": "L’audio hors ligne nécessite une connexion sécurisée (https). Ouvrez le lecteur en https, ou utilisez l’app iOS ou Android.",
       "noCache": "Ce navigateur ne peut pas garder d’audio hors ligne. Utilisez un navigateur récent, ou l’app iOS ou Android.",
+      "blocked": "Ce navigateur ne peut pas garder de téléchargements, par exemple dans une fenêtre privée. Ouvrez le lecteur dans une fenêtre normale, ou utilisez l’app iOS ou Android.",
       "noWorker": "La lecture hors ligne n’est pas encore prête dans ce navigateur. Rechargez la page et, si cela ne suffit pas, utilisez l’app iOS ou Android."
     },
     "loading": "Chargement des téléchargements",

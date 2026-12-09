@@ -898,6 +898,8 @@
     "download": {
       "unavailable": "Descargas no disponibles",
       "notInBrowser": "No se puede descargar en este navegador",
+      "notInBrowserReason": "Este navegador reproduce este libro convertido por el servidor, así que sus archivos no se reproducirían sin conexión aquí. La app de iOS o Android puede descargarlo.",
+      "whyHint": "Muestra el motivo",
       "remove": "Quitar descarga",
       "cancel": "Cancelar descarga",
       "retry": "Reintentar descarga",
@@ -1255,6 +1257,7 @@
       "title": "Las descargas no están disponibles aquí",
       "insecure": "El audio sin conexión necesita una conexión segura (https). Abre el reproductor con https o usa la app de iOS o Android.",
       "noCache": "Este navegador no puede guardar audio sin conexión. Usa un navegador actual o la app de iOS o Android.",
+      "blocked": "Este navegador no puede guardar descargas, por ejemplo en una ventana privada. Abre el reproductor en una ventana normal o usa la app de iOS o Android.",
       "noWorker": "La reproducción sin conexión aún no está lista en este navegador. Recarga la página y, si no sirve, usa la app de iOS o Android."
     },
     "loading": "Cargando descargas",

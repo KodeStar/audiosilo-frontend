@@ -5,8 +5,17 @@ import { Platform, View } from 'react-native';
 
 import { useCid } from '@/api/provider';
 import type { Book, ChaptersResponse } from '@/api/types';
+import { UNSUPPORTED_KEY } from '@/components/downloads/downloads-states';
 import { RemoveDownloadConfirm } from '@/components/downloads/remove-download-confirm';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogIcon,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -18,6 +27,7 @@ import { Icon } from '@/components/ui/icon';
 import { ProgressBar } from '@/components/ui/progress-bar';
 import { ProgressRing } from '@/components/ui/progress-ring';
 import { Text } from '@/components/ui/text';
+import { webUnsupportedReason } from '@/downloads/downloads-view';
 import { failureText } from '@/downloads/failure';
 import {
   useDownloadBytes,
@@ -39,7 +49,9 @@ const SHRINKS = 'max-w-full shrink';
  * The book hero's download control (the prototype's `DownloadControl`): Download for
  * offline / "52% · Cancel" / Downloaded (a menu with its size and Remove download) /
  * Retry download, with a fallback when offline storage is unavailable (an
- * insecure-context or very old browser, or a book this browser only plays converted). A
+ * insecure-context or very old browser, a private window, or a book this browser only
+ * plays converted) that says why when pressed (fe#600). Until the web's offline check has
+ * settled it is a blank placeholder of the same size, never an offer it then takes back. A
  * podcast episode not on its server yet says "Getting it on your server · Cancel" while its
  * server fetches it (fe#166).
  * Delete asks first (the Downloads page's confirm, with the size): the only undo is
@@ -69,10 +81,11 @@ export function DownloadControl({
   // Its state only: the ring and the size read the progress in children of their own
   // (`DownloadingButton`, `OnDeviceLabel`), so a running download's ticks redraw them,
   // not this control and its menu (fe#196).
-  const { connectionId, supported, needsTranscode, status, failure, start, cancel } =
+  const { connectionId, supported, checked, needsTranscode, status, failure, start, cancel } =
     useDownloadControls(libraryId, path, book, chapterData);
   const server = useConnectionName(connectionId) || t('downloads.storage.unknownServer');
   const [confirming, setConfirming] = useState(false);
+  const [explaining, setExplaining] = useState(false);
   // Why downloading is off: this browser plays the book through the server's
   // transcoder (its raw files would not play offline), or offline storage is missing.
   const unavailableLabel = needsTranscode
@@ -85,18 +98,50 @@ export function DownloadControl({
     />
   );
 
+  if (!checked) {
+    // The offer's size with nothing in it, hidden from assistive tech: not yet known whether
+    // this browser can keep downloads (fe#600).
+    return (
+      <View aria-hidden pointerEvents="none" testID="download-control-pending">
+        <Button variant="outline" size="lg" disabled className={SHRINKS}>
+          <Text numberOfLines={1} className="opacity-0">
+            {short ? t('library.download.download') : t('book.download.forOffline')}
+          </Text>
+        </Button>
+      </View>
+    );
+  }
+
   if (!supported) {
     return (
-      <Button
-        variant="outline"
-        size="lg"
-        icon="download"
-        disabled
-        accessibilityLabel={unavailableLabel}
-        className={SHRINKS}
-      >
-        {words(unavailableLabel)}
-      </Button>
+      <>
+        <Button
+          variant="outline"
+          size="lg"
+          icon="circle-info"
+          accessibilityLabel={unavailableLabel}
+          accessibilityHint={t('library.download.whyHint')}
+          onPress={() => setExplaining(true)}
+          className={SHRINKS}
+        >
+          {words(unavailableLabel)}
+        </Button>
+        <Dialog open={explaining} onOpenChange={setExplaining}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogIcon name="offline" />
+              <DialogTitle>
+                {needsTranscode ? unavailableLabel : t('downloads.unsupported.title')}
+              </DialogTitle>
+              <DialogDescription>
+                {needsTranscode
+                  ? t('library.download.notInBrowserReason')
+                  : t(UNSUPPORTED_KEY[webUnsupportedReason()])}
+              </DialogDescription>
+            </DialogHeader>
+          </DialogContent>
+        </Dialog>
+      </>
     );
   }
 

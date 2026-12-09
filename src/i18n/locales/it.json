@@ -898,6 +898,8 @@
     "download": {
       "unavailable": "Download non disponibili",
       "notInBrowser": "Download non disponibile in questo browser",
+      "notInBrowserReason": "Questo browser riproduce questo libro convertito dal server, quindi i suoi file qui non si riprodurrebbero offline. L’app iOS o Android può scaricarlo.",
+      "whyHint": "Mostra il motivo",
       "remove": "Rimuovi download",
       "cancel": "Annulla download",
       "retry": "Riprova download",
@@ -1255,6 +1257,7 @@
       "title": "I download non sono disponibili qui",
       "insecure": "L’audio offline richiede una connessione sicura (https). Apri il lettore in https oppure usa l’app iOS o Android.",
       "noCache": "Questo browser non può conservare audio offline. Usa un browser aggiornato oppure l’app iOS o Android.",
+      "blocked": "Questo browser non può conservare i download, per esempio in una finestra privata. Apri il player in una finestra normale, oppure usa l’app iOS o Android.",
       "noWorker": "La riproduzione offline non è ancora pronta in questo browser. Ricarica la pagina e, se non basta, usa l’app iOS o Android."
     },
     "loading": "Caricamento dei download",

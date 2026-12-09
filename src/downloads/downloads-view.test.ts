@@ -186,6 +186,9 @@ describe('unsupportedReason', () => {
     expect(unsupportedReason({ secure: false, caches: false })).toBe('insecure');
     expect(unsupportedReason({ secure: true, caches: false })).toBe('no-cache');
     expect(unsupportedReason({ secure: true, caches: true })).toBe('no-worker');
+    // fe#600: the browser has no worker or refused it (a private window).
+    expect(unsupportedReason({ secure: true, caches: true, blocked: true })).toBe('blocked');
+    expect(unsupportedReason({ secure: true, caches: false, blocked: true })).toBe('no-cache');
   });
 });
 

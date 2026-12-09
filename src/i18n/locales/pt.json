@@ -898,6 +898,8 @@
     "download": {
       "unavailable": "Transferências indisponíveis",
       "notInBrowser": "Não é possível transferir neste navegador",
+      "notInBrowserReason": "Este navegador reproduz este livro convertido pelo servidor, por isso os seus ficheiros não tocariam offline aqui. A app iOS ou Android pode transferi-lo.",
+      "whyHint": "Mostra o motivo",
       "remove": "Remover download",
       "cancel": "Cancelar transferência",
       "retry": "Repetir transferência",
@@ -1255,6 +1257,7 @@
       "title": "Os downloads não estão disponíveis aqui",
       "insecure": "O áudio offline precisa de uma ligação segura (https). Abra o leitor por https ou use a app para iOS ou Android.",
       "noCache": "Este navegador não consegue guardar áudio offline. Use um navegador atual ou a app para iOS ou Android.",
+      "blocked": "Este navegador não consegue guardar transferências, por exemplo numa janela privada. Abra o leitor numa janela normal, ou use a app iOS ou Android.",
       "noWorker": "A reprodução offline ainda não está pronta neste navegador. Atualize a página e, se não resolver, use a app para iOS ou Android."
     },
     "loading": "A carregar os downloads",
