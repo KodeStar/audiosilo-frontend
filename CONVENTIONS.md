@@ -6232,10 +6232,12 @@ are asked, at most 10,000 rows.
   after the page's load event (before, offline web playback never worked), and the download-support
   probe waits at most 10 s for a worker (it used to hang, offering downloads that couldn't play),
   and not at all once the registration failed or the browser has no worker (`sw-registration.ts`,
-  fe#600: a private window). Until the probe settles (`supportChecked`) the book's
-  `DownloadControl` is a blank placeholder of its size; then an unavailable one opens a dialog
-  with the reason (`webUnsupportedReason`, the Downloads page's words, `blocked` for a refused
-  worker, or the transcode case's own).
+  fe#600: a private window), unless a worker already controls the page (a new `?lang=` worker
+  URL fetched offline fails while the old worker still serves). Until the probe settles
+  (`supportChecked`) the book's `DownloadControl` is a blank placeholder of its size and a
+  book's actions menu offers no download; then an unavailable control opens a dialog with the
+  reason (`webUnsupportedReason`, the Downloads page's words, `blocked` for a refused worker
+  with none in control, or the transcode case's own).
   The probe starts with `hydrate`, and `download` waits for its answer (`probing`) and refuses
   (`unsupported`) while `supported` is false, so no byte is fetched for a download that could
   never play offline (v2.5.1 PLAYER-03).

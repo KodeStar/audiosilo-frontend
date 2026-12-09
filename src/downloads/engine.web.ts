@@ -28,13 +28,17 @@ function bookPrefix(connectionId: string, libraryId: number, path: string): stri
 
 /** Resolve true once our service worker controls this page (it serves the cached
  * `_offline/` bytes). On a first-ever load this can race SW activation, so wait
- * briefly for it to take control before giving up; false at once when the worker could
- * not be registered (`swRegistrationFailed`, fe#600: a private window). */
+ * briefly for it to take control before giving up; false at once when no worker controls
+ * the page and none could be registered (`swRegistrationFailed`, fe#600: a private window).
+ * A worker already in control still serves the downloads when this launch's registration
+ * failed (a new `?lang=` script URL fetched offline or while its server is down), so the
+ * controller is asked first. */
 async function hasControllingSW(): Promise<boolean> {
   if (typeof navigator === 'undefined') return false;
   const sw = navigator.serviceWorker;
-  if (!sw || swRegistrationFailed()) return false;
+  if (!sw) return false;
   if (sw.controller) return true;
+  if (swRegistrationFailed()) return false;
   // `ready` never settles when no worker registers at all (blocked by the browser or a
   // policy, or registration failed), so bound it: unbounded, the probe hung and the page
   // kept offering downloads that could never play offline. Generous, so a first visit's
@@ -44,22 +48,21 @@ async function hasControllingSW(): Promise<boolean> {
     whenSwRegistrationFails(),
     new Promise((r) => setTimeout(r, 10_000)),
   ]);
+  if (sw.controller) return true;
   if (swRegistrationFailed()) return false;
-  if (!sw.controller) {
-    await new Promise<void>((resolve) => {
-      // Bound the wait so a never-activating worker can't hang the UI; on the
-      // miss we just report unsupported and the caller hides downloads.
-      const timer = setTimeout(resolve, 3000);
-      sw.addEventListener(
-        'controllerchange',
-        () => {
-          clearTimeout(timer);
-          resolve();
-        },
-        { once: true },
-      );
-    });
-  }
+  await new Promise<void>((resolve) => {
+    // Bound the wait so a never-activating worker can't hang the UI; on the
+    // miss we just report unsupported and the caller hides downloads.
+    const timer = setTimeout(resolve, 3000);
+    sw.addEventListener(
+      'controllerchange',
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true },
+    );
+  });
   return !!sw.controller;
 }
 

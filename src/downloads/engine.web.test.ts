@@ -213,6 +213,19 @@ describe('engine.web probe, when the worker could not be registered', () => {
     await expect(probeEngine.probe!()).resolves.toBe(false);
   });
 
+  // A new `?lang=` worker URL fetched offline fails, while the old worker still serves.
+  it('still checks a worker already in control when the registration failed', async () => {
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        serviceWorker: { controller: {}, ready: new Promise(() => {}), addEventListener() {} },
+      },
+    });
+    noteFailed();
+    fetchMock.mockResolvedValueOnce({ status: 206 } as never);
+    await expect(probeEngine.probe!()).resolves.toBe(true);
+  });
+
   it('stops waiting for the worker when the registration fails meanwhile', async () => {
     jest.useFakeTimers();
     const answer = probeEngine.probe!();
