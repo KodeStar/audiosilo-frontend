@@ -713,13 +713,16 @@ export type PersonCount = { name: string; books: number; duration: number };
  * case-insensitively by the server), `unknown` the number of books whose credit
  * names nobody (blank, only spaces or only joiners). `unknown` is a count only: an empty filter value is no
  * filter on GET /libraries/{id}/books, so those books cannot be listed. Counts cover
- * only books inside the caller's share scope. */
-export type PeopleList = { people: PersonCount[]; unknown: number };
+ * only books inside the caller's share scope. `total_books` is the number of books in
+ * that scope, each counted once (a co-written book counts for each of its people in
+ * `people`, so their sum is higher); absent from older servers. */
+export type PeopleList = { people: PersonCount[]; unknown: number; total_books?: number };
 
 export type PeopleResponse = {
   authors?: PersonCount[] | null;
   narrators?: PersonCount[] | null;
   unknown?: number;
+  total_books?: number;
 };
 
 /** One series a book is in, with its position there (0 = none). A range (books 1-3)

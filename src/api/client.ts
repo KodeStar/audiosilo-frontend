@@ -1367,11 +1367,14 @@ export class ApiClient {
     kind: 'authors' | 'narrators',
     signal?: AbortSignal,
   ): Promise<PeopleList> {
-    // The wire envelopes: `{ authors, unknown }` and `{ narrators, unknown }`.
+    // The wire envelopes: `{ authors, unknown, total_books }` and `{ narrators, unknown,
+    // total_books }` (`total_books` absent from older servers).
     const r = await this.request<PeopleResponse>('GET', `/libraries/${libraryId}/${kind}`, {
       signal,
     });
-    return { people: r[kind] ?? [], unknown: r.unknown ?? 0 };
+    const list: PeopleList = { people: r[kind] ?? [], unknown: r.unknown ?? 0 };
+    if (typeof r.total_books === 'number') list.total_books = r.total_books;
+    return list;
   }
   /** Series of a library, sorted case-insensitively. With `memberships` (capability
    * `series_memberships`) a book counts in every series it is in, at its position there. */

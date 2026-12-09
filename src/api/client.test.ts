@@ -872,6 +872,19 @@ describe('ApiClient', () => {
     expect(headerValue(init, 'Authorization')).toBe('Bearer tok');
   });
 
+  it('carries total_books when the server sends it, and leaves it out when not', async () => {
+    const authors = [{ name: 'A', books: 2, duration: 1 }];
+    installFetch(() => ({ status: 200, body: { authors, unknown: 0, total_books: 1 } }));
+    const c = new ApiClient('https://h', 'tok');
+    await expect(c.authors(4)).resolves.toStrictEqual({
+      people: authors,
+      unknown: 0,
+      total_books: 1,
+    });
+    installFetch(() => ({ status: 200, body: { authors, unknown: 0 } }));
+    expect(await c.authors(4)).not.toHaveProperty('total_books');
+  });
+
   it('unwraps narrators into people + unknown, tolerating null and a missing count', async () => {
     const fetchMock = installFetch(() => ({ status: 200, body: { narrators: null } }));
     await expect(new ApiClient('https://h', 'tok').narrators(4)).resolves.toEqual({

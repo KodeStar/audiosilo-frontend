@@ -40,8 +40,10 @@ const ENVELOPES: Record<string, string> = {
   books: 'T.BookPage',
   'books-page': 'T.BookPage',
   // PeopleResponse leaves both lists optional only to serve /narrators too: /authors
-  // always sends its list and the count, so a drop of either fails here.
-  authors: "Required<Pick<T.PeopleResponse, 'authors' | 'unknown'>>",
+  // always sends its list and the count, so a drop of either fails here. `total_books`
+  // (fe#614) is optional until the pinned golden carries it.
+  authors:
+    "Required<Pick<T.PeopleResponse, 'authors' | 'unknown'>> & Pick<T.PeopleResponse, 'total_books'>",
   series: 'T.SeriesListResponse',
   search: 'T.BooksResponse',
   'search-copies': 'T.BooksResponse',
