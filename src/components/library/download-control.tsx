@@ -98,11 +98,12 @@ export function DownloadControl({
   );
 
   if (!checked) {
-    // The offer's size with nothing in it, hidden from assistive tech: not yet known whether
-    // this browser can keep downloads (fe#600).
+    // The offer's size with nothing in it (its icon's room too), hidden from assistive tech:
+    // not yet known whether this browser can keep downloads (fe#600).
     return (
       <View aria-hidden pointerEvents="none" testID="download-control-pending">
         <Button variant="outline" size="lg" disabled className={SHRINKS}>
+          <View className="h-[18px] w-[18px]" />
           <Text numberOfLines={1} className="opacity-0">
             {short ? t('library.download.download') : t('book.download.forOffline')}
           </Text>
