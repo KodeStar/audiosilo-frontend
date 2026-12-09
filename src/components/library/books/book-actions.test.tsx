@@ -44,6 +44,7 @@ jest.mock('../use-queue-actions', () => ({
   }),
 }));
 let mockDownloadsSupported = true;
+let mockSupportChecked = true;
 const mockDownload = jest.fn();
 const mockRemove = jest.fn();
 let mockEntry: { status: string } | undefined;
@@ -52,8 +53,8 @@ jest.mock('@/downloads/store', () => ({
   useDownloadBytes: () => 0,
   useDownloadState: () => ({ status: mockEntry?.status, failure: undefined }),
   useDownloads: Object.assign(
-    (select: (s: { supported: boolean }) => unknown) =>
-      select({ supported: mockDownloadsSupported }),
+    (select: (s: { supported: boolean; supportChecked: boolean }) => unknown) =>
+      select({ supported: mockDownloadsSupported, supportChecked: mockSupportChecked }),
     { getState: () => ({ download: mockDownload, remove: mockRemove, cancel: jest.fn() }) },
   ),
 }));
@@ -174,6 +175,7 @@ describe('useBookActions', () => {
     mockHeld.length = 0;
     mockQueueSupported = true;
     mockDownloadsSupported = true;
+    mockSupportChecked = true;
     [
       mockToast,
       mockDismissToast,
@@ -204,6 +206,14 @@ describe('useBookActions', () => {
     mockDownloadsSupported = false;
     const { list } = await actions(book({ series: '' }));
     expect(list.map((a) => [a.key, a.label])).toEqual([['play', 'Play']]);
+  });
+
+  // fe#600: offered before the web's offline check settled, a Download in a browser that
+  // can't keep one toasted "Downloading" and then did nothing.
+  it('offers no download until the offline check has settled', async () => {
+    mockSupportChecked = false;
+    const { list } = await actions(book(), progress());
+    expect(list.map((a) => a.key)).not.toContain('download');
   });
 
   it('marks finished through a progress edit with an Undo that restores the place', async () => {
