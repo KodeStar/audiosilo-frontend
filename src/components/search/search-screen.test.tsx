@@ -40,7 +40,9 @@ jest.mock('@/api/hooks', () => ({
   },
   useProgressLookup: () => ({ progressOf: () => undefined }),
   useSavedProgress: () => undefined,
+  useLibrariesAll: () => ({ libraries: mockLibraries }),
 }));
+let mockLibraries: { id: number; name: string; kind?: string }[] = [];
 const mockSeriesBooks = jest.fn((_series: string) => undefined);
 jest.mock('@/components/library/use-selected-library', () => ({
   useSelectedLibrary: () => ({
@@ -69,6 +71,7 @@ type Results = Record<string, unknown>;
 const empty = (): Results => ({
   refusals: [],
   books: [],
+  booksCapped: false,
   booksState: idle(),
   series: [],
   authors: [],
@@ -109,6 +112,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockCaps = { browse_people: true, collections: true };
   mockResults = empty();
+  mockLibraries = [{ id: 1, name: 'Books' }];
   useSearchStore.setState({ query: '' });
   useRecentSearches.setState({ recent: [] });
   useSession.setState({ defaultConnectionId: 'a' });
@@ -326,6 +330,48 @@ describe('SearchScreen, results', () => {
     mockResults = empty();
     await type('zebras');
     expect(screen.getByText('Nothing called "zebras" on your servers')).toBeTruthy();
+  });
+
+  // server#666: Search's books search never looks in a podcast library.
+  it('says no books, and that podcasts are not searched, with a podcast library', async () => {
+    mockLibraries = [
+      { id: 1, name: 'Books' },
+      { id: 2, name: 'Shows', kind: 'podcasts' },
+    ];
+    await render(<SearchScreen />);
+    await type('romesh');
+    expect(screen.getByText('No books called "romesh"')).toBeTruthy();
+    expect(
+      screen.getByText("Search doesn't look in podcasts yet. Your shows are in Library > Shows."),
+    ).toBeTruthy();
+    expect(screen.queryByText('Nothing called "romesh" on your servers')).toBeNull();
+  });
+
+  // fe#615: a server answered with as many books as Search asks for, so there may be more.
+  it('reads 50+ when a server listed as many books as Search asks for', async () => {
+    const books = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({
+        connectionId: 'a',
+        connectionName: 'Home Library',
+        library_id: 1,
+        rel_path: `Baldree/Book ${i}`,
+        title: `Book ${i}`,
+        author: 'Travis Baldree',
+        also: [],
+      }));
+    useReachability.setState({ online: { b: false } });
+    mockResults = { ...empty(), books: books(50), booksCapped: true, total: 50 };
+    await render(<SearchScreen />);
+    await type('baldree');
+    expect(screen.getByText('50+ results for "baldree"')).toBeTruthy();
+    expect(screen.getByText('50+')).toBeTruthy();
+    expect(screen.getByText('Show the first 50')).toBeTruthy();
+
+    mockResults = { ...empty(), books: books(49), total: 49 };
+    await type('baldree t');
+    expect(screen.getByText('49 results for "baldree t"')).toBeTruthy();
+    expect(screen.getByText('49')).toBeTruthy();
+    expect(screen.getByText('Show all 49')).toBeTruthy();
   });
 
   // fe#179: with no network the app holds its requests, so no group loads or fails and no
