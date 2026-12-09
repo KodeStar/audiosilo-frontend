@@ -73,10 +73,8 @@ const primaryLanguage = (tag: string) => tag.trim().toLowerCase().split(/[-_]/)[
  */
 export function rankByLanguage(hits: readonly LibrivoxHit[], language: string): LibrivoxHit[] {
   const mine = primaryLanguage(language);
-  const first = hits.filter((h) => primaryLanguage(h.language) === mine);
-  return first.length === 0 || first.length === hits.length
-    ? [...hits]
-    : [...first, ...hits.filter((h) => primaryLanguage(h.language) !== mine)];
+  const theirs = (h: LibrivoxHit) => primaryLanguage(h.language) === mine;
+  return [...hits.filter(theirs), ...hits.filter((h) => !theirs(h))];
 }
 
 // --- How a fetch reads ----------------------------------------------------------------
