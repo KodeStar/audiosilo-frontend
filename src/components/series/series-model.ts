@@ -166,22 +166,65 @@ export type SeriesTitleMatch = 'exact' | 'loose' | 'none';
 /**
  * A title as `sameSeriesTitle` reads it (the server's `readTitle`): its `looseKey`, its
  * trailing "Book <n>"'s number (0 for none), and its rest: the key with the longest series
- * prefix that fits cut, THEN that "Book <n>" dropped. The prefix goes first, so a series
- * named "... Book" keeps its own word: "Jungle Book 2" in "The Jungle Book" leaves "2".
+ * prefix that fits cut, THEN that "Book <n>" dropped, THEN a series name ending what is left
+ * (`seriesTitleSuffix`) dropped when something stays: "Hard Luck - Diary of a Wimpy Kid,
+ * Book 8" leaves "hardluck". The prefix goes first, so a series named "... Book" keeps its
+ * own word: "Jungle Book 2" in "The Jungle Book" leaves "2".
  */
 function readSeriesTitle(title: string | undefined, prefixes: readonly string[]) {
   const raw = title ?? '';
   const key = looseKey(raw);
   const prefix = prefixes.find((p) => key.startsWith(p));
   let rest = prefix ? key.slice(prefix.length) : key;
+  let head = raw; // the title before its "Book <n>"
   const m = BOOK_NUMBER.exec(raw);
   const n = m ? Number(m[1]) : 0;
   const book = m && Number.isSafeInteger(n) && n > 0 ? n : 0;
   if (m && book) {
     const tail = looseKey(raw.slice(m.index));
     if (rest.endsWith(tail)) rest = rest.slice(0, rest.length - tail.length);
+    head = raw.slice(0, m.index);
+  }
+  // Scanned only when some series name could still end the rest: the same answer as
+  // always scanning, without a `looseKey` per word of every title the rail compares.
+  if (prefixes.some((p) => rest.length > p.length && rest.endsWith(p))) {
+    const suffix = seriesTitleSuffix(head, prefixes);
+    if (suffix && rest.length > suffix.length && rest.endsWith(suffix)) {
+      rest = rest.slice(0, rest.length - suffix.length);
+    }
   }
   return { key, rest, book };
+}
+
+/**
+ * A letter, mark or number: a word's code point (`seriesTitleSuffix`). A mark counts so a
+ * decomposed accent (NFD, as macOS folder names) never breaks its word.
+ */
+const WORD_CHAR = /[\p{L}\p{M}\p{N}]/u;
+
+/**
+ * The key of the longest series name (one of `prefixes`) that ends `head` as whole words
+ * after at least one other word, '' for none: "Diary of a Wimpy Kid" in "Hard Luck - Diary
+ * of a Wimpy Kid," or "The Meltdown: Diary of a Wimpy Kid", whatever joins them (" - ",
+ * ": ", ", ", a space). A name inside a word ("Wing" in "Redwing") or mid-title is never
+ * one. The server's `seriesSuffix` (`internal/upcoming/classify.go`) to the letter: a word
+ * starts at a `WORD_CHAR` after any other code point.
+ */
+function seriesTitleSuffix(head: string, prefixes: readonly string[]): string {
+  let seen = false; // a word seen before
+  let prev = false; // the previous code point a word's
+  let i = 0;
+  for (const c of head) {
+    const word = WORD_CHAR.test(c);
+    if (word && seen && !prev) {
+      const key = looseKey(head.slice(i));
+      if (prefixes.includes(key)) return key;
+    }
+    seen ||= word;
+    prev = word;
+    i += c.length;
+  }
+  return '';
 }
 
 /**
@@ -189,7 +232,8 @@ function readSeriesTitle(title: string | undefined, prefixes: readonly string[])
  * their `looseKey`s are equal; `loose` when their rests (`readSeriesTitle`, with
  * `seriesTitlePrefixes` of the rail's name and the book's series) are equal and not
  * empty, and, when the book's title carries "Book <n>", the work sits at position n (or
- * has none) and its own title carries no other number. So "Diary of a Wimpy Kid: Hard Luck (Book 8)" in "Diary of a Wimpy Kid" names
+ * has none) and its own title carries no other number. So "Diary of a Wimpy Kid: Hard Luck (Book 8)"
+ * and "Hard Luck - Diary of a Wimpy Kid, Book 8" in "Diary of a Wimpy Kid" name
  * "Hard Luck" at 8, while "Azarinth Healer: A LitRPG Adventure (Book 5)" never names the
  * work at 1 of that title. A bare number is never dropped: "Primal Hunter 15" never names
  * "Primal Hunter 16", and a title that is only the series' name names nothing. The

@@ -220,6 +220,21 @@ describe('DownloadControl', () => {
     expect(screen.getByText(/This browser plays this book converted by the server/)).toBeTruthy();
   });
 
+  // Edge QA: at 390 a plain-http origin's "Downloads unavailable" read "Downloads un...".
+  it('wraps the unavailable words onto two lines in a short row, nothing else', async () => {
+    mockControlsOverride = { supported: false, status: undefined, progress: 0 };
+    await mountWithPortal(<DownloadControl libraryId={1} path="b" book={book} short />);
+    expect(screen.getByText('Downloads unavailable').props.numberOfLines).toBe(2);
+    await mountWithPortal(<DownloadControl libraryId={1} path="b" book={book} />);
+    expect(screen.getByText('Downloads unavailable').props.numberOfLines).toBe(1);
+    mockControlsOverride = { status: 'downloaded', progress: 1 };
+    await mountWithPortal(<DownloadControl libraryId={1} path="b" book={book} short />);
+    expect(screen.getByText('Downloaded').props.numberOfLines).toBe(1);
+    mockControlsOverride = { status: undefined, progress: 0 };
+    await mountWithPortal(<DownloadControl libraryId={1} path="b" book={book} short />);
+    expect(screen.getByText('Download').props.numberOfLines).toBe(1);
+  });
+
   // fe#600: the offer showed, then turned into "Downloads unavailable" with no reason.
   it('shows a blank placeholder, never the offer, until the offline check has settled', async () => {
     mockControlsOverride = { checked: false, status: undefined, progress: 0 };

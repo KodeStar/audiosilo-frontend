@@ -6014,8 +6014,9 @@ chosen reading order: `owned`, `elsewhere` (a copy on another signed-in server, 
 author) or `ghost` (a community entry nobody has; a local gap without community data is only
 "Book 3"). A book the server did not place is matched to a rail work by title with
 `sameSeriesTitle` (server#665): `exact` for the whole title, `loose` for the title with the
-series' name (with and without "The") cut first and then a trailing "Book <n>" ("Book" a word
-of its own: "Notebook 2" carries none), never a bare number, and only when the work sits at
+series' name (with and without "The") cut first, then a trailing "Book <n>" ("Book" a word
+of its own: "Notebook 2" carries none), then the series' name ending what is left as whole words
+after another word ("Hard Luck - Diary of a Wimpy Kid, Book 8", `seriesTitleSuffix`), never a bare number, and only when the work sits at
 position n (or has none) and its own title carries no other number (positions read as the
 server does, `strictSeriesSpan`); a book goes only to the work it names exactly, else the first
 it names loosely, never on to a later one (`titledWorkOf`, also for a copy on another server). The server's Upcoming (`internal/upcoming/classify.go`, `titleMatch`) holds a member
