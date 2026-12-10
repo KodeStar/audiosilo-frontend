@@ -213,6 +213,10 @@ describe('sameSeriesTitle', () => {
     ['Hard Luck: Diary of a Wimpy Kid Extras', 'Hard Luck Extras', '', 'wimpy', 'none'],
     ['Hard Luck: Diary of a Wimpy Kid Extras', 'Hard Luck', '8', 'wimpy', 'none'],
     ['Redwing', 'Red', '', 'wing', 'none'],
+    // A decomposed accent (NFD, as macOS folder names) is part of its word.
+    ['Cafe\u0301wing', 'Caf\u00e9', '', 'wing', 'none'],
+    ['Caf\u00e9wing', 'Caf\u00e9', '', 'wing', 'none'],
+    ['Cafe\u0301 - Wing', 'Caf\u00e9', '', 'wing', 'loose'],
   ])('%j names %j at %j (%s): %s', (book, member, position, set, want) => {
     expect(same(book, member, sets[set], position)).toBe(want);
   });

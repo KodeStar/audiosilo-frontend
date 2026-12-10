@@ -196,8 +196,11 @@ function readSeriesTitle(title: string | undefined, prefixes: readonly string[])
   return { key, rest, book };
 }
 
-/** A letter or number: where a word of a title starts (`seriesTitleSuffix`). */
-const WORD_CHAR = /[\p{L}\p{N}]/u;
+/**
+ * A letter, mark or number: a word's code point (`seriesTitleSuffix`). A mark counts so a
+ * decomposed accent (NFD, as macOS folder names) never breaks its word.
+ */
+const WORD_CHAR = /[\p{L}\p{M}\p{N}]/u;
 
 /**
  * The key of the longest series name (one of `prefixes`) that ends `head` as whole words
@@ -205,7 +208,7 @@ const WORD_CHAR = /[\p{L}\p{N}]/u;
  * of a Wimpy Kid," or "The Meltdown: Diary of a Wimpy Kid", whatever joins them (" - ",
  * ": ", ", ", a space). A name inside a word ("Wing" in "Redwing") or mid-title is never
  * one. The server's `seriesSuffix` (`internal/upcoming/classify.go`) to the letter: a word
- * starts at a letter or number after any other code point.
+ * starts at a letter, mark or number after any other code point.
  */
 function seriesTitleSuffix(head: string, prefixes: readonly string[]): string {
   let seen = false; // a word seen before
