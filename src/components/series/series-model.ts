@@ -208,7 +208,7 @@ const WORD_CHAR = /[\p{L}\p{M}\p{N}]/u;
  * of a Wimpy Kid," or "The Meltdown: Diary of a Wimpy Kid", whatever joins them (" - ",
  * ": ", ", ", a space). A name inside a word ("Wing" in "Redwing") or mid-title is never
  * one. The server's `seriesSuffix` (`internal/upcoming/classify.go`) to the letter: a word
- * starts at a letter, mark or number after any other code point.
+ * starts at a `WORD_CHAR` after any other code point.
  */
 function seriesTitleSuffix(head: string, prefixes: readonly string[]): string {
   let seen = false; // a word seen before
