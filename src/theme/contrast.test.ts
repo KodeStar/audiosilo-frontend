@@ -72,7 +72,9 @@ const NON_TEXT: [Token, Token[]][] = [
   ['borderStrong', ['background', 'card']],
   ['ring', ['background', 'card']],
   ['brand', ['background', 'card', 'track']],
-  // The slider's ink fill (`tone="ink"`, `primary`).
+  // The slider's ink fill (`tone="ink"`, `primary`), and the storage bar's high-contrast ink
+  // edge: the chart colours are not held to 3:1 on the track (several fall under it, more so
+  // on the high-contrast track), so that edge marks where the used part ends.
   ['primary', ['track']],
 ];
 

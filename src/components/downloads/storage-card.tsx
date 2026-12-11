@@ -42,7 +42,10 @@ export function StorageCard({
   className?: string;
 }) {
   const { t } = useTranslation();
-  // High contrast ends the used part with an ink edge against the track.
+  // High contrast ends the used part with an ink edge against the track: on the high-contrast
+  // track several chart colours (light chart-3 and chart-4, dark chart-1) and "Other apps"
+  // fall under 3:1, so the edge (`primary`, 3:1 on the track in contrast.test.ts) marks
+  // where the free space starts.
   const { highContrast } = useThemeScheme();
   const label = (s: StorageSegment) =>
     s.kind === 'server'
