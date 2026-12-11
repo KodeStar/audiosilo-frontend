@@ -173,7 +173,7 @@ export const colors = {
       seq3: '#e8649f', // --color-seq-3
       seq4: '#cc2b78', // --color-seq-4
       seq5: '#8f1550', // --color-seq-5
-      shelfEdge: '#d9dfe8', // --color-shelf-edge
+      shelfEdge: '#cdd4df', // --color-shelf-edge
       shelfShadow: 'rgba(18, 28, 54, 0.16)', // --color-shelf-shadow
       topbar: 'rgba(236, 239, 244, 0.86)', // --color-topbar
       glass: 'rgba(255, 255, 255, 0.72)', // --color-glass

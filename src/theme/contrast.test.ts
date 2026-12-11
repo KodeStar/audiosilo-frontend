@@ -157,6 +157,12 @@ describe.each(['light', 'dark'] as const)('high contrast over the normal %s colo
     }
   });
 
+  it('keeps the shelf plank at least as far from the page as it is normally', () => {
+    expect(contrast(high.shelfEdge, high.background)).toBeGreaterThanOrEqual(
+      contrast(normal.shelfEdge, normal.background),
+    );
+  });
+
   // Borders stay quiet: a small step from normal at most, never a bright outline around
   // every card, row and control (the 2.7.0 sets drew them near the text colour).
   it('keeps the plain border and the glass border under 2:1 on the page and on a card', () => {
