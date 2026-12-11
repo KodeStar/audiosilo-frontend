@@ -5781,7 +5781,9 @@ tokens, type and components; its section 17 maps them onto these files.
   `hasExistingInstall` BEFORE `resetStaleStorage` and writes `defaultSchemePref`; ThemeProvider awaits
   the same run, then only reads `audiosilo.theme` (`restoredSchemePref`, `src/theme/scheme-pref.ts`).
   `useTheme().toggleScheme()` flips light/dark (the profile menu, the palette). The
-  static web shell (`+html.tsx`) paints the OS scheme's background before mount.
+  static web shell (`+html.tsx`) paints the OS scheme's background before mount (the
+  high-contrast one under `prefers-contrast: more`, which System follows); ThemeProvider's web
+  effect takes over html, body and `#root` once hydrated.
   **High contrast** (fe#267): `useTheme().highContrast` is `highContrastActive(os, pref)`: the
   Settings > Appearance > High contrast choice (`highContrastPref`, `'system' | 'on' | 'off'`,
   stored under `audiosilo.highContrast`; `restoredHighContrast` reads 2.7.0's boolean as `true` ->
