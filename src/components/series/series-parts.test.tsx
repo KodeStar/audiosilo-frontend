@@ -34,7 +34,7 @@ const ghost = (over: Partial<SeriesEntry>): SeriesEntry =>
     ...over,
   }) as SeriesEntry;
 
-it('outlines the unused part of the series track in high contrast', async () => {
+it('draws the unused part of the series track as a plain track fill in high contrast', async () => {
   await render(
     <ThemeColorsProvider highContrast>
       <ProgressTrack
@@ -48,10 +48,19 @@ it('outlines the unused part of the series track in high contrast', async () => 
       />
     </ThemeColorsProvider>,
   );
-  const outlines = screen.getAllByTestId('track-outline', { includeHiddenElements: true });
-  expect(outlines).toHaveLength(2);
-  for (const outline of outlines) expect(outline.parent?.props.className).toContain('bg-track');
-  expect(outlines[0].parent?.children[1]).toHaveStyle({ width: '50%' });
+  expect(screen.queryByTestId('track-outline', { includeHiddenElements: true })).toBeNull();
+  const root = screen.toJSON() as unknown as {
+    children: { children: { props: { className?: string }; children: unknown[] | null }[] }[];
+  };
+  const segments = root.children[0].children;
+  expect(segments.map((s) => String(s.props.className).includes('bg-track'))).toEqual([
+    true,
+    true,
+    false,
+    false,
+  ]);
+  // The partial segment's one child is its brand fill.
+  expect(segments[0].children).toHaveLength(1);
 });
 
 describe('a ghost with a release date', () => {

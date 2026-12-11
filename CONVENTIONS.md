@@ -5657,9 +5657,8 @@ tokens, type and components; its section 17 maps them onto these files.
   aliases).
   - Use the semantic classes, which follow the theme on web AND native with **no `dark:` pair**:
     page `bg-background`, surfaces `bg-card` (sheets/dialogs `bg-popover`), quiet fills `bg-muted`,
-    slider and progress tracks `bg-track` (the brand fill holds 3:1 on it; high contrast
-    outlines it with `TrackOutline` from `ui/progress-bar`, rendered before the fill so the fill
-    covers it, and not on a track under about 4px: `ProgressBar outline={false}`), field outlines
+    slider and progress tracks `bg-track` (the brand fill holds 3:1 on it; high contrast moves
+    the track's own colour off the page, never an outline), field outlines
     `border-input`, text `text-foreground` / `text-muted-foreground` / `text-subtle-foreground`,
     hairlines `border-border`, pressed/hover `bg-accent`, status `text-destructive` / `success` /
     `warning` / `info`. Opacity modifiers work (`bg-brand/10`).
@@ -5783,11 +5782,15 @@ tokens, type and components; its section 17 maps them onto these files.
   the same run, then only reads `audiosilo.theme` (`restoredSchemePref`, `src/theme/scheme-pref.ts`).
   `useTheme().toggleScheme()` flips light/dark (the profile menu, the palette). The
   static web shell (`+html.tsx`) paints the OS scheme's background before mount.
-  **High contrast** (fe#267): `useTheme().highContrast` is on while the OS asks
-  (`src/theme/os-contrast.ts`: iOS `isDarkerSystemColorsEnabled` + `darkerSystemColorsChanged`,
-  Android `isHighTextContrastEnabled` + `highTextContrastChanged`; `os-contrast.web.ts`:
-  `matchMedia('(prefers-contrast: more)')` + `change`) OR Settings > Appearance > High contrast
-  (`highContrastPref`, `audiosilo.highContrast`, only a stored `true` counts; off follows the OS).
+  **High contrast** (fe#267): `useTheme().highContrast` is `highContrastActive(os, pref)`: the
+  Settings > Appearance > High contrast choice (`highContrastPref`, `'system' | 'on' | 'off'`,
+  stored under `audiosilo.highContrast`; `restoredHighContrast` reads 2.7.0's boolean as `true` ->
+  `on`, anything else -> `system`, since its off followed the OS) is On, or is System (the
+  default) while the OS asks (`src/theme/os-contrast.ts`: iOS `isDarkerSystemColorsEnabled` +
+  `darkerSystemColorsChanged`, Android `isHighTextContrastEnabled` + `highTextContrastChanged`;
+  `os-contrast.web.ts`: `matchMedia('(prefers-contrast: more)')` + `change`). Off holds the normal
+  colours whatever the OS asks. The sets strengthen text and surface separation, not borders
+  (tokens.json's comment; `contrast.test.ts` caps the borders).
   Both are read in the same hydrate chain as the theme, so the first paint is already right;
   `applyHighContrast` (`src/theme/high-contrast.ts`) then writes tokens.json's `highContrast` sets
   into both schemes' Uniwind variables (STYLEGUIDE section 17). Colours for a fixed scheme come from

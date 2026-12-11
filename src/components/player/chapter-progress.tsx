@@ -33,13 +33,7 @@ export function ChapterProgressLine({ className }: { className?: string }) {
       accessibilityElementsHidden
       className={cn('h-[2.5px]', className)}
     >
-      {/* A hairline: the high-contrast outline's two 1px edges would cover it. */}
-      <ProgressBar
-        fraction={fraction}
-        className="h-full"
-        fillTestID="chapter-progress-fill"
-        outline={false}
-      />
+      <ProgressBar fraction={fraction} className="h-full" fillTestID="chapter-progress-fill" />
     </View>
   );
 }

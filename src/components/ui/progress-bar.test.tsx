@@ -48,22 +48,12 @@ describe('ProgressBar', () => {
     expect(fillClass).not.toContain('bg-brand');
   });
 
-  it('outlines the track only in high contrast', async () => {
-    await render(<ProgressBar fraction={0.5} />);
+  it('draws no outline in high contrast: the track colour itself separates', async () => {
+    const { track } = await bar(highContrast(<ProgressBar fraction={0.5} fillTestID="fill" />));
+    expect(track).toContain('bg-track');
     expect(screen.queryByTestId('track-outline')).toBeNull();
-    await render(highContrast(<ProgressBar fraction={0.5} fillTestID="fill" />));
-    const outline = screen.getByTestId('track-outline');
-    expect(String(outline.props.className)).toContain('border-input');
-    // Under the fill (an earlier sibling), so its edges never cover the value.
-    const siblings = (outline.parent?.children ?? []) as unknown as Node[];
-    expect(siblings.map((s) => (s.props as { testID?: string }).testID)).toEqual([
-      'track-outline',
-      'fill',
-    ]);
-  });
-
-  it('leaves a hairline without the outline', async () => {
-    await render(highContrast(<ProgressBar fraction={0.5} className="h-[2px]" outline={false} />));
-    expect(screen.queryByTestId('track-outline')).toBeNull();
+    // The fill is the track's only child.
+    const root = screen.toJSON() as unknown as Node;
+    expect(root.children).toHaveLength(1);
   });
 });

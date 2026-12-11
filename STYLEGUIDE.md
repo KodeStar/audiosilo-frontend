@@ -230,7 +230,7 @@ Web dark-mode rule: define dark under `@media (prefers-color-scheme: dark) { :ro
 | `--success-foreground` | `#ffffff` | `#0a0f1e` | The check on a solid success fill (the finished flag on covers and spines; white on the dark green was 2.1:1) |
 | `--subtle-foreground` | `#636e87` | `#818ba2` | The quietest text (counts, "of goal", sync state, placeholders): AA, a step under `--muted-foreground` |
 | `--border-strong` / `--input` | `#848ea3` | `#5c6886` | Outline buttons, chips, the switch off, check boxes; field outlines. 3:1 on the page and cards (WCAG 1.4.11); plain `--border` is a decorative divider |
-| `--track` | `#d9dee7` | `#263150` | The slider and progress track. The brand fill on it carries the value, so it holds 3:1 (3.40 light, 3.74 dark) and the track stays light on the page (1.26 / 1.49). In high contrast progress bars, segmented tracks, the storage chart and the slider draw a 1px `--input` outline on it (`TrackOutline`, under the fill), so its full length shows at 4.5:1; `ProgressRing` tracks and hairlines under about 4px (the mini player's chapter line) are not outlined |
+| `--track` | `#d9dee7` | `#263150` | The slider and progress track. The brand fill on it carries the value, so it holds 3:1 (3.40 light, 3.74 dark) and the track stays light on the page (1.26 / 1.49). High contrast moves the track itself further from the page and from a card (1.32 / 1.76 on the page), the brand fill still 3:1 on it (3.02 / 3.17); no track is outlined |
 | `--info` | `#2c56c9` | `#7d9bf2` | "On Maya's Shelf" (a friend's server), "Also on ..." |
 | `--seq-0..5` | pink ramp | pink ramp | Listening calendar heatmap only |
 | `--chart-1..5` | fixed order | fixed order | Storage per server, any categorical chart. A sixth series folds into "Other". Where the view already has its pink thing (the Downloads page), start at `chart-2` and use `chart-1` last. |
@@ -728,10 +728,15 @@ layer. Shortcuts never fire while typing.
 - Palette is a combobox + listbox; menus, tabs, sheets and dialogs are keyboard operable and `aria-modal`.
 - Contrast: every text token meets AA (4.5:1) on the surfaces it sits on, the field outline and strong border meet 3:1,
   and the brand fill meets 3:1 on the page and on its track, in both themes (`src/theme/contrast.test.ts`); pink text uses `--brand-ink`.
-- High contrast: when the OS asks (iOS Increase Contrast, Android high contrast text, web `prefers-contrast: more`)
-  or Settings > Appearance > High contrast is on, the high-contrast token sets (section 17) replace the normal ones:
-  muted and subtle text at 7:1, the plain border at 3:1, strong borders and outlines at 4.5:1, stronger status
-  colours, outlined progress and slider tracks. Same layout and surfaces; Light / Dark / System unchanged.
+- High contrast: Settings > Appearance > High contrast is System (the default: on while the OS asks, iOS Increase
+  Contrast, Android high contrast text, web `prefers-contrast: more`), On or Off (Off holds whatever the OS asks).
+  While on, the high-contrast token sets (section 17) replace the normal ones, the way Increase Contrast widens the
+  gap between background and foreground rather than outlining things: the strongest text (white on dark, near
+  black on light), muted and subtle text at 7:1, stronger status colours, and surfaces further apart (dark lifts
+  cards, popovers and fills off the page; light darkens the page under its white cards, and its fills), the
+  progress and slider track too. Borders, glass borders and field outlines move only a small step: the plain and
+  glass borders stay under 2:1 on the page and on a card, field outlines and strong borders under 4.5:1, so no card,
+  row or control gets a bright outline. Same layout; Light / Dark / System unchanged.
 - Charts have `role="img"` + labels and a list alternative nearby (ranked lists, the journal).
 - 44 pt targets (64 in kids mode), Dynamic Type / Android font scale, reduce motion and haptics toggles, car mode
   (four 120 px targets) when CarPlay or Android Auto connects.
@@ -794,8 +799,8 @@ The CSS in section 3 is the design reference. In the app:
 - **High contrast is a run-time swap, not a third theme.** The high-contrast sets are not in the CSS:
   `ThemeProvider` writes them into Uniwind's `light` and `dark` theme variables (`applyHighContrast` in
   `src/theme/high-contrast.ts`, `Uniwind.updateCSSVariables`, both schemes at once; off writes the normal values
-  back) while the OS asks (`src/theme/os-contrast{,.web}.ts`) or the persisted switch (`audiosilo.highContrast`)
-  is on, so every class, `dark:` variant, scoped theme and `useThemeColors()` follows with no other change. Read
+  back) while the persisted choice (`audiosilo.highContrast`: `system` | `on` | `off`) is On, or is System and
+  the OS asks (`src/theme/os-contrast{,.web}.ts`), so every class, `dark:` variant, scoped theme and `useThemeColors()` follows with no other change. Read
   a fixed scheme's colours with `themeColors(scheme, highContrast)`, never `colors.dark` directly, and the
   resolved scheme with `useThemeScheme()`. `src/theme/contrast.test.ts` holds every set to its ratios.
 - **Tailwind's default palette is switched off** (`--color-*: initial`), so `bg-gray-200` or `text-red-500`
