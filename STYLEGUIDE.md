@@ -729,7 +729,7 @@ layer. Shortcuts never fire while typing.
 - Contrast: every text token meets AA (4.5:1) on the surfaces it sits on, the field outline and strong border meet 3:1,
   and the brand fill meets 3:1 on the page and on its track, in both themes (`src/theme/contrast.test.ts`); pink text uses `--brand-ink`.
 - High contrast: Settings > Appearance > High contrast is System (the default: on while the OS asks, iOS Increase
-  Contrast, Android high contrast text, web `prefers-contrast: more`), On or Off (Off holds whatever the OS asks).
+  Contrast, Android high contrast text, web `prefers-contrast: more`), On or Off (On and Off ignore what the OS asks).
   While on, the high-contrast token sets (section 17) replace the normal ones, the way Increase Contrast widens the
   gap between background and foreground rather than outlining things: the strongest text (white on dark, near
   black on light), muted and subtle text at 7:1, stronger status colours, and surfaces further apart (dark lifts

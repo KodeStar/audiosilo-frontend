@@ -66,8 +66,8 @@ type ThemeContextValue = {
   /** The OS asks for more contrast (iOS Increase Contrast, Android high contrast text,
    * web `prefers-contrast: more`). */
   osHighContrast: boolean;
-  /** Settings > Appearance > High contrast: System follows the OS; On and Off hold whatever
-   * it asks. */
+  /** Settings > Appearance > High contrast: System follows the OS; On and Off ignore
+   * what it asks. */
   highContrastPref: HighContrastPref;
   setHighContrastPref: (pref: HighContrastPref) => void;
 };

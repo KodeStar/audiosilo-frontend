@@ -366,7 +366,7 @@ function AppearancePane() {
           accessibilityLabel={t('settings.appearance.label')}
         />
       </SettingRow>
-      {/* System follows the device; On and Off hold whatever it asks. */}
+      {/* System follows the device; On and Off ignore what it asks. */}
       <SettingRow
         control="wide"
         testID="settings-high-contrast"

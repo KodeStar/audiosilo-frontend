@@ -24,7 +24,7 @@ export function restoredHighContrast(saved: unknown): HighContrastPref {
 }
 
 /**
- * Whether the high-contrast colours are in effect: `on` and `off` whatever the OS asks;
+ * Whether the high-contrast colours are in effect: `on` always, `off` never, whatever the OS asks;
  * `system` while the OS asks for more contrast (iOS Increase Contrast, Android high
  * contrast text, web `prefers-contrast: more`).
  */
