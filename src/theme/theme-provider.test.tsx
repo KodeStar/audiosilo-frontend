@@ -36,14 +36,13 @@ jest.mock('./os-contrast', () => ({
 /* eslint-disable import/first */
 import { forgetStorageMigration } from '@/lib/storage-migration';
 
-import { applyHighContrast } from './high-contrast';
+import { applyHighContrast, HIGH_CONTRAST_PREFS } from './high-contrast';
 import { colors } from './tokens';
-import { type HighContrastPref, ThemeProvider, useTheme, type SchemePref } from './theme-provider';
+import { ThemeProvider, useTheme, type SchemePref } from './theme-provider';
 import { useThemeColors } from './use-theme-colors';
 /* eslint-enable import/first */
 
 const PREFS: SchemePref[] = ['light', 'dark', 'system'];
-const CONTRAST: HighContrastPref[] = ['system', 'on', 'off'];
 
 function Probe() {
   const theme = useTheme();
@@ -55,7 +54,7 @@ function Probe() {
         {`${theme.highContrast}:${theme.highContrastPref}:${theme.osHighContrast}`}
       </Text>
       <Text testID="muted">{themed.mutedForeground}</Text>
-      {CONTRAST.map((c) => (
+      {HIGH_CONTRAST_PREFS.map((c) => (
         <Pressable key={c} testID={`hc-${c}`} onPress={() => theme.setHighContrastPref(c)} />
       ))}
       {PREFS.map((p) => (

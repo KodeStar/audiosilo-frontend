@@ -8,7 +8,10 @@ export const HIGH_CONTRAST_STORAGE_KEY = 'audiosilo.highContrast';
 /** Settings > Appearance > High contrast: follow the OS, or on / off whatever it asks. */
 export type HighContrastPref = 'system' | 'on' | 'off';
 
-const HIGH_CONTRAST_PREFS: readonly HighContrastPref[] = ['system', 'on', 'off'];
+export const HIGH_CONTRAST_PREFS: readonly HighContrastPref[] = ['system', 'on', 'off'];
+
+export const isHighContrastPref = (value: unknown): value is HighContrastPref =>
+  HIGH_CONTRAST_PREFS.includes(value as HighContrastPref);
 
 /**
  * The stored choice: a stored pref as is. Builds up to 2.7.0 stored a boolean switch whose
@@ -17,9 +20,7 @@ const HIGH_CONTRAST_PREFS: readonly HighContrastPref[] = ['system', 'on', 'off']
  */
 export function restoredHighContrast(saved: unknown): HighContrastPref {
   if (saved === true) return 'on';
-  return HIGH_CONTRAST_PREFS.includes(saved as HighContrastPref)
-    ? (saved as HighContrastPref)
-    : 'system';
+  return isHighContrastPref(saved) ? saved : 'system';
 }
 
 /**

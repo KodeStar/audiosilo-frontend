@@ -44,7 +44,6 @@ import { SettingRow, SettingsCard } from './settings-row';
  */
 
 const APPEARANCE: SchemePref[] = ['light', 'dark', 'system'];
-const CONTRAST: HighContrastPref[] = ['system', 'on', 'off'];
 
 const sec = (v: number) => `${v}s`;
 const mins = (v: number) => `${Math.round(v / 60)}m`;
@@ -347,10 +346,10 @@ function AppearancePane() {
     value,
     label: t(`settings.appearance.${value}`),
   }));
-  const contrastOptions = CONTRAST.map((value) => ({
-    value,
-    label: value === 'system' ? t('settings.appearance.system') : t(`common.${value}`),
-  }));
+  const contrastOptions: SegmentedOption<HighContrastPref>[] = [
+    { value: 'system', label: t('settings.appearance.system') },
+    ...useOnOff(),
+  ];
   return (
     <SettingsCard testID="settings-pane-appearance">
       <SettingRow
