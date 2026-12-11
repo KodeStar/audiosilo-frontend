@@ -130,8 +130,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         // the stored theme.
         if (scheme) Uniwind.setTheme(scheme);
         // Before first paint, so a high-contrast launch never shows the normal colours. A
-        // failed write leaves plain normal contrast: the states stay at System, so the
-        // effect below does not ask for high contrast again.
+        // failed write leaves the states at their defaults (System, the OS not asking unless
+        // the watcher already said so), so the effect below writes the normal colours back
+        // over a part-way write, or tries high contrast once more if the OS asks.
         const osNow = watchedOs.current ?? os;
         if (!applyHighContrast(highContrastActive(osNow, pref))) return;
         setHighContrastPrefState(pref);
@@ -160,8 +161,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   );
 
   useEffect(() => {
-    // A failed write keeps whatever colours are in place; the next pick or OS change
-    // writes again.
+    // A failed write keeps whatever colours are in place (`highContrast` still reads as
+    // asked); only the next change of `highContrast` writes again, not a repeat pick of the
+    // same choice or a scheme change.
     if (hydrated) applyHighContrast(highContrast);
   }, [hydrated, highContrast]);
 
