@@ -57,8 +57,10 @@ export function contrastVariables(
   );
 }
 
-// What the theme variables hold now: the CSS starts with the normal colours.
-let applied = false;
+// What the theme variables hold now: the CSS starts with the normal colours. `null` after
+// a write that threw part way (one scheme may hold either set), so the next call writes
+// both schemes whatever it asks.
+let applied: boolean | null = false;
 
 /**
  * Puts the light and dark theme variables to their normal or high-contrast values, so
@@ -67,10 +69,12 @@ let applied = false;
  * Turning it off writes the normal values back (Uniwind has no "reset"). Writes nothing
  * when the variables already hold what is asked, so a launch without high contrast leaves
  * them alone. Web: rules in Uniwind's own `<style>` (`.light{}` / `.dark{}`), which
- * outrank the layered theme CSS; native: Uniwind's per-theme variable store.
+ * outrank the layered theme CSS; native: Uniwind's per-theme variable store. Throws when
+ * a write fails, and the next call then writes again.
  */
 export function applyHighContrast(highContrast: boolean): void {
   if (highContrast === applied) return;
+  applied = null;
   for (const scheme of ['light', 'dark'] as const) {
     Uniwind.updateCSSVariables(scheme, contrastVariables(scheme, highContrast));
   }

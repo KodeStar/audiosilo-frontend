@@ -250,6 +250,27 @@ describe('ThemeProvider (Uniwind)', () => {
       expect(screen.getByTestId('muted')).toHaveTextContent(colors.light.mutedForeground);
     });
 
+    it('stays up when a later pick cannot write the variables, and writes on the next pick', async () => {
+      await AsyncStorage.setItem('audiosilo.theme', JSON.stringify('light'));
+      await mount();
+      // The light scheme's write lands, the dark one's throws: either set may be in place.
+      updateVars
+        .mockImplementationOnce(() => undefined)
+        .mockImplementationOnce(() => {
+          throw new Error('no variable store');
+        });
+      await fireEvent.press(screen.getByTestId('hc-on'));
+      expect(screen.getByTestId('probe')).toHaveTextContent('light:light');
+      expect(screen.getByTestId('contrast')).toHaveTextContent('true:on:false');
+
+      updateVars.mockClear();
+      await fireEvent.press(screen.getByTestId('hc-off'));
+      expect(screen.getByTestId('contrast')).toHaveTextContent('false:off:false');
+      expect(updateVars).toHaveBeenCalledTimes(2);
+      expect(lastMuted('light')).toBe(colors.light.mutedForeground);
+      expect(lastMuted('dark')).toBe(colors.dark.mutedForeground);
+    });
+
     it('reads a stored value it does not know as System', async () => {
       await AsyncStorage.setItem('audiosilo.highContrast', JSON.stringify('yes'));
       await mount();

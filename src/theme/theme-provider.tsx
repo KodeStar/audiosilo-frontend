@@ -160,7 +160,14 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   );
 
   useEffect(() => {
-    if (hydrated) applyHighContrast(highContrast);
+    if (!hydrated) return;
+    try {
+      applyHighContrast(highContrast);
+    } catch {
+      // As at launch: a failed write keeps whatever colours are in place, and the app
+      // stays usable (an effect's throw would reach the error boundary). The next pick or
+      // OS change writes again.
+    }
   }, [hydrated, highContrast]);
 
   // Keep the web document backdrop in sync with the resolved scheme and contrast. The
