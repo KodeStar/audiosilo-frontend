@@ -17,6 +17,7 @@ import {
   applyHighContrast,
   HIGH_CONTRAST_STORAGE_KEY,
   highContrastActive,
+  type HighContrastPref,
   restoredHighContrast,
   themeColors,
 } from '@/theme/high-contrast';
@@ -28,7 +29,7 @@ import '@/global.css';
 
 void SplashScreen.preventAutoHideAsync();
 
-export type { SchemePref };
+export type { HighContrastPref, SchemePref };
 
 /**
  * The Stacks fonts, one family per weight (React Native has no font fallback or
@@ -59,14 +60,16 @@ type ThemeContextValue = {
   setPref: (p: SchemePref) => void;
   /** Flip to the other explicit scheme (light <-> dark) from the resolved one. */
   toggleScheme: () => void;
-  /** The high-contrast colours are in effect (the OS asks, or the switch is on). */
+  /** The high-contrast colours are in effect (`highContrastActive`: On, or System while
+   * the OS asks). */
   highContrast: boolean;
   /** The OS asks for more contrast (iOS Increase Contrast, Android high contrast text,
    * web `prefers-contrast: more`). */
   osHighContrast: boolean;
-  /** Settings > Appearance > High contrast: on forces it; off follows the OS. */
-  highContrastPref: boolean;
-  setHighContrastPref: (on: boolean) => void;
+  /** Settings > Appearance > High contrast: System follows the OS; On and Off hold whatever
+   * it asks. */
+  highContrastPref: HighContrastPref;
+  setHighContrastPref: (pref: HighContrastPref) => void;
 };
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
@@ -86,14 +89,15 @@ const ThemeContext = createContext<ThemeContextValue | null>(null);
  * derived from those.
  *
  * High contrast lays the tokens.json `highContrast` sets over both schemes' theme
- * variables (`applyHighContrast`) while the OS asks for more contrast or the persisted
- * switch is on; it is restored with the theme, before first paint, and the OS setting
- * is watched for changes. Light / Dark / System work the same either way.
+ * variables (`applyHighContrast`) while the persisted choice is On, or is System (the
+ * default) and the OS asks for more contrast; Off keeps the normal colours. It is
+ * restored with the theme, before first paint, and the OS setting is watched for
+ * changes. Light / Dark / System work the same either way.
  */
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const { theme, hasAdaptiveThemes } = useUniwind();
   const [hydrated, setHydrated] = useState(false);
-  const [highContrastPref, setHighContrastPrefState] = useState(false);
+  const [highContrastPref, setHighContrastPrefState] = useState<HighContrastPref>('system');
   const [osHighContrast, setOsHighContrast] = useState(false);
   const highContrast = highContrastActive(osHighContrast, highContrastPref);
   // The OS setting as the watcher last reported it (null: not since launch). A change in
@@ -113,7 +117,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
           // A failed read must not wedge first paint (render is gated on `hydrated`);
           // Uniwind then follows the OS until the user picks a theme.
           getItem<unknown>(THEME_STORAGE_KEY).then(restoredSchemePref, () => null),
-          getItem<unknown>(HIGH_CONTRAST_STORAGE_KEY).then(restoredHighContrast, () => false),
+          getItem<unknown>(HIGH_CONTRAST_STORAGE_KEY).then(
+            restoredHighContrast,
+            (): HighContrastPref => 'system',
+          ),
           readOsHighContrast(),
         ]),
       )
@@ -172,9 +179,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     void setItem(THEME_STORAGE_KEY, p);
   };
   const toggleScheme = () => setPref(theme === 'dark' ? 'light' : 'dark');
-  const setHighContrastPref = (on: boolean) => {
-    setHighContrastPrefState(on);
-    void setItem(HIGH_CONTRAST_STORAGE_KEY, on);
+  const setHighContrastPref = (p: HighContrastPref) => {
+    setHighContrastPrefState(p);
+    void setItem(HIGH_CONTRAST_STORAGE_KEY, p);
   };
 
   if (!fontsReady || !hydrated) return null;

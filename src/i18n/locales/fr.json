@@ -69,8 +69,8 @@
     },
     "highContrast": {
       "label": "Contraste élevé",
-      "description": "Texte et bordures plus marqués. Désactivé suit le réglage de contraste de cet appareil.",
-      "deviceOn": "Activé : cet appareil demande plus de contraste. Modifiez-le dans ses réglages d'accessibilité."
+      "description": "Texte plus marqué et arrière-plans mieux séparés. Système suit le réglage de contraste de cet appareil.",
+      "deviceOn": "Texte plus marqué et arrière-plans mieux séparés. Système : cet appareil demande plus de contraste, il est donc activé."
     },
     "language": {
       "label": "Langue",

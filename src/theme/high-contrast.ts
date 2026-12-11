@@ -2,21 +2,33 @@ import { Uniwind } from 'uniwind';
 
 import { colors, type ThemeColors } from '@/theme/tokens';
 
-/** Where the Settings > Appearance "High contrast" switch is stored (AsyncStorage). */
+/** Where the Settings > Appearance "High contrast" choice is stored (AsyncStorage). */
 export const HIGH_CONTRAST_STORAGE_KEY = 'audiosilo.highContrast';
 
-/** The stored switch: only a stored `true` turns it on; anything else (nothing stored, a
- * corrupt value) is off, which follows the OS. */
-export const restoredHighContrast = (saved: unknown): boolean => saved === true;
+/** Settings > Appearance > High contrast: follow the OS, or on / off whatever it asks. */
+export type HighContrastPref = 'system' | 'on' | 'off';
+
+const HIGH_CONTRAST_PREFS: readonly HighContrastPref[] = ['system', 'on', 'off'];
 
 /**
- * Whether the high-contrast colours are in effect: when the OS asks for more contrast
- * (iOS Increase Contrast, Android high contrast text, web `prefers-contrast: more`) OR
- * the app's switch is on. The switch only adds: off follows the OS, so it never turns
- * off what the device asks for.
+ * The stored choice: a stored pref as is. Builds up to 2.7.0 stored a boolean switch whose
+ * off followed the OS, so a legacy `true` is `on` and a legacy `false` is `system`, as is
+ * anything else (nothing stored, a corrupt value). Not written back: the next pick does.
  */
-export const highContrastActive = (osAsks: boolean, switchOn: boolean): boolean =>
-  osAsks || switchOn;
+export function restoredHighContrast(saved: unknown): HighContrastPref {
+  if (saved === true) return 'on';
+  return HIGH_CONTRAST_PREFS.includes(saved as HighContrastPref)
+    ? (saved as HighContrastPref)
+    : 'system';
+}
+
+/**
+ * Whether the high-contrast colours are in effect: `on` and `off` whatever the OS asks;
+ * `system` while the OS asks for more contrast (iOS Increase Contrast, Android high
+ * contrast text, web `prefers-contrast: more`).
+ */
+export const highContrastActive = (osAsks: boolean, pref: HighContrastPref): boolean =>
+  pref === 'on' || (pref === 'system' && osAsks);
 
 /** A scheme's semantic colours, normal or high contrast (the generated token objects, so
  * the result is stable for a given pair). */
