@@ -63,8 +63,9 @@ const TEXT: [Token, Token[]][] = [
  * strong border (outline buttons, chips, the switch off, a check box), the focus ring,
  * and the brand fill (progress, playhead) on the page AND on the slider and progress
  * track: the fill against the track carries the value, so the track stays light (it may
- * sit under 3:1 on the page; high contrast outlines it in `input`, held to 4.5:1 below).
- * The plain `border` is a decorative divider in the normal sets (high contrast raises it).
+ * sit under 3:1 on the page; high contrast moves the track itself further off the page).
+ * The plain `border` is a decorative divider in every set (high contrast moves it only a
+ * small step, capped below).
  */
 const NON_TEXT: [Token, Token[]][] = [
   ['input', ['background', 'card']],

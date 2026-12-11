@@ -14,7 +14,6 @@ jest.mock('@/lib/layout', () => ({
 import { formatReleaseDate } from '@/lib/format';
 
 import type { SeriesEntry } from './series-model';
-import { ThemeColorsProvider } from '@/theme/use-theme-colors';
 
 import { EntryList, ProgressTrack, ShelfCaption } from './series-parts';
 /* eslint-enable import/first */
@@ -34,21 +33,18 @@ const ghost = (over: Partial<SeriesEntry>): SeriesEntry =>
     ...over,
   }) as SeriesEntry;
 
-it('draws the unused part of the series track as a plain track fill in high contrast', async () => {
+it('draws the unused part of the series track on the track colour, the read part in brand', async () => {
   await render(
-    <ThemeColorsProvider highContrast>
-      <ProgressTrack
-        label="50%"
-        segments={[
-          { key: '1', flex: 1, state: 'partial', fraction: 0.5 },
-          { key: '2', flex: 1, state: 'unread', fraction: 0 },
-          { key: '3', flex: 1, state: 'finished', fraction: 1 },
-          { key: '4', flex: 1, state: 'missing', fraction: 0 },
-        ]}
-      />
-    </ThemeColorsProvider>,
+    <ProgressTrack
+      label="50%"
+      segments={[
+        { key: '1', flex: 1, state: 'partial', fraction: 0.5 },
+        { key: '2', flex: 1, state: 'unread', fraction: 0 },
+        { key: '3', flex: 1, state: 'finished', fraction: 1 },
+        { key: '4', flex: 1, state: 'missing', fraction: 0 },
+      ]}
+    />,
   );
-  expect(screen.queryByTestId('track-outline', { includeHiddenElements: true })).toBeNull();
   const root = screen.toJSON() as unknown as {
     children: { children: { props: { className?: string }; children: unknown[] | null }[] }[];
   };
