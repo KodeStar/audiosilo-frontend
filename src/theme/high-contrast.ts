@@ -10,7 +10,7 @@ export type HighContrastPref = 'system' | 'on' | 'off';
 
 export const HIGH_CONTRAST_PREFS: readonly HighContrastPref[] = ['system', 'on', 'off'];
 
-export const isHighContrastPref = (value: unknown): value is HighContrastPref =>
+const isHighContrastPref = (value: unknown): value is HighContrastPref =>
   HIGH_CONTRAST_PREFS.includes(value as HighContrastPref);
 
 /**
