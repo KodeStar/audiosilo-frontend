@@ -97,13 +97,13 @@ describe('applyHighContrast', () => {
     expect(update).toHaveBeenCalledWith('dark', contrastVariables('dark', false));
   });
 
-  it('writes both schemes on the next call after a write that threw part way', () => {
+  it('writes both schemes on the next call after a write that failed part way', () => {
     update
       .mockImplementationOnce(() => undefined)
       .mockImplementationOnce(() => {
         throw new Error('no variable store');
       });
-    expect(() => applyHighContrast(true)).toThrow('no variable store');
+    expect(applyHighContrast(true)).toBe(false);
 
     // The light scheme holds the high-contrast set now: asking for normal writes it back.
     update.mockClear();
