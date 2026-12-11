@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
-import { Pressable, Text } from 'react-native';
+import { Platform, Pressable, Text } from 'react-native';
 import { Uniwind } from 'uniwind';
 
 // global.css is compiled by Uniwind's Metro transformer; the Node test runtime can't
@@ -36,7 +36,7 @@ jest.mock('./os-contrast', () => ({
 /* eslint-disable import/first */
 import { forgetStorageMigration } from '@/lib/storage-migration';
 
-import { applyHighContrast } from './high-contrast';
+import { applyHighContrast, HIGH_CONTRAST_PREFS } from './high-contrast';
 import { colors } from './tokens';
 import { ThemeProvider, useTheme, type SchemePref } from './theme-provider';
 import { useThemeColors } from './use-theme-colors';
@@ -54,8 +54,9 @@ function Probe() {
         {`${theme.highContrast}:${theme.highContrastPref}:${theme.osHighContrast}`}
       </Text>
       <Text testID="muted">{themed.mutedForeground}</Text>
-      <Pressable testID="hc-on" onPress={() => theme.setHighContrastPref(true)} />
-      <Pressable testID="hc-off" onPress={() => theme.setHighContrastPref(false)} />
+      {HIGH_CONTRAST_PREFS.map((c) => (
+        <Pressable key={c} testID={`hc-${c}`} onPress={() => theme.setHighContrastPref(c)} />
+      ))}
       {PREFS.map((p) => (
         <Pressable key={p} testID={`set-${p}`} onPress={() => theme.setPref(p)} />
       ))}
@@ -182,38 +183,38 @@ describe('ThemeProvider (Uniwind)', () => {
   });
 
   describe('high contrast', () => {
-    it('is off by default and leaves the theme variables alone', async () => {
+    it('follows the system by default and leaves the theme variables alone', async () => {
       await AsyncStorage.setItem('audiosilo.theme', JSON.stringify('light'));
       await mount();
-      expect(screen.getByTestId('contrast')).toHaveTextContent('false:false:false');
+      expect(screen.getByTestId('contrast')).toHaveTextContent('false:system:false');
       expect(screen.getByTestId('muted')).toHaveTextContent(colors.light.mutedForeground);
       expect(updateVars).not.toHaveBeenCalled();
     });
 
-    it('turns on with the switch, persists it, and writes the normal colours back off', async () => {
+    it('turns on with On, persists it, and writes the normal colours back with Off', async () => {
       await AsyncStorage.setItem('audiosilo.theme', JSON.stringify('light'));
       await mount();
       await fireEvent.press(screen.getByTestId('hc-on'));
-      expect(screen.getByTestId('contrast')).toHaveTextContent('true:true:false');
+      expect(screen.getByTestId('contrast')).toHaveTextContent('true:on:false');
       expect(screen.getByTestId('muted')).toHaveTextContent(
         colors.highContrast.light.mutedForeground,
       );
       expect(lastMuted('light')).toBe(colors.highContrast.light.mutedForeground);
       expect(lastMuted('dark')).toBe(colors.highContrast.dark.mutedForeground);
-      expect(await AsyncStorage.getItem('audiosilo.highContrast')).toBe('true');
+      expect(await AsyncStorage.getItem('audiosilo.highContrast')).toBe(JSON.stringify('on'));
 
       await fireEvent.press(screen.getByTestId('hc-off'));
-      expect(screen.getByTestId('contrast')).toHaveTextContent('false:false:false');
+      expect(screen.getByTestId('contrast')).toHaveTextContent('false:off:false');
       expect(lastMuted('light')).toBe(colors.light.mutedForeground);
       expect(lastMuted('dark')).toBe(colors.dark.mutedForeground);
-      expect(await AsyncStorage.getItem('audiosilo.highContrast')).toBe('false');
+      expect(await AsyncStorage.getItem('audiosilo.highContrast')).toBe(JSON.stringify('off'));
     });
 
-    it('restores the switch before first paint, and keeps it across a scheme change', async () => {
+    it('restores On before first paint, and keeps it across a scheme change', async () => {
       await AsyncStorage.setItem('audiosilo.theme', JSON.stringify('light'));
-      await AsyncStorage.setItem('audiosilo.highContrast', JSON.stringify(true));
+      await AsyncStorage.setItem('audiosilo.highContrast', JSON.stringify('on'));
       await mount();
-      expect(screen.getByTestId('contrast')).toHaveTextContent('true:true:false');
+      expect(screen.getByTestId('contrast')).toHaveTextContent('true:on:false');
       expect(lastMuted('light')).toBe(colors.highContrast.light.mutedForeground);
       await choose('dark');
       expect(screen.getByTestId('muted')).toHaveTextContent(
@@ -221,35 +222,72 @@ describe('ThemeProvider (Uniwind)', () => {
       );
     });
 
+    it('reads a 2.7.0 switch stored on as On', async () => {
+      mockOsContrast = true;
+      await AsyncStorage.setItem('audiosilo.highContrast', JSON.stringify(true));
+      await mount();
+      expect(screen.getByTestId('contrast')).toHaveTextContent('true:on:true');
+      await act(async () => mockOsListener?.(false));
+      expect(screen.getByTestId('contrast')).toHaveTextContent('true:on:false');
+    });
+
+    it('reads a 2.7.0 switch stored off as System (its off followed the OS)', async () => {
+      mockOsContrast = true;
+      await AsyncStorage.setItem('audiosilo.highContrast', JSON.stringify(false));
+      await mount();
+      expect(screen.getByTestId('contrast')).toHaveTextContent('true:system:true');
+    });
+
     it('keeps the stored theme and normal contrast when the variables cannot be written', async () => {
       await AsyncStorage.setItem('audiosilo.theme', JSON.stringify('light'));
-      await AsyncStorage.setItem('audiosilo.highContrast', JSON.stringify(true));
+      await AsyncStorage.setItem('audiosilo.highContrast', JSON.stringify('on'));
       updateVars.mockImplementationOnce(() => {
         throw new Error('no variable store');
       });
       await mount();
       expect(screen.getByTestId('probe')).toHaveTextContent('light:light');
-      expect(screen.getByTestId('contrast')).toHaveTextContent('false:false:false');
+      expect(screen.getByTestId('contrast')).toHaveTextContent('false:system:false');
       expect(screen.getByTestId('muted')).toHaveTextContent(colors.light.mutedForeground);
     });
 
-    it('ignores a stored value that is not true', async () => {
-      await AsyncStorage.setItem('audiosilo.highContrast', JSON.stringify('yes'));
+    it('stays up when a later pick cannot write the variables, and writes on the next pick', async () => {
+      await AsyncStorage.setItem('audiosilo.theme', JSON.stringify('light'));
       await mount();
-      expect(screen.getByTestId('contrast')).toHaveTextContent('false:false:false');
+      // The light scheme's write lands, the dark one's throws: either set may be in place.
+      updateVars
+        .mockImplementationOnce(() => undefined)
+        .mockImplementationOnce(() => {
+          throw new Error('no variable store');
+        });
+      await fireEvent.press(screen.getByTestId('hc-on'));
+      expect(screen.getByTestId('probe')).toHaveTextContent('light:light');
+      expect(screen.getByTestId('contrast')).toHaveTextContent('true:on:false');
+
+      updateVars.mockClear();
+      await fireEvent.press(screen.getByTestId('hc-off'));
+      expect(screen.getByTestId('contrast')).toHaveTextContent('false:off:false');
+      expect(updateVars).toHaveBeenCalledTimes(2);
+      expect(lastMuted('light')).toBe(colors.light.mutedForeground);
+      expect(lastMuted('dark')).toBe(colors.dark.mutedForeground);
     });
 
-    it('follows the OS when the switch is off, at launch and on a change', async () => {
+    it('reads a stored value it does not know as System', async () => {
+      await AsyncStorage.setItem('audiosilo.highContrast', JSON.stringify('yes'));
+      await mount();
+      expect(screen.getByTestId('contrast')).toHaveTextContent('false:system:false');
+    });
+
+    it('follows the OS on System, at launch and on a change', async () => {
       mockOsContrast = true;
       await mount();
-      expect(screen.getByTestId('contrast')).toHaveTextContent('true:false:true');
+      expect(screen.getByTestId('contrast')).toHaveTextContent('true:system:true');
 
       await act(async () => mockOsListener?.(false));
-      expect(screen.getByTestId('contrast')).toHaveTextContent('false:false:false');
+      expect(screen.getByTestId('contrast')).toHaveTextContent('false:system:false');
       expect(lastMuted('dark')).toBe(colors.dark.mutedForeground);
 
       await act(async () => mockOsListener?.(true));
-      expect(screen.getByTestId('contrast')).toHaveTextContent('true:false:true');
+      expect(screen.getByTestId('contrast')).toHaveTextContent('true:system:true');
       expect(lastMuted('dark')).toBe(colors.highContrast.dark.mutedForeground);
     });
 
@@ -262,16 +300,60 @@ describe('ThemeProvider (Uniwind)', () => {
       // The reader turns contrast on while the launch read (taken before) is on its way.
       await act(async () => mockOsListener?.(true));
       await act(async () => answer(false));
-      expect(screen.getByTestId('contrast')).toHaveTextContent('true:false:true');
+      expect(screen.getByTestId('contrast')).toHaveTextContent('true:system:true');
       expect(lastMuted('dark')).toBe(colors.highContrast.dark.mutedForeground);
     });
 
-    it('stays on with the switch when the OS stops asking', async () => {
+    it('keeps the normal colours on Off while the OS asks, at launch and on a change', async () => {
       mockOsContrast = true;
-      await AsyncStorage.setItem('audiosilo.highContrast', JSON.stringify(true));
+      await AsyncStorage.setItem('audiosilo.highContrast', JSON.stringify('off'));
+      await mount();
+      expect(screen.getByTestId('contrast')).toHaveTextContent('false:off:true');
+      expect(updateVars).not.toHaveBeenCalled();
+      await act(async () => mockOsListener?.(false));
+      await act(async () => mockOsListener?.(true));
+      expect(screen.getByTestId('contrast')).toHaveTextContent('false:off:true');
+      expect(updateVars).not.toHaveBeenCalled();
+
+      // Back to System, the OS's ask takes effect at once.
+      await fireEvent.press(screen.getByTestId('hc-system'));
+      expect(screen.getByTestId('contrast')).toHaveTextContent('true:system:true');
+      expect(lastMuted('dark')).toBe(colors.highContrast.dark.mutedForeground);
+      expect(await AsyncStorage.getItem('audiosilo.highContrast')).toBe(JSON.stringify('system'));
+    });
+
+    it('paints the web backdrop only once restored, so a high-contrast launch never shows the normal page', async () => {
+      const writes: string[] = [];
+      const el = () => ({
+        style: {
+          set backgroundColor(v: string) {
+            writes.push(v);
+          },
+        },
+      });
+      const fakeDocument = { documentElement: el(), body: el(), getElementById: () => el() };
+      const g = globalThis as { document?: unknown };
+      g.document = fakeDocument;
+      const restoreOs = jest.replaceProperty(Platform, 'OS', 'web');
+      try {
+        await AsyncStorage.setItem('audiosilo.theme', JSON.stringify('light'));
+        await AsyncStorage.setItem('audiosilo.highContrast', JSON.stringify('on'));
+        await mount();
+        expect(screen.getByTestId('contrast')).toHaveTextContent('true:on:false');
+        // html, body and #root, and never the normal page colour first.
+        expect(writes).toEqual(Array(3).fill(colors.highContrast.light.background));
+      } finally {
+        restoreOs.restore();
+        delete g.document;
+      }
+    });
+
+    it('stays on with On when the OS stops asking', async () => {
+      mockOsContrast = true;
+      await AsyncStorage.setItem('audiosilo.highContrast', JSON.stringify('on'));
       await mount();
       await act(async () => mockOsListener?.(false));
-      expect(screen.getByTestId('contrast')).toHaveTextContent('true:true:false');
+      expect(screen.getByTestId('contrast')).toHaveTextContent('true:on:false');
     });
   });
 });

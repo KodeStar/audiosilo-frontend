@@ -14,7 +14,6 @@ jest.mock('@/lib/layout', () => ({
 import { formatReleaseDate } from '@/lib/format';
 
 import type { SeriesEntry } from './series-model';
-import { ThemeColorsProvider } from '@/theme/use-theme-colors';
 
 import { EntryList, ProgressTrack, ShelfCaption } from './series-parts';
 /* eslint-enable import/first */
@@ -34,24 +33,30 @@ const ghost = (over: Partial<SeriesEntry>): SeriesEntry =>
     ...over,
   }) as SeriesEntry;
 
-it('outlines the unused part of the series track in high contrast', async () => {
+it('draws the unused part of the series track on the track colour, the read part in brand', async () => {
   await render(
-    <ThemeColorsProvider highContrast>
-      <ProgressTrack
-        label="50%"
-        segments={[
-          { key: '1', flex: 1, state: 'partial', fraction: 0.5 },
-          { key: '2', flex: 1, state: 'unread', fraction: 0 },
-          { key: '3', flex: 1, state: 'finished', fraction: 1 },
-          { key: '4', flex: 1, state: 'missing', fraction: 0 },
-        ]}
-      />
-    </ThemeColorsProvider>,
+    <ProgressTrack
+      label="50%"
+      segments={[
+        { key: '1', flex: 1, state: 'partial', fraction: 0.5 },
+        { key: '2', flex: 1, state: 'unread', fraction: 0 },
+        { key: '3', flex: 1, state: 'finished', fraction: 1 },
+        { key: '4', flex: 1, state: 'missing', fraction: 0 },
+      ]}
+    />,
   );
-  const outlines = screen.getAllByTestId('track-outline', { includeHiddenElements: true });
-  expect(outlines).toHaveLength(2);
-  for (const outline of outlines) expect(outline.parent?.props.className).toContain('bg-track');
-  expect(outlines[0].parent?.children[1]).toHaveStyle({ width: '50%' });
+  const root = screen.toJSON() as unknown as {
+    children: { children: { props: { className?: string }; children: unknown[] | null }[] }[];
+  };
+  const segments = root.children[0].children;
+  expect(segments.map((s) => String(s.props.className).includes('bg-track'))).toEqual([
+    true,
+    true,
+    false,
+    false,
+  ]);
+  // The partial segment's one child is its brand fill.
+  expect(segments[0].children).toHaveLength(1);
 });
 
 describe('a ghost with a release date', () => {

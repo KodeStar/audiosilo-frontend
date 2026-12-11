@@ -11,22 +11,34 @@ import {
 } from './high-contrast';
 import { colors } from './tokens';
 
-describe('highContrastActive (the OS x the switch)', () => {
+describe('highContrastActive (the pref x the OS)', () => {
   it.each([
-    [false, false, false],
-    [true, false, true],
-    [false, true, true],
-    [true, true, true],
-  ])('OS asks %s, switch on %s -> %s', (os, sw, on) => {
-    expect(highContrastActive(os, sw)).toBe(on);
+    ['system', false, false],
+    ['system', true, true],
+    ['on', false, true],
+    ['on', true, true],
+    ['off', false, false],
+    ['off', true, false],
+  ] as const)('%s with the OS asking %s -> %s', (pref, os, on) => {
+    expect(highContrastActive(os, pref)).toBe(on);
   });
 });
 
 describe('restoredHighContrast', () => {
-  it('is on only for a stored true', () => {
-    expect(restoredHighContrast(true)).toBe(true);
-    for (const v of [false, null, undefined, 'true', 1, {}]) {
-      expect(restoredHighContrast(v)).toBe(false);
+  it('keeps a stored pref as it is', () => {
+    for (const v of ['system', 'on', 'off'] as const) {
+      expect(restoredHighContrast(v)).toBe(v);
+    }
+  });
+
+  it("reads 2.7.0's switch: true is On, false (off followed the OS) is System", () => {
+    expect(restoredHighContrast(true)).toBe('on');
+    expect(restoredHighContrast(false)).toBe('system');
+  });
+
+  it('is System for nothing stored or a corrupt value', () => {
+    for (const v of [null, undefined, 'true', 'On', 1, {}]) {
+      expect(restoredHighContrast(v)).toBe('system');
     }
   });
 });
@@ -60,7 +72,7 @@ describe('contrastVariables', () => {
     // The same variables both ways, so turning it off puts every one back.
     expect(Object.keys(off)).toEqual(Object.keys(on));
     expect(Object.keys(on)).toHaveLength(Object.keys(tokens.highContrast[scheme]).length);
-    expect(on).not.toHaveProperty('--color-background');
+    expect(on).not.toHaveProperty('--color-brand');
     expect(on).not.toHaveProperty('--color-chart-1');
   });
 });
@@ -78,6 +90,22 @@ describe('applyHighContrast', () => {
     expect(update).toHaveBeenCalledWith('light', contrastVariables('light', true));
     expect(update).toHaveBeenCalledWith('dark', contrastVariables('dark', true));
 
+    update.mockClear();
+    applyHighContrast(false);
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(update).toHaveBeenCalledWith('light', contrastVariables('light', false));
+    expect(update).toHaveBeenCalledWith('dark', contrastVariables('dark', false));
+  });
+
+  it('writes both schemes on the next call after a write that failed part way', () => {
+    update
+      .mockImplementationOnce(() => undefined)
+      .mockImplementationOnce(() => {
+        throw new Error('no variable store');
+      });
+    expect(applyHighContrast(true)).toBe(false);
+
+    // The light scheme holds the high-contrast set now: asking for normal writes it back.
     update.mockClear();
     applyHighContrast(false);
     expect(update).toHaveBeenCalledTimes(2);

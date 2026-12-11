@@ -69,8 +69,8 @@
     },
     "highContrast": {
       "label": "Hoher Kontrast",
-      "description": "Kräftigere Schrift und Rahmen. Aus folgt der Kontrasteinstellung dieses Geräts.",
-      "deviceOn": "An: Dieses Gerät verlangt mehr Kontrast. Ändern lässt sich das in seinen Bedienungshilfen."
+      "description": "Kräftigere Schrift und deutlicher abgesetzte Hintergründe. System folgt der Kontrasteinstellung dieses Geräts.",
+      "deviceOn": "Kräftigere Schrift und deutlicher abgesetzte Hintergründe. System: Dieses Gerät verlangt mehr Kontrast, daher ist er eingeschaltet."
     },
     "language": {
       "label": "Sprache",

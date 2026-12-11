@@ -31,7 +31,7 @@ import { openSupport } from '@/lib/support';
 import { shakeAvailable } from '@/playback/use-shake-to-extend';
 import type { Connection } from '@/stores/session';
 import { useSettings, type AutoSleepType } from '@/stores/settings';
-import { useTheme, type SchemePref } from '@/theme/theme-provider';
+import { type HighContrastPref, useTheme, type SchemePref } from '@/theme/theme-provider';
 
 import type { SettingsPane } from './settings-model';
 import { SettingRow, SettingsCard } from './settings-row';
@@ -346,6 +346,10 @@ function AppearancePane() {
     value,
     label: t(`settings.appearance.${value}`),
   }));
+  const contrastOptions: SegmentedOption<HighContrastPref>[] = [
+    { value: 'system', label: t('settings.appearance.system') },
+    ...useOnOff(),
+  ];
   return (
     <SettingsCard testID="settings-pane-appearance">
       <SettingRow
@@ -362,21 +366,23 @@ function AppearancePane() {
           accessibilityLabel={t('settings.appearance.label')}
         />
       </SettingRow>
-      {/* Off follows the device; the description says when the device has it on. */}
+      {/* System follows the device; On and Off ignore what it asks. */}
       <SettingRow
         control="wide"
         testID="settings-high-contrast"
         label={t('settings.highContrast.label')}
         description={t(
-          osHighContrast && !highContrastPref
+          highContrastPref === 'system' && osHighContrast
             ? 'settings.highContrast.deviceOn'
             : 'settings.highContrast.description',
         )}
       >
-        <OnOff
+        <SegmentedControl
+          options={contrastOptions}
           value={highContrastPref}
           onChange={setHighContrastPref}
-          label={t('settings.highContrast.label')}
+          grow
+          accessibilityLabel={t('settings.highContrast.label')}
         />
       </SettingRow>
     </SettingsCard>

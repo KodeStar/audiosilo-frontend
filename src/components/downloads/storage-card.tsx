@@ -2,7 +2,6 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import { Card } from '@/components/ui/card';
-import { TrackOutline } from '@/components/ui/progress-bar';
 import { Text } from '@/components/ui/text';
 import type { StorageBar, StorageSegment } from '@/downloads/downloads-view';
 import type { StorageEstimate } from '@/downloads/types';
@@ -43,7 +42,10 @@ export function StorageCard({
   className?: string;
 }) {
   const { t } = useTranslation();
-  // High contrast ends the used part with an ink edge against the outlined track.
+  // High contrast ends the used part with an ink edge against the track: on the high-contrast
+  // track several chart colours (light chart-3 and chart-4, dark chart-1) and "Other apps"
+  // fall under 3:1, so the edge (`primary`, 3:1 on the track in contrast.test.ts) marks
+  // where the free space starts.
   const { highContrast } = useThemeScheme();
   const label = (s: StorageSegment) =>
     s.kind === 'server'
@@ -81,7 +83,6 @@ export function StorageCard({
         accessibilityLabel={[t('downloads.storage.label'), ...legend].join(', ')}
         className="h-2.5 flex-row overflow-hidden rounded-full bg-track"
       >
-        <TrackOutline />
         {bar.scale > 0
           ? bar.segments.map((s, i) => (
               <View

@@ -17,6 +17,7 @@ import {
   applyHighContrast,
   HIGH_CONTRAST_STORAGE_KEY,
   highContrastActive,
+  type HighContrastPref,
   restoredHighContrast,
   themeColors,
 } from '@/theme/high-contrast';
@@ -28,7 +29,7 @@ import '@/global.css';
 
 void SplashScreen.preventAutoHideAsync();
 
-export type { SchemePref };
+export type { HighContrastPref, SchemePref };
 
 /**
  * The Stacks fonts, one family per weight (React Native has no font fallback or
@@ -59,14 +60,16 @@ type ThemeContextValue = {
   setPref: (p: SchemePref) => void;
   /** Flip to the other explicit scheme (light <-> dark) from the resolved one. */
   toggleScheme: () => void;
-  /** The high-contrast colours are in effect (the OS asks, or the switch is on). */
+  /** The high-contrast colours are in effect (`highContrastActive`: On, or System while
+   * the OS asks). */
   highContrast: boolean;
   /** The OS asks for more contrast (iOS Increase Contrast, Android high contrast text,
    * web `prefers-contrast: more`). */
   osHighContrast: boolean;
-  /** Settings > Appearance > High contrast: on forces it; off follows the OS. */
-  highContrastPref: boolean;
-  setHighContrastPref: (on: boolean) => void;
+  /** Settings > Appearance > High contrast: System follows the OS; On and Off ignore
+   * what it asks. */
+  highContrastPref: HighContrastPref;
+  setHighContrastPref: (pref: HighContrastPref) => void;
 };
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
@@ -86,14 +89,15 @@ const ThemeContext = createContext<ThemeContextValue | null>(null);
  * derived from those.
  *
  * High contrast lays the tokens.json `highContrast` sets over both schemes' theme
- * variables (`applyHighContrast`) while the OS asks for more contrast or the persisted
- * switch is on; it is restored with the theme, before first paint, and the OS setting
- * is watched for changes. Light / Dark / System work the same either way.
+ * variables (`applyHighContrast`) while the persisted choice is On, or is System (the
+ * default) and the OS asks for more contrast; Off keeps the normal colours. It is
+ * restored with the theme, before first paint, and the OS setting is watched for
+ * changes. Light / Dark / System work the same either way.
  */
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const { theme, hasAdaptiveThemes } = useUniwind();
   const [hydrated, setHydrated] = useState(false);
-  const [highContrastPref, setHighContrastPrefState] = useState(false);
+  const [highContrastPref, setHighContrastPrefState] = useState<HighContrastPref>('system');
   const [osHighContrast, setOsHighContrast] = useState(false);
   const highContrast = highContrastActive(osHighContrast, highContrastPref);
   // The OS setting as the watcher last reported it (null: not since launch). A change in
@@ -113,7 +117,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
           // A failed read must not wedge first paint (render is gated on `hydrated`);
           // Uniwind then follows the OS until the user picks a theme.
           getItem<unknown>(THEME_STORAGE_KEY).then(restoredSchemePref, () => null),
-          getItem<unknown>(HIGH_CONTRAST_STORAGE_KEY).then(restoredHighContrast, () => false),
+          getItem<unknown>(HIGH_CONTRAST_STORAGE_KEY).then(
+            restoredHighContrast,
+            (): HighContrastPref => 'system',
+          ),
           readOsHighContrast(),
         ]),
       )
@@ -122,11 +129,12 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         // The theme first: a failure applying high contrast (caught below) must not cost
         // the stored theme.
         if (scheme) Uniwind.setTheme(scheme);
-        // Before first paint, so a high-contrast launch never shows the normal colours;
-        // and before the states, so a failed write leaves plain normal contrast (with the
-        // states set, the effect below would repeat the write outside the catch).
+        // Before first paint, so a high-contrast launch never shows the normal colours. A
+        // failed write leaves the states at their defaults (System, the OS not asking unless
+        // the watcher already said so), so the effect below writes the normal colours back
+        // over a part-way write, or tries high contrast once more if the OS asks.
         const osNow = watchedOs.current ?? os;
-        applyHighContrast(highContrastActive(osNow, pref));
+        if (!applyHighContrast(highContrastActive(osNow, pref))) return;
         setHighContrastPrefState(pref);
         setOsHighContrast(osNow);
       })
@@ -153,28 +161,36 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   );
 
   useEffect(() => {
+    // A failed write keeps whatever colours are in place (`highContrast` still reads as
+    // asked); only the next change of `highContrast` writes again, not a repeat pick of the
+    // same choice or a scheme change.
     if (hydrated) applyHighContrast(highContrast);
   }, [hydrated, highContrast]);
 
-  // Keep the web document backdrop in sync with the resolved scheme. The static
-  // shell (+html.tsx) paints the OS scheme's background before mount; this corrects it
-  // for an explicit pick and ensures the browser back-swipe gesture reveals the themed
-  // colour, not white.
+  // Keep the web document backdrop in sync with the resolved scheme and contrast. The
+  // static shell (+html.tsx) paints the OS scheme's (and OS contrast's) background before
+  // mount; this corrects it for an explicit pick and ensures the browser back-swipe gesture
+  // reveals the themed colour, not white. Only once hydrated: before that the scheme and
+  // contrast are still the defaults, and writing them would paint the normal page colour
+  // over a high-contrast shell for a moment.
   useEffect(() => {
-    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+    if (!hydrated || Platform.OS !== 'web' || typeof document === 'undefined') return;
     const bg = themeColors(theme, highContrast).background;
     document.documentElement.style.backgroundColor = bg;
     document.body.style.backgroundColor = bg;
-  }, [theme, highContrast]);
+    // The shell paints #root too (+html.tsx); its rule would outlast a pick otherwise.
+    const root = document.getElementById('root');
+    if (root) root.style.backgroundColor = bg;
+  }, [hydrated, theme, highContrast]);
 
   const setPref = (p: SchemePref) => {
     Uniwind.setTheme(p);
     void setItem(THEME_STORAGE_KEY, p);
   };
   const toggleScheme = () => setPref(theme === 'dark' ? 'light' : 'dark');
-  const setHighContrastPref = (on: boolean) => {
-    setHighContrastPrefState(on);
-    void setItem(HIGH_CONTRAST_STORAGE_KEY, on);
+  const setHighContrastPref = (p: HighContrastPref) => {
+    setHighContrastPrefState(p);
+    void setItem(HIGH_CONTRAST_STORAGE_KEY, p);
   };
 
   if (!fontsReady || !hydrated) return null;

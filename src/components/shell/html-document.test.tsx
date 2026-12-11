@@ -16,6 +16,7 @@ jest.mock('expo-router/html', () => ({
 
 /* eslint-disable import/first */
 import Root from '@/app/+html';
+import { colors } from '@/theme/tokens';
 /* eslint-enable import/first */
 
 const render = () =>
@@ -49,4 +50,16 @@ it("spreads the router's <html> and <body> attributes, keeping lang unless it se
   expect(render()).toMatch(/<body class="b">/);
   mockDocument = { htmlAttributes: { lang: 'de', dir: 'ltr' } };
   expect(render()).toMatch(/<html lang="de" dir="ltr">/);
+});
+
+it('paints the backdrop for the OS scheme and, as High contrast follows it, its contrast', () => {
+  mockDocument = {};
+  const html = render();
+  const more = html.indexOf('(prefers-contrast: more) {');
+  const moreDark = html.indexOf('(prefers-contrast: more) and (prefers-color-scheme: dark)');
+  expect(html.indexOf(colors.light.background)).toBeGreaterThan(0);
+  expect(html.indexOf(colors.highContrast.light.background)).toBeGreaterThan(more);
+  // The dark high-contrast rule comes after the light one, so it wins in dark.
+  expect(moreDark).toBeGreaterThan(more);
+  expect(html.lastIndexOf(colors.highContrast.dark.background)).toBeGreaterThan(moreDark);
 });

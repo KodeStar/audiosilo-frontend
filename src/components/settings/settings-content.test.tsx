@@ -43,7 +43,10 @@ jest.mock('@/lib/open', () => ({
   openHousehold: () => mockOpenHousehold(),
 }));
 const mockSetHighContrastPref = jest.fn();
-let mockContrast = { highContrastPref: false, osHighContrast: false };
+let mockContrast: { highContrastPref: 'system' | 'on' | 'off'; osHighContrast: boolean } = {
+  highContrastPref: 'system',
+  osHighContrast: false,
+};
 jest.mock('@/theme/theme-provider', () => ({
   useTheme: () => ({
     scheme: 'light',
@@ -76,7 +79,7 @@ beforeEach(() => {
   mockLayout = 'desktop';
   Platform.OS = 'web';
   useSettings.setState({ skipBackward: 15 });
-  mockContrast = { highContrastPref: false, osHighContrast: false };
+  mockContrast = { highContrastPref: 'system', osHighContrast: false };
   mockSetHighContrastPref.mockClear();
 });
 afterEach(() => {
@@ -234,20 +237,39 @@ describe('SettingsContent, stacked', () => {
     expect(useSettings.getState().autoDownloadEpisodes).toBe(false);
   });
 
-  it('switches high contrast from Appearance', async () => {
+  it('offers System, On and Off for high contrast, System by default', async () => {
     await render(<SettingsContent section="appearance" />);
     const row = screen.getByTestId('settings-high-contrast');
-    expect(within(row).getByText(/Off follows this device/)).toBeTruthy();
-    await fireEvent.press(within(row).getByLabelText('On'));
-    expect(mockSetHighContrastPref).toHaveBeenCalledWith(true);
+    expect(
+      within(row)
+        .getAllByRole('radio')
+        .map((r) => r.props.accessibilityLabel),
+    ).toEqual(['System', 'On', 'Off']);
+    expect(within(row).getByRole('radio', { name: 'System', checked: true })).toBeTruthy();
+    expect(within(row).getByText(/System follows this device/)).toBeTruthy();
+    await fireEvent.press(within(row).getByRole('radio', { name: 'On' }));
+    expect(mockSetHighContrastPref).toHaveBeenCalledWith('on');
+    await fireEvent.press(within(row).getByRole('radio', { name: 'Off' }));
+    expect(mockSetHighContrastPref).toHaveBeenCalledWith('off');
   });
 
-  it('says when the device has high contrast on', async () => {
-    mockContrast = { highContrastPref: false, osHighContrast: true };
+  it('shows the stored choice and lets System be picked back', async () => {
+    mockContrast = { highContrastPref: 'off', osHighContrast: true };
+    await render(<SettingsContent section="appearance" />);
+    const row = screen.getByTestId('settings-high-contrast');
+    expect(within(row).getByRole('radio', { name: 'Off', checked: true })).toBeTruthy();
+    // Off holds whatever the device asks, so the row does not say it is on.
+    expect(within(row).queryByText(/so it is on/)).toBeNull();
+    await fireEvent.press(within(row).getByRole('radio', { name: 'System' }));
+    expect(mockSetHighContrastPref).toHaveBeenCalledWith('system');
+  });
+
+  it('says when System has it on because the device asks', async () => {
+    mockContrast = { highContrastPref: 'system', osHighContrast: true };
     await render(<SettingsContent section="appearance" />);
     expect(
       within(screen.getByTestId('settings-high-contrast')).getByText(
-        /this device asks for more contrast/,
+        /this device asks for more contrast, so it is on/,
       ),
     ).toBeTruthy();
   });

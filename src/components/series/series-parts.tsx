@@ -5,7 +5,7 @@ import Svg, { Line } from 'react-native-svg';
 
 import { BookCover } from '@/components/library/book-cover';
 import { GhostCover } from '@/components/library/ghost-cover';
-import { ProgressBar, TrackOutline } from '@/components/ui/progress-bar';
+import { ProgressBar } from '@/components/ui/progress-bar';
 import { Text } from '@/components/ui/text';
 import type { NamedChapter } from '@/lib/chapter-label';
 import { formatDuration, formatReleaseDate } from '@/lib/format';
@@ -81,9 +81,6 @@ export function ProgressTrack({
               s.state === 'missing' && 'border border-border-strong',
             )}
           >
-            {s.state === 'partial' || s.state === 'unread' ? (
-              <TrackOutline rounded="rounded-[3px]" />
-            ) : null}
             {s.state === 'missing' ? <Hatch color={themed.borderStrong} /> : null}
             {s.state === 'partial' ? (
               <View className="h-full bg-brand" style={{ width: `${s.fraction * 100}%` }} />

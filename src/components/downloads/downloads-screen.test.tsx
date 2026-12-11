@@ -198,7 +198,7 @@ async function mount() {
   return r;
 }
 
-it('outlines the storage track beneath its segments in high contrast', async () => {
+it('ends the used part of the storage track with an ink edge in high contrast', async () => {
   await mountWithPortal(
     <ThemeColorsProvider highContrast>
       <StorageCard
@@ -214,15 +214,14 @@ it('outlines the storage track beneath its segments in high contrast', async () 
   );
   const track = screen.getByRole('image');
   expect(track.props.className).toContain('bg-track');
-  expect(track.children[0]).toHaveProp('testID', 'track-outline');
-  expect(track.children[1]).toHaveStyle({ width: '25%' });
-  expect(track.children[1]).toHaveProp(
+  expect(track.children[0]).toHaveStyle({ width: '25%' });
+  expect(track.children[0]).toHaveProp(
     'className',
     expect.stringContaining('border-r border-r-primary'),
   );
 });
 
-it('draws no outline or ink edge on the storage track at the normal contrast', async () => {
+it('draws no ink edge on the storage track at the normal contrast', async () => {
   await mountWithPortal(
     <StorageCard
       scope="device"
@@ -231,7 +230,6 @@ it('draws no outline or ink edge on the storage track at the normal contrast', a
     />,
   );
   const track = screen.getByRole('image');
-  expect(screen.queryByTestId('track-outline')).toBeNull();
   expect(track.children[0]).toHaveProp(
     'className',
     expect.not.stringContaining('border-r-primary'),

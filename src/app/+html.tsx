@@ -17,10 +17,14 @@ import { colors } from '@/theme/tokens';
 // react-native-web can size its root container to innerHeight (short of the full
 // screen in a standalone PWA), leaving a strip the backdrop must cover. The live theme
 // keeps these in sync at runtime (see ThemeProvider's web effect), which also covers an
-// explicit light/dark pick that differs from the OS.
+// explicit light/dark pick that differs from the OS. High contrast changes the page colour
+// too, and its default (System) follows `prefers-contrast: more`, so the shell does as well;
+// the dark rule comes last so the light one never wins in dark.
 const backdropCss = [
   `html, body, #root { background-color: ${colors.light.background}; }`,
   `@media (prefers-color-scheme: dark) { html, body, #root { background-color: ${colors.dark.background}; } }`,
+  `@media (prefers-contrast: more) { html, body, #root { background-color: ${colors.highContrast.light.background}; } }`,
+  `@media (prefers-contrast: more) and (prefers-color-scheme: dark) { html, body, #root { background-color: ${colors.highContrast.dark.background}; } }`,
 ].join('\n');
 
 // Cascade-layer order for Uniwind (Tailwind v4) + react-native-web. Tailwind v4 ships
