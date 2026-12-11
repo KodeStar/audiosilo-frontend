@@ -36,7 +36,7 @@ describe('readerThemeOf', () => {
     expect(readerThemeOf('black', 'light', true)).toEqual({
       scheme: 'dark',
       background: '#000000',
-      foreground: '#f4f6fb',
+      foreground: '#ffffff',
     });
   });
 });

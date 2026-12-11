@@ -125,29 +125,29 @@ export const colors = {
   /** Each theme with the `highContrast` overrides from tokens.json (src/theme/high-contrast.ts). */
   highContrast: {
     light: {
-      background: '#f5f7fa', // --color-background
-      foreground: '#0a1020', // --color-foreground
+      background: '#eceff4', // --color-background
+      foreground: '#05080f', // --color-foreground
       card: '#ffffff', // --color-card
-      cardForeground: '#0a1020', // --color-card-foreground
+      cardForeground: '#05080f', // --color-card-foreground
       popover: '#ffffff', // --color-popover
-      popoverForeground: '#0a1020', // --color-popover-foreground
+      popoverForeground: '#05080f', // --color-popover-foreground
       primary: '#15203d', // --color-primary
       primaryForeground: '#f5f7fa', // --color-primary-foreground
       primaryMutedForeground: '#dfe2ea', // --color-primary-muted-foreground
-      secondary: '#eaedf3', // --color-secondary
-      secondaryForeground: '#0a1020', // --color-secondary-foreground
-      muted: '#eef1f5', // --color-muted
-      mutedForeground: '#464e62', // --color-muted-foreground
-      subtleForeground: '#464e62', // --color-subtle-foreground
-      accent: '#e8ecf3', // --color-accent
-      accentForeground: '#0a1020', // --color-accent-foreground
+      secondary: '#d9dfe9', // --color-secondary
+      secondaryForeground: '#05080f', // --color-secondary-foreground
+      muted: '#dce2ea', // --color-muted
+      mutedForeground: '#434b5e', // --color-muted-foreground
+      subtleForeground: '#434b5e', // --color-subtle-foreground
+      accent: '#d7dee9', // --color-accent
+      accentForeground: '#05080f', // --color-accent-foreground
       destructive: '#96212e', // --color-destructive
       destructiveForeground: '#ffffff', // --color-destructive-foreground
       destructiveSoft: '#fde8ea', // --color-destructive-soft
-      border: '#848ea3', // --color-border
-      borderStrong: '#5f6982', // --color-border-strong
-      input: '#5f6982', // --color-input
-      track: '#d9dee7', // --color-track
+      border: '#d5dbe5', // --color-border
+      borderStrong: '#737d93', // --color-border-strong
+      input: '#737d93', // --color-input
+      track: '#cbd2dd', // --color-track
       ring: '#db2777', // --color-ring
       brand: '#db2777', // --color-brand
       brandForeground: '#ffffff', // --color-brand-foreground
@@ -175,35 +175,35 @@ export const colors = {
       seq5: '#8f1550', // --color-seq-5
       shelfEdge: '#d9dfe8', // --color-shelf-edge
       shelfShadow: 'rgba(18, 28, 54, 0.16)', // --color-shelf-shadow
-      topbar: 'rgba(245, 247, 250, 0.84)', // --color-topbar
+      topbar: 'rgba(236, 239, 244, 0.86)', // --color-topbar
       glass: 'rgba(255, 255, 255, 0.72)', // --color-glass
-      glassBorder: 'rgba(18, 28, 54, 0.4)', // --color-glass-border
+      glassBorder: 'rgba(18, 28, 54, 0.12)', // --color-glass-border
       overlay: 'rgba(14, 20, 38, 0.38)', // --color-overlay
     },
     dark: {
       background: '#0a0f1e', // --color-background
-      foreground: '#f4f6fb', // --color-foreground
-      card: '#10172b', // --color-card
-      cardForeground: '#f4f6fb', // --color-card-foreground
-      popover: '#131b31', // --color-popover
-      popoverForeground: '#f4f6fb', // --color-popover-foreground
+      foreground: '#ffffff', // --color-foreground
+      card: '#161f38', // --color-card
+      cardForeground: '#ffffff', // --color-card-foreground
+      popover: '#1a2440', // --color-popover
+      popoverForeground: '#ffffff', // --color-popover-foreground
       primary: '#eef1f8', // --color-primary
       primaryForeground: '#0a0f1e', // --color-primary-foreground
       primaryMutedForeground: '#2c3445', // --color-primary-muted-foreground
-      secondary: '#1a2340', // --color-secondary
-      secondaryForeground: '#f4f6fb', // --color-secondary-foreground
-      muted: '#151d34', // --color-muted
+      secondary: '#232e50', // --color-secondary
+      secondaryForeground: '#ffffff', // --color-secondary-foreground
+      muted: '#202a47', // --color-muted
       mutedForeground: '#b3bbcd', // --color-muted-foreground
       subtleForeground: '#b3bbcd', // --color-subtle-foreground
-      accent: '#1a2340', // --color-accent
-      accentForeground: '#f4f6fb', // --color-accent-foreground
+      accent: '#232e50', // --color-accent
+      accentForeground: '#ffffff', // --color-accent-foreground
       destructive: '#f58f99', // --color-destructive
       destructiveForeground: '#0a0f1e', // --color-destructive-foreground
       destructiveSoft: '#3a1720', // --color-destructive-soft
-      border: '#5c6886', // --color-border
-      borderStrong: '#808ba7', // --color-border-strong
-      input: '#808ba7', // --color-input
-      track: '#263150', // --color-track
+      border: '#263152', // --color-border
+      borderStrong: '#6a7694', // --color-border-strong
+      input: '#6a7694', // --color-input
+      track: '#2f3b64', // --color-track
       ring: '#ec4f95', // --color-ring
       brand: '#ec4f95', // --color-brand
       brandForeground: '#0a0f1e', // --color-brand-foreground
@@ -223,17 +223,17 @@ export const colors = {
       chart3: '#17a093', // --color-chart-3
       chart4: '#cc7f16', // --color-chart-4
       chart5: '#8f72f2', // --color-chart-5
-      seq0: '#161e36', // --color-seq-0
+      seq0: '#212b48', // --color-seq-0
       seq1: '#3a1a37', // --color-seq-1
       seq2: '#6b1f4f', // --color-seq-2
       seq3: '#a12a6a', // --color-seq-3
       seq4: '#d9418a', // --color-seq-4
       seq5: '#f58bbb', // --color-seq-5
-      shelfEdge: '#1f2944', // --color-shelf-edge
+      shelfEdge: '#26304d', // --color-shelf-edge
       shelfShadow: 'rgba(0, 0, 0, 0.5)', // --color-shelf-shadow
       topbar: 'rgba(10, 15, 30, 0.8)', // --color-topbar
       glass: 'rgba(22, 30, 54, 0.7)', // --color-glass
-      glassBorder: 'rgba(255, 255, 255, 0.35)', // --color-glass-border
+      glassBorder: 'rgba(255, 255, 255, 0.11)', // --color-glass-border
       overlay: 'rgba(3, 6, 14, 0.62)', // --color-overlay
     },
   },
