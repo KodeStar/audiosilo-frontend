@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
-import { Pressable, Text } from 'react-native';
+import { Platform, Pressable, Text } from 'react-native';
 import { Uniwind } from 'uniwind';
 
 // global.css is compiled by Uniwind's Metro transformer; the Node test runtime can't
@@ -299,6 +299,32 @@ describe('ThemeProvider (Uniwind)', () => {
       expect(screen.getByTestId('contrast')).toHaveTextContent('true:system:true');
       expect(lastMuted('dark')).toBe(colors.highContrast.dark.mutedForeground);
       expect(await AsyncStorage.getItem('audiosilo.highContrast')).toBe(JSON.stringify('system'));
+    });
+
+    it('paints the web backdrop only once restored, so a high-contrast launch never shows the normal page', async () => {
+      const writes: string[] = [];
+      const el = () => ({
+        style: {
+          set backgroundColor(v: string) {
+            writes.push(v);
+          },
+        },
+      });
+      const fakeDocument = { documentElement: el(), body: el(), getElementById: () => el() };
+      const g = globalThis as { document?: unknown };
+      g.document = fakeDocument;
+      const restoreOs = jest.replaceProperty(Platform, 'OS', 'web');
+      try {
+        await AsyncStorage.setItem('audiosilo.theme', JSON.stringify('light'));
+        await AsyncStorage.setItem('audiosilo.highContrast', JSON.stringify('on'));
+        await mount();
+        expect(screen.getByTestId('contrast')).toHaveTextContent('true:on:false');
+        // html, body and #root, and never the normal page colour first.
+        expect(writes).toEqual(Array(3).fill(colors.highContrast.light.background));
+      } finally {
+        restoreOs.restore();
+        delete g.document;
+      }
     });
 
     it('stays on with On when the OS stops asking', async () => {

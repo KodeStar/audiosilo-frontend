@@ -163,16 +163,21 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     if (hydrated) applyHighContrast(highContrast);
   }, [hydrated, highContrast]);
 
-  // Keep the web document backdrop in sync with the resolved scheme. The static
-  // shell (+html.tsx) paints the OS scheme's background before mount; this corrects it
-  // for an explicit pick and ensures the browser back-swipe gesture reveals the themed
-  // colour, not white.
+  // Keep the web document backdrop in sync with the resolved scheme and contrast. The
+  // static shell (+html.tsx) paints the OS scheme's (and OS contrast's) background before
+  // mount; this corrects it for an explicit pick and ensures the browser back-swipe gesture
+  // reveals the themed colour, not white. Only once hydrated: before that the scheme and
+  // contrast are still the defaults, and writing them would paint the normal page colour
+  // over a high-contrast shell for a moment.
   useEffect(() => {
-    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+    if (!hydrated || Platform.OS !== 'web' || typeof document === 'undefined') return;
     const bg = themeColors(theme, highContrast).background;
     document.documentElement.style.backgroundColor = bg;
     document.body.style.backgroundColor = bg;
-  }, [theme, highContrast]);
+    // The shell paints #root too (+html.tsx); its rule would outlast a pick otherwise.
+    const root = document.getElementById('root');
+    if (root) root.style.backgroundColor = bg;
+  }, [hydrated, theme, highContrast]);
 
   const setPref = (p: SchemePref) => {
     Uniwind.setTheme(p);
