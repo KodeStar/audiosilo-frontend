@@ -1581,8 +1581,10 @@ reader follows the narration in the book with it.
   estimate, `no_ebook`, `library_not_writable`, an open generate, detect or read-along job;
   Phase 3d's rule: no ebook, or a narration EPUB, and not `from_narration` is held, the
   narration EPUB in its own words, `bridge.readalong.narrationOff`, as is the server's 409
-  `no_ebook` for it, `readalongRefusalKey`'s `narrationEbook`). Generate is held back on
-  an open read-along job (`readalong_open`, `bridge-model.ts`).
+  `no_ebook` for it, `readalongRefusalKey`'s `narrationEbook`; those words only while the
+  Bridge offers `readalong_narration` (`MakeReadalongModel.narrationBridge`): without it the
+  server refuses the same way with the switch on, so it reads as `no_ebook`). Generate is
+  held back on an open read-along job (`readalong_open`, `bridge-model.ts`).
 - **The map** (`client.readalong`, `useReadalong`): header auth only (never `?token=`), its
   timeout restarted by every piece of the answer where it streams (the web: only a stalled map
   fails), three minutes for a whole answer where it does not (the app's fetch), keyed by

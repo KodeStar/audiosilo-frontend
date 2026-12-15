@@ -48,7 +48,9 @@ const BLOCK_KEY = {
 } as const satisfies Partial<Record<ApiErrorKind, string>>;
 
 /** Not a server code: its `no_ebook` for a book whose ebook was made from the narration,
- * with its library's "Read-along from the narration" off since (Phase 3d). */
+ * with its library's "Read-along from the narration" off since (Phase 3d). Said only while
+ * the Bridge makes read-alongs from the narration (`mayMakeFromNarration`): without that
+ * feature the server refuses the same way with the switch on, so the words would be wrong. */
 const NARRATION_OFF = 'bridge.readalong.narrationOff';
 
 export type ReadalongBlockKey = (typeof BLOCK_KEY)[keyof typeof BLOCK_KEY] | typeof NARRATION_OFF;
@@ -68,16 +70,18 @@ const OPEN_JOB_KEY: Readonly<Record<string, ReadalongBlockKey>> = {
  * Why Make is held back in the confirmation, as words, else null: the book has no real
  * ebook and its read-along is not made from the narration (Phase 3d, `from_narration`; 409
  * `no_ebook`): none at all, or one made from the narration with its library's switch off
- * since (its own words); the Bridge can't write the library (the map would have nowhere to
+ * since (its own words while `narrationBridge`, the Bridge offering `readalong_narration`;
+ * else `no_ebook`'s); the Bridge can't write the library (the map would have nowhere to
  * go); or an open job of a kind in `OPEN_JOB_KEY`. An older server sends no
  * `from_narration`, and a book with an ebook of its own needs none.
  */
 export function readalongBlockKey(
   e: Pick<ReadalongEstimate, 'ebook' | 'writable' | 'open_job' | 'from_narration'>,
+  narrationBridge = false,
 ): ReadalongBlockKey | null {
   if (e.from_narration !== true) {
     if (!e.ebook) return BLOCK_KEY.no_ebook;
-    if (isNarrationEbook(e.ebook)) return NARRATION_OFF;
+    if (isNarrationEbook(e.ebook)) return narrationBridge ? NARRATION_OFF : BLOCK_KEY.no_ebook;
   }
   if (!e.writable) return BLOCK_KEY.library_not_writable;
   const job = e.open_job;
@@ -95,8 +99,9 @@ const REFUSAL_KEY: Readonly<
 };
 
 /** A refusal of making a book's read-along in the app's words (never the server's), else
- * `fallback`. `narrationEbook`: the book's ebook is the one made from its narration, so a
- * `no_ebook` means its library's switch is off (Phase 3d), not that it has none. */
+ * `fallback`. `narrationEbook`: the book's ebook is the one made from its narration and the
+ * Bridge makes read-alongs from the narration, so a `no_ebook` means its library's switch is
+ * off (Phase 3d), not that it has none. */
 export function readalongRefusalKey<F extends string>(
   error: unknown,
   fallback: F,

@@ -110,7 +110,7 @@ function MakeBody({ model, title }: { model: MakeReadalongModel; title?: string 
   const estimate = useReadalongEstimate(libraryId, path, connectionId);
   const { unread, offline } = useDialogRead(estimate);
   const data = estimate.data;
-  const blocked = data ? readalongBlockKey(data) : null;
+  const blocked = data ? readalongBlockKey(data, model.narrationBridge) : null;
   const transcription = data ? readalongTranscriptKey(data) : null;
   // The ebook is (or will be) written from the narration: before the estimate is in, what
   // the book says.

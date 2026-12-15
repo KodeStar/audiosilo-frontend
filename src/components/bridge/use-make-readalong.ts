@@ -4,7 +4,7 @@ import { CapabilityError, useServerInfo } from '@/api/hooks';
 import type { BridgeJob } from '@/api/types';
 import { toast } from '@/components/ui/toast';
 import { READALONG_ALIGN } from '@/lib/bridge-jobs';
-import { mayMakeReadalong } from '@/reader/readalong-gating';
+import { mayMakeFromNarration, mayMakeReadalong } from '@/reader/readalong-gating';
 import { useSession } from '@/stores/session';
 
 import type { JobStatusModel } from './generate-status';
@@ -20,6 +20,9 @@ export type MakeReadalongModel = JobStatusModel & {
   /** The book's ebook is the one made from its narration (Phase 3d): the confirmation's
    * words before its estimate is in. */
   narrationEbook: boolean;
+  /** The Bridge makes read-alongs from the narration (`mayMakeFromNarration`): only then
+   * does a narration ebook held back say its library's switch is off (`readalongBlockKey`). */
+  narrationBridge: boolean;
   /** The confirmation is open (never while `allowed` is off: it closes with it). */
   confirming: boolean;
   setConfirming: (open: boolean) => void;
@@ -38,9 +41,11 @@ const showsJob = (jobs: BridgeJob[]) => readalongStatusJob(jobs) !== undefined;
  * maps), whether it is offered (`readalongOffer`; `canMake`: the book has an ebook, or its
  * read-along is made from the narration, Phase 3d), and the writes (`readalong.align`,
  * params `{}`). `narrationEbook`: the book's ebook is the one made from its narration, so a
- * `no_ebook` refusal says its library's switch is off. The jobs are never asked for someone
- * who may not (a non-admin would get a 403). A finished job reads the book and its map
- * again (`useBridgeJobs`' `refreshAfterFinish`), so the text takes the offer's place.
+ * `no_ebook` refusal says its library's switch is off (while the Bridge makes read-alongs
+ * from the narration, `narrationBridge`: without that feature the server refuses it the
+ * same way). The jobs are never asked for someone who may not (a non-admin would get a
+ * 403). A finished job reads the book and its map again (`useBridgeJobs`'
+ * `refreshAfterFinish`), so the text takes the offer's place.
  */
 export function useMakeReadalong({
   target,
@@ -56,6 +61,7 @@ export function useMakeReadalong({
   const user = useSession((s) => s.connections.find((c) => c.id === connectionId)?.user);
   const server = useServerInfo(connectionId).data;
   const allowed = mayMakeReadalong(user, server);
+  const narrationBridge = mayMakeFromNarration(user, server);
   const surface = useBridgeJobSurface(target, allowed, showsJob);
   const { queueJob, setQueueing } = surface;
 
@@ -75,7 +81,13 @@ export function useMakeReadalong({
       // goes with the flag, so there is nothing to say.
       if (!(e instanceof CapabilityError)) {
         toast({
-          title: t(readalongRefusalKey(e, 'bridge.generate.queueFailed', narrationEbook)),
+          title: t(
+            readalongRefusalKey(
+              e,
+              'bridge.generate.queueFailed',
+              narrationEbook && narrationBridge,
+            ),
+          ),
         });
       }
       return false;
@@ -94,6 +106,7 @@ export function useMakeReadalong({
       showsJob: surface.showsJob,
     }),
     narrationEbook,
+    narrationBridge,
     confirming: surface.confirming,
     setConfirming: surface.setConfirming,
     queue,

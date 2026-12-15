@@ -81,12 +81,14 @@ describe('readalongBlockKey from the narration (Phase 3d)', () => {
   });
 
   it("holds a book with no ebook back when it isn't, and a narration ebook in its own words", () => {
-    expect(readalongBlockKey(narrationEstimate({ from_narration: false }))).toBe(
+    expect(readalongBlockKey(narrationEstimate({ from_narration: false }), true)).toBe(
       'bridge.readalong.noEbook',
     );
-    expect(
-      readalongBlockKey(narrationEstimate({ ebook: NARRATION_EBOOK, from_narration: false })),
-    ).toBe('bridge.readalong.narrationOff');
+    const off = narrationEstimate({ ebook: NARRATION_EBOOK, from_narration: false });
+    expect(readalongBlockKey(off, true)).toBe('bridge.readalong.narrationOff');
+    // A Bridge that makes none from the narration is refused the same way, the switch on:
+    // its library's switch is not the reason.
+    expect(readalongBlockKey(off)).toBe('bridge.readalong.noEbook');
   });
 
   it('still names the other refusals for a read-along made from the narration', () => {
