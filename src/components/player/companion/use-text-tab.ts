@@ -44,7 +44,12 @@ export function useTextTab(target: PlayTarget): TextTabModel {
   const user = useSession((s) => s.connections.find((c) => c.id === connectionId)?.user);
   const server = useServerInfo(connectionId).data;
   const narrationAsked = !!book && !book.ebook && mayMakeFromNarration(user, server);
-  const estimate = useReadalongEstimate(libraryId, path, connectionId, narrationAsked);
+  // Its answer moves only with the library's switch or the Bridge's features: the tab and
+  // the chip mount often, so a minute's answer stands (the confirmation reads afresh).
+  const estimate = useReadalongEstimate(libraryId, path, connectionId, {
+    enabled: narrationAsked,
+    staleTime: 60_000,
+  });
   const fromNarration = narrationAsked && estimate.data?.from_narration === true;
   const mayMake = (readable || fromNarration) && mayMakeReadalong(user, server);
   const shown = textTab({

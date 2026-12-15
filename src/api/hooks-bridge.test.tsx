@@ -502,10 +502,28 @@ describe('useReadalongEstimate', () => {
     expect(qc.getQueryData(qk.readalongEstimate('c1', 1, 'Author/Book'))).toEqual(estimate);
   });
 
+  it("keeps the Text tab's answer across mounts, while the confirmation reads afresh", async () => {
+    const useTab = () => useReadalongEstimate(1, 'Author/Book', undefined, { staleTime: 60_000 });
+    const first = await mount(bridgeServer(), useTab);
+    await waitFor(() => expect(first.result.current.isSuccess).toBe(true));
+    await first.unmount();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={first.qc}>{children}</QueryClientProvider>
+    );
+    const again = await renderHook(useTab, { wrapper });
+    expect(again.result.current.isSuccess).toBe(true);
+    expect(mockClients.c1.readalongEstimate).toHaveBeenCalledTimes(1);
+    const dialog = await renderHook(() => useReadalongEstimate(1, 'Author/Book'), { wrapper });
+    await waitFor(() => expect(dialog.result.current.isFetching).toBe(false));
+    expect(mockClients.c1.readalongEstimate).toHaveBeenCalledTimes(2);
+    await again.unmount();
+    await dialog.unmount();
+  });
+
   it('asks nothing while not enabled (the Text tab of a book not made from the narration)', async () => {
     // The server's answer, read beside it, shows the capability is known.
     const { result } = await mount(bridgeServer(), () => ({
-      estimate: useReadalongEstimate(1, 'Author/Book', undefined, false),
+      estimate: useReadalongEstimate(1, 'Author/Book', undefined, { enabled: false }),
       server: useServerInfo('c1'),
     }));
     await waitFor(() => expect(result.current.server.isSuccess).toBe(true));

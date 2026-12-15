@@ -14,7 +14,12 @@ jest.mock('@/api/hooks', () => ({
   useBook: () => ({ data: mockBook }),
   useCapability: () => mockEbooks,
   useServerInfo: () => ({ data: mockServer }),
-  useReadalongEstimate: (_lib: number, _path: string, _cid: string, enabled: boolean) => {
+  useReadalongEstimate: (
+    _lib: number,
+    _path: string,
+    _cid: string,
+    { enabled }: { enabled: boolean },
+  ) => {
     mockEstimateAsked(enabled);
     return { data: enabled ? mockEstimate : undefined };
   },
