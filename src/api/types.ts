@@ -601,7 +601,8 @@ export type Book = {
    * is none), or `<stem>.epub` beside a single-file book. `path` is the file's library
    * path, for display only: the reader asks for it by the BOOK's path
    * (`client.ebook`). Sent on every book response; absent when the book has none and on
-   * older servers. */
+   * older servers. Bridge Phase 3d: for a book with no ebook of its own, the one a Bridge
+   * wrote from its narration (`source: 'transcript'`), sent only to a 2.8.0 player. */
   ebook?: BookEbook;
   /** The state of the book's read-along map (Bridge Phase 3c, capability `readalong`):
    * only GET /libraries/{id}/item sends it (never a list row). Absent when the book has no
@@ -622,8 +623,12 @@ export type Book = {
   other_recordings?: Book[];
 };
 
-/** A book's ebook ({@link Book.ebook}): its library path and size in bytes. */
-export type BookEbook = { path: string; size: number };
+/** A book's ebook ({@link Book.ebook}): its library path and size in bytes, and where it
+ * came from (Bridge Phase 3d): `'transcript'` for the EPUB a Bridge wrote from the book's
+ * narration (`.audiosilo/readalong.epub`, `isNarrationEbook`); omitted for a real ebook. The
+ * server sends a narration ebook only to a player of 2.8.0 or later (an older one gets no
+ * `ebook` at all for that book). The wire field stays open. */
+export type BookEbook = { path: string; size: number; source?: 'transcript' | (string & {}) };
 
 /** Why a read-along map no longer fits its book: it was made from another ebook, or other
  * audio (another count of files, other paths, or a length off by more than 0.05 s). */
@@ -1962,10 +1967,12 @@ export type LibrivoxFetchAnswer = { job: BridgeJob };
 /** Response of GET /admin/bridge/estimate?kind=readalong.align (the confirmation before
  * making a book's read-along): the most transcription it may take (the book's whole audio;
  * less when the Bridge still has its transcript, and never an agent), whether the Bridge
- * sent its figures, whether it can write the library, the book's ebook (null: the job would
- * be refused 409 `no_ebook`), its read-along now (null for none) and the open job a new one
- * would be (an open `readalong.align`) or would wait for (an open `sidecars.generate` or
- * `chapters.detect`, 409 `generate_open` / `detect_open`); absent for none. */
+ * sent its figures, whether it can write the library, the book's ebook (null: none; the job
+ * would be refused 409 `no_ebook` unless it is made from the narration; Phase 3d: it may be
+ * the one made from the narration, `source: 'transcript'`), its read-along now (null for
+ * none) and the open job a new one would be (an open `readalong.align`) or would wait for
+ * (an open `sidecars.generate` or `chapters.detect`, 409 `generate_open` / `detect_open`);
+ * absent for none. */
 export type ReadalongEstimate = {
   kind: string;
   asr_hours: number;
@@ -1974,7 +1981,20 @@ export type ReadalongEstimate = {
   ebook: BookEbook | null;
   readalong: BookReadalong | null;
   open_job?: BridgeJob;
+  /** Bridge Phase 3d: the job makes the read-along from the narration (the server's
+   * `narrationReadalong`: the book has no real ebook, its library's "Read-along from the
+   * narration" is on, and the Bridge offers `readalong_narration`), writing the ebook from
+   * the transcript. Absent on an older server: false. */
+  from_narration?: boolean;
+  /** Bridge Phase 3d: whether the Bridge still holds the book's transcript (`held`, until
+   * `until`, RFC 3339; null when not held), so the job transcribes nothing; a hint, the
+   * job's own check decides. Null when not known (a Bridge that makes no read-along from the
+   * narration, or a report the server could not read); absent on an older server. */
+  transcripts?: ReadalongTranscripts | null;
 };
+
+/** The read-along estimate's `transcripts` ({@link ReadalongEstimate.transcripts}). */
+export type ReadalongTranscripts = { held: boolean; until: string | null };
 
 /** An earlier book of the same series, in the same library, with no recaps yet (the
  * estimate's `earlier`, in reading order), with what generating it is expected to take
