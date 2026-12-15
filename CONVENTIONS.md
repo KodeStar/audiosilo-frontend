@@ -1297,8 +1297,8 @@ reads while `ebooks` is unknown, offline, never when it is `false`). The route i
   own, a Bridge may write one from the transcript (`.audiosilo/readalong.epub`), sent as
   `Book.ebook` with `source: 'transcript'`. It reads, downloads and follows like any ebook;
   every label reads the one predicate `isNarrationEbook` (`can-read.ts`, the console's name):
-  Read says "Read · From the narration" (its accessibility label "Read the ebook written from
-  the narration"), About gets an "Ebook: Written from the narration" row (`aboutContent`; a
+  Read says "Read · From the narration" (its accessibility label starts with the visible words:
+  "Read from the narration: an ebook written from the audio"), About gets an "Ebook: Written from the narration" row (`aboutContent`; a
   real ebook gets none, Read says it), the full-screen reader's caption leads with "From the
   narration · " and both reader frames are titled `reader.frameTitleNarration`. The 2.8.0
   gate is the server's (`auth.SeesNarrationEbooks` on `X-AudioSilo-Client`): an older player
