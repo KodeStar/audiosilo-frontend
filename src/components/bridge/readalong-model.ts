@@ -107,13 +107,28 @@ export function readalongRefusalKey<F extends string>(
   return REFUSAL_KEY[kind] ?? fallback;
 }
 
+/** Whether the confirmation speaks of an ebook written from the narration: the job makes
+ * one (`from_narration`, Phase 3d), or the book's ebook is one already. */
+export function readalongFromNarration(
+  e: Pick<ReadalongEstimate, 'ebook' | 'from_narration'>,
+): boolean {
+  return e.from_narration === true || isNarrationEbook(e.ebook);
+}
+
 /** The confirmation's transcription line (`readalongTranscriptKey`): its words, and the
- * hours (`seconds`) or the date the kept transcript goes (`until`, RFC 3339) they quote. */
-export type ReadalongTranscriptLine =
-  | { key: 'bridge.generate.noEstimate' | 'bridge.generate.noTranscription' }
-  | { key: 'bridge.readalong.upTo' | 'bridge.readalong.again'; seconds: number }
-  | { key: 'bridge.readalong.kept' }
-  | { key: 'bridge.readalong.keptUntil'; until: string };
+ * hours (`seconds`, for `upTo` and `again`) or the date the kept transcript goes (`until`,
+ * RFC 3339, for `keptUntil`) they quote. */
+export type ReadalongTranscriptLine = {
+  key:
+    | 'bridge.generate.noEstimate'
+    | 'bridge.generate.noTranscription'
+    | 'bridge.readalong.upTo'
+    | 'bridge.readalong.again'
+    | 'bridge.readalong.kept'
+    | 'bridge.readalong.keptUntil';
+  seconds?: number;
+  until?: string;
+};
 
 /**
  * The transcription a read-along job takes, from its estimate. Phase 3d's `transcripts`
@@ -133,12 +148,13 @@ export function readalongTranscriptKey(
   }
   const hours =
     e.figures === true && Number.isFinite(e.asr_hours) && e.asr_hours >= 0 ? e.asr_hours : null;
+  if (hours === null) return { key: 'bridge.generate.noEstimate' };
+  // Not held, the Bridge transcribes again: 0 hours is no figure to quote.
   if (t) {
-    return hours
+    return hours > 0
       ? { key: 'bridge.readalong.again', seconds: hours * 3600 }
       : { key: 'bridge.generate.noEstimate' };
   }
-  if (hours === null) return { key: 'bridge.generate.noEstimate' };
   if (hours === 0) return { key: 'bridge.generate.noTranscription' };
   return { key: 'bridge.readalong.upTo', seconds: hours * 3600 };
 }

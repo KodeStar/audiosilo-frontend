@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import { useOptionalApi } from '@/api/provider';
+import type { BookEbook } from '@/api/types';
 import { MakeReadalongOffer } from '@/components/bridge/make-readalong';
 import { SignInAgainState, useSignedOutConnection } from '@/components/layout/sign-in-again';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -61,8 +62,7 @@ export function TextPanel({
         // a reader document says `ready` once, so the next book needs its own.
         key={text.ebookSelectionKey}
         target={target}
-        ebookSize={book.ebook.size}
-        narrationEbook={narrationEbook}
+        ebook={book.ebook}
         map={map}
         ebookSha256={text.ebookSha256}
         onEbook={text.onEbook}
@@ -205,8 +205,7 @@ type TextFailure = 'section' | 'start' | 'fetch';
  */
 function ReadAlong({
   target,
-  ebookSize,
-  narrationEbook,
+  ebook,
   map,
   title,
   fill,
@@ -214,9 +213,7 @@ function ReadAlong({
   onEbook,
 }: {
   target: PlayTarget;
-  ebookSize: number;
-  /** The ebook is the one made from the narration (`isNarrationEbook`). */
-  narrationEbook: boolean;
+  ebook: BookEbook;
   map: ReaderReadalongMap | null;
   title: string;
   fill: boolean;
@@ -224,6 +221,7 @@ function ReadAlong({
   onEbook?: TextTabModel['onEbook'];
 }) {
   const { t } = useTranslation();
+  const narrationEbook = isNarrationEbook(ebook);
   const { connectionId, libraryId, path } = target;
   const api = useOptionalApi(connectionId);
   const host = useRef<ReaderHostHandle>(null);
@@ -339,7 +337,7 @@ function ReadAlong({
             connectionId={connectionId}
             libraryId={libraryId}
             path={path}
-            ebookSize={ebookSize}
+            ebookSize={ebook.size}
             name={title}
             at={at}
             theme={theme}

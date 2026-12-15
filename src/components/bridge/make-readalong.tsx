@@ -19,12 +19,12 @@ import { Text } from '@/components/ui/text';
 import { formatDuration, formatLongDate } from '@/lib/format';
 import { useDialogRead } from '@/lib/offline-state';
 import { pathLeaf } from '@/lib/paths';
-import { isNarrationEbook } from '@/reader/can-read';
 
 import { Fact } from './generate-dialog';
 import { BridgeJobStatus } from './generate-status';
 import {
   readalongBlockKey,
+  readalongFromNarration,
   readalongRefusalKey,
   readalongStatusJob,
   readalongTranscriptKey,
@@ -114,9 +114,14 @@ function MakeBody({ model, title }: { model: MakeReadalongModel; title?: string 
   const transcription = data ? readalongTranscriptKey(data) : null;
   // The ebook is (or will be) written from the narration: before the estimate is in, what
   // the book says.
-  const narration = data
-    ? data.from_narration === true || isNarrationEbook(data.ebook)
-    : model.narrationEbook;
+  const narration = data ? readalongFromNarration(data) : model.narrationEbook;
+  const lead = narration
+    ? title
+      ? 'bridge.readalong.leadNarration'
+      : 'bridge.readalong.leadNarrationUntitled'
+    : title
+      ? 'bridge.readalong.lead'
+      : 'bridge.readalong.leadUntitled';
 
   const confirm = async () => {
     if (await model.queue()) model.setConfirming(false);
@@ -128,15 +133,7 @@ function MakeBody({ model, title }: { model: MakeReadalongModel; title?: string 
         <DialogIcon name="sparkles" />
         <DialogHeader className="flex-1">
           <DialogTitle>{t('bridge.readalong.title')}</DialogTitle>
-          <DialogDescription>
-            {narration
-              ? title
-                ? t('bridge.readalong.leadNarration', { title })
-                : t('bridge.readalong.leadNarrationUntitled')
-              : title
-                ? t('bridge.readalong.lead', { title })
-                : t('bridge.readalong.leadUntitled')}
-          </DialogDescription>
+          <DialogDescription>{t(lead, { title })}</DialogDescription>
         </DialogHeader>
       </View>
 
@@ -156,8 +153,8 @@ function MakeBody({ model, title }: { model: MakeReadalongModel; title?: string 
             <Fact
               label={t('bridge.generate.transcription')}
               value={t(transcription.key, {
-                value: 'seconds' in transcription ? formatDuration(transcription.seconds) : '',
-                date: 'until' in transcription ? formatLongDate(new Date(transcription.until)) : '',
+                value: formatDuration(transcription.seconds),
+                date: transcription.until ? formatLongDate(new Date(transcription.until)) : '',
               })}
             />
           ) : null}

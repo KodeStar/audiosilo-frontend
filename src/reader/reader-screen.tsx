@@ -595,12 +595,17 @@ export function ReaderScreen({
   };
   // The top bar's caption: where the reader is (a space before it knows), led by "From the
   // narration" for an ebook written from it.
-  const narrated = (where: string | null) =>
-    narrationEbook
-      ? where === null
-        ? t('reader.fromNarration')
-        : t('reader.whereNarration', { where })
-      : (where ?? ' ');
+  const where =
+    percent === null
+      ? null
+      : current?.sectionLabel
+        ? t('reader.whereSection', { section: current.sectionLabel, percent })
+        : t('reader.where', { percent });
+  const caption = !narrationEbook
+    ? (where ?? ' ')
+    : where === null
+      ? t('reader.fromNarration')
+      : t('reader.whereNarration', { where });
   // The top bar: close, the title and where the reader is, then the narration, the contents,
   // the text size and the reading settings.
   const bar = (
@@ -617,13 +622,7 @@ export function ReaderScreen({
           {title}
         </Text>
         <Text variant="caption" numberOfLines={1} style={tabularNums}>
-          {narrated(
-            percent === null
-              ? null
-              : current?.sectionLabel
-                ? t('reader.whereSection', { section: current.sectionLabel, percent })
-                : t('reader.where', { percent }),
-          )}
+          {caption}
         </Text>
       </View>
       {show ? (

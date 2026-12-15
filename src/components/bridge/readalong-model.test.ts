@@ -10,6 +10,7 @@ import {
 
 import {
   readalongBlockKey,
+  readalongFromNarration,
   readalongOffer,
   readalongRefusalKey,
   readalongStatusJob,
@@ -100,6 +101,15 @@ describe('readalongBlockKey from the narration (Phase 3d)', () => {
   it('reads a 3c-era estimate with neither field as before', () => {
     expect(readalongBlockKey(readalongEstimate())).toBeNull();
     expect(readalongBlockKey(readalongEstimate({ ebook: null }))).toBe('bridge.readalong.noEbook');
+  });
+});
+
+describe('readalongFromNarration', () => {
+  it('speaks of the narration when the job makes the ebook or the book has one made', () => {
+    expect(readalongFromNarration(narrationEstimate())).toBe(true);
+    expect(readalongFromNarration(readalongEstimate({ ebook: NARRATION_EBOOK }))).toBe(true);
+    expect(readalongFromNarration(readalongEstimate())).toBe(false);
+    expect(readalongFromNarration(readalongEstimate({ ebook: null }))).toBe(false);
   });
 });
 
