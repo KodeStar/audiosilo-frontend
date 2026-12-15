@@ -187,6 +187,7 @@ keep this index in step (one line per topic).
   - Find on LibriVox
   - The fetch watcher (a followed LibriVox fetch outlives the page)
   - The ebook reader
+  - An ebook written from the narration
   - One session setup
   - The bytes and the place together
   - Read-along

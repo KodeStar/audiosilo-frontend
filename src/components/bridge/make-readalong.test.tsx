@@ -40,8 +40,17 @@ jest.mock('@/components/layout/reconnect-banner', () => ({
 /* eslint-disable import/first */
 import { ApiError } from '@/api/client';
 import { READALONG_ALIGN } from '@/lib/bridge-jobs';
+import { formatLongDate } from '@/lib/format';
 import { useSession } from '@/stores/session';
-import { ADMIN, bridgeJob, bridgeServer } from '@/testing/bridge-fixtures';
+import {
+  ADMIN,
+  bridgeJob,
+  bridgeServer,
+  NARRATION_EBOOK,
+  narrationEstimate,
+  readalongEstimate,
+  TRANSCRIPT_UNTIL,
+} from '@/testing/bridge-fixtures';
 import { notifyQueriesSynchronously } from '@/testing/query-notify';
 import { mountWithPortal } from '@/testing/render-overlay';
 
@@ -57,15 +66,14 @@ const SERVER = bridgeServer({
   bridge: { version: '0.5.0', features: ['sidecars', 'readalong'] },
 });
 
-const estimate = (over: Partial<ReadalongEstimate> = {}): ReadalongEstimate => ({
-  kind: READALONG_ALIGN,
-  asr_hours: 3.5,
-  figures: true,
-  writable: true,
-  ebook: { path: 'London/Call of the Wild/call.epub', size: 9 },
-  readalong: null,
-  ...over,
-});
+/** A Bridge that also makes read-alongs from the narration (Phase 3d). */
+const NARRATION_SERVER = {
+  ...SERVER,
+  bridge: { version: '0.9.0', features: ['sidecars', 'readalong', 'readalong_narration'] },
+};
+
+const estimate = (over: Partial<ReadalongEstimate> = {}): ReadalongEstimate =>
+  readalongEstimate({ ebook: { path: 'London/Call of the Wild/call.epub', size: 9 }, ...over });
 
 function signIn(user: User) {
   useSession.setState({
@@ -73,14 +81,16 @@ function signIn(user: User) {
   } as never);
 }
 
-/** The offer for the playing book, which `playing` changes (another book starts in place). */
+/** The offer for the playing book, which `playing` changes (another book starts in place):
+ * a book with an ebook of its own unless `offerProps` says otherwise. */
 let playing: (target: typeof TARGET) => void = () => {};
+let offerProps = { canMake: true, narrationEbook: false };
 function Offer() {
   const [target, setTarget] = useState(TARGET);
   useEffect(() => {
     playing = setTarget;
   }, []);
-  return <MakeReadalongOffer target={target} hasEbook title="The Call of the Wild" />;
+  return <MakeReadalongOffer target={target} {...offerProps} title="The Call of the Wild" />;
 }
 
 const queryClients: QueryClient[] = [];
@@ -105,6 +115,7 @@ afterEach(() => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  offerProps = { canMake: true, narrationEbook: false };
   signIn(ADMIN);
   mockServerInfo.mockResolvedValue(SERVER);
   mockBridgeJobs.mockResolvedValue([]);
@@ -253,6 +264,113 @@ describe('the confirmation', () => {
       }),
     );
     expect(screen.getByTestId('readalong-confirm')).toBeTruthy();
+  });
+});
+
+// Phase 3d: a book with no ebook whose library makes its read-along from the narration, and
+// the narration ebook made again (the console's `readalongDialogView`).
+describe('the confirmation from the narration', () => {
+  const open = async () => {
+    await mount();
+    await fireEvent.press(await screen.findByTestId('readalong-make'));
+    await screen.findByTestId('readalong-estimate');
+  };
+
+  beforeEach(() => {
+    mockServerInfo.mockResolvedValue(NARRATION_SERVER);
+    mockEstimate.mockResolvedValue(narrationEstimate());
+  });
+
+  it('says the Bridge writes the ebook, using the transcript it kept until when, and queues', async () => {
+    await open();
+    expect(screen.getByText(/writes an ebook from The Call of the Wild's narration/)).toBeTruthy();
+    expect(
+      screen.getByText('The audio: the Bridge writes the ebook from its transcript'),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        `None: it uses the transcript it kept (until ${formatLongDate(new Date(TRANSCRIPT_UNTIL))})`,
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByTestId('readalong-blocked')).toBeNull();
+    await fireEvent.press(screen.getByTestId('readalong-confirm'));
+    await waitFor(() =>
+      expect(mockQueue).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: READALONG_ALIGN, path: TARGET.path, params: {} }),
+      ),
+    );
+  });
+
+  it('says it transcribes again, up to the whole audio, when the Bridge kept none', async () => {
+    mockEstimate.mockResolvedValue(
+      narrationEstimate({ transcripts: { held: false, until: null } }),
+    );
+    await open();
+    expect(screen.getByText(/^Transcribes again: up to /)).toBeTruthy();
+    expect(screen.getByTestId('readalong-confirm')).toBeEnabled();
+  });
+
+  it("quotes up to the audio when the Bridge's transcripts aren't known", async () => {
+    mockEstimate.mockResolvedValue(narrationEstimate({ transcripts: null }));
+    await open();
+    expect(screen.getByText(/^Up to /)).toBeTruthy();
+    expect(screen.queryByText(/^None: it uses/)).toBeNull();
+  });
+
+  it('holds a narration ebook back in its own words once its library is switched off', async () => {
+    offerProps = { canMake: true, narrationEbook: true };
+    mockEstimate.mockResolvedValue(
+      narrationEstimate({ ebook: NARRATION_EBOOK, from_narration: false }),
+    );
+    await open();
+    expect(screen.getByTestId('readalong-blocked')).toHaveTextContent(
+      "Read-along from the narration is off for this book's library. An admin can turn it on in the console.",
+    );
+    expect(screen.getByTestId('readalong-confirm')).toBeDisabled();
+  });
+
+  it("says no ebook, not the library's switch, where the Bridge makes none from the narration", async () => {
+    mockServerInfo.mockResolvedValue(SERVER);
+    offerProps = { canMake: true, narrationEbook: true };
+    mockEstimate.mockResolvedValue(
+      narrationEstimate({ ebook: NARRATION_EBOOK, from_narration: false }),
+    );
+    await open();
+    expect(screen.getByTestId('readalong-blocked')).toHaveTextContent(
+      'This book has no ebook to line up with its narration.',
+    );
+    expect(screen.getByTestId('readalong-confirm')).toBeDisabled();
+  });
+
+  it('makes a narration ebook again while its library is on', async () => {
+    offerProps = { canMake: true, narrationEbook: true };
+    mockEstimate.mockResolvedValue(narrationEstimate({ ebook: NARRATION_EBOOK }));
+    await open();
+    expect(
+      screen.getByText('The audio: the Bridge writes the ebook from its transcript'),
+    ).toBeTruthy();
+    await fireEvent.press(screen.getByTestId('readalong-confirm'));
+    await waitFor(() => expect(mockQueue).toHaveBeenCalled());
+  });
+
+  it("says a narration ebook's no_ebook refusal is its library's switch", async () => {
+    offerProps = { canMake: true, narrationEbook: true };
+    mockEstimate.mockResolvedValue(narrationEstimate({ ebook: NARRATION_EBOOK }));
+    mockQueue.mockRejectedValue(new ApiError(409, 'no ebook', 'no_ebook'));
+    await open();
+    await fireEvent.press(screen.getByTestId('readalong-confirm'));
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith({
+        title: expect.stringMatching(/^Read-along from the narration is off/),
+      }),
+    );
+  });
+
+  it('offers nothing for a book it cannot be made for', async () => {
+    offerProps = { canMake: false, narrationEbook: false };
+    await mount();
+    await waitFor(() => expect(mockBridgeJobs).toHaveBeenCalled());
+    expect(screen.queryByTestId('readalong-make')).toBeNull();
   });
 });
 

@@ -49,6 +49,7 @@ const ENVELOPES: Record<string, string> = {
   'search-copies': 'T.BooksResponse',
   item: 'T.Book',
   'item-episode': 'T.Book',
+  'item-narration-ebook': 'T.Book',
   'item-readalong-stale': 'T.Book',
   'item-recordings': 'T.Book',
   chapters: 'T.ChaptersResponse',

@@ -2,7 +2,6 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import { useReadalongEstimate } from '@/api/hooks';
-import type { ReadalongEstimate } from '@/api/types';
 import { readRefusalState } from '@/components/layout/server-refusal-state';
 import { Button } from '@/components/ui/button';
 import {
@@ -17,13 +16,19 @@ import {
 import { ErrorNote } from '@/components/ui/query-state';
 import { SkeletonText } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
-import { formatDuration } from '@/lib/format';
+import { formatDuration, formatLongDate } from '@/lib/format';
 import { useDialogRead } from '@/lib/offline-state';
 import { pathLeaf } from '@/lib/paths';
 
 import { Fact } from './generate-dialog';
 import { BridgeJobStatus } from './generate-status';
-import { readalongBlockKey, readalongRefusalKey, readalongStatusJob } from './readalong-model';
+import {
+  readalongBlockKey,
+  readalongFromNarration,
+  readalongRefusalKey,
+  readalongStatusJob,
+  readalongTranscriptKey,
+} from './readalong-model';
 import { type MakeReadalongModel, useMakeReadalong } from './use-make-readalong';
 import type { GenerateTarget } from './use-generate';
 
@@ -35,19 +40,24 @@ import type { GenerateTarget } from './use-generate';
  */
 export function MakeReadalongOffer({
   target,
-  hasEbook,
+  canMake,
+  narrationEbook = false,
   title,
   again = false,
 }: {
   target: GenerateTarget;
-  hasEbook: boolean;
+  /** One can be made: the book has an ebook, or (Phase 3d) its estimate says the
+   * read-along is made from the narration. */
+  canMake: boolean;
+  /** The book's ebook is the one a Bridge wrote from its narration (`isNarrationEbook`). */
+  narrationEbook?: boolean;
   title?: string;
   /** The book has a map that can't be followed (stale, or not this ebook's): "Make the
    * read-along again". */
   again?: boolean;
 }) {
   const { t } = useTranslation();
-  const model = useMakeReadalong({ target, hasEbook });
+  const model = useMakeReadalong({ target, canMake, narrationEbook });
   if (!model.allowed) return null;
   return (
     <View className="items-center px-6">
@@ -77,12 +87,14 @@ export function MakeReadalongOffer({
 }
 
 /**
- * The confirmation before making a book's read-along: what the Bridge reads (the book's
- * ebook and its audio), the most transcription it may take (less when the Bridge kept the
- * book's transcript), that no AI agent is used, and that the result appears on this server.
- * Make is held back, with the reason (`readalongBlockKey`), for a book without an ebook, a
- * library the Bridge can't write, or an open generate, detect or read-along job. The
- * estimate is read afresh each time it opens.
+ * The confirmation before making a book's read-along (the console's `readalongDialogView`):
+ * what the Bridge reads (the book's ebook and its audio, or, Phase 3d, only the audio, the
+ * ebook written from its transcript), the transcription it takes (`readalongTranscriptKey`:
+ * none while the Bridge keeps the book's transcript, else up to the whole audio), that no AI
+ * agent is used, and that the result appears on this server. Make is held back, with the
+ * reason (`readalongBlockKey`), for a book with no ebook whose read-along is not made from
+ * the narration, a library the Bridge can't write, or an open generate, detect or
+ * read-along job. The estimate is read afresh each time it opens.
  */
 function MakeReadalongDialog({ model, title }: { model: MakeReadalongModel; title?: string }) {
   return (
@@ -92,24 +104,24 @@ function MakeReadalongDialog({ model, title }: { model: MakeReadalongModel; titl
   );
 }
 
-/** The transcription the estimate quotes: up to its hours, none (the Bridge kept the
- * transcript), or no estimate without the Bridge's figures. */
-function transcriptionKey(e: Pick<ReadalongEstimate, 'figures' | 'asr_hours'>) {
-  if (e.figures !== true || !Number.isFinite(e.asr_hours) || e.asr_hours < 0) {
-    return { key: 'bridge.generate.noEstimate' as const };
-  }
-  if (e.asr_hours === 0) return { key: 'bridge.generate.noTranscription' as const };
-  return { key: 'bridge.readalong.upTo' as const, value: formatDuration(e.asr_hours * 3600) };
-}
-
 function MakeBody({ model, title }: { model: MakeReadalongModel; title?: string }) {
   const { t } = useTranslation();
   const { connectionId, libraryId, path } = model.target;
   const estimate = useReadalongEstimate(libraryId, path, connectionId);
   const { unread, offline } = useDialogRead(estimate);
   const data = estimate.data;
-  const blocked = data ? readalongBlockKey(data) : null;
-  const transcription = data ? transcriptionKey(data) : null;
+  const blocked = data ? readalongBlockKey(data, model.narrationBridge) : null;
+  const transcription = data ? readalongTranscriptKey(data) : null;
+  // The ebook is (or will be) written from the narration: before the estimate is in, what
+  // the book says.
+  const narration = data ? readalongFromNarration(data) : model.narrationEbook;
+  const lead = narration
+    ? title
+      ? 'bridge.readalong.leadNarration'
+      : 'bridge.readalong.leadNarrationUntitled'
+    : title
+      ? 'bridge.readalong.lead'
+      : 'bridge.readalong.leadUntitled';
 
   const confirm = async () => {
     if (await model.queue()) model.setConfirming(false);
@@ -121,9 +133,7 @@ function MakeBody({ model, title }: { model: MakeReadalongModel; title?: string 
         <DialogIcon name="sparkles" />
         <DialogHeader className="flex-1">
           <DialogTitle>{t('bridge.readalong.title')}</DialogTitle>
-          <DialogDescription>
-            {title ? t('bridge.readalong.lead', { title }) : t('bridge.readalong.leadUntitled')}
-          </DialogDescription>
+          <DialogDescription>{t(lead, { title })}</DialogDescription>
         </DialogHeader>
       </View>
 
@@ -132,15 +142,20 @@ function MakeBody({ model, title }: { model: MakeReadalongModel; title?: string 
           <Fact
             label={t('bridge.generate.source')}
             value={
-              data.ebook
-                ? t('bridge.readalong.sourceBoth', { file: pathLeaf(data.ebook.path) })
-                : t('bridge.readalong.sourceAudio')
+              narration
+                ? t('bridge.readalong.sourceNarration')
+                : data.ebook
+                  ? t('bridge.readalong.sourceBoth', { file: pathLeaf(data.ebook.path) })
+                  : t('bridge.readalong.sourceAudio')
             }
           />
           {transcription ? (
             <Fact
               label={t('bridge.generate.transcription')}
-              value={t(transcription.key, { value: transcription.value })}
+              value={t(transcription.key, {
+                value: formatDuration(transcription.seconds),
+                date: transcription.until ? formatLongDate(new Date(transcription.until)) : '',
+              })}
             />
           ) : null}
           <Fact label={t('bridge.generate.cost')} value={t('bridge.readalong.noAgent')} />

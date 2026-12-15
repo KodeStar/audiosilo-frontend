@@ -2699,14 +2699,23 @@ export function useBridgeEstimate(libraryId: number, path: string, connectionId?
 /** What making a book's read-along would take (`GET /admin/bridge/estimate?kind=
  * readalong.align`, Bridge Phase 3c), read afresh each time it mounts (the confirmation
  * opens) and after a refused queue (`useQueueBridgeJob`: its key is under the book's
- * `bridgeEstimate`). Asked only from a server with the Bridge (`bridge`) for a book path. */
-export function useReadalongEstimate(libraryId: number, path: string, connectionId?: string) {
+ * `bridgeEstimate`). Asked only from a server with the Bridge (`bridge`) for a book path,
+ * and only while `enabled` (Phase 3d: the Text tab asks it for a book with no ebook only
+ * when its read-along may be made from the narration, with a longer `staleTime` so each
+ * mount of the tab does not ask again; the confirmation shares its cache and still reads
+ * afresh). */
+export function useReadalongEstimate(
+  libraryId: number,
+  path: string,
+  connectionId?: string,
+  { enabled = true, staleTime = 0 }: { enabled?: boolean; staleTime?: number } = {},
+) {
   return useCapabilityQuery<ReadalongEstimate>(
     'bridge',
     (cid) => qk.readalongEstimate(cid, libraryId, path),
     (api, signal) => api.readalongEstimate(libraryId, path, signal),
     connectionId,
-    { ready: path.length > 0, staleTime: 0, retry: false },
+    { ready: enabled && path.length > 0, staleTime, retry: false },
   );
 }
 

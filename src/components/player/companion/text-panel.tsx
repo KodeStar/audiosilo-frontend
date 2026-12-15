@@ -3,12 +3,14 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import { useOptionalApi } from '@/api/provider';
+import type { BookEbook } from '@/api/types';
 import { MakeReadalongOffer } from '@/components/bridge/make-readalong';
 import { SignInAgainState, useSignedOutConnection } from '@/components/layout/sign-in-again';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Spinner } from '@/components/ui/spinner';
 import { bookTitle } from '@/lib/paths';
 import { cn } from '@/lib/utils';
+import { isNarrationEbook } from '@/reader/can-read';
 import { useNarration } from '@/reader/narration';
 import { FollowPill, followPillRoom, PageEdges, usePageEdges } from '@/reader/page-edge';
 import type { ReadalongState } from '@/reader/protocol';
@@ -28,8 +30,9 @@ import type { TextTabModel } from './use-text-tab';
 /**
  * The companion's Text tab (Bridge Phase 3c): the playing book's ebook following its
  * narration (`ReadAlong`), or, for an admin with no map to follow, why and "Make
- * read-along". `fill`: the tab's own scroller (the desktop column, the phone's sheet) is
- * the panel's height; inline (the tablet's page) it takes a fixed one.
+ * read-along" (Phase 3d: for a book with no ebook too, when the Bridge would write one from
+ * the narration, `fromNarration`). `fill`: the tab's own scroller (the desktop column, the
+ * phone's sheet) is the panel's height; inline (the tablet's page) it takes a fixed one.
  */
 export function TextPanel({
   target,
@@ -42,6 +45,7 @@ export function TextPanel({
 }) {
   const { t } = useTranslation();
   const { book, map } = text;
+  const narrationEbook = isNarrationEbook(book?.ebook);
   const title = book ? bookTitle(book.title, target.path) : undefined;
   if (!map && text.pending) {
     // On its way (an admin's tab shows from the start): never the Make offer meanwhile.
@@ -58,7 +62,7 @@ export function TextPanel({
         // a reader document says `ready` once, so the next book needs its own.
         key={text.ebookSelectionKey}
         target={target}
-        ebookSize={book.ebook.size}
+        ebook={book.ebook}
         map={map}
         ebookSha256={text.ebookSha256}
         onEbook={text.onEbook}
@@ -74,9 +78,19 @@ export function TextPanel({
   return (
     <TextEmpty
       title={t(stale ? 'player.companion.textStaleTitle' : 'player.companion.textEmptyTitle')}
-      hint={t(staleHint(book?.readalong?.reason, stale))}
+      hint={t(
+        book && !book.ebook
+          ? 'player.companion.textNarrationHint'
+          : staleHint(book?.readalong?.reason, stale),
+      )}
     >
-      <MakeReadalongOffer target={target} hasEbook={!!book?.ebook} title={title} again={stale} />
+      <MakeReadalongOffer
+        target={target}
+        canMake={!!book?.ebook || text.fromNarration}
+        narrationEbook={narrationEbook}
+        title={title}
+        again={stale}
+      />
     </TextEmpty>
   );
 }
@@ -191,7 +205,7 @@ type TextFailure = 'section' | 'start' | 'fetch';
  */
 function ReadAlong({
   target,
-  ebookSize,
+  ebook,
   map,
   title,
   fill,
@@ -199,7 +213,7 @@ function ReadAlong({
   onEbook,
 }: {
   target: PlayTarget;
-  ebookSize: number;
+  ebook: BookEbook;
   map: ReaderReadalongMap | null;
   title: string;
   fill: boolean;
@@ -207,6 +221,7 @@ function ReadAlong({
   onEbook?: TextTabModel['onEbook'];
 }) {
   const { t } = useTranslation();
+  const narrationEbook = isNarrationEbook(ebook);
   const { connectionId, libraryId, path } = target;
   const api = useOptionalApi(connectionId);
   const host = useRef<ReaderHostHandle>(null);
@@ -289,7 +304,13 @@ function ReadAlong({
         title={t('player.companion.textNoMatchTitle')}
         hint={t('player.companion.textNoMatchHint')}
       >
-        <MakeReadalongOffer target={target} hasEbook title={title} again />
+        <MakeReadalongOffer
+          target={target}
+          canMake
+          narrationEbook={narrationEbook}
+          title={title}
+          again
+        />
       </TextEmpty>
     );
   }
@@ -316,12 +337,14 @@ function ReadAlong({
             connectionId={connectionId}
             libraryId={libraryId}
             path={path}
-            ebookSize={ebookSize}
+            ebookSize={ebook.size}
             name={title}
             at={at}
             theme={theme}
             fontScale={fontScale}
-            title={t('reader.frameTitle', { title })}
+            title={t(narrationEbook ? 'reader.frameTitleNarration' : 'reader.frameTitle', {
+              title,
+            })}
             onMessage={onMessage}
             onLoadError={(e) => setFailure(e instanceof ReaderStartError ? 'start' : 'fetch')}
             onReopen={() => setOpened(null)}

@@ -1,4 +1,11 @@
-import type { BridgeEstimate, BridgeJob, ServerInfo, User } from '@/api/types';
+import type {
+  BookEbook,
+  BridgeEstimate,
+  BridgeJob,
+  ReadalongEstimate,
+  ServerInfo,
+  User,
+} from '@/api/types';
 
 /** A `sidecars.generate` job as the server sends it (every field), running unless `over`
  * says otherwise. */
@@ -48,6 +55,40 @@ export function bridgeEstimate(over: Partial<BridgeEstimate> = {}): BridgeEstima
     earlier: [],
     ...over,
   };
+}
+
+/** The read-along estimate for a book with its own ebook, from a Bridge that has sent its
+ * figures and makes no read-along from the narration (no `from_narration`, no
+ * `transcripts`: a 3c-era answer). */
+export function readalongEstimate(over: Partial<ReadalongEstimate> = {}): ReadalongEstimate {
+  return {
+    kind: 'readalong.align',
+    asr_hours: 3.5,
+    figures: true,
+    writable: true,
+    ebook: { path: 'Author/Book/book.epub', size: 9 },
+    readalong: null,
+    ...over,
+  };
+}
+
+/** The ebook a Bridge wrote from a book's narration (Phase 3d), as `Book.ebook` sends it. */
+export const NARRATION_EBOOK: BookEbook = {
+  path: 'Author/Book/.audiosilo/readalong.epub',
+  size: 4096,
+  source: 'transcript',
+};
+
+/** The read-along estimate for a book with no ebook whose library makes it from the
+ * narration (Phase 3d), the Bridge keeping its transcript until `TRANSCRIPT_UNTIL`. */
+export const TRANSCRIPT_UNTIL = '2027-01-14T09:00:00Z';
+export function narrationEstimate(over: Partial<ReadalongEstimate> = {}): ReadalongEstimate {
+  return readalongEstimate({
+    ebook: null,
+    from_narration: true,
+    transcripts: { held: true, until: TRANSCRIPT_UNTIL },
+    ...over,
+  });
 }
 
 /** A server whose Bridge is online and offers `sidecars`, with community metadata on. */

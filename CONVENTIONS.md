@@ -1293,6 +1293,17 @@ library: `cachedPodcastLibrary`, `useIsPodcastLibrary`).
 every platform (`canRead`: capability `ebooks` and `Book.ebook`; a download holding the EPUB
 reads while `ebooks` is unknown, offline, never when it is `false`). The route is `read.tsx`, never `reader.tsx`: the static export would write
 `dist/reader.html` over the reader document, and the server answers `/web/reader` with it.
+- **An ebook written from the narration** (Bridge Phase 3d): for a book with no ebook of its
+  own, a Bridge may write one from the transcript (`.audiosilo/readalong.epub`), sent as
+  `Book.ebook` with `source: 'transcript'`. It reads, downloads and follows like any ebook;
+  every label reads the one predicate `isNarrationEbook` (`can-read.ts`, the console's name):
+  Read says "Read · From the narration" (its accessibility label starts with the visible words:
+  "Read from the narration: an ebook written from the audio"), About gets an "Ebook: Written from the narration" row (`aboutContent`; a
+  real ebook gets none, Read says it), the full-screen reader's caption leads with "From the
+  narration · " and both reader frames are titled `reader.frameTitleNarration`. The 2.8.0
+  gate is the server's (`auth.SeesNarrationEbooks` on `X-AudioSilo-Client`): an older player
+  gets no `ebook`, no `readalong` and a 404 on `/ebook`, `/readalong`, `/reading-progress` for
+  that book, so there is no client gate; `expo.version` is bumped only by a release commit.
 - **The reader is its own document**: `reader/src/` (foliate-js vendored unmodified at the
   commit in `reader/vendor/FOLIATE_PIN.txt`, hashes checked) built by `npm run reader:build`
   into `public/reader.html`, ONE inline script whose sha256 is in its meta CSP
@@ -1564,10 +1575,16 @@ reader follows the narration in the book with it.
 - **Gating** (`readalong-gating.ts`): `readalongReady` (capability `readalong`, `Book.readalong`
   `ready` with its `generated_at`, the book reads): a stale or absent map is invisible to a
   listener; a surface still waits for the reader's `readalong {state: 'ok'}`. `mayMakeReadalong`
-  (an admin, `bridge` and `readalong` on, the Bridge's `readalong` feature). Make's hold-back is
-  `readalongBlockKey` (`components/bridge/readalong-model.ts`: from the estimate, `no_ebook`,
-  `library_not_writable`, an open generate, detect or read-along job). Generate is held back on
-  an open read-along job (`readalong_open`, `bridge-model.ts`).
+  (an admin, `bridge` and `readalong` on, the Bridge's `readalong` feature);
+  `mayMakeFromNarration` (Phase 3d: that, and the Bridge's `readalong_narration` feature).
+  Make's hold-back is `readalongBlockKey` (`components/bridge/readalong-model.ts`: from the
+  estimate, `no_ebook`, `library_not_writable`, an open generate, detect or read-along job;
+  Phase 3d's rule: no ebook, or a narration EPUB, and not `from_narration` is held, the
+  narration EPUB in its own words, `bridge.readalong.narrationOff`, as is the server's 409
+  `no_ebook` for it, `readalongRefusalKey`'s `narrationEbook`; those words only while the
+  Bridge offers `readalong_narration` (`MakeReadalongModel.narrationBridge`): without it the
+  server refuses the same way with the switch on, so it reads as `no_ebook`). Generate is
+  held back on an open read-along job (`readalong_open`, `bridge-model.ts`).
 - **The map** (`client.readalong`, `useReadalong`): header auth only (never `?token=`), its
   timeout restarted by every piece of the answer where it streams (the web: only a stalled map
   fails), three minutes for a whole answer where it does not (the app's fetch), keyed by
@@ -1672,7 +1689,14 @@ reader follows the narration in the book with it.
     Story: shown once the map is in (a stale or absent map: no tab for a listener), and always
     for an admin who may make one (`mayMakeReadalong`): a spinner while the map is on its way,
     the Make offer when there is none to follow ("again" for a stale map). Never the tab the
-    companion opens on unasked (`activeCompanionTab`: the first but Text). One reader per book
+    companion opens on unasked (`activeCompanionTab`: the first but Text). Phase 3d: a loaded
+    book with no ebook shows an admin the tab (`fromNarration`, the narration hint
+    `player.companion.textNarrationHint`, Make) only once its read-along estimate says
+    `from_narration` (the library's switch, which the player never sees: `catalog.Library`
+    hides it); the estimate (`useReadalongEstimate`'s `enabled`) is asked only for an admin
+    with `mayMakeFromNarration` and a loaded book with no ebook, never for a listener, a book
+    with one or a podcast episode (a podcast library answers 409 `not_book_library`), and the
+    confirmation reuses its cache (one key, `staleTime: 0`). One reader per book
     (keyed by it): the playing book changing under an open tab gets its own, and what a reader
     made of a map (`none`) holds only for that map. It opens at the sentence being read (`cfiAt`)
     with `followNarration`; Back to narration (`FollowPill`) once the listener turned away (the
@@ -1695,8 +1719,12 @@ reader follows the narration in the book with it.
     (`readalongOffer`) to an admin once the book's jobs are known and none shows its status
     (`readalongStatusJob`: the newest `readalong.align` while open or once failed, shown by the
     shared `BridgeJobStatus`, stage `readalong_aligning`); its confirmation quotes the source,
-    "Up to" the transcription (`asr_hours`; "no estimate" without `figures`), no agent, and
-    where the text appears, held back (`readalongBlockKey`) on `no_ebook`,
+    the transcription (`readalongTranscriptKey`, the console's `readalongDialogView`: Phase
+    3d's `transcripts` held is "None: it uses the transcript it kept (until D)", not held
+    "Transcribes again: up to N", unknown (null, or an older server) "Up to" `asr_hours`; "no
+    estimate" without `figures`), no agent, and where the text appears (from the narration:
+    the lead and the source say the Bridge writes the ebook from the transcript), held back
+    (`readalongBlockKey`) on `no_ebook`,
     `library_not_writable`, an open generate or detect job, or the book's own open read-along
     job (`readalong_open`); a refusal reads in the app's words (`readalongRefusalKey`). An open
     confirmation is the book's (`useBridgeJobSurface`): it closes when the playing book changes.

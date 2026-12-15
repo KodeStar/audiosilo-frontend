@@ -1,5 +1,5 @@
 import type { Book, ServerInfo, User } from '@/api/types';
-import { isBridgeAdmin, READALONG_FEATURE } from '@/lib/bridge-jobs';
+import { isBridgeAdmin, READALONG_FEATURE, READALONG_NARRATION_FEATURE } from '@/lib/bridge-jobs';
 
 // Who sees read-along, and when (Bridge Phase 3c, decision 29). Pure, so each rule is tested
 // on its own; the surfaces (the companion's Text tab, the full-screen reader's Follow
@@ -41,5 +41,21 @@ export function mayMakeReadalong(
     caps?.bridge === true &&
     caps.readalong === true &&
     (server.bridge?.features ?? []).includes(READALONG_FEATURE)
+  );
+}
+
+/**
+ * Whether this person may make a read-along from the narration of a book with no ebook
+ * (Bridge Phase 3d): `mayMakeReadalong`, and the Bridge offers `readalong_narration`. The
+ * library's switch is the server's to read (the player never sees it): the estimate's
+ * `from_narration` says whether it applies to the book.
+ */
+export function mayMakeFromNarration(
+  user: Parameters<typeof mayMakeReadalong>[0],
+  server: Parameters<typeof mayMakeReadalong>[1],
+): boolean {
+  return (
+    mayMakeReadalong(user, server) &&
+    (server?.bridge?.features ?? []).includes(READALONG_NARRATION_FEATURE)
   );
 }

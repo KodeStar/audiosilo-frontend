@@ -63,7 +63,7 @@ import { cn } from '@/lib/utils';
 import { tabularNums } from '@/theme/tabular-nums';
 import { useThemeColors } from '@/theme/use-theme-colors';
 
-import { canRead } from './can-read';
+import { canRead, isNarrationEbook } from './can-read';
 import { EbookStorageError, EbookTooLargeError } from './ebook-errors';
 import { hasLocalEbook } from './ebook-file';
 import { useNarration } from './narration';
@@ -195,6 +195,8 @@ export function ReaderScreen({
   const savedEbook = useDownloadedEbook(connectionId, libraryId, path);
   const readable = canRead(ebooks, book, !!savedEbook);
   const ebookSize = book?.ebook?.size;
+  // An ebook a Bridge wrote from the narration (Phase 3d): the top bar and the frame say so.
+  const narrationEbook = isNarrationEbook(book?.ebook);
   const localRef = { connectionId, libraryId, path, size: ebookSize, saved: savedEbook };
   // The app's cache file counts only when this screen's host did not fetch it: the host
   // starts fetching while the place is looked up (fe#164), and a copy this screen fetched is
@@ -591,6 +593,19 @@ export function ReaderScreen({
     chrome.touched();
     act();
   };
+  // The top bar's caption: where the reader is (a space before it knows), led by "From the
+  // narration" for an ebook written from it.
+  const where =
+    percent === null
+      ? null
+      : current?.sectionLabel
+        ? t('reader.whereSection', { section: current.sectionLabel, percent })
+        : t('reader.where', { percent });
+  const caption = !narrationEbook
+    ? (where ?? ' ')
+    : where === null
+      ? t('reader.fromNarration')
+      : t('reader.whereNarration', { where });
   // The top bar: close, the title and where the reader is, then the narration, the contents,
   // the text size and the reading settings.
   const bar = (
@@ -607,11 +622,7 @@ export function ReaderScreen({
           {title}
         </Text>
         <Text variant="caption" numberOfLines={1} style={tabularNums}>
-          {percent === null
-            ? ' '
-            : current?.sectionLabel
-              ? t('reader.whereSection', { section: current.sectionLabel, percent })
-              : t('reader.where', { percent })}
+          {caption}
         </Text>
       </View>
       {show ? (
@@ -742,7 +753,9 @@ export function ReaderScreen({
                   placeKnown={opening !== null}
                   theme={theme}
                   fontScale={fontScale}
-                  title={t('reader.frameTitle', { title })}
+                  title={t(narrationEbook ? 'reader.frameTitleNarration' : 'reader.frameTitle', {
+                    title,
+                  })}
                   onMessage={onMessage}
                   onLoadError={onLoadError}
                   // The reader was made again: the edges, the toolbar and the offer wait for

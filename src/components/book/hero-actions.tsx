@@ -29,7 +29,7 @@ import { readerHref } from '@/lib/paths';
 import { useLargeText } from '@/lib/text-scale';
 import { WithActiveModules } from '@/modules/active-modules';
 import type { PlayerModule } from '@/modules/registry';
-import { canRead } from '@/reader/can-read';
+import { canRead, isNarrationEbook } from '@/reader/can-read';
 
 import { type PrimaryAction, primaryLabel } from './book-page-model';
 
@@ -138,14 +138,16 @@ function HeroActionsView({
     ) : null;
 
   // Read the book's ebook (Bridge Phase 3b): its own button after the download (its own
-  // row on a phone).
+  // row on a phone). One a Bridge wrote from the narration says so (Phase 3d).
+  const narrationEbook = isNarrationEbook(book.ebook);
   const readButton = canRead(ebooks, book, downloadedEbook) ? (
     <Button
       testID="read-action"
       variant="outline"
       size="lg"
       icon="book-open"
-      title={t('reader.read')}
+      title={t(narrationEbook ? 'reader.readNarration' : 'reader.read')}
+      accessibilityLabel={narrationEbook ? t('reader.readNarrationLabel') : undefined}
       onPress={() => router.push(readerHref(connectionId, libraryId, path))}
     />
   ) : null;
