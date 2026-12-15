@@ -1692,8 +1692,9 @@ reader follows the narration in the book with it.
     `player.companion.textNarrationHint`, Make) only once its read-along estimate says
     `from_narration` (the library's switch, which the player never sees: `catalog.Library`
     hides it); the estimate (`useReadalongEstimate`'s `enabled`) is asked only for an admin
-    with `mayMakeFromNarration` and a loaded book with no ebook, never for a listener or a book
-    with one, and the confirmation reuses its cache (one key, `staleTime: 0`). One reader per book
+    with `mayMakeFromNarration` and a loaded book with no ebook, never for a listener, a book
+    with one or a podcast episode (a podcast library answers 409 `not_book_library`), and the
+    confirmation reuses its cache (one key, `staleTime: 0`). One reader per book
     (keyed by it): the playing book changing under an open tab gets its own, and what a reader
     made of a map (`none`) holds only for that map. It opens at the sentence being read (`cfiAt`)
     with `followNarration`; Back to narration (`FollowPill`) once the listener turned away (the

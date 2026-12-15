@@ -172,6 +172,11 @@ describe('useTextTab', () => {
       ['a Bridge without the feature', () => (mockServer = BRIDGE_SERVER)],
       ['a book with an ebook', () => (mockBook = { title: 'Book', ebook: EBOOK })],
       ['a book not loaded yet', () => (mockBook = undefined)],
+      // A podcast library refuses the estimate (409 `not_book_library`).
+      [
+        'a podcast episode',
+        () => (mockBook = { title: 'Episode', episode: {} as Book['episode'] }),
+      ],
     ])('never asks the estimate for %s', async (_, set) => {
       set();
       expect((await tab()).fromNarration).toBe(false);
