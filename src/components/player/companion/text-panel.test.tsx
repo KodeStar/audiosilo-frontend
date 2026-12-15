@@ -25,9 +25,21 @@ jest.mock('@/reader/narration', () => ({
 }));
 // The Make offer (its own tests): what it was given.
 jest.mock('@/components/bridge/make-readalong', () => ({
-  MakeReadalongOffer: ({ again, hasEbook }: { again?: boolean; hasEbook: boolean }) => {
+  MakeReadalongOffer: ({
+    again,
+    canMake,
+    narrationEbook,
+  }: {
+    again?: boolean;
+    canMake: boolean;
+    narrationEbook?: boolean;
+  }) => {
     const { Text } = jest.requireActual<typeof import('react-native')>('react-native');
-    return <Text testID="make-offer">{`${again ? 'again' : 'first'}:${hasEbook}`}</Text>;
+    return (
+      <Text testID="make-offer">
+        {`${again ? 'again' : 'first'}:${canMake}${narrationEbook ? ':narration' : ''}`}
+      </Text>
+    );
   },
 }));
 // The connection that needs signing in again (the layout's own tests cover the state).
@@ -102,6 +114,7 @@ const model = (p: Partial<TextTabModel> = {}): TextTabModel => ({
   ebookSelectionKey: 'selection',
   onEbook: jest.fn(),
   selectingEbook: false,
+  fromNarration: false,
   ...p,
 });
 
@@ -344,6 +357,47 @@ describe('TextPanel', () => {
     expect(screen.getByText('No read-along for this book yet')).toBeTruthy();
     expect(screen.getByTestId('make-offer').props.children).toBe('first:true');
     expect(mockHost).toBeNull();
+  });
+
+  it('offers an admin Make for a book with no ebook when it is made from the narration', async () => {
+    const noEbook = { title: 'Alice' } as Book;
+    await act(async () => {
+      render(
+        <TextPanel
+          target={TARGET}
+          text={model({ map: null, book: noEbook, fromNarration: true })}
+          fill
+        />,
+      );
+    });
+    expect(screen.getByText('No read-along for this book yet')).toBeTruthy();
+    expect(screen.getByText(/The Bridge can write one from the narration/)).toBeTruthy();
+    expect(screen.getByTestId('make-offer').props.children).toBe('first:true');
+    expect(mockHost).toBeNull();
+  });
+
+  it("offers no Make for a book with no ebook that isn't made from the narration", async () => {
+    await act(async () => {
+      render(
+        <TextPanel
+          target={TARGET}
+          text={model({ map: null, book: { title: 'Alice' } as Book })}
+          fill
+        />,
+      );
+    });
+    expect(screen.getByTestId('make-offer').props.children).toBe('first:false');
+  });
+
+  it('names a narration ebook to its reader frame and its Make again', async () => {
+    const narration = {
+      ...BOOK,
+      ebook: { ...BOOK.ebook!, source: 'transcript' },
+    } as Book;
+    await mount(model({ book: narration }));
+    expect(host().title).toBe('Alice, written from the narration');
+    await act(async () => host().onReadalongState!({ state: 'none', unresolved: 3 }));
+    expect(screen.getByTestId('make-offer').props.children).toBe('again:true:narration');
   });
 
   it('says a map on its way with a spinner, never the Make offer', async () => {

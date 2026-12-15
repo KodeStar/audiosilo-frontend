@@ -12,6 +12,7 @@ import { bitrateKbps, formatReleaseDate } from '@/lib/format';
 import { bookLabels, LABEL_KINDS, type LabelKind } from '@/lib/labels';
 import { httpUrl, urlEndpoint } from '@/lib/url-host';
 import { codecLabel } from '@/playback/transcode';
+import { isNarrationEbook } from '@/reader/can-read';
 
 import { fileName } from './book-page-model';
 
@@ -168,9 +169,10 @@ function undescribed(book: Pick<Book, 'title' | 'author' | 'narrator'>, t: TFunc
  * generated on this server, else a sentence naming who wrote and reads the book (the
  * order is `AboutSource`'s, picked once); then the production facts (publisher, release,
  * first published, language, abridged), each only when known, the server's own value
- * before the community's; then the book's genres and tags. Every work-level field is
- * read from `work` (the `bookMetaWork` value: the matched work, or an unmatched book's
- * generated one); `recording`, the match's, gives the rest.
+ * before the community's, and an ebook a Bridge wrote from the narration (Phase 3d: a real
+ * one gets no row, Read already says it); then the book's genres and tags. Every
+ * work-level field is read from `work` (the `bookMetaWork` value: the matched work, or an
+ * unmatched book's generated one); `recording`, the match's, gives the rest.
  */
 export function aboutContent(
   book: Pick<
@@ -185,6 +187,7 @@ export function aboutContent(
     | 'abridged'
     | 'genres'
     | 'tags'
+    | 'ebook'
   >,
   work:
     | Pick<
@@ -241,6 +244,8 @@ export function aboutContent(
       label: t('book.meta.abridged'),
       value: abridged ? t('book.about.yes') : t('book.about.no'),
     });
+  if (isNarrationEbook(book.ebook))
+    details.push({ label: t('book.meta.ebook'), value: t('book.meta.ebookNarration') });
   return {
     text,
     source,

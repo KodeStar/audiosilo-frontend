@@ -17,6 +17,9 @@ import type { GenerateTarget } from './use-generate';
 export type MakeReadalongModel = JobStatusModel & {
   /** "Make read-along" shows now (`readalongOffer`). */
   offer: boolean;
+  /** The book's ebook is the one made from its narration (Phase 3d): the confirmation's
+   * words before its estimate is in. */
+  narrationEbook: boolean;
   /** The confirmation is open (never while `allowed` is off: it closes with it). */
   confirming: boolean;
   setConfirming: (open: boolean) => void;
@@ -32,17 +35,21 @@ const showsJob = (jobs: BridgeJob[]) => readalongStatusJob(jobs) !== undefined;
 /**
  * The player's "Make read-along" for one book (Bridge Phase 3c): who may
  * (`mayMakeReadalong`: an admin, the Bridge online with `readalong`, a server that serves
- * maps), whether it is offered (`readalongOffer`; `hasEbook`: the book has one), and the
- * writes (`readalong.align`, params `{}`). The jobs are never asked for someone who may not
- * (a non-admin would get a 403). A finished job reads the book and its map again
- * (`useBridgeJobs`' `refreshAfterFinish`), so the text takes the offer's place.
+ * maps), whether it is offered (`readalongOffer`; `canMake`: the book has an ebook, or its
+ * read-along is made from the narration, Phase 3d), and the writes (`readalong.align`,
+ * params `{}`). `narrationEbook`: the book's ebook is the one made from its narration, so a
+ * `no_ebook` refusal says its library's switch is off. The jobs are never asked for someone
+ * who may not (a non-admin would get a 403). A finished job reads the book and its map
+ * again (`useBridgeJobs`' `refreshAfterFinish`), so the text takes the offer's place.
  */
 export function useMakeReadalong({
   target,
-  hasEbook,
+  canMake,
+  narrationEbook = false,
 }: {
   target: GenerateTarget;
-  hasEbook: boolean;
+  canMake: boolean;
+  narrationEbook?: boolean;
 }): MakeReadalongModel {
   const { t } = useTranslation();
   const { connectionId, libraryId, path } = target;
@@ -67,7 +74,9 @@ export function useMakeReadalong({
       // A CapabilityError was never sent (the Bridge went offline meanwhile): the offer
       // goes with the flag, so there is nothing to say.
       if (!(e instanceof CapabilityError)) {
-        toast({ title: t(readalongRefusalKey(e, 'bridge.generate.queueFailed')) });
+        toast({
+          title: t(readalongRefusalKey(e, 'bridge.generate.queueFailed', narrationEbook)),
+        });
       }
       return false;
     } finally {
@@ -80,10 +89,11 @@ export function useMakeReadalong({
     allowed,
     offer: readalongOffer({
       allowed,
-      hasEbook,
+      canMake,
       jobsKnown: surface.jobsKnown,
       showsJob: surface.showsJob,
     }),
+    narrationEbook,
     confirming: surface.confirming,
     setConfirming: surface.setConfirming,
     queue,

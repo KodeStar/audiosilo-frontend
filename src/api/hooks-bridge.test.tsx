@@ -51,6 +51,7 @@ import {
   useQueueBridgeJob,
   useReadalong,
   useReadalongEstimate,
+  useServerInfo,
 } from '@/api/hooks';
 import { setKeptMetaRefresh } from '@/downloads/kept-offline';
 import { bridgeJob, bridgeServer } from '@/testing/bridge-fixtures';
@@ -499,5 +500,16 @@ describe('useReadalongEstimate', () => {
       qk.bridgeEstimate('c1', 1, 'Author/Book'),
     );
     expect(qc.getQueryData(qk.readalongEstimate('c1', 1, 'Author/Book'))).toEqual(estimate);
+  });
+
+  it('asks nothing while not enabled (the Text tab of a book not made from the narration)', async () => {
+    // The server's answer, read beside it, shows the capability is known.
+    const { result } = await mount(bridgeServer(), () => ({
+      estimate: useReadalongEstimate(1, 'Author/Book', undefined, false),
+      server: useServerInfo('c1'),
+    }));
+    await waitFor(() => expect(result.current.server.isSuccess).toBe(true));
+    expect(result.current.estimate.data).toBeUndefined();
+    expect(mockClients.c1.readalongEstimate).not.toHaveBeenCalled();
   });
 });

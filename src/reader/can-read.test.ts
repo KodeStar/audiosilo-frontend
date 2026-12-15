@@ -1,4 +1,4 @@
-import { canRead } from './can-read';
+import { canRead, isNarrationEbook } from './can-read';
 
 const ebook = { path: 'A/Book/Book.epub', size: 1000 };
 
@@ -25,5 +25,16 @@ describe('canRead', () => {
 
   it('never against a server that says it has no reader, downloaded or not', () => {
     expect(canRead(false, { ebook }, true)).toBe(false);
+  });
+});
+
+describe('isNarrationEbook', () => {
+  it('is an ebook a Bridge wrote from the narration, never a real one or none', () => {
+    expect(isNarrationEbook({ ...ebook, source: 'transcript' })).toBe(true);
+    expect(isNarrationEbook(ebook)).toBe(false);
+    // A source a later server may add is not this one.
+    expect(isNarrationEbook({ ...ebook, source: 'other' })).toBe(false);
+    expect(isNarrationEbook(undefined)).toBe(false);
+    expect(isNarrationEbook(null)).toBe(false);
   });
 });

@@ -7,6 +7,7 @@ import {
   SIDECARS_GENERATE,
   statusJobOf,
 } from '@/lib/bridge-jobs';
+import { isNarrationEbook } from '@/reader/can-read';
 
 // The rules behind the player's "Make read-along" (Bridge Phase 3c, admin only, in the
 // companion's Text tab): when it is offered, why it is held back, how a refusal reads.
@@ -21,17 +22,19 @@ export function readalongStatusJob(jobs: readonly BridgeJob[] | undefined): Brid
 }
 
 /**
- * Whether an admin who may (`allowed`) is offered "Make read-along" for a book: it has an
- * ebook, its jobs are known (no button that vanishes a moment later) and none shows its
- * status. The surface offers it only where no map can be followed (none, or a stale one).
+ * Whether an admin who may (`allowed`) is offered "Make read-along" for a book: one can be
+ * made for it (`canMake`: it has an ebook, or, Phase 3d, the estimate says it is made from
+ * the narration), its jobs are known (no button that vanishes a moment later) and none
+ * shows its status. The surface offers it only where no map can be followed (none, or a
+ * stale one).
  */
 export function readalongOffer(opts: {
   allowed: boolean;
-  hasEbook: boolean;
+  canMake: boolean;
   jobsKnown: boolean;
   showsJob: boolean;
 }): boolean {
-  return opts.allowed && opts.hasEbook && opts.jobsKnown && !opts.showsJob;
+  return opts.allowed && opts.canMake && opts.jobsKnown && !opts.showsJob;
 }
 
 /** Why making is held back, in the app's words (`readalongBlockKey`): the server's refusal
@@ -44,7 +47,11 @@ const BLOCK_KEY = {
   readalong_open: 'bridge.readalong.readalongOpen',
 } as const satisfies Partial<Record<ApiErrorKind, string>>;
 
-export type ReadalongBlockKey = (typeof BLOCK_KEY)[keyof typeof BLOCK_KEY];
+/** Not a server code: its `no_ebook` for a book whose ebook was made from the narration,
+ * with its library's "Read-along from the narration" off since (Phase 3d). */
+const NARRATION_OFF = 'bridge.readalong.narrationOff';
+
+export type ReadalongBlockKey = (typeof BLOCK_KEY)[keyof typeof BLOCK_KEY] | typeof NARRATION_OFF;
 
 /** The open job kinds that hold Make back: those the server refuses a read-along job for
  * (its `refusedWhileOpen` for `readalong.align`: 409 `generate_open` / `detect_open`, one
@@ -58,14 +65,20 @@ const OPEN_JOB_KEY: Readonly<Record<string, ReadalongBlockKey>> = {
 };
 
 /**
- * Why Make is held back in the confirmation, as words, else null: the book has no ebook
- * (409 `no_ebook`), the Bridge can't write the library (the map would have nowhere to go),
- * or an open job of a kind in `OPEN_JOB_KEY`.
+ * Why Make is held back in the confirmation, as words, else null: the book has no real
+ * ebook and its read-along is not made from the narration (Phase 3d, `from_narration`; 409
+ * `no_ebook`): none at all, or one made from the narration with its library's switch off
+ * since (its own words); the Bridge can't write the library (the map would have nowhere to
+ * go); or an open job of a kind in `OPEN_JOB_KEY`. An older server sends no
+ * `from_narration`, and a book with an ebook of its own needs none.
  */
 export function readalongBlockKey(
-  e: Pick<ReadalongEstimate, 'ebook' | 'writable' | 'open_job'>,
+  e: Pick<ReadalongEstimate, 'ebook' | 'writable' | 'open_job' | 'from_narration'>,
 ): ReadalongBlockKey | null {
-  if (!e.ebook) return BLOCK_KEY.no_ebook;
+  if (e.from_narration !== true) {
+    if (!e.ebook) return BLOCK_KEY.no_ebook;
+    if (isNarrationEbook(e.ebook)) return NARRATION_OFF;
+  }
   if (!e.writable) return BLOCK_KEY.library_not_writable;
   const job = e.open_job;
   return job && isOpenJob(job) && Object.hasOwn(OPEN_JOB_KEY, job.kind)
@@ -82,7 +95,50 @@ const REFUSAL_KEY: Readonly<
 };
 
 /** A refusal of making a book's read-along in the app's words (never the server's), else
- * `fallback`. */
-export function readalongRefusalKey<F extends string>(error: unknown, fallback: F) {
-  return REFUSAL_KEY[apiErrorKind(error)] ?? fallback;
+ * `fallback`. `narrationEbook`: the book's ebook is the one made from its narration, so a
+ * `no_ebook` means its library's switch is off (Phase 3d), not that it has none. */
+export function readalongRefusalKey<F extends string>(
+  error: unknown,
+  fallback: F,
+  narrationEbook = false,
+) {
+  const kind = apiErrorKind(error);
+  if (kind === 'no_ebook' && narrationEbook) return NARRATION_OFF;
+  return REFUSAL_KEY[kind] ?? fallback;
+}
+
+/** The confirmation's transcription line (`readalongTranscriptKey`): its words, and the
+ * hours (`seconds`) or the date the kept transcript goes (`until`, RFC 3339) they quote. */
+export type ReadalongTranscriptLine =
+  | { key: 'bridge.generate.noEstimate' | 'bridge.generate.noTranscription' }
+  | { key: 'bridge.readalong.upTo' | 'bridge.readalong.again'; seconds: number }
+  | { key: 'bridge.readalong.kept' }
+  | { key: 'bridge.readalong.keptUntil'; until: string };
+
+/**
+ * The transcription a read-along job takes, from its estimate. Phase 3d's `transcripts`
+ * first: held, none (the Bridge uses the transcript it kept, until `until` when that reads
+ * as a date); not held, it transcribes again, up to the whole audio. Not known (null, or an
+ * older server with no field): up to `asr_hours`, none at 0 (the Bridge kept the
+ * transcript). Without the Bridge's figures there is no estimate of the hours.
+ */
+export function readalongTranscriptKey(
+  e: Pick<ReadalongEstimate, 'figures' | 'asr_hours' | 'transcripts'>,
+): ReadalongTranscriptLine {
+  const t = e.transcripts;
+  if (t?.held) {
+    return t.until && Number.isFinite(Date.parse(t.until))
+      ? { key: 'bridge.readalong.keptUntil', until: t.until }
+      : { key: 'bridge.readalong.kept' };
+  }
+  const hours =
+    e.figures === true && Number.isFinite(e.asr_hours) && e.asr_hours >= 0 ? e.asr_hours : null;
+  if (t) {
+    return hours
+      ? { key: 'bridge.readalong.again', seconds: hours * 3600 }
+      : { key: 'bridge.generate.noEstimate' };
+  }
+  if (hours === null) return { key: 'bridge.generate.noEstimate' };
+  if (hours === 0) return { key: 'bridge.generate.noTranscription' };
+  return { key: 'bridge.readalong.upTo', seconds: hours * 3600 };
 }

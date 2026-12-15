@@ -296,6 +296,35 @@ describe('ReaderScreen', () => {
     });
   });
 
+  // Phase 3d: the top bar and the frame say an ebook a Bridge wrote from the narration is one.
+  describe('an ebook written from the narration', () => {
+    it('leads the caption and names the frame with it', async () => {
+      mockBook = query({
+        title: 'Alice',
+        ebook: { path: 'A/Book/.audiosilo/readalong.epub', size: 1, source: 'transcript' },
+      });
+      await mount();
+      await waitFor(() => expect(mockHost).not.toBeNull());
+      expect(mockHost!.title).toBe('Alice, written from the narration');
+      // Before the reader says where it is: the label alone.
+      expect(screen.getByText('From the narration')).toBeTruthy();
+      await opened(CFI_A);
+      expect(screen.getByText('From the narration · 20% through the book')).toBeTruthy();
+      await say({ type: 'progress', cfi: CFI_B, fraction: 0.5, sectionLabel: 'Chapter II' });
+      // The page turn hid the top bar (fe#246): a centre tap shows it.
+      await say({ type: 'centreTap' });
+      expect(screen.getByText('From the narration · Chapter II · 50%')).toBeTruthy();
+    });
+
+    it('says nothing of it for an ebook of its own', async () => {
+      await mount();
+      await opened(CFI_A);
+      expect(mockHost!.title).toBe('Alice, the ebook');
+      expect(screen.getByText('20% through the book')).toBeTruthy();
+      expect(screen.queryByText(/From the narration/)).toBeNull();
+    });
+  });
+
   describe('a save the server refused (CONNECT-04)', () => {
     const refuse = (path = 'A/Book') =>
       act(async () => {

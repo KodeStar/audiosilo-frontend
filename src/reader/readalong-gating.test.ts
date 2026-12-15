@@ -1,7 +1,7 @@
 import type { Book, ServerInfo } from '@/api/types';
 import { ADMIN, bridgeServer } from '@/testing/bridge-fixtures';
 
-import { mayMakeReadalong, readalongReady } from './readalong-gating';
+import { mayMakeFromNarration, mayMakeReadalong, readalongReady } from './readalong-gating';
 
 // Who sees read-along and when (Bridge Phase 3c, decisions 28 and 29).
 
@@ -61,5 +61,28 @@ describe('mayMakeReadalong', () => {
         capabilities: { ...offline.capabilities, bridge: false },
       }),
     ).toBe(false);
+  });
+});
+
+describe('mayMakeFromNarration', () => {
+  const server = (features: string[]) => {
+    const base = bridgeServer({ bridge: { version: '0.9.0', features } });
+    return { ...base, capabilities: { ...base.capabilities, readalong: true } };
+  };
+  const NARRATION = ['sidecars', 'readalong', 'readalong_narration'];
+
+  it('is an admin who may make read-alongs, with a Bridge that makes them from the narration', () => {
+    expect(mayMakeFromNarration(ADMIN, server(NARRATION))).toBe(true);
+  });
+
+  it('is never a listener, a Bridge without the feature, nor one with no Bridge', () => {
+    expect(mayMakeFromNarration({ ...ADMIN, role: 'user' }, server(NARRATION))).toBe(false);
+    // An older Bridge: read-along from an ebook only.
+    expect(mayMakeFromNarration(ADMIN, server(['sidecars', 'readalong']))).toBe(false);
+    // The narration feature alone is not read-along.
+    expect(mayMakeFromNarration(ADMIN, server(['readalong_narration']))).toBe(false);
+    const none = server(NARRATION);
+    expect(mayMakeFromNarration(ADMIN, { ...none, bridge: undefined })).toBe(false);
+    expect(mayMakeFromNarration(ADMIN, null)).toBe(false);
   });
 });

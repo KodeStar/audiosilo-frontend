@@ -315,6 +315,26 @@ describe('HeroActions Read', () => {
     },
   );
 
+  it('says Read the ebook for an ebook of its own', async () => {
+    mockCaps = { ebooks: true };
+    await mountBook(EBOOK_BOOK);
+    expect(screen.getByTestId('read-action')).toHaveTextContent('Read the ebook');
+    expect(screen.getByRole('button', { name: 'Read the ebook' })).toBeTruthy();
+  });
+
+  it('says an ebook a Bridge wrote from the narration is one (Phase 3d)', async () => {
+    mockCaps = { ebooks: true };
+    const narration = {
+      ...BOOK,
+      ebook: { path: 'A/Book/.audiosilo/readalong.epub', size: 900, source: 'transcript' },
+    } as Book;
+    await mountBook(narration);
+    expect(screen.getByTestId('read-action')).toHaveTextContent('Read · From the narration');
+    expect(
+      screen.getByRole('button', { name: 'Read the ebook written from the narration' }),
+    ).toBeTruthy();
+  });
+
   it('hides Read without the capability', async () => {
     onWeb();
     mockCaps = { ebooks: false };

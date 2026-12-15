@@ -6,10 +6,18 @@ import type { Book } from '@/api/types';
 let mockBook: Partial<Book> | undefined;
 let mockEbooks: boolean | undefined;
 let mockServer: object | undefined;
+// The read-along estimate (its hook's own tests cover the request): what it is asked with,
+// and the answer it gives once asked.
+let mockEstimate: object | undefined;
+const mockEstimateAsked = jest.fn();
 jest.mock('@/api/hooks', () => ({
   useBook: () => ({ data: mockBook }),
   useCapability: () => mockEbooks,
   useServerInfo: () => ({ data: mockServer }),
+  useReadalongEstimate: (_lib: number, _path: string, _cid: string, enabled: boolean) => {
+    mockEstimateAsked(enabled);
+    return { data: enabled ? mockEstimate : undefined };
+  },
 }));
 let mockUser: object | undefined;
 jest.mock('@/stores/session', () => ({
@@ -60,6 +68,8 @@ describe('useTextTab', () => {
     mockSavedEbook = undefined;
     mockMap = { map: MAP, pending: false };
     mockReadable.mockClear();
+    mockEstimate = undefined;
+    mockEstimateAsked.mockClear();
   });
 
   it('is there for a listener once the map is in', async () => {
@@ -122,5 +132,45 @@ describe('useTextTab', () => {
     mockSavedEbook = undefined;
     await tab();
     expect(mockReadable).toHaveBeenLastCalledWith(false);
+  });
+
+  describe('a book with no ebook (Phase 3d)', () => {
+    const NARRATION_SERVER = {
+      capabilities: { bridge: true, readalong: true },
+      bridge: { version: '0.9.0', features: ['readalong', 'readalong_narration'] },
+    };
+    beforeEach(() => {
+      mockBook = { title: 'Book' };
+      mockMap = { map: null, pending: false };
+      mockServer = NARRATION_SERVER;
+      mockUser = ADMIN;
+      mockEstimate = { from_narration: true };
+    });
+
+    it("shows an admin's tab once the estimate says it is made from the narration", async () => {
+      expect(await tab()).toMatchObject({ shown: true, map: null, fromNarration: true });
+      expect(mockEstimateAsked).toHaveBeenLastCalledWith(true);
+    });
+
+    it('shows no tab before the estimate answers, nor when its library is switched off', async () => {
+      mockEstimate = undefined;
+      expect(await tab()).toMatchObject({ shown: false, fromNarration: false });
+      mockEstimate = { from_narration: false };
+      expect(await tab()).toMatchObject({ shown: false, fromNarration: false });
+      // An older server's estimate has no field.
+      mockEstimate = {};
+      expect((await tab()).shown).toBe(false);
+    });
+
+    it.each([
+      ['a listener', () => (mockUser = LISTENER)],
+      ['a Bridge without the feature', () => (mockServer = BRIDGE_SERVER)],
+      ['a book with an ebook', () => (mockBook = { title: 'Book', ebook: EBOOK })],
+      ['a book not loaded yet', () => (mockBook = undefined)],
+    ])('never asks the estimate for %s', async (_, set) => {
+      set();
+      expect((await tab()).fromNarration).toBe(false);
+      expect(mockEstimateAsked).not.toHaveBeenCalledWith(true);
+    });
   });
 });

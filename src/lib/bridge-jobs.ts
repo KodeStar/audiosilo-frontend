@@ -31,6 +31,11 @@ export const READALONG_ALIGN = 'readalong.align';
 /** The Bridge feature (`ServerInfo.bridge.features`) that offers `readalong.align`. */
 export const READALONG_FEATURE = 'readalong';
 
+/** The Bridge feature (`ServerInfo.bridge.features`, Phase 3d) that makes a book's
+ * read-along from its narration when it has no ebook: the Bridge writes the EPUB from the
+ * transcript (`ReadalongEstimate.from_narration`). */
+export const READALONG_NARRATION_FEATURE = 'readalong_narration';
+
 /** The kinds whose `done` job wrote the book's `.audiosilo/` files (see `latestDone`). */
 const WRITES_BOOK: ReadonlySet<string> = new Set([
   SIDECARS_GENERATE,

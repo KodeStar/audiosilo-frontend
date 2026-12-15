@@ -145,6 +145,21 @@ describe('BookAbout', () => {
     expect(screen.queryByText('Publisher')).toBeNull();
   });
 
+  // Phase 3d: an ebook a Bridge wrote from the narration says so; a real one has Read.
+  it.each([
+    [
+      'a narration ebook',
+      { path: 'A/.audiosilo/readalong.epub', size: 9, source: 'transcript' },
+      true,
+    ],
+    ['a real ebook', { path: 'A/Book.epub', size: 9 }, false],
+    ['no ebook', undefined, false],
+  ] as const)('shows an Ebook row only for %s', async (_, ebook, row) => {
+    await mount(<BookAbout book={book({ ebook })} work={undefined} onOpenLabel={jest.fn()} />);
+    expect(!!screen.queryByTestId('about-detail-Ebook')).toBe(row);
+    expect(!!screen.queryByText('Written from the narration')).toBe(row);
+  });
+
   describe('a description generated on this server (Bridge 1c)', () => {
     const WRITTEN = 'Written on this server in its own words.';
     const generated = {
