@@ -3329,7 +3329,7 @@
   "reader": {
     "read": "Leer el ebook",
     "readNarration": "Leer · Desde la narración",
-    "readNarrationLabel": "Leer el ebook escrito a partir de la narración",
+    "readNarrationLabel": "Leer desde la narración: un ebook escrito a partir del audio",
     "close": "Cerrar el lector",
     "contents": "Contenido",
     "smaller": "Texto más pequeño",

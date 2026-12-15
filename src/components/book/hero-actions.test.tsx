@@ -331,7 +331,9 @@ describe('HeroActions Read', () => {
     await mountBook(narration);
     expect(screen.getByTestId('read-action')).toHaveTextContent('Read · From the narration');
     expect(
-      screen.getByRole('button', { name: 'Read the ebook written from the narration' }),
+      screen.getByRole('button', {
+        name: 'Read from the narration: an ebook written from the audio',
+      }),
     ).toBeTruthy();
   });
 
