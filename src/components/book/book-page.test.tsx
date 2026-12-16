@@ -820,6 +820,29 @@ describe('book page, listen from where you read', () => {
     expect(screen.queryByTestId('listen-from-reading')).toBeNull();
   });
 
+  it('reads a place before the first sentence off the map once, and never offers it', async () => {
+    // The e-reader at the front matter: the map has no time there (`timeAtCfi` undefined),
+    // and that answer is kept like any other.
+    mockReading = { ...KOBO, cfi: 'epubcfi(/6/2!/4/2/1:0)', progression: 0.01 };
+    await mountAt('desktop');
+    expect(mapAsked()).toBe(true);
+    expect(screen.queryByTestId('listen-from-reading')).toBeNull();
+    await screen.unmount();
+    mockReadalongArgs.mockClear();
+    await mountAt('desktop');
+    expect(mockReadingArgs).toHaveBeenLastCalledWith(1, 'Author/Book', 'home', true);
+    expect(mapAsked()).toBe(false);
+    expect(screen.queryByTestId('listen-from-reading')).toBeNull();
+  });
+
+  it('asks nothing for a finished book', async () => {
+    mockProgress = progressAt(3000, true);
+    await mountAt('desktop');
+    expect(mockReadingArgs).toHaveBeenLastCalledWith(1, 'Author/Book', 'home', false);
+    expect(mapAsked()).toBe(false);
+    expect(screen.queryByTestId('listen-from-reading')).toBeNull();
+  });
+
   it('never fetches the map when listening is newer than reading', async () => {
     mockProgress = { ...progressAt(600), updated_at: '2026-12-16T11:00:00Z' };
     await mountAt('desktop');
