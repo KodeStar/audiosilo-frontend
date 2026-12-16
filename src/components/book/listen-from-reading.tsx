@@ -172,13 +172,18 @@ export function useListenFromReading({
   const listening = listeningOf(progress, here);
   const asked = progress !== undefined && ready && !otherOffer && !playing && !listening?.finished;
   const reading = useServerReadingProgress(libraryId, path, connectionId, asked).data;
-  // A save of this device's reader answers with the server's row: that is the row now.
+  // A save of this device's reader answers with the server's row: that is the row now. A read
+  // of the row already on its way may hold an older one, so it is cancelled first (its answer
+  // would land after this and replace it).
   useEffect(
     () =>
       onReadingSaved((heard) => {
         if (heard.connectionId !== cid || heard.libraryId !== libraryId || heard.path !== path)
           return;
-        qc.setQueryData(qk.readingProgress(cid, libraryId, path), heard.saved.reading_progress);
+        const queryKey = qk.readingProgress(cid, libraryId, path);
+        void qc
+          .cancelQueries({ queryKey, exact: true })
+          .then(() => qc.setQueryData(queryKey, heard.saved.reading_progress));
       }),
     [qc, cid, libraryId, path],
   );

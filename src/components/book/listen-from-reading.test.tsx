@@ -263,4 +263,38 @@ describe('useListenFromReading', () => {
     await hook.unmount();
     expect(mockSavedListeners.size).toBe(0);
   });
+
+  it('keeps a save over a read of the row that answers after it', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    const hook = await renderHook(
+      () =>
+        useListenFromReading({
+          target: TARGET,
+          book: BOOK,
+          progress: null,
+          here: undefined,
+          duration: DURATION,
+          playing: false,
+          otherOffer: false,
+        }),
+      { wrapper },
+    );
+    const key = qk.readingProgress('c1', 1, 'Author/Book');
+    // A read asked before the save, answered after it with the row from before.
+    let answer!: (row: ReadingProgress) => void;
+    const read = client
+      .fetchQuery({ queryKey: key, queryFn: () => new Promise((r) => (answer = r)) })
+      .catch(() => undefined);
+    const saved = row({ cfi: 'epubcfi(/6/44!/4/2/2/1:0)', updated_at: '2026-12-16T12:00:00Z' });
+    await heard({ saved: { reading_progress: saved } });
+    await act(async () => {
+      answer(row());
+      await read;
+    });
+    expect(client.getQueryData(key)).toEqual(saved);
+    await hook.unmount();
+  });
 });
