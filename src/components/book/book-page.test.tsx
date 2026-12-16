@@ -763,6 +763,19 @@ describe('book page, listen from where you read', () => {
     expect(screen.queryByTestId('listen-from-reading')).toBeNull();
   });
 
+  it('names the chapter by its offset in the files, not the server book_offset', async () => {
+    // The server's offsets drifted (1200 for a chapter its file starts at 1000): the place
+    // is named where a press plays from, 250 s into Chapter 2.
+    mockChapters = {
+      ...CHAPTERS,
+      chapters: CHAPTERS.chapters.map((ch, i) => ({ ...ch, book_offset: [0, 1200, 2000][i] })),
+    };
+    await mountAt('desktop');
+    expect(
+      await screen.findByText('Your e-reader (Kobo Clara) is further: Chapter 2, 4:10'),
+    ).toBeTruthy();
+  });
+
   it("shows Track W's line instead, and asks nothing of the reading place", async () => {
     mockCaps = { ...mockCaps, listening_sync: true };
     mockProgress = { ...progressAt(600), version: 2, device_id: 'watch', device_name: 'Watch' };

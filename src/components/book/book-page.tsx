@@ -385,6 +385,12 @@ function BookPage() {
   // The whole-book offset of every chapter, recomputed from the cumulative file durations
   // (the server's `book_offset` is unreliable): the spoiler gate and the rows.
   const chapterStarts = useMemo(() => chapterStartsOf(chapters, files), [chapters, files]);
+  // The chapters at those offsets, for the place offers' words ("Chapter 3, 4:10"), so the
+  // place they name is where a press plays from on the player's timeline.
+  const placedChapters = useMemo(
+    () => chapters.map((ch, i) => ({ title: ch.title, book_offset: chapterStarts[i] })),
+    [chapters, chapterStarts],
+  );
   const total = chapterData?.duration || book?.duration || 0;
   // Nothing until the chapters are in: a book's parts are only known once it is known
   // to have no chapters.
@@ -670,7 +676,7 @@ function BookPage() {
                 here={resumePosition}
                 playing={live}
                 duration={total}
-                chapters={chapters}
+                chapters={placedChapters}
                 onPlay={(position) => play({ at: { position } })}
               />
               <GenerateStatus model={generate} />
