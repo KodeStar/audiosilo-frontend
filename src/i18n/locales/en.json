@@ -386,6 +386,50 @@
       },
       "failed_one": "{{count}} listening event couldn't sync",
       "failed_other": "{{count}} listening events couldn't sync"
+    },
+    "ereaders": {
+      "title": "E-readers",
+      "sub": "Keep your reading place in sync with KOReader on a Kobo, Kindle or other e-reader.",
+      "connect": "Connect an e-reader",
+      "connectConfirm": "Connect",
+      "dialogBody": "Name it after the e-reader, so you can tell them apart. Next you'll see what to enter in KOReader.",
+      "nameLabel": "Name",
+      "namePlaceholder": "Kobo Clara",
+      "nameTooLong": "Use at most {{max}} characters.",
+      "empty": "No e-readers connected yet.",
+      "loadError": "Couldn't load your e-readers.",
+      "made": "Made {{date}}",
+      "lastSynced": "Last synced {{when}}",
+      "unused": "Not used yet",
+      "end": "End",
+      "endA11y": "End {{name}}",
+      "endConfirm": {
+        "title": "End {{name}}?",
+        "body": "KOReader there stops syncing. To sync it again, connect it again."
+      },
+      "endError": "Couldn't end {{name}}. It still syncs.",
+      "createError": "Couldn't connect an e-reader. Try again.",
+      "limit": "You have {{max}} e-readers connected. End one first.",
+      "madeDialog": {
+        "title": "Connect {{name}}",
+        "lead": "Set up KOReader on the e-reader with these.",
+        "username": "Username",
+        "token": "Token",
+        "tokenHint": "Type it exactly, all lower case. KOReader calls it the password.",
+        "sync": "Sync server",
+        "opds": "OPDS catalog",
+        "opdsHint": "To open your books: in KOReader, Search > OPDS catalog, with the same username and token.",
+        "copy": "Copy",
+        "copyA11y": "Copy {{what}}",
+        "steps": {
+          "title": "In KOReader",
+          "one": "Open Tools > Progress sync > Custom sync server and enter the sync server.",
+          "two": "Choose Login and enter the username and the token.",
+          "three": "Turn on Auto sync."
+        },
+        "onceTitle": "Shown once",
+        "onceBody": "The token isn't shown again. If you lose it, end this e-reader and connect it again."
+      }
     }
   },
   "annotations": {
@@ -3016,6 +3060,15 @@
       "confirmTitle": "Sign {{name}} out of {{device}}?",
       "confirmBody": "{{name}} can't listen on {{device}} until you set it up again.",
       "done": "Signed {{name}} out of {{device}}"
+    },
+    "ereaders": {
+      "label": "E-readers",
+      "loadError": "Couldn't load {{name}}'s e-readers.",
+      "endA11y": "End {{name}}'s e-reader {{device}}",
+      "confirmTitle": "End {{name}}'s e-reader {{device}}?",
+      "confirmBody": "KOReader there stops syncing.",
+      "done": "Ended {{name}}'s e-reader {{device}}",
+      "failed": "Couldn't end {{name}}'s e-reader {{device}}"
     },
     "delete": {
       "label": "Delete their account",

@@ -55,6 +55,7 @@ import type {
   ListeningSyncRequest,
   ListeningSyncResponse,
   Listing,
+  MemberReaderTokensResponse,
   MetaWorkResponse,
   MyBookmark,
   MyDevice,
@@ -99,6 +100,9 @@ import type {
   RatingValue,
   RatingsResponse,
   ReadalongEstimate,
+  ReaderToken,
+  ReaderTokenCreated,
+  ReaderTokensResponse,
   ReadingProgressInput,
   ReadingProgressResponse,
   ReadingProgressSaved,
@@ -347,6 +351,9 @@ const API_ERROR_CODES = [
   // A bookmark POST's `client_id` the caller already holds on another book (409, capability
   // `bookmark_client_id`): the bookmark outbox drops that entry.
   'client_id_conflict',
+  // An e-reader token past the most one person can have (409, `POST /me/reader-tokens`,
+  // v2.8.0 B1): end one first.
+  'reader_limit',
 ] as const;
 
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
@@ -1245,6 +1252,28 @@ export class ApiClient {
    * `request` returns undefined for both a 204 and an empty 200 without parsing. */
   revokeApiKey(id: number) {
     return this.request<void>('DELETE', `/auth/tokens/${id}`);
+  }
+
+  // --- E-reader tokens (capability `kosync`, v2.8.0 B1) -----------------------
+  // A person's own credentials for KOReader sync and the OPDS catalog: made, listed and
+  // ended from a session (a kid's too), refused for an API key and a demo account. The
+  // paths are server-relative: the player puts them on the server's address
+  // (`serverLinkUrl`).
+  /** The caller's live e-reader tokens (never a secret), newest first, with the username
+   * and the paths KOReader is set up with. */
+  async readerTokens(signal?: AbortSignal): Promise<ReaderTokensResponse> {
+    const r = await this.request<ReaderTokensResponse>('GET', '/me/reader-tokens', { signal });
+    return { ...r, readers: r.readers ?? [] };
+  }
+  /** Make an e-reader token named `name` (1 to 100 characters). The plaintext `secret` is
+   * returned exactly once; 409 `reader_limit` at the most one person can have. */
+  createReaderToken(name: string) {
+    return this.request<ReaderTokenCreated>('POST', '/me/reader-tokens', { body: { name } });
+  }
+  /** End one of the caller's e-reader tokens (204); its sync places go with it. Anything but
+   * the caller's live token is a 404. */
+  revokeReaderToken(id: number) {
+    return this.request<void>('DELETE', `/me/reader-tokens/${id}`);
   }
 
   // --- Libraries & browsing ------------------------------------------------
@@ -2270,6 +2299,20 @@ export class ApiClient {
   /** Delete a member's account and everything it keeps (204). */
   deleteMember(id: number) {
     return this.request<void>('DELETE', `/me/household/members/${id}`);
+  }
+  /** One member's live e-reader tokens, newest first (capability `kosync`, v2.8.0 B3). */
+  async memberReaderTokens(id: number, signal?: AbortSignal): Promise<ReaderToken[]> {
+    const r = await this.request<MemberReaderTokensResponse>(
+      'GET',
+      `/me/household/members/${id}/reader-tokens`,
+      { signal },
+    );
+    return r.readers ?? [];
+  }
+  /** End one of a member's e-reader tokens (204). A token that isn't that member's live
+   * e-reader token is a 404. */
+  revokeMemberReaderToken(id: number, tokenId: number) {
+    return this.request<void>('DELETE', `/me/household/members/${id}/reader-tokens/${tokenId}`);
   }
 
   // --- Listening in the house (capability `household`) ---------------------

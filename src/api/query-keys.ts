@@ -62,6 +62,8 @@ export const qk = {
   myNotes: (cid: string) => ['myNotes', cid] as const,
   favourites: (connectionId: string) => ['favourites', connectionId] as const,
   apiKeys: (cid: string) => ['apiKeys', cid] as const,
+  /** The caller's e-reader tokens, capability `kosync` (v2.8.0 B3). */
+  readerTokens: (cid: string) => ['readerTokens', cid] as const,
   search: (cid: string, q: string) => ['search', cid, q] as const,
   /** Every recently added list of a connection (a prefix of `recent`: whatever its limit). */
   recentLists: (cid: string) => ['books', 'recent', cid] as const,
@@ -95,6 +97,10 @@ export const qk = {
   memberDevices: (cid: string, id: number) => ['memberDevices', cid, id] as const,
   /** Prefix matching every member's devices on a connection (invalidation). */
   memberDevicesAll: (cid: string) => ['memberDevices', cid] as const,
+  /** One member's e-reader tokens, capability `kosync` (v2.8.0 B3). */
+  memberReaderTokens: (cid: string, id: number) => ['memberReaderTokens', cid, id] as const,
+  /** Prefix matching every member's e-reader tokens on a connection (invalidation). */
+  memberReaderTokensAll: (cid: string) => ['memberReaderTokens', cid] as const,
   /** Prefix matching every connection's progress list (refetch on Home). */
   allProgressAll: () => ['progress', 'all'] as const,
   /** Prefix matching every connection's recently added list. */

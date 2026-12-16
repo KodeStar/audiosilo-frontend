@@ -1,7 +1,7 @@
 import type { TFunction } from 'i18next';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ScrollView, useWindowDimensions, View } from 'react-native';
+import { ScrollView, View } from 'react-native';
 
 import { useAddMember } from '@/api/hooks';
 import type { AddMemberBody, HouseholdMember } from '@/api/types';
@@ -15,6 +15,7 @@ import {
   DialogHeader,
   DialogIcon,
   DialogTitle,
+  useBodyCap,
 } from '@/components/ui/dialog';
 import { FormError } from '@/components/ui/form-error';
 import { Input } from '@/components/ui/input';
@@ -112,15 +113,6 @@ function AddMemberFlow({
       )}
     </DialogContent>
   );
-}
-
-/** The form's scroller: the dialog has no height cap of its own on a native phone (only
- * while the keyboard is up, `keyboardCap`), so the fields scroll within most of the
- * window, and shrink (`flexShrink`) under the keyboard's cap so the footer stays on
- * screen. Also the member card's "What can they listen to?" (the same picker). */
-export function useBodyCap() {
-  const { height } = useWindowDimensions();
-  return Math.round(height * (useLayout() === 'phone' ? 0.6 : 0.62));
 }
 
 function FormStep({

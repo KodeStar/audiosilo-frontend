@@ -225,6 +225,17 @@ export type Capabilities = {
    * (`unauthorizedOrigin`). Absent on older servers, and while a connection's `/server` is
    * not known: a 401 in the server's exact body is still its own. */
   unauthorized_mark?: boolean;
+  /** Whether the server is a KOReader sync server (v2.8.0 B1): the caller's e-reader tokens
+   * at `/me/reader-tokens` ({@link ReaderTokensResponse}), made, listed and ended from the
+   * Account page's E-readers card, and an owner's view of a household member's at
+   * `/me/household/members/{id}/reader-tokens` ({@link MemberReaderTokensResponse}, B3). A
+   * reading place KOReader pushed carries `source: 'koreader'` ({@link ReadingProgress}).
+   * Absent on older servers: treat missing as false and show no E-readers card or row. */
+  kosync?: boolean;
+  /** Whether the server has the OPDS 1.2 catalog (v2.8.0 B2) at the answer's `opds_path`,
+   * read with an e-reader token as HTTP Basic. Absent on older servers: treat missing as
+   * false and show no catalog address when an e-reader token is made. */
+  opds?: boolean;
 };
 
 /** A server's two addresses (capability `addresses`). Either may be absent. `home` is
@@ -393,6 +404,42 @@ export type ApiKeyCreated = {
   token: string;
   api_key: ApiKey;
 };
+
+/** One e-reader token (capability `kosync`, v2.8.0 B1): the credential KOReader signs in to
+ * the server's sync (and the OPDS catalog) with, named by its person. Only metadata is ever
+ * listed; the secret is returned once, when it is made ({@link ReaderTokenCreated}). */
+export type ReaderToken = {
+  id: number;
+  name: string;
+  /** RFC3339 creation timestamp. */
+  created_at: string;
+  /** RFC3339 timestamp of the token's last sync or catalog read, or null if never used. */
+  last_seen: string | null;
+};
+
+/** Response of GET /me/reader-tokens: the caller's live e-reader tokens, newest first, and
+ * what KOReader is set up with: the username and the server-relative paths of the sync
+ * server and the catalog (the player puts them on the server's address, `serverLinkUrl`). */
+export type ReaderTokensResponse = {
+  username: string;
+  kosync_path: string;
+  opds_path: string;
+  readers: ReaderToken[];
+};
+
+/** Response of POST /me/reader-tokens (201, no-store): the plaintext secret, shown once and
+ * never kept on the device, with what KOReader is set up with and the new token. */
+export type ReaderTokenCreated = {
+  secret: string;
+  username: string;
+  kosync_path: string;
+  opds_path: string;
+  reader: ReaderToken;
+};
+
+/** Response of GET /me/household/members/{id}/reader-tokens (v2.8.0 B3): one household
+ * member's live e-reader tokens, newest first, as their owner sees them. */
+export type MemberReaderTokensResponse = { readers: ReaderToken[] };
 
 export type LibraryView = 'filesystem' | 'computed' | 'hybrid';
 
@@ -1258,6 +1305,10 @@ export type ReadingProgress = {
    * from the body); "" when unknown. */
   device_name?: string;
   updated_at: string;
+  /** `'koreader'` when the place came from KOReader sync (v2.8.0 B1: an e-reader token's
+   * push, `device_name` its token's name). Absent for a place the player saved, and on older
+   * servers. */
+  source?: 'koreader';
 };
 
 export type ReadingProgressResponse = { reading_progress: ReadingProgress | null };
@@ -1282,6 +1333,8 @@ export type OtherReadingPlace = {
   device_id: string;
   device_name: string;
   updated_at: string;
+  /** `'koreader'` when the place came from KOReader sync (see {@link ReadingProgress}). */
+  source?: 'koreader';
 };
 
 /** Response of PUT /libraries/{id}/reading-progress: the stored row after the save (a

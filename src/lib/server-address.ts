@@ -203,6 +203,22 @@ export function addressKind(url: string, addresses: ServerAddresses | undefined)
   return 'paired';
 }
 
+/**
+ * A server-relative link (`path`) on the address something outside this app should reach the
+ * server at: a calendar app's feed (Track U3), KOReader's sync server and the OPDS catalog
+ * (v2.8.0 B3). That is the server's away address (capability `addresses`: the public one that
+ * works from anywhere) when it has one, else the address this device reaches it at now
+ * (`baseUrl`, which may be a home address only the house can reach).
+ */
+export function serverLinkUrl(
+  path: string,
+  addresses: { away?: string } | undefined,
+  baseUrl: string,
+): string {
+  const base = trimSlashes(addresses?.away || baseUrl);
+  return `${base}${path.startsWith('/') ? path : `/${path}`}`;
+}
+
 /** The server base a streamed track URL was built on (`<base>/api/v1/...`), or null
  * for anything else (a downloaded file). The runner compares it with the connection's
  * address now to tell a playing book still streaming from the previous address. */

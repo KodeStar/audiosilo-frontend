@@ -274,6 +274,8 @@ describe('household member writes', () => {
     mounted.qc.setQueryData(qk.householdMembers('c1'), list);
     mounted.qc.setQueryData(qk.memberDevices('c1', 12), []);
     mounted.qc.setQueryData(qk.memberDevices('c1', 13), []);
+    mounted.qc.setQueryData(qk.memberReaderTokens('c1', 12), []);
+    mounted.qc.setQueryData(qk.memberReaderTokens('c1', 13), []);
     mounted.qc.setQueryData(qk.myDevices('c1'), []);
     mounted.qc.setQueryData(qk.collections('c1'), []);
     mounted.qc.setQueryData(qk.collection('c1', 5), { collection: { id: 5 }, items: [] });
@@ -416,7 +418,7 @@ describe('household member writes', () => {
     expect(stale(qc, qk.memberDevices('c1', 12))).toBe(false);
   });
 
-  it('a delete takes the member off the list at once and forgets their devices', async () => {
+  it('a delete takes the member off the list at once and forgets their devices and e-readers', async () => {
     const { result, qc } = await mountCached(useDeleteMember);
     await run(result.current.m, 12);
     const cached = qc.getQueryData<HouseholdMembers>(qk.householdMembers('c1'));
@@ -425,6 +427,8 @@ describe('household member writes', () => {
     expect(stale(qc, qk.householdMembers('c1'))).toBe(false);
     expect(qc.getQueryState(qk.memberDevices('c1', 12))).toBeUndefined();
     expect(qc.getQueryState(qk.memberDevices('c1', 13))).toBeDefined();
+    expect(qc.getQueryState(qk.memberReaderTokens('c1', 12))).toBeUndefined();
+    expect(qc.getQueryState(qk.memberReaderTokens('c1', 13))).toBeDefined();
     expect(stale(qc, qk.myDevices('c1'))).toBe(true);
     // The shares with them went with the account: the collections list them no more.
     expect(stale(qc, qk.collections('c1'))).toBe(true);
@@ -462,13 +466,16 @@ describe('useRevokeMyDevice and alsoMembers', () => {
     const { result, qc } = await mountRevoke(ON);
     qc.setQueryData(qk.householdMembers('c1'), list);
     qc.setQueryData(qk.memberDevices('c1', 12), []);
+    qc.setQueryData(qk.memberReaderTokens('c1', 12), []);
     mockClients.c1.revokeMyDevice.mockResolvedValueOnce({ current: false, members_signed_out: 1 });
     const { answer } = await run(result.current.m, { id: 11, alsoMembers: true });
     expect(answer).toEqual({ current: false, members_signed_out: 1 });
     expect(mockClients.c1.revokeMyDevice).toHaveBeenCalledWith(11, { alsoMembers: true });
-    // Members were signed out: their list and devices are read again.
+    // Members were signed out: their list and devices are read again, and their e-reader
+    // tokens (one made on that device ended with their sign-ins there).
     expect(qc.getQueryState(qk.householdMembers('c1'))?.isInvalidated).toBe(true);
     expect(qc.getQueryState(qk.memberDevices('c1', 12))?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(qk.memberReaderTokens('c1', 12))?.isInvalidated).toBe(true);
   });
 
   it('leaves the members alone when none were signed out', async () => {

@@ -165,6 +165,23 @@ describe('locales', () => {
     }
   });
 
+  // E-readers (v2.8.0 B3): every string in every language, each keeping the placeholders
+  // English has (the limit says {{max}}, a member's row names {{name}} and {{device}}), and
+  // none uses an em dash.
+  const ereaderStrings = (l: typeof en) =>
+    leaves({ account: l.account.ereaders, household: l.household.ereaders });
+  it.each(Object.entries(LOCALES))('%s has every e-reader string', (_, l) => {
+    const english = new Map(ereaderStrings(en));
+    const ours = ereaderStrings(l);
+    expect(ours.map(([k]) => k)).toEqual([...english.keys()]);
+    const placeholders = (text: string) =>
+      [...text.matchAll(/\{\{\w+\}\}/g)].map(([p]) => p).sort();
+    for (const [key, text] of ours) {
+      expect([key, placeholders(text)]).toEqual([key, placeholders(english.get(key)!)]);
+      expect([key, text]).toEqual([key, expect.not.stringMatching(/\u2014/)]);
+    }
+  });
+
   // Proxy headers (fe#167): what a redirect does with a request's headers is the platform's
   // rule and not yet checked on a device (CONVENTIONS.md), so no string may claim more than
   // "sent with requests to that address": never "and nowhere else", "they go only to" or

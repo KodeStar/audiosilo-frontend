@@ -386,6 +386,50 @@
       },
       "failed_one": "Impossibile sincronizzare {{count}} evento di ascolto",
       "failed_other": "Impossibile sincronizzare {{count}} eventi di ascolto"
+    },
+    "ereaders": {
+      "title": "E-reader",
+      "sub": "Mantieni sincronizzato il punto di lettura con KOReader su un Kobo, un Kindle o un altro e-reader.",
+      "connect": "Collega un e-reader",
+      "connectConfirm": "Collega",
+      "dialogBody": "Dagli il nome dell'e-reader, per distinguerli. Poi vedrai cosa inserire in KOReader.",
+      "nameLabel": "Nome",
+      "namePlaceholder": "Kobo Clara",
+      "nameTooLong": "Usa al massimo {{max}} caratteri.",
+      "empty": "Ancora nessun e-reader collegato.",
+      "loadError": "Impossibile caricare i tuoi e-reader.",
+      "made": "Creato il {{date}}",
+      "lastSynced": "Ultima sincronizzazione {{when}}",
+      "unused": "Non ancora usato",
+      "end": "Termina",
+      "endA11y": "Termina {{name}}",
+      "endConfirm": {
+        "title": "Terminare {{name}}?",
+        "body": "KOReader su quel dispositivo smette di sincronizzarsi. Per sincronizzarlo di nuovo, collegalo di nuovo."
+      },
+      "endError": "Impossibile terminare {{name}}. Continua a sincronizzarsi.",
+      "createError": "Impossibile collegare l'e-reader. Riprova.",
+      "limit": "Hai {{max}} e-reader collegati. Prima terminane uno.",
+      "madeDialog": {
+        "title": "Collega {{name}}",
+        "lead": "Configura KOReader sull'e-reader con questi dati.",
+        "username": "Nome utente",
+        "token": "Token",
+        "tokenHint": "Scrivilo esattamente così, tutto minuscolo. KOReader lo chiama password.",
+        "sync": "Server di sincronizzazione",
+        "opds": "Catalogo OPDS",
+        "opdsHint": "Per aprire i tuoi libri: in KOReader, Search > OPDS catalog, con lo stesso nome utente e token.",
+        "copy": "Copia",
+        "copyA11y": "Copia {{what}}",
+        "steps": {
+          "title": "In KOReader",
+          "one": "Apri Tools > Progress sync > Custom sync server e inserisci il server di sincronizzazione.",
+          "two": "Scegli Login e inserisci il nome utente e il token.",
+          "three": "Attiva Auto sync."
+        },
+        "onceTitle": "Mostrato una sola volta",
+        "onceBody": "Il token non viene mostrato di nuovo. Se lo perdi, termina questo e-reader e collegalo di nuovo."
+      }
     }
   },
   "annotations": {
@@ -3016,6 +3060,15 @@
       "confirmTitle": "Disconnettere {{name}} da {{device}}?",
       "confirmBody": "{{name}} non potrà ascoltare su {{device}} finché non lo configuri di nuovo.",
       "done": "Sessione di {{name}} chiusa su {{device}}"
+    },
+    "ereaders": {
+      "label": "E-reader",
+      "loadError": "Impossibile caricare gli e-reader di {{name}}.",
+      "endA11y": "Termina l'e-reader {{device}} di {{name}}",
+      "confirmTitle": "Terminare l'e-reader {{device}} di {{name}}?",
+      "confirmBody": "KOReader su quel dispositivo smette di sincronizzarsi.",
+      "done": "E-reader {{device}} di {{name}} terminato",
+      "failed": "Impossibile terminare l'e-reader {{device}} di {{name}}"
     },
     "delete": {
       "label": "Elimina il suo account",

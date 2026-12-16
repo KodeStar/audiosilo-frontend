@@ -386,6 +386,50 @@
       },
       "failed_one": "{{count}} événement d’écoute n’a pas pu être synchronisé",
       "failed_other": "{{count}} événements d’écoute n’ont pas pu être synchronisés"
+    },
+    "ereaders": {
+      "title": "Liseuses",
+      "sub": "Gardez votre position de lecture synchronisée avec KOReader sur une Kobo, une Kindle ou une autre liseuse.",
+      "connect": "Connecter une liseuse",
+      "connectConfirm": "Connecter",
+      "dialogBody": "Donnez-lui le nom de la liseuse, pour les distinguer. Vous verrez ensuite quoi saisir dans KOReader.",
+      "nameLabel": "Nom",
+      "namePlaceholder": "Kobo Clara",
+      "nameTooLong": "{{max}} caractères au maximum.",
+      "empty": "Aucune liseuse connectée pour le moment.",
+      "loadError": "Impossible de charger vos liseuses.",
+      "made": "Créée le {{date}}",
+      "lastSynced": "Dernière synchronisation {{when}}",
+      "unused": "Pas encore utilisée",
+      "end": "Arrêter",
+      "endA11y": "Arrêter {{name}}",
+      "endConfirm": {
+        "title": "Arrêter {{name}} ?",
+        "body": "KOReader sur cette liseuse ne se synchronise plus. Pour la synchroniser à nouveau, connectez-la de nouveau."
+      },
+      "endError": "Impossible d'arrêter {{name}}. Elle se synchronise toujours.",
+      "createError": "Impossible de connecter la liseuse. Réessayez.",
+      "limit": "Vous avez {{max}} liseuses connectées. Arrêtez-en une d'abord.",
+      "madeDialog": {
+        "title": "Connecter {{name}}",
+        "lead": "Configurez KOReader sur la liseuse avec ces informations.",
+        "username": "Nom d'utilisateur",
+        "token": "Jeton",
+        "tokenHint": "Saisissez-le exactement, tout en minuscules. KOReader l'appelle le mot de passe.",
+        "sync": "Serveur de synchronisation",
+        "opds": "Catalogue OPDS",
+        "opdsHint": "Pour ouvrir vos livres : dans KOReader, Search > OPDS catalog, avec le même nom d'utilisateur et le même jeton.",
+        "copy": "Copier",
+        "copyA11y": "Copier : {{what}}",
+        "steps": {
+          "title": "Dans KOReader",
+          "one": "Ouvrez Tools > Progress sync > Custom sync server et saisissez le serveur de synchronisation.",
+          "two": "Choisissez Login et saisissez le nom d'utilisateur et le jeton.",
+          "three": "Activez Auto sync."
+        },
+        "onceTitle": "Affiché une seule fois",
+        "onceBody": "Le jeton ne sera plus affiché. Si vous le perdez, arrêtez cette liseuse et connectez-la de nouveau."
+      }
     }
   },
   "annotations": {
@@ -3016,6 +3060,15 @@
       "confirmTitle": "Déconnecter {{name}} de {{device}} ?",
       "confirmBody": "{{name}} ne pourra plus écouter sur {{device}} tant que vous ne l'aurez pas reconfiguré.",
       "done": "Session de {{name}} fermée sur {{device}}"
+    },
+    "ereaders": {
+      "label": "Liseuses",
+      "loadError": "Impossible de charger les liseuses de {{name}}.",
+      "endA11y": "Arrêter la liseuse {{device}} de {{name}}",
+      "confirmTitle": "Arrêter la liseuse {{device}} de {{name}} ?",
+      "confirmBody": "KOReader sur cette liseuse ne se synchronise plus.",
+      "done": "Liseuse {{device}} de {{name}} arrêtée",
+      "failed": "Impossible d'arrêter la liseuse {{device}} de {{name}}"
     },
     "delete": {
       "label": "Supprimer son compte",

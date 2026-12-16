@@ -5,7 +5,6 @@ import { getSecure, setSecure } from '@/lib/secure-store';
 
 import {
   calendarConnections,
-  calendarFeedUrl,
   calendarLinkKey,
   calendarRowState,
   canSubscribeWebcal,
@@ -28,20 +27,6 @@ const WINDOWS =
 
 const PATH = '/api/v1/me/upcoming/releases.ics?token=secret';
 const CREATED = '2026-10-30T09:00:00Z';
-
-describe('calendarFeedUrl', () => {
-  it('puts the path on the away address when the server has one', () => {
-    expect(
-      calendarFeedUrl(PATH, { away: 'https://books.example/' }, 'http://192.168.1.5:8080'),
-    ).toBe(`https://books.example${PATH}`);
-  });
-
-  it('else on the address this device reaches the server at', () => {
-    expect(calendarFeedUrl(PATH, undefined, 'https://h')).toBe(`https://h${PATH}`);
-    expect(calendarFeedUrl(PATH, { away: '' }, 'https://h/')).toBe(`https://h${PATH}`);
-    expect(calendarFeedUrl(PATH.slice(1), {}, 'https://h')).toBe(`https://h${PATH}`);
-  });
-});
 
 describe('webcalUrl', () => {
   it('swaps http(s) for webcal, and refuses anything else', () => {

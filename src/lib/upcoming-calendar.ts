@@ -65,21 +65,6 @@ export async function moveCalendarLink(from: string, to: string): Promise<void> 
   await forgetCalendarLink(from);
 }
 
-/**
- * The full calendar link: the server's `path` on the address a calendar app should fetch
- * it from. That is the server's away address (capability `addresses`: the public one that
- * works from anywhere) when it has one, else the address this device reaches it at now
- * (which may be a home address only the house can reach).
- */
-export function calendarFeedUrl(
-  path: string,
-  addresses: { away?: string } | undefined,
-  baseUrl: string,
-): string {
-  const base = (addresses?.away || baseUrl).replace(/\/+$/, '');
-  return `${base}${path.startsWith('/') ? path : `/${path}`}`;
-}
-
 /** The `webcal://` form of a calendar link, which a calendar app opens as a subscription.
  * Null for a link that is not http(s). */
 export function webcalUrl(url: string): string | null {

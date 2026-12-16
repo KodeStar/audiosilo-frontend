@@ -66,6 +66,18 @@ jest.mock('@/api/hooks', () => {
     })),
     useCreateApiKey: () => ({ mutateAsync: jest.fn(), isPending: false }),
     useRevokeApiKey: () => ({ mutate: jest.fn() }),
+    useCapability: mockedHook(
+      (flag: keyof Capabilities, cid: string) => mockCaps[cid]?.[flag] as boolean | undefined,
+    ),
+    // The E-readers card (kosync): its own suite drives the real hooks.
+    useReaderTokens: () => ({
+      data: { username: 'chris', kosync_path: '/kosync', opds_path: '/opds', readers: [] },
+      isPending: false,
+      isPaused: false,
+      error: null,
+    }),
+    useCreateReaderToken: () => ({ mutateAsync: jest.fn(), isPending: false }),
+    useRevokeReaderToken: () => ({ mutate: jest.fn(), isPending: false }),
   };
 });
 
@@ -140,7 +152,7 @@ const session = (id: number, current = false): MyDevice => ({
   current,
 });
 
-const FULL: Partial<Capabilities> = { my_devices: true, api_keys: true };
+const FULL: Partial<Capabilities> = { my_devices: true, api_keys: true, kosync: true };
 
 const os = Platform.OS;
 afterAll(() => {
@@ -283,6 +295,7 @@ describe('AccountSection', () => {
     expect(screen.getByText('Signed-in devices')).toBeTruthy();
     expect(screen.getByText('Personal API keys')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Create API key' })).toBeTruthy();
+    expect(screen.getByTestId('ereaders-card')).toBeTruthy();
     expect(screen.getByText('Sign out of Hearthside')).toBeTruthy();
     expect(screen.getByText('AudioSilo v2.6.0')).toBeTruthy();
   });
@@ -293,6 +306,7 @@ describe('AccountSection', () => {
     expect(screen.queryByText('Signed-in devices')).toBeNull();
     expect(screen.getByText("Not available on Maya's")).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Create API key' })).toBeNull();
+    expect(screen.queryByTestId('ereaders-card')).toBeNull();
     // Pairing and signing out work everywhere.
     expect(screen.getByText('Pair another device')).toBeTruthy();
     expect(screen.getByText("Sign out of Maya's")).toBeTruthy();
@@ -375,6 +389,8 @@ describe('AccountSection', () => {
     expect(screen.queryByText('Personal API keys')).toBeNull();
     expect(screen.queryByText(/Not available/)).toBeNull();
     expect(screen.queryByTestId('proxy-headers-card')).toBeNull();
+    // The server refuses a demo account's e-reader tokens.
+    expect(screen.queryByTestId('ereaders-card')).toBeNull();
   });
 
   it('shows a demo account the proxy headers kept for its address (fe#167)', async () => {
@@ -430,6 +446,8 @@ describe('AccountSection', () => {
     expect(screen.queryByText('Personal API keys')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Create API key' })).toBeNull();
     expect(screen.queryByText(/Not available/)).toBeNull();
+    // A kid's own e-reader tokens reach only its books: it keeps the card.
+    expect(screen.getByTestId('ereaders-card')).toBeTruthy();
   });
 
   it('offers a grown-up member pairing', async () => {

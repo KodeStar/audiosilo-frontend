@@ -1,7 +1,13 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react-native';
 
 import { ApiError } from '@/api/client';
-import type { AuthSession, HouseholdMember, MyDevice, PairingPayload } from '@/api/types';
+import type {
+  AuthSession,
+  HouseholdMember,
+  MyDevice,
+  PairingPayload,
+  ReaderToken,
+} from '@/api/types';
 import { householdMember } from '@/testing/household-fixtures';
 import { mountWithPortal } from '@/testing/render-overlay';
 
@@ -41,6 +47,19 @@ let mockDevices: {
   error?: unknown;
   refetch: jest.Mock;
 };
+// Their e-reader tokens (v2.8.0 B3), and whether the server has kosync.
+let mockReaders: {
+  data?: ReaderToken[];
+  isPending: boolean;
+  isError: boolean;
+  error?: unknown;
+  refetch: jest.Mock;
+};
+let mockKosync = true;
+const mockReadersAsked = jest.fn();
+const mockEndReader = jest.fn();
+// An End in flight (`isPending`, `variables`) on the member e-reader mutation.
+let mockEndReaderState: { isPending?: boolean; variables?: { id: number; tokenId: number } } = {};
 const mockDevicesAsked = jest.fn();
 const mockMyDevicesAsked = jest.fn();
 let mockMyDevices: Record<string, MyDevice[] | undefined> = {};
@@ -75,7 +94,12 @@ jest.mock('@/api/hooks', () => {
     useRevokeMemberDevice: () => mutation(mockRevoke),
     useMemberPairing: () => mutation(mockPair),
     useMemberSession: () => mutation(mockSession),
-    useCapability: () => true,
+    useCapability: (flag: string) => (flag === 'kosync' ? mockKosync : true),
+    useMemberReaderTokens: (...a: unknown[]) => {
+      mockReadersAsked(...a);
+      return mockReaders;
+    },
+    useRevokeMemberReaderToken: () => ({ ...mutation(mockEndReader), ...mockEndReaderState }),
     useCollections: () => ({
       data: [
         {
@@ -145,6 +169,10 @@ beforeEach(() => {
   mockCachedMyDevices = undefined;
   resetProfilesForTests();
   mockDevices = { data: [device()], isPending: false, isError: false, refetch: jest.fn() };
+  mockReaders = { data: [], isPending: false, isError: false, refetch: jest.fn() };
+  mockKosync = true;
+  mockEndReader.mockResolvedValue(undefined);
+  mockEndReaderState = {};
   mockUpdate.mockImplementation(async ({ id, body }) => ({ ...member({ id }), ...body }));
   mockDelete.mockResolvedValue(undefined);
   mockRevoke.mockResolvedValue(undefined);
@@ -511,6 +539,99 @@ describe('MemberCard', () => {
     await mount();
     expect(screen.getByText('Kitchen iPad')).toBeTruthy();
     expect(screen.queryByTestId('member-devices-error-12')).toBeNull();
+  });
+
+  describe('their e-readers (kosync, v2.8.0 B3)', () => {
+    const kobo: ReaderToken = {
+      id: 41,
+      name: 'Kobo Clara',
+      created_at: '2026-12-21T10:00:00Z',
+      last_seen: null,
+    };
+
+    it('shows no row while they have none, nor on a server without kosync', async () => {
+      await mount();
+      expect(screen.queryByText('E-readers')).toBeNull();
+      expect(mockReadersAsked).toHaveBeenCalledWith(12, 'a.1');
+
+      mockKosync = false;
+      mockReaders = { data: [kobo], isPending: false, isError: false, refetch: jest.fn() };
+      await mount();
+      expect(screen.queryByText('E-readers')).toBeNull();
+    });
+
+    it('lists them and ends one after a confirmation', async () => {
+      mockReaders = { data: [kobo], isPending: false, isError: false, refetch: jest.fn() };
+      await mount();
+      expect(screen.getByText('E-readers')).toBeTruthy();
+      expect(screen.getByText('Not used yet')).toBeTruthy();
+      await fireEvent.press(screen.getByRole('button', { name: "End Evie's e-reader Kobo Clara" }));
+      expect(screen.getByText("End Evie's e-reader Kobo Clara?")).toBeTruthy();
+      expect(screen.getByText('KOReader there stops syncing.')).toBeTruthy();
+      await fireEvent.press(screen.getByRole('button', { name: 'End' }));
+      expect(mockEndReader).toHaveBeenCalledWith({ id: 12, tokenId: 41 });
+      expect(mockToast).toHaveBeenCalledWith({ title: "Ended Evie's e-reader Kobo Clara" });
+    });
+
+    it('says an end the server refused, quietly passing one ended already', async () => {
+      mockReaders = { data: [kobo], isPending: false, isError: false, refetch: jest.fn() };
+      mockEndReader.mockRejectedValueOnce(new ApiError(404, 'e-reader token not found'));
+      await mount();
+      await fireEvent.press(screen.getByRole('button', { name: "End Evie's e-reader Kobo Clara" }));
+      await fireEvent.press(screen.getByRole('button', { name: 'End' }));
+      expect(mockToast).not.toHaveBeenCalled();
+
+      mockEndReader.mockRejectedValueOnce(new ApiError(500, 'boom'));
+      await fireEvent.press(screen.getByRole('button', { name: "End Evie's e-reader Kobo Clara" }));
+      await fireEvent.press(screen.getByRole('button', { name: 'End' }));
+      expect(mockToast).toHaveBeenLastCalledWith({
+        title: "Couldn't end Evie's e-reader Kobo Clara",
+      });
+    });
+
+    it('shows the row being ended as busy', async () => {
+      const kindle: ReaderToken = { ...kobo, id: 42, name: 'Kindle' };
+      mockReaders = { data: [kobo, kindle], isPending: false, isError: false, refetch: jest.fn() };
+      mockEndReaderState = { isPending: true, variables: { id: 12, tokenId: 41 } };
+      await mount();
+      expect(screen.getByRole('button', { name: "End Evie's e-reader Kobo Clara" })).toBeBusy();
+      expect(screen.getByRole('button', { name: "End Evie's e-reader Kindle" })).not.toBeBusy();
+    });
+
+    it('drops the question once the token leaves the list (ended elsewhere)', async () => {
+      const kindle: ReaderToken = { ...kobo, id: 42, name: 'Kindle' };
+      mockReaders = { data: [kobo, kindle], isPending: false, isError: false, refetch: jest.fn() };
+      const view = await mount();
+      await fireEvent.press(screen.getByRole('button', { name: "End Evie's e-reader Kobo Clara" }));
+      expect(screen.getByText("End Evie's e-reader Kobo Clara?")).toBeTruthy();
+
+      mockReaders = { ...mockReaders, data: [kindle] };
+      await view.rerender(<MemberCard connection={owner} member={member()} />);
+      expect(screen.queryByText("End Evie's e-reader Kobo Clara?")).toBeNull();
+      expect(mockEndReader).not.toHaveBeenCalled();
+    });
+
+    it('says a list it could not read, with Retry, and keeps rows it holds', async () => {
+      mockReaders = {
+        isPending: false,
+        isError: true,
+        error: new Error('down'),
+        refetch: jest.fn(),
+      };
+      await mount();
+      expect(screen.getByText("Couldn't load Evie's e-readers.")).toBeTruthy();
+      await fireEvent.press(
+        within(screen.getByTestId('member-ereaders-error-12')).getByRole('button', {
+          name: 'Retry',
+        }),
+      );
+      expect(mockReaders.refetch).toHaveBeenCalled();
+
+      mockReaders = { ...mockReaders, data: [kobo] };
+      await mount();
+      expect(screen.getByText('Kobo Clara')).toBeTruthy();
+      expect(screen.queryByTestId('member-ereaders-error-12')).toBeNull();
+    });
   });
 
   it("shows their own device's pairing code", async () => {

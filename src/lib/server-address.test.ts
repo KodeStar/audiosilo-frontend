@@ -12,6 +12,7 @@ import {
   sameAddresses,
   sameUrl,
   type ServerIdProbe,
+  serverLinkUrl,
   streamBase,
 } from '@/lib/server-address';
 
@@ -187,5 +188,27 @@ describe('streamBase', () => {
   it('is null for a downloaded file', () => {
     expect(streamBase('file:///data/downloads/c1/1/book/a.mp3')).toBeNull();
     expect(streamBase('https://h/elsewhere.mp3')).toBeNull();
+  });
+});
+
+describe('serverLinkUrl', () => {
+  const PATH = '/api/v1/me/upcoming/releases.ics?token=secret';
+
+  it('puts the path on the away address when the server has one', () => {
+    expect(serverLinkUrl(PATH, { away: 'https://books.example/' }, HOME)).toBe(
+      `https://books.example${PATH}`,
+    );
+    expect(serverLinkUrl('/kosync', { away: 'http://10.0.2.2:8080' }, HOME)).toBe(
+      'http://10.0.2.2:8080/kosync',
+    );
+  });
+
+  it('else on the address this device reaches the server at', () => {
+    expect(serverLinkUrl(PATH, undefined, 'https://h')).toBe(`https://h${PATH}`);
+    expect(serverLinkUrl(PATH, { away: '' }, 'https://h/')).toBe(`https://h${PATH}`);
+    expect(serverLinkUrl(PATH.slice(1), {}, 'https://h')).toBe(`https://h${PATH}`);
+    // A home address alone is not where something away from the house can reach it.
+    const homeOnly: ServerAddresses = { home: HOME };
+    expect(serverLinkUrl('/opds', homeOnly, 'https://h')).toBe('https://h/opds');
   });
 });

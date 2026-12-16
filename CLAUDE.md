@@ -195,6 +195,7 @@ keep this index in step (one line per topic).
   - Bookmarks made offline wait on the device (fe#356)
   - Upcoming releases
   - The upcoming calendar
+  - E-readers (KOReader)
   - The module's surface
   - Remote moves vs the resume floor
   - The iOS engine is split into files

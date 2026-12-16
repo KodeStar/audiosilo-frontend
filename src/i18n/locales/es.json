@@ -386,6 +386,50 @@
       },
       "failed_one": "No se pudo sincronizar {{count}} evento de escucha",
       "failed_other": "No se pudieron sincronizar {{count}} eventos de escucha"
+    },
+    "ereaders": {
+      "title": "Lectores electrónicos",
+      "sub": "Mantén sincronizado tu punto de lectura con KOReader en un Kobo, un Kindle u otro lector electrónico.",
+      "connect": "Conectar un lector electrónico",
+      "connectConfirm": "Conectar",
+      "dialogBody": "Ponle el nombre del lector, para distinguirlos. Después verás qué introducir en KOReader.",
+      "nameLabel": "Nombre",
+      "namePlaceholder": "Kobo Clara",
+      "nameTooLong": "Usa como máximo {{max}} caracteres.",
+      "empty": "Aún no hay lectores electrónicos conectados.",
+      "loadError": "No se pudieron cargar tus lectores electrónicos.",
+      "made": "Creado el {{date}}",
+      "lastSynced": "Última sincronización {{when}}",
+      "unused": "Aún sin usar",
+      "end": "Terminar",
+      "endA11y": "Terminar {{name}}",
+      "endConfirm": {
+        "title": "¿Terminar {{name}}?",
+        "body": "KOReader en ese lector deja de sincronizar. Para volver a sincronizarlo, conéctalo de nuevo."
+      },
+      "endError": "No se pudo terminar {{name}}. Sigue sincronizando.",
+      "createError": "No se pudo conectar el lector electrónico. Inténtalo de nuevo.",
+      "limit": "Tienes {{max}} lectores electrónicos conectados. Termina uno primero.",
+      "madeDialog": {
+        "title": "Conectar {{name}}",
+        "lead": "Configura KOReader en el lector electrónico con estos datos.",
+        "username": "Nombre de usuario",
+        "token": "Token",
+        "tokenHint": "Escríbelo exactamente igual, todo en minúsculas. KOReader lo llama contraseña.",
+        "sync": "Servidor de sincronización",
+        "opds": "Catálogo OPDS",
+        "opdsHint": "Para abrir tus libros: en KOReader, Search > OPDS catalog, con el mismo nombre de usuario y token.",
+        "copy": "Copiar",
+        "copyA11y": "Copiar {{what}}",
+        "steps": {
+          "title": "En KOReader",
+          "one": "Abre Tools > Progress sync > Custom sync server e introduce el servidor de sincronización.",
+          "two": "Elige Login e introduce el nombre de usuario y el token.",
+          "three": "Activa Auto sync."
+        },
+        "onceTitle": "Se muestra una sola vez",
+        "onceBody": "El token no se vuelve a mostrar. Si lo pierdes, termina este lector electrónico y conéctalo de nuevo."
+      }
     }
   },
   "annotations": {
@@ -3016,6 +3060,15 @@
       "confirmTitle": "¿Cerrar la sesión de {{name}} en {{device}}?",
       "confirmBody": "{{name}} no podrá escuchar en {{device}} hasta que lo vuelvas a configurar.",
       "done": "Sesión de {{name}} cerrada en {{device}}"
+    },
+    "ereaders": {
+      "label": "Lectores electrónicos",
+      "loadError": "No se pudieron cargar los lectores electrónicos de {{name}}.",
+      "endA11y": "Terminar el lector electrónico {{device}} de {{name}}",
+      "confirmTitle": "¿Terminar el lector electrónico {{device}} de {{name}}?",
+      "confirmBody": "KOReader en ese lector deja de sincronizar.",
+      "done": "Lector electrónico {{device}} de {{name}} terminado",
+      "failed": "No se pudo terminar el lector electrónico {{device}} de {{name}}"
     },
     "delete": {
       "label": "Eliminar su cuenta",

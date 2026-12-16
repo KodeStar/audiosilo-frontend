@@ -66,6 +66,10 @@ const ENVELOPES: Record<string, string> = {
   'meta-unmatched': 'Extract<T.BookMeta, { matched: false }>',
   upcoming: 'T.UpcomingResponse',
   'household-listening': 'T.HouseListening',
+  'reading-progress-koreader': 'T.ReadingProgressResponse',
+  'reader-tokens': 'T.ReaderTokensResponse',
+  'reader-token-create': 'T.ReaderTokenCreated',
+  'member-reader-tokens': 'T.MemberReaderTokensResponse',
 };
 
 // Fields the server sends that types.ts leaves out on purpose, per ENVELOPES
