@@ -2717,6 +2717,88 @@ describe('ApiClient household members (Phase 8b-1)', () => {
   });
 });
 
+describe('ApiClient e-reader tokens (capability kosync, v2.8.0 B3)', () => {
+  const c = () => new ApiClient('https://h', 'tok');
+  const reader = {
+    id: 41,
+    name: 'Kobo Clara',
+    created_at: '2026-12-21T10:00:00Z',
+    last_seen: null,
+  };
+  const paths = { username: 'evie', kosync_path: '/kosync', opds_path: '/opds' };
+
+  it('lists the caller tokens with GET /me/reader-tokens, the paths and username kept', async () => {
+    const fetchMock = installFetch(() => ({ status: 200, body: { ...paths, readers: [reader] } }));
+    await expect(c().readerTokens()).resolves.toEqual({ ...paths, readers: [reader] });
+    expect(sent(fetchMock)).toMatchObject({
+      url: 'https://h/api/v1/me/reader-tokens',
+      method: 'GET',
+      body: undefined,
+    });
+    // An answer with no list reads as none.
+    installFetch(() => ({ status: 200, body: { ...paths, readers: null } }));
+    await expect(c().readerTokens()).resolves.toEqual({ ...paths, readers: [] });
+  });
+
+  it('makes one with POST /me/reader-tokens {name}, the secret in the answer', async () => {
+    const made = { secret: 'abcdefghijklmnopqrst', ...paths, reader };
+    const fetchMock = installFetch(() => ({ status: 201, body: made }));
+    await expect(c().createReaderToken('Kobo Clara')).resolves.toEqual(made);
+    expect(sent(fetchMock)).toEqual({
+      url: 'https://h/api/v1/me/reader-tokens',
+      method: 'POST',
+      body: { name: 'Kobo Clara' },
+      contentType: 'application/json',
+    });
+  });
+
+  it('surfaces the limit as a coded 409 (reader_limit)', async () => {
+    installFetch(() => ({
+      status: 409,
+      body: { error: 'you have the most e-reader tokens', code: 'reader_limit' },
+    }));
+    const e = await c()
+      .createReaderToken('Kindle')
+      .catch((err: unknown) => err);
+    expect(e).toMatchObject({ name: 'ApiError', status: 409, code: 'reader_limit' });
+    expect(apiErrorKind(e)).toBe('reader_limit');
+  });
+
+  it('ends one with DELETE /me/reader-tokens/{id}', async () => {
+    const fetchMock = installFetch(() => ({ status: 204 }));
+    await expect(c().revokeReaderToken(41)).resolves.toBeUndefined();
+    expect(sent(fetchMock)).toEqual({
+      url: 'https://h/api/v1/me/reader-tokens/41',
+      method: 'DELETE',
+      body: undefined,
+      contentType: undefined,
+    });
+  });
+
+  it("lists a member's with GET /me/household/members/{id}/reader-tokens", async () => {
+    const fetchMock = installFetch(() => ({ status: 200, body: { readers: [reader] } }));
+    await expect(c().memberReaderTokens(12)).resolves.toEqual([reader]);
+    expect(sent(fetchMock)).toMatchObject({
+      url: 'https://h/api/v1/me/household/members/12/reader-tokens',
+      method: 'GET',
+      body: undefined,
+    });
+    installFetch(() => ({ status: 200, body: { readers: null } }));
+    await expect(c().memberReaderTokens(12)).resolves.toEqual([]);
+  });
+
+  it("ends a member's with DELETE .../{id}/reader-tokens/{token_id}", async () => {
+    const fetchMock = installFetch(() => ({ status: 204 }));
+    await expect(c().revokeMemberReaderToken(12, 41)).resolves.toBeUndefined();
+    expect(sent(fetchMock)).toEqual({
+      url: 'https://h/api/v1/me/household/members/12/reader-tokens/41',
+      method: 'DELETE',
+      body: undefined,
+      contentType: undefined,
+    });
+  });
+});
+
 describe('ApiClient Bridge (admin, Phase 1a)', () => {
   const c = () => new ApiClient('https://h', 'tok');
   // The server's Job JSON (audiosilo-server internal/bridge jobs.go), every field.

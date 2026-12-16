@@ -60,6 +60,7 @@ import { contentKey } from '@/lib/content-key';
 import { bookDedupKey, dedupBooks, type MergedBook, type SourcedBook } from '@/lib/dedup';
 import { isPodcastLibrary } from '@/lib/library-kind';
 import { parentPath } from '@/lib/paths';
+import { serverLinkUrl } from '@/lib/server-address';
 import { serverDisplayName } from '@/lib/server-display-name';
 import {
   mergeUpcoming,
@@ -69,7 +70,6 @@ import {
 } from '@/lib/upcoming';
 import {
   calendarConnections,
-  calendarFeedUrl,
   type CalendarConnection,
   forgetCalendarLink,
   readCalendarLink,
@@ -165,6 +165,8 @@ import type {
   ProgressEdit,
   Rating,
   RatingValue,
+  ReaderToken,
+  ReaderTokensResponse,
   ServerInfo,
   StatsRange,
   UpcomingCalendarStatus,
@@ -1957,6 +1959,70 @@ export function useRevokeApiKey(connectionId?: string) {
   });
 }
 
+// --- E-reader tokens (capability `kosync`, v2.8.0 B3) -----------------------------
+// A person's own credentials for KOReader sync and the OPDS catalog (the Account page's
+// E-readers card), and an owner's view of a household member's (their card on the
+// Household page). Queries ask only a server with `kosync`; writes reject with a
+// `CapabilityError` without it, sending nothing.
+
+/** The caller's e-reader tokens, the username and the paths KOReader is set up with.
+ * `enabled: false` asks nothing (a demo account, which the server refuses). */
+export function useReaderTokens(enabled: boolean, connectionId?: string) {
+  return useCapabilityQuery<ReaderTokensResponse>(
+    'kosync',
+    qk.readerTokens,
+    (api, signal) => api.readerTokens(signal),
+    connectionId,
+    { ready: enabled },
+  );
+}
+
+/** Read again every e-reader token list on the connection's server held here: each such
+ * connection's own and its members' (a member signed in on this device makes or ends a
+ * token their owner's card lists, and an owner ends one the member's own Account page
+ * lists). */
+function rereadReaderTokens(qc: QueryClient, cid: string) {
+  const server = parseConnectionId(cid).serverId;
+  const ids = new Set([cid]);
+  for (const c of useSession.getState().connections) {
+    if (serverIdOf(c) === server) ids.add(c.id);
+  }
+  for (const id of ids) {
+    void qc.invalidateQueries({ queryKey: qk.readerTokens(id) });
+    void qc.invalidateQueries({ queryKey: qk.memberReaderTokensAll(id) });
+  }
+}
+
+/** Make an e-reader token named `name`; the plaintext secret is in the resolved value
+ * (shown once, never kept). Reads the token lists again whatever the answer (a 409
+ * `reader_limit` can mean tokens made elsewhere). */
+export function useCreateReaderToken(connectionId?: string) {
+  return useCapabilityMutation(
+    'kosync',
+    connectionId,
+    (api, name: string) => api.createReaderToken(name),
+    undefined,
+    ({ qc, cid }) => rereadReaderTokens(qc, cid),
+  );
+}
+
+/** End one of the caller's e-reader tokens by id: it leaves the list at once, which is
+ * read again whatever the answer (a 404 means it was ended already, elsewhere). */
+export function useRevokeReaderToken(connectionId?: string) {
+  return useCapabilityMutation(
+    'kosync',
+    connectionId,
+    (api, id: number) => api.revokeReaderToken(id),
+    ({ qc, cid }, _answer, id) =>
+      storeAnswer<ReaderTokensResponse>(
+        qc,
+        qk.readerTokens(cid),
+        (list) => list && { ...list, readers: list.readers.filter((r) => r.id !== id) },
+      ),
+    ({ qc, cid }) => rereadReaderTokens(qc, cid),
+  );
+}
+
 // --- User state & personal stats (Phase 1b) ----------------------------------
 // Each query is gated on its own capability flag like the browse lists above (no query
 // function until the flag is known to be on, so not even a `refetch` asks an older
@@ -3431,6 +3497,42 @@ export function useRevokeMemberDevice(connectionId?: string) {
   );
 }
 
+/** One member's e-reader tokens (capability `kosync`, v2.8.0 B3), newest first.
+ * `enabled: false` asks nothing. */
+export function useMemberReaderTokens(
+  id: number,
+  connectionId?: string,
+  opts: { enabled?: boolean } = {},
+) {
+  return useCapabilityQuery<ReaderToken[]>(
+    'kosync',
+    (cid) => qk.memberReaderTokens(cid, id),
+    (api, signal) => api.memberReaderTokens(id, signal),
+    connectionId,
+    { ready: opts.enabled !== false },
+  );
+}
+
+/** End one of a member's e-reader tokens (`{ id, tokenId }`, `id` the member's): it leaves
+ * their list at once, and the token lists are read again whatever the answer (a 404 means
+ * it was ended already, or the member is gone: then the members list is read again too). */
+export function useRevokeMemberReaderToken(connectionId?: string) {
+  return useCapabilityMutation(
+    'kosync',
+    connectionId,
+    (api, { id, tokenId }: { id: number; tokenId: number }) =>
+      api.revokeMemberReaderToken(id, tokenId),
+    ({ qc, cid }, _answer, { id, tokenId }) =>
+      storeAnswer<ReaderToken[]>(qc, qk.memberReaderTokens(cid, id), (list) =>
+        list?.filter((r) => r.id !== tokenId),
+      ),
+    (cache, vars, error) => {
+      rereadReaderTokens(cache.qc, cache.cid);
+      rereadMembersOnRefusal(cache, vars, error);
+    },
+  );
+}
+
 /** Change a member (`{ id, body }`, {@link UpdateMemberBody}); resolves to the member,
  * which takes its place in the members list. Making them a kid also reads their devices
  * and the list again (their API keys go); a change of what is shared with them reads the
@@ -3458,9 +3560,9 @@ export function useUpdateMember(connectionId?: string) {
 }
 
 /** Delete a member's account (takes the member's id). Takes them off the members list
- * at once, forgets their devices and refreshes the caller's devices (their
- * `member_sign_ins`) and the collections (the shares with them went with the account);
- * refused (a 404: deleted already, elsewhere), reads the list again. */
+ * at once, forgets their devices and e-reader tokens, and refreshes the caller's devices
+ * (their `member_sign_ins`) and the collections (the shares with them went with the
+ * account); refused (a 404: deleted already, elsewhere), reads the list again. */
 export function useDeleteMember(connectionId?: string) {
   return useCapabilityMutation(
     'household_members',
@@ -3468,6 +3570,7 @@ export function useDeleteMember(connectionId?: string) {
     (api, id: number) => api.deleteMember(id),
     async ({ qc, cid }, _answer, id) => {
       qc.removeQueries({ queryKey: qk.memberDevices(cid, id), exact: true });
+      qc.removeQueries({ queryKey: qk.memberReaderTokens(cid, id), exact: true });
       await storeAnswer<HouseholdMembers>(
         qc,
         qk.householdMembers(cid),
@@ -3851,7 +3954,7 @@ export function useForgetCalendarLink(connectionId: string) {
 
 /** Make the connection's calendar link (`POST /me/upcoming/calendar`): Get calendar link,
  * and Reset (the server revokes the previous one in the same step). The answer's path is
- * put on the address a calendar app should fetch it from (`calendarFeedUrl`) and kept on
+ * put on the address a calendar app should fetch it from (`serverLinkUrl`) and kept on
  * this device in place of any earlier copy. */
 export function useMintUpcomingCalendar(connectionId: string) {
   return useCapabilityMutation(
@@ -3861,7 +3964,7 @@ export function useMintUpcomingCalendar(connectionId: string) {
       const link = await api.mintUpcomingCalendar();
       const conn = useSession.getState().connections.find((c) => c.id === connectionId);
       return {
-        url: calendarFeedUrl(link.path, conn?.addresses, api.baseUrl),
+        url: serverLinkUrl(link.path, conn?.addresses, api.baseUrl),
         created_at: link.created_at,
       };
     },

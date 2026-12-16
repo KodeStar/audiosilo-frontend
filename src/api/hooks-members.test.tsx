@@ -274,6 +274,8 @@ describe('household member writes', () => {
     mounted.qc.setQueryData(qk.householdMembers('c1'), list);
     mounted.qc.setQueryData(qk.memberDevices('c1', 12), []);
     mounted.qc.setQueryData(qk.memberDevices('c1', 13), []);
+    mounted.qc.setQueryData(qk.memberReaderTokens('c1', 12), []);
+    mounted.qc.setQueryData(qk.memberReaderTokens('c1', 13), []);
     mounted.qc.setQueryData(qk.myDevices('c1'), []);
     mounted.qc.setQueryData(qk.collections('c1'), []);
     mounted.qc.setQueryData(qk.collection('c1', 5), { collection: { id: 5 }, items: [] });
@@ -416,7 +418,7 @@ describe('household member writes', () => {
     expect(stale(qc, qk.memberDevices('c1', 12))).toBe(false);
   });
 
-  it('a delete takes the member off the list at once and forgets their devices', async () => {
+  it('a delete takes the member off the list at once and forgets their devices and e-readers', async () => {
     const { result, qc } = await mountCached(useDeleteMember);
     await run(result.current.m, 12);
     const cached = qc.getQueryData<HouseholdMembers>(qk.householdMembers('c1'));
@@ -425,6 +427,8 @@ describe('household member writes', () => {
     expect(stale(qc, qk.householdMembers('c1'))).toBe(false);
     expect(qc.getQueryState(qk.memberDevices('c1', 12))).toBeUndefined();
     expect(qc.getQueryState(qk.memberDevices('c1', 13))).toBeDefined();
+    expect(qc.getQueryState(qk.memberReaderTokens('c1', 12))).toBeUndefined();
+    expect(qc.getQueryState(qk.memberReaderTokens('c1', 13))).toBeDefined();
     expect(stale(qc, qk.myDevices('c1'))).toBe(true);
     // The shares with them went with the account: the collections list them no more.
     expect(stale(qc, qk.collections('c1'))).toBe(true);
