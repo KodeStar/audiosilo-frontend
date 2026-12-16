@@ -1706,7 +1706,7 @@ describe('jumpOffer', () => {
       deviceName: 'Kobo Clara',
       source: 'koreader',
     });
-    expect(offer({})).not.toHaveProperty('source');
+    expect(offer({})).toEqual({ cfi: CFI_B, progression: 0.62, deviceName: 'Pixel 8' });
   });
 
   it('names no device when the server has no name for it', () => {

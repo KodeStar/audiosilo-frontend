@@ -863,7 +863,7 @@ export function jumpOffer(
     cfi: kept.cfi,
     progression: kept.progression,
     deviceName: kept.device_name ?? '',
-    ...(kept.source === 'koreader' ? { source: kept.source } : {}),
+    source: kept.source,
   };
 }
 

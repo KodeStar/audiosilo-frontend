@@ -50,9 +50,9 @@ function parsePart(s: string): { steps: number[]; offset?: number } | null {
   return { steps, offset };
 }
 
-/** Splits `s` at its top-level commas (none inside an assertion); null when an assertion never
+/** Splits `s` at each top-level `sep` (none inside an assertion); null when an assertion never
  * closes. */
-function splitRange(s: string): string[] | null {
+function splitTop(s: string, sep: string): string[] | null {
   const parts: string[] = [];
   let start = 0;
   for (let i = 0; i < s.length; i++) {
@@ -60,7 +60,7 @@ function splitRange(s: string): string[] | null {
       const end = skipAssertion(s, i);
       if (end < 0) return null;
       i = end - 1;
-    } else if (s[i] === ',') {
+    } else if (s[i] === sep) {
       parts.push(s.slice(start, i));
       start = i + 1;
     }
@@ -72,30 +72,17 @@ function splitRange(s: string): string[] | null {
 /** The place a CFI names (a range: its start), or null when it is none the reader writes. */
 export function cfiPoint(cfi: string): CfiPoint | null {
   if (!cfi.startsWith('epubcfi(') || !cfi.endsWith(')')) return null;
-  const parts = splitRange(cfi.slice('epubcfi('.length, -1));
+  const parts = splitTop(cfi.slice('epubcfi('.length, -1), ',');
   if (!parts || (parts.length !== 1 && parts.length !== 3)) return null;
   // A range collapses to its start: the parent's path, then the start's.
   const whole = parts.length === 3 ? parts[0] + parts[1] : parts[0];
   // The one indirection, outside any assertion.
-  let bang = -1;
-  for (let i = 0; i < whole.length; i++) {
-    if (whole[i] === '[') {
-      i = skipAssertion(whole, i) - 1;
-      if (i < 0) return null;
-    } else if (whole[i] === '!') {
-      if (bang >= 0) return null;
-      bang = i;
-    }
-  }
-  if (bang < 0) return null;
-  const spine = parsePart(whole.slice(0, bang));
-  const inner = parsePart(whole.slice(bang + 1));
+  const sides = splitTop(whole, '!');
+  if (!sides || sides.length !== 2) return null;
+  const spine = parsePart(sides[0]);
+  const inner = parsePart(sides[1]);
   if (!spine || !inner || spine.offset !== undefined || spine.steps.length === 0) return null;
-  return {
-    spine: spine.steps,
-    path: inner.steps,
-    ...(inner.offset !== undefined ? { offset: inner.offset } : {}),
-  };
+  return { spine: spine.steps, path: inner.steps, offset: inner.offset };
 }
 
 /** Negative, zero or positive as `a` comes before, with or after `b` (number by number; a
