@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react-native';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react-native';
 
 import { ApiError } from '@/api/client';
 import type {
@@ -236,6 +236,21 @@ describe('EreadersCard', () => {
     expect(mockClient.revokeReaderToken).toHaveBeenCalledWith(41);
     await waitFor(() => expect(screen.queryByText('Kobo Clara')).toBeNull());
     expect(screen.getByText('Kindle')).toBeTruthy();
+  });
+
+  it("says the first end's failure when a second End follows before it is answered", async () => {
+    let fail: (e: unknown) => void = () => {};
+    mockClient.revokeReaderToken.mockImplementationOnce(
+      () => new Promise<void>((_, reject) => (fail = reject)),
+    );
+    await mount();
+    await fireEvent.press(await screen.findByRole('button', { name: 'End Kobo Clara' }));
+    await fireEvent.press(screen.getByRole('button', { name: 'End' }));
+    await fireEvent.press(screen.getByRole('button', { name: 'End Kindle' }));
+    await fireEvent.press(screen.getByRole('button', { name: 'End' }));
+    await act(async () => fail(new ApiError(500, 'boom')));
+    expect(await screen.findByText("Couldn't end Kobo Clara. It still syncs.")).toBeTruthy();
+    await waitFor(() => expect(mockClient.revokeReaderToken).toHaveBeenCalledWith(42));
   });
 
   it('says an end that failed: the token still syncs', async () => {

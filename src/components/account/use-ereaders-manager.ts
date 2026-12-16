@@ -98,17 +98,17 @@ export function useEreadersManager(connectionId: string) {
     if (!reader) return;
     setEndError(null);
     // Say a failure: a token believed ended but still live would keep the e-reader syncing.
-    revokeMut.mutate(reader.id, {
-      onError: (e) => {
-        const kind = ereaderErrorKind(e);
-        // Ended already (elsewhere): the list is read again and the row goes.
-        if (kind === 'gone' || e instanceof CapabilityError) return;
-        setEndError(
-          i18n.t(kind === 'tooMany' ? 'common.tooManyTries' : 'account.ereaders.endError', {
-            name: reader.name,
-          }),
-        );
-      },
+    // Each End's own promise, not `mutate`'s per-call `onError`: that one is dropped once a
+    // second End starts before the first is answered.
+    void revokeMut.mutateAsync(reader.id).catch((e: unknown) => {
+      const kind = ereaderErrorKind(e);
+      // Ended already (elsewhere): the list is read again and the row goes.
+      if (kind === 'gone' || e instanceof CapabilityError) return;
+      setEndError(
+        i18n.t(kind === 'tooMany' ? 'common.tooManyTries' : 'account.ereaders.endError', {
+          name: reader.name,
+        }),
+      );
     });
   }, [pendingEnd, revokeMut]);
 
