@@ -238,6 +238,15 @@ describe('EreadersCard', () => {
     expect(screen.getByText('Kindle')).toBeTruthy();
   });
 
+  it('says a list it could not read, with Retry', async () => {
+    mockClient.readerTokens.mockRejectedValueOnce(new ApiError(500, 'database is locked'));
+    await mount();
+    const failed = await screen.findByTestId('ereaders-error');
+    expect(within(failed).getByText("Couldn't load your e-readers.")).toBeTruthy();
+    await fireEvent.press(within(failed).getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Kobo Clara')).toBeTruthy();
+  });
+
   it("says the first end's failure when a second End follows before it is answered", async () => {
     let fail: (e: unknown) => void = () => {};
     mockClient.revokeReaderToken.mockImplementationOnce(

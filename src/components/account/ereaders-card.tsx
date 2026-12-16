@@ -51,9 +51,15 @@ export function EreadersCard({ connectionId }: { connectionId: string }) {
           <OfflineState className="py-6" />
         ) : manager.unread === 'failed' ? (
           (serverRefusalState(manager.error, connectionId) ?? (
-            <Text variant="muted" className="p-5" testID="ereaders-error">
-              {t('account.ereaders.loadError')}
-            </Text>
+            <View className="gap-3 p-5" testID="ereaders-error">
+              <Text variant="muted">{t('account.ereaders.loadError')}</Text>
+              <Button
+                variant="outline"
+                className="self-start"
+                title={t('common.retry')}
+                onPress={() => void manager.refetch()}
+              />
+            </View>
           ))
         ) : manager.isLoading ? (
           <View className="gap-2 p-5" testID="ereaders-loading">

@@ -2230,8 +2230,9 @@ member forgets their list. A member's sign-ins ending (`invalidateHousehold`) re
 again too: a token made on a device ends with the sign-ins made there (the server's `madeOn`).
 - **The card** (`EreadersCard`, Account page after Listening sync, before API keys; the page mounts it
   on `ereadersShown`: `kosync` and not a demo account; a kid keeps it, its tokens reach only its books):
-  rows with "Made {date} · Last synced {ago}" / "Not used yet" and End (confirmed); offline, loading
-  and error states as API keys; "Connect an e-reader" asks a name (1 to 100 characters, code points,
+  rows with "Made {date} · Last synced {ago}" / "Not used yet" and End (confirmed; each End's own
+  promise says its failure, even with a second End after it); offline and loading states as API
+  keys, a list it could not read with Retry; "Connect an e-reader" asks a name (1 to 100 characters, code points,
   `validEreaderName`) and opens `EreaderMadeDialog`: username, token, sync server and (with `opds`)
   the catalog, each with Copy, the three KOReader steps and "Shown once". State in
   `useEreadersManager` (a ref guards a second submit before `isPending` re-renders).

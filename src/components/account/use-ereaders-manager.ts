@@ -122,6 +122,7 @@ export function useEreadersManager(connectionId: string) {
     setName,
     nameTooLong: !valid && name.trim().length > 0,
     canCreate: valid && !createMut.isPending,
+    refetch: list.refetch,
     createBusy: createMut.isPending,
     createError,
     create,
