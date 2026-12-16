@@ -1978,11 +1978,15 @@ export function useReaderTokens(connectionId?: string) {
   );
 }
 
-/** The connections here on `cid`'s server, `cid` among them. */
+/** The connections here on `cid`'s server, `cid` among them. The server is the
+ * connection's own (`serverIdOf`) while it is here, else what its id says (one just
+ * removed). */
 function connectionsOnServer(cid: string): Set<string> {
-  const server = parseConnectionId(cid).serverId;
+  const connections = useSession.getState().connections;
+  const own = connections.find((c) => c.id === cid);
+  const server = own ? serverIdOf(own) : parseConnectionId(cid).serverId;
   const ids = new Set([cid]);
-  for (const c of useSession.getState().connections) {
+  for (const c of connections) {
     if (serverIdOf(c) === server) ids.add(c.id);
   }
   return ids;
@@ -3422,14 +3426,14 @@ export function invalidateHousehold(qc: QueryClient, cid: string, memberId?: num
   void qc.invalidateQueries({
     queryKey: memberId === undefined ? qk.memberDevicesAll(cid) : qk.memberDevices(cid, memberId),
   });
-  void qc.invalidateQueries({ queryKey: qk.myDevices(cid) });
-}
-
-// Whoever is removed from this device (signed out, their person removed, a member's
   void qc.invalidateQueries({
     queryKey:
       memberId === undefined ? qk.memberReaderTokensAll(cid) : qk.memberReaderTokens(cid, memberId),
   });
+  void qc.invalidateQueries({ queryKey: qk.myDevices(cid) });
+}
+
+// Whoever is removed from this device (signed out, their person removed, a member's
 // profile removed from the Household page: any path through `removeConnection`), every
 // other connection here on the same server reads again what showed them signed in here
 // (`invalidateHousehold`: the members' devices and counts, the owner's `member_sign_ins`).
