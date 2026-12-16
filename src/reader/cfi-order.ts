@@ -8,8 +8,9 @@
  * spine item (`/4/2/26/1`), then the character offset (`:650`). A range
  * (`epubcfi(P,/S1,/S2)`) is its start, the parent's path then the start's (`P/S1`). An id
  * assertion (`[ch01]`, `^`-escaped inside) and a side bias (`;s=a`) are read past: the steps
- * alone say where. Anything else (no `epubcfi(`, a second indirection, a step that is no
- * number, a temporal or spatial offset) is no point.
+ * alone say where. A text step (odd) with no offset is at its first character (`:0`).
+ * Anything else (no `epubcfi(`, a second indirection, a step that is no number, a temporal
+ * or spatial offset) is no point.
  */
 
 /** A place a CFI names: the spine step's path, the path inside the spine item, the offset. */
@@ -82,7 +83,9 @@ export function cfiPoint(cfi: string): CfiPoint | null {
   const spine = parsePart(sides[0]);
   const inner = parsePart(sides[1]);
   if (!spine || !inner || spine.offset !== undefined || spine.steps.length === 0) return null;
-  return { spine: spine.steps, path: inner.steps, offset: inner.offset };
+  // A text step (odd) with no offset is its first character: the same place as `:0`.
+  const text = (inner.steps.at(-1) ?? 0) % 2 === 1;
+  return { spine: spine.steps, path: inner.steps, offset: inner.offset ?? (text ? 0 : undefined) };
 }
 
 /** Negative, zero or positive as `a` comes before, with or after `b` (number by number; a

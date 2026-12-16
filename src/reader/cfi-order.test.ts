@@ -84,6 +84,12 @@ describe('compareCfi', () => {
     expect(sign('epubcfi(/6/42!/4/2/26/1:650)', 'epubcfi(/6/42!/4/2/26/1:650)')).toBe(0);
   });
 
+  it('reads a text step with no offset as its first character', () => {
+    expect(cfiPoint('epubcfi(/6/42!/4/2/26/3)')?.offset).toBe(0);
+    expect(sign('epubcfi(/6/42!/4/2/26/3)', 'epubcfi(/6/42!/4/2/26/3:0)')).toBe(0);
+    expect(sign('epubcfi(/6/42!/4/2/26/3)', 'epubcfi(/6/42!/4/2/26/2/1:5)')).toBe(1);
+  });
+
   it('reads a range as its start and ignores assertions', () => {
     // KOReader's place (B1) against a map's range sentence in the same paragraph.
     expect(
