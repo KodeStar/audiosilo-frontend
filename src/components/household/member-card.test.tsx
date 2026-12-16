@@ -586,6 +586,19 @@ describe('MemberCard', () => {
       });
     });
 
+    it('drops the question once the token leaves the list (ended elsewhere)', async () => {
+      const kindle: ReaderToken = { ...kobo, id: 42, name: 'Kindle' };
+      mockReaders = { data: [kobo, kindle], isPending: false, isError: false, refetch: jest.fn() };
+      const view = await mount();
+      await fireEvent.press(screen.getByRole('button', { name: "End Evie's e-reader Kobo Clara" }));
+      expect(screen.getByText("End Evie's e-reader Kobo Clara?")).toBeTruthy();
+
+      mockReaders = { ...mockReaders, data: [kindle] };
+      await view.rerender(<MemberCard connection={owner} member={member()} />);
+      expect(screen.queryByText("End Evie's e-reader Kobo Clara?")).toBeNull();
+      expect(mockEndReader).not.toHaveBeenCalled();
+    });
+
     it('says a list it could not read, with Retry, and keeps rows it holds', async () => {
       mockReaders = {
         isPending: false,

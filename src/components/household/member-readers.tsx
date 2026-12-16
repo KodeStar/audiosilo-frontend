@@ -43,10 +43,13 @@ export function MemberReaders({
   const [pending, setPending] = useState<ReaderToken | null>(null);
   const revoke = useRevokeMemberReaderToken(connectionId);
   const rows = readers.data ?? [];
+  // Asked only while the token is still listed: one ended elsewhere (the list read again)
+  // takes its question away, and never brings it back later.
+  const asking = pending && rows.some((r) => r.id === pending.id) ? pending : null;
   if (!supported) return null;
 
   const end = async () => {
-    const reader = pending;
+    const reader = asking;
     setPending(null);
     if (!reader) return;
     const words = { name: member.name, device: reader.name };
@@ -87,10 +90,10 @@ export function MemberReaders({
     <SettingRow control="block" label={t('household.ereaders.label')}>
       <MemberReaderRows member={member} rows={rows} onEnd={setPending} />
       <ConfirmDialog
-        visible={pending !== null}
+        visible={asking !== null}
         title={t('household.ereaders.confirmTitle', {
           name: member.name,
-          device: pending?.name ?? '',
+          device: asking?.name ?? '',
         })}
         message={t('household.ereaders.confirmBody')}
         confirmLabel={t('account.ereaders.end')}
