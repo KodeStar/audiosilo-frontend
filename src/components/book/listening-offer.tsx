@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
-import { useCapability } from '@/api/hooks';
 import type { Chapter, Progress } from '@/api/types';
 import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
@@ -11,20 +10,23 @@ import { answerOffer, getDeviceId, type ProgressSave, readMirror } from '@/playb
 import { answerAfterSpan } from '@/playback/store';
 import { tabularNums } from '@/theme/tabular-nums';
 
-type Target = { connectionId: string; libraryId: number; path: string };
+export type Target = { connectionId: string; libraryId: number; path: string };
 
 /**
  * Another device's place in this book to offer on the book page (Sync v2: `offerOf` over
  * the server's row, this device's acknowledged version and answered offers), measured from
- * `here` (where a press on the primary plays from), else null. Reads this device's id and
- * mirror once per row.
+ * `here` (where a press on the primary plays from), else null; undefined while this device's
+ * id and mirror are still being read for a row that may hold one (nothing else offers
+ * meanwhile: `PlaceOfferLine`). Reads them once per row.
  */
 export function useListeningOffer(
   target: Target,
   row: Progress | null | undefined,
   here: number | undefined,
-): PlaceOffer | null {
-  const [mine, setMine] = useState<{ deviceId: string; mirror: ProgressSave | null } | null>(null);
+): PlaceOffer | null | undefined {
+  const [mine, setMine] = useState<
+    { deviceId: string; mirror: ProgressSave | null } | 'unread' | null
+  >(null);
   const { connectionId, libraryId, path } = target;
   const version = row?.version;
   useEffect(() => {
@@ -32,43 +34,43 @@ export function useListeningOffer(
     let live = true;
     void Promise.all([getDeviceId(), readMirror(connectionId, libraryId, path)])
       .then(([deviceId, mirror]) => live && setMine({ deviceId, mirror }))
-      .catch(() => undefined);
+      // Unread: no offer, but known to be none (a read of an earlier row still stands).
+      .catch(() => live && setMine((m) => m ?? 'unread'));
     return () => {
       live = false;
     };
     // Read again when the row changes (a new version or other place).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connectionId, libraryId, path, version, row?.other_place?.updated_at]);
-  if (!mine || !row) return null;
+  if (!row || mine === 'unread') return null;
+  if (!mine) return row.other_place || row.device_id ? undefined : null;
   const from = here ?? mine.mirror?.position ?? row.position;
   return offerOf(row, mine.deviceId, mine.mirror?.ack_version, from, settledOffers(mine.mirror));
 }
 
 /**
  * The book page's line under its actions when another device left this book somewhere
- * else (Sync v2): "On Chris's Watch: Chapter 12, 4:10 · Play from there". Playing from
- * there answers the offer (its row's version acknowledged, the place noted), so it is not
- * offered again; the player's toast offers the same place with Jump and Stay.
+ * else (Sync v2): "On Chris's Watch: Chapter 12, 4:10 · Play from there", for the `offer`
+ * `useListeningOffer` found on `row` (`PlaceOfferLine` picks it over the reading offer).
+ * Playing from there answers the offer (its row's version acknowledged, the place noted),
+ * so it is not offered again; the player's toast offers the same place with Jump and Stay.
  */
 export function ListeningOfferLine({
   target,
   row,
-  here,
+  offer,
   chapters,
   onPlay,
 }: {
   target: Target;
-  row: Progress | null | undefined;
-  here: number | undefined;
+  row: Progress;
+  offer: PlaceOffer;
   chapters: Pick<Chapter, 'book_offset' | 'title'>[];
   onPlay: (position: number) => void;
 }) {
   const { t } = useTranslation();
-  // A Sync v2 offer: only a server with `listening_sync` keeps the other place.
-  const synced = useCapability('listening_sync', target.connectionId) === true;
-  const offer = useListeningOffer(target, synced ? row : null, here);
   const [answered, setAnswered] = useState<string | null>(null);
-  if (!offer || !row || answered === offer.key) return null;
+  if (answered === offer.key) return null;
   const place = describePlace(chapters, offer.position, { bare: true });
   const play = () => {
     setAnswered(offer.key);
@@ -85,18 +87,46 @@ export function ListeningOfferLine({
     );
   };
   return (
-    <View testID="listening-offer" className="flex-row flex-wrap items-center gap-x-2 gap-y-1">
-      <Text variant="muted" style={tabularNums}>
-        {offer.deviceName
+    <OfferLine
+      testID="listening-offer"
+      label={
+        offer.deviceName
           ? t('book.placeOffer.device', { device: offer.deviceName, place })
-          : t('book.placeOffer.unknown', { place })}
+          : t('book.placeOffer.unknown', { place })
+      }
+      action={t('book.placeOffer.play')}
+      actionLabel={t('book.placeOffer.playLabel', { place })}
+      onPress={play}
+    />
+  );
+}
+
+/** The look of the book page's place offer lines: the place in words, then a link-style
+ * press (`ListeningOfferLine`, `ListenFromReadingLine`). */
+export function OfferLine({
+  testID,
+  label,
+  action,
+  actionLabel,
+  onPress,
+}: {
+  testID: string;
+  label: string;
+  action: string;
+  actionLabel: string;
+  onPress: () => void;
+}) {
+  return (
+    <View testID={testID} className="flex-row flex-wrap items-center gap-x-2 gap-y-1">
+      <Text variant="muted" style={tabularNums}>
+        {label}
       </Text>
       <Button
         variant="link"
         size="sm"
-        title={t('book.placeOffer.play')}
-        accessibilityLabel={t('book.placeOffer.playLabel', { place })}
-        onPress={play}
+        title={action}
+        accessibilityLabel={actionLabel}
+        onPress={onPress}
       />
     </View>
   );

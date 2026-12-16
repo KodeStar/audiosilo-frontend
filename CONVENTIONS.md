@@ -241,9 +241,11 @@ observer, one cache listener per reader, notified in React Query's batches; `fal
 reads nothing; a test of it sets `notifyQueriesSynchronously()`), or `useCachedQueryState(key,
 pick)` beside it for another part of the entry's state (its `dataUpdatedAt`); both read the
 app's `queryClient`, never a context one. `getQueryData` stays fine in
-callbacks, effects and framework-free code. One render read is held on purpose: the Cast
+callbacks, effects and framework-free code. Two render reads are held on purpose: the Cast
 button's item and chapters (`use-cast-button.ts`), which a subscription would lose when the
-cache collects them with only the docked player showing. Jest builds the app's code with the
+cache collects them with only the docked player showing; and the book page's `placedTimes`
+(`listen-from-reading.tsx`), read again only for a new reading place or map (a place placed
+during the page's life keeps its map, already cached). Jest builds the app's code with the
 compiler on too (the `src/` transform in `jest.config.js`; test files and `src/testing/` stay
 as written; `src/testing/react-compiler.test.ts` guards it), so a test renders what ships,
 with `--coverage` too: the compiler is a plugin there, with the preset's options, so it
@@ -2251,6 +2253,30 @@ again too: a token made on a device ends with the sign-ins made there (the serve
   ("End Evie's e-reader Kobo Clara?") and toasted. The owner makes none here (B3 owner answer Q3).
   Strings under `account.ereaders.*` and `household.ereaders.*` (`locales.test.ts` holds every
   language to English's keys and placeholders).
+- **The two reading offers (B3b; client-only, no wire)**. The reader's Jump card names a place
+  KOReader pushed as the e-reader's (`JumpOffer.source` from the kept row's `source`:
+  `reader.offer.ereader` / `ereaderUnnamed`). The book page's "Listen from where you read"
+  (`listen-from-reading.tsx`, owner answer Q2: that page only, no player toast, nothing in
+  `store.ts`) is one line under the actions; `PlaceOfferLine` shows Track W's
+  `ListeningOfferLine` when `useListeningOffer` has an offer (answered or not), else this one.
+  Gates (decision 15): the place Resume plays from known (not still on its way), `readalongReady`,
+  no Track W offer (nor one still being worked out: `useListeningOffer` is `undefined` while it
+  reads this device's id and mirror), the book not playing and not finished; then the server's
+  reading row (`useServerReadingProgress`, `qk.readingProgress`, 30 s fresh, set from this
+  device's reader saves through `onReadingSaved`); the map (`useReadalong`) only once
+  `readingNewer` holds (the row newer than the listening place; never a test of its
+  `progression` against the share of audio heard: front and back matter and audio of part of
+  the book skew one against the other, so only the map's time says which is further), and not
+  for a place already placed on that map (`placedTimes`, by connection, book, `generated_at`
+  and CFI, the last 64: a place behind is read off the map once); then `timeAtCfi` must land more
+  than `MOVE_THRESHOLD_S` past where Resume plays from (never back, never within 30 s). The
+  press plays there (`play({ at: { position } })`, a `jump` span); listening is then the
+  newer, so no answered key is stored; `PlaceOfferLine` holds the pressed keys of both lines
+  for the page's life (a line unmounts while the book plays). `timeAtCfi` (`readalong-map.ts`)
+  is the start of the last sentence at or before the CFI in `cfi-order.ts`'s order (spine
+  step, path steps, offset, a text step with none at `:0`; a range is its parent and start;
+  assertions and side bias read past; an element's start is at its first sentence), the map's
+  spans sorted once per map (a `WeakMap`).
 
 **Spoiler gating by listening progress** (`src/components/library/meta-gating.ts`,
 all pure + tested). The listener's position is a 1-based chapter NUMBER derived

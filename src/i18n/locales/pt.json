@@ -424,8 +424,8 @@
         "steps": {
           "title": "No KOReader",
           "one": "Abra Tools > Progress sync > Custom sync server e introduza o servidor de sincronização.",
-          "two": "Escolha a opção de iniciar sessão e introduza o nome de utilizador e o token.",
-          "three": "Ative Auto sync."
+          "two": "Escolha Register / Login, introduza o nome de utilizador e o token e depois escolha Login.",
+          "three": "No mesmo menu, ative Automatically keep documents in sync."
         },
         "onceTitle": "Mostrado uma só vez",
         "onceBody": "O token não volta a ser mostrado. Se o perder, termine este leitor e ligue-o de novo."
@@ -1583,6 +1583,14 @@
       "unknown": "Noutro dispositivo: {{place}}",
       "play": "Ouvir a partir daí",
       "playLabel": "Ouvir a partir de {{place}}"
+    },
+    "readingOffer": {
+      "ereader": "O teu leitor ({{device}}) está mais à frente: {{place}}",
+      "ereaderUnnamed": "O teu leitor está mais à frente: {{place}}",
+      "device": "Leste mais à frente no {{device}}: {{place}}",
+      "unknown": "Leste mais à frente: {{place}}",
+      "listen": "Ouvir a partir daí",
+      "listenLabel": "Ouvir a partir de {{place}}"
     }
   },
   "bridge": {
@@ -3454,6 +3462,8 @@
     "offer": {
       "device": "No {{device}} estavas em {{percent}}%. Ir para lá?",
       "unknown": "Noutro dispositivo estavas em {{percent}}%. Ir para lá?",
+      "ereader": "No teu leitor ({{device}}) estavas em {{percent}}%. Ir para lá?",
+      "ereaderUnnamed": "No teu leitor estavas em {{percent}}%. Ir para lá?",
       "jump": "Ir",
       "stay": "Ficar"
     },

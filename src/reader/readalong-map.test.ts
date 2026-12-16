@@ -5,6 +5,7 @@ import {
   MAX_READALONG_CFI_BYTES,
   parseReadalongMap,
   readerMapOf,
+  timeAtCfi,
 } from './readalong-map';
 
 // The player's check of a read-along map (Bridge Phase 3c): the server checks only its head,
@@ -132,5 +133,82 @@ describe('cfiAt', () => {
   });
   it('names nothing before the first sentence', () => {
     expect(cfiAt(map, 1)).toBeUndefined();
+  });
+});
+
+describe('timeAtCfi', () => {
+  // Out of time order on purpose: the order that counts is the CFIs'.
+  const map = {
+    sections: [
+      {
+        href: 'a.xhtml',
+        spans: [{ cfi: 'epubcfi(/6/4[ch01]!/4/2,/1:0,/1:118)', start: 5, end: 9 }],
+      },
+      {
+        href: 'b.xhtml',
+        spans: [
+          { cfi: 'epubcfi(/6/42[c21]!/4/2[d]/26,/1:600,/1:700)', start: 40, end: 44 },
+          { cfi: 'epubcfi(/6/42!/4/2/2,/1:0,/1:30)', start: 30, end: 33 },
+          { cfi: 'epubcfi(/6/42!/4/2/26,/1:701,/1:800)', start: 44, end: 50 },
+        ],
+      },
+    ],
+  };
+
+  it("is the start of the last sentence at or before the place (B1's KOReader form)", () => {
+    expect(timeAtCfi(map, 'epubcfi(/6/42!/4/2/26/1:650)')).toBe(40);
+    expect(timeAtCfi(map, 'epubcfi(/6/42!/4/2/26/1:600)')).toBe(40);
+    expect(timeAtCfi(map, 'epubcfi(/6/42!/4/2/26/1:599)')).toBe(30);
+    expect(timeAtCfi(map, 'epubcfi(/6/42!/4/2/26/1:9000)')).toBe(44);
+  });
+
+  it("reads the reader's own range CFIs and id assertions", () => {
+    expect(timeAtCfi(map, 'epubcfi(/6/4[ch01]!/4/2,/1:0,/1:118)')).toBe(5);
+    expect(timeAtCfi(map, 'epubcfi(/6/42[c21]!/4/2[d]/26,/1:720,/1:740)')).toBe(44);
+  });
+
+  it('crosses spine items: a place past every sentence of its own is at an earlier one', () => {
+    expect(timeAtCfi(map, 'epubcfi(/6/8!/4/2/9/1:0)')).toBe(5);
+    expect(timeAtCfi(map, 'epubcfi(/6/60!/4/2)')).toBe(44);
+  });
+
+  it("puts a spine item's start at its first sentence, not the one before it", () => {
+    expect(timeAtCfi(map, 'epubcfi(/6/42!/4/2)')).toBe(30);
+    expect(timeAtCfi(map, 'epubcfi(/6/42!)')).toBe(30);
+  });
+
+  it('is undefined before the first sentence, for no place, and for no sentences', () => {
+    expect(timeAtCfi(map, 'epubcfi(/6/2!/4/2/1:0)')).toBeUndefined();
+    expect(timeAtCfi(map, 'epubcfi(/6/4!/4/1:0)')).toBeUndefined();
+    expect(timeAtCfi(map, 'not a cfi')).toBeUndefined();
+    expect(timeAtCfi({ sections: [] }, 'epubcfi(/6/42!/4/2/26/1:650)')).toBeUndefined();
+  });
+
+  it('skips a sentence whose CFI names no place', () => {
+    const odd = {
+      sections: [
+        {
+          href: 'a.xhtml',
+          spans: [
+            { cfi: 'epubcfi(/6/4!/4/2/1:0)', start: 1, end: 2 },
+            { cfi: 'epubcfi(/6/4!/4/x)', start: 3, end: 4 },
+          ],
+        },
+      ],
+    };
+    expect(timeAtCfi(odd, 'epubcfi(/6/4!/4/9)')).toBe(1);
+  });
+
+  it("places a foliate CFI in the Bridge's Alice map (reader/test/fixtures)", () => {
+    const alice = parseReadalongMap(require('../../reader/test/fixtures/alice.readalong.json'))!;
+    // Chapter 2, in the paragraph of the sentences at 661.12 and 672.74.
+    expect(timeAtCfi(alice, 'epubcfi(/6/8!/4/2[pgepubid00004]/4/1:100)')).toBe(661.12);
+    expect(timeAtCfi(alice, 'epubcfi(/6/8!/4/2/4/1:200)')).toBe(672.74);
+    // Chapter 2's start: its title, not chapter 1's last sentence.
+    expect(timeAtCfi(alice, 'epubcfi(/6/8!/4/2)')).toBe(656.48);
+    // Every sentence's own CFI is at its own start (the map is in reading order).
+    for (const section of alice.sections) {
+      for (const span of section.spans) expect(timeAtCfi(alice, span.cfi)).toBe(span.start);
+    }
   });
 });

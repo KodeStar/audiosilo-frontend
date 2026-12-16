@@ -424,8 +424,8 @@
         "steps": {
           "title": "Dans KOReader",
           "one": "Ouvrez Tools > Progress sync > Custom sync server et saisissez le serveur de synchronisation.",
-          "two": "Choisissez Login et saisissez le nom d'utilisateur et le jeton.",
-          "three": "Activez Auto sync."
+          "two": "Choisissez Register / Login, saisissez le nom d'utilisateur et le jeton, puis choisissez Login.",
+          "three": "Dans le même menu, activez Automatically keep documents in sync."
         },
         "onceTitle": "Affiché une seule fois",
         "onceBody": "Le jeton ne sera plus affiché. Si vous le perdez, arrêtez cette liseuse et connectez-la de nouveau."
@@ -1583,6 +1583,14 @@
       "unknown": "Sur un autre appareil : {{place}}",
       "play": "Lire à partir de là",
       "playLabel": "Lire à partir de {{place}}"
+    },
+    "readingOffer": {
+      "ereader": "Ta liseuse ({{device}}) est plus loin : {{place}}",
+      "ereaderUnnamed": "Ta liseuse est plus loin : {{place}}",
+      "device": "Tu as lu plus loin sur {{device}} : {{place}}",
+      "unknown": "Tu as lu plus loin : {{place}}",
+      "listen": "Écouter à partir de là",
+      "listenLabel": "Écouter à partir de {{place}}"
     }
   },
   "bridge": {
@@ -3454,6 +3462,8 @@
     "offer": {
       "device": "Sur {{device}}, tu étais à {{percent}} %. Y aller ?",
       "unknown": "Sur un autre appareil, tu étais à {{percent}} %. Y aller ?",
+      "ereader": "Sur ta liseuse ({{device}}), tu étais à {{percent}} %. Y aller ?",
+      "ereaderUnnamed": "Sur ta liseuse, tu étais à {{percent}} %. Y aller ?",
       "jump": "Y aller",
       "stay": "Rester"
     },

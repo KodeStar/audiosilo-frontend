@@ -870,6 +870,25 @@ describe('ReaderScreen', () => {
     expect(screen.queryByTestId('reader-jump-offer')).toBeNull();
   });
 
+  // v2.8.0 B3b: a place KOReader pushed says it came from the e-reader.
+  it("names an e-reader's place as the e-reader's, and Jump goes there", async () => {
+    await mount();
+    await opened();
+    await answered(row({ source: 'koreader', device_name: 'Kobo Clara', progression: 0.62 }));
+    expect(
+      screen.getByText('On your e-reader (Kobo Clara) you were at 62%. Jump there?'),
+    ).toBeTruthy();
+    await fireEvent.press(screen.getByText('Jump'));
+    expect(mockHandle.goto).toHaveBeenCalledWith({ cfi: CFI_B });
+  });
+
+  it('says "your e-reader" for an e-reader place with no name', async () => {
+    await mount();
+    await opened();
+    await answered(row({ source: 'koreader', device_name: '' }));
+    expect(screen.getByText('On your e-reader you were at 60%. Jump there?')).toBeTruthy();
+  });
+
   // fe#321: the Stay waited for the next page turn to be saved, so the other device's place
   // stood meanwhile; and it is saved only once the acknowledgement has landed.
   it('Stay saves the page on screen at once, after the acknowledgement', async () => {

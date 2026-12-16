@@ -9,6 +9,18 @@ import { notifyQueriesSynchronously } from '@/testing/query-notify';
 // only when the screen's gate lets them (`enabled`); the first sight of a finished job
 // has the book's /meta and item read again, once (how the generated tabs appear); a write
 // without the flag sends nothing.
+const READING_ROW = {
+  library_id: 1,
+  path: 'Author/Book',
+  cfi: 'epubcfi(/6/42!/4/2/26/1:650)',
+  progression: 0.62,
+  version: 3,
+  device_id: 'reader:41',
+  device_name: 'Kobo Clara',
+  updated_at: '2026-12-16T10:00:00Z',
+  source: 'koreader' as const,
+};
+
 function makeClient() {
   return {
     serverInfo: jest.fn<Promise<ServerInfo>, []>(),
@@ -20,6 +32,7 @@ function makeClient() {
       sections: [],
       dropped: 0,
     })),
+    readingProgress: jest.fn(async () => READING_ROW),
     readalongEstimate: jest.fn(async () => ({
       kind: 'readalong.align',
       asr_hours: 1,
@@ -52,6 +65,7 @@ import {
   useReadalong,
   useReadalongEstimate,
   useServerInfo,
+  useServerReadingProgress,
 } from '@/api/hooks';
 import { setKeptMetaRefresh } from '@/downloads/kept-offline';
 import { bridgeJob, bridgeServer } from '@/testing/bridge-fixtures';
@@ -529,5 +543,41 @@ describe('useReadalongEstimate', () => {
     await waitFor(() => expect(result.current.server.isSuccess).toBe(true));
     expect(result.current.estimate.data).toBeUndefined();
     expect(mockClients.c1.readalongEstimate).not.toHaveBeenCalled();
+  });
+});
+
+// "Listen from where you read" (v2.8.0 B3b): the book page reads the server's own reading row,
+// only of a server with `ebooks` and only while its gate lets it, under its own key (never
+// where the reader opens, `readingPlace`).
+describe('useServerReadingProgress', () => {
+  const withEbooks = (on: boolean) => {
+    const server = bridgeServer();
+    return { ...server, capabilities: { ...server.capabilities, ebooks: on } };
+  };
+
+  it('asks nothing of a server without ebooks, or while the gate is shut', async () => {
+    await mount(withEbooks(false), () => useServerReadingProgress(1, 'Author/Book', 'c1', true));
+    await waitFor(() => expect(mockClients.c1.serverInfo).toHaveBeenCalled());
+    expect(mockClients.c1.readingProgress).not.toHaveBeenCalled();
+    const b = await mount(withEbooks(true), () =>
+      useServerReadingProgress(1, 'Author/Book', 'c1', false),
+    );
+    await waitFor(() => expect(mockClients.c1.serverInfo).toHaveBeenCalled());
+    expect(b.result.current.isPending).toBe(true);
+    expect(mockClients.c1.readingProgress).not.toHaveBeenCalled();
+  });
+
+  it("reads the server row under its own key, apart from the reader's place", async () => {
+    const { result, qc } = await mount(withEbooks(true), () =>
+      useServerReadingProgress(1, 'Author/Book', 'c1', true),
+    );
+    await waitFor(() => expect(result.current.data).toEqual(READING_ROW));
+    expect(mockClients.c1.readingProgress).toHaveBeenCalledWith(
+      1,
+      'Author/Book',
+      expect.anything(),
+    );
+    expect(qc.getQueryData(qk.readingProgress('c1', 1, 'Author/Book'))).toEqual(READING_ROW);
+    expect(qc.getQueryData(qk.readingPlace('c1', 1, 'Author/Book'))).toBeUndefined();
   });
 });

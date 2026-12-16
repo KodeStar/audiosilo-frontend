@@ -11,8 +11,11 @@ import type {
   ChaptersResponse,
   Listing,
   Progress,
+  ReadalongMap,
+  ReadingProgress,
   User,
 } from '@/api/types';
+import type { PlaceOffer } from '@/playback/place-reconcile';
 import type { LayoutClass } from '@/lib/layout';
 import { setFontScale } from '@/testing/font-scale';
 import { mountWithPortal } from '@/testing/render-overlay';
@@ -56,6 +59,7 @@ jest.mock('@/lib/device-online', () => ({
 const mockBookArgs = jest.fn();
 let mockChapters: ChaptersResponse | undefined;
 let mockProgress: Progress | null = null;
+let mockProgressPending = false;
 let mockMeta: BookMeta | undefined;
 let mockMetaPaused = false;
 let mockCaps: Record<string, boolean> = {};
@@ -67,6 +71,17 @@ const mockFavouriteCid = jest.fn();
 let mockScope = 'home';
 const mockRefetch = jest.fn();
 let mockPodcastLibrary = false;
+// "Listen from where you read" (v2.8.0 B3b): the server's reading row and the map.
+let mockReading: ReadingProgress | null = null;
+let mockReadalongMap: ReadalongMap | undefined;
+const mockReadingArgs = jest.fn();
+const mockReadalongArgs = jest.fn();
+// Track W's offer (Sync v2), standing in for the device id and mirror reads.
+let mockListeningOffer: PlaceOffer | null | undefined = null;
+jest.mock('@/components/book/listening-offer', () => ({
+  ...jest.requireActual('@/components/book/listening-offer'),
+  useListeningOffer: () => mockListeningOffer,
+}));
 let mockLibraries: { id: number; name: string }[] | undefined = [{ id: 1, name: 'Fiction' }];
 jest.mock('@/components/podcasts/episode-page', () => ({
   EpisodePage: ({ path }: { path: string }) => {
@@ -105,7 +120,15 @@ jest.mock('@/api/hooks', () => ({
   },
   useBookProgress: (...args: unknown[]) => {
     mockProgressArgs(...args);
-    return { data: mockProgress, isPending: false };
+    return { data: mockProgressPending ? undefined : mockProgress, isPending: mockProgressPending };
+  },
+  useServerReadingProgress: (...args: unknown[]) => {
+    mockReadingArgs(...args);
+    return { data: args[3] ? mockReading : undefined };
+  },
+  useReadalong: (...args: unknown[]) => {
+    mockReadalongArgs(...args);
+    return { data: (args[2] as { enabled: boolean }).enabled ? mockReadalongMap : undefined };
   },
   useFavourites: () => ({ data: [] }),
   useToggleFavourite: (cid?: string) => {
@@ -291,6 +314,11 @@ beforeEach(() => {
   mockParams = { libraryId: '1', path: ['Author', 'Book'] };
   mockBook = BOOK;
   mockPodcastLibrary = false;
+  mockReading = null;
+  mockReadalongMap = undefined;
+  mockReadingArgs.mockClear();
+  mockReadalongArgs.mockClear();
+  mockListeningOffer = null;
   mockLibraries = [{ id: 1, name: 'Fiction' }];
   useLibraryNames.setState({ names: {} });
   mockBookLoading = false;
@@ -300,6 +328,7 @@ beforeEach(() => {
   mockBookArgs.mockClear();
   mockChapters = CHAPTERS;
   mockProgress = null;
+  mockProgressPending = false;
   mockMeta = undefined;
   mockMetaPaused = false;
   mockCaps = {};
@@ -669,6 +698,236 @@ describe('book page primary action', () => {
     expect(screen.getByRole('button', { name: 'Listen again' })).toBeTruthy();
     expect(screen.getByText(/^Finished (3 Oct|Oct 3)$/)).toBeTruthy();
     expect(screen.getAllByRole('radio')).toHaveLength(5);
+  });
+});
+
+// v2.8.0 B3b: one place offer under the actions, Track W's or the reading place's.
+describe('book page, listen from where you read', () => {
+  const READ_BOOK: Book = {
+    ...BOOK,
+    ebook: { path: 'Author/Book/book.epub', size: 1000 },
+    readalong: { state: 'ready', generated_at: '2026-12-01T00:00:00Z' },
+  };
+  const MAP: ReadalongMap = {
+    format: 'audiosilo-readalong/v1',
+    ebook: { file: 'book.epub', sha256: 'f'.repeat(64) },
+    audio: { duration: 3000, files: [] },
+    granularity: 'sentence',
+    generator: { name: 'audiosilo-bridge', version: '0.8.0' },
+    generated_at: '2026-12-01T00:00:00Z',
+    coverage: { text: 1, audio: 1 },
+    sections: [
+      {
+        href: 'c1.xhtml',
+        spans: [
+          { cfi: 'epubcfi(/6/4!/4/2/2,/1:0,/1:40)', start: 10, end: 20 },
+          { cfi: 'epubcfi(/6/42!/4/2/26,/1:600,/1:700)', start: 1250, end: 1260 },
+        ],
+      },
+    ],
+  };
+  const KOBO: ReadingProgress = {
+    library_id: 1,
+    path: 'Author/Book',
+    cfi: 'epubcfi(/6/42!/4/2/26/1:650)',
+    progression: 0.45,
+    version: 4,
+    device_id: 'reader:41',
+    device_name: 'Kobo Clara',
+    updated_at: '2026-12-16T10:00:00Z',
+    source: 'koreader',
+  };
+
+  // Whether the page ever asked for the read-along map.
+  const mapAsked = () =>
+    mockReadalongArgs.mock.calls.some((call) => (call[2] as { enabled?: boolean }).enabled);
+
+  beforeEach(() => {
+    mockBook = READ_BOOK;
+    mockCaps = { readalong: true, ebooks: true };
+    mockProgress = progressAt(600);
+    mockReading = KOBO;
+    mockReadalongMap = MAP;
+  });
+
+  it('offers the sentence the e-reader is at, and Listen from there plays it', async () => {
+    await mountAt('desktop');
+    expect(
+      await screen.findByText('Your e-reader (Kobo Clara) is further: Chapter 2, 4:10'),
+    ).toBeTruthy();
+    await fireEvent.press(screen.getByLabelText('Listen from Chapter 2, 4:10'));
+    expect(mockStartBook).toHaveBeenCalledWith(
+      { connectionId: 'home', libraryId: 1, path: 'Author/Book' },
+      { at: { position: 1250 } },
+    );
+    expect(screen.queryByTestId('listen-from-reading')).toBeNull();
+  });
+
+  it('names the chapter by its offset in the files, not the server book_offset', async () => {
+    // The server's offsets drifted (1200 for a chapter its file starts at 1000): the place
+    // is named where a press plays from, 250 s into Chapter 2.
+    mockChapters = {
+      ...CHAPTERS,
+      chapters: CHAPTERS.chapters.map((ch, i) => ({ ...ch, book_offset: [0, 1200, 2000][i] })),
+    };
+    await mountAt('desktop');
+    expect(
+      await screen.findByText('Your e-reader (Kobo Clara) is further: Chapter 2, 4:10'),
+    ).toBeTruthy();
+  });
+
+  it("shows Track W's line instead, and asks nothing of the reading place", async () => {
+    mockCaps = { ...mockCaps, listening_sync: true };
+    mockProgress = { ...progressAt(600), version: 2, device_id: 'watch', device_name: 'Watch' };
+    mockListeningOffer = { position: 2100, deviceName: 'Watch', key: 'watch|t' };
+    await mountAt('desktop');
+    expect(screen.getByTestId('listening-offer')).toBeTruthy();
+    expect(screen.getByText('On Watch: Chapter 3, 1:40')).toBeTruthy();
+    expect(screen.queryByTestId('listen-from-reading')).toBeNull();
+    expect(mockReadingArgs).toHaveBeenLastCalledWith(1, 'Author/Book', 'home', false);
+    expect(mockReadalongArgs).toHaveBeenLastCalledWith(
+      1,
+      'Author/Book',
+      expect.objectContaining({ enabled: false }),
+      'home',
+    );
+  });
+
+  it('offers a place further on in the audio though its progression reads as behind', async () => {
+    // Listening a third of the way through the audio, the e-reader 10% through the pages
+    // (back matter, or audio of part of the book): the map puts the place at 1250 s.
+    mockProgress = progressAt(1000);
+    mockReading = { ...KOBO, cfi: 'epubcfi(/6/42!/4/2/26/1:620)', progression: 0.1 };
+    await mountAt('desktop');
+    expect(
+      await screen.findByText('Your e-reader (Kobo Clara) is further: Chapter 2, 4:10'),
+    ).toBeTruthy();
+  });
+
+  it('reads a place behind the listening one off the map once, and never offers it', async () => {
+    // A CFI of its own: `placedTimes` outlives each test's page.
+    mockProgress = progressAt(2400);
+    mockReading = { ...KOBO, cfi: 'epubcfi(/6/42!/4/2/26/1:610)' };
+    await mountAt('desktop');
+    expect(mapAsked()).toBe(true);
+    expect(screen.queryByTestId('listen-from-reading')).toBeNull();
+    // The page again later, the same reading row standing: no map read again.
+    await screen.unmount();
+    mockReadalongArgs.mockClear();
+    await mountAt('desktop');
+    expect(mockReadingArgs).toHaveBeenLastCalledWith(1, 'Author/Book', 'home', true);
+    expect(mapAsked()).toBe(false);
+    expect(screen.queryByTestId('listen-from-reading')).toBeNull();
+  });
+
+  it('reads a place before the first sentence off the map once, and never offers it', async () => {
+    // The e-reader at the front matter: the map has no time there (`timeAtCfi` undefined),
+    // and that answer is kept like any other.
+    mockReading = { ...KOBO, cfi: 'epubcfi(/6/2!/4/2/1:0)', progression: 0.01 };
+    await mountAt('desktop');
+    expect(mapAsked()).toBe(true);
+    expect(screen.queryByTestId('listen-from-reading')).toBeNull();
+    await screen.unmount();
+    mockReadalongArgs.mockClear();
+    await mountAt('desktop');
+    expect(mockReadingArgs).toHaveBeenLastCalledWith(1, 'Author/Book', 'home', true);
+    expect(mapAsked()).toBe(false);
+    expect(screen.queryByTestId('listen-from-reading')).toBeNull();
+  });
+
+  it('asks nothing for a finished book', async () => {
+    mockProgress = progressAt(3000, true);
+    await mountAt('desktop');
+    expect(mockReadingArgs).toHaveBeenLastCalledWith(1, 'Author/Book', 'home', false);
+    expect(mapAsked()).toBe(false);
+    expect(screen.queryByTestId('listen-from-reading')).toBeNull();
+  });
+
+  it('never fetches the map when listening is newer than reading', async () => {
+    mockProgress = { ...progressAt(600), updated_at: '2026-12-16T11:00:00Z' };
+    await mountAt('desktop');
+    expect(mapAsked()).toBe(false);
+    expect(screen.queryByTestId('listen-from-reading')).toBeNull();
+  });
+
+  it('offers nothing within 30 s of the listening place', async () => {
+    mockProgress = progressAt(1230);
+    await mountAt('desktop');
+    expect(screen.queryByTestId('listen-from-reading')).toBeNull();
+  });
+
+  it('asks nothing of a server without readalong, nor for a map not ready', async () => {
+    mockCaps = { ebooks: true };
+    await mountAt('desktop');
+    expect(mockReadingArgs).toHaveBeenLastCalledWith(1, 'Author/Book', 'home', false);
+    mockCaps = { readalong: true, ebooks: true };
+    mockBook = { ...READ_BOOK, readalong: { state: 'stale' } };
+    await mountAt('desktop');
+    expect(mockReadingArgs).toHaveBeenLastCalledWith(1, 'Author/Book', 'home', false);
+    expect(screen.queryByTestId('listen-from-reading')).toBeNull();
+  });
+
+  it('asks no map again for a reading place already placed on it', async () => {
+    await mountAt('desktop');
+    expect(
+      await screen.findByText('Your e-reader (Kobo Clara) is further: Chapter 2, 4:10'),
+    ).toBeTruthy();
+    // The page again later, with a client of its own (its map collected meanwhile).
+    await screen.unmount();
+    mockReadalongArgs.mockClear();
+    await mountAt('desktop');
+    expect(
+      await screen.findByText('Your e-reader (Kobo Clara) is further: Chapter 2, 4:10'),
+    ).toBeTruthy();
+    expect(mapAsked()).toBe(false);
+  });
+
+  it('asks nothing while the listening place is still on its way', async () => {
+    mockProgressPending = true;
+    await mountAt('desktop');
+    expect(mockReadingArgs).toHaveBeenLastCalledWith(1, 'Author/Book', 'home', false);
+    expect(mapAsked()).toBe(false);
+    expect(screen.queryByTestId('listen-from-reading')).toBeNull();
+  });
+
+  it("asks nothing while Track W's offer is not known yet", async () => {
+    mockListeningOffer = undefined;
+    await mountAt('desktop');
+    expect(mockReadingArgs).toHaveBeenLastCalledWith(1, 'Author/Book', 'home', false);
+    expect(mapAsked()).toBe(false);
+    expect(screen.queryByTestId('listen-from-reading')).toBeNull();
+  });
+
+  it('keeps a pressed offer answered when its line comes back after a play', async () => {
+    await mountAt('desktop');
+    await fireEvent.press(await screen.findByLabelText('Listen from Chapter 2, 4:10'));
+    expect(screen.queryByTestId('listen-from-reading')).toBeNull();
+    // Played (the line unmounts), then paused before the place was read again: the same
+    // offer stands, and stays answered.
+    await act(async () => {
+      player.usePlayer.setState({
+        nowPlaying: THIS_BOOK as never,
+        bookPosition: 600,
+        snapshot: { ...player.usePlayer.getState().snapshot, state: 'playing' },
+      });
+    });
+    expect(mockReadingArgs).toHaveBeenLastCalledWith(1, 'Author/Book', 'home', false);
+    await act(async () => {
+      player.setPlayState('paused');
+    });
+    expect(mockReadingArgs).toHaveBeenLastCalledWith(1, 'Author/Book', 'home', true);
+    expect(screen.queryByTestId('listen-from-reading')).toBeNull();
+  });
+
+  it('asks nothing while the book plays', async () => {
+    player.patch({
+      nowPlaying: THIS_BOOK as never,
+      bookPosition: 600,
+      snapshot: { ...player.usePlayer.getState().snapshot, state: 'playing' },
+    });
+    await mountAt('desktop');
+    expect(mockReadingArgs).toHaveBeenLastCalledWith(1, 'Author/Book', 'home', false);
+    expect(screen.queryByTestId('listen-from-reading')).toBeNull();
   });
 });
 

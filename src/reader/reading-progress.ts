@@ -830,8 +830,14 @@ export async function flushReadingConnection(
  * places: a page or two either way is the same place. */
 const SAME_PLACE = 0.01;
 
-/** The offer "On {device} you were at {percent}. Jump there?" */
-export type JumpOffer = { cfi: string; progression: number; deviceName: string };
+/** The offer "On {device} you were at {percent}. Jump there?" (`source: 'koreader'`: the place
+ * came from an e-reader through KOReader sync, "On your e-reader ({device}) ..."). */
+export type JumpOffer = {
+  cfi: string;
+  progression: number;
+  deviceName: string;
+  source?: 'koreader';
+};
 
 /**
  * Whether a save's answer offers a jump: the row the server KEPT is one this device had not
@@ -853,7 +859,12 @@ export function jumpOffer(
   ) {
     return null;
   }
-  return { cfi: kept.cfi, progression: kept.progression, deviceName: kept.device_name ?? '' };
+  return {
+    cfi: kept.cfi,
+    progression: kept.progression,
+    deviceName: kept.device_name ?? '',
+    source: kept.source,
+  };
 }
 
 // Removing a connection (signing out of it too) orphans its reading places, queued saves

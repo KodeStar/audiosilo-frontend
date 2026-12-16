@@ -105,7 +105,7 @@ import {
 import { BookSkeleton } from './book-skeleton';
 import { BookTabPanel } from './book-tab-panel';
 import { HeroActions } from './hero-actions';
-import { ListeningOfferLine } from './listening-offer';
+import { PlaceOfferLine } from './place-offer-line';
 
 /** How long the page trusts its book's bookmarks and notes (the tab counts and pins):
  * every write invalidates them, so this only bounds another device's new ones. */
@@ -310,6 +310,10 @@ function BookPage() {
   // What only the server's own row says, when the place shown is this device's newer record:
   // the book's dates, and another device's place to offer.
   const serverRow = progress && serverRowOf(progress);
+  // The place as the offers under the actions read it: undefined until it is known (still on
+  // its way, or its read failed), null for none, so nothing is offered from a place unknown.
+  const offerPlace =
+    progress ?? (progressQuery.isPending || progressQuery.isError ? undefined : null);
   const { listening: listeningPosition, resume: resumePosition } = useBookPlace(
     target,
     savedPosition,
@@ -381,6 +385,12 @@ function BookPage() {
   // The whole-book offset of every chapter, recomputed from the cumulative file durations
   // (the server's `book_offset` is unreliable): the spoiler gate and the rows.
   const chapterStarts = useMemo(() => chapterStartsOf(chapters, files), [chapters, files]);
+  // The chapters at those offsets, for the place offers' words ("Chapter 3, 4:10"), so the
+  // place they name is where a press plays from on the player's timeline.
+  const placedChapters = useMemo(
+    () => chapters.map((ch, i) => ({ title: ch.title, book_offset: chapterStarts[i] })),
+    [chapters, chapterStarts],
+  );
   const total = chapterData?.duration || book?.duration || 0;
   // Nothing until the chapters are in: a book's parts are only known once it is known
   // to have no chapters.
@@ -659,11 +669,13 @@ function BookPage() {
           footer={
             <>
               <DownloadProgress libraryId={libraryId} path={relPath} />
-              <ListeningOfferLine
+              <PlaceOfferLine
                 target={target}
-                row={serverRow}
+                book={book}
+                progress={offerPlace}
                 here={resumePosition}
-                chapters={chapterData?.chapters ?? []}
+                playing={live}
+                chapters={placedChapters}
                 onPlay={(position) => play({ at: { position } })}
               />
               <GenerateStatus model={generate} />
