@@ -60,7 +60,11 @@ export function useEreadersManager(connectionId: string) {
    * flight, or a failure, which `createError` says). */
   const create = useCallback(async (): Promise<boolean> => {
     const typed = name.trim();
-    if (!validEreaderName(typed) || creating.current || !api) return false;
+    if (!validEreaderName(typed) || creating.current) return false;
+    if (!api) {
+      setCreateError(i18n.t('account.ereaders.createError'));
+      return false;
+    }
     creating.current = true;
     setCreateError(null);
     try {
@@ -118,11 +122,13 @@ export function useEreadersManager(connectionId: string) {
     isLoading: list.isPending,
     unread,
     error: list.error,
+    refetch: list.refetch,
     name,
     setName,
+    /** Forget a refusal under the name (the Connect dialog opened again). */
+    clearCreateError: useCallback(() => setCreateError(null), []),
     nameTooLong: !valid && name.trim().length > 0,
     canCreate: valid && !createMut.isPending,
-    refetch: list.refetch,
     createBusy: createMut.isPending,
     createError,
     create,

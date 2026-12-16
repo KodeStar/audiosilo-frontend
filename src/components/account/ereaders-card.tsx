@@ -132,7 +132,11 @@ function ConnectAction({ manager }: { manager: EreadersManager }) {
         size="sm"
         icon="plus"
         title={t('account.ereaders.connect')}
-        onPress={() => setOpen(true)}
+        onPress={() => {
+          // A refusal from an earlier try (the limit, before one was ended) is stale now.
+          manager.clearCreateError();
+          setOpen(true);
+        }}
         testID="ereaders-connect"
       />
       <Dialog open={open} onOpenChange={setOpen}>

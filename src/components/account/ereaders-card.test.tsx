@@ -247,6 +247,20 @@ describe('EreadersCard', () => {
     expect(await screen.findByText('Kobo Clara')).toBeTruthy();
   });
 
+  it('forgets a refusal when the Connect dialog opens again', async () => {
+    mockClient.createReaderToken.mockRejectedValueOnce(
+      new ApiError(409, 'you have the most e-reader tokens', 'reader_limit'),
+    );
+    await mount();
+    await connect('Kindle 2');
+    expect(await screen.findByText('You have 10 e-readers connected. End one first.')).toBeTruthy();
+    await fireEvent.press(screen.getByRole('button', { name: 'Cancel' }));
+    await fireEvent.press(screen.getByTestId('ereaders-connect'));
+    await waitFor(() =>
+      expect(screen.queryByText('You have 10 e-readers connected. End one first.')).toBeNull(),
+    );
+  });
+
   it("says the first end's failure when a second End follows before it is answered", async () => {
     let fail: (e: unknown) => void = () => {};
     mockClient.revokeReaderToken.mockImplementationOnce(
