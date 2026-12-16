@@ -130,23 +130,24 @@ function MemberReaderRows({
   return (
     <View className="overflow-hidden rounded-xl border border-border" accessibilityRole="list">
       {rows.map((r, i) => (
-        <AccountListRow
-          key={r.id}
-          testID={`member-ereader-${r.id}`}
-          icon="tablet"
-          title={r.name}
-          detail={ereaderSeen(r, t, now, locale)}
-          first={i === 0}
-          action={{
-            title: t('account.ereaders.end'),
-            accessibilityLabel: t('household.ereaders.endA11y', {
-              name: member.name,
-              device: r.name,
-            }),
-            loading: busyId === r.id,
-            onPress: () => onEnd(r),
-          }}
-        />
+        <View key={r.id} role="listitem">
+          <AccountListRow
+            testID={`member-ereader-${r.id}`}
+            icon="tablet"
+            title={r.name}
+            detail={ereaderSeen(r, t, now, locale)}
+            first={i === 0}
+            action={{
+              title: t('account.ereaders.end'),
+              accessibilityLabel: t('household.ereaders.endA11y', {
+                name: member.name,
+                device: r.name,
+              }),
+              loading: busyId === r.id,
+              onPress: () => onEnd(r),
+            }}
+          />
+        </View>
       ))}
     </View>
   );

@@ -99,20 +99,21 @@ function EreaderRows({ manager }: { manager: EreadersManager }) {
   return (
     <View accessibilityRole="list">
       {manager.readers.map((r, i) => (
-        <AccountListRow
-          key={r.id}
-          testID={`ereader-${r.id}`}
-          icon="tablet"
-          title={r.name}
-          detail={ereaderDetail(r, t, now, locale)}
-          first={i === 0}
-          action={{
-            title: t('account.ereaders.end'),
-            accessibilityLabel: t('account.ereaders.endA11y', { name: r.name }),
-            loading: manager.endBusyId === r.id,
-            onPress: () => manager.requestEnd(r),
-          }}
-        />
+        <View key={r.id} role="listitem">
+          <AccountListRow
+            testID={`ereader-${r.id}`}
+            icon="tablet"
+            title={r.name}
+            detail={ereaderDetail(r, t, now, locale)}
+            first={i === 0}
+            action={{
+              title: t('account.ereaders.end'),
+              accessibilityLabel: t('account.ereaders.endA11y', { name: r.name }),
+              loading: manager.endBusyId === r.id,
+              onPress: () => manager.requestEnd(r),
+            }}
+          />
+        </View>
       ))}
     </View>
   );

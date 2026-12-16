@@ -67,13 +67,17 @@ export function EreaderMadeDialog({
                   testID="ereader-made-opds"
                 />
               ) : null}
-              <View className="gap-1" accessibilityRole="list">
+              <View className="gap-1">
                 <Text variant="label">{t('account.ereaders.madeDialog.steps.title')}</Text>
-                {(['one', 'two', 'three'] as const).map((step, i) => (
-                  <Text key={step} variant="muted">
-                    {`${i + 1}. ${t(`account.ereaders.madeDialog.steps.${step}`)}`}
-                  </Text>
-                ))}
+                <View className="gap-1" accessibilityRole="list">
+                  {(['one', 'two', 'three'] as const).map((step, i) => (
+                    <View key={step} role="listitem">
+                      <Text variant="muted">
+                        {`${i + 1}. ${t(`account.ereaders.madeDialog.steps.${step}`)}`}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
               </View>
               <Notice
                 icon="circle-exclamation"
