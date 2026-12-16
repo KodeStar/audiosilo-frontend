@@ -88,7 +88,12 @@ export function MemberReaders({
   if (rows.length === 0) return null;
   return (
     <SettingRow control="block" label={t('household.ereaders.label')}>
-      <MemberReaderRows member={member} rows={rows} onEnd={setPending} />
+      <MemberReaderRows
+        member={member}
+        rows={rows}
+        busyId={revoke.isPending ? revoke.variables?.tokenId : undefined}
+        onEnd={setPending}
+      />
       <ConfirmDialog
         visible={asking !== null}
         title={t('household.ereaders.confirmTitle', {
@@ -106,15 +111,17 @@ export function MemberReaders({
   );
 }
 
-/** The rows, each with End; the clock ticks only while they show ("Last synced 5 minutes
- * ago" moves by the minute). */
+/** The rows, each with End (busy while that one is being ended, `busyId`); the clock ticks
+ * only while they show ("Last synced 5 minutes ago" moves by the minute). */
 function MemberReaderRows({
   member,
   rows,
+  busyId,
   onEnd,
 }: {
   member: HouseholdMember;
   rows: ReaderToken[];
+  busyId: number | undefined;
   onEnd: (r: ReaderToken) => void;
 }) {
   const { t } = useTranslation();
@@ -136,6 +143,7 @@ function MemberReaderRows({
               name: member.name,
               device: r.name,
             }),
+            loading: busyId === r.id,
             onPress: () => onEnd(r),
           }}
         />

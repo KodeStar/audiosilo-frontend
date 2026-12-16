@@ -58,6 +58,8 @@ let mockReaders: {
 let mockKosync = true;
 const mockReadersAsked = jest.fn();
 const mockEndReader = jest.fn();
+// An End in flight (`isPending`, `variables`) on the member e-reader mutation.
+let mockEndReaderState: { isPending?: boolean; variables?: { id: number; tokenId: number } } = {};
 const mockDevicesAsked = jest.fn();
 const mockMyDevicesAsked = jest.fn();
 let mockMyDevices: Record<string, MyDevice[] | undefined> = {};
@@ -97,7 +99,7 @@ jest.mock('@/api/hooks', () => {
       mockReadersAsked(...a);
       return mockReaders;
     },
-    useRevokeMemberReaderToken: () => mutation(mockEndReader),
+    useRevokeMemberReaderToken: () => ({ ...mutation(mockEndReader), ...mockEndReaderState }),
     useCollections: () => ({
       data: [
         {
@@ -170,6 +172,7 @@ beforeEach(() => {
   mockReaders = { data: [], isPending: false, isError: false, refetch: jest.fn() };
   mockKosync = true;
   mockEndReader.mockResolvedValue(undefined);
+  mockEndReaderState = {};
   mockUpdate.mockImplementation(async ({ id, body }) => ({ ...member({ id }), ...body }));
   mockDelete.mockResolvedValue(undefined);
   mockRevoke.mockResolvedValue(undefined);
@@ -584,6 +587,15 @@ describe('MemberCard', () => {
       expect(mockToast).toHaveBeenLastCalledWith({
         title: "Couldn't end Evie's e-reader Kobo Clara",
       });
+    });
+
+    it('shows the row being ended as busy', async () => {
+      const kindle: ReaderToken = { ...kobo, id: 42, name: 'Kindle' };
+      mockReaders = { data: [kobo, kindle], isPending: false, isError: false, refetch: jest.fn() };
+      mockEndReaderState = { isPending: true, variables: { id: 12, tokenId: 41 } };
+      await mount();
+      expect(screen.getByRole('button', { name: "End Evie's e-reader Kobo Clara" })).toBeBusy();
+      expect(screen.getByRole('button', { name: "End Evie's e-reader Kindle" })).not.toBeBusy();
     });
 
     it('drops the question once the token leaves the list (ended elsewhere)', async () => {
