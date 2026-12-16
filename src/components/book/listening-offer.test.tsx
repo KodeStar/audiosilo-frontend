@@ -1,0 +1,88 @@
+import { act, renderHook, waitFor } from '@testing-library/react-native';
+
+jest.mock('@/playback/store', () =>
+  // `require` because a jest.mock factory is hoisted above every import.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  require('@/testing/player-store-mock').createPlayerStoreMock(),
+);
+// The network watch the query client starts on import (its first read's timer) is no part of
+// this hook: left running, it holds the test worker open.
+jest.mock('@/lib/device-online', () => ({
+  ...jest.requireActual('@/lib/device-online'),
+  watchDeviceOnline: () => () => undefined,
+}));
+const mockDeviceId = jest.fn<Promise<string>, []>();
+const mockReadMirror = jest.fn<Promise<null>, unknown[]>();
+jest.mock('@/playback/progress-sync', () => ({
+  ...jest.requireActual('@/playback/progress-sync'),
+  getDeviceId: () => mockDeviceId(),
+  readMirror: (...args: unknown[]) => mockReadMirror(...args),
+}));
+
+/* eslint-disable import/first */
+import type { Progress } from '@/api/types';
+
+import { useListeningOffer } from './listening-offer';
+/* eslint-enable import/first */
+
+// Track W's offer on the book page (Sync v2): undefined while this device's id and mirror are
+// still being read for a row that may hold one, so the reading offer (v2.8.0 B3b) waits for
+// it; null once known to be none, a failed read included.
+
+const TARGET = { connectionId: 'c1', libraryId: 1, path: 'Author/Book' };
+const row = (p: Partial<Progress> = {}): Progress => ({
+  library_id: 1,
+  path: 'Author/Book',
+  position: 2100,
+  duration: 3000,
+  finished: false,
+  playback_speed: 1,
+  version: 4,
+  device_id: 'watch',
+  device_name: 'Watch',
+  updated_at: '2026-12-16T10:00:00Z',
+  ...p,
+});
+
+beforeEach(() => {
+  mockDeviceId.mockReset();
+  mockReadMirror.mockReset();
+  mockReadMirror.mockResolvedValue(null);
+});
+
+describe('useListeningOffer', () => {
+  it("is undefined while this device's id is read, then another device's place", async () => {
+    let resolve!: (id: string) => void;
+    mockDeviceId.mockReturnValue(new Promise<string>((r) => (resolve = r)));
+    const { result } = await renderHook(() => useListeningOffer(TARGET, row(), 600));
+    expect(result.current).toBeUndefined();
+    await act(async () => resolve('phone'));
+    expect(result.current).toEqual({
+      position: 2100,
+      deviceName: 'Watch',
+      key: 'watch|2026-12-16T10:00:00Z',
+    });
+  });
+
+  it("is null for this device's own place once read", async () => {
+    mockDeviceId.mockResolvedValue('phone');
+    const { result } = await renderHook(() =>
+      useListeningOffer(TARGET, row({ device_id: 'phone' }), 600),
+    );
+    await waitFor(() => expect(result.current).toBeNull());
+  });
+
+  it('is null, not undefined, when the read fails', async () => {
+    mockDeviceId.mockRejectedValue(new Error('storage'));
+    const { result } = await renderHook(() => useListeningOffer(TARGET, row(), 600));
+    await waitFor(() => expect(result.current).toBeNull());
+  });
+
+  it('is null at once for no row, or a row no device wrote, and reads nothing', async () => {
+    const none = await renderHook(() => useListeningOffer(TARGET, null, 600));
+    expect(none.result.current).toBeNull();
+    const nobody = await renderHook(() => useListeningOffer(TARGET, row({ device_id: '' }), 600));
+    expect(nobody.result.current).toBeNull();
+    expect(mockDeviceId).not.toHaveBeenCalled();
+  });
+});

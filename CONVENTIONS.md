@@ -241,9 +241,11 @@ observer, one cache listener per reader, notified in React Query's batches; `fal
 reads nothing; a test of it sets `notifyQueriesSynchronously()`), or `useCachedQueryState(key,
 pick)` beside it for another part of the entry's state (its `dataUpdatedAt`); both read the
 app's `queryClient`, never a context one. `getQueryData` stays fine in
-callbacks, effects and framework-free code. One render read is held on purpose: the Cast
+callbacks, effects and framework-free code. Two render reads are held on purpose: the Cast
 button's item and chapters (`use-cast-button.ts`), which a subscription would lose when the
-cache collects them with only the docked player showing. Jest builds the app's code with the
+cache collects them with only the docked player showing; and the book page's `placedTimes`
+(`listen-from-reading.tsx`), read again only for a new reading place or map (a place placed
+during the page's life keeps its map, already cached). Jest builds the app's code with the
 compiler on too (the `src/` transform in `jest.config.js`; test files and `src/testing/` stay
 as written; `src/testing/react-compiler.test.ts` guards it), so a test renders what ships,
 with `--coverage` too: the compiler is a plugin there, with the preset's options, so it

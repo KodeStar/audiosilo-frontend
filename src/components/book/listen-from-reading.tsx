@@ -186,6 +186,10 @@ export function useListenFromReading({
   const generatedAt = book?.readalong?.generated_at ?? '';
   const cfi = reading?.cfi;
   const timeKey = cfi ? `${cid}|${libraryId}|${path}|${generatedAt}|${cfi}` : null;
+  // A render read held on purpose (CONVENTIONS, "Cache reads at render"): the React Compiler
+  // reads it again only for a new `timeKey`, so a place placed in this page's life stays
+  // `null` here and its map, already in the cache, still answers below; it is a later page
+  // for the same place that needs no map.
   const placed = placedTime(timeKey);
   const map = useReadalong(
     libraryId,

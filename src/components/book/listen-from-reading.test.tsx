@@ -1,12 +1,31 @@
-import { fireEvent, render, screen } from '@testing-library/react-native';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react-native';
+import type { ReactNode } from 'react';
 
 jest.mock('@/playback/store', () =>
   // `require` because a jest.mock factory is hoisted above every import.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   require('@/testing/player-store-mock').createPlayerStoreMock(),
 );
+// The hook's reads (`useListenFromReading`): the flags on, nothing read yet.
+jest.mock('@/api/hooks', () => ({
+  ...jest.requireActual('@/api/hooks'),
+  useCapability: () => true,
+  useServerReadingProgress: () => ({ data: undefined }),
+  useReadalong: () => ({ data: undefined }),
+}));
+// This device's reader saves, as the hook hears them.
+const mockSavedListeners = new Set<(heard: unknown) => void>();
+jest.mock('@/reader/reading-progress', () => ({
+  ...jest.requireActual('@/reader/reading-progress'),
+  onReadingSaved: (listener: (heard: unknown) => void) => {
+    mockSavedListeners.add(listener);
+    return () => mockSavedListeners.delete(listener);
+  },
+}));
 
 /* eslint-disable import/first */
+import { qk } from '@/api/query-keys';
 import type { ReadingProgress } from '@/api/types';
 
 import {
@@ -15,6 +34,7 @@ import {
   type ListeningSide,
   readingAhead,
   type ReadingOffer,
+  useListenFromReading,
 } from './listen-from-reading';
 /* eslint-enable import/first */
 
@@ -184,5 +204,63 @@ describe('ListenFromReadingLine', () => {
     await fireEvent.press(screen.getByLabelText('Listen from Chapter 2, 4:10'));
     expect(onPlay).toHaveBeenCalledWith(1250);
     expect(screen.queryByTestId('listen-from-reading')).toBeNull();
+  });
+});
+
+describe('useListenFromReading', () => {
+  const TARGET = { connectionId: 'c1', libraryId: 1, path: 'Author/Book' };
+  const BOOK = {
+    ebook: { path: 'Author/Book/book.epub', size: 1000 },
+    readalong: { state: 'ready' as const, generated_at: '2026-12-01T00:00:00Z' },
+  };
+  const row = (p: Partial<ReadingProgress> = {}): ReadingProgress => ({
+    library_id: 1,
+    path: 'Author/Book',
+    version: 5,
+    ...reading({ source: undefined, device_id: 'phone', device_name: 'Pixel 8' }),
+    ...p,
+  });
+  const heard = (p: Record<string, unknown>) =>
+    act(async () => {
+      for (const listener of mockSavedListeners) {
+        listener({ connectionId: 'c1', libraryId: 1, path: 'Author/Book', seen: true, ...p });
+      }
+    });
+
+  it("takes this device's reader saves of the book as the server's reading row", async () => {
+    // No collection timer left behind (an unwatched row's) to hold the worker open.
+    const client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    const hook = await renderHook(
+      () =>
+        useListenFromReading({
+          target: TARGET,
+          book: BOOK,
+          progress: null,
+          here: undefined,
+          duration: DURATION,
+          playing: false,
+          otherOffer: false,
+        }),
+      { wrapper },
+    );
+    const key = qk.readingProgress('c1', 1, 'Author/Book');
+    await heard({ saved: { reading_progress: row() } });
+    expect(client.getQueryData(key)).toEqual(row());
+    // Another book's save, or another connection's, is not this row.
+    await heard({
+      path: 'Other/Book',
+      saved: { reading_progress: row({ cfi: 'epubcfi(/6/2!)' }) },
+    });
+    await heard({
+      connectionId: 'c2',
+      saved: { reading_progress: row({ cfi: 'epubcfi(/6/2!)' }) },
+    });
+    expect(client.getQueryData(key)).toEqual(row());
+    // Gone with the page: nothing more is heard.
+    await hook.unmount();
+    expect(mockSavedListeners.size).toBe(0);
   });
 });
