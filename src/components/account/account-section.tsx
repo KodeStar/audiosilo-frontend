@@ -30,6 +30,7 @@ import { ApiKeyCreatedModal } from './api-key-created-modal';
 import { ApiKeysSection, ApiKeysUnavailable } from './api-keys-section';
 import { WatchCard } from './watch-card';
 import { DevicesSection } from './devices-section';
+import { EreadersCard } from './ereaders-card';
 import { IdentityCard } from './identity-card';
 import { ListeningSyncCard } from './listening-sync-card';
 import { PairDeviceCard } from './pair-device-card';
@@ -52,9 +53,9 @@ const CARDS_BESIDE_MIN = 680;
 
 /**
  * One server's account page body (the Stacks prototype's `Account`): who is signed in,
- * the password, pairing another device, the watch (a paired Apple Watch or Wear OS watch), the signed-in
- * devices, personal API keys and signing out. Every block is gated on its capability, so an older server shows less,
- * quietly.
+ * the password, pairing another device, the watch (a paired Apple Watch or Wear OS watch),
+ * the signed-in devices, listening sync, e-readers (KOReader), personal API keys and signing
+ * out. Every block is gated on its capability, so an older server shows less, quietly.
  *
  * - `/account?connection=<cid>` passes its `connectionId`: that server only.
  * - The phone You hub's Account segment passes none: the default server, with a
@@ -217,6 +218,10 @@ function AccountBody({ cid, switcher }: { cid: string; switcher: ReactNode }) {
         serverName={serverName}
         supported={caps?.listening_sync === true}
       />
+
+      {/* KOReader sync (capability kosync): the card gates itself (no demo account; a kid's
+          keeps it, its tokens reach only its books). */}
+      <EreadersCard connectionId={cid} />
 
       {demo || kid ? null : caps?.api_keys === true || capsUnread ? (
         <ApiKeysSection manager={apiKeys} supported={canManageKeys} connectionId={cid} />

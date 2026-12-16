@@ -386,6 +386,51 @@
       },
       "failed_one": "Não foi possível sincronizar {{count}} evento de audição",
       "failed_other": "Não foi possível sincronizar {{count}} eventos de audição"
+    },
+    "ereaders": {
+      "title": "Leitores de livros eletrónicos",
+      "sub": "Mantenha o seu ponto de leitura sincronizado com o KOReader num Kobo, num Kindle ou noutro leitor.",
+      "connect": "Ligar um leitor",
+      "connectConfirm": "Ligar",
+      "dialogBody": "Dê-lhe o nome do leitor, para os distinguir. A seguir verá o que introduzir no KOReader.",
+      "nameLabel": "Nome",
+      "namePlaceholder": "Kobo Clara",
+      "nameTooLong": "Use no máximo {{max}} caracteres.",
+      "empty": "Ainda não há leitores ligados.",
+      "loadError": "Não foi possível carregar os seus leitores.",
+      "made": "Criado a {{date}}",
+      "lastSynced": "Última sincronização {{when}}",
+      "unused": "Ainda não usado",
+      "end": "Terminar",
+      "endA11y": "Terminar {{name}}",
+      "endConfirm": {
+        "title": "Terminar {{name}}?",
+        "body": "O KOReader nesse leitor deixa de sincronizar. Para voltar a sincronizar, ligue-o de novo.",
+        "confirm": "Terminar"
+      },
+      "endError": "Não foi possível terminar {{name}}. Continua a sincronizar.",
+      "createError": "Não foi possível ligar o leitor. Tente novamente.",
+      "limit": "Tem {{max}} leitores ligados. Termine um primeiro.",
+      "madeDialog": {
+        "title": "Ligar {{name}}",
+        "lead": "Configure o KOReader no leitor com estes dados.",
+        "username": "Nome de utilizador",
+        "token": "Token",
+        "tokenHint": "Escreva-o exatamente assim, tudo em minúsculas. O KOReader chama-lhe palavra-passe.",
+        "sync": "Servidor de sincronização",
+        "opds": "Catálogo OPDS",
+        "opdsHint": "Para abrir os seus livros: no KOReader, Search > OPDS catalog, com o mesmo nome de utilizador e token.",
+        "copy": "Copiar",
+        "copyA11y": "Copiar {{what}}",
+        "steps": {
+          "title": "No KOReader",
+          "one": "Abra Tools > Progress sync > Custom sync server e introduza o servidor de sincronização.",
+          "two": "Escolha a opção de iniciar sessão e introduza o nome de utilizador e o token.",
+          "three": "Ative Auto sync."
+        },
+        "onceTitle": "Mostrado uma só vez",
+        "onceBody": "O token não volta a ser mostrado. Se o perder, termine este leitor e ligue-o de novo."
+      }
     }
   },
   "annotations": {
@@ -3016,6 +3061,15 @@
       "confirmTitle": "Terminar a sessão de {{name}} em {{device}}?",
       "confirmBody": "{{name}} não poderá ouvir em {{device}} até o voltar a configurar.",
       "done": "Sessão de {{name}} terminada em {{device}}"
+    },
+    "ereaders": {
+      "label": "Leitores de livros eletrónicos",
+      "loadError": "Não foi possível carregar os leitores de {{name}}.",
+      "endA11y": "Terminar o leitor {{device}} de {{name}}",
+      "confirmTitle": "Terminar o leitor {{device}} de {{name}}?",
+      "confirmBody": "O KOReader nesse leitor deixa de sincronizar.",
+      "done": "Leitor {{device}} de {{name}} terminado",
+      "failed": "Não foi possível terminar o leitor {{device}} de {{name}}"
     },
     "delete": {
       "label": "Eliminar a conta",

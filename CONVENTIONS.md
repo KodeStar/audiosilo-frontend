@@ -2192,7 +2192,7 @@ fails (`failed` is keyed by URI). A tap opens `seriesHref(connectionId, local.li
 (`UpcomingCalendarStatus {active, created_at?}`: the link itself is never returned again),
 `mintUpcomingCalendar()` -> `POST` (201 `UpcomingCalendarLink {path, created_at}`; revokes the
 previous link; session only, 403 `kid_account` / `demo_account`), `deleteUpcomingCalendar()` ->
-`DELETE` (204). `path` is server-relative: `calendarFeedUrl` (`src/lib/upcoming-calendar.ts`) puts
+`DELETE` (204). `path` is server-relative: `serverLinkUrl` (`src/lib/server-address.ts`) puts
 it on the server's away address when it has one, else the address in use (a calendar app may fetch
 from anywhere). **The full URL is a credential**: this device keeps its copy per connection in the
 secure store (`calendarLinkKey`, `{url, created_at}` JSON; the keychain/keystore, localStorage on
@@ -2215,6 +2215,36 @@ and stops existing subscriptions from updating until they use the new link). A c
 row's own mint or delete is pending. A write sets the copy and the status in one step, after
 cancelling any read of either in flight (sent before the write, its answer would land over it and the
 row would forget the new copy).
+
+**E-readers (KOReader) (v2.8.0 B3; CROSS-REPO §24, §22).** Flags `kosync` (KOReader sync and the
+e-reader tokens) and `opds` (the catalog). `client.readerTokens()` -> `GET /me/reader-tokens`
+(`ReaderTokensResponse {username, kosync_path, opds_path, readers}`), `createReaderToken(name)` ->
+`POST` (201 `ReaderTokenCreated`, the `secret` once; 409 `reader_limit` at 10), `revokeReaderToken(id)`
+-> `DELETE` (204); an owner's view of a member's: `memberReaderTokens(id)` / `revokeMemberReaderToken(id,
+tokenId)` on `/me/household/members/{id}/reader-tokens[/{token_id}]`. Hooks (`hooks.ts`, all on
+`kosync`): `useReaderTokens`, `useCreateReaderToken`, `useRevokeReaderToken`, `useMemberReaderTokens`,
+`useRevokeMemberReaderToken`; every write reads again the token lists of each connection here on that
+server (`rereadReaderTokens`: a member signed in on this device and their owner see each other's
+changes), an End takes its row off at once, and deleting a member forgets their list.
+- **The card** (`EreadersCard`, Account page after Listening sync, before API keys; it gates itself on
+  `ereadersShown`: `kosync` and not a demo account; a kid keeps it, its tokens reach only its books):
+  rows with "Made {date} · Last synced {ago}" / "Not used yet" and End (confirmed); offline, loading
+  and error states as API keys; "Connect an e-reader" asks a name (1 to 100 characters, code points,
+  `validEreaderName`) and opens `EreaderMadeDialog`: username, token, sync server and (with `opds`)
+  the catalog, each with Copy, the three KOReader steps and "Shown once". State in
+  `useEreadersManager` (a ref guards a second submit before `isPending` re-renders).
+- **The secret is never stored**: it lives in the manager's state until the dialog is dismissed (not
+  the secure store, not the query cache; the mutation's in-memory result is all React Query keeps).
+  Plain monospace, never grouped: KOReader takes it typed exactly, all lower case.
+- **Addresses**: `ereaderUrls` puts `kosync_path` / `opds_path` on `serverLinkUrl`
+  (`src/lib/server-address.ts`, shared with the calendar link): the away address, else the one this
+  device uses now. Refusals through `ereaderErrorKind` (`limit`, `gone`, `tooMany`, `failed`): never the
+  server's words; an End answered 404 is already ended and says nothing.
+- **A member's** (`MemberReaders` on their card, under Devices): only with `kosync` and once the list has
+  a row (the members list carries no count), or to say it could not be read (Retry); End is confirmed
+  ("End Evie's e-reader Kobo Clara?") and toasted. The owner makes none here (B3 owner answer Q3).
+  Strings under `account.ereaders.*` and `household.ereaders.*` (`locales.test.ts` holds every
+  language to English's keys and placeholders).
 
 **Spoiler gating by listening progress** (`src/components/library/meta-gating.ts`,
 all pure + tested). The listener's position is a 1-based chapter NUMBER derived

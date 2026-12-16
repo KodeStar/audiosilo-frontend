@@ -53,6 +53,7 @@ import {
   writeErrorText,
 } from './household-model';
 import { MemberPairing } from './member-pairing';
+import { MemberReaders } from './member-readers';
 import { PersonHeader, RenameRow } from './person-rows';
 import { booksRunText, useMemberBooks } from './use-member-books';
 import { hereFailure, useSignInHere } from './use-sign-in-here';
@@ -67,8 +68,9 @@ type Open =
  * with them, each opening its page) with Change, the Kids switch (turning it on confirms
  * that their password and API keys go), their devices (each with Sign out), "Set up their
  * own device" (their pairing code), "Sign in on this device" when they aren't here yet,
- * Rename, and "Delete their account" (confirmed twice, the second time by typing their
- * name), kept apart from "Remove from this device" (this device's profile only).
+ * their e-readers (each with End, once they have one), Rename, and "Delete their account"
+ * (confirmed twice, the second time by typing their name), kept apart from "Remove from
+ * this device" (this device's profile only).
  */
 export function MemberCard({
   connection,
@@ -264,6 +266,8 @@ export function MemberCard({
           )}
         </View>
       </SettingRow>
+
+      <MemberReaders connectionId={cid} member={member} />
 
       <RenameRow name={name} onRename={() => setOpen('rename')} />
 
