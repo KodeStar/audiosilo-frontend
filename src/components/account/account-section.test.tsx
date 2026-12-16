@@ -70,15 +70,12 @@ jest.mock('@/api/hooks', () => {
       (flag: keyof Capabilities, cid: string) => mockCaps[cid]?.[flag] as boolean | undefined,
     ),
     // The E-readers card (kosync): its own suite drives the real hooks.
-    useReaderTokens: mockedHook((enabled: boolean, cid: string) => ({
-      data:
-        enabled && mockCaps[cid]?.kosync
-          ? { username: 'chris', kosync_path: '/kosync', opds_path: '/opds', readers: [] }
-          : undefined,
-      isPending: !mockCaps[cid]?.kosync,
+    useReaderTokens: () => ({
+      data: { username: 'chris', kosync_path: '/kosync', opds_path: '/opds', readers: [] },
+      isPending: false,
       isPaused: false,
       error: null,
-    })),
+    }),
     useCreateReaderToken: () => ({ mutateAsync: jest.fn(), isPending: false }),
     useRevokeReaderToken: () => ({ mutate: jest.fn(), isPending: false }),
   };

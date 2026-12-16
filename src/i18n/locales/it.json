@@ -405,8 +405,7 @@
       "endA11y": "Termina {{name}}",
       "endConfirm": {
         "title": "Terminare {{name}}?",
-        "body": "KOReader su quel dispositivo smette di sincronizzarsi. Per sincronizzarlo di nuovo, collegalo di nuovo.",
-        "confirm": "Termina"
+        "body": "KOReader su quel dispositivo smette di sincronizzarsi. Per sincronizzarlo di nuovo, collegalo di nuovo."
       },
       "endError": "Impossibile terminare {{name}}. Continua a sincronizzarsi.",
       "createError": "Impossibile collegare l'e-reader. Riprova.",

@@ -140,20 +140,12 @@ afterEach(() => {
 });
 
 describe('EreadersCard', () => {
-  it('shows nothing on a server without kosync, and never asks for the list', async () => {
+  // Whether the card shows (kosync, no demo account) is the Account page's
+  // (`ereadersShown`, account-section.test.tsx); the list still asks only a kosync server.
+  it('never asks a server without kosync for the list', async () => {
     mockCaps = { api_keys: true };
     await mount();
     await waitFor(() => expect(qc.getQueryData(['server', 's.1'])).toBeDefined());
-    expect(screen.queryByTestId('ereaders-card')).toBeNull();
-    expect(mockClient.readerTokens).not.toHaveBeenCalled();
-  });
-
-  it('shows nothing for a demo account, and never asks for the list', async () => {
-    await mount(evie({ is_demo: true }));
-    await waitFor(() => expect(mockClient.serverInfo).toHaveBeenCalled());
-    // Give the server answer time to land before saying nothing showed.
-    await waitFor(() => expect(qc.isFetching()).toBe(0));
-    expect(screen.queryByTestId('ereaders-card')).toBeNull();
     expect(mockClient.readerTokens).not.toHaveBeenCalled();
   });
 

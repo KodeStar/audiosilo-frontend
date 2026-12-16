@@ -405,8 +405,7 @@
       "endA11y": "Arrêter {{name}}",
       "endConfirm": {
         "title": "Arrêter {{name}} ?",
-        "body": "KOReader sur cette liseuse ne se synchronise plus. Pour la synchroniser à nouveau, connectez-la de nouveau.",
-        "confirm": "Arrêter"
+        "body": "KOReader sur cette liseuse ne se synchronise plus. Pour la synchroniser à nouveau, connectez-la de nouveau."
       },
       "endError": "Impossible d'arrêter {{name}}. Elle se synchronise toujours.",
       "createError": "Impossible de connecter la liseuse. Réessayez.",

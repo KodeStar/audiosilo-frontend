@@ -808,6 +808,7 @@ function useCapabilityMutation<V, T>(
   request: (api: ApiClient, vars: V) => Promise<T>,
   store?: (cache: { qc: QueryClient; cid: string }, answer: T, vars: V) => unknown,
   settled?: (cache: { qc: QueryClient; cid: string }, vars: V, error: unknown) => void,
+  opts: { gcTime?: number } = {},
 ) {
   const api = useOptionalApi(connectionId);
   const cid = useCid(connectionId);
@@ -815,6 +816,7 @@ function useCapabilityMutation<V, T>(
   const qc = useQueryClient();
   return useMutation({
     ...mutationScope(flag, cid),
+    ...(opts.gcTime === undefined ? {} : { gcTime: opts.gcTime }),
     mutationFn: async (vars: V) => {
       if (!api) throw new Error('no connection');
       if (supported !== true) throw new CapabilityError(flag, supported === undefined);
@@ -1966,43 +1968,57 @@ export function useRevokeApiKey(connectionId?: string) {
 // `CapabilityError` without it, sending nothing.
 
 /** The caller's e-reader tokens, the username and the paths KOReader is set up with.
- * `enabled: false` asks nothing (a demo account, which the server refuses). */
-export function useReaderTokens(enabled: boolean, connectionId?: string) {
+ * Mount it only for an account the server gives tokens to (never a demo one). */
+export function useReaderTokens(connectionId?: string) {
   return useCapabilityQuery<ReaderTokensResponse>(
     'kosync',
     qk.readerTokens,
     (api, signal) => api.readerTokens(signal),
     connectionId,
-    { ready: enabled },
   );
 }
 
-/** Read again every e-reader token list on the connection's server held here: each such
- * connection's own and its members' (a member signed in on this device makes or ends a
- * token their owner's card lists, and an owner ends one the member's own Account page
- * lists). */
-function rereadReaderTokens(qc: QueryClient, cid: string) {
+/** The connections here on `cid`'s server, `cid` among them. */
+function connectionsOnServer(cid: string): Set<string> {
   const server = parseConnectionId(cid).serverId;
   const ids = new Set([cid]);
   for (const c of useSession.getState().connections) {
     if (serverIdOf(c) === server) ids.add(c.id);
   }
-  for (const id of ids) {
+  return ids;
+}
+
+/** Read again the e-reader token lists on the connection's server held here that show
+ * `userId`'s tokens: each such connection's own list and its card of that member (a member
+ * signed in on this device makes or ends a token their owner's card lists, and an owner
+ * ends one the member's own Account page lists). `userId` unknown: every member's. */
+function rereadReaderTokens(qc: QueryClient, cid: string, userId: number | undefined) {
+  for (const id of connectionsOnServer(cid)) {
     void qc.invalidateQueries({ queryKey: qk.readerTokens(id) });
-    void qc.invalidateQueries({ queryKey: qk.memberReaderTokensAll(id) });
+    void qc.invalidateQueries({
+      queryKey:
+        userId === undefined ? qk.memberReaderTokensAll(id) : qk.memberReaderTokens(id, userId),
+    });
   }
 }
 
+/** The signed-in person's id on connection `cid`, if known. */
+function userIdOf(cid: string): number | undefined {
+  return useSession.getState().connections.find((c) => c.id === cid)?.user?.id;
+}
+
 /** Make an e-reader token named `name`; the plaintext secret is in the resolved value
- * (shown once, never kept). Reads the token lists again whatever the answer (a 409
- * `reader_limit` can mean tokens made elsewhere). */
+ * (shown once, never kept: the write is dropped from the mutation cache as soon as
+ * nothing watches it, `gcTime: 0`). Reads the token lists again whatever the answer (a
+ * 409 `reader_limit` can mean tokens made elsewhere). */
 export function useCreateReaderToken(connectionId?: string) {
   return useCapabilityMutation(
     'kosync',
     connectionId,
     (api, name: string) => api.createReaderToken(name),
     undefined,
-    ({ qc, cid }) => rereadReaderTokens(qc, cid),
+    ({ qc, cid }) => rereadReaderTokens(qc, cid, userIdOf(cid)),
+    { gcTime: 0 },
   );
 }
 
@@ -2019,7 +2035,7 @@ export function useRevokeReaderToken(connectionId?: string) {
         qk.readerTokens(cid),
         (list) => list && { ...list, readers: list.readers.filter((r) => r.id !== id) },
       ),
-    ({ qc, cid }) => rereadReaderTokens(qc, cid),
+    ({ qc, cid }) => rereadReaderTokens(qc, cid, userIdOf(cid)),
   );
 }
 
@@ -3413,9 +3429,8 @@ export function invalidateHousehold(qc: QueryClient, cid: string, memberId?: num
 // (`invalidateHousehold`: the members' devices and counts, the owner's `member_sign_ins`).
 // The removed connection's own answers are dropped by the provider.
 onConnectionRemoved((id) => {
-  const server = parseConnectionId(id).serverId;
-  for (const c of useSession.getState().connections) {
-    if (serverIdOf(c) === server) invalidateHousehold(queryClient, c.id);
+  for (const c of connectionsOnServer(id)) {
+    if (c !== id) invalidateHousehold(queryClient, c);
   }
 });
 
@@ -3497,19 +3512,13 @@ export function useRevokeMemberDevice(connectionId?: string) {
   );
 }
 
-/** One member's e-reader tokens (capability `kosync`, v2.8.0 B3), newest first.
- * `enabled: false` asks nothing. */
-export function useMemberReaderTokens(
-  id: number,
-  connectionId?: string,
-  opts: { enabled?: boolean } = {},
-) {
+/** One member's e-reader tokens (capability `kosync`, v2.8.0 B3), newest first. */
+export function useMemberReaderTokens(id: number, connectionId?: string) {
   return useCapabilityQuery<ReaderToken[]>(
     'kosync',
     (cid) => qk.memberReaderTokens(cid, id),
     (api, signal) => api.memberReaderTokens(id, signal),
     connectionId,
-    { ready: opts.enabled !== false },
   );
 }
 
@@ -3527,7 +3536,7 @@ export function useRevokeMemberReaderToken(connectionId?: string) {
         list?.filter((r) => r.id !== tokenId),
       ),
     (cache, vars, error) => {
-      rereadReaderTokens(cache.qc, cache.cid);
+      rereadReaderTokens(cache.qc, cache.cid, vars.id);
       rereadMembersOnRefusal(cache, vars, error);
     },
   );

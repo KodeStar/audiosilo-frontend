@@ -29,11 +29,11 @@ export type EreaderMade = {
 /**
  * Owns the E-readers card's state (the name being typed, the token just made, the End
  * confirmation) on top of the connection-scoped hooks, as `useApiKeysManager` does for API
- * keys. `enabled` allows the list for this account (not a demo one); the query also
- * checks the server's `kosync`.
+ * keys. Mounted only for an account the server gives tokens to (not a demo one); the query
+ * also checks the server's `kosync`.
  */
-export function useEreadersManager(connectionId: string, enabled: boolean) {
-  const list = useReaderTokens(enabled, connectionId);
+export function useEreadersManager(connectionId: string) {
+  const list = useReaderTokens(connectionId);
   const unread = useUnreadQuery(list);
   const createMut = useCreateReaderToken(connectionId);
   const revokeMut = useRevokeReaderToken(connectionId);
@@ -75,6 +75,8 @@ export function useEreadersManager(connectionId: string, enabled: boolean) {
         secret: res.secret,
         ...ereaderUrls(res, addresses, api.baseUrl, opds),
       });
+      // The secret now lives only in `made`: drop the write's copy of the answer.
+      createMut.reset();
       setNameState('');
       return true;
     } catch (e) {
@@ -110,6 +112,7 @@ export function useEreadersManager(connectionId: string, enabled: boolean) {
     });
   }, [pendingEnd, revokeMut]);
 
+  const valid = validEreaderName(name);
   return {
     readers: list.data?.readers ?? [],
     isLoading: list.isPending,
@@ -117,8 +120,8 @@ export function useEreadersManager(connectionId: string, enabled: boolean) {
     error: list.error,
     name,
     setName,
-    nameTooLong: name.trim().length > 0 && !validEreaderName(name),
-    canCreate: validEreaderName(name) && !createMut.isPending,
+    nameTooLong: !valid && name.trim().length > 0,
+    canCreate: valid && !createMut.isPending,
     createBusy: createMut.isPending,
     createError,
     create,

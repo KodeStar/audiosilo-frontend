@@ -116,8 +116,14 @@ async function mount<T>(caps: Partial<Capabilities>, useHooks: () => T) {
   return { ...(await renderHook(useHooks, { wrapper })), qc };
 }
 
-const connection = (id: string, serverId: string): Connection =>
-  ({ id, serverId, serverUrl: 'https://h', name: 'S', user: { id: 1 } }) as unknown as Connection;
+const connection = (id: string, serverId: string, userId = 1): Connection =>
+  ({
+    id,
+    serverId,
+    serverUrl: 'https://h',
+    name: 'S',
+    user: { id: userId },
+  }) as unknown as Connection;
 
 afterEach(() => {
   for (const qc of queryClients.splice(0)) qc.clear();
@@ -142,7 +148,7 @@ describe('e-reader token queries', () => {
     const quiet = jest.spyOn(console, 'error').mockImplementation(() => {});
     try {
       const { result } = await mount({ api_keys: true }, () => ({
-        mine: useReaderTokens(true),
+        mine: useReaderTokens(),
         member: useMemberReaderTokens(12),
         known: useCapability('kosync'),
       }));
@@ -160,28 +166,16 @@ describe('e-reader token queries', () => {
 
   it('ask a server with kosync, on connection-scoped keys', async () => {
     const { result, qc } = await mount({ kosync: true }, () => ({
-      mine: useReaderTokens(true),
+      mine: useReaderTokens(),
       member: useMemberReaderTokens(12),
     }));
     await waitFor(() => {
       expect(result.current.mine.isSuccess).toBe(true);
       expect(result.current.member.isSuccess).toBe(true);
     });
-    expect(result.current.mine.data).toEqual(mine);
     expect(mockClients['s.1'].memberReaderTokens).toHaveBeenCalledWith(12, expect.anything());
     expect(qc.getQueryData(qk.readerTokens('s.1'))).toEqual(mine);
     expect(qc.getQueryData(qk.memberReaderTokens('s.1', 12))).toEqual([kobo]);
-  });
-
-  it('ask nothing while told not to (a demo account)', async () => {
-    const { result } = await mount({ kosync: true }, () => ({
-      mine: useReaderTokens(false),
-      member: useMemberReaderTokens(12, undefined, { enabled: false }),
-      known: useCapability('kosync'),
-    }));
-    await waitFor(() => expect(result.current.known).toBe(true));
-    expect(mockClients['s.1'].readerTokens).not.toHaveBeenCalled();
-    expect(mockClients['s.1'].memberReaderTokens).not.toHaveBeenCalled();
   });
 });
 
@@ -223,11 +217,11 @@ describe('e-reader token writes', () => {
   );
 
   /** Mount `useHook` on a server with kosync, with every token list cached: this
-   * connection's and another one's on the same server (a member signed in here) and on
-   * another server. */
+   * connection's (person 1, the owner) and another one's on the same server (member 12
+   * signed in here) and on another server, each with its cards of persons 1 and 12. */
   async function mountCached<T>(useHook: () => T) {
     useSession.setState({
-      connections: [connection('s.1', 's'), connection('s.12', 's'), connection('t.1', 't')],
+      connections: [connection('s.1', 's'), connection('s.12', 's', 12), connection('t.1', 't')],
     });
     const mounted = await mount({ kosync: true }, () => ({
       m: useHook() as { mutateAsync: (vars: never) => Promise<unknown> },
@@ -237,6 +231,7 @@ describe('e-reader token writes', () => {
     const { qc } = mounted;
     for (const id of ['s.1', 's.12', 't.1']) {
       qc.setQueryData(qk.readerTokens(id), mine);
+      qc.setQueryData(qk.memberReaderTokens(id, 1), [kobo]);
       qc.setQueryData(qk.memberReaderTokens(id, 12), [kobo, kindle]);
     }
     qc.setQueryData(qk.householdMembers('s.1'), members);
@@ -249,11 +244,26 @@ describe('e-reader token writes', () => {
     expect(mockClients['s.1'].createReaderToken).toHaveBeenCalledWith('Kobo Clara');
     for (const id of ['s.1', 's.12']) {
       expect(stale(qc, qk.readerTokens(id))).toBe(true);
-      expect(stale(qc, qk.memberReaderTokens(id, 12))).toBe(true);
+      // The writer's (person 1's) card, not another member's.
+      expect(stale(qc, qk.memberReaderTokens(id, 1))).toBe(true);
+      expect(stale(qc, qk.memberReaderTokens(id, 12))).toBe(false);
     }
     // Another server's lists are not this write's.
     expect(stale(qc, qk.readerTokens('t.1'))).toBe(false);
-    expect(stale(qc, qk.memberReaderTokens('t.1', 12))).toBe(false);
+    expect(stale(qc, qk.memberReaderTokens('t.1', 1))).toBe(false);
+  });
+
+  it("drops the made token's answer (its secret) once nothing watches the write", async () => {
+    const { result, qc } = await mountCached(useCreateReaderToken);
+    await run(result.current.m, 'Kobo Clara');
+    const holdsSecret = () =>
+      qc
+        .getMutationCache()
+        .getAll()
+        .some((m) => (m.state.data as { secret?: string } | undefined)?.secret !== undefined);
+    expect(holdsSecret()).toBe(true);
+    await act(async () => (result.current.m as unknown as { reset: () => void }).reset());
+    await waitFor(() => expect(holdsSecret()).toBe(false));
   });
 
   it('a refused make (409 reader_limit) still reads the lists again', async () => {
@@ -273,7 +283,8 @@ describe('e-reader token writes', () => {
     const cached = qc.getQueryData<ReaderTokensResponse>(qk.readerTokens('s.1'));
     expect(cached?.readers.map((r) => r.id)).toEqual([42]);
     expect(stale(qc, qk.readerTokens('s.1'))).toBe(true);
-    expect(stale(qc, qk.memberReaderTokens('s.12', 12))).toBe(true);
+    // The owner's card of the writer, on the owner's connection here.
+    expect(stale(qc, qk.memberReaderTokens('s.12', 1))).toBe(true);
   });
 
   it("ending a member's takes it off their list at once; the members list stays", async () => {
@@ -281,8 +292,9 @@ describe('e-reader token writes', () => {
     await run(result.current.m, { id: 12, tokenId: 41 });
     expect(mockClients['s.1'].revokeMemberReaderToken).toHaveBeenCalledWith(12, 41);
     expect(qc.getQueryData<ReaderToken[]>(qk.memberReaderTokens('s.1', 12))).toEqual([kindle]);
-    // The member's own Account page here lists it too.
+    // The member's own Account page here lists it too; another member's card stays.
     expect(stale(qc, qk.readerTokens('s.12'))).toBe(true);
+    expect(stale(qc, qk.memberReaderTokens('s.1', 1))).toBe(false);
     expect(stale(qc, qk.householdMembers('s.1'))).toBe(false);
   });
 

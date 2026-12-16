@@ -3,7 +3,7 @@ import { act, render } from '@testing-library/react-native';
 // The manager over mocked hooks: what it does with the name, the made token and End,
 // without a query client (the card's own test drives the real hooks).
 const mockList = { data: undefined, isPending: false, isPaused: false, error: null };
-const mockCreate = { mutateAsync: jest.fn(), isPending: false };
+const mockCreate = { mutateAsync: jest.fn(), reset: jest.fn(), isPending: false };
 const mockRevoke = { mutate: jest.fn(), isPending: false, variables: undefined };
 jest.mock('@/api/hooks', () => ({
   CapabilityError: jest.requireActual('@/api/hooks').CapabilityError,
@@ -32,13 +32,14 @@ async function mountHook<T>(useHook: () => T): Promise<() => T> {
 
 beforeEach(() => {
   mockCreate.mutateAsync.mockReset();
+  mockCreate.reset.mockReset();
 });
 
 describe('useEreadersManager', () => {
   it('makes one token when the name is submitted twice before the first answers', async () => {
     let answer: (v: unknown) => void = () => {};
     mockCreate.mutateAsync.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
-    const hook = await mountHook(() => useEreadersManager('s.1', true));
+    const hook = await mountHook(() => useEreadersManager('s.1'));
     await act(async () => hook().setName('Kobo Clara'));
     // Both from the same render: `isPending` has not moved yet.
     const create = hook().create;
@@ -67,13 +68,15 @@ describe('useEreadersManager', () => {
       sync: 'https://h/kosync',
       opds: 'https://h/opds',
     });
-    // Dismissed, nothing holds the secret.
+    // The write's own copy of the answer is dropped at once; dismissed, nothing holds the
+    // secret.
+    expect(mockCreate.reset).toHaveBeenCalledTimes(1);
     await act(async () => hook().dismissMade());
     expect(hook().made).toBeNull();
   });
 
   it('asks nothing for a blank name', async () => {
-    const hook = await mountHook(() => useEreadersManager('s.1', true));
+    const hook = await mountHook(() => useEreadersManager('s.1'));
     await act(async () => hook().setName('   '));
     expect(hook().canCreate).toBe(false);
     await act(async () => {

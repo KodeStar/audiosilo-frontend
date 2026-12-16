@@ -549,13 +549,12 @@ describe('MemberCard', () => {
     it('shows no row while they have none, nor on a server without kosync', async () => {
       await mount();
       expect(screen.queryByText('E-readers')).toBeNull();
-      expect(mockReadersAsked).toHaveBeenCalledWith(12, 'a.1', { enabled: true });
+      expect(mockReadersAsked).toHaveBeenCalledWith(12, 'a.1');
 
       mockKosync = false;
       mockReaders = { data: [kobo], isPending: false, isError: false, refetch: jest.fn() };
       await mount();
       expect(screen.queryByText('E-readers')).toBeNull();
-      expect(mockReadersAsked).toHaveBeenLastCalledWith(12, 'a.1', { enabled: false });
     });
 
     it('lists them and ends one after a confirmation', async () => {

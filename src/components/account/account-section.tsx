@@ -14,6 +14,7 @@ import { Text } from '@/components/ui/text';
 import { SegmentedControl } from '@/components/ui/toggle-group';
 import { isKidAccount } from '@/lib/account';
 import { useDeviceOnline } from '@/lib/device-online';
+import { ereadersShown } from '@/lib/ereader';
 import { useLayout } from '@/lib/layout';
 import { cn } from '@/lib/utils';
 import { hostOf } from '@/lib/pairing';
@@ -219,9 +220,9 @@ function AccountBody({ cid, switcher }: { cid: string; switcher: ReactNode }) {
         supported={caps?.listening_sync === true}
       />
 
-      {/* KOReader sync (capability kosync): the card gates itself (no demo account; a kid's
-          keeps it, its tokens reach only its books). */}
-      <EreadersCard connectionId={cid} />
+      {/* KOReader sync (capability kosync): no demo account; a kid's keeps it, its tokens
+          reach only its books. */}
+      {ereadersShown(caps, user) ? <EreadersCard connectionId={cid} /> : null}
 
       {demo || kid ? null : caps?.api_keys === true || capsUnread ? (
         <ApiKeysSection manager={apiKeys} supported={canManageKeys} connectionId={cid} />

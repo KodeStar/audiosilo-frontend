@@ -16,9 +16,11 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Text } from '@/components/ui/text';
 import { toast } from '@/components/ui/toast';
 import { useLocale } from '@/i18n/locale';
-import { ereaderErrorKind, ereaderSeen } from '@/lib/ereader';
+import { ereaderSeen } from '@/lib/ereader';
 import { useUnreadQuery } from '@/lib/offline-state';
 import { useNow } from '@/lib/use-now';
+
+import { writeError } from './household-model';
 
 /**
  * A household member's e-readers on their card (capability `kosync`, v2.8.0 B3): the
@@ -36,7 +38,7 @@ export function MemberReaders({
 }) {
   const { t } = useTranslation();
   const supported = useCapability('kosync', connectionId) === true;
-  const readers = useMemberReaderTokens(member.id, connectionId, { enabled: supported });
+  const readers = useMemberReaderTokens(member.id, connectionId);
   const unread = useUnreadQuery(readers);
   const [pending, setPending] = useState<ReaderToken | null>(null);
   const revoke = useRevokeMemberReaderToken(connectionId);
@@ -53,7 +55,7 @@ export function MemberReaders({
       toast({ title: t('household.ereaders.done', words) });
     } catch (e) {
       if (e instanceof CapabilityError) return;
-      const why = ereaderErrorKind(e);
+      const why = writeError(e);
       // Ended already (elsewhere): the list is read again and the row goes.
       if (why === 'gone') return;
       toast({
@@ -63,8 +65,8 @@ export function MemberReaders({
     }
   };
 
-  // A failed re-read keeps the list it holds (fe#271): its rows stay.
-  if (unread === 'failed' && rows.length === 0) {
+  // Only with no list held: a failed re-read keeps its rows (fe#271, `useUnreadQuery`).
+  if (unread === 'failed') {
     return (
       <SettingRow control="block" label={t('household.ereaders.label')}>
         <View className="gap-2" testID={`member-ereaders-error-${member.id}`}>
@@ -91,7 +93,7 @@ export function MemberReaders({
           device: pending?.name ?? '',
         })}
         message={t('household.ereaders.confirmBody')}
-        confirmLabel={t('account.ereaders.endConfirm.confirm')}
+        confirmLabel={t('account.ereaders.end')}
         confirmIcon="trash"
         destructive
         onConfirm={() => void end()}

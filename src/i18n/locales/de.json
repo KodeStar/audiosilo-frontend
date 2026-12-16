@@ -405,8 +405,7 @@
       "endA11y": "{{name}} beenden",
       "endConfirm": {
         "title": "{{name}} beenden?",
-        "body": "KOReader dort synchronisiert dann nicht mehr. Um wieder zu synchronisieren, verbinde ihn erneut.",
-        "confirm": "Beenden"
+        "body": "KOReader dort synchronisiert dann nicht mehr. Um wieder zu synchronisieren, verbinde ihn erneut."
       },
       "endError": "{{name}} konnte nicht beendet werden. Er synchronisiert weiterhin.",
       "createError": "Der E-Reader konnte nicht verbunden werden. Versuche es noch einmal.",

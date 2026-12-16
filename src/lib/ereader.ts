@@ -37,7 +37,7 @@ export function validEreaderName(name: string): boolean {
 
 /** What KOReader is set up with, the addresses full: the sync server, and the OPDS
  * catalog when the server has one (`opds`), else null. */
-export type EreaderUrls = { sync: string; opds: string | null };
+type EreaderUrls = { sync: string; opds: string | null };
 
 /** The sync server's and the catalog's full addresses: each server-relative path on the
  * address an e-reader away from this device should reach the server at
@@ -59,7 +59,7 @@ export function ereaderUrls(
  * - `gone`: it was ended already (404), so there is nothing left to end;
  * - `tooMany`: the server's limiter (429);
  * - `failed`: anything else, no answer included. */
-export type EreaderErrorKind = 'limit' | 'gone' | 'tooMany' | 'failed';
+type EreaderErrorKind = 'limit' | 'gone' | 'tooMany' | 'failed';
 
 export function ereaderErrorKind(e: unknown): EreaderErrorKind {
   switch (apiErrorKind(e)) {

@@ -405,8 +405,7 @@
       "endA11y": "Terminar {{name}}",
       "endConfirm": {
         "title": "¿Terminar {{name}}?",
-        "body": "KOReader en ese lector deja de sincronizar. Para volver a sincronizarlo, conéctalo de nuevo.",
-        "confirm": "Terminar"
+        "body": "KOReader en ese lector deja de sincronizar. Para volver a sincronizarlo, conéctalo de nuevo."
       },
       "endError": "No se pudo terminar {{name}}. Sigue sincronizando.",
       "createError": "No se pudo conectar el lector electrónico. Inténtalo de nuevo.",

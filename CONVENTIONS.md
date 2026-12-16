@@ -2223,23 +2223,26 @@ e-reader tokens) and `opds` (the catalog). `client.readerTokens()` -> `GET /me/r
 -> `DELETE` (204); an owner's view of a member's: `memberReaderTokens(id)` / `revokeMemberReaderToken(id,
 tokenId)` on `/me/household/members/{id}/reader-tokens[/{token_id}]`. Hooks (`hooks.ts`, all on
 `kosync`): `useReaderTokens`, `useCreateReaderToken`, `useRevokeReaderToken`, `useMemberReaderTokens`,
-`useRevokeMemberReaderToken`; every write reads again the token lists of each connection here on that
-server (`rereadReaderTokens`: a member signed in on this device and their owner see each other's
-changes), an End takes its row off at once, and deleting a member forgets their list.
-- **The card** (`EreadersCard`, Account page after Listening sync, before API keys; it gates itself on
-  `ereadersShown`: `kosync` and not a demo account; a kid keeps it, its tokens reach only its books):
+`useRevokeMemberReaderToken`; every write reads again, on each connection here on that server, its own
+list and its card of the person whose token changed (`rereadReaderTokens`: a member signed in on this
+device and their owner see each other's changes), an End takes its row off at once, and deleting a
+member forgets their list.
+- **The card** (`EreadersCard`, Account page after Listening sync, before API keys; the page mounts it
+  on `ereadersShown`: `kosync` and not a demo account; a kid keeps it, its tokens reach only its books):
   rows with "Made {date} · Last synced {ago}" / "Not used yet" and End (confirmed); offline, loading
   and error states as API keys; "Connect an e-reader" asks a name (1 to 100 characters, code points,
   `validEreaderName`) and opens `EreaderMadeDialog`: username, token, sync server and (with `opds`)
   the catalog, each with Copy, the three KOReader steps and "Shown once". State in
   `useEreadersManager` (a ref guards a second submit before `isPending` re-renders).
 - **The secret is never stored**: it lives in the manager's state until the dialog is dismissed (not
-  the secure store, not the query cache; the mutation's in-memory result is all React Query keeps).
+  the secure store, not the query cache; the manager resets the create mutation once the answer is in
+  `made`, and its `gcTime: 0` drops it from the mutation cache).
   Plain monospace, never grouped: KOReader takes it typed exactly, all lower case.
 - **Addresses**: `ereaderUrls` puts `kosync_path` / `opds_path` on `serverLinkUrl`
   (`src/lib/server-address.ts`, shared with the calendar link): the away address, else the one this
-  device uses now. Refusals through `ereaderErrorKind` (`limit`, `gone`, `tooMany`, `failed`): never the
-  server's words; an End answered 404 is already ended and says nothing.
+  device uses now. The card's refusals through `ereaderErrorKind` (`limit`, `gone`, `tooMany`, `failed`),
+  a member's End through the household card's `writeError`: never the server's words; an End answered
+  404 is already ended and says nothing.
 - **A member's** (`MemberReaders` on their card, under Devices): only with `kosync` and once the list has
   a row (the members list carries no count), or to say it could not be read (Retry); End is confirmed
   ("End Evie's e-reader Kobo Clara?") and toasted. The owner makes none here (B3 owner answer Q3).
