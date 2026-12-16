@@ -466,13 +466,16 @@ describe('useRevokeMyDevice and alsoMembers', () => {
     const { result, qc } = await mountRevoke(ON);
     qc.setQueryData(qk.householdMembers('c1'), list);
     qc.setQueryData(qk.memberDevices('c1', 12), []);
+    qc.setQueryData(qk.memberReaderTokens('c1', 12), []);
     mockClients.c1.revokeMyDevice.mockResolvedValueOnce({ current: false, members_signed_out: 1 });
     const { answer } = await run(result.current.m, { id: 11, alsoMembers: true });
     expect(answer).toEqual({ current: false, members_signed_out: 1 });
     expect(mockClients.c1.revokeMyDevice).toHaveBeenCalledWith(11, { alsoMembers: true });
-    // Members were signed out: their list and devices are read again.
+    // Members were signed out: their list and devices are read again, and their e-reader
+    // tokens (one made on that device ended with their sign-ins there).
     expect(qc.getQueryState(qk.householdMembers('c1'))?.isInvalidated).toBe(true);
     expect(qc.getQueryState(qk.memberDevices('c1', 12))?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(qk.memberReaderTokens('c1', 12))?.isInvalidated).toBe(true);
   });
 
   it('leaves the members alone when none were signed out', async () => {

@@ -2226,7 +2226,8 @@ tokenId)` on `/me/household/members/{id}/reader-tokens[/{token_id}]`. Hooks (`ho
 `useRevokeMemberReaderToken`; every write reads again, on each connection here on that server, its own
 list and its card of the person whose token changed (`rereadReaderTokens`: a member signed in on this
 device and their owner see each other's changes), an End takes its row off at once, and deleting a
-member forgets their list.
+member forgets their list. A member's sign-ins ending (`invalidateHousehold`) reads their lists
+again too: a token made on a device ends with the sign-ins made there (the server's `madeOn`).
 - **The card** (`EreadersCard`, Account page after Listening sync, before API keys; the page mounts it
   on `ereadersShown`: `kosync` and not a demo account; a kid keeps it, its tokens reach only its books):
   rows with "Made {date} · Last synced {ago}" / "Not used yet" and End (confirmed); offline, loading

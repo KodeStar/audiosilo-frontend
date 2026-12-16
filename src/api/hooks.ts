@@ -3413,7 +3413,9 @@ export function useMemberDevices(
 /**
  * Read again what shows a connection's household members signed in somewhere: the
  * members list (its device counts), the caller's devices (their `member_sign_ins`), and
- * one member's devices (`memberId`), else every member's.
+ * one member's devices (`memberId`), else every member's. Their e-reader tokens too: one
+ * made on a device ends with the sign-ins made there (the server's `madeOn`: a device
+ * signed out with its members, the owner's password change).
  */
 export function invalidateHousehold(qc: QueryClient, cid: string, memberId?: number) {
   void qc.invalidateQueries({ queryKey: qk.householdMembers(cid) });
@@ -3424,6 +3426,10 @@ export function invalidateHousehold(qc: QueryClient, cid: string, memberId?: num
 }
 
 // Whoever is removed from this device (signed out, their person removed, a member's
+  void qc.invalidateQueries({
+    queryKey:
+      memberId === undefined ? qk.memberReaderTokensAll(cid) : qk.memberReaderTokens(cid, memberId),
+  });
 // profile removed from the Household page: any path through `removeConnection`), every
 // other connection here on the same server reads again what showed them signed in here
 // (`invalidateHousehold`: the members' devices and counts, the owner's `member_sign_ins`).
