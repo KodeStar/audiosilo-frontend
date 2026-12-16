@@ -736,6 +736,10 @@ describe('book page, listen from where you read', () => {
     source: 'koreader',
   };
 
+  // Whether the page ever asked for the read-along map.
+  const mapAsked = () =>
+    mockReadalongArgs.mock.calls.some((call) => (call[2] as { enabled?: boolean }).enabled);
+
   beforeEach(() => {
     mockBook = READ_BOOK;
     mockCaps = { readalong: true, ebooks: true };
@@ -778,24 +782,14 @@ describe('book page, listen from where you read', () => {
     mockProgress = progressAt(2400);
     await mountAt('desktop');
     expect(mockReadingArgs).toHaveBeenLastCalledWith(1, 'Author/Book', 'home', true);
-    expect(mockReadalongArgs).not.toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      expect.objectContaining({ enabled: true }),
-      expect.anything(),
-    );
+    expect(mapAsked()).toBe(false);
     expect(screen.queryByTestId('listen-from-reading')).toBeNull();
   });
 
   it('never fetches the map when listening is newer than reading', async () => {
     mockProgress = { ...progressAt(600), updated_at: '2026-12-16T11:00:00Z' };
     await mountAt('desktop');
-    expect(mockReadalongArgs).not.toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      expect.objectContaining({ enabled: true }),
-      expect.anything(),
-    );
+    expect(mapAsked()).toBe(false);
     expect(screen.queryByTestId('listen-from-reading')).toBeNull();
   });
 

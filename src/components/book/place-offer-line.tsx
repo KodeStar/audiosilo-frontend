@@ -1,11 +1,9 @@
 import { useCapability } from '@/api/hooks';
-import type { Book, Chapter, Progress } from '@/api/types';
-import type { PlacedProgress } from '@/playback/progress-sync';
+import type { Book, Chapter } from '@/api/types';
+import { type PlacedProgress, serverRowOf } from '@/playback/progress-sync';
 
 import { ListenFromReadingLine, useListenFromReading } from './listen-from-reading';
-import { ListeningOfferLine, useListeningOffer } from './listening-offer';
-
-type Target = { connectionId: string; libraryId: number; path: string };
+import { ListeningOfferLine, type Target, useListeningOffer } from './listening-offer';
 
 /**
  * The book page's one place offer under its actions: another device's listening place (Track
@@ -18,7 +16,6 @@ export function PlaceOfferLine({
   target,
   book,
   progress,
-  row,
   here,
   playing,
   duration,
@@ -29,8 +26,6 @@ export function PlaceOfferLine({
   book: Pick<Book, 'ebook' | 'readalong'> | undefined;
   /** The place Resume plays from (`useBookProgress`). */
   progress: PlacedProgress | null | undefined;
-  /** The server's own row of it (`serverRowOf`). */
-  row: Progress | null | undefined;
   /** Where a press on the primary plays from. */
   here: number | undefined;
   /** The book is loaded and playing. */
@@ -41,6 +36,7 @@ export function PlaceOfferLine({
 }) {
   // A Sync v2 offer: only a server with `listening_sync` keeps the other place.
   const synced = useCapability('listening_sync', target.connectionId) === true;
+  const row = progress && serverRowOf(progress);
   const listeningOffer = useListeningOffer(target, synced ? row : null, here);
   const readingOffer = useListenFromReading({
     target,

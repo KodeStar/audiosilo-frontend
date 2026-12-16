@@ -117,11 +117,14 @@ describe('locales', () => {
       'iu',
     );
     const tabName = new Set(['nav.you', 'you.sections.label']);
-    // KOReader's own menu labels, kept in English in every language ("Register / Login").
-    const koreaderLabel = new Set(['account.ereaders.madeDialog.steps.two']);
+    // KOReader's own menu labels, kept in English in every language: read past, the words
+    // around them still checked.
+    const koreaderLabels = /Register \/ Login|\bLogin\b/g;
+    const koreaderKeys = new Set(['account.ereaders.madeDialog.steps.two']);
     for (const [key, text] of leaves(pt)) {
-      if (tabName.has(key) || koreaderLabel.has(key)) continue;
-      expect([key, text]).toEqual([key, expect.not.stringMatching(brazilian)]);
+      if (tabName.has(key)) continue;
+      const own = koreaderKeys.has(key) ? text.replace(koreaderLabels, '') : text;
+      expect([key, own]).toEqual([key, expect.not.stringMatching(brazilian)]);
     }
   });
 

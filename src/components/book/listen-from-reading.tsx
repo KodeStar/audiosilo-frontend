@@ -1,28 +1,24 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { View } from 'react-native';
 
 import { qk, useCapability, useReadalong, useServerReadingProgress } from '@/api/hooks';
 import { useCid } from '@/api/provider';
 import type { Book, Chapter, ReadingProgress } from '@/api/types';
-import { Button } from '@/components/ui/button';
-import { Text } from '@/components/ui/text';
-import { describePlace, MOVE_THRESHOLD_S } from '@/playback/place-reconcile';
-import { type PlacedProgress, serverRowOf } from '@/playback/progress-sync';
+import { describePlace, MOVE_THRESHOLD_S, timeOf } from '@/playback/place-reconcile';
+import { type PlacedProgress, placeKey, serverRowOf } from '@/playback/progress-sync';
 import { canRead } from '@/reader/can-read';
 import { readalongReady } from '@/reader/readalong-gating';
 import { timeAtCfi } from '@/reader/readalong-map';
 import { onReadingSaved } from '@/reader/reading-progress';
-import { tabularNums } from '@/theme/tabular-nums';
+
+import { OfferLine, type Target } from './listening-offer';
 
 // "Listen from where you read" (v2.8.0 B3b, decisions 11 to 17): the book page offers to play
 // from the sentence the listener's reading place is at (another device's, an e-reader's
 // through KOReader sync, or this one's), read through the book's read-along map. Client-only:
 // the server's reading row and the map, nothing new on the wire. It only ever offers; nothing
 // moves by itself, and the listening place is never touched until a press plays there.
-
-type Target = { connectionId: string; libraryId: number; path: string };
 
 /** The reading row's fields the offer reads. */
 type Reading = Pick<
@@ -50,11 +46,6 @@ export type ReadingOffer = {
 /** How far behind the reading place's progression the listening place may be and still be
  * worth fetching the map for (a progression is pages, a share of time is audio: they differ). */
 const PROGRESSION_SLACK = 0.05;
-
-const timeOf = (iso: string | undefined): number => {
-  const ms = iso ? Date.parse(iso) : NaN;
-  return Number.isNaN(ms) ? 0 : ms;
-};
 
 /**
  * The map-free half of the gate (decision 17): a reading row, written after the listening
@@ -104,8 +95,8 @@ export function listenFromReadingOffer({
   return {
     position: time,
     deviceName: reading.device_name ?? '',
-    ...(reading.source === 'koreader' ? { source: reading.source } : {}),
-    key: `${reading.device_id}|${reading.updated_at}`,
+    source: reading.source,
+    key: placeKey(reading),
   };
 }
 
@@ -170,8 +161,10 @@ export function useListenFromReading({
     { enabled: ahead, generatedAt: book?.readalong?.generated_at ?? '' },
     connectionId,
   ).data;
-  if (!ahead || !reading) return null;
-  const time = map ? timeAtCfi(map, reading.cfi) : undefined;
+  // Once per map and place, not on every render of the book page.
+  const cfi = reading?.cfi;
+  const time = useMemo(() => (map && cfi ? timeAtCfi(map, cfi) : undefined), [map, cfi]);
+  if (!ahead) return null;
   return listenFromReadingOffer({ reading, listening, duration, time });
 }
 
@@ -208,17 +201,12 @@ export function ListenFromReadingLine({
     onPlay(offer.position);
   };
   return (
-    <View testID="listen-from-reading" className="flex-row flex-wrap items-center gap-x-2 gap-y-1">
-      <Text variant="muted" style={tabularNums}>
-        {label}
-      </Text>
-      <Button
-        variant="link"
-        size="sm"
-        title={t('book.readingOffer.listen')}
-        accessibilityLabel={t('book.readingOffer.listenLabel', { place })}
-        onPress={play}
-      />
-    </View>
+    <OfferLine
+      testID="listen-from-reading"
+      label={label}
+      action={t('book.readingOffer.listen')}
+      actionLabel={t('book.readingOffer.listenLabel', { place })}
+      onPress={play}
+    />
   );
 }

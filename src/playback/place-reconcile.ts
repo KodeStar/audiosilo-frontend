@@ -107,7 +107,8 @@ function byAnotherDevice(id: string | undefined, deviceId: string, late: boolean
   return id ? id !== deviceId : late && deviceId !== '';
 }
 
-const timeOf = (iso: string | undefined): number => {
+/** An ISO stamp in milliseconds; 0 for none or one that does not parse. */
+export const timeOf = (iso: string | undefined): number => {
   const ms = iso ? Date.parse(iso) : NaN;
   return Number.isNaN(ms) ? 0 : ms;
 };

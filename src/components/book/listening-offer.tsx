@@ -10,7 +10,7 @@ import { answerOffer, getDeviceId, type ProgressSave, readMirror } from '@/playb
 import { answerAfterSpan } from '@/playback/store';
 import { tabularNums } from '@/theme/tabular-nums';
 
-type Target = { connectionId: string; libraryId: number; path: string };
+export type Target = { connectionId: string; libraryId: number; path: string };
 
 /**
  * Another device's place in this book to offer on the book page (Sync v2: `offerOf` over
@@ -82,18 +82,46 @@ export function ListeningOfferLine({
     );
   };
   return (
-    <View testID="listening-offer" className="flex-row flex-wrap items-center gap-x-2 gap-y-1">
-      <Text variant="muted" style={tabularNums}>
-        {offer.deviceName
+    <OfferLine
+      testID="listening-offer"
+      label={
+        offer.deviceName
           ? t('book.placeOffer.device', { device: offer.deviceName, place })
-          : t('book.placeOffer.unknown', { place })}
+          : t('book.placeOffer.unknown', { place })
+      }
+      action={t('book.placeOffer.play')}
+      actionLabel={t('book.placeOffer.playLabel', { place })}
+      onPress={play}
+    />
+  );
+}
+
+/** The look of the book page's place offer lines: the place in words, then a link-style
+ * press (`ListeningOfferLine`, `ListenFromReadingLine`). */
+export function OfferLine({
+  testID,
+  label,
+  action,
+  actionLabel,
+  onPress,
+}: {
+  testID: string;
+  label: string;
+  action: string;
+  actionLabel: string;
+  onPress: () => void;
+}) {
+  return (
+    <View testID={testID} className="flex-row flex-wrap items-center gap-x-2 gap-y-1">
+      <Text variant="muted" style={tabularNums}>
+        {label}
       </Text>
       <Button
         variant="link"
         size="sm"
-        title={t('book.placeOffer.play')}
-        accessibilityLabel={t('book.placeOffer.playLabel', { place })}
-        onPress={play}
+        title={action}
+        accessibilityLabel={actionLabel}
+        onPress={onPress}
       />
     </View>
   );

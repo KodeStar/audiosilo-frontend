@@ -7,6 +7,8 @@ jest.mock('@/playback/store', () =>
 );
 
 /* eslint-disable import/first */
+import type { ReadingProgress } from '@/api/types';
+
 import {
   ListenFromReadingLine,
   listenFromReadingOffer,
@@ -18,7 +20,7 @@ import {
 
 // "Listen from where you read" (v2.8.0 B3b): the pure gates of decision 15 and the line.
 
-const reading = (p: Partial<Parameters<typeof readingAhead>[0]['reading'] & object> = {}) => ({
+const reading = (p: Partial<ReadingProgress> = {}) => ({
   cfi: 'epubcfi(/6/42!/4/2/26/1:650)',
   progression: 0.62,
   updated_at: '2026-12-16T10:00:00Z',

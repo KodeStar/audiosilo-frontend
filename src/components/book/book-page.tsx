@@ -663,7 +663,6 @@ function BookPage() {
                 target={target}
                 book={book}
                 progress={progress}
-                row={serverRow}
                 here={resumePosition}
                 playing={live}
                 duration={total}
