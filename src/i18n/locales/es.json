@@ -424,8 +424,8 @@
         "steps": {
           "title": "En KOReader",
           "one": "Abre Tools > Progress sync > Custom sync server e introduce el servidor de sincronización.",
-          "two": "Elige Login e introduce el nombre de usuario y el token.",
-          "three": "Activa Auto sync."
+          "two": "Elige Register / Login, luego Login, e introduce el nombre de usuario y el token.",
+          "three": "En el mismo menú, activa Automatically keep documents in sync."
         },
         "onceTitle": "Se muestra una sola vez",
         "onceBody": "El token no se vuelve a mostrar. Si lo pierdes, termina este lector electrónico y conéctalo de nuevo."

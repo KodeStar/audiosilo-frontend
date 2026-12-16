@@ -177,7 +177,9 @@ describe('EreadersCard', () => {
     );
     expect(screen.getByTestId('ereader-made-opds')).toHaveTextContent('https://books.example/opds');
     expect(within(made).getByText('Shown once')).toBeTruthy();
-    expect(within(made).getByText(/Turn on Auto sync\./)).toBeTruthy();
+    // KOReader's own labels (2026.07.1), in English in every language.
+    expect(within(made).getByText(/Choose Register \/ Login, then Login,/)).toBeTruthy();
+    expect(within(made).getByText(/turn on Automatically keep documents in sync\./)).toBeTruthy();
 
     // Dismissed, the secret is gone: nothing on screen holds it.
     await fireEvent.press(screen.getByTestId('ereader-made-done'));

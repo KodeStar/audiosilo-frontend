@@ -117,8 +117,10 @@ describe('locales', () => {
       'iu',
     );
     const tabName = new Set(['nav.you', 'you.sections.label']);
+    // KOReader's own menu labels, kept in English in every language ("Register / Login").
+    const koreaderLabel = new Set(['account.ereaders.madeDialog.steps.two']);
     for (const [key, text] of leaves(pt)) {
-      if (tabName.has(key)) continue;
+      if (tabName.has(key) || koreaderLabel.has(key)) continue;
       expect([key, text]).toEqual([key, expect.not.stringMatching(brazilian)]);
     }
   });
