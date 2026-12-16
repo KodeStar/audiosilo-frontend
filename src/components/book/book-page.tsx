@@ -310,6 +310,10 @@ function BookPage() {
   // What only the server's own row says, when the place shown is this device's newer record:
   // the book's dates, and another device's place to offer.
   const serverRow = progress && serverRowOf(progress);
+  // The place as the offers under the actions read it: undefined until it is known (still on
+  // its way, or its read failed), null for none, so nothing is offered from a place unknown.
+  const offerPlace =
+    progress ?? (progressQuery.isPending || progressQuery.isError ? undefined : null);
   const { listening: listeningPosition, resume: resumePosition } = useBookPlace(
     target,
     savedPosition,
@@ -662,7 +666,7 @@ function BookPage() {
               <PlaceOfferLine
                 target={target}
                 book={book}
-                progress={progress}
+                progress={offerPlace}
                 here={resumePosition}
                 playing={live}
                 duration={total}

@@ -59,6 +59,7 @@ jest.mock('@/lib/device-online', () => ({
 const mockBookArgs = jest.fn();
 let mockChapters: ChaptersResponse | undefined;
 let mockProgress: Progress | null = null;
+let mockProgressPending = false;
 let mockMeta: BookMeta | undefined;
 let mockMetaPaused = false;
 let mockCaps: Record<string, boolean> = {};
@@ -76,7 +77,7 @@ let mockReadalongMap: ReadalongMap | undefined;
 const mockReadingArgs = jest.fn();
 const mockReadalongArgs = jest.fn();
 // Track W's offer (Sync v2), standing in for the device id and mirror reads.
-let mockListeningOffer: PlaceOffer | null = null;
+let mockListeningOffer: PlaceOffer | null | undefined = null;
 jest.mock('@/components/book/listening-offer', () => ({
   ...jest.requireActual('@/components/book/listening-offer'),
   useListeningOffer: () => mockListeningOffer,
@@ -119,7 +120,7 @@ jest.mock('@/api/hooks', () => ({
   },
   useBookProgress: (...args: unknown[]) => {
     mockProgressArgs(...args);
-    return { data: mockProgress, isPending: false };
+    return { data: mockProgressPending ? undefined : mockProgress, isPending: mockProgressPending };
   },
   useServerReadingProgress: (...args: unknown[]) => {
     mockReadingArgs(...args);
@@ -327,6 +328,7 @@ beforeEach(() => {
   mockBookArgs.mockClear();
   mockChapters = CHAPTERS;
   mockProgress = null;
+  mockProgressPending = false;
   mockMeta = undefined;
   mockMetaPaused = false;
   mockCaps = {};
@@ -807,6 +809,58 @@ describe('book page, listen from where you read', () => {
     mockBook = { ...READ_BOOK, readalong: { state: 'stale' } };
     await mountAt('desktop');
     expect(mockReadingArgs).toHaveBeenLastCalledWith(1, 'Author/Book', 'home', false);
+    expect(screen.queryByTestId('listen-from-reading')).toBeNull();
+  });
+
+  it('asks no map again for a reading place already placed on it', async () => {
+    await mountAt('desktop');
+    expect(
+      await screen.findByText('Your e-reader (Kobo Clara) is further: Chapter 2, 4:10'),
+    ).toBeTruthy();
+    // The page again later, with a client of its own (its map collected meanwhile).
+    await screen.unmount();
+    mockReadalongArgs.mockClear();
+    await mountAt('desktop');
+    expect(
+      await screen.findByText('Your e-reader (Kobo Clara) is further: Chapter 2, 4:10'),
+    ).toBeTruthy();
+    expect(mapAsked()).toBe(false);
+  });
+
+  it('asks nothing while the listening place is still on its way', async () => {
+    mockProgressPending = true;
+    await mountAt('desktop');
+    expect(mockReadingArgs).toHaveBeenLastCalledWith(1, 'Author/Book', 'home', false);
+    expect(mapAsked()).toBe(false);
+    expect(screen.queryByTestId('listen-from-reading')).toBeNull();
+  });
+
+  it("asks nothing while Track W's offer is not known yet", async () => {
+    mockListeningOffer = undefined;
+    await mountAt('desktop');
+    expect(mockReadingArgs).toHaveBeenLastCalledWith(1, 'Author/Book', 'home', false);
+    expect(mapAsked()).toBe(false);
+    expect(screen.queryByTestId('listen-from-reading')).toBeNull();
+  });
+
+  it('keeps a pressed offer answered when its line comes back after a play', async () => {
+    await mountAt('desktop');
+    await fireEvent.press(await screen.findByLabelText('Listen from Chapter 2, 4:10'));
+    expect(screen.queryByTestId('listen-from-reading')).toBeNull();
+    // Played (the line unmounts), then paused before the place was read again: the same
+    // offer stands, and stays answered.
+    await act(async () => {
+      player.usePlayer.setState({
+        nowPlaying: THIS_BOOK as never,
+        bookPosition: 600,
+        snapshot: { ...player.usePlayer.getState().snapshot, state: 'playing' },
+      });
+    });
+    expect(mockReadingArgs).toHaveBeenLastCalledWith(1, 'Author/Book', 'home', false);
+    await act(async () => {
+      player.setPlayState('paused');
+    });
+    expect(mockReadingArgs).toHaveBeenLastCalledWith(1, 'Author/Book', 'home', true);
     expect(screen.queryByTestId('listen-from-reading')).toBeNull();
   });
 

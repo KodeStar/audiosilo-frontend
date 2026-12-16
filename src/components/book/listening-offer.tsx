@@ -15,15 +15,18 @@ export type Target = { connectionId: string; libraryId: number; path: string };
 /**
  * Another device's place in this book to offer on the book page (Sync v2: `offerOf` over
  * the server's row, this device's acknowledged version and answered offers), measured from
- * `here` (where a press on the primary plays from), else null. Reads this device's id and
- * mirror once per row.
+ * `here` (where a press on the primary plays from), else null; undefined while this device's
+ * id and mirror are still being read for a row that may hold one (nothing else offers
+ * meanwhile: `PlaceOfferLine`). Reads them once per row.
  */
 export function useListeningOffer(
   target: Target,
   row: Progress | null | undefined,
   here: number | undefined,
-): PlaceOffer | null {
-  const [mine, setMine] = useState<{ deviceId: string; mirror: ProgressSave | null } | null>(null);
+): PlaceOffer | null | undefined {
+  const [mine, setMine] = useState<
+    { deviceId: string; mirror: ProgressSave | null } | 'unread' | null
+  >(null);
   const { connectionId, libraryId, path } = target;
   const version = row?.version;
   useEffect(() => {
@@ -31,14 +34,16 @@ export function useListeningOffer(
     let live = true;
     void Promise.all([getDeviceId(), readMirror(connectionId, libraryId, path)])
       .then(([deviceId, mirror]) => live && setMine({ deviceId, mirror }))
-      .catch(() => undefined);
+      // Unread: no offer, but known to be none (a read of an earlier row still stands).
+      .catch(() => live && setMine((m) => m ?? 'unread'));
     return () => {
       live = false;
     };
     // Read again when the row changes (a new version or other place).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connectionId, libraryId, path, version, row?.other_place?.updated_at]);
-  if (!mine || !row) return null;
+  if (!row || mine === 'unread') return null;
+  if (!mine) return row.other_place || row.device_id ? undefined : null;
   const from = here ?? mine.mirror?.position ?? row.position;
   return offerOf(row, mine.deviceId, mine.mirror?.ack_version, from, settledOffers(mine.mirror));
 }

@@ -110,13 +110,41 @@ function listeningOf(progress: PlacedProgress | null | undefined, here: number |
   return { position: here ?? progress.position, updatedAt, finished: progress.finished };
 }
 
+/** How many `placedTimes` are kept (the oldest goes first). */
+const PLACED_TIMES_MAX = 64;
+
+/** `timeAtCfi`'s answers, by connection, book, map (`generated_at`) and reading place: a
+ * place already placed needs no map again (the book page visited later, its map collected
+ * meanwhile, while the same reading row stands). */
+const placedTimes = new Map<string, number | undefined>();
+
+/** A place's narration time already found (undefined: before the first sentence), or null
+ * when it was not placed yet. */
+function placedTime(key: string | null): number | undefined | null {
+  return key !== null && placedTimes.has(key) ? placedTimes.get(key) : null;
+}
+
+/** `timeAtCfi` of `cfi` on `map`, kept under `key` (`placedTimes`). */
+function placeOnMap(key: string, map: Parameters<typeof timeAtCfi>[0], cfi: string) {
+  const time = timeAtCfi(map, cfi);
+  placedTimes.delete(key);
+  placedTimes.set(key, time);
+  for (const old of placedTimes.keys()) {
+    if (placedTimes.size <= PLACED_TIMES_MAX) break;
+    placedTimes.delete(old);
+  }
+  return time;
+}
+
 /**
  * The book page's reading offer, or null. Asks nothing until the map-free gates hold: the
- * server serves maps and the book's is ready and readable (`readalongReady`), no Track W
- * offer is showing (`otherOffer`: its line wins), the book is not playing (playing makes
- * listening the newer) and not finished. Then the server's reading row (small, 30 s fresh,
- * and kept current by this device's own reader saves); the map (`useReadalong`, once per
- * map) only once `readingAhead` holds.
+ * place Resume plays from is known (`progress` undefined: still on its way, or its read
+ * failed; null: none), the server serves maps and the book's is ready and readable
+ * (`readalongReady`), no Track W offer is showing or may still come (`otherOffer`: its line
+ * wins), the book is not playing (playing makes listening the newer) and not finished. Then
+ * the server's reading row (small, 30 s fresh, and kept current by this device's own reader
+ * saves); the map (`useReadalong`) only once `readingAhead` holds and that place was not
+ * placed on that map before (`placedTimes`).
  */
 export function useListenFromReading({
   target,
@@ -142,7 +170,7 @@ export function useListenFromReading({
   const ebooks = useCapability('ebooks', connectionId);
   const ready = readalongReady(readalong, book, canRead(ebooks, book));
   const listening = listeningOf(progress, here);
-  const asked = ready && !otherOffer && !playing && !listening?.finished;
+  const asked = progress !== undefined && ready && !otherOffer && !playing && !listening?.finished;
   const reading = useServerReadingProgress(libraryId, path, connectionId, asked).data;
   // A save of this device's reader answers with the server's row: that is the row now.
   useEffect(
@@ -155,15 +183,23 @@ export function useListenFromReading({
     [qc, cid, libraryId, path],
   );
   const ahead = asked && readingAhead({ reading, listening, duration });
+  const generatedAt = book?.readalong?.generated_at ?? '';
+  const cfi = reading?.cfi;
+  const timeKey = cfi ? `${cid}|${libraryId}|${path}|${generatedAt}|${cfi}` : null;
+  const placed = placedTime(timeKey);
   const map = useReadalong(
     libraryId,
     path,
-    { enabled: ahead, generatedAt: book?.readalong?.generated_at ?? '' },
+    { enabled: ahead && placed === null, generatedAt },
     connectionId,
   ).data;
-  // Once per map and place, not on every render of the book page.
-  const cfi = reading?.cfi;
-  const time = useMemo(() => (map && cfi ? timeAtCfi(map, cfi) : undefined), [map, cfi]);
+  // Once per map and place, and only while it may be offered: not on every render of the
+  // book page, nor while it plays with the map and the row still cached.
+  const usable = ahead ? map : undefined;
+  const time = useMemo(() => {
+    if (placed !== null) return placed;
+    return usable && timeKey && cfi ? placeOnMap(timeKey, usable, cfi) : undefined;
+  }, [placed, usable, timeKey, cfi]);
   if (!ahead) return null;
   return listenFromReadingOffer({ reading, listening, duration, time });
 }
