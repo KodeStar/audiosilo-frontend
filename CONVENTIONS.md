@@ -2237,7 +2237,8 @@ again too: a token made on a device ends with the sign-ins made there (the serve
   `useEreadersManager` (a ref guards a second submit before `isPending` re-renders).
 - **The secret is never stored**: it lives in the manager's state until the dialog is dismissed (not
   the secure store, not the query cache; the manager resets the create mutation once the answer is in
-  `made`, and its `gcTime: 0` drops it from the mutation cache).
+  `made`, and its `gcTime: 0` drops it from the mutation cache; `Dialog` lets go of the content it
+  kept for the closing commit).
   Plain monospace, never grouped: KOReader takes it typed exactly, all lower case.
 - **Addresses**: `ereaderUrls` puts `kosync_path` / `opds_path` on `serverLinkUrl`
   (`src/lib/server-address.ts`, shared with the calendar link): the away address, else the one this

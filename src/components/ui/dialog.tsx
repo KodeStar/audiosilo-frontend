@@ -129,10 +129,12 @@ export function Dialog({
 }: React.ComponentProps<typeof DialogPrimitive.Root>) {
   const controlled = open !== undefined;
   const keep = useReleaseOnClose(!!open);
-  // The content of the last open render, kept through the closing commit.
+  // The content of the last open render, kept through the closing commit, and let go once
+  // closed (it may show a secret shown once: an e-reader token, an API key).
   const lastOpen = useRef<ReactNode>(children);
   useLayoutEffect(() => {
     if (open) lastOpen.current = children;
+    else if (!keep) lastOpen.current = null;
   });
   const holding = controlled && !open && keep;
   return (
