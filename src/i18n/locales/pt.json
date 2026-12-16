@@ -424,7 +424,7 @@
         "steps": {
           "title": "No KOReader",
           "one": "Abra Tools > Progress sync > Custom sync server e introduza o servidor de sincronização.",
-          "two": "Escolha Register / Login, depois Login, e introduza o nome de utilizador e o token.",
+          "two": "Escolha Register / Login, introduza o nome de utilizador e o token e depois escolha Login.",
           "three": "No mesmo menu, ative Automatically keep documents in sync."
         },
         "onceTitle": "Mostrado uma só vez",
