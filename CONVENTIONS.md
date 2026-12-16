@@ -2264,9 +2264,11 @@ again too: a token made on a device ends with the sign-ins made there (the serve
   reads this device's id and mirror), the book not playing and not finished; then the server's
   reading row (`useServerReadingProgress`, `qk.readingProgress`, 30 s fresh, set from this
   device's reader saves through `onReadingSaved`); the map (`useReadalong`) only once
-  `readingAhead` holds (the row newer than the listening place, its progression at least the
-  listening share less 0.05), and not for a place already placed on that map (`placedTimes`,
-  by connection, book, `generated_at` and CFI, the last 64); then `timeAtCfi` must land more
+  `readingNewer` holds (the row newer than the listening place; never a test of its
+  `progression` against the share of audio heard: front and back matter and audio of part of
+  the book skew one against the other, so only the map's time says which is further), and not
+  for a place already placed on that map (`placedTimes`, by connection, book, `generated_at`
+  and CFI, the last 64: a place behind is read off the map once); then `timeAtCfi` must land more
   than `MOVE_THRESHOLD_S` past where Resume plays from (never back, never within 30 s). The
   press plays there (`play({ at: { position } })`, a `jump` span); listening is then the
   newer, so no answered key is stored; `PlaceOfferLine` holds the pressed keys of both lines

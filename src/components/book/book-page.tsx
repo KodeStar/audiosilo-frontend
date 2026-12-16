@@ -675,7 +675,6 @@ function BookPage() {
                 progress={offerPlace}
                 here={resumePosition}
                 playing={live}
-                duration={total}
                 chapters={placedChapters}
                 onPlay={(position) => play({ at: { position } })}
               />

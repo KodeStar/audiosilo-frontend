@@ -793,8 +793,27 @@ describe('book page, listen from where you read', () => {
     );
   });
 
-  it('never fetches the map when the reading place is behind the listening one', async () => {
+  it('offers a place further on in the audio though its progression reads as behind', async () => {
+    // Listening a third of the way through the audio, the e-reader 10% through the pages
+    // (back matter, or audio of part of the book): the map puts the place at 1250 s.
+    mockProgress = progressAt(1000);
+    mockReading = { ...KOBO, cfi: 'epubcfi(/6/42!/4/2/26/1:620)', progression: 0.1 };
+    await mountAt('desktop');
+    expect(
+      await screen.findByText('Your e-reader (Kobo Clara) is further: Chapter 2, 4:10'),
+    ).toBeTruthy();
+  });
+
+  it('reads a place behind the listening one off the map once, and never offers it', async () => {
+    // A CFI of its own: `placedTimes` outlives each test's page.
     mockProgress = progressAt(2400);
+    mockReading = { ...KOBO, cfi: 'epubcfi(/6/42!/4/2/26/1:610)' };
+    await mountAt('desktop');
+    expect(mapAsked()).toBe(true);
+    expect(screen.queryByTestId('listen-from-reading')).toBeNull();
+    // The page again later, the same reading row standing: no map read again.
+    await screen.unmount();
+    mockReadalongArgs.mockClear();
     await mountAt('desktop');
     expect(mockReadingArgs).toHaveBeenLastCalledWith(1, 'Author/Book', 'home', true);
     expect(mapAsked()).toBe(false);

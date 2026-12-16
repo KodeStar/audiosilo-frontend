@@ -32,7 +32,7 @@ import {
   ListenFromReadingLine,
   listenFromReadingOffer,
   type ListeningSide,
-  readingAhead,
+  readingNewer,
   type ReadingOffer,
   useListenFromReading,
 } from './listen-from-reading';
@@ -55,67 +55,52 @@ const listening = (p: Partial<NonNullable<ListeningSide>> = {}): ListeningSide =
   finished: false,
   ...p,
 });
-const DURATION = 3000;
-
-describe('readingAhead (the map-free gates)', () => {
-  it('holds for a newer reading row not behind the listening place', () => {
-    expect(readingAhead({ reading: reading(), listening: listening(), duration: DURATION })).toBe(
-      true,
-    );
+describe('readingNewer (the map-free gates)', () => {
+  it('holds for a reading row newer than the listening place', () => {
+    expect(readingNewer({ reading: reading(), listening: listening() })).toBe(true);
   });
 
-  it('holds with no listening place at all', () => {
-    expect(readingAhead({ reading: reading(), listening: null, duration: DURATION })).toBe(true);
+  it('holds with no listening place at all, or one with no stamp', () => {
+    expect(readingNewer({ reading: reading(), listening: null })).toBe(true);
+    expect(
+      readingNewer({ reading: reading(), listening: listening({ updatedAt: undefined }) }),
+    ).toBe(true);
   });
 
   it('fails with no reading row', () => {
-    expect(readingAhead({ reading: null, listening: listening(), duration: DURATION })).toBe(false);
-    expect(readingAhead({ reading: undefined, listening: null, duration: DURATION })).toBe(false);
+    expect(readingNewer({ reading: null, listening: listening() })).toBe(false);
+    expect(readingNewer({ reading: undefined, listening: null })).toBe(false);
   });
 
   it('fails when listening is as new or newer (playing from there closes the offer)', () => {
     const at = '2026-12-16T10:00:00Z';
     expect(
-      readingAhead({
+      readingNewer({
         reading: reading({ updated_at: at }),
         listening: listening({ updatedAt: at }),
-        duration: DURATION,
       }),
     ).toBe(false);
     expect(
-      readingAhead({
+      readingNewer({
         reading: reading(),
         listening: listening({ updatedAt: '2026-12-16T11:00:00Z' }),
-        duration: DURATION,
       }),
     ).toBe(false);
   });
 
   it('fails for a finished book', () => {
-    expect(
-      readingAhead({
-        reading: reading(),
-        listening: listening({ finished: true }),
-        duration: DURATION,
-      }),
-    ).toBe(false);
+    expect(readingNewer({ reading: reading(), listening: listening({ finished: true }) })).toBe(
+      false,
+    );
   });
 
-  it('fails when the reading progression is clearly behind the listening share', () => {
-    // Listening at 80%: reading at 74% is behind by more than the slack, 76% is not.
-    const at80 = listening({ position: 2400 });
+  it("holds whatever the row's progression: pages and audio do not line up", () => {
+    // Listening 80% through the audio, the e-reader 30% through the pages (a recording of
+    // part of the book, or back matter): only the map can say which is further.
     expect(
-      readingAhead({
-        reading: reading({ progression: 0.74 }),
-        listening: at80,
-        duration: DURATION,
-      }),
-    ).toBe(false);
-    expect(
-      readingAhead({
-        reading: reading({ progression: 0.76 }),
-        listening: at80,
-        duration: DURATION,
+      readingNewer({
+        reading: reading({ progression: 0.3 }),
+        listening: listening({ position: 2400 }),
       }),
     ).toBe(true);
   });
@@ -123,7 +108,7 @@ describe('readingAhead (the map-free gates)', () => {
 
 describe('listenFromReadingOffer', () => {
   const offer = (time: number | undefined, l: ListeningSide = listening()) =>
-    listenFromReadingOffer({ reading: reading(), listening: l, duration: DURATION, time });
+    listenFromReadingOffer({ reading: reading(), listening: l, time });
 
   it("offers the sentence's time when it is more than 30 s past the listening place", () => {
     expect(offer(1800)).toEqual({
@@ -159,7 +144,6 @@ describe('listenFromReadingOffer', () => {
     const got = listenFromReadingOffer({
       reading: reading({ source: undefined, device_name: 'Pixel 8' }),
       listening: listening(),
-      duration: DURATION,
       time: 1800,
     });
     expect(got).toEqual({
@@ -240,7 +224,6 @@ describe('useListenFromReading', () => {
           book: BOOK,
           progress: null,
           here: undefined,
-          duration: DURATION,
           playing: false,
           otherOffer: false,
         }),
@@ -276,7 +259,6 @@ describe('useListenFromReading', () => {
           book: BOOK,
           progress: null,
           here: undefined,
-          duration: DURATION,
           playing: false,
           otherOffer: false,
         }),

@@ -23,7 +23,6 @@ export function PlaceOfferLine({
   progress,
   here,
   playing,
-  duration,
   chapters,
   onPlay,
 }: {
@@ -36,7 +35,6 @@ export function PlaceOfferLine({
   here: number | undefined;
   /** The book is loaded and playing. */
   playing: boolean;
-  duration: number;
   chapters: Pick<Chapter, 'book_offset' | 'title'>[];
   onPlay: (position: number) => void;
 }) {
@@ -49,7 +47,6 @@ export function PlaceOfferLine({
     book,
     progress,
     here,
-    duration,
     playing,
     // An offer, or one not known yet (`undefined`).
     otherOffer: listeningOffer !== null,

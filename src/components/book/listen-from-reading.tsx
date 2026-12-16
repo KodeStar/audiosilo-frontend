@@ -21,10 +21,7 @@ import { OfferLine, type Target } from './listening-offer';
 // moves by itself, and the listening place is never touched until a press plays there.
 
 /** The reading row's fields the offer reads. */
-type Reading = Pick<
-  ReadingProgress,
-  'cfi' | 'progression' | 'updated_at' | 'device_id' | 'device_name' | 'source'
->;
+type Reading = Pick<ReadingProgress, 'cfi' | 'updated_at' | 'device_id' | 'device_name' | 'source'>;
 
 /** Where the listener is: the place Resume plays from (the player's while this book is
  * loaded), when that place was written, and whether the book is finished. Null: never
@@ -43,38 +40,28 @@ export type ReadingOffer = {
   key: string;
 };
 
-/** How far behind the reading place's progression the listening place may be and still be
- * worth fetching the map for (a progression is pages, a share of time is audio: they differ). */
-const PROGRESSION_SLACK = 0.05;
-
 /**
  * The map-free half of the gate (decision 17): a reading row, written after the listening
- * place (or no listening place), the book not finished, and the reading place's progression
- * not clearly behind where the listener is (`position / duration`, less
- * `PROGRESSION_SLACK`). Only then is the map worth asking for. Pure.
+ * place (or no listening place), and the book not finished. Only then is the map worth
+ * asking for. No test on the row's `progression` against the share of the audio heard: pages
+ * and audio do not line up (front and back matter, a recording of part of the book), so a
+ * place further on in the narration can read as behind; the map's time is the test. Pure.
  */
-export function readingAhead({
+export function readingNewer({
   reading,
   listening,
-  duration,
 }: {
   reading: Reading | null | undefined;
   listening: ListeningSide;
-  duration: number;
 }): boolean {
   if (!reading) return false;
   if (!listening) return true;
   if (listening.finished) return false;
-  if (listening.updatedAt && timeOf(reading.updated_at) <= timeOf(listening.updatedAt)) {
-    return false;
-  }
-  return (
-    !(duration > 0) || reading.progression >= listening.position / duration - PROGRESSION_SLACK
-  );
+  return !listening.updatedAt || timeOf(reading.updated_at) > timeOf(listening.updatedAt);
 }
 
 /**
- * The offer (decision 15), or null: `readingAhead`, and the narration's time at the reading
+ * The offer (decision 15), or null: `readingNewer`, and the narration's time at the reading
  * place (`time`, `timeAtCfi` over the map; undefined for no map, a stale one, or a place
  * before its first sentence) more than `MOVE_THRESHOLD_S` past the listening place. Never an
  * offer to move back, nor within 30 s. Pure.
@@ -82,15 +69,13 @@ export function readingAhead({
 export function listenFromReadingOffer({
   reading,
   listening,
-  duration,
   time,
 }: {
   reading: Reading | null | undefined;
   listening: ListeningSide;
-  duration: number;
   time: number | undefined;
 }): ReadingOffer | null {
-  if (!reading || !readingAhead({ reading, listening, duration })) return null;
+  if (!reading || !readingNewer({ reading, listening })) return null;
   if (time === undefined || !(time > (listening?.position ?? 0) + MOVE_THRESHOLD_S)) return null;
   return {
     position: time,
@@ -143,15 +128,14 @@ function placeOnMap(key: string, map: Parameters<typeof timeAtCfi>[0], cfi: stri
  * (`readalongReady`), no Track W offer is showing or may still come (`otherOffer`: its line
  * wins), the book is not playing (playing makes listening the newer) and not finished. Then
  * the server's reading row (small, 30 s fresh, and kept current by this device's own reader
- * saves); the map (`useReadalong`) only once `readingAhead` holds and that place was not
- * placed on that map before (`placedTimes`).
+ * saves); the map (`useReadalong`) only once `readingNewer` holds and that place was not
+ * placed on that map before (`placedTimes`), so a place behind is read off the map once.
  */
 export function useListenFromReading({
   target,
   book,
   progress,
   here,
-  duration,
   playing,
   otherOffer,
 }: {
@@ -159,7 +143,6 @@ export function useListenFromReading({
   book: Pick<Book, 'ebook' | 'readalong'> | undefined;
   progress: PlacedProgress | null | undefined;
   here: number | undefined;
-  duration: number;
   playing: boolean;
   otherOffer: boolean;
 }): ReadingOffer | null {
@@ -187,7 +170,7 @@ export function useListenFromReading({
       }),
     [qc, cid, libraryId, path],
   );
-  const ahead = asked && readingAhead({ reading, listening, duration });
+  const newer = asked && readingNewer({ reading, listening });
   const generatedAt = book?.readalong?.generated_at ?? '';
   const cfi = reading?.cfi;
   const timeKey = cfi ? `${cid}|${libraryId}|${path}|${generatedAt}|${cfi}` : null;
@@ -199,18 +182,18 @@ export function useListenFromReading({
   const map = useReadalong(
     libraryId,
     path,
-    { enabled: ahead && placed === null, generatedAt },
+    { enabled: newer && placed === null, generatedAt },
     connectionId,
   ).data;
   // Once per map and place, and only while it may be offered: not on every render of the
   // book page, nor while it plays with the map and the row still cached.
-  const usable = ahead ? map : undefined;
+  const usable = newer ? map : undefined;
   const time = useMemo(() => {
     if (placed !== null) return placed;
     return usable && timeKey && cfi ? placeOnMap(timeKey, usable, cfi) : undefined;
   }, [placed, usable, timeKey, cfi]);
-  if (!ahead) return null;
-  return listenFromReadingOffer({ reading, listening, duration, time });
+  if (!newer) return null;
+  return listenFromReadingOffer({ reading, listening, time });
 }
 
 /**
