@@ -5,6 +5,7 @@ import {
   type GestureResponderEvent,
   Platform,
   type StyleProp,
+  useWindowDimensions,
   View,
   type ViewProps,
   type ViewStyle,
@@ -281,4 +282,13 @@ export function DialogIcon({
       <Icon name={name} size={18} color={themed[color]} />
     </View>
   );
+}
+
+/** A dialog body's scroller height: the dialog has no height cap of its own on a native
+ * phone (only while the keyboard is up, `keyboardCap`), so the body scrolls within most of
+ * the window, and shrinks (`flexShrink`) under the keyboard's cap so the footer stays on
+ * screen. */
+export function useBodyCap() {
+  const { height } = useWindowDimensions();
+  return Math.round(height * (useLayout() === 'phone' ? 0.6 : 0.62));
 }

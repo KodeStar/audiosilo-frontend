@@ -29,6 +29,7 @@ import {
   DialogHeader,
   DialogIcon,
   DialogTitle,
+  useBodyCap,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -42,7 +43,6 @@ import { type Profile, profileOf, renameProfile } from '@/stores/profiles';
 import { type Connection, useSession } from '@/stores/session';
 
 import { AccessPicker, memberBooksName } from './access-picker';
-import { useBodyCap } from './add-member-dialog';
 import {
   collectionIdsFor,
   confirmsName,

@@ -1,7 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { ScrollView, View } from 'react-native';
 
-import { useBodyCap } from '@/components/household/add-member-dialog';
 import { Button } from '@/components/ui/button';
 import { CodeBox, CopyButton } from '@/components/ui/copy-button';
 import {
@@ -11,6 +10,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  useBodyCap,
 } from '@/components/ui/dialog';
 import { Notice } from '@/components/ui/notice';
 import { Text } from '@/components/ui/text';
