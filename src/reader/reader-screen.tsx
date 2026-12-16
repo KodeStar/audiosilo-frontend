@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import {
   AppState,
@@ -1163,6 +1164,19 @@ function NotSavedCard({
   );
 }
 
+/** The offer's words: an e-reader's place (KOReader sync, `source: 'koreader'`) says so, its
+ * token's name in brackets ("On your e-reader (Kobo Clara) you were at 62%. Jump there?"). */
+function offerLabel(t: TFunction, offer: JumpOffer, percent: number): string {
+  if (offer.source === 'koreader') {
+    return offer.deviceName
+      ? t('reader.offer.ereader', { device: offer.deviceName, percent })
+      : t('reader.offer.ereaderUnnamed', { percent });
+  }
+  return offer.deviceName
+    ? t('reader.offer.device', { device: offer.deviceName, percent })
+    : t('reader.offer.unknown', { percent });
+}
+
 /** "On Pixel 8 you were at 60%. Jump there?" with Jump and Stay: non-blocking, at the foot
  * of the page. */
 function JumpOfferCard({
@@ -1179,9 +1193,7 @@ function JumpOfferCard({
   return (
     <FootCard testID="reader-jump-offer" role="status" className="flex-row items-center gap-2">
       <Text variant="label" className="min-w-0 flex-1">
-        {offer.deviceName
-          ? t('reader.offer.device', { device: offer.deviceName, percent })
-          : t('reader.offer.unknown', { percent })}
+        {offerLabel(t, offer, percent)}
       </Text>
       <Button size="sm" title={t('reader.offer.jump')} onPress={onJump} />
       <Button variant="ghost" size="sm" title={t('reader.offer.stay')} onPress={onStay} />

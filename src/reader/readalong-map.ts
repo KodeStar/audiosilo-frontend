@@ -1,6 +1,8 @@
 import type { ReadalongMap, ReadalongSpan } from '@/api/types';
 import { isRecord } from '@/lib/storage-keys';
 
+import { type CfiPoint, cfiPoint, compareCfi, pointWithin } from './cfi-order';
+
 /**
  * The player's check of a read-along map (Bridge Phase 3c, `audiosilo-readalong/v1`) as the
  * server sends it (`client.readalong`) or a download kept it. The server checks only the
@@ -130,4 +132,52 @@ export function cfiAt(map: ReaderReadalongMap, t: number): string | undefined {
     }
   }
   return best?.cfi;
+}
+
+/** A map's sentences in CFI order, each with where it starts (`timeAtCfi`), read once per map. */
+type OrderedSpan = { point: CfiPoint; start: number };
+const ordered = new WeakMap<Pick<ReadalongMap, 'sections'>, OrderedSpan[]>();
+
+function spansInOrder(map: Pick<ReadalongMap, 'sections'>): OrderedSpan[] {
+  let spans = ordered.get(map);
+  if (!spans) {
+    spans = [];
+    for (const section of map.sections) {
+      for (const span of section.spans) {
+        const point = cfiPoint(span.cfi);
+        if (point) spans.push({ point, start: span.start });
+      }
+    }
+    // By the spine step first, then the path and the offset (`compareCfi`); a stable sort,
+    // so two sentences at one place keep the map's order.
+    spans.sort((a, b) => compareCfi(a.point, b.point));
+    ordered.set(map, spans);
+  }
+  return spans;
+}
+
+/**
+ * Where the narration reads a reading place (v2.8.0 B3b, "Listen from where you read"): the
+ * `start` (whole-book seconds) of the last sentence whose CFI is at or before `cfi`, or
+ * undefined before the first sentence, for a CFI that names no place, or a map with none.
+ * `cfiAt`'s way back. A place at an element's start (KOReader's page at a chapter's start,
+ * `epubcfi(/6/42!/4/2)`) is at the first sentence inside that element, not the sentence
+ * before it. The map's spans are put in CFI order once per map (memoised by its identity).
+ */
+export function timeAtCfi(map: Pick<ReadalongMap, 'sections'>, cfi: string): number | undefined {
+  const at = cfiPoint(cfi);
+  if (!at) return undefined;
+  const spans = spansInOrder(map);
+  // The first sentence after the place (binary search), so the one before it is the last at
+  // or before.
+  let lo = 0;
+  let hi = spans.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (compareCfi(spans[mid].point, at) <= 0) lo = mid + 1;
+    else hi = mid;
+  }
+  const next = spans[lo];
+  if (next && pointWithin(at, next.point)) return next.start;
+  return lo > 0 ? spans[lo - 1].start : undefined;
 }

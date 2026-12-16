@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
-import { useCapability } from '@/api/hooks';
 import type { Chapter, Progress } from '@/api/types';
 import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
@@ -46,29 +45,27 @@ export function useListeningOffer(
 
 /**
  * The book page's line under its actions when another device left this book somewhere
- * else (Sync v2): "On Chris's Watch: Chapter 12, 4:10 · Play from there". Playing from
- * there answers the offer (its row's version acknowledged, the place noted), so it is not
- * offered again; the player's toast offers the same place with Jump and Stay.
+ * else (Sync v2): "On Chris's Watch: Chapter 12, 4:10 · Play from there", for the `offer`
+ * `useListeningOffer` found on `row` (`PlaceOfferLine` picks it over the reading offer).
+ * Playing from there answers the offer (its row's version acknowledged, the place noted),
+ * so it is not offered again; the player's toast offers the same place with Jump and Stay.
  */
 export function ListeningOfferLine({
   target,
   row,
-  here,
+  offer,
   chapters,
   onPlay,
 }: {
   target: Target;
-  row: Progress | null | undefined;
-  here: number | undefined;
+  row: Progress;
+  offer: PlaceOffer;
   chapters: Pick<Chapter, 'book_offset' | 'title'>[];
   onPlay: (position: number) => void;
 }) {
   const { t } = useTranslation();
-  // A Sync v2 offer: only a server with `listening_sync` keeps the other place.
-  const synced = useCapability('listening_sync', target.connectionId) === true;
-  const offer = useListeningOffer(target, synced ? row : null, here);
   const [answered, setAnswered] = useState<string | null>(null);
-  if (!offer || !row || answered === offer.key) return null;
+  if (answered === offer.key) return null;
   const place = describePlace(chapters, offer.position, { bare: true });
   const play = () => {
     setAnswered(offer.key);

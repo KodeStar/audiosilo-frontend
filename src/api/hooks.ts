@@ -1460,6 +1460,27 @@ export function useReadingPlace(
   });
 }
 
+/** How long the book page trusts the server's reading row (`useServerReadingProgress`). */
+const SERVER_READING_STALE_MS = 30_000;
+
+/** The server's own reading row of a book (capability `ebooks`; null: none), for the book
+ * page's "Listen from where you read" (v2.8.0 B3b): the server's alone, never this device's
+ * places (`useReadingPlace` is where the reader opens), asked only while `enabled`. */
+export function useServerReadingProgress(
+  libraryId: number,
+  path: string,
+  connectionId: string | undefined,
+  enabled: boolean,
+) {
+  return useCapabilityQuery(
+    'ebooks',
+    (cid) => qk.readingProgress(cid, libraryId, path),
+    (api, signal) => api.readingProgress(libraryId, path, signal),
+    connectionId,
+    { ready: enabled && path.length > 0, staleTime: SERVER_READING_STALE_MS },
+  );
+}
+
 /** A book's read-along map (capability `readalong`, Bridge Phase 3c), checked span by span
  * (`client.readalong`), asked only while `enabled` with the `generated_at` of the map the
  * book says is ready (`Book.readalong`; `readalongReady` in `src/reader/readalong-gating.ts`

@@ -2251,6 +2251,23 @@ again too: a token made on a device ends with the sign-ins made there (the serve
   ("End Evie's e-reader Kobo Clara?") and toasted. The owner makes none here (B3 owner answer Q3).
   Strings under `account.ereaders.*` and `household.ereaders.*` (`locales.test.ts` holds every
   language to English's keys and placeholders).
+- **The two reading offers (B3b; client-only, no wire)**. The reader's Jump card names a place
+  KOReader pushed as the e-reader's (`JumpOffer.source` from the kept row's `source`:
+  `reader.offer.ereader` / `ereaderUnnamed`). The book page's "Listen from where you read"
+  (`listen-from-reading.tsx`, owner answer Q2: that page only, no player toast, nothing in
+  `store.ts`) is one line under the actions; `PlaceOfferLine` shows Track W's
+  `ListeningOfferLine` when `useListeningOffer` has an offer (answered or not), else this one.
+  Gates (decision 15): `readalongReady`, no Track W offer, the book not playing and not
+  finished; then the server's reading row (`useServerReadingProgress`, `qk.readingProgress`,
+  30 s fresh, set from this device's reader saves through `onReadingSaved`); the map
+  (`useReadalong`) only once `readingAhead` holds (the row newer than the listening place,
+  its progression at least the listening share less 0.05); then `timeAtCfi` must land more
+  than `MOVE_THRESHOLD_S` past where Resume plays from (never back, never within 30 s). The
+  press plays there (`play({ at: { position } })`, a `jump` span); listening is then the
+  newer, so no answered key is kept. `timeAtCfi` (`readalong-map.ts`) is the start of the last
+  sentence at or before the CFI in `cfi-order.ts`'s order (spine step, path steps, offset; a
+  range is its parent and start; assertions and side bias read past; an element's start is
+  at its first sentence), the map's spans sorted once per map (a `WeakMap`).
 
 **Spoiler gating by listening progress** (`src/components/library/meta-gating.ts`,
 all pure + tested). The listener's position is a 1-based chapter NUMBER derived

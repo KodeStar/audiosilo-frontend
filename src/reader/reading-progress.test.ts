@@ -1697,6 +1697,18 @@ describe('jumpOffer', () => {
     ).toBeNull();
   });
 
+  it("carries an e-reader place's source (KOReader sync), and none for a player's", () => {
+    const offer = (p: Partial<ReadingProgress>) =>
+      jumpOffer(kept({ cfi: CFI_B, progression: 0.62, ...p }), { cfi: CFI_A, progression: 0.2 });
+    expect(offer({ source: 'koreader', device_name: 'Kobo Clara' })).toEqual({
+      cfi: CFI_B,
+      progression: 0.62,
+      deviceName: 'Kobo Clara',
+      source: 'koreader',
+    });
+    expect(offer({})).not.toHaveProperty('source');
+  });
+
   it('names no device when the server has no name for it', () => {
     expect(
       jumpOffer(kept({ cfi: CFI_B, progression: 0.6, device_name: undefined }), {

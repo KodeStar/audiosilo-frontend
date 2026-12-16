@@ -1583,6 +1583,14 @@
       "unknown": "Auf einem anderen Gerät: {{place}}",
       "play": "Dort weiterhören",
       "playLabel": "Ab {{place}} abspielen"
+    },
+    "readingOffer": {
+      "ereader": "Dein E-Reader ({{device}}) ist weiter: {{place}}",
+      "ereaderUnnamed": "Dein E-Reader ist weiter: {{place}}",
+      "device": "Auf {{device}} hast du weiter gelesen: {{place}}",
+      "unknown": "Du hast weiter gelesen: {{place}}",
+      "listen": "Dort weiterhören",
+      "listenLabel": "Ab {{place}} hören"
     }
   },
   "bridge": {
@@ -3454,6 +3462,8 @@
     "offer": {
       "device": "Auf {{device}} warst du bei {{percent}} %. Dorthin springen?",
       "unknown": "Auf einem anderen Gerät warst du bei {{percent}} %. Dorthin springen?",
+      "ereader": "Auf deinem E-Reader ({{device}}) warst du bei {{percent}} %. Dorthin springen?",
+      "ereaderUnnamed": "Auf deinem E-Reader warst du bei {{percent}} %. Dorthin springen?",
       "jump": "Springen",
       "stay": "Bleiben"
     },

@@ -47,6 +47,10 @@ export const qk = {
   /** Where the ebook reader opens a book (`useReadingPlace`). */
   readingPlace: (cid: string, lib: number, path: string) =>
     ['readingPlace', cid, lib, path] as const,
+  /** The server's own reading row of a book (`useServerReadingProgress`: the book page's
+   * "Listen from where you read"), apart from where the reader opens. */
+  readingProgress: (cid: string, lib: number, path: string) =>
+    ['readingProgress', cid, lib, path] as const,
   bookmarks: (cid: string, lib: number, path: string) => ['bookmarks', cid, lib, path] as const,
   notes: (cid: string, lib: number, path: string) => ['notes', cid, lib, path] as const,
   history: (cid: string, lib: number, path: string) => ['history', cid, lib, path] as const,

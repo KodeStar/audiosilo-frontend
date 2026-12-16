@@ -105,7 +105,7 @@ import {
 import { BookSkeleton } from './book-skeleton';
 import { BookTabPanel } from './book-tab-panel';
 import { HeroActions } from './hero-actions';
-import { ListeningOfferLine } from './listening-offer';
+import { PlaceOfferLine } from './place-offer-line';
 
 /** How long the page trusts its book's bookmarks and notes (the tab counts and pins):
  * every write invalidates them, so this only bounds another device's new ones. */
@@ -659,11 +659,15 @@ function BookPage() {
           footer={
             <>
               <DownloadProgress libraryId={libraryId} path={relPath} />
-              <ListeningOfferLine
+              <PlaceOfferLine
                 target={target}
+                book={book}
+                progress={progress}
                 row={serverRow}
                 here={resumePosition}
-                chapters={chapterData?.chapters ?? []}
+                playing={live}
+                duration={total}
+                chapters={chapters}
                 onPlay={(position) => play({ at: { position } })}
               />
               <GenerateStatus model={generate} />
