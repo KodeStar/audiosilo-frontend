@@ -1299,10 +1299,11 @@ export function useNextBook(
  * would never reach the mirror, and a downloaded book opened offline had no place.
  *
  * `reread`: `staleTime` 0, so a mount, or the query enabled once the book is in, reads the
- * server's row again. The book page asks
- * it for the book this device holds loaded and paused (fe#644): its entry was last written by
- * this device's own sync answer (`listening-outbox.ts`), so it read as fresh while another
- * device may have saved a newer place since. */
+ * server's row again. The book page asks it for the book this device holds loaded and paused
+ * (fe#644): its entry was last written by this device's own sync answer
+ * (`listening-outbox.ts`), so it read as fresh while another device may have saved a newer
+ * place since. A page that stays open is read again only when the entry is invalidated (a
+ * pause, the store's `invalidateProgressLists`), never because another device saved. */
 export function useBookProgress(
   libraryId: number,
   path: string,
