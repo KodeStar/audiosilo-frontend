@@ -283,13 +283,10 @@ function BookPage() {
   // Where the listener is: the hero's place, the primary action, the spoiler gate.
   // Only once the item is in: until then the route's path may be a file inside the book,
   // which `useCanonicalBookPath` moves away from before anything reads a place (#130).
-  // Read again on opening (and on coming back to the window) while this book is loaded and
-  // paused (fe#644): this device's own sync answer left its entry fresh, and another device
-  // may have saved a place since, which only the server's row says (the offer under the
-  // actions). Not while it plays: its saves keep the row this device's own.
-  const progressQuery = useBookProgress(libraryId, path, !!book, undefined, {
-    reread: loaded && !live,
-  });
+  // Read again on opening while this book is loaded and paused (`reread`, fe#644), so the
+  // offer under the actions sees another device's newer place. Not while it plays: its saves
+  // keep the row this device's own.
+  const progressQuery = useBookProgress(libraryId, path, !!book, cid, { reread: loaded && !live });
   const progress = progressQuery.data ?? undefined;
   const serverName = useConnectionName(cid);
   const interval = useSettings((s) => s.virtualChapterInterval);

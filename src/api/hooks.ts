@@ -1298,8 +1298,8 @@ export function useNextBook(
  * app pauses its queries with none, as the browser does), the read would never run, so it
  * would never reach the mirror, and a downloaded book opened offline had no place.
  *
- * `reread`: the cached row is never fresh (`staleTime` 0), so a mount, the query enabled once
- * the book is in, or the window coming back reads the server's row again. The book page asks
+ * `reread`: `staleTime` 0, so a mount, or the query enabled once the book is in, reads the
+ * server's row again. The book page asks
  * it for the book this device holds loaded and paused (fe#644): its entry was last written by
  * this device's own sync answer (`listening-outbox.ts`), so it read as fresh while another
  * device may have saved a newer place since. */

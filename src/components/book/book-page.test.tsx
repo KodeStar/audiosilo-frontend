@@ -688,36 +688,20 @@ describe('book page primary action', () => {
     expect(screen.queryByRole('button', { name: 'Resume chapter 3' })).toBeNull();
   });
 
-  // fe#644: the loaded, paused book's cached row is this device's own sync answer, fresh
-  // while another device may have saved a place since: the page reads it again (`reread`),
-  // so Track W's line can offer that place. Not while the book plays, nor for a book not
-  // loaded (its cached row is the page's own read).
+  // fe#644: the page reads the loaded book's place again (`reread`) only while it is paused.
   const rereadOf = () => (mockProgressArgs.mock.lastCall?.[4] as { reread?: boolean })?.reread;
 
-  it("reads the loaded, paused book's place again on opening", async () => {
-    mockProgress = progressAt(500);
-    player.patch({
-      nowPlaying: THIS_BOOK as never,
-      bookPosition: 500,
-      snapshot: { ...player.usePlayer.getState().snapshot, state: 'paused' },
-    });
+  it.each([
+    ['paused', true],
+    ['playing', false],
+  ])("reads the loaded book's place again on opening while %s: %s", async (state, reread) => {
+    player.patch({ nowPlaying: THIS_BOOK as never, bookPosition: 500 });
+    player.setPlayState(state);
     await mountAt('desktop');
-    expect(rereadOf()).toBe(true);
-  });
-
-  it('keeps the cached place while the loaded book plays', async () => {
-    mockProgress = progressAt(500);
-    player.patch({
-      nowPlaying: THIS_BOOK as never,
-      bookPosition: 500,
-      snapshot: { ...player.usePlayer.getState().snapshot, state: 'playing' },
-    });
-    await mountAt('desktop');
-    expect(rereadOf()).toBe(false);
+    expect(rereadOf()).toBe(reread);
   });
 
   it('keeps the cached place of a book not loaded', async () => {
-    mockProgress = progressAt(500);
     await mountAt('desktop');
     expect(rereadOf()).toBe(false);
   });
