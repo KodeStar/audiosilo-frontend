@@ -12,7 +12,7 @@ jest.mock('@/lib/device-online', () => ({
   watchDeviceOnline: () => () => undefined,
 }));
 const mockDeviceId = jest.fn<Promise<string>, []>();
-const mockReadMirror = jest.fn<Promise<null>, unknown[]>();
+const mockReadMirror = jest.fn<Promise<object | null>, unknown[]>();
 jest.mock('@/playback/progress-sync', () => ({
   ...jest.requireActual('@/playback/progress-sync'),
   getDeviceId: () => mockDeviceId(),
@@ -76,6 +76,34 @@ describe('useListeningOffer', () => {
     mockDeviceId.mockRejectedValue(new Error('storage'));
     const { result } = await renderHook(() => useListeningOffer(TARGET, row(), 600));
     await waitFor(() => expect(result.current).toBeNull());
+  });
+
+  // fe#644: the book loaded and paused here. The mirror holds this device's own record (its
+  // place, the version it acknowledged); `here` is the engine's place. A newer row of another
+  // device is offered; one this device already acknowledged (older, or the same) is not.
+  describe('for the book loaded and paused here', () => {
+    const mine = {
+      position: 600,
+      device_id: 'phone',
+      updated_at: '2026-12-16T09:59:00Z',
+      ack_version: 3,
+    };
+    beforeEach(() => {
+      mockDeviceId.mockResolvedValue('phone');
+      mockReadMirror.mockResolvedValue(mine);
+    });
+
+    it("offers another device's newer row", async () => {
+      const { result } = await renderHook(() => useListeningOffer(TARGET, row(), 600));
+      await waitFor(() => expect(result.current).toMatchObject({ position: 2100 }));
+    });
+
+    it('offers nothing for a row it acknowledged', async () => {
+      const { result } = await renderHook(() =>
+        useListeningOffer(TARGET, row({ version: 3 }), 600),
+      );
+      await waitFor(() => expect(result.current).toBeNull());
+    });
   });
 
   it('is null at once for no row, or a row no device wrote, and reads nothing', async () => {

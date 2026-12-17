@@ -3452,7 +3452,10 @@ media GETs only.
     in `ignored` (`ignoreOffer`, no acknowledgement). Older mirrors retain their previously
     recorded `answered` keys.
   - *Offers.* `offerOf` (above) feeds the player's toast (on the reconcile check and on each sync
-    answer, `onSyncAnswer`) and the book page's line (`listening-offer.tsx`). Throttles: a key is
+    answer, `onSyncAnswer`) and the book page's line (`listening-offer.tsx`). The page reads the
+    row of the book loaded and paused here again on opening (`useBookProgress`'s `reread`,
+    `staleTime` 0, fe#644): this device's own sync answer left that entry fresh, so another
+    device's newer place was never read and never offered. Throttles: a key is
     shown once a launch (`shownOffers`), a device's places at most once in 10 minutes per book
     (`OFFER_REPEAT_MS`: a device that plays on sends a new key every span), and an answered key
     never again. If a sync answer kept the other device's row over a listen from here

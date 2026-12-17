@@ -1,5 +1,5 @@
 import { onlineManager, QueryClientProvider } from '@tanstack/react-query';
-import { renderHook, waitFor } from '@testing-library/react-native';
+import { act, renderHook, waitFor } from '@testing-library/react-native';
 import type { ReactNode } from 'react';
 
 import { notifyQueriesSynchronously } from '@/testing/query-notify';
@@ -102,5 +102,67 @@ describe('the file place, on the cached chapters', () => {
     expect(queryClient.getQueryState(qk.chapters('c1', 1, 'B'))?.fetchStatus ?? 'idle').toBe(
       'idle',
     );
+  });
+});
+
+// fe#644: the book this device holds loaded and paused. Its cached row was written by this
+// device's own sync answer a moment ago, so it reads as fresh (the app's 30 s), while another
+// device may have saved a newer place since: the book page asks `reread` to read it again.
+describe('reread', () => {
+  const own = {
+    library_id: 1,
+    path: 'C',
+    position: 60,
+    duration: 3000,
+    finished: false,
+    playback_speed: 1,
+    version: 4,
+    device_id: 'dev-1',
+    updated_at: '2026-12-17T10:00:00Z',
+  };
+  const ipad = {
+    ...own,
+    position: 2000,
+    version: 5,
+    device_id: 'ipad',
+    device_name: 'iPad',
+    updated_at: '2026-12-17T10:00:04Z',
+  };
+
+  beforeEach(() => {
+    // The app's default (`provider.tsx`), on this book's entry alone.
+    queryClient.setQueryDefaults(qk.progress('c1', 1, 'C'), { staleTime: 30_000 });
+    queryClient.setQueryData(qk.progress('c1', 1, 'C'), own);
+    mockGetProgress.mockResolvedValue(ipad);
+    mockMirrored.mockImplementation(async (server: unknown) => server);
+  });
+  // `queryClient.clear()` keeps a key's defaults: put the client's back for the tests after.
+  afterEach(() => queryClient.setQueryDefaults(qk.progress('c1', 1, 'C'), {}));
+
+  it("reads the server's newer row over a fresh cached one", async () => {
+    const { result } = await renderHook(
+      () => useBookProgress(1, 'C', true, undefined, { reread: true }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.data).toMatchObject({ device_id: 'ipad' }));
+    expect(mockGetProgress).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a fresh cached row without it, asking nothing', async () => {
+    const { result } = await renderHook(() => useBookProgress(1, 'C', true), { wrapper });
+    expect(result.current.data).toMatchObject({ device_id: 'dev-1' });
+    await act(async () => {});
+    expect(mockGetProgress).not.toHaveBeenCalled();
+  });
+
+  it('reads again once the book is in, when the page opened before it', async () => {
+    const { result, rerender } = await renderHook(
+      ({ enabled }: { enabled: boolean }) =>
+        useBookProgress(1, 'C', enabled, undefined, { reread: true }),
+      { wrapper, initialProps: { enabled: false } },
+    );
+    expect(mockGetProgress).not.toHaveBeenCalled();
+    await rerender({ enabled: true });
+    await waitFor(() => expect(result.current.data).toMatchObject({ device_id: 'ipad' }));
   });
 });

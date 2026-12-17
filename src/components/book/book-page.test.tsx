@@ -688,6 +688,24 @@ describe('book page primary action', () => {
     expect(screen.queryByRole('button', { name: 'Resume chapter 3' })).toBeNull();
   });
 
+  // fe#644: the page reads the loaded book's place again (`reread`) only while it is paused.
+  const rereadOf = () => (mockProgressArgs.mock.lastCall?.[4] as { reread?: boolean })?.reread;
+
+  it.each([
+    ['paused', true],
+    ['playing', false],
+  ])("reads the loaded book's place again on opening while %s: %s", async (state, reread) => {
+    player.patch({ nowPlaying: THIS_BOOK as never, bookPosition: 500 });
+    player.setPlayState(state);
+    await mountAt('desktop');
+    expect(rereadOf()).toBe(reread);
+  });
+
+  it('keeps the cached place of a book not loaded', async () => {
+    await mountAt('desktop');
+    expect(rereadOf()).toBe(false);
+  });
+
   it('offers a new book from the start and a finished one again, with its date and stars', async () => {
     await mountAt('tablet');
     expect(screen.getByRole('button', { name: 'Start listening' })).toBeTruthy();
