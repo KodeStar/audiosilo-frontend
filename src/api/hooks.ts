@@ -1296,12 +1296,19 @@ export function useNextBook(
  *
  * Asked whatever the online flag says (`networkMode: 'always'`): held for the network (the
  * app pauses its queries with none, as the browser does), the read would never run, so it
- * would never reach the mirror, and a downloaded book opened offline had no place. */
+ * would never reach the mirror, and a downloaded book opened offline had no place.
+ *
+ * `reread`: the cached row is never fresh (`staleTime` 0), so a mount, the query enabled once
+ * the book is in, or the window coming back reads the server's row again. The book page asks
+ * it for the book this device holds loaded and paused (fe#644): its entry was last written by
+ * this device's own sync answer (`listening-outbox.ts`), so it read as fresh while another
+ * device may have saved a newer place since. */
 export function useBookProgress(
   libraryId: number,
   path: string,
   enabled: boolean,
   connectionId?: string,
+  { reread = false }: { reread?: boolean } = {},
 ) {
   const api = useOptionalApi(connectionId);
   const cid = useCid(connectionId);
@@ -1322,6 +1329,7 @@ export function useBookProgress(
     queryFn: ({ signal }) => fetchBookProgress(api!, cid, libraryId, path, signal),
     enabled: enabled && !!api && path.length > 0,
     networkMode: 'always',
+    ...(reread ? { staleTime: 0 } : {}),
     select,
   });
   const finish = useQueryPendingFinish(cid, libraryId, path, enabled && !!api, query);

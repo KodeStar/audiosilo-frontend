@@ -274,10 +274,22 @@ function BookPage() {
   // unmatched book's content generated on this server (the rails, the AudioSilo Meta links
   // and About's recording facts stay matched-only).
   const metaWork = bookMetaWork(meta, bookMetaEnabled);
+  const target = useMemo(
+    () => ({ connectionId: cid, libraryId, path: relPath }),
+    [cid, libraryId, relPath],
+  );
+  const loaded = usePlayer(selectIsLoaded(target));
+  const live = usePlayer((s) => loaded && selectIsTransportLive(s));
   // Where the listener is: the hero's place, the primary action, the spoiler gate.
   // Only once the item is in: until then the route's path may be a file inside the book,
   // which `useCanonicalBookPath` moves away from before anything reads a place (#130).
-  const progressQuery = useBookProgress(libraryId, path, !!book);
+  // Read again on opening (and on coming back to the window) while this book is loaded and
+  // paused (fe#644): this device's own sync answer left its entry fresh, and another device
+  // may have saved a place since, which only the server's row says (the offer under the
+  // actions). Not while it plays: its saves keep the row this device's own.
+  const progressQuery = useBookProgress(libraryId, path, !!book, undefined, {
+    reread: loaded && !live,
+  });
   const progress = progressQuery.data ?? undefined;
   const serverName = useConnectionName(cid);
   const interval = useSettings((s) => s.virtualChapterInterval);
@@ -292,12 +304,6 @@ function BookPage() {
     // A book /meta isn't asked for has nothing to wait for; a failed lookup is no answer.
     metaKnown: metaAnswered(bookMetaEnabled, book, meta),
   });
-  const target = useMemo(
-    () => ({ connectionId: cid, libraryId, path: relPath }),
-    [cid, libraryId, relPath],
-  );
-  const loaded = usePlayer(selectIsLoaded(target));
-  const live = usePlayer((s) => loaded && selectIsTransportLive(s));
   // `listening`: the player's live whole-book position while this book is loaded (in the
   // spoiler gate's coarse steps, never below the saved one), else the saved one; the
   // spoiler gate reads it. `resume`: where a press on the primary plays from (the loaded
