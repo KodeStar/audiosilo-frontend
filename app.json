@@ -2,7 +2,7 @@
   "expo": {
     "name": "AudioSilo",
     "slug": "audiosilo",
-    "version": "2.7.1",
+    "version": "2.8.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "audiosilo",
