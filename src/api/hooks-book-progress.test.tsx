@@ -136,6 +136,8 @@ describe('reread', () => {
     mockGetProgress.mockResolvedValue(ipad);
     mockMirrored.mockImplementation(async (server: unknown) => server);
   });
+  // `queryClient.clear()` keeps a key's defaults: put the client's back for the tests after.
+  afterEach(() => queryClient.setQueryDefaults(qk.progress('c1', 1, 'C'), {}));
 
   it("reads the server's newer row over a fresh cached one", async () => {
     const { result } = await renderHook(
