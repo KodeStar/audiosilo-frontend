@@ -693,12 +693,12 @@ type QueryValue = string | number | boolean | undefined | null;
 /** A list value is sent as the key repeated once per item (`name=A&name=B`). */
 type Query = Record<string, QueryValue | readonly QueryValue[]>;
 
-/** Options of `bookMeta` (capability `meta_bundle`; an older server ignores both). */
 /** When an answer's server said it was (its `Date` header: whole seconds, as ms since the
  * epoch) and when its request went and its answer came by this device's clock (ms): a
  * reading of the server's clock against this one's (`noteAnswerClock`). */
 export type AnswerClock = { date: number; sentAt: number; answeredAt: number };
 
+/** Options of `bookMeta` (capability `meta_bundle`; an older server ignores both). */
 export type BookMetaOptions = { includePrevious?: boolean; hideSpoilers?: boolean };
 
 /** Filters and sort of GET /libraries/{id}/books (`listBooks`): exact-match names, and
