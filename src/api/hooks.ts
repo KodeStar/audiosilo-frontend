@@ -3838,18 +3838,20 @@ export function useUpcomingAll(): {
   const refused = refusals.filter((r) => unreadable.has(r.connectionId));
   const saved = useSession((s) => s.connections);
   // `combine` re-runs whenever its identity changes, so it is keyed on what it reads (each
-  // connection, in order, its name, whether it is asked, and whether its flags could not be
-  // read): the merge and sort run per answer, not per render.
+  // connection, in order, its name, whether it is asked, whether its flags could not be
+  // read, and its flags' refusal: whether by a proxy, else null): the merge and sort run per
+  // answer, not per render.
   const sources = JSON.stringify(
-    apis.map(
-      ({ connection: c }) =>
-        [
-          c.id,
-          serverDisplayName(c, saved),
-          eligible.has(c.id),
-          unreadable.has(c.id) && !refused.some((r) => r.connectionId === c.id),
-        ] as const,
-    ),
+    apis.map(({ connection: c }) => {
+      const refusal = refused.find((r) => r.connectionId === c.id);
+      return [
+        c.id,
+        serverDisplayName(c, saved),
+        eligible.has(c.id),
+        unreadable.has(c.id) && !refusal,
+        refusal ? refusal.proxy : null,
+      ] as const;
+    }),
   );
   const combine = useCallback(
     (
@@ -3864,7 +3866,7 @@ export function useUpcomingAll(): {
         refetch: () => Promise<unknown>;
       }[],
     ) => {
-      const conns = JSON.parse(sources) as [string, string, boolean, boolean][];
+      const conns = JSON.parse(sources) as [string, string, boolean, boolean, boolean | null][];
       const answered = conns.flatMap(([connectionId, connectionName, asked], i) => {
         const data = results[i]?.data;
         return asked && data
@@ -3877,15 +3879,16 @@ export function useUpcomingAll(): {
       // A list refused for its sign-in (a revoked token) or by a proxy is named as a refusal
       // (sign in again, the proxy's notice), as the shell says it, never "didn't answer"
       // (fe#461).
-      const readRefusals = conns.flatMap(([connectionId, , asked], i) => {
+      const refusalAt = conns.map((conn, i): RefusedServer | undefined => {
         const r = results[i];
-        const refusal =
-          asked && r?.isError && !r.data ? refusedRead(connectionId, r.error) : undefined;
-        return refusal ? [refusal] : [];
+        if (conn[4] !== null) return { connectionId: conn[0], proxy: conn[4] };
+        return conn[2] && r?.isError && !r.data ? refusedRead(conn[0], r.error) : undefined;
       });
-      const failed = conns.flatMap(([connectionId, connectionName, asked, unread], i) => {
+      // The flags' refusals and the lists', in connection order.
+      const refusals = refusalAt.filter((r): r is RefusedServer => r !== undefined);
+      const failed = conns.flatMap(([, connectionName, asked, unread], i) => {
         const r = results[i];
-        if (readRefusals.some((x) => x.connectionId === connectionId)) return [];
+        if (refusalAt[i]) return [];
         return unread || (asked && r && failedRead(r)) ? [connectionName] : [];
       });
       return {
@@ -3899,7 +3902,7 @@ export function useUpcomingAll(): {
           status,
         })),
         failed,
-        readRefusals,
+        refusals,
         retry: () => {
           conns.forEach(([, , asked], i) => {
             if (asked && results[i]?.isError) void results[i].refetch();
@@ -3925,10 +3928,8 @@ export function useUpcomingAll(): {
   });
   // Retry reads the unreadable servers' flags again too (outside `combine`: the flags'
   // retry is a new function every render and would re-key it).
-  const { readRefusals, ...rest } = all;
   return {
-    ...rest,
-    refusals: [...refused, ...readRefusals],
+    ...all,
     retry: () => {
       all.retry();
       retryFlags();
