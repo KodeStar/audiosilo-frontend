@@ -2664,7 +2664,7 @@ media GETs only.
   stream, in the stream's order). A remote move tagged with the current native load commits
   the download's queue before the move lowers the resume floor. An untagged move at another
   index keeps the existing hold until commit. The commit moves the store's snapshot onto
-  the download's index by file too (a stream in `error` holds back the engine's own report). So does a move to another tab's place still out (`moveLateTabSeek`): its saves stay held and its deadline still holds the book at the shared place for Retry. A download
+  the download's index by file too (a stream in `error` holds back the engine's own report). So does a move to another tab's place still out (`moveLateTabSeek`): its saves stay held and its deadline still holds the book at the shared place for Retry. One that commits inside that move's 5 s wait takes the ask with it (`moveAsk`), and the wait's end reads the book, the place and the floor before the move from the ask (`tabPlaceOnto`, `floorOnto`, fe#463). A download
   landing while a load holds the store (`loadingBook`: a start, an adoption's reload) or a
   start is on its way (`startsInFlight`: one of the book already loaded holds nothing, and
   one that has not made its book the store's yet is seen by nothing) swaps once they are
@@ -2806,7 +2806,9 @@ media GETs only.
   markers between equal starts. So in a book whose files share a start, previous and next
   step in file order from the playing file's place (`stepInFileOrder` in `transport.ts`,
   `ChapterNav.step` on both watches) and seek to a file place; with every length known they
-  keep whole-book seconds. A chapter that maps to no file steps where a seek to its
+  keep whole-book seconds. Previous and next step from a seek still landing (the store's
+  `landingPlace`, as a skip does), so a second quick press moves on from the first's target.
+  A chapter that maps to no file steps where a seek to its
   whole-book start lands (`locate`, the playing file among files sharing it). A skip goes in
   play order too (`skipPlace`): never over a file of unknown length, forward it stays in it,
   back it stops at the start of the file after it. The phone and the watch Core tests read
@@ -3109,7 +3111,12 @@ media GETs only.
   marked `server_clock` (`progressToSave`) and compared by this device's clock, its stamp moved
   back by the connection's known skew (`localTimeOf`, fe#259): with the server's clock ahead,
   a row read back once hid this device's own captures for that long. The resume lookup and
-  the loaded book's place check compare server and local records on that same clock.
+  the loaded book's place check compare server and local records on that same clock. The
+  skew is a sync answer's (`server_time`), stored with the outbox; until one measures the
+  connection this launch, a place read's answer tells it by its `Date` header
+  (`readServerPlace`, `noteAnswerClock`, fe#463): that reading replaces the known skew (stored,
+  else 0) only when further from it than the header's second plus half the round trip, and
+  the resume lookup waits for it. A cross-origin web page cannot read the header (CORS).
   `mirrorSpanEnd`, a
   tab's `otherTabsPlace` and an explicit start's read of the book's speed and finish
   (`knownProgress`, against the cached place: `mirrorIsNewest`) compare through it too.
@@ -3196,7 +3203,12 @@ media GETs only.
     `not_applied`/`older` when sent apart from the span before it (a reason asked for, Stay's
     `stay` or `jump`, still wins). A move to where the place already is, in the same file (`movesNowhere`,
     Previous at the book's start; a book with unknown file lengths starts every file at 0) is no
-    move: the span goes on and no event says it. While a seek is still landing, the player
+    move: the span goes on and no event says it. Play going on from a file of unknown length
+    into a later one whose whole-book seconds are behind the span's (that file ran past the
+    next one's start, `playsOnBehind`) ends the span in the file it covered, and the book's
+    next span opens as a `jump` (after a buffer or a pause there too, `lastSpanEnd`): as a
+    `continue` the server's `resume_behind` backstop refused it until the place caught up
+    (fe#463). While a seek is still landing, the player
     compares the next move with its pending target and closes the span there. A move from 30
     back to 0 therefore sends `moved_back` even while the engine still reports 0. Until the
     seek lands no periodic save or cut runs, but a stop or a Mark as finished saves its target,
