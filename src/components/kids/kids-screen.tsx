@@ -222,7 +222,7 @@ export function KidsScreen() {
           onRetry={retry}
           onEndReached={loadMore}
           name={name}
-          proxyRefused={proxyRefused && !signedOut}
+          proxyRefused={proxyRefused}
           contentContainerStyle={{
             paddingTop: insets.top + (phone ? 16 : 28),
             paddingBottom: insets.bottom + 40,
