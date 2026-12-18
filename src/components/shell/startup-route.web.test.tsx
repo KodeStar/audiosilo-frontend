@@ -7,7 +7,7 @@ import { bookHref } from '@/lib/paths';
 import { nav, rootRoutes, router } from '@/testing/route-tree';
 
 import { resetStartupQueries } from './startup-queries';
-import { useStartupQueries } from './use-startup-queries.web';
+import { StartupGate } from './startup-gate.web';
 
 const mockServer = jest.fn(async () => ({ capabilities: {} }));
 const mockRecent = jest.fn(async () => []);
@@ -30,10 +30,15 @@ it('holds the anchored Home through sign-in and opens the book the listener came
   const useAuth = create(() => ({ signedIn: false }));
   const home = jest.fn(() => null);
   const book = jest.fn(() => null);
+  const layoutRenders = jest.fn();
   function AppLayout() {
+    layoutRenders();
     const signedIn = useAuth((state) => state.signedIn);
-    const ready = useStartupQueries(signedIn);
-    return signedIn && ready ? <Stack /> : null;
+    return signedIn ? (
+      <StartupGate fallback={null}>
+        <Stack />
+      </StartupGate>
+    ) : null;
   }
   const tree = {
     _layout: {
@@ -61,4 +66,12 @@ it('holds the anchored Home through sign-in and opens the book the listener came
   expect(mockServer).toHaveBeenCalledTimes(1);
   expect(mockRecent).not.toHaveBeenCalled();
   expect(book).toHaveBeenCalled();
+
+  // The gate reads the route, the layout around the shell does not (fe#469): a navigation
+  // inside the shell renders the layout no more.
+  const before = layoutRenders.mock.calls.length;
+  const opened = book.mock.calls.length;
+  await nav(() => router.push(bookHref('c', 2, 'A/C')));
+  expect(book.mock.calls.length).toBeGreaterThan(opened);
+  expect(layoutRenders).toHaveBeenCalledTimes(before);
 });

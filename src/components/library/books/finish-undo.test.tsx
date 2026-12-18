@@ -123,6 +123,8 @@ it('takes an offline Mark back from the outbox and restores the exact file witho
   const sync = jest
     .spyOn(ApiClient.prototype, 'syncListening')
     .mockRejectedValue(new TypeError('offline'));
+  // Offline for the check a held flush asks for too (`recheckReachability`).
+  jest.spyOn(ApiClient.prototype, 'serverInfo').mockRejectedValue(new TypeError('offline'));
   const edit = jest.spyOn(ApiClient.prototype, 'editProgress').mockResolvedValue(progress);
   const { undo } = await markFromMenu();
   await flushOutbox(connectionId);

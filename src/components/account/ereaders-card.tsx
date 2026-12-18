@@ -25,6 +25,7 @@ import { EREADER_NAME_MAX, ereaderDetail } from '@/lib/ereader';
 import { useNow } from '@/lib/use-now';
 
 import { AccountListRow } from './account-list-row';
+import { CardLoadError } from './card-load-error';
 import { EreaderMadeDialog } from './ereader-made-dialog';
 import { type EreadersManager, useEreadersManager } from './use-ereaders-manager';
 
@@ -51,15 +52,11 @@ export function EreadersCard({ connectionId }: { connectionId: string }) {
           <OfflineState className="py-6" />
         ) : manager.unread === 'failed' ? (
           (serverRefusalState(manager.error, connectionId) ?? (
-            <View className="gap-3 p-5" testID="ereaders-error">
-              <Text variant="muted">{t('account.ereaders.loadError')}</Text>
-              <Button
-                variant="outline"
-                className="self-start"
-                title={t('common.retry')}
-                onPress={() => void manager.refetch()}
-              />
-            </View>
+            <CardLoadError
+              message={t('account.ereaders.loadError')}
+              onRetry={() => void manager.refetch()}
+              testID="ereaders-error"
+            />
           ))
         ) : manager.isLoading ? (
           <View className="gap-2 p-5" testID="ereaders-loading">

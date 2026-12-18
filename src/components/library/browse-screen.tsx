@@ -9,6 +9,7 @@ import { useScopedCid } from '@/api/provider';
 import type { FsEntry } from '@/api/types';
 import { ContentScope } from '@/components/layout/content-scope';
 import { NotInLibraryState } from '@/components/layout/not-in-library';
+import { ServerAwayLine } from '@/components/layout/server-away';
 import { LoadFailedNote } from '@/components/layout/sign-in-again';
 import { EntryRow } from '@/components/library/entry-row';
 import { useMiniPlayerInset } from '@/components/player/mini-player';
@@ -26,6 +27,7 @@ import {
   sectionIndexForLetter,
 } from '@/lib/alpha-sections';
 import { useUnreadQuery } from '@/lib/offline-state';
+import { useServerAway } from '@/lib/server-away';
 import { idParam, libraryHref, pathLeaf, segmentsToPath } from '@/lib/paths';
 import { useRouteParams } from '@/lib/route-params';
 import { recallScroll, rememberScroll, scrollKey } from '@/lib/scroll-memory';
@@ -116,6 +118,10 @@ function BrowseContent() {
   // The folder waits for the network, or failed without one: not an empty folder, and no
   // Retry can work.
   const offline = useUnreadQuery(browse) === 'offline';
+  // Its server isn't answering (fe#603): a folder read before keeps its last listing.
+  const away = useServerAway(cid, error);
+  const keptAway = away && data !== undefined;
+  const showList = keptAway || (!error && !offline);
   const paddingBottom = useMiniPlayerInset();
   const large = useLargeText();
 
@@ -272,7 +278,9 @@ function BrowseContent() {
       ) : null}
 
       {isLoading ? <BrowseSkeleton /> : null}
-      {!error && !offline ? null : isNotInLibraryError(error) ? (
+      {keptAway ? (
+        <ServerAwayLine cid={cid} className="mx-4 mb-2 mt-2 lg:mx-8" />
+      ) : showList ? null : isNotInLibraryError(error) ? (
         <NotInLibraryState kind="folder" />
       ) : (
         <LoadFailedNote
@@ -281,10 +289,11 @@ function BrowseContent() {
           onRetry={() => refetch()}
           className="mx-4 lg:mx-8"
           offline={offline ? t('common.offlinePage') : undefined}
+          error={error}
         />
       )}
 
-      {!isLoading && !error && !offline ? (
+      {!isLoading && showList ? (
         <View className="flex-1 flex-row">
           <FlatList
             ref={listRef}

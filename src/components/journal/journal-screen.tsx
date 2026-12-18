@@ -28,7 +28,7 @@ import { DiaryDayCard, DiarySkeleton } from './diary';
 import { groupByDay, matchDrifts } from './diary-model';
 import { ExportActions } from './export-actions';
 import { parseJournalTab } from './journal-model';
-import { mergeNewestFirst, overallStatus, unreadSources } from './merge-model';
+import { mergeNewestFirst, overallStatus, retryableSources, unreadSources } from './merge-model';
 import { fetchMoreOf, MoreSpinner, useJournalListProps } from './journal-list';
 import { ServerNotes } from './server-notes';
 import { useDriftRecords } from './use-drift-records';
@@ -209,6 +209,7 @@ function DiaryTab({
   const today = useToday();
   const status = overallStatus(history);
   const unread = unreadSources(history, useDeviceOnline());
+  const retryable = retryableSources(history);
 
   return (
     <FlatList
@@ -227,7 +228,7 @@ function DiaryTab({
         <DiaryDayCard day={item} today={today} wide={wide} drifts={drifts} records={records} />
       )}
       ListEmptyComponent={
-        unread === 'offline' ? (
+        status === 'error' && retryable.length === 0 ? undefined : unread === 'offline' ? (
           // Before the skeleton: a list held for the network stays loading (`unreadSources`).
           <OfflineState variant="card" hint={t('common.offlineList')} />
         ) : status === 'loading' ? (
@@ -240,7 +241,7 @@ function DiaryTab({
             hint={t('journal.diary.error.hint')}
             action={{
               label: t('common.retry'),
-              onPress: () => history.forEach((s) => s.refetch()),
+              onPress: () => retryable.forEach((s) => s.refetch()),
             }}
           />
         ) : (

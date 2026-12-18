@@ -59,22 +59,26 @@ export function anyOffline(online: Record<string, boolean>): boolean {
 export type ServerStatus = 'online' | 'offline' | 'reconnect';
 
 /** One connection's state as the chrome shows it: it needs signing in again (the
- * reconnect flag wins - nothing syncs until then), it is unreachable, or it is fine. */
+ * reconnect flag wins - nothing syncs until then), it is unreachable, or it is fine.
+ * `deviceOnline` is the device's network signal (`useDeviceOnline`), asked of every caller
+ * (fe#461): `true` only where the server alone is meant, the device's own state being said
+ * elsewhere or reaching reachability anyway. */
 export function serverStatus(
   connection: Pick<Connection, 'id' | 'needsReconnect'>,
   online: Record<string, boolean>,
-  deviceOnline = true,
+  deviceOnline: boolean,
 ): ServerStatus {
   if (connection.needsReconnect) return 'reconnect';
   return !deviceOnline || online[connection.id] === false ? 'offline' : 'online';
 }
 
-/** The first of `connections` that is not answering (for the chrome that names it). */
+/** The first of `connections` whose server is not answering (for the chrome that names it):
+ * the server's own state, whatever the device's network (the chrome says that apart). */
 export function firstOffline<C extends Pick<Connection, 'id' | 'needsReconnect'>>(
   connections: readonly C[],
   online: Record<string, boolean>,
 ): C | undefined {
-  return connections.find((c) => serverStatus(c, online) === 'offline');
+  return connections.find((c) => serverStatus(c, online, true) === 'offline');
 }
 
 /** Run `cb(connectionId)` whenever a connection's connectivity is restored. Returns an
@@ -149,7 +153,8 @@ function clientFor(connectionId: string): ApiClient | null {
 
 /**
  * Ask one connection's server whether it answers (`GET /server`: public and cheap) and
- * record what that says: the start gate counts as no answer until the API is ready. One check
+ * record what that says: the start gate counts as no answer until the API is ready, and so
+ * does a gateway's answer for the server behind it down (`isNoAnswerError`, fe#610). One check
  * per connection at a time.
  *
  * It is also how a query's outcome reaches this state (frontend#131): a query that got no
@@ -208,7 +213,10 @@ export function recheckReachability(connectionId: string): void {
 
 /** Probe every currently-offline connection's server; mark those that answer online.
  * The probes run concurrently (disjoint servers), so one slow/dead server can't delay
- * another's recovery. */
+ * another's recovery. Not a connection flagged `server-reset`: another server answers at its
+ * address, whose answer says nothing of it (`UnexpectedServerAnswerError`) and no public
+ * answer clears that flag, so asking every 20 s could change nothing (fe#461); signing in
+ * again replaces the connection. */
 async function runProbe() {
   if (probing) return;
   const offline = Object.entries(useReachability.getState().online)
@@ -218,9 +226,15 @@ async function runProbe() {
     stopProbe();
     return;
   }
+  const { connections } = useSession.getState();
+  const reset = new Set(
+    connections.filter((c) => c.needsReconnect === 'server-reset').map((c) => c.id),
+  );
+  const asked = offline.filter((cid) => !reset.has(cid));
+  if (asked.length === 0) return;
   probing = true;
   try {
-    await Promise.all(offline.map(checkReachability));
+    await Promise.all(asked.map(checkReachability));
   } finally {
     probing = false;
   }

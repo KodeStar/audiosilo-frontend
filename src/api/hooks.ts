@@ -109,12 +109,18 @@ import {
   ApiError,
   isNotInLibraryError,
   isPlainSeriesQuery,
+  isServerAnswer,
   isSignedOutError,
   type ApiClient,
   type BookListQuery,
   type BookMetaOptions,
 } from './client';
-import { type RefusedServer, refusedServer, ServerReadError } from './server-read-error';
+import {
+  type RefusedServer,
+  refusedRead,
+  refusedServer,
+  ServerReadError,
+} from './server-read-error';
 import { resolveClient } from './connection-clients';
 import { isFavouriteOf } from './favourite-match';
 import { queryClient, useApi, useApis, useCid, useOptionalApi } from './provider';
@@ -1378,13 +1384,15 @@ export async function fetchServerProgress(
  * row or this device's own newer one); on failure fall back to this device's own places
  * (the mirror and the offline queue) **only when the server never answered**. The
  * distinction is load-bearing:
- *  - An `ApiError` means the server DID answer with an HTTP error. Rethrow it so the
- *    query fails. A 401 in particular has already flagged the connection for reconnect
+ *  - The server's own answer (`isServerAnswer`: an `ApiError`, but not its start gate's
+ *    503 nor a gateway's 502/504/52x for it down) means the server DID answer with an HTTP
+ *    error. Rethrow it so the query fails. A 401 in particular has already flagged the connection for reconnect
  *    via the client's `onAuthError`; resolving it as a *success* on `qk.progress(...)`
  *    would make provider.tsx's `QueryCache.onSuccess` immediately `clearNeedsReconnect`
  *    and wipe the banner the same request just raised. A 403 (scope/share denial) is
  *    likewise a real answer, not an excuse to serve stale local state.
- *  - Anything else (offline, DNS, `TimeoutError`) means we never reached the server:
+ *  - Anything else (offline, DNS, `TimeoutError`, the start gate, a gateway) means the
+ *    API never answered:
  *    have its server checked (`noteFailure`, frontend#131) and serve this device's own
  *    place so a downloaded book still knows where the listener is. Never marked down
  *    straight away: that read's success would have the down server checked, found up,
@@ -1415,8 +1423,9 @@ export async function fetchBookProgress(
   } catch (e) {
     // A cancelled query must stay cancelled - only a real failure falls back.
     if (signal.aborted) throw e;
-    // The server answered (any HTTP status) - propagate, never mask it with the mirror.
-    if (e instanceof ApiError) throw e;
+    // The server answered - propagate, never mask it with the mirror. Its start gate and a
+    // gateway's answer for it down are no answer from the API: the mirror stands (fe#610).
+    if (isServerAnswer(e)) throw e;
     noteFailure(connectionId, e);
     await recovered;
     return await bookPlace(undefined, connectionId, libraryId, path);
@@ -3830,23 +3839,26 @@ export function useUpcomingAll(): {
   const refused = refusals.filter((r) => unreadable.has(r.connectionId));
   const saved = useSession((s) => s.connections);
   // `combine` re-runs whenever its identity changes, so it is keyed on what it reads (each
-  // connection, in order, its name, whether it is asked, and whether its flags could not be
-  // read): the merge and sort run per answer, not per render.
+  // connection, in order, its name, whether it is asked, whether its flags could not be
+  // read, and their refusal: whether by a proxy, else null): the merge and sort run per
+  // answer, not per render.
   const sources = JSON.stringify(
-    apis.map(
-      ({ connection: c }) =>
-        [
-          c.id,
-          serverDisplayName(c, saved),
-          eligible.has(c.id),
-          unreadable.has(c.id) && !refused.some((r) => r.connectionId === c.id),
-        ] as const,
-    ),
+    apis.map(({ connection: c }) => {
+      const refusal = refused.find((r) => r.connectionId === c.id);
+      return [
+        c.id,
+        serverDisplayName(c, saved),
+        eligible.has(c.id),
+        unreadable.has(c.id),
+        refusal ? refusal.proxy : null,
+      ] as const;
+    }),
   );
   const combine = useCallback(
     (
       results: {
         data?: UpcomingResponse;
+        error: unknown;
         isLoading: boolean;
         isError: boolean;
         isPaused: boolean;
@@ -3855,7 +3867,7 @@ export function useUpcomingAll(): {
         refetch: () => Promise<unknown>;
       }[],
     ) => {
-      const conns = JSON.parse(sources) as [string, string, boolean, boolean][];
+      const conns = JSON.parse(sources) as [string, string, boolean, boolean, boolean | null][];
       const answered = conns.flatMap(([connectionId, connectionName, asked], i) => {
         const data = results[i]?.data;
         return asked && data
@@ -3865,8 +3877,19 @@ export function useUpcomingAll(): {
       // A server whose flags could not be read may have Upcoming too: it didn't answer
       // either, named in its `useApis` place. One asked again after a failure stays named
       // while it is (`failedRead`), its Retry busy.
+      // A list refused for its sign-in (a revoked token) or by a proxy is named as a refusal
+      // (sign in again, the proxy's notice), as the shell says it, never "didn't answer"
+      // (fe#461).
+      const refusalAt = conns.map((conn, i): RefusedServer | undefined => {
+        const r = results[i];
+        if (conn[4] !== null) return { connectionId: conn[0], proxy: conn[4] };
+        return conn[2] && r?.isError && !r.data ? refusedRead(conn[0], r.error) : undefined;
+      });
+      // The flags' refusals and the lists', in connection order.
+      const refusals = refusalAt.filter((r): r is RefusedServer => r !== undefined);
       const failed = conns.flatMap(([, connectionName, asked, unread], i) => {
         const r = results[i];
+        if (refusalAt[i]) return [];
         return unread || (asked && r && failedRead(r)) ? [connectionName] : [];
       });
       return {
@@ -3880,6 +3903,7 @@ export function useUpcomingAll(): {
           status,
         })),
         failed,
+        refusals,
         retry: () => {
           conns.forEach(([, , asked], i) => {
             if (asked && results[i]?.isError) void results[i].refetch();
@@ -3907,7 +3931,6 @@ export function useUpcomingAll(): {
   // retry is a new function every render and would re-key it).
   return {
     ...all,
-    refusals: refused,
     retry: () => {
       all.retry();
       retryFlags();

@@ -47,6 +47,7 @@ jest.mock('@/api/hooks', () => ({
 
 /* eslint-disable import/first */
 import { ApiError } from '@/api/client';
+import { useReachability } from '@/api/reachability';
 import { useSession } from '@/stores/session';
 import { setFontScale } from '@/testing/font-scale';
 
@@ -65,6 +66,7 @@ beforeEach(() => {
   mockDeviceOnline = true;
   mockScope = 'home';
   useSession.setState({ connections: [connection] } as never);
+  useReachability.setState({ online: {} });
 });
 
 describe('BrowseScreen', () => {
@@ -99,6 +101,39 @@ describe('BrowseScreen', () => {
     expect(screen.getByText('Could not open this folder.')).toBeTruthy();
     await fireEvent.press(screen.getByRole('button', { name: 'Retry' }));
     expect(mockRefetch).toHaveBeenCalled();
+  });
+
+  // fe#603: a folder reloaded while its server is down said "Could not open this folder."
+  // with a Retry, and one read before lost its listing to that error.
+  it("says its server isn't answering, with no Retry, when the server is down", async () => {
+    useReachability.setState({ online: { home: false } });
+    mockError = new TypeError('Network request failed');
+    await render(<BrowseScreen />);
+    expect(screen.getByText("Hearthside isn't answering")).toBeTruthy();
+    expect(screen.getByText('This page loads again once the server answers.')).toBeTruthy();
+    expect(screen.queryByText('Could not open this folder.')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  });
+
+  it('keeps the listing it read before while the server is down, saying so', async () => {
+    useReachability.setState({ online: { home: false } });
+    mockData = { pages: [{ entries: [], total: 0 }] };
+    mockError = new ApiError(502, 'Bad Gateway');
+    await render(<BrowseScreen />);
+    expect(screen.getByTestId('browse-list')).toBeTruthy();
+    expect(
+      screen.getByText("Hearthside isn't answering. This is the last copy we had."),
+    ).toBeTruthy();
+    expect(screen.queryByText('Could not open this folder.')).toBeNull();
+  });
+
+  it("keeps the server's own failure an error with a Retry while it is marked down", async () => {
+    useReachability.setState({ online: { home: false } });
+    mockData = { pages: [{ entries: [], total: 0 }] };
+    mockError = new ApiError(500, 'boom');
+    await render(<BrowseScreen />);
+    expect(screen.getByText('Could not open this folder.')).toBeTruthy();
+    expect(screen.queryByTestId('server-away-line')).toBeNull();
   });
 
   // A folder not read yet is held for the network: it showed as an empty folder.

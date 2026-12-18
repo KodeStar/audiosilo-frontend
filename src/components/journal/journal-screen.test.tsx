@@ -351,6 +351,20 @@ describe('JournalScreen: the Diary', () => {
     expect(failed.refetch).toHaveBeenCalled();
   });
 
+  // fe#461: the only server's listening refused for a revoked token says sign in again (the
+  // refusal, as the shell), never "couldn't load" with a Retry that cannot help.
+  it('says only the refusal when the listening was refused for its sign-in', async () => {
+    const refused = source<HistoryEntry>('c1', [], {
+      status: 'error',
+      refusal: { connectionId: 'c1', proxy: true },
+    });
+    mockSources.history = [refused];
+    await mount();
+    expect(screen.getByText(/sign-in proxy for Hearthside turned this device away/)).toBeTruthy();
+    expect(screen.queryByText("Couldn't load your listening")).toBeNull();
+    expect(screen.queryByText(/Couldn't reach/)).toBeNull();
+  });
+
   it("notes one server's failure quietly and keeps the other's days", async () => {
     const maya = source<HistoryEntry>('c2', [], { status: 'error' });
     mockSources.history = [source('c1', [span(1, today(9, 0), today(9, 30))]), maya];

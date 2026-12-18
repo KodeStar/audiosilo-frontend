@@ -6,6 +6,7 @@
     "done": "Done",
     "retry": "Retry",
     "serverBusy": "The server is busy. Try again in a moment.",
+    "serverStarting": "The server is starting. Try again in a moment.",
     "close": "Close",
     "copied": "Copied",
     "on": "On",
@@ -55,6 +56,12 @@
     "offlineDownloads": "Books you've downloaded are in Downloads.",
     "offlinePage": "This page shows once its server answers.",
     "offlineList": "This list shows once its server answers.",
+    "serverAway": {
+      "unnamed": "The server",
+      "page": "This page loads again once the server answers.",
+      "keptPage": "This is the last copy we had. The page loads again once the server answers.",
+      "kept": "{{name}} isn't answering. This is the last copy we had."
+    },
     "scrollPrevious": "Scroll to previous sections",
     "scrollNext": "Scroll to more sections"
   },

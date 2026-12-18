@@ -58,6 +58,7 @@ import { openingIndex, openingOffset } from '@/lib/list-opening';
 import { bookTitle } from '@/lib/paths';
 import { useScreenReader } from '@/lib/screen-reader';
 import { scaleCapped, useFontScale } from '@/lib/text-scale';
+import { useDelayed } from '@/lib/use-delayed';
 import { useLatest } from '@/lib/use-latest';
 import { usePageTitle } from '@/lib/use-page-title';
 import { cn } from '@/lib/utils';
@@ -879,18 +880,6 @@ export function focusStaysIn(e: { currentTarget: unknown; nativeEvent: unknown }
 
 /** The reader's layer name (`data-layer`), for its own keyboard shortcuts. */
 const READER_LAYER = 'reader';
-
-/** `value`, but true only once it has stayed true for `ms`. */
-function useDelayed(value: boolean, ms: number): boolean {
-  const [shown, setShown] = useState(false);
-  if (!value && shown) setShown(false);
-  useEffect(() => {
-    if (!value) return;
-    const id = setTimeout(() => setShown(true), ms);
-    return () => clearTimeout(id);
-  }, [value, ms]);
-  return value && shown;
-}
 
 /** How far above the current entry the contents open, so the entries before it show too. */
 const TOC_LEAD = 96;

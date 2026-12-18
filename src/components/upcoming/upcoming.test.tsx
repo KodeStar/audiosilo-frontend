@@ -350,6 +350,28 @@ describe('UpcomingContent', () => {
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
   });
 
+  // fe#461: the only list refused for its sign-in says sign in again, never that nothing is
+  // coming up nor that the server didn't answer.
+  it('says only the refusal when every list was refused', async () => {
+    useSession.setState({
+      connections: [
+        {
+          id: 'a',
+          name: 'Home',
+          serverUrl: 'u',
+          token: 't',
+          needsReconnect: 'auth',
+          user: {} as never,
+        },
+      ],
+    });
+    mockUpcoming = { ...idle, available: true, refusals: [{ connectionId: 'a', proxy: false }] };
+    await render(<UpcomingContent />);
+    expect(screen.queryByText('Nothing coming up')).toBeNull();
+    expect(screen.queryByText(/didn't answer/)).toBeNull();
+    expect(screen.queryByText("Couldn't load upcoming releases")).toBeNull();
+  });
+
   it('says no server answered, with a Retry, never that nothing is coming up', async () => {
     mockUpcoming = { ...idle, available: true, failed: ['Home'] };
     await render(<UpcomingContent />);

@@ -68,6 +68,13 @@ describe('rate-limit', () => {
     // The start gate answers every save the same way until the API is up.
     expect(stopsReplay('c1', new ApiError(503, 'starting', 'server_starting'))).toBe(true);
     expect(stopsReplay('c1', new ApiError(503, 'busy'))).toBe(false);
+    // A gateway's answer for the server down answers every save the same way (fe#610); the
+    // server's own 502 (its envelope) is that save's own failure.
+    expect(stopsReplay('c1', new ApiError(502, 'Bad Gateway'))).toBe(true);
+    expect(stopsReplay('c1', new ApiError(524, 'A timeout occurred'))).toBe(true);
+    expect(
+      stopsReplay('c1', new ApiError(502, 'upstream', undefined, undefined, false, true)),
+    ).toBe(false);
     expect(rateLimited('c1')).toBe(false);
     expect(stopsReplay('c1', new ApiError(429, 'slow down'))).toBe(true);
     expect(rateLimited('c1')).toBe(true);

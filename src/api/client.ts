@@ -640,8 +640,19 @@ export class NetworkError extends TypeError {
 /** What a proxy or Cloudflare answers for a server behind it that is down or did not
  * answer in time (502, 504, Cloudflare's 520 to 524). Not a 503: the server's own answer
  * when it is busy (its request timeout, a restart), and it was reached. Its start gate's
- * 503 is told by its code (`isServerStartingError`). */
+ * 503 is told by its code (`isServerStartingError`). The server writes a 502 or a 504 of its
+ * own too (an upstream it asks, the metadata service or a podcast directory, did not
+ * answer), in its error envelope (`fromServer`): that one is its answer. public/sw.js keeps
+ * the same list for page loads (its start gate's page reloads itself into the build the
+ * server serves). */
 const SERVER_AWAY = new Set([502, 504, 520, 521, 522, 523, 524]);
+
+/** Whether a failed request got a gateway's answer for a server that is down
+ * (`SERVER_AWAY`, not in the server's own envelope): the proxy or Cloudflare answered, the
+ * API did not (fe#610). */
+function isGatewayAwayError(e: unknown): boolean {
+  return e instanceof ApiError && SERVER_AWAY.has(e.status) && !e.fromServer;
+}
 
 /** Whether a failed request met the server's start gate (503 `server_starting`): the port
  * is open while the database opens or migrates, and the API answers nothing yet. */
@@ -658,21 +669,38 @@ export function isUnreachableError(e: unknown): boolean {
 }
 
 /** Whether a failed request got no answer from the API: none at all
- * (`isUnreachableError`), or the start gate's (`isServerStartingError`). What reachability
- * reads as the server down. */
+ * (`isUnreachableError`), the start gate's (`isServerStartingError`), or a gateway's for a
+ * server behind it that is down (`isGatewayAwayError`, fe#610). What reachability reads as
+ * the server down, so the queued saves wait for it to come back instead of being sent into
+ * the gateway's error. */
 export function isNoAnswerError(e: unknown): boolean {
-  return isUnreachableError(e) || isServerStartingError(e);
+  return isUnreachableError(e) || isServerStartingError(e) || isGatewayAwayError(e);
+}
+
+/** Whether a failed request is the server's own answer: an HTTP error (`ApiError`) that is
+ * not one of no answer from the API (`isNoAnswerError`: its start gate, a gateway's for a
+ * server that is down). The server is up, and what it said stands: a reader with a copy on
+ * this device never takes the copy over it. */
+export function isServerAnswer(e: unknown): e is ApiError {
+  return e instanceof ApiError && !isNoAnswerError(e);
 }
 
 /**
  * Whether a failed request found its server away rather than refused: no answer from the
- * API (`isNoAnswerError`), or a gateway answering for a server that is down (`SERVER_AWAY`).
- * For what a failure tells the listener: the first request after a server died fails so
- * before reachability has noticed. A busy server's 503 is never "can't be reached": it says
- * the server is busy (`isServerBusyError`).
+ * API (`isNoAnswerError`, a gateway's for a server that is down included), or a 502 or 504
+ * in the server's own envelope (an upstream it asks did not answer). For what a failure
+ * tells the listener: the first request after a server died fails so before reachability
+ * has noticed. A busy server's 503 is never "can't be reached": it says the server is busy
+ * (`isServerBusyError`).
  */
 export function isServerAwayError(e: unknown): boolean {
   return isNoAnswerError(e) || (e instanceof ApiError && SERVER_AWAY.has(e.status));
+}
+
+/** Whether an answer of `status` tells only by its body whether the API answered: a 503
+ * (the start gate's code) and a gateway's status (`SERVER_AWAY`, the server's own envelope). */
+function toldByBody(status: number): boolean {
+  return status === 503 || SERVER_AWAY.has(status);
 }
 
 /** Whether a failed request found its server busy: its own 503 (its request timeout, a
@@ -867,8 +895,11 @@ export class ApiClient {
    * no status), a 401 `ApiError` inherently proves "server responded, token refused" -
    * cleanly distinct from offline (the reachability layer relies on the same invariant).
    *
-   * `onAnswer` is invoked when the server answers, except for its startup 503. Only a
-   * 503 waits for its body to be read. The callback gets the address that answered (this
+   * `onAnswer` is invoked when the server answers, except for its startup 503 and a
+   * gateway's answer for a server that is down (`isNoAnswerError`). A 503, a 502, a 504 and
+   * Cloudflare's 52x wait for their body to be read (the gate's code, the server's own
+   * envelope): one whose body never arrived (the read timed out) is no answer either, so a
+   * start gate cut off mid-body is never counted. The callback gets the address that answered (this
    * client's `baseUrl`): reachability counts it, so a check of a slow but healthy server
    * that timed out never marks it down while other requests were answered (FU-SLOWOK), and
    * an answer on an address the connection has since left counts for nothing (fe#147).
@@ -899,6 +930,12 @@ export class ApiClient {
    * and whether or not the request carried proxy headers (`unauthorizedOrigin`). Anything
    * else (not known yet, an older server, a bare client in the connect flow): the 401's body
    * is read as before.
+   *
+   * `onApiAway` is told of an answer that says the API is not there: the start gate's 503, or a
+   * gateway's for the server down (`isNoAnswerError`, an `ApiError`), with the address that
+   * got it. A signed-in connection's client has the server checked then (`noteFailure`), so a
+   * write alone (a goal change, a rating) at the gate shows the server offline as a read
+   * does (fe#610). Not a request with no answer at all: its caller notes that.
    */
   constructor(
     baseUrl: string,
@@ -910,6 +947,7 @@ export class ApiClient {
     onProxyAnswer?: (refused: ProxyRefusalStatus | false) => void,
     marksUnauthorized?: () => boolean | undefined,
     private readonly acceptsServerInfo?: (info: ServerInfo) => boolean,
+    private readonly onApiAway?: (e: ApiError, at: string) => void,
   ) {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
     this.token = token;
@@ -1055,7 +1093,7 @@ export class ApiClient {
       }
       deviceNetworkAnswered();
       const answeredAt = Date.now();
-      if (res.status !== 503) this.onAnswer?.(this.baseUrl);
+      if (!toldByBody(res.status)) this.onAnswer?.(this.baseUrl);
       // A 401 to a request that carried proxy headers may be the proxy's (`unauthorizedOrigin`).
       if (!res.ok && this.sendsProxyHeadersTo(url)) proxiedAnswers.add(res);
       // And one from a server known to mark its own is told by the mark alone.
@@ -1070,9 +1108,12 @@ export class ApiClient {
       if (tokenChecked) this.onProxyAnswer?.(false);
       return answer;
     } catch (e) {
-      // A 503 needs its body to tell whether the API is ready. Counting the start gate
-      // here would make a reachability check count its own refusal as a live answer.
-      if (res?.status === 503 && !isServerStartingError(e)) this.onAnswer?.(this.baseUrl);
+      // A 503 needs its body to tell whether the API is ready, and a gateway's status whether
+      // the server wrote it (`toldByBody`). Counting the start gate or a gateway's page here
+      // would make a reachability check count its own refusal as a live answer; a body that
+      // never arrived (the read timed out) told nothing.
+      if (res && toldByBody(res.status) && isServerAnswer(e)) this.onAnswer?.(this.baseUrl);
+      else if (e instanceof ApiError && isNoAnswerError(e)) this.onApiAway?.(e, this.baseUrl);
       // Our timeout fired (not a caller cancel, and not a real server answer in
       // the same tick): report it as a timeout so it's classified as unreachable.
       if (timedOut && !(e instanceof ApiError)) throw new TimeoutError(timeoutMs);

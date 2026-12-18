@@ -6,6 +6,7 @@
     "done": "Listo",
     "retry": "Reintentar",
     "serverBusy": "El servidor está ocupado. Inténtalo de nuevo en un momento.",
+    "serverStarting": "El servidor se está iniciando. Inténtalo de nuevo en un momento.",
     "close": "Cerrar",
     "copied": "Copiado",
     "on": "Activado",
@@ -55,6 +56,12 @@
     "offlineDownloads": "Los libros descargados están en Descargas.",
     "offlinePage": "Esta página aparece en cuanto responda su servidor.",
     "offlineList": "Esta lista aparece en cuanto responda su servidor.",
+    "serverAway": {
+      "unnamed": "El servidor",
+      "page": "Esta página se carga de nuevo en cuanto responda el servidor.",
+      "keptPage": "Esta es la última copia que teníamos. La página se carga de nuevo en cuanto responda el servidor.",
+      "kept": "{{name}} no responde. Esta es la última copia que teníamos."
+    },
     "scrollPrevious": "Desplazar a las secciones anteriores",
     "scrollNext": "Desplazar a más secciones"
   },

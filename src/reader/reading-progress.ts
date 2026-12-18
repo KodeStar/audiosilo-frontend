@@ -4,7 +4,7 @@ import {
   ApiError,
   type ApiClient,
   isRefusedForGood,
-  isServerStartingError,
+  isServerAnswer,
   isSignedOutError,
   TimeoutError,
 } from '@/api/client';
@@ -246,9 +246,9 @@ export async function lookupReadingPlace(
       // A dead token is never masked by the local places: the client flagged it, and a
       // lookup that succeeded anyway would clear that flag (provider.tsx).
       if (isSignedOutError(e)) throw e;
-      // An ApiError is an answer (it is up), except the start gate's, which is none;
-      // anything else only asks for a check.
-      if (e instanceof ApiError && !isServerStartingError(e)) noteSuccess(connectionId);
+      // The server's own answer says it is up (`isServerAnswer`: not its start gate's nor a
+      // gateway's for it down, which are none); anything else only asks for a check.
+      if (isServerAnswer(e)) noteSuccess(connectionId);
       else noteFailure(connectionId, e);
       unknown = e;
     }
@@ -273,7 +273,7 @@ export async function lookupReadingPlace(
   if (!best && unknown !== null) {
     const offline =
       api !== null &&
-      !(unknown instanceof ApiError) &&
+      !isServerAnswer(unknown) &&
       !(unknown instanceof TimeoutError && isReachable(connectionId));
     if (!offline || !(await localCopy(hasLocalCopy))) throw unknown;
   }

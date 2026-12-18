@@ -37,6 +37,20 @@ export function parentPath(relPath: string): string {
   return parts.join('/');
 }
 
+/** `relPath` as a server spells a library path: `.` and `..` segments resolved, and no
+ * empty segment (a leading, doubled or trailing slash). A `..` above the root is kept, so a
+ * path that leaves the library never reads as one inside it. Only for comparing a route's
+ * path with the item's own `rel_path` (fe#604); a request sends the route's spelling. */
+export function cleanRelPath(relPath: string): string {
+  const out: string[] = [];
+  for (const part of relPath.split('/')) {
+    if (part === '' || part === '.') continue;
+    if (part === '..' && out.length > 0 && out[out.length - 1] !== '..') out.pop();
+    else out.push(part);
+  }
+  return out.join('/');
+}
+
 /** The browse section's pages (the hrefs below): the Library root and folders, and the
  * detail pages a browse can push (a book, a series, an author or narrator, a collection,
  * a show, and the Library's own Find shows and Find on LibriVox). */

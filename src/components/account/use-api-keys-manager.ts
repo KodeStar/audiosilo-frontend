@@ -78,6 +78,8 @@ export function useApiKeysManager(connectionId: string, enabled: boolean) {
     isLoading: list.isPending,
     unread,
     error: list.error,
+    /** Read the list again (the load error's Retry). */
+    refetch: list.refetch,
     label,
     setLabel,
     canCreate: label.trim().length > 0 && !createMut.isPending,

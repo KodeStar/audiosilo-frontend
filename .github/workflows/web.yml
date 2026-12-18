@@ -33,6 +33,22 @@ jobs:
       - name: Export web build
         run: npx expo export --platform web --output-dir dist
 
+      # The export writes this build's precache list into the service worker in place of
+      # public/sw.js's marker (scripts/web-precache.cjs). A worker without it installs no
+      # offline copy of the app, so a build that lost it is never published (fe#469).
+      - name: Check the service worker got the build manifest
+        run: |
+          test -s dist/sw.js || { echo "::error::dist/sw.js is missing"; exit 1; }
+          if grep -qF '/* precache manifest */ null' dist/sw.js; then
+            echo "::error::dist/sw.js still has the precache marker: the export wrote no manifest"
+            exit 1
+          fi
+          grep -qE 'const BUILD = \{"id":"[0-9a-f]{20}","start":\["' dist/sw.js ||
+            { echo "::error::dist/sw.js names no build manifest with start files"; exit 1; }
+          for f in manifest.json favicon.svg reader.html; do
+            test -s "dist/$f" || { echo "::error::dist/$f is missing"; exit 1; }
+          done
+
       - name: Log in to GHCR
         uses: docker/login-action@v4
         with:

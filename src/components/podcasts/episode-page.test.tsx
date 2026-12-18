@@ -45,6 +45,7 @@ jest.mock('@/components/player/playing-target', () => ({ selectIsLoaded: () => (
 
 let mockBook: Book | undefined;
 let mockBookPaused = false;
+let mockBookError: unknown = null;
 let mockProgress: Progress | null = null;
 let mockFetchStatus: unknown;
 let mockCaps: Record<string, boolean | undefined> = {};
@@ -54,7 +55,7 @@ jest.mock('@/api/hooks', () => ({
     data: mockBook,
     isLoading: false,
     isPaused: mockBookPaused,
-    error: null,
+    error: mockBookError,
     refetch: jest.fn(),
   }),
   useBookProgress: () => ({ data: mockProgress }),
@@ -65,6 +66,8 @@ jest.mock('@/api/hooks', () => ({
 }));
 
 /* eslint-disable import/first */
+import { ApiError } from '@/api/client';
+import { useReachability } from '@/api/reachability';
 import { useDownloads } from '@/downloads/store';
 import type { DownloadEntry } from '@/downloads/types';
 import { useSession } from '@/stores/session';
@@ -80,6 +83,7 @@ const mount = () => render(<EpisodePage libraryId={5} path={PATH} />);
 beforeEach(() => {
   mockBook = episodeBook({ description: 'What happened on Monday.' });
   mockBookPaused = false;
+  mockBookError = null;
   mockProgress = null;
   mockFetchStatus = undefined;
   mockCaps = { podcast_fetch: true };
@@ -89,6 +93,7 @@ beforeEach(() => {
   mockRequest.mockReset();
   mockOpenShow.mockReset();
   useSession.setState({ connections: [] } as never);
+  useReachability.setState({ online: {} });
   useDownloads.setState({ entries: {}, supported: true });
 });
 
@@ -125,6 +130,28 @@ describe('EpisodePage', () => {
     expect(screen.getByText(/^This page shows once its server answers\./)).toBeTruthy();
     expect(screen.queryByText('Could not load this book.')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  });
+
+  // fe#603: an episode page reloaded while its server is down said "Could not load this
+  // book." with a Retry that cannot work.
+  it("says its server isn't answering, with no Retry, when the server is down", async () => {
+    useReachability.setState({ online: { c1: false } });
+    mockBook = undefined;
+    mockBookError = new TypeError('Network request failed');
+    await mount();
+    expect(screen.getByText("The server isn't answering")).toBeTruthy();
+    expect(screen.getByText('This page loads again once the server answers.')).toBeTruthy();
+    expect(screen.queryByText('Could not load this book.')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  });
+
+  it("keeps the server's own failure an error with a Retry while it is marked down", async () => {
+    useReachability.setState({ online: { c1: false } });
+    mockBook = undefined;
+    mockBookError = new ApiError(500, 'boom');
+    await mount();
+    expect(screen.getByText('Could not load this book.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
   });
 
   // CONNECT-03: an episode that did not load because the session ended.

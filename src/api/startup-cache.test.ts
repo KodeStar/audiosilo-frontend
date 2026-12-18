@@ -287,6 +287,23 @@ describe('snapshot and restore', () => {
     ]);
   });
 
+  // fe#469 polish: a query takes the options of whoever set them last, so a reader of the
+  // same key without the mark once dropped it from the next save.
+  it('keeps a startup answer whose last reader did not mark it', async () => {
+    const qc = newClient();
+    await qc.fetchQuery({
+      queryKey: ['libraries', C],
+      meta: { startup: true },
+      queryFn: async () => [{ id: 1 }],
+    });
+    await qc.fetchQuery({ queryKey: ['libraries', C], queryFn: async () => [{ id: 2 }] });
+    expect(qc.getQueryCache().find({ queryKey: ['libraries', C] })?.meta).toBeUndefined();
+    save(qc);
+    expect(stored().entries).toEqual([
+      expect.objectContaining({ key: ['libraries', C], data: [{ id: 2 }] }),
+    ]);
+  });
+
   it('asks again for a kept answer whose first reader reads the cache as is', async () => {
     const before = newClient();
     before.setQueryData(['progress', 'all', C], [{ path: 'a', finished: false }]);
@@ -513,6 +530,12 @@ describe('startSaving', () => {
     items.clear();
     listeners.get('pagehide')?.();
     expect(items.has(STARTUP_CACHE_KEY)).toBe(false);
+
+    // A startup query read again without its mark is still kept.
+    items.clear();
+    await qc.fetchQuery({ queryKey: ['libraries', C], queryFn: async () => [{ id: 2 }] });
+    jest.advanceTimersByTime(SAVE_DELAY_MS);
+    expect(stored().entries).toHaveLength(2);
 
     // A query the cache does not keep schedules nothing.
     items.clear();

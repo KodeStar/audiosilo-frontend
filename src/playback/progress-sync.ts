@@ -2,10 +2,9 @@ import { Platform } from 'react-native';
 
 import {
   type AnswerClock,
-  ApiError,
   type ApiClient,
   isRefusedForGood,
-  isServerStartingError,
+  isServerAnswer,
   TimeoutError,
 } from '@/api/client';
 import { resolveClient, sessionReady } from '@/api/connection-clients';
@@ -455,11 +454,11 @@ export async function loadInitialProgress(
   let server: Progress | null = null;
   let pending: Promise<Progress | null> | null = null;
   // Reachability is per-connection, so a failure is reported against THIS book's own
-  // server. An `ApiError` is an answer (it is up), except the start gate's, which is none;
-  // anything else only asks for a check (`noteFailure`): one slow read never marks a
-  // healthy server down (frontend#131).
+  // server. The server's own answer says it is up (`isServerAnswer`: not its start gate's nor
+  // a gateway's for it down, which are none); anything else only asks for a check
+  // (`noteFailure`): one slow read never marks a healthy server down (frontend#131).
   const noteError = (e: unknown) => {
-    if (e instanceof ApiError && !isServerStartingError(e)) noteSuccess(connectionId);
+    if (isServerAnswer(e)) noteSuccess(connectionId);
     else noteFailure(connectionId, e);
   };
   // `api` is null when a downloaded book is played with no live connection (its token
@@ -515,9 +514,9 @@ export async function loadInitialProgress(
     },
     (e: unknown) => {
       // The wait's timeout already had the server checked: a read that then fails the same
-      // way asks for no second check. An HTTP answer still says it is up (not the start
-      // gate's: the API is not up yet).
-      if (e instanceof ApiError && !isServerStartingError(e)) answered();
+      // way asks for no second check. The server's own answer still says it is up (not the
+      // start gate's nor a gateway's: the API is not up).
+      if (isServerAnswer(e)) answered();
       return null;
     },
   );

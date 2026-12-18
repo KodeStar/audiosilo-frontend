@@ -31,7 +31,13 @@ jest.mock('@/api/connection-clients', () => ({
     mockLaunch = fn;
     return () => (mockLaunch = null);
   },
+  // A connection signed in again (`onSignedInAgain`, its own test in connection-clients).
+  onSignedInAgain: (fn: (cid: string) => void) => {
+    mockSignedInAgain = fn;
+    return () => (mockSignedInAgain = null);
+  },
 }));
+let mockSignedInAgain: ((cid: string) => void) | null = null;
 // A removal ends the connection's sign-in first (`connection-generation`).
 const mockGenerations = new Map<string, number>();
 jest.mock('./connection-generation', () => ({
@@ -101,9 +107,6 @@ jest.mock('@/api/server-snapshots', () => ({
     return true;
   },
 }));
-// The session's changes `startBookmarkSync` follows (a connection signed in again).
-type MockSession = { connections: { id: string; token: string; needsReconnect?: string }[] };
-let mockSessionListener: ((state: MockSession, prev: MockSession) => void) | null = null;
 jest.mock('@/stores/session', () => ({
   onConnectionRemoved: jest.fn(() => () => {}),
   useSession: {
@@ -114,10 +117,6 @@ jest.mock('@/stores/session', () => ({
         needsReconnect: mockFlagged.has(id) || undefined,
       })),
     }),
-    subscribe: (fn: (state: MockSession, prev: MockSession) => void) => {
-      mockSessionListener = fn;
-      return () => (mockSessionListener = null);
-    },
   },
 }));
 
@@ -1984,10 +1983,7 @@ describe('startBookmarkSync', () => {
       // Signed in again: a new token, the flag gone.
       mockFlagged.delete('c1');
       state.down = null;
-      mockSessionListener?.(
-        { connections: [{ id: 'c1', token: 'new' }] },
-        { connections: [{ id: 'c1', token: 'old', needsReconnect: 'auth' }] },
-      );
+      mockSignedInAgain?.('c1');
       await jest.advanceTimersByTimeAsync(0);
       expect(held.map((b) => b.position)).toEqual([100]);
     } finally {

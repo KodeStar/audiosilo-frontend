@@ -19,6 +19,8 @@ import {
   isPlainSeriesQuery,
   isProxyRefusal,
   isRefusedForGood,
+  isNoAnswerError,
+  isServerAnswer,
   isServerAwayError,
   isServerBusyError,
   isSignedOutError,
@@ -1121,9 +1123,86 @@ describe('ApiClient', () => {
       expect(error).toBeInstanceOf(ApiError);
       expect(isServerAwayError(error)).toBe(away);
       expect(isServerBusyError(error)).toBe(busy);
+      expect(isNoAnswerError(error)).toBe(away);
+      expect(isServerAnswer(error)).toBe(!away);
       expect(onAnswer).toHaveBeenCalledTimes(away ? 0 : 1);
     },
   );
+
+  // fe#610: a gateway's answer for a server behind it that is down is no answer from the
+  // API (reachability marks the server down, the queued saves wait), whatever its body: a
+  // proxy's page, an empty one (Caddy), or JSON without the server's `error`.
+  it.each([
+    ['nginx 502 page', { status: 502, text: '<html><h1>502 Bad Gateway</h1></html>' }],
+    ['empty 502 (Caddy)', { status: 502 }],
+    ['nginx 504 page', { status: 504, text: '<html>Gateway Time-out</html>' }],
+    [
+      'Cloudflare 520',
+      { status: 520, text: '<html>Web server is returning an unknown error</html>' },
+    ],
+    ['Cloudflare 521', { status: 521, text: '<html>Web server is down</html>' }],
+    ['Cloudflare 522', { status: 522, text: '<html>Connection timed out</html>' }],
+    ['Cloudflare 523', { status: 523, text: '<html>Origin is unreachable</html>' }],
+    ['Cloudflare 524', { status: 524, text: '<html>A timeout occurred</html>' }],
+    ['a JSON body that is not the envelope', { status: 502, body: { message: 'upstream' } }],
+  ] as const)("reads a gateway's %s as no answer", async (_kind, response) => {
+    const onAnswer = jest.fn();
+    installFetch(() => response);
+    const client = new ApiClient('https://h', 'tok', undefined, undefined, onAnswer);
+    const error = await client.serverInfo().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(isNoAnswerError(error)).toBe(true);
+    expect(isServerAnswer(error)).toBe(false);
+    expect(isServerAwayError(error)).toBe(true);
+    expect(isServerBusyError(error)).toBe(false);
+    expect(onAnswer).not.toHaveBeenCalled();
+  });
+
+  // The server writes 502 and 504 of its own (the metadata service or a podcast directory did
+  // not answer): its envelope says it answered, so it is up.
+  it.each([
+    ['502', { status: 502, body: { error: 'metadata service unavailable' } }],
+    [
+      '504',
+      {
+        status: 504,
+        body: { error: 'The directory did not answer in time.', code: 'discovery_timeout' },
+      },
+    ],
+  ] as const)("reads the server's own %s as its answer", async (_kind, response) => {
+    const onAnswer = jest.fn();
+    installFetch(() => response);
+    const client = new ApiClient('https://h', 'tok', undefined, undefined, onAnswer);
+    const error = await client.serverInfo().catch((e: unknown) => e);
+    expect(isNoAnswerError(error)).toBe(false);
+    expect(isServerAnswer(error)).toBe(true);
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+  });
+
+  // fe#610 polish: a 503 is told by its body (the start gate's code); one whose body never
+  // arrived (the read timed out) told nothing, so it is no answer for a reachability check.
+  it('counts no answer for a 503 whose body read timed out', async () => {
+    const onAnswer = jest.fn();
+    globalThis.fetch = jest.fn((_input: RequestInfo | URL, init?: RequestInit) =>
+      Promise.resolve({
+        ok: false,
+        status: 503,
+        statusText: 'Service Unavailable',
+        headers: { get: () => null },
+        text: () =>
+          new Promise<string>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () =>
+              reject(Object.assign(new Error('aborted'), { name: 'AbortError' })),
+            );
+          }),
+      } as unknown as Response),
+    ) as unknown as typeof globalThis.fetch;
+    const c = new ApiClient('https://h', 'tok', 10, undefined, onAnswer);
+    const error = await c.serverInfo().catch((e: unknown) => e);
+    expect(error).toMatchObject({ name: 'TimeoutError' });
+    expect(isNoAnswerError(error)).toBe(true);
+    expect(onAnswer).not.toHaveBeenCalled();
+  });
 
   it('does NOT fire onAnswer when nothing answered (a timeout or a fetch rejection)', async () => {
     const onAnswer = jest.fn();

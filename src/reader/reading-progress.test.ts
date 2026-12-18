@@ -519,6 +519,24 @@ describe('reading-progress', () => {
       expect(hasLocalCopy).toHaveBeenCalled();
     });
 
+    // fe#610: the start gate and a gateway's answer for the server down are no answer from
+    // the API, as a request that never left: a book on this device opens at its start (its
+    // saves go on version 0, so a place the server holds further on is kept and offered).
+    it.each([
+      ['the start gate', new ApiError(503, 'the server is starting', 'server_starting')],
+      ["a proxy's 504", new ApiError(504, 'Gateway Time-out')],
+      ["Cloudflare's 521", new ApiError(521, 'Web server is down')],
+    ])('opens a book on this device at the start on %s', async (_kind, failure) => {
+      const hasLocalCopy = jest.fn(async () => true);
+      const api = fakeApi(undefined, () => Promise.reject(failure));
+      await expect(
+        lookupReadingPlace(api, 'c1', 1, 'A/Book', undefined, { hasLocalCopy }),
+      ).resolves.toEqual({ place: null, fromServer: null, unseen: null });
+      expect(hasLocalCopy).toHaveBeenCalled();
+      expect(reachability.noteSuccess).not.toHaveBeenCalled();
+      expect(reachability.noteFailure).toHaveBeenCalledWith('c1', failure);
+    });
+
     it('fails on a timeout rather than open at the start: a slow server is up (fe#173)', async () => {
       const hasLocalCopy = jest.fn(async () => true);
       const slow = new TimeoutError(15000);
@@ -580,7 +598,12 @@ describe('reading-progress', () => {
 
     it('never opens at a guessed start online: a server error fails it, local copy or not', async () => {
       const hasLocalCopy = jest.fn(async () => true);
-      for (const failure of [new ApiError(500, 'db'), new ApiError(404, 'no ebook')]) {
+      for (const failure of [
+        new ApiError(500, 'db'),
+        new ApiError(404, 'no ebook'),
+        // The server's own 502 (its envelope): it answered.
+        new ApiError(502, 'metadata service unavailable', undefined, undefined, false, true),
+      ]) {
         const api = fakeApi(undefined, () => Promise.reject(failure));
         await expect(
           lookupReadingPlace(api, 'c1', 1, 'A/Book', undefined, { hasLocalCopy }),

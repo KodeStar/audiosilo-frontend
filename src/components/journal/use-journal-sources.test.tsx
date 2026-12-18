@@ -85,6 +85,19 @@ describe('useJournalSources', () => {
     expect(stub.myNotes).not.toHaveBeenCalled();
   });
 
+  // fe#461: a revoked token on the list's own read says sign in again (as the shell does),
+  // never "couldn't reach"; another failure stays the read's own.
+  it('names a list refused for its sign-in as a refusal, and a list that failed otherwise as its own', async () => {
+    const client = mockConnections[0].client;
+    client.myNotes.mockRejectedValue(new ApiError(401, 'invalid token'));
+    client.myBookmarks.mockRejectedValue(new ApiError(500, 'db'));
+    const { result } = await mount();
+    await waitFor(() => expect(result.current.notes[0].status).toBe('error'));
+    expect(result.current.notes[0].refusal).toEqual({ connectionId: 'c1', proxy: false });
+    await waitFor(() => expect(result.current.bookmarks[0].status).toBe('error'));
+    expect(result.current.bookmarks[0].refusal).toBeUndefined();
+  });
+
   it('retries the list alone once its server has confirmed the flag', async () => {
     const client = mockConnections[0].client;
     client.myNotes.mockRejectedValueOnce(new Error('down'));

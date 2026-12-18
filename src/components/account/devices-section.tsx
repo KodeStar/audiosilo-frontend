@@ -32,6 +32,7 @@ import { useNow } from '@/lib/use-now';
 import { cn } from '@/lib/utils';
 
 import { AccountListRow } from './account-list-row';
+import { CardLoadError } from './card-load-error';
 import {
   canRevoke,
   clientAppName,
@@ -152,15 +153,10 @@ export function DevicesSection({
           ) : unread === 'failed' ? (
             // Only with no list to show: a read again that fails (after a password change, a
             // revoke) keeps the list as it was, never its error in its place (server#285).
-            <View className="gap-3 p-5">
-              <Text variant="muted">{t('account.devices.loadError', { server: serverName })}</Text>
-              <Button
-                variant="outline"
-                className="self-start"
-                title={t('common.retry')}
-                onPress={() => void devices.refetch()}
-              />
-            </View>
+            <CardLoadError
+              message={t('account.devices.loadError', { server: serverName })}
+              onRetry={() => void devices.refetch()}
+            />
           ) : devices.isPending ? (
             <DevicesSkeleton />
           ) : (

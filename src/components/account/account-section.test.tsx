@@ -347,13 +347,14 @@ describe('AccountSection', () => {
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
   });
 
-  // fe#271: /server failed with a network and nothing kept: the section says so, with Retry.
+  // fe#271: /server failed with a network and nothing kept: the section says so, with Retry
+  // (the devices' and, fe#461, the API keys' own).
   it('shows the devices section when /server failed', async () => {
     mockCaps.c1 = undefined;
     mockServerRead = 'failed';
     await mountWithPortal(<AccountSection connectionId="c1" />);
     expect(screen.getByText('Signed-in devices')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(2);
   });
 
   // A retry makes the failed read pending again while it waits for its answer.

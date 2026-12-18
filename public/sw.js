@@ -3,7 +3,8 @@
  *
  * Two jobs:
  *  1. App shell - make the PWA installable and loadable offline: network-first for
- *     navigations (falling back to a cached shell that boots the SPA), cache-first for the
+ *     navigations (falling back to a cached shell that boots the SPA, also when a proxy
+ *     answers for a server that is away: `SERVER_AWAY`), cache-first for the
  *     content-hashed Expo build files (`_expo/static/`, `cacheFirst`), and
  *     stale-while-revalidate for other same-origin assets. The web build is split (Expo
  *     Router async routes): a page's chunks load when it is first opened, so route chunks
@@ -130,24 +131,47 @@ self.addEventListener('fetch', (event) => {
 /** The ebook reader's document, relative to the scope (public/reader.html). */
 const READER_DOCUMENT = 'reader.html';
 
+/** The files every build serves under the same names (public/): the reader's document, and
+ * the install manifest with the icons it and the page name (src/app/+html.tsx). Each build
+ * keeps its own copy, fetched as it installs, so an offline start after an update still has
+ * them (the retired build's copy goes); optional, as the reader always was. */
+const UNHASHED_FILES = [
+  READER_DOCUMENT,
+  'manifest.json',
+  'favicon.svg',
+  'icons/icon-192.png',
+  'icons/icon-512.png',
+  'icons/icon-512-maskable.png',
+];
+
 /** Whether `url` is the ebook reader's document. */
 function isReaderDocument(url) {
   return url.pathname === new URL(READER_DOCUMENT, self.registration.scope).pathname;
 }
 
-/** Network first, then this page's own cached copy, then (`shellFallback`) the app shell. */
+/** What a proxy in front of the server answers a page with while the server is down or not
+ * answering in time (a gateway's 502 or 504; Cloudflare's 520 to 524): no page of this
+ * build, so the offline copy is shown, whose app says the server isn't answering (fe#469).
+ * Not a 503: the server's start gate answers a page with its own "starting" page, which
+ * reloads itself once the gate opens and so loads the build the server serves then (the
+ * offline copy may be the build before an upgrade, and nothing would replace it). The
+ * same list as src/api/client.ts `SERVER_AWAY`. */
+const SERVER_AWAY = new Set([502, 504, 520, 521, 522, 523, 524]);
+
+/** Network first, then this page's own cached copy, then (`shellFallback`) the app shell.
+ * A gateway's answer for a server that is away counts as no answer; with no offline copy
+ * (a first visit), its own page is shown. */
 async function handleNavigation(request, shellFallback, event) {
   let fresh;
   try {
     fresh = await fetch(request);
   } catch {
-    const cache = await caches.open(SHELL_CACHE);
     return (
-      (await cache.match(request)) ||
-      (shellFallback ? await cache.match(self.registration.scope) : undefined) ||
+      (await offlinePage(request, shellFallback)) ||
       new Response('Offline', { status: 503, headers: { 'Content-Type': 'text/plain' } })
     );
   }
+  if (SERVER_AWAY.has(fresh.status)) return (await offlinePage(request, shellFallback)) || fresh;
   if (fresh.ok && !carriesOneTimeValue(request.url)) {
     // The page can stream to the browser while its copy is checked and saved. A full
     // cache may lose this offline copy but cannot lose the successful network response.
@@ -162,6 +186,15 @@ async function handleNavigation(request, shellFallback, event) {
     event.waitUntil(save().catch(() => {}));
   }
   return fresh;
+}
+
+/** This page's own cached copy, else (`shellFallback`) the app shell; undefined with neither. */
+async function offlinePage(request, shellFallback) {
+  const cache = await caches.open(SHELL_CACHE);
+  return (
+    (await cache.match(request)) ||
+    (shellFallback ? await cache.match(self.registration.scope) : undefined)
+  );
 }
 
 /** Whether a page's address carries a one-time value (`UNKEPT_PAGE_PARAMS`). */
@@ -246,12 +279,12 @@ function immutableAsset(url) {
   );
 }
 
-async function matchPrevious(request, options) {
-  for (const name of otherBuilds(await caches.keys())) {
-    const previous = await caches.open(name);
-    const hit = await previous.match(request, options);
-    if (hit) return hit;
-  }
+/** A copy of `request` another cache holds (a kept or retired build). Asked of every cache
+ * at once, so a miss opens none of them; called once this build's own cache missed. Only
+ * the build caches hold these files (the media cache keys `_offline/` addresses, the admin
+ * console's its own scope). */
+function matchPrevious(request, options) {
+  return caches.match(request, options);
 }
 
 /** The mandatory start scripts and CSS are named in every static route's HTML. A page
@@ -297,9 +330,10 @@ async function installBuild() {
     ...BUILD.start,
     ...BUILD.fonts,
     ...BUILD.routes,
-    READER_DOCUMENT,
+    ...UNHASHED_FILES,
   ];
   const fonts = new Set(BUILD.fonts);
+  const unhashedFiles = new Set(UNHASHED_FILES);
   const pending = files.values();
   // A required file failed: the install is over, so the other transfers take no more files.
   let stopped = false;
@@ -308,10 +342,12 @@ async function installBuild() {
       if (stopped) return;
       const url = new URL(file, scope).href;
       const font = fonts.has(file);
+      const unhashed = unhashedFiles.has(file);
       const reader = file === READER_DOCUMENT;
       try {
         // Changing language installs another worker over the same build. Only its
-        // missing catalog needs fetching; keep the scripts already compiled here.
+        // missing catalog needs fetching; keep the scripts already compiled here (and the
+        // icons), but read the reader's document again, as every install does.
         if (existed && !reader && (await cache.match(url, { ignoreVary: font }))) continue;
         // A page may already have fetched the font with a different Origin header.
         // Copy those bytes forward; a script cached at install also keeps Chrome's code.
@@ -319,17 +355,18 @@ async function installBuild() {
         if (font) {
           response = await matchPrevious(url, { ignoreVary: true });
         }
-        response ??= await fetch(new Request(url, { cache: reader ? 'reload' : 'default' }));
+        response ??= await fetch(new Request(url, { cache: unhashed ? 'reload' : 'default' }));
         if (!cacheable(response) || response.redirected) throw new Error('Precache failed: ' + url);
         await cache.put(url, response);
       } catch (error) {
-        if (!font && !reader) {
+        if (!font && !unhashed) {
           stopped = true;
           throw error;
         }
         // A book already downloaded keeps opening in the reader if this server cannot
-        // send a new reader document. Its cached response carries the reader's own CSP.
-        if (reader && !(await cache.match(url))) {
+        // send a new reader document (its cached response carries the reader's own CSP),
+        // and the installed app keeps its icons: the copy the last build kept.
+        if (unhashed && !(await cache.match(url))) {
           const previous = await matchPrevious(url);
           if (previous) await cache.put(url, previous);
         }
@@ -346,6 +383,14 @@ async function installBuild() {
     if (!existed) await caches.delete(SHELL_CACHE);
     throw error;
   }
+}
+
+/** The addresses this build's cache holds itself. Not its manifest: the install takes one
+ * catalog of all it names, and a font it could not fetch is skipped, so a copy only a
+ * kept cache holds is the one an offline tab still has. */
+async function ownFiles() {
+  const cache = await caches.open(SHELL_CACHE);
+  return new Set((await cache.keys()).map((request) => request.url));
 }
 
 /** A completed build has its offline root. On activation retain the last such build
@@ -367,8 +412,15 @@ async function retireBuilds() {
       continue;
     }
     const cache = await caches.open(name);
-    // Also drops the old worker's build record, stale HTML and one-time addresses.
-    const stale = (await cache.keys()).filter((request) => !immutableAsset(request.url));
+    // Also drops the old worker's build record, stale HTML and one-time addresses, and,
+    // once this build is complete, the files it holds itself: a worker from before the
+    // manifest, asked to precache this build while its install failed, copied them into
+    // its own cache.
+    const complete = await caches.match(self.registration.scope, { cacheName: SHELL_CACHE });
+    const own = complete ? await ownFiles() : new Set();
+    const stale = (await cache.keys()).filter(
+      (request) => !immutableAsset(request.url) || own.has(request.url),
+    );
     await Promise.all(stale.map((request) => cache.delete(request)));
   }
 }

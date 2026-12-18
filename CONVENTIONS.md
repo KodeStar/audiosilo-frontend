@@ -113,7 +113,8 @@ can never log anyone out (`{ authReset, cacheReset }`):
   while keeping every login intact. A pre-existing install that predates this split adopts
   the cache version silently, without wiping its downloads.
 - **Startup cache (web)** (`src/api/startup-cache.ts`, `STARTUP_CACHE_KEY`): a small first-screen
-  query opts in through its query options' `meta.startup`. The cache keeps the signed-in
+  query opts in through its query options' `meta.startup`, and is then kept by its key
+  (`startupMeta`), whichever reader set the query's options last. The cache keeps the signed-in
   connections' last answers under `MAX_CHARS`, including only the first page of the whole
   library grid. Signed-in device rows are stripped of addresses. A reload restores the
   answers before rendering and the first observer refreshes each one, including observers
@@ -122,8 +123,9 @@ can never log anyone out (`{ authReset, cacheReset }`):
   discarded. Per-book details stay out. The compact copies of books on progress rows let Home
   title those rows offline. Native uses its in-memory query cache.
 - **Startup queries (web)** (`src/components/shell/startup-queries.ts`,
-  `use-startup-queries{,.web}.ts`): once the router selects the first signed-in destination,
-  `AuthGate` asks for the missing queries that page uses. Connect, demo and the profile picker
+  `startup-gate{,.web}.tsx`): once the router selects the first signed-in destination,
+  `AuthGate`'s `StartupGate` asks for the missing queries that page uses (it alone reads the
+  route, so the gate around the shell never renders again per navigation). Connect, demo and the profile picker
   hold the underlying Home until the destination is known. A direct player or reader link
   warms the shell. Startup query options identify the page
   and the capability a read needs. Home warms its shelves, This week, stats, the selected
@@ -161,19 +163,29 @@ can never log anyone out (`{ authReset, cacheReset }`):
   `npx expo export -p web` produces the worker. The app registers it at `sw.js` with the
   resolved non-English language in `?lang=`. The worker's bytes change with the build.
   Installation fetches at most four files at a time, starting with the current catalog and
-  startup files. Other catalogs load when used. Fonts and the reader document are optional.
-  A failed required transfer (or a redirected root) stops the install and leaves the prior
-  worker active (a worker from before the manifest, `sw.js?build=`, is then asked to
-  precache this build, as its pages always did); with no prior worker (a first visit) the
+  startup files. Other catalogs load when used. Fonts and the files every build serves under
+  the same names (`UNHASHED_FILES`: the reader document, the install manifest and its icons,
+  fetched as each build installs, the last build's copy kept when the server can't send one) are
+  optional. A failed required transfer (or a redirected root) stops the install and leaves the
+  prior worker active (a worker from before the manifest, `sw.js?build=`, is then asked to
+  precache this build, as its pages always did, also when a long-open tab's later update
+  check fails: `updatefound`); with no prior worker (a first visit) the
   worker installs anyway, so
   downloaded media plays, and its next online page completes the precache. A newer worker
   installing defers retiring old builds to its own activation. A build
   cache another worker deleted (the admin console's, scope `/`, on activation) is installed
   again at the next online page of that build (`repairBuild`). Once the new build is complete,
-  an open tab can still load the previous build's hashed files. The upgrade from
+  an open tab can still load the previous build's hashed files (the kept cache drops the ones
+  the new build holds itself). The upgrade from
   `audiosilo-shell-v1` also discards stale pages and the old build record. Downloaded media
   keeps its own cache. Pairing and sign-on pages carrying `token` or `flow` stay out of
-  Cache Storage. The build's hashed files and fonts are served cache-first. Every POST, PUT, PATCH and DELETE is routed around the worker at install
+  Cache Storage. The build's hashed files and fonts are served cache-first. A page is
+  network-first; a gateway's answer for a server that is away (502, 504, Cloudflare's 520
+  to 524, `SERVER_AWAY`) counts as no answer, so the page's
+  offline copy or the app shell boots and the app says the server isn't answering (fe#469;
+  with no copy, a first visit, the gateway's page shows). A 503 passes through: the start
+  gate's own page reloads itself into the build the server serves once it opens (the offline
+  copy may be the build before an upgrade). Every POST, PUT, PATCH and DELETE is routed around the worker at install
   (`addRoutes`, the Static Routing API; elsewhere the fetch handler's early return): in Chrome
   a keepalive POST sent as a controlled page goes away (the listening span on pagehide) went
   to the worker first and its network fallback died with the page (v2.5.1 PLAYER-14).
@@ -373,11 +385,14 @@ one from `serverUrl`. The pick rule is pure (`pickAddress`): home only when a to
 connection's `server_id` (another box at the same private IP must never get the token), else away,
 else `serverUrl`. Before switching from a paired HTTPS URL to an HTTP away address, the
 player checks that away address's `server_id` tokenlessly too. A network move drops either
-probed HTTP pick. A probe that meets the start gate (503 `server_starting`, `PROBE_STARTING`)
+probed HTTP pick. Any other answer that names no server (the rate limit's 429 on `/server`, a
+proxy's 502 for a server that is down) is no answer: the phone moves to its away address, even
+from a proven home (fe#610, a decision). A probe that meets the start gate (503 `server_starting`, `PROBE_STARTING`)
 reached the address but names no server: the address in use keeps its pick only when a probe
 proved it on this network (the runner's `proven`; never the paired URL at launch or as the
 fallback, and forgotten on any network event or return to the foreground, since one Wi-Fi to
-another can keep the device's IP), any other is never picked on it, and reachability still keeps the connection offline until the API answers. The web never switches (the served player is same-origin). The runner
+another can keep the device's IP; so a home at its gate at launch is left for away until the next
+home check finds it ready, fe#610), any other is never picked on it, and reachability still keeps the connection offline until the API answers. The web never switches (the served player is same-origin). The runner
 (`src/api/address-runner.ts`, `startAddressRouting` from the root layout, native only) re-picks at
 launch, on foreground, on a network change and when reachability marks a connection offline, asks
 home again every `HOME_RECHECK_MS` in the foreground (away, to come home; on home, to notice it
@@ -2066,7 +2081,7 @@ keeps to one bookmark. On an older server, or flags not read yet, nothing is sto
 POST (a resend there could make it twice), and a storage write refused leaves the add direct as
 before. The outbox is sent
 at launch and on reconnect (`startBookmarkSync`, a root service; also once a connection a 401
-flagged is signed in again, with no backoff meanwhile, and once the wait a 429 asked of its
+flagged is signed in again (`onSignedInAgain`), with no backoff meanwhile, and once the wait a 429 asked of its
 server is over, `onRateLimitOver`; a 429 on a bookmark's own send, the tap's or a replay's, sets
 that wait, `noteRateLimit`: a replay stops there and a tap made meanwhile is stored unsent,
 `rateLimited`; and once a proxy's refusals of it end, the server answering itself again,
@@ -2322,10 +2337,11 @@ timeline (`savedTimeline`). The Now card reads a loaded book on the player's own
 queue (its chapters and total; never its synthetic slices), so Home's percent is the
 player's after an offline run and after a server reorder. With
 no server answer it reads this device's records alone (the mirror and the offline queue)
-**only for a non-`ApiError` failure** (offline/unreachable, and
+**only when the API never answered** (`isServerAnswer` false: offline/unreachable, the start
+gate's 503 or a gateway's 502/504/52x for the server down, fe#610, and
 it has the server checked with `noteFailure`, like every request: marking it down at once
 would have the mirror's success find it up and read every query again, round and round,
-frontend#131) - an `ApiError` means
+frontend#131) - the server's own `ApiError` means
 the server ANSWERED and is rethrown, because resolving a 401 as a query *success*
 on `qk.progress` would have `provider.tsx`'s `QueryCache.onSuccess` immediately
 `clearNeedsReconnect()` the banner that same request just raised. A character shows when `reveal.chapter <= max(current, 1)` (an
@@ -3342,8 +3358,9 @@ media GETs only.
     after the server died, before reachability noticed), the finish put back; the server's
     own other 503, busy, is an answer: the edit fails and says the server is busy, to try again in a
     moment (`failureTitle` in `src/lib/failure-title.ts`, `isServerBusyError`,
-    `common.serverBusy`; a Mark as finished's edit too, and a rating or a listening goal saved;
-    a proxy's 503 reads busy as well). Mark as not finished takes the same route at its own place (`unfinish` in
+    `common.serverBusy`; a Mark as finished's edit too, and a rating, a book action or a listening goal saved;
+    a proxy's 503 reads busy as well; at the start gate they say the server is starting,
+    `common.serverStarting`, fe#610). Mark as not finished takes the same route at its own place (`unfinish` in
     `book-actions.tsx`, through `undoFinish`): a finish still waiting is taken back before its
     edit, and with the server down it fails the same way. One taken back unsent is undone
     here as an Undo is, the mirror back to its record before the finish, not at its own place:
@@ -3434,11 +3451,19 @@ media GETs only.
     a server rolled back under a stale cached `listening_stay`, goes once more as a `jump`, and the
     cached `/server` is asked again, fe#321), and an event still
     refused alone goes to the couldn't-sync list (`invalid`); a network error or 5xx keeps
-    everything. An event older than 90 days goes to the list as `too_old` unsent (the server's
+    everything (no answer from the API, the start gate's 503 or a gateway's 502/504/52x for the
+    server down, has the server checked). While the server is marked down nothing is sent,
+    whatever the trigger: the events wait for `onReconnect`, never sent into the gateway's error
+    (fe#610), and each held trigger has the server checked instead (`recheckReachability`: the
+    probe's timer stops while the OS holds the app's JS in the background, so a mark gone stale
+    there would hold a pause's span until the next foreground); a sign-out's or a removal's last
+    chance (`lastChance`) still tries them. An event older than 90 days goes to the list as `too_old` unsent (the server's
     own bound, `syncRejectAge`, so the list's wording is true of both), so none holds its
     book pending forever. Every status but `rejected` removes
     the event; `rejected` moves it to the list. Triggers: the launch (after `recoverOpenSpan`),
-    a reconnect, the foreground, each closed span; the web `pagehide` sends what waits (up to
+    a reconnect, the foreground, each closed span, the connection signed in again
+    (`onSignedInAgain` in `connection-clients.ts`: a new token, or its reconnect flag cleared; a
+    session revoked during an outage kept its events waiting, fe#602); the web `pagehide` sends what waits (up to
     ~60 KB, the closes still queued behind a lock too: a lease's timer never fires on a page
     going) with `keepalive`. When a fresh `/server` confirms a rollback after 404/405, the
     outbox converts each book's remaining events to one legacy save (`legacySaveOf`).
@@ -3505,6 +3530,13 @@ media GETs only.
   - *Reachability.* The client turns every fetch rejection that is not a caller's cancel into a
     `NetworkError` (a `TypeError`): the app's fetch is Expo's, which rejects with a plain `Error`,
     so an offline phone was never marked unreachable and its spans were cut, not kept (W2 F1).
+    No answer from the API is that, the start gate's 503 or a gateway's (a proxy's 502 or 504,
+    Cloudflare's 520 to 524) for a server behind it that is down (`isNoAnswerError`; never a 502
+    or 504 in the server's own envelope, `fromServer`, which it writes when an upstream it asks
+    is down; fe#610): a server down behind a proxy shows offline, and what waits to sync waits
+    for it. Such an answer, and a 503's whose body never arrived, is not counted as one
+    (`onAnswer`); any request through a connection's client that gets the gate's or a
+    gateway's answer has the server checked (`onApiAway`), a write alone included.
     Native reachability follows the system network (`deviceNetworkChanged` in reachability.ts,
     a change of connected, type or internet-reachable only: Android repeats capability changes):
     losing it checks every server at once, getting it back asks the ones down at once and 4 s
@@ -6786,7 +6818,11 @@ under their empty state).
   `isPaused`, or `ServerReadError`, whose cause belongs to the gate. A gated resource's own
   404 therefore still means gone. An access refusal shows sign-in or the proxy's notice
   (`refusedServer`: a 403 on the public `/server` is always something in front of the
-  server; the proxy's notice gives way to sign-in once the connection needs it).
+  server; the proxy's notice gives way to sign-in once the connection needs it; its Retry
+  asks `/server` again, and the connection's failed reads on screen: a list the proxy refused
+  while `/server` got through is never asked by `/server` answering). A list over every server (the Journal's, Upcoming) names its own read
+  refused for a revoked token or by a proxy the same way (`refusedRead`), never as a server
+  that didn't answer, and draws no "couldn't load" card when every failure is one (fe#461).
   Refetch asks `/server` again with the caller's options. Mounting a second gate after a
   failure keeps the failure until an explicit retry or a refresh (fe#270); the foreground
   refresh drops a failed `/server` nobody watches (`forgetUnobservedServerFailures`), so the
@@ -6813,7 +6849,15 @@ under their empty state).
   `unreadSources` (a source held for the network is `waiting`, and so is one whose `/server`
   flag is). A page whose failure is `LoadFailedNote` (book, episode, folder) hands it the hint
   (`offline`), so the sign-in state still comes first. A new screen with a skeleton does the
-  same. The
+  same. A server that isn't answering while the device has a network (fe#603,
+  `src/lib/server-away.ts` `useServerAway`: the server marked down by reachability and the
+  failure no answer of its own, a gateway's 502 or 504 included) is no "Could not load"
+  either: the book and folder pages hand `LoadFailedNote` `away` (`ServerAwayState`,
+  `src/components/layout/server-away.tsx`: "<server> isn't answering", the page loads again
+  once it answers, no Retry: `onReconnect` reads the server's queries again). The folder page
+  keeps a listing read before under `ServerAwayLine`; the book page shows the book as a list
+  this device keeps names it (`listedBook`, `KeptBook`). Only once reachability marks the
+  server down: a single failed read whose check found it up keeps its Retry. The
   surface is `<OfflineState hint>`: the offline icon, `common.offlineTitle`, and the caller's
   hint, to which
   `useOfflineHint` adds `common.offlineDownloads` only where downloads exist

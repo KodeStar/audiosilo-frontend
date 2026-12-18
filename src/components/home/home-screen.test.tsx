@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen } from '@testing-library/react-native';
+import { act, fireEvent, render, screen } from '@testing-library/react-native';
 
 import { settleFlashList } from '@/testing/flash-list';
 import { mocksChanged } from '@/testing/mock-hooks';
@@ -33,9 +33,14 @@ jest.mock('@/playback/store', () => ({
   usePlayer: (sel: (s: { nowPlaying: null }) => unknown) => sel({ nowPlaying: null }),
 }));
 let mockLayout: 'phone' | 'tablet' | 'desktop' = 'desktop';
+// Home asks for its layout class once per render: counts them.
+const mockHomeRenders = jest.fn();
 jest.mock('@/lib/layout', () => ({
   ...jest.requireActual('@/lib/layout'),
-  useLayout: () => mockLayout,
+  useLayout: () => {
+    mockHomeRenders();
+    return mockLayout;
+  },
 }));
 let mockConnections: { id: string; name: string; needsReconnect?: string }[] = [];
 jest.mock('@/stores/session', () => ({
@@ -249,8 +254,12 @@ import { ApiError } from '@/api/client';
 import { useReachability } from '@/api/reachability';
 import type { PlayerModule } from '@/modules/registry';
 
-import { HomeScreen } from './home-screen';
+import { HomeScreen, NEXT_SKELETON_DELAY_MS } from './home-screen';
 /* eslint-enable import/first */
+
+/** Waits past Next in your series' skeleton delay. */
+const pastSkeletonDelay = () =>
+  act(() => new Promise<void>((r) => setTimeout(r, NEXT_SKELETON_DELAY_MS + 20)));
 
 async function mountHome() {
   await render(
@@ -621,6 +630,24 @@ describe('HomeScreen', () => {
     expect(mockWeekMounts).toHaveBeenCalledTimes(1);
   });
 
+  // fe#469 polish: the column's raw width was kept, so a window resize rendered Home again
+  // at every pixel.
+  it('renders again on a column resize only when the arrangement changes', async () => {
+    mockCaps = { user_stats: true };
+    await mountHome();
+    const column = screen.getByTestId('home-column');
+    const resize = (width: number) =>
+      fireEvent(column, 'layout', { nativeEvent: { layout: { width, height: 900 } } });
+    await resize(1200);
+    const renders = mockHomeRenders.mock.calls.length;
+    await resize(1201);
+    await resize(1350);
+    expect(mockHomeRenders).toHaveBeenCalledTimes(renders);
+    await resize(600);
+    expect(mockHomeRenders.mock.calls.length).toBeGreaterThan(renders);
+    expect(screen.queryByTestId('home-hero-beside')).toBeNull();
+  });
+
   it('suggests the next book in a series, saying why', async () => {
     mockProgress.progress = [started('Book 1', '2026-10-04T00:00:00Z')];
     mockNext = {
@@ -686,6 +713,7 @@ describe("HomeScreen's module rails (Bridge Phase 2a)", () => {
       answers: [],
     };
     await mountWith([FAKE]);
+    await pastSkeletonDelay();
     expect(screen.getByText('Module rail: a')).toBeTruthy();
     const [next, rail, house] = order('Next in your series', 'Module rail: a', 'House: a');
     expect(next).toBeGreaterThan(-1);
@@ -702,6 +730,7 @@ describe("HomeScreen's module rails (Bridge Phase 2a)", () => {
       started('Pod/Ep 1.mp3', '2026-10-04T00:00:00Z'),
     ];
     await mountWith([FAKE]);
+    await pastSkeletonDelay();
     const label = 'New episodes: a skip a:1:Now|a:1:Pod/Ep 1.mp3 limit 15';
     expect(screen.getByText(label)).toBeTruthy();
     const [next, upcoming, episodes, rail] = order(
@@ -711,6 +740,7 @@ describe("HomeScreen's module rails (Bridge Phase 2a)", () => {
       'Module rail: a',
     );
     // Coming up in your series directly follows Next in your series (Track U2).
+    expect(next).toBeGreaterThan(-1);
     expect(upcoming).toBeGreaterThan(next);
     expect(episodes).toBeGreaterThan(upcoming);
     expect(rail).toBeGreaterThan(episodes);
@@ -816,7 +846,11 @@ describe("HomeScreen's book shelves leave episodes out", () => {
       </QueryClientProvider>,
     );
     await settleFlashList();
-    // Their rows are not yet known to be books: each shelf keeps its place.
+    // Their rows are not yet known to be books: each shelf keeps its place, Next in your
+    // series once its wait has taken a moment.
+    expect(screen.queryByText('Next in your series')).toBeNull();
+    await pastSkeletonDelay();
+    await settleFlashList();
     expect(screen.getByText('Next in your series')).toBeTruthy();
     expect(screen.getByText('Smart shelves')).toBeTruthy();
     expect(screen.getByText('Recently finished')).toBeTruthy();
@@ -833,6 +867,21 @@ describe("HomeScreen's book shelves leave episodes out", () => {
     expect(screen.getByText('Smart shelves')).toBeTruthy();
     expect(screen.getByRole('button', { name: /^Done/ })).toBeTruthy();
     // Nothing next to suggest once loaded: that shelf goes, and no skeleton is left.
+    expect(screen.queryByText('Next in your series')).toBeNull();
+    expect(screen.queryByTestId('shelf-skeleton', { includeHiddenElements: true })).toBeNull();
+  });
+
+  // fe#469 polish: the libraries and `/next` usually answer at once on a page load, and the
+  // skeleton shown for that moment blinked away when there was no next book.
+  it('shows no Next in your series skeleton for answers that come at once', async () => {
+    mockCaps = { next_book: true };
+    mockProgress.progress = [started('Book', '2026-10-04T00:00:00Z')];
+    mockNext = { answers: [], supported: true, isLoading: true };
+    await mountHome();
+    expect(screen.queryByText('Next in your series')).toBeNull();
+    mockNext = { answers: [], supported: true, isLoading: false };
+    await mocksChanged();
+    await pastSkeletonDelay();
     expect(screen.queryByText('Next in your series')).toBeNull();
     expect(screen.queryByTestId('shelf-skeleton', { includeHiddenElements: true })).toBeNull();
   });

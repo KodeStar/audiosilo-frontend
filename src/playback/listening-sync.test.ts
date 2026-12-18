@@ -12,10 +12,17 @@ jest.mock('./listening-outbox', () => ({
 }));
 const mockCut = jest.fn((..._a: unknown[]) => {});
 jest.mock('./store', () => ({ cutListeningSpanNow: (...a: unknown[]) => mockCut(...a) }));
+let mockSignedInAgain: ((cid: string) => void) | null = null;
 jest.mock('@/api/connection-clients', () => ({
   whenSessionReady: (fn: () => void) => {
     fn();
     return () => {};
+  },
+  onSignedInAgain: (cb: (cid: string) => void) => {
+    mockSignedInAgain = cb;
+    return () => {
+      mockSignedInAgain = null;
+    };
   },
 }));
 let mockReconnect: ((cid: string) => void) | null = null;
@@ -63,6 +70,18 @@ it('sends every outbox at launch, and the server coming back cuts its span and s
   mockReconnect?.('c1');
   expect(mockCut).toHaveBeenCalledWith('c1');
   expect(mockFlushOutbox).toHaveBeenCalledWith('c1');
+});
+
+// fe#602: a session that ended during an outage kept its events waiting; signing in again
+// sends them at once, not at the next reload or foreground.
+it("sends a connection's outbox as soon as it is signed in again", () => {
+  mockFlushOutbox.mockClear();
+  mockSignedInAgain?.('c1');
+  expect(mockFlushOutbox).toHaveBeenCalledWith('c1');
+  expect(mockFlushOutbox).toHaveBeenCalledTimes(1);
+  release();
+  release = () => {};
+  expect(mockSignedInAgain).toBeNull();
 });
 
 it("cuts the span on leaving; on coming back, sends only after the address runner's network check", async () => {
