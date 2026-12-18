@@ -162,6 +162,22 @@ class ExpediteGate {
     return true
   }
 
+  /** The ask whose run waits to start, null when none does. */
+  @Synchronized
+  fun waitingAsk(): String? = waiting
+
+  /**
+   * WorkManager holds no expedited run still to finish, so the run of `id`, the ask that waited
+   * when the backstop's run looked, will never start: its enqueue was dropped, or a run before it
+   * failed with no word to the gate (one an older build enqueued carries no ask). Only the waiting
+   * ask's own run opens the gate (fe#411), so without this every expedite would wait on it. A newer
+   * ask made since stays.
+   */
+  @Synchronized
+  fun lost(id: String) {
+    if (waiting == id) waiting = null
+  }
+
   /**
    * The runs were cancelled (signed out), or an enqueue may not have been made (storage): nothing
    * waits to start, and the next expedite enqueues afresh.

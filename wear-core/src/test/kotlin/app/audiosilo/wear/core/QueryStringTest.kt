@@ -150,6 +150,23 @@ class SyncScheduleTest {
     assertEquals("cancelled after: enqueue afresh", ExpediteGate.Enqueue.APPEND, signedOut.ask("b"))
   }
 
+  // A run that will never start (behind an older build's run, which carries no ask, that threw) no
+  // longer holds every expedite back once WorkManager holds no run still to finish; a newer ask stays.
+  @Test
+  fun anAskWhoseRunWillNeverStartIsLetGo() {
+    val gate = ExpediteGate()
+    assertEquals(ExpediteGate.Enqueue.APPEND, gate.ask("a"))
+    assertEquals("a", gate.waitingAsk())
+    assertFalse("the older build's run threw: the gate never hears of a", gate.failed(null))
+    assertNull("a still waits, to the gate", gate.ask("b"))
+    gate.lost("a")
+    assertNull(gate.waitingAsk())
+    assertEquals(ExpediteGate.Enqueue.APPEND, gate.ask("c"))
+    gate.lost("a")
+    assertEquals("a newer ask stays", "c", gate.waitingAsk())
+    assertNull(gate.ask("d"))
+  }
+
   @Test
   fun aFailedRunIsReplacedWhileEventsWaitAFewTimesInARow() {
     assertTrue(SyncSchedule.replaceFailed(0, 1))

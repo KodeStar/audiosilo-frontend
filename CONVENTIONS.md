@@ -5269,7 +5269,10 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   per run (`ExpediteGate`: a run still waiting to start sends everything when it does; KEEP dropped
   the ask of a span closed after a running run's last look, fe#285). Each ask has an id the run
   carries (input data), and only the waiting ask's run opens the gate as it starts: not the
-  backstop's run (no id) nor a retry of a run already started (fe#411). A run that throws fails
+  backstop's run (no id) nor a retry of a run already started (fe#411). So a run with no id (the
+  backstop's, or an expedited one an older build enqueued) lets go of the waiting ask when
+  WorkManager holds no `sync` run still to finish (`ExpediteGate.lost`): its enqueue was dropped,
+  or a run before it failed with no word to the gate, and it would hold every expedite back. A run that throws fails
   every run appended after it, even one appended before WorkManager records the failure, so the
   chain is replaced, never appended to: the next ask enqueues with `REPLACE`, and while events wait
   `AppModel.syncRunFailed` asks at once (`SyncSchedule.replaceFailed`, `MAX_REPLACEMENTS` in a row,

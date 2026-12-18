@@ -802,6 +802,12 @@ class AppModel private constructor(private val context: Context) {
     if (canSync && SyncSchedule.replaceFailed(replaced, outbox.unsentCount)) expedite(replaced + 1)
   }
 
+  /** The ask whose expedited run waits to start (`ExpediteGate`), null when none does. */
+  fun waitingSyncAsk(): String? = expedites.waitingAsk()
+
+  /** WorkManager holds no expedited run still to finish: `ask`'s will never start (`ExpediteGate.lost`). */
+  fun syncAskLost(ask: String) = expedites.lost(ask)
+
   /** A WorkManager task failed outside our enqueue. Check what the current account still needs. */
   internal fun retrySyncAfterStorageFailure() {
     if (storageRetry?.isActive == true) return

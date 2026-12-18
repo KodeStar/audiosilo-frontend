@@ -23,6 +23,7 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import app.audiosilo.wear.AppModel
@@ -33,13 +34,16 @@ import app.audiosilo.wear.core.SyncSchedule
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.withContext
 
 class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
   override suspend fun doWork(): Result {
     val model = withContext(Dispatchers.Main) { AppModel.get(applicationContext) }
-    // Null for the backstop's run: it is no expedite (fe#411).
+    // Null for the backstop's run (no expedite, fe#411), and for an expedited run an older build
+    // enqueued. Such a run lets go of an ask whose run will never start.
     val ask = inputData.getString(KEY_ASK)
+    if (ask == null) releaseLostAsk(model)
     val outcome =
       try {
         withContext(Dispatchers.Main) { model.syncInBackground(ask) }
@@ -56,6 +60,26 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
       SyncSchedule.Outcome.DONE -> Result.success()
       SyncSchedule.Outcome.RETRY -> Result.retry()
     }
+  }
+
+  /**
+   * Only the waiting ask's own run opens the gate (fe#411), so an ask whose run will never start
+   * (its enqueue dropped, or a run before it that failed with no word to the gate) would hold every
+   * expedite back. When WorkManager holds no `sync` run still to finish, that ask is let go
+   * (`ExpediteGate.lost`): at worst an enqueue still on its way gets a second run after it.
+   */
+  private suspend fun releaseLostAsk(model: AppModel) {
+    val seen = withContext(Dispatchers.Main) { model.waitingSyncAsk() } ?: return
+    val chain =
+      try {
+        WorkManager.getInstance(applicationContext).getWorkInfosForUniqueWork(SyncSchedule.UNIQUE_WORK).await()
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: Exception) {
+        // WorkManager's database could not be read (a full volume): the next backstop run looks again.
+        return
+      }
+    if (chain.all { it.state.isFinished }) withContext(Dispatchers.Main) { model.syncAskLost(seen) }
   }
 
   /** Expedited work before Android 12 runs as a foreground service: a quiet notification for it. */
