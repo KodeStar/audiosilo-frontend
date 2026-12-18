@@ -648,8 +648,12 @@ final class WatchAudioEngine: NSObject, ObservableObject {
     }
     // Play gone on past a file of unknown length into a file behind it in whole-book seconds: the
     // span ends in the earlier file and the next opens as a `jump` (`SpanRecorder.playsOn`), kept
-    // and cut from here.
-    if spans.playsOn(b.playing, at: spanEnd()) {
+    // and cut from here. Not past a file AVQueuePlayer skipped as failed before its failure
+    // arrived (`itemStatus`, `itemEnded`): nobody heard it, and a `jump` would carry the place past
+    // it; the failure ends the span instead.
+    let skippedFailed = player.currentItem.flatMap { items.firstIndex(of: $0) }
+      .map { i in items[..<i].contains { $0.status == .failed } } ?? false
+    if !skippedFailed, spans.playsOn(b.playing, at: spanEnd()) {
       lastKeep = now
       lastCut = now
       savePlace()

@@ -4491,7 +4491,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   from a file of unknown length into a later one whose whole-book seconds are behind the span's
   end (`Timeline.playsOnBehind`, the phone's `playsOnBehind`; `PlayingBook.timeline` carries the
   play order) ends the span at the earlier file's last tick and opens the next as a `jump`
-  (`SpanRecorder.playsOn`, every engine tick while playing); a span opened after one closed
+  (`SpanRecorder.playsOn`, every engine tick while playing; on the Apple Watch not past a file
+  AVQueuePlayer skipped as failed, whose failure ends the span); a span opened after one closed
   there (a cut first, a Wear stall) is a `jump` too, until the next load (`prepareStart`). As a
   `continue` the server's `resume_behind` refused every span in that file until the listener
   moved (fe#463).
