@@ -1302,9 +1302,12 @@ library: `cachedPodcastLibrary`, `useIsPodcastLibrary`).
   count the browser cannot read (cross-origin without `Expose-Headers`) reads as unknown, and
   the toast always says private feeds are never exported. Check for new episodes
   (`CheckEpisodesButton`) is for a followed show only: it reads the show every 3 s until its
-  `last_checked` moves (two minutes at most), then says what it found by the episode count
-  ("2 new episodes", "No new episodes"; a failed check is the show page's line), and before
-  that when the feed was last checked.
+  `last_checked` moves (two minutes at most), then says what it found: the server's
+  `status.new_episodes` (fe#466), else (an older server) the episode count's gain ("2 new
+  episodes", "No new episodes"; a failed check is the show page's line), and before that
+  when the feed was last checked. While the show holds fewer new episodes than the check
+  found (the server indexes them later), it reads the show and its episodes every 3 s until
+  they are there, two minutes at most.
 
 **The ebook reader (Bridge Phase 3b-1 web, 3b-2 app; `src/reader/`, the route `/read`).** On
 every platform (`canRead`: capability `ebooks` and `Book.ebook`; a download holding the EPUB

@@ -30,9 +30,14 @@ export const CHECK_WAIT_MS = 120_000;
  * follows, on a server that can follow (`podcasts`), not for a kid's account or the demo.
  * Within a minute of the last check the server says so.
  *
- * Beside it, what the check found once it has ended (fe#126): the episodes the show holds
- * now beyond those it held when asked ("2 new episodes", "No new episodes"; a failed
- * check is said by the show page's own line), else when the feed was last checked.
+ * Beside it, what the check found once it has ended (fe#126): the episodes the check added
+ * to the feed, as the server recorded them (`status.new_episodes`, fe#466), else (an older
+ * server) the episodes the show holds now beyond those it held when asked ("2 new
+ * episodes", "No new episodes"; a failed check is said by the show page's own line), else
+ * when the feed was last checked. The server indexes what the check wrote a little later
+ * (sooner or later by its scan's rate limit), so while the show holds fewer new episodes
+ * than the check found, the show and its episodes are read every `CHECK_POLL_MS` until
+ * they are there, for `CHECK_WAIT_MS` at most.
  */
 export function CheckEpisodesButton({
   connectionId,
@@ -46,15 +51,25 @@ export function CheckEpisodesButton({
   // The same rule as adding shows: the module's, not a kid's account or the demo.
   const access = useAddShowsAccess(connectionId);
   const check = useCheckPodcast(connectionId);
-  // The show's `last_checked` and episode count when the server took the check; null: no
-  // check running.
-  const [asked, setAsked] = useState<{ since: string | null; count: number } | null>(null);
+  // The show's `last_checked` and episode count when the server took the check (null: no
+  // check running), and whether the wait for what it found to be indexed ran out.
+  const [asked, setAsked] = useState<{
+    since: string | null;
+    count: number;
+    waited?: boolean;
+  } | null>(null);
   const { library_id: libraryId, path } = show;
   const lastChecked = show.status.last_checked;
 
   // The check has ended once the show says it was checked since it was asked.
   const ended = asked !== null && !!lastChecked && lastChecked !== asked.since;
   const running = asked !== null && !ended;
+  // What the check found: the server's count when it sends one, else the episodes the
+  // show gained; and whether the show still lacks some of them (not yet indexed).
+  const gained = ended ? show.episode_count - asked.count : 0;
+  const newEpisodes = show.status.new_episodes;
+  const found = ended ? (typeof newEpisodes === 'number' ? newEpisodes : gained) : 0;
+  const indexing = ended && !show.status.error && found > gained && !asked.waited;
 
   const readEpisodes = useCallback(
     () =>
@@ -63,18 +78,40 @@ export function CheckEpisodesButton({
       }),
     [qc, connectionId, libraryId, path],
   );
+  // Read once the check has ended, and again each time the show gains episodes since.
   useEffect(() => {
     if (ended) readEpisodes();
-  }, [ended, readEpisodes]);
+  }, [ended, gained, readEpisodes]);
 
-  useEffect(() => {
-    if (!running) return;
-    // A slow list read finishes rather than being restarted by the next tick.
-    const readShows = () =>
+  // A slow list read finishes rather than being restarted by the next tick.
+  const readShows = useCallback(
+    () =>
       void qc.invalidateQueries(
         { queryKey: qk.podcastShows(connectionId, libraryId) },
         { cancelRefetch: false },
-      );
+      ),
+    [qc, connectionId, libraryId],
+  );
+
+  // While the show lacks episodes the check found (not indexed yet), read it and its
+  // episodes every `CHECK_POLL_MS`, for `CHECK_WAIT_MS` at most.
+  useEffect(() => {
+    if (!indexing) return;
+    let ticks = 0;
+    const poll = setInterval(() => {
+      if (++ticks * CHECK_POLL_MS > CHECK_WAIT_MS) {
+        clearInterval(poll);
+        setAsked((a) => (a === null ? a : { ...a, waited: true }));
+        return;
+      }
+      readShows();
+      readEpisodes();
+    }, CHECK_POLL_MS);
+    return () => clearInterval(poll);
+  }, [indexing, readShows, readEpisodes]);
+
+  useEffect(() => {
+    if (!running) return;
     const poll = setInterval(readShows, CHECK_POLL_MS);
     const giveUp = setTimeout(() => {
       setAsked(null);
@@ -85,7 +122,7 @@ export function CheckEpisodesButton({
       clearInterval(poll);
       clearTimeout(giveUp);
     };
-  }, [running, qc, connectionId, libraryId, readEpisodes]);
+  }, [running, readShows, readEpisodes]);
 
   const now = useMinuteClock(!!lastChecked);
   if (!show.following || access !== 'allowed') return null;
@@ -96,7 +133,6 @@ export function CheckEpisodesButton({
         if (!(e instanceof CapabilityError)) toast({ title: t(checkErrorKey(e)) });
       },
     );
-  const found = ended ? show.episode_count - asked.count : 0;
   // A failed check says nothing here: the show page's own line says it failed.
   const caption = ended
     ? show.status.error
