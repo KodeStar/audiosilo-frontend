@@ -17,7 +17,7 @@ const player = playerStoreMock();
 const { pause: mockPause, toggle: mockToggle, setVolume: mockSetVolume } = player.spies;
 
 /** A loaded book, identified the way the app identifies content: `contentKey`. */
-function book(path: string, queue: { chapters: Chapter[]; total: number }): MockNowPlaying {
+function book(path: string, queue: MockNowPlaying['queue']): MockNowPlaying {
   return { connectionId: 'srv-1', libraryId: 1, path, queue };
 }
 const BOOK_A = () => book('author/book-a.m4b', { chapters: [], total: 0 });
@@ -1022,6 +1022,63 @@ describe('sleep timer', () => {
       useSleepTimer.getState().startChapterTimer();
       expect(useSleepTimer.getState().pauseAtPosition).toBe(600);
       expect(useSleepTimer.getState().origin).toEqual({ kind: 'chapter' });
+    });
+
+    // fe#462: files of unknown length share a start, so a later file's chapter end (or the
+    // book's) lies inside the playing file on the whole-book timeline: never a stop there.
+    describe('where files share a start', () => {
+      // One (60 s) | Two (length unknown) | Three (60 s): Two and Three both start at 60.
+      const inFile = (index: number, file: number, start: number, end: number, at: number) => ({
+        ...chapter(index, at, 0),
+        file_index: file,
+        file_path: `f${file}.mp3`,
+        start,
+        end,
+      });
+      const tied = () =>
+        book('author/tied/', {
+          chapters: [
+            inFile(0, 0, 0, 30, 0),
+            inFile(1, 0, 30, 60, 30),
+            inFile(2, 1, 0, 0, 60),
+            inFile(3, 2, 0, 30, 60),
+            inFile(4, 2, 30, 60, 90),
+          ],
+          total: 150,
+          offsets: [0, 60, 60],
+        });
+      const inTrack = (trackIndex: number, position: number) => {
+        setPosition(position);
+        player.patch({ snapshot: { ...player.usePlayer.getState().snapshot, trackIndex } });
+      };
+
+      it('never stops a chapter of unknown length mid-file, even asked for the book end', () => {
+        setBook(tied());
+        inTrack(1, 65); // five seconds into Two
+        useSleepTimer.getState().startChapterTimer({ allowEndOfBook: true });
+        // Three B's end (120) and the book's (150) would stop Two mid-file: a duration instead.
+        expect(useSleepTimer.getState().pauseAtPosition).toBeNull();
+        expect(useSleepTimer.getState().origin).toEqual({ kind: 'duration', minutes: 15 });
+      });
+
+      it('never takes a later file across one of unknown length', () => {
+        setBook(tied());
+        inTrack(0, 35); // in One B, 25 s from its end (under the 30 s minimum)
+        useSleepTimer.getState().startChapterTimer();
+        // Not Three A's end at 90, which is 30 s into Two.
+        expect(useSleepTimer.getState().pauseAtPosition).toBeNull();
+      });
+
+      it("still stops at the end of the playing file's own chapter", () => {
+        setBook(tied());
+        inTrack(2, 70); // in Three A
+        useSleepTimer.getState().startChapterTimer();
+        expect(useSleepTimer.getState().pauseAtPosition).toBe(120);
+        inTrack(0, 10);
+        useSleepTimer.getState().cancel();
+        useSleepTimer.getState().startChapterTimer();
+        expect(useSleepTimer.getState().pauseAtPosition).toBe(60);
+      });
     });
 
     it('keeps the end of the book for the listener, who asked for one more chapter', () => {
