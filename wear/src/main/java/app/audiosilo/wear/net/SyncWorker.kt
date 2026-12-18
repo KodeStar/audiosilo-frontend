@@ -28,6 +28,7 @@ import androidx.work.workDataOf
 import app.audiosilo.wear.AppModel
 import app.audiosilo.wear.AudioSiloApp
 import app.audiosilo.wear.R
+import app.audiosilo.wear.core.ExpediteGate
 import app.audiosilo.wear.core.SyncSchedule
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
@@ -86,10 +87,10 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
      * Send what waits from the background now, the run of the ask `ask` (`ExpediteGate`, once per
      * run: a run still waiting to start sends everything when it does). After any run already going
      * (`APPEND_OR_REPLACE`: KEEP dropped this while a run was past its last look at the outbox,
-     * fe#285), or, `replace`, as a new chain in place of one a run failed (fe#414). `replaced`: how
-     * many replacements in a row this one is.
+     * fe#285), or, `how` REPLACE, as a new chain in place of one a run failed (fe#414). `replaced`:
+     * how many replacements in a row this one is.
      */
-    fun expedite(context: Context, ask: String, replace: Boolean, replaced: Int = 0) {
+    fun expedite(context: Context, ask: String, how: ExpediteGate.Enqueue, replaced: Int) {
       AudioSiloApp.submitWork(context, SyncSchedule.UNIQUE_WORK) { wm ->
         // Enqueue can commit before scheduling fails. A retry must append a new work ID.
         val request =
@@ -99,7 +100,11 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .setInputData(workDataOf(KEY_ASK to ask, KEY_REPLACED to replaced))
             .build()
-        val policy = if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.APPEND_OR_REPLACE
+        val policy =
+          when (how) {
+            ExpediteGate.Enqueue.APPEND -> ExistingWorkPolicy.APPEND_OR_REPLACE
+            ExpediteGate.Enqueue.REPLACE -> ExistingWorkPolicy.REPLACE
+          }
         wm.enqueueUniqueWork(SyncSchedule.UNIQUE_WORK, policy, request)
       }
     }

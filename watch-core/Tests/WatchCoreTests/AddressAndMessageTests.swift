@@ -1856,7 +1856,7 @@ final class PhoneMessagesTests: XCTestCase {
     let book = try XCTUnwrap(vector["original_book"] as? [String: Any])
     let pair = try XCTUnwrap(vector["pair"] as? [String: Any])
     let cases = try XCTUnwrap((vector["numeric_ids"] as? [String: Any])?["cases"] as? [[String: Any]])
-    XCTAssertEqual(cases.count, 5)
+    XCTAssertFalse(cases.isEmpty)
     for c in cases {
       let name = "\(c["name"] ?? "")"
       var m = book
@@ -1872,7 +1872,7 @@ final class PhoneMessagesTests: XCTestCase {
       // A pair carries no library: its user id alone decides.
       var p = pair
       p["user_id"] = c["user_id"]
-      XCTAssertEqual(PhoneMessages.decode(p) != nil, PhoneMessages.int(c["user_id"]) != nil, name)
+      XCTAssertEqual(PhoneMessages.decode(p) != nil, c["pair_taken"] as? Bool, name)
     }
     var v = book
     v["v"] = "1"

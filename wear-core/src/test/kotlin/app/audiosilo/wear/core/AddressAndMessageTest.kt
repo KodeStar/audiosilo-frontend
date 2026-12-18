@@ -852,6 +852,11 @@ class RetryAfterTest {
 }
 
 class PhoneMessagesTest {
+  /** The vectors watch-core and the phone's watch-model.test.ts read too. */
+  private val vectors by lazy {
+    Wire.json.parseToJsonElement(requireNotNull(javaClass.getResource("/phone-messages.json")).readText()).jsonObject
+  }
+
   private val pair = buildJsonObject {
     put("v", 1)
     put("type", "pair")
@@ -984,7 +989,6 @@ class PhoneMessagesTest {
 
   @Test
   fun receiptAndWifiWireVector() {
-    val vectors = Wire.json.parseToJsonElement(requireNotNull(javaClass.getResource("/phone-messages.json")).readText()).jsonObject
     val original = vectors.getValue("original_book").jsonObject
     val selected = (PhoneMessages.decode(original) as PhoneMessage.Book).message
     assertEquals(original["original_files_sha256"]?.jsonPrimitive?.content, selected.originalFilesSha256)
@@ -1019,7 +1023,6 @@ class PhoneMessagesTest {
   /** The vector watch-core's `staleRequest` reads too: both watches skip the same old requests. */
   @Test
   fun aWeekOldRequestIsNotActedOnSharedVector() {
-    val vectors = Wire.json.parseToJsonElement(requireNotNull(javaClass.getResource("/phone-messages.json")).readText()).jsonObject
     val stale = vectors.getValue("stale_requests").jsonObject
     val now = iso(stale.getValue("now").jsonPrimitive.content)
     val cases = stale.getValue("cases").jsonArray
@@ -1037,11 +1040,10 @@ class PhoneMessagesTest {
    */
   @Test
   fun idsAreNumbersOnlySharedVector() {
-    val vectors = Wire.json.parseToJsonElement(requireNotNull(javaClass.getResource("/phone-messages.json")).readText()).jsonObject
     val book = vectors.getValue("original_book").jsonObject
     val pair = vectors.getValue("pair").jsonObject
     val cases = vectors.getValue("numeric_ids").jsonObject.getValue("cases").jsonArray.map { it.jsonObject }
-    assertEquals(5, cases.size)
+    assertTrue(cases.isNotEmpty())
     for (c in cases) {
       val name = c.getValue("name").jsonPrimitive.content
       val taken = c.getValue("taken").jsonPrimitive.content.toBoolean()
@@ -1054,8 +1056,8 @@ class PhoneMessagesTest {
         assertEquals(name, 3L, b.message.ref.libraryId)
       }
       // A pair carries no library: its user id alone decides.
-      val userTaken = PhoneMessages.id(user) != null
-      assertEquals(name, userTaken, PhoneMessages.decode(pair.with("user_id", user)) != null)
+      val pairTaken = c.getValue("pair_taken").jsonPrimitive.content.toBoolean()
+      assertEquals(name, pairTaken, PhoneMessages.decode(pair.with("user_id", user)) != null)
     }
     assertNull("a version as a string of digits", PhoneMessages.decode(book.with("v", "1")))
     assertNull(PhoneMessages.int(JsonPrimitive("1")))

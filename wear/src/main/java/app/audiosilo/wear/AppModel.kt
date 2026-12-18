@@ -721,7 +721,7 @@ class AppModel private constructor(private val context: Context) {
   private fun expedite(replaced: Int = 0) {
     val ask = UUID.randomUUID().toString()
     val how = expedites.ask(ask) ?: return
-    SyncWorker.expedite(context, ask, replace = how == ExpediteGate.Enqueue.REPLACE, replaced = replaced)
+    SyncWorker.expedite(context, ask, how, replaced)
   }
 
   private fun setBackstop(on: Boolean) {

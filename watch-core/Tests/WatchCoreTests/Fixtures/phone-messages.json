@@ -169,26 +169,35 @@
   },
   "numeric_ids": {
     "cases": [
-      { "name": "numbers", "user_id": 7, "library_id": 3, "taken": true },
+      { "name": "numbers", "user_id": 7, "library_id": 3, "taken": true, "pair_taken": true },
       {
         "name": "whole numbers written with a point",
         "user_id": 7.0,
         "library_id": 3.0,
-        "taken": true
+        "taken": true,
+        "pair_taken": true
       },
       {
         "name": "a user id as a string of digits",
         "user_id": "7",
         "library_id": 3,
-        "taken": false
+        "taken": false,
+        "pair_taken": false
       },
       {
         "name": "a library id as a string of digits",
         "user_id": 7,
         "library_id": "3",
-        "taken": false
+        "taken": false,
+        "pair_taken": true
       },
-      { "name": "an empty string", "user_id": "", "library_id": 3, "taken": false }
+      {
+        "name": "an empty string",
+        "user_id": "",
+        "library_id": 3,
+        "taken": false,
+        "pair_taken": false
+      }
     ]
   }
 }
