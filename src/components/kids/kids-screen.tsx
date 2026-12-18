@@ -6,7 +6,7 @@ import { BackHandler, Pressable, View } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { useProxyNotice, useProxyRefusals } from '@/api/proxy-refusal';
+import { useProxyNotice, useProxyRefused, useProxyRefusals } from '@/api/proxy-refusal';
 import type { Book } from '@/api/types';
 import { browserProxyRefusalKey, reloadProxyPage } from '@/components/layout/browser-proxy-refusal';
 import type { PlayTarget } from '@/components/player/play-route';
@@ -120,6 +120,10 @@ export function KidsScreen() {
   // the headers typed for this sign-in (fe#295): the address's set is a grown-up's to update
   // (`ProxyRefusedBanner` in the shell).
   const proxyRefused = useProxyNotice(connectionId ?? undefined);
+  // Why the stories failed: a proxy turning the requests away now (`useProxyRefused`), never
+  // the notice's other case, the kid getting through on its sign-in's own headers while the
+  // address's set is refused: a server down then still says it isn't answering (fe#610).
+  const storiesRefused = useProxyRefused(connectionId ?? undefined);
   // A 401 may be the server's refusal of the kid's token with its mark dropped (WS-401-MARK):
   // pairing the device again is then a grown-up's other way out.
   const status = useProxyRefusals((s) => (connectionId ? s.refused[connectionId] : undefined));
@@ -222,7 +226,7 @@ export function KidsScreen() {
           onRetry={retry}
           onEndReached={loadMore}
           name={name}
-          proxyRefused={proxyRefused}
+          proxyRefused={storiesRefused}
           contentContainerStyle={{
             paddingTop: insets.top + (phone ? 16 : 28),
             paddingBottom: insets.bottom + 40,

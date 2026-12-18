@@ -352,6 +352,27 @@ it("asks a grown-up to update the proxy headers while the kid is on its sign-in'
   }
 });
 
+// fe#610: on its own set the kid gets through (the notice asks only for the address's set), so
+// stories that failed say the server isn't answering, as with no notice.
+it("says the server isn't answering under the own-set notice, which turns nothing away", async () => {
+  const AWAY = 'https://books.example.com';
+  const KEPT = { origin: AWAY, headers: [{ name: 'X-Proxy', value: 'kept' }] };
+  const OWN = { origin: AWAY, headers: [{ name: 'X-Proxy', value: 'own' }] };
+  mockStories = { status: 'error', offline: false, serverName: 'Hearthside' };
+  useSession.setState({
+    connections: [{ id: 'c', serverUrl: AWAY, name: 'Hearthside', token: 't' } as Connection],
+    proxySets: { [AWAY]: KEPT },
+    signInProxySets: { c: { set: OWN, over: KEPT } },
+  });
+  try {
+    await render(<KidsScreen />);
+    expect(screen.getByTestId('kids-proxy-refused')).toBeTruthy();
+    expect(screen.getByText("Hearthside isn't answering. Nothing is lost.")).toBeTruthy();
+  } finally {
+    useSession.setState({ connections: [], proxySets: {}, signInProxySets: {} });
+  }
+});
+
 // The kid's sign-in ended while a proxy notice was up: signing in again is the one thing to
 // ask for, said once by the card.
 it('asks nothing of the proxy headers once the kid needs signing in again', async () => {
