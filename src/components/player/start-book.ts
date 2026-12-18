@@ -115,13 +115,15 @@ export function startBookInPlace(
     !!how.wanted,
   ]);
   const running = starting.get(key);
-  if (running && latestStart === key) return running;
-  latestStart = key;
+  if (running && latest?.key === key) return running;
+  const self: LatestStart = { key, book: contentKeyOf(target) };
+  latest = self;
   const askedAt = how.askedAt ?? bookPlayPressed(target.connectionId);
-  const start: Promise<boolean> = startNow(target, opts, how, askedAt).finally(() => {
+  const start: Promise<boolean> = startNow(target, opts, how, askedAt, self).finally(() => {
     // Only its own entry: a later start of the same book may have replaced it.
     if (starting.get(key) === start) starting.delete(key);
   });
+  self.start = start;
   starting.set(key, start);
   return start;
 }
@@ -156,8 +158,11 @@ async function needsFetch(target: PlayTarget, book: Book): Promise<boolean> {
 
 /** The starts on their way, by book and options (`startBookInPlace`). */
 const starting = new Map<string, Promise<boolean>>();
-/** The key of the start asked for last (`startBookInPlace`). */
-let latestStart: string | null = null;
+/** A start asked for (`startBookInPlace`): its key, its book (`contentKeyOf`) and the start. */
+type LatestStart = { key: string; book: string; start?: Promise<boolean> };
+/** The start asked for last (`startBookInPlace`), by the start itself, not its key: the
+ * same book asked again after another book is a new start (fe#468). */
+let latest: LatestStart | null = null;
 
 /**
  * The start was asked by a path that is not the book's own (the server resolved a part
@@ -195,6 +200,7 @@ async function startNow(
   opts: StartOptions,
   how: StartHow,
   askedAt: number,
+  self: LatestStart,
 ): Promise<boolean> {
   if (!mayActFor(target.connectionId)) return false;
   // A downloaded book from its saved place: its place is read beside its item and chapters
@@ -208,6 +214,11 @@ async function startNow(
     online = await waitForDeviceOnline();
     if (!mayActFor(target.connectionId) || !isLatestStart(key) || how.wanted?.() === false)
       return false;
+    // The last tap wins by its whole start, not the book alone (fe#468): the same book asked
+    // again during the wait (from another place, or again after another book) is the start
+    // that plays, and this one ends as that one does (its caller asked for this book).
+    const later = latest;
+    if (later !== self) return later?.book === key && later.start ? later.start : false;
   }
   const asked = download && online ? reachableClient() : null;
   // A network still unknown starts from the download, but `playBook` still asks the place

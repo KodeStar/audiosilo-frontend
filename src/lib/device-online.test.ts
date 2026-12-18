@@ -73,8 +73,9 @@ describe('useDeviceOnline (app)', () => {
     stop();
   });
 
-  // Android with the app's screen gone and playback going on: nothing watches the system,
-  // and a request's answer then must not hide the next reading's "no network".
+  // Android with the app's screen gone and no book loaded (a car's cold start): nothing
+  // watches the system, and a request's answer then must not hide the next reading's "no
+  // network".
   it('lets the next reading correct an answer heard while nothing watched', async () => {
     deviceNetworkAnswered();
     mockState = { isConnected: false, type: 'NONE' };
@@ -85,6 +86,20 @@ describe('useDeviceOnline (app)', () => {
     } finally {
       stop();
     }
+  });
+
+  // fe#468: the player watches while a book is loaded, so the screens' watchers leaving (the
+  // activity gone, playback going on) keeps the reading; the last one leaving forgets it.
+  it('keeps its reading while any watcher stays, and forgets it once the last one leaves', async () => {
+    mockState = { isConnected: false, type: 'NONE' };
+    const screens = watchDeviceOnline(() => {});
+    const player = watchDeviceOnline(() => {});
+    await act(async () => {});
+    expect(isDeviceOnline()).toBe(false);
+    screens();
+    expect(isDeviceOnline()).toBe(false);
+    player();
+    expect(isDeviceOnline()).toBeUndefined();
   });
 
   it('follows the system network state', async () => {

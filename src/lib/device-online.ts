@@ -50,7 +50,8 @@ export function watchDeviceOnline(listener: (online: boolean) => void): () => vo
 
 /**
  * The same signal read once, outside React (a start of a download offline, `playBook`): what
- * the system said last in the app (the query wiring always watches it there), the browser's
+ * the system said last in the app (watched by the screens and the query wiring while the UI
+ * is up, and by the player while a book is loaded and a while after, `store.ts`), the browser's
  * `navigator.onLine` on the web. Undefined means the native network is still unknown.
  */
 export function isDeviceOnline(): boolean | undefined {
@@ -106,7 +107,10 @@ function setOnline(next: boolean | undefined): void {
   for (const l of listeners) l();
 }
 
-/** The first caller starts listening to the system, the last one to leave stops it. */
+/** The first caller starts listening to the system, the last one to leave stops it and
+ * forgets the reading. The player is one while a book is loaded and a while after
+ * (`store.ts`, fe#468), so the reading outlives the screens while a book plays with the
+ * app's UI gone. */
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   if (listeners.size === 1) stop = listen();
@@ -139,8 +143,8 @@ function listen(): () => void {
   let live = true;
   let heard = false;
   const started = performance.now();
-  // An answer while nothing watched (the app's screen gone, playback going on) left a "yes"
-  // no one checks since: this reading's probe still applies over it.
+  // An answer while nothing watched (the app's screen gone with no book loaded: a car's cold
+  // start) left a "yes" no one checks since: this reading's probe still applies over it.
   const answersAtStart = answers;
   firstRead = new Promise<void>((resolve) => {
     finishFirstRead = resolve;
