@@ -132,7 +132,8 @@ describe('CheckEpisodesButton', () => {
     invalidate.mockClear();
     await act(async () => jest.advanceTimersByTime(CHECK_POLL_MS));
     expect(invalidate).toHaveBeenCalledWith(showsKey(show), { cancelRefetch: false });
-    expect(invalidate).toHaveBeenCalledWith(episodesKey(show));
+    // A slow read of the episodes' pages is left to finish, not restarted by each tick.
+    expect(invalidate).toHaveBeenCalledWith(episodesKey(show), { cancelRefetch: false });
     // One of them is in: still reading, and the episodes are read for it at once.
     invalidate.mockClear();
     await view.rerender(tree({ ...found, episode_count: 6 }));

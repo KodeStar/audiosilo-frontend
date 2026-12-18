@@ -70,11 +70,16 @@ export function CheckEpisodesButton({
   const found = ended ? (show.status.new_episodes ?? gained) : 0;
   const indexing = ended && !show.status.error && found > gained && !asked.waited;
 
+  // A poll's read (`poll`) is left to finish, as the list's is: the episodes are an
+  // infinite list, every loaded page read again, so a slow read restarted by each tick
+  // would never land. Any other read starts over: it follows an answer that holds more.
   const readEpisodes = useCallback(
-    () =>
-      void qc.invalidateQueries({
-        queryKey: qk.podcastEpisodesOfShow(connectionId, libraryId, path),
-      }),
+    (poll = false) => {
+      const filters = { queryKey: qk.podcastEpisodesOfShow(connectionId, libraryId, path) };
+      void (poll
+        ? qc.invalidateQueries(filters, { cancelRefetch: false })
+        : qc.invalidateQueries(filters));
+    },
     [qc, connectionId, libraryId, path],
   );
   // Read once the check has ended, and again each time the show gains episodes since.
@@ -103,7 +108,7 @@ export function CheckEpisodesButton({
         return;
       }
       readShows();
-      readEpisodes();
+      readEpisodes(true);
     }, CHECK_POLL_MS);
     return () => clearInterval(poll);
   }, [indexing, readShows, readEpisodes]);
