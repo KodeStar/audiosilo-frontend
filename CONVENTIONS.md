@@ -6765,7 +6765,8 @@ under their empty state).
   playback goes on with the app's UI gone (Android's activity closed). A downloaded book
   waits up to 750 ms for the first reading, then uses its manifest if the reading is still
   unknown (its queue too, as offline); a start asked meanwhile takes over by its whole start (the same book from
-  another place included: `startBookInPlace`'s key, fe#468). Its resume still asks the
+  another place, or again after another book, included: `startBookInPlace`, fe#468), and one
+  of the same book ends as the start that took over does. Its resume still asks the
   server's place then, within `DOWNLOADED_PLACE_WAIT_MS`: only a known "no network" skips
   that read, and the start begins that read beside its own (`readPlaceEarly`). Other API
   requests can proceed. An iOS one-shot negative at its five-second timeout leaves
