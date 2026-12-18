@@ -119,6 +119,15 @@ export function overallStatus(
   return 'error';
 }
 
+/** The failed lists a Retry can help. One refused for its sign-in or by a proxy is said by
+ * its refusal (`ServerNotes`): when every failed list was refused, the page has no "couldn't
+ * load" card and no Retry (fe#461). */
+export function retryableSources<S extends { status: SourceStatus; refusal?: unknown }>(
+  sources: readonly S[],
+): S[] {
+  return sources.filter((s) => s.status === 'error' && !s.refusal);
+}
+
 /**
  * What a page says when no server's list is in (`offlineState`, the one offline rule):
  * `offline` while a list still to come is held for the network (a skeleton drawn for it

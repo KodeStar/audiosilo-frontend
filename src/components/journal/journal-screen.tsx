@@ -28,7 +28,7 @@ import { DiaryDayCard, DiarySkeleton } from './diary';
 import { groupByDay, matchDrifts } from './diary-model';
 import { ExportActions } from './export-actions';
 import { parseJournalTab } from './journal-model';
-import { mergeNewestFirst, overallStatus, unreadSources } from './merge-model';
+import { mergeNewestFirst, overallStatus, retryableSources, unreadSources } from './merge-model';
 import { fetchMoreOf, MoreSpinner, useJournalListProps } from './journal-list';
 import { ServerNotes } from './server-notes';
 import { useDriftRecords } from './use-drift-records';
@@ -209,9 +209,7 @@ function DiaryTab({
   const today = useToday();
   const status = overallStatus(history);
   const unread = unreadSources(history, useDeviceOnline());
-  // A list refused for its sign-in or by a proxy is said by its refusal (`ServerNotes`), as
-  // on the annotations tabs: no "couldn't load" card and no Retry that cannot help (fe#461).
-  const retryable = history.filter((s) => s.status === 'error' && !s.refusal);
+  const retryable = retryableSources(history);
 
   return (
     <FlatList

@@ -22,7 +22,13 @@ import { cn } from '@/lib/utils';
 
 import { annotationHaystack, matchesWords, searchWords } from './journal-model';
 import { fetchMoreOf, MoreSpinner, useJournalListProps } from './journal-list';
-import { mergeNewestFirst, overallStatus, type Sourced, unreadSources } from './merge-model';
+import {
+  mergeNewestFirst,
+  overallStatus,
+  retryableSources,
+  type Sourced,
+  unreadSources,
+} from './merge-model';
 import { ServerNotes } from './server-notes';
 import type { Source } from './use-journal-sources';
 
@@ -110,7 +116,7 @@ export function AnnotationsTab({
     );
   }, [merged.rows, label, deferred]);
   const status = overallStatus(sources);
-  const retryable = sources.filter((s) => s.status === 'error' && !s.refusal);
+  const retryable = retryableSources<(typeof sources)[number]>(sources);
   const unread = unreadSources(sources, useDeviceOnline());
   const filtered = merged.rows.length > 0 && rows.length === 0;
   const empty =
