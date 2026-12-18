@@ -1677,6 +1677,113 @@ describe('with listening_sync', () => {
     });
   });
 
+  // fe#463: a file of unknown length plays on past the next file's start, so its places run
+  // beyond the seconds the next file begins at. Played on into that file, the place drops
+  // in whole-book seconds: as a `continue` the server refused it (`resume_behind`) until the
+  // place caught up, about a save's worth of place lost.
+  describe('play going on past a file of unknown length', () => {
+    const tied: ChaptersResponse = {
+      ...chapters,
+      files: chapters.files.map((f, i) => (i === 0 ? { ...f, duration: 0 } : f)),
+    };
+    const startTied = async () => {
+      await usePlayer.getState().playBook('c1', 2, book, tied);
+      await settle();
+    };
+    const spans = () =>
+      mockClosed.map((s) => [s.start, s.from.file, s.from.filePos, s.to.file, s.to.filePos]);
+    /** Play file 0 from 30 to 40, a report a second (inside one save tick). */
+    const playFirstFile = async () => {
+      for (let t = 30; t <= 40; t++) {
+        jest.advanceTimersByTime(1_000);
+        pushSnapshot(snap('playing', 0, t));
+        await settle();
+      }
+    };
+
+    it('ends the span in the file it covered and begins the next file as a jump', async () => {
+      await startTied();
+      await playFirstFile();
+      for (const pos of [0, 1, 2]) {
+        jest.advanceTimersByTime(1_000);
+        pushSnapshot(snap('playing', 1, pos));
+        await settle();
+      }
+      pushSnapshot(snap('paused', 1, 2));
+      await settle();
+      expect(spans()).toEqual([
+        ['resume', order[0], 30, order[0], 40],
+        ['jump', order[1], 0, order[1], 2],
+      ]);
+    });
+
+    it('a play that buffers into the next file begins there as a jump', async () => {
+      await startTied();
+      await playFirstFile();
+      pushSnapshot(snap('loading', 1, 0));
+      await settle();
+      pushSnapshot(snap('playing', 1, 0));
+      jest.advanceTimersByTime(3_000);
+      pushSnapshot(snap('playing', 1, 3));
+      pushSnapshot(snap('paused', 1, 3));
+      await settle();
+      expect(spans()).toEqual([
+        ['resume', order[0], 30, order[0], 40],
+        ['jump', order[1], 0, order[1], 3],
+      ]);
+    });
+
+    it('a pause at the next file and a play from there later is a jump too', async () => {
+      await startTied();
+      await playFirstFile();
+      pushSnapshot(snap('playing', 1, 0));
+      pushSnapshot(snap('paused', 1, 0.5));
+      await settle();
+      jest.advanceTimersByTime(30_000);
+      pushSnapshot(snap('playing', 1, 0.5));
+      jest.advanceTimersByTime(4_000);
+      pushSnapshot(snap('paused', 1, 4.5));
+      await settle();
+      expect(spans().map((s) => s[0])).toEqual(['resume', 'jump', 'jump']);
+      expect(spans().at(-1)).toEqual(['jump', order[1], 0.5, order[1], 4.5]);
+    });
+
+    it('the save tick after it carries on from the jump', async () => {
+      await startTied();
+      await playFirstFile();
+      for (let t = 0; t <= 20; t++) {
+        jest.advanceTimersByTime(1_000);
+        pushSnapshot(snap('playing', 1, t));
+        await settle();
+      }
+      pushSnapshot(snap('paused', 1, 20));
+      await settle();
+      const [first, jump, ...after] = spans();
+      expect([first[0], jump[0]]).toEqual(['resume', 'jump']);
+      expect(after.length).toBeGreaterThan(0);
+      expect(after.every((s) => s[0] === 'continue' && s[1] === order[1])).toBe(true);
+    });
+
+    // Ordinary books as before: with every length known, a file the engine measured a little
+    // long drops the whole-book seconds at the next file too, and the span just goes on.
+    it('with known lengths the span goes on into the next file', async () => {
+      await start();
+      for (let t = 44; t <= 53; t++) {
+        jest.advanceTimersByTime(1_000);
+        pushSnapshot(snap('playing', 0, t));
+        await settle();
+      }
+      for (const pos of [0, 1, 2]) {
+        jest.advanceTimersByTime(1_000);
+        pushSnapshot(snap('playing', 1, pos));
+        await settle();
+      }
+      pushSnapshot(snap('paused', 1, 2));
+      await settle();
+      expect(spans()).toEqual([['resume', order[0], 44, order[1], 2]]);
+    });
+  });
+
   // fe#211: the native engine tells the store of the move before its landed place reaches
   // the snapshot (`service.native.ts`); the move's save waits for that place.
   it('saves a lock-screen move at its landed place, told before the snapshot takes it', async () => {

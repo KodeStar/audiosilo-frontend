@@ -1646,6 +1646,10 @@ let bufferedPlay: NowPlaying | null = null;
  * `moved_back`), starting again (`restart`), a Stay while playing (`stay`). Back to `resume`
  * once a span takes it. */
 let nextStart: ListeningStart = 'resume';
+/** Where the last span closed ended, and its book (`contentKey`): the next span of that book
+ * opens as a `jump` when play went on from there past a file of unknown length
+ * (`openListeningSpan`). */
+let lastSpanEnd: { key: string; to: SpanEnd } | null = null;
 /** A finished book started again owes an `unfinish` before its first span. */
 let unfinishDue = false;
 /** The book (`contentKey`) whose `finish` was sent: the natural end and the end credits'
@@ -1730,7 +1734,15 @@ function openListeningSpan(at?: SpanEnd, continuingRewind = false) {
   const here = at ?? engineEnd();
   if (!here) return;
   const now = new Date().toISOString();
-  const start = nextStart;
+  // Play went on from the book's last span past a file of unknown length (`playsOnBehind`):
+  // its whole-book seconds are behind that span's end, and as a `resume` or `continue` the
+  // server's backstop (`resume_behind`) refuses it, and the spans after it, until they catch
+  // up with the seconds the earlier file ran to. In play order it is forward: a `jump`.
+  const last = lastSpanEnd?.key === contentKeyOf(np) ? lastSpanEnd.to : null;
+  const start =
+    (nextStart === 'resume' || nextStart === 'continue') && last && playsOnBehind(np, last, here)
+      ? 'jump'
+      : nextStart;
   nextStart = 'resume';
   const opened = spanAt(np, here, start, now);
   span = opened;
@@ -1829,6 +1841,7 @@ function takeSpan(at?: SpanEnd, endedAt?: number): OpenSpan | null {
   const np = usePlayer.getState().nowPlaying;
   const loaded = np !== null && sameBook(closing, np);
   closing.to = sampledSpanEnd(closing, at ?? (loaded ? engineEnd() : null));
+  lastSpanEnd = { key: contentKeyOf(closing), to: closing.to };
   const now = Date.now();
   const ended = endedAt !== undefined && Number.isFinite(endedAt) ? Math.min(now, endedAt) : now;
   // Never before it began (a span cut since the other tab's claim was made).
@@ -2162,14 +2175,31 @@ function placeNow(
   };
 }
 
+/** A span end as a place in `np`'s play order: its whole-book seconds and its file's index
+ * (-1 for none, or one the queue lacks: whole-book seconds alone then, `placeBehind`). */
+function inPlayOrder(np: NowPlaying, end: SpanEnd): FilePlaceAt {
+  const trackIndex =
+    end.file === undefined ? -1 : trackIndexById(np.queue, trackIdOf(np.libraryId, end.file));
+  return { position: end.pos, trackIndex };
+}
+
 /** Is `target` more than a second behind `was` in `np`'s play order (`placeBehind`)? Where
  * files share a start, a move into a later file is forward whatever its whole-book seconds;
  * a place naming no file of the queue compares by whole-book seconds. */
 function movesBack(np: NowPlaying, was: SpanEnd, target: SpanEnd): boolean {
-  const fileIndex = (end: SpanEnd) =>
-    end.file === undefined ? -1 : trackIndexById(np.queue, trackIdOf(np.libraryId, end.file));
-  const at = (end: SpanEnd): FilePlaceAt => ({ position: end.pos, trackIndex: fileIndex(end) });
-  return placeBehind(np.queue.offsets, at(target), at(was)) > 1;
+  return placeBehind(np.queue.offsets, inPlayOrder(np, target), inPlayOrder(np, was)) > 1;
+}
+
+/** Has play gone on from `was` into a later file whose whole-book seconds are behind it? Only
+ * past a file of unknown length, which plays on beyond the next file's start (and the book's
+ * total): `placeBehind` then reads the later file as ahead whatever its seconds. Never with
+ * every length known between the two. */
+function playsOnBehind(np: NowPlaying, was: SpanEnd, here: SpanEnd): boolean {
+  return (
+    here.file !== was.file &&
+    here.pos < was.pos &&
+    placeBehind(np.queue.offsets, inPlayOrder(np, here), inPlayOrder(np, was)) === -Infinity
+  );
 }
 
 /**
@@ -4863,6 +4893,19 @@ async function createService(): Promise<PlaybackService> {
     ) {
       closeListeningSpan({ at: endAt(np, prev.trackIndex, prev.position) ?? span.to });
     }
+    // Play went on out of a file of unknown length into a later one whose whole-book seconds
+    // are behind the span's (`playsOnBehind`): the span ends in the file it covered, and the
+    // next begins in the new one (as a `jump`, `openListeningSpan`).
+    let playedOnBehind = false;
+    const open = span;
+    if (np && open && sameBook(open, np) && prev.trackIndex !== snapshot.trackIndex) {
+      const here = endAt(np, snapshot.trackIndex, snapshot.position);
+      if (here && playsOnBehind(np, open.to, here)) {
+        playedOnBehind = true;
+        const left = endAt(np, prev.trackIndex, prev.position);
+        closeListeningSpan({ at: sampledSpanEnd(open, left, true) });
+      }
+    }
     if (snapshot.position !== prev.position || snapshot.trackIndex !== prev.trackIndex)
       lastPlaceAt = Date.now();
     observeSeek(np, snapshot, prev);
@@ -4917,12 +4960,13 @@ async function createService(): Promise<PlaybackService> {
       const closed = snapshot.state !== 'ended' ? closeListeningSpan() : null;
       if (closed && snapshot.state === 'loading') bufferedPlay = usePlayer.getState().nowPlaying;
     }
-    // Close + reopen a span when the track advances mid-playback (e.g. a
-    // multi-file book auto-advancing), so each file is logged as it finishes.
+    // A file advancing mid-playback begins new history. The span goes on into it, except
+    // where one was closed above (a Cast receiver's file change, play gone on past a file of
+    // unknown length): the next opens here.
     else if (isPlayingState(snapshot.state) && snapshot.trackIndex !== prev.trackIndex) {
       endHistory();
       beginHistory();
-      if (castFileChanged && !span) {
+      if ((castFileChanged || playedOnBehind) && !span) {
         // Only this span continues: one that could not open leaves the reason as it was.
         const reason = nextStart;
         nextStart = 'continue';
