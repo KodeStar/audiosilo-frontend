@@ -111,11 +111,11 @@ function pickFields(
 }
 
 /** Whether `query` is one the startup cache keeps: its key is one a spec marked
- * `meta.startup` emits (`startupMeta`), whoever reads it. Never its own `meta`: a query takes
- * the options of the observer or fetch that set them last, so a reader of the same key
- * without the mark (or a seeded or restored one, with no options yet) would drop it. */
+ * `meta.startup` emits (`startupMeta`), whoever reads it. Its own mark is only a shortcut:
+ * a query takes the options of the observer or fetch that set them last, so a reader of the
+ * same key without the mark (or a seeded or restored one, with no options yet) clears it. */
 function isStartupQuery(query: Query): boolean {
-  return !!startupMeta(query.queryKey);
+  return query.meta?.startup === true || !!startupMeta(query.queryKey);
 }
 
 /** The kept entries of `client`'s cache: each startup query's last answer (of an infinite
