@@ -78,12 +78,14 @@ func chapterEndPosition(_ ch: Chapter) -> Double {
 }
 
 /// The nearest chapter end more than `minSeconds` of wall clock ahead (the sleep timer's end of
-/// chapter); nil when none is.
-func nextChapterEnd(_ chapters: [Chapter], _ position: Double, rate: Double, minSeconds: Double)
+/// chapter); nil when none is. `reachable`: only the ends it says a stop can be told at
+/// (`Timeline.endsReachable`, the phone's `nextChapterEnd`).
+func nextChapterEnd(_ chapters: [Chapter], _ position: Double, rate: Double, minSeconds: Double,
+                    reachable: ((Chapter) -> Bool)? = nil)
   -> (chapter: Chapter, endPosition: Double, untilEnd: Double)?
 {
   var nearest: (chapter: Chapter, endPosition: Double, untilEnd: Double)?
-  for ch in chapters {
+  for ch in chapters where reachable?(ch) ?? true {
     let end = chapterEndPosition(ch)
     let until = wallClockSeconds(end - position, rate: rate)
     if until > minSeconds && (nearest == nil || end < nearest!.endPosition) {
@@ -192,6 +194,48 @@ struct Timeline: Equatable, Sendable {
   /// whole-book seconds order places in the two.
   private func lengthsKnownBetween(_ a: Int, _ b: Int) -> Bool {
     (min(a, b)..<max(a, b)).allSatisfy { lengthOf($0) > 0 }
+  }
+
+  /// Does every file from `index` to the last have a known length? Then the book's end can be told
+  /// by whole-book seconds from a place in that file.
+  private func lengthsKnownToEnd(from index: Int) -> Bool {
+    index >= 0 && index < offsets.count && (index..<offsets.count).allSatisfy { lengthOf($0) > 0 }
+  }
+
+  /// Which chapter ends a stop can be told at by whole-book seconds from a place in file `playing`
+  /// (the sleep timer's end of chapter, the phone's `endsReachableFrom`); nil for every end: files
+  /// share no start, or no file is named. Where files share a start, only the end of a chapter with
+  /// a length of its own, in the playing file or in a later one with every length up to it known.
+  /// Any other end falls inside a file of unknown length on the whole-book timeline (or is no end:
+  /// a chapter of no length there runs to its file's unknown end), and a stop there is mid-file.
+  func endsReachable(from playing: Int?) -> ((Chapter) -> Bool)? {
+    guard let playing, hasTiedFiles(offsets) else { return nil }
+    return { ch in
+      ch.end > ch.start
+        && (ch.fileIndex == playing
+          || (ch.fileIndex > playing && ch.fileIndex < offsets.count && lengthsKnownBetween(playing, ch.fileIndex)))
+    }
+  }
+
+  /// Can the book's end be told by whole-book seconds from a place in file `index` (the phone's
+  /// `bookEndReachable`, `endsReachable`'s rule for the book's end)? Always where files share no
+  /// start; else only with every length from that file to the last known.
+  func bookEndReachable(from index: Int) -> Bool {
+    !hasTiedFiles(offsets) || lengthsKnownToEnd(from: index)
+  }
+
+  /// Is a saved place the book's end (`Skips.atEnd`), where a load starts the book again? Read where
+  /// it resumes (`resumePlace`): a place in a file of the book is at the end only when every length
+  /// from that file on is known. A place in a file of unknown length runs on past the next file's
+  /// start, and past the book's total, while still in that file, so its whole-book seconds never
+  /// say it ended (fe#660). A place in no file of the book goes by its whole-book seconds.
+  func atEnd(position: Double, file: String?, filePos: Double?) -> Bool {
+    guard let file, let filePos, filePos.isFinite, files.contains(where: { $0.path == file }) else {
+      return Skips.atEnd(position: position, total: total)
+    }
+    let at = resumePlace(position: position, file: file, filePos: filePos)
+    return lengthsKnownToEnd(from: at.index)
+      && Skips.atEnd(position: bookPosition(index: at.index, positionInTrack: at.positionInTrack), total: total)
   }
 
   /// How far `place` is behind `mark` in play order, seconds (negative: ahead), the phone's

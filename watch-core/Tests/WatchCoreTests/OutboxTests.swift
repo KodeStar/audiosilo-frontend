@@ -139,7 +139,7 @@ final class OutboxTests: XCTestCase {
     outbox(dir).restorePlaces(for: "a", into: restored)
     XCTAssertEqual(restored.place(heard.ref), stale)
     for ack in [25, 29] {
-      let plan = Resume.plan(local: restored.place(heard.ref), row: own, deviceId: deviceId, ackVersion: ack, total: 1800)
+      let plan = Resume.plan(local: restored.place(heard.ref), row: own, deviceId: deviceId, ackVersion: ack, timeline: book1800)
       XCTAssertTrue(plan.tookRow)
       XCTAssertEqual(plan.position, 640.73)
     }
@@ -177,15 +177,15 @@ final class OutboxTests: XCTestCase {
       next.append([cut("old", from: 550, to: 571.945, at: "2026-10-25T07:32:00Z")])
     }
     XCTAssertEqual(restored.place(heard.ref), latest)
-    let plan = Resume.plan(local: restored.place(heard.ref), row: nil, deviceId: deviceId, ackVersion: 25, total: 1800)
+    let plan = Resume.plan(local: restored.place(heard.ref), row: nil, deviceId: deviceId, ackVersion: 25, timeline: book1800)
     XCTAssertEqual(plan.position, 640.73)
     XCTAssertEqual(plan.filePos, 20)
     var own = row(version: 29)
     own.position = 300
     own.updatedAt = "2026-10-25T07:32:00Z"
-    XCTAssertEqual(Resume.plan(local: restored.place(heard.ref), row: own, deviceId: deviceId, ackVersion: 25, total: 1800), plan)
+    XCTAssertEqual(Resume.plan(local: restored.place(heard.ref), row: own, deviceId: deviceId, ackVersion: 25, timeline: book1800), plan)
     own.updatedAt = "2026-10-25T07:35:00Z"
-    let rewind = Resume.plan(local: restored.place(heard.ref), row: own, deviceId: deviceId, ackVersion: 25, total: 1800)
+    let rewind = Resume.plan(local: restored.place(heard.ref), row: own, deviceId: deviceId, ackVersion: 25, timeline: book1800)
     XCTAssertTrue(rewind.tookRow)
     XCTAssertEqual(rewind.position, 300)
   }

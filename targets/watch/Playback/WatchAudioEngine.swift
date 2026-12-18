@@ -587,7 +587,10 @@ final class WatchAudioEngine: NSObject, ObservableObject {
       sleep = nil
       return
     }
-    sleep = SleepTimer.arm(mode, position: position, rate: rate, chapters: b.timeline.chapters, total: b.timeline.total)
+    // In the playing file: in a book whose files share a start, its chapter ends are the ones a
+    // stop can be told at (the phone's `chapterTimerTarget`, fe#662).
+    sleep = SleepTimer.arm(mode, position: position, rate: rate, timeline: b.timeline,
+                           playing: (where_() ?? located(b)).index)
     if !playing { sleep?.paused(at: Date()) }
   }
 
