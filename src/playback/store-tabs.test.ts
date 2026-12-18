@@ -1897,6 +1897,64 @@ describe.each([
         }
       });
 
+      // fe#463: a download hot-swap committed inside the 5 s wait replaced the loaded book the
+      // move was asked on, so its timeout armed neither the floor's restore nor the late move:
+      // A played on from its old place with the shared one never held for Retry.
+      it('holds the shared place through a download that lands inside the wait', async () => {
+        await playedPast(a, b);
+        b.engine.at(900);
+        await b.player().pause();
+        const key = mirrorKey('c1', 2, long.book.rel_path);
+        await until(() => mockMirror.records.get(key)?.position === 900, 'B to save');
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        // The 5 s bound runs out only when the test says so.
+        let boundOut: (() => void) | null = null;
+        const realTimeout = globalThis.setTimeout;
+        const bound = jest.spyOn(globalThis, 'setTimeout').mockImplementation(((
+          fn: () => void,
+          ms?: number,
+        ) => {
+          if (ms !== 5_000) return realTimeout(fn, ms);
+          boundOut = fn;
+          return realTimeout(() => {}, 0);
+        }) as typeof setTimeout);
+        type Swap = NonNullable<PlaybackService['swapTo']>;
+        const swapping = jest.fn<ReturnType<Swap>, Parameters<Swap>>(async () => 'swapped');
+        try {
+          a.engine.svc.seekTo.mockImplementationOnce(() => new Promise<void>(() => {}));
+          const toggled = a.player().toggle();
+          await until(() => boundOut !== null, 'A to wait for its move');
+          const streamed = a.player().nowPlaying;
+          a.engine.svc.swapTo = swapping;
+          a.downloadLands(
+            long,
+            long.chapters.files.map((f) => f.rel_path),
+          );
+          await until(() => a.player().nowPlaying !== streamed, 'the swap to land');
+          bound.mockRestore();
+          (boundOut as unknown as () => void)();
+          await toggled;
+          a.engine.at(40);
+          await a.save();
+          expect(mockMirror.records.get(key)?.position).toBe(900);
+          const now = Date.now;
+          const clock = jest.spyOn(Date, 'now').mockImplementation(() => now() + 16_000);
+          try {
+            a.engine.at(41);
+            await until(() => a.player().snapshot.state === 'error', 'A to offer Retry');
+            expect(a.player().snapshot.position).toBe(900);
+            await a.save();
+            expect(mockMirror.records.get(key)?.position).toBe(900);
+            expect(mockMirror.saved).not.toContain(41);
+          } finally {
+            clock.mockRestore();
+          }
+        } finally {
+          warn.mockRestore();
+          bound.mockRestore();
+        }
+      });
+
       /** A's next seek stays out until the returned `land`; the 5 s bound is 20 ms. */
       function slowSeek() {
         let target = 0;

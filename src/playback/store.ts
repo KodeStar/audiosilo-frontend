@@ -3389,18 +3389,28 @@ function withdrawAsk(ask: EngineAsk) {
 function moveLateTabSeek(from: NowPlaying, to: NowPlaying) {
   const late = lateTabSeek;
   if (late?.np !== from) return;
-  const { place } = late;
+  late.np = to;
+  late.place = tabPlaceOnto(from, to, late.place);
+}
+
+/** `place` in `from`'s queue read onto `to`'s, the same book on another queue (a source
+ * swap's commit): the same file and place in it, by its whole-book seconds for a file `to`
+ * lacks. */
+function tabPlaceOnto(from: NowPlaying, to: NowPlaying, place: TabPlace): TabPlace {
   const file = place.finished ? 0 : trackIndexById(to.queue, from.queue.tracks[place.index]?.id);
   const at =
     file >= 0
       ? { index: file, positionInTrack: place.finished ? 0 : place.positionInTrack }
       : locate(to.queue.offsets, place.pos);
-  late.np = to;
-  late.place = {
-    ...place,
-    ...at,
-    pos: toBookPosition(to.queue.offsets, at.index, at.positionInTrack),
-  };
+  return { ...place, ...at, pos: toBookPosition(to.queue.offsets, at.index, at.positionInTrack) };
+}
+
+/** A resume floor of `from` read onto `to`'s queue (`tabPlaceOnto`). */
+function floorOnto(from: NowPlaying, to: NowPlaying, floor: FilePlaceAt): FilePlaceAt {
+  const inFile = floor.position - (from.queue.offsets[floor.trackIndex] ?? 0);
+  const place = { index: floor.trackIndex, positionInTrack: inFile, pos: floor.position };
+  const at = tabPlaceOnto(from, to, { ...place, finished: false });
+  return { position: at.pos, trackIndex: at.index };
 }
 
 /** The engine's record of `from` is `to`'s from here, the same book on another queue (the
@@ -3792,8 +3802,9 @@ async function moveToTabPlace(svc: PlaybackService, place: TabPlace): Promise<Ta
   const attempt = playAttempts;
   const noted = notedPlay;
   const timeout = new Error('the move did not settle');
-  // `book` and `at`: the late move's own (`lateTabSeek`), which a download hot-swap moves
-  // onto its queue (`moveLateTabSeek`).
+  // `book` and `at`: the book the move is of now and its place there, which a download
+  // hot-swap's commit moves onto its queue (`moveAsk` while the move is out, then
+  // `moveLateTabSeek` for the late move, `lateTabSeek`).
   const current = (book = np) =>
     usePlayer.getState().nowPlaying === book &&
     moves === localMoves &&
@@ -3834,13 +3845,17 @@ async function moveToTabPlace(svc: PlaybackService, place: TabPlace): Promise<Ta
   } catch (e) {
     console.warn('[player] could not take the place another tab left', e);
     withdrawAsk(ask);
+    // A download hot-swap committed while the move was out took the ask onto its book
+    // (`moveAsk`): the place, the floor before the move and a late landing go with it.
+    const book = ask.np;
+    const at = book === np ? place : tabPlaceOnto(np, book, place);
     if (e !== timeout) {
-      refused();
+      refused(book, at);
       return null;
     }
     // Not once the listener moved or another book started meanwhile: the floor is theirs.
-    if (current()) {
-      resumeFloor = before.resumeFloor;
+    if (current(book)) {
+      resumeFloor = book === np ? before.resumeFloor : floorOnto(np, book, before.resumeFloor);
       nextStart = before.nextStart;
       unfinishDue = before.unfinishDue;
       if (play && playPos !== undefined) play.pos = playPos;
@@ -3859,8 +3874,8 @@ async function moveToTabPlace(svc: PlaybackService, place: TabPlace): Promise<Ta
         };
         const timer = setTimeout(fail, Math.max(0, ask.at + ASK_SETTLE_MAX_MS - Date.now()));
         const late = {
-          np,
-          place,
+          np: book,
+          place: at,
           confirmed: false,
           lastAt: Date.now(),
           askedAt: ask.at,
