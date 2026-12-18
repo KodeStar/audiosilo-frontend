@@ -7,7 +7,7 @@ function setup(
   dev: boolean,
   language = 'en',
   secure = true,
-  registration: object = { installing: null },
+  registration: object = Object.assign(new EventTarget(), { installing: null }),
 ) {
   jest.resetModules();
   const register = jest.fn(() => Promise.resolve(registration));
@@ -53,15 +53,25 @@ it('skips registration on an insecure page', async () => {
   expect(register).not.toHaveBeenCalled();
 });
 
+/** A worker installing, and its failure. */
+function newWorker() {
+  const worker = Object.assign(new EventTarget(), { state: 'installing' });
+  const fail = () => {
+    worker.state = 'redundant';
+    worker.dispatchEvent(new Event('statechange'));
+  };
+  return { worker, fail };
+}
+
 /** A registration whose new worker is installing over `activeUrl`'s. */
 function updating(activeUrl: string) {
-  const installing = Object.assign(new EventTarget(), { state: 'installing' });
+  const { worker: installing, fail } = newWorker();
   const active = { scriptURL: activeUrl, postMessage: jest.fn() };
-  const fail = () => {
-    installing.state = 'redundant';
-    installing.dispatchEvent(new Event('statechange'));
-  };
-  return { registration: { installing, active }, active, fail };
+  const registration = Object.assign(new EventTarget(), {
+    installing: installing as EventTarget | null,
+    active,
+  });
+  return { registration, active, fail };
 }
 
 it('asks a worker from before the build manifest to precache when the new one fails to install', async () => {
@@ -79,4 +89,21 @@ it('asks nothing of a current worker kept after a failed update', async () => {
   await settle();
   fail();
   expect(active.postMessage).not.toHaveBeenCalled();
+});
+
+// fe#469 polish: a tab left open past a deploy finds the new worker by the browser's own
+// update check, after the registration this page made.
+it("asks the old worker after a later update check's install fails too (a long-open tab)", async () => {
+  const { registration, active } = updating('https://h/web/sw.js?build=old');
+  registration.installing = null;
+  setup('complete', false, 'en', true, registration);
+  await settle();
+  const { worker, fail } = newWorker();
+  registration.installing = worker;
+  registration.dispatchEvent(new Event('updatefound'));
+  // The same install found twice is watched once.
+  registration.dispatchEvent(new Event('updatefound'));
+  fail();
+  expect(active.postMessage).toHaveBeenCalledTimes(1);
+  expect(active.postMessage).toHaveBeenCalledWith({ type: 'precache' });
 });

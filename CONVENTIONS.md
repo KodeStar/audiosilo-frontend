@@ -161,19 +161,27 @@ can never log anyone out (`{ authReset, cacheReset }`):
   `npx expo export -p web` produces the worker. The app registers it at `sw.js` with the
   resolved non-English language in `?lang=`. The worker's bytes change with the build.
   Installation fetches at most four files at a time, starting with the current catalog and
-  startup files. Other catalogs load when used. Fonts and the reader document are optional.
-  A failed required transfer (or a redirected root) stops the install and leaves the prior
-  worker active (a worker from before the manifest, `sw.js?build=`, is then asked to
-  precache this build, as its pages always did); with no prior worker (a first visit) the
+  startup files. Other catalogs load when used. Fonts and the files every build serves under
+  the same names (`UNHASHED_FILES`: the reader document, the install manifest and its icons,
+  fetched as each build installs, the last build's copy kept when the server can't send one) are
+  optional. A failed required transfer (or a redirected root) stops the install and leaves the
+  prior worker active (a worker from before the manifest, `sw.js?build=`, is then asked to
+  precache this build, as its pages always did, also when a long-open tab's later update
+  check fails: `updatefound`); with no prior worker (a first visit) the
   worker installs anyway, so
   downloaded media plays, and its next online page completes the precache. A newer worker
   installing defers retiring old builds to its own activation. A build
   cache another worker deleted (the admin console's, scope `/`, on activation) is installed
   again at the next online page of that build (`repairBuild`). Once the new build is complete,
-  an open tab can still load the previous build's hashed files. The upgrade from
+  an open tab can still load the previous build's hashed files (the kept cache drops the ones
+  the new build holds itself). The upgrade from
   `audiosilo-shell-v1` also discards stale pages and the old build record. Downloaded media
   keeps its own cache. Pairing and sign-on pages carrying `token` or `flow` stay out of
-  Cache Storage. The build's hashed files and fonts are served cache-first. Every POST, PUT, PATCH and DELETE is routed around the worker at install
+  Cache Storage. The build's hashed files and fonts are served cache-first. A page is
+  network-first; a gateway's answer for a server that is away (502, 503, 504, Cloudflare's 520
+  to 524, `SERVER_AWAY`; the server's start gate's 503 too) counts as no answer, so the page's
+  offline copy or the app shell boots and the app says the server isn't answering (fe#469;
+  with no copy, a first visit, the gateway's page shows). Every POST, PUT, PATCH and DELETE is routed around the worker at install
   (`addRoutes`, the Static Routing API; elsewhere the fetch handler's early return): in Chrome
   a keepalive POST sent as a controlled page goes away (the listening span on pagehide) went
   to the worker first and its network fallback died with the page (v2.5.1 PLAYER-14).
