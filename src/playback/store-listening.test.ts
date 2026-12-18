@@ -1644,6 +1644,27 @@ describe('with listening_sync', () => {
       ]);
     });
 
+    // Both files start at the book's 0: the next one's place is lower in whole-book seconds
+    // but ahead in play order.
+    it('paused, a move from far into a file to the next one is a jump, back to it moved_back', async () => {
+      await startUnknown();
+      pushSnapshot({ ...snap('paused', 0, 40), duration: 0 });
+      await settle();
+      await usePlayer.getState().goToTrack(1);
+      pushSnapshot({ ...snap('paused', 1, 0), duration: 0 });
+      await settle();
+      await usePlayer.getState().seekInTrack(20);
+      pushSnapshot({ ...snap('paused', 1, 20), duration: 0 });
+      await settle();
+      await usePlayer.getState().goToTrack(0);
+      await settle();
+      expect(mockAppended.map((e) => e.kind === 'listen' && [e.start, e.to_file])).toEqual([
+        ['jump', order[1]],
+        ['jump', order[1]],
+        ['moved_back', order[0]],
+      ]);
+    });
+
     it('playing, a move to the next file closes the span in the file it left', async () => {
       await startUnknown();
       pushSnapshot(snap('playing', 0, 0));

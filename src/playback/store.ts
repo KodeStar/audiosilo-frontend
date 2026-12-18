@@ -2162,6 +2162,16 @@ function placeNow(
   };
 }
 
+/** Is `target` more than a second behind `was` in `np`'s play order (`placeBehind`)? Where
+ * files share a start, a move into a later file is forward whatever its whole-book seconds;
+ * a place naming no file of the queue compares by whole-book seconds. */
+function movesBack(np: NowPlaying, was: SpanEnd, target: SpanEnd): boolean {
+  const fileIndex = (end: SpanEnd) =>
+    end.file === undefined ? -1 : trackIndexById(np.queue, trackIdOf(np.libraryId, end.file));
+  const at = (end: SpanEnd): FilePlaceAt => ({ position: end.pos, trackIndex: fileIndex(end) });
+  return placeBehind(np.queue.offsets, at(target), at(was)) > 1;
+}
+
 /**
  * A move of the place (a seek, a chapter, a bookmark, Undo, a lock-screen scrub) to
  * `target`: the span ends where it was (`from`, else the engine's place now, else where it
@@ -2187,7 +2197,7 @@ function moveListeningSpan(
   if (!target) return;
   // From where the span ended: a late tick a rewind's span refused is not where this began.
   const was = closed && sameBook(closed, np) ? closed.to : (before ?? opts.was ?? null);
-  const reason: ListeningStart = was && target.pos < was.pos - 1 ? 'moved_back' : 'jump';
+  const reason: ListeningStart = was && movesBack(np, was, target) ? 'moved_back' : 'jump';
   if ((closed || movingToTabPlace(np)) && isPlayingState(usePlayer.getState().snapshot.state)) {
     clearLateTabSeek();
     nextStart = reason;
