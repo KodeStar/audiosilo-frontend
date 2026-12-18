@@ -91,6 +91,17 @@ it('uses the same original selection as both watch ports without changing messag
   expect(parseWatchState(vectors.state)?.original_downloads).toBeUndefined();
 });
 
+// fe#412: ids are JSON numbers only, as both watch ports read the same vector.
+it.each(vectors.numeric_ids.cases)('reads ids as both watch ports do: $name', (c) => {
+  const state = parseWatchState({
+    ...vectors.state,
+    user_id: c.user_id,
+    books: [{ ...vectors.state.books[0], library_id: c.library_id }],
+  });
+  const taken = state?.user_id === 7 && state.books.length === 1 && state.books[0].library_id === 3;
+  expect(taken).toBe(c.taken);
+});
+
 describe('buildPairMessage', () => {
   it('carries the collision-only display label without changing watch account identity', () => {
     const other = {

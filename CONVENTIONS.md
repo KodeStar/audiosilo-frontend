@@ -4812,8 +4812,10 @@ downloads and talks to the server directly; the phone only hands it a pairing to
     `book`/`remove` sharing `/audiosilo/v1/to/<node>/book/<sha256 of server_id.user_id|library_id|path>`),
     every one with `sent_at` (`watch-model.ts`; an identical put sends nothing; a blank `server_id`,
     `path` or `pairing_token`, a user or library id past 2^53 - 1 (JavaScript's exact range; the
-    watch read 32 bits until fe#285, its ids are Longs now, `PhoneMessages.id`) and a pair with no
-    readable `expires_at` are refused, as the watch refuses them). The watch never
+    watch read 32 bits until fe#285, its ids are Longs now, `PhoneMessages.id`), an id or `v` that
+    is not a JSON number (a string of digits too, on both watches since fe#412; the shared
+    `numeric_ids` vector) and a pair with no readable `expires_at` are refused, as the watch
+    refuses them). The watch never
     deletes them: it puts a receipt at `/audiosilo/v1/from/<node>/taken/<last segment>`
     (`{v:1,type:"taken",path,sent_at}`), and the phone deletes its own item only when the path and
     the `sent_at` text match what it holds (a newer send stays), from `WearLinkService` (Play
@@ -5167,7 +5169,9 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   `DownloadIndex.whileKept` (the index's lock, while the record is still there in that folder), and
   a removal takes the record, then deletes the files, under the same lock (`remove(ref) { files }`),
   so a run going on never makes the folder again after (an index a full disk refused is written
-  again once the files made room); a kill between the record and the files
+  again once the files made room). Nor does it ask the server more: the index is read again after
+  the item and after the chapters, and before the prepare, and a removed book's run ends there
+  (`Gone`, fe#413); a kill between the record and the files
   leaves a folder no record names, which the next launch drops (`dropOrphans`, off the main thread).
   Not at a launch whose index could not be read, and not while one set aside
   (`downloads-unread-*.json`, a corrupt one) is still there: it is never joined back, so the index
@@ -5271,8 +5275,16 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   `APPEND_OR_REPLACE`, CONNECTED, `RUN_AS_NON_EXPEDITED` out of quota) and the 15 min
   `sync-periodic` backstop while events wait. An expedite goes after any run already going, once
   per run (`ExpediteGate`: a run still waiting to start sends everything when it does; KEEP dropped
-  the ask of a span closed after a running run's last look, fe#285). A run that throws fails every
-  run appended after it, so it opens the gate again (`AppModel.syncRunFailed`). A worker run (`AppModel.syncInBackground`) picks its own address with the probe (home
+  the ask of a span closed after a running run's last look, fe#285). Each ask has an id the run
+  carries (input data), and only the waiting ask's run opens the gate as it starts: not the
+  backstop's run (no id) nor a retry of a run already started (fe#411). So a run with no id (the
+  backstop's, or an expedited one an older build enqueued) lets go of the waiting ask when
+  WorkManager holds no `sync` run still to finish (`ExpediteGate.lost`): its enqueue was dropped,
+  or a run before it failed with no word to the gate, and it would hold every expedite back. A run that throws fails
+  every run appended after it, even one appended before WorkManager records the failure, so the
+  chain is replaced, never appended to: the next ask enqueues with `REPLACE`, and while events wait
+  `AppModel.syncRunFailed` asks at once (`SyncSchedule.replaceFailed`, `MAX_REPLACEMENTS` in a row,
+  fe#414); the backstop's own failure leaves the gate alone. A worker run (`AppModel.syncInBackground`) picks its own address with the probe (home
   allowed), flushes up to `WORKER_ROUNDS` while spans close, and retries with backoff only on
   no answer (`SyncSchedule.outcome`). WorkManager opens its database on demand. A full volume
   or a storage error during enqueue or cancellation defers the request for another try in 30 s.

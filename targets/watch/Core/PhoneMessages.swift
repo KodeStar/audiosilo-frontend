@@ -232,10 +232,11 @@ enum PhoneMessages {
 
   // MARK: - Reading plist values
 
+  /// A whole number. Numbers only (fe#412): a string of digits is no number, as the phone's
+  /// `watch-model.ts` and Wear's `PhoneMessages` read them (the phone has only ever sent numbers).
   static func int(_ v: Any?) -> Int? {
     if let n = v as? Int { return n }
     if let n = v as? NSNumber, n.doubleValue == n.doubleValue.rounded() { return n.intValue }
-    if let s = v as? String { return Int(s) }
     return nil
   }
 
