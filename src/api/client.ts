@@ -697,6 +697,8 @@ type Query = Record<string, QueryValue | readonly QueryValue[]>;
  * epoch) and when its request went and its answer came by this device's clock (ms): a
  * reading of the server's clock against this one's (`noteAnswerClock`). */
 export type AnswerClock = { date: number; sentAt: number; answeredAt: number };
+/** Told the server's clock as a successful answer reads it (`AnswerClock`). */
+type OnClock = (clock: AnswerClock) => void;
 
 /** Options of `bookMeta` (capability `meta_bundle`; an older server ignores both). */
 export type BookMetaOptions = { includePrevious?: boolean; hideSpoilers?: boolean };
@@ -967,7 +969,7 @@ export class ApiClient {
       publicRoute?: boolean;
       /** Told the server's clock as a successful answer reads it (`AnswerClock`), when its
        * `Date` header can be read (not on a cross-origin web page: CORS does not expose it). */
-      onClock?: (clock: AnswerClock) => void;
+      onClock?: OnClock;
     } = {},
   ): Promise<T> {
     const headers: Record<string, string> = { ...this.clientHeaders, ...this.authHeaders() };
@@ -991,7 +993,7 @@ export class ApiClient {
       /** `request`'s: the route never checks the token. */
       publicRoute?: boolean;
       /** `request`'s. */
-      onClock?: (clock: AnswerClock) => void;
+      onClock?: OnClock;
     },
     read: (res: Response, touch: () => void) => Promise<T>,
   ): Promise<T> {
@@ -1833,12 +1835,7 @@ export class ApiClient {
   /** A book's place on the server (null: none). `onClock`: told the server's clock as its
    * answer reads it (`AnswerClock`), for the place's time before any sync answer measured
    * the server's clock (`noteAnswerClock`). */
-  async getProgress(
-    libraryId: number,
-    path: string,
-    signal?: AbortSignal,
-    onClock?: (clock: AnswerClock) => void,
-  ) {
+  async getProgress(libraryId: number, path: string, signal?: AbortSignal, onClock?: OnClock) {
     const r = await this.request<ProgressResponse>('GET', `/libraries/${libraryId}/progress`, {
       query: { path },
       signal,

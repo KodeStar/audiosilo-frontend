@@ -267,7 +267,6 @@ export function noteAnswerClock(connectionId: string, clock: AnswerClock): void 
   const before = headerReadings.get(connectionId);
   const weighed = (before ?? Promise.resolve())
     .then(async () => {
-      if (syncMeasured.has(connectionId)) return;
       const known = await storedSkew(connectionId);
       if (syncMeasured.has(connectionId)) return;
       if (Math.abs(reading.skew - known) > reading.slack)

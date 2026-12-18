@@ -1739,10 +1739,9 @@ function openListeningSpan(at?: SpanEnd, continuingRewind = false) {
   if (!here) return;
   const now = new Date().toISOString();
   // Play went on from the book's last span past a file of unknown length (`playsOnBehind`):
-  // its whole-book seconds are behind that span's end, and as a `resume` or `continue` the
-  // server's backstop (`resume_behind`) refuses it, and the spans after it, until they catch
-  // up with the seconds the earlier file ran to. In play order it is forward: a `jump`.
-  const last = lastSpanEnd?.key === contentKeyOf(np) ? lastSpanEnd.to : null;
+  // as a `resume` or `continue` the server's backstop (`resume_behind`) refuses it and the
+  // spans after it. In play order it is forward: a `jump`.
+  const last = lastSpanEnd && lastSpanEnd.key === contentKeyOf(np) ? lastSpanEnd.to : null;
   const start =
     (nextStart === 'resume' || nextStart === 'continue') && last && playsOnBehind(np, last, here)
       ? 'jump'
@@ -3852,14 +3851,15 @@ async function moveToTabPlace(svc: PlaybackService, place: TabPlace): Promise<Ta
     // A download hot-swap committed while the move was out took the ask onto its book
     // (`moveAsk`): the place, the floor before the move and a late landing go with it.
     const book = ask.np;
-    const at = book === np ? place : tabPlaceOnto(np, book, place);
+    const swapped = book !== np;
+    const at = swapped ? tabPlaceOnto(np, book, place) : place;
     if (e !== timeout) {
       refused(book, at);
       return null;
     }
     // Not once the listener moved or another book started meanwhile: the floor is theirs.
     if (current(book)) {
-      resumeFloor = book === np ? before.resumeFloor : floorOnto(np, book, before.resumeFloor);
+      resumeFloor = swapped ? floorOnto(np, book, before.resumeFloor) : before.resumeFloor;
       nextStart = before.nextStart;
       unfinishDue = before.unfinishDue;
       if (play && playPos !== undefined) play.pos = playPos;
@@ -4912,12 +4912,11 @@ async function createService(): Promise<PlaybackService> {
     ) {
       closeListeningSpan({ at: endAt(np, prev.trackIndex, prev.position) ?? span.to });
     }
-    // Play went on out of a file of unknown length into a later one whose whole-book seconds
-    // are behind the span's (`playsOnBehind`): the span ends in the file it covered, and the
-    // next begins in the new one (as a `jump`, `openListeningSpan`).
+    // Play went on past a file of unknown length (`playsOnBehind`): the span ends in the file
+    // it covered, and the next begins in the new one (as a `jump`, `openListeningSpan`).
     let playedOnBehind = false;
     const open = span;
-    if (np && open && sameBook(open, np) && prev.trackIndex !== snapshot.trackIndex) {
+    if (prev.trackIndex !== snapshot.trackIndex && np && open && sameBook(open, np)) {
       const here = endAt(np, snapshot.trackIndex, snapshot.position);
       if (here && playsOnBehind(np, open.to, here)) {
         playedOnBehind = true;
