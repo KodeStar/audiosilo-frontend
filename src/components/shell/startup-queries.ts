@@ -27,7 +27,7 @@ import { profileConnections } from '@/stores/profiles';
  * asks only what the shell reads). Only the entries the cache doesn't hold yet are asked,
  * so a reload the startup cache filled waits for nothing. Every entry is the one its screen
  * reads (the same query specs), so the screen finds it fresh and asks nothing again.
- * Native never waits (`use-startup-queries.ts`): its start is not a page load.
+ * Native never waits (`startup-gate.tsx`): its start is not a page load.
  */
 
 /** The longest the first screen waits for its answers. */

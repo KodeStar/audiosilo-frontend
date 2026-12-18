@@ -19,7 +19,7 @@ import { APP_VERSION } from '@/lib/version';
  * `refetchOnMount`), so the answer replaces the kept one a moment later. A kept answer
  * whose server now refuses the token goes (`dropOnError`). Saved (`save`) a while after
  * one of these queries succeeds and when the page is hidden, only for the connections
- * signed in (`keep`). Only the queries marked `meta.startup` are kept, and of the
+ * signed in (`keep`). Only the queries a spec marked `meta.startup` reads are kept, and of the
  * whole-library list only its first page, each while the document stays under
  * `MAX_CHARS` (about 100 KB for a 1,000-book library). Beside them, the books of each
  * connection's progress rows as their `/item` last named them (`PROGRESS_BOOKS`), so a
@@ -110,10 +110,12 @@ function pickFields(
   return Object.fromEntries(fields.filter((f) => rec[f] !== undefined).map((f) => [f, rec[f]]));
 }
 
-/** Whether `query` is one the startup cache keeps: marked `meta.startup`, or a manually
- * seeded one (including a restored one) with no options yet whose key a marked spec emits. */
+/** Whether `query` is one the startup cache keeps: its key is one a spec marked
+ * `meta.startup` emits (`startupMeta`), whoever reads it. Never its own `meta`: a query takes
+ * the options of the observer or fetch that set them last, so a reader of the same key
+ * without the mark (or a seeded or restored one, with no options yet) would drop it. */
 function isStartupQuery(query: Query): boolean {
-  return query.meta?.startup === true || (!query.options.queryFn && !!startupMeta(query.queryKey));
+  return !!startupMeta(query.queryKey);
 }
 
 /** The kept entries of `client`'s cache: each startup query's last answer (of an infinite
@@ -357,9 +359,7 @@ export function startSaving(
     const key = event.query.queryKey;
     // The kept progress-row books are set by the save itself: never a reason to save again.
     if (key[0] === PROGRESS_BOOKS) return;
-    const startup =
-      isStartupQuery(event.query) && (event.query.meta?.startup === true || event.action.manual);
-    if (!startup && !(key[0] === 'item' && onProgressRow(client, key))) return;
+    if (!isStartupQuery(event.query) && !(key[0] === 'item' && onProgressRow(client, key))) return;
     dirty = true;
     if (timer) clearTimeout(timer);
     timer = setTimeout(flush, SAVE_DELAY_MS);

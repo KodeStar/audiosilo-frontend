@@ -113,7 +113,8 @@ can never log anyone out (`{ authReset, cacheReset }`):
   while keeping every login intact. A pre-existing install that predates this split adopts
   the cache version silently, without wiping its downloads.
 - **Startup cache (web)** (`src/api/startup-cache.ts`, `STARTUP_CACHE_KEY`): a small first-screen
-  query opts in through its query options' `meta.startup`. The cache keeps the signed-in
+  query opts in through its query options' `meta.startup`, and is then kept by its key
+  (`startupMeta`), whichever reader set the query's options last. The cache keeps the signed-in
   connections' last answers under `MAX_CHARS`, including only the first page of the whole
   library grid. Signed-in device rows are stripped of addresses. A reload restores the
   answers before rendering and the first observer refreshes each one, including observers
@@ -122,8 +123,9 @@ can never log anyone out (`{ authReset, cacheReset }`):
   discarded. Per-book details stay out. The compact copies of books on progress rows let Home
   title those rows offline. Native uses its in-memory query cache.
 - **Startup queries (web)** (`src/components/shell/startup-queries.ts`,
-  `use-startup-queries{,.web}.ts`): once the router selects the first signed-in destination,
-  `AuthGate` asks for the missing queries that page uses. Connect, demo and the profile picker
+  `startup-gate{,.web}.tsx`): once the router selects the first signed-in destination,
+  `AuthGate`'s `StartupGate` asks for the missing queries that page uses (it alone reads the
+  route, so the gate around the shell never renders again per navigation). Connect, demo and the profile picker
   hold the underlying Home until the destination is known. A direct player or reader link
   warms the shell. Startup query options identify the page
   and the capability a read needs. Home warms its shelves, This week, stats, the selected
