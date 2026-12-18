@@ -1195,4 +1195,22 @@ final class AckAndOfferTests: XCTestCase {
     acks.answerOffer(ref, row: kept, key: "phone|2026-10-08T11:50:00Z")
     XCTAssertNil(offer(at: 90, plays: 2, moves: 4), "answered: never again")
   }
+
+  // An offer made before Play (the pull before play) is that play's: the play's own held listen
+  // does not offer it again; a later play does.
+  func testAnOfferBeforeAPlayIsNotOfferedAgainByThatPlay() {
+    let throttle = OfferThrottle()
+    let acks = AckStore(url: nil)
+    let t0 = Date()
+    let kept = keptRow("phone", "2026-10-08T11:50:00Z")
+    func offer(at: TimeInterval, held: HeldListen?, local: LocalMoves) -> PlaceOffer? {
+      throttle.offer(kept, for: ref, deviceId: "this-device", ackVersion: 3, enginePosition: 105,
+                     answered: acks.answered(ref), ignored: acks.ignored(ref), held: held, local: local,
+                     now: t0.addingTimeInterval(at))
+    }
+    XCTAssertNotNil(offer(at: 0, held: nil, local: LocalMoves().askingPlay()))
+    acks.ignoreOffer(ref, key: "phone|2026-10-08T11:50:00Z")
+    XCTAssertNil(offer(at: 15, held: .listen, local: LocalMoves(plays: 1)), "the play it was offered with")
+    XCTAssertNotNil(offer(at: 60, held: .listen, local: LocalMoves(plays: 2)), "a later play")
+  }
 }

@@ -132,6 +132,10 @@ enum HeldListen: Equatable, Sendable {
 struct LocalMoves: Equatable, Sendable {
   var plays = 0
   var moves = 0
+
+  /// With the play about to be asked counted: an offer made just before it (the pull before play)
+  /// is that play's, so its own held listens never offer the place again (the phone asks first).
+  func askingPlay() -> LocalMoves { LocalMoves(plays: plays + 1, moves: moves) }
 }
 
 /// Another device's place to offer (never to move to by itself).

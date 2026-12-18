@@ -1258,4 +1258,21 @@ class AckAndOfferTest {
     acks.answerOffer(ref, kept, key)
     assertNull("answered: never again", offer(90.0, plays = 2, moves = 4))
   }
+
+  // An offer made before Play (the pull before play) is that play's: the play's own held listen
+  // does not offer it again; a later play does.
+  @Test
+  fun anOfferBeforeAPlayIsNotOfferedAgainByThatPlay() {
+    val throttle = OfferThrottle()
+    val acks = AckStore(null)
+    val t0 = java.time.Instant.now()
+    val kept = keptRow("phone", "2026-10-08T11:50:00Z")
+    fun offer(at: Double, held: HeldListen?, local: LocalMoves) =
+      throttle.offer(kept, ref, "this-device", 3, 105.0, acks.answered(ref), acks.ignored(ref), held, local,
+                     t0.addingSeconds(at))
+    assertNotNull(offer(0.0, null, LocalMoves().askingPlay()))
+    acks.ignoreOffer(ref, "phone|2026-10-08T11:50:00Z")
+    assertNull("the play it was offered with", offer(15.0, HeldListen.LISTEN, LocalMoves(plays = 1)))
+    assertNotNull("a later play", offer(60.0, HeldListen.LISTEN, LocalMoves(plays = 2)))
+  }
 }

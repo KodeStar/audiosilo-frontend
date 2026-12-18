@@ -856,8 +856,9 @@ class AppModel private constructor(private val context: Context) {
       acks.ackResume(row)
     }
     engine.load(LoadedBook(record.ref, current.title, current.author, timeline, local), plan, Resume.savedSpeed(plan, kept, row))
-    // Offered only from the server's answer, never from a kept place.
-    if (!plan.tookRow && pulled is Pulled.Answered && pulled.row != null) checkOffer(listOf(pulled.row))
+    // Offered only from the server's answer, never from a kept place; as this play's (it is asked
+    // just below), so its own held spans do not offer the place again (the phone asks the play first).
+    if (!plan.tookRow && pulled is Pulled.Answered && pulled.row != null) checkOffer(listOf(pulled.row), playAsked = true)
     engine.play()
   }
 
@@ -895,14 +896,17 @@ class AppModel private constructor(private val context: Context) {
    * Offer another device's place for the loaded book (Offers.offerOf + the throttles,
    * `OfferThrottle.offer`): again after a new play or move when the answer held this watch's listen
    * on it, at once when it held this watch's Stay (`held`); not over the speaker question.
+   * `playAsked`: a play is asked for right after (the pull before play), counted as this offer's,
+   * so only a later play or move offers it again.
    */
-  private fun checkOffer(rows: List<ProgressRow>, held: Map<BookRef, HeldListen> = emptyMap()) {
+  private fun checkOffer(rows: List<ProgressRow>, held: Map<BookRef, HeldListen> = emptyMap(), playAsked: Boolean = false) {
     val ref = engine.loadedBook ?: return
     if (_offerPrompt.value != null || engine.state.value.speakerPrompt) return
     val row = rows.firstOrNull { it.ref == ref } ?: return
+    val local = if (playAsked) engine.localMoves.askingPlay() else engine.localMoves
     val offer =
       offers.offer(row, ref, deviceId, acks.ackVersion(ref), engine.currentPosition, acks.answered(ref), acks.ignored(ref),
-                   held[ref], engine.localMoves, Instant.now()) ?: return
+                   held[ref], local, Instant.now()) ?: return
     _offerPrompt.value = OfferPrompt(ref, offer, row)
   }
 

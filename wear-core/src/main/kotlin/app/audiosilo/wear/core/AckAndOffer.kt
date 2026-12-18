@@ -164,7 +164,13 @@ enum class HeldListen {
  * The listener's own plays and moves so far (the engine counts them; the phone's `localPlayAskedAt`
  * and `localMoveCount`): a held listen's place is offered again after a new one.
  */
-data class LocalMoves(val plays: Int = 0, val moves: Int = 0)
+data class LocalMoves(val plays: Int = 0, val moves: Int = 0) {
+  /**
+   * With the play about to be asked counted: an offer made just before it (the pull before play) is
+   * that play's, so its own held listens never offer the place again (the phone asks first).
+   */
+  fun askingPlay() = copy(plays = plays + 1)
+}
 
 /** Another device's place to offer (never to move to by itself). */
 data class PlaceOffer(

@@ -637,8 +637,9 @@ final class AppModel: ObservableObject {
     }
     engine.load(LoadedBook(ref: record.ref, title: record.title, author: record.author, timeline: timeline, urls: urls),
                 plan: plan, savedSpeed: Resume.savedSpeed(plan, local: local, row: row))
-    // Offered only from the server's answer, never from a kept place.
-    if !plan.tookRow, case .answered(let r?) = pulled { checkOffer([r]) }
+    // Offered only from the server's answer, never from a kept place; as this play's (it is asked
+    // just below), so its own held spans do not offer the place again (the phone asks the play first).
+    if !plan.tookRow, case .answered(let r?) = pulled { checkOffer([r], playAsked: true) }
     engine.play()
   }
 
@@ -673,13 +674,15 @@ final class AppModel: ObservableObject {
   /// Offer another device's place for the loaded book (Offers.offerOf + the throttles,
   /// `OfferThrottle.offer`): again after a new play or move when the answer held this watch's
   /// listen on it, at once when it held this watch's Stay (`held`). Not over the speaker question:
-  /// it comes again with the next answer.
-  private func checkOffer(_ rows: [ProgressRow], held: [BookRef: HeldListen] = [:]) {
+  /// it comes again with the next answer. `playAsked`: a play is asked for right after (the pull
+  /// before play), counted as this offer's, so only a later play or move offers it again.
+  private func checkOffer(_ rows: [ProgressRow], held: [BookRef: HeldListen] = [:], playAsked: Bool = false) {
+    let local = playAsked ? engine.localMoves.askingPlay() : engine.localMoves
     guard let ref = engine.loadedBook, offerPrompt == nil, !engine.speakerPrompt,
       let row = rows.first(where: { $0.ref == ref }),
       let offer = offers.offer(row, for: ref, deviceId: Files.deviceId, ackVersion: acks.ackVersion(ref),
                                enginePosition: engine.position, answered: acks.answered(ref),
-                               ignored: acks.ignored(ref), held: held[ref], local: engine.localMoves, now: Date())
+                               ignored: acks.ignored(ref), held: held[ref], local: local, now: Date())
     else { return }
     offerPrompt = OfferPrompt(ref: ref, offer: offer, row: row)
   }
