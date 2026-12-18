@@ -1,4 +1,4 @@
-import { QueryClientContext } from '@tanstack/react-query';
+import { type QueryClient, QueryClientContext } from '@tanstack/react-query';
 import { useContext } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -47,7 +47,8 @@ export function ServerRefusals({ refusals }: { refusals: readonly RefusedServer[
 
 /** A refused server's recovery: signing in again, or while only a proxy in front of it turns
  * the device away, the proxy's notice with Retry, which asks the server's `/server` again (the
- * gated reads follow once it answers, fe#461). */
+ * gated reads follow once it answers, fe#461) and the connection's reads on screen that failed
+ * (`retryRefused`: a list the proxy refused itself, which `/server` answering never asks). */
 export function ServerRefusal({
   connectionId,
   proxy,
@@ -64,14 +65,25 @@ export function ServerRefusal({
       <EmptyState
         icon="key"
         title={t('proxyHeaders.refusedRetry', { name: connection.name })}
-        action={
-          qc && {
-            label: t('common.retry'),
-            onPress: () => void qc.refetchQueries({ queryKey: qk.server(connectionId) }),
-          }
-        }
+        action={qc && { label: t('common.retry'), onPress: () => retryRefused(qc, connectionId) }}
       />
     );
   }
   return <SignInAgainState connection={connection} compact onReconnect={onReconnect} />;
+}
+
+/** The proxy notice's Retry: the connection's `/server`, and its reads on screen that failed
+ * (every query key holds its connection id), such as a Journal or Upcoming list the proxy
+ * refused while `/server` got through. A read that waits on `/server` is disabled until it
+ * answers, so it is not asked here. */
+function retryRefused(qc: QueryClient, connectionId: string): void {
+  const server = qk.server(connectionId);
+  void qc.refetchQueries({ queryKey: server });
+  void qc.refetchQueries({
+    type: 'active',
+    predicate: (q) =>
+      q.state.status === 'error' &&
+      q.queryKey[0] !== server[0] &&
+      q.queryKey.includes(connectionId),
+  });
 }

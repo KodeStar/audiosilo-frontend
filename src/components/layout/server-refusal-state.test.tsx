@@ -30,6 +30,17 @@ it("asks /server again from a proxy's notice", async () => {
   expect(screen.getByText(/sign-in proxy for Hearthside turned this device away/)).toBeTruthy();
   await fireEvent.press(screen.getByRole('button', { name: 'Retry' }));
   expect(refetch).toHaveBeenCalledWith({ queryKey: qk.server('c') });
+  // And the connection's reads on screen that failed (a list the proxy refused while /server
+  // got through, which /server answering never asks again); never another server's.
+  const filters = refetch.mock.calls
+    .map(([f]) => f as { type?: string; predicate?: (q: unknown) => boolean })
+    .find((f) => f.predicate);
+  expect(filters?.type).toBe('active');
+  const query = (key: unknown[], status: string) => ({ queryKey: key, state: { status } });
+  expect(filters?.predicate?.(query(['history', 'c'], 'error'))).toBe(true);
+  expect(filters?.predicate?.(query(['history', 'c'], 'success'))).toBe(false);
+  expect(filters?.predicate?.(query(['history', 'other'], 'error'))).toBe(false);
+  expect(filters?.predicate?.(query(['server', 'c'], 'error'))).toBe(false);
 });
 
 it('asks to sign in again instead once the sign-in has ended, with no Retry', async () => {
