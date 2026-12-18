@@ -4542,6 +4542,22 @@ describe('a book whose files have no known length', () => {
     });
   });
 
+  // #348: the floor stays in the earlier file until a save in the next one raises it.
+  it('retries at the start of the file played on into when its engine reports no place', async () => {
+    await usePlayer.getState().playBook('c1', 2, book, chapters, 0);
+    pushSnapshot(snap('playing', 200, { trackIndex: 0 }));
+    pushSnapshot(snap('paused', 200, { trackIndex: 0 }));
+    await flushMicrotasks();
+    expect(savedPositions()).toContain(200);
+    await usePlayer.getState().toggle();
+    pushSnapshot(snap('playing', 200, { trackIndex: 0 }));
+    pushSnapshot(snap('playing', 3, { trackIndex: 1 }));
+    pushSnapshot(snap('error', NaN, { trackIndex: 1 }));
+    (mockSvc.load as jest.Mock).mockClear();
+    await usePlayer.getState().retry();
+    expect((mockSvc.load as jest.Mock).mock.lastCall.slice(1, 3)).toEqual([1, 0]);
+  });
+
   it('retries at the floor when the failed engine reports no place', async () => {
     await usePlayer.getState().playBook('c1', 2, book, chapters, 200, { path: files[1], pos: 200 });
     pushSnapshot(snap('error', NaN, { trackIndex: 1 }));

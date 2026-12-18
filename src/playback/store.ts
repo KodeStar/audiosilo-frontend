@@ -3109,13 +3109,19 @@ function reloadPlace(np: NowPlaying, keepFile = false): { index: number; positio
   const live = { position: selectBookPosition(player), trackIndex: player.snapshot.trackIndex };
   // At or past the floor in play order (`floorGap`). An engine with no place yet (NaN)
   // reloads at the floor, not at NaN.
-  const atFloor = Number.isFinite(live.position) && floorGap(np, live) <= 0;
+  const gap = floorGap(np, live);
+  const atFloor = Number.isFinite(live.position) && gap <= 0;
   // A source change keeps the current file even at its exact end, where a lookup by
   // whole-book seconds would choose the next file.
   if (keepFile && atFloor)
     return { index: player.snapshot.trackIndex, positionInTrack: player.snapshot.position };
-  const { position, trackIndex: index } = atFloor ? live : resumeFloor;
   const { offsets } = np.queue;
+  // With no place yet in a file the engine played on into past one of unknown length (the
+  // floor still in the earlier file until the next save raises it): that file's start, never
+  // the earlier file's seconds.
+  if (!Number.isFinite(live.position) && gap === -Infinity && live.trackIndex < offsets.length)
+    return { index: live.trackIndex, positionInTrack: 0 };
+  const { position, trackIndex: index } = atFloor ? live : resumeFloor;
   const start = offsets[index];
   if (start !== undefined && (start === offsets[index - 1] || start === offsets[index + 1])) {
     // An unknown-length file can play beyond the next distinct book offset.
