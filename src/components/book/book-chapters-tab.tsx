@@ -7,12 +7,7 @@ import type { ChaptersSource } from '@/api/types';
 import { SourceLine } from '@/components/library/source-line';
 import { BookTimeline } from '@/components/player/book-timeline';
 import { timelinePosition } from '@/components/player/book-timeline-model';
-import {
-  nextSegmentStart,
-  previousSegmentStart,
-  scrubTarget,
-  stepSegment,
-} from '@/components/player/transport';
+import { scrubTarget, stepSegment } from '@/components/player/transport';
 import type { BookPins } from '@/components/player/use-playing-pins';
 import { AnimatedPressable } from '@/components/ui/animated-pressable';
 import { Card } from '@/components/ui/card';
@@ -21,6 +16,7 @@ import { Notice } from '@/components/ui/notice';
 import { FOCUS_RING_CLASS, Text } from '@/components/ui/text';
 import { chapterLabel } from '@/lib/chapter-label';
 import { formatClock, formatDuration } from '@/lib/format';
+import type { FilePlace } from '@/lib/paths';
 import { percentHeard } from '@/lib/progress-view';
 import { quietly } from '@/lib/quietly';
 import { cn } from '@/lib/utils';
@@ -35,6 +31,7 @@ import {
   type Jump,
   type ListRow,
   rowAt,
+  stepJump,
   timelineStarts,
 } from './book-page-model';
 
@@ -71,12 +68,20 @@ const SOURCE_CAPTION = {
   { testID: string; labelKey: string; icon: IconName; iconColor: keyof ThemeColors }
 >;
 
+const NO_STARTS: readonly number[] = [];
+
 export type BookChaptersTabProps = {
   list: ChapterList;
   /** The book's length, seconds (0: unknown, no timeline). */
   total: number;
   /** The listener's place, whole-book seconds (live while loaded, else saved). */
   position: number;
+  /** The saved place's file place, when `position` is that place and it is known: Previous and
+   * Next on a book that is not loaded step from it (`stepJump`). */
+  place?: FilePlace;
+  /** Each file's whole-book start, in play order (`fileStartsOf`); none: the whole-book
+   * rule. */
+  fileStarts?: readonly number[];
   /** The row the listener is in (`rowAt`), or -1 before the start. */
   current: number;
   finished: boolean;
@@ -110,6 +115,8 @@ export function BookChaptersTab({
   list,
   total,
   position,
+  place,
+  fileStarts = NO_STARTS,
   current: currentRow,
   finished,
   loaded,
@@ -158,6 +165,9 @@ export function BookChaptersTab({
           pins={pins}
           episode={episode}
           onJump={onJump}
+          stepJumpFrom={(at, dir) =>
+            stepJump(list.rows, fileStarts, at, at === position ? place : undefined, dir)
+          }
         />
       ) : null}
       {list.kind === 'parts' ? (
@@ -220,6 +230,7 @@ function WholeBook({
   pins,
   episode,
   onJump,
+  stepJumpFrom,
 }: {
   current?: number;
   chapterAtSecond: (seconds: number) => number;
@@ -232,6 +243,8 @@ function WholeBook({
   pins: BookPins;
   episode: boolean;
   onJump: (jump: Jump) => void;
+  /** Where Previous or Next takes the book that is not loaded from a place (`stepJump`). */
+  stepJumpFrom: (position: number, dir: 1 | -1) => Jump;
 }) {
   const { t } = useTranslation();
   const themed = useThemeColors();
@@ -247,15 +260,8 @@ function WholeBook({
   };
   const onStep = (dir: 1 | -1) => {
     if (loaded) return stepSegment(usePlayer.getState(), dir);
-    // Not playing: the chapter after the saved place (none: from the place itself), or the
-    // start of the one it is in (the one before, within its first seconds), as the
-    // player's own previous and next.
-    onJump({
-      position:
-        dir === 1
-          ? (nextSegmentStart(starts, position) ?? position)
-          : previousSegmentStart(starts, position),
-    });
+    // Not playing: from the saved place, as the player's own previous and next would.
+    onJump(stepJumpFrom(position, dir));
   };
   return (
     <Card testID="book-whole-timeline" className="gap-4 p-5">

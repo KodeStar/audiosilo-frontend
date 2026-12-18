@@ -7,6 +7,7 @@ type TimelineProps = {
   current?: number;
   starts: number[];
   chapterAtSecond?: (seconds: number) => number;
+  onStep?: (direction: 1 | -1) => void;
 };
 const mockTimeline = jest.fn((_props: TimelineProps) => null);
 jest.mock('@/components/player/book-timeline', () => ({
@@ -20,7 +21,7 @@ jest.mock('@/playback/store', () =>
 
 /* eslint-disable import/first */
 import { BookChaptersTab, type BookChaptersTabProps } from './book-chapters-tab';
-import type { ChapterList } from './book-page-model';
+import { type ChapterList, chapterList } from './book-page-model';
 /* eslint-enable import/first */
 
 const parts: ChapterList = {
@@ -95,4 +96,45 @@ it("names a hovered place's row as the rows mark it, past a zero-length marker",
   const timeline = mockTimeline.mock.lastCall?.[0];
   expect(timeline?.chapterAtSecond?.(45)).toBe(3);
   expect(timeline?.chapterAtSecond?.(10)).toBe(0);
+});
+
+it('steps a book that is not loaded in file order from its saved file place (fe#462)', async () => {
+  // a's length is unknown: a and b both start at 0.
+  const files = [
+    { rel_path: 'B/a.mp3', duration: 0 },
+    { rel_path: 'B/b.mp3', duration: 200 },
+  ];
+  const ch = (index: number, file: number, start: number) => ({
+    index,
+    title: `C${index}`,
+    file_index: file,
+    file_path: files[file].rel_path,
+    start,
+    end: 0,
+    book_offset: start,
+  });
+  const list = chapterList({
+    chapters: [ch(0, 0, 0), ch(1, 0, 100), ch(2, 1, 0), ch(3, 1, 120)],
+    files,
+    chapterStarts: [0, 100, 0, 120],
+    total: 200,
+    interval: 1800,
+    bookPath: 'B',
+  });
+  const onJump = jest.fn();
+  await render(
+    <BookChaptersTab
+      {...props({
+        list,
+        total: 200,
+        position: 110,
+        place: { path: 'B/b.mp3', pos: 110 },
+        fileStarts: [0, 0],
+        current: 2,
+        onJump,
+      })}
+    />,
+  );
+  mockTimeline.mock.lastCall?.[0].onStep?.(1);
+  expect(onJump).toHaveBeenLastCalledWith({ position: 120, file: { path: 'B/b.mp3', pos: 120 } });
 });

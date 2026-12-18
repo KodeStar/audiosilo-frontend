@@ -1,6 +1,8 @@
 import type { Chapter } from '@/api/types';
 import i18n from '@/i18n';
+import { chapterStartsOf } from '@/components/library/meta-gating';
 import { formatDuration, formatRecordDate, formatSpeed } from '@/lib/format';
+import { fileStartsOf } from '@/playback/book-queue';
 
 import {
   bookFacts,
@@ -17,6 +19,7 @@ import {
   primaryLabel,
   rowAt,
   startedAt,
+  stepJump,
   timelineStarts,
   titleScale,
 } from './book-page-model';
@@ -168,6 +171,21 @@ describe('chapterList', () => {
     ]);
   });
 
+  it('maps a chapter whose file index is negative to no file, as the player does', () => {
+    const lost = { ...chapter(0, 30, 60), file_index: -2, file_path: 'A/B/gone.mp3' };
+    const list = chapterList({
+      ...base,
+      chapters: [chapter(0, 0, 30), lost],
+      files: [{ rel_path: 'A/B/book.m4b', duration: 60 }],
+      chapterStarts: [0, 30],
+      total: 60,
+    });
+    expect(list.rows[1]).toMatchObject({
+      fileIndex: -1,
+      jump: { position: 30, file: { path: 'A/B/gone.mp3', pos: 30 } },
+    });
+  });
+
   it('jumps by file to the chapters that open a file of unknown length (fe#324)', () => {
     const inFile = (index: number, file_path: string, start = 0): Chapter => ({
       ...chapter(index, start, 0),
@@ -268,6 +286,77 @@ describe('chapterList', () => {
       ],
     });
     expect(timelineStarts(list.rows)).toEqual([]);
+  });
+});
+
+// fe#462: Previous and Next on the Chapters tab of a book that is not loaded, from its saved place.
+describe('stepJump', () => {
+  // a's length is unknown, so a and b both start at 0: whole-book seconds do not order them.
+  const files = [
+    { rel_path: 'A/B/a.mp3', duration: 0 },
+    { rel_path: 'A/B/b.mp3', duration: 200 },
+    { rel_path: 'A/B/c.mp3', duration: 40 },
+  ];
+  const marks: [number, number][] = [
+    [0, 0],
+    [0, 100],
+    [1, 0],
+    [1, 120],
+    [2, 0],
+  ];
+  const chapters = marks.map(([file, start], i) => ({
+    ...chapter(i, start, 0),
+    file_index: file,
+    file_path: files[file].rel_path,
+  }));
+  const rows = chapterList({
+    chapters,
+    files,
+    chapterStarts: chapterStartsOf(chapters, files),
+    total: 240,
+    interval: 1800,
+    bookPath: 'A/B',
+  }).rows;
+  const starts = fileStartsOf(files);
+  const b = (pos: number) => ({ path: 'A/B/b.mp3', pos });
+
+  it('steps in file order from the saved file place where files share a start', () => {
+    // Whole-book 120 is a's (the first of the files at 0): next names b's own chapter.
+    expect(stepJump(rows, starts, 110, b(110), 1)).toEqual({ position: 120, file: b(120) });
+    // Whole-book 0 is the book's start: previous restarts b's first chapter, in b.
+    expect(stepJump(rows, starts, 110, b(110), -1)).toEqual({ position: 0, file: b(0) });
+    // Within b's first seconds: a's last chapter, then the book's start before a.
+    expect(stepJump(rows, starts, 1, b(1), -1)).toEqual({
+      position: 100,
+      file: { path: 'A/B/a.mp3', pos: 100 },
+    });
+    expect(stepJump(rows, starts, 1, { path: 'A/B/a.mp3', pos: 1 }, -1)).toEqual({ track: 0 });
+  });
+
+  it('places a saved place with no file by its whole-book seconds, in the first tied file', () => {
+    expect(stepJump(rows, starts, 50, undefined, 1)).toEqual({
+      position: 100,
+      file: { path: 'A/B/a.mp3', pos: 100 },
+    });
+  });
+
+  it('plays on from the saved place past the last chapter', () => {
+    const c = { path: 'A/B/c.mp3', pos: 20 };
+    expect(stepJump(rows, starts, 220, c, 1)).toEqual({ position: 220, file: c });
+  });
+
+  it('keeps the whole-book rule where every length is known', () => {
+    const known = chapterList({
+      chapters: [chapter(0, 0, 100), chapter(1, 100, 200), chapter(2, 200, 300)],
+      files: [{ rel_path: 'A/B/book.m4b', duration: 300 }],
+      chapterStarts: [0, 100, 200],
+      total: 300,
+      interval: 1800,
+      bookPath: 'A/B',
+    }).rows;
+    expect(stepJump(known, [0], 150, undefined, 1)).toEqual({ position: 200 });
+    expect(stepJump(known, [0], 150, undefined, -1)).toEqual({ position: 100 });
+    expect(stepJump(known, [0], 250, undefined, 1)).toEqual({ position: 250 });
   });
 });
 

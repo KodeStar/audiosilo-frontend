@@ -76,7 +76,7 @@ import { usePageTitle } from '@/lib/use-page-title';
 import { cn } from '@/lib/utils';
 import { useNeedsWebTranscode } from '@/playback/transcode-capability';
 import { serverRowOf } from '@/playback/progress-sync';
-import { bookFileSpecs } from '@/playback/book-queue';
+import { bookFileSpecs, fileStartsOf } from '@/playback/book-queue';
 import { selectCurrentChapter, selectIsTransportLive, usePlayer } from '@/playback/store';
 import { useBookTimeSaved } from '@/playback/time-saved';
 import { useLibraryName } from '@/stores/library-names';
@@ -388,6 +388,9 @@ function BookPage() {
   // The whole-book offset of every chapter, recomputed from the cumulative file durations
   // (the server's `book_offset` is unreliable): the spoiler gate and the rows.
   const chapterStarts = useMemo(() => chapterStartsOf(chapters, files), [chapters, files]);
+  // Each file's whole-book start: the Chapters tab's Previous and Next on a book not loaded
+  // step in file order where files share one (`stepJump`).
+  const fileStarts = useMemo(() => fileStartsOf(files), [files]);
   // The chapters at those offsets, for the place offers' words ("Chapter 3, 4:10"), so the
   // place they name is where a press plays from on the player's timeline.
   const placedChapters = useMemo(
@@ -413,13 +416,16 @@ function BookPage() {
   const liveChapter = usePlayer((s) =>
     loaded && !s.loadingBook && list.kind === 'chapters' ? selectCurrentChapter(s) : null,
   );
+  // The saved place's file, only while the place shown is the saved one: a live place that
+  // moved on from it (a book still loading) is not in that file's seconds.
+  const savedFile = resumePosition === savedPosition ? progress?.file : undefined;
   const current =
     !started || finished
       ? -1
       : rowAt(
           list.rows,
           position,
-          liveChapter ? { path: liveChapter.file_path, pos: liveChapter.start } : progress?.file,
+          liveChapter ? { path: liveChapter.file_path, pos: liveChapter.start } : savedFile,
         );
   // On the same place as the hero's: the saved one as Resume plays it.
   const timeLeft = useBookTimeLeft(book ? target : null, progress, total);
@@ -557,6 +563,8 @@ function BookPage() {
             list,
             total,
             position,
+            place: savedFile,
+            fileStarts,
             current,
             finished,
             loaded,

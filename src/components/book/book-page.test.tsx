@@ -657,6 +657,39 @@ describe('book page primary action', () => {
     expect(screen.getByRole('button', { name: 'Resume chapter 2' })).toBeTruthy();
   });
 
+  // #348: the saved place's file names the row only while the place shown is the saved one;
+  // a live place (the book still holds the player while another loads) is not in it.
+  it('never reads the saved file place against a live place that moved on from it', async () => {
+    const files = [
+      ['p1', 1000],
+      ['p2', 0],
+      ['p3', 2000],
+    ].map(([rel_path, duration], seq) => ({
+      ...CHAPTERS.files[0],
+      rel_path: rel_path as string,
+      seq,
+      duration: duration as number,
+    }));
+    // p2's length is unknown: its chapter and p3's both start at 1000.
+    const chapters = files.map((f, i) => ({
+      ...CHAPTERS.chapters[i],
+      file_path: f.rel_path,
+      start: 0,
+      book_offset: i === 0 ? 0 : 1000,
+    }));
+    mockChapters = { ...CHAPTERS, files, chapters };
+    mockProgress = { ...progressAt(1500), file: { path: 'p3', pos: 500 } } as never;
+    player.patch({
+      nowPlaying: { ...THIS_BOOK, queue: { total: 3000, chapters } },
+      loadingBook: 'home:1:Author/Other',
+      bookPosition: 1200,
+      snapshot: { ...player.usePlayer.getState().snapshot, state: 'paused' },
+    });
+    await mountAt('desktop');
+    // 1200 s live: the first of the chapters at 1000 (p2's), not p3's from the saved place.
+    expect(screen.getByRole('button', { name: 'Resume chapter 2' })).toBeTruthy();
+  });
+
   it('says Pause while this book plays, and never restarts it', async () => {
     mockProgress = progressAt(1500);
     player.patch({
