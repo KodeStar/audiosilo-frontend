@@ -179,22 +179,34 @@ object ChapterNav {
    * share a start (a file of unknown length: its seconds run past the next file's start, so they
    * do not order the chapters); then in file order, as the phone's `stepInFileOrder`: next is the
    * first chapter `NEXT_SLACK` ahead, previous restarts the current chapter (one begun in an
-   * earlier file always) and within its first 3 s goes to the one before, else the book's start.
+   * earlier file always) and within its first 3 s goes to the one before, else the book's start. A
+   * chapter that maps to no file of the book stands where a seek to its whole-book start lands
+   * (`Timeline.locate`, in the playing file among files sharing that start), and names no file.
    */
   fun step(t: Timeline, dir: Int, position: Double, at: Located): ChapterStop? {
     val o = t.offsets
     if (t.chapters.isEmpty()) return null
-    if (at.index !in o.indices || (1 until o.size).none { o[it] == o[it - 1] }) {
+    if (at.index !in o.indices || !hasTiedFiles(o)) {
       return (if (dir < 0) previous(t.chapters, position) else next(t.chapters, position))?.let { ChapterStop(it) }
     }
-    val stops = t.chapters.filter { it.fileIndex in o.indices }.sortedWith(compareBy({ it.fileIndex }, { it.start }))
-    fun after(c: Chapter, index: Int, pos: Double) = c.fileIndex > index || (c.fileIndex == index && c.start > pos)
-    fun stop(c: Chapter) = ChapterStop(c.bookOffset, c.filePath, c.start)
-    if (dir > 0) return stops.firstOrNull { after(it, at.index, at.positionInTrack + NEXT_SLACK) }?.let(::stop)
+    class Stop(val index: Int, val pos: Double, val landing: ChapterStop)
+    // In file order, then seconds into the file; sortedWith is stable, so then list order.
+    val stops = t.chapters.mapNotNull { c ->
+      if (c.fileIndex in o.indices) {
+        Stop(c.fileIndex, c.start, ChapterStop(c.bookOffset, c.filePath, c.start))
+      } else if (c.bookOffset.isFinite()) {
+        val lands = t.locate(c.bookOffset, prefer = at.index)
+        Stop(lands.index, lands.positionInTrack, ChapterStop(c.bookOffset))
+      } else {
+        null
+      }
+    }.sortedWith(compareBy({ it.index }, { it.pos }))
+    fun after(s: Stop, index: Int, pos: Double) = s.index > index || (s.index == index && s.pos > pos)
+    if (dir > 0) return stops.firstOrNull { after(it, at.index, at.positionInTrack + NEXT_SLACK) }?.landing
     val bookStart = ChapterStop(0.0, t.files[0].path, 0.0)
     val current = stops.lastOrNull { !after(it, at.index, at.positionInTrack + AT_START) } ?: return bookStart
-    if (current.fileIndex < at.index || at.positionInTrack - current.start > RESTART_THRESHOLD) return stop(current)
-    return stops.lastOrNull { after(current, it.fileIndex, it.start + AT_START) }?.let(::stop) ?: bookStart
+    if (current.index < at.index || at.positionInTrack - current.pos > RESTART_THRESHOLD) return current.landing
+    return stops.lastOrNull { after(current, it.index, it.pos + AT_START) }?.landing ?: bookStart
   }
 }
 
@@ -217,25 +229,46 @@ data class NowPlayingTimes(
   companion object {
     /**
      * The chapter at `position` and the times within it (`ChapterNav.title` names one without a
-     * title), else the whole book.
+     * title), else the whole book. `offsets`: the files' whole-book starts (`Timeline.offsets`), for
+     * where a chapter ends when files share a start (`chapterEnd`).
      */
-    fun of(chapters: List<Chapter>, position: Double, total: Double, bookTitle: String, file: String? = null): NowPlayingTimes {
+    fun of(
+      chapters: List<Chapter>,
+      position: Double,
+      total: Double,
+      bookTitle: String,
+      file: String? = null,
+      offsets: List<Double> = emptyList(),
+    ): NowPlayingTimes {
       val i =
         ChapterNav.index(chapters, position, file)
           ?: return NowPlayingTimes(null, bookTitle, max(0.0, position), max(0.0, total))
       val ch = chapters[i]
-      // A chapter runs to the next one's start; the last to its own end, else the book's.
-      val end =
-        chapters.asSequence().drop(i + 1).firstOrNull { it.bookOffset > ch.bookOffset }?.bookOffset ?:
-        if (chapterEndPosition(ch) > ch.bookOffset) {
-          chapterEndPosition(ch)
-        } else {
-          total
-        }
-      val duration = max(0.0, end - ch.bookOffset)
+      val duration = max(0.0, chapterEnd(chapters, i, total, offsets) - ch.bookOffset)
       val into = max(0.0, position - ch.bookOffset)
       val elapsed = if (duration > 0) min(into, duration) else into
       return NowPlayingTimes(i, ChapterNav.title(ch, i), elapsed, duration)
+    }
+
+    /**
+     * Where chapter `i` ends on the timeline. A chapter runs to the next one's start; the last to
+     * its own end, else the book's. Where files share a start (a file of unknown length), whole-book
+     * seconds do not order chapters in different files, so a chapter in a file runs to the next
+     * chapter in its own file, else to its own end, else to its file's end when that length is
+     * known; with none it has no end to show (its own start: no duration).
+     */
+    private fun chapterEnd(chapters: List<Chapter>, i: Int, total: Double, offsets: List<Double>): Double {
+      val ch = chapters[i]
+      if (hasTiedFiles(offsets) && ch.fileIndex in offsets.indices) {
+        val f = ch.fileIndex
+        val next = chapters.filter { it.fileIndex == f && it.start > ch.start }.minByOrNull { it.start }
+        if (next != null) return ch.bookOffset + (next.start - ch.start)
+        if (ch.end > ch.start) return chapterEndPosition(ch)
+        val fileEnd = offsets.getOrNull(f + 1) ?: total
+        return if (fileEnd > offsets[f]) max(ch.bookOffset, fileEnd) else ch.bookOffset
+      }
+      chapters.asSequence().drop(i + 1).firstOrNull { it.bookOffset > ch.bookOffset }?.let { return it.bookOffset }
+      return if (chapterEndPosition(ch) > ch.bookOffset) chapterEndPosition(ch) else total
     }
   }
 }

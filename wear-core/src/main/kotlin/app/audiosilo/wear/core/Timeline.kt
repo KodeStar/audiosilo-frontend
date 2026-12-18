@@ -114,6 +114,12 @@ fun locateIn(offsets: List<Double>, position: Double): Located {
   return Located(index, max(0.0, position - start))
 }
 
+/**
+ * Do files share a whole-book start (one of unknown length before the next)? Then whole-book seconds
+ * do not order places in different files (the phone's `hasTiedFiles`).
+ */
+fun hasTiedFiles(offsets: List<Double>): Boolean = (1 until offsets.size).any { offsets[it] == offsets[it - 1] }
+
 /** (track index, seconds into it) as a whole-book position. */
 fun toBookPosition(offsets: List<Double>, index: Int, positionInTrack: Double): Double =
   (offsets.getOrNull(index) ?: 0.0) + positionInTrack
@@ -152,6 +158,55 @@ data class Timeline(
   /** (file index, seconds into it) as a whole-book position. */
   fun bookPosition(index: Int, positionInTrack: Double): Double =
     toBookPosition(offsets, index, positionInTrack)
+
+  /** A file's length on the timeline, 0 when unknown (the last runs to `total`). */
+  private fun lengthOf(i: Int): Double = (offsets.getOrNull(i + 1) ?: total) - offsets[i]
+
+  /**
+   * Does every file between `a` and `b` (the later one not counted) have a known length? Then
+   * whole-book seconds order places in the two.
+   */
+  private fun lengthsKnownBetween(a: Int, b: Int): Boolean = (min(a, b) until max(a, b)).all { offsets[it + 1] > offsets[it] }
+
+  /**
+   * How far `place` is behind `mark` in play order, seconds (negative: ahead), the phone's
+   * `placeBehind`: whole-book seconds within one file or between files whose lengths are all known;
+   * across a file of unknown length the file order alone says it (a later file is ahead, an earlier
+   * one behind). A place in no file of the book goes by whole-book seconds.
+   */
+  fun placeBehind(place: SpanEnd, mark: SpanEnd): Double {
+    fun index(e: SpanEnd): Int = e.file?.let { f -> files.indexOfFirst { it.path == f } } ?: -1
+    val p = index(place)
+    val m = index(mark)
+    if (p < 0 || m < 0 || p == m || lengthsKnownBetween(p, m)) return mark.pos - place.pos
+    return if (p > m) Double.NEGATIVE_INFINITY else Double.POSITIVE_INFINITY
+  }
+
+  /**
+   * Where a skip of `delta` seconds from `positionInTrack` of file `index` lands, in play order (the
+   * phone's `skipPlace`). Across files of known length it is the whole-book skip, held to the book's
+   * ends; a file of unknown length is never skipped over: forward the place stays in it (it plays on
+   * past the next file's start), back it stops at the start of the file after it.
+   */
+  fun skipPlace(index: Int, positionInTrack: Double, delta: Double): Located {
+    if (offsets.isEmpty()) return Located(0, max(0.0, positionInTrack + delta))
+    val last = offsets.size - 1
+    var i = index.coerceIn(0, last)
+    var at = positionInTrack + delta
+    while (at < 0 && i > 0) {
+      val before = lengthOf(i - 1)
+      if (!(before > 0)) return Located(i, 0.0)
+      i--
+      at += before
+    }
+    if (at < 0) return Located(i, 0.0)
+    while (i < last && lengthOf(i) > 0 && at >= lengthOf(i)) {
+      at -= lengthOf(i)
+      i++
+    }
+    val length = lengthOf(i)
+    return Located(i, if (i == last && length > 0) min(at, length) else at)
+  }
 
   /**
    * A place in the book as a span end (its file and seconds in it), null when it is not a number

@@ -429,7 +429,13 @@ class PlayerEngine(private val context: Context, private val spans: SpanRecorder
     // Moved back into a book that played to its end: it is finished on the server and a listen
     // never unfinishes, so the next play sends the `unfinish` (its reason stays the move's).
     if (ended) spans.prepareStart(spans.nextStart, unfinish = true)
-    spans.move(b.playing, end, from, reason, playing, rate, acknowledge)
+    // Behind in play order is a move back (`Timeline.placeBehind`): whole-book seconds say nothing
+    // across a file of unknown length.
+    val why =
+      reason ?: from?.let { f ->
+        end?.let { if (b.timeline.placeBehind(it, f) > 1) ListeningStart.MOVED_BACK else ListeningStart.JUMP }
+      }
+    spans.move(b.playing, end, from, why, playing, rate, acknowledge)
     ended = false
     val p = player()
     if (p.mediaItemCount == 0) setItems(b, place.index, place.positionInTrack) else p.seekTo(place.index, ms(place.positionInTrack))
@@ -444,9 +450,13 @@ class PlayerEngine(private val context: Context, private val spans: SpanRecorder
     publish()
   }
 
+  /** A skip goes in play order (`Timeline.skipPlace`): never over a file of unknown length. */
   fun skip(delta: Double) {
     val b = book ?: return
-    seek(Skips.target(position, delta, b.timeline.total))
+    val at = where() ?: b.timeline.locate(position)
+    val to = b.timeline.skipPlace(at.index, at.positionInTrack, delta)
+    seek(b.timeline.bookPosition(to.index, to.positionInTrack), file = b.timeline.files.getOrNull(to.index)?.path,
+         filePos = to.positionInTrack)
   }
 
   fun previousChapter() {
@@ -660,7 +670,8 @@ class PlayerEngine(private val context: Context, private val spans: SpanRecorder
     val b = book
     val times = b?.let { loaded ->
       val file = where()?.let { loaded.timeline.files.getOrNull(it.index)?.path }
-      NowPlayingTimes.of(loaded.timeline.chapters, position, loaded.timeline.total, loaded.title, file)
+      NowPlayingTimes.of(loaded.timeline.chapters, position, loaded.timeline.total, loaded.title, file,
+                         loaded.timeline.offsets)
     }
     _state.value = PlayerState(b, playing, position, rate, sleep, times, speakerPrompt, problem)
   }

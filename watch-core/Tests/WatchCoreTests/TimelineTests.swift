@@ -191,19 +191,26 @@ final class SynthesizeAndTimelineMathTests: XCTestCase {
       let position, seconds: Double
       let track, chapter, playingFile, playingChapter: Int
       let steps: [Step]?
+      let skips: [Skip]?
     }
     /// From `at` ([file, seconds in it]) previous and next land at [file, seconds in it], or nowhere.
     struct Step: Decodable {
       let at: [Double]
       let next, previous: [Double]?
     }
+    /// A skip of `by` seconds from `at` ([file, seconds in it]) lands at `to`.
+    struct Skip: Decodable {
+      let at: [Double]
+      let by: Double
+      let to: [Double]
+    }
     let url = try XCTUnwrap(Bundle.module.url(forResource: "timeline-ties", withExtension: "json"))
     for v in try JSONDecoder().decode([Vector].self, from: Data(contentsOf: url)) {
       let files = v.durations.enumerated().map { file("p\($0.offset)", seq: $0.offset, duration: $0.element) }
-      // A marker is [file, start] or [file, start, end].
+      // A marker is [file, start] or [file, start, end]; file -1 is a file the book lacks.
       let chapters = v.markers.enumerated().map { i, marker in
-        ch(index: i, fileIndex: i == v.missingPathAt ? marker[0] : 0,
-           filePath: i == v.missingPathAt ? "" : "p\(marker[0])", start: Double(marker[1]),
+        ch(index: i, fileIndex: marker[0] < 0 ? -1 : i == v.missingPathAt ? marker[0] : 0,
+           filePath: marker[0] < 0 ? "gone" : i == v.missingPathAt ? "" : "p\(marker[0])", start: Double(marker[1]),
            end: marker.count > 2 ? Double(marker[2]) : 0)
       }
       let t = Timeline(book: makeBook(files: files.reversed(), chapters: chapters))
@@ -228,6 +235,10 @@ final class SynthesizeAndTimelineMathTests: XCTestCase {
           }
           XCTAssertEqual(landed, want, "\(v.name) \(dir) from \(step.at)")
         }
+      }
+      for skip in v.skips ?? [] {
+        let to = t.skipPlace(index: Int(skip.at[0]), positionInTrack: skip.at[1], by: skip.by)
+        XCTAssertEqual([Double(to.index), to.positionInTrack], skip.to, "\(v.name) \(skip.by) from \(skip.at)")
       }
     }
   }
@@ -271,6 +282,52 @@ final class SynthesizeAndTimelineMathTests: XCTestCase {
     XCTAssertNil(ChapterNav.step(Timeline(book: makeBook(files: [file("a", seq: 0, duration: 0),
                                                                 file("b", seq: 1, duration: 0)])),
                                  1, position: 0, at: (0, 0)))
+  }
+
+  /// The 10a fixture: 02's length is unknown, so 02 and 03 share their start.
+  func tiedFixture() -> Timeline {
+    Timeline(book: makeBook(
+      files: [file("01", seq: 0, duration: 60), file("02", seq: 1, duration: 0), file("03", seq: 2, duration: 60)],
+      chapters: [ch(title: "One A", filePath: "01", end: 30), ch(title: "One B", filePath: "01", start: 30, end: 60),
+                 ch(title: "Two", filePath: "02"), ch(title: "Three A", filePath: "03", end: 30),
+                 ch(title: "Three B", filePath: "03", start: 30, end: 60)]))
+  }
+
+  func testNowPlayingEndsATiedChapterInItsOwnFile() {
+    let t = tiedFixture()
+    func times(_ position: Double, _ file: String) -> NowPlayingTimes {
+      NowPlayingTimes.of(chapters: t.chapters, position: position, total: t.total, bookTitle: "B", file: file,
+                         offsets: t.offsets)
+    }
+    // 100 s into 02 (no length, no later chapter in it): no end to show, not Three B's in 03.
+    XCTAssertEqual(times(160, "02"), NowPlayingTimes(chapterIndex: 2, title: "Two", elapsed: 100, duration: 0))
+    // Three A runs to Three B, in its own file.
+    XCTAssertEqual(times(70, "03"), NowPlayingTimes(chapterIndex: 3, title: "Three A", elapsed: 10, duration: 30))
+    XCTAssertEqual(times(35, "01"), NowPlayingTimes(chapterIndex: 1, title: "One B", elapsed: 5, duration: 30))
+    // A chapter with no length of its own in a file of known length runs to the file's end.
+    let known = Timeline(book: makeBook(
+      files: [file("a", seq: 0, duration: 0), file("b", seq: 1, duration: 90)],
+      chapters: [ch(filePath: "a"), ch(filePath: "b"), ch(filePath: "b", start: 40)]))
+    XCTAssertEqual(NowPlayingTimes.of(chapters: known.chapters, position: 50, total: known.total, bookTitle: "B",
+                                      file: "b", offsets: known.offsets).duration, 50)
+    // Without the offsets (or with no tie) a chapter runs to the next one's start.
+    XCTAssertEqual(NowPlayingTimes.of(chapters: t.chapters, position: 160, total: t.total, bookTitle: "B",
+                                      file: "02").duration, 30)
+  }
+
+  func testAMoveBehindIsMeasuredInPlayOrder() {
+    let t = tiedFixture()
+    func end(_ file: String, _ at: Double) -> SpanEnd {
+      let i = t.files.firstIndex { $0.path == file }!
+      return SpanEnd(pos: t.bookPosition(index: i, positionInTrack: at), file: file, filePos: at)
+    }
+    // 02's length is unknown: 03 is ahead of any place in 02, whatever the seconds.
+    XCTAssertEqual(t.placeBehind(end("03", 0), end("02", 100)), -.infinity)
+    XCTAssertEqual(t.placeBehind(end("02", 100), end("03", 0)), .infinity)
+    // In one file, or across files of known length, whole-book seconds.
+    XCTAssertEqual(t.placeBehind(end("03", 0), end("03", 10)), 10)
+    XCTAssertEqual(t.placeBehind(end("01", 50), end("02", 10)), 20)
+    XCTAssertEqual(t.placeBehind(SpanEnd(pos: 5), end("02", 10)), 65)
   }
 
   func testTheChapterIndexClampsBelowTheFirst() {

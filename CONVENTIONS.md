@@ -2820,11 +2820,14 @@ media GETs only.
   `ChapterNav.step` on both watches) and seek to a file place; with every length known they
   keep whole-book seconds. A chapter that maps to no file steps where a seek to its
   whole-book start lands (`locate`, the playing file among files sharing it). A skip goes in
-  play order too (`skipPlace`): never over a file of unknown length, forward it stays in it,
-  back it stops at the start of the file after it. The phone and the watch Core tests read
-  the same cases in `watch-core/Tests/WatchCoreTests/Fixtures/timeline-ties.json` (fe#348);
-  the cases the watches do not follow yet wait in `timeline-ties-pending.json` (the phone
-  runs both). The save floor (`resumeFloor`) is a whole-book place with its file, compared in
+  play order too (`skipPlace`, the watches' `Timeline.skipPlace`): never over a file of
+  unknown length, forward it stays in it, back it stops at the start of the file after it.
+  A move behind in play order is `moved_back` (`placeBehind`, the watches' too). On the
+  watches Now Playing's chapter length in such a book runs to the next chapter in its own
+  file, else its own end, else its file's known end, else it shows none
+  (`NowPlayingTimes.of`'s `offsets`). The phone, watch-core (XCTest) and wear-core (JUnit)
+  read the same cases in `watch-core/Tests/WatchCoreTests/Fixtures/timeline-ties.json`
+  (fe#348): steps, skips, and a chapter that maps to no file (marker file -1). The save floor (`resumeFloor`) is a whole-book place with its file, compared in
   play order (`placeBehind`): across a file of unknown length a later file is ahead and an
   earlier one behind, whatever the seconds. Raised into such a later file, it takes that
   file's start, since a report naming the new file can carry the old one's seconds until its

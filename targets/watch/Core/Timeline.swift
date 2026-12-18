@@ -109,6 +109,12 @@ func locateIn(_ offsets: [Double], _ position: Double) -> (index: Int, positionI
   return (index, max(0, position - start))
 }
 
+/// Do files share a whole-book start (one of unknown length before the next)? Then whole-book
+/// seconds do not order places in different files (the phone's `hasTiedFiles`).
+func hasTiedFiles(_ offsets: [Double]) -> Bool {
+  offsets.indices.dropFirst().contains { offsets[$0] == offsets[$0 - 1] }
+}
+
 /// (track index, seconds into it) as a whole-book position.
 func toBookPosition(_ offsets: [Double], _ index: Int, _ positionInTrack: Double) -> Double {
   (offsets.indices.contains(index) ? offsets[index] : 0) + positionInTrack
@@ -175,6 +181,53 @@ struct Timeline: Equatable, Sendable {
   /// (file index, seconds into it) as a whole-book position.
   func bookPosition(index: Int, positionInTrack: Double) -> Double {
     toBookPosition(offsets, index, positionInTrack)
+  }
+
+  /// A file's length on the timeline, 0 when unknown (the last runs to `total`).
+  private func lengthOf(_ i: Int) -> Double {
+    (offsets.indices.contains(i + 1) ? offsets[i + 1] : total) - offsets[i]
+  }
+
+  /// Does every file between `a` and `b` (the later one not counted) have a known length? Then
+  /// whole-book seconds order places in the two.
+  private func lengthsKnownBetween(_ a: Int, _ b: Int) -> Bool {
+    (min(a, b)..<max(a, b)).allSatisfy { offsets[$0 + 1] > offsets[$0] }
+  }
+
+  /// How far `place` is behind `mark` in play order, seconds (negative: ahead), the phone's
+  /// `placeBehind`: whole-book seconds within one file or between files whose lengths are all
+  /// known; across a file of unknown length the file order alone says it (a later file is ahead,
+  /// an earlier one behind). A place in no file of the book goes by whole-book seconds.
+  func placeBehind(_ place: SpanEnd, _ mark: SpanEnd) -> Double {
+    func index(_ e: SpanEnd) -> Int? { e.file.flatMap { f in files.firstIndex { $0.path == f } } }
+    guard let p = index(place), let m = index(mark), p != m, !lengthsKnownBetween(p, m) else {
+      return mark.pos - place.pos
+    }
+    return p > m ? -.infinity : .infinity
+  }
+
+  /// Where a skip of `delta` seconds from `positionInTrack` of file `index` lands, in play order
+  /// (the phone's `skipPlace`). Across files of known length it is the whole-book skip, held to the
+  /// book's ends; a file of unknown length is never skipped over: forward the place stays in it (it
+  /// plays on past the next file's start), back it stops at the start of the file after it.
+  func skipPlace(index: Int, positionInTrack: Double, by delta: Double) -> (index: Int, positionInTrack: Double) {
+    guard !offsets.isEmpty else { return (0, max(0, positionInTrack + delta)) }
+    let last = offsets.count - 1
+    var i = max(0, min(index, last))
+    var at = positionInTrack + delta
+    while at < 0 && i > 0 {
+      let before = lengthOf(i - 1)
+      if !(before > 0) { return (i, 0) }
+      i -= 1
+      at += before
+    }
+    if at < 0 { return (i, 0) }
+    while i < last, lengthOf(i) > 0, at >= lengthOf(i) {
+      at -= lengthOf(i)
+      i += 1
+    }
+    let length = lengthOf(i)
+    return (i, i == last && length > 0 ? min(at, length) : at)
   }
 
   /// A place in the book as a span end (its file and seconds in it), nil when it is not a

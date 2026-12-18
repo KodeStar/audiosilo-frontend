@@ -509,7 +509,12 @@ final class WatchAudioEngine: NSObject, ObservableObject {
     // Paused, the place is kept before the move's own event, as Wear's `SpanRecorder.move` keeps
     // it: a kill between the two never leaves the watch resuming behind a move the server has.
     // Playing, it is kept once the move's span has replaced the closed one in its file.
-    spans.move(b.playing, to: target, from: from, reason: reason, playing: wasPlaying, speed: rate) {
+    // Behind in play order is a move back (`Timeline.placeBehind`): whole-book seconds say nothing
+    // across a file of unknown length.
+    let why: ListeningStart? = reason ?? from.flatMap { f in
+      target.map { b.timeline.placeBehind($0, f) > 1 ? ListeningStart.movedBack : ListeningStart.jump }
+    }
+    spans.move(b.playing, to: target, from: from, reason: why, playing: wasPlaying, speed: rate) {
       acknowledge()
       if !wasPlaying { keepPlace() }
     }
@@ -533,8 +538,14 @@ final class WatchAudioEngine: NSObject, ObservableObject {
     refreshTimes(force: true)
   }
 
+  /// A skip goes in play order (`Timeline.skipPlace`): never over a file of unknown length.
   func skip(_ delta: Double) {
-    seek(to: Skips.target(position: position, by: delta, total: book?.timeline.total ?? 0))
+    guard let b = book else { return }
+    let at = where_() ?? located(b)
+    let to = b.timeline.skipPlace(index: at.index, positionInTrack: at.positionInTrack, by: delta)
+    let file = b.timeline.files.indices.contains(to.index) ? b.timeline.files[to.index].path : nil
+    seek(to: b.timeline.bookPosition(index: to.index, positionInTrack: to.positionInTrack), file: file,
+         filePos: to.positionInTrack)
   }
 
   func previousChapter() {
@@ -796,7 +807,7 @@ final class WatchAudioEngine: NSObject, ObservableObject {
     guard let b = book else { return }
     let file = where_().flatMap { b.timeline.files.indices.contains($0.index) ? b.timeline.files[$0.index].path : nil }
     let t = NowPlayingTimes.of(chapters: b.timeline.chapters, position: position, total: b.timeline.total,
-                               bookTitle: b.title, file: file)
+                               bookTitle: b.title, file: file, offsets: b.timeline.offsets)
     let chapterChanged = t.chapterIndex != times?.chapterIndex
     if t != times { times = t }
     guard force || chapterChanged else { return }
