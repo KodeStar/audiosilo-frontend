@@ -228,9 +228,13 @@ struct Timeline: Equatable, Sendable {
   /// it resumes (`resumePlace`): a place in a file of the book is at the end only when every length
   /// from that file on is known. A place in a file of unknown length runs on past the next file's
   /// start, and past the book's total, while still in that file, so its whole-book seconds never
-  /// say it ended (fe#660). A place in no file of the book goes by its whole-book seconds.
+  /// say it ended (fe#660). A place in no file of the book (a server row's) goes by its whole-book
+  /// seconds, except past the total where `locate` puts it in a file of unknown length: only such a
+  /// file plays on there, so it resumes in it.
   func atEnd(position: Double, file: String?, filePos: Double?) -> Bool {
     guard let file, let filePos, filePos.isFinite, files.contains(where: { $0.path == file }) else {
+      let at = locate(position)
+      if position > total, offsets.indices.contains(at.index), !(lengthOf(at.index) > 0) { return false }
       return Skips.atEnd(position: position, total: total)
     }
     let at = resumePlace(position: position, file: file, filePos: filePos)

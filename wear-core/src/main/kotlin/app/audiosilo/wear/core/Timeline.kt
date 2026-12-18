@@ -209,10 +209,14 @@ data class Timeline(
    * resumes (`resumePlace`): a place in a file of the book is at the end only when every length from
    * that file on is known. A place in a file of unknown length runs on past the next file's start,
    * and past the book's total, while still in that file, so its whole-book seconds never say it
-   * ended (fe#660). A place in no file of the book goes by its whole-book seconds.
+   * ended (fe#660). A place in no file of the book (a server row's) goes by its whole-book seconds,
+   * except past the total where `locate` puts it in a file of unknown length: only such a file plays
+   * on there, so it resumes in it.
    */
   fun atEnd(position: Double, file: String?, filePos: Double?): Boolean {
     if (file == null || filePos == null || !filePos.isFinite() || files.none { it.path == file }) {
+      val at = locate(position)
+      if (position > total && at.index in offsets.indices && !(lengthOf(at.index) > 0)) return false
       return Skips.atEnd(position, total)
     }
     val at = resumePlace(position, file, filePos)

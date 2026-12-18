@@ -233,7 +233,9 @@
       { "at": [2, 30], "restart": false },
       { "at": [2, 38], "restart": true },
       { "position": 97, "restart": true },
-      { "position": 50, "restart": false }
+      { "position": 50, "restart": false },
+      { "position": 130, "restart": false },
+      { "position": 100, "restart": true }
     ]
   },
   {
@@ -252,7 +254,8 @@
     "resume": [
       { "at": [1, 30], "restart": false },
       { "at": [0, 58], "restart": false },
-      { "position": 58, "restart": true }
+      { "position": 58, "restart": true },
+      { "position": 90, "restart": false }
     ]
   },
   {
