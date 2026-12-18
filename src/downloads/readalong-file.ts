@@ -1,11 +1,7 @@
 import type { ApiClient } from '@/api/client';
 import type { Book, ReadalongMap } from '@/api/types';
-import {
-  type CheckedReadalongMap,
-  hasSpans,
-  parseReadalongMap,
-  utf8Length,
-} from '@/reader/readalong-map';
+import { utf8Length } from '@/lib/utf8';
+import { type CheckedReadalongMap, hasSpans, parseReadalongMap } from '@/reader/readalong-map';
 
 import { engine } from './engine';
 import type { DownloadManifest } from './types';

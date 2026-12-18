@@ -2244,6 +2244,10 @@ export type PodcastShow = {
      * (`feed_secret_missing`) and none has succeeded since: following it again by its
      * address restores it (server#443). Absent on older servers. */
     secret_missing?: boolean;
+    /** Episodes the last successful check added to the feed (0 when it found none), kept
+     * through a failed one; null before any check by a server that records it, absent on
+     * older servers (fe#466). The show's episodes may lag it while the server indexes them. */
+    new_episodes?: number | null;
   };
   /** How many episodes the server keeps (an admin setting; the player shows none). */
   retention?: { mode: string; keep: number; days: number };

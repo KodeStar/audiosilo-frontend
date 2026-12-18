@@ -70,6 +70,7 @@ const ENVELOPES: Record<string, string> = {
   'reader-tokens': 'T.ReaderTokensResponse',
   'reader-token-create': 'T.ReaderTokenCreated',
   'member-reader-tokens': 'T.MemberReaderTokensResponse',
+  'podcast-shows': 'T.PodcastShowsResponse',
 };
 
 // Fields the server sends that types.ts leaves out on purpose, per ENVELOPES

@@ -25,10 +25,12 @@ import type { Capabilities, ServerInfo } from './types';
  *   seeded into the cache is not an answer and is never written back), and on an answer
  *   read outside the cache (`keepServerAnswer`: the outbox's rollback check);
  * - **seeded** per connection at launch (`restoreServerSnapshots`, awaited by
- *   `bootstrapPlayback` before any screen): dated when it was read, so the first observer
- *   still asks the server again, and the first answer replaces it. The app then holds the
- *   flags it held when it was last online, which is what a session that goes offline
- *   holds anyway;
+ *   `bootstrapPlayback` before any screen): dated when it was read, so it is fresh for
+ *   what is left of `serverInfoQuery`'s five minutes, as a fetched answer would be. A launch
+ *   within five minutes of the last read (a web reload) holds those flags until then; a
+ *   later one is stale at once, its first observer asks the server again, and the first
+ *   answer replaces it. The app then holds the flags it held when it was last online,
+ *   which is what a session that goes offline holds anyway;
  * - **forgotten** with its connection (`onConnectionRemoved`), and wiped by either storage
  *   reset (`SCOPED_STORAGE_KEYS`); the identity migration re-keys it.
  *
@@ -102,10 +104,10 @@ export function forgetServerSnapshot(connectionId: string): Promise<void> {
 /**
  * Put a kept answer in the cache as the connection's `/server`, unless the cache holds one
  * read no earlier (an answer from the server always wins; on the web the startup cache may
- * have restored an older visit's first). Dated `savedAt`, so it is stale on the usual
- * schedule and the first observer asks the server again; kept for the session
- * (`gcTime: Infinity`, as `serverInfoQuery` keeps a fetched one: unwatched, a seeded
- * entry would otherwise be dropped after five minutes).
+ * have restored an older visit's first). Dated `savedAt`, so it goes stale on
+ * `serverInfoQuery`'s schedule from when it was read (see the module's note); kept for
+ * the session (`gcTime: Infinity`, as `serverInfoQuery` keeps a fetched one: unwatched, a
+ * seeded entry would otherwise be dropped after five minutes).
  */
 export function seedServerSnapshot(connectionId: string, snapshot: ServerSnapshot): void {
   const key = qk.server(connectionId);

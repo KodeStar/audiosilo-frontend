@@ -1,5 +1,6 @@
 import type { OpmlImportRow } from '@/api/types';
 import { sameOrigin } from '@/lib/same-origin';
+import { truncateUtf8 } from '@/lib/utf8';
 
 import { isWebAddress, redactUrls } from './feed-redact';
 
@@ -21,10 +22,10 @@ export function outlineFeeds(text: string): Map<number, string> {
   return outlineEntries(text).feeds;
 }
 
-/** The longest title a row shows from its list, in code points: a display bound of this
- * app's (the server reads and keeps at most 1,000 bytes of it, `opml.MaxTitleBytes` and
+/** The longest title a row shows from its list, in UTF-8 bytes: the server's bound (it
+ * reads and keeps at most this much of it, `opml.MaxTitleBytes` and
  * `bridge.MaxSubscribeTitleBytes`). */
-const MAX_TITLE_CHARS = 500;
+const MAX_TITLE_BYTES = 1000;
 
 /**
  * Each subscription's own name in an OPML list, by the import rows' `outline_index`
@@ -111,11 +112,11 @@ function nameOf(value: string): string {
 }
 
 /** A title on one line: control characters and runs of white space as one space, trimmed
- * and bounded in code points (never half an emoji's surrogate pair). */
+ * and cut to `MAX_TITLE_BYTES` as the server cuts it (`textclean.Line`: at a character's
+ * boundary, never half an emoji's surrogate pair). */
 function oneLine(s: string): string {
   const line = s.replace(/[\s\u0000-\u001f\u007f]+/g, ' ').trim();
-  const chars = Array.from(line);
-  return chars.length > MAX_TITLE_CHARS ? chars.slice(0, MAX_TITLE_CHARS).join('').trimEnd() : line;
+  return truncateUtf8(line, MAX_TITLE_BYTES).trimEnd();
 }
 
 const NAMED: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };

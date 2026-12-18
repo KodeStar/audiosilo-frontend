@@ -1,5 +1,6 @@
 import type { ReadalongMap, ReadalongSpan } from '@/api/types';
 import { isRecord } from '@/lib/storage-keys';
+import { utf8Length } from '@/lib/utf8';
 
 import { type CfiPoint, cfiPoint, compareCfi, pointWithin } from './cfi-order';
 
@@ -28,22 +29,6 @@ const MAX_HREF = 2048;
 
 /** A map the player checked, with how many of its spans failed the check. */
 export type CheckedReadalongMap = ReadalongMap & { dropped: number };
-
-/** The UTF-8 length of `s`, counted only as far as `limit` (past it, `limit + 1`). */
-export function utf8Length(s: string, limit = Infinity): number {
-  if (s.length > limit) return limit + 1;
-  let bytes = 0;
-  for (let i = 0; i < s.length && bytes <= limit; i++) {
-    const c = s.charCodeAt(i);
-    if (c < 0x80) bytes += 1;
-    else if (c < 0x800) bytes += 2;
-    else if (c >= 0xd800 && c <= 0xdbff) {
-      bytes += 4;
-      i++;
-    } else bytes += 3;
-  }
-  return bytes;
-}
 
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 

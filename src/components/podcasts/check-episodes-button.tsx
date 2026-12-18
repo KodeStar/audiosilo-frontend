@@ -30,9 +30,18 @@ export const CHECK_WAIT_MS = 120_000;
  * follows, on a server that can follow (`podcasts`), not for a kid's account or the demo.
  * Within a minute of the last check the server says so.
  *
- * Beside it, what the check found once it has ended (fe#126): the episodes the show holds
- * now beyond those it held when asked ("2 new episodes", "No new episodes"; a failed
- * check is said by the show page's own line), else when the feed was last checked.
+ * Beside it, what the check found once it has ended (fe#126): the larger of the episodes
+ * the check added to the feed, as the server recorded them (`status.new_episodes`, fe#466;
+ * absent on an older server), and the episodes the show holds now beyond those it held
+ * when asked ("2 new episodes", "No new episodes"; a failed check is said by the show
+ * page's own line), else when the feed was last checked. The gain can be the larger: the
+ * server's count is only the last check's, so episodes an earlier check wrote can still
+ * arrive after it. The server indexes what the check wrote a little later (sooner or
+ * later by its scan's rate limit), so while the show holds fewer new episodes than the
+ * check found and its newest episode has not moved, the show and its episodes are read
+ * every `CHECK_POLL_MS` until they are there, for `CHECK_WAIT_MS` at most. The newest
+ * episode is the sign for a feed at the Bridge's episode cap, where a new episode pushes
+ * an old one out and the count never rises.
  */
 export function CheckEpisodesButton({
   connectionId,
@@ -46,35 +55,76 @@ export function CheckEpisodesButton({
   // The same rule as adding shows: the module's, not a kid's account or the demo.
   const access = useAddShowsAccess(connectionId);
   const check = useCheckPodcast(connectionId);
-  // The show's `last_checked` and episode count when the server took the check; null: no
-  // check running.
-  const [asked, setAsked] = useState<{ since: string | null; count: number } | null>(null);
-  const { library_id: libraryId, path } = show;
+  // The show's `last_checked`, episode count and newest episode when the server took the
+  // check (null: no check running), and whether the wait for what it found to be indexed
+  // ran out.
+  const [asked, setAsked] = useState<{
+    since: string | null;
+    count: number;
+    latest: string | null;
+    waited?: boolean;
+  } | null>(null);
+  const { library_id: libraryId, path, latest_published: latest } = show;
   const lastChecked = show.status.last_checked;
 
   // The check has ended once the show says it was checked since it was asked.
   const ended = asked !== null && !!lastChecked && lastChecked !== asked.since;
   const running = asked !== null && !ended;
+  // What the check found: the larger of the server's count and the episodes the show
+  // gained; and whether the show still lacks some of them (not yet indexed). A newer
+  // newest episode says the server has indexed the check, though the count did not rise
+  // (a feed at the Bridge's cap drops an old episode for each new one).
+  const gained = ended ? show.episode_count - asked.count : 0;
+  const found = ended ? Math.max(show.status.new_episodes ?? gained, gained) : 0;
+  const indexing =
+    ended && !show.status.error && found > gained && latest === asked.latest && !asked.waited;
 
+  // A poll's read (`poll`) is left to finish, as the list's is: the episodes are an
+  // infinite list, every loaded page read again, so a slow read restarted by each tick
+  // would never land. Any other read starts over: it follows an answer that holds more.
   const readEpisodes = useCallback(
-    () =>
-      void qc.invalidateQueries({
-        queryKey: qk.podcastEpisodesOfShow(connectionId, libraryId, path),
-      }),
+    (poll = false) => {
+      const filters = { queryKey: qk.podcastEpisodesOfShow(connectionId, libraryId, path) };
+      void (poll
+        ? qc.invalidateQueries(filters, { cancelRefetch: false })
+        : qc.invalidateQueries(filters));
+    },
     [qc, connectionId, libraryId, path],
   );
+  // Read once the check has ended, and again each time the show gains episodes or a newer
+  // newest one since.
   useEffect(() => {
     if (ended) readEpisodes();
-  }, [ended, readEpisodes]);
+  }, [ended, gained, latest, readEpisodes]);
 
-  useEffect(() => {
-    if (!running) return;
-    // A slow list read finishes rather than being restarted by the next tick.
-    const readShows = () =>
+  // A slow list read finishes rather than being restarted by the next tick.
+  const readShows = useCallback(
+    () =>
       void qc.invalidateQueries(
         { queryKey: qk.podcastShows(connectionId, libraryId) },
         { cancelRefetch: false },
-      );
+      ),
+    [qc, connectionId, libraryId],
+  );
+
+  // Not indexed yet: the episodes are read too, as a full feed's count need not move.
+  useEffect(() => {
+    if (!indexing) return;
+    let ticks = 0;
+    const poll = setInterval(() => {
+      if (++ticks * CHECK_POLL_MS > CHECK_WAIT_MS) {
+        clearInterval(poll);
+        setAsked((a) => (a === null ? a : { ...a, waited: true }));
+        return;
+      }
+      readShows();
+      readEpisodes(true);
+    }, CHECK_POLL_MS);
+    return () => clearInterval(poll);
+  }, [indexing, readShows, readEpisodes]);
+
+  useEffect(() => {
+    if (!running) return;
     const poll = setInterval(readShows, CHECK_POLL_MS);
     const giveUp = setTimeout(() => {
       setAsked(null);
@@ -85,18 +135,17 @@ export function CheckEpisodesButton({
       clearInterval(poll);
       clearTimeout(giveUp);
     };
-  }, [running, qc, connectionId, libraryId, readEpisodes]);
+  }, [running, readShows, readEpisodes]);
 
   const now = useMinuteClock(!!lastChecked);
   if (!show.following || access !== 'allowed') return null;
   const press = () =>
     check.mutateAsync({ libraryId, path }).then(
-      () => setAsked({ since: lastChecked, count: show.episode_count }),
+      () => setAsked({ since: lastChecked, count: show.episode_count, latest }),
       (e: unknown) => {
         if (!(e instanceof CapabilityError)) toast({ title: t(checkErrorKey(e)) });
       },
     );
-  const found = ended ? show.episode_count - asked.count : 0;
   // A failed check says nothing here: the show page's own line says it failed.
   const caption = ended
     ? show.status.error

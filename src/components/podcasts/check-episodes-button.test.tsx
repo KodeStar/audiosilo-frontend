@@ -116,6 +116,120 @@ describe('CheckEpisodesButton', () => {
     expect(screen.queryByTestId('podcast-check-result')).toBeNull();
   });
 
+  it("says the server's count of what the check found, then reads until it is indexed (fe#466)", async () => {
+    const show = {
+      ...checkedAt(podcastShow({ following: true }), '2026-10-27T10:00:00Z'),
+      episode_count: 5,
+    };
+    const invalidate = jest.spyOn(qc, 'invalidateQueries');
+    const view = await mount(show);
+    await fireEvent.press(screen.getByTestId('podcast-check'));
+    // The check found 2, but the server has not indexed them yet: the count is unchanged.
+    const ended = checkedAt(show, '2026-10-27T10:00:14Z');
+    const found = { ...ended, status: { ...ended.status, new_episodes: 2 } };
+    await view.rerender(tree(found));
+    expect(screen.getByTestId('podcast-check-result').props.children).toBe('2 new episodes');
+    invalidate.mockClear();
+    await act(async () => jest.advanceTimersByTime(CHECK_POLL_MS));
+    expect(invalidate).toHaveBeenCalledWith(showsKey(show), { cancelRefetch: false });
+    // A slow read of the episodes' pages is left to finish, not restarted by each tick.
+    expect(invalidate).toHaveBeenCalledWith(episodesKey(show), { cancelRefetch: false });
+    // One of them is in: still reading, and the episodes are read for it at once.
+    invalidate.mockClear();
+    await view.rerender(tree({ ...found, episode_count: 6 }));
+    expect(invalidate).toHaveBeenCalledWith(episodesKey(show));
+    await act(async () => jest.advanceTimersByTime(CHECK_POLL_MS));
+    expect(invalidate).toHaveBeenCalledWith(showsKey(show), { cancelRefetch: false });
+    // Both are in: the episodes are read once more, then nothing.
+    invalidate.mockClear();
+    await view.rerender(tree({ ...found, episode_count: 7 }));
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(invalidate).toHaveBeenCalledWith(episodesKey(show));
+    invalidate.mockClear();
+    await act(async () => jest.advanceTimersByTime(CHECK_WAIT_MS));
+    expect(invalidate).not.toHaveBeenCalled();
+    expect(screen.getByTestId('podcast-check-result').props.children).toBe('2 new episodes');
+  });
+
+  it("stops reading once the show's newest episode moves, for a feed at the cap (fe#466)", async () => {
+    const show = {
+      ...checkedAt(podcastShow({ following: true }), '2026-10-27T10:00:00Z'),
+      episode_count: 5,
+    };
+    const invalidate = jest.spyOn(qc, 'invalidateQueries');
+    const view = await mount(show);
+    await fireEvent.press(screen.getByTestId('podcast-check'));
+    const ended = checkedAt(show, '2026-10-27T10:00:14Z');
+    const found = { ...ended, status: { ...ended.status, new_episodes: 2 } };
+    await view.rerender(tree(found));
+    // Indexed: two new episodes pushed two old ones out, so the count stayed at 5.
+    invalidate.mockClear();
+    await view.rerender(tree({ ...found, latest_published: '2026-10-27T09:00:00Z' }));
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(invalidate).toHaveBeenCalledWith(episodesKey(show));
+    invalidate.mockClear();
+    await act(async () => jest.advanceTimersByTime(CHECK_POLL_MS * 2));
+    expect(invalidate).not.toHaveBeenCalled();
+    expect(screen.getByTestId('podcast-check-result').props.children).toBe('2 new episodes');
+  });
+
+  it('stops reading for the found episodes after a while', async () => {
+    const show = checkedAt(podcastShow({ following: true }), '2026-10-27T10:00:00Z');
+    const invalidate = jest.spyOn(qc, 'invalidateQueries');
+    const view = await mount(show);
+    await fireEvent.press(screen.getByTestId('podcast-check'));
+    const ended = checkedAt(show, '2026-10-27T10:00:14Z');
+    await view.rerender(tree({ ...ended, status: { ...ended.status, new_episodes: 3 } }));
+    await act(async () => jest.advanceTimersByTime(CHECK_WAIT_MS));
+    invalidate.mockClear();
+    await act(async () => jest.advanceTimersByTime(CHECK_WAIT_MS));
+    expect(invalidate).not.toHaveBeenCalled();
+    expect(screen.getByTestId('podcast-check-result').props.children).toBe('3 new episodes');
+  });
+
+  it.each([
+    [0, 0, 'No new episodes'],
+    [2, 0, '2 new episodes'],
+    [undefined, 1, '1 new episode'],
+    [null, 2, '2 new episodes'],
+    // An earlier check's episodes indexed late: the gain is the larger.
+    [0, 2, '2 new episodes'],
+    [1, 3, '3 new episodes'],
+  ])(
+    'says the larger of new_episodes %p and the episodes gained (%p)',
+    async (newEpisodes, gained, copy) => {
+      const show = {
+        ...checkedAt(podcastShow({ following: true }), '2026-10-27T10:00:00Z'),
+        episode_count: 5,
+      };
+      const view = await mount(show);
+      await fireEvent.press(screen.getByTestId('podcast-check'));
+      const ended = checkedAt(show, '2026-10-27T10:00:14Z');
+      await view.rerender(
+        tree({
+          ...ended,
+          episode_count: 5 + gained,
+          status: { ...ended.status, new_episodes: newEpisodes },
+        }),
+      );
+      expect(screen.getByTestId('podcast-check-result').props.children).toBe(copy);
+    },
+  );
+
+  it('waits for no episodes after a failed check', async () => {
+    const show = checkedAt(podcastShow({ following: true }), '2026-10-27T10:00:00Z');
+    const invalidate = jest.spyOn(qc, 'invalidateQueries');
+    const view = await mount(show);
+    await fireEvent.press(screen.getByTestId('podcast-check'));
+    const ended = checkedAt(show, '2026-10-27T10:00:14Z');
+    const status = { ...ended.status, new_episodes: 2, error: { code: 'x', message: '' } };
+    await view.rerender(tree({ ...ended, status }));
+    expect(screen.queryByTestId('podcast-check-result')).toBeNull();
+    invalidate.mockClear();
+    await act(async () => jest.advanceTimersByTime(CHECK_POLL_MS));
+    expect(invalidate).not.toHaveBeenCalled();
+  });
+
   it('says when the feed was last checked until a check is asked', async () => {
     jest.setSystemTime(Date.parse('2026-10-27T10:05:00Z'));
     const view = await mount(checkedAt(podcastShow({ following: true }), '2026-10-27T10:00:00Z'));

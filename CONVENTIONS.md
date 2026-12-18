@@ -1255,7 +1255,8 @@ library: `cachedPodcastLibrary`, `useIsPodcastLibrary`).
   (only then a picker), the device region for Apple only. Artwork loads only through the
   server's proxy with the media token (`discoveryArtworkUrl` refuses any other URL), and a
   failed load asks the proxy why (`probeDiscoveryArtwork`, a GET) before it mounts again:
-  ready at once, a 4xx never, anything else on `artworkRetryDelay`'s schedule, a 429 / 503
+  ready at once, showing the bytes the probe brought as a `data:` URI (each ask spends one of
+  the caller's artwork tokens, fe#466), a 4xx never, anything else on `artworkRetryDelay`'s schedule, a 429 / 503
   after its `Retry-After` when that is longer (at most 60 s; never shorter, so a busy server's
   1 s can't spend the four tries in a burst) (`artwork-retry.ts`). All copy for refusals lives in
   `find-shows-model.ts`; a code it does not know reads as the general line. A search read
@@ -1289,7 +1290,8 @@ library: `cachedPodcastLibrary`, `useIsPodcastLibrary`).
   `server_timeout`. The rows are named from the bytes the page holds (`outlineTitles`): the
   server's answer never echoes the list. A name's web addresses are redacted as it is read, as the
   server redacts a follow's title, before it is put on one line (`redactUrls` in
-  `feed-redact.ts`, a hand port of Go 1.26's `url.Parse`: keep it in step), and a name that
+  `feed-redact.ts`, a hand port of Go 1.26's `url.Parse`: keep it in step), cut to the
+  server's 1,000 UTF-8 bytes (`MAX_TITLE_BYTES`, as `textclean.Line` cuts), and a name that
   is only an address gives way to the show's folder or the row's redacted `feed`
   (`importRowLabel`). A queued row is read live from the follow requests
   (`liveImportRows`), and `useOpmlImport` remembers each request it saw end, whichever
@@ -1302,9 +1304,12 @@ library: `cachedPodcastLibrary`, `useIsPodcastLibrary`).
   count the browser cannot read (cross-origin without `Expose-Headers`) reads as unknown, and
   the toast always says private feeds are never exported. Check for new episodes
   (`CheckEpisodesButton`) is for a followed show only: it reads the show every 3 s until its
-  `last_checked` moves (two minutes at most), then says what it found by the episode count
-  ("2 new episodes", "No new episodes"; a failed check is the show page's line), and before
-  that when the feed was last checked.
+  `last_checked` moves (two minutes at most), then says what it found: the server's
+  `status.new_episodes` (fe#466), else (an older server) the episode count's gain ("2 new
+  episodes", "No new episodes"; a failed check is the show page's line), and before that
+  when the feed was last checked. While the show holds fewer new episodes than the check
+  found (the server indexes them later), it reads the show and its episodes every 3 s until
+  they are there, two minutes at most.
 
 **The ebook reader (Bridge Phase 3b-1 web, 3b-2 app; `src/reader/`, the route `/read`).** On
 every platform (`canRead`: capability `ebooks` and `Book.ebook`; a download holding the EPUB
