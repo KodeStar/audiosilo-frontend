@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useGlobalSearchParams, usePathname, useSegments } from 'expo-router';
-import { useSyncExternalStore } from 'react';
+import { type ReactNode, useSyncExternalStore } from 'react';
 
 import { useApis, useCid } from '@/api/provider';
 import { queueConnectionId } from '@/components/upnext/up-next-model';
@@ -16,8 +16,14 @@ import {
   subscribeStartupQueries,
 } from './startup-queries';
 
-/** Let the first signed-in app page mount once its queries settle or the wait expires. */
-export function useStartupQueries(open: boolean): boolean {
+/**
+ * Mounts the first signed-in app page (`children`) once its queries settle or the wait
+ * expires, `fallback` until then. Rendered by the gate once it is open (signed in, the
+ * person chosen). It reads the route, so it renders again at each navigation, but alone:
+ * the gate around the shell does not (fe#469), and `children`, the same element each
+ * time, is not rendered again.
+ */
+export function StartupGate({ children, fallback }: { children: ReactNode; fallback: ReactNode }) {
   const client = useQueryClient();
   const apis = useApis();
   const defaultCid = useCid();
@@ -26,7 +32,8 @@ export function useStartupQueries(open: boolean): boolean {
   const { mode } = useGlobalSearchParams<{ mode?: string | string[] }>();
   // Connect, demo and profile choice lead to another page. Keep the anchored Home from
   // mounting beneath them. A direct link to a player or reader modal still needs the shell.
-  if (open && root && root !== 'connect' && root !== 'demo' && root !== 'profiles') {
+  // Asked while rendering, so answers already cached open the page in this very render.
+  if (root && root !== 'connect' && root !== 'demo' && root !== 'profiles') {
     startStartupQueries(client, () => {
       const queueCid = queueConnectionId(
         usePlayer.getState().nowPlaying?.connectionId,
@@ -47,5 +54,5 @@ export function useStartupQueries(open: boolean): boolean {
     startupQueriesComplete,
     startupQueriesComplete,
   );
-  return !open || complete;
+  return complete ? children : fallback;
 }

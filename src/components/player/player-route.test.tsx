@@ -82,6 +82,7 @@ jest.mock('@/playback/store', () => {
 
 /* eslint-disable import/first */
 import { ApiError } from '@/api/client';
+import { useReachability } from '@/api/reachability';
 import PlayerScreen from '@/app/player';
 import { setConnectionAliases } from '@/lib/connection-id';
 import { rememberPlayerPress, resetTabClaimsForTests } from '@/playback/playing-claim';
@@ -110,6 +111,7 @@ beforeEach(() => {
   // The route's connection is signed in (an unknown one gets the not-found state:
   // `useRouteConnection`).
   useSession.setState({ connections: [{ id: 'c' } as never] });
+  useReachability.setState({ online: {} });
   setNowPlaying(null);
   mockSeekBook.mockReset();
   mockGoToTrack.mockReset();
@@ -418,5 +420,23 @@ describe('a player route with no book to show', () => {
     expect(r.queryByTestId('not-in-library-book')).toBeNull();
     await fireEvent.press(r.getByText('Retry'));
     expect(refetch).toHaveBeenCalled();
+  });
+
+  // fe#603: opened while its server is down, the player said "Could not load this book."
+  // with a Retry that cannot work.
+  it("says its server isn't answering, with no Retry, when the server is down", async () => {
+    useReachability.setState({ online: { c: false } });
+    mockBookQuery = {
+      data: undefined,
+      error: new TypeError('Network request failed'),
+      isError: true,
+      refetch: jest.fn(),
+    };
+    routeTo({});
+    const r = await render(<PlayerScreen />);
+    expect(r.getByText("The server isn't answering")).toBeTruthy();
+    expect(r.getByText('This page loads again once the server answers.')).toBeTruthy();
+    expect(r.queryByText('Could not load this book.')).toBeNull();
+    expect(r.queryByText('Retry')).toBeNull();
   });
 });

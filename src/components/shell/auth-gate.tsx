@@ -13,7 +13,7 @@ import { currentNavState, topRootRoute } from '@/lib/root-stack';
 import { useMustChoose, useProfiles } from '@/stores/profiles';
 import { useSession } from '@/stores/session';
 
-import { useStartupQueries } from './use-startup-queries';
+import { StartupGate } from './startup-gate';
 
 /**
  * The guard around the authenticated app, shared by both `(app)` layouts (native tabs
@@ -76,11 +76,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     if (asksAtLaunch(useProfiles.getState()) && !pickerOnTop()) openProfiles();
   }, [status, profilesHydrated, choose, focused]);
 
-  // Web: the first screen's answers, asked as the gate opens and waited for a moment, so
-  // the screen renders once with them rather than as a skeleton first (`use-startup-queries`;
-  // always ready on native).
   const open = status === 'authenticated' && profilesHydrated && !choose && !kids;
-  const ready = useStartupQueries(open);
 
   // A book link opened signed out comes back to that book after sign-in (frontend#129).
   if (status === 'unauthenticated') return <Redirect href={signedOutHref()} />;
@@ -89,14 +85,15 @@ export function AuthGate({ children }: { children: ReactNode }) {
   // they have loaded, nor at all while nobody is chosen (no one's pages, not even the last
   // person's, behind the picker). A kids profile never gets the shell (tabs, search,
   // settings, downloads, the web command palette): the root layout's `KidsRouteGuard`
-  // takes it to `/kids`, and this holds the screen until it has (`open`). On the web, also
-  // the moment the first screen's answers take (`ready`).
-  if (!open || !ready) {
-    return (
-      <Screen>
-        <Spinner center />
-      </Screen>
-    );
-  }
-  return <>{children}</>;
+  // takes it to `/kids`, and this holds the screen until it has (`open`).
+  const spinner = (
+    <Screen>
+      <Spinner center />
+    </Screen>
+  );
+  if (!open) return spinner;
+  // Web: the first screen's answers, asked as the gate opens and waited for a moment, so
+  // the screen renders once with them rather than as a skeleton first (`startup-gate`;
+  // straight through on native).
+  return <StartupGate fallback={spinner}>{children}</StartupGate>;
 }

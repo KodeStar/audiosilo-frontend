@@ -89,8 +89,15 @@ jest.mock('@/components/podcasts/episode-page', () => ({
     return <Text>{`Episode page for ${path}`}</Text>;
   },
 }));
+// The book as a list this device kept names it (`listedBook`), for a server that is down.
+let mockListed: Partial<Book> | undefined;
+const mockListedArgs = jest.fn();
 jest.mock('@/api/hooks', () => ({
   ...jest.requireActual('@/api/hooks'),
+  listedBook: (...args: unknown[]) => {
+    mockListedArgs(...args);
+    return mockListed;
+  },
   useIsPodcastLibrary: () => mockPodcastLibrary,
   useBook: (...args: unknown[]) => {
     mockBookArgs(...args);
@@ -221,6 +228,7 @@ jest.mock('@/theme/theme-provider', () => ({ useTheme: () => ({ scheme: 'light' 
 /* eslint-disable import/first */
 import { ApiError } from '@/api/client';
 import { qk } from '@/api/hooks';
+import { useReachability } from '@/api/reachability';
 import { ADMIN, bridgeJob } from '@/testing/bridge-fixtures';
 import { playerStoreMock } from '@/testing/player-store-mock';
 import { useLibraryNames } from '@/stores/library-names';
@@ -340,6 +348,9 @@ beforeEach(() => {
   mockScope = 'home';
   mockSetParams.mockClear();
   mockRouterSetParams.mockClear();
+  mockListed = undefined;
+  mockListedArgs.mockClear();
+  useReachability.setState({ online: {} });
   mockBookmarks = [];
   mockPush.mockClear();
   mockStartBook.mockClear();
@@ -474,6 +485,43 @@ describe('book page, offline with the book not read', () => {
     expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
   });
 
+  // fe#603: reloaded while its server was down, the page said "Could not load this book."
+  // with a Retry, and the book shown a moment before was gone.
+  it("says its server isn't answering, keeping the book as a list named it", async () => {
+    useReachability.setState({ online: { home: false } });
+    mockBook = undefined;
+    mockBookError = new TypeError('Network request failed');
+    mockListed = {
+      library_id: 1,
+      rel_path: 'Author/Book',
+      title: 'The Way of Kings',
+      author: 'Brandon Sanderson',
+    };
+    await mountAt('desktop');
+    expect(mockListedArgs).toHaveBeenCalledWith('home', 1, 'Author/Book');
+    expect(screen.getByTestId('kept-book')).toBeTruthy();
+    expect(screen.getByRole('header', { name: 'The Way of Kings' })).toBeTruthy();
+    expect(screen.getByText("Hearthside isn't answering")).toBeTruthy();
+    expect(
+      screen.getByText(
+        'This is the last copy we had. The page loads again once the server answers.',
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText('Could not load this book.')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  });
+
+  it("says its server isn't answering with no copy of the book on this device", async () => {
+    useReachability.setState({ online: { home: false } });
+    mockBook = undefined;
+    mockBookError = new TypeError('Network request failed');
+    await mountAt('desktop');
+    expect(screen.queryByTestId('kept-book')).toBeNull();
+    expect(screen.getByText("Hearthside isn't answering")).toBeTruthy();
+    expect(screen.getByText('This page loads again once the server answers.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  });
+
   it("keeps the server's refusal (not in the library) when the device has since gone offline", async () => {
     mockDeviceOnline = false;
     mockBook = undefined;
@@ -574,6 +622,32 @@ describe('book page, a track file path', () => {
     await mountAt('desktop');
     expect(mockSetParams).not.toHaveBeenCalled();
     expect(screen.getByTestId('book-page')).toBeTruthy();
+  });
+
+  // fe#604: another spelling of the book's own path opened the right book, but its crumbs
+  // read "Books > Author > .. > Author > Book" and the address kept the odd spelling.
+  it.each([
+    'Author/../Author/Book',
+    'Author//Book',
+    '/Author/Book',
+    'Author/./Book/',
+    'Author/Book/../Book/book.m4b',
+  ])("moves %s to the book's rel_path", async (spelling) => {
+    mockParams = { libraryId: '1', path: spelling };
+    await mountAt('desktop');
+    expect(mockSetParams).toHaveBeenCalledWith({ path: 'Author/Book' });
+    expect(screen.queryByTestId('book-page')).toBeNull();
+  });
+
+  it.each([
+    // Another book's folder spelled through this one's: the server answered another book.
+    'Other/../Elsewhere/Book',
+    // Not this book at all once cleaned (a path that leaves the library stays as it is).
+    '../Author/Book',
+  ])('leaves %s alone when it is no spelling of the book it got', async (spelling) => {
+    mockParams = { libraryId: '1', path: spelling };
+    await mountAt('desktop');
+    expect(mockSetParams).not.toHaveBeenCalled();
   });
 });
 

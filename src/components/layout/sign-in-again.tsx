@@ -7,11 +7,13 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { Icon } from '@/components/ui/icon';
 import { ErrorNote } from '@/components/ui/query-state';
 import { Text } from '@/components/ui/text';
+import { useServerAway } from '@/lib/server-away';
 import { cn } from '@/lib/utils';
 import type { Connection } from '@/stores/session';
 import { useThemeColors } from '@/theme/use-theme-colors';
 
 import { OfflineState } from './offline-state';
+import { ServerAwayState } from './server-away';
 import { signInAgainCopy } from './sign-in-again-copy';
 import { reconnectConnection, useSignedOutConnections } from './reconnect-banner';
 
@@ -30,23 +32,32 @@ export function useSignedOutConnection(cid: string | undefined): Connection | un
  * `?connection=`) is the default server. `className` styles the sign-in card only.
  * `offline` is the page's offline hint while its read waits for the network or failed
  * without one (`useUnreadQuery`): the offline state then, with no Retry, but never in
- * place of the sign-in state (a signed-out refusal is decided first). */
+ * place of the sign-in state (a signed-out refusal is decided first). `error`: the page's
+ * read error; when it failed because the server isn't answering (`useServerAway`), it says
+ * that, with no Retry either (fe#603); `kept` when the page shows its last copy above it. */
 export function LoadFailedNote({
   cid,
   message,
   onRetry,
   className,
   offline,
+  error,
+  kept = false,
 }: {
   cid: string | undefined;
   message: string;
   onRetry: () => void;
   className?: string;
   offline?: string;
+  error?: unknown;
+  kept?: boolean;
 }) {
-  const signedOut = useSignedOutConnection(useCid(cid || undefined));
+  const scoped = useCid(cid || undefined);
+  const signedOut = useSignedOutConnection(scoped);
+  const away = useServerAway(scoped, error);
   if (signedOut) return <SignInAgainState connection={signedOut} className={className} />;
   if (offline !== undefined) return <OfflineState hint={offline} />;
+  if (away) return <ServerAwayState cid={scoped} kept={kept} className={className} />;
   return <ErrorNote message={message} onRetry={onRetry} />;
 }
 

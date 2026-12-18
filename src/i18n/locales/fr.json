@@ -55,6 +55,12 @@
     "offlineDownloads": "Les livres téléchargés sont dans Téléchargements.",
     "offlinePage": "Cette page s'affiche dès que son serveur répond.",
     "offlineList": "Cette liste s'affiche dès que son serveur répond.",
+    "serverAway": {
+      "unnamed": "Le serveur",
+      "page": "Cette page se recharge dès que le serveur répond.",
+      "keptPage": "Voici la dernière version connue. La page se recharge dès que le serveur répond.",
+      "kept": "{{name}} ne répond pas. Voici la dernière version connue."
+    },
     "scrollPrevious": "Faire défiler vers les sections précédentes",
     "scrollNext": "Faire défiler vers d’autres sections"
   },

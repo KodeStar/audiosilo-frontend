@@ -55,6 +55,12 @@
     "offlineDownloads": "Heruntergeladene Bücher findest du unter Downloads.",
     "offlinePage": "Diese Seite erscheint, sobald ihr Server antwortet.",
     "offlineList": "Diese Liste erscheint, sobald ihr Server antwortet.",
+    "serverAway": {
+      "unnamed": "Der Server",
+      "page": "Diese Seite lädt erneut, sobald der Server antwortet.",
+      "keptPage": "Das ist der zuletzt geladene Stand. Die Seite lädt erneut, sobald der Server antwortet.",
+      "kept": "{{name}} antwortet nicht. Das ist der zuletzt geladene Stand."
+    },
     "scrollPrevious": "Zu vorherigen Bereichen scrollen",
     "scrollNext": "Zu weiteren Bereichen scrollen"
   },

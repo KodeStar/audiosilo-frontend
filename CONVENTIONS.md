@@ -113,7 +113,8 @@ can never log anyone out (`{ authReset, cacheReset }`):
   while keeping every login intact. A pre-existing install that predates this split adopts
   the cache version silently, without wiping its downloads.
 - **Startup cache (web)** (`src/api/startup-cache.ts`, `STARTUP_CACHE_KEY`): a small first-screen
-  query opts in through its query options' `meta.startup`. The cache keeps the signed-in
+  query opts in through its query options' `meta.startup`, and is then kept by its key
+  (`startupMeta`), whichever reader set the query's options last. The cache keeps the signed-in
   connections' last answers under `MAX_CHARS`, including only the first page of the whole
   library grid. Signed-in device rows are stripped of addresses. A reload restores the
   answers before rendering and the first observer refreshes each one, including observers
@@ -122,8 +123,9 @@ can never log anyone out (`{ authReset, cacheReset }`):
   discarded. Per-book details stay out. The compact copies of books on progress rows let Home
   title those rows offline. Native uses its in-memory query cache.
 - **Startup queries (web)** (`src/components/shell/startup-queries.ts`,
-  `use-startup-queries{,.web}.ts`): once the router selects the first signed-in destination,
-  `AuthGate` asks for the missing queries that page uses. Connect, demo and the profile picker
+  `startup-gate{,.web}.tsx`): once the router selects the first signed-in destination,
+  `AuthGate`'s `StartupGate` asks for the missing queries that page uses (it alone reads the
+  route, so the gate around the shell never renders again per navigation). Connect, demo and the profile picker
   hold the underlying Home until the destination is known. A direct player or reader link
   warms the shell. Startup query options identify the page
   and the capability a read needs. Home warms its shelves, This week, stats, the selected
@@ -161,19 +163,29 @@ can never log anyone out (`{ authReset, cacheReset }`):
   `npx expo export -p web` produces the worker. The app registers it at `sw.js` with the
   resolved non-English language in `?lang=`. The worker's bytes change with the build.
   Installation fetches at most four files at a time, starting with the current catalog and
-  startup files. Other catalogs load when used. Fonts and the reader document are optional.
-  A failed required transfer (or a redirected root) stops the install and leaves the prior
-  worker active (a worker from before the manifest, `sw.js?build=`, is then asked to
-  precache this build, as its pages always did); with no prior worker (a first visit) the
+  startup files. Other catalogs load when used. Fonts and the files every build serves under
+  the same names (`UNHASHED_FILES`: the reader document, the install manifest and its icons,
+  fetched as each build installs, the last build's copy kept when the server can't send one) are
+  optional. A failed required transfer (or a redirected root) stops the install and leaves the
+  prior worker active (a worker from before the manifest, `sw.js?build=`, is then asked to
+  precache this build, as its pages always did, also when a long-open tab's later update
+  check fails: `updatefound`); with no prior worker (a first visit) the
   worker installs anyway, so
   downloaded media plays, and its next online page completes the precache. A newer worker
   installing defers retiring old builds to its own activation. A build
   cache another worker deleted (the admin console's, scope `/`, on activation) is installed
   again at the next online page of that build (`repairBuild`). Once the new build is complete,
-  an open tab can still load the previous build's hashed files. The upgrade from
+  an open tab can still load the previous build's hashed files (the kept cache drops the ones
+  the new build holds itself). The upgrade from
   `audiosilo-shell-v1` also discards stale pages and the old build record. Downloaded media
   keeps its own cache. Pairing and sign-on pages carrying `token` or `flow` stay out of
-  Cache Storage. The build's hashed files and fonts are served cache-first. Every POST, PUT, PATCH and DELETE is routed around the worker at install
+  Cache Storage. The build's hashed files and fonts are served cache-first. A page is
+  network-first; a gateway's answer for a server that is away (502, 504, Cloudflare's 520
+  to 524, `SERVER_AWAY`) counts as no answer, so the page's
+  offline copy or the app shell boots and the app says the server isn't answering (fe#469;
+  with no copy, a first visit, the gateway's page shows). A 503 passes through: the start
+  gate's own page reloads itself into the build the server serves once it opens (the offline
+  copy may be the build before an upgrade). Every POST, PUT, PATCH and DELETE is routed around the worker at install
   (`addRoutes`, the Static Routing API; elsewhere the fetch handler's early return): in Chrome
   a keepalive POST sent as a controlled page goes away (the listening span on pagehide) went
   to the worker first and its network fallback died with the page (v2.5.1 PLAYER-14).
@@ -6796,7 +6808,15 @@ under their empty state).
   `unreadSources` (a source held for the network is `waiting`, and so is one whose `/server`
   flag is). A page whose failure is `LoadFailedNote` (book, episode, folder) hands it the hint
   (`offline`), so the sign-in state still comes first. A new screen with a skeleton does the
-  same. The
+  same. A server that isn't answering while the device has a network (fe#603,
+  `src/lib/server-away.ts` `useServerAway`: the server marked down by reachability and the
+  failure no answer of its own, a gateway's 502 or 504 included) is no "Could not load"
+  either: the book and folder pages hand `LoadFailedNote` `away` (`ServerAwayState`,
+  `src/components/layout/server-away.tsx`: "<server> isn't answering", the page loads again
+  once it answers, no Retry: `onReconnect` reads the server's queries again). The folder page
+  keeps a listing read before under `ServerAwayLine`; the book page shows the book as a list
+  this device keeps names it (`listedBook`, `KeptBook`). Only once reachability marks the
+  server down: a single failed read whose check found it up keeps its Retry. The
   surface is `<OfflineState hint>`: the offline icon, `common.offlineTitle`, and the caller's
   hint, to which
   `useOfflineHint` adds `common.offlineDownloads` only where downloads exist

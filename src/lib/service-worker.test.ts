@@ -56,6 +56,15 @@ function makeCaches() {
       open,
       keys: async () => [...caches.keys()],
       delete: async (name: string) => caches.delete(name),
+      // Every cache in the order they were made (or only `cacheName`), each by its own rule.
+      match: async (r: Req, opts: { ignoreVary?: boolean; cacheName?: string } = {}) => {
+        for (const name of [...caches.keys()]) {
+          if (opts.cacheName !== undefined && name !== opts.cacheName) continue;
+          const hit = await (await open(name)).match(r, opts);
+          if (hit) return hit;
+        }
+        return undefined;
+      },
     },
     caches,
     writes,
@@ -67,6 +76,15 @@ const js = (p: string) => '_expo/static/js/web/' + p + '.js';
 const font = 'assets/fonts/Stacks.abcd.ttf';
 const scopeUrl = (p: string) => SCOPE + p;
 const cacheName = (id: string) => 'audiosilo-shell-build-' + id;
+/** What every build serves under the same names (public/). */
+const PUBLIC_FILES = [
+  'reader.html',
+  'manifest.json',
+  'favicon.svg',
+  'icons/icon-192.png',
+  'icons/icon-512.png',
+  'icons/icon-512-maskable.png',
+];
 
 function build(id: string) {
   return {
@@ -114,7 +132,7 @@ function browser() {
       ...manifest.routes,
       ...manifest.fonts,
       ...Object.values(manifest.catalogs),
-      'reader.html',
+      ...PUBLIC_FILES,
     ])
       site.set(scopeUrl(file), file);
     const self = {
