@@ -30,14 +30,16 @@ export const CHECK_WAIT_MS = 120_000;
  * follows, on a server that can follow (`podcasts`), not for a kid's account or the demo.
  * Within a minute of the last check the server says so.
  *
- * Beside it, what the check found once it has ended (fe#126): the episodes the check added
- * to the feed, as the server recorded them (`status.new_episodes`, fe#466), else (an older
- * server) the episodes the show holds now beyond those it held when asked ("2 new
- * episodes", "No new episodes"; a failed check is said by the show page's own line), else
- * when the feed was last checked. The server indexes what the check wrote a little later
- * (sooner or later by its scan's rate limit), so while the show holds fewer new episodes
- * than the check found, the show and its episodes are read every `CHECK_POLL_MS` until
- * they are there, for `CHECK_WAIT_MS` at most.
+ * Beside it, what the check found once it has ended (fe#126): the larger of the episodes
+ * the check added to the feed, as the server recorded them (`status.new_episodes`, fe#466;
+ * absent on an older server), and the episodes the show holds now beyond those it held
+ * when asked ("2 new episodes", "No new episodes"; a failed check is said by the show
+ * page's own line), else when the feed was last checked. The gain can be the larger: the
+ * server's count is only the last check's, so episodes an earlier check wrote can still
+ * arrive after it. The server indexes what the check wrote a little later (sooner or
+ * later by its scan's rate limit), so while the show holds fewer new episodes than the
+ * check found, the show and its episodes are read every `CHECK_POLL_MS` until they are
+ * there, for `CHECK_WAIT_MS` at most.
  */
 export function CheckEpisodesButton({
   connectionId,
@@ -64,10 +66,10 @@ export function CheckEpisodesButton({
   // The check has ended once the show says it was checked since it was asked.
   const ended = asked !== null && !!lastChecked && lastChecked !== asked.since;
   const running = asked !== null && !ended;
-  // What the check found: the server's count when it sends one, else the episodes the
-  // show gained; and whether the show still lacks some of them (not yet indexed).
+  // What the check found: the larger of the server's count and the episodes the show
+  // gained; and whether the show still lacks some of them (not yet indexed).
   const gained = ended ? show.episode_count - asked.count : 0;
-  const found = ended ? (show.status.new_episodes ?? gained) : 0;
+  const found = ended ? Math.max(show.status.new_episodes ?? gained, gained) : 0;
   const indexing = ended && !show.status.error && found > gained && !asked.waited;
 
   // A poll's read (`poll`) is left to finish, as the list's is: the episodes are an

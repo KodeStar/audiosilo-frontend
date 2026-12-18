@@ -170,8 +170,11 @@ describe('CheckEpisodesButton', () => {
     [2, 0, '2 new episodes'],
     [undefined, 1, '1 new episode'],
     [null, 2, '2 new episodes'],
+    // An earlier check's episodes indexed late: the gain is the larger.
+    [0, 2, '2 new episodes'],
+    [1, 3, '3 new episodes'],
   ])(
-    'takes the count from new_episodes %p, else the episodes gained (%p)',
+    'says the larger of new_episodes %p and the episodes gained (%p)',
     async (newEpisodes, gained, copy) => {
       const show = {
         ...checkedAt(podcastShow({ following: true }), '2026-10-27T10:00:00Z'),
