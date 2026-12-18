@@ -1130,16 +1130,12 @@ class AckAndOfferTest {
   // A file from before closed offers were kept apart (no `ignored`) still reads.
   @Test
   fun anAckFileWithoutIgnoredKeysReads() {
-    val file = java.io.File.createTempFile("acks", ".json")
-    try {
-      file.writeText("{${JsonPrimitive(ref.key)}:{\"ack_version\":3,\"answered\":[\"k\"]}}")
-      val acks = AckStore(file)
-      assertEquals(3, acks.ackVersion(ref))
-      assertEquals(listOf("k"), acks.answered(ref))
-      assertEquals(emptyList<String>(), acks.ignored(ref))
-    } finally {
-      file.delete()
-    }
+    val file = java.io.File(tempDir(), "acks.json")
+    file.writeText("{${JsonPrimitive(ref.key)}:{\"ack_version\":3,\"answered\":[\"k\"]}}")
+    val acks = AckStore(file)
+    assertEquals(3, acks.ackVersion(ref))
+    assertEquals(listOf("k"), acks.answered(ref))
+    assertEquals(emptyList<String>(), acks.ignored(ref))
   }
 
   private fun progressRow(
@@ -1149,6 +1145,7 @@ class AckAndOfferTest {
     device: String = "other-device",
     name: String? = null,
     other: OtherPlace? = null,
+    updatedAt: String = "2026-10-08T10:00:00Z",
   ) =
     ProgressRow(
       libraryId = 2,
@@ -1159,7 +1156,7 @@ class AckAndOfferTest {
       playbackSpeed = 1.0,
       version = version,
       deviceId = device,
-      updatedAt = "2026-10-08T10:00:00Z",
+      updatedAt = updatedAt,
       deviceName = name,
       otherPlace = other,
     )
@@ -1202,10 +1199,7 @@ class AckAndOfferTest {
 
   /** Another device's kept row at `updatedAt`, above this watch's acknowledged version 3. */
   private fun keptRow(device: String, updatedAt: String, position: Double = 800.0) =
-    ProgressRow(
-      libraryId = 2, path = "A/Book.m4b", position = position, duration = 1000.0, finished = false, playbackSpeed = 1.0,
-      version = 5, deviceId = device, updatedAt = updatedAt, deviceName = null, otherPlace = null,
-    )
+    progressRow(position = position, version = 5, device = device, updatedAt = updatedAt)
 
   @Test
   fun aDevicePlayingOnIsOfferedOnceInTenMinutes() {

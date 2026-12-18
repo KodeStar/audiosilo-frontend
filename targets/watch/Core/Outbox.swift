@@ -484,8 +484,10 @@ final class Outbox {
         sent = await sendAlone(event, transport, stay: stay)
       }
       if sent == .refused, stay, case .listen(let s) = event, s.start == .stay {
-        if !flagAsked { onStayRefused?() }
-        flagAsked = true
+        if !flagAsked {
+          flagAsked = true
+          onStayRefused?()
+        }
         sent = await sendAlone(event, transport, stay: false)
       }
       guard sentBefore == discards else { return .stop }

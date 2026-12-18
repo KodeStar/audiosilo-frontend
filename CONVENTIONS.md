@@ -2827,7 +2827,8 @@ media GETs only.
   file, else its own end, else its file's known end, else it shows none
   (`NowPlayingTimes.of`'s `offsets`). The phone, watch-core (XCTest) and wear-core (JUnit)
   read the same cases in `watch-core/Tests/WatchCoreTests/Fixtures/timeline-ties.json`
-  (fe#348): steps, skips, and a chapter that maps to no file (marker file -1). The save floor (`resumeFloor`) is a whole-book place with its file, compared in
+  (fe#348): steps, skips, and a chapter that maps to no file (marker file -1). The save
+  floor (`resumeFloor`) is a whole-book place with its file, compared in
   play order (`placeBehind`): across a file of unknown length a later file is ahead and an
   earlier one behind, whatever the seconds. Raised into such a later file, it takes that
   file's start, since a report naming the new file can carry the old one's seconds until its
@@ -4470,7 +4471,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   and a held listen's again after a new play or move (`AckRules.heldListens`,
   `OfferThrottle.offer`), the outbox's `asServerTakes` sending a queued `stay` as a
   `jump` while the flag is off, and a `stay` refused alone (a 400) sent once more as a `jump`
-  with the server's flag asked again (`onStayRefused`, the phone's `sendOneByOne`). Both watches judge the answer by the flag used to build that
+  with the server's flag asked again (`onStayRefused`, the phone's `sendOneByOne`). Both
+  watches judge the answer by the flag used to build that
   request, including a single-event retry. On Apple Watch the background upload's tag records
   whether the body contained a Stay, so a later wake uses the same decision. A playing Stay,
   cut or move replaces the stored Swift span in a single write. Wear OS ports the offer and send

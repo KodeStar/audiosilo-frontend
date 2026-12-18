@@ -191,7 +191,7 @@ struct Timeline: Equatable, Sendable {
   /// Does every file between `a` and `b` (the later one not counted) have a known length? Then
   /// whole-book seconds order places in the two.
   private func lengthsKnownBetween(_ a: Int, _ b: Int) -> Bool {
-    (min(a, b)..<max(a, b)).allSatisfy { offsets[$0 + 1] > offsets[$0] }
+    (min(a, b)..<max(a, b)).allSatisfy { lengthOf($0) > 0 }
   }
 
   /// How far `place` is behind `mark` in play order, seconds (negative: ahead), the phone's

@@ -516,7 +516,7 @@ class Outbox(
 
   /** `sentBefore`: the `discards` the chunk was taken under (`flushOnce`). */
   private suspend fun sendChunk(chunk: List<ListeningEvent>, transport: ListeningSyncTransport, sentBefore: Int): Next {
-    var tookStay = false
+    val tookStay = takesStay()
     try {
       if (sentFile != null) withContext(Dispatchers.IO) {
         // Either directory can protect listening before its POST. A full disk in both still
@@ -526,7 +526,6 @@ class Outbox(
       }
       if (sentBefore != discardsNow()) return Next.STOP
       val sentAt = clock()
-      tookStay = takesStay()
       val answer = transport.syncListening(body(chunk, tookStay))
       if (sentBefore != discardsNow()) return Next.STOP
       apply(answer, chunk, sentAt, clock(), tookStay, sentBefore)
@@ -577,8 +576,10 @@ class Outbox(
         sent = sendAlone(event, transport, sentBefore, stay)
       }
       if (sent == Sent.REFUSED && stay && event is SpanEvent && event.start == ListeningStart.STAY) {
-        if (!flagAsked) onStayRefused?.invoke()
-        flagAsked = true
+        if (!flagAsked) {
+          flagAsked = true
+          onStayRefused?.invoke()
+        }
         sent = sendAlone(event, transport, sentBefore, stay = false)
       }
       if (sentBefore != discardsNow()) return Next.STOP

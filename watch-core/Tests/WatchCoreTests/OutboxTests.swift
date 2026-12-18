@@ -1095,10 +1095,10 @@ final class AckAndOfferTests: XCTestCase {
   }
 
   func progressRow(position: Double = 400, finished: Bool = false, version: Int = 3, device: String = "other-device",
-              name: String? = nil, other: OtherPlace? = nil) -> ProgressRow
+              name: String? = nil, other: OtherPlace? = nil, updatedAt: String = "2026-10-08T10:00:00Z") -> ProgressRow
   {
     ProgressRow(libraryId: 2, path: "A/Book.m4b", position: position, duration: 1000, finished: finished, playbackSpeed: 1,
-             version: version, deviceId: device, updatedAt: "2026-10-08T10:00:00Z", deviceName: name, otherPlace: other)
+             version: version, deviceId: device, updatedAt: updatedAt, deviceName: name, otherPlace: other)
   }
 
   let other = OtherPlace(position: 900, deviceId: "watch", deviceName: "Chris's Watch", updatedAt: "2026-10-08T11:00:00Z")
@@ -1131,8 +1131,7 @@ final class AckAndOfferTests: XCTestCase {
 
   /// Another device's kept row at `updatedAt`, above this watch's acknowledged version 3.
   func keptRow(_ device: String, _ updatedAt: String, position: Double = 800) -> ProgressRow {
-    ProgressRow(libraryId: 2, path: "A/Book.m4b", position: position, duration: 1000, finished: false, playbackSpeed: 1,
-                version: 5, deviceId: device, updatedAt: updatedAt, deviceName: nil, otherPlace: nil)
+    progressRow(position: position, version: 5, device: device, updatedAt: updatedAt)
   }
 
   func testADevicePlayingOnIsOfferedOnceInTenMinutes() {

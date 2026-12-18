@@ -313,7 +313,7 @@ class SynthesizeAndTimelineMathTest {
     }
   }
 
-  /** The 10a fixture: 02's length is unknown, so 02 and 03 share their start. */
+  /** A book whose 02 has no known length, so 02 and 03 share their start. */
   private fun tiedFixture() =
     Timeline.of(makeBook(
       files = listOf(file("01", 0, 60.0), file("02", 1, 0.0), file("03", 2, 60.0)),
@@ -343,10 +343,7 @@ class SynthesizeAndTimelineMathTest {
   @Test
   fun aMoveBehindIsMeasuredInPlayOrder() {
     val t = tiedFixture()
-    fun end(file: String, at: Double): SpanEnd {
-      val i = t.files.indexOfFirst { it.path == file }
-      return SpanEnd(t.bookPosition(i, at), file, at)
-    }
+    fun end(file: String, at: Double): SpanEnd = t.spanEnd(t.files.indexOfFirst { it.path == file }, at)!!
     // 02's length is unknown: 03 is ahead of any place in 02, whatever the seconds.
     assertEquals(Double.NEGATIVE_INFINITY, t.placeBehind(end("03", 0.0), end("02", 100.0)), 0.0)
     assertEquals(Double.POSITIVE_INFINITY, t.placeBehind(end("02", 100.0), end("03", 0.0)), 0.0)

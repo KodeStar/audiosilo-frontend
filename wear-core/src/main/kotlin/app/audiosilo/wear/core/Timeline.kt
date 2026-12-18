@@ -166,7 +166,7 @@ data class Timeline(
    * Does every file between `a` and `b` (the later one not counted) have a known length? Then
    * whole-book seconds order places in the two.
    */
-  private fun lengthsKnownBetween(a: Int, b: Int): Boolean = (min(a, b) until max(a, b)).all { offsets[it + 1] > offsets[it] }
+  private fun lengthsKnownBetween(a: Int, b: Int): Boolean = (min(a, b) until max(a, b)).all { lengthOf(it) > 0 }
 
   /**
    * How far `place` is behind `mark` in play order, seconds (negative: ahead), the phone's

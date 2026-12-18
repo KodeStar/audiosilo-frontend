@@ -284,7 +284,7 @@ final class SynthesizeAndTimelineMathTests: XCTestCase {
                                  1, position: 0, at: (0, 0)))
   }
 
-  /// The 10a fixture: 02's length is unknown, so 02 and 03 share their start.
+  /// A book whose 02 has no known length, so 02 and 03 share their start.
   func tiedFixture() -> Timeline {
     Timeline(book: makeBook(
       files: [file("01", seq: 0, duration: 60), file("02", seq: 1, duration: 0), file("03", seq: 2, duration: 60)],
@@ -318,8 +318,7 @@ final class SynthesizeAndTimelineMathTests: XCTestCase {
   func testAMoveBehindIsMeasuredInPlayOrder() {
     let t = tiedFixture()
     func end(_ file: String, _ at: Double) -> SpanEnd {
-      let i = t.files.firstIndex { $0.path == file }!
-      return SpanEnd(pos: t.bookPosition(index: i, positionInTrack: at), file: file, filePos: at)
+      t.spanEnd(index: t.files.firstIndex { $0.path == file }!, positionInTrack: at)!
     }
     // 02's length is unknown: 03 is ahead of any place in 02, whatever the seconds.
     XCTAssertEqual(t.placeBehind(end("03", 0), end("02", 100)), -.infinity)

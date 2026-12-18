@@ -206,8 +206,7 @@ final class OfferThrottle {
     let again = changed && offer.key == keptKey
     let shownKey = "\(ref.key)|\(offer.key)"
     if !again && shown.contains(shownKey) { return nil }
-    let device = offer.key.lastIndex(of: "|").map { String(offer.key[..<$0]) } ?? offer.key
-    let deviceKey = "\(ref.key)|\(device)"
+    let deviceKey = "\(ref.key)|\(Self.deviceOf(offer))"
     let stayHeld = held == .stay && offer.key == keptKey
     if !again, !stayHeld, let last = offeredAt[deviceKey], now.timeIntervalSince(last.at) < Offers.OFFER_REPEAT {
       return nil
@@ -220,7 +219,10 @@ final class OfferThrottle {
   /// The listener answered `offer` with Stay: a move made while it showed is the Stay's, so only a
   /// later one offers its place again (the phone's `latest.moves`).
   func stayed(_ offer: PlaceOffer, for ref: BookRef, local: LocalMoves) {
-    let device = offer.key.lastIndex(of: "|").map { String(offer.key[..<$0]) } ?? offer.key
-    offeredAt["\(ref.key)|\(device)"]?.local.moves = local.moves
+    offeredAt["\(ref.key)|\(Self.deviceOf(offer))"]?.local.moves = local.moves
+  }
+
+  private static func deviceOf(_ offer: PlaceOffer) -> String {
+    offer.key.lastIndex(of: "|").map { String(offer.key[..<$0]) } ?? offer.key
   }
 }
