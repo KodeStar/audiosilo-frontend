@@ -1765,6 +1765,37 @@ describe('with listening_sync', () => {
     ]);
   });
 
+  // fe#585: Control Center's Rewind 15 while paused. No span is open, and the engine tells
+  // the move before its place reaches the snapshot: where it was says it moved back.
+  it('paused, a lock-screen move back told before the snapshot moves is moved_back', async () => {
+    await start();
+    pushSnapshot(snap('paused', 0, 20));
+    await settle();
+    remoteMove(0, 5);
+    pushSnapshot(snap('paused', 0, 5));
+    await settle();
+    expect(mockAppended.map((e) => e.kind === 'listen' && [e.start, e.to_pos])).toEqual([
+      ['moved_back', 5],
+    ]);
+    // The next play begins with the move's reason.
+    pushSnapshot(snap('playing', 0, 5));
+    pushSnapshot(snap('paused', 0, 9));
+    await settle();
+    expect(mockClosed.at(-1)).toMatchObject({ start: 'moved_back' });
+  });
+
+  it('paused, a lock-screen move forward is a jump', async () => {
+    await start();
+    pushSnapshot(snap('paused', 0, 20));
+    await settle();
+    remoteMove(0, 50);
+    pushSnapshot(snap('paused', 0, 50));
+    await settle();
+    expect(mockAppended.map((e) => e.kind === 'listen' && [e.start, e.to_pos])).toEqual([
+      ['jump', 50],
+    ]);
+  });
+
   it('an explicit 0 is a restart; an explicit place is a jump', async () => {
     await start(0);
     pushSnapshot(snap('playing', 0, 1));

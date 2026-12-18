@@ -205,6 +205,7 @@ import {
   selectBookKey,
   selectBookPosition,
   selectCurrentChapter,
+  selectCurrentChapterIndex,
   selectIsEnded,
   selectIsPlaying,
   selectIsTransportLive,
@@ -4364,6 +4365,8 @@ describe('a book whose files have no known length', () => {
     expect(selectCurrentChapter(usePlayer.getState())?.title).toBe('Part 2');
     pushSnapshot(snap('playing', 30, { trackIndex: 1 }));
     expect(selectCurrentChapter(usePlayer.getState())?.title).toBe('Part 2');
+    // Its place in the chapter list (the timeline's and the chapters panel's row).
+    expect(selectCurrentChapterIndex(usePlayer.getState())).toBe(1);
   });
 
   it('keeps the whole-book save floor within a file and rebases it on a forward tied-file transition', async () => {
@@ -4418,6 +4421,62 @@ describe('a book whose files have no known length', () => {
     pushSnapshot(snap('paused', 4, { trackIndex: 2 }));
     await flushMicrotasks();
     expect(savedPositions()).toContain(104);
+  });
+
+  // fe#462: a save between a tied-file change and the new file's first tick, its report still
+  // carrying the old file's seconds, raised the floor to them: every save refused after.
+  it("never raises the floor to the old file's seconds a save in the next tied file carries", async () => {
+    const prefix = { ...chapters.files[0], rel_path: 'intro', duration: 100, seq: -1 };
+    const data = { ...chapters, files: [prefix, ...chapters.files] };
+    await usePlayer.getState().playBook('c1', 2, book, data, 300);
+    pushSnapshot(snap('playing', 220, { trackIndex: 1 }));
+    pushSnapshot(snap('paused', 220, { trackIndex: 1 }));
+    await flushMicrotasks();
+    pushSnapshot(snap('playing', 220, { trackIndex: 1 }));
+    // A save while the report names the next file at the old one's seconds.
+    pushSnapshot(snap('paused', 220, { trackIndex: 2 }));
+    await flushMicrotasks();
+    mockSaveProgress.mockClear();
+    pushSnapshot(snap('playing', 2, { trackIndex: 2 }));
+    pushSnapshot(snap('paused', 4, { trackIndex: 2 }));
+    await flushMicrotasks();
+    expect(savedPositions()).toContain(104);
+  });
+
+  // #348: the floor is compared in play order, so higher seconds in an EARLIER file of
+  // unknown length are no place past it (a slip), and only a move of the listener's lowers it.
+  it('refuses a slip into an earlier tied file even at higher whole-book seconds', async () => {
+    await usePlayer.getState().playBook('c1', 2, book, chapters, 30, { path: files[1], pos: 30 });
+    pushSnapshot(snap('playing', 40, { trackIndex: 1 }));
+    pushSnapshot(snap('paused', 40, { trackIndex: 1 }));
+    await flushMicrotasks();
+    mockSaveProgress.mockClear();
+    pushSnapshot(snap('playing', 300, { trackIndex: 0 }));
+    pushSnapshot(snap('paused', 300, { trackIndex: 0 }));
+    await flushMicrotasks();
+    expect(savedPositions()).toEqual([]);
+    // The listener's own move back into the first file lowers the floor there.
+    await usePlayer.getState().goToTrack(0);
+    pushSnapshot(snap('playing', 0, { trackIndex: 0 }));
+    pushSnapshot(snap('paused', 90, { trackIndex: 0 }));
+    await flushMicrotasks();
+    expect(savedPositions()).toContain(90);
+  });
+
+  // fe#462: a skip never jumps over a file of unknown length by whole-book seconds.
+  it('skips within a file of unknown length, never into a later file', async () => {
+    const data = {
+      ...chapters,
+      files: chapters.files.map((f, i) => ({ ...f, duration: i === 0 ? 0 : 60 })),
+    };
+    await usePlayer.getState().playBook('c1', 2, book, data, 0);
+    pushSnapshot(snap('playing', 50, { trackIndex: 0 }));
+    (mockSvc.seekTo as jest.Mock).mockClear();
+    (mockSvc.skipToTrack as jest.Mock).mockClear();
+    await usePlayer.getState().skipSeconds(30);
+    // Whole-book 80 is 20 s into the second file (both start at 0): the skip stays in the first.
+    expect(mockSvc.skipToTrack).not.toHaveBeenCalled();
+    expect((mockSvc.seekTo as jest.Mock).mock.lastCall).toEqual([80, 0]);
   });
 
   it('Retry keeps the file that established the floor when a low snapshot names a different tied file', async () => {

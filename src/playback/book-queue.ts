@@ -318,12 +318,8 @@ export function buildBookQueue(
     };
   });
 
-  const offsets: number[] = [];
-  let acc = 0;
-  for (const s of specs) {
-    offsets.push(acc);
-    acc += s.duration > 0 ? s.duration : 0;
-  }
+  const offsets = fileStartsOf(specs);
+  const acc = specs.reduce((sum, s) => sum + (s.duration > 0 ? s.duration : 0), 0);
 
   // Recompute each chapter's whole-book offset from our own file durations +
   // the in-file start (its file by `fileIndexOf`). The server's book_offset is
@@ -515,7 +511,7 @@ const chapterWinsTie = (a: Chapter, b: Chapter) =>
  * chapter's) names it as `prefer`: among the tracks sharing the offset it is that one.
  */
 export function locate(
-  offsets: number[],
+  offsets: readonly number[],
   bookPosition: number,
   prefer?: number,
 ): { index: number; positionInTrack: number } {
@@ -569,6 +565,128 @@ export function locateBookPlace(
 ) {
   return (
     (file && filePlaceIn(queue, libraryId, file.path, file.pos)) ?? locate(queue.offsets, position)
+  );
+}
+
+/** Each file's whole-book start, in play order: the lengths before it summed (a file of
+ * unknown length, 0, adds none, so the file after it shares its start). */
+export function fileStartsOf(files: readonly { duration: number }[]): number[] {
+  const starts: number[] = [];
+  let at = 0;
+  for (const f of files) {
+    starts.push(at);
+    at += f.duration > 0 ? f.duration : 0;
+  }
+  return starts;
+}
+
+/** Do files share a whole-book start (one of unknown length before the next)? Then
+ * whole-book seconds do not order places in different files: a file of unknown length plays
+ * on past the next one's start. */
+export const hasTiedFiles = (offsets: readonly number[]): boolean =>
+  offsets.some((o, i) => i > 0 && o === offsets[i - 1]);
+
+/** Does every file from `a` up to (not including) `b`, or from `b` up to `a`, have a known
+ * length? Then whole-book seconds order places in the two files. */
+function lengthsKnownBetween(offsets: readonly number[], a: number, b: number): boolean {
+  for (let i = Math.min(a, b); i < Math.max(a, b); i++) {
+    if (!(offsets[i + 1] > offsets[i])) return false;
+  }
+  return true;
+}
+
+/** A place on the whole-book timeline with the file it is in (the resume floor's shape). */
+export type FilePlaceAt = { position: number; trackIndex: number };
+
+/**
+ * How far `place` is behind `mark` in play order, seconds (negative: ahead of it). Whole-book
+ * seconds within one file, or between files whose lengths are all known; across a file of
+ * unknown length the seconds say nothing, so the file order alone does: a later file is
+ * ahead (`-Infinity`), an earlier one behind (`Infinity`). The resume floor's measure.
+ */
+export function placeBehind(
+  offsets: readonly number[],
+  place: FilePlaceAt,
+  mark: FilePlaceAt,
+): number {
+  if (
+    place.trackIndex === mark.trackIndex ||
+    lengthsKnownBetween(offsets, place.trackIndex, mark.trackIndex)
+  ) {
+    return mark.position - place.position;
+  }
+  return place.trackIndex > mark.trackIndex ? -Infinity : Infinity;
+}
+
+/**
+ * Where a skip of `delta` seconds from second `position` of file `trackIndex` lands, in play
+ * order. Across files of known length it is the whole-book skip (held to the book's ends); a
+ * file of unknown length is never skipped over: forward the place stays in it (it plays on
+ * past the next file's start), and back it stops at the start of the file after it.
+ */
+export function skipPlace(
+  queue: { offsets: readonly number[]; total: number },
+  trackIndex: number,
+  position: number,
+  delta: number,
+): { index: number; positionInTrack: number } {
+  const { offsets, total } = queue;
+  const last = offsets.length - 1;
+  const lengthOf = (i: number) => (offsets[i + 1] ?? total) - offsets[i];
+  let index = Math.max(0, Math.min(trackIndex, last));
+  let at = position + delta;
+  while (at < 0 && index > 0) {
+    const before = lengthOf(index - 1);
+    if (!(before > 0)) return { index, positionInTrack: 0 };
+    index--;
+    at += before;
+  }
+  if (at < 0) return { index, positionInTrack: 0 };
+  while (index < last && lengthOf(index) > 0 && at >= lengthOf(index)) {
+    at -= lengthOf(index);
+    index++;
+  }
+  const length = lengthOf(index);
+  return { index, positionInTrack: index === last && length > 0 ? Math.min(at, length) : at };
+}
+
+/**
+ * Can a stop at `chapter`'s end be told by whole-book seconds from a place in file
+ * `trackIndex` (the sleep timer's end of chapter)? Always, unless files share a start: then
+ * only the end of a chapter with a length of its own, in the playing file or in a later file
+ * with every length up to it known. Any other end falls somewhere inside a file of unknown
+ * length on the whole-book timeline (or is no end: a chapter of no length there runs to its
+ * file's unknown end), and a stop there would be mid-file.
+ */
+export function endReachable(
+  chapter: Pick<Chapter, 'file_index' | 'start' | 'end'>,
+  offsets: readonly number[],
+  trackIndex: number,
+): boolean {
+  if (!hasTiedFiles(offsets)) return true;
+  const file = chapter.file_index;
+  return (
+    chapter.end > chapter.start &&
+    (file === trackIndex ||
+      (file > trackIndex &&
+        file < offsets.length &&
+        lengthsKnownBetween(offsets, trackIndex, file)))
+  );
+}
+
+/** Can the end of the book be told by whole-book seconds from a place in file `trackIndex`
+ * (`endReachable`'s rule for the book's end)? */
+export function bookEndReachable(
+  queue: { offsets: readonly number[]; total: number },
+  trackIndex: number,
+): boolean {
+  const { offsets, total } = queue;
+  const last = offsets.length - 1;
+  return (
+    !hasTiedFiles(offsets) ||
+    (trackIndex <= last &&
+      lengthsKnownBetween(offsets, trackIndex, last) &&
+      total > (offsets[last] ?? 0))
   );
 }
 
@@ -693,9 +811,12 @@ export function nextChapterEnd(
   bookPosition: number,
   rate: number,
   minSeconds: number,
+  /** Only ends this says a stop can be told at (`endReachable` from the playing file). */
+  reachable?: (chapter: Chapter) => boolean,
 ): ChapterCountdown | null {
   let nearest: ChapterCountdown | null = null;
   for (const chapter of chapters) {
+    if (reachable && !reachable(chapter)) continue;
     const endPosition = chapterEndPosition(chapter);
     const untilEnd = wallClockSeconds(endPosition - bookPosition, rate);
     if (untilEnd > minSeconds && (nearest === null || endPosition < nearest.endPosition)) {

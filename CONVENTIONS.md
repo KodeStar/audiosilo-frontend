@@ -2806,10 +2806,21 @@ media GETs only.
   markers between equal starts. So in a book whose files share a start, previous and next
   step in file order from the playing file's place (`stepInFileOrder` in `transport.ts`,
   `ChapterNav.step` on both watches) and seek to a file place; with every length known they
-  keep whole-book seconds. The phone and the watch Core tests read the same cases in
-  `watch-core/Tests/WatchCoreTests/Fixtures/timeline-ties.json` (fe#348).
-  The save floor stays in whole-book seconds. When playback advances to a later file with
-  the same offset, the floor can move back to that file's start. A same-book queue swap
+  keep whole-book seconds. A chapter that maps to no file steps where a seek to its
+  whole-book start lands (`locate`, the playing file among files sharing it). A skip goes in
+  play order too (`skipPlace`): never over a file of unknown length, forward it stays in it,
+  back it stops at the start of the file after it. The phone and the watch Core tests read
+  the same cases in `watch-core/Tests/WatchCoreTests/Fixtures/timeline-ties.json` (fe#348);
+  the cases the watches do not follow yet wait in `timeline-ties-pending.json` (the phone
+  runs both). The save floor (`resumeFloor`) is a whole-book place with its file, compared in
+  play order (`placeBehind`): across a file of unknown length a later file is ahead and an
+  earlier one behind, whatever the seconds. Raised into such a later file, it takes that
+  file's start, since a report naming the new file can carry the old one's seconds until its
+  first tick. The sleep timer's end of chapter (`endReachable`, the tile, a shake, the stop
+  after rows) stops only at an end it can tell by whole-book seconds: in a book whose files
+  share a start, a chapter with a length of its own in the playing file or in a later one
+  with every length up to it known; else no chapter target (a duration instead). A same-book
+  queue swap
   that reorders the files or moves their offsets (a reordered Retry, a download measuring
   other lengths) resets the jump-undo baseline and drops a live chip.
 - **An engine's file length is not the book's** (`fileDurationOf`, `engineFault` in
@@ -3177,7 +3188,9 @@ media GETs only.
     reachable, a rate change, a reconnect, backgrounding
     (`listening-sync.ts`) and the web page hiding; offline the tick leaves it open (the 5 s keep
     below stores it), and either way a span is cut after an hour of wall clock (`MAX_SPAN_MS`;
-    the server refuses one over 24 h). A move while paused is sent at once as a span that moved nowhere. A
+    the server refuses one over 24 h). A move while paused is sent at once as a span that moved nowhere
+    (a remote one, the lock screen's Rewind 15, is `moved_back` by the place the book showed
+    before it, read before the move reaches the snapshot, fe#585). A
     deliberate move nothing was heard after (`spanIsBareMove`, a pause or a cut under a second
     behind a seek) gives the next span its reason, as a paused move does: its event can come back
     `not_applied`/`older` when sent apart from the span before it (a reason asked for, Stay's

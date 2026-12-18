@@ -46,14 +46,17 @@ import {
   FINISHED_TOLERANCE,
   locate,
   locateBookPlace,
+  placeBehind,
   queueEndsBook,
   restreamQueue,
   restreamTracks,
   shortOfFileEnd,
+  skipPlace,
   toBookPosition,
   trackIdOf,
   trackIndexById,
   type BookQueue,
+  type FilePlaceAt,
 } from './book-queue';
 import {
   bookSourceOf,
@@ -615,8 +618,9 @@ const CAST_GIVE_WAY_FENCE_MS = 3_000;
 /** The whole-book position the current book resumed from, kept as a running high-water
  * mark. `persist` refuses to save a position far below this unless the user deliberately
  * seeked back (which lowers it) - so a slipped-through restart-at-0 can never overwrite
- * real saved progress. The file disambiguates that mark where offsets tie. Reset per book in `playBook`. */
-let resumeFloor = { position: 0, trackIndex: 0 };
+ * real saved progress. Compared in play order (`floorGap`): where files share a start, the
+ * file decides, not the seconds. Reset per book in `playBook`. */
+let resumeFloor: FilePlaceAt = { position: 0, trackIndex: 0 };
 /** The book (`contentKey`) whose session began at a place not checked against its server
  * (`ResumeLookup.unchecked`): on the legacy PUT path its saves carry the replay guard
  * (`ProgressSave.guard`, fe#198) until one of them is PUT. Set per session in `playBook`,
@@ -988,22 +992,34 @@ const SAVE_INTERVAL_MS = 15_000;
 const QUIET_SAVE_INTERVAL_MS = 60_000;
 const SLIP_TOLERANCE = 60; // a save more than this far below the resume floor is suspect
 
+/** How far `place` is behind the resume floor in `np`'s play order, seconds (negative:
+ * ahead): whole-book seconds, except across a file of unknown length, where a later file is
+ * ahead and an earlier one behind whatever their seconds (`placeBehind`). */
+function floorGap(np: NowPlaying, place: FilePlaceAt): number {
+  return placeBehind(np.queue.offsets, place, resumeFloor);
+}
+
 /** Lower the resume floor after a deliberate user seek/jump, so a legitimate backward
  * move (or a restart) is allowed to save instead of being blocked by the guard. */
-function lowerFloorTo(bookPosition: number, trackIndex: number) {
-  if (Number.isFinite(bookPosition) && bookPosition <= resumeFloor.position) {
-    resumeFloor = { position: Math.max(0, bookPosition), trackIndex };
+function lowerFloorTo(np: NowPlaying, place: FilePlaceAt) {
+  if (Number.isFinite(place.position) && floorGap(np, place) >= 0) {
+    resumeFloor = { position: Math.max(0, place.position), trackIndex: place.trackIndex };
   }
 }
 
 /** A move of the listener's own in the loaded book (a seek, a track jump, a book
  * started): the place chosen (`choosePlaceHere`), any move to another tab's place given up on
- * called off (`lateTabSeek`), and, given where it lands, the resume floor lowered to it
- * (`lowerFloorTo`). */
-function userMoved(bookPosition?: number, trackIndex = 0) {
+ * called off (`lateTabSeek`), and, given where it lands (`position` seconds into file
+ * `trackIndex` of `np`), the resume floor lowered to it (`lowerFloorTo`). */
+function userMoved(to?: { np: NowPlaying; trackIndex: number; position: number }) {
   clearLateTabSeek();
   choosePlaceHere();
-  if (bookPosition !== undefined) lowerFloorTo(bookPosition, trackIndex);
+  if (to) {
+    lowerFloorTo(to.np, {
+      position: toBookPosition(to.np.queue.offsets, to.trackIndex, to.position),
+      trackIndex: to.trackIndex,
+    });
+  }
 }
 
 /** The listener chose the loaded book's place in this tab: counted for the place reconcile
@@ -1224,8 +1240,10 @@ async function persist(opts?: {
   // saves the listener's chosen place before unloading (where the span closed, and the one
   // an Undo goes back to), and does not raise the floor there.
   if (seeking?.landedAt === null && !forceFinished && !opts?.leaving) return;
-  const end =
-    pendingSeekEnd(nowPlaying) ?? endAt(nowPlaying, snapshot.trackIndex, snapshot.position);
+  const seekEnd = pendingSeekEnd(nowPlaying);
+  const end = seekEnd ?? endAt(nowPlaying, snapshot.trackIndex, snapshot.position);
+  // The file the place is in (the floor is compared in play order, `floorGap`).
+  const trackIndex = seekEnd && seeking ? seeking.trackIndex : snapshot.trackIndex;
   let position = end?.pos ?? Number.NaN;
   // An engine reporting NaN (a stream with no length yet) has no place to save; a finish
   // still saves (at the book's end).
@@ -1242,10 +1260,18 @@ async function persist(opts?: {
     // is treated as a spurious reset and not saved. The server is last-write-wins, so a
     // small-position save with a newer timestamp would otherwise permanently overwrite the
     // user's place.
-    if (position < resumeFloor.position - SLIP_TOLERANCE) return;
-    // Advanced on an engine place only, never a seek's target.
-    if (!seeking && position >= resumeFloor.position)
-      resumeFloor = { position, trackIndex: snapshot.trackIndex };
+    const behind = floorGap(nowPlaying, { position, trackIndex });
+    if (behind > SLIP_TOLERANCE) return;
+    // Advanced on an engine place only, never a seek's target. Into a later file past one of
+    // unknown length, only to that file's start: until its first tick, the report naming the
+    // new file can still carry the old one's seconds (Android's item change), and a floor
+    // raised to those would refuse every save until playback passed them again.
+    if (!seeking && behind <= 0) {
+      resumeFloor =
+        behind === -Infinity
+          ? { position: nowPlaying.queue.offsets[trackIndex] ?? position, trackIndex }
+          : { position, trackIndex };
+    }
   }
   const key = contentKeyOf(nowPlaying);
   // A queued save of this session PUT since (a replay): the guard is over.
@@ -1654,8 +1680,11 @@ function engineEnd(): SpanEnd | null {
   const { nowPlaying: np, snapshot, loadingBook } = usePlayer.getState();
   if (!np || loadingBook || heldBySwap(np, snapshot.trackIndex)) return null;
   if (quietAdopted === contentKeyOf(np)) return null;
-  const end = pendingSeekEnd(np) ?? endAt(np, snapshot.trackIndex, snapshot.position);
-  if (!end || end.pos < resumeFloor.position - SLIP_TOLERANCE) return null;
+  const seeking = seekOf(np);
+  const seekEnd = pendingSeekEnd(np);
+  const end = seekEnd ?? endAt(np, snapshot.trackIndex, snapshot.position);
+  const trackIndex = seekEnd && seeking ? seeking.trackIndex : snapshot.trackIndex;
+  if (!end || floorGap(np, { position: end.pos, trackIndex }) > SLIP_TOLERANCE) return null;
   return end;
 }
 
@@ -2063,7 +2092,7 @@ function landGivenUpSeek(ask: EngineAsk) {
   const np = usePlayer.getState().nowPlaying;
   if (ask.seq !== askSeq || np !== ask.np || pendingSeek) return;
   moveListeningSpan(endAt(np, ask.trackIndex, ask.position), { from: span?.to ?? null });
-  userMoved(toBookPosition(np.queue.offsets, ask.trackIndex, ask.position), ask.trackIndex);
+  userMoved({ np, trackIndex: ask.trackIndex, position: ask.position });
   // From where the engine played on to (`staleSinceSeek`): the seeks it left were dropped.
   noteMoveLeft(np, { trackIndex: ask.trackIndex, position: ask.position }, ask);
   pendingSeek = ask;
@@ -2130,9 +2159,13 @@ function pendingSeekEnd(np: NowPlaying): SpanEnd | null {
  * was last seen; `from: null`, the engine has moved already and where it was is not known)
  * and the next one begins at the target with the move's reason. Paused, the move is sent at
  * once as a span of its own that moved nowhere (the place syncs as a PUT did), and the next
- * play begins with the same reason.
+ * play begins with the same reason. `was`: where the place was before a move with no span
+ * to end, for its reason only (a move back is `moved_back`); never a reason to send nothing.
  */
-function moveListeningSpan(target: SpanEnd | null, opts: { from?: SpanEnd | null } = {}) {
+function moveListeningSpan(
+  target: SpanEnd | null,
+  opts: { from?: SpanEnd | null; was?: SpanEnd | null } = {},
+) {
   const np = usePlayer.getState().nowPlaying;
   if (!np || !usesListeningSync(np.connectionId)) return;
   const before =
@@ -2144,7 +2177,7 @@ function moveListeningSpan(target: SpanEnd | null, opts: { from?: SpanEnd | null
   // A place that is not one (NaN) moves nothing: the span just ends where it was.
   if (!target) return;
   // From where the span ended: a late tick a rewind's span refused is not where this began.
-  const was = closed && sameBook(closed, np) ? closed.to : before;
+  const was = closed && sameBook(closed, np) ? closed.to : (before ?? opts.was ?? null);
   const reason: ListeningStart = was && target.pos < was.pos - 1 ? 'moved_back' : 'jump';
   if ((closed || movingToTabPlace(np)) && isPlayingState(usePlayer.getState().snapshot.state)) {
     clearLateTabSeek();
@@ -3064,15 +3097,15 @@ function reloadPlace(np: NowPlaying, keepFile = false): { index: number; positio
   // reached the snapshot yet is the place (`pendingSeek`), not the one it left.
   const seeking = keepFile && !seekReported ? seekOf(np) : null;
   if (seeking) return { index: seeking.trackIndex, positionInTrack: seeking.position };
-  const live = selectBookPosition(player);
+  const live = { position: selectBookPosition(player), trackIndex: player.snapshot.trackIndex };
+  // At or past the floor in play order (`floorGap`). An engine with no place yet (NaN)
+  // reloads at the floor, not at NaN.
+  const atFloor = Number.isFinite(live.position) && floorGap(np, live) <= 0;
   // A source change keeps the current file even at its exact end, where a lookup by
   // whole-book seconds would choose the next file.
-  if (keepFile && Number.isFinite(live) && live >= resumeFloor.position)
+  if (keepFile && atFloor)
     return { index: player.snapshot.trackIndex, positionInTrack: player.snapshot.position };
-  // Not `<`: an engine with no place yet (NaN) reloads at the floor, not at NaN.
-  const { position, trackIndex: index } = !(live >= resumeFloor.position)
-    ? resumeFloor
-    : { position: live, trackIndex: player.snapshot.trackIndex };
+  const { position, trackIndex: index } = atFloor ? live : resumeFloor;
   const { offsets } = np.queue;
   const start = offsets[index];
   if (start !== undefined && (start === offsets[index - 1] || start === offsets[index + 1])) {
@@ -4782,24 +4815,9 @@ async function createService(): Promise<PlaybackService> {
         pauseFaultedEngine(svc, np, raw.state);
         snapshot = fault;
       } else {
-        // Unknown file lengths give consecutive tracks the same book offset. A natural
-        // advance starts a new file at zero even after minutes of listening in the last.
-        // Also on a report after the file change's, which can carry no place yet (NaN) or,
-        // until the new file's first tick, the old file's (Android's item change).
-        // Only a place below the floor: one still carrying the old file's seconds can equal
-        // it, and taking that would end the rebase before the new file's first tick.
-        const offset = np.queue.offsets[snapshot.trackIndex];
-        const at = toBookPosition(np.queue.offsets, snapshot.trackIndex, snapshot.position);
-        if (
-          !askedPlace &&
-          snapshot.trackIndex > resumeFloor.trackIndex &&
-          offset !== undefined &&
-          at < resumeFloor.position &&
-          (offset === np.queue.offsets[resumeFloor.trackIndex] ||
-            (snapshot.trackIndex > prev.trackIndex && offset === np.queue.offsets[prev.trackIndex]))
-        ) {
-          lowerFloorTo(at, snapshot.trackIndex);
-        }
+        // Unknown file lengths give consecutive tracks the same book offset: a natural
+        // advance starts a new file at zero even after minutes of listening in the last. The
+        // floor needs no rebase for it, being compared in play order (`floorGap`).
         const duration = fileDurationOf(np.queue, snapshot.trackIndex, snapshot.duration);
         if (duration !== snapshot.duration) snapshot = { ...snapshot, duration };
       }
@@ -5058,6 +5076,7 @@ async function createService(): Promise<PlaybackService> {
     // Where the move left, for a report from before it that comes after it (`staleSinceSeek`):
     // read now, a hot-swap's commit above having moved the snapshot onto the download's queue.
     const { trackIndex: leftIndex, position: leftAt } = usePlayer.getState().snapshot;
+    const shownBefore = np && !from ? engineEnd() : null;
     const prior = seekLeft;
     const going = np ? seekOf(np) : null;
     // A faulted engine's reports, or an errored book's, are not heard (`reportsUnheard`): the
@@ -5068,12 +5087,15 @@ async function createService(): Promise<PlaybackService> {
       showPlace(np, trackIndex, positionInTrack, loadedFaulted());
     }
     if (np) {
-      moveListeningSpan(endAt(np, trackIndex, positionInTrack), { from });
+      // Paused there is no span to end, so no `from`; the place the book showed before the
+      // move (read before `showPlace` moves it) still says a move back is one (fe#585: Control
+      // Center's Rewind 15 while paused was logged as a jump).
+      moveListeningSpan(endAt(np, trackIndex, positionInTrack), {
+        from,
+        was: from ? undefined : shownBefore,
+      });
     }
-    userMoved(
-      np ? toBookPosition(np.queue.offsets, trackIndex, positionInTrack) : undefined,
-      trackIndex,
-    );
+    userMoved(np ? { np, trackIndex, position: positionInTrack } : undefined);
     dropSeeks();
     if (np) {
       noteMoveLeft(
@@ -5865,7 +5887,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       ? locateBookPlace(np.queue, np.libraryId, clamped, file)
       : locate(np.queue.offsets, clamped, seeking?.trackIndex ?? get().snapshot.trackIndex);
     moveListeningSpan(endAt(np, target.index, target.positionInTrack));
-    userMoved(toBookPosition(np.queue.offsets, target.index, target.positionInTrack), target.index);
+    userMoved({ np, trackIndex: target.index, position: target.positionInTrack });
     // A faulted engine sits in another file than the snapshot's (`engineFault`): it is put in
     // the target's by its index, never sought within whatever file it is in. So is one in
     // error: a failed item may never settle a seek (iOS), while a rebuild settles at once.
@@ -5891,7 +5913,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
         : (np?.queue.tracks[trackIndex]?.duration ?? 0);
     const pos = Math.max(0, dur > 0 ? Math.min(positionInTrack, dur) : positionInTrack);
     if (np) moveListeningSpan(endAt(np, trackIndex, pos));
-    userMoved(np ? toBookPosition(np.queue.offsets, trackIndex, pos) : undefined, trackIndex);
+    userMoved(np ? { np, trackIndex, position: pos } : undefined);
     // A faulted engine sits in another file than the snapshot's (`engineFault`): put in it.
     // So is one in error, rebuilt (`seekBook`).
     const unheard = reportsUnheard();
@@ -5909,7 +5931,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     const i = Math.max(0, Math.min(index, np.queue.tracks.length - 1));
     const svc = service ?? (await ensureService());
     moveListeningSpan(endAt(np, i, 0));
-    userMoved(toBookPosition(np.queue.offsets, i, 0), i);
+    userMoved({ np, trackIndex: i, position: 0 });
     await listenerMove(np, i, 0, (file, seconds) => svc.skipToTrack(file, seconds));
     void persist();
   },
@@ -5924,8 +5946,15 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       await get().seekInTrack(here.position + delta);
       return;
     }
-    const pos = toBookPosition(np.queue.offsets, here.trackIndex, here.position);
-    await get().seekBook(Math.max(0, Math.min(np.queue.total, pos + delta)));
+    if (!Number.isFinite(here.position)) return;
+    // In play order: never over a file of unknown length (`skipPlace`), so the place is
+    // sought as a file place, not by whole-book seconds those files share.
+    const to = skipPlace(np.queue, here.trackIndex, here.position, delta);
+    const file = fileOf(np, to.index);
+    await get().seekBook(
+      toBookPosition(np.queue.offsets, to.index, to.positionInTrack),
+      file ? { path: file, pos: to.positionInTrack } : undefined,
+    );
   },
 
   setRate: async (rate) => {
@@ -7253,13 +7282,49 @@ export const selectBookPosition = (s: PlayerState): number =>
     ? toBookPosition(s.nowPlaying.queue.offsets, s.snapshot.trackIndex, s.snapshot.position)
     : 0;
 
+/** Memo for `selectCurrentChapter`: the last answer and what it was read from. */
+let currentChapterMemo: {
+  nowPlaying: NowPlaying;
+  chapters: Chapter[];
+  offsets: number[];
+  trackIndex: number;
+  position: number;
+  chapter: Chapter | null;
+} | null = null;
+
 /** The chapter playing. Chapters that share a start (files of unknown length) are told
- * apart by the file playing (`chapterAt`). */
+ * apart by the file playing (`chapterAt`). Memoised on the book, its chapters and the place:
+ * a dozen subscribers read it on every tick, and each read is two scans of the chapters. */
 export const selectCurrentChapter = (s: PlayerState): Chapter | null => {
   const np = s.nowPlaying;
   if (!np) return null;
-  const playing = fileOf(np, s.snapshot.trackIndex);
-  return chapterAt(np.queue.chapters, selectBookPosition(s), (filePath) => filePath === playing);
+  const { trackIndex, position } = s.snapshot;
+  const memo = currentChapterMemo;
+  if (
+    memo?.nowPlaying === np &&
+    memo.chapters === np.queue.chapters &&
+    memo.offsets === np.queue.offsets &&
+    memo.trackIndex === trackIndex &&
+    Object.is(memo.position, position)
+  ) {
+    return memo.chapter;
+  }
+  const playing = fileOf(np, trackIndex);
+  const chapter = chapterAt(
+    np.queue.chapters,
+    selectBookPosition(s),
+    (filePath) => filePath === playing,
+  );
+  const { chapters, offsets } = np.queue;
+  currentChapterMemo = { nowPlaying: np, chapters, offsets, trackIndex, position, chapter };
+  return chapter;
+};
+
+/** The playing chapter's place in the queue's chapter list (`selectCurrentChapter`), -1 with
+ * none: a timeline or list position, which a chapter's own `index` need not be. */
+export const selectCurrentChapterIndex = (s: PlayerState): number => {
+  const chapter = selectCurrentChapter(s);
+  return chapter ? (s.nowPlaying?.queue.chapters.indexOf(chapter) ?? -1) : -1;
 };
 
 /** Memo for `selectBookKey`, keyed on the `nowPlaying` OBJECT. */

@@ -17,12 +17,16 @@ import {
   placeEndsBook,
   restreamTracks,
   shortOfFileEnd,
+  skipPlace,
   synthesizeChapters,
   toBookPosition,
 } from '@/playback/book-queue';
 import { chapterList, rowAt } from '@/components/book/book-page-model';
 import { stepSegment } from '@/components/player/transport';
 import vectors from '../../watch-core/Tests/WatchCoreTests/Fixtures/timeline-ties.json';
+// Cases the watch ports do not follow yet (cut 10c ports them, then folds them into
+// timeline-ties.json): skips in play order, and a chapter that maps to no file (marker file -1).
+import pendingVectors from '../../watch-core/Tests/WatchCoreTests/Fixtures/timeline-ties-pending.json';
 import { toNativeTrack } from '@/playback/types';
 
 // A fake client exposing only what the queue builder calls.
@@ -476,7 +480,11 @@ describe('synthesizeChapters', () => {
 describe('timeline math', () => {
   const offsets = [0, 60, 160];
 
-  it.each(vectors)('$name (shared with watchOS and Wear OS)', (v) => {
+  type Vector = (typeof vectors)[number] & {
+    steps?: { at: number[]; next: number[] | null; previous: number[] | null }[];
+    skips?: { at: number[]; by: number; to: number[] }[];
+  };
+  it.each<Vector>([...vectors, ...pendingVectors])('$name (shared with the watches)', (v) => {
     const files = v.durations.map((duration, seq) => ({
       rel_path: `p${seq}`,
       seq,
@@ -484,12 +492,12 @@ describe('timeline math', () => {
       size: 1,
       format: 'mp3',
     }));
-    // A marker is [file, start] or [file, start, end].
+    // A marker is [file, start] or [file, start, end]; file -1 is a file the book lacks.
     const chapters = v.markers.map(([f, start, end], index) =>
       chapter({
         index,
-        file_index: index === v.missingPathAt ? f : 0,
-        file_path: index === v.missingPathAt ? '' : `p${f}`,
+        file_index: f < 0 ? -1 : index === v.missingPathAt ? f : 0,
+        file_path: f < 0 ? 'gone' : index === v.missingPathAt ? '' : `p${f}`,
         start,
         ...(end !== undefined ? { end } : {}),
       }),
@@ -540,6 +548,16 @@ describe('timeline math', () => {
         );
         expect([v.name, dir, at, landed]).toEqual([v.name, dir, at, want]);
       }
+    }
+    // A skip of `by` seconds from a place in a file, as [file, seconds in it] where it lands.
+    for (const { at, by, to } of v.skips ?? []) {
+      const landed = skipPlace(q, at[0], at[1], by);
+      expect([v.name, at, by, [landed.index, landed.positionInTrack]]).toEqual([
+        v.name,
+        at,
+        by,
+        to,
+      ]);
     }
   });
 

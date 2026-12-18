@@ -31,7 +31,12 @@ export type MockNowPlaying = {
   connectionId: string;
   libraryId: number;
   path: string;
-  queue: { chapters: Chapter[]; total: number; syntheticChapters?: boolean };
+  queue: {
+    chapters: Chapter[];
+    total: number;
+    syntheticChapters?: boolean;
+    offsets?: number[];
+  };
 };
 
 export type MockSnapshot = {
@@ -168,6 +173,15 @@ function buildPlayerStoreMock() {
       const chapters = s.nowPlaying?.queue.chapters ?? [];
       let found: Chapter | null = null;
       for (const c of chapters) if (c.book_offset <= s.bookPosition) found = c;
+      return found;
+    },
+    /** The same chapter's place in the chapter list, -1 with none. */
+    selectCurrentChapterIndex: (s: PlayerMockState): number => {
+      const chapters = s.nowPlaying?.queue.chapters ?? [];
+      let found = -1;
+      chapters.forEach((c, i) => {
+        if (c.book_offset <= s.bookPosition) found = i;
+      });
       return found;
     },
     /** The strict reading: audio is coming out of the speaker. */
