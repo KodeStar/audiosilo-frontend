@@ -1152,6 +1152,10 @@ type PlayerState = {
   /** Jump to a track by index (multi-file books without a reliable timeline). */
   goToTrack: (index: number) => Promise<void>;
   skipSeconds: (delta: number) => Promise<void>;
+  /** Where a move relative to the place begins (a skip, Previous/Next: `stepSegment`): the
+   * target of a seek still landing, else the engine's place (`snapshot`). Two quick presses
+   * then move on from the first's target, not twice from where the engine still reports. */
+  landingPlace: () => { trackIndex: number; position: number };
   setRate: (rate: number) => Promise<void>;
   /** Apply an output gain to the engine - the sleep timer's fade-out. This is the ONLY
    * way out of the store to the engine's volume, so it is where the [0,1] clamp lives
@@ -6017,10 +6021,18 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     void persist();
   },
 
-  skipSeconds: async (delta) => {
+  landingPlace: () => {
     const { nowPlaying: np, snapshot } = get();
+    const seeking = seekOf(np);
+    return seeking
+      ? { trackIndex: seeking.trackIndex, position: seeking.position }
+      : { trackIndex: snapshot.trackIndex, position: snapshot.position };
+  },
+
+  skipSeconds: async (delta) => {
+    const np = get().nowPlaying;
     if (!np) return;
-    const here = seekOf(np) ?? snapshot;
+    const here = get().landingPlace();
     // No reliable whole-book timeline (file durations unknown): seek within the
     // current track using the engine's reported position instead.
     if (np.queue.total <= 0) {

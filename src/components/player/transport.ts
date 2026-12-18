@@ -183,6 +183,8 @@ export type StepState = {
     queue: { total: number; chapters: readonly StepChapter[]; offsets: number[] };
   } | null;
   snapshot: { trackIndex: number; position: number };
+  /** The store's: a seek still landing's target, else the snapshot's place. */
+  landingPlace?: () => { trackIndex: number; position: number };
   seekBook: (bookPosition: number, file?: FilePlace) => unknown;
   seekInTrack: (positionInTrack: number) => unknown;
   goToTrack: (index: number) => unknown;
@@ -197,7 +199,8 @@ export type StepState = {
 export function stepSegment(state: StepState, dir: 1 | -1): void {
   const queue = state.nowPlaying?.queue;
   if (!queue) return;
-  const { trackIndex, position } = state.snapshot;
+  // From a seek still landing (a second quick press), not where the engine still reports.
+  const { trackIndex, position } = state.landingPlace?.() ?? state.snapshot;
   if (queue.total <= 0) {
     if (dir === -1 && position > RESTART_AFTER) return quietly(state.seekInTrack(0));
     return quietly(state.goToTrack(trackIndex + dir));

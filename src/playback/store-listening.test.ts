@@ -237,6 +237,8 @@ import {
   undoFinish,
 } from './finish-route';
 import { closeSpan } from './listening-outbox';
+import { stepSegment } from '@/components/player/transport';
+
 import { cutPlayingSpan } from './span-cut';
 import { SPAN_RECOVERY_WAIT_MS, spanRecovered } from './span-recovery';
 import {
@@ -1675,6 +1677,35 @@ describe('with listening_sync', () => {
         ['resume', order[0], order[0]],
       ]);
     });
+  });
+
+  // fe#463 polish: Previous/Next read the engine's place, so a second quick press while the
+  // first's seek was landing stepped from the same place again.
+  it('a second quick Previous steps on from the first one still landing', async () => {
+    await start();
+    pushSnapshot(snap('paused', 1, 20)); // 1:10 into the book, in Chapter 2
+    await settle();
+    const hang = () => new Promise<void>(() => {});
+    (mockSvc.seekTo as jest.Mock).mockImplementation(hang);
+    (mockSvc.skipToTrack as jest.Mock).mockImplementation(hang);
+    try {
+      stepSegment(usePlayer.getState(), -1);
+      await settle();
+      stepSegment(usePlayer.getState(), -1);
+      await settle();
+      const asked = [
+        ...(mockSvc.seekTo as jest.Mock).mock.calls.map((c) => [c[1] ?? 'same', c[0]]),
+        ...(mockSvc.skipToTrack as jest.Mock).mock.calls.map((c) => [c[0], c[1]]),
+      ];
+      // Chapter 2's start, then Chapter 1's: never Chapter 2's twice.
+      expect(asked).toEqual([
+        [1, 0],
+        [0, 0],
+      ]);
+    } finally {
+      (mockSvc.seekTo as jest.Mock).mockImplementation(async () => {});
+      (mockSvc.skipToTrack as jest.Mock).mockImplementation(async () => {});
+    }
   });
 
   // fe#463: a file of unknown length plays on past the next file's start, so its places run
