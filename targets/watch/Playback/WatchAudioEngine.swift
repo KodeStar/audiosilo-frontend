@@ -588,9 +588,13 @@ final class WatchAudioEngine: NSObject, ObservableObject {
       return
     }
     // In the playing file: in a book whose files share a start, its chapter ends are the ones a
-    // stop can be told at (the phone's `chapterTimerTarget`, fe#662).
-    sleep = SleepTimer.arm(mode, position: position, rate: rate, timeline: b.timeline,
-                           playing: (where_() ?? located(b)).index)
+    // stop can be told at (the phone's `chapterTimerTarget`, fe#662). The place and its file come
+    // from one reading, the one the last tick or move kept (`located`): just past a file of
+    // unknown length a fresh file with the tick's seconds would be two files' place, and a seek
+    // still in flight reads the player where it left.
+    let w = located(b)
+    sleep = SleepTimer.arm(mode, position: b.timeline.bookPosition(index: w.index, positionInTrack: w.positionInTrack),
+                           rate: rate, timeline: b.timeline, playing: w.index)
     if !playing { sleep?.paused(at: Date()) }
   }
 

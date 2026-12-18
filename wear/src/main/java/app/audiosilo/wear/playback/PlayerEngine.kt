@@ -498,9 +498,11 @@ class PlayerEngine(private val context: Context, private val spans: SpanRecorder
       return
     }
     // In the playing file: in a book whose files share a start, its chapter ends are the ones a stop
-    // can be told at (the phone's `chapterTimerTarget`, fe#662).
-    val playingFile = (where() ?: b.timeline.locate(position)).index
-    sleep = SleepTimer.arm(mode, position, rate, b.timeline, playingFile).let { if (!playing) it.paused(Instant.now()) else it }
+    // can be told at (the phone's `chapterTimerTarget`, fe#662). The place and its file come from one
+    // reading: just past a file of unknown length the last tick's seconds are another file's.
+    val w = where() ?: b.timeline.locate(position)
+    val at = b.timeline.bookPosition(w.index, w.positionInTrack)
+    sleep = SleepTimer.arm(mode, at, rate, b.timeline, w.index).let { if (!playing) it.paused(Instant.now()) else it }
     publish()
   }
 
