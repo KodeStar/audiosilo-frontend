@@ -43,6 +43,7 @@ function worker({
   online = true,
   served = {} as Record<string, string | FakeResponse>,
   active = false,
+  catalogs = {} as Record<string, string>,
 } = {}) {
   const handlers = new Map<string, Handler>();
   const stores = new Map<string, Map<string, FakeResponse>>();
@@ -107,7 +108,7 @@ function worker({
       start: [ENTRY.slice(SCOPE.length)],
       routes: [],
       fonts: [],
-      catalogs: {},
+      catalogs,
     }),
   );
   new Function('self', 'caches', 'fetch', 'Response', 'Request', source)(
@@ -364,5 +365,20 @@ describe('sw.js', () => {
     expect(sw.cached(ENTRY, 'audiosilo-shell-v1')).toBeUndefined();
     expect(sw.cached(SCOPE, 'audiosilo-shell-v1')).toBeUndefined();
     expect(sw.cached(ENTRY)).toBe('');
+  });
+
+  // Only what this build's cache holds goes: its install takes one catalog of those it
+  // names, so another language's copy (the same file in both builds) stays for offline use.
+  it('keeps a file this build names but does not hold in the kept build', async () => {
+    const OLD = `${SCOPE}_expo/static/js/web/old-123.js`;
+    const DE = `${SCOPE}_expo/static/js/web/de-456.js`;
+    const sw = worker({ served: SITE, active: true, catalogs: { de: DE.slice(SCOPE.length) } });
+    sw.seed('audiosilo-shell-v1', { [SCOPE]: '<old>', [OLD]: 'old code', [DE]: 'german' });
+    await sw.dispatch('install');
+    await sw.dispatch('activate');
+    expect(sw.cached(DE)).toBeUndefined();
+    expect(sw.cached(DE, 'audiosilo-shell-v1')).toBe('german');
+    sw.net.online = false;
+    expect((await sw.asset(DE))?.body).toBe('german');
   });
 });

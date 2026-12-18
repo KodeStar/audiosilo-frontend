@@ -384,11 +384,12 @@ async function installBuild() {
   }
 }
 
-/** The addresses of the hashed files this build names (its manifest). */
-function ownFiles() {
-  const scope = self.registration.scope;
-  const files = [...BUILD.start, ...BUILD.routes, ...BUILD.fonts, ...Object.values(BUILD.catalogs)];
-  return new Set(files.map((file) => new URL(file, scope).href));
+/** The addresses this build's cache holds itself. Not its manifest: the install takes one
+ * catalog of all it names, and a font it could not fetch is skipped, so a copy only a
+ * kept cache holds is the one an offline tab still has. */
+async function ownFiles() {
+  const cache = await caches.open(SHELL_CACHE);
+  return new Set((await cache.keys()).map((request) => request.url));
 }
 
 /** A completed build has its offline root. On activation retain the last such build
@@ -415,7 +416,7 @@ async function retireBuilds() {
     // manifest, asked to precache this build while its install failed, copied them into
     // its own cache.
     const complete = await caches.match(self.registration.scope, { cacheName: SHELL_CACHE });
-    const own = complete ? ownFiles() : new Set();
+    const own = complete ? await ownFiles() : new Set();
     const stale = (await cache.keys()).filter(
       (request) => !immutableAsset(request.url) || own.has(request.url),
     );
