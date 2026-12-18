@@ -50,7 +50,7 @@ import {
   EARLY_READ_MS,
 } from '@/playback/progress-sync';
 import { onFinishDelivered } from './finish-delivery';
-import { provideStoredSkews } from '@/playback/stored-skews';
+import { provideServerClockRows, provideStoredSkews } from '@/playback/stored-skews';
 
 // babel-jest hoists jest.mock above the imports, so the module under test sees the
 // mock at import time (it gates every save on isReachable(cid) and notes success/failure
@@ -1799,6 +1799,21 @@ describe('the file place (fe#188) and the Sync v2 mirror fields', () => {
         const row = await setUp(cid, Date.now() - 30_000, Date.now() - 60_000 + FIVE_MIN);
         const lookup = await loadInitialProgress(clockedApi(row, FIVE_MIN), cid, 1, 'A/Book');
         expect(lookup).toMatchObject({ progress: { position: 604 } });
+      });
+
+      // A server of the PUT path keeps each device's own `updated_at`: its clock is not the
+      // one its rows are on, so a header reading moves nothing there.
+      it('reads no skew for a server of the PUT path', async () => {
+        const cid = 'c-header-put';
+        provideServerClockRows((id) => id !== cid);
+        try {
+          const row = await setUp(cid, Date.now() - 30_000, Date.now() - 60_000);
+          const lookup = await loadInitialProgress(clockedApi(row, -FIVE_MIN), cid, 1, 'A/Book');
+          expect(lookup).toMatchObject({ progress: { position: 604 } });
+          expect(await knownSkew(cid)).toBe(0);
+        } finally {
+          provideServerClockRows(null);
+        }
       });
 
       it('reads nothing from a long round trip', () => {

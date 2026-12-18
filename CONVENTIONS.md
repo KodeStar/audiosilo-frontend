@@ -3116,7 +3116,11 @@ media GETs only.
   connection this launch, a place read's answer tells it by its `Date` header
   (`readServerPlace`, `noteAnswerClock`, fe#463): that reading replaces the known skew (stored,
   else 0) only when further from it than the header's second plus half the round trip, and
-  the resume lookup waits for it. A cross-origin web page cannot read the header (CORS).
+  the resume lookup waits for it. A cross-origin web page cannot read the header (CORS), and
+  it is read only once the answer reads as the server's (a proxy's sign-in page is another
+  host's clock). Not on a server of the PUT path (`rowsOnServerClock`, registered by the
+  outbox as `usesListeningSync`): it keeps each device's own `updated_at`, so its clock is not
+  the one its rows are on, and they are read with no skew as before.
   `mirrorSpanEnd`, a
   tab's `otherTabsPlace` and an explicit start's read of the book's speed and finish
   (`knownProgress`, against the cached place: `mirrorIsNewest`) compare through it too.
@@ -3208,7 +3212,8 @@ media GETs only.
     next one's start, `playsOnBehind`) ends the span in the file it covered, and the book's
     next span opens as a `jump` (after a buffer or a pause there too, `lastSpanEnd`): as a
     `continue` the server's `resume_behind` backstop refused it until the place caught up
-    (fe#463). While a seek is still landing, the player
+    (fe#463). Not after a start (`switchBook`) or another tab's place taken (`adoptTabPlace`):
+    that place is no play gone on from the span before, and stays a `resume`. While a seek is still landing, the player
     compares the next move with its pending target and closes the span there. A move from 30
     back to 0 therefore sends `moved_back` even while the engine still reports 0. Until the
     seek lands no periodic save or cut runs, but a stop or a Mark as finished saves its target,

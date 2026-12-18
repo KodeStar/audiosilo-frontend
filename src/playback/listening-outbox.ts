@@ -49,7 +49,7 @@ import {
 } from './progress-sync';
 import { wallClockSeconds } from './rate';
 import { cutPlayingSpan } from './span-cut';
-import { provideStoredSkews } from './stored-skews';
+import { provideServerClockRows, provideStoredSkews } from './stored-skews';
 
 export type { OpenSpan, SpanEnd } from './open-span-doc';
 
@@ -884,6 +884,9 @@ async function storedClockSkews(): Promise<Record<string, number>> {
   return out;
 }
 provideStoredSkews(storedClockSkews);
+// A server of the PUT path dates its rows by each device's clock: no `Date` header reading
+// applies to them (`noteAnswerClock`).
+provideServerClockRows(usesListeningSync);
 
 /** A connection's last sync and couldn't-sync list (entries past 30 days left out). */
 export async function syncStateOf(

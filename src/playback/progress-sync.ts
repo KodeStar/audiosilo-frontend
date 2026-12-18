@@ -49,7 +49,7 @@ import { placeEndsBook } from './book-queue';
 import { connectionGeneration } from './connection-generation';
 import type { OutboxEntry } from './listening-outbox';
 import { type OpenSpan, storedSpans } from './open-span-doc';
-import { hasStoredSkews, readStoredSkews } from './stored-skews';
+import { hasStoredSkews, readStoredSkews, rowsOnServerClock } from './stored-skews';
 import { bookRefOf } from './types';
 
 // Reconnect-driven replay is wired in `provider.tsx`: when a connection recovers it runs
@@ -261,7 +261,9 @@ const headerReadings = new Map<string, Promise<void>>();
  * agrees within the reading's slack is kept: a second's rounding moves no known skew.
  */
 export function noteAnswerClock(connectionId: string, clock: AnswerClock): void {
-  if (syncMeasured.has(connectionId)) return;
+  // Not for a server of the PUT path: its rows carry each device's own stamp, read as they
+  // always were (no skew), not on the server's clock (`rowsOnServerClock`).
+  if (syncMeasured.has(connectionId) || !rowsOnServerClock(connectionId)) return;
   const reading = headerSkewOf(clock);
   if (!reading) return;
   const before = headerReadings.get(connectionId);

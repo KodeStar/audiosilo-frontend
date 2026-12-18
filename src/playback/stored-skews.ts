@@ -24,3 +24,21 @@ export function hasStoredSkews(): boolean {
 export function readStoredSkews(): Promise<Record<string, number>> {
   return reader ? reader() : Promise.resolve({});
 }
+
+/** Whether a connection's server dates its rows on its own clock. */
+type ClockGate = (connectionId: string) => boolean;
+
+let serverClockRows: ClockGate | null = null;
+
+/** The outbox's rule for which servers date their rows on their own clock: those its
+ * listening goes to as events (`usesListeningSync`). A server of the PUT path keeps each
+ * device's own `updated_at`, so its clock says nothing of its rows (null: none registered). */
+export function provideServerClockRows(gate: ClockGate | null): void {
+  serverClockRows = gate;
+}
+
+/** Whether `connectionId`'s rows are dated on its server's clock, so a place read's `Date`
+ * header measures the skew they are read with (`noteAnswerClock`). None registered: yes. */
+export function rowsOnServerClock(connectionId: string): boolean {
+  return serverClockRows ? serverClockRows(connectionId) : true;
+}
