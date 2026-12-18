@@ -1054,16 +1054,19 @@ export class ApiClient {
         throw new NetworkError(e);
       }
       deviceNetworkAnswered();
-      if (opts.onClock && res.ok) {
-        const date = Date.parse(res.headers?.get('date') ?? '');
-        if (Number.isFinite(date)) opts.onClock({ date, sentAt, answeredAt: Date.now() });
-      }
+      const answeredAt = Date.now();
       if (res.status !== 503) this.onAnswer?.(this.baseUrl);
       // A 401 to a request that carried proxy headers may be the proxy's (`unauthorizedOrigin`).
       if (!res.ok && this.sendsProxyHeadersTo(url)) proxiedAnswers.add(res);
       // And one from a server known to mark its own is told by the mark alone.
       if (res.status === 401 && this.marksUnauthorized?.() === true) markingServerAnswers.add(res);
       const answer = await read(res, touch);
+      // Once the answer reads as the server's: a 200 that is not (a proxy's sign-in page a
+      // redirect reached, a captive portal's) carries another host's clock.
+      if (opts.onClock && res.ok) {
+        const date = Date.parse(res.headers?.get('date') ?? '');
+        if (Number.isFinite(date)) opts.onClock({ date, sentAt, answeredAt });
+      }
       if (tokenChecked) this.onProxyAnswer?.(false);
       return answer;
     } catch (e) {

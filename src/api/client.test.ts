@@ -1700,6 +1700,15 @@ describe('ApiClient user state (Phase 1b)', () => {
       await c()
         .getProgress(2, 'Saga/Book 1', undefined, onClock)
         .catch(() => undefined);
+      // A 200 that is not the server's answer (a proxy's sign-in page): another host's clock.
+      installFetch(() => ({
+        status: 200,
+        text: '<html>Sign in</html>',
+        headers: { Date: 'Fri, 18 Dec 2026 12:05:00 GMT' },
+      }));
+      await c()
+        .getProgress(2, 'Saga/Book 1', undefined, onClock)
+        .catch(() => undefined);
       expect(onClock).not.toHaveBeenCalled();
     });
   });
