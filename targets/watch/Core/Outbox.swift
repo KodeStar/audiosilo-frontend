@@ -126,6 +126,9 @@ final class Outbox {
 
   /// Whether the server takes a `stay` span now (`listening_stay`); asked as each body is built.
   var takesStay: () -> Bool = { false }
+  /// Told when the server refused a `stay` the flag said it takes (it went again as a `jump`): the
+  /// server's flag is asked again.
+  var onStayRefused: (() -> Void)?
   /// Told of every answer's progress rows (the offer check), and of the books whose `stay` it
   /// held (`AckRules.staysHeld`).
   var onAnswer: (([ProgressRow], Set<BookRef>) -> Void)?
@@ -436,9 +439,9 @@ final class Outbox {
 
   private func sendChunk(_ chunk: [ListeningEvent], _ transport: ListeningSyncTransport) async -> Next {
     let sentBefore = discards
+    let tookStay = takesStay()
     do {
       let sentAt = clock()
-      let tookStay = takesStay()
       let answer = try await transport.syncListening(body(chunk, takesStay: tookStay))
       guard sentBefore == discards else { return .stop }
       apply(answer, sent: chunk, sentAt: sentAt, answeredAt: clock(), tookStay: tookStay)
@@ -453,7 +456,7 @@ final class Outbox {
         moveToFailed([(chunk[0], "too_large")])
         return .more
       }
-      if e.status == 400 { return await sendOneByOne(chunk, transport) }
+      if e.status == 400 { return await sendOneByOne(chunk, transport, tookStay: tookStay) }
       // 401, 403, 404/405, 5xx: keep them for a later try.
       lastFlushFailed = true
       return .stop
@@ -464,28 +467,55 @@ final class Outbox {
     }
   }
 
-  private func sendOneByOne(_ chunk: [ListeningEvent], _ transport: ListeningSyncTransport) async -> Next {
-    if chunk.count == 1 {
-      moveToFailed([(chunk[0], "invalid")])
-      return .more
-    }
+  /// A 400 on a batch: each event alone, once; one still refused alone can never be sent, but a
+  /// `stay` (a server rolled back under a stale `listening_stay`, whose decoder refuses the start)
+  /// goes once more as the `jump` every server takes (the phone's `sendOneByOne`, fe#321), and the
+  /// server is asked again (`onStayRefused`, once), so the next Stay goes as a `jump`. `tookStay`:
+  /// whether the batch sent its stays as stays.
+  private func sendOneByOne(_ chunk: [ListeningEvent], _ transport: ListeningSyncTransport, tookStay: Bool) async -> Next {
     let sentBefore = discards
+    var flagAsked = false
     for event in chunk {
-      do {
-        let tookStay = takesStay()
-        let answer = try await transport.syncListening(body([event], takesStay: tookStay))
-        guard sentBefore == discards else { return .stop }
-        apply(answer, sent: [event], sentAt: nil, answeredAt: nil, tookStay: tookStay)
-      } catch let e as APIError where e.status == 400 {
-        guard sentBefore == discards else { return .stop }
-        moveToFailed([(event, "invalid")])
-      } catch {
-        guard sentBefore == discards else { return .stop }
-        lastFlushFailed = true
-        return .stop
+      // A batch of one was that event alone already.
+      var stay = tookStay
+      var sent: Sent = .refused
+      if chunk.count > 1 {
+        stay = takesStay()
+        sent = await sendAlone(event, transport, stay: stay)
+      }
+      if sent == .refused, stay, case .listen(let s) = event, s.start == .stay {
+        if !flagAsked { onStayRefused?() }
+        flagAsked = true
+        sent = await sendAlone(event, transport, stay: false)
+      }
+      guard sentBefore == discards else { return .stop }
+      switch sent {
+      case .stop: return .stop
+      case .refused: moveToFailed([(event, "invalid")])
+      case .sent: break
       }
     }
     return .more
+  }
+
+  private enum Sent { case sent, refused, stop }
+
+  /// Send one event alone (`stay`: a `stay` goes as one, else as a `jump`): `refused` on a 400,
+  /// `stop` on no answer, another error or a discard meanwhile.
+  private func sendAlone(_ event: ListeningEvent, _ transport: ListeningSyncTransport, stay: Bool) async -> Sent {
+    let sentBefore = discards
+    do {
+      let answer = try await transport.syncListening(body([event], takesStay: stay))
+      guard sentBefore == discards else { return .stop }
+      apply(answer, sent: [event], sentAt: nil, answeredAt: nil, tookStay: stay)
+      return .sent
+    } catch let e as APIError where e.status == 400 {
+      return sentBefore == discards ? .refused : .stop
+    } catch {
+      guard sentBefore == discards else { return .stop }
+      lastFlushFailed = true
+      return .stop
+    }
   }
 
   /// Apply a sync answer for the events `sent`: each answered one leaves (rejected to the

@@ -174,6 +174,8 @@ final class AppModel: ObservableObject {
     }
     outbox.onAnswer = { [weak self] rows, staysHeld in self?.checkOffer(rows, staysHeld: staysHeld) }
     outbox.takesStay = { [weak self] in self?.takesStay ?? false }
+    // A refused `stay` went again as a `jump`: the flag the watch kept is asked again.
+    outbox.onStayRefused = { [weak self] in Task { await self?.checkServer() } }
     SyncUploader.shared.handler = { [weak self] answer in
       MainActor.assumeIsolated { self?.applyUpload(answer) }
     }

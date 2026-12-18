@@ -386,6 +386,8 @@ class AppModel private constructor(private val context: Context) {
     }
     outbox.onAnswer = { rows, staysHeld -> scope.launch { checkOffer(rows, staysHeld) } }
     outbox.takesStay = { takesStay }
+    // A refused `stay` went again as a `jump`: the flag the watch kept is asked again.
+    outbox.onStayRefused = { scope.launch { checkServer() } }
     engine.reachable = { !outbox.lastFlushFailed }
     engine.onPickedUp = { scope.launch { reconcileLoaded() } }
     scope.launch {

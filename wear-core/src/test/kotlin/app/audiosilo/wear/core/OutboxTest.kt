@@ -442,6 +442,59 @@ class OutboxTest {
     assertTrue(o.events.isEmpty())
   }
 
+  // A server rolled back under a stale `listening_stay` refuses a `stay` (a 400): it goes once more
+  // as the `jump` every server takes, and the flag is asked again, once (the phone's
+  // `sendOneByOne`, fe#463). Another event still refused alone is given up.
+  @Test
+  fun aRefusedStayGoesAgainAsAJump() = runBlocking {
+    for (batch in listOf(true, false)) {
+      val o = outbox()
+      o.append(
+        if (batch) {
+          listOf(listen("s", start = ListeningStart.STAY), listen("t", path = "Other", start = ListeningStart.STAY), listen("bad"))
+        } else {
+          listOf(listen("s", start = ListeningStart.STAY))
+        },
+      )
+      o.takesStay = { true }
+      var asked = 0
+      o.onStayRefused = { asked++ }
+      val t = FakeTransport { body ->
+        val refused = body.events.any { (it as SpanEvent).start == ListeningStart.STAY || it.id == "bad" }
+        if (body.events.size > 1 || refused) throw APIError(400, message = "invalid request")
+        answer(body)
+      }
+      o.flush(t)
+      val sent = t.bodies.map { b -> b.events.map { "${it.id}:${(it as SpanEvent).start}" } }
+      assertEquals(
+        if (batch) {
+          listOf(listOf("s:STAY", "t:STAY", "bad:RESUME"), listOf("s:STAY"), listOf("s:JUMP"), listOf("t:STAY"),
+                 listOf("t:JUMP"), listOf("bad:RESUME"))
+        } else {
+          listOf(listOf("s:STAY"), listOf("s:JUMP"))
+        },
+        sent,
+      )
+      assertTrue(o.events.isEmpty())
+      assertEquals(if (batch) listOf(listOf("bad", "invalid")) else emptyList(), failures(o))
+      assertEquals(1, asked)
+    }
+  }
+
+  // A `stay` sent as a `jump` already (no flag) and refused is not sent again.
+  @Test
+  fun aRefusedJumpIsNotSentAgain() = runBlocking {
+    val o = outbox()
+    o.append(listOf(listen("s", start = ListeningStart.STAY)))
+    var asked = 0
+    o.onStayRefused = { asked++ }
+    val t = FakeTransport { throw APIError(400) }
+    o.flush(t)
+    assertEquals(1, t.bodies.size)
+    assertEquals(listOf(listOf("s", "invalid")), failures(o))
+    assertEquals(0, asked)
+  }
+
   @Test
   fun a400OnABatchResendsOneByOneOnce() = runBlocking {
     val o = outbox()

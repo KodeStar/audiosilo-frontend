@@ -412,6 +412,51 @@ final class OutboxTests: XCTestCase {
     XCTAssertEqual(o.couldNotSync().map { [$0.event.id, $0.reason] }, [["bad", "invalid"]])
   }
 
+  // A server rolled back under a stale `listening_stay` refuses a `stay` (a 400): it goes once more
+  // as the `jump` every server takes, and the flag is asked again, once (the phone's
+  // `sendOneByOne`, fe#463). Another event still refused alone is given up.
+  func testARefusedStayGoesAgainAsAJump() async {
+    for batch in [true, false] {
+      let o = outbox()
+      o.append(batch ? [listen("s", start: .stay), listen("t", path: "Other", start: .stay), listen("bad")]
+                     : [listen("s", start: .stay)])
+      o.takesStay = { true }
+      var asked = 0
+      o.onStayRefused = { asked += 1 }
+      let t = FakeTransport { body in
+        let refused = body.events.contains { e in
+          guard case .listen(let l) = e else { return false }
+          return l.start == .stay || l.id == "bad"
+        }
+        if body.events.count > 1 || refused { throw APIError(status: 400, message: "invalid request") }
+        return answer(body)
+      }
+      await o.flush(via: t)
+      func start(_ e: ListeningEvent) -> String {
+        if case .listen(let l) = e { return "\(l.id):\(l.start.rawValue)" } else { return "" }
+      }
+      XCTAssertEqual(t.bodies.map { $0.events.map(start) }, batch
+        ? [["s:stay", "t:stay", "bad:resume"], ["s:stay"], ["s:jump"], ["t:stay"], ["t:jump"], ["bad:resume"]]
+        : [["s:stay"], ["s:jump"]])
+      XCTAssertTrue(o.events.isEmpty)
+      XCTAssertEqual(o.couldNotSync().map(\.event.id), batch ? ["bad"] : [])
+      XCTAssertEqual(asked, 1)
+    }
+  }
+
+  // A `stay` sent as a `jump` already (no flag) and refused is not sent again.
+  func testARefusedJumpIsNotSentAgain() async {
+    let o = outbox()
+    o.append([listen("s", start: .stay)])
+    var asked = 0
+    o.onStayRefused = { asked += 1 }
+    let t = FakeTransport { _ in throw APIError(status: 400) }
+    await o.flush(via: t)
+    XCTAssertEqual(t.bodies.count, 1)
+    XCTAssertEqual(o.couldNotSync().map(\.event.id), ["s"])
+    XCTAssertEqual(asked, 0)
+  }
+
   func testEveryStatusButRejectedRemovesTheEvent() async {
     let statuses: [String: SyncResult] = [
       "a": SyncResult(id: "a", status: "applied"), "b": SyncResult(id: "b", status: "duplicate"),
