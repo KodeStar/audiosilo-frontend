@@ -151,6 +151,28 @@ describe('CheckEpisodesButton', () => {
     expect(screen.getByTestId('podcast-check-result').props.children).toBe('2 new episodes');
   });
 
+  it("stops reading once the show's newest episode moves, for a feed at the cap (fe#466)", async () => {
+    const show = {
+      ...checkedAt(podcastShow({ following: true }), '2026-10-27T10:00:00Z'),
+      episode_count: 5,
+    };
+    const invalidate = jest.spyOn(qc, 'invalidateQueries');
+    const view = await mount(show);
+    await fireEvent.press(screen.getByTestId('podcast-check'));
+    const ended = checkedAt(show, '2026-10-27T10:00:14Z');
+    const found = { ...ended, status: { ...ended.status, new_episodes: 2 } };
+    await view.rerender(tree(found));
+    // Indexed: two new episodes pushed two old ones out, so the count stayed at 5.
+    invalidate.mockClear();
+    await view.rerender(tree({ ...found, latest_published: '2026-10-27T09:00:00Z' }));
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(invalidate).toHaveBeenCalledWith(episodesKey(show));
+    invalidate.mockClear();
+    await act(async () => jest.advanceTimersByTime(CHECK_POLL_MS * 2));
+    expect(invalidate).not.toHaveBeenCalled();
+    expect(screen.getByTestId('podcast-check-result').props.children).toBe('2 new episodes');
+  });
+
   it('stops reading for the found episodes after a while', async () => {
     const show = checkedAt(podcastShow({ following: true }), '2026-10-27T10:00:00Z');
     const invalidate = jest.spyOn(qc, 'invalidateQueries');
