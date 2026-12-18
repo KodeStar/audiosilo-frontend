@@ -3780,6 +3780,9 @@ function adoptTabPlace(np: NowPlaying, place: TabPlace) {
   resumeFloor = { position: place.pos, trackIndex: place.index };
   localMoves++;
   nextStart = place.finished ? 'restart' : 'resume';
+  // Begun at a place this tab did not play on to: never read as play gone on past a file
+  // of unknown length from this tab's last span (`playsOnBehind`), a `jump`.
+  lastSpanEnd = null;
   unfinishDue = place.finished && usesListeningSync(np.connectionId);
   placeChosen = false;
   if (ownPlay) ownPlay.pos = place.pos;
@@ -3795,7 +3798,7 @@ function adoptTabPlace(np: NowPlaying, place: TabPlace) {
 async function moveToTabPlace(svc: PlaybackService, place: TabPlace): Promise<TabPlace | null> {
   const { nowPlaying: np, snapshot } = usePlayer.getState();
   if (!np || swapHold?.nowPlaying === np) return null;
-  const before = { resumeFloor, nextStart, unfinishDue };
+  const before = { resumeFloor, nextStart, unfinishDue, lastSpanEnd };
   const play = ownPlay;
   const playPos = play?.pos;
   adoptTabPlace(np, place);
@@ -3862,6 +3865,7 @@ async function moveToTabPlace(svc: PlaybackService, place: TabPlace): Promise<Ta
       resumeFloor = swapped ? floorOnto(np, book, before.resumeFloor) : before.resumeFloor;
       nextStart = before.nextStart;
       unfinishDue = before.unfinishDue;
+      lastSpanEnd = before.lastSpanEnd;
       if (play && playPos !== undefined) play.pos = playPos;
       // Given up on, not refused: the seek may still land (a refused one never does).
       if (seek) {
@@ -4554,8 +4558,9 @@ function switchBook(request: PlayRequest) {
   endHistory();
   closeListeningSpan();
   // The next book's first span begins as its start says (`playBook`), an adopted one's as a
-  // resume.
+  // resume, never as play gone on from a span before the switch (`playsOnBehind`).
   nextStart = 'resume';
+  lastSpanEnd = null;
   unfinishDue = false;
   dropSeeks();
   cancelStallWatchdog();

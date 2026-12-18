@@ -1795,6 +1795,28 @@ describe('with listening_sync', () => {
       expect(after.every((s) => s[0] === 'continue' && s[1] === order[1])).toBe(true);
     });
 
+    // A start is at its resume place (another device's, here), not one play went on to from
+    // the book's last span before it: a `resume`, never read as a `jump`.
+    it('a start at a later file after a span in the first begins as a resume', async () => {
+      await startTied();
+      await playFirstFile();
+      pushSnapshot(snap('paused', 0, 40));
+      await settle();
+      mockLoadInitialProgress.mockResolvedValueOnce({
+        kind: 'progress',
+        progress: row({ position: 2 }),
+        file: { path: order[1], pos: 2 },
+      });
+      await startTied();
+      pushSnapshot(snap('playing', 1, 2));
+      await settle();
+      jest.advanceTimersByTime(3_000);
+      pushSnapshot(snap('playing', 1, 5));
+      pushSnapshot(snap('paused', 1, 5));
+      await settle();
+      expect(spans().at(-1)).toEqual(['resume', order[1], 2, order[1], 5]);
+    });
+
     // Ordinary books as before: with every length known, a file the engine measured a little
     // long drops the whole-book seconds at the next file too, and the span just goes on.
     it('with known lengths the span goes on into the next file', async () => {
