@@ -255,13 +255,12 @@ describe('EndCredits', () => {
   it('shows the finished book, its listening and the queue head as up next', async () => {
     await mount();
     expect(screen.getByText('End of book')).toBeTruthy();
-    // The eyebrow of a reason without values (the queue's) renders as written.
-    expect(screen.getByText('Up next · from your queue')).toBeTruthy();
     expect(screen.getByText('The Way of Kings')).toBeTruthy();
     expect(screen.getByText('Brandon Sanderson · read by Michael Kramer')).toBeTruthy();
     expect(screen.getByText('2h 30m')).toBeTruthy();
     expect(screen.getByText('2 days')).toBeTruthy();
     expect(screen.getByText('1.25×')).toBeTruthy();
+    // The eyebrow of a reason without values (the queue's) renders as written.
     expect(screen.getByText('Up next · from your queue')).toBeTruthy();
     expect(screen.getByText('Project Hail Mary').props.numberOfLines).toBe(2);
     expect(screen.getByText('16h 6m · Streams from Hearthside')).toBeTruthy();
