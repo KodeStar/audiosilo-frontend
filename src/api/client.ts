@@ -641,7 +641,7 @@ export class NetworkError extends TypeError {
  * answer in time (502, 504, Cloudflare's 520 to 524). Not a 503: the server's own answer
  * when it is busy (its request timeout, a restart), and it was reached. Its start gate's
  * 503 is told by its code (`isServerStartingError`). public/sw.js keeps the same list for
- * page loads, with the 503 (no page of a build either way). */
+ * page loads (its start gate's page reloads itself into the build the server serves). */
 const SERVER_AWAY = new Set([502, 504, 520, 521, 522, 523, 524]);
 
 /** Whether a failed request met the server's start gate (503 `server_starting`): the port

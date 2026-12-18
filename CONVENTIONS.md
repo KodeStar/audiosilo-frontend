@@ -180,10 +180,12 @@ can never log anyone out (`{ authReset, cacheReset }`):
   `audiosilo-shell-v1` also discards stale pages and the old build record. Downloaded media
   keeps its own cache. Pairing and sign-on pages carrying `token` or `flow` stay out of
   Cache Storage. The build's hashed files and fonts are served cache-first. A page is
-  network-first; a gateway's answer for a server that is away (502, 503, 504, Cloudflare's 520
-  to 524, `SERVER_AWAY`; the server's start gate's 503 too) counts as no answer, so the page's
+  network-first; a gateway's answer for a server that is away (502, 504, Cloudflare's 520
+  to 524, `SERVER_AWAY`) counts as no answer, so the page's
   offline copy or the app shell boots and the app says the server isn't answering (fe#469;
-  with no copy, a first visit, the gateway's page shows). Every POST, PUT, PATCH and DELETE is routed around the worker at install
+  with no copy, a first visit, the gateway's page shows). A 503 passes through: the start
+  gate's own page reloads itself into the build the server serves once it opens (the offline
+  copy may be the build before an upgrade). Every POST, PUT, PATCH and DELETE is routed around the worker at install
   (`addRoutes`, the Static Routing API; elsewhere the fetch handler's early return): in Chrome
   a keepalive POST sent as a controlled page goes away (the listening span on pagehide) went
   to the worker first and its network fallback died with the page (v2.5.1 PLAYER-14).

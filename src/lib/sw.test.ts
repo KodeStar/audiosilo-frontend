@@ -277,9 +277,9 @@ describe('sw.js', () => {
     const res = await sw.navigate(`${SCOPE}library`);
     expect(res?.body).toBe(SHELL_HTML);
   });
-  // fe#469: a proxy in front of a stopped server answers a page itself (nginx's 502, Traefik's
-  // 503, a gateway timeout, Cloudflare's 52x), as does the server's own start gate (503).
-  it.each([502, 503, 504, 520, 524])(
+  // fe#469: a proxy in front of a stopped server answers a page itself (nginx's 502, a
+  // gateway timeout, Cloudflare's 52x).
+  it.each([502, 504, 520, 521, 522, 523, 524])(
     'answers a page from the offline copy when a gateway answers %i for the server',
     async (status) => {
       const PAGE = `${SCOPE}library`;
@@ -300,6 +300,18 @@ describe('sw.js', () => {
     const res = await sw.navigate(SCOPE);
     expect(res?.status).toBe(502);
     expect(res?.body).toBe('<p>Bad gateway</p>');
+  });
+
+  // The start gate's 503 page reloads itself once the gate opens, into the build the server
+  // serves then: the offline copy may be the build before an upgrade.
+  it("passes a 503 through (the start gate's own page), never the offline copy", async () => {
+    const PAGE = `${SCOPE}library`;
+    const sw = worker({ served: { ...SITE, [PAGE]: SHELL_HTML } });
+    await sw.dispatch('install');
+    sw.fetch.mockImplementation(async () => new FakeResponse('<p>Starting</p>', { status: 503 }));
+    const res = await sw.navigate(PAGE);
+    expect(res?.status).toBe(503);
+    expect(res?.body).toBe('<p>Starting</p>');
   });
 
   it.each([404, 500])("passes the server's own %i through, never the shell", async (status) => {

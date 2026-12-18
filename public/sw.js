@@ -150,12 +150,13 @@ function isReaderDocument(url) {
 }
 
 /** What a proxy in front of the server answers a page with while the server is down or not
- * answering in time (a gateway's 502, 503 or 504; Cloudflare's 520 to 524), and the
- * server's own start gate (a 503 while its database opens): no page of this build, so
- * the offline copy is shown, whose app says the server isn't answering (fe#469). The app's
- * own list (src/api/client.ts `SERVER_AWAY`) is this one without the 503: an API call tells
- * the start gate's 503 by its code and reads any other 503 as a busy server. */
-const SERVER_AWAY = new Set([502, 503, 504, 520, 521, 522, 523, 524]);
+ * answering in time (a gateway's 502 or 504; Cloudflare's 520 to 524): no page of this
+ * build, so the offline copy is shown, whose app says the server isn't answering (fe#469).
+ * Not a 503: the server's start gate answers a page with its own "starting" page, which
+ * reloads itself once the gate opens and so loads the build the server serves then (the
+ * offline copy may be the build before an upgrade, and nothing would replace it). The
+ * same list as src/api/client.ts `SERVER_AWAY`. */
+const SERVER_AWAY = new Set([502, 504, 520, 521, 522, 523, 524]);
 
 /** Network first, then this page's own cached copy, then (`shellFallback`) the app shell.
  * A gateway's answer for a server that is away counts as no answer; with no offline copy
