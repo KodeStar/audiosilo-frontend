@@ -12,6 +12,7 @@ import {
   libraryHref,
   narratorHref,
   parentPath,
+  cleanRelPath,
   parseCollectionParams,
   parseFindLibrivoxParams,
   parseFindShowsParams,
@@ -86,6 +87,22 @@ describe('pathLeaf', () => {
 
   it('ignores a trailing slash', () => {
     expect(pathLeaf('Author/Book/')).toBe('Book');
+  });
+});
+
+describe('cleanRelPath (fe#604)', () => {
+  it.each([
+    ['Author/Book', 'Author/Book'],
+    ['Author/../Author/Book', 'Author/Book'],
+    ['/Author//Book/', 'Author/Book'],
+    ['./Author/./Book', 'Author/Book'],
+    ['Author/Book/..', 'Author'],
+    ['..', '..'],
+    ['../../etc/passwd', '../../etc/passwd'],
+    ['Author/../../x', '../x'],
+    ['', ''],
+  ])('%s reads as %s', (path, clean) => {
+    expect(cleanRelPath(path)).toBe(clean);
   });
 });
 

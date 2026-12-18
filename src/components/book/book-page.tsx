@@ -64,6 +64,7 @@ import { useOpen } from '@/lib/open';
 import {
   type BookTab,
   bookTitle,
+  cleanRelPath,
   idParam,
   libraryHref,
   parentPath,
@@ -173,10 +174,11 @@ function BookOrEpisode() {
  * `rel_path` in place (`setParams`: no history entry, so Back never returns to the file
  * path), and the page renders only then. Its progress, its plays and its cast are asked by
  * the book's path, never under a second key that hides the real place (frontend#130). The
- * item already read seeds the book path's query, so the move asks nothing again. Only to a
- * folder above the route's path (each move is shorter, so it can never bounce); any other
- * difference (a trailing slash) is the same book and stays. False while the route is on
- * its way.
+ * item already read seeds the book path's query, so the move asks nothing again. So does
+ * another spelling of the book's own path (`..`, a leading, doubled or trailing slash:
+ * fe#604), whose crumbs would name its odd segments. Only to the route's path cleaned
+ * (`cleanRelPath`) or a folder above it, so the path moved to moves no further and can
+ * never bounce; any other difference (NFC or NFD) stays. False while the route is on its way.
  */
 function useCanonicalBookPath(
   cid: string,
@@ -190,7 +192,8 @@ function useCanonicalBookPath(
   // navigator yet and is dropped (CONVENTIONS.md, "Navigation at mount"; fe#310).
   const nav = useNavigation<{ setParams(params: { path?: string }): void }>();
   const target = book?.rel_path.replace(/\/+$/, '');
-  const move = !!target && path.startsWith(`${target}/`);
+  const clean = cleanRelPath(path);
+  const move = !!target && path !== target && (clean === target || clean.startsWith(`${target}/`));
   useEffect(() => {
     if (!move || !target || !book) return;
     const key = qk.item(cid, libraryId, target);

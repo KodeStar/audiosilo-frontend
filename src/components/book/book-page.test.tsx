@@ -575,6 +575,32 @@ describe('book page, a track file path', () => {
     expect(mockSetParams).not.toHaveBeenCalled();
     expect(screen.getByTestId('book-page')).toBeTruthy();
   });
+
+  // fe#604: another spelling of the book's own path opened the right book, but its crumbs
+  // read "Books > Author > .. > Author > Book" and the address kept the odd spelling.
+  it.each([
+    'Author/../Author/Book',
+    'Author//Book',
+    '/Author/Book',
+    'Author/./Book/',
+    'Author/Book/../Book/book.m4b',
+  ])("moves %s to the book's rel_path", async (spelling) => {
+    mockParams = { libraryId: '1', path: spelling };
+    await mountAt('desktop');
+    expect(mockSetParams).toHaveBeenCalledWith({ path: 'Author/Book' });
+    expect(screen.queryByTestId('book-page')).toBeNull();
+  });
+
+  it.each([
+    // Another book's folder spelled through this one's: the server answered another book.
+    'Other/../Elsewhere/Book',
+    // Not this book at all once cleaned (a path that leaves the library stays as it is).
+    '../Author/Book',
+  ])('leaves %s alone when it is no spelling of the book it got', async (spelling) => {
+    mockParams = { libraryId: '1', path: spelling };
+    await mountAt('desktop');
+    expect(mockSetParams).not.toHaveBeenCalled();
+  });
 });
 
 // server#193: the browse row opened a folder the scan had not reached (`pending_book`),
