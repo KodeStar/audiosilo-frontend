@@ -51,7 +51,7 @@ export function watchDeviceOnline(listener: (online: boolean) => void): () => vo
 /**
  * The same signal read once, outside React (a start of a download offline, `playBook`): what
  * the system said last in the app (watched by the screens and the query wiring while the UI
- * is up, and by the player while a book is loaded, `store.ts`), the browser's
+ * is up, and by the player while a book is loaded and a while after, `store.ts`), the browser's
  * `navigator.onLine` on the web. Undefined means the native network is still unknown.
  */
 export function isDeviceOnline(): boolean | undefined {
@@ -108,8 +108,9 @@ function setOnline(next: boolean | undefined): void {
 }
 
 /** The first caller starts listening to the system, the last one to leave stops it and
- * forgets the reading. The player is one while a book is loaded (`store.ts`, fe#468), so
- * the reading outlives the screens while a book plays with the app's UI gone. */
+ * forgets the reading. The player is one while a book is loaded and a while after
+ * (`store.ts`, fe#468), so the reading outlives the screens while a book plays with the
+ * app's UI gone. */
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   if (listeners.size === 1) stop = listen();

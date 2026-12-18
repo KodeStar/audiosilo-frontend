@@ -201,6 +201,7 @@ import {
   holdSaves,
   LONG_PAUSE_MS,
   localMoveCount,
+  NETWORK_WATCH_LINGER_MS,
   onPickedUpAgain,
   selectBookKey,
   selectBookPosition,
@@ -3810,12 +3811,15 @@ describe('plays a downloaded book whose connection is gone', () => {
 
   // fe#468: Android with the activity gone and the book playing in its service: the screens'
   // watchers left, and the reading went back to unknown for the car's next start.
-  it('keeps the network reading watched while a book is loaded, and lets it go once stopped', async () => {
-    usePlayer.setState({ nowPlaying: null });
+  it('keeps the network reading watched while a book is loaded, and lets it go a while after a stop', async () => {
+    seedDownloaded('c1');
+    // A watch an earlier test left lingering goes first.
+    await usePlayer.getState().playBook('c1', 2, makeBook(), undefined);
+    await usePlayer.getState().stop();
+    jest.advanceTimersByTime(NETWORK_WATCH_LINGER_MS);
     const stopWatching = jest.fn();
     const watch = jest.spyOn(deviceNetwork, 'watchDeviceOnline').mockReturnValue(stopWatching);
     try {
-      seedDownloaded('c1');
       await usePlayer.getState().playBook('c1', 2, makeBook(), undefined);
       expect(watch).toHaveBeenCalledTimes(1);
       // Another book, the engine's reports: the one watch is kept.
@@ -3825,6 +3829,16 @@ describe('plays a downloaded book whose connection is gone', () => {
       expect(stopWatching).not.toHaveBeenCalled();
       await usePlayer.getState().stop();
       expect(usePlayer.getState().nowPlaying).toBeNull();
+      // Kept a while: a book's end unloads it before the next one starts in place.
+      jest.advanceTimersByTime(NETWORK_WATCH_LINGER_MS - 1);
+      expect(stopWatching).not.toHaveBeenCalled();
+      // Loaded again within it: the same watch.
+      await usePlayer.getState().playBook('c1', 2, makeBook(), undefined);
+      await usePlayer.getState().stop();
+      jest.advanceTimersByTime(NETWORK_WATCH_LINGER_MS - 1);
+      expect(watch).toHaveBeenCalledTimes(1);
+      expect(stopWatching).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(1);
       expect(stopWatching).toHaveBeenCalledTimes(1);
     } finally {
       watch.mockRestore();
