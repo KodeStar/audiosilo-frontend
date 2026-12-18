@@ -428,6 +428,16 @@ describe('DockedPlayer', () => {
     expect(screen.getByText('12:04')).toBeTruthy();
   });
 
+  it('labels a timer whose label takes no values (end of book) in full', async () => {
+    useSleepTimer.setState({
+      phase: 'running',
+      remaining: 724,
+      label: { key: 'player.sleepTimer.endOfBook' },
+    });
+    await renderAt(1280);
+    expect(screen.getByLabelText('Sleep timer, End of book, 12:04 left')).toBeTruthy();
+  });
+
   it('says "Keep going" in the grace window, labelled for what the sheet can do', async () => {
     useSleepTimer.setState({ phase: 'grace', remaining: 20 });
     await renderAt(1280);

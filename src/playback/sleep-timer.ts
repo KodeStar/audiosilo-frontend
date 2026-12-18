@@ -219,7 +219,7 @@ export type SleepPhase = 'idle' | 'running' | 'ending' | 'grace';
  * framework-free (see `src/i18n/locale.ts` on why non-React modules must not pull
  * `react-i18next` into their graph), and a string baked in at arm time would also
  * keep the old language for the life of the timer after a language switch. The UI
- * renders it with `t(label.key, label.params)` on every render instead.
+ * renders it with `t(label.key, …)` on every render instead.
  */
 export type SleepLabel = {
   key:
