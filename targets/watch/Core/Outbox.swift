@@ -49,6 +49,11 @@ private enum SentPlace: Codable, Equatable {
     return false
   }
 
+  var isFinished: Bool {
+    if case .finished = self { return true }
+    return false
+  }
+
   /// Merge independent copies on the watch's clock. A removed download stays removed until a fresh cut.
   static func newer(_ kept: Self, _ cut: Self) -> Self {
     switch (kept, cut) {
@@ -260,13 +265,19 @@ final class Outbox {
     guard kept.accountId == accountId else { return }
     let records = kept.books
     kept.books.merge(cuts, uniquingKeysWith: SentPlace.newer)
+    // A removal whose places.json write failed (a full disk) brings no old place back (fe#460); a
+    // place heard since comes from the span below, as on Wear. Not an earlier version's marker (no
+    // id): a span opened after it carries none to follow it by, so places.json stands as that
+    // version left it.
+    places.remove(keys: kept.books.filter { $0.value.isRemoved && $0.value.id != nil }.keys)
     if let left, left.follows([records[left.ref.key]?.id, queuedCuts[left.ref.key]?.id].compactMap { $0 }),
+      // A span already queued before its book's finish (its file's removal failed) stays behind
+      // that finish, as on Wear.
+      !(queuedCuts[left.ref.key]?.isFinished == true && events.prefix(queued).contains(where: { $0.id == left.id })),
       let own = events.last(where: { $0.id == left.id }), let heard = SentPlace(own)
     {
       kept.books[left.ref.key] = heard
     }
-    // A removal whose places.json write failed (a full disk) brings no old place back (fe#460).
-    places.remove(keys: kept.books.filter(\.value.isRemoved).keys)
     places.recoverCuts(kept.books.compactMapValues(\.place))
     // After the places it restored are written: a cut's record retires only once they are.
     savePlaces(kept)

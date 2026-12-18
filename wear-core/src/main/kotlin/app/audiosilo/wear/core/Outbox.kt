@@ -120,8 +120,10 @@ class Outbox(
       val restored = kept.toMutableMap()
       for ((key, cut) in cuts) restored.merge(key, cut, SentPlace::newer)
       // A removal whose places.json write a full disk held back (the marker is on the other writer)
-      // brings no old place back (fe#460). A place heard since comes from the span below.
-      places.remove(keys = restored.filterValues { it is SentPlace.Removed }.keys)
+      // brings no old place back (fe#460). A place heard since comes from the span below. Not an
+      // earlier version's marker (no id): a span opened after it carries none to follow it by, so
+      // places.json stands as that version left it.
+      places.remove(keys = restored.filterValues { it is SentPlace.Removed && it.id != null }.keys)
       places.recoverCuts(restored.heardPlaces())
       var carried: Pair<String, SentPlace.Heard>? = null
       spans.recover { left ->
@@ -135,18 +137,34 @@ class Outbox(
           if (last?.id == left.id) places.recover(left, closed)
           return@recover
         }
+        val follows = left.follows(listOfNotNull(kept[key]?.id, cuts[key]?.id))
         places.recover(left, closed) { place ->
           // A span still open on disk was written after every cut the queue on disk holds (one
           // writer, in order), even across a clock change: a cut's successor or a play after a
-          // pause. An independent sent cut may be newer if the old span's removal failed.
-          val followsQueue = closed == null && previous is SentPlace.Heard && previous == cuts[key]
-          val follows = left.follows(listOfNotNull(kept[key]?.id, cuts[key]?.id))
+          // pause. An independent sent cut may be newer if the old span's removal failed. By
+          // place: an earlier version's record (no id) is the same cut as the queue's.
+          val followsQueue = closed == null && previous is SentPlace.Heard && previous.place == (cuts[key] as? SentPlace.Heard)?.place
           val heard = SentPlace.Heard(place, left.id)
           val accepted = followsQueue || follows || previous == null || previous.newer(heard) == heard
           if (accepted) carried = key to heard
-          // Its own record from now on: a marker it follows is done with.
-          if (follows) restored[key] = heard
           accepted
+        }
+        if (follows) {
+          // Its own record from now on, over the one it follows (a marker included): the place it
+          // carries, else its move's when it moved nowhere yet (a jump or a restart before its
+          // first keep), as the Apple Watch's `restorePlaces` takes its event.
+          val own = carried?.takeIf { it.first == key }?.second
+            ?: if (Spans.saysSomething(left)) SentPlace.lastIn(listOf(Spans.event(left)))[key] else null
+          if (own != null) {
+            restored[key] = own
+            if (own !== carried?.second) (own as? SentPlace.Heard)?.let { places.recoverCuts(mapOf(key to it.place)) }
+            if (previous is SentPlace.Removed) {
+              // On disk before the span leaves its file (`append`'s first cut likewise): a kill
+              // after that with the marker still there would drop this place at the next launch.
+              writePlacesLocked(SentPlaces(account, kept + (key to own)))
+              sentWriter?.drain()
+            }
+          }
         }
       }
       // By id, not by count: a save that finds the stuck outbox readable again joins its events first.

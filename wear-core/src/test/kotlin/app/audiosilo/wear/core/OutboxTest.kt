@@ -335,6 +335,20 @@ class OutboxTest {
     assertTrue(sentBooks()[ref.key] is SentPlace.Removed)
   }
 
+  // fe#460: an earlier version's marker (no id) leaves places.json as that version did: a span
+  // opened after it has no id to follow it by, so dropping the place would lose what was heard since.
+  @Test
+  fun aMarkerKeptBeforeTheIdsLeavesThePlace() {
+    outbox(folder.root).append(listOf(listen("old")))
+    sentFile.parentFile.mkdirs()
+    sentFile.writeText("""{"account":"a","books":{"3\u0000Author/Book":{"type":"removed"}}}""")
+    val places = PlaceStore(null)
+    val heard = LocalPlace(300.0, at = clock.now)
+    places.set(ref, heard)
+    restore(launch(), places = places)
+    assertEquals(heard, places.place(ref))
+  }
+
   @Test
   fun aLegacyCutsOnlyCheckpointMergesWithTheQueuedFinishForItsAccount() {
     val old = listen("old") as SpanEvent

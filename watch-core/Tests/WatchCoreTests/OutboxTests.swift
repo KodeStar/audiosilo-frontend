@@ -388,6 +388,24 @@ final class OutboxTests: XCTestCase {
     XCTAssertEqual(next.places.place(folder)?.position, 10)
   }
 
+  // The same restart killed before its first keep (it moved nowhere yet): its move still follows
+  // the marker, as on Wear (DurableRateTest's twin), so it starts again at 0.
+  func testARestartKilledBeforeItsFirstKeepStillFollowsTheMarker() throws {
+    let dir = try tempDir(self)
+    let store = MemorySpanStore()
+    let first = launch(dir, store)
+    recover(first)
+    first.spans.open(book, at: at(80), speed: 1)
+    play(first, to: 85)
+    first.spans.close(at: at(85))
+    first.outbox.forgetPlace(folder)
+    first.spans.prepareStart(.restart, unfinish: true)
+    first.spans.open(book, at: at(0), speed: 1)
+    let next = launch(dir, store)
+    recover(next)
+    XCTAssertEqual(next.places.place(folder)?.position, 0)
+  }
+
   // The cut left the queue (answered), then the wall clock went back: the next span follows that
   // cut's record, so a kill before the next cut resumes at its last keep.
   func testAWallClockSetBackAfterAnAnsweredCutDoesNotHideTheNextSpan() throws {
@@ -515,6 +533,21 @@ final class OutboxTests: XCTestCase {
     XCTAssertNil(places.place(old.ref))
     XCTAssertEqual(places.place(other)?.position, 42)
     XCTAssertEqual(try sentBooks(in: dir), [old.ref.key, other.key])
+  }
+
+  // An earlier version's marker (no id) leaves places.json as that version did: a span opened
+  // after it has no id to follow it by, so dropping the place would lose what was heard since.
+  func testAMarkerKeptBeforeTheIdsLeavesThePlace() throws {
+    let dir = try tempDir(self)
+    let old = listen("old")
+    outbox(dir).append([old])
+    let document: [String: Any] = ["accountId": "a", "books": [old.ref.key: ["removed": [String: Any]()]]]
+    try JSONSerialization.data(withJSONObject: document).write(to: dir.appendingPathComponent("sent-places.json"))
+    let places = PlaceStore(url: nil)
+    let heard = LocalPlace(position: 300, at: clock.now)
+    places.set(old.ref, heard)
+    outbox(dir).restorePlaces(for: "a", into: places)
+    XCTAssertEqual(places.place(old.ref), heard)
   }
 
 

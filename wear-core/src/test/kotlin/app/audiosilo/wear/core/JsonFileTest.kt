@@ -975,6 +975,23 @@ class DurableRateTest {
     assertEquals(10.0, next.places.place(ref)!!.position, 0.0)
   }
 
+  // fe#460: the same restart killed before its first keep (it moved nowhere yet): its move still
+  // follows the marker, as on the Apple Watch (OutboxTests' twin), so it starts again at 0.
+  @Test
+  fun aRestartKilledBeforeItsFirstKeepStillFollowsTheMarker() {
+    val first = Launch(sent = true)
+    first.recover()
+    first.spans.open(book, at(3000.0), 1.0)
+    clock.advance(10.0)
+    first.spans.close(at(3010.0))
+    first.outbox.forgetPlace(ref)
+    first.spans.prepareStart(ListeningStart.RESTART, unfinish = true)
+    first.spans.open(book, at(0.0), 1.0)
+    val next = Launch(sent = true)
+    next.recover()
+    assertEquals(0.0, next.places.place(ref)!!.position, 0.0)
+  }
+
   // fe#460: the cut left the queue (answered), then the wall clock went back: the next span
   // follows that cut's record, so a kill before the next cut resumes at its last keep.
   @Test

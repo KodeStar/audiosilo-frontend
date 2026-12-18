@@ -5075,13 +5075,17 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   `mark`, fe#460): the launch after a kill takes a span that opened after the book's newest record,
   kept or queued, and was not closed into one since, over that record by order, whatever the wall
   clock did since (a book downloaded again or restarted after a finished row, before its first cut;
-  a cut or pause that left the queue, then the clock set back); any other span is still weighed by
-  the clock. A book still marked removed at launch loses its `places.json` place too (a removal a
-  full disk held back). A record retires once no heard listening of its book waits and
+  a cut or pause that left the queue, then the clock set back); a span that moved nowhere yet (a
+  jump or a restart before its first keep) is taken by its move's event the same way; any other
+  span is still weighed by the clock. A book still marked removed at launch loses its `places.json`
+  place too (a removal a full disk held back), before the span that follows the marker puts its
+  own back; an earlier version's marker (no id, so no span can follow it) leaves `places.json` as
+  that version did. A record retires once no heard listening of its book waits and
   `places.json` has caught up with it (a cut's place, a removed book's absence): on Wear in a prune on the normal writer (after every place asked
   before has landed), on the Apple Watch once `PlaceStore.saved` says the last write landed
   (`Outbox.placesSaved`). On Wear the first cut that replaces a removal waits for the sent-places
-  writer before the place after it is asked for. Also Wear-only are `SpanRecorder.forgetAccount` and
+  writer before the place after it is asked for, and so does the launch's record of a span that
+  follows one, before that span leaves its file. Also Wear-only are `SpanRecorder.forgetAccount` and
   `AccountRules.awaitSignOut` in place of the Apple Watch's `signOut` gate, and `HeldBooks`'
   `hasCopy`, `settle(saved)` and `stateBooks` (a Send beside a playable copy, held until the
   index that records its time is saved). `JsonFile(durable = true)`
