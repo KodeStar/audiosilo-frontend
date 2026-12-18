@@ -36,6 +36,7 @@ import { formatRelative } from '@/lib/format';
 import { useLayout } from '@/lib/layout';
 import { offlineState, useUnreadAll } from '@/lib/offline-state';
 import { bookTitle } from '@/lib/paths';
+import { useDelayed } from '@/lib/use-delayed';
 import { useMinuteClock } from '@/lib/use-now';
 import type { PlayerModule } from '@/modules/registry';
 import { flushQueue } from '@/playback/progress-sync';
@@ -73,6 +74,8 @@ import { useSyncPill } from './use-sync-pill';
 
 /** Recently added / finished / favourites on Home; the rest live on their own pages. */
 const SHELF_LIMIT = 15;
+/** How long Next in your series waits for its answers before it shows a skeleton. */
+export const NEXT_SKELETON_DELAY_MS = 300;
 
 const progressKey = (p: SourcedProgress) => contentKeyOf(progressAt(p));
 const bookKey = (b: MergedBook) => contentKey(b.connectionId, b.library_id, b.rel_path);
@@ -221,9 +224,18 @@ export function HomeScreen({ modules }: { modules?: readonly PlayerModule[] } = 
 
   // This week stands beside the Now card only where the page column is wide enough for
   // both: a desktop window with the Up next drawer open is narrower than its class says.
-  // Until the column is measured, a desktop assumes the room (the common case).
-  const [columnWidth, setColumnWidth] = useState(0);
-  const beside = desktop && heroBeside(columnWidth);
+  // Until the column is measured, a desktop assumes the room (the common case). Only the
+  // answer is kept, so a resize renders Home again only when it changes (fe#469).
+  const [roomBeside, setRoomBeside] = useState(() => heroBeside(0));
+  const beside = desktop && roomBeside;
+
+  // Next in your series keeps its place while its answers are on their way, but only once
+  // they have taken a moment: on a page load the libraries and `/next` usually answer at
+  // once, and a skeleton shown for that moment blinked away when there was no next book.
+  const nextWaiting = useDelayed(
+    nextItems.length === 0 && (heldNext || (!!next.supported && next.isLoading)),
+    NEXT_SKELETON_DELAY_MS,
+  );
 
   // The hero: the Now card, its skeleton while progress first loads, the error when
   // that failed with nothing to show, or the empty state.
@@ -266,7 +278,7 @@ export function HomeScreen({ modules }: { modules?: readonly PlayerModule[] } = 
         <View
           testID="home-column"
           className="gap-[22px]"
-          onLayout={(e) => setColumnWidth(e.nativeEvent.layout.width)}
+          onLayout={(e) => setRoomBeside(heroBeside(e.nativeEvent.layout.width))}
         >
           <Greeting
             name={profile ? profileName(profile, t) : user?.username}
@@ -322,7 +334,7 @@ export function HomeScreen({ modules }: { modules?: readonly PlayerModule[] } = 
 
         {!desktop ? <ThisWeekCard /> : null}
 
-        {heldNext || (next.supported && (nextItems.length > 0 || next.isLoading)) ? (
+        {nextItems.length > 0 || nextWaiting ? (
           <HomeSection
             title={t('home.next.title')}
             sub={t('home.next.sub')}
