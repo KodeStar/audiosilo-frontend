@@ -18,7 +18,12 @@ import { percentHeard } from '@/lib/progress-view';
 import { quietly } from '@/lib/quietly';
 import { cn } from '@/lib/utils';
 import { chapterAt } from '@/playback/book-queue';
-import { selectBookPosition, selectCurrentChapter, usePlayer } from '@/playback/store';
+import {
+  selectBookPosition,
+  selectCurrentChapter,
+  selectCurrentChapterIndex,
+  usePlayer,
+} from '@/playback/store';
 import { tabularNums } from '@/theme/tabular-nums';
 import { useThemeColors } from '@/theme/use-theme-colors';
 
@@ -355,7 +360,7 @@ export function PlayerBookTimeline({
   );
   const playing = usePlayer(selectCurrentChapter);
   // Positions in the chapter list, the timeline's runs (a chapter's own `index` need not be).
-  const playingAt = playing && chapters ? chapters.indexOf(playing) : -1;
+  const playingAt = usePlayer(selectCurrentChapterIndex);
   const current = playingAt >= 0 ? playingAt : undefined;
   // A hovered or scrubbed second names its chapter as the heading would there: among
   // chapters sharing the playing one's start (files of unknown length), the playing one.

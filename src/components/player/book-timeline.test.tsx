@@ -45,6 +45,8 @@ jest.mock('@/playback/store', () => {
     usePlayer: create(() => ({})),
     selectBookPosition: (s: MockPlayer) => s.bookPosition,
     selectCurrentChapter: (s: MockPlayer) => s.currentChapter ?? null,
+    selectCurrentChapterIndex: (s: MockPlayer) =>
+      s.currentChapter && s.nowPlaying ? s.nowPlaying.queue.chapters.indexOf(s.currentChapter) : -1,
   };
 });
 

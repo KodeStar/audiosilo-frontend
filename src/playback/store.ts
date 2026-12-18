@@ -1240,10 +1240,7 @@ async function persist(opts?: {
   // saves the listener's chosen place before unloading (where the span closed, and the one
   // an Undo goes back to), and does not raise the floor there.
   if (seeking?.landedAt === null && !forceFinished && !opts?.leaving) return;
-  const seekEnd = pendingSeekEnd(nowPlaying);
-  const end = seekEnd ?? endAt(nowPlaying, snapshot.trackIndex, snapshot.position);
-  // The file the place is in (the floor is compared in play order, `floorGap`).
-  const trackIndex = seekEnd && seeking ? seeking.trackIndex : snapshot.trackIndex;
+  const { end, trackIndex } = placeNow(nowPlaying, snapshot);
   let position = end?.pos ?? Number.NaN;
   // An engine reporting NaN (a stream with no length yet) has no place to save; a finish
   // still saves (at the book's end).
@@ -1680,10 +1677,7 @@ function engineEnd(): SpanEnd | null {
   const { nowPlaying: np, snapshot, loadingBook } = usePlayer.getState();
   if (!np || loadingBook || heldBySwap(np, snapshot.trackIndex)) return null;
   if (quietAdopted === contentKeyOf(np)) return null;
-  const seeking = seekOf(np);
-  const seekEnd = pendingSeekEnd(np);
-  const end = seekEnd ?? endAt(np, snapshot.trackIndex, snapshot.position);
-  const trackIndex = seekEnd && seeking ? seeking.trackIndex : snapshot.trackIndex;
+  const { end, trackIndex } = placeNow(np, snapshot);
   if (!end || floorGap(np, { position: end.pos, trackIndex }) > SLIP_TOLERANCE) return null;
   return end;
 }
@@ -2151,6 +2145,21 @@ function observeSeek(np: NowPlaying | null, snapshot: PlaybackSnapshot, prev: Pl
 function pendingSeekEnd(np: NowPlaying): SpanEnd | null {
   const seeking = seekOf(np);
   return seeking ? endAt(np, seeking.trackIndex, seeking.position) : null;
+}
+
+/** The place now: a pending seek's target, else the engine's (`snapshot`), with the file it is
+ * in (the floor is compared in play order, `floorGap`). */
+function placeNow(
+  np: NowPlaying,
+  snapshot: PlaybackSnapshot,
+): { end: SpanEnd | null; trackIndex: number } {
+  const seeking = seekOf(np);
+  const seekEnd = seeking ? endAt(np, seeking.trackIndex, seeking.position) : null;
+  if (seeking && seekEnd) return { end: seekEnd, trackIndex: seeking.trackIndex };
+  return {
+    end: endAt(np, snapshot.trackIndex, snapshot.position),
+    trackIndex: snapshot.trackIndex,
+  };
 }
 
 /**
@@ -5090,10 +5099,7 @@ async function createService(): Promise<PlaybackService> {
       // Paused there is no span to end, so no `from`; the place the book showed before the
       // move (read before `showPlace` moves it) still says a move back is one (fe#585: Control
       // Center's Rewind 15 while paused was logged as a jump).
-      moveListeningSpan(endAt(np, trackIndex, positionInTrack), {
-        from,
-        was: from ? undefined : shownBefore,
-      });
+      moveListeningSpan(endAt(np, trackIndex, positionInTrack), { from, was: shownBefore });
     }
     userMoved(np ? { np, trackIndex, position: positionInTrack } : undefined);
     dropSeeks();
@@ -7285,16 +7291,15 @@ export const selectBookPosition = (s: PlayerState): number =>
 /** Memo for `selectCurrentChapter`: the last answer and what it was read from. */
 let currentChapterMemo: {
   nowPlaying: NowPlaying;
-  chapters: Chapter[];
-  offsets: number[];
   trackIndex: number;
   position: number;
   chapter: Chapter | null;
 } | null = null;
 
 /** The chapter playing. Chapters that share a start (files of unknown length) are told
- * apart by the file playing (`chapterAt`). Memoised on the book, its chapters and the place:
- * a dozen subscribers read it on every tick, and each read is two scans of the chapters. */
+ * apart by the file playing (`chapterAt`). Memoised on the book (its queue never changes in
+ * place) and the place: a dozen subscribers read it on every tick, and each read is two
+ * scans of the chapters. */
 export const selectCurrentChapter = (s: PlayerState): Chapter | null => {
   const np = s.nowPlaying;
   if (!np) return null;
@@ -7302,8 +7307,6 @@ export const selectCurrentChapter = (s: PlayerState): Chapter | null => {
   const memo = currentChapterMemo;
   if (
     memo?.nowPlaying === np &&
-    memo.chapters === np.queue.chapters &&
-    memo.offsets === np.queue.offsets &&
     memo.trackIndex === trackIndex &&
     Object.is(memo.position, position)
   ) {
@@ -7315,8 +7318,7 @@ export const selectCurrentChapter = (s: PlayerState): Chapter | null => {
     selectBookPosition(s),
     (filePath) => filePath === playing,
   );
-  const { chapters, offsets } = np.queue;
-  currentChapterMemo = { nowPlaying: np, chapters, offsets, trackIndex, position, chapter };
+  currentChapterMemo = { nowPlaying: np, trackIndex, position, chapter };
   return chapter;
 };
 
