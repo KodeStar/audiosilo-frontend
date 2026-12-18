@@ -25,6 +25,7 @@ import { Text } from '@/components/ui/text';
 import { formatRelative } from '@/lib/format';
 
 import { AccountListRow } from './account-list-row';
+import { CardLoadError } from './card-load-error';
 import type { ApiKeysManager } from './use-api-keys-manager';
 
 /** "Created 3 days ago · Last used 2 hours ago". */
@@ -67,15 +68,11 @@ export function ApiKeysSection({
           <OfflineState className="py-6" />
         ) : manager.unread === 'failed' ? (
           (serverRefusalState(manager.error, connectionId) ?? (
-            <View className="gap-3 p-5" testID="api-keys-error">
-              <Text variant="muted">{t('settings.apiKeys.loadError')}</Text>
-              <Button
-                variant="outline"
-                className="self-start"
-                title={t('common.retry')}
-                onPress={() => void manager.refetch()}
-              />
-            </View>
+            <CardLoadError
+              message={t('settings.apiKeys.loadError')}
+              onRetry={() => void manager.refetch()}
+              testID="api-keys-error"
+            />
           ))
         ) : manager.isLoading ? (
           <View className="gap-2 p-5" testID="api-keys-loading">
