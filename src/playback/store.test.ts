@@ -3662,6 +3662,45 @@ describe('the download hot-swap across file orders', () => {
       expect(usePlayer.getState().nowPlaying?.path).toBe('Other/Book');
     });
   });
+
+  // #348: the floor is compared in play order, so a place played on into the next file past one
+  // of unknown length leaves it in the earlier file at higher seconds. A download measuring that
+  // file moves the floor with the place, never onto those seconds read on its own timeline.
+  it('keeps the floor with a place past a tied file when the download measures it', async () => {
+    const long = 'A/Folder/long.mp3';
+    const order = [long, 'A/Folder/2.mp3'];
+    durations[long] = 300;
+    try {
+      const item = { ...book, duration: 1000 };
+      const measured = chaptersIn(order);
+      // The stream's server never measured the first file: both files start at 0.
+      const stream: ChaptersResponse = {
+        ...measured,
+        files: measured.files.map((f, i) => (i === 0 ? { ...f, duration: 0 } : f)),
+        chapters: measured.chapters.map((c, i) => (i === 0 ? { ...c, end: 0 } : c)),
+      };
+      await usePlayer.getState().playBook('c1', 2, item, stream, 0);
+      pushSnapshot(snap('playing', 250, { trackIndex: 0, duration: 0 }));
+      pushSnapshot(snap('paused', 250, { trackIndex: 0, duration: 0 }));
+      await flushMicrotasks();
+      expect(savedPositions()).toContain(250);
+      await usePlayer.getState().toggle();
+      pushSnapshot(snap('playing', 250, { trackIndex: 0, duration: 0 }));
+      // Played on into the next file (whole-book 2 on the stream's timeline).
+      pushSnapshot(snap('playing', 2, { trackIndex: 1, duration: 70 }));
+      downloadLands(order, item);
+      await flushMicrotasks();
+      expect(swapLoad()).toMatchObject({ index: 1, position: 2 });
+      mockSaveProgress.mockClear();
+      pushSnapshot(snap('playing', 3, { trackIndex: 1, duration: 70 }));
+      await usePlayer.getState().pause();
+      pushSnapshot(snap('paused', 5, { trackIndex: 1, duration: 70 }));
+      await flushMicrotasks();
+      expect(savedPositions()).toContain(305);
+    } finally {
+      delete durations[long];
+    }
+  });
 });
 
 // --- offline playback of a downloaded book whose connection is gone ----------------

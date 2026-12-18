@@ -6388,6 +6388,19 @@ function commitSourceSwap(
       trackIndex: swap.index,
     };
   } else {
+    // An engine place played on past a file of unknown length leaves the floor behind it in
+    // play order, at seconds the download's timeline (measuring that file) reads as later: the
+    // floor first takes the place's file, as the next save would (`persist`, never a seek's).
+    const here = {
+      position: toBookPosition(nowPlaying.queue.offsets, at.trackIndex, at.position),
+      trackIndex: at.trackIndex,
+    };
+    if (!seekOf(nowPlaying) && floorGap(nowPlaying, here) === -Infinity) {
+      resumeFloor = {
+        position: nowPlaying.queue.offsets[here.trackIndex] ?? here.position,
+        trackIndex: here.trackIndex,
+      };
+    }
     const position = Math.max(0, resumeFloor.position + swap.shift);
     const index = resumeFloor.trackIndex;
     const file = trackIndexById(swap.queue, nowPlaying.queue.tracks[index]?.id);
