@@ -104,7 +104,8 @@ describe('PIN storage', () => {
       iterations: 10_000,
       hash: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
-    expect(raw).not.toContain('4821');
+    // Quoted: the PIN as a JSON value. A bare "4821" can occur by chance inside the hex salt or hash.
+    expect(raw).not.toContain('"4821"');
     expect(record.hash).toBe(await hashPin('4821', record.salt));
     expect(profileOf(conn.id)?.hasPin).toBe(true);
     expect(await readPin(profileId())).toEqual(record);
