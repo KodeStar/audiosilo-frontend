@@ -108,9 +108,9 @@ class BookDownload(
   }
 
   private suspend fun attempt(): Outcome {
-      if ((index.record(ref) ?: return Outcome.Gone).files.isEmpty() && !readItem()) return Outcome.Gone
+      if ((index.record(ref) ?: return Outcome.Gone).files.isEmpty()) readItem()
       // Removed while the item was read: nothing more is asked of the server (fe#413).
-      if (index.record(ref) == null) return Outcome.Gone
+      if (!kept()) return Outcome.Gone
       var answer = server.prepareRenditions(ref)
       if (!checkSpace(answer)) return Outcome.Failed
       while (true) {
@@ -130,25 +130,30 @@ class BookDownload(
           is RenditionPlan.Action.Poll -> {
             if (RenditionPlan.preparedTooLong(started, clock())) return waitLonger()
             sleep(RenditionPlan.workerDelay(action.after, answer))
+            if (!kept()) return Outcome.Gone
             answer = server.renditionStatus(ref)
           }
           is RenditionPlan.Action.PrepareAgain -> {
             if (RenditionPlan.preparedTooLong(started, clock())) return waitLonger()
             sleep(RenditionPlan.workerDelay(action.after, answer))
+            if (!kept()) return Outcome.Gone
             answer = server.prepareRenditions(ref)
           }
         }
       }
   }
 
+  /** The book is still on this watch: while it is not, nothing more is asked of the server (fe#413). */
+  private fun kept() = index.record(ref) != null
+
   /**
-   * The item and chapters first: the timeline orders the files and lasts offline. False when the
-   * book was removed meanwhile: each read is asked only while it is still here (fe#413), and its
-   * item is not kept (it went with the book).
+   * The item and chapters first: the timeline orders the files and lasts offline. Each read is
+   * asked only while the book is still here (fe#413), and a removed book's item is not kept (it
+   * went with the book).
    */
-  private suspend fun readItem(): Boolean {
+  private suspend fun readItem() {
     val book = server.item(ref)
-    if (index.record(ref) == null) return false
+    if (!kept()) return
     // Kept as "no chapters", a passing failure would stay in the book's timeline for good.
     val chapters =
       try {
@@ -156,12 +161,12 @@ class BookDownload(
       } catch (e: APIError) {
         if (RenditionPlan.meansNoChapters(e)) null else throw e
       }
-    if (index.record(ref) == null) return false
+    if (!kept()) return
     val serverPlace = orNull { server.progress(ref) }
     currentCoroutineContext().ensureActive()
     val cache = ItemCache(book, chapters, serverPlace)
-    val r = index.record(ref) ?: return false
-    index.whileKept(r) { storage.saveItem(ref, cache) } ?: return false
+    val r = index.record(ref) ?: return
+    index.whileKept(r) { storage.saveItem(ref, cache) } ?: return
     val timeline = cache.timeline
     index.update(ref) { rec ->
       rec.copy(
@@ -170,7 +175,6 @@ class BookDownload(
         files = timeline.files.mapIndexed { i, f -> DownloadedFile(f.path, "%03d.m4a".format(i)) },
       )
     }
-    return true
   }
 
   private suspend fun refused(e: APIError): Outcome {

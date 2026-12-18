@@ -38,7 +38,6 @@ private fun pending(path: String, retry: Double? = null) = RenditionFile(path = 
 private class FakeServer(val content: Map<String, ByteArray>) : BookServer {
   val answers = ArrayDeque<() -> RenditionsAnswer>()
   var chaptersError: APIError? = null
-  var itemReads = 0
   val downloads = ArrayList<Triple<String, Long, String?>>()
   var etag: String? = "\"v1\""
   /** Cut each download after this many bytes (IOException), once. */
@@ -55,7 +54,6 @@ private class FakeServer(val content: Map<String, ByteArray>) : BookServer {
   }
 
   override suspend fun item(ref: BookRef): Book {
-    itemReads++
     asked("item")
     return BOOK
   }
@@ -202,7 +200,7 @@ class BookDownloadTest {
     // The worker runs again (a new process): it carries on from byte 1000.
     assertEquals(BookDownload.Outcome.Done, run(server, idx).run())
     assertEquals(Triple("Author/Book/01.mp3", 1000L, "\"v1\""), server.downloads[1])
-    assertEquals("the item is read once", 1, server.itemReads)
+    assertEquals("the item is read once", 1, server.calls.count { it == "item" })
     assertTrue(content.getValue("Author/Book/01.mp3").contentEquals(File(dir, "folder-1/000.m4a").readBytes()))
   }
 
@@ -354,18 +352,31 @@ class BookDownloadTest {
   // the server (no prepare for a book no longer here), keeps no item and ends as Gone.
   @Test
   fun aRemovalDuringTheItemReadsAsksNothingMore() = runTest {
-    for (during in listOf("item", "chapters", "progress")) {
+    val reads = listOf("item", "chapters", "progress")
+    for (during in reads) {
       val idx = DownloadIndex(null) { "g" }
       idx.enqueue(REF, "Book", null, T0)
       val server = FakeServer(content)
       server.answering = { if (it == during) idx.remove(REF) }
       val storage = DirStorage(dir)
       assertEquals(during, BookDownload.Outcome.Gone, run(server, idx, storage).run())
-      val upTo = listOf("item", "chapters", "progress")
-      assertEquals(during, upTo.subList(0, upTo.indexOf(during) + 1), server.calls)
+      assertEquals(during, reads.subList(0, reads.indexOf(during) + 1), server.calls)
       assertNull(during, storage.loadItem(REF))
       assertTrue(during, server.downloads.isEmpty())
     }
+  }
+
+  // fe#413: removed while the run waits on the server's prepare: it asks nothing more after the wait.
+  @Test
+  fun aRemovalWhileThePrepareIsWaitedOnAsksNothingMore() = runTest {
+    val idx = DownloadIndex(null) { "g" }
+    idx.enqueue(REF, "Book", null, T0)
+    val server = FakeServer(content)
+    server.answers += { RenditionsAnswer("watch", listOf(pending("Author/Book/01.mp3", 40.0), pending("Author/Book/02.mp3"))) }
+    val outcome = BookDownload(server, idx, DirStorage(dir), REF, clock = { now }, sleep = { idx.remove(REF) }).run()
+    assertEquals(BookDownload.Outcome.Gone, outcome)
+    assertEquals(listOf("item", "chapters", "progress", "prepare"), server.calls)
+    assertTrue(server.downloads.isEmpty())
   }
 
   // fe#285: the book removed (on the main thread) just as its run is about to make the folder: the
