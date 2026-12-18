@@ -152,7 +152,9 @@ function isReaderDocument(url) {
 /** What a proxy in front of the server answers a page with while the server is down or not
  * answering in time (a gateway's 502, 503 or 504; Cloudflare's 520 to 524), and the
  * server's own start gate (a 503 while its database opens): no page of this build, so
- * the offline copy is shown, whose app says the server isn't answering (fe#469). */
+ * the offline copy is shown, whose app says the server isn't answering (fe#469). The app's
+ * own list (src/api/client.ts `SERVER_AWAY`) is this one without the 503: an API call tells
+ * the start gate's 503 by its code and reads any other 503 as a busy server. */
 const SERVER_AWAY = new Set([502, 503, 504, 520, 521, 522, 523, 524]);
 
 /** Network first, then this page's own cached copy, then (`shellFallback`) the app shell.
@@ -330,6 +332,7 @@ async function installBuild() {
     ...UNHASHED_FILES,
   ];
   const fonts = new Set(BUILD.fonts);
+  const unhashedFiles = new Set(UNHASHED_FILES);
   const pending = files.values();
   // A required file failed: the install is over, so the other transfers take no more files.
   let stopped = false;
@@ -338,7 +341,7 @@ async function installBuild() {
       if (stopped) return;
       const url = new URL(file, scope).href;
       const font = fonts.has(file);
-      const unhashed = UNHASHED_FILES.includes(file);
+      const unhashed = unhashedFiles.has(file);
       const reader = file === READER_DOCUMENT;
       try {
         // Changing language installs another worker over the same build. Only its
