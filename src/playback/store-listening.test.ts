@@ -237,6 +237,8 @@ import {
   undoFinish,
 } from './finish-route';
 import { closeSpan } from './listening-outbox';
+import { stepSegment } from '@/components/player/transport';
+
 import { cutPlayingSpan } from './span-cut';
 import { SPAN_RECOVERY_WAIT_MS, spanRecovered } from './span-recovery';
 import {
@@ -1674,6 +1676,164 @@ describe('with listening_sync', () => {
       expect(mockClosed.map((s) => [s.start, s.from.file, s.to.file])).toEqual([
         ['resume', order[0], order[0]],
       ]);
+    });
+  });
+
+  // fe#463 polish: Previous/Next read the engine's place, so a second quick press while the
+  // first's seek was landing stepped from the same place again.
+  it('a second quick Previous steps on from the first one still landing', async () => {
+    await start();
+    pushSnapshot(snap('paused', 1, 20)); // 1:10 into the book, in Chapter 2
+    await settle();
+    const hang = () => new Promise<void>(() => {});
+    (mockSvc.seekTo as jest.Mock).mockImplementation(hang);
+    (mockSvc.skipToTrack as jest.Mock).mockImplementation(hang);
+    try {
+      stepSegment(usePlayer.getState(), -1);
+      await settle();
+      stepSegment(usePlayer.getState(), -1);
+      await settle();
+      const asked = [
+        ...(mockSvc.seekTo as jest.Mock).mock.calls.map((c) => [c[1] ?? 'same', c[0]]),
+        ...(mockSvc.skipToTrack as jest.Mock).mock.calls.map((c) => [c[0], c[1]]),
+      ];
+      // Chapter 2's start, then Chapter 1's: never Chapter 2's twice.
+      expect(asked).toEqual([
+        [1, 0],
+        [0, 0],
+      ]);
+    } finally {
+      (mockSvc.seekTo as jest.Mock).mockImplementation(async () => {});
+      (mockSvc.skipToTrack as jest.Mock).mockImplementation(async () => {});
+    }
+  });
+
+  // fe#463: a file of unknown length plays on past the next file's start, so its places run
+  // beyond the seconds the next file begins at. Played on into that file, the place drops
+  // in whole-book seconds: as a `continue` the server refused it (`resume_behind`) until the
+  // place caught up, about a save's worth of place lost.
+  describe('play going on past a file of unknown length', () => {
+    const tied: ChaptersResponse = {
+      ...chapters,
+      files: chapters.files.map((f, i) => (i === 0 ? { ...f, duration: 0 } : f)),
+    };
+    const startTied = async () => {
+      await usePlayer.getState().playBook('c1', 2, book, tied);
+      await settle();
+    };
+    const spans = () =>
+      mockClosed.map((s) => [s.start, s.from.file, s.from.filePos, s.to.file, s.to.filePos]);
+    /** Play file 0 from 30 to 40, a report a second (inside one save tick). */
+    const playFirstFile = async () => {
+      for (let t = 30; t <= 40; t++) {
+        jest.advanceTimersByTime(1_000);
+        pushSnapshot(snap('playing', 0, t));
+        await settle();
+      }
+    };
+
+    it('ends the span in the file it covered and begins the next file as a jump', async () => {
+      await startTied();
+      await playFirstFile();
+      for (const pos of [0, 1, 2]) {
+        jest.advanceTimersByTime(1_000);
+        pushSnapshot(snap('playing', 1, pos));
+        await settle();
+      }
+      pushSnapshot(snap('paused', 1, 2));
+      await settle();
+      expect(spans()).toEqual([
+        ['resume', order[0], 30, order[0], 40],
+        ['jump', order[1], 0, order[1], 2],
+      ]);
+    });
+
+    it('a play that buffers into the next file begins there as a jump', async () => {
+      await startTied();
+      await playFirstFile();
+      pushSnapshot(snap('loading', 1, 0));
+      await settle();
+      pushSnapshot(snap('playing', 1, 0));
+      jest.advanceTimersByTime(3_000);
+      pushSnapshot(snap('playing', 1, 3));
+      pushSnapshot(snap('paused', 1, 3));
+      await settle();
+      expect(spans()).toEqual([
+        ['resume', order[0], 30, order[0], 40],
+        ['jump', order[1], 0, order[1], 3],
+      ]);
+    });
+
+    it('a pause at the next file and a play from there later is a jump too', async () => {
+      await startTied();
+      await playFirstFile();
+      pushSnapshot(snap('playing', 1, 0));
+      pushSnapshot(snap('paused', 1, 0.5));
+      await settle();
+      jest.advanceTimersByTime(30_000);
+      pushSnapshot(snap('playing', 1, 0.5));
+      jest.advanceTimersByTime(4_000);
+      pushSnapshot(snap('paused', 1, 4.5));
+      await settle();
+      expect(spans().map((s) => s[0])).toEqual(['resume', 'jump', 'jump']);
+      expect(spans().at(-1)).toEqual(['jump', order[1], 0.5, order[1], 4.5]);
+    });
+
+    it('the save tick after it carries on from the jump', async () => {
+      await startTied();
+      await playFirstFile();
+      for (let t = 0; t <= 20; t++) {
+        jest.advanceTimersByTime(1_000);
+        pushSnapshot(snap('playing', 1, t));
+        await settle();
+      }
+      pushSnapshot(snap('paused', 1, 20));
+      await settle();
+      const [first, jump, ...after] = spans();
+      expect([first[0], jump[0]]).toEqual(['resume', 'jump']);
+      expect(after.length).toBeGreaterThan(0);
+      expect(after.every((s) => s[0] === 'continue' && s[1] === order[1])).toBe(true);
+    });
+
+    // A start is at its resume place (another device's, here), not one play went on to from
+    // the book's last span before it: a `resume`, never read as a `jump`.
+    it('a start at a later file after a span in the first begins as a resume', async () => {
+      await startTied();
+      await playFirstFile();
+      pushSnapshot(snap('paused', 0, 40));
+      await settle();
+      mockLoadInitialProgress.mockResolvedValueOnce({
+        kind: 'progress',
+        progress: row({ position: 2 }),
+        file: { path: order[1], pos: 2 },
+      });
+      await startTied();
+      pushSnapshot(snap('playing', 1, 2));
+      await settle();
+      jest.advanceTimersByTime(3_000);
+      pushSnapshot(snap('playing', 1, 5));
+      pushSnapshot(snap('paused', 1, 5));
+      await settle();
+      expect(spans().at(-1)).toEqual(['resume', order[1], 2, order[1], 5]);
+    });
+
+    // Ordinary books as before: with every length known, a file the engine measured a little
+    // long drops the whole-book seconds at the next file too, and the span just goes on.
+    it('with known lengths the span goes on into the next file', async () => {
+      await start();
+      for (let t = 44; t <= 53; t++) {
+        jest.advanceTimersByTime(1_000);
+        pushSnapshot(snap('playing', 0, t));
+        await settle();
+      }
+      for (const pos of [0, 1, 2]) {
+        jest.advanceTimersByTime(1_000);
+        pushSnapshot(snap('playing', 1, pos));
+        await settle();
+      }
+      pushSnapshot(snap('paused', 1, 2));
+      await settle();
+      expect(spans()).toEqual([['resume', order[0], 44, order[1], 2]]);
     });
   });
 

@@ -1152,6 +1152,10 @@ type PlayerState = {
   /** Jump to a track by index (multi-file books without a reliable timeline). */
   goToTrack: (index: number) => Promise<void>;
   skipSeconds: (delta: number) => Promise<void>;
+  /** Where a move relative to the place begins (a skip, Previous/Next: `stepSegment`): the
+   * target of a seek still landing, else the engine's place (`snapshot`). Two quick presses
+   * then move on from the first's target, not twice from where the engine still reports. */
+  landingPlace: () => { trackIndex: number; position: number };
   setRate: (rate: number) => Promise<void>;
   /** Apply an output gain to the engine - the sleep timer's fade-out. This is the ONLY
    * way out of the store to the engine's volume, so it is where the [0,1] clamp lives
@@ -1646,6 +1650,10 @@ let bufferedPlay: NowPlaying | null = null;
  * `moved_back`), starting again (`restart`), a Stay while playing (`stay`). Back to `resume`
  * once a span takes it. */
 let nextStart: ListeningStart = 'resume';
+/** Where the last span closed ended, and its book (`contentKey`): the next span of that book
+ * opens as a `jump` when play went on from there past a file of unknown length
+ * (`openListeningSpan`). */
+let lastSpanEnd: { key: string; to: SpanEnd } | null = null;
 /** A finished book started again owes an `unfinish` before its first span. */
 let unfinishDue = false;
 /** The book (`contentKey`) whose `finish` was sent: the natural end and the end credits'
@@ -1730,7 +1738,14 @@ function openListeningSpan(at?: SpanEnd, continuingRewind = false) {
   const here = at ?? engineEnd();
   if (!here) return;
   const now = new Date().toISOString();
-  const start = nextStart;
+  // Play went on from the book's last span past a file of unknown length (`playsOnBehind`):
+  // as a `resume` or `continue` the server's backstop (`resume_behind`) refuses it and the
+  // spans after it. In play order it is forward: a `jump`.
+  const last = lastSpanEnd && lastSpanEnd.key === contentKeyOf(np) ? lastSpanEnd.to : null;
+  const start =
+    (nextStart === 'resume' || nextStart === 'continue') && last && playsOnBehind(np, last, here)
+      ? 'jump'
+      : nextStart;
   nextStart = 'resume';
   const opened = spanAt(np, here, start, now);
   span = opened;
@@ -1829,6 +1844,7 @@ function takeSpan(at?: SpanEnd, endedAt?: number): OpenSpan | null {
   const np = usePlayer.getState().nowPlaying;
   const loaded = np !== null && sameBook(closing, np);
   closing.to = sampledSpanEnd(closing, at ?? (loaded ? engineEnd() : null));
+  lastSpanEnd = { key: contentKeyOf(closing), to: closing.to };
   const now = Date.now();
   const ended = endedAt !== undefined && Number.isFinite(endedAt) ? Math.min(now, endedAt) : now;
   // Never before it began (a span cut since the other tab's claim was made).
@@ -2162,14 +2178,31 @@ function placeNow(
   };
 }
 
+/** A span end as a place in `np`'s play order: its whole-book seconds and its file's index
+ * (-1 for none, or one the queue lacks: whole-book seconds alone then, `placeBehind`). */
+function inPlayOrder(np: NowPlaying, end: SpanEnd): FilePlaceAt {
+  const trackIndex =
+    end.file === undefined ? -1 : trackIndexById(np.queue, trackIdOf(np.libraryId, end.file));
+  return { position: end.pos, trackIndex };
+}
+
 /** Is `target` more than a second behind `was` in `np`'s play order (`placeBehind`)? Where
  * files share a start, a move into a later file is forward whatever its whole-book seconds;
  * a place naming no file of the queue compares by whole-book seconds. */
 function movesBack(np: NowPlaying, was: SpanEnd, target: SpanEnd): boolean {
-  const fileIndex = (end: SpanEnd) =>
-    end.file === undefined ? -1 : trackIndexById(np.queue, trackIdOf(np.libraryId, end.file));
-  const at = (end: SpanEnd): FilePlaceAt => ({ position: end.pos, trackIndex: fileIndex(end) });
-  return placeBehind(np.queue.offsets, at(target), at(was)) > 1;
+  return placeBehind(np.queue.offsets, inPlayOrder(np, target), inPlayOrder(np, was)) > 1;
+}
+
+/** Has play gone on from `was` into a later file whose whole-book seconds are behind it? Only
+ * past a file of unknown length, which plays on beyond the next file's start (and the book's
+ * total): `placeBehind` then reads the later file as ahead whatever its seconds. Never with
+ * every length known between the two. */
+function playsOnBehind(np: NowPlaying, was: SpanEnd, here: SpanEnd): boolean {
+  return (
+    here.file !== was.file &&
+    here.pos < was.pos &&
+    placeBehind(np.queue.offsets, inPlayOrder(np, here), inPlayOrder(np, was)) === -Infinity
+  );
 }
 
 /**
@@ -3359,18 +3392,28 @@ function withdrawAsk(ask: EngineAsk) {
 function moveLateTabSeek(from: NowPlaying, to: NowPlaying) {
   const late = lateTabSeek;
   if (late?.np !== from) return;
-  const { place } = late;
+  late.np = to;
+  late.place = tabPlaceOnto(from, to, late.place);
+}
+
+/** `place` in `from`'s queue read onto `to`'s, the same book on another queue (a source
+ * swap's commit): the same file and place in it, by its whole-book seconds for a file `to`
+ * lacks. */
+function tabPlaceOnto(from: NowPlaying, to: NowPlaying, place: TabPlace): TabPlace {
   const file = place.finished ? 0 : trackIndexById(to.queue, from.queue.tracks[place.index]?.id);
   const at =
     file >= 0
       ? { index: file, positionInTrack: place.finished ? 0 : place.positionInTrack }
       : locate(to.queue.offsets, place.pos);
-  late.np = to;
-  late.place = {
-    ...place,
-    ...at,
-    pos: toBookPosition(to.queue.offsets, at.index, at.positionInTrack),
-  };
+  return { ...place, ...at, pos: toBookPosition(to.queue.offsets, at.index, at.positionInTrack) };
+}
+
+/** A resume floor of `from` read onto `to`'s queue (`tabPlaceOnto`). */
+function floorOnto(from: NowPlaying, to: NowPlaying, floor: FilePlaceAt): FilePlaceAt {
+  const inFile = floor.position - (from.queue.offsets[floor.trackIndex] ?? 0);
+  const place = { index: floor.trackIndex, positionInTrack: inFile, pos: floor.position };
+  const at = tabPlaceOnto(from, to, { ...place, finished: false });
+  return { position: at.pos, trackIndex: at.index };
 }
 
 /** The engine's record of `from` is `to`'s from here, the same book on another queue (the
@@ -3737,6 +3780,9 @@ function adoptTabPlace(np: NowPlaying, place: TabPlace) {
   resumeFloor = { position: place.pos, trackIndex: place.index };
   localMoves++;
   nextStart = place.finished ? 'restart' : 'resume';
+  // Begun at a place this tab did not play on to: never read as play gone on past a file
+  // of unknown length from this tab's last span (`playsOnBehind`), a `jump`.
+  lastSpanEnd = null;
   unfinishDue = place.finished && usesListeningSync(np.connectionId);
   placeChosen = false;
   if (ownPlay) ownPlay.pos = place.pos;
@@ -3752,7 +3798,7 @@ function adoptTabPlace(np: NowPlaying, place: TabPlace) {
 async function moveToTabPlace(svc: PlaybackService, place: TabPlace): Promise<TabPlace | null> {
   const { nowPlaying: np, snapshot } = usePlayer.getState();
   if (!np || swapHold?.nowPlaying === np) return null;
-  const before = { resumeFloor, nextStart, unfinishDue };
+  const before = { resumeFloor, nextStart, unfinishDue, lastSpanEnd };
   const play = ownPlay;
   const playPos = play?.pos;
   adoptTabPlace(np, place);
@@ -3762,8 +3808,9 @@ async function moveToTabPlace(svc: PlaybackService, place: TabPlace): Promise<Ta
   const attempt = playAttempts;
   const noted = notedPlay;
   const timeout = new Error('the move did not settle');
-  // `book` and `at`: the late move's own (`lateTabSeek`), which a download hot-swap moves
-  // onto its queue (`moveLateTabSeek`).
+  // `book` and `at`: the book the move is of now and its place there, which a download
+  // hot-swap's commit moves onto its queue (`moveAsk` while the move is out, then
+  // `moveLateTabSeek` for the late move, `lateTabSeek`).
   const current = (book = np) =>
     usePlayer.getState().nowPlaying === book &&
     moves === localMoves &&
@@ -3804,15 +3851,21 @@ async function moveToTabPlace(svc: PlaybackService, place: TabPlace): Promise<Ta
   } catch (e) {
     console.warn('[player] could not take the place another tab left', e);
     withdrawAsk(ask);
+    // A download hot-swap committed while the move was out took the ask onto its book
+    // (`moveAsk`): the place, the floor before the move and a late landing go with it.
+    const book = ask.np;
+    const swapped = book !== np;
+    const at = swapped ? tabPlaceOnto(np, book, place) : place;
     if (e !== timeout) {
-      refused();
+      refused(book, at);
       return null;
     }
     // Not once the listener moved or another book started meanwhile: the floor is theirs.
-    if (current()) {
-      resumeFloor = before.resumeFloor;
+    if (current(book)) {
+      resumeFloor = swapped ? floorOnto(np, book, before.resumeFloor) : before.resumeFloor;
       nextStart = before.nextStart;
       unfinishDue = before.unfinishDue;
+      lastSpanEnd = before.lastSpanEnd;
       if (play && playPos !== undefined) play.pos = playPos;
       // Given up on, not refused: the seek may still land (a refused one never does).
       if (seek) {
@@ -3829,8 +3882,8 @@ async function moveToTabPlace(svc: PlaybackService, place: TabPlace): Promise<Ta
         };
         const timer = setTimeout(fail, Math.max(0, ask.at + ASK_SETTLE_MAX_MS - Date.now()));
         const late = {
-          np,
-          place,
+          np: book,
+          place: at,
           confirmed: false,
           lastAt: Date.now(),
           askedAt: ask.at,
@@ -4505,8 +4558,9 @@ function switchBook(request: PlayRequest) {
   endHistory();
   closeListeningSpan();
   // The next book's first span begins as its start says (`playBook`), an adopted one's as a
-  // resume.
+  // resume, never as play gone on from a span before the switch (`playsOnBehind`).
   nextStart = 'resume';
+  lastSpanEnd = null;
   unfinishDue = false;
   dropSeeks();
   cancelStallWatchdog();
@@ -4863,6 +4917,18 @@ async function createService(): Promise<PlaybackService> {
     ) {
       closeListeningSpan({ at: endAt(np, prev.trackIndex, prev.position) ?? span.to });
     }
+    // Play went on past a file of unknown length (`playsOnBehind`): the span ends in the file
+    // it covered, and the next begins in the new one (as a `jump`, `openListeningSpan`).
+    let playedOnBehind = false;
+    const open = span;
+    if (prev.trackIndex !== snapshot.trackIndex && np && open && sameBook(open, np)) {
+      const here = endAt(np, snapshot.trackIndex, snapshot.position);
+      if (here && playsOnBehind(np, open.to, here)) {
+        playedOnBehind = true;
+        const left = endAt(np, prev.trackIndex, prev.position);
+        closeListeningSpan({ at: sampledSpanEnd(open, left, true) });
+      }
+    }
     if (snapshot.position !== prev.position || snapshot.trackIndex !== prev.trackIndex)
       lastPlaceAt = Date.now();
     observeSeek(np, snapshot, prev);
@@ -4917,12 +4983,13 @@ async function createService(): Promise<PlaybackService> {
       const closed = snapshot.state !== 'ended' ? closeListeningSpan() : null;
       if (closed && snapshot.state === 'loading') bufferedPlay = usePlayer.getState().nowPlaying;
     }
-    // Close + reopen a span when the track advances mid-playback (e.g. a
-    // multi-file book auto-advancing), so each file is logged as it finishes.
+    // A file advancing mid-playback begins new history. The span goes on into it, except
+    // where one was closed above (a Cast receiver's file change, play gone on past a file of
+    // unknown length): the next opens here.
     else if (isPlayingState(snapshot.state) && snapshot.trackIndex !== prev.trackIndex) {
       endHistory();
       beginHistory();
-      if (castFileChanged && !span) {
+      if ((castFileChanged || playedOnBehind) && !span) {
         // Only this span continues: one that could not open leaves the reason as it was.
         const reason = nextStart;
         nextStart = 'continue';
@@ -5958,10 +6025,18 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     void persist();
   },
 
-  skipSeconds: async (delta) => {
+  landingPlace: () => {
     const { nowPlaying: np, snapshot } = get();
+    const seeking = seekOf(np);
+    return seeking
+      ? { trackIndex: seeking.trackIndex, position: seeking.position }
+      : { trackIndex: snapshot.trackIndex, position: snapshot.position };
+  },
+
+  skipSeconds: async (delta) => {
+    const np = get().nowPlaying;
     if (!np) return;
-    const here = seekOf(np) ?? snapshot;
+    const here = get().landingPlace();
     // No reliable whole-book timeline (file durations unknown): seek within the
     // current track using the engine's reported position instead.
     if (np.queue.total <= 0) {

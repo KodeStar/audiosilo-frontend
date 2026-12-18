@@ -51,6 +51,7 @@ jest.mock('./progress-sync', () => ({
   loadInitialProgress: (...a: unknown[]) => mockLoadInitialProgress(...a),
   readMirror: jest.fn(async () => mockMirror),
   knownSkew: async () => mockSkew,
+  readServerPlace: jest.requireActual('./progress-sync').readServerPlace,
   localTimeOf: jest.requireActual('./progress-sync').localTimeOf,
   serverTimeOf: jest.requireActual('./progress-sync').serverTimeOf,
   ackVersion: (...a: unknown[]) => mockAckVersion(...a),

@@ -1746,6 +1746,50 @@ describe('ApiClient user state (Phase 1b)', () => {
       installFetch(() => ({ status: 200, body: { progress: finished } }));
       await expect(c().getProgress(2, 'Saga/Book 1')).resolves.toEqual(finished);
     });
+
+    // fe#463: the server's clock before any sync answer measured it.
+    it("tells a place read's server clock from its Date header", async () => {
+      installFetch(() => ({
+        status: 200,
+        body: { progress },
+        headers: { Date: 'Fri, 18 Dec 2026 12:05:00 GMT' },
+      }));
+      const onClock = jest.fn();
+      await c().getProgress(2, 'Saga/Book 1', undefined, onClock);
+      expect(onClock).toHaveBeenCalledWith({
+        date: Date.parse('2026-12-18T12:05:00Z'),
+        sentAt: expect.any(Number),
+        answeredAt: expect.any(Number),
+      });
+      const [{ sentAt, answeredAt }] = onClock.mock.calls[0];
+      expect(answeredAt).toBeGreaterThanOrEqual(sentAt);
+    });
+
+    it('tells no clock without a readable Date header, nor for a refusal', async () => {
+      const onClock = jest.fn();
+      installFetch(() => ({ status: 200, body: { progress } }));
+      await c().getProgress(2, 'Saga/Book 1', undefined, onClock);
+      installFetch(() => ({ status: 200, body: { progress }, headers: { Date: 'soon' } }));
+      await c().getProgress(2, 'Saga/Book 1', undefined, onClock);
+      installFetch(() => ({
+        status: 404,
+        body: { error: 'no' },
+        headers: { Date: 'Fri, 18 Dec 2026 12:05:00 GMT' },
+      }));
+      await c()
+        .getProgress(2, 'Saga/Book 1', undefined, onClock)
+        .catch(() => undefined);
+      // A 200 that is not the server's answer (a proxy's sign-in page): another host's clock.
+      installFetch(() => ({
+        status: 200,
+        text: '<html>Sign in</html>',
+        headers: { Date: 'Fri, 18 Dec 2026 12:05:00 GMT' },
+      }));
+      await c()
+        .getProgress(2, 'Saga/Book 1', undefined, onClock)
+        .catch(() => undefined);
+      expect(onClock).not.toHaveBeenCalled();
+    });
   });
 
   describe('Your listening', () => {

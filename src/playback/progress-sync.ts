@@ -1,6 +1,12 @@
 import { Platform } from 'react-native';
 
-import { type ApiClient, isRefusedForGood, isServerAnswer, TimeoutError } from '@/api/client';
+import {
+  type AnswerClock,
+  type ApiClient,
+  isRefusedForGood,
+  isServerAnswer,
+  TimeoutError,
+} from '@/api/client';
 import { resolveClient, sessionReady } from '@/api/connection-clients';
 import { liveClient } from '@/api/live-client';
 import { onProxyRefusalsOver } from '@/api/proxy-refusal';
@@ -42,7 +48,7 @@ import { placeEndsBook } from './book-queue';
 import { connectionGeneration } from './connection-generation';
 import type { OutboxEntry } from './listening-outbox';
 import { type OpenSpan, storedSpans } from './open-span-doc';
-import { hasStoredSkews, readStoredSkews } from './stored-skews';
+import { hasStoredSkews, readStoredSkews, rowsOnServerClock } from './stored-skews';
 import { bookRefOf } from './types';
 
 // Reconnect-driven replay is wired in `provider.tsx`: when a connection recovers it runs
@@ -205,21 +211,103 @@ async function readListeningBacklog(): Promise<{ outbox: OutboxEntry[]; spans: O
 }
 
 /** Each connection's server clock ahead of this device's (ms), as last measured by a sync
- * answer (`noteClockSkew`) or read from its stored copy (`readLocalPlaces`, `knownSkew`). */
+ * answer (`noteClockSkew`), read from a place read's `Date` header (`noteAnswerClock`), or
+ * read from its stored copy (`readLocalPlaces`, `knownSkew`). */
 const clockSkews = new Map<string, number>();
+/** The connections a sync answer measured this launch: a `Date` header, to the second, says
+ * nothing over it (`noteAnswerClock`). */
+const syncMeasured = new Set<string>();
 
 /** A sync answer measured how far ahead of this device's clock `connectionId`'s server is. */
 export function noteClockSkew(connectionId: string, skewMs: number): void {
-  if (Number.isFinite(skewMs)) clockSkews.set(connectionId, skewMs);
+  if (!Number.isFinite(skewMs)) return;
+  clockSkews.set(connectionId, skewMs);
+  syncMeasured.add(connectionId);
+}
+
+/** How far off a `Date` header's skew may be beyond the round trip and its rounding to the
+ * second, before it says the known skew is wrong (`noteAnswerClock`). */
+const HEADER_SKEW_SLACK_MS = 1_000;
+/** A round trip longer than this says too little of when the answer was written. */
+const HEADER_SKEW_MAX_TRIP_MS = 10_000;
+
+/**
+ * The server's clock ahead of this device's (ms) by an answer's `Date` header (`AnswerClock`),
+ * and how far off that may be (`slack`): the header is the second the server wrote it, at some
+ * moment of the round trip. Null when it says nothing (no trip, or one too long). Pure.
+ */
+export function headerSkewOf(clock: AnswerClock): { skew: number; slack: number } | null {
+  const trip = clock.answeredAt - clock.sentAt;
+  if (!Number.isFinite(trip) || trip < 0 || trip > HEADER_SKEW_MAX_TRIP_MS) return null;
+  return {
+    // The middle of the header's second against the middle of the trip.
+    skew: Math.round(clock.date + 500 - (clock.sentAt + clock.answeredAt) / 2),
+    slack: 500 + trip / 2 + HEADER_SKEW_SLACK_MS,
+  };
+}
+
+/** Each connection's `Date` header reading still being weighed (`noteAnswerClock`): a skew
+ * read waits for it, so the place it came with is read on the clock it measured. */
+const headerReadings = new Map<string, Promise<void>>();
+
+/**
+ * A place read's answer told the server's clock (`AnswerClock`, its `Date` header): until a
+ * sync answer measures it this launch (to the millisecond), that reading stands for the skew
+ * when the skew known (the stored one, from the last sync answer, else none: 0) is further
+ * from it than it can be off (`headerSkewOf`). Before any sync answer, or with a clock set
+ * since the last one, a server ahead or behind was read as agreeing with this device: its
+ * rows read as newer or older than they were, and the wrong place won (fe#463). A skew that
+ * agrees within the reading's slack is kept: a second's rounding moves no known skew.
+ */
+export function noteAnswerClock(connectionId: string, clock: AnswerClock): void {
+  // Not for a server of the PUT path: its rows carry each device's own stamp, read as they
+  // always were (no skew), not on the server's clock (`rowsOnServerClock`).
+  if (syncMeasured.has(connectionId) || !rowsOnServerClock(connectionId)) return;
+  const reading = headerSkewOf(clock);
+  if (!reading) return;
+  // A reading still being weighed as its connection is removed is not the next sign-in's.
+  const since = connectionGeneration(connectionId);
+  const before = headerReadings.get(connectionId);
+  const weighed = (before ?? Promise.resolve())
+    .then(async () => {
+      const known = await storedSkew(connectionId);
+      if (syncMeasured.has(connectionId) || connectionGeneration(connectionId) !== since) return;
+      if (Math.abs(reading.skew - known) > reading.slack)
+        clockSkews.set(connectionId, reading.skew);
+    })
+    .catch(() => undefined)
+    .finally(() => {
+      if (headerReadings.get(connectionId) === weighed) headerReadings.delete(connectionId);
+    });
+  headerReadings.set(connectionId, weighed);
+}
+
+/** `getProgress` of `api`, its answer's clock read for `connectionId` (`noteAnswerClock`). */
+export function readServerPlace(
+  api: ApiClient,
+  connectionId: string,
+  libraryId: number,
+  path: string,
+  signal?: AbortSignal,
+): Promise<Progress | null> {
+  return api.getProgress(libraryId, path, signal, (clock) => noteAnswerClock(connectionId, clock));
 }
 
 /** The first stored skew read for a connection this launch. Concurrent checks share it. */
 const skewLooked = new Map<string, Promise<void>>();
 
-/** `connectionId`'s server clock skew for a merge (ms): this launch's measurement, else the
+/** `connectionId`'s server clock skew for a merge (ms): this launch's measurement (a sync
+ * answer's, else a place read's `Date` header: `noteAnswerClock`, waited for), else the
  * stored one (read once per connection a launch, so the first merge of a launch, before any
  * sync answer, has it too), else 0. */
 export async function knownSkew(connectionId: string): Promise<number> {
+  const reading = headerReadings.get(connectionId);
+  if (reading) await reading;
+  return storedSkew(connectionId);
+}
+
+/** `knownSkew` without waiting for a `Date` header reading (which reads it itself). */
+async function storedSkew(connectionId: string): Promise<number> {
   if (!clockSkews.has(connectionId) && hasStoredSkews()) {
     let read = skewLooked.get(connectionId);
     if (!read) {
@@ -317,7 +405,7 @@ export function readPlaceEarly(
   for (const [key, early] of earlyReads) {
     if (!freshEarly(now - early.at)) earlyReads.delete(key);
   }
-  const read = api.getProgress(libraryId, path);
+  const read = readServerPlace(api, connectionId, libraryId, path);
   // Never taken (the start was called off), it must not reject unhandled.
   read.catch(() => undefined);
   earlyReads.set(contentKey(connectionId, libraryId, path), {
@@ -380,7 +468,7 @@ export async function loadInitialProgress(
     // null = HTTP 200, no record (new book).
     const early =
       waitMs === undefined ? null : takeEarlyRead(api, contentKey(connectionId, libraryId, path));
-    const read = early?.read ?? api.getProgress(libraryId, path);
+    const read = early?.read ?? readServerPlace(api, connectionId, libraryId, path);
     const wait = waitMs === undefined ? undefined : Math.max(0, waitMs - (early?.ageMs ?? 0));
     // Past the wait: the server is checked as for a read that timed out, and the read goes on.
     const outOfTime = wait === undefined ? null : new TimeoutError(wait);
@@ -455,7 +543,8 @@ export async function readLocalPlaces(): Promise<LocalPlaces> {
     readMirrorMap(),
     readQueue(),
     readListeningBacklog(),
-    readClockSkews(),
+    // After any place read's `Date` header still being weighed (`noteAnswerClock`).
+    Promise.all(headerReadings.values()).then(readClockSkews),
   ]);
   const pending = new Set<string>();
   const finishes = new Map<string, ProgressSave>();
@@ -1732,6 +1821,10 @@ onConnectionRemoved(async (id) => {
   if (lastHeld && sameConnection(lastHeld.connectionId, id)) lastHeld = null;
   clockSkews.delete(id);
   skewLooked.delete(id);
+  // Signed in again (a connection with no user id keeps its id), its place reads tell the
+  // server's clock again until a sync answer measures it (`noteAnswerClock`).
+  syncMeasured.delete(id);
+  headerReadings.delete(id);
   forgetRateLimit(id);
   // An early place read of its books is never taken by a start made once it is signed in
   // again (a connection with no user id keeps its id for whoever signs in next).
