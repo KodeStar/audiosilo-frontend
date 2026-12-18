@@ -91,6 +91,7 @@ import {
   type PlacedProgress,
   positionOn,
   progressToSave,
+  readServerPlace,
   saveProgress,
   writeMirror,
 } from '@/playback/progress-sync';
@@ -1363,7 +1364,7 @@ export async function fetchServerProgress(
   path: string,
   signal: AbortSignal,
 ): Promise<Progress | null> {
-  const progress = await api.getProgress(libraryId, path, signal);
+  const progress = await readServerPlace(api, connectionId, libraryId, path, signal);
   if (progress && isKeptOffline(connectionId, libraryId, path)) {
     await writeMirror(progressToSave(connectionId, libraryId, path, progress)).catch(() => {});
   }

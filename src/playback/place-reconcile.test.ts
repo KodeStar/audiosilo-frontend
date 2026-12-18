@@ -51,6 +51,13 @@ jest.mock('./progress-sync', () => ({
   loadInitialProgress: (...a: unknown[]) => mockLoadInitialProgress(...a),
   readMirror: jest.fn(async () => mockMirror),
   knownSkew: async () => mockSkew,
+  readServerPlace: (
+    api: { getProgress: (lib: number, path: string, signal?: AbortSignal) => unknown },
+    _cid: string,
+    lib: number,
+    path: string,
+    signal?: AbortSignal,
+  ) => api.getProgress(lib, path, signal),
   localTimeOf: jest.requireActual('./progress-sync').localTimeOf,
   serverTimeOf: jest.requireActual('./progress-sync').serverTimeOf,
   ackVersion: (...a: unknown[]) => mockAckVersion(...a),

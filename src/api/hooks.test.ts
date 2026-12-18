@@ -27,6 +27,13 @@ jest.mock('@/playback/progress-sync', () => ({
   }),
   saveProgress: jest.fn(async () => {}),
   getDeviceId: jest.fn(async () => 'dev-1'),
+  readServerPlace: (
+    api: { getProgress: (lib: number, path: string, signal?: AbortSignal) => unknown },
+    _cid: string,
+    lib: number,
+    path: string,
+    signal?: AbortSignal,
+  ) => api.getProgress(lib, path, signal),
 }));
 
 // The provider is React-Query/session-bound; hooks.ts only needs it at hook call time,

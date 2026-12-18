@@ -694,6 +694,11 @@ type QueryValue = string | number | boolean | undefined | null;
 type Query = Record<string, QueryValue | readonly QueryValue[]>;
 
 /** Options of `bookMeta` (capability `meta_bundle`; an older server ignores both). */
+/** When an answer's server said it was (its `Date` header: whole seconds, as ms since the
+ * epoch) and when its request went and its answer came by this device's clock (ms): a
+ * reading of the server's clock against this one's (`noteAnswerClock`). */
+export type AnswerClock = { date: number; sentAt: number; answeredAt: number };
+
 export type BookMetaOptions = { includePrevious?: boolean; hideSpoilers?: boolean };
 
 /** Filters and sort of GET /libraries/{id}/books (`listBooks`): exact-match names, and
@@ -960,6 +965,9 @@ export class ApiClient {
       /** A route the server answers whoever asks (`/server`, the sign-in routes): its
        * answer says nothing of the session token (`onProxyAnswer`). */
       publicRoute?: boolean;
+      /** Told the server's clock as a successful answer reads it (`AnswerClock`), when its
+       * `Date` header can be read (not on a cross-origin web page: CORS does not expose it). */
+      onClock?: (clock: AnswerClock) => void;
     } = {},
   ): Promise<T> {
     const headers: Record<string, string> = { ...this.clientHeaders, ...this.authHeaders() };
@@ -982,6 +990,8 @@ export class ApiClient {
       keepalive?: boolean;
       /** `request`'s: the route never checks the token. */
       publicRoute?: boolean;
+      /** `request`'s. */
+      onClock?: (clock: AnswerClock) => void;
     },
     read: (res: Response, touch: () => void) => Promise<T>,
   ): Promise<T> {
@@ -1014,6 +1024,7 @@ export class ApiClient {
     }
 
     let res: Response | undefined;
+    let sentAt = 0;
     try {
       try {
         // The app with no network (`isDeviceOnline`: only when the system says so, unknown
@@ -1024,6 +1035,7 @@ export class ApiClient {
         // its start. The web needs none of this (the browser fails a fetch at once offline).
         if (Platform.OS !== 'web' && isDeviceOnline() === false)
           throw new Error('The device has no network');
+        sentAt = Date.now();
         res = await fetch(url, {
           method,
           headers,
@@ -1040,6 +1052,10 @@ export class ApiClient {
         throw new NetworkError(e);
       }
       deviceNetworkAnswered();
+      if (opts.onClock && res.ok) {
+        const date = Date.parse(res.headers?.get('date') ?? '');
+        if (Number.isFinite(date)) opts.onClock({ date, sentAt, answeredAt: Date.now() });
+      }
       if (res.status !== 503) this.onAnswer?.(this.baseUrl);
       // A 401 to a request that carried proxy headers may be the proxy's (`unauthorizedOrigin`).
       if (!res.ok && this.sendsProxyHeadersTo(url)) proxiedAnswers.add(res);
@@ -1814,10 +1830,19 @@ export class ApiClient {
     const r = await this.request<ProgressListResponse>('GET', '/me/progress');
     return r.progress ?? [];
   }
-  async getProgress(libraryId: number, path: string, signal?: AbortSignal) {
+  /** A book's place on the server (null: none). `onClock`: told the server's clock as its
+   * answer reads it (`AnswerClock`), for the place's time before any sync answer measured
+   * the server's clock (`noteAnswerClock`). */
+  async getProgress(
+    libraryId: number,
+    path: string,
+    signal?: AbortSignal,
+    onClock?: (clock: AnswerClock) => void,
+  ) {
     const r = await this.request<ProgressResponse>('GET', `/libraries/${libraryId}/progress`, {
       query: { path },
       signal,
+      onClock,
     });
     return r.progress;
   }

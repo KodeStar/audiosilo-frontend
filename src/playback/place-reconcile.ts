@@ -30,6 +30,7 @@ import {
   type LatePlace,
   placeKey,
   readMirror,
+  readServerPlace,
   serverTimeOf,
   type ProgressSave,
 } from './progress-sync';
@@ -395,8 +396,10 @@ async function checkLoadedPlace(np: NowPlaying, bookKey: string, client: ApiClie
   const timer = setTimeout(() => abort.abort(), CHECK_TIMEOUT_MS);
   let moved = false;
   try {
+    // The answer's clock is read for the decisions after this one (`noteAnswerClock`): this
+    // one goes on the skew known as it was asked.
     const [server, deviceId, mirror, skewMs] = await Promise.all([
-      client.getProgress(np.libraryId, np.path, abort.signal),
+      readServerPlace(client, np.connectionId, np.libraryId, np.path, abort.signal),
       getDeviceId(),
       readMirror(np.connectionId, np.libraryId, np.path),
       knownSkew(np.connectionId),

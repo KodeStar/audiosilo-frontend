@@ -27,6 +27,7 @@ import {
   positionOn,
   withLocalPlaces,
   noteClockSkew,
+  headerSkewOf,
   knownSkew,
   noteUndoneFinish,
   pendingSaveCount,
@@ -1725,6 +1726,89 @@ describe('the file place (fe#188) and the Sync v2 mirror fields', () => {
       } finally {
         provideStoredSkews(async () => stored);
       }
+    });
+
+    // fe#463: before any sync answer measured the skew (or with a clock set since the last
+    // one), a server ahead or behind read as agreeing with this device, and the adverse
+    // direction picked the wrong place. The place read's `Date` header measures it.
+    describe("a place read's Date header, before any sync answer", () => {
+      /** An api whose place read answers `row` from a server `aheadMs` ahead, by its header. */
+      const clockedApi = (row: Progress, aheadMs: number) =>
+        ({
+          baseUrl: 'http://home.lan:8080',
+          getProgress: jest.fn(
+            async (
+              _lib: number,
+              _path: string,
+              _signal?: AbortSignal,
+              onClock?: (c: { date: number; sentAt: number; answeredAt: number }) => void,
+            ) => {
+              const now = Date.now();
+              const date = Math.floor((now + aheadMs) / 1000) * 1000;
+              onClock?.({ date, sentAt: now - 40, answeredAt: now });
+              return row;
+            },
+          ),
+        }) as unknown as ApiClient;
+      const iso = (ms: number) => new Date(ms).toISOString();
+      const FIVE_MIN = 5 * 60_000;
+      /** This device's own place, unsynced, and another device's row, `ago` ms apart. */
+      const setUp = async (cid: string, mineAt: number, rowAt: number) => {
+        const mine = { ...save, connectionId: cid, position: 604, updated_at: iso(mineAt) };
+        await AsyncStorage.setItem(MIRROR_KEY, JSON.stringify({ [`${cid}:1:A/Book`]: mine }));
+        return makeProgress({ position: 35, device_id: 'dev-b', updated_at: iso(rowAt) });
+      };
+
+      it("a server ahead: this device's newer place wins over the other's older row", async () => {
+        const cid = 'c-header-ahead';
+        // Mine 30 s ago; theirs a minute ago, stamped by a server 5 min ahead.
+        const row = await setUp(cid, Date.now() - 30_000, Date.now() - 60_000 + FIVE_MIN);
+        const lookup = await loadInitialProgress(clockedApi(row, FIVE_MIN), cid, 1, 'A/Book');
+        expect(lookup).toMatchObject({ kind: 'progress', progress: { position: 604 } });
+        expect(Math.abs((await knownSkew(cid)) - FIVE_MIN)).toBeLessThan(1_500);
+      });
+
+      it("a server behind: the other device's newer row wins over this device's older place", async () => {
+        const cid = 'c-header-behind';
+        // Mine 2 min ago; theirs a minute ago, stamped by a server 5 min behind.
+        const row = await setUp(cid, Date.now() - 120_000, Date.now() - 60_000 - FIVE_MIN);
+        const lookup = await loadInitialProgress(clockedApi(row, -FIVE_MIN), cid, 1, 'A/Book');
+        expect(lookup).toMatchObject({ kind: 'progress', progress: { position: 35 } });
+      });
+
+      it('never overrides a sync answer of this launch', async () => {
+        const cid = 'c-header-synced';
+        noteClockSkew(cid, 0);
+        const row = await setUp(cid, Date.now() - 30_000, Date.now() - 60_000 + FIVE_MIN);
+        const lookup = await loadInitialProgress(clockedApi(row, FIVE_MIN), cid, 1, 'A/Book');
+        expect(lookup).toMatchObject({ progress: { position: 35 } });
+        expect(await knownSkew(cid)).toBe(0);
+      });
+
+      it('keeps a stored skew it agrees with to the second', async () => {
+        const cid = 'c-header-agrees';
+        stored = { [cid]: 20_000 };
+        const row = await setUp(cid, Date.now() - 30_000, Date.now() - 60_000);
+        await loadInitialProgress(clockedApi(row, 20_400), cid, 1, 'A/Book');
+        expect(await knownSkew(cid)).toBe(20_000);
+      });
+
+      it('replaces a stored skew from before the clock was set', async () => {
+        const cid = 'c-header-moved';
+        stored = { [cid]: 0 };
+        const row = await setUp(cid, Date.now() - 30_000, Date.now() - 60_000 + FIVE_MIN);
+        const lookup = await loadInitialProgress(clockedApi(row, FIVE_MIN), cid, 1, 'A/Book');
+        expect(lookup).toMatchObject({ progress: { position: 604 } });
+      });
+
+      it('reads nothing from a long round trip', () => {
+        expect(headerSkewOf({ date: 0, sentAt: 0, answeredAt: 20_000 })).toBeNull();
+        expect(headerSkewOf({ date: 0, sentAt: 10, answeredAt: 0 })).toBeNull();
+        expect(headerSkewOf({ date: 60_000, sentAt: 0, answeredAt: 1_000 })).toEqual({
+          skew: 60_000,
+          slack: 2_000,
+        });
+      });
     });
 
     // fe#259: keep-newest compared the server's stamp with this device's, so with the
