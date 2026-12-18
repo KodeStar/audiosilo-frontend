@@ -46,12 +46,13 @@ async function markDown(
 }
 
 describe('serverStatus', () => {
-  it('prefers the reconnect flag, then reachability', () => {
-    expect(serverStatus({ id: 'a', needsReconnect: 'server-reset' }, { a: false })).toBe(
+  it('prefers the reconnect flag, then reachability, then the device', () => {
+    expect(serverStatus({ id: 'a', needsReconnect: 'server-reset' }, { a: false }, false)).toBe(
       'reconnect',
     );
-    expect(serverStatus({ id: 'a' }, { a: false })).toBe('offline');
-    expect(serverStatus({ id: 'a' }, {})).toBe('online');
+    expect(serverStatus({ id: 'a' }, { a: false }, true)).toBe('offline');
+    expect(serverStatus({ id: 'a' }, {}, true)).toBe('online');
+    expect(serverStatus({ id: 'a' }, {}, false)).toBe('offline');
   });
 });
 
@@ -145,6 +146,25 @@ describe('per-connection reachability state machine', () => {
     expect(serverInfo).not.toHaveBeenCalled();
     await checkReachability('c1');
     expect(isReachable('c1')).toBe(true);
+  });
+
+  // fe#461: another server answers at a reset server's address; no probe can change that.
+  it('does not probe a connection flagged server-reset, and probes it again once unflagged', async () => {
+    await markDown('c1');
+    const serverInfo = jest.fn().mockRejectedValue(new TypeError('Network request failed'));
+    mockResolveClient.mockReturnValue({ serverInfo });
+    useSession.setState({
+      connections: [{ id: 'c1', needsReconnect: 'server-reset' } as never],
+    });
+    try {
+      await jest.advanceTimersByTimeAsync(60_000);
+      expect(serverInfo).not.toHaveBeenCalled();
+      useSession.setState({ connections: [{ id: 'c1' } as never] });
+      await jest.advanceTimersByTimeAsync(20_000);
+      expect(serverInfo).toHaveBeenCalledTimes(1);
+    } finally {
+      useSession.setState({ connections: [] });
+    }
   });
 
   // FU-NOTEERR: one request with no answer never marks its server down by itself.

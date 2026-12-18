@@ -50,8 +50,10 @@ export function usePlaceSync(
   const { t } = useTranslation();
   const connection = useSession((s) => s.connections.find((c) => c.id === connectionId));
   const needsReconnect = connection?.needsReconnect;
+  // The server's own state: a device losing its network marks every server down here too
+  // (`deviceNetworkChanged`, the web's `offline`).
   const status = useReachability((s) =>
-    serverStatus({ id: connectionId, needsReconnect }, s.online),
+    serverStatus({ id: connectionId, needsReconnect }, s.online, true),
   );
   const pending = usePendingSaves({ pollWhenClear: playing, connectionId });
   if (!connection) return null;
