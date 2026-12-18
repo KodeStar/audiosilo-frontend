@@ -464,11 +464,12 @@ final class OutboxTests: XCTestCase {
     XCTAssertTrue(first.outbox.events.isEmpty)
     XCTAssertEqual(try sentBooks(in: dir), [folder.key])
     reopen()
-    XCTAssertEqual(PlaceStore(url: placeDir.appendingPathComponent("places.json")).place(folder)?.position, 16800)
+    let placesFile = placeDir.appendingPathComponent("places.json")
+    XCTAssertEqual(PlaceStore(url: placesFile).place(folder)?.position, 16800)
     let next = launch(dir, store, placeDir: placeDir)
     recover(next)
     XCTAssertNil(next.places.place(folder))
-    XCTAssertNil(PlaceStore(url: placeDir.appendingPathComponent("places.json")).place(folder), "written")
+    XCTAssertNil(PlaceStore(url: placesFile).place(folder), "written")
   }
 
   // A cut's record retires once its listening has left the outbox and places.json holds its

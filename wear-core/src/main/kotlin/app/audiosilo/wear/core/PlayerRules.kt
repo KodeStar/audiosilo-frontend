@@ -492,7 +492,7 @@ class PlaceStore(file: File?, writer: DurableWriter? = null) {
 
   /** Drop the places of these books (`BookRef.key`): written only when one was kept. */
   @Synchronized
-  fun removeKeys(keys: Collection<String>) {
+  fun remove(keys: Collection<String>) {
     if (keys.none { it in places.value }) return
     places.update { it - keys.toSet() }
   }

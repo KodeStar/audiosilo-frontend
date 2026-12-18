@@ -61,19 +61,25 @@ private enum SentPlace: Codable, Equatable {
     }
   }
 
-  /// Each book's last heard cut or finish in queue order, including a deliberate move while paused.
+  /// The record a heard cut or a finish leaves, including a deliberate move while paused; nil for
+  /// any other event.
+  init?(_ event: ListeningEvent) {
+    guard let at = event.time else { return nil }
+    switch event {
+    case .listen(let cut) where cut.heardPlace:
+      self = .heard(place: LocalPlace(position: cut.toPos, file: cut.toFile, filePos: cut.toFilePos,
+                                      at: at, speed: cut.playbackSpeed ?? 1), id: event.id)
+    case .finish(let end) where end.kind == "finish":
+      self = .finished(through: at, id: event.id)
+    default: return nil
+    }
+  }
+
+  /// Each book's last heard cut or finish in queue order.
   static func lastHeard(in events: ArraySlice<ListeningEvent>) -> [String: Self] {
     var places: [String: Self] = [:]
     for event in events {
-      switch event {
-      case .listen(let cut) where cut.heardPlace:
-        guard let at = event.time else { continue }
-        places[event.ref.key] = .heard(place: LocalPlace(position: cut.toPos, file: cut.toFile, filePos: cut.toFilePos,
-                                                        at: at, speed: cut.playbackSpeed ?? 1), id: event.id)
-      case .finish(let end) where end.kind == "finish":
-        if let at = event.time { places[event.ref.key] = .finished(through: at, id: event.id) }
-      default: continue
-      }
+      if let place = Self(event) { places[event.ref.key] = place }
     }
     return places
   }
@@ -254,17 +260,10 @@ final class Outbox {
     guard kept.accountId == accountId else { return }
     let records = kept.books
     kept.books.merge(cuts, uniquingKeysWith: SentPlace.newer)
-    if let left, let after = left.after {
-      // Opened after the book's newest record, kept or queued, and not closed into one since
-      // (fe#460): newer by order, over a removal or a finished row's marker, and whatever the
-      // wall clock did since (a cut that left the queue, a pause).
-      let key = left.ref.key
-      let ids = [records[key]?.id, queuedCuts[key]?.id].compactMap { $0 }
-      if ids.contains(after), !ids.contains(left.id), let own = events.last(where: { $0.id == left.id }),
-        let heard = SentPlace.lastHeard(in: [own][...])[key]
-      {
-        kept.books[key] = heard
-      }
+    if let left, left.follows([records[left.ref.key]?.id, queuedCuts[left.ref.key]?.id].compactMap { $0 }),
+      let own = events.last(where: { $0.id == left.id }), let heard = SentPlace(own)
+    {
+      kept.books[left.ref.key] = heard
     }
     // A removal whose places.json write failed (a full disk) brings no old place back (fe#460).
     places.remove(keys: kept.books.filter(\.value.isRemoved).keys)
@@ -276,8 +275,13 @@ final class Outbox {
   /// The id of the book's newest resume record (`SentPlace.id`), kept with each span opened
   /// (`OpenSpan.after`); nil with none.
   func mark(_ ref: BookRef) -> String? {
+    accountPlaces?.books[ref.key]?.id
+  }
+
+  /// The signed-in account's resume records; nil with none kept or another account's file.
+  private var accountPlaces: SentPlaces? {
     guard let placeAccount, let kept = sentPlaces, kept.accountId == placeAccount else { return nil }
-    return kept.books[ref.key]?.id
+    return kept
   }
 
   /// Record fresh cuts as they enter the queue. A retry or a late upload answer cannot reorder them.
@@ -292,7 +296,7 @@ final class Outbox {
   }
 
   func forgetPlace(_ ref: BookRef) {
-    guard var kept = sentPlaces, kept.accountId == placeAccount else { return }
+    guard var kept = accountPlaces else { return }
     // Its own id: a span opened after it is the book's fresh listening (`OpenSpan.after`).
     kept.books[ref.key] = .removed(id: UUID().uuidString)
     savePlaces(kept)
@@ -316,11 +320,10 @@ final class Outbox {
     // and once places.json holds what it says (`placesSaved`, fe#460): a cut's place, a
     // removal's or finish's absence.
     if !stuck, !eventsWriteFailed {
-      let landed = placesSaved?()
-      kept.books = kept.books.filter { entry in
-        if waiting.contains(entry.key) { return true }
-        guard let landed else { return entry.value.place != nil }
-        return !landed
+      switch placesSaved?() {
+      case true?: kept.books = kept.books.filter { waiting.contains($0.key) }
+      case false?: break
+      case nil: kept.books = kept.books.filter { $0.value.place != nil || waiting.contains($0.key) }
       }
     }
     guard kept != sentPlaces || sentPlacesWriteFailed else { return }
@@ -404,7 +407,7 @@ final class Outbox {
     events.removeAll { ids.contains($0.id) }
     if events.count != before {
       saveEvents()
-      if let kept = sentPlaces, kept.accountId == placeAccount { savePlaces(kept) }
+      if let kept = accountPlaces { savePlaces(kept) }
     }
   }
 

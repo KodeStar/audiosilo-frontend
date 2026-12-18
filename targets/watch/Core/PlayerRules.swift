@@ -419,34 +419,34 @@ final class PlaceStore {
     let restored = places.merging(cuts, uniquingKeysWith: LocalPlace.newer)
     guard restored != places else { return }
     places = restored
-    write()
+    write(places)
   }
 
   func set(_ ref: BookRef, _ place: LocalPlace) {
     guard place.position.isFinite else { return }
     places[ref.key] = place
-    write()
+    write(places)
   }
 
   func remove(_ ref: BookRef) {
     places[ref.key] = nil
-    write()
+    write(places)
   }
 
   /// Drop the places of these books (`BookRef.key`): written only when one was kept.
   func remove(keys: some Collection<String>) {
     guard keys.contains(where: { places[$0] != nil }) else { return }
     for key in keys { places[key] = nil }
-    write()
+    write(places)
   }
 
-  private func write() {
+  private func write(_ value: [String: LocalPlace]?) {
     guard let file else { return }
-    saved = file.write(places)
+    saved = file.write(value)
   }
 
   func clear() {
     places = [:]
-    saved = file?.write(nil) ?? true
+    write(nil)
   }
 }

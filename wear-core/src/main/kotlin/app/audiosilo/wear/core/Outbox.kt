@@ -121,7 +121,7 @@ class Outbox(
       for ((key, cut) in cuts) restored.merge(key, cut, SentPlace::newer)
       // A removal whose places.json write a full disk held back (the marker is on the other writer)
       // brings no old place back (fe#460). A place heard since comes from the span below.
-      places.removeKeys(restored.filterValues { it is SentPlace.Removed }.keys)
+      places.remove(keys = restored.filterValues { it is SentPlace.Removed }.keys)
       places.recoverCuts(restored.heardPlaces())
       var carried: Pair<String, SentPlace.Heard>? = null
       spans.recover { left ->
@@ -140,11 +140,7 @@ class Outbox(
           // writer, in order), even across a clock change: a cut's successor or a play after a
           // pause. An independent sent cut may be newer if the old span's removal failed.
           val followsQueue = closed == null && previous is SentPlace.Heard && previous == cuts[key]
-          // Opened after the book's newest record, kept or queued, and not closed into one since
-          // (fe#460): newer by order, over a removal or a finished row's marker, and whatever the
-          // wall clock did since (a cut that left the queue, a pause).
-          val records = listOfNotNull(kept[key]?.id, cuts[key]?.id)
-          val follows = left.after != null && left.after in records && left.id !in records
+          val follows = left.follows(listOfNotNull(kept[key]?.id, cuts[key]?.id))
           val heard = SentPlace.Heard(place, left.id)
           val accepted = followsQueue || follows || previous == null || previous.newer(heard) == heard
           if (accepted) carried = key to heard
@@ -242,9 +238,12 @@ class Outbox(
     // A failed queue write leaves its old cuts on disk. Retire the record only after this
     // queue has landed, and only if neither the queue nor its resume record changed meanwhile.
     val prune = {
-      val pruned = synchronized(lock) {
-        (events === queued && sentPlaces == marked).also { if (it) writePlacesLocked(marked.copy(books = needed)) }
-      }
+      val pruned =
+        synchronized(lock) {
+          val unchanged = events === queued && sentPlaces == marked
+          if (unchanged) writePlacesLocked(marked.copy(books = needed))
+          unchanged
+        }
       // On disk before any write after it (a span opened with no record to follow, `mark`).
       if (pruned) sentWriter?.drain()
       true

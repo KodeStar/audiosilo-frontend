@@ -43,6 +43,14 @@ struct OpenSpan: Codable, Equatable, Sendable {
   var after: String? = nil
 
   var ref: BookRef { BookRef(libraryId: libraryId, path: path) }
+
+  /// Opened after one of the book's newest records (these ids, kept or queued) and not closed into
+  /// one since (fe#460): newer by order, over a removal or a finished row's marker, and whatever
+  /// the wall clock did since (a cut that left the queue, a pause).
+  func follows(_ records: [String]) -> Bool {
+    guard let after else { return false }
+    return records.contains(after) && !records.contains(id)
+  }
 }
 
 /// The book a span belongs to, the audio's length and its play order.

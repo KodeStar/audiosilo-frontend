@@ -56,6 +56,13 @@ data class OpenSpan(
 ) {
   val ref: BookRef
     get() = BookRef(libraryId, path)
+
+  /**
+   * Opened after one of the book's newest records (these ids, kept or queued) and not closed into
+   * one since (fe#460): newer by order, over a removal or a finished row's marker, and whatever
+   * the wall clock did since (a cut that left the queue, a pause).
+   */
+  fun follows(records: List<String>): Boolean = after != null && after in records && id !in records
 }
 
 /** The book a span belongs to, the audio's length and its play order. */
