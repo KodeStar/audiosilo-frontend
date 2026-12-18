@@ -149,26 +149,42 @@ enum ChapterNav {
   /// they do not order the chapters); then in file order, as the phone's `stepInFileOrder`: next
   /// is the first chapter `NEXT_SLACK` ahead, previous restarts the current chapter (one begun in
   /// an earlier file always) and within its first 3 s goes to the one before, else the book's start.
+  /// A chapter that maps to no file of the book stands where a seek to its whole-book start lands
+  /// (`Timeline.locate`, in the playing file among files sharing that start), and names no file.
   static func step(_ t: Timeline, _ dir: Int, position: Double,
                    at: (index: Int, positionInTrack: Double)) -> ChapterStop? {
     let o = t.offsets
     guard !t.chapters.isEmpty else { return nil }
-    guard o.indices.contains(at.index), o.indices.dropFirst().contains(where: { o[$0] == o[$0 - 1] }) else {
+    guard o.indices.contains(at.index), hasTiedFiles(o) else {
       return (dir < 0 ? previous(t.chapters, position) : next(t.chapters, position)).map { ChapterStop(position: $0) }
     }
-    let stops = t.chapters.filter { o.indices.contains($0.fileIndex) }
-      .sorted { ($0.fileIndex, $0.start) < ($1.fileIndex, $1.start) }
-    func after(_ c: Chapter, _ index: Int, _ pos: Double) -> Bool {
-      c.fileIndex > index || (c.fileIndex == index && c.start > pos)
+    struct Stop {
+      var index: Int
+      var pos: Double
+      var landing: ChapterStop
     }
-    func stop(_ c: Chapter) -> ChapterStop { ChapterStop(position: c.bookOffset, file: c.filePath, filePos: c.start) }
-    if dir > 0 { return stops.first { after($0, at.index, at.positionInTrack + NEXT_SLACK) }.map(stop) }
+    // In file order, then seconds into the file, then list order (a stable sort).
+    let stops = t.chapters.enumerated().compactMap { n, c -> (Int, Stop)? in
+      if o.indices.contains(c.fileIndex) {
+        return (n, Stop(index: c.fileIndex, pos: c.start,
+                        landing: ChapterStop(position: c.bookOffset, file: c.filePath, filePos: c.start)))
+      }
+      guard c.bookOffset.isFinite else { return nil }
+      let lands = t.locate(c.bookOffset, prefer: at.index)
+      return (n, Stop(index: lands.index, pos: lands.positionInTrack, landing: ChapterStop(position: c.bookOffset)))
+    }
+    .sorted { ($0.1.index, $0.1.pos, $0.0) < ($1.1.index, $1.1.pos, $1.0) }
+    .map(\.1)
+    func after(_ s: Stop, _ index: Int, _ pos: Double) -> Bool {
+      s.index > index || (s.index == index && s.pos > pos)
+    }
+    if dir > 0 { return stops.first { after($0, at.index, at.positionInTrack + NEXT_SLACK) }?.landing }
     let bookStart = ChapterStop(position: 0, file: t.files[0].path, filePos: 0)
     guard let current = stops.last(where: { !after($0, at.index, at.positionInTrack + AT_START) }) else {
       return bookStart
     }
-    if current.fileIndex < at.index || at.positionInTrack - current.start > RESTART_THRESHOLD { return stop(current) }
-    return stops.last { after(current, $0.fileIndex, $0.start + AT_START) }.map(stop) ?? bookStart
+    if current.index < at.index || at.positionInTrack - current.pos > RESTART_THRESHOLD { return current.landing }
+    return stops.last { after(current, $0.index, $0.pos + AT_START) }?.landing ?? bookStart
   }
 }
 
@@ -193,23 +209,38 @@ struct NowPlayingTimes: Equatable {
   }
 
   /// The chapter at `position` and the times within it (`ChapterNav.title` names one without a
-  /// title), else the whole book.
-  static func of(chapters: [Chapter], position: Double, total: Double, bookTitle: String, file: String? = nil) -> NowPlayingTimes {
+  /// title), else the whole book. `offsets`: the files' whole-book starts (`Timeline.offsets`),
+  /// for where a chapter ends when files share a start (`chapterEnd`).
+  static func of(chapters: [Chapter], position: Double, total: Double, bookTitle: String, file: String? = nil,
+                 offsets: [Double] = []) -> NowPlayingTimes {
     guard let i = ChapterNav.index(chapters, position, file: file) else {
       return NowPlayingTimes(chapterIndex: nil, title: bookTitle, elapsed: max(0, position), duration: max(0, total))
     }
     let ch = chapters[i]
-    // A chapter runs to the next one's start; the last to its own end, else the book's.
-    let end: Double
-    if let next = chapters.dropFirst(i + 1).first(where: { $0.bookOffset > ch.bookOffset }) {
-      end = next.bookOffset
-    } else {
-      end = chapterEndPosition(ch) > ch.bookOffset ? chapterEndPosition(ch) : total
-    }
-    let duration = max(0, end - ch.bookOffset)
+    let duration = max(0, chapterEnd(chapters, i, total: total, offsets: offsets) - ch.bookOffset)
     let into = max(0, position - ch.bookOffset)
     let elapsed = duration > 0 ? min(into, duration) : into
     return NowPlayingTimes(chapterIndex: i, title: ChapterNav.title(ch, index: i), elapsed: elapsed, duration: duration)
+  }
+
+  /// Where chapter `i` ends on the timeline. A chapter runs to the next one's start; the last to its
+  /// own end, else the book's. Where files share a start (a file of unknown length), whole-book
+  /// seconds do not order chapters in different files, so a chapter in a file runs to the next
+  /// chapter in its own file, else to its own end, else to its file's end when that length is known;
+  /// with none it has no end to show (its own start: no duration).
+  private static func chapterEnd(_ chapters: [Chapter], _ i: Int, total: Double, offsets: [Double]) -> Double {
+    let ch = chapters[i]
+    if hasTiedFiles(offsets), offsets.indices.contains(ch.fileIndex) {
+      let f = ch.fileIndex
+      if let next = chapters.filter({ $0.fileIndex == f && $0.start > ch.start }).min(by: { $0.start < $1.start }) {
+        return ch.bookOffset + (next.start - ch.start)
+      }
+      if ch.end > ch.start { return chapterEndPosition(ch) }
+      let fileEnd = offsets.indices.contains(f + 1) ? offsets[f + 1] : total
+      return fileEnd > offsets[f] ? max(ch.bookOffset, fileEnd) : ch.bookOffset
+    }
+    if let next = chapters.dropFirst(i + 1).first(where: { $0.bookOffset > ch.bookOffset }) { return next.bookOffset }
+    return chapterEndPosition(ch) > ch.bookOffset ? chapterEndPosition(ch) : total
   }
 }
 

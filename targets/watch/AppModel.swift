@@ -172,8 +172,10 @@ final class AppModel: ObservableObject {
       self?.syncRevision += 1
       self?.publishState()
     }
-    outbox.onAnswer = { [weak self] rows, staysHeld in self?.checkOffer(rows, staysHeld: staysHeld) }
+    outbox.onAnswer = { [weak self] rows, held in self?.checkOffer(rows, held: held) }
     outbox.takesStay = { [weak self] in self?.takesStay ?? false }
+    // A refused `stay` went again as a `jump`: the flag the watch kept is asked again.
+    outbox.onStayRefused = { [weak self] in Task { await self?.checkServer() } }
     SyncUploader.shared.handler = { [weak self] answer in
       MainActor.assumeIsolated { self?.applyUpload(answer) }
     }
@@ -635,8 +637,9 @@ final class AppModel: ObservableObject {
     }
     engine.load(LoadedBook(ref: record.ref, title: record.title, author: record.author, timeline: timeline, urls: urls),
                 plan: plan, savedSpeed: Resume.savedSpeed(plan, local: local, row: row))
-    // Offered only from the server's answer, never from a kept place.
-    if !plan.tookRow, case .answered(let r?) = pulled { checkOffer([r]) }
+    // Offered only from the server's answer, never from a kept place; as this play's (it is asked
+    // just below), so its own held spans do not offer the place again (the phone asks the play first).
+    if !plan.tookRow, case .answered(let r?) = pulled { checkOffer([r], playAsked: true) }
     engine.play()
   }
 
@@ -668,16 +671,18 @@ final class AppModel: ObservableObject {
     checkOffer([row])
   }
 
-  /// Offer another device's place for the loaded book (Offers.offerOf + the throttles; at once
-  /// when the answer held this watch's Stay on it, `staysHeld`). Not over the speaker question: it
-  /// comes again with the next answer.
-  private func checkOffer(_ rows: [ProgressRow], staysHeld: Set<BookRef> = []) {
+  /// Offer another device's place for the loaded book (Offers.offerOf + the throttles,
+  /// `OfferThrottle.offer`): again after a new play or move when the answer held this watch's
+  /// listen on it, at once when it held this watch's Stay (`held`). Not over the speaker question:
+  /// it comes again with the next answer. `playAsked`: a play is asked for right after (the pull
+  /// before play), counted as this offer's, so only a later play or move offers it again.
+  private func checkOffer(_ rows: [ProgressRow], held: [BookRef: HeldListen] = [:], playAsked: Bool = false) {
+    let local = playAsked ? engine.localMoves.askingPlay() : engine.localMoves
     guard let ref = engine.loadedBook, offerPrompt == nil, !engine.speakerPrompt,
-      let row = rows.first(where: { $0.ref == ref })
-    else { return }
-    guard let offer = Offers.offerOf(row, deviceId: Files.deviceId, ackVersion: acks.ackVersion(ref),
-                                     enginePosition: engine.position, answered: acks.answered(ref)),
-      offers.shouldShow(offer, for: ref, now: Date(), stayHeld: staysHeld.contains(ref))
+      let row = rows.first(where: { $0.ref == ref }),
+      let offer = offers.offer(row, for: ref, deviceId: Files.deviceId, ackVersion: acks.ackVersion(ref),
+                               enginePosition: engine.position, answered: acks.answered(ref),
+                               ignored: acks.ignored(ref), held: held[ref], local: local, now: Date())
     else { return }
     offerPrompt = OfferPrompt(ref: ref, offer: offer, row: row)
   }
@@ -699,6 +704,7 @@ final class AppModel: ObservableObject {
   /// `listening_stay` server, else `jump`).
   func stay(_ p: OfferPrompt) {
     acks.answerOffer(p.ref, row: p.row, key: p.offer.key)
+    offers.stayed(p.offer, for: p.ref, local: engine.localMoves)
     offerPrompt = nil
     if engine.loadedBook == p.ref { engine.stay(stay: takesStay) }
   }

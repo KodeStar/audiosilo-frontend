@@ -266,22 +266,31 @@ class SynthesizeAndTimelineMathTest {
   private data class Vector(val name: String, val durations: List<Double>, val markers: List<List<Int>>,
                             val position: Double, val seconds: Double, val track: Int, val chapter: Int,
                             val playingFile: Int, val playingChapter: Int, val missingPathAt: Int? = null,
-                            val steps: List<Step> = emptyList())
+                            val steps: List<Step> = emptyList(), val skips: List<Skip> = emptyList(),
+                            val playsOn: List<PlayOn> = emptyList())
 
   /** From `at` ([file, seconds in it]) previous and next land at [file, seconds in it], or nowhere. */
   @Serializable
   private data class Step(val at: List<Double>, val next: List<Double>? = null, val previous: List<Double>? = null)
+
+  /** A skip of `by` seconds from `at` ([file, seconds in it]) lands at `to`. */
+  @Serializable
+  private data class Skip(val at: List<Double>, val by: Double, val to: List<Double>)
+
+  /** Play gone on from `from` to `to` ([file, seconds in it]) went on behind (`playsOnBehind`). */
+  @Serializable
+  private data class PlayOn(val from: List<Double>, val to: List<Double>, val behind: Boolean)
 
   @Test
   fun sharedTimelineTies() {
     val json = requireNotNull(javaClass.getResource("/timeline-ties.json")).readText()
     for (v in Json.decodeFromString<List<Vector>>(json)) {
       val files = v.durations.mapIndexed { i, duration -> file("p$i", i, duration) }
-      // A marker is [file, start] or [file, start, end].
+      // A marker is [file, start] or [file, start, end]; file -1 is a file the book lacks.
       val chapters = v.markers.mapIndexed { i, marker ->
         val (f, start) = marker
-        ch(index = i, fileIndex = if (i == v.missingPathAt) f else 0,
-           filePath = if (i == v.missingPathAt) "" else "p$f", start = start.toDouble(),
+        ch(index = i, fileIndex = if (f < 0) -1 else if (i == v.missingPathAt) f else 0,
+           filePath = if (f < 0) "gone" else if (i == v.missingPathAt) "" else "p$f", start = start.toDouble(),
            end = marker.getOrNull(2)?.toDouble() ?: 0.0)
       }
       val t = Timeline.of(makeBook(files = files.reversed(), chapters = chapters))
@@ -302,7 +311,56 @@ class SynthesizeAndTimelineMathTest {
           assertEquals("${v.name} $dir from ${step.at}", want, landed)
         }
       }
+      for (skip in v.skips) {
+        val to = t.skipPlace(skip.at[0].toInt(), skip.at[1], skip.by)
+        assertEquals("${v.name} ${skip.by} from ${skip.at}", skip.to, listOf(to.index.toDouble(), to.positionInTrack))
+      }
+      for (run in v.playsOn) {
+        val was = requireNotNull(t.spanEnd(run.from[0].toInt(), run.from[1]))
+        val here = requireNotNull(t.spanEnd(run.to[0].toInt(), run.to[1]))
+        assertEquals("${v.name} ${run.from} to ${run.to}", run.behind, t.playsOnBehind(was, here))
+      }
     }
+  }
+
+  /** A book whose 02 has no known length, so 02 and 03 share their start. */
+  private fun tiedFixture() =
+    Timeline.of(makeBook(
+      files = listOf(file("01", 0, 60.0), file("02", 1, 0.0), file("03", 2, 60.0)),
+      chapters = listOf(ch(title = "One A", filePath = "01", end = 30.0),
+                        ch(title = "One B", filePath = "01", start = 30.0, end = 60.0), ch(title = "Two", filePath = "02"),
+                        ch(title = "Three A", filePath = "03", end = 30.0),
+                        ch(title = "Three B", filePath = "03", start = 30.0, end = 60.0))))
+
+  @Test
+  fun nowPlayingEndsATiedChapterInItsOwnFile() {
+    val t = tiedFixture()
+    fun times(position: Double, file: String) = NowPlayingTimes.of(t.chapters, position, t.total, "B", file, t.offsets)
+    // 100 s into 02 (no length, no later chapter in it): no end to show, not Three B's in 03.
+    assertEquals(NowPlayingTimes(2, "Two", 100.0, 0.0), times(160.0, "02"))
+    // Three A runs to Three B, in its own file.
+    assertEquals(NowPlayingTimes(3, "Three A", 10.0, 30.0), times(70.0, "03"))
+    assertEquals(NowPlayingTimes(1, "One B", 5.0, 30.0), times(35.0, "01"))
+    // A chapter with no length of its own in a file of known length runs to the file's end.
+    val known = Timeline.of(makeBook(files = listOf(file("a", 0, 0.0), file("b", 1, 90.0)),
+                                     chapters = listOf(ch(filePath = "a"), ch(filePath = "b"),
+                                                       ch(filePath = "b", start = 40.0))))
+    assertEquals(50.0, NowPlayingTimes.of(known.chapters, 50.0, known.total, "B", "b", known.offsets).duration, 0.0)
+    // Without the offsets (or with no tie) a chapter runs to the next one's start.
+    assertEquals(30.0, NowPlayingTimes.of(t.chapters, 160.0, t.total, "B", "02").duration, 0.0)
+  }
+
+  @Test
+  fun aMoveBehindIsMeasuredInPlayOrder() {
+    val t = tiedFixture()
+    fun end(file: String, at: Double): SpanEnd = t.spanEnd(t.files.indexOfFirst { it.path == file }, at)!!
+    // 02's length is unknown: 03 is ahead of any place in 02, whatever the seconds.
+    assertEquals(Double.NEGATIVE_INFINITY, t.placeBehind(end("03", 0.0), end("02", 100.0)), 0.0)
+    assertEquals(Double.POSITIVE_INFINITY, t.placeBehind(end("02", 100.0), end("03", 0.0)), 0.0)
+    // In one file, or across files of known length, whole-book seconds.
+    assertEquals(10.0, t.placeBehind(end("03", 0.0), end("03", 10.0)), 0.0)
+    assertEquals(20.0, t.placeBehind(end("01", 50.0), end("02", 10.0)), 0.0)
+    assertEquals(65.0, t.placeBehind(SpanEnd(5.0), end("02", 10.0)), 0.0)
   }
 
   @Test

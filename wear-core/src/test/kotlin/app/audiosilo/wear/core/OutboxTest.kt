@@ -9,9 +9,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -442,6 +444,59 @@ class OutboxTest {
     assertTrue(o.events.isEmpty())
   }
 
+  // A server rolled back under a stale `listening_stay` refuses a `stay` (a 400): it goes once more
+  // as the `jump` every server takes, and the flag is asked again, once (the phone's
+  // `sendOneByOne`, fe#463). Another event still refused alone is given up.
+  @Test
+  fun aRefusedStayGoesAgainAsAJump() = runBlocking {
+    for (batch in listOf(true, false)) {
+      val o = outbox()
+      o.append(
+        if (batch) {
+          listOf(listen("s", start = ListeningStart.STAY), listen("t", path = "Other", start = ListeningStart.STAY), listen("bad"))
+        } else {
+          listOf(listen("s", start = ListeningStart.STAY))
+        },
+      )
+      o.takesStay = { true }
+      var asked = 0
+      o.onStayRefused = { asked++ }
+      val t = FakeTransport { body ->
+        val refused = body.events.any { (it as SpanEvent).start == ListeningStart.STAY || it.id == "bad" }
+        if (body.events.size > 1 || refused) throw APIError(400, message = "invalid request")
+        answer(body)
+      }
+      o.flush(t)
+      val sent = t.bodies.map { b -> b.events.map { "${it.id}:${(it as SpanEvent).start}" } }
+      assertEquals(
+        if (batch) {
+          listOf(listOf("s:STAY", "t:STAY", "bad:RESUME"), listOf("s:STAY"), listOf("s:JUMP"), listOf("t:STAY"),
+                 listOf("t:JUMP"), listOf("bad:RESUME"))
+        } else {
+          listOf(listOf("s:STAY"), listOf("s:JUMP"))
+        },
+        sent,
+      )
+      assertTrue(o.events.isEmpty())
+      assertEquals(if (batch) listOf(listOf("bad", "invalid")) else emptyList(), failures(o))
+      assertEquals(1, asked)
+    }
+  }
+
+  // A `stay` sent as a `jump` already (no flag) and refused is not sent again.
+  @Test
+  fun aRefusedJumpIsNotSentAgain() = runBlocking {
+    val o = outbox()
+    o.append(listOf(listen("s", start = ListeningStart.STAY)))
+    var asked = 0
+    o.onStayRefused = { asked++ }
+    val t = FakeTransport { throw APIError(400) }
+    o.flush(t)
+    assertEquals(1, t.bodies.size)
+    assertEquals(listOf(listOf("s", "invalid")), failures(o))
+    assertEquals(0, asked)
+  }
+
   @Test
   fun a400OnABatchResendsOneByOneOnce() = runBlocking {
     val o = outbox()
@@ -552,13 +607,13 @@ class OutboxTest {
   }
 
   // Another device's Stay held this watch's (`diverged`, `kept: stored`): the answer says so, so
-  // the kept place is offered at once (`OfferThrottle.shouldShow`'s `stayHeld`).
+  // the kept place is offered at once (`OfferThrottle.offer`'s `held`); a held listen is named too.
   @Test
-  fun theAnswerNamesTheBooksWhoseStayItHeld() = runBlocking {
+  fun theAnswerNamesTheBooksWhoseListenItHeld() = runBlocking {
     val o = outbox()
     o.append(listOf(listen("a", start = ListeningStart.STAY), listen("b", path = "Other", start = ListeningStart.STAY), listen("c", path = "Third")))
     o.takesStay = { true }
-    var held = emptySet<BookRef>()
+    var held = emptyMap<BookRef, HeldListen>()
     o.onAnswer = { _, h -> held = h }
     o.flush(
       FakeTransport { body ->
@@ -566,22 +621,22 @@ class OutboxTest {
         answer(body, status = { e -> if (e.id == "b") null else SyncResult(e.id, "diverged", kept = "stored") })
       }
     )
-    assertEquals(setOf(ref), held)
+    assertEquals(mapOf(ref to HeldListen.STAY, BookRef(3, "Third") to HeldListen.LISTEN), held)
   }
 
-  // A `stay` sent as a `jump` (the server no longer takes it) was held by the usual rule.
+  // A `stay` sent as a `jump` (the server no longer takes it) was held as a listen.
   @Test
   fun aStaySentAsAJumpIsNotAHeldStay() = runBlocking {
     val o = outbox()
     o.append(listOf(listen("a", start = ListeningStart.STAY)))
     o.takesStay = { false }
-    var held = setOf(BookRef(0, ""))
+    var held = emptyMap<BookRef, HeldListen>()
     o.onAnswer = { _, h -> held = h }
     o.flush(FakeTransport { body ->
       o.takesStay = { true }
       answer(body, status = { e -> SyncResult(e.id, "diverged", kept = "stored") })
     })
-    assertEquals(emptySet<BookRef>(), held)
+    assertEquals(mapOf(ref to HeldListen.LISTEN), held)
   }
 
   @Test
@@ -592,14 +647,14 @@ class OutboxTest {
     o.append(listOf(a, b))
     var takes = false
     o.takesStay = { takes }
-    val held = mutableListOf<Set<BookRef>>()
+    val held = mutableListOf<Map<BookRef, HeldListen>>()
     o.onAnswer = { _, books -> held.add(books) }
     o.flush(FakeTransport { body ->
       takes = !takes
       if (body.events.size > 1) throw APIError(400)
       answer(body, status = { e -> SyncResult(e.id, "diverged", kept = "stored") })
     })
-    assertEquals(listOf(setOf(a.ref), emptySet()), held)
+    assertEquals(listOf(mapOf(a.ref to HeldListen.STAY), mapOf(b.ref to HeldListen.LISTEN)), held)
   }
 
   @Test
@@ -982,17 +1037,27 @@ class ClockSkewTest {
 class AckAndOfferTest {
   private val ref = BookRef(3, "Author/Book")
 
+  // The phone's `heldListens`: a stored row kept over a span, or a resume behind a row it had not
+  // seen; a held Stay wins over another held span of the book.
   @Test
-  fun staysHeldNamesOnlyAStayTheServerKeptTheStoredRowOver() {
-    val events = listOf(listen("a", start = ListeningStart.STAY), listen("b", path = "B"), listen("c", path = "C", start = ListeningStart.STAY), listen("d", path = "D", start = ListeningStart.STAY))
+  fun heldListensNameTheBooksTheServerKeptTheStoredRowFor() {
+    val events =
+      listOf(listen("a", start = ListeningStart.STAY), listen("a2"), listen("b", path = "B"), listen("c", path = "C", start = ListeningStart.STAY),
+             listen("d", path = "D", start = ListeningStart.STAY), listen("e", path = "E"), listen("f", path = "F"))
     val results =
       mapOf(
         "a" to SyncResult("a", "diverged", kept = "stored"),
+        "a2" to SyncResult("a2", "diverged", kept = "stored"),
         "b" to SyncResult("b", "diverged", kept = "stored"),
         "c" to SyncResult("c", "diverged", kept = "event"),
         "d" to SyncResult("d", "applied"),
+        "e" to SyncResult("e", "not_applied", reason = "resume_behind"),
+        "f" to SyncResult("f", "not_applied", reason = "stale"),
       )
-    assertEquals(setOf(ref), AckRules.staysHeld(events, results))
+    assertEquals(
+      mapOf(ref to HeldListen.STAY, BookRef(3, "B") to HeldListen.LISTEN, BookRef(3, "E") to HeldListen.LISTEN),
+      AckRules.heldListens(events, results),
+    )
   }
 
   @Test
@@ -1046,17 +1111,31 @@ class AckAndOfferTest {
     val key = "other-device|2026-10-08T10:00:00Z"
     acks.ignoreOffer(ref, key)
     acks.ignoreOffer(ref, key)
-    assertEquals(listOf(key), acks.answered(ref))
+    assertEquals(listOf(key), acks.ignored(ref))
+    assertEquals(emptyList<String>(), acks.answered(ref))
     assertEquals("nothing acknowledged", 4, acks.ackVersion(ref))
     assertNull(
       "not offered again",
-      Offers.offerOf(progressRow(version = 5), "this-device", 4, 105.0, acks.answered(ref)),
+      OfferThrottle().offer(progressRow(version = 5), ref, "this-device", 4, 105.0, acks.answered(ref), acks.ignored(ref),
+                            now = java.time.Instant.now()),
     )
     // Jump or Stay noted it already: closing the sheet after either changes nothing.
     acks.answerOffer(ref, row(version = 9), "k2")
     acks.ignoreOffer(ref, "k2")
-    assertEquals(listOf(key, "k2"), acks.answered(ref))
+    assertEquals(listOf("k2"), acks.answered(ref))
+    assertEquals(listOf(key), acks.ignored(ref))
     assertEquals(9, acks.ackVersion(ref))
+  }
+
+  // A file from before closed offers were kept apart (no `ignored`) still reads.
+  @Test
+  fun anAckFileWithoutIgnoredKeysReads() {
+    val file = java.io.File(tempDir(), "acks.json")
+    file.writeText("{${JsonPrimitive(ref.key)}:{\"ack_version\":3,\"answered\":[\"k\"]}}")
+    val acks = AckStore(file)
+    assertEquals(3, acks.ackVersion(ref))
+    assertEquals(listOf("k"), acks.answered(ref))
+    assertEquals(emptyList<String>(), acks.ignored(ref))
   }
 
   private fun progressRow(
@@ -1066,6 +1145,7 @@ class AckAndOfferTest {
     device: String = "other-device",
     name: String? = null,
     other: OtherPlace? = null,
+    updatedAt: String = "2026-10-08T10:00:00Z",
   ) =
     ProgressRow(
       libraryId = 2,
@@ -1076,7 +1156,7 @@ class AckAndOfferTest {
       playbackSpeed = 1.0,
       version = version,
       deviceId = device,
-      updatedAt = "2026-10-08T10:00:00Z",
+      updatedAt = updatedAt,
       deviceName = name,
       otherPlace = other,
     )
@@ -1117,21 +1197,23 @@ class AckAndOfferTest {
     assertNull(Offers.offerOf(null, "this-device", 3, 105.0))
   }
 
+  /** Another device's kept row at `updatedAt`, above this watch's acknowledged version 3. */
+  private fun keptRow(device: String, updatedAt: String, position: Double = 800.0) =
+    progressRow(position = position, version = 5, device = device, updatedAt = updatedAt)
+
   @Test
   fun aDevicePlayingOnIsOfferedOnceInTenMinutes() {
     val throttle = OfferThrottle()
     val t0 = java.time.Instant.now()
-    val first = PlaceOffer(800.0, "Tablet", "tablet|2026-10-08T11:50:00Z")
-    assertTrue(throttle.shouldShow(first, ref, t0))
-    assertFalse(
-      "each offer once per launch",
-      throttle.shouldShow(first, ref, t0.addingSeconds(Offers.OFFER_REPEAT * 2)),
-    )
-    val next = PlaceOffer(815.0, "Tablet", "tablet|2026-10-08T11:50:15Z")
-    assertFalse(throttle.shouldShow(next, ref, t0.addingSeconds(15.0)))
-    val later = PlaceOffer(900.0, "Tablet", "tablet|2026-10-08T12:00:15Z")
-    assertTrue(throttle.shouldShow(later, ref, t0.addingSeconds(Offers.OFFER_REPEAT)))
-    assertTrue("per book", throttle.shouldShow(next, BookRef(9, "other"), t0))
+    fun offer(r: ProgressRow, at: Double, book: BookRef = BookRef(2, "A/Book.m4b")) =
+      throttle.offer(r, book, "this-device", 3, 105.0, emptyList(), emptyList(), now = t0.addingSeconds(at))?.key
+    val first = keptRow("tablet", "2026-10-08T11:50:00Z")
+    assertEquals("tablet|2026-10-08T11:50:00Z", offer(first, 0.0))
+    assertNull("each offer once per launch", offer(first, Offers.OFFER_REPEAT * 2))
+    val next = keptRow("tablet", "2026-10-08T11:50:15Z", position = 815.0)
+    assertNull(offer(next, 15.0))
+    assertNotNull(offer(keptRow("tablet", "2026-10-08T12:00:15Z", position = 900.0), Offers.OFFER_REPEAT))
+    assertNotNull("per book", offer(next, 0.0, BookRef(9, "other")))
   }
 
   // This watch's Stay came back held by the other device's: the place kept is offered at once, not
@@ -1140,11 +1222,57 @@ class AckAndOfferTest {
   fun aStayHeldOffersTheKeptPlaceAtOnce() {
     val throttle = OfferThrottle()
     val t0 = java.time.Instant.now()
-    val first = PlaceOffer(800.0, "Phone", "phone|2026-10-08T11:50:00Z")
-    assertTrue(throttle.shouldShow(first, ref, t0))
-    val stayed = PlaceOffer(800.0, "Phone", "phone|2026-10-08T11:50:20Z")
-    assertFalse(throttle.shouldShow(stayed, ref, t0.addingSeconds(30.0)))
-    assertTrue(throttle.shouldShow(stayed, ref, t0.addingSeconds(30.0), stayHeld = true))
-    assertFalse("once per launch", throttle.shouldShow(stayed, ref, t0.addingSeconds(40.0), stayHeld = true))
+    fun offer(r: ProgressRow, at: Double, held: HeldListen? = null) =
+      throttle.offer(r, ref, "this-device", 3, 105.0, emptyList(), emptyList(), held, now = t0.addingSeconds(at))
+    assertNotNull(offer(keptRow("phone", "2026-10-08T11:50:00Z"), 0.0))
+    val stayed = keptRow("phone", "2026-10-08T11:50:20Z")
+    assertNull(offer(stayed, 30.0))
+    assertNotNull(offer(stayed, 30.0, HeldListen.STAY))
+    assertNull("once per launch", offer(stayed, 40.0, HeldListen.STAY))
+  }
+
+  // The phone's re-offer of a held listen (fe#463): the server kept another device's row over a
+  // listen from here, so after a new play or move of the listener's that row is offered again,
+  // though it was shown already, within ten minutes, or closed unanswered. Never an answered one.
+  @Test
+  fun aHeldListenIsOfferedAgainAfterANewPlayOrMove() {
+    val throttle = OfferThrottle()
+    val acks = AckStore(null)
+    val t0 = java.time.Instant.now()
+    val kept = keptRow("phone", "2026-10-08T11:50:00Z")
+    val key = "phone|2026-10-08T11:50:00Z"
+    fun offer(at: Double, held: HeldListen? = HeldListen.LISTEN, plays: Int = 0, moves: Int = 0) =
+      throttle.offer(kept, ref, "this-device", 3, 105.0, acks.answered(ref), acks.ignored(ref), held,
+                     LocalMoves(plays, moves), t0.addingSeconds(at))
+    val first = offer(0.0)
+    assertEquals(key, first?.key)
+    acks.ignoreOffer(ref, key)
+    assertNull("no play or move since: closed unanswered", offer(30.0))
+    assertNotNull("a move", offer(40.0, moves = 1))
+    assertNull("that move offered it already", offer(50.0, moves = 1))
+    assertNull("not held: closed unanswered", offer(60.0, held = null, moves = 2))
+    assertNotNull("a play", offer(70.0, plays = 1, moves = 2))
+    // A move made while it showed is the Stay's.
+    throttle.stayed(first!!, ref, LocalMoves(1, 3))
+    assertNull(offer(80.0, plays = 1, moves = 3))
+    acks.answerOffer(ref, kept, key)
+    assertNull("answered: never again", offer(90.0, plays = 2, moves = 4))
+  }
+
+  // An offer made before Play (the pull before play) is that play's: the play's own held listen
+  // does not offer it again; a later play does.
+  @Test
+  fun anOfferBeforeAPlayIsNotOfferedAgainByThatPlay() {
+    val throttle = OfferThrottle()
+    val acks = AckStore(null)
+    val t0 = java.time.Instant.now()
+    val kept = keptRow("phone", "2026-10-08T11:50:00Z")
+    fun offer(at: Double, held: HeldListen?, local: LocalMoves) =
+      throttle.offer(kept, ref, "this-device", 3, 105.0, acks.answered(ref), acks.ignored(ref), held, local,
+                     t0.addingSeconds(at))
+    assertNotNull(offer(0.0, null, LocalMoves().askingPlay()))
+    acks.ignoreOffer(ref, "phone|2026-10-08T11:50:00Z")
+    assertNull("the play it was offered with", offer(15.0, HeldListen.LISTEN, LocalMoves(plays = 1)))
+    assertNotNull("a later play", offer(60.0, HeldListen.LISTEN, LocalMoves(plays = 2)))
   }
 }

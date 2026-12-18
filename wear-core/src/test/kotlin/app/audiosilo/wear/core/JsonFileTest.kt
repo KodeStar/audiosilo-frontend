@@ -151,7 +151,7 @@ class JsonFileTest {
     unblock.forEach { it() }
     assertTrue(acks.loaded && places.loaded && outbox.syncStateLoaded)
     assertEquals(8, acks.ackVersion(old))
-    assertEquals(listOf("first", "second"), AckStore(ackFile).answered(old))
+    assertEquals(listOf("first", "second"), AckStore(ackFile).ignored(old))
     assertEquals(place, places.place(old))
     assertNull(PlaceStore(placeFile).place(removed))
     assertEquals(12.0, PlaceStore(placeFile).place(added)!!.position, 0.0)

@@ -52,11 +52,13 @@ data class OpenSpan(
     get() = BookRef(libraryId, path)
 }
 
-/** The book a span belongs to and the audio's length. */
+/** The book a span belongs to, the audio's length and its play order. */
 data class PlayingBook(
   val ref: BookRef,
   /** `Timeline.audio`. */
   val audioDuration: Double,
+  /** The book's files in play order (`Timeline.playsOnBehind`); null: whole-book seconds alone. */
+  val timeline: Timeline? = null,
 )
 
 object Spans {
@@ -255,6 +257,15 @@ class SpanRecorder(
   private var recoveredMove: RecoveredMove? = null
 
   /**
+   * Where the last span closed ended, and its book: the book's next span opens as a `jump` when play
+   * went on from there past a file of unknown length (`open`). Cleared per load.
+   */
+  private var lastEnd: Pair<BookRef, SpanEnd>? = null
+
+  /** Where the engine's last tick saw the open span's play (`playsOn`). */
+  private var heard: SpanEnd? = null
+
+  /**
    * Close a span a kill left open (at its last stored values) into the outbox. Once per launch,
    * before the first span opens (every open runs it first). `carry` is given that span
    * first (the place it carries: `PlaceStore.recover`, which reads the outbox as the last process
@@ -288,6 +299,8 @@ class SpanRecorder(
     recovered = true
     span = null
     recoveredMove = null
+    lastEnd = null
+    heard = null
     nextStart = ListeningStart.RESUME
     unfinishDue = false
     finishSent = null
@@ -317,6 +330,8 @@ class SpanRecorder(
   fun prepareStart(start: ListeningStart, unfinish: Boolean = false) {
     nextStart = start
     unfinishDue = unfinish
+    // A book loaded plays from its resume, never as play gone on from a span before the load.
+    lastEnd = null
   }
 
   /**
@@ -346,6 +361,15 @@ class SpanRecorder(
     var start = nextStart
     val moved = recoveredMove
     if (moved != null && moved.ref == book.ref && start == ListeningStart.RESUME) start = moved.start
+    // Play went on from the book's last span past a file of unknown length (`playsOnBehind`): as a
+    // `resume` or `continue` the server's backstop (`resume_behind`) refuses it and the spans after
+    // it. In play order it is forward: a `jump`.
+    val last = lastEnd
+    if ((start == ListeningStart.RESUME || start == ListeningStart.CONTINUE) && last != null &&
+      last.first == book.ref && book.timeline?.playsOnBehind(last.second, at) == true
+    ) {
+      start = ListeningStart.JUMP
+    }
     close(null)
     val now = clock()
     nextStart = ListeningStart.RESUME
@@ -403,11 +427,13 @@ class SpanRecorder(
       return null
     }
     span = null
+    heard = null
     val now = clock()
     closing = closing.copy(to = Spans.end(closing, at, now))
     val stop = stoppedAt ?: now
     val ended = maxOf(closing.startedAt, minOf(now, stop))
     closing = closing.copy(endedAt = ended)
+    lastEnd = closing.ref to closing.to
     append(closing, listOfNotNull(then?.invoke()))
     if (clearStore) {
       // The place in between (fe#285): a kill before it finds the span again (recovered with its
@@ -507,6 +533,28 @@ class SpanRecorder(
   }
 
   /**
+   * The engine's every tick while playing, with where the player is (`at`). Play gone on from the
+   * open span past a file of unknown length into a later file whose whole-book seconds are behind the
+   * span's end (`Timeline.playsOnBehind`) ends the span where the earlier file was last heard and
+   * opens the next at `at` as a `jump` (`open`): as a `continue` the server's backstop
+   * (`resume_behind`) refuses it and every span after it until the listener moves, and the next cut
+   * would end the span at its last keep. `heardAt`: when the audio last moved (`cut`). True when it
+   * cut.
+   */
+  fun playsOn(book: PlayingBook, at: SpanEnd?, heardAt: Instant? = null): Boolean {
+    val s = span ?: return false
+    if (s.ref != book.ref || at == null) return false
+    val last = heard
+    heard = at
+    if (book.timeline?.playsOnBehind(s.to, at) != true) return false
+    // The earlier file's last tick, never behind the span's last keep.
+    val left = last?.takeIf { it.file == s.to.file && it.pos >= s.to.pos }
+    close(left, null, clearStore = false)
+    open(book, at, s.speed, fromHeard = true, heardAt = heardAt)
+    return true
+  }
+
+  /**
    * Bring the open span up to `at` (never back: a remote move landing first ends the span at its
    * last place) and store it. Every `OPEN_SPAN_KEEP` while playing. `heardAt` (Wear): when the
    * audio last moved, so a span held up by buffering ends then, not now: a kill's recovered place
@@ -539,7 +587,8 @@ class SpanRecorder(
    * that moved nowhere, and the next play begins with the same reason. The target is kept as the
    * book's place (`keepPlace`): playing, after the next span replaces the closed one in its file (a
    * kill before the place recovers it from that span, `fromHeard`); paused, before the move's event,
-   * so the watch never resumes behind a move the server has.
+   * so the watch never resumes behind a move the server has. `behind`: how far a place is behind a
+   * mark, seconds (`Timeline.placeBehind`, in play order).
    *
    * `acknowledge` (an offer's Jump: its row acknowledged, `AckStore.answerOffer`) runs once the span
    * the move ends is in the outbox and before the move's own span or event: the closing span goes on
@@ -554,6 +603,7 @@ class SpanRecorder(
     reason: ListeningStart? = null,
     playing: Boolean,
     speed: Double,
+    behind: (SpanEnd, SpanEnd) -> Double = { place, mark -> mark.pos - place.pos },
     acknowledge: () -> Unit = {},
   ) {
     val before = from ?: span?.to
@@ -562,7 +612,7 @@ class SpanRecorder(
     val target = to ?: return
     val why =
       reason
-        ?: if (before != null && target.pos < before.pos - 1) ListeningStart.MOVED_BACK else ListeningStart.JUMP
+        ?: if (before != null && behind(target, before) > 1) ListeningStart.MOVED_BACK else ListeningStart.JUMP
     if (closed != null && playing) {
       nextStart = why
       open(book, target, speed, fromHeard = true)

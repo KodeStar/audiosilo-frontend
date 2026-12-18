@@ -267,10 +267,16 @@ class Outbox(
   @Volatile var takesStay: () -> Boolean = { false }
 
   /**
-   * Told of every answer's progress rows (the offer check), and of the books whose `stay` it held
-   * (`AckRules.staysHeld`).
+   * Told when the server refused a `stay` the flag said it takes (it went again as a `jump`): the
+   * server's flag is asked again.
    */
-  @Volatile var onAnswer: ((List<ProgressRow>, Set<BookRef>) -> Unit)? = null
+  @Volatile var onStayRefused: (() -> Unit)? = null
+
+  /**
+   * Told of every answer's progress rows (the offer check), and of the books whose listens it held
+   * (`AckRules.heldListens`).
+   */
+  @Volatile var onAnswer: ((List<ProgressRow>, Map<BookRef, HeldListen>) -> Unit)? = null
 
   /** Told whenever the events or the state change (watch-state, Sync status). */
   @Volatile var onChange: (() -> Unit)? = null
@@ -510,6 +516,7 @@ class Outbox(
 
   /** `sentBefore`: the `discards` the chunk was taken under (`flushOnce`). */
   private suspend fun sendChunk(chunk: List<ListeningEvent>, transport: ListeningSyncTransport, sentBefore: Int): Next {
+    val tookStay = takesStay()
     try {
       if (sentFile != null) withContext(Dispatchers.IO) {
         // Either directory can protect listening before its POST. A full disk in both still
@@ -519,7 +526,6 @@ class Outbox(
       }
       if (sentBefore != discardsNow()) return Next.STOP
       val sentAt = clock()
-      val tookStay = takesStay()
       val answer = transport.syncListening(body(chunk, tookStay))
       if (sentBefore != discardsNow()) return Next.STOP
       apply(answer, chunk, sentAt, clock(), tookStay, sentBefore)
@@ -534,7 +540,7 @@ class Outbox(
         moveToFailed(listOf(chunk[0] to "too_large"), sentBefore)
         return Next.MORE
       }
-      if (e.status == 400) return sendOneByOne(chunk, transport, sentBefore)
+      if (e.status == 400) return sendOneByOne(chunk, transport, sentBefore, tookStay)
       // 401, 403, 404/405, 5xx: keep them for a later try.
       lastFlushFailed = true
       return Next.STOP
@@ -547,33 +553,73 @@ class Outbox(
     }
   }
 
-  private suspend fun sendOneByOne(chunk: List<ListeningEvent>, transport: ListeningSyncTransport, sentBefore: Int): Next {
-    if (chunk.size == 1) {
-      moveToFailed(listOf(chunk[0] to "invalid"), sentBefore)
-      return Next.MORE
-    }
+  /**
+   * A 400 on a batch: each event alone, once; one still refused alone can never be sent, but a
+   * `stay` (a server rolled back under a stale `listening_stay`, whose decoder refuses the start)
+   * goes once more as the `jump` every server takes (the phone's `sendOneByOne`, fe#321), and the
+   * server is asked again (`onStayRefused`, once), so the next Stay goes as a `jump`. `tookStay`:
+   * whether the batch sent its stays as stays.
+   */
+  private suspend fun sendOneByOne(
+    chunk: List<ListeningEvent>,
+    transport: ListeningSyncTransport,
+    sentBefore: Int,
+    tookStay: Boolean,
+  ): Next {
+    var flagAsked = false
     for (event in chunk) {
-      try {
-        val tookStay = takesStay()
-        val answer = transport.syncListening(body(listOf(event), tookStay))
-        if (sentBefore != discardsNow()) return Next.STOP
-        apply(answer, listOf(event), null, null, tookStay, sentBefore)
-      } catch (e: APIError) {
-        if (sentBefore != discardsNow()) return Next.STOP
-        if (e.status != 400) {
-          lastFlushFailed = true
-          return Next.STOP
+      // A batch of one was that event alone already.
+      var stay = tookStay
+      var sent = Sent.REFUSED
+      if (chunk.size > 1) {
+        stay = takesStay()
+        sent = sendAlone(event, transport, sentBefore, stay)
+      }
+      if (sent == Sent.REFUSED && stay && event is SpanEvent && event.start == ListeningStart.STAY) {
+        if (!flagAsked) {
+          flagAsked = true
+          onStayRefused?.invoke()
         }
-        moveToFailed(listOf(event to "invalid"), sentBefore)
-      } catch (e: kotlinx.coroutines.CancellationException) {
-        throw e
-      } catch (_: Exception) {
-        if (sentBefore != discardsNow()) return Next.STOP
-        lastFlushFailed = true
-        return Next.STOP
+        sent = sendAlone(event, transport, sentBefore, stay = false)
+      }
+      if (sentBefore != discardsNow()) return Next.STOP
+      when (sent) {
+        Sent.STOP -> return Next.STOP
+        Sent.REFUSED -> moveToFailed(listOf(event to "invalid"), sentBefore)
+        Sent.SENT -> {}
       }
     }
     return Next.MORE
+  }
+
+  private enum class Sent {
+    SENT,
+    REFUSED,
+    STOP,
+  }
+
+  /**
+   * Send one event alone (`stay`: a `stay` goes as one, else as a `jump`): `REFUSED` on a 400,
+   * `STOP` on no answer, another error or a discard meanwhile.
+   */
+  private suspend fun sendAlone(event: ListeningEvent, transport: ListeningSyncTransport, sentBefore: Int, stay: Boolean): Sent {
+    try {
+      val answer = transport.syncListening(body(listOf(event), stay))
+      if (sentBefore != discardsNow()) return Sent.STOP
+      apply(answer, listOf(event), null, null, stay, sentBefore)
+      return Sent.SENT
+    } catch (e: APIError) {
+      if (sentBefore != discardsNow()) return Sent.STOP
+      if (e.status == 400) return Sent.REFUSED
+      lastFlushFailed = true
+      return Sent.STOP
+    } catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    } catch (_: Exception) {
+      if (sentBefore != discardsNow()) return Sent.STOP
+      lastFlushFailed = true
+      return Sent.STOP
+    }
   }
 
   /**
@@ -620,8 +666,8 @@ class Outbox(
     for (row in rows) {
       if (AckRules.keptMine(row, deviceId, sent, results)) acks.ack(row.ref, row.version)
     }
-    // As sent: a `stay` that went as a `jump` (the flag gone) was held by the usual rule.
-    onAnswer?.invoke(rows, if (tookStay) AckRules.staysHeld(sent, results) else emptySet())
+    // As sent: a `stay` that went as a `jump` (the flag gone) was held as a listen.
+    onAnswer?.invoke(rows, AckRules.heldListens(asServerTakes(sent, tookStay), results))
   }
 
   companion object {

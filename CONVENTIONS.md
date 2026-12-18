@@ -2826,11 +2826,16 @@ media GETs only.
   `landingPlace`, as a skip does), so a second quick press moves on from the first's target.
   A chapter that maps to no file steps where a seek to its
   whole-book start lands (`locate`, the playing file among files sharing it). A skip goes in
-  play order too (`skipPlace`): never over a file of unknown length, forward it stays in it,
-  back it stops at the start of the file after it. The phone and the watch Core tests read
-  the same cases in `watch-core/Tests/WatchCoreTests/Fixtures/timeline-ties.json` (fe#348);
-  the cases the watches do not follow yet wait in `timeline-ties-pending.json` (the phone
-  runs both). The save floor (`resumeFloor`) is a whole-book place with its file, compared in
+  play order too (`skipPlace`, the watches' `Timeline.skipPlace`): never over a file of
+  unknown length, forward it stays in it, back it stops at the start of the file after it.
+  A move behind in play order is `moved_back` (`placeBehind`, the watches' too). On the
+  watches Now Playing's chapter length in such a book runs to the next chapter in its own
+  file, else its own end, else its file's known end, else it shows none
+  (`NowPlayingTimes.of`'s `offsets`). The phone, watch-core (XCTest) and wear-core (JUnit)
+  read the same cases in `watch-core/Tests/WatchCoreTests/Fixtures/timeline-ties.json`
+  (fe#348): steps, skips, and a chapter that maps to no file (marker file -1); the watches
+  also read its `playsOn` cases (`Timeline.playsOnBehind`; the phone's is private to `store.ts`). The save
+  floor (`resumeFloor`) is a whole-book place with its file, compared in
   play order (`placeBehind`): across a file of unknown length a later file is ahead and an
   earlier one behind, whatever the seconds. Raised into such a later file, it takes that
   file's start, since a report naming the new file can carry the old one's seconds until its
@@ -3517,8 +3522,9 @@ media GETs only.
     (`diverged`, `kept: stored`), or held a resume behind it (`not_applied`,
     `resume_behind`), a new play or move here allows the toast to offer that row again,
     including after a timeout. Periodic saves alone keep the usual throttle. A held
-    `stay` can also offer a new kept place immediately. The watches use that held-Stay
-    exception (`OfferThrottle.shouldShow(..., stayHeld:)`, `AckRules.staysHeld`).
+    `stay` can also offer a new kept place immediately. The watches port both rules
+    (`AckRules.heldListens`, `OfferThrottle.offer` with the engine's `LocalMoves`; a closed
+    offer's key is kept apart from the answered ones in `BookAck.ignored`, fe#463).
   - *Resume.* `resumeLookupOf` takes a file place for the same position, or one from the same
     device and finish state that falls within the 5 s age allowance (`holdsFilePlace`).
     Both records are compared on the device's clock, using the connection's known skew
@@ -4500,9 +4506,11 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   while playing with no place to send waiting for the span cut then or, with none open, the one
   that opens only while that play goes on (`close` with none open leaves the next play a `jump`;
   `cut` with none open leaves it waiting), the place a held Stay's answer kept offered at once
-  (`AckRules.staysHeld`, `OfferThrottle.shouldShow(..., stayHeld:)`), and the
-  outbox's `asServerTakes` sending a queued `stay` as a
-  `jump` while the flag is off. Both watches judge the answer by the flag used to build that
+  and a held listen's again after a new play or move (`AckRules.heldListens`,
+  `OfferThrottle.offer`), the outbox's `asServerTakes` sending a queued `stay` as a
+  `jump` while the flag is off, and a `stay` refused alone (a 400) sent once more as a `jump`
+  with the server's flag asked again (`onStayRefused`, the phone's `sendOneByOne`). Both
+  watches judge the answer by the flag used to build that
   request, including a single-event retry. On Apple Watch the background upload's tag records
   whether the body contained a Stay, so a later wake uses the same decision. A playing Stay,
   cut or move replaces the stored Swift span in a single write. Wear OS ports the offer and send
@@ -4516,7 +4524,15 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   span's start (a failed file's last tick after a cut moved on, or a file of unknown length, which
   starts where the one before it did) ends it where it was last seen, never before its start, and
   a cut still opens the next where the player is. On Wear a keep that cut so reads as a cut
-  (`playingTick`), and a close keeps the player's own place, not the span's end.
+  (`playingTick`), and a close keeps the player's own place, not the span's end. Play gone on
+  from a file of unknown length into a later one whose whole-book seconds are behind the span's
+  end (`Timeline.playsOnBehind`, the phone's `playsOnBehind`; `PlayingBook.timeline` carries the
+  play order) ends the span at the earlier file's last tick and opens the next as a `jump`
+  (`SpanRecorder.playsOn`, every engine tick while playing; on the Apple Watch not past a file
+  AVQueuePlayer skipped as failed, whose failure ends the span); a span opened after one closed
+  there (a cut first, a Wear stall) is a `jump` too, until the next load (`prepareStart`). As a
+  `continue` the server's `resume_behind` refused every span in that file until the listener
+  moved (fe#463).
   The watches recover a bare move's reason after a kill: the next span, when it is that
   book's and a resume from this watch's
   own place, takes its reason (`recoveredMove`; not when `Resume.plan` took the server's row,

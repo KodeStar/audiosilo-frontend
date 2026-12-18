@@ -26,7 +26,7 @@ struct LoadedBook: Equatable {
   /// The local file per timeline file, in order.
   var urls: [URL]
 
-  var playing: PlayingBook { PlayingBook(ref: ref, audioDuration: timeline.audio) }
+  var playing: PlayingBook { PlayingBook(ref: ref, audioDuration: timeline.audio, timeline: timeline) }
 }
 
 @MainActor
@@ -56,6 +56,8 @@ final class WatchAudioEngine: NSObject, ObservableObject {
   @Published var speakerPrompt = false
   @Published private(set) var problem: String?
 
+  /// The listener's plays and moves so far: a held listen's place is offered again after a new one.
+  private(set) var localMoves = LocalMoves()
   /// Whether the server answered the last sync (the 15 s cut runs only then).
   var reachable: () -> Bool = { true }
   /// Told when the loaded book plays again after `PICKED_UP_AFTER` of pause.
@@ -347,7 +349,10 @@ final class WatchAudioEngine: NSObject, ObservableObject {
   func play(resumingOn output: String? = nil) {
     if let output, !canResume(on: output) { return }
     guard let b = book, !playing, !starting else { return }
-    if output == nil { interruption.held() }
+    if output == nil {
+      interruption.held()
+      localMoves.plays += 1
+    }
     problem = nil
     startRefusal.reset()
     if ended {
@@ -500,6 +505,7 @@ final class WatchAudioEngine: NSObject, ObservableObject {
     if reason == nil, Spans.movesNowhere(from: from, to: target), abs(position - to) < ChapterNav.AT_START {
       return acknowledge()
     }
+    localMoves.moves += 1
     // Read once: a rebuild below turns a playing book into a starting one until its audio advances.
     let wasPlaying = playing
     let keepPlace = { if let target { self.places.set(b.ref, LocalPlace(target, at: Date(), speed: self.rate)) } }
@@ -509,7 +515,10 @@ final class WatchAudioEngine: NSObject, ObservableObject {
     // Paused, the place is kept before the move's own event, as Wear's `SpanRecorder.move` keeps
     // it: a kill between the two never leaves the watch resuming behind a move the server has.
     // Playing, it is kept once the move's span has replaced the closed one in its file.
-    spans.move(b.playing, to: target, from: from, reason: reason, playing: wasPlaying, speed: rate) {
+    // Behind in play order is a move back (`Timeline.placeBehind`): whole-book seconds say nothing
+    // across a file of unknown length.
+    spans.move(b.playing, to: target, from: from, reason: reason, playing: wasPlaying, speed: rate,
+               behind: b.timeline.placeBehind) {
       acknowledge()
       if !wasPlaying { keepPlace() }
     }
@@ -533,8 +542,13 @@ final class WatchAudioEngine: NSObject, ObservableObject {
     refreshTimes(force: true)
   }
 
+  /// A skip goes in play order (`Timeline.skipPlace`): never over a file of unknown length.
   func skip(_ delta: Double) {
-    seek(to: Skips.target(position: position, by: delta, total: book?.timeline.total ?? 0))
+    guard let b = book else { return }
+    let at = where_() ?? located(b)
+    let to = b.timeline.skipPlace(index: at.index, positionInTrack: at.positionInTrack, by: delta)
+    guard let end = b.timeline.spanEnd(index: to.index, positionInTrack: to.positionInTrack) else { return }
+    seek(to: end.pos, file: end.file, filePos: end.filePos)
   }
 
   func previousChapter() {
@@ -631,6 +645,19 @@ final class WatchAudioEngine: NSObject, ObservableObject {
         pause()
         return
       }
+    }
+    // Play gone on past a file of unknown length into a file behind it in whole-book seconds: the
+    // span ends in the earlier file and the next opens as a `jump` (`SpanRecorder.playsOn`), kept
+    // and cut from here. Not past a file AVQueuePlayer skipped as failed before its failure
+    // arrived (`itemStatus`, `itemEnded`): nobody heard it, and a `jump` would carry the place past
+    // it; the failure ends the span instead.
+    let skippedFailed = player.currentItem.flatMap { items.firstIndex(of: $0) }
+      .map { i in items[..<i].contains { $0.status == .failed } } ?? false
+    if !skippedFailed, spans.playsOn(b.playing, at: spanEnd()) {
+      lastKeep = now
+      lastCut = now
+      savePlace()
+      return
     }
     var moved = false
     if now.timeIntervalSince(lastKeep) >= Spans.OPEN_SPAN_KEEP {
@@ -796,7 +823,7 @@ final class WatchAudioEngine: NSObject, ObservableObject {
     guard let b = book else { return }
     let file = where_().flatMap { b.timeline.files.indices.contains($0.index) ? b.timeline.files[$0.index].path : nil }
     let t = NowPlayingTimes.of(chapters: b.timeline.chapters, position: position, total: b.timeline.total,
-                               bookTitle: b.title, file: file)
+                               bookTitle: b.title, file: file, offsets: b.timeline.offsets)
     let chapterChanged = t.chapterIndex != times?.chapterIndex
     if t != times { times = t }
     guard force || chapterChanged else { return }

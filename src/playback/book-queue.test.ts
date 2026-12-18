@@ -24,9 +24,6 @@ import {
 import { chapterList, rowAt } from '@/components/book/book-page-model';
 import { stepSegment } from '@/components/player/transport';
 import vectors from '../../watch-core/Tests/WatchCoreTests/Fixtures/timeline-ties.json';
-// Cases the watch ports do not follow yet (cut 10c ports them, then folds them into
-// timeline-ties.json): skips in play order, and a chapter that maps to no file (marker file -1).
-import pendingVectors from '../../watch-core/Tests/WatchCoreTests/Fixtures/timeline-ties-pending.json';
 import { toNativeTrack } from '@/playback/types';
 
 // A fake client exposing only what the queue builder calls.
@@ -484,7 +481,7 @@ describe('timeline math', () => {
     steps?: { at: number[]; next: number[] | null; previous: number[] | null }[];
     skips?: { at: number[]; by: number; to: number[] }[];
   };
-  it.each<Vector>([...vectors, ...pendingVectors])('$name (shared with the watches)', (v) => {
+  it.each<Vector>(vectors)('$name (shared with the watches)', (v) => {
     const files = v.durations.map((duration, seq) => ({
       rel_path: `p${seq}`,
       seq,
