@@ -2,9 +2,10 @@
 // task: WorkManager runs this worker, unique work `sync`, on any network (the send itself is the
 // connectivity test), expedited when a span closes with events unsent or the app goes to the
 // background with events unsent, plus a 15 minute periodic backstop (`sync-periodic`) while events
-// wait, cancelled once nothing does. Each run flushes the app's own outbox, so every attempt builds
-// its body then, with a fresh `sent_at` (the phone's rule); it picks its own address, running the
-// tokenless `server_id` probe first, so the home address is allowed here too.
+// wait, cancelled once nothing does. An expedited run carries its ask's id (`ExpediteGate`), the
+// backstop's none. Each run flushes the app's own outbox, so every attempt builds its body then,
+// with a fresh `sent_at` (the phone's rule); it picks its own address, running the tokenless
+// `server_id` probe first, so the home address is allowed here too.
 package app.audiosilo.wear.net
 
 import android.app.NotificationChannel
@@ -23,6 +24,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
 import app.audiosilo.wear.AppModel
 import app.audiosilo.wear.AudioSiloApp
 import app.audiosilo.wear.R
@@ -35,15 +37,18 @@ import kotlinx.coroutines.withContext
 class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
   override suspend fun doWork(): Result {
     val model = withContext(Dispatchers.Main) { AppModel.get(applicationContext) }
+    // Null for the backstop's run: it is no expedite (fe#411).
+    val ask = inputData.getString(KEY_ASK)
     val outcome =
       try {
-        withContext(Dispatchers.Main) { model.syncInBackground() }
+        withContext(Dispatchers.Main) { model.syncInBackground(ask) }
       } catch (e: CancellationException) {
         throw e
       } catch (e: Throwable) {
-        // A run that throws fails, and so does every run appended after it (APPEND_OR_REPLACE):
-        // none of them starts, so the gate must not wait on one (fe#285).
-        withContext(Dispatchers.Main) { model.syncRunFailed() }
+        // A run that throws fails, and so does every run appended after it (APPEND_OR_REPLACE),
+        // even one appended before WorkManager records this failure: the model replaces the chain
+        // rather than append to it (fe#285, fe#414).
+        withContext(Dispatchers.Main) { model.syncRunFailed(ask, inputData.getInt(KEY_REPLACED, 0)) }
         throw e
       }
     return when (outcome) {
@@ -71,14 +76,20 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     private const val CHANNEL = "sync"
     private const val NOTIFICATION_ID = 0x5c
 
+    /** An expedited run's input: its ask's id (`ExpediteGate`), and how many replacements in a row it ends. */
+    private const val KEY_ASK = "ask"
+    private const val KEY_REPLACED = "replaced"
+
     private val connected = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
     /**
-     * Send what waits from the background now, after any run already going (`APPEND_OR_REPLACE`:
-     * KEEP dropped this while a run was past its last look at the outbox, fe#285). Asked once per
-     * run (`ExpediteGate`): a run still waiting to start sends everything when it does.
+     * Send what waits from the background now, the run of the ask `ask` (`ExpediteGate`, once per
+     * run: a run still waiting to start sends everything when it does). After any run already going
+     * (`APPEND_OR_REPLACE`: KEEP dropped this while a run was past its last look at the outbox,
+     * fe#285), or, `replace`, as a new chain in place of one a run failed (fe#414). `replaced`: how
+     * many replacements in a row this one is.
      */
-    fun expedite(context: Context) {
+    fun expedite(context: Context, ask: String, replace: Boolean, replaced: Int = 0) {
       AudioSiloApp.submitWork(context, SyncSchedule.UNIQUE_WORK) { wm ->
         // Enqueue can commit before scheduling fails. A retry must append a new work ID.
         val request =
@@ -86,8 +97,10 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .setConstraints(connected)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+            .setInputData(workDataOf(KEY_ASK to ask, KEY_REPLACED to replaced))
             .build()
-        wm.enqueueUniqueWork(SyncSchedule.UNIQUE_WORK, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+        val policy = if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.APPEND_OR_REPLACE
+        wm.enqueueUniqueWork(SyncSchedule.UNIQUE_WORK, policy, request)
       }
     }
 

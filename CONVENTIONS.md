@@ -5267,8 +5267,13 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   `APPEND_OR_REPLACE`, CONNECTED, `RUN_AS_NON_EXPEDITED` out of quota) and the 15 min
   `sync-periodic` backstop while events wait. An expedite goes after any run already going, once
   per run (`ExpediteGate`: a run still waiting to start sends everything when it does; KEEP dropped
-  the ask of a span closed after a running run's last look, fe#285). A run that throws fails every
-  run appended after it, so it opens the gate again (`AppModel.syncRunFailed`). A worker run (`AppModel.syncInBackground`) picks its own address with the probe (home
+  the ask of a span closed after a running run's last look, fe#285). Each ask has an id the run
+  carries (input data), and only the waiting ask's run opens the gate as it starts: not the
+  backstop's run (no id) nor a retry of a run already started (fe#411). A run that throws fails
+  every run appended after it, even one appended before WorkManager records the failure, so the
+  chain is replaced, never appended to: the next ask enqueues with `REPLACE`, and while events wait
+  `AppModel.syncRunFailed` asks at once (`SyncSchedule.replaceFailed`, `MAX_REPLACEMENTS` in a row,
+  fe#414); the backstop's own failure leaves the gate alone. A worker run (`AppModel.syncInBackground`) picks its own address with the probe (home
   allowed), flushes up to `WORKER_ROUNDS` while spans close, and retries with backoff only on
   no answer (`SyncSchedule.outcome`). WorkManager opens its database on demand. A full volume
   or a storage error during enqueue or cancellation defers the request for another try in 30 s.

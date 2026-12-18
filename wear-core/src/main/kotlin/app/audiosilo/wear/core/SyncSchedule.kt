@@ -84,41 +84,91 @@ object SyncSchedule {
 
   /** How many flushes one worker run makes at most while a span keeps closing during it. */
   const val WORKER_ROUNDS = 3
+
+  /** How many times in a row a run that threw is replaced at once (fe#414). */
+  const val MAX_REPLACEMENTS = 3
+
+  /**
+   * An expedited run threw (its chain went with it, `ExpediteGate.failed`): whether a replacement
+   * is enqueued at once, `replaced` being how many runs in a row before it were replacements. Only
+   * while events wait, and a few times at most: a run that throws each time leaves them to the
+   * next trigger or the backstop, not a loop.
+   */
+  fun replaceFailed(replaced: Int, unsent: Int): Boolean = unsent > 0 && replaced < MAX_REPLACEMENTS
 }
 
 /**
- * Whether an expedite enqueues a sync worker run (fe#285). The worker is unique work: with KEEP, a
- * request while a run was RUNNING was dropped, so a span closed after that run's last look at the
- * outbox waited for the 15 minute backstop. A request now goes after any run already going
- * (`APPEND_OR_REPLACE`), once per run: while a run waits to start, it sends everything when it
- * does, so asking again adds nothing. Thread-safe (the main thread asks, the worker starts).
+ * Whether an expedite enqueues a sync worker run (fe#285, fe#411, fe#414). The worker is unique
+ * work: with KEEP, a request while a run was RUNNING was dropped, so a span closed after that run's
+ * last look at the outbox waited for the 15 minute backstop. A request now goes after any run
+ * already going (`APPEND_OR_REPLACE`), once per run: while a run waits to start, it sends
+ * everything when it does, so asking again adds nothing.
+ *
+ * Each ask has an id the run carries (its input data), and only the run of the ask that waits
+ * opens the gate when it starts: not the periodic backstop's run, which carries none, and not a
+ * retry of a run that already started (fe#411), so neither lets a second run be appended behind
+ * the one still waiting.
+ *
+ * A run that throws fails every run appended after it, and WorkManager records that only once the
+ * run has ended: one appended in between fails too. So after a failure the next ask starts a new
+ * chain (`REPLACE`, which also takes the failing run and those behind it away), never one appended
+ * to the failing chain (fe#414). Thread-safe (the main thread asks, the worker starts).
  */
 class ExpediteGate {
-  /** A run is enqueued that has not started yet. */
-  private var waiting = false
+  /** How an ask's run is enqueued. */
+  enum class Enqueue {
+    /** After any run going now (`APPEND_OR_REPLACE`). */
+    APPEND,
 
-  /** An expedite: true when a run is to be enqueued (after any run going now). */
-  @Synchronized
-  fun ask(): Boolean {
-    if (waiting) return false
-    waiting = true
-    return true
+    /** A new chain in place of a failing one (`REPLACE`). */
+    REPLACE,
   }
 
-  /** A run started: it reads the outbox from now on, so a span closed later asks for one after it. */
+  /** The ask whose run is enqueued and has not started yet; null when none waits. */
+  private var waiting: String? = null
+
+  /** The chain failed with a run: the next ask starts a new one. */
+  private var chainFailed = false
+
+  /** An expedite under the ask `id`: how to enqueue its run, or null when a run waiting sends it. */
   @Synchronized
-  fun started() {
-    waiting = false
+  fun ask(id: String): Enqueue? {
+    if (waiting != null) return null
+    waiting = id
+    val how = if (chainFailed) Enqueue.REPLACE else Enqueue.APPEND
+    chainFailed = false
+    return how
   }
 
   /**
-   * The runs were cancelled (signed out), or one threw: WorkManager fails every run appended after
-   * a failed one, so none of them will start. Nothing waits to start, and the next expedite
-   * enqueues afresh (else none would until a backstop run).
+   * A run started, `id` its ask (null: the backstop's run). Only the waiting ask's run reads the
+   * outbox from now on for it, so a span closed later asks for one after it.
+   */
+  @Synchronized
+  fun started(id: String?) {
+    if (id != null && id == waiting) waiting = null
+  }
+
+  /**
+   * A run threw, `id` its ask. True when it was an expedited run: its chain fails with it, the
+   * run waiting behind it too, so the next ask replaces the chain. The backstop's run (null) is
+   * a chain of its own: the expedited one is untouched.
+   */
+  @Synchronized
+  fun failed(id: String?): Boolean {
+    if (id == null) return false
+    waiting = null
+    chainFailed = true
+    return true
+  }
+
+  /**
+   * The runs were cancelled (signed out), or an enqueue may not have been made (storage): nothing
+   * waits to start, and the next expedite enqueues afresh.
    */
   @Synchronized
   fun cancelled() {
-    waiting = false
+    waiting = null
+    chainFailed = false
   }
 }
-

@@ -7,6 +7,7 @@ import java.net.URI
 import java.net.URLDecoder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -92,15 +93,68 @@ class SyncScheduleTest {
   @Test
   fun anExpediteFollowsARunGoingOnceAndARunWaitingIsEnough() {
     val gate = ExpediteGate()
-    assertTrue("nothing enqueued: enqueue", gate.ask())
-    assertFalse("that run has not started: it sends this too", gate.ask())
-    gate.started()
-    assertTrue("a span closed while it runs: one run after it", gate.ask())
-    assertFalse(gate.ask())
-    gate.started()
-    gate.started()
-    assertTrue(gate.ask())
+    assertEquals("nothing enqueued: enqueue", ExpediteGate.Enqueue.APPEND, gate.ask("a"))
+    assertNull("that run has not started: it sends this too", gate.ask("b"))
+    gate.started("a")
+    assertEquals("a span closed while it runs: one run after it", ExpediteGate.Enqueue.APPEND, gate.ask("c"))
+    assertNull(gate.ask("d"))
+    gate.started("c")
+    gate.started("c")
+    assertEquals(ExpediteGate.Enqueue.APPEND, gate.ask("e"))
     gate.cancelled()
-    assertTrue("signed out, the runs cancelled: enqueue again", gate.ask())
+    assertEquals("signed out, the runs cancelled: enqueue again", ExpediteGate.Enqueue.APPEND, gate.ask("f"))
+  }
+
+  // fe#411: the backstop's run (no ask) starting while an expedited run waits does not open the
+  // gate, nor does a retry of a run that already started: either would append a second run behind
+  // the one still waiting.
+  @Test
+  fun onlyTheWaitingAsksRunOpensTheGate() {
+    val gate = ExpediteGate()
+    assertEquals(ExpediteGate.Enqueue.APPEND, gate.ask("a"))
+    gate.started(null)
+    assertNull("the backstop ran: the expedited run still waits", gate.ask("b"))
+    gate.started("a")
+    assertEquals(ExpediteGate.Enqueue.APPEND, gate.ask("c"))
+    gate.started("a")
+    assertNull("a's retry started: c still waits", gate.ask("d"))
+    gate.started("c")
+    assertEquals(ExpediteGate.Enqueue.APPEND, gate.ask("e"))
+  }
+
+  // fe#414: a run that throws fails every run appended after it, even one appended before
+  // WorkManager records the failure. The next ask replaces the chain, once; the backstop's run is
+  // a chain of its own and changes nothing.
+  @Test
+  fun aFailedRunsChainIsReplacedNeverAppendedTo() {
+    val gate = ExpediteGate()
+    assertEquals(ExpediteGate.Enqueue.APPEND, gate.ask("a"))
+    gate.started("a")
+    assertEquals("a span closed while a runs: b after it", ExpediteGate.Enqueue.APPEND, gate.ask("b"))
+    assertTrue("a threw: its chain (b too) fails", gate.failed("a"))
+    assertEquals("a new chain, not one appended to the failing run", ExpediteGate.Enqueue.REPLACE, gate.ask("c"))
+    assertNull("c waits: it sends this too", gate.ask("d"))
+    gate.started("c")
+    assertEquals("c's chain is sound: after it", ExpediteGate.Enqueue.APPEND, gate.ask("e"))
+
+    val backstop = ExpediteGate()
+    assertEquals(ExpediteGate.Enqueue.APPEND, backstop.ask("a"))
+    assertFalse("the backstop's run threw", backstop.failed(null))
+    assertNull("the expedited run still waits", backstop.ask("b"))
+    backstop.started("a")
+    assertEquals(ExpediteGate.Enqueue.APPEND, backstop.ask("c"))
+
+    val signedOut = ExpediteGate()
+    assertTrue(signedOut.failed("a"))
+    signedOut.cancelled()
+    assertEquals("cancelled after: enqueue afresh", ExpediteGate.Enqueue.APPEND, signedOut.ask("b"))
+  }
+
+  @Test
+  fun aFailedRunIsReplacedWhileEventsWaitAFewTimesInARow() {
+    assertTrue(SyncSchedule.replaceFailed(0, 1))
+    assertFalse("nothing waits", SyncSchedule.replaceFailed(0, 0))
+    assertTrue(SyncSchedule.replaceFailed(SyncSchedule.MAX_REPLACEMENTS - 1, 1))
+    assertFalse("throws each time: left to the next trigger or the backstop", SyncSchedule.replaceFailed(SyncSchedule.MAX_REPLACEMENTS, 1))
   }
 }

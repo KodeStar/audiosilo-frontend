@@ -78,6 +78,7 @@ import app.audiosilo.wear.storage.StorageWait
 import app.audiosilo.wear.storage.TokenStore
 import java.io.File
 import java.time.Instant
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -328,7 +329,7 @@ class AppModel private constructor(private val context: Context) {
   /** The storage has stayed unreadable long enough for the waiting screen to offer Start over. */
   val canStartOver: StateFlow<Boolean> = _canStartOver.asStateFlow()
 
-  /** Whether an expedite enqueues a worker run (once per run, after any run going). */
+  /** Whether an expedite enqueues a worker run (once per run, after any run going, or replacing a failed chain). */
   private val expedites = ExpediteGate()
 
   /** The pair message a blocked replace waits on. */
@@ -712,8 +713,15 @@ class AppModel private constructor(private val context: Context) {
     if (!canSync) return
     val plan = SyncSchedule.plan(trigger, outbox.unsentCount, inForeground)
     if (plan.flushNow) scope.launch { flush() }
-    if (plan.expedite && expedites.ask()) SyncWorker.expedite(context)
+    if (plan.expedite) expedite()
     setBackstop(plan.backstop)
+  }
+
+  /** Enqueue the expedited worker unless a run waiting to start sends this too (`ExpediteGate`). */
+  private fun expedite(replaced: Int = 0) {
+    val ask = UUID.randomUUID().toString()
+    val how = expedites.ask(ask) ?: return
+    SyncWorker.expedite(context, ask, replace = how == ExpediteGate.Enqueue.REPLACE, replaced = replaced)
   }
 
   private fun setBackstop(on: Boolean) {
@@ -745,9 +753,11 @@ class AppModel private constructor(private val context: Context) {
    * works in the background too), then the outbox, whose body is built now with a fresh `sent_at`.
    * Flushed again while spans close meanwhile, a few rounds at most.
    */
-  suspend fun syncInBackground(): SyncSchedule.Outcome {
-    // From here this run reads the outbox: a span closed later enqueues a run after it.
-    expedites.started()
+  suspend fun syncInBackground(ask: String?): SyncSchedule.Outcome {
+    // From here this run reads the outbox: a span closed later enqueues a run after it. Only for
+    // the run the gate waits on: the backstop's (no ask) or a retry's would let a second one be
+    // appended behind the one still waiting (fe#411).
+    expedites.started(ask)
     if (_phase.value == Phase.StorageUnavailable) return SyncSchedule.Outcome.RETRY
     val a = _account.value
     if (!canSync || a == null || tokens.token() == null) {
@@ -782,8 +792,15 @@ class AppModel private constructor(private val context: Context) {
     return SyncSchedule.outcome(canSync, outbox.unsentCount, outbox.lastFlushFailed)
   }
 
-  /** A SyncWorker run threw: the runs appended after it fail with it, so none waits to start. */
-  fun syncRunFailed() = expedites.cancelled()
+  /**
+   * A SyncWorker run threw (`ask` its ask, null for the backstop's; `replaced` how many replacements
+   * in a row it was): the runs appended after it fail with it, so while events wait a new chain
+   * takes their place now, not one appended to the failing chain (fe#414).
+   */
+  fun syncRunFailed(ask: String?, replaced: Int) {
+    if (!expedites.failed(ask)) return
+    if (canSync && SyncSchedule.replaceFailed(replaced, outbox.unsentCount)) expedite(replaced + 1)
+  }
 
   /** A WorkManager task failed outside our enqueue. Check what the current account still needs. */
   internal fun retrySyncAfterStorageFailure() {
