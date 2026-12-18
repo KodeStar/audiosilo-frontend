@@ -59,7 +59,7 @@ type Setup = {
   /** `fail`: the server's `/server` read fails (unreachable, or refusing). */
   caps: Partial<Capabilities> | 'pending' | 'fail' | ApiError;
   kid?: boolean;
-  answer?: Partial<UpcomingResponse> | 'fail';
+  answer?: Partial<UpcomingResponse> | 'fail' | ApiError;
 };
 
 async function mount<T>(setups: Setup[], useHook: () => T) {
@@ -75,6 +75,7 @@ async function mount<T>(setups: Setup[], useHook: () => T) {
     else if (s.caps === 'fail') stub.serverInfo.mockRejectedValue(new Error('unreachable'));
     else stub.serverInfo.mockResolvedValue(serverWith(s.id, s.caps));
     if (s.answer === 'fail') stub.upcoming.mockRejectedValue(new Error('down'));
+    else if (s.answer instanceof ApiError) stub.upcoming.mockRejectedValue(s.answer);
     else stub.upcoming.mockResolvedValue({ status: 'ok', window_days: 90, items: [], ...s.answer });
     mockClients[s.id] = stub;
   }
@@ -111,6 +112,27 @@ describe('useUpcomingAll', () => {
     expect(mockClients.down.upcoming).toHaveBeenCalledTimes(1);
     expect(mockClients.proxy.serverInfo).toHaveBeenCalledTimes(1);
     expect(mockClients.kid.serverInfo).toHaveBeenCalledTimes(1);
+  });
+
+  // fe#461: a revoked token says sign in again, as the shell does, never "didn't answer".
+  it("names a list refused for its sign-in, or by a proxy, as a refusal, not a server that didn't answer", async () => {
+    const { result } = await mount(
+      [
+        { id: 'revoked', caps: { upcoming: true }, answer: new ApiError(401, 'invalid token') },
+        {
+          id: 'proxy',
+          caps: { upcoming: true },
+          answer: new ApiError(403, 'proxy', undefined, undefined, true),
+        },
+        { id: 'down', caps: { upcoming: true }, answer: 'fail' },
+      ],
+      useUpcomingAll,
+    );
+    await waitFor(() => expect(result.current.failed).toEqual(['Server down']));
+    expect(result.current.refusals).toEqual([
+      { connectionId: 'revoked', proxy: false },
+      { connectionId: 'proxy', proxy: true },
+    ]);
   });
 
   it('merges two servers, each work once, in the order across servers', async () => {

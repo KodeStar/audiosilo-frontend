@@ -6,6 +6,7 @@
     "done": "Done",
     "retry": "Retry",
     "serverBusy": "The server is busy. Try again in a moment.",
+    "serverStarting": "The server is starting. Try again in a moment.",
     "close": "Close",
     "copied": "Copied",
     "on": "On",

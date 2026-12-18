@@ -7,7 +7,7 @@ import { onProxyRefusalsOver } from '@/api/proxy-refusal';
 import { noteRateLimit, onRateLimitOver, rateLimited } from '@/api/rate-limit';
 import { cachedCapability, qk } from '@/api/hooks';
 import { queryClient } from '@/api/provider';
-import { isReachable, noteFailure, noteSuccess } from '@/api/reachability';
+import { isReachable, noteFailure, noteSuccess, recheckReachability } from '@/api/reachability';
 import { keepServerAnswer, keepServerFlag } from '@/api/server-snapshots';
 import type {
   ListeningEvent,
@@ -1481,9 +1481,22 @@ async function flushOnce(connectionId: string): Promise<void> {
   // Only this id's: a span recovered under the id the identity migration moved it from is no
   // event this flush sends (`outboxEvents` reads this id alone), so the recovery sends it.
   await recoverOpenSpan((id) => id === connectionId);
+  const last = lastChance.has(resolveConnectionId(connectionId));
   // The server asked to wait (a 429 until its `Retry-After`): the events stay, and go once
   // the wait is over (`onRateLimitOver`, below). Not a sign-out's last chance.
-  if (rateLimited(connectionId) && !lastChance.has(resolveConnectionId(connectionId))) return;
+  if (rateLimited(connectionId) && !last) return;
+  // The server is marked down (a check got no answer: the network, its start gate, a proxy's
+  // 502 or Cloudflare's 52x for it, fe#610): the events stay, and go when it answers again
+  // (`onReconnect`, listening-sync.ts), never sent into the error meanwhile. A sign-out's or a
+  // removal's last chance tries them whatever reachability says, as the legacy queue's does.
+  // A held flush has the server checked (`recheckReachability`, `/server` only, never the
+  // events): the probe's 20 s timer stops while the OS holds the app's JS in the background
+  // (iOS once its audio stops, Android once the playing task ends), so a mark gone stale
+  // there would hold a pause's span until the next foreground. Up, its reconnect sends them.
+  if (!isReachable(connectionId) && !last) {
+    recheckReachability(connectionId);
+    return;
+  }
   // Read again at each round's send (`liveClient`): a re-pair during the flush changes the
   // token, and a round sent with the old one is refused (401).
   const client = liveClient(connectionId);
@@ -1584,7 +1597,8 @@ async function sendChunk(
     // A 429 (the rate limit) is the connection's: its flushes, and the legacy queue's
     // replays and live saves, wait out its `Retry-After` (`rateLimited`). 401 (the client
     // has flagged the sign-in), 403, 5xx: keep them for a later try. The start gate's 503
-    // is no answer from the API, so it has the server checked as one (`noteFailure`).
+    // and a gateway's answer for the server down are no answer from the API, so they have
+    // the server checked as one (`noteFailure`): marked down, the next flushes wait for it.
     noteFailure(connectionId, e);
     noteRateLimit(connectionId, e);
     return 'stop';

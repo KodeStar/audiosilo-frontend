@@ -1,4 +1,10 @@
-import { mergeNewestFirst, overallStatus, type SourceSnapshot, unreadSources } from './merge-model';
+import {
+  mergeNewestFirst,
+  overallStatus,
+  retryableSources,
+  type SourceSnapshot,
+  unreadSources,
+} from './merge-model';
 
 type Row = { id: number; at: string };
 const row = (id: number, minute: number): Row => ({
@@ -133,5 +139,15 @@ describe('unreadSources', () => {
   it('is offline when every list failed with no network on the device, failed with one', () => {
     expect(unreadSources([{ status: 'error' }], false)).toBe('offline');
     expect(unreadSources([{ status: 'error' }], true)).toBe('failed');
+  });
+});
+
+// fe#461: a list refused for its sign-in or by a proxy is said by its refusal, never retried.
+describe('retryableSources', () => {
+  it('keeps the failed lists that were not refused', () => {
+    const failed = { status: 'error' } as const;
+    const refused = { status: 'error', refusal: { connectionId: 'c', proxy: true } } as const;
+    expect(retryableSources([failed, refused, { status: 'ready' }])).toEqual([failed]);
+    expect(retryableSources([refused])).toEqual([]);
   });
 });

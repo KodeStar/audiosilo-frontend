@@ -81,6 +81,8 @@ type Server = {
   answer?: { home?: string; away?: string };
   /** At its start gate: every request is answered 503 `server_starting`. */
   starting?: boolean;
+  /** Every request is answered with this status and a page (a 429, a proxy's 502). */
+  refusal?: number;
 };
 /** Which server answers at each address (absent = unreachable). */
 let servers: Record<string, Server> = {};
@@ -92,6 +94,14 @@ function installFetch() {
     const base = Object.keys(servers).find((b) => url.startsWith(`${b}/api/v1/`));
     if (!base) throw new TypeError('Network request failed');
     const server = servers[base];
+    if (server.refusal) {
+      return {
+        ok: false,
+        status: server.refusal,
+        statusText: 'Refused',
+        text: async () => '<html>refused</html>',
+      } as Response;
+    }
     if (server.starting) {
       const gate = { status: 'starting', error: 'the server is starting', code: SERVER_STARTING };
       return {
@@ -351,6 +361,20 @@ describe('when it re-picks', () => {
     expect(reconnected).toHaveBeenCalledWith('srv-a', undefined);
     expect(requestsTo(HOME).map((r) => r.path)).toContain('/api/v1/addresses');
     expect(requestsTo(AWAY)).toEqual([]);
+  });
+
+  // fe#610 (CALL: as it is): an answer at home that names no server and is not the start gate
+  // (the rate limit's 429, a proxy's 502 for a server that is down) is no answer, so the phone
+  // goes to its away address, even from a home a probe proved.
+  it.each([429, 502])('takes a %i at home as no answer and moves away', async (status) => {
+    servers = { [HOME]: { id: 'srv-a' }, [AWAY]: { id: 'srv-a' } };
+    setConnections([mkConn()]);
+    stop = startAddressRouting();
+    await flush();
+    expect(inUse()).toBe(HOME);
+    servers[HOME] = { id: 'srv-a', refusal: status };
+    await repick('srv-a');
+    expect(inUse()).toBe(AWAY);
   });
 
   it('never keeps a paired home URL at the start gate before a probe proved it here', async () => {
@@ -698,6 +722,29 @@ describe('coming home without a trigger', () => {
     expect(calls).toHaveLength(2);
     expect(calls[1].url).toBe(HOME);
     calls[1].answer('srv-a'); // home now
+    await flush();
+    expect(inUse()).toBe(HOME);
+  });
+
+  // fe#610 (CALL: as it is): at launch nothing has proved home yet, so a home at its start
+  // gate is left for away; the next home check finds it ready and comes back.
+  it('at launch, a home at its start gate is left for away until the next home check', async () => {
+    const calls: { url: string; answer: (a: string | typeof PROBE_STARTING | null) => void }[] = [];
+    const probe = (url: string) =>
+      new Promise<string | typeof PROBE_STARTING | null>((resolve) =>
+        calls.push({ url, answer: resolve }),
+      );
+    setConnections([mkConn()]);
+    stop = startAddressRouting({ probe });
+    await flush();
+    expect(calls).toHaveLength(1);
+    calls[0].answer(PROBE_STARTING);
+    await flush();
+    expect(inUse()).toBe(AWAY);
+    jest.advanceTimersByTime(HOME_RECHECK_MS);
+    expect(calls).toHaveLength(2);
+    expect(calls[1].url).toBe(HOME);
+    calls[1].answer('srv-a'); // the gate opened
     await flush();
     expect(inUse()).toBe(HOME);
   });

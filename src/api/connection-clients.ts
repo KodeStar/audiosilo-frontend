@@ -8,7 +8,7 @@ import { type Connection, sessionHydrateFailed, useSession } from '@/stores/sess
 import { effectiveUrl } from './address-route';
 import { ApiClient } from './client';
 import { noteProxyAnswer, useProxyRefusals } from './proxy-refusal';
-import { noteAnswer } from './reachability';
+import { noteAnswer, noteFailure } from './reachability';
 import type { Capabilities, ServerInfo } from './types';
 
 /**
@@ -55,7 +55,8 @@ export function resolveClient(connectionId: string): ApiClient | null {
  * screen or in the save loop) flags the connection for reconnect: the client is the one choke
  * point every request path shares. Not once the connection holds another token (a re-pair): a
  * client built before it is stale, and the connection's sign-in is not dead. Answers past
- * the start gate count for reachability (`noteAnswer`, FU-SLOWOK), by address. The client also
+ * the start gate count for reachability (`noteAnswer`, FU-SLOWOK), by address, and the gate's
+ * or a gateway's answer for the server down has it checked (`noteFailure`). The client also
  * tells whether a proxy in front of the server is turning the connection away
  * (`noteProxyAnswer`: the shell's notice, never a sign-out). A 401 is read by what the
  * connection's last `/server` answer said of the server's mark (`unauthorized_mark`,
@@ -81,8 +82,8 @@ export function connectionClient(
     // Under the connection's id now, as the 401 above: a client built before the identity
     // migration moved it names the old one, which no reachability reader asks for.
     (at) => {
-      const now = connectionOf(conn.id);
-      if (now && sameUrl(at, effectiveUrl(now))) noteAnswer(now.id, at);
+      const now = connectionAt(conn.id, at);
+      if (now) noteAnswer(now.id, at);
     },
     proxy,
     // Under its id now, as above; a connection no longer signed in has nothing to say. Only
@@ -104,6 +105,12 @@ export function connectionClient(
     // Under its id now, as above. What the cache holds, never a request.
     () => knownCapabilities(connectionOf(conn.id)?.id ?? conn.id)?.unauthorized_mark,
     (info) => acceptsServerAnswer(conn.id, url, info),
+    // The start gate or a gateway answered for the server (fe#610): have it checked, whatever
+    // the request (a write alone included), on the address the connection uses now only.
+    (e, at) => {
+      const now = connectionAt(conn.id, at);
+      if (now) noteFailure(now.id, e);
+    },
   );
 }
 
@@ -131,6 +138,13 @@ export function acceptsServerAnswer(cid: string, address: string, info: ServerIn
 export function connectionProxyFor(connectionId: string, url: string): ProxyHeaders | null {
   const { proxySets, signInProxySets } = useSession.getState();
   return connectionSetFor(proxySets, url, signInProxySets[connectionId]);
+}
+
+/** The connection an id names (`connectionOf`) while it still uses the address `at`: what
+ * an address it has since left answered says nothing of it (fe#147). */
+function connectionAt(connectionId: string, at: string): Connection | undefined {
+  const now = connectionOf(connectionId);
+  return now && sameUrl(at, effectiveUrl(now)) ? now : undefined;
 }
 
 /** The signed-in connection an id names: itself, else the connection an old id moved to
@@ -166,4 +180,21 @@ export function whenSessionReady(fn: () => void): () => void {
     fn();
   });
   return stop;
+}
+
+/**
+ * Run `fn(connectionId)` each time a signed-in connection is signed in again: it holds a new
+ * token (a Sign in again, a re-pair), or its reconnect flag is cleared (a request with its
+ * token got through). What its 401s kept waiting on this device (the listening outbox, the
+ * bookmarks) then goes at once, not at the next reload or foreground (fe#602). A connection
+ * signed in for the first time is not one (nothing of it waits). Returns the stop.
+ */
+export function onSignedInAgain(fn: (connectionId: string) => void): () => void {
+  return useSession.subscribe((state, prev) => {
+    if (state.connections === prev.connections) return;
+    for (const c of state.connections) {
+      const was = prev.connections.find((p) => p.id === c.id);
+      if (was && (was.token !== c.token || (was.needsReconnect && !c.needsReconnect))) fn(c.id);
+    }
+  });
 }

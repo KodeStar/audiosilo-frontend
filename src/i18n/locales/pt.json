@@ -6,6 +6,7 @@
     "done": "Concluído",
     "retry": "Tentar novamente",
     "serverBusy": "O servidor está ocupado. Tenta novamente daqui a pouco.",
+    "serverStarting": "O servidor está a arrancar. Tenta novamente daqui a pouco.",
     "close": "Fechar",
     "copied": "Copiado",
     "on": "Ativado",

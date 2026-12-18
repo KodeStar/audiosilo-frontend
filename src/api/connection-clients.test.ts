@@ -1,6 +1,11 @@
 import { setAddressPick, useAddressRoute } from '@/api/address-route';
 import { setConnectionAliases } from '@/lib/connection-id';
-import { readKnownCapabilitiesFrom, resolveClient, sessionReady } from '@/api/connection-clients';
+import {
+  onSignedInAgain,
+  readKnownCapabilitiesFrom,
+  resolveClient,
+  sessionReady,
+} from '@/api/connection-clients';
 import { resetProxyRefusalsForTests, useProxyRefusals } from '@/api/proxy-refusal';
 import type { Capabilities } from '@/api/types';
 import { sessionHydrateFailed, useSession } from '@/stores/session';
@@ -9,12 +14,14 @@ import { sessionHydrateFailed, useSession } from '@/stores/session';
 // zustand store, so mock the store to control both without wiring the real session (which
 // a sibling change owns). markNeedsReconnect's signature is stable, so this stays valid.
 jest.mock('@/stores/session', () => ({
-  useSession: { getState: jest.fn() },
+  useSession: { getState: jest.fn(), subscribe: jest.fn() },
   sessionHydrateFailed: jest.fn(() => false),
 }));
 const mockNoteAnswer = jest.fn();
+const mockNoteFailure = jest.fn();
 jest.mock('@/api/reachability', () => ({
   noteAnswer: (cid: string, at?: string) => mockNoteAnswer(cid, at),
+  noteFailure: (cid: string, e: unknown) => mockNoteFailure(cid, e),
 }));
 
 const getState = (useSession as unknown as { getState: jest.Mock }).getState;
@@ -172,6 +179,43 @@ describe('connection-clients', () => {
     // With the address that answered, so one the connection has left counts for nothing.
     expect(mockNoteAnswer).toHaveBeenCalledWith('c1', 'https://h');
     expect(mockNoteAnswer).toHaveBeenCalledTimes(1);
+  });
+
+  // fe#610: a write alone at the start gate (a goal change with nothing loading) or behind a
+  // gateway for the server down has the server checked, as a read's no answer does.
+  it.each([
+    ['the start gate', { status: 503, body: { error: 'starting', code: 'server_starting' } }],
+    ["a proxy's 502 page", { status: 502 }],
+  ])('has the server checked on %s, whatever the request', async (_kind, answer) => {
+    setStore([{ id: 'c1', serverUrl: 'https://h', token: 'tok' }]);
+    installFetch(() => answer);
+    const err = await resolveClient('c1')!
+      .setListeningGoal(30)
+      .catch((e: unknown) => e);
+    expect(mockNoteFailure).toHaveBeenCalledWith('c1', err);
+    expect(mockNoteAnswer).not.toHaveBeenCalled();
+  });
+
+  it("asks no check for the server's own answer, a busy 503 or its own 502", async () => {
+    setStore([{ id: 'c1', serverUrl: 'https://h', token: 'tok' }]);
+    for (const answer of [
+      { status: 503, body: { error: 'busy' } },
+      { status: 502, body: { error: 'metadata service unavailable' } },
+      { status: 500, body: { error: 'db' } },
+    ]) {
+      installFetch(() => answer);
+      await expect(resolveClient('c1')!.me()).rejects.toMatchObject({ status: answer.status });
+    }
+    expect(mockNoteFailure).not.toHaveBeenCalled();
+  });
+
+  it('asks no check for a gate answer on an address the connection has left', async () => {
+    setStore([{ id: 'c1', serverUrl: 'https://h', token: 'tok' }]);
+    installFetch(() => ({ status: 503, body: { error: 'starting', code: 'server_starting' } }));
+    const client = resolveClient('c1')!;
+    setStore([{ id: 'c1', serverUrl: 'https://elsewhere', token: 'tok' }]);
+    await expect(client.me()).rejects.toMatchObject({ status: 503 });
+    expect(mockNoteFailure).not.toHaveBeenCalled();
   });
 
   it('counts an answer to a client built before the identity migration under the new id', async () => {
@@ -403,5 +447,45 @@ describe('connection-clients', () => {
     hydrateFailed.mockReturnValueOnce(true);
     expect(sessionReady()).toBe(false);
     expect(sessionReady()).toBe(true);
+  });
+});
+
+// fe#602: what a connection's 401s kept waiting goes as soon as it is signed in again.
+describe('onSignedInAgain', () => {
+  type Conn = { id: string; token: string; needsReconnect?: 'auth' | 'server-reset' };
+  type State = { connections: Conn[] };
+  const subscribe = (useSession as unknown as { subscribe: jest.Mock }).subscribe;
+
+  function follow() {
+    let listener: ((state: State, prev: State) => void) | null = null;
+    subscribe.mockImplementationOnce((fn: (state: State, prev: State) => void) => {
+      listener = fn;
+      return jest.fn();
+    });
+    const fn = jest.fn();
+    onSignedInAgain(fn);
+    const change = (prev: Conn[], next: Conn[]) =>
+      listener!({ connections: next }, { connections: prev });
+    return { fn, change };
+  }
+
+  it('tells a connection that holds a new token, or whose reconnect flag is cleared', () => {
+    const { fn, change } = follow();
+    change([{ id: 'c1', token: 'old', needsReconnect: 'auth' }], [{ id: 'c1', token: 'new' }]);
+    expect(fn).toHaveBeenLastCalledWith('c1');
+    change([{ id: 'c2', token: 't', needsReconnect: 'auth' }], [{ id: 'c2', token: 't' }]);
+    expect(fn).toHaveBeenLastCalledWith('c2');
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+
+  it('tells nobody for a first sign-in, a new flag, or a change to another field', () => {
+    const { fn, change } = follow();
+    const c1 = { id: 'c1', token: 't' };
+    change([], [c1]);
+    change([c1], [{ ...c1, needsReconnect: 'auth' }]);
+    change([c1], [{ ...c1 }]);
+    const same = [c1];
+    change(same, same);
+    expect(fn).not.toHaveBeenCalled();
   });
 });

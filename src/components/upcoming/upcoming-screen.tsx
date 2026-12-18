@@ -88,6 +88,10 @@ export function UpcomingContent({ embedded = false }: { embedded?: boolean }) {
         retrying={retrying}
       />
     );
+  } else if (statuses.length === 0 && refusals.length > 0) {
+    // Every list was refused (a sign-in to renew, a proxy): the refusals above say so, and
+    // nobody said "nothing coming up".
+    body = null;
   } else {
     const allPending =
       items.length === 0 && statuses.length > 0 && pending.length === statuses.length;

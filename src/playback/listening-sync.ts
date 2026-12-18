@@ -1,5 +1,5 @@
 import { networkChecked } from '@/api/address-route';
-import { whenSessionReady } from '@/api/connection-clients';
+import { onSignedInAgain, whenSessionReady } from '@/api/connection-clients';
 import { onReconnect } from '@/api/reachability';
 import { sharedStart } from '@/lib/shared-start';
 import { onForeground } from '@/lib/when-active';
@@ -10,7 +10,9 @@ import { cutListeningSpanNow } from './store';
 /**
  * Sync v2's sending triggers (`listening-outbox.ts`), for the life of the app: a span a kill
  * left open is closed and every outbox sent once the session is ready (the launch); the
- * playing span is cut and the outbox sent when its server comes back; every outbox is sent
+ * playing span is cut and the outbox sent when its server comes back; a connection's outbox
+ * is sent when it is signed in again (`onSignedInAgain`: a session that ended during an
+ * outage kept its events waiting, fe#602); every outbox is sent
  * when the app comes to the front (once `networkChecked`), and the playing span is cut when
  * it leaves (native backgrounding: the OS may end the app there). The store sends after each
  * cut and close itself, and the web's `pagehide`/`hidden` are the store's (`watchPageHide`).
@@ -29,6 +31,7 @@ function runListeningSync(): () => void {
       void flushOutbox(cid);
     }),
   );
+  stops.push(onSignedInAgain((cid) => void flushOutbox(cid)));
   // On the foreground, once the address runner has checked the network: a home address
   // checked on the network the device was on before it was suspended goes first (the token
   // must not go to whatever holds that address here).

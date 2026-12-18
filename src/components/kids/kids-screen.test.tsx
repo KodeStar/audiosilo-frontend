@@ -311,6 +311,24 @@ it("asks a grown-up to update the proxy headers while a proxy turns the kid's re
   }
 });
 
+// fe#610: the stories card under the proxy notice never says the server isn't answering.
+it("says nothing of the server not answering while a proxy turns the kid's requests away", async () => {
+  mockStories = { status: 'error', offline: false, serverName: 'Hearthside' };
+  noteProxyAnswer('c', 403);
+  try {
+    await render(<KidsScreen />);
+    expect(screen.getByTestId('kids-proxy-refused')).toBeTruthy();
+    expect(screen.getByText("The stories can't load right now")).toBeTruthy();
+    expect(screen.queryByText(/isn't answering/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+  } finally {
+    resetProxyRefusalsForTests();
+  }
+  // With no proxy notice, the same failure says so.
+  await render(<KidsScreen />);
+  expect(screen.getByText("Hearthside isn't answering. Nothing is lost.")).toBeTruthy();
+});
+
 // The kid got in on the headers typed for its sign-in, the address's kept set being one the
 // proxy refuses (`signInProxySets`): the stories play, and a grown-up is asked to update it.
 it("asks a grown-up to update the proxy headers while the kid is on its sign-in's own set", async () => {
@@ -329,6 +347,27 @@ it("asks a grown-up to update the proxy headers while the kid is on its sign-in'
     // A grown-up updated the address's set: the kid's requests carry it, nothing to ask.
     await act(async () => useSession.setState({ proxySets: { [AWAY]: OWN } }));
     expect(screen.queryByTestId('kids-proxy-refused')).toBeNull();
+  } finally {
+    useSession.setState({ connections: [], proxySets: {}, signInProxySets: {} });
+  }
+});
+
+// fe#610: on its own set the kid gets through (the notice asks only for the address's set), so
+// stories that failed say the server isn't answering, as with no notice.
+it("says the server isn't answering under the own-set notice, which turns nothing away", async () => {
+  const AWAY = 'https://books.example.com';
+  const KEPT = { origin: AWAY, headers: [{ name: 'X-Proxy', value: 'kept' }] };
+  const OWN = { origin: AWAY, headers: [{ name: 'X-Proxy', value: 'own' }] };
+  mockStories = { status: 'error', offline: false, serverName: 'Hearthside' };
+  useSession.setState({
+    connections: [{ id: 'c', serverUrl: AWAY, name: 'Hearthside', token: 't' } as Connection],
+    proxySets: { [AWAY]: KEPT },
+    signInProxySets: { c: { set: OWN, over: KEPT } },
+  });
+  try {
+    await render(<KidsScreen />);
+    expect(screen.getByTestId('kids-proxy-refused')).toBeTruthy();
+    expect(screen.getByText("Hearthside isn't answering. Nothing is lost.")).toBeTruthy();
   } finally {
     useSession.setState({ connections: [], proxySets: {}, signInProxySets: {} });
   }

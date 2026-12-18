@@ -15,7 +15,7 @@ import {
   serverInfoQuery,
 } from '@/api/hooks';
 import { useApis } from '@/api/provider';
-import { type RefusedServer, refusedServer } from '@/api/server-read-error';
+import { type RefusedServer, refusedRead, refusedServer } from '@/api/server-read-error';
 import type { HistoryEntry, MyBookmark, MyNote, Page } from '@/api/types';
 import { type InfiniteQueriesResult, useInfiniteQueries } from '@/lib/use-infinite-queries';
 
@@ -95,7 +95,10 @@ function toSource<T>(
     status,
     waiting: status === 'loading' && (isPaused || info?.waiting === true),
     supported,
-    refusal: status === 'error' ? info?.refusal : undefined,
+    // Its /server's refusal, else the list's own (a revoked token: sign in again, as the
+    // shell says, never "couldn't reach", fe#461).
+    refusal:
+      status === 'error' ? (info?.refusal ?? refusedRead(connection.id, query.error)) : undefined,
     rows: rowsOf(data),
     hasNextPage: status === 'ready' && hasNextPage,
     isFetchingNextPage,
