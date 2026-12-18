@@ -1644,6 +1644,27 @@ describe('with listening_sync', () => {
       ]);
     });
 
+    // Both files start at the book's 0: the next one's place is lower in whole-book seconds
+    // but ahead in play order.
+    it('paused, a move from far into a file to the next one is a jump, back to it moved_back', async () => {
+      await startUnknown();
+      pushSnapshot({ ...snap('paused', 0, 40), duration: 0 });
+      await settle();
+      await usePlayer.getState().goToTrack(1);
+      pushSnapshot({ ...snap('paused', 1, 0), duration: 0 });
+      await settle();
+      await usePlayer.getState().seekInTrack(20);
+      pushSnapshot({ ...snap('paused', 1, 20), duration: 0 });
+      await settle();
+      await usePlayer.getState().goToTrack(0);
+      await settle();
+      expect(mockAppended.map((e) => e.kind === 'listen' && [e.start, e.to_file])).toEqual([
+        ['jump', order[1]],
+        ['jump', order[1]],
+        ['moved_back', order[0]],
+      ]);
+    });
+
     it('playing, a move to the next file closes the span in the file it left', async () => {
       await startUnknown();
       pushSnapshot(snap('playing', 0, 0));
@@ -1762,6 +1783,37 @@ describe('with listening_sync', () => {
     await settle();
     expect(mockAppended.map((e) => e.kind === 'listen' && [e.start, e.to_pos])).toEqual([
       ['jump', 5],
+    ]);
+  });
+
+  // fe#585: Control Center's Rewind 15 while paused. No span is open, and the engine tells
+  // the move before its place reaches the snapshot: where it was says it moved back.
+  it('paused, a lock-screen move back told before the snapshot moves is moved_back', async () => {
+    await start();
+    pushSnapshot(snap('paused', 0, 20));
+    await settle();
+    remoteMove(0, 5);
+    pushSnapshot(snap('paused', 0, 5));
+    await settle();
+    expect(mockAppended.map((e) => e.kind === 'listen' && [e.start, e.to_pos])).toEqual([
+      ['moved_back', 5],
+    ]);
+    // The next play begins with the move's reason.
+    pushSnapshot(snap('playing', 0, 5));
+    pushSnapshot(snap('paused', 0, 9));
+    await settle();
+    expect(mockClosed.at(-1)).toMatchObject({ start: 'moved_back' });
+  });
+
+  it('paused, a lock-screen move forward is a jump', async () => {
+    await start();
+    pushSnapshot(snap('paused', 0, 20));
+    await settle();
+    remoteMove(0, 50);
+    pushSnapshot(snap('paused', 0, 50));
+    await settle();
+    expect(mockAppended.map((e) => e.kind === 'listen' && [e.start, e.to_pos])).toEqual([
+      ['jump', 50],
     ]);
   });
 

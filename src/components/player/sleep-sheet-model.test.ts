@@ -93,15 +93,26 @@ describe('stopAfterRows', () => {
       file(4, '04 Four.mp3', 60, 0, 30),
       file(5, '04 Four.mp3', 90, 30, 60),
     ];
-    const q = { chapters: tied, total: 120 };
+    const q = { chapters: tied, total: 120, offsets: [0, 60, 60, 60] };
     // In Three: no end of its own to stop at, and Four A or Four B would stop mid-file.
-    expect(stopAfterRows(q, 60, 1, '03 Three.m4a')).toEqual([]);
-    expect(stopAfterRows(q, 95, 1, '03 Three.m4a')).toEqual([]);
+    expect(stopAfterRows(q, 60, 1, '03 Three.m4a', 2)).toEqual([]);
+    expect(stopAfterRows(q, 95, 1, '03 Three.m4a', 2)).toEqual([]);
     // In Four A, whose length is known: as before.
-    const rows = stopAfterRows(q, 70, 1, '04 Four.mp3');
+    const rows = stopAfterRows(q, 70, 1, '04 Four.mp3', 3);
     expect(rows.map((r) => [r.count, r.chapter.index, r.endPosition])).toEqual([
       [1, 4, 90],
       [2, 5, 120],
+    ]);
+    // In One, whose length is known: its own second chapter, never a chapter of Four, which
+    // would end inside Two or Three (both of unknown length).
+    expect(stopAfterRows(q, 10, 1, '01 One.mp3', 0).map((r) => r.chapter.index)).toEqual([0, 1]);
+  });
+
+  it('keeps the rows after a lone zero-length marker in a file of known length', () => {
+    const marker = { ...chapter(0, 0, 0), title: 'Marker' };
+    const q = { chapters: [marker, chapter(1, 300, 300)], total: 600, offsets: [0] };
+    expect(stopAfterRows(q, 100, 1, 'b.m4b', 0).map((r) => [r.count, r.endPosition])).toEqual([
+      [1, 600],
     ]);
   });
 

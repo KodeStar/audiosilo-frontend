@@ -1,5 +1,5 @@
 import type { Chapter } from '@/api/types';
-import { chapterCountdowns, chapterEndPosition } from '@/playback/book-queue';
+import { chapterCountdowns, chapterEndPosition, endsReachableFrom } from '@/playback/book-queue';
 import {
   chapterSleepLabel,
   type SleepLabel,
@@ -31,26 +31,33 @@ export type StopAfterRow = {
  * many as the book has left. Only for a book with REAL chapters: the 30-minute markers
  * synthesized for a chapterless single file (`syntheticChapters`) are wall-clock slices,
  * and "stop after 3 chapters" over them would name an invented boundary. `playingFile` (its
- * rel path) picks this chapter among chapters sharing a start, as the player's heading does;
- * when that chapter has no length to stop at the end of (a file of unknown length), none.
+ * rel path) picks this chapter among chapters sharing a start, as the player's heading does.
+ * `trackIndex` (the playing file) keeps only the ends a stop can be told at where files
+ * share a start (`endsReachableFrom`, the timer's own rule): in a file of unknown length, only its
+ * own chapters' ends.
  */
 export function stopAfterRows(
-  queue: { chapters: Chapter[]; total: number; syntheticChapters?: boolean },
+  queue: {
+    chapters: Chapter[];
+    total: number;
+    syntheticChapters?: boolean;
+    offsets?: readonly number[];
+  },
   position: number,
   rate: number,
   playingFile?: string,
+  trackIndex?: number,
 ): StopAfterRow[] {
   if (queue.syntheticChapters || queue.chapters.length === 0) return [];
   const playing = playingFile === undefined ? undefined : (path: string) => path === playingFile;
   const countdowns = chapterCountdowns(queue.chapters, position, undefined, rate, playing);
-  // The first is the chapter playing. With no length, the place has run past its end and
-  // every later end falls inside its file: any stop would land mid-file.
-  const here = countdowns[0]?.chapter;
-  if (here && !(here.end > here.start) && countdowns[0].endPosition <= position + EPS) return [];
+  const reachable = endsReachableFrom(queue.offsets, trackIndex);
   return countdowns
     .filter(
       (c) =>
-        c.endPosition > position + EPS && (queue.total <= 0 || c.endPosition <= queue.total + EPS),
+        c.endPosition > position + EPS &&
+        (queue.total <= 0 || c.endPosition <= queue.total + EPS) &&
+        (!reachable || reachable(c.chapter)),
     )
     .slice(0, STOP_AFTER_ROWS)
     .map((c, i) => ({ ...c, count: i + 1 }));

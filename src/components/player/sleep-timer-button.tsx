@@ -116,6 +116,7 @@ function SleepSheetBody({ onClose }: { onClose: () => void }) {
   const queue = usePlayer((s) => s.nowPlaying?.queue ?? null);
   const position = usePlayer(selectSheetPosition);
   const rate = usePlayer((s) => s.rate);
+  const trackIndex = usePlayer((s) => s.snapshot.trackIndex);
   const playingFile = usePlayer((s) =>
     s.nowPlaying ? fileOf(s.nowPlaying, s.snapshot.trackIndex) : undefined,
   );
@@ -131,8 +132,8 @@ function SleepSheetBody({ onClose }: { onClose: () => void }) {
   // the next chapter end at least 30 s away, else the end of the book), from the sheet's
   // place, and the tile arms exactly that target: re-picking from the live place on the
   // press could cross the 30 s rule and stop a chapter later than the caption said.
-  const chapterTarget = queue ? chapterTimerTarget(queue, position, rate, true) : null;
-  const rows = queue ? stopAfterRows(queue, position, rate, playingFile) : [];
+  const chapterTarget = queue ? chapterTimerTarget(queue, position, rate, true, trackIndex) : null;
+  const rows = queue ? stopAfterRows(queue, position, rate, playingFile, trackIndex) : [];
   // The wall clock, every 15 s: enough for the rows' "ends 22:49".
   const now = useNow(15_000);
 

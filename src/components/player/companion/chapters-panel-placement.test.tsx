@@ -73,6 +73,31 @@ describe('ChaptersPanel countdown', () => {
     await render(<ChaptersPanel />);
     expect(screen.getByText('-1:00')).toBeTruthy();
   });
+
+  it("counts down the playing row by its place in the list, not the chapter's own index", async () => {
+    // The server numbers these from 10: a chapter's `index` is no row.
+    const chapters: Chapter[] = [0, 1].map((i) => ({
+      index: i + 10,
+      title: `Chapter ${i + 1}`,
+      file_index: 0,
+      file_path: 'A/B/01.mp3',
+      start: i * 100,
+      end: (i + 1) * 100,
+      book_offset: i * 100,
+    }));
+    player.reset();
+    player.usePlayer.setState({
+      nowPlaying: {
+        connectionId: 'home',
+        libraryId: 1,
+        path: 'A/B',
+        queue: { chapters, total: 200 },
+      },
+      bookPosition: 150,
+    });
+    await render(<ChaptersPanel />);
+    expect(screen.getByText('-0:50')).toBeTruthy();
+  });
 });
 
 describe('ChaptersPanel placement', () => {

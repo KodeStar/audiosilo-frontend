@@ -3,6 +3,11 @@ import type { TFunction } from 'i18next';
 import type { Book, BookFile, Chapter, ChaptersSource, History, Progress } from '@/api/types';
 import type { BookStatus } from '@/components/library/books/books-view';
 import { hasSaved } from '@/components/player/effects-model';
+import {
+  nextSegmentStart,
+  previousSegmentStart,
+  stepInFileOrder,
+} from '@/components/player/transport';
 import { listeningSummary } from '@/components/player/end-credits-logic';
 import type { IconName } from '@/components/ui/icon';
 import { contradictedTitle, resumeChapterLabel } from '@/lib/chapter-label';
@@ -11,7 +16,13 @@ import type { LayoutClass } from '@/lib/layout';
 import { type BookPlace, type FilePlace, pathLeaf } from '@/lib/paths';
 import { yearOf } from '@/lib/published';
 import { seriesNumber } from '@/lib/series-position';
-import { indexAtOffset, synthesizeChapters, tiedMarkerWins } from '@/playback/book-queue';
+import {
+  hasTiedFiles,
+  indexAtOffset,
+  locate,
+  synthesizeChapters,
+  tiedMarkerWins,
+} from '@/playback/book-queue';
 import { codecLabel } from '@/playback/transcode';
 import { seriesOf } from '@/components/series/series-model';
 
@@ -252,7 +263,8 @@ export function chapterList(input: {
       rows: chapters.map((c, i) => {
         const start = chapterStarts[i] ?? c.book_offset;
         const file =
-          fileIndices.get(c.file_path) ?? (c.file_index < files.length ? c.file_index : -1);
+          fileIndices.get(c.file_path) ??
+          (c.file_index >= 0 && c.file_index < files.length ? c.file_index : -1);
         const path = files[file]?.rel_path ?? c.file_path;
         return {
           key: `c${c.index}`,
@@ -305,6 +317,68 @@ export function rowAt(rows: readonly ListRow[], position: number, file?: FilePla
   }
   const index = indexAtOffset(rows, position, (row) => row.start, rowWinsTie);
   return rows.length ? Math.max(0, index) : -1;
+}
+
+/**
+ * Where the Chapters tab's previous (-1) / next (+1) takes a book that is not loaded, from its
+ * saved place (`position`, whole-book seconds; `place`, its file place when known), as the
+ * player's own would (`stepSegment`): where the book's files share a start (`fileStarts`, each
+ * file's whole-book start), in file order (`stepInFileOrder`); else the start of the row after
+ * the place (none: the place itself), or of the one it is in (the one before, within its first
+ * seconds).
+ */
+export function stepJump(
+  rows: readonly ListRow[],
+  fileStarts: readonly number[],
+  position: number,
+  place: FilePlace | undefined,
+  dir: 1 | -1,
+  /** Each file's rel path, in the order of `fileStarts`: the saved place's file even when no
+   * row opens in it (else it is found by its rows). */
+  filePaths?: readonly string[],
+): Jump {
+  if (hasTiedFiles(fileStarts) && rows.some((r) => r.jump.file)) {
+    const listed = place && filePaths ? filePaths.indexOf(place.path) : -1;
+    const file =
+      listed >= 0 ? listed : place && rows.find((r) => r.jump.file?.path === place.path)?.fileIndex;
+    const from =
+      place && file !== undefined && file >= 0
+        ? { index: file, positionInTrack: place.pos }
+        : locate(fileStarts, position);
+    const to = stepInFileOrder(
+      {
+        chapters: rows.map((r) => ({
+          book_offset: r.start,
+          file_index: r.fileIndex,
+          file_path: r.jump.file?.path,
+          start: r.jump.file?.pos,
+        })),
+        offsets: fileStarts,
+      },
+      from.index,
+      from.positionInTrack,
+      dir,
+    );
+    if (!to) return place ? { position, file: place } : { position };
+    if (to.track !== undefined) return { track: to.track };
+    if (to.file) return { position: to.bookPosition, file: to.file };
+    // A chapter of no file stands where `stepInFileOrder` placed it: among files sharing its
+    // start, the saved place's. Named as that file's place, since a start by whole-book seconds
+    // alone would land in the first of them.
+    const at = locate(fileStarts, to.bookPosition, from.index);
+    const path =
+      filePaths?.[at.index] ?? rows.find((r) => r.fileIndex === at.index)?.jump.file?.path;
+    return path
+      ? { position: to.bookPosition, file: { path, pos: at.positionInTrack } }
+      : { position: to.bookPosition };
+  }
+  const starts = timelineStarts(rows);
+  return {
+    position:
+      dir === 1
+        ? (nextSegmentStart(starts, position) ?? position)
+        : previousSegmentStart(starts, position),
+  };
 }
 
 /** Rows tie as the player's chapters do (`tiedMarkerWins`). */

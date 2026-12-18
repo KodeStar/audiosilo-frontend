@@ -205,6 +205,7 @@ import {
   selectBookKey,
   selectBookPosition,
   selectCurrentChapter,
+  selectCurrentChapterIndex,
   selectIsEnded,
   selectIsPlaying,
   selectIsTransportLive,
@@ -346,6 +347,19 @@ describe('persist (via the engine snapshot transition)', () => {
     await Promise.resolve();
     await Promise.resolve();
 
+    expect(mockSaveProgress).not.toHaveBeenCalled();
+  });
+
+  it('refuses a report naming a file past the queue far below the floor', async () => {
+    await startBook(makeBook(), 80);
+    pushSnapshot(snap('playing', 81));
+    pushSnapshot(snap('paused', 81));
+    await flushMicrotasks();
+    mockSaveProgress.mockClear();
+    // No file of this book: its seconds are no place past the floor's file.
+    pushSnapshot(snap('playing', 5, { trackIndex: 1 }));
+    pushSnapshot(snap('paused', 5, { trackIndex: 1 }));
+    await flushMicrotasks();
     expect(mockSaveProgress).not.toHaveBeenCalled();
   });
 
@@ -3661,6 +3675,45 @@ describe('the download hot-swap across file orders', () => {
       expect(usePlayer.getState().nowPlaying?.path).toBe('Other/Book');
     });
   });
+
+  // #348: the floor is compared in play order, so a place played on into the next file past one
+  // of unknown length leaves it in the earlier file at higher seconds. A download measuring that
+  // file moves the floor with the place, never onto those seconds read on its own timeline.
+  it('keeps the floor with a place past a tied file when the download measures it', async () => {
+    const long = 'A/Folder/long.mp3';
+    const order = [long, 'A/Folder/2.mp3'];
+    durations[long] = 300;
+    try {
+      const item = { ...book, duration: 1000 };
+      const measured = chaptersIn(order);
+      // The stream's server never measured the first file: both files start at 0.
+      const stream: ChaptersResponse = {
+        ...measured,
+        files: measured.files.map((f, i) => (i === 0 ? { ...f, duration: 0 } : f)),
+        chapters: measured.chapters.map((c, i) => (i === 0 ? { ...c, end: 0 } : c)),
+      };
+      await usePlayer.getState().playBook('c1', 2, item, stream, 0);
+      pushSnapshot(snap('playing', 250, { trackIndex: 0, duration: 0 }));
+      pushSnapshot(snap('paused', 250, { trackIndex: 0, duration: 0 }));
+      await flushMicrotasks();
+      expect(savedPositions()).toContain(250);
+      await usePlayer.getState().toggle();
+      pushSnapshot(snap('playing', 250, { trackIndex: 0, duration: 0 }));
+      // Played on into the next file (whole-book 2 on the stream's timeline).
+      pushSnapshot(snap('playing', 2, { trackIndex: 1, duration: 70 }));
+      downloadLands(order, item);
+      await flushMicrotasks();
+      expect(swapLoad()).toMatchObject({ index: 1, position: 2 });
+      mockSaveProgress.mockClear();
+      pushSnapshot(snap('playing', 3, { trackIndex: 1, duration: 70 }));
+      await usePlayer.getState().pause();
+      pushSnapshot(snap('paused', 5, { trackIndex: 1, duration: 70 }));
+      await flushMicrotasks();
+      expect(savedPositions()).toContain(305);
+    } finally {
+      delete durations[long];
+    }
+  });
 });
 
 // --- offline playback of a downloaded book whose connection is gone ----------------
@@ -4364,6 +4417,8 @@ describe('a book whose files have no known length', () => {
     expect(selectCurrentChapter(usePlayer.getState())?.title).toBe('Part 2');
     pushSnapshot(snap('playing', 30, { trackIndex: 1 }));
     expect(selectCurrentChapter(usePlayer.getState())?.title).toBe('Part 2');
+    // Its place in the chapter list (the timeline's and the chapters panel's row).
+    expect(selectCurrentChapterIndex(usePlayer.getState())).toBe(1);
   });
 
   it('keeps the whole-book save floor within a file and rebases it on a forward tied-file transition', async () => {
@@ -4420,6 +4475,62 @@ describe('a book whose files have no known length', () => {
     expect(savedPositions()).toContain(104);
   });
 
+  // fe#462: a save between a tied-file change and the new file's first tick, its report still
+  // carrying the old file's seconds, raised the floor to them: every save refused after.
+  it("never raises the floor to the old file's seconds a save in the next tied file carries", async () => {
+    const prefix = { ...chapters.files[0], rel_path: 'intro', duration: 100, seq: -1 };
+    const data = { ...chapters, files: [prefix, ...chapters.files] };
+    await usePlayer.getState().playBook('c1', 2, book, data, 300);
+    pushSnapshot(snap('playing', 220, { trackIndex: 1 }));
+    pushSnapshot(snap('paused', 220, { trackIndex: 1 }));
+    await flushMicrotasks();
+    pushSnapshot(snap('playing', 220, { trackIndex: 1 }));
+    // A save while the report names the next file at the old one's seconds.
+    pushSnapshot(snap('paused', 220, { trackIndex: 2 }));
+    await flushMicrotasks();
+    mockSaveProgress.mockClear();
+    pushSnapshot(snap('playing', 2, { trackIndex: 2 }));
+    pushSnapshot(snap('paused', 4, { trackIndex: 2 }));
+    await flushMicrotasks();
+    expect(savedPositions()).toContain(104);
+  });
+
+  // #348: the floor is compared in play order, so higher seconds in an EARLIER file of
+  // unknown length are no place past it (a slip), and only a move of the listener's lowers it.
+  it('refuses a slip into an earlier tied file even at higher whole-book seconds', async () => {
+    await usePlayer.getState().playBook('c1', 2, book, chapters, 30, { path: files[1], pos: 30 });
+    pushSnapshot(snap('playing', 40, { trackIndex: 1 }));
+    pushSnapshot(snap('paused', 40, { trackIndex: 1 }));
+    await flushMicrotasks();
+    mockSaveProgress.mockClear();
+    pushSnapshot(snap('playing', 300, { trackIndex: 0 }));
+    pushSnapshot(snap('paused', 300, { trackIndex: 0 }));
+    await flushMicrotasks();
+    expect(savedPositions()).toEqual([]);
+    // The listener's own move back into the first file lowers the floor there.
+    await usePlayer.getState().goToTrack(0);
+    pushSnapshot(snap('playing', 0, { trackIndex: 0 }));
+    pushSnapshot(snap('paused', 90, { trackIndex: 0 }));
+    await flushMicrotasks();
+    expect(savedPositions()).toContain(90);
+  });
+
+  // fe#462: a skip never jumps over a file of unknown length by whole-book seconds.
+  it('skips within a file of unknown length, never into a later file', async () => {
+    const data = {
+      ...chapters,
+      files: chapters.files.map((f, i) => ({ ...f, duration: i === 0 ? 0 : 60 })),
+    };
+    await usePlayer.getState().playBook('c1', 2, book, data, 0);
+    pushSnapshot(snap('playing', 50, { trackIndex: 0 }));
+    (mockSvc.seekTo as jest.Mock).mockClear();
+    (mockSvc.skipToTrack as jest.Mock).mockClear();
+    await usePlayer.getState().skipSeconds(30);
+    // Whole-book 80 is 20 s into the second file (both start at 0): the skip stays in the first.
+    expect(mockSvc.skipToTrack).not.toHaveBeenCalled();
+    expect((mockSvc.seekTo as jest.Mock).mock.lastCall).toEqual([80, 0]);
+  });
+
   it('Retry keeps the file that established the floor when a low snapshot names a different tied file', async () => {
     await usePlayer.getState().playBook('c1', 2, book, chapters, 200, { path: files[1], pos: 200 });
     pushSnapshot(snap('playing', 215, { trackIndex: 1 }));
@@ -4442,6 +4553,22 @@ describe('a book whose files have no known length', () => {
       position: 40,
       duration: 300,
     });
+  });
+
+  // #348: the floor stays in the earlier file until a save in the next one raises it.
+  it('retries at the start of the file played on into when its engine reports no place', async () => {
+    await usePlayer.getState().playBook('c1', 2, book, chapters, 0);
+    pushSnapshot(snap('playing', 200, { trackIndex: 0 }));
+    pushSnapshot(snap('paused', 200, { trackIndex: 0 }));
+    await flushMicrotasks();
+    expect(savedPositions()).toContain(200);
+    await usePlayer.getState().toggle();
+    pushSnapshot(snap('playing', 200, { trackIndex: 0 }));
+    pushSnapshot(snap('playing', 3, { trackIndex: 1 }));
+    pushSnapshot(snap('error', NaN, { trackIndex: 1 }));
+    (mockSvc.load as jest.Mock).mockClear();
+    await usePlayer.getState().retry();
+    expect((mockSvc.load as jest.Mock).mock.lastCall.slice(1, 3)).toEqual([1, 0]);
   });
 
   it('retries at the floor when the failed engine reports no place', async () => {

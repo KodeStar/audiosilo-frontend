@@ -31,7 +31,12 @@ export type MockNowPlaying = {
   connectionId: string;
   libraryId: number;
   path: string;
-  queue: { chapters: Chapter[]; total: number; syntheticChapters?: boolean };
+  queue: {
+    chapters: Chapter[];
+    total: number;
+    syntheticChapters?: boolean;
+    offsets?: number[];
+  };
 };
 
 export type MockSnapshot = {
@@ -65,6 +70,18 @@ const IDLE_SNAPSHOT: MockSnapshot = {
   duration: 0,
   rate: 1,
 };
+
+/** The last chapter starting at or before the position, -1 with none (the real selector
+ * also maps through the queue's file offsets; here the chapters' own `book_offset`s are the
+ * timeline). */
+function currentChapterIndex(s: PlayerMockState): number {
+  const chapters = s.nowPlaying?.queue.chapters ?? [];
+  let found = -1;
+  chapters.forEach((c, i) => {
+    if (c.book_offset <= s.bookPosition) found = i;
+  });
+  return found;
+}
 
 function buildPlayerStoreMock() {
   const spies = {
@@ -162,14 +179,13 @@ function buildPlayerStoreMock() {
       s.nowPlaying
         ? `${s.nowPlaying.connectionId}:${s.nowPlaying.libraryId}:${s.nowPlaying.path}`
         : null,
-    /** The chapter holding the position (the real one also maps through the queue's
-     * file offsets; here the chapters' own `book_offset`s are the timeline). */
+    /** The chapter holding the position (`currentChapterIndex`). */
     selectCurrentChapter: (s: PlayerMockState): Chapter | null => {
       const chapters = s.nowPlaying?.queue.chapters ?? [];
-      let found: Chapter | null = null;
-      for (const c of chapters) if (c.book_offset <= s.bookPosition) found = c;
-      return found;
+      return chapters[currentChapterIndex(s)] ?? null;
     },
+    /** The same chapter's place in the chapter list, -1 with none. */
+    selectCurrentChapterIndex: (s: PlayerMockState): number => currentChapterIndex(s),
     /** The strict reading: audio is coming out of the speaker. */
     selectIsPlaying: (s: PlayerMockState) => s.snapshot.state === 'playing',
     /** The loose reading, which counts a book buffering with playback intended. */

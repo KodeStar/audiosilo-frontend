@@ -6,7 +6,7 @@
 
 import { type FilePlace, pathLeaf } from '@/lib/paths';
 import { quietly } from '@/lib/quietly';
-import { FINISHED_TOLERANCE, toBookPosition } from '@/playback/book-queue';
+import { FINISHED_TOLERANCE, hasTiedFiles, locate, toBookPosition } from '@/playback/book-queue';
 
 /** The slice of the current chapter this needs (`Chapter` from the playback types). */
 type ChapterSpan = { book_offset: number; start: number; end: number };
@@ -119,7 +119,8 @@ export function previousSegmentStart(starts: readonly number[], position: number
  * share a start, its file (`file_index` in the queue, -1 when unknown) and in-file start. */
 type StepChapter = { book_offset: number; file_index?: number; file_path?: string; start?: number };
 
-/** Where previous/next lands in file order: a chapter's file place, or a file's start. */
+/** Where previous/next lands in file order: a chapter's file place (none for a chapter of no
+ * file: its whole-book seconds), or a file's start. */
 type FileStep = { bookPosition: number; file?: FilePlace; track?: number };
 
 /**
@@ -129,10 +130,13 @@ type FileStep = { bookPosition: number; file?: FilePlace; track?: number };
  * seconds into it, from the playing file's place: next is the first chapter `NEXT_SLACK`
  * ahead; previous restarts the current chapter (one begun in an earlier file always) and,
  * within its first 3 seconds, goes to the one before, else to the book's start. With no
- * chapters it steps per file. `undefined` past the last one. The watches' `ChapterNav.step`
- * port it, pinned by the shared `timeline-ties.json` steps.
+ * chapters it steps per file. `undefined` past the last one. A chapter that maps to no file
+ * of the book stands where a seek to its whole-book start lands (`locate`, in the playing file
+ * among files sharing that start). The watches' `ChapterNav.step` port it, pinned by the
+ * shared `timeline-ties.json` steps. The Chapters tab steps a book that is not loaded by it
+ * too, from the saved place.
  */
-function stepInFileOrder(
+export function stepInFileOrder(
   queue: { chapters: readonly StepChapter[]; offsets: readonly number[] },
   trackIndex: number,
   position: number,
@@ -146,23 +150,30 @@ function stepInFileOrder(
     );
     return track < offsets.length ? { bookPosition: offsets[track], track } : undefined;
   }
+  type Stop = { index: number; pos: number; bookPosition: number; file?: FilePlace };
   const stops = queue.chapters
-    .flatMap((ch) => {
+    .flatMap((ch): Stop[] => {
       const index = ch.file_index ?? -1;
-      if (index < 0 || index >= offsets.length || ch.file_path === undefined) return [];
-      const pos = ch.start ?? ch.book_offset - offsets[index];
-      return [{ index, bookPosition: ch.book_offset, file: { path: ch.file_path, pos } }];
+      if (index >= 0 && index < offsets.length && ch.file_path !== undefined) {
+        const pos = ch.start ?? ch.book_offset - offsets[index];
+        return [{ index, pos, bookPosition: ch.book_offset, file: { path: ch.file_path, pos } }];
+      }
+      if (!Number.isFinite(ch.book_offset)) return [];
+      const at = locate(offsets, ch.book_offset, trackIndex);
+      return [{ index: at.index, pos: at.positionInTrack, bookPosition: ch.book_offset }];
     })
-    .sort((a, b) => a.index - b.index || a.file.pos - b.file.pos);
-  type Stop = (typeof stops)[number];
+    .sort((a, b) => a.index - b.index || a.pos - b.pos);
   const after = (s: Stop, index: number, pos: number) =>
-    s.index > index || (s.index === index && s.file.pos > pos);
-  if (dir === 1) return stops.find((s) => after(s, trackIndex, position + NEXT_SLACK));
+    s.index > index || (s.index === index && s.pos > pos);
+  const landing = (s: Stop | undefined): FileStep | undefined =>
+    s &&
+    (s.file ? { bookPosition: s.bookPosition, file: s.file } : { bookPosition: s.bookPosition });
+  if (dir === 1) return landing(stops.find((s) => after(s, trackIndex, position + NEXT_SLACK)));
   const bookStart = { bookPosition: 0, track: 0 };
   const current = stops.findLast((s) => !after(s, trackIndex, position + AT_START));
   if (!current) return bookStart;
-  if (current.index < trackIndex || position - current.file.pos > RESTART_AFTER) return current;
-  return stops.findLast((s) => after(current, s.index, s.file.pos + AT_START)) ?? bookStart;
+  if (current.index < trackIndex || position - current.pos > RESTART_AFTER) return landing(current);
+  return landing(stops.findLast((s) => after(current, s.index, s.pos + AT_START))) ?? bookStart;
 }
 
 /** The slice of the player store previous/next reads and drives (structural, so this
@@ -193,7 +204,7 @@ export function stepSegment(state: StepState, dir: 1 | -1): void {
   }
   const { offsets } = queue;
   // Files sharing a start: whole-book seconds do not order their chapters.
-  if (trackIndex < offsets.length && offsets.some((o, i) => o === offsets[i - 1])) {
+  if (trackIndex < offsets.length && hasTiedFiles(offsets)) {
     const to = stepInFileOrder(queue, trackIndex, position, dir);
     // The playing file's start is a seek in it, not a reload of the file (`skipToTrack`).
     if (to?.track === trackIndex) return quietly(state.seekInTrack(0));
