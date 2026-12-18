@@ -114,7 +114,12 @@ import {
   type BookListQuery,
   type BookMetaOptions,
 } from './client';
-import { type RefusedServer, refusedServer, ServerReadError } from './server-read-error';
+import {
+  type RefusedServer,
+  refusedRead,
+  refusedServer,
+  ServerReadError,
+} from './server-read-error';
 import { resolveClient } from './connection-clients';
 import { isFavouriteOf } from './favourite-match';
 import { queryClient, useApi, useApis, useCid, useOptionalApi } from './provider';
@@ -3850,6 +3855,7 @@ export function useUpcomingAll(): {
     (
       results: {
         data?: UpcomingResponse;
+        error: unknown;
         isLoading: boolean;
         isError: boolean;
         isPaused: boolean;
@@ -3868,8 +3874,18 @@ export function useUpcomingAll(): {
       // A server whose flags could not be read may have Upcoming too: it didn't answer
       // either, named in its `useApis` place. One asked again after a failure stays named
       // while it is (`failedRead`), its Retry busy.
-      const failed = conns.flatMap(([, connectionName, asked, unread], i) => {
+      // A list refused for its sign-in (a revoked token) or by a proxy is named as a refusal
+      // (sign in again, the proxy's notice), as the shell says it, never "didn't answer"
+      // (fe#461).
+      const readRefusals = conns.flatMap(([connectionId, , asked], i) => {
         const r = results[i];
+        const refusal =
+          asked && r?.isError && !r.data ? refusedRead(connectionId, r.error) : undefined;
+        return refusal ? [refusal] : [];
+      });
+      const failed = conns.flatMap(([connectionId, connectionName, asked, unread], i) => {
+        const r = results[i];
+        if (readRefusals.some((x) => x.connectionId === connectionId)) return [];
         return unread || (asked && r && failedRead(r)) ? [connectionName] : [];
       });
       return {
@@ -3883,6 +3899,7 @@ export function useUpcomingAll(): {
           status,
         })),
         failed,
+        readRefusals,
         retry: () => {
           conns.forEach(([, , asked], i) => {
             if (asked && results[i]?.isError) void results[i].refetch();
@@ -3908,9 +3925,10 @@ export function useUpcomingAll(): {
   });
   // Retry reads the unreadable servers' flags again too (outside `combine`: the flags'
   // retry is a new function every render and would re-key it).
+  const { readRefusals, ...rest } = all;
   return {
-    ...all,
-    refusals: refused,
+    ...rest,
+    refusals: [...refused, ...readRefusals],
     retry: () => {
       all.retry();
       retryFlags();

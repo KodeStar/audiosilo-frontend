@@ -6798,7 +6798,10 @@ under their empty state).
   `isPaused`, or `ServerReadError`, whose cause belongs to the gate. A gated resource's own
   404 therefore still means gone. An access refusal shows sign-in or the proxy's notice
   (`refusedServer`: a 403 on the public `/server` is always something in front of the
-  server; the proxy's notice gives way to sign-in once the connection needs it).
+  server; the proxy's notice gives way to sign-in once the connection needs it; its Retry
+  asks `/server` again). A list over every server (the Journal's, Upcoming) names its own read
+  refused for a revoked token or by a proxy the same way (`refusedRead`), never as a server
+  that didn't answer, and draws no "couldn't load" card when every failure is one (fe#461).
   Refetch asks `/server` again with the caller's options. Mounting a second gate after a
   failure keeps the failure until an explicit retry or a refresh (fe#270); the foreground
   refresh drops a failed `/server` nobody watches (`forgetUnobservedServerFailures`), so the

@@ -209,6 +209,9 @@ function DiaryTab({
   const today = useToday();
   const status = overallStatus(history);
   const unread = unreadSources(history, useDeviceOnline());
+  // A list refused for its sign-in or by a proxy is said by its refusal (`ServerNotes`), as
+  // on the annotations tabs: no "couldn't load" card and no Retry that cannot help (fe#461).
+  const retryable = history.filter((s) => s.status === 'error' && !s.refusal);
 
   return (
     <FlatList
@@ -227,7 +230,7 @@ function DiaryTab({
         <DiaryDayCard day={item} today={today} wide={wide} drifts={drifts} records={records} />
       )}
       ListEmptyComponent={
-        unread === 'offline' ? (
+        status === 'error' && retryable.length === 0 ? undefined : unread === 'offline' ? (
           // Before the skeleton: a list held for the network stays loading (`unreadSources`).
           <OfflineState variant="card" hint={t('common.offlineList')} />
         ) : status === 'loading' ? (
@@ -240,7 +243,7 @@ function DiaryTab({
             hint={t('journal.diary.error.hint')}
             action={{
               label: t('common.retry'),
-              onPress: () => history.forEach((s) => s.refetch()),
+              onPress: () => retryable.forEach((s) => s.refetch()),
             }}
           />
         ) : (
