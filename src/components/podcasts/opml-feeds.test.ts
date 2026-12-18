@@ -1,11 +1,4 @@
-import {
-  importRowLabel,
-  MAX_TITLE_BYTES,
-  opmlText,
-  outlineFeeds,
-  outlineTitles,
-  rowFeedUrl,
-} from './opml-feeds';
+import { importRowLabel, opmlText, outlineFeeds, outlineTitles, rowFeedUrl } from './opml-feeds';
 
 const opml = (body: string) =>
   `<?xml version="1.0" encoding="UTF-8"?>\n<opml version="2.0"><head><title>t</title></head><body>${body}</body></opml>`;
@@ -137,7 +130,6 @@ describe('outlineTitles', () => {
 
   it('bounds a long title in UTF-8 bytes as the server does, and none for unreadable markup', () => {
     const title = (t: string) => outlineTitles(opml(`<outline title="${t}"/>`)).get(1);
-    expect(MAX_TITLE_BYTES).toBe(1000);
     expect(title('x'.repeat(1000))).toHaveLength(1000);
     expect(title('x'.repeat(1200))).toHaveLength(1000);
     // Three-byte characters: 333 of them fit (999 bytes), never 500 characters' 1,500.

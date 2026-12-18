@@ -1,6 +1,6 @@
 import type { OpmlImportRow } from '@/api/types';
 import { sameOrigin } from '@/lib/same-origin';
-import { utf8Length } from '@/reader/readalong-map';
+import { truncateUtf8 } from '@/lib/utf8';
 
 import { isWebAddress, redactUrls } from './feed-redact';
 
@@ -25,7 +25,7 @@ export function outlineFeeds(text: string): Map<number, string> {
 /** The longest title a row shows from its list, in UTF-8 bytes: the server's bound (it
  * reads and keeps at most this much of it, `opml.MaxTitleBytes` and
  * `bridge.MaxSubscribeTitleBytes`). */
-export const MAX_TITLE_BYTES = 1000;
+const MAX_TITLE_BYTES = 1000;
 
 /**
  * Each subscription's own name in an OPML list, by the import rows' `outline_index`
@@ -116,15 +116,7 @@ function nameOf(value: string): string {
  * boundary, never half an emoji's surrogate pair). */
 function oneLine(s: string): string {
   const line = s.replace(/[\s\u0000-\u001f\u007f]+/g, ' ').trim();
-  if (utf8Length(line, MAX_TITLE_BYTES) <= MAX_TITLE_BYTES) return line;
-  let bytes = 0;
-  let end = 0;
-  for (const ch of line) {
-    bytes += utf8Length(ch);
-    if (bytes > MAX_TITLE_BYTES) break;
-    end += ch.length;
-  }
-  return line.slice(0, end).trimEnd();
+  return truncateUtf8(line, MAX_TITLE_BYTES).trimEnd();
 }
 
 const NAMED: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
