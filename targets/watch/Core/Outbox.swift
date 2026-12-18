@@ -25,24 +25,39 @@ struct CouldNotSync: Codable, Equatable, Sendable {
 }
 
 /// A finish or download removal suppresses older queued listening until it leaves the outbox.
+/// `id` (fe#460): the record's own, its event's for a cut or a finish, its own for a removal; nil in
+/// a record an earlier version kept. A span opened after the record carries it (`OpenSpan.after`),
+/// so the launch after a kill knows that span is the newer by order, whatever the clocks say.
 private enum SentPlace: Codable, Equatable {
-  case heard(place: LocalPlace)
-  case finished(through: Date)
-  case removed
+  case heard(place: LocalPlace, id: String? = nil)
+  case finished(through: Date, id: String? = nil)
+  case removed(id: String? = nil)
 
   var place: LocalPlace? {
-    if case .heard(let place) = self { return place }
+    if case .heard(let place, _) = self { return place }
     return nil
+  }
+
+  var id: String? {
+    switch self {
+    case .heard(_, let id), .finished(_, let id), .removed(let id): return id
+    }
+  }
+
+  var isRemoved: Bool {
+    if case .removed = self { return true }
+    return false
   }
 
   /// Merge independent copies on the watch's clock. A removed download stays removed until a fresh cut.
   static func newer(_ kept: Self, _ cut: Self) -> Self {
     switch (kept, cut) {
-    case (.removed, _), (_, .removed): return .removed
-    case (.heard(let a), .heard(let b)): return .heard(place: LocalPlace.newer(a, b))
-    case (.finished(let a), .finished(let b)): return .finished(through: max(a, b))
-    case (.heard(let place), .finished(let end)), (.finished(let end), .heard(let place)):
-      return place.at > end ? .heard(place: place) : .finished(through: end)
+    case (.removed, _): return kept
+    case (_, .removed): return cut
+    case (.heard(let a, _), .heard(let b, _)): return b.at > a.at ? cut : kept
+    case (.finished(let a, _), .finished(let b, _)): return b > a ? cut : kept
+    case (.heard(let place, _), .finished(let end, _)): return place.at > end ? kept : cut
+    case (.finished(let end, _), .heard(let place, _)): return place.at > end ? cut : kept
     }
   }
 
@@ -54,9 +69,9 @@ private enum SentPlace: Codable, Equatable {
       case .listen(let cut) where cut.heardPlace:
         guard let at = event.time else { continue }
         places[event.ref.key] = .heard(place: LocalPlace(position: cut.toPos, file: cut.toFile, filePos: cut.toFilePos,
-                                                        at: at, speed: cut.playbackSpeed ?? 1))
+                                                        at: at, speed: cut.playbackSpeed ?? 1), id: event.id)
       case .finish(let end) where end.kind == "finish":
-        if let at = event.time { places[event.ref.key] = .finished(through: at) }
+        if let at = event.time { places[event.ref.key] = .finished(through: at, id: event.id) }
       default: continue
       }
     }
@@ -134,6 +149,9 @@ final class Outbox {
   var onAnswer: (([ProgressRow], [BookRef: HeldListen]) -> Void)?
   /// Told whenever the events or the state change (watch-state, Sync status).
   var onChange: (() -> Void)?
+  /// Whether places.json holds every place set so far (`PlaceStore.saved`): a record retires only
+  /// then (`savePlaces`). Nil, not known (tests): a marker goes with its queue, a cut's record stays.
+  var placesSaved: (() -> Bool)?
 
   /// `directory` nil keeps everything in memory (tests).
   init(directory: URL?, acks: AckStore, deviceId: @autoclosure @escaping () -> String,
@@ -218,23 +236,48 @@ final class Outbox {
   }
 
   /// Restore each book's place from the account's kept cuts and the last heard cut per book in
-  /// queue order. The one open span recovered at launch can be an older span whose removal
-  /// failed, so compare its end with the cut already in the queue.
-  func restorePlaces(for accountId: String?, into places: PlaceStore, recoverSpan: () -> Void = {}) {
+  /// queue order. The one open span recovered at launch (`recoverSpan` closes it into the outbox
+  /// and returns it) can be an older span whose removal failed, so compare its end with the cut
+  /// already in the queue, unless it opened after the book's newest record (`OpenSpan.after`).
+  func restorePlaces(for accountId: String?, into places: PlaceStore, recoverSpan: () -> OpenSpan? = { nil }) {
     guard let accountId, placeAccount != accountId else {
-      recoverSpan()
+      _ = recoverSpan()
       return
     }
     let queued = events.count
-    recoverSpan()
-    var cuts = SentPlace.lastHeard(in: events.prefix(queued))
+    let left = recoverSpan()
+    let queuedCuts = SentPlace.lastHeard(in: events.prefix(queued))
+    var cuts = queuedCuts
     cuts.merge(SentPlace.lastHeard(in: events.dropFirst(queued)), uniquingKeysWith: SentPlace.newer)
     placeAccount = accountId
     var kept = sentPlaces ?? SentPlaces(accountId: accountId)
     guard kept.accountId == accountId else { return }
+    let records = kept.books
     kept.books.merge(cuts, uniquingKeysWith: SentPlace.newer)
-    savePlaces(kept)
+    if let left, let after = left.after {
+      // Opened after the book's newest record, kept or queued, and not closed into one since
+      // (fe#460): newer by order, over a removal or a finished row's marker, and whatever the
+      // wall clock did since (a cut that left the queue, a pause).
+      let key = left.ref.key
+      let ids = [records[key]?.id, queuedCuts[key]?.id].compactMap { $0 }
+      if ids.contains(after), !ids.contains(left.id), let own = events.last(where: { $0.id == left.id }),
+        let heard = SentPlace.lastHeard(in: [own][...])[key]
+      {
+        kept.books[key] = heard
+      }
+    }
+    // A removal whose places.json write failed (a full disk) brings no old place back (fe#460).
+    places.remove(keys: kept.books.filter(\.value.isRemoved).keys)
     places.recoverCuts(kept.books.compactMapValues(\.place))
+    // After the places it restored are written: a cut's record retires only once they are.
+    savePlaces(kept)
+  }
+
+  /// The id of the book's newest resume record (`SentPlace.id`), kept with each span opened
+  /// (`OpenSpan.after`); nil with none.
+  func mark(_ ref: BookRef) -> String? {
+    guard let placeAccount, let kept = sentPlaces, kept.accountId == placeAccount else { return nil }
+    return kept.books[ref.key]?.id
   }
 
   /// Record fresh cuts as they enter the queue. A retry or a late upload answer cannot reorder them.
@@ -250,27 +293,34 @@ final class Outbox {
 
   func forgetPlace(_ ref: BookRef) {
     guard var kept = sentPlaces, kept.accountId == placeAccount else { return }
-    kept.books[ref.key] = .removed
+    // Its own id: a span opened after it is the book's fresh listening (`OpenSpan.after`).
+    kept.books[ref.key] = .removed(id: UUID().uuidString)
     savePlaces(kept)
   }
 
   private func savePlaces(_ places: SentPlaces) {
     var kept = places
-    // A failed queue write can leave older cuts on disk even after their upload was answered.
-    if kept.books.values.contains(where: { $0.place == nil }) {
-      var waiting: Set<String> = []
-      for event in events {
-        guard case .listen(let cut) = event, cut.heardPlace else { continue }
-        let key = event.ref.key
-        waiting.insert(key)
-        // A cut queued before a finish can have a later timestamp if the watch clock moved back.
-        // Even if the finish is acknowledged first, that cut must stay forgotten.
-        if case .finished(let through) = kept.books[key], let at = event.time, at > through {
-          kept.books[key] = .finished(through: at)
-        }
+    var waiting: Set<String> = []
+    for event in events {
+      guard case .listen(let cut) = event, cut.heardPlace else { continue }
+      let key = event.ref.key
+      waiting.insert(key)
+      // A cut queued before a finish can have a later timestamp if the watch clock moved back.
+      // Even if the finish is acknowledged first, that cut must stay forgotten.
+      if case .finished(let through, let id) = kept.books[key], let at = event.time, at > through {
+        kept.books[key] = .finished(through: at, id: id)
       }
-      if !stuck, !eventsWriteFailed {
-        kept.books = kept.books.filter { $0.value.place != nil || waiting.contains($0.key) }
+    }
+    // A record retires once no heard listening of its book waits and the queue is off the disk
+    // too (a failed queue write can leave older cuts there even after their upload was answered),
+    // and once places.json holds what it says (`placesSaved`, fe#460): a cut's place, a
+    // removal's or finish's absence.
+    if !stuck, !eventsWriteFailed {
+      let landed = placesSaved?()
+      kept.books = kept.books.filter { entry in
+        if waiting.contains(entry.key) { return true }
+        guard let landed else { return entry.value.place != nil }
+        return !landed
       }
     }
     guard kept != sentPlaces || sentPlacesWriteFailed else { return }

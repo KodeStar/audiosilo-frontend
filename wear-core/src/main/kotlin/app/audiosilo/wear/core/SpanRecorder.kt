@@ -47,6 +47,12 @@ data class OpenSpan(
    * target of a move made while playing (the move's place is written after its span, fe#285).
    */
   val fromHeard: Boolean = false,
+  /**
+   * The id of the book's newest resume record when it opened (`SentPlace.id`, fe#460): a launch
+   * after a kill takes this span's place over that record's by order, not by the wall clock (set
+   * back since, or a removal's marker with no time at all).
+   */
+  val after: String? = null,
 ) {
   val ref: BookRef
     get() = BookRef(libraryId, path)
@@ -233,6 +239,8 @@ class SpanRecorder(
    * place after its event and before it leaves its file, and a move keeps its target.
    */
   private val keepPlace: (BookRef, LocalPlace) -> Unit = { _, _ -> },
+  /** The id of the book's newest resume record (the outbox's `mark`), kept with each span it opens. */
+  private val mark: (BookRef) -> String? = { null },
 ) {
   var span: OpenSpan? = null
     private set
@@ -393,6 +401,8 @@ class SpanRecorder(
         baseVersion = base,
         id = newId(),
         fromHeard = fromHeard,
+        // Asked last: the span closed above, or the unfinish, may have changed the record.
+        after = mark(book.ref),
       )
     span = opened
     store.save(opened)

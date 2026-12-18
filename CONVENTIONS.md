@@ -4569,7 +4569,7 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   span's end when it has one), so a play that saves none still leaves it. The shared vectors are
   `watch-core/Tests/WatchCoreTests/Fixtures/resume-own-row.json`. The outbox keeps
   each book's last heard cut in `sent-places.json`, written atomically as it queues spans, before
-  either uploader sends them. Removing a download, finishing a book or taking a finished row drops
+  either uploader sends them (the ids, `after` and retirement: the Wear OS section, fe#460). Removing a download, finishing a book or taking a finished row drops
   its cut. While older listening still waits, a marker keeps it from restoring that cut. Signing
   out removes the file.
   On relaunch the outbox recovers the signed-in account's cuts and the last heard cut per book in
@@ -5070,7 +5070,18 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   `sent-places.json`. A download removal or an accepted finished server row forgets the book's
   cut. A queued finish covers older hearing even when the watch clock went back. The marker
   stays until the queue on disk no longer holds that hearing. A fresh heard cut replaces it.
-  The original events still sync. Also Wear-only are `SpanRecorder.forgetAccount` and
+  The original events still sync. Each record has an id (its event's, or the removal's own), and a
+  span keeps the id of the book's newest record as it opens (`OpenSpan.after`, from the outbox's
+  `mark`, fe#460): the launch after a kill takes a span that opened after the book's newest record,
+  kept or queued, and was not closed into one since, over that record by order, whatever the wall
+  clock did since (a book downloaded again or restarted after a finished row, before its first cut;
+  a cut or pause that left the queue, then the clock set back); any other span is still weighed by
+  the clock. A book still marked removed at launch loses its `places.json` place too (a removal a
+  full disk held back). A record retires once no heard listening of its book waits and
+  `places.json` has caught up with it (a cut's place, a removed book's absence): on Wear in a prune on the normal writer (after every place asked
+  before has landed), on the Apple Watch once `PlaceStore.saved` says the last write landed
+  (`Outbox.placesSaved`). On Wear the first cut that replaces a removal waits for the sent-places
+  writer before the place after it is asked for. Also Wear-only are `SpanRecorder.forgetAccount` and
   `AccountRules.awaitSignOut` in place of the Apple Watch's `signOut` gate, and `HeldBooks`'
   `hasCopy`, `settle(saved)` and `stateBooks` (a Send beside a playable copy, held until the
   index that records its time is saved). `JsonFile(durable = true)`

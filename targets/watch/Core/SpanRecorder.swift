@@ -37,6 +37,10 @@ struct OpenSpan: Codable, Equatable, Sendable {
   var baseVersion: Int?
   /// Its event's id, chosen at open: a span closed twice is one event (`duplicate`).
   var id: String
+  /// The id of the book's newest resume record when it opened (`Outbox.mark`, fe#460): a launch
+  /// after a kill takes this span's place over that record's by order, not by the wall clock (set
+  /// back since, or a removal's marker with no time at all).
+  var after: String? = nil
 
   var ref: BookRef { BookRef(libraryId: libraryId, path: path) }
 }
@@ -182,6 +186,8 @@ final class SpanRecorder {
   private let newId: () -> String
   /// Takes closed events (the outbox's `append`; the caller sends after).
   private let emit: ([ListeningEvent]) -> Void
+  /// The id of the book's newest resume record (the outbox's `mark`), kept with each span it opens.
+  private let mark: (BookRef) -> String?
 
   private(set) var span: OpenSpan?
   /// Why the next span begins; back to `resume` once a span takes it.
@@ -204,19 +210,22 @@ final class SpanRecorder {
 
   init(store: OpenSpanStore, acks: AckStore, clock: @escaping () -> Date = Date.init,
        newId: @escaping () -> String = { UUID().uuidString },
-       emit: @escaping ([ListeningEvent]) -> Void)
+       emit: @escaping ([ListeningEvent]) -> Void, mark: @escaping (BookRef) -> String? = { _ in nil })
   {
     self.store = store
     self.acks = acks
     self.clock = clock
     self.newId = newId
     self.emit = emit
+    self.mark = mark
   }
 
   /// Close a span a kill left open (at its last stored values) into the outbox. Once per
-  /// launch, before the first span opens (every open runs it first).
-  func recover() {
-    guard !recovered else { return }
+  /// launch, before the first span opens (every open runs it first). Returns that span (the
+  /// outbox's `restorePlaces` weighs its place), nil with none or once recovered.
+  @discardableResult
+  func recover() -> OpenSpan? {
+    guard !recovered else { return nil }
     recovered = true
     // One an earlier launch recovered and no span took.
     recoveredMove = store.loadMove()
@@ -229,7 +238,9 @@ final class SpanRecorder {
       // a bare move, so the book's next span carries it, as after a pause (`close`).
       keepMove(Spans.isBareMove(left) ? RecoveredMove(ref: left.ref, start: Spans.carried(left.start)) : nil)
       store.save(nil)
+      return left
     }
+    return nil
   }
 
   /// The recovered move, in memory and in the store (written only when it changes).
@@ -306,7 +317,9 @@ final class SpanRecorder {
     let opened = OpenSpan(
       libraryId: book.ref.libraryId, path: book.ref.path, from: at, to: at,
       duration: book.audioDuration, speed: speed, startedAt: now, endedAt: now,
-      start: start, baseVersion: base, id: newId())
+      start: start, baseVersion: base, id: newId(),
+      // Asked last: the span closed above, or the unfinish, may have changed the record.
+      after: mark(book.ref))
     span = opened
     store.save(opened)
     // Any book's span ends the recovered move, once that span is stored: a kill in between leaves

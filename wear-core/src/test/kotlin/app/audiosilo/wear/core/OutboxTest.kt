@@ -84,7 +84,7 @@ class OutboxTest {
     assertTrue(next.sentPlacesLoaded)
     val places = restore(next)
     assertNull("the removed book's marker holds", places.place(ref))
-    assertEquals(SentPlace.Removed, sentBooks()[ref.key])
+    assertTrue(sentBooks()[ref.key] is SentPlace.Removed)
   }
 
   @Test
@@ -118,7 +118,7 @@ class OutboxTest {
     restore(box)
     box.append(listOf(old, other))
     box.forgetPlace(ref)
-    assertEquals(SentPlace.Removed, sentBooks()[ref.key])
+    assertTrue(sentBooks()[ref.key] is SentPlace.Removed)
     box.flush(FakeTransport())
     assertTrue(box.events.isEmpty())
     // The next POST waits for both writers, so the retired marker is on disk by then.
@@ -144,7 +144,7 @@ class OutboxTest {
     val box = launch(writer)
     restore(box)
     box.forgetPlace(ref)
-    assertEquals(SentPlace.Removed, sentBooks()[ref.key])
+    assertTrue(sentBooks()[ref.key] is SentPlace.Removed)
     box.append(listOf(FinishEvent("unfinish", "unfinish", ref.libraryId, "Another book", "2026-10-25T07:40:00Z")))
     held = false
     release!!.run()
@@ -226,6 +226,113 @@ class OutboxTest {
     assertEquals(16800.0, places.place(other.ref)!!.position, 0.0)
     next.flush(FakeTransport())
     assertEquals(setOf(other.ref.key), sentBooks().keys)
+  }
+
+  // fe#460: places.json's removal waits on the ordinary writer (a full disk), the marker lands on
+  // its own: a kill then must not bring the removed book's old place back, even once the old
+  // listening has gone (the marker retires on that writer, after the removal).
+  @Test
+  fun aRemovalAFullDiskHeldBackBringsNoOldPlaceBackAfterAKill() = runBlocking {
+    val writer = DurableWriter(retryAfter = { _, _ -> })
+    val placesFile = File(folder.root, "places.json")
+    val box = launch(writer)
+    val places = PlaceStore(placesFile, writer)
+    restore(box, places = places)
+    box.append(listOf(listen("old")))
+    places.set(ref, LocalPlace(16800.0, at = clock.now))
+    assertTrue(writer.drain())
+    writer.submit { false }
+    places.remove(ref)
+    box.forgetPlace(ref)
+    box.flush(FakeTransport())
+    assertTrue(box.events.isEmpty())
+    assertTrue(sentBooks()[ref.key] is SentPlace.Removed)
+    // A kill: the old place is still on disk.
+    assertEquals(16800.0, PlaceStore(placesFile).place(ref)!!.position, 0.0)
+    val next = PlaceStore(placesFile)
+    restore(launch(), places = next)
+    assertNull(next.place(ref))
+    assertNull("written", PlaceStore(placesFile).place(ref))
+  }
+
+  // fe#460: the first cut of a book downloaded again replaces its marker on disk before the place
+  // written after it (a pause's), so a kill never finds that place with the marker that drops it.
+  @Test
+  fun aFreshCutReplacesTheMarkerOnDiskBeforeItsPlaceIsWritten() {
+    val writer = DurableWriter()
+    val placesFile = File(folder.root, "places.json")
+    val box = launch(writer)
+    val places = PlaceStore(placesFile, writer)
+    var atPlace: SentPlace? = null
+    val spans =
+      SpanRecorder(
+        MemorySpanStore(),
+        acks,
+        clock = { clock.now },
+        emit = box::append,
+        keepPlace = { r, p ->
+          atPlace = sentBooks()[r.key]
+          places.set(r, p)
+        },
+        mark = box::mark,
+      )
+    box.recoverListening("a", places, spans)
+    box.append(listOf(listen("old")))
+    box.forgetPlace(ref)
+    assertTrue(sentBooks()[ref.key] is SentPlace.Removed)
+    val book = PlayingBook(ref, 61200.0)
+    spans.open(book, SpanEnd(100.0), 1.0)
+    clock.advance(10.0)
+    spans.close(SpanEnd(110.0))
+    assertEquals(110.0, (atPlace as SentPlace.Heard).place.position, 0.0)
+    assertTrue(writer.drain())
+    val next = PlaceStore(placesFile)
+    restore(launch(), places = next)
+    assertEquals(110.0, next.place(ref)!!.position, 0.0)
+  }
+
+  // fe#460: a cut's record retires once its listening has left the outbox and places.json, on the
+  // same writer, holds its place; while a full disk holds that write back, the record stays.
+  @Test
+  fun aCutsRecordRetiresOnceItsPlaceLandsAndStaysWhileTheDiskIsFull() = runBlocking {
+    var release: Runnable? = null
+    val writer = DurableWriter(retryAfter = { _, retry -> release = retry })
+    val placesFile = File(folder.root, "places.json")
+    val box = launch(writer)
+    val places = PlaceStore(placesFile, writer)
+    restore(box, places = places)
+    box.append(listOf(listen("heard")))
+    var held = true
+    writer.submit { !held }
+    places.set(ref, LocalPlace(16800.0, at = clock.now))
+    box.flush(FakeTransport())
+    assertTrue(box.events.isEmpty())
+    assertEquals(setOf(ref.key), sentBooks().keys)
+    // A kill now: the record brings back the place places.json does not hold yet.
+    assertNull(PlaceStore(placesFile).place(ref))
+    assertEquals(16800.0, restore(launch()).place(ref)!!.position, 0.0)
+
+    held = false
+    release!!.run()
+    assertTrue(writer.drain())
+    assertEquals(emptySet<String>(), sentBooks().keys)
+    assertEquals(16800.0, PlaceStore(placesFile).place(ref)!!.position, 0.0)
+  }
+
+  // fe#460: a resume record an earlier version kept (no ids) still reads: its removal holds over
+  // the queued listening, and its cut restores the place.
+  @Test
+  fun aRecordKeptBeforeTheIdsStillReads() {
+    outbox(folder.root).append(listOf(listen("old")))
+    sentFile.parentFile.mkdirs()
+    sentFile.writeText(
+      """{"account":"a","books":{"3\u0000Author/Book":{"type":"removed"},""" +
+        """"3\u0000Another book":{"type":"heard","place":{"position":42.0,"at":"2026-10-25T07:00:00.000Z"}}}}""",
+    )
+    val places = restore(launch())
+    assertNull(places.place(ref))
+    assertEquals(42.0, places.place(BookRef(3, "Another book"))!!.position, 0.0)
+    assertTrue(sentBooks()[ref.key] is SentPlace.Removed)
   }
 
   @Test

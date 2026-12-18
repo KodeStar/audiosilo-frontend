@@ -440,9 +440,19 @@ class DurableRateTest {
   /** A kill: what the process was writing stops here. */
   private class Kill : RuntimeException("killed")
 
-  /** One launch's stores over the files in `dir`. */
-  private inner class Launch {
-    val outbox = Outbox(dir, AckStore(null), DEVICE_ID, clock = { clock.now })
+  /**
+   * One launch's stores over the files in `dir`. `sent`: with the resume records
+   * (`sent-places.json`) the app keeps beside them.
+   */
+  private inner class Launch(sent: Boolean = false) {
+    val outbox =
+      Outbox(
+        dir,
+        AckStore(null),
+        DEVICE_ID,
+        sentPlacesFile = if (sent) File(dir, "no_backup/sent-places.json") else null,
+        clock = { clock.now },
+      )
     val places = PlaceStore(File(dir, "places.json"))
 
     /** Set: the process is killed right after the outbox keeps the next events. */
@@ -467,6 +477,7 @@ class DurableRateTest {
           if (killAtPlace) throw Kill()
           places.set(r, p)
         },
+        mark = outbox::mark,
       )
 
     /**
@@ -886,6 +897,124 @@ class DurableRateTest {
       syncedBy { l.spans.move(book, to = at(40.0), from = at(10.0), playing = false, speed = 1.0) },
     )
     assertEquals(40.0, PlaceStore(File(dir, "places.json")).place(ref)!!.position, 0.0)
+  }
+
+  /** The server took everything that waits: it leaves the outbox. */
+  private fun answerAll(outbox: Outbox) {
+    val sent = outbox.events
+    outbox.apply(answer(SyncRequest(DEVICE_ID, events = sent)), sent, null, null, tookStay = false)
+    assertTrue(outbox.events.isEmpty())
+  }
+
+  // fe#460: a book removed while its old listening waits, downloaded again and played. Its span
+  // follows the removal's marker, so a kill before the first cut resumes where it was heard (the
+  // marker refused it, and the place was gone with the download).
+  @Test
+  fun aBookDownloadedAgainKeepsItsPlaceThroughAKillBeforeItsFirstCut() {
+    val first = Launch(sent = true)
+    first.recover()
+    first.spans.open(book, at(0.0), 1.0)
+    clock.advance(15.0)
+    first.tick(15.0, keepDue = true, cutDue = true)
+    clock.advance(5.0)
+    first.spans.close(at(20.0))
+    // Removed (AppModel's forgetDownloadedPlace), its listening still waiting, then downloaded again.
+    first.places.remove(ref)
+    first.outbox.forgetPlace(ref)
+    first.spans.open(book, at(100.0), 1.0)
+    for (pos in listOf(105.0, 110.0)) {
+      clock.advance(5.0)
+      first.tick(pos, keepDue = true, cutDue = false)
+    }
+    // A kill, then another before any cut: the old listening still waits and stays forgotten.
+    for (launch in 1..2) {
+      val next = Launch(sent = true)
+      next.recover()
+      assertEquals("launch $launch", 110.0, next.places.place(ref)!!.position, 0.0)
+    }
+  }
+
+  // fe#460: the stale span a full disk left in its file before the removal is not the new
+  // download's: it opened before the marker, so the marker still refuses it.
+  @Test
+  fun aSpanFromBeforeTheRemovalStaysForgotten() {
+    val first = Launch(sent = true)
+    first.recover()
+    first.spans.open(book, at(0.0), 1.0)
+    clock.advance(5.0)
+    first.tick(5.0, keepDue = true, cutDue = false)
+    clock.advance(5.0)
+    first.killAtPlace = true
+    assertThrows(Kill::class.java) { first.spans.close(at(10.0)) }
+    first.outbox.forgetPlace(ref)
+    assertEquals(0.0, fileSpanStore(dir).load()!!.from.pos, 0.0)
+    val next = Launch(sent = true)
+    next.recover()
+    assertNull(next.places.place(ref))
+  }
+
+  // fe#460: a finished server row taken at play forgets the old place (a marker) and the book
+  // starts again; a kill before the restart's first cut resumes where the restart was heard.
+  @Test
+  fun aRestartAfterAFinishedRowKeepsItsPlaceThroughAKillBeforeItsFirstCut() {
+    val first = Launch(sent = true)
+    first.recover()
+    first.spans.open(book, at(3000.0), 1.0)
+    clock.advance(10.0)
+    first.spans.close(at(3010.0))
+    // AppModel.play's order: the marker, then the load at 0.
+    first.outbox.forgetPlace(ref)
+    first.spans.prepareStart(ListeningStart.RESTART, unfinish = true)
+    first.spans.open(book, at(0.0), 1.0)
+    for (pos in listOf(5.0, 10.0)) {
+      clock.advance(5.0)
+      first.tick(pos, keepDue = true, cutDue = false)
+    }
+    val next = Launch(sent = true)
+    next.recover()
+    assertEquals(10.0, next.places.place(ref)!!.position, 0.0)
+  }
+
+  // fe#460: the cut left the queue (answered), then the wall clock went back: the next span
+  // follows that cut's record, so a kill before the next cut resumes at its last keep.
+  @Test
+  fun aWallClockSetBackAfterAnAnsweredCutDoesNotHideTheNextSpan() {
+    val first = Launch(sent = true)
+    first.recover()
+    first.spans.open(book, at(0.0), 1.0)
+    clock.advance(15.0)
+    first.tick(15.0, keepDue = true, cutDue = true)
+    answerAll(first.outbox)
+    clock.advance(-3600.0)
+    for (pos in listOf(20.0, 25.0)) {
+      clock.advance(5.0)
+      first.tick(pos, keepDue = true, cutDue = false)
+    }
+    val keptAt = clock.now
+    val next = Launch(sent = true)
+    next.recover()
+    val place = next.places.place(ref)!!
+    assertEquals(25.0, place.position, 0.0)
+    assertEquals(keptAt, place.at)
+  }
+
+  // fe#460: a pause answered, the wall clock set back two hours, then half an hour played
+  // offline (no cut): a kill resumes where play went on, not at the pause.
+  @Test
+  fun aWallClockSetBackAfterAnAnsweredPauseResumesWherePlayWentOn() {
+    val first = Launch(sent = true)
+    first.recover()
+    first.spans.open(book, at(0.0), 1.0)
+    clock.advance(12.0)
+    first.spans.close(at(12.0))
+    answerAll(first.outbox)
+    clock.advance(-7200.0)
+    first.spans.open(book, at(12.0), 1.0)
+    clock.advance(1800.0)
+    first.tick(1812.0, keepDue = true, cutDue = true, reachable = false)
+    val next = Launch(sent = true)
+    next.recover()
+    assertEquals(1812.0, next.places.place(ref)!!.position, 0.0)
   }
 
   private fun answered(outbox: Outbox, id: String) {

@@ -136,9 +136,12 @@ final class AppModel: ObservableObject {
     let spans = SpanRecorder(store: FileSpanStore(), acks: acks, emit: { events in
       outbox.append(events)
       relay.call?()
-    })
+    }, mark: { outbox.mark($0) })
     self.spans = spans
     engine = WatchAudioEngine(spans: spans, places: places)
+    // A sent cut's resume record retires once places.json holds its place (fe#460).
+    let places = places
+    outbox.placesSaved = { places.saved }
     let kept = launchKept
     loaded = kept != nil
     account = kept?.account

@@ -268,6 +268,8 @@ class AppModel private constructor(private val context: Context) {
       },
       // The places a close or a move keeps, written in the files' order (fe#285).
       keepPlace = { ref, place -> places.set(ref, place) },
+      // Each span knows the resume record it follows (fe#460).
+      mark = outbox::mark,
     )
   val engine = PlayerEngine(context, spans, places)
   /** Per account: signing out starts a new one (`forgetAccount`). */
