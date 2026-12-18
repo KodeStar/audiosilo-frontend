@@ -366,15 +366,17 @@ final class SpanRecorder {
   /// it was (`from`, else where it was last seen), the next one begins at the target with the
   /// move's reason (`moved_back` when behind, else `jump`). Paused, the move is sent at once as
   /// a span of its own that moved nowhere, and the next play begins with the same reason.
+  /// `behind`: how far a place is behind a mark, seconds (`Timeline.placeBehind`, in play order).
   func move(_ book: PlayingBook, to target: SpanEnd?, from: SpanEnd?, reason: ListeningStart? = nil,
-            playing: Bool, speed: Double, acknowledge: () -> Void = {})
+            playing: Bool, speed: Double, behind: (SpanEnd, SpanEnd) -> Double = { $1.pos - $0.pos },
+            acknowledge: () -> Void = {})
   {
     let before = from ?? span?.to
     let closed = close(at: before, clearStore: !playing || target == nil)
     // Only the move itself goes on the version of the offer the listener accepted.
     acknowledge()
     guard let target else { return }
-    let why = reason ?? (before.map { target.pos < $0.pos - 1 } == true ? .movedBack : .jump)
+    let why = reason ?? (before.map { behind(target, $0) > 1 } == true ? .movedBack : .jump)
     if closed != nil && playing {
       nextStart = why
       open(book, at: target, speed: speed)

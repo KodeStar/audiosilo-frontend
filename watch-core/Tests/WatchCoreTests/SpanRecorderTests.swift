@@ -220,6 +220,18 @@ final class SpanRecorderTests: XCTestCase {
     XCTAssertEqual(listens.map(\.toPos), [35, 75, 12])
   }
 
+  func testAMoveGoesBackByThePlayOrderItIsGiven() {
+    let r = recorder()
+    r.open(book, at: at(30), speed: 1)
+    clock.advance(5)
+    // Whole-book seconds say ahead; play order (a file of unknown length between) says behind,
+    // also when the place left is the open span's.
+    r.move(book, to: at(70, "A/Folder/2.mp3", 0), from: nil, playing: true, speed: 1, behind: { _, _ in .infinity })
+    clock.advance(2)
+    r.close(at: at(72, "A/Folder/2.mp3", 2))
+    XCTAssertEqual(listens.map(\.start), [.resume, .movedBack])
+  }
+
   func testASeekWhilePausedSendsTheMoveAsASpanOfItsOwn() {
     acks.ack(folder, version: 41)
     let r = recorder()

@@ -517,10 +517,8 @@ final class WatchAudioEngine: NSObject, ObservableObject {
     // Playing, it is kept once the move's span has replaced the closed one in its file.
     // Behind in play order is a move back (`Timeline.placeBehind`): whole-book seconds say nothing
     // across a file of unknown length.
-    let why: ListeningStart? = reason ?? from.flatMap { f in
-      target.map { b.timeline.placeBehind($0, f) > 1 ? ListeningStart.movedBack : ListeningStart.jump }
-    }
-    spans.move(b.playing, to: target, from: from, reason: why, playing: wasPlaying, speed: rate) {
+    spans.move(b.playing, to: target, from: from, reason: reason, playing: wasPlaying, speed: rate,
+               behind: b.timeline.placeBehind) {
       acknowledge()
       if !wasPlaying { keepPlace() }
     }
@@ -549,9 +547,8 @@ final class WatchAudioEngine: NSObject, ObservableObject {
     guard let b = book else { return }
     let at = where_() ?? located(b)
     let to = b.timeline.skipPlace(index: at.index, positionInTrack: at.positionInTrack, by: delta)
-    let file = b.timeline.files.indices.contains(to.index) ? b.timeline.files[to.index].path : nil
-    seek(to: b.timeline.bookPosition(index: to.index, positionInTrack: to.positionInTrack), file: file,
-         filePos: to.positionInTrack)
+    guard let end = b.timeline.spanEnd(index: to.index, positionInTrack: to.positionInTrack) else { return }
+    seek(to: end.pos, file: end.file, filePos: end.filePos)
   }
 
   func previousChapter() {

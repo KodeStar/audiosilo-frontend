@@ -438,11 +438,7 @@ class PlayerEngine(private val context: Context, private val spans: SpanRecorder
     if (ended) spans.prepareStart(spans.nextStart, unfinish = true)
     // Behind in play order is a move back (`Timeline.placeBehind`): whole-book seconds say nothing
     // across a file of unknown length.
-    val why =
-      reason ?: from?.let { f ->
-        end?.let { if (b.timeline.placeBehind(it, f) > 1) ListeningStart.MOVED_BACK else ListeningStart.JUMP }
-      }
-    spans.move(b.playing, end, from, why, playing, rate, acknowledge)
+    spans.move(b.playing, end, from, reason, playing, rate, b.timeline::placeBehind, acknowledge)
     ended = false
     val p = player()
     if (p.mediaItemCount == 0) setItems(b, place.index, place.positionInTrack) else p.seekTo(place.index, ms(place.positionInTrack))
@@ -462,8 +458,8 @@ class PlayerEngine(private val context: Context, private val spans: SpanRecorder
     val b = book ?: return
     val at = where() ?: b.timeline.locate(position)
     val to = b.timeline.skipPlace(at.index, at.positionInTrack, delta)
-    seek(b.timeline.bookPosition(to.index, to.positionInTrack), file = b.timeline.files.getOrNull(to.index)?.path,
-         filePos = to.positionInTrack)
+    val end = b.timeline.spanEnd(to.index, to.positionInTrack) ?: return
+    seek(end.pos, file = end.file, filePos = end.filePos)
   }
 
   fun previousChapter() {

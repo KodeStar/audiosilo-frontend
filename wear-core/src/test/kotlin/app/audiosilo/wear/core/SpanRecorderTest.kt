@@ -152,6 +152,21 @@ class SpanRecorderTest {
   }
 
   @Test
+  fun aMoveGoesBackByThePlayOrderItIsGiven() {
+    val r = recorder()
+    r.open(book, at(30.0), 1.0)
+    clock.advance(5.0)
+    // Whole-book seconds say ahead; play order (a file of unknown length between) says behind,
+    // also when the place left is the open span's.
+    r.move(book, to = at(70.0, "A/Folder/2.mp3", 0.0), from = null, playing = true, speed = 1.0, behind = { _, _ ->
+      Double.POSITIVE_INFINITY
+    })
+    clock.advance(2.0)
+    r.close(at(72.0, "A/Folder/2.mp3", 2.0))
+    assertEquals(listOf(ListeningStart.RESUME, ListeningStart.MOVED_BACK), listens.map { it.start })
+  }
+
+  @Test
   fun aSeekWhilePlayingEndsTheSpanWhereItWas() {
     val r = recorder()
     r.open(book, at(30.0), 1.0)

@@ -539,7 +539,8 @@ class SpanRecorder(
    * that moved nowhere, and the next play begins with the same reason. The target is kept as the
    * book's place (`keepPlace`): playing, after the next span replaces the closed one in its file (a
    * kill before the place recovers it from that span, `fromHeard`); paused, before the move's event,
-   * so the watch never resumes behind a move the server has.
+   * so the watch never resumes behind a move the server has. `behind`: how far a place is behind a
+   * mark, seconds (`Timeline.placeBehind`, in play order).
    *
    * `acknowledge` (an offer's Jump: its row acknowledged, `AckStore.answerOffer`) runs once the span
    * the move ends is in the outbox and before the move's own span or event: the closing span goes on
@@ -554,6 +555,7 @@ class SpanRecorder(
     reason: ListeningStart? = null,
     playing: Boolean,
     speed: Double,
+    behind: (SpanEnd, SpanEnd) -> Double = { place, mark -> mark.pos - place.pos },
     acknowledge: () -> Unit = {},
   ) {
     val before = from ?: span?.to
@@ -562,7 +564,7 @@ class SpanRecorder(
     val target = to ?: return
     val why =
       reason
-        ?: if (before != null && target.pos < before.pos - 1) ListeningStart.MOVED_BACK else ListeningStart.JUMP
+        ?: if (before != null && behind(target, before) > 1) ListeningStart.MOVED_BACK else ListeningStart.JUMP
     if (closed != null && playing) {
       nextStart = why
       open(book, target, speed, fromHeard = true)
