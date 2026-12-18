@@ -3437,7 +3437,10 @@ media GETs only.
     everything (no answer from the API, the start gate's 503 or a gateway's 502/504/52x for the
     server down, has the server checked). While the server is marked down nothing is sent,
     whatever the trigger: the events wait for `onReconnect`, never sent into the gateway's error
-    (fe#610); a sign-out's or a removal's last chance (`lastChance`) still tries them. An event older than 90 days goes to the list as `too_old` unsent (the server's
+    (fe#610), and each held trigger has the server checked instead (`recheckReachability`: the
+    probe's timer stops while the OS holds the app's JS in the background, so a mark gone stale
+    there would hold a pause's span until the next foreground); a sign-out's or a removal's last
+    chance (`lastChance`) still tries them. An event older than 90 days goes to the list as `too_old` unsent (the server's
     own bound, `syncRejectAge`, so the list's wording is true of both), so none holds its
     book pending forever. Every status but `rejected` removes
     the event; `rejected` moves it to the list. Triggers: the launch (after `recoverOpenSpan`),

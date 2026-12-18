@@ -14,6 +14,7 @@ jest.mock('@/api/reachability', () => ({
   isReachable: jest.fn(() => true),
   noteFailure: jest.fn(),
   noteSuccess: jest.fn(),
+  recheckReachability: jest.fn(),
 }));
 jest.mock('@/api/connection-clients', () => ({
   resolveClient: jest.fn(() => null),
@@ -808,6 +809,9 @@ describe('flushOutbox', () => {
       await flushOutbox('c1');
       await flushAllOutboxes();
       expect(down.syncListening).toHaveBeenCalledTimes(1);
+      // Each held flush has the server checked instead: the probe's timer may be stopped
+      // (the app's JS held in the background), and a mark gone stale must not hold them.
+      expect(reachability.recheckReachability).toHaveBeenCalledWith('c1');
       // Back (`onReconnect`): the very events, in order.
       (reachability.isReachable as jest.Mock).mockReturnValue(true);
       const up = client(async (body) => answer(body));
@@ -827,6 +831,8 @@ describe('flushOutbox', () => {
     await flushOutbox('c1', { lastChance: true });
     expect(c.syncListening).toHaveBeenCalledTimes(1);
     expect(await outboxEvents('c1')).toEqual([]);
+    // The last chance sent them, so it asked for no check.
+    expect(reachability.recheckReachability).toHaveBeenCalledTimes(1);
   });
 
   it('sends in chunks of 200, round after round', async () => {
