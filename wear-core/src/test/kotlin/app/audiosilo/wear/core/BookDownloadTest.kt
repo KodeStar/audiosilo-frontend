@@ -44,25 +44,45 @@ private class FakeServer(val content: Map<String, ByteArray>) : BookServer {
   /** Cut each download after this many bytes (IOException), once. */
   var cutAfter: Int? = null
   var downloadError: Exception? = null
+  /** What was asked, in order, for every call but the downloads. */
+  val calls = ArrayList<String>()
+  /** Called as each of those is answered (a removal landing meanwhile). */
+  var answering: (String) -> Unit = {}
+
+  private fun asked(call: String) {
+    calls += call
+    answering(call)
+  }
 
   override suspend fun item(ref: BookRef): Book {
     itemReads++
+    asked("item")
     return BOOK
   }
 
   override suspend fun chapters(ref: BookRef): ChaptersResponse {
+    asked("chapters")
     chaptersError?.let { throw it }
     return ChaptersResponse(duration = 120.0, files = BOOK.files, chapters = emptyList())
   }
 
-  override suspend fun progress(ref: BookRef): ProgressRow? = null
+  override suspend fun progress(ref: BookRef): ProgressRow? {
+    asked("progress")
+    return null
+  }
 
   private fun next(): RenditionsAnswer =
     (answers.removeFirstOrNull() ?: { RenditionsAnswer("watch", content.map { (p, b) -> ready(p, b.size.toLong()) }) })()
 
-  override suspend fun prepareRenditions(ref: BookRef): RenditionsAnswer = next()
+  override suspend fun prepareRenditions(ref: BookRef): RenditionsAnswer {
+    asked("prepare")
+    return next()
+  }
 
-  override suspend fun renditionStatus(ref: BookRef): RenditionsAnswer = next()
+  override suspend fun renditionStatus(ref: BookRef): RenditionsAnswer {
+    asked("status")
+    return next()
+  }
 
   override suspend fun download(libraryId: Long, file: String, from: Long, ifRange: String?): Fetched {
     downloadError?.let {
@@ -328,6 +348,24 @@ class BookDownloadTest {
   fun aRemovedRecordEndsTheRun() = runTest {
     val idx = index()
     assertEquals(BookDownload.Outcome.Gone, run(FakeServer(content), idx).run())
+  }
+
+  // fe#413: the book removed while its item, chapters or place is read: the run asks nothing more of
+  // the server (no prepare for a book no longer here), keeps no item and ends as Gone.
+  @Test
+  fun aRemovalDuringTheItemReadsAsksNothingMore() = runTest {
+    for (during in listOf("item", "chapters", "progress")) {
+      val idx = DownloadIndex(null) { "g" }
+      idx.enqueue(REF, "Book", null, T0)
+      val server = FakeServer(content)
+      server.answering = { if (it == during) idx.remove(REF) }
+      val storage = DirStorage(dir)
+      assertEquals(during, BookDownload.Outcome.Gone, run(server, idx, storage).run())
+      val upTo = listOf("item", "chapters", "progress")
+      assertEquals(during, upTo.subList(0, upTo.indexOf(during) + 1), server.calls)
+      assertNull(during, storage.loadItem(REF))
+      assertTrue(during, server.downloads.isEmpty())
+    }
   }
 
   // fe#285: the book removed (on the main thread) just as its run is about to make the folder: the

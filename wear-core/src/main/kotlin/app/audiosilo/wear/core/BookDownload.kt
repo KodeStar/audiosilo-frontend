@@ -108,7 +108,9 @@ class BookDownload(
   }
 
   private suspend fun attempt(): Outcome {
-      if ((index.record(ref) ?: return Outcome.Gone).files.isEmpty()) readItem()
+      if ((index.record(ref) ?: return Outcome.Gone).files.isEmpty() && !readItem()) return Outcome.Gone
+      // Removed while the item was read: nothing more is asked of the server (fe#413).
+      if (index.record(ref) == null) return Outcome.Gone
       var answer = server.prepareRenditions(ref)
       if (!checkSpace(answer)) return Outcome.Failed
       while (true) {
@@ -139,9 +141,14 @@ class BookDownload(
       }
   }
 
-  /** The item and chapters first: the timeline orders the files and lasts offline. */
-  private suspend fun readItem() {
+  /**
+   * The item and chapters first: the timeline orders the files and lasts offline. False when the
+   * book was removed meanwhile: each read is asked only while it is still here (fe#413), and its
+   * item is not kept (it went with the book).
+   */
+  private suspend fun readItem(): Boolean {
     val book = server.item(ref)
+    if (index.record(ref) == null) return false
     // Kept as "no chapters", a passing failure would stay in the book's timeline for good.
     val chapters =
       try {
@@ -149,12 +156,12 @@ class BookDownload(
       } catch (e: APIError) {
         if (RenditionPlan.meansNoChapters(e)) null else throw e
       }
+    if (index.record(ref) == null) return false
     val serverPlace = orNull { server.progress(ref) }
     currentCoroutineContext().ensureActive()
     val cache = ItemCache(book, chapters, serverPlace)
-    // Not for a book removed meanwhile (its item went with it).
-    val r = index.record(ref) ?: return
-    index.whileKept(r) { storage.saveItem(ref, cache) } ?: return
+    val r = index.record(ref) ?: return false
+    index.whileKept(r) { storage.saveItem(ref, cache) } ?: return false
     val timeline = cache.timeline
     index.update(ref) { rec ->
       rec.copy(
@@ -163,6 +170,7 @@ class BookDownload(
         files = timeline.files.mapIndexed { i, f -> DownloadedFile(f.path, "%03d.m4a".format(i)) },
       )
     }
+    return true
   }
 
   private suspend fun refused(e: APIError): Outcome {
