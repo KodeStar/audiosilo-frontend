@@ -41,11 +41,13 @@ struct OpenSpan: Codable, Equatable, Sendable {
   var ref: BookRef { BookRef(libraryId: libraryId, path: path) }
 }
 
-/// The book a span belongs to and the audio's length.
+/// The book a span belongs to, the audio's length and its play order.
 struct PlayingBook: Equatable, Sendable {
   var ref: BookRef
   /// `Timeline.audio`.
   var audioDuration: Double
+  /// The book's files in play order (`Timeline.playsOnBehind`); nil: whole-book seconds alone.
+  var timeline: Timeline? = nil
 }
 
 enum Spans {
@@ -194,6 +196,11 @@ final class SpanRecorder {
   /// with the move's reason. Kept in the store until a span opens, so a launch that ends before
   /// one does (a background wake) leaves it to the next (fe#321).
   private var recoveredMove: RecoveredMove?
+  /// Where the last span closed ended, and its book: the book's next span opens as a `jump` when
+  /// play went on from there past a file of unknown length (`open`). Cleared per load.
+  private var lastEnd: (ref: BookRef, to: SpanEnd)?
+  /// Where the engine's last tick saw the open span's play (`playsOn`).
+  private var heard: SpanEnd?
 
   init(store: OpenSpanStore, acks: AckStore, clock: @escaping () -> Date = Date.init,
        newId: @escaping () -> String = { UUID().uuidString },
@@ -236,6 +243,7 @@ final class SpanRecorder {
   /// in memory (not `keepMove(nil)`): before `recover` the store may still hold one.
   func forgetMove() {
     recoveredMove = nil
+    lastEnd = nil
     store.saveMove(nil)
   }
 
@@ -260,6 +268,8 @@ final class SpanRecorder {
   func prepareStart(_ start: ListeningStart, unfinish: Bool = false) {
     nextStart = start
     unfinishDue = unfinish
+    // A book loaded plays from its resume, never as play gone on from a span before the load.
+    lastEnd = nil
   }
 
   /// When the book loads at a server row (`ResumePlan.tookRow`), its first span starts from
@@ -276,6 +286,14 @@ final class SpanRecorder {
     // Taken first: closing another book's span may leave that book's move in `nextStart`.
     var start = nextStart
     if let m = recoveredMove, m.ref == book.ref, start == .resume { start = m.start }
+    // Play went on from the book's last span past a file of unknown length (`playsOnBehind`): as a
+    // `resume` or `continue` the server's backstop (`resume_behind`) refuses it and the spans after
+    // it. In play order it is forward: a `jump`.
+    if start == .resume || start == .continue, let last = lastEnd, last.ref == book.ref,
+      book.timeline?.playsOnBehind(was: last.to, here: at) == true
+    {
+      start = .jump
+    }
     close(at: nil)
     let now = clock()
     nextStart = .resume
@@ -309,9 +327,11 @@ final class SpanRecorder {
       return nil
     }
     span = nil
+    heard = nil
     let now = clock()
     closing.to = Spans.end(closing, at: at, now: now)
     closing.endedAt = max(closing.startedAt, min(now, stoppedAt ?? now))
+    lastEnd = (closing.ref, closing.to)
     append(closing)
     if clearStore { store.save(nil) }
     // Like a paused move: the next play begins with the same reason (`isBareMove`, `carried`).
@@ -341,6 +361,24 @@ final class SpanRecorder {
     if reachable || clock().timeIntervalSince(s.startedAt) >= Spans.MAX_SPAN {
       cut(book, at: at, playing: playing, speed: speed)
     }
+  }
+
+  /// The engine's every tick while playing, with where the player is (`at`). Play gone on from the
+  /// open span past a file of unknown length into a later file whose whole-book seconds are behind
+  /// the span's end (`Timeline.playsOnBehind`) ends the span where the earlier file was last heard
+  /// and opens the next at `at` as a `jump` (`open`): as a `continue` the server's backstop
+  /// (`resume_behind`) refuses it and every span after it until the listener moves, and the next
+  /// cut would end the span at its last keep. True when it cut.
+  @discardableResult
+  func playsOn(_ book: PlayingBook, at: SpanEnd?) -> Bool {
+    guard let s = span, s.ref == book.ref, let at else { return false }
+    let last = heard
+    heard = at
+    guard book.timeline?.playsOnBehind(was: s.to, here: at) == true else { return false }
+    // The earlier file's last tick, never behind the span's last keep.
+    close(at: last.flatMap { $0.file == s.to.file && $0.pos >= s.to.pos ? $0 : nil }, clearStore: false)
+    open(book, at: at, speed: s.speed)
+    return true
   }
 
   /// Bring the open span up to `at` (never back: a remote move landing first ends the span at

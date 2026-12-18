@@ -70,7 +70,7 @@ data class LoadedBook(
   val files: List<File>,
 ) {
   val playing: PlayingBook
-    get() = PlayingBook(ref, timeline.audio)
+    get() = PlayingBook(ref, timeline.audio, timeline)
 }
 
 /** What Now Playing reads. */
@@ -647,9 +647,20 @@ class PlayerEngine(private val context: Context, private val spans: SpanRecorder
         }
       }
     }
+    // Play gone on past a file of unknown length into a file behind it in whole-book seconds: the
+    // span ends in the earlier file and the next opens as a `jump` (SpanRecorder.playsOn), kept and
+    // cut from here.
+    val playedOn = spans.playsOn(b.playing, spanEnd(), lastAdvance)
+    if (playedOn) {
+      lastKeep = now
+      lastCut = now
+    }
     val keepDue = now.secondsSince(lastKeep) >= Spans.OPEN_SPAN_KEEP
     val cutDue = now.secondsSince(lastCut) >= Spans.CUT_INTERVAL
-    if (!keepDue && !cutDue) return
+    if (!keepDue && !cutDue) {
+      if (playedOn && exo?.isPlaying == true) savePlace(lastAdvance)
+      return
+    }
     if (keepDue) lastKeep = now
     if (cutDue) lastCut = now
     // Held by a transient focus loss there is no span, and none opens until the audio moves.

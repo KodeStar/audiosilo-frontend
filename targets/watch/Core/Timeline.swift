@@ -206,6 +206,14 @@ struct Timeline: Equatable, Sendable {
     return p > m ? -.infinity : .infinity
   }
 
+  /// Has play gone on from `was` into a later file whose whole-book seconds are behind it (the
+  /// phone's `playsOnBehind`)? Only past a file of unknown length, which plays on beyond the next
+  /// file's start: `placeBehind` then reads the later file as ahead whatever its seconds. Never with
+  /// every length known between the two. Shared cases: timeline-ties.json `playsOn`.
+  func playsOnBehind(was: SpanEnd, here: SpanEnd) -> Bool {
+    here.file != was.file && here.pos < was.pos && placeBehind(here, was) == -.infinity
+  }
+
   /// Where a skip of `delta` seconds from `positionInTrack` of file `index` lands, in play order
   /// (the phone's `skipPlace`). Across files of known length it is the whole-book skip, held to the
   /// book's ends; a file of unknown length is never skipped over: forward the place stays in it (it

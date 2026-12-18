@@ -266,7 +266,8 @@ class SynthesizeAndTimelineMathTest {
   private data class Vector(val name: String, val durations: List<Double>, val markers: List<List<Int>>,
                             val position: Double, val seconds: Double, val track: Int, val chapter: Int,
                             val playingFile: Int, val playingChapter: Int, val missingPathAt: Int? = null,
-                            val steps: List<Step> = emptyList(), val skips: List<Skip> = emptyList())
+                            val steps: List<Step> = emptyList(), val skips: List<Skip> = emptyList(),
+                            val playsOn: List<PlayOn> = emptyList())
 
   /** From `at` ([file, seconds in it]) previous and next land at [file, seconds in it], or nowhere. */
   @Serializable
@@ -275,6 +276,10 @@ class SynthesizeAndTimelineMathTest {
   /** A skip of `by` seconds from `at` ([file, seconds in it]) lands at `to`. */
   @Serializable
   private data class Skip(val at: List<Double>, val by: Double, val to: List<Double>)
+
+  /** Play gone on from `from` to `to` ([file, seconds in it]) went on behind (`playsOnBehind`). */
+  @Serializable
+  private data class PlayOn(val from: List<Double>, val to: List<Double>, val behind: Boolean)
 
   @Test
   fun sharedTimelineTies() {
@@ -309,6 +314,11 @@ class SynthesizeAndTimelineMathTest {
       for (skip in v.skips) {
         val to = t.skipPlace(skip.at[0].toInt(), skip.at[1], skip.by)
         assertEquals("${v.name} ${skip.by} from ${skip.at}", skip.to, listOf(to.index.toDouble(), to.positionInTrack))
+      }
+      for (run in v.playsOn) {
+        val was = requireNotNull(t.spanEnd(run.from[0].toInt(), run.from[1]))
+        val here = requireNotNull(t.spanEnd(run.to[0].toInt(), run.to[1]))
+        assertEquals("${v.name} ${run.from} to ${run.to}", run.behind, t.playsOnBehind(was, here))
       }
     }
   }

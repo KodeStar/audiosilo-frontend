@@ -151,6 +151,89 @@ class SpanRecorderTest {
     assertNotNull("one still open", r.span)
   }
 
+  /** 2.mp3 has no known length, so 2.mp3 and 3.mp3 both start at 60 and 2.mp3 plays on past it. */
+  private val tiedBook: PlayingBook
+    get() {
+      val t = Timeline.of(makeBook(relPath = folder.path, files = listOf(
+        file("A/Folder/1.mp3", 0, 60.0), file("A/Folder/2.mp3", 1, 0.0), file("A/Folder/3.mp3", 2, 60.0))))
+      return PlayingBook(folder, t.audio, t)
+    }
+
+  // The 10a fixture's run-on (fe#463): 2.mp3 plays on to 160 whole-book seconds, then 3.mp3 starts at
+  // 60. As a `continue` the server refuses the span in 3.mp3 (`resume_behind`) and every one after.
+  @Test
+  fun playRunOnPastAFileOfUnknownLengthOpensTheNextFileAsAJump() {
+    val b = tiedBook
+    val r = recorder()
+    r.open(b, at(150.0, "A/Folder/2.mp3", 90.0), 1.0)
+    clock.advance(5.0)
+    r.keep(at(155.0, "A/Folder/2.mp3", 95.0))
+    clock.advance(3.0)
+    assertFalse(r.playsOn(b, at(158.0, "A/Folder/2.mp3", 98.0)))
+    clock.advance(0.5)
+    assertTrue(r.playsOn(b, at(60.3, "A/Folder/3.mp3", 0.3)))
+    clock.advance(15.0)
+    r.tick(b, at(75.3, "A/Folder/3.mp3", 15.3), playing = true, reachable = true, speed = 1.0)
+    clock.advance(2.0)
+    r.close(at(77.3, "A/Folder/3.mp3", 17.3))
+    assertEquals(listOf(ListeningStart.RESUME, ListeningStart.JUMP, ListeningStart.CONTINUE), listens.map { it.start })
+    // The span ends at 2.mp3's last tick, not its last keep: what was heard there counts.
+    assertEquals("A/Folder/2.mp3", listens[0].toFile)
+    assertEquals(98.0, listens[0].toFilePos!!, 0.0)
+    assertEquals("A/Folder/3.mp3", listens[1].fromFile)
+    assertEquals(60.3, listens[1].fromPos, 0.0)
+  }
+
+  // Missed by the ticks (a cut first): the span ends at its last keep, the next still a `jump`.
+  @Test
+  fun aCutPastAFileOfUnknownLengthOpensTheNextFileAsAJump() {
+    val b = tiedBook
+    val r = recorder()
+    r.open(b, at(150.0, "A/Folder/2.mp3", 90.0), 1.0)
+    clock.advance(5.0)
+    r.keep(at(155.0, "A/Folder/2.mp3", 95.0))
+    clock.advance(10.0)
+    r.tick(b, at(65.0, "A/Folder/3.mp3", 5.0), playing = true, reachable = true, speed = 1.0)
+    clock.advance(15.0)
+    r.tick(b, at(80.0, "A/Folder/3.mp3", 20.0), playing = true, reachable = true, speed = 1.0)
+    assertEquals(listOf(ListeningStart.RESUME, ListeningStart.JUMP), listens.map { it.start })
+    assertEquals(listOf("A/Folder/2.mp3", "A/Folder/3.mp3"), listens.map { it.toFile })
+  }
+
+  // Not a run-on: lengths all known (no timeline), within one file, back into an earlier file, a book
+  // loaded again (it plays from its resume).
+  @Test
+  fun onlyPlayGoneOnPastAFileOfUnknownLengthIsAJump() {
+    val b = tiedBook
+    val r = recorder()
+    r.open(PlayingBook(folder, 100.0), at(150.0, "A/Folder/2.mp3", 90.0), 1.0)
+    clock.advance(5.0)
+    assertFalse(r.playsOn(PlayingBook(folder, 100.0), at(62.0, "A/Folder/3.mp3", 2.0)))
+    assertFalse(r.playsOn(b, at(155.0, "A/Folder/2.mp3", 95.0)))
+    r.close(at(155.0, "A/Folder/2.mp3", 95.0))
+    r.prepareStart(ListeningStart.RESUME)
+    r.open(b, at(62.0, "A/Folder/3.mp3", 2.0), 1.0)
+    clock.advance(5.0)
+    assertFalse(r.playsOn(b, at(155.0, "A/Folder/2.mp3", 95.0)))
+    r.close(null)
+    assertEquals(listOf(ListeningStart.RESUME, ListeningStart.RESUME), listens.map { it.start })
+  }
+
+  // A stall closed the span in 2.mp3 and the audio moved on into 3.mp3 (the engine opens it then).
+  @Test
+  fun playOpeningPastAFileOfUnknownLengthAfterAStopIsAJump() {
+    val b = tiedBook
+    val r = recorder()
+    r.open(b, at(150.0, "A/Folder/2.mp3", 90.0), 1.0)
+    clock.advance(8.0)
+    r.close(at(158.0, "A/Folder/2.mp3", 98.0))
+    clock.advance(6.0)
+    r.open(b, at(61.0, "A/Folder/3.mp3", 1.0), 1.0)
+    clock.advance(5.0)
+    r.close(null)
+    assertEquals(listOf(ListeningStart.RESUME, ListeningStart.JUMP), listens.map { it.start })
+  }
+
   @Test
   fun aMoveGoesBackByThePlayOrderItIsGiven() {
     val r = recorder()

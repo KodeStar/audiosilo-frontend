@@ -2827,7 +2827,8 @@ media GETs only.
   file, else its own end, else its file's known end, else it shows none
   (`NowPlayingTimes.of`'s `offsets`). The phone, watch-core (XCTest) and wear-core (JUnit)
   read the same cases in `watch-core/Tests/WatchCoreTests/Fixtures/timeline-ties.json`
-  (fe#348): steps, skips, and a chapter that maps to no file (marker file -1). The save
+  (fe#348): steps, skips, and a chapter that maps to no file (marker file -1); the watches
+  also read its `playsOn` cases (`Timeline.playsOnBehind`; the phone's is private to `store.ts`). The save
   floor (`resumeFloor`) is a whole-book place with its file, compared in
   play order (`placeBehind`): across a file of unknown length a later file is ahead and an
   earlier one behind, whatever the seconds. Raised into such a later file, it takes that
@@ -4486,7 +4487,14 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   span's start (a failed file's last tick after a cut moved on, or a file of unknown length, which
   starts where the one before it did) ends it where it was last seen, never before its start, and
   a cut still opens the next where the player is. On Wear a keep that cut so reads as a cut
-  (`playingTick`), and a close keeps the player's own place, not the span's end.
+  (`playingTick`), and a close keeps the player's own place, not the span's end. Play gone on
+  from a file of unknown length into a later one whose whole-book seconds are behind the span's
+  end (`Timeline.playsOnBehind`, the phone's `playsOnBehind`; `PlayingBook.timeline` carries the
+  play order) ends the span at the earlier file's last tick and opens the next as a `jump`
+  (`SpanRecorder.playsOn`, every engine tick while playing); a span opened after one closed
+  there (a cut first, a Wear stall) is a `jump` too, until the next load (`prepareStart`). As a
+  `continue` the server's `resume_behind` refused every span in that file until the listener
+  moved (fe#463).
   The watches recover a bare move's reason after a kill: the next span, when it is that
   book's and a resume from this watch's
   own place, takes its reason (`recoveredMove`; not when `Resume.plan` took the server's row,

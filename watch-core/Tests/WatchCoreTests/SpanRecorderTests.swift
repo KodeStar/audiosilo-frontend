@@ -232,6 +232,86 @@ final class SpanRecorderTests: XCTestCase {
     XCTAssertEqual(listens.map(\.start), [.resume, .movedBack])
   }
 
+  /// 2.mp3 has no known length, so 2.mp3 and 3.mp3 both start at 60 and 2.mp3 plays on past it.
+  var tiedBook: PlayingBook {
+    let t = Timeline(book: makeBook(relPath: folder.path, files: [
+      file("A/Folder/1.mp3", seq: 0, duration: 60), file("A/Folder/2.mp3", seq: 1, duration: 0),
+      file("A/Folder/3.mp3", seq: 2, duration: 60),
+    ]))
+    return PlayingBook(ref: folder, audioDuration: t.audio, timeline: t)
+  }
+
+  // The 10a fixture's run-on (fe#463): 2.mp3 plays on to 160 whole-book seconds, then 3.mp3 starts
+  // at 60. As a `continue` the server refuses the span in 3.mp3 (`resume_behind`) and every one after.
+  func testPlayRunOnPastAFileOfUnknownLengthOpensTheNextFileAsAJump() {
+    let b = tiedBook
+    let r = recorder()
+    r.open(b, at: at(150, "A/Folder/2.mp3", 90), speed: 1)
+    clock.advance(5)
+    r.keep(at: at(155, "A/Folder/2.mp3", 95))
+    clock.advance(3)
+    XCTAssertFalse(r.playsOn(b, at: at(158, "A/Folder/2.mp3", 98)))
+    clock.advance(0.5)
+    XCTAssertTrue(r.playsOn(b, at: at(60.3, "A/Folder/3.mp3", 0.3)))
+    clock.advance(15)
+    r.tick(b, at: at(75.3, "A/Folder/3.mp3", 15.3), playing: true, reachable: true, speed: 1)
+    clock.advance(2)
+    r.close(at: at(77.3, "A/Folder/3.mp3", 17.3))
+    XCTAssertEqual(listens.map(\.start), [.resume, .jump, .continue])
+    // The span ends at 2.mp3's last tick, not its last keep: what was heard there counts.
+    XCTAssertEqual(listens[0].toFile, "A/Folder/2.mp3")
+    XCTAssertEqual(listens[0].toFilePos, 98)
+    XCTAssertEqual(listens[1].fromFile, "A/Folder/3.mp3")
+    XCTAssertEqual(listens[1].fromPos, 60.3)
+  }
+
+  // Missed by the ticks (a cut first): the span ends at its last keep, the next still a `jump`.
+  func testACutPastAFileOfUnknownLengthOpensTheNextFileAsAJump() {
+    let b = tiedBook
+    let r = recorder()
+    r.open(b, at: at(150, "A/Folder/2.mp3", 90), speed: 1)
+    clock.advance(5)
+    r.keep(at: at(155, "A/Folder/2.mp3", 95))
+    clock.advance(10)
+    r.tick(b, at: at(65, "A/Folder/3.mp3", 5), playing: true, reachable: true, speed: 1)
+    clock.advance(15)
+    r.tick(b, at: at(80, "A/Folder/3.mp3", 20), playing: true, reachable: true, speed: 1)
+    XCTAssertEqual(listens.map(\.start), [.resume, .jump])
+    XCTAssertEqual(listens.map(\.toFile), ["A/Folder/2.mp3", "A/Folder/3.mp3"])
+  }
+
+  // Not a run-on: lengths all known (no timeline), within one file, back into an earlier file, a
+  // book loaded again (it plays from its resume).
+  func testOnlyPlayGoneOnPastAFileOfUnknownLengthIsAJump() {
+    let b = tiedBook
+    let r = recorder()
+    r.open(PlayingBook(ref: folder, audioDuration: 100), at: at(150, "A/Folder/2.mp3", 90), speed: 1)
+    clock.advance(5)
+    XCTAssertFalse(r.playsOn(PlayingBook(ref: folder, audioDuration: 100), at: at(62, "A/Folder/3.mp3", 2)))
+    XCTAssertFalse(r.playsOn(b, at: at(155, "A/Folder/2.mp3", 95)))
+    r.close(at: at(155, "A/Folder/2.mp3", 95))
+    r.prepareStart(.resume)
+    r.open(b, at: at(62, "A/Folder/3.mp3", 2), speed: 1)
+    clock.advance(5)
+    XCTAssertFalse(r.playsOn(b, at: at(155, "A/Folder/2.mp3", 95)))
+    r.close(at: nil)
+    XCTAssertEqual(listens.map(\.start), [.resume, .resume])
+  }
+
+  // A stall closed the span in 2.mp3 and the audio moved on into 3.mp3 (Wear opens it then).
+  func testPlayOpeningPastAFileOfUnknownLengthAfterAStopIsAJump() {
+    let b = tiedBook
+    let r = recorder()
+    r.open(b, at: at(150, "A/Folder/2.mp3", 90), speed: 1)
+    clock.advance(8)
+    r.close(at: at(158, "A/Folder/2.mp3", 98))
+    clock.advance(6)
+    r.open(b, at: at(61, "A/Folder/3.mp3", 1), speed: 1)
+    clock.advance(5)
+    r.close(at: nil)
+    XCTAssertEqual(listens.map(\.start), [.resume, .jump])
+  }
+
   func testASeekWhilePausedSendsTheMoveAsASpanOfItsOwn() {
     acks.ack(folder, version: 41)
     let r = recorder()

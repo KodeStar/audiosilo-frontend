@@ -26,7 +26,7 @@ struct LoadedBook: Equatable {
   /// The local file per timeline file, in order.
   var urls: [URL]
 
-  var playing: PlayingBook { PlayingBook(ref: ref, audioDuration: timeline.audio) }
+  var playing: PlayingBook { PlayingBook(ref: ref, audioDuration: timeline.audio, timeline: timeline) }
 }
 
 @MainActor
@@ -646,7 +646,14 @@ final class WatchAudioEngine: NSObject, ObservableObject {
         return
       }
     }
-    var moved = false
+    // Play gone on past a file of unknown length into a file behind it in whole-book seconds: the
+    // span ends in the earlier file and the next opens as a `jump` (`SpanRecorder.playsOn`), kept
+    // and cut from here.
+    var moved = spans.playsOn(b.playing, at: spanEnd())
+    if moved {
+      lastKeep = now
+      lastCut = now
+    }
     if now.timeIntervalSince(lastKeep) >= Spans.OPEN_SPAN_KEEP {
       lastKeep = now
       spans.keep(at: spanEnd())

@@ -192,6 +192,7 @@ final class SynthesizeAndTimelineMathTests: XCTestCase {
       let track, chapter, playingFile, playingChapter: Int
       let steps: [Step]?
       let skips: [Skip]?
+      let playsOn: [PlayOn]?
     }
     /// From `at` ([file, seconds in it]) previous and next land at [file, seconds in it], or nowhere.
     struct Step: Decodable {
@@ -203,6 +204,11 @@ final class SynthesizeAndTimelineMathTests: XCTestCase {
       let at: [Double]
       let by: Double
       let to: [Double]
+    }
+    /// Play gone on from `from` to `to` ([file, seconds in it]) went on behind (`playsOnBehind`).
+    struct PlayOn: Decodable {
+      let from, to: [Double]
+      let behind: Bool
     }
     let url = try XCTUnwrap(Bundle.module.url(forResource: "timeline-ties", withExtension: "json"))
     for v in try JSONDecoder().decode([Vector].self, from: Data(contentsOf: url)) {
@@ -239,6 +245,11 @@ final class SynthesizeAndTimelineMathTests: XCTestCase {
       for skip in v.skips ?? [] {
         let to = t.skipPlace(index: Int(skip.at[0]), positionInTrack: skip.at[1], by: skip.by)
         XCTAssertEqual([Double(to.index), to.positionInTrack], skip.to, "\(v.name) \(skip.by) from \(skip.at)")
+      }
+      for run in v.playsOn ?? [] {
+        let was = try XCTUnwrap(t.spanEnd(index: Int(run.from[0]), positionInTrack: run.from[1]))
+        let here = try XCTUnwrap(t.spanEnd(index: Int(run.to[0]), positionInTrack: run.to[1]))
+        XCTAssertEqual(t.playsOnBehind(was: was, here: here), run.behind, "\(v.name) \(run.from) to \(run.to)")
       }
     }
   }

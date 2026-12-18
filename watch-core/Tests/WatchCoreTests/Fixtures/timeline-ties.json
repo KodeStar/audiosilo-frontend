@@ -204,5 +204,28 @@
       { "at": [1, 160], "next": [2, 0], "previous": [1, 150] },
       { "at": [0, 140], "next": [0, 150], "previous": [0, 100] }
     ]
+  },
+  {
+    "name": "play runs on past a file of unknown length into a later file behind it",
+    "durations": [60, 0, 40],
+    "markers": [
+      [0, 0],
+      [1, 0],
+      [2, 0]
+    ],
+    "position": 70,
+    "track": 1,
+    "seconds": 10,
+    "chapter": 1,
+    "playingFile": 2,
+    "playingChapter": 2,
+    "playsOn": [
+      { "from": [1, 100], "to": [2, 5], "behind": true },
+      { "from": [1, 3], "to": [2, 1], "behind": true },
+      { "from": [1, 100], "to": [1, 101], "behind": false },
+      { "from": [0, 59], "to": [1, 1], "behind": false },
+      { "from": [0, 59], "to": [2, 0], "behind": false },
+      { "from": [2, 5], "to": [1, 100], "behind": false }
+    ]
   }
 ]
