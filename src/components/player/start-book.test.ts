@@ -411,6 +411,32 @@ describe('startBookInPlace', () => {
     }
   });
 
+  // fe#468: the same book asked again from another place while the first start waited for
+  // the network: the later start is the one that plays, never both.
+  it('gives way to a start of the same book from another place made during the network wait', async () => {
+    useDownloads.setState({ entries: { [`c1:2:${target.path}`]: downloadedEntry() } });
+    mockDeviceOnline = undefined;
+    try {
+      let answer!: (online: boolean | undefined) => void;
+      const reading = new Promise<boolean | undefined>((resolve) => {
+        answer = resolve;
+      });
+      mockFirstNetwork.mockImplementation(() => reading);
+      const waiting = startBookInPlace(target);
+      const elsewhere = startBookInPlace(target, { position: 60 });
+      expect(elsewhere).not.toBe(waiting);
+      answer(undefined);
+      await expect(waiting).resolves.toBe(false);
+      await expect(elsewhere).resolves.toBe(true);
+      expect(mockPlayBook).toHaveBeenCalledTimes(1);
+      // The later start's place (`playBook`'s fifth argument).
+      expect(mockPlayBook.mock.calls[0][4]).toBe(60);
+    } finally {
+      mockDeviceOnline = true;
+      mockFirstNetwork.mockReset();
+    }
+  });
+
   // The store still asks the place while the network is unknown: begun here, its wait runs
   // beside the start instead of after it (a car's 10 s for a start).
   it('reads the place early from the download while the network stays unknown', async () => {

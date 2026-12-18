@@ -118,7 +118,7 @@ export function startBookInPlace(
   if (running && latestStart === key) return running;
   latestStart = key;
   const askedAt = how.askedAt ?? bookPlayPressed(target.connectionId);
-  const start: Promise<boolean> = startNow(target, opts, how, askedAt).finally(() => {
+  const start: Promise<boolean> = startNow(target, opts, how, askedAt, key).finally(() => {
     // Only its own entry: a later start of the same book may have replaced it.
     if (starting.get(key) === start) starting.delete(key);
   });
@@ -195,6 +195,7 @@ async function startNow(
   opts: StartOptions,
   how: StartHow,
   askedAt: number,
+  startKey: string,
 ): Promise<boolean> {
   if (!mayActFor(target.connectionId)) return false;
   // A downloaded book from its saved place: its place is read beside its item and chapters
@@ -206,7 +207,14 @@ async function startNow(
   let online = isDeviceOnline();
   if (download && online === undefined && reachableClient()) {
     online = await waitForDeviceOnline();
-    if (!mayActFor(target.connectionId) || !isLatestStart(key) || how.wanted?.() === false)
+    // The last tap wins by its whole start, not the book alone (fe#468): the same book asked
+    // again from another place (a chapter, the car's play) during the wait takes over.
+    if (
+      !mayActFor(target.connectionId) ||
+      !isLatestStart(key) ||
+      latestStart !== startKey ||
+      how.wanted?.() === false
+    )
       return false;
   }
   const asked = download && online ? reachableClient() : null;
