@@ -74,7 +74,7 @@ export function EpisodePage({ libraryId, path }: { libraryId: number; path: stri
   const { t } = useTranslation();
   const cid = useScopedCid();
   const bookQuery = useBook(libraryId, path);
-  const { data: book, isLoading, refetch } = bookQuery;
+  const { data: book, isLoading, error, refetch } = bookQuery;
   const unread = useUnreadQuery(bookQuery);
   usePageTitle(book ? bookTitle(book.title, path) : undefined);
   const paddingBottom = useMiniPlayerInset();
@@ -97,6 +97,7 @@ export function EpisodePage({ libraryId, path }: { libraryId: number; path: stri
           message={t('book.loadError')}
           onRetry={() => refetch()}
           offline={unread === 'offline' ? t('common.offlinePage') : undefined}
+          error={error}
         />
       </View>
     );

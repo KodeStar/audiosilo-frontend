@@ -289,7 +289,7 @@ function BrowseContent() {
           onRetry={() => refetch()}
           className="mx-4 lg:mx-8"
           offline={offline ? t('common.offlinePage') : undefined}
-          away={away}
+          error={error}
         />
       )}
 

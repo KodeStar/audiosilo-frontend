@@ -480,7 +480,7 @@ function BookPage() {
     // A 404 or 403 is a book that isn't there for this listener: no Retry (CONNECT-13).
     if (isNotInLibraryError(error)) return <NotInLibraryState />;
     // `offline`: the book waits for the network, or failed without one (no Retry can work).
-    // `away`: its server isn't answering, with the kept copy above (fe#603).
+    // Its server isn't answering: says so, with the kept copy above (fe#603).
     return (
       <View className="flex-1 gap-2 p-4">
         {keptBook ? <KeptBook connectionId={cid} book={keptBook} path={path} /> : null}
@@ -489,7 +489,7 @@ function BookPage() {
           message={t('book.loadError')}
           onRetry={() => refetch()}
           offline={unread === 'offline' ? t('common.offlinePage') : undefined}
-          away={away}
+          error={error}
           kept={!!keptBook}
         />
       </View>
