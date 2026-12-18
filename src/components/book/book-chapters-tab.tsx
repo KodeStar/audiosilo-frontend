@@ -82,6 +82,8 @@ export type BookChaptersTabProps = {
   /** Each file's whole-book start, in play order (`fileStartsOf`); none: the whole-book
    * rule. */
   fileStarts?: readonly number[];
+  /** Each file's rel path, in the same order: the saved place's file, also one no row opens in. */
+  filePaths?: readonly string[];
   /** The row the listener is in (`rowAt`), or -1 before the start. */
   current: number;
   finished: boolean;
@@ -117,6 +119,7 @@ export function BookChaptersTab({
   position,
   place,
   fileStarts = NO_STARTS,
+  filePaths,
   current: currentRow,
   finished,
   loaded,
@@ -166,7 +169,7 @@ export function BookChaptersTab({
           episode={episode}
           onJump={onJump}
           stepJumpFrom={(at, dir) =>
-            stepJump(list.rows, fileStarts, at, at === position ? place : undefined, dir)
+            stepJump(list.rows, fileStarts, at, at === position ? place : undefined, dir, filePaths)
           }
         />
       ) : null}

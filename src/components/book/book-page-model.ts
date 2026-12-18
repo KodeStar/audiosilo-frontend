@@ -333,9 +333,14 @@ export function stepJump(
   position: number,
   place: FilePlace | undefined,
   dir: 1 | -1,
+  /** Each file's rel path, in the order of `fileStarts`: the saved place's file even when no
+   * row opens in it (else it is found by its rows). */
+  filePaths?: readonly string[],
 ): Jump {
   if (hasTiedFiles(fileStarts) && rows.some((r) => r.jump.file)) {
-    const file = place && rows.find((r) => r.jump.file?.path === place.path)?.fileIndex;
+    const listed = place && filePaths ? filePaths.indexOf(place.path) : -1;
+    const file =
+      listed >= 0 ? listed : place && rows.find((r) => r.jump.file?.path === place.path)?.fileIndex;
     const from =
       place && file !== undefined && file >= 0
         ? { index: file, positionInTrack: place.pos }

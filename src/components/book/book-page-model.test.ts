@@ -340,6 +340,27 @@ describe('stepJump', () => {
     });
   });
 
+  it('steps from a saved file no chapter opens in, by the book its files list', () => {
+    // b opens no chapter (a's last runs on through it); the place is 30 s into b.
+    const unopened = chapterList({
+      chapters: chapters.filter((c) => c.file_path !== 'A/B/b.mp3'),
+      files,
+      chapterStarts: chapterStartsOf(
+        chapters.filter((c) => c.file_path !== 'A/B/b.mp3'),
+        files,
+      ),
+      total: 240,
+      interval: 1800,
+      bookPath: 'A/B',
+    }).rows;
+    const paths = files.map((f) => f.rel_path);
+    // Next is c's chapter, never a's at 100 (whole-book 30 read in the first tied file).
+    expect(stepJump(unopened, starts, 30, b(30), 1, paths)).toEqual({
+      position: 200,
+      file: { path: 'A/B/c.mp3', pos: 0 },
+    });
+  });
+
   it('plays on from the saved place past the last chapter', () => {
     const c = { path: 'A/B/c.mp3', pos: 20 };
     expect(stepJump(rows, starts, 220, c, 1)).toEqual({ position: 220, file: c });

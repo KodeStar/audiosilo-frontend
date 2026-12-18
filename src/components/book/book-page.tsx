@@ -391,6 +391,7 @@ function BookPage() {
   // Each file's whole-book start: the Chapters tab's Previous and Next on a book not loaded
   // step in file order where files share one (`stepJump`).
   const fileStarts = useMemo(() => fileStartsOf(files), [files]);
+  const filePaths = useMemo(() => files.map((f) => f.rel_path), [files]);
   // The chapters at those offsets, for the place offers' words ("Chapter 3, 4:10"), so the
   // place they name is where a press plays from on the player's timeline.
   const placedChapters = useMemo(
@@ -565,6 +566,7 @@ function BookPage() {
             position,
             place: savedFile,
             fileStarts,
+            filePaths,
             current,
             finished,
             loaded,
