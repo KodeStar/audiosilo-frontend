@@ -31,7 +31,7 @@ export function ServerAwayState({
   return (
     <EmptyState
       icon="offline"
-      title={t('common.serverAway.title', { name })}
+      title={t('shell.notAnswering', { name })}
       hint={t(kept ? 'common.serverAway.keptPage' : 'common.serverAway.page')}
       className={className}
     />

@@ -56,7 +56,6 @@
     "offlinePage": "This page shows once its server answers.",
     "offlineList": "This list shows once its server answers.",
     "serverAway": {
-      "title": "{{name}} isn't answering",
       "unnamed": "The server",
       "page": "This page loads again once the server answers.",
       "keptPage": "This is the last copy we had. The page loads again once the server answers.",

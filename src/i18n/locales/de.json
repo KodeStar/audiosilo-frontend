@@ -56,7 +56,6 @@
     "offlinePage": "Diese Seite erscheint, sobald ihr Server antwortet.",
     "offlineList": "Diese Liste erscheint, sobald ihr Server antwortet.",
     "serverAway": {
-      "title": "{{name}} antwortet nicht",
       "unnamed": "Der Server",
       "page": "Diese Seite lädt erneut, sobald der Server antwortet.",
       "keptPage": "Das ist der zuletzt geladene Stand. Die Seite lädt erneut, sobald der Server antwortet.",
