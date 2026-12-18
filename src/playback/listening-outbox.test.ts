@@ -69,6 +69,7 @@ import {
   discardFailed,
   MAX_COULD_NOT_SYNC,
   fitKeepalive,
+  flushAllOutboxes,
   flushOutbox,
   GIVE_UP_AGE_MS,
   LIVE_SPAN_MS,
@@ -784,6 +785,48 @@ describe('flushOutbox', () => {
     await flushOutbox('c1');
     expect(await outboxEvents('c1')).toHaveLength(1);
     expect(reachability.noteFailure).toHaveBeenCalledWith('c1', starting);
+  });
+
+  // fe#610: a proxy's 502 or 504, or Cloudflare's 52x, for a server that is down is no answer:
+  // everything is kept and the server checked; marked down, the next flushes send nothing into
+  // the error, and once it answers the same events go, in the same order, unchanged.
+  it.each([502, 504, 520, 521, 522, 523, 524])(
+    "holds what waits behind a gateway's %i until the server answers again",
+    async (status) => {
+      await appendEvents('c1', [listen('a'), listen('b')]);
+      const gateway = new ApiError(status, 'Bad Gateway');
+      const down = client(async () => {
+        throw gateway;
+      });
+      await flushOutbox('c1');
+      expect(down.syncListening).toHaveBeenCalledTimes(1);
+      expect(reachability.noteFailure).toHaveBeenCalledWith('c1', gateway);
+      const before = await outboxEvents('c1');
+      expect(before.map((e) => e.event.id)).toEqual(['a', 'b']);
+      // The check found it down: a pause, a cut or the foreground sends nothing meanwhile.
+      (reachability.isReachable as jest.Mock).mockReturnValue(false);
+      await flushOutbox('c1');
+      await flushAllOutboxes();
+      expect(down.syncListening).toHaveBeenCalledTimes(1);
+      // Back (`onReconnect`): the very events, in order.
+      (reachability.isReachable as jest.Mock).mockReturnValue(true);
+      const up = client(async (body) => answer(body));
+      await flushOutbox('c1');
+      expect(sent(up)).toHaveLength(1);
+      expect(sent(up)[0].events).toEqual(before.map((e) => e.event));
+      expect(await outboxEvents('c1')).toEqual([]);
+    },
+  );
+
+  it("a sign-out's last chance still tries a server marked down", async () => {
+    await appendEvents('c1', [listen('a')]);
+    (reachability.isReachable as jest.Mock).mockReturnValue(false);
+    const c = client(async (body) => answer(body));
+    await flushOutbox('c1');
+    expect(c.syncListening).not.toHaveBeenCalled();
+    await flushOutbox('c1', { lastChance: true });
+    expect(c.syncListening).toHaveBeenCalledTimes(1);
+    expect(await outboxEvents('c1')).toEqual([]);
   });
 
   it('sends in chunks of 200, round after round', async () => {
@@ -1627,12 +1670,12 @@ describe('flushOutbox', () => {
       } finally {
         (reachability.isReachable as jest.Mock).mockReturnValue(true);
       }
-      // Back since: the finish still never left this device.
+      // Back since: the finish still never left this device (the flush held it, fe#610).
       const taken = await withdrawFinish('c1', 3, 'Author/Book');
       expect(taken.unsent).toBe(true);
       expect(await outboxEvents('c1')).toEqual([]);
       await flushOutbox('c1');
-      expect(c.syncListening).toHaveBeenCalledTimes(1);
+      expect(c.syncListening).not.toHaveBeenCalled();
     });
 
     it.each([500, 503, 521, 522, 523])('a finish refused with %i is unsent', async (status) => {
