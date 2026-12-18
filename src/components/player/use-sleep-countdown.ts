@@ -47,7 +47,7 @@ export function useSleepPill(): { active: boolean; text: string | null; label: s
     ? t('player.sleepTimer.keepListening')
     : active && timer && remaining !== null
       ? t('player.sleepTimer.pillRunning', {
-          label: t(timer.key, timer.params),
+          label: t(timer.key, timer.params ?? {}),
           time: formatClock(remaining),
         })
       : t('player.sleepTimer.title');

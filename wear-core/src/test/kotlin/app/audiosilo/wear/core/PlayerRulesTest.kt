@@ -25,6 +25,9 @@ private fun chapter(i: Int, offset: Double, length: Double, title: String = "") 
 /** Three chapters of 10 minutes. */
 private val chapters = listOf(chapter(0, 0.0, 600.0), chapter(1, 600.0, 600.0), chapter(2, 1200.0, 600.0))
 
+/** A book of one 30 minute file with those chapters. */
+private val chaptered = Timeline.of(makeBook(duration = 1800.0, chapters = chapters))
+
 class SpeedAndSkipTest {
   @Test
   fun clampsSpeedToTheProductRangeAndNotANumberToOne() {
@@ -231,7 +234,7 @@ class ResumeTest {
 
   @Test
   fun withNoPlaceHereTheServersRowIsTakenAndAcked() {
-    assertEquals(plan(900.0, tookRow = true), Resume.plan(null, row(), "watch", null, 1800.0))
+    assertEquals(plan(900.0, tookRow = true), Resume.plan(null, row(), "watch", null, book1800))
   }
 
   @Test
@@ -239,7 +242,7 @@ class ResumeTest {
     val local = LocalPlace(300.0, "a.mp3", 300.0, at)
     assertEquals(
       plan(300.0, "a.mp3", 300.0),
-      Resume.plan(local, row(device = "watch", updatedAt = "2026-10-25T07:59:58Z"), "watch", 2, 1800.0),
+      Resume.plan(local, row(device = "watch", updatedAt = "2026-10-25T07:59:58Z"), "watch", 2, book1800),
     )
   }
 
@@ -280,7 +283,7 @@ class ResumeTest {
       assertEquals(
         v.name,
         plan(e.position, e.file, e.filePos, e.start, e.unfinish, e.tookRow),
-        Resume.plan(local, row, "watch", v.ackVersion, 1800.0, clockSkewMs = v.clockSkewMs ?: 0.0),
+        Resume.plan(local, row, "watch", v.ackVersion, book1800, clockSkewMs = v.clockSkewMs ?: 0.0),
       )
     }
   }
@@ -299,7 +302,7 @@ class ResumeTest {
     val local = LocalPlace(571.945, "a.mp3", 571.945, at)
     val sent = row(position = 640.73, device = "watch", version = 29)
     for (ack in listOf(25, 29)) {
-      assertEquals(plan(640.73, tookRow = true), Resume.plan(local, sent, "watch", ack, 1800.0))
+      assertEquals(plan(640.73, tookRow = true), Resume.plan(local, sent, "watch", ack, book1800))
     }
   }
 
@@ -307,7 +310,7 @@ class ResumeTest {
   fun ownRowMustHaveADifferentPlaceAndBeAtLeastTheAcknowledgedVersion() {
     val local = LocalPlace(300.0, "a.mp3", 20.0, at)
     for (sent in listOf(row(position = 300.0, device = "watch", version = 29), row(device = "watch", version = 28))) {
-      assertEquals(plan(300.0, "a.mp3", 20.0), Resume.plan(local, sent, "watch", 29, 1800.0))
+      assertEquals(plan(300.0, "a.mp3", 20.0), Resume.plan(local, sent, "watch", 29, book1800))
     }
   }
 
@@ -319,7 +322,7 @@ class ResumeTest {
     val r = row(position = 1800.0, finished = true, version = 29, device = "watch", finishedAt = "2026-10-25T07:00:00Z")
     assertEquals(
       plan(300.0, "a.mp3", 20.0, ListeningStart.JUMP, unfinish = true),
-      Resume.plan(local, r, "watch", 29, 1800.0),
+      Resume.plan(local, r, "watch", 29, book1800),
     )
   }
 
@@ -328,14 +331,14 @@ class ResumeTest {
     val local = LocalPlace(300.0, at = at)
     val sent = row(position = 640.73, device = "watch", version = 29, updatedAt = "2026-10-25T08:00:10Z")
     for (skew in listOf(10_000.0, 15_000.0)) {
-      assertEquals(plan(300.0), Resume.plan(local, sent, "watch", 29, 1800.0, clockSkewMs = skew))
+      assertEquals(plan(300.0), Resume.plan(local, sent, "watch", 29, book1800, clockSkewMs = skew))
     }
   }
 
   @Test
   fun anotherDevicesNewerPlaceAtAnUnseenVersionIsTaken() {
     val local = LocalPlace(300.0, at = at)
-    val p = Resume.plan(local, row(), "watch", 4, 1800.0)
+    val p = Resume.plan(local, row(), "watch", 4, book1800)
     assertEquals(900.0, p.position, 0.0)
     assertTrue(p.tookRow)
   }
@@ -343,8 +346,8 @@ class ResumeTest {
   @Test
   fun aSeenVersionOrAnOlderRowLeavesThePlaceHere() {
     val local = LocalPlace(300.0, at = at)
-    assertEquals(300.0, Resume.plan(local, row(version = 4), "watch", 4, 1800.0).position, 0.0)
-    val older = Resume.plan(local, row(updatedAt = "2026-10-25T07:00:00.000Z"), "watch", 1, 1800.0)
+    assertEquals(300.0, Resume.plan(local, row(version = 4), "watch", 4, book1800).position, 0.0)
+    val older = Resume.plan(local, row(updatedAt = "2026-10-25T07:00:00.000Z"), "watch", 1, book1800)
     assertEquals(300.0, older.position, 0.0)
     assertFalse(older.tookRow)
   }
@@ -352,16 +355,16 @@ class ResumeTest {
   @Test
   fun offlineTheWatchsPlaceElseTheStart() {
     val local = LocalPlace(300.0, at = at)
-    assertEquals(300.0, Resume.plan(local, null, "watch", null, 1800.0).position, 0.0)
-    assertEquals(plan(0.0), Resume.plan(null, null, "watch", null, 1800.0))
+    assertEquals(300.0, Resume.plan(local, null, "watch", null, book1800).position, 0.0)
+    assertEquals(plan(0.0), Resume.plan(null, null, "watch", null, book1800))
   }
 
   @Test
   fun aFinishedBookOrAPlaceAtTheEndStartsAgainWithUnfinishAndRestart() {
-    val finished = Resume.plan(null, row(position = 1800.0, finished = true), "watch", null, 1800.0)
+    val finished = Resume.plan(null, row(position = 1800.0, finished = true), "watch", null, book1800)
     assertEquals(plan(0.0, start = ListeningStart.RESTART, unfinish = true, tookRow = true), finished)
     val local = LocalPlace(1798.0, at = at)
-    val end = Resume.plan(local, null, "watch", null, 1800.0)
+    val end = Resume.plan(local, null, "watch", null, book1800)
     assertEquals(ListeningStart.RESTART, end.start)
     assertEquals(0.0, end.position, 0.0)
   }
@@ -373,7 +376,7 @@ class ResumeTest {
     val r = row(position = 1800.0, finished = true, version = 5, device = "watch", finishedAt = "2026-10-25T08:30:00Z")
     assertEquals(
       plan(0.0, start = ListeningStart.RESTART, unfinish = true, tookRow = true),
-      Resume.plan(local, r, "watch", 5, 1800.0),
+      Resume.plan(local, r, "watch", 5, book1800),
     )
   }
 
@@ -393,11 +396,11 @@ class ResumeTest {
       )
     assertEquals(
       plan(300.0, start = ListeningStart.JUMP, unfinish = true),
-      Resume.plan(local, r, "watch", 5, 1800.0, clockSkewMs = 15_000.0),
+      Resume.plan(local, r, "watch", 5, book1800, clockSkewMs = 15_000.0),
     )
     assertEquals(
       plan(0.0, start = ListeningStart.RESTART, unfinish = true, tookRow = true),
-      Resume.plan(local, r, "watch", 5, 1800.0),
+      Resume.plan(local, r, "watch", 5, book1800),
     )
   }
 
@@ -405,8 +408,8 @@ class ResumeTest {
   fun anotherDevicesRowIsComparedWithThePlaceHereOnTheWatchsClock() {
     val local = LocalPlace(300.0, at = at)
     val r = row(version = 6, updatedAt = "2026-10-25T08:00:10.000Z")
-    assertEquals(plan(300.0), Resume.plan(local, r, "watch", 5, 1800.0, clockSkewMs = 15_000.0))
-    assertEquals(plan(900.0, tookRow = true), Resume.plan(local, r, "watch", 5, 1800.0))
+    assertEquals(plan(300.0), Resume.plan(local, r, "watch", 5, book1800, clockSkewMs = 15_000.0))
+    assertEquals(plan(900.0, tookRow = true), Resume.plan(local, r, "watch", 5, book1800))
   }
 
   @Test
@@ -422,7 +425,7 @@ class ResumeTest {
       )
     assertEquals(
       plan(0.0, start = ListeningStart.RESTART, unfinish = true, tookRow = true),
-      Resume.plan(local, r, "watch", 5, 1800.0),
+      Resume.plan(local, r, "watch", 5, book1800),
     )
   }
 
@@ -430,7 +433,7 @@ class ResumeTest {
   fun aFinishedRowWithThisWatchsEventsWaitingLeavesThePlaceHere() {
     val local = LocalPlace(300.0, "a.mp3", 300.0, at)
     val r = row(position = 1800.0, finished = true, version = 6, device = "watch", finishedAt = "2026-10-25T08:30:00Z")
-    assertEquals(plan(300.0, "a.mp3", 300.0), Resume.plan(local, r, "watch", 5, 1800.0, waiting = true))
+    assertEquals(plan(300.0, "a.mp3", 300.0), Resume.plan(local, r, "watch", 5, book1800, waiting = true))
   }
 
   // Moved back into a book after its end and never played then: a listen never unfinishes, so the
@@ -449,7 +452,7 @@ class ResumeTest {
       )
     assertEquals(
       plan(300.0, "a.mp3", 300.0, ListeningStart.JUMP, unfinish = true),
-      Resume.plan(local, r, "watch", 5, 1800.0),
+      Resume.plan(local, r, "watch", 5, book1800),
     )
   }
 
@@ -478,7 +481,7 @@ class ResumeTest {
   @Test
   fun aPlaceThatIsNotANumberIsTheStart() {
     val local = LocalPlace(Double.NaN, "a.mp3", Double.NaN, at)
-    val p = Resume.plan(local, null, "watch", null, 1800.0)
+    val p = Resume.plan(local, null, "watch", null, book1800)
     assertEquals(0.0, p.position, 0.0)
     assertNull(p.file)
   }
@@ -506,7 +509,7 @@ class SleepTimerTest {
 
   @Test
   fun aDurationTimerCountsDownListeningOnly() {
-    var t = SleepTimer.arm(SleepMode.Minutes(15), 0.0, 1.0, chapters, 1800.0)
+    var t = SleepTimer.arm(SleepMode.Minutes(15), 0.0, 1.0, chaptered, 0)
     assertEquals(900.0, t.left(0.0, 1.0), 0.0)
     t = t.played(600.0)
     assertFalse(t.due(600.0))
@@ -520,19 +523,19 @@ class SleepTimerTest {
 
   @Test
   fun endOfChapterStopsAtTheNextEndAtLeast30sAway() {
-    val t = SleepTimer.arm(SleepMode.EndOfChapter, 100.0, 1.0, chapters, 1800.0)
+    val t = SleepTimer.arm(SleepMode.EndOfChapter, 100.0, 1.0, chaptered, 0)
     assertEquals(600.0, t.stopAt)
     assertEquals(150.0, t.left(300.0, 2.0), 0.0)
     assertFalse(t.due(599.0))
     assertTrue(t.due(599.6))
     // 20 s from a chapter end: the next one.
-    assertEquals(1200.0, SleepTimer.arm(SleepMode.EndOfChapter, 580.0, 1.0, chapters, 1800.0).stopAt)
+    assertEquals(1200.0, SleepTimer.arm(SleepMode.EndOfChapter, 580.0, 1.0, chaptered, 0).stopAt)
   }
 
   @Test
   fun endOfChapterWithNoChapterEndLeftAimsAtTheBooksEndElseFifteenMinutes() {
-    assertEquals(1800.0, SleepTimer.arm(SleepMode.EndOfChapter, 100.0, 1.0, emptyList(), 1800.0).stopAt)
-    val fallback = SleepTimer.arm(SleepMode.EndOfChapter, 1790.0, 1.0, chapters, 1800.0)
+    assertEquals(1800.0, SleepTimer.arm(SleepMode.EndOfChapter, 100.0, 1.0, book1800, 0).stopAt)
+    val fallback = SleepTimer.arm(SleepMode.EndOfChapter, 1790.0, 1.0, chaptered, 0)
     assertNull(fallback.stopAt)
     assertEquals(SleepMode.Minutes(15), fallback.mode)
     assertEquals(900.0, fallback.remaining, 0.0)
@@ -540,7 +543,7 @@ class SleepTimerTest {
 
   @Test
   fun aShortPauseKeepsTheCountdownALongOneReArmsItAnAbandonedOneEndsIt() {
-    var t = SleepTimer.arm(SleepMode.Minutes(30), 0.0, 1.0, emptyList(), 1800.0)
+    var t = SleepTimer.arm(SleepMode.Minutes(30), 0.0, 1.0, book1800, 0)
     t = t.played(1200.0)
     t = t.paused(t0)
     assertEquals(600.0, t.resumed(t0.addingSeconds(5.0 * 60))?.remaining)
@@ -551,7 +554,7 @@ class SleepTimerTest {
 
   @Test
   fun aChapterTimerOutlivesAPause() {
-    val t = SleepTimer.arm(SleepMode.EndOfChapter, 100.0, 1.0, chapters, 1800.0).paused(t0)
+    val t = SleepTimer.arm(SleepMode.EndOfChapter, 100.0, 1.0, chaptered, 0).paused(t0)
     assertEquals(600.0, t.resumed(t0.addingSeconds(5.0 * 3600))?.stopAt)
   }
 }

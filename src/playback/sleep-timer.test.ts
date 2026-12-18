@@ -1,4 +1,4 @@
-import type { Chapter } from '@/api/types';
+import type { Book, Chapter } from '@/api/types';
 import { playerStoreMock, type MockNowPlaying } from '@/testing/player-store-mock';
 
 // The sleep timer reads the player store for `nowPlaying`, the book position, the
@@ -26,6 +26,8 @@ const BOOK_A = () => book('author/book-a.m4b', { chapters: [], total: 0 });
 /* eslint-disable import/first */
 import { act, renderHook } from '@testing-library/react-native';
 
+import vectors from '../../watch-core/Tests/WatchCoreTests/Fixtures/timeline-ties.json';
+import { buildBookQueue } from '@/playback/book-queue';
 import { engineTick } from '@/playback/engine-ticks';
 import { noteInteraction, resetInteractions } from '@/playback/last-interaction';
 import {
@@ -1067,6 +1069,46 @@ describe('sleep timer', () => {
         useSleepTimer.getState().startChapterTimer();
         // Not Three A's end at 90, which is 30 s into Two.
         expect(useSleepTimer.getState().pauseAtPosition).toBeNull();
+      });
+
+      // The vectors the watches' sleep timers read too (timeline-ties.json `sleep`, fe#662):
+      // armed by the listener at [file, seconds in it], where it stops; null is a duration.
+      type SleepVector = (typeof vectors)[number] & {
+        sleep?: { at: number[]; stopAt: number | null }[];
+      };
+      const sleepVectors = (vectors as SleepVector[]).filter((v) => v.sleep);
+      it.each(sleepVectors)('$name (shared with the watches)', (v) => {
+        const files = v.durations.map((duration, seq) => ({
+          rel_path: `p${seq}`,
+          seq,
+          duration,
+          size: 1,
+          format: 'mp3',
+        }));
+        const chapters = v.markers.map(([f, start, end], index) => ({
+          ...chapter(index, 0, 0),
+          file_path: `p${f}`,
+          start,
+          end: end ?? 0,
+        }));
+        const {
+          offsets,
+          total,
+          chapters: laid,
+        } = buildBookQueue(null, 2, {
+          library_id: 2,
+          rel_path: 'x',
+          duration: 0,
+          files,
+          chapters,
+        } as unknown as Book);
+        for (const { at, stopAt } of v.sleep ?? []) {
+          useSleepTimer.getState().cancel();
+          setBook(book('author/vector/', { chapters: laid, total, offsets }));
+          inTrack(at[0], offsets[at[0]] + at[1]);
+          useSleepTimer.getState().startChapterTimer({ allowEndOfBook: true });
+          expect([at, useSleepTimer.getState().pauseAtPosition]).toEqual([at, stopAt]);
+        }
       });
 
       it("still stops at the end of the playing file's own chapter", () => {

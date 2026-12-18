@@ -624,7 +624,7 @@ final class AppModel: ObservableObject {
     let me = Files.deviceId
     let skew = outbox.state.clockSkewMs ?? 0
     let plan = Resume.plan(local: local, row: row, deviceId: me, ackVersion: acks.ackVersion(record.ref),
-                           total: timeline.total, waiting: outbox.events.contains { $0.ref == record.ref },
+                           timeline: timeline, waiting: outbox.events.contains { $0.ref == record.ref },
                            clockSkewMs: skew)
     if plan.tookRow, let row {
       if row.finished {

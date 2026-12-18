@@ -329,14 +329,15 @@ object Resume {
    * an unseen version. A place at the end (or a finished row taken) starts again with an `unfinish` and a
    * `restart` span. A place the watch keeps over the row may still be offered (`Offers.offerOf`).
    * `waiting`: the book has events still to send (this watch's own unfinish may be among them, so
-   * the server's finished row is not news).
+   * the server's finished row is not news). The end is read where the place resumes in `timeline`
+   * (`Timeline.atEnd`): never from a file of unknown length (fe#660).
    */
   fun plan(
     local: LocalPlace?,
     row: ProgressRow?,
     deviceId: String,
     ackVersion: Int?,
-    total: Double,
+    timeline: Timeline,
     waiting: Boolean = false,
     clockSkewMs: Double = 0.0,
   ): ResumePlan {
@@ -362,7 +363,7 @@ object Resume {
     if (!take.position.isFinite() || take.position < 0) {
       take = take.copy(position = 0.0, file = null, filePos = null)
     }
-    if (Skips.atEnd(take.position, total)) return restart(take.tookRow)
+    if (timeline.atEnd(take.position, take.file, take.filePos)) return restart(take.tookRow)
     return take
   }
 

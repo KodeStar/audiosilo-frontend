@@ -416,9 +416,13 @@ object PhoneMessages {
 
   // Reading JSON values
 
+  /**
+   * A whole JSON number. Numbers only (fe#412): a string of digits is no number, as the phone's
+   * `WearRules.integer` and `watch-model.ts` read them (the phone has only ever sent numbers).
+   */
   fun int(v: JsonElement?): Int? {
     val p = v as? JsonPrimitive ?: return null
-    if (p.isString) return p.content.toIntOrNull()
+    if (p.isString) return null
     val d = p.doubleOrNull ?: return null
     return if (d == kotlin.math.floor(d) && d >= Int.MIN_VALUE && d <= Int.MAX_VALUE) d.toInt() else null
   }
@@ -432,12 +436,13 @@ object PhoneMessages {
   /**
    * A user or library id (fe#285): any whole number to `MAX_ID` either way (the server's are 64
    * bits, the phone's exact to 2^53; 32 bits refused a real account), read from its own digits so
-   * none is rounded; past that, or not whole, it is no id.
+   * none is rounded; past that, or not whole, or a string of digits (fe#412, as [int]), it is no id.
    */
   fun id(v: JsonElement?): Long? {
     val p = v as? JsonPrimitive ?: return null
+    if (p.isString) return null
     // A Double past a Long saturates to one, which the range refuses.
-    val n = p.content.toLongOrNull() ?: p.takeUnless { it.isString }?.doubleOrNull?.takeIf { it == kotlin.math.floor(it) }?.toLong()
+    val n = p.content.toLongOrNull() ?: p.doubleOrNull?.takeIf { it == kotlin.math.floor(it) }?.toLong()
     return n?.takeIf { it in -MAX_ID..MAX_ID }
   }
 

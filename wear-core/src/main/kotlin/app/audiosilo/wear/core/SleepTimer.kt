@@ -3,6 +3,8 @@
 // listening time only (frozen while paused, re-armed at full length after a pause past 20 minutes,
 // ended after one past 2 hours), and an end of chapter timer stops at the next chapter end at least
 // 30 s of wall clock ahead (else at the end of the book; with no book left, a 15 minute timer).
+// Where files share a start, only an end the phone's `chapterTimerTarget` would stop at
+// (`Timeline.endsReachable`).
 package app.audiosilo.wear.core
 
 import java.time.Instant
@@ -75,15 +77,25 @@ data class SleepTimer(
         SleepMode.EndOfChapter,
       )
 
-    /** Arm `mode` at `position`. */
-    fun arm(mode: SleepMode, position: Double, rate: Double, chapters: List<Chapter>, total: Double): SleepTimer =
+    /**
+     * Arm `mode` at `position` (whole-book seconds) in file `playing` of `timeline`. The phone's
+     * `chapterTimerTarget` with the book's end allowed: in a book whose files share a start, a chapter
+     * end, or the book's, that falls inside a file of unknown length is no stop (`endsReachable`,
+     * `bookEndReachable`).
+     */
+    fun arm(mode: SleepMode, position: Double, rate: Double, timeline: Timeline, playing: Int): SleepTimer =
       when (mode) {
         is SleepMode.Minutes -> SleepTimer(mode, max(1, mode.minutes) * 60.0, null, null)
         SleepMode.EndOfChapter -> {
-          val next = nextChapterEnd(chapters, position, rate, MIN_CHAPTER_SECONDS)
+          val next = nextChapterEnd(timeline.chapters, position, rate, MIN_CHAPTER_SECONDS, timeline.endsReachable(playing))
+          val total = timeline.total
           if (next != null) {
             SleepTimer(mode, 0.0, next.endPosition, null)
-          } else if (total > 0 && wallClockSeconds(total - position, rate) > MIN_CHAPTER_SECONDS) {
+          } else if (
+            timeline.bookEndReachable(playing) &&
+              total > 0 &&
+              wallClockSeconds(total - position, rate) > MIN_CHAPTER_SECONDS
+          ) {
             SleepTimer(mode, 0.0, total, null)
           } else {
             SleepTimer(SleepMode.Minutes(FALLBACK_MINUTES), FALLBACK_MINUTES * 60.0, null, null)

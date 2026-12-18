@@ -109,6 +109,8 @@ class BookDownload(
 
   private suspend fun attempt(): Outcome {
       if ((index.record(ref) ?: return Outcome.Gone).files.isEmpty()) readItem()
+      // Removed while the item was read: nothing more is asked of the server (fe#413).
+      if (!kept()) return Outcome.Gone
       var answer = server.prepareRenditions(ref)
       if (!checkSpace(answer)) return Outcome.Failed
       while (true) {
@@ -128,20 +130,30 @@ class BookDownload(
           is RenditionPlan.Action.Poll -> {
             if (RenditionPlan.preparedTooLong(started, clock())) return waitLonger()
             sleep(RenditionPlan.workerDelay(action.after, answer))
+            if (!kept()) return Outcome.Gone
             answer = server.renditionStatus(ref)
           }
           is RenditionPlan.Action.PrepareAgain -> {
             if (RenditionPlan.preparedTooLong(started, clock())) return waitLonger()
             sleep(RenditionPlan.workerDelay(action.after, answer))
+            if (!kept()) return Outcome.Gone
             answer = server.prepareRenditions(ref)
           }
         }
       }
   }
 
-  /** The item and chapters first: the timeline orders the files and lasts offline. */
+  /** The book is still on this watch: while it is not, nothing more is asked of the server (fe#413). */
+  private fun kept() = index.record(ref) != null
+
+  /**
+   * The item and chapters first: the timeline orders the files and lasts offline. Each read is
+   * asked only while the book is still here (fe#413), and a removed book's item is not kept (it
+   * went with the book).
+   */
   private suspend fun readItem() {
     val book = server.item(ref)
+    if (!kept()) return
     // Kept as "no chapters", a passing failure would stay in the book's timeline for good.
     val chapters =
       try {
@@ -149,10 +161,10 @@ class BookDownload(
       } catch (e: APIError) {
         if (RenditionPlan.meansNoChapters(e)) null else throw e
       }
+    if (!kept()) return
     val serverPlace = orNull { server.progress(ref) }
     currentCoroutineContext().ensureActive()
     val cache = ItemCache(book, chapters, serverPlace)
-    // Not for a book removed meanwhile (its item went with it).
     val r = index.record(ref) ?: return
     index.whileKept(r) { storage.saveItem(ref, cache) } ?: return
     val timeline = cache.timeline

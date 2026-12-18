@@ -367,7 +367,7 @@ export function UpNextCard({
       />
       <View className={cn('gap-1', large ? 'w-full' : 'min-w-0 flex-1')}>
         <Text variant="eyebrow" numberOfLines={linesFor(2, large)}>
-          {t(`player.finished.${reason.key}`, reason.values)}
+          {t(`player.finished.${reason.key}`, reason.values ?? {})}
         </Text>
         <Text variant="heading" numberOfLines={linesFor(2, large)}>
           {next.title}
