@@ -14,6 +14,7 @@ import { useReducedMotion } from 'react-native-reanimated';
 import { isNotInLibraryError } from '@/api/client';
 import {
   historyQuery,
+  listedBook,
   qk,
   useBook,
   useBookMeta,
@@ -60,6 +61,7 @@ import { playFailedToast } from '@/components/player/play-failed';
 import { useIsDownloaded } from '@/downloads/store';
 import { CONTENT_WIDTH, useLayout } from '@/lib/layout';
 import { useUnreadQuery } from '@/lib/offline-state';
+import { useServerAway } from '@/lib/server-away';
 import { useOpen } from '@/lib/open';
 import {
   type BookTab,
@@ -106,6 +108,7 @@ import {
 import { BookSkeleton } from './book-skeleton';
 import { BookTabPanel } from './book-tab-panel';
 import { HeroActions } from './hero-actions';
+import { KeptBook } from './kept-book';
 import { PlaceOfferLine } from './place-offer-line';
 
 /** How long the page trusts its book's bookmarks and notes (the tab counts and pins):
@@ -256,7 +259,13 @@ function BookPage() {
   const bookQuery = useBook(libraryId, path);
   const { data: book, isLoading, error, refetch } = bookQuery;
   const unread = useUnreadQuery(bookQuery);
-  usePageTitle(book ? bookTitle(book.title, path) : undefined);
+  // Its server isn't answering (a reload while it is down): the book as a list this device
+  // kept names it (Home's rows, Up next, a library page; the startup cache keeps some across
+  // a reload), shown until the page loads again (fe#603).
+  const away = useServerAway(cid, error);
+  const keptBook = !book && away ? listedBook(cid, libraryId, path) : undefined;
+  const shownBook = book ?? keptBook;
+  usePageTitle(shownBook ? bookTitle(shownBook.title, path) : undefined);
   const { data: chapterData, isLoading: chaptersLoading } = useChapters(libraryId, path);
   const { data: libraries } = useLibraries();
   // Offline the live list may never come: the name the server last listed (PLAYER-09).
@@ -468,13 +477,18 @@ function BookPage() {
     // A 404 or 403 is a book that isn't there for this listener: no Retry (CONNECT-13).
     if (isNotInLibraryError(error)) return <NotInLibraryState />;
     // `offline`: the book waits for the network, or failed without one (no Retry can work).
+    // `away`: its server isn't answering; the last copy of the book this device has shows
+    // above, and the page loads again by itself once the server answers.
     return (
-      <View className="flex-1 p-4">
+      <View className="flex-1 gap-2 p-4">
+        {keptBook ? <KeptBook connectionId={cid} book={keptBook} path={path} /> : null}
         <LoadFailedNote
           cid={cid}
           message={t('book.loadError')}
           onRetry={() => refetch()}
           offline={unread === 'offline' ? t('common.offlinePage') : undefined}
+          away={away}
+          kept={!!keptBook}
         />
       </View>
     );

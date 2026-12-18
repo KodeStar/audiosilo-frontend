@@ -6793,7 +6793,15 @@ under their empty state).
   `unreadSources` (a source held for the network is `waiting`, and so is one whose `/server`
   flag is). A page whose failure is `LoadFailedNote` (book, episode, folder) hands it the hint
   (`offline`), so the sign-in state still comes first. A new screen with a skeleton does the
-  same. The
+  same. A server that isn't answering while the device has a network (fe#603,
+  `src/lib/server-away.ts` `useServerAway`: the server marked down by reachability and the
+  failure no answer of its own, a gateway's 502 or 504 included) is no "Could not load"
+  either: the book and folder pages hand `LoadFailedNote` `away` (`ServerAwayState`,
+  `src/components/layout/server-away.tsx`: "<server> isn't answering", the page loads again
+  once it answers, no Retry: `onReconnect` reads the server's queries again). The folder page
+  keeps a listing read before under `ServerAwayLine`; the book page shows the book as a list
+  this device keeps names it (`listedBook`, `KeptBook`). Only once reachability marks the
+  server down: a single failed read whose check found it up keeps its Retry. The
   surface is `<OfflineState hint>`: the offline icon, `common.offlineTitle`, and the caller's
   hint, to which
   `useOfflineHint` adds `common.offlineDownloads` only where downloads exist
