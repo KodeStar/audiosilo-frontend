@@ -1255,7 +1255,8 @@ library: `cachedPodcastLibrary`, `useIsPodcastLibrary`).
   (only then a picker), the device region for Apple only. Artwork loads only through the
   server's proxy with the media token (`discoveryArtworkUrl` refuses any other URL), and a
   failed load asks the proxy why (`probeDiscoveryArtwork`, a GET) before it mounts again:
-  ready at once, a 4xx never, anything else on `artworkRetryDelay`'s schedule, a 429 / 503
+  ready at once, showing the bytes the probe brought as a `data:` URI (each ask spends one of
+  the caller's artwork tokens, fe#466), a 4xx never, anything else on `artworkRetryDelay`'s schedule, a 429 / 503
   after its `Retry-After` when that is longer (at most 60 s; never shorter, so a busy server's
   1 s can't spend the four tries in a burst) (`artwork-retry.ts`). All copy for refusals lives in
   `find-shows-model.ts`; a code it does not know reads as the general line. A search read

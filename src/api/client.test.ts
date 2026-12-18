@@ -3508,6 +3508,7 @@ describe('ApiClient finding shows (Bridge Phase 2d-2)', () => {
         statusText: `status ${status}`,
         headers: { get: (name: string) => lower.get(name.toLowerCase()) ?? null },
         text: () => Promise.resolve(raw),
+        arrayBuffer: () => Promise.resolve(new TextEncoder().encode(raw).buffer),
       } as unknown as Response);
     });
     globalThis.fetch = mock as unknown as typeof globalThis.fetch;
@@ -3659,7 +3660,10 @@ describe('ApiClient finding shows (Bridge Phase 2d-2)', () => {
   it('asks a result artwork again with GET, reading the refusal and its Retry-After', async () => {
     const url = client().discoveryArtworkUrl(golden2c3.itunes.results[0].artwork_url)!;
     const m = installAnswers(() => ({ status: 200, text: 'jpeg' }));
-    await expect(client().probeDiscoveryArtwork(url)).resolves.toBeUndefined();
+    // The image comes back as a data: URI, for the image to show without asking again.
+    await expect(client().probeDiscoveryArtwork(url)).resolves.toBe(
+      'data:image/jpeg;base64,anBlZw==',
+    );
     expect(call(m).url.toString()).toBe(url);
     expect(call(m).init.method).toBe('GET');
     // The token rides in the URL, as the image's does.

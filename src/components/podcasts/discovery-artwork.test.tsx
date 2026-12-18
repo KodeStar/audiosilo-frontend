@@ -20,7 +20,7 @@ const proxied = (rel: string | null): string | null =>
 const mockArtworkUrl = jest.fn(proxied);
 let mockProxyHeaders: Record<string, string> | undefined;
 // Asking the URL again after a failed load (fe#126): no answer unless a test says.
-const mockProbe = jest.fn((_url: string, _signal?: AbortSignal): Promise<void> =>
+const mockProbe = jest.fn((_url: string, _signal?: AbortSignal): Promise<string> =>
   Promise.reject(new TypeError('Failed to fetch')),
 );
 const mockApi = {
@@ -113,17 +113,29 @@ describe('DiscoveryArtwork', () => {
     expect(image()!.props.source).toEqual({ uri: `https://s${other}&token=m` });
   });
 
-  it('asks the URL once after a failed load and mounts again at once when it answers', async () => {
-    mockProbe.mockImplementation(() => Promise.resolve());
-    await render(<DiscoveryArtwork connectionId="c1" artworkUrl={REL} size={56} />);
+  it('asks the URL once after a failed load and shows what that answer brought (fe#466)', async () => {
+    const jpeg = 'data:image/jpeg;base64,/9j/AA==';
+    mockProbe.mockImplementation(() => Promise.resolve(jpeg));
+    mockProxyHeaders = { 'X-Proxy': 'secret' };
+    const view = await render(<DiscoveryArtwork connectionId="c1" artworkUrl={REL} size={56} />);
     await fail();
+    expect(mockProbe).toHaveBeenCalledTimes(1);
     expect(mockProbe).toHaveBeenCalledWith(
       'https://s/api/v1/podcasts/discovery/artwork?id=abc&token=m',
       expect.any(AbortSignal),
     );
     await act(async () => jest.advanceTimersByTime(0));
-    expect(image()).not.toBeNull();
+    // Mounted again with the probe's bytes: the URL is not asked a second time.
+    expect(image()!.props.source).toEqual({ uri: jpeg });
     expect(mockMounts).toBe(2);
+    // Another URL asks its own.
+    mockArtworkUrl.mockImplementation((rel) => (rel ? `https://s${rel}&token=m` : null));
+    const other = '/api/v1/podcasts/discovery/artwork?id=def';
+    await view.rerender(<DiscoveryArtwork connectionId="c1" artworkUrl={other} size={56} />);
+    expect(image()!.props.source).toEqual({
+      uri: `https://s${other}&token=m`,
+      headers: { 'X-Proxy': 'secret' },
+    });
   });
 
   it("waits the server's Retry-After when the probe is turned away with one", async () => {

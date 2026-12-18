@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 
+import { bytesToBase64 } from '@/lib/base64';
 import { webOrigin } from '@/lib/base-url';
 import { createBatchLoader } from '@/lib/batch-loader';
 import { READALONG_ALIGN } from '@/lib/bridge-jobs';
@@ -1838,17 +1839,19 @@ export class ApiClient {
   /** Ask for a directory result's artwork once more, to hear why its image failed to load
    * (fe#126): an image element never sees the status, so a failed load asks the same URL
    * here (`discoveryArtworkUrl`'s, the media token in it; the route answers HEAD 405).
-   * Resolves on a 2xx (its bytes are not read); rejects with the `ApiError` of a refusal,
-   * whose `retryAfterSeconds` is the server's `Retry-After` on a 429 or 503. */
-  probeDiscoveryArtwork(url: string, signal?: AbortSignal): Promise<void> {
+   * Resolves on a 2xx with the image as a `data:` URI, for the image to show without asking
+   * again (fe#466: each ask spends one of the caller's artwork tokens, a cached image's
+   * too); rejects with the `ApiError` of a refusal, whose `retryAfterSeconds` is the
+   * server's `Retry-After` on a 429 or 503. */
+  probeDiscoveryArtwork(url: string, signal?: AbortSignal): Promise<string> {
     const headers: Record<string, string> = {
       ...this.clientHeaders,
       ...this.proxyHeadersFor(url),
     };
     return this.send('GET', url, headers, { signal }, async (res) => {
       if (!res.ok) await readJson<void>(res);
-      // The image itself is the next mount's to load.
-      void res.body?.cancel().catch(() => undefined);
+      // Always a JPEG: the server re-encodes every result's artwork.
+      return `data:image/jpeg;base64,${bytesToBase64(new Uint8Array(await res.arrayBuffer()))}`;
     });
   }
   /** Build a stream URL. `transcode` requests an on-the-fly MP3 re-encode for

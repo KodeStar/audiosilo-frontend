@@ -7,7 +7,10 @@ const refused = (status: number, retryAfter?: number) => () =>
 
 describe('probeArtwork', () => {
   it('reads what asking the artwork again answered', async () => {
-    expect(await probeArtwork(() => Promise.resolve())).toEqual({ kind: 'ready' });
+    expect(await probeArtwork(() => Promise.resolve('data:image/jpeg;base64,AA=='))).toEqual({
+      kind: 'ready',
+      src: 'data:image/jpeg;base64,AA==',
+    });
     expect(await probeArtwork(refused(429, 4))).toEqual({ kind: 'wait', seconds: 4 });
     expect(await probeArtwork(refused(503, 1))).toEqual({ kind: 'wait', seconds: 1 });
     // A Retry-After the browser can't read (cross-origin, a date) says nothing.
@@ -31,7 +34,7 @@ describe('artworkRetryDelay', () => {
   it('waits by the probe, within the four tries', () => {
     expect(artworkRetryDelay(1)).toBe(ARTWORK_RETRY_DELAYS_MS[0]);
     expect(artworkRetryDelay(1, { kind: 'unknown' })).toBe(ARTWORK_RETRY_DELAYS_MS[0]);
-    expect(artworkRetryDelay(2, { kind: 'ready' })).toBe(0);
+    expect(artworkRetryDelay(2, { kind: 'ready', src: 'data:' })).toBe(0);
     expect(artworkRetryDelay(1, { kind: 'gone' })).toBeNull();
     expect(artworkRetryDelay(1, { kind: 'wait', seconds: 7 })).toBe(7_000);
     // Never under the schedule's wait (a busy server's 1 s would spend every try in a few
@@ -40,7 +43,8 @@ describe('artworkRetryDelay', () => {
     expect(artworkRetryDelay(2, { kind: 'wait', seconds: 1 })).toBe(ARTWORK_RETRY_DELAYS_MS[1]);
     expect(artworkRetryDelay(1, { kind: 'wait', seconds: 600 })).toBe(60_000);
     // Past the last try nothing asks again, whatever the probe said.
-    expect(artworkRetryDelay(ARTWORK_RETRY_DELAYS_MS.length + 1, { kind: 'ready' })).toBeNull();
+    const ready = { kind: 'ready', src: 'data:' } as const;
+    expect(artworkRetryDelay(ARTWORK_RETRY_DELAYS_MS.length + 1, ready)).toBeNull();
     expect(artworkRetryDelay(0)).toBeNull();
   });
 });
