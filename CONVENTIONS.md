@@ -385,11 +385,14 @@ one from `serverUrl`. The pick rule is pure (`pickAddress`): home only when a to
 connection's `server_id` (another box at the same private IP must never get the token), else away,
 else `serverUrl`. Before switching from a paired HTTPS URL to an HTTP away address, the
 player checks that away address's `server_id` tokenlessly too. A network move drops either
-probed HTTP pick. A probe that meets the start gate (503 `server_starting`, `PROBE_STARTING`)
+probed HTTP pick. Any other answer that names no server (the rate limit's 429 on `/server`, a
+proxy's 502 for a server that is down) is no answer: the phone moves to its away address, even
+from a proven home (fe#610, a decision). A probe that meets the start gate (503 `server_starting`, `PROBE_STARTING`)
 reached the address but names no server: the address in use keeps its pick only when a probe
 proved it on this network (the runner's `proven`; never the paired URL at launch or as the
 fallback, and forgotten on any network event or return to the foreground, since one Wi-Fi to
-another can keep the device's IP), any other is never picked on it, and reachability still keeps the connection offline until the API answers. The web never switches (the served player is same-origin). The runner
+another can keep the device's IP; so a home at its gate at launch is left for away until the next
+home check finds it ready, fe#610), any other is never picked on it, and reachability still keeps the connection offline until the API answers. The web never switches (the served player is same-origin). The runner
 (`src/api/address-runner.ts`, `startAddressRouting` from the root layout, native only) re-picks at
 launch, on foreground, on a network change and when reachability marks a connection offline, asks
 home again every `HOME_RECHECK_MS` in the foreground (away, to come home; on home, to notice it
@@ -2334,10 +2337,11 @@ timeline (`savedTimeline`). The Now card reads a loaded book on the player's own
 queue (its chapters and total; never its synthetic slices), so Home's percent is the
 player's after an offline run and after a server reorder. With
 no server answer it reads this device's records alone (the mirror and the offline queue)
-**only for a non-`ApiError` failure** (offline/unreachable, and
+**only when the API never answered** (`isServerAnswer` false: offline/unreachable, the start
+gate's 503 or a gateway's 502/504/52x for the server down, fe#610, and
 it has the server checked with `noteFailure`, like every request: marking it down at once
 would have the mirror's success find it up and read every query again, round and round,
-frontend#131) - an `ApiError` means
+frontend#131) - the server's own `ApiError` means
 the server ANSWERED and is rethrown, because resolving a 401 as a query *success*
 on `qk.progress` would have `provider.tsx`'s `QueryCache.onSuccess` immediately
 `clearNeedsReconnect()` the banner that same request just raised. A character shows when `reveal.chapter <= max(current, 1)` (an
@@ -3337,8 +3341,9 @@ media GETs only.
     after the server died, before reachability noticed), the finish put back; the server's
     own other 503, busy, is an answer: the edit fails and says the server is busy, to try again in a
     moment (`failureTitle` in `src/lib/failure-title.ts`, `isServerBusyError`,
-    `common.serverBusy`; a Mark as finished's edit too, and a rating or a listening goal saved;
-    a proxy's 503 reads busy as well). Mark as not finished takes the same route at its own place (`unfinish` in
+    `common.serverBusy`; a Mark as finished's edit too, and a rating, a book action or a listening goal saved;
+    a proxy's 503 reads busy as well; at the start gate they say the server is starting,
+    `common.serverStarting`, fe#610). Mark as not finished takes the same route at its own place (`unfinish` in
     `book-actions.tsx`, through `undoFinish`): a finish still waiting is taken back before its
     edit, and with the server down it fails the same way. One taken back unsent is undone
     here as an Undo is, the mirror back to its record before the finish, not at its own place:
@@ -3429,7 +3434,8 @@ media GETs only.
     a server rolled back under a stale cached `listening_stay`, goes once more as a `jump`, and the
     cached `/server` is asked again, fe#321), and an event still
     refused alone goes to the couldn't-sync list (`invalid`); a network error or 5xx keeps
-    everything. An event older than 90 days goes to the list as `too_old` unsent (the server's
+    everything (no answer from the API, the start gate's 503 or a gateway's 502/504/52x for the
+    server down, has the server checked). An event older than 90 days goes to the list as `too_old` unsent (the server's
     own bound, `syncRejectAge`, so the list's wording is true of both), so none holds its
     book pending forever. Every status but `rejected` removes
     the event; `rejected` moves it to the list. Triggers: the launch (after `recoverOpenSpan`),
@@ -3500,6 +3506,13 @@ media GETs only.
   - *Reachability.* The client turns every fetch rejection that is not a caller's cancel into a
     `NetworkError` (a `TypeError`): the app's fetch is Expo's, which rejects with a plain `Error`,
     so an offline phone was never marked unreachable and its spans were cut, not kept (W2 F1).
+    No answer from the API is that, the start gate's 503 or a gateway's (a proxy's 502 or 504,
+    Cloudflare's 520 to 524) for a server behind it that is down (`isNoAnswerError`; never a 502
+    or 504 in the server's own envelope, `fromServer`, which it writes when an upstream it asks
+    is down; fe#610): a server down behind a proxy shows offline, and what waits to sync waits
+    for it. Such an answer, and a 503's whose body never arrived, is not counted as one
+    (`onAnswer`); any request through a connection's client that gets the gate's or a
+    gateway's answer has the server checked (`onApiAway`), a write alone included.
     Native reachability follows the system network (`deviceNetworkChanged` in reachability.ts,
     a change of connected, type or internet-reachable only: Android repeats capability changes):
     losing it checks every server at once, getting it back asks the ones down at once and 4 s

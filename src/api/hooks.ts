@@ -108,6 +108,7 @@ import {
   ApiError,
   isNotInLibraryError,
   isPlainSeriesQuery,
+  isServerAnswer,
   isSignedOutError,
   type ApiClient,
   type BookListQuery,
@@ -1377,13 +1378,15 @@ export async function fetchServerProgress(
  * row or this device's own newer one); on failure fall back to this device's own places
  * (the mirror and the offline queue) **only when the server never answered**. The
  * distinction is load-bearing:
- *  - An `ApiError` means the server DID answer with an HTTP error. Rethrow it so the
- *    query fails. A 401 in particular has already flagged the connection for reconnect
+ *  - The server's own answer (`isServerAnswer`: an `ApiError`, but not its start gate's
+ *    503 nor a gateway's 502/504/52x for it down) means the server DID answer with an HTTP
+ *    error. Rethrow it so the query fails. A 401 in particular has already flagged the connection for reconnect
  *    via the client's `onAuthError`; resolving it as a *success* on `qk.progress(...)`
  *    would make provider.tsx's `QueryCache.onSuccess` immediately `clearNeedsReconnect`
  *    and wipe the banner the same request just raised. A 403 (scope/share denial) is
  *    likewise a real answer, not an excuse to serve stale local state.
- *  - Anything else (offline, DNS, `TimeoutError`) means we never reached the server:
+ *  - Anything else (offline, DNS, `TimeoutError`, the start gate, a gateway) means the
+ *    API never answered:
  *    have its server checked (`noteFailure`, frontend#131) and serve this device's own
  *    place so a downloaded book still knows where the listener is. Never marked down
  *    straight away: that read's success would have the down server checked, found up,
@@ -1414,8 +1417,9 @@ export async function fetchBookProgress(
   } catch (e) {
     // A cancelled query must stay cancelled - only a real failure falls back.
     if (signal.aborted) throw e;
-    // The server answered (any HTTP status) - propagate, never mask it with the mirror.
-    if (e instanceof ApiError) throw e;
+    // The server answered - propagate, never mask it with the mirror. Its start gate and a
+    // gateway's answer for it down are no answer from the API: the mirror stands (fe#610).
+    if (isServerAnswer(e)) throw e;
     noteFailure(connectionId, e);
     await recovered;
     return await bookPlace(undefined, connectionId, libraryId, path);

@@ -8,7 +8,7 @@ import { type Connection, sessionHydrateFailed, useSession } from '@/stores/sess
 import { effectiveUrl } from './address-route';
 import { ApiClient } from './client';
 import { noteProxyAnswer, useProxyRefusals } from './proxy-refusal';
-import { noteAnswer } from './reachability';
+import { noteAnswer, noteFailure } from './reachability';
 import type { Capabilities, ServerInfo } from './types';
 
 /**
@@ -55,7 +55,8 @@ export function resolveClient(connectionId: string): ApiClient | null {
  * screen or in the save loop) flags the connection for reconnect: the client is the one choke
  * point every request path shares. Not once the connection holds another token (a re-pair): a
  * client built before it is stale, and the connection's sign-in is not dead. Answers past
- * the start gate count for reachability (`noteAnswer`, FU-SLOWOK), by address. The client also
+ * the start gate count for reachability (`noteAnswer`, FU-SLOWOK), by address, and the gate's
+ * or a gateway's answer for the server down has it checked (`noteFailure`). The client also
  * tells whether a proxy in front of the server is turning the connection away
  * (`noteProxyAnswer`: the shell's notice, never a sign-out). A 401 is read by what the
  * connection's last `/server` answer said of the server's mark (`unauthorized_mark`,
@@ -104,6 +105,12 @@ export function connectionClient(
     // Under its id now, as above. What the cache holds, never a request.
     () => knownCapabilities(connectionOf(conn.id)?.id ?? conn.id)?.unauthorized_mark,
     (info) => acceptsServerAnswer(conn.id, url, info),
+    // The start gate or a gateway answered for the server (fe#610): have it checked, whatever
+    // the request (a write alone included), on the address the connection uses now only.
+    (e, at) => {
+      const now = connectionOf(conn.id);
+      if (now && sameUrl(at, effectiveUrl(now))) noteFailure(now.id, e);
+    },
   );
 }
 
@@ -167,3 +174,4 @@ export function whenSessionReady(fn: () => void): () => void {
   });
   return stop;
 }
+

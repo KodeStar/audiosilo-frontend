@@ -104,6 +104,49 @@ describe('per-connection reachability state machine', () => {
     }
   });
 
+  // fe#610: a gateway's answer for a server behind it that is down (a proxy's page, never the
+  // server's own envelope) is no answer: the server shows offline, and what waits to sync
+  // goes when it answers again (`onReconnect`), not into the gateway's error meanwhile.
+  it.each([502, 504, 520, 521, 522, 523, 524])(
+    "marks a server down behind a gateway's %i, and back up on its first answer",
+    async (status) => {
+      const gateway = new ApiError(status, 'Bad Gateway');
+      const serverInfo = jest.fn().mockRejectedValue(gateway);
+      mockResolveClient.mockReturnValue({ serverInfo });
+      const handler = jest.fn();
+      const off = onReconnect(handler);
+      try {
+        noteFailure('c1', gateway);
+        await jest.advanceTimersByTimeAsync(0);
+        expect(isReachable('c1')).toBe(false);
+        serverInfo.mockResolvedValue({ name: 'Hearthside' });
+        await jest.advanceTimersByTimeAsync(20_000);
+        expect(isReachable('c1')).toBe(true);
+        expect(handler).toHaveBeenCalledTimes(1);
+      } finally {
+        off();
+      }
+    },
+  );
+
+  it('leaves a server up whose own envelope says 502 (an upstream it asks is down)', async () => {
+    // `fromServer`: the server's error envelope, e.g. the metadata service unavailable.
+    const own = new ApiError(
+      502,
+      'metadata service unavailable',
+      undefined,
+      undefined,
+      false,
+      true,
+    );
+    const serverInfo = jest.fn().mockRejectedValue(own);
+    mockResolveClient.mockReturnValue({ serverInfo });
+    noteFailure('c1', own);
+    expect(serverInfo).not.toHaveBeenCalled();
+    await checkReachability('c1');
+    expect(isReachable('c1')).toBe(true);
+  });
+
   // FU-NOTEERR: one request with no answer never marks its server down by itself.
   it('has the server checked for a request with no answer, and only the check marks it down', async () => {
     const dead = deadClient();

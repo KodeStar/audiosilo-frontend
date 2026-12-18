@@ -740,17 +740,19 @@ describe('progress-sync', () => {
     expect(reachability.noteFailure).not.toHaveBeenCalled();
   });
 
-  it("loadInitialProgress takes the server's start gate as no answer, a check request", async () => {
+  it.each([
+    ['the start gate', new ApiError(503, 'the server is starting', 'server_starting')],
+    ["a proxy's 502 (fe#610)", new ApiError(502, 'Bad Gateway')],
+  ])('loadInitialProgress takes %s as no answer, a check request', async (_kind, failure) => {
     reachable.mockReturnValue(true);
-    const starting = new ApiError(503, 'the server is starting', 'server_starting');
     await loadInitialProgress(
-      fakeGetApi(() => Promise.reject(starting)),
+      fakeGetApi(() => Promise.reject(failure)),
       'c2',
       1,
       'A/Book',
     );
     expect(reachability.noteSuccess).not.toHaveBeenCalled();
-    expect(reachability.noteFailure).toHaveBeenCalledWith('c2', starting);
+    expect(reachability.noteFailure).toHaveBeenCalledWith('c2', failure);
   });
 
   // --- durable mirror + resume lookup (never restart an in-progress book from 0) ---

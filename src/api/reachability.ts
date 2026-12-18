@@ -149,7 +149,8 @@ function clientFor(connectionId: string): ApiClient | null {
 
 /**
  * Ask one connection's server whether it answers (`GET /server`: public and cheap) and
- * record what that says: the start gate counts as no answer until the API is ready. One check
+ * record what that says: the start gate counts as no answer until the API is ready, and so
+ * does a gateway's answer for the server behind it down (`isNoAnswerError`, fe#610). One check
  * per connection at a time.
  *
  * It is also how a query's outcome reaches this state (frontend#131): a query that got no

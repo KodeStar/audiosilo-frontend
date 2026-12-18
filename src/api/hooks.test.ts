@@ -191,6 +191,44 @@ describe('fetchBookProgress', () => {
     expect(mockNoteFailure).toHaveBeenCalledWith('c1', err);
   });
 
+  // fe#610: the start gate's 503 and a gateway's answer for the server down are no answer
+  // from the API: this device's place stands, and the server is checked.
+  it.each([
+    ['the start gate', new ApiError(503, 'the server is starting', 'server_starting')],
+    ["a proxy's 502", new ApiError(502, 'Bad Gateway')],
+    ["Cloudflare's 522", new ApiError(522, 'Connection timed out')],
+  ])("falls back to this device's places on %s", async (_kind, err) => {
+    const mirrored = makeProgress();
+    mockBookPlace.mockResolvedValueOnce(mirrored);
+    const api = clientThat(async () => {
+      throw err;
+    });
+
+    await expect(
+      fetchBookProgress(api, 'c1', 2, 'A/Book.m4b', new AbortController().signal),
+    ).resolves.toBe(mirrored);
+    expect(mockNoteFailure).toHaveBeenCalledWith('c1', err);
+  });
+
+  it("rethrows the server's own 502 (an upstream it asks is down): it answered", async () => {
+    const err = new ApiError(
+      502,
+      'metadata service unavailable',
+      undefined,
+      undefined,
+      false,
+      true,
+    );
+    const api = clientThat(async () => {
+      throw err;
+    });
+
+    await expect(
+      fetchBookProgress(api, 'c1', 2, 'A/Book.m4b', new AbortController().signal),
+    ).rejects.toBe(err);
+    expect(mockBookPlace).not.toHaveBeenCalled();
+  });
+
   it('falls back to the mirror on a TimeoutError too', async () => {
     const err = new TimeoutError(1000);
     const api = clientThat(async () => {
