@@ -118,10 +118,10 @@ function BrowseContent() {
   // The folder waits for the network, or failed without one: not an empty folder, and no
   // Retry can work.
   const offline = useUnreadQuery(browse) === 'offline';
-  // Its server isn't answering (fe#603): the page says so with no Retry and loads again by
-  // itself once the server answers; a folder read before keeps its last listing meanwhile.
+  // Its server isn't answering (fe#603): a folder read before keeps its last listing.
   const away = useServerAway(cid, error);
   const keptAway = away && data !== undefined;
+  const showList = keptAway || (!error && !offline);
   const paddingBottom = useMiniPlayerInset();
   const large = useLargeText();
 
@@ -280,7 +280,7 @@ function BrowseContent() {
       {isLoading ? <BrowseSkeleton /> : null}
       {keptAway ? (
         <ServerAwayLine cid={cid} className="mx-4 mb-2 mt-2 lg:mx-8" />
-      ) : !error && !offline ? null : isNotInLibraryError(error) ? (
+      ) : showList ? null : isNotInLibraryError(error) ? (
         <NotInLibraryState kind="folder" />
       ) : (
         <LoadFailedNote
@@ -293,7 +293,7 @@ function BrowseContent() {
         />
       )}
 
-      {!isLoading && (keptAway || (!error && !offline)) ? (
+      {!isLoading && showList ? (
         <View className="flex-1 flex-row">
           <FlatList
             ref={listRef}
