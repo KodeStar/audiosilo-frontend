@@ -335,10 +335,7 @@ export function stepJump(
   dir: 1 | -1,
 ): Jump {
   if (hasTiedFiles(fileStarts) && rows.some((r) => r.jump.file)) {
-    const files = new Map(
-      rows.flatMap((r) => (r.jump.file ? [[r.jump.file.path, r.fileIndex]] : [])),
-    );
-    const file = place && files.get(place.path);
+    const file = place && rows.find((r) => r.jump.file?.path === place.path)?.fileIndex;
     const from =
       place && file !== undefined && file >= 0
         ? { index: file, positionInTrack: place.pos }
