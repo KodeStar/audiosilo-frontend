@@ -114,15 +114,19 @@ export function askToSignIn(name: string, t: TFunction): string {
 }
 
 /** The grid's state when it has no stories to show: loading, empty, an error, or the
- * kid's sign-in ended (say so and who can fix it, with no Try again that can't help). */
+ * kid's sign-in ended (say so and who can fix it, with no Try again that can't help). An
+ * error while a proxy turns the kid's requests away (`proxyRefused`: the notice above says
+ * so and who can fix it) never says the server isn't answering (fe#610). */
 function StoriesState({
   stories,
   name,
   onRetry,
+  proxyRefused,
 }: {
   stories: KidsStories;
   name: string;
   onRetry: () => void;
+  proxyRefused: boolean;
 }) {
   const { t } = useTranslation();
   switch (stories.status) {
@@ -175,7 +179,9 @@ function StoriesState({
           hint={
             stories.offline
               ? t('kids.stories.offlineBody', { server: stories.serverName })
-              : t('kids.stories.errorBody', { server: stories.serverName })
+              : proxyRefused
+                ? undefined
+                : t('kids.stories.errorBody', { server: stories.serverName })
           }
           action={{ label: t('kids.stories.retry'), onPress: onRetry }}
         />
@@ -208,6 +214,7 @@ export function KidsStoriesList({
   listRef,
   contentContainerStyle,
   name = '',
+  proxyRefused = false,
 }: {
   stories: KidsStories;
   connectionId: string | null;
@@ -221,6 +228,8 @@ export function KidsStoriesList({
   contentContainerStyle?: StyleProp<ViewStyle>;
   /** The kid's name, for "Ask a grown-up to sign <name> in again." */
   name?: string;
+  /** A proxy turns the kid's requests away, said by the notice over the stories. */
+  proxyRefused?: boolean;
 }) {
   const { t } = useTranslation();
   const loadedKey = usePlayer(selectBookKey);
@@ -272,7 +281,9 @@ export function KidsStoriesList({
           ) : null}
         </View>
       }
-      ListEmptyComponent={<StoriesState stories={stories} name={name} onRetry={onRetry} />}
+      ListEmptyComponent={
+        <StoriesState stories={stories} name={name} onRetry={onRetry} proxyRefused={proxyRefused} />
+      }
       ListFooterComponent={
         ready?.more === 'loading' ? (
           <View className="items-center py-6" testID="kids-more-loading">
