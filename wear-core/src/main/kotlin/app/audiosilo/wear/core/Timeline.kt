@@ -178,22 +178,22 @@ data class Timeline(
    * Does every file from `index` to the last have a known length? Then the book's end can be told by
    * whole-book seconds from a place in that file.
    */
-  private fun lengthsKnownToEnd(from: Int): Boolean = from in offsets.indices && (from until offsets.size).all { lengthOf(it) > 0 }
+  private fun lengthsKnownToEnd(from: Int): Boolean = from in offsets.indices && lengthsKnownBetween(from, offsets.size)
 
   /**
    * Which chapter ends a stop can be told at by whole-book seconds from a place in file `playing`
-   * (the sleep timer's end of chapter, the phone's `endsReachableFrom`); null for every end: files
-   * share no start, or no file is named. Where files share a start, only the end of a chapter with a
+   * (the sleep timer's end of chapter, the phone's `endsReachableFrom`); null for every end where
+   * files share no start. Where they do, only the end of a chapter with a
    * length of its own, in the playing file or in a later one with every length up to it known. Any
    * other end falls inside a file of unknown length on the whole-book timeline (or is no end: a
    * chapter of no length there runs to its file's unknown end), and a stop there is mid-file.
    */
-  fun endsReachable(playing: Int?): ((Chapter) -> Boolean)? {
-    if (playing == null || !hasTiedFiles(offsets)) return null
+  fun endsReachable(playing: Int): ((Chapter) -> Boolean)? {
+    if (!hasTiedFiles(offsets)) return null
     return { ch ->
       ch.end > ch.start &&
         (ch.fileIndex == playing ||
-          (ch.fileIndex > playing && ch.fileIndex < offsets.size && lengthsKnownBetween(playing, ch.fileIndex)))
+          (ch.fileIndex > playing && lengthsKnownBetween(playing, ch.fileIndex)))
     }
   }
 

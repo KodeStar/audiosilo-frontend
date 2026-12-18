@@ -78,12 +78,12 @@ data class SleepTimer(
       )
 
     /**
-     * Arm `mode` at `position` (whole-book seconds) in file `playing` of `timeline` (null: not known,
-     * every end counts). The phone's `chapterTimerTarget` with the book's end allowed: in a book whose
-     * files share a start, a chapter end, or the book's, that falls inside a file of unknown length is
-     * no stop (`endsReachable`, `bookEndReachable`).
+     * Arm `mode` at `position` (whole-book seconds) in file `playing` of `timeline`. The phone's
+     * `chapterTimerTarget` with the book's end allowed: in a book whose files share a start, a chapter
+     * end, or the book's, that falls inside a file of unknown length is no stop (`endsReachable`,
+     * `bookEndReachable`).
      */
-    fun arm(mode: SleepMode, position: Double, rate: Double, timeline: Timeline, playing: Int?): SleepTimer =
+    fun arm(mode: SleepMode, position: Double, rate: Double, timeline: Timeline, playing: Int): SleepTimer =
       when (mode) {
         is SleepMode.Minutes -> SleepTimer(mode, max(1, mode.minutes) * 60.0, null, null)
         SleepMode.EndOfChapter -> {
@@ -92,7 +92,7 @@ data class SleepTimer(
           if (next != null) {
             SleepTimer(mode, 0.0, next.endPosition, null)
           } else if (
-            (playing == null || timeline.bookEndReachable(playing)) &&
+            timeline.bookEndReachable(playing) &&
               total > 0 &&
               wallClockSeconds(total - position, rate) > MIN_CHAPTER_SECONDS
           ) {

@@ -29,11 +29,11 @@ struct SleepTimer: Equatable, Sendable {
   /// When playback paused with the timer frozen.
   var pausedAt: Date?
 
-  /// Arm `mode` at `position` (whole-book seconds) in file `playing` of `timeline` (nil: not
-  /// known, every end counts). The phone's `chapterTimerTarget` with the book's end allowed: in a
-  /// book whose files share a start, a chapter end, or the book's, that falls inside a file of
-  /// unknown length is no stop (`endsReachable`, `bookEndReachable`).
-  static func arm(_ mode: SleepMode, position: Double, rate: Double, timeline: Timeline, playing: Int?) -> SleepTimer {
+  /// Arm `mode` at `position` (whole-book seconds) in file `playing` of `timeline`. The phone's
+  /// `chapterTimerTarget` with the book's end allowed: in a book whose files share a start, a
+  /// chapter end, or the book's, that falls inside a file of unknown length is no stop
+  /// (`endsReachable`, `bookEndReachable`).
+  static func arm(_ mode: SleepMode, position: Double, rate: Double, timeline: Timeline, playing: Int) -> SleepTimer {
     switch mode {
     case .minutes(let n):
       return SleepTimer(mode: mode, remaining: Double(max(1, n)) * 60, stopAt: nil, pausedAt: nil)
@@ -44,7 +44,7 @@ struct SleepTimer: Equatable, Sendable {
         return SleepTimer(mode: mode, remaining: 0, stopAt: next.endPosition, pausedAt: nil)
       }
       let total = timeline.total
-      if playing.map(timeline.bookEndReachable(from:)) ?? true, total > 0,
+      if timeline.bookEndReachable(from: playing), total > 0,
         wallClockSeconds(total - position, rate: rate) > MIN_CHAPTER_SECONDS
       {
         return SleepTimer(mode: mode, remaining: 0, stopAt: total, pausedAt: nil)

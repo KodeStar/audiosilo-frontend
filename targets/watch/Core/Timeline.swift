@@ -199,21 +199,21 @@ struct Timeline: Equatable, Sendable {
   /// Does every file from `index` to the last have a known length? Then the book's end can be told
   /// by whole-book seconds from a place in that file.
   private func lengthsKnownToEnd(from index: Int) -> Bool {
-    index >= 0 && index < offsets.count && (index..<offsets.count).allSatisfy { lengthOf($0) > 0 }
+    offsets.indices.contains(index) && lengthsKnownBetween(index, offsets.count)
   }
 
   /// Which chapter ends a stop can be told at by whole-book seconds from a place in file `playing`
-  /// (the sleep timer's end of chapter, the phone's `endsReachableFrom`); nil for every end: files
-  /// share no start, or no file is named. Where files share a start, only the end of a chapter with
+  /// (the sleep timer's end of chapter, the phone's `endsReachableFrom`); nil for every end where
+  /// files share no start. Where they do, only the end of a chapter with
   /// a length of its own, in the playing file or in a later one with every length up to it known.
   /// Any other end falls inside a file of unknown length on the whole-book timeline (or is no end:
   /// a chapter of no length there runs to its file's unknown end), and a stop there is mid-file.
-  func endsReachable(from playing: Int?) -> ((Chapter) -> Bool)? {
-    guard let playing, hasTiedFiles(offsets) else { return nil }
+  func endsReachable(from playing: Int) -> ((Chapter) -> Bool)? {
+    guard hasTiedFiles(offsets) else { return nil }
     return { ch in
       ch.end > ch.start
         && (ch.fileIndex == playing
-          || (ch.fileIndex > playing && ch.fileIndex < offsets.count && lengthsKnownBetween(playing, ch.fileIndex)))
+          || (ch.fileIndex > playing && lengthsKnownBetween(playing, ch.fileIndex)))
     }
   }
 
