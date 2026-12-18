@@ -50,7 +50,8 @@ export function watchDeviceOnline(listener: (online: boolean) => void): () => vo
 
 /**
  * The same signal read once, outside React (a start of a download offline, `playBook`): what
- * the system said last in the app (the query wiring always watches it there), the browser's
+ * the system said last in the app (watched by the screens and the query wiring while the UI
+ * is up, and by the player while a book is loaded, `store.ts`), the browser's
  * `navigator.onLine` on the web. Undefined means the native network is still unknown.
  */
 export function isDeviceOnline(): boolean | undefined {

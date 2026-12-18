@@ -3831,6 +3831,24 @@ describe('plays a downloaded book whose connection is gone', () => {
     }
   });
 
+  // The web reads `navigator.onLine` each time: nothing to keep watched.
+  it('holds no network watch for a loaded book on the web', async () => {
+    usePlayer.setState({ nowPlaying: null });
+    const watch = jest.spyOn(deviceNetwork, 'watchDeviceOnline');
+    const os = Platform.OS;
+    Platform.OS = 'web';
+    try {
+      seedDownloaded('c1');
+      await usePlayer.getState().playBook('c1', 2, makeBook(), undefined);
+      expect(usePlayer.getState().nowPlaying).not.toBeNull();
+      expect(watch).not.toHaveBeenCalled();
+      await usePlayer.getState().stop();
+    } finally {
+      Platform.OS = os;
+      watch.mockRestore();
+    }
+  });
+
   // The device run: a frozen server held a downloaded book's car start for its whole request
   // timeout, past the car's 10 s wait, and the book loaded paused.
   it("waits on its server's place only briefly, and not at all when it is unreachable", async () => {

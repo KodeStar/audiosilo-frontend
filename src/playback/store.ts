@@ -7377,10 +7377,11 @@ usePlayer.subscribe((state, prev) => {
  * going on (Android, the activity closed, the book in its service), the last watcher left
  * and the reading went back to unknown (`isDeviceOnline`), so a start made then (the car's,
  * the next book) waited for a first reading again, and a partial download's end took the
- * unknown as no network and never played on.
+ * unknown as no network and never played on. The web reads `navigator.onLine` each time.
  */
 let networkWatch: (() => void) | null = null;
 function watchNetworkWhileLoaded(loaded: boolean) {
+  if (Platform.OS === 'web') return;
   if (loaded && !networkWatch) networkWatch = watchDeviceOnline(() => {});
   else if (!loaded && networkWatch) {
     networkWatch();

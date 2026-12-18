@@ -6759,14 +6759,14 @@ under their empty state).
   online, a network Android can't name (`type: UNKNOWN`) included, and the first read never
   undoes a change the listener told before it landed). `isDeviceOnline()` returns
   undefined while the native network is unknown: before the first reading, and again once
-  the last watcher leaves. The player watches while a book is loaded (`store.ts`,
+  the last watcher leaves. The player's app watches while a book is loaded (`store.ts`,
   `watchNetworkWhileLoaded`, fe#468), so the reading outlives the screens when playback goes
   on with the app's UI gone (Android's activity closed). A downloaded book waits up to 750 ms
   for the first reading, then uses its manifest if the reading is still unknown (its queue
   too, as offline); a start asked meanwhile takes over by its whole start (the same book from
-  another place included: `startBookInPlace`'s key, fe#468). Its resume still asks the server's place then, within
-  `DOWNLOADED_PLACE_WAIT_MS`: only a known "no network" skips that read, and the start
-  begins that read beside its own (`readPlaceEarly`). Other API
+  another place included: `startBookInPlace`'s key, fe#468). Its resume still asks the
+  server's place then, within `DOWNLOADED_PLACE_WAIT_MS`: only a known "no network" skips
+  that read, and the start begins that read beside its own (`readPlaceEarly`). Other API
   requests can proceed. An iOS one-shot negative at its five-second timeout leaves
   the state unknown. An HTTP response during a reading can correct its probe (one heard
   while nothing watched never hides the next reading's), and an offline monitor event
