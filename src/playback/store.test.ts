@@ -350,6 +350,19 @@ describe('persist (via the engine snapshot transition)', () => {
     expect(mockSaveProgress).not.toHaveBeenCalled();
   });
 
+  it('refuses a report naming a file past the queue far below the floor', async () => {
+    await startBook(makeBook(), 80);
+    pushSnapshot(snap('playing', 81));
+    pushSnapshot(snap('paused', 81));
+    await flushMicrotasks();
+    mockSaveProgress.mockClear();
+    // No file of this book: its seconds are no place past the floor's file.
+    pushSnapshot(snap('playing', 5, { trackIndex: 1 }));
+    pushSnapshot(snap('paused', 5, { trackIndex: 1 }));
+    await flushMicrotasks();
+    expect(mockSaveProgress).not.toHaveBeenCalled();
+  });
+
   it('saves with finished=false mid-book and finished=true within 5s of the end', async () => {
     await startBook(makeBook(), 0);
 

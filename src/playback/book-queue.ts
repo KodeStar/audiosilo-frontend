@@ -606,15 +606,20 @@ export type FilePlaceAt = { position: number; trackIndex: number };
  * How far `place` is behind `mark` in play order, seconds (negative: ahead of it). Whole-book
  * seconds within one file, or between files whose lengths are all known; across a file of
  * unknown length the seconds say nothing, so the file order alone does: a later file is
- * ahead (`-Infinity`), an earlier one behind (`Infinity`). The resume floor's measure.
+ * ahead (`-Infinity`), an earlier one behind (`Infinity`). The resume floor's measure. A file
+ * index outside the queue has no place in its order: whole-book seconds, so a report naming
+ * one is never ahead of the floor by its index alone.
  */
 export function placeBehind(
   offsets: readonly number[],
   place: FilePlaceAt,
   mark: FilePlaceAt,
 ): number {
+  const inQueue = (i: number) => i >= 0 && i < offsets.length;
   if (
     place.trackIndex === mark.trackIndex ||
+    !inQueue(place.trackIndex) ||
+    !inQueue(mark.trackIndex) ||
     lengthsKnownBetween(offsets, place.trackIndex, mark.trackIndex)
   ) {
     return mark.position - place.position;
