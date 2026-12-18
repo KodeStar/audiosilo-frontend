@@ -67,9 +67,15 @@ export function ApiKeysSection({
           <OfflineState className="py-6" />
         ) : manager.unread === 'failed' ? (
           (serverRefusalState(manager.error, connectionId) ?? (
-            <Text variant="muted" className="p-5">
-              {t('settings.apiKeys.loadError')}
-            </Text>
+            <View className="gap-3 p-5" testID="api-keys-error">
+              <Text variant="muted">{t('settings.apiKeys.loadError')}</Text>
+              <Button
+                variant="outline"
+                className="self-start"
+                title={t('common.retry')}
+                onPress={() => void manager.refetch()}
+              />
+            </View>
           ))
         ) : manager.isLoading ? (
           <View className="gap-2 p-5" testID="api-keys-loading">
