@@ -1,4 +1,11 @@
-import { importRowLabel, opmlText, outlineFeeds, outlineTitles, rowFeedUrl } from './opml-feeds';
+import {
+  importRowLabel,
+  MAX_TITLE_BYTES,
+  opmlText,
+  outlineFeeds,
+  outlineTitles,
+  rowFeedUrl,
+} from './opml-feeds';
 
 const opml = (body: string) =>
   `<?xml version="1.0" encoding="UTF-8"?>\n<opml version="2.0"><head><title>t</title></head><body>${body}</body></opml>`;
@@ -128,12 +135,19 @@ describe('outlineTitles', () => {
     ]);
   });
 
-  it('bounds a long title, and gives none for markup it cannot read', () => {
-    const long = 'x'.repeat(600);
-    expect(outlineTitles(opml(`<outline title="${long}"/>`)).get(1)).toHaveLength(500);
-    // Counted in characters: an emoji at the bound is kept whole, never half a pair.
-    const emoji = outlineTitles(opml(`<outline title="${'x'.repeat(499)}\u{1F3A7}tail"/>`)).get(1);
-    expect(emoji).toBe(`${'x'.repeat(499)}\u{1F3A7}`);
+  it('bounds a long title in UTF-8 bytes as the server does, and none for unreadable markup', () => {
+    const title = (t: string) => outlineTitles(opml(`<outline title="${t}"/>`)).get(1);
+    expect(MAX_TITLE_BYTES).toBe(1000);
+    expect(title('x'.repeat(1000))).toHaveLength(1000);
+    expect(title('x'.repeat(1200))).toHaveLength(1000);
+    // Three-byte characters: 333 of them fit (999 bytes), never 500 characters' 1,500.
+    expect(title('日'.repeat(600))).toBe('日'.repeat(333));
+    // Cut at a character's boundary: a four-byte emoji that would cross it is left out
+    // whole, never half a surrogate pair; one that fits is kept.
+    expect(title(`${'x'.repeat(997)}\u{1F3A7}tail`)).toBe('x'.repeat(997));
+    expect(title(`${'x'.repeat(996)}\u{1F3A7}tail`)).toBe(`${'x'.repeat(996)}\u{1F3A7}`);
+    // The cut never leaves a trailing space.
+    expect(title(`${'x'.repeat(999)} yz`)).toBe('x'.repeat(999));
     expect([...outlineTitles('<opml><body><outline title="A" <broken></body></opml>')]).toEqual([]);
   });
 });

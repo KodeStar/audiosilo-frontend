@@ -1290,7 +1290,8 @@ library: `cachedPodcastLibrary`, `useIsPodcastLibrary`).
   `server_timeout`. The rows are named from the bytes the page holds (`outlineTitles`): the
   server's answer never echoes the list. A name's web addresses are redacted as it is read, as the
   server redacts a follow's title, before it is put on one line (`redactUrls` in
-  `feed-redact.ts`, a hand port of Go 1.26's `url.Parse`: keep it in step), and a name that
+  `feed-redact.ts`, a hand port of Go 1.26's `url.Parse`: keep it in step), cut to the
+  server's 1,000 UTF-8 bytes (`MAX_TITLE_BYTES`, as `textclean.Line` cuts), and a name that
   is only an address gives way to the show's folder or the row's redacted `feed`
   (`importRowLabel`). A queued row is read live from the follow requests
   (`liveImportRows`), and `useOpmlImport` remembers each request it saw end, whichever
