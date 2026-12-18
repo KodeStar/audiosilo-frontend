@@ -104,9 +104,8 @@ export function forgetServerSnapshot(connectionId: string): Promise<void> {
 /**
  * Put a kept answer in the cache as the connection's `/server`, unless the cache holds one
  * read no earlier (an answer from the server always wins; on the web the startup cache may
- * have restored an older visit's first). Dated `savedAt`, so it goes stale on the usual
- * schedule (`serverInfoQuery`'s five minutes from when it was read: a reload within them
- * keeps it until then, a later launch's first observer asks the server again); kept for
+ * have restored an older visit's first). Dated `savedAt`, so it goes stale on
+ * `serverInfoQuery`'s schedule from when it was read (see the module's note); kept for
  * the session (`gcTime: Infinity`, as `serverInfoQuery` keeps a fetched one: unwatched, a
  * seeded entry would otherwise be dropped after five minutes).
  */

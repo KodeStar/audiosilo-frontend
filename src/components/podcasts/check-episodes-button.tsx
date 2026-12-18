@@ -67,8 +67,7 @@ export function CheckEpisodesButton({
   // What the check found: the server's count when it sends one, else the episodes the
   // show gained; and whether the show still lacks some of them (not yet indexed).
   const gained = ended ? show.episode_count - asked.count : 0;
-  const newEpisodes = show.status.new_episodes;
-  const found = ended ? (typeof newEpisodes === 'number' ? newEpisodes : gained) : 0;
+  const found = ended ? (show.status.new_episodes ?? gained) : 0;
   const indexing = ended && !show.status.error && found > gained && !asked.waited;
 
   const readEpisodes = useCallback(
@@ -93,8 +92,7 @@ export function CheckEpisodesButton({
     [qc, connectionId, libraryId],
   );
 
-  // While the show lacks episodes the check found (not indexed yet), read it and its
-  // episodes every `CHECK_POLL_MS`, for `CHECK_WAIT_MS` at most.
+  // Not indexed yet: the episodes are read too, as a full feed's count need not move.
   useEffect(() => {
     if (!indexing) return;
     let ticks = 0;
