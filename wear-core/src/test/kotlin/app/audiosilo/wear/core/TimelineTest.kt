@@ -1,6 +1,7 @@
 // Ported from watch-core/Tests/WatchCoreTests/TimelineTests.swift (itself book-queue.test.ts).
 package app.audiosilo.wear.core
 
+import java.time.Instant
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -31,6 +32,9 @@ fun file(path: String, seq: Int, duration: Double, size: Long = 0) =
   BookFile(path, seq, duration, "mp3", size)
 
 fun spec(path: String, duration: Double = 0.0) = FileSpec(path, duration, 0)
+
+/** A book of one 30 minute file, "x" (the resume plan's tests). */
+val book1800 = Timeline.of(makeBook(duration = 1800.0))
 
 class BookFileSpecsTest {
   @Test
@@ -267,7 +271,22 @@ class SynthesizeAndTimelineMathTest {
                             val position: Double, val seconds: Double, val track: Int, val chapter: Int,
                             val playingFile: Int, val playingChapter: Int, val missingPathAt: Int? = null,
                             val steps: List<Step> = emptyList(), val skips: List<Skip> = emptyList(),
-                            val playsOn: List<PlayOn> = emptyList())
+                            val playsOn: List<PlayOn> = emptyList(), val sleep: List<Sleep> = emptyList(),
+                            val resume: List<ResumeCase> = emptyList())
+
+  /**
+   * End of chapter armed at `at` ([file, seconds in it]) stops at whole-book `stopAt`; null: no chapter
+   * or book end it can tell, so a duration timer instead.
+   */
+  @Serializable
+  private data class Sleep(val at: List<Double>, val stopAt: Double? = null)
+
+  /**
+   * A kept place, in a file (`at`, [file, seconds in it]) or by whole-book seconds alone (`position`),
+   * loads as the book's end (`restart`), else resumes there.
+   */
+  @Serializable
+  private data class ResumeCase(val at: List<Double>? = null, val position: Double? = null, val restart: Boolean)
 
   /** From `at` ([file, seconds in it]) previous and next land at [file, seconds in it], or nowhere. */
   @Serializable
@@ -319,6 +338,28 @@ class SynthesizeAndTimelineMathTest {
         val was = requireNotNull(t.spanEnd(run.from[0].toInt(), run.from[1]))
         val here = requireNotNull(t.spanEnd(run.to[0].toInt(), run.to[1]))
         assertEquals("${v.name} ${run.from} to ${run.to}", run.behind, t.playsOnBehind(was, here))
+      }
+      for (sleep in v.sleep) {
+        val index = sleep.at[0].toInt()
+        val armed = SleepTimer.arm(SleepMode.EndOfChapter, t.bookPosition(index, sleep.at[1]), 1.0, t, index)
+        assertEquals("${v.name} sleep from ${sleep.at}", sleep.stopAt, armed.stopAt)
+        if (sleep.stopAt == null) assertEquals(v.name, SleepMode.Minutes(SleepTimer.FALLBACK_MINUTES), armed.mode)
+      }
+      for (kept in v.resume) {
+        val local =
+          kept.at?.let { at ->
+            val index = at[0].toInt()
+            LocalPlace(t.bookPosition(index, at[1]), "p$index", at[1], Instant.now())
+          } ?: LocalPlace(requireNotNull(kept.position), at = Instant.now())
+        val plan = Resume.plan(local, null, "watch", null, t)
+        val label = "${v.name} resume ${kept.at ?: kept.position}"
+        assertEquals(label, kept.restart, plan.start == ListeningStart.RESTART)
+        assertEquals(label, kept.restart, plan.unfinish)
+        if (!kept.restart) {
+          val place = t.resumePlace(plan.position, plan.file, plan.filePos)
+          assertEquals(label, local.position, t.bookPosition(place.index, place.positionInTrack), 0.0)
+          kept.at?.let { assertEquals(label, it, listOf(place.index.toDouble(), place.positionInTrack)) }
+        }
       }
     }
   }

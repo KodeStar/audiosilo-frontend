@@ -271,7 +271,7 @@ class OutboxTest {
       restore(second, store = store)
       second.flush(FakeTransport { answer(it, status = { e -> SyncResult(e.id, "duplicate") }) })
       val places = restore(open())
-      assertEquals(640.73, Resume.plan(places.place(ref), null, DEVICE_ID, 25, 1800.0).position, 0.0)
+      assertEquals(640.73, Resume.plan(places.place(ref), null, DEVICE_ID, 25, book1800).position, 0.0)
     } finally {
       dir.deleteRecursively()
     }

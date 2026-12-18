@@ -260,6 +260,7 @@ describe('EndCredits', () => {
     expect(screen.getByText('2h 30m')).toBeTruthy();
     expect(screen.getByText('2 days')).toBeTruthy();
     expect(screen.getByText('1.25×')).toBeTruthy();
+    // The eyebrow of a reason without values (the queue's) renders as written.
     expect(screen.getByText('Up next · from your queue')).toBeTruthy();
     expect(screen.getByText('Project Hail Mary').props.numberOfLines).toBe(2);
     expect(screen.getByText('16h 6m · Streams from Hearthside')).toBeTruthy();

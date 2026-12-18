@@ -303,8 +303,9 @@ enum Resume {
   /// place when the watch has none. A place at the end (or a finished row taken) starts again
   /// from 0 with an `unfinish` and a `restart` span. A place the watch keeps over the row may still be offered
   /// (`Offers.offerOf`). `waiting`: the book has events still to send (this watch's own unfinish
-  /// may be among them, so the server's finished row is not news).
-  static func plan(local: LocalPlace?, row: ProgressRow?, deviceId: String, ackVersion: Int?, total: Double,
+  /// may be among them, so the server's finished row is not news). The end is read where the place
+  /// resumes in `timeline` (`Timeline.atEnd`): never from a file of unknown length (fe#660).
+  static func plan(local: LocalPlace?, row: ProgressRow?, deviceId: String, ackVersion: Int?, timeline: Timeline,
                    waiting: Bool = false, clockSkewMs: Double = 0) -> ResumePlan
   {
     var take: ResumePlan
@@ -331,7 +332,9 @@ enum Resume {
       take.file = nil
       take.filePos = nil
     }
-    if Skips.atEnd(position: take.position, total: total) { return restart(tookRow: take.tookRow) }
+    if timeline.atEnd(position: take.position, file: take.file, filePos: take.filePos) {
+      return restart(tookRow: take.tookRow)
+    }
     return take
   }
 

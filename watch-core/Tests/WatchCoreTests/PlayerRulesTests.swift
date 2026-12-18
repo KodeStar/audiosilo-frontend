@@ -14,6 +14,9 @@ private func ch(_ i: Int, _ offset: Double, _ length: Double, title: String = ""
 /// Three chapters of 10 minutes.
 private let chapters = [ch(0, 0, 600), ch(1, 600, 600), ch(2, 1200, 600)]
 
+/// A book of one 30 minute file with those chapters.
+private let chaptered = Timeline(book: makeBook(duration: 1800, chapters: chapters))
+
 final class SpeedAndSkipTests: XCTestCase {
   func testClampsSpeedToTheProductRangeAndNotANumberToOne() {
     XCTAssertEqual(PlaybackSpeed.clamp(3), 2)
@@ -175,14 +178,14 @@ final class ResumeTests: XCTestCase {
   }
 
   func testWithNoPlaceHereTheServersRowIsTakenAndAcked() {
-    let p = Resume.plan(local: nil, row: row(), deviceId: "watch", ackVersion: nil, total: 1800)
+    let p = Resume.plan(local: nil, row: row(), deviceId: "watch", ackVersion: nil, timeline: book1800)
     XCTAssertEqual(p, ResumePlan(position: 900, file: nil, filePos: nil, start: .resume, unfinish: false, tookRow: true))
   }
 
   func testANewerMoveHereKeepsItsFileOverTheWatchsOwnRow() {
     let local = LocalPlace(position: 300, file: "a.mp3", filePos: 300, at: at)
     let p = Resume.plan(local: local, row: row(device: "watch", updatedAt: "2026-10-25T07:59:58Z"),
-                        deviceId: "watch", ackVersion: 2, total: 1800)
+                        deviceId: "watch", ackVersion: 2, timeline: book1800)
     XCTAssertEqual(p, ResumePlan(position: 300, file: "a.mp3", filePos: 300, start: .resume, unfinish: false, tookRow: false))
   }
 
@@ -191,7 +194,7 @@ final class ResumeTests: XCTestCase {
     let local = LocalPlace(position: 571.945, file: "a.mp3", filePos: 571.945, at: at)
     let sent = row(position: 640.73, version: 29, device: "watch")
     for ack in [25, 29] {
-      let p = Resume.plan(local: local, row: sent, deviceId: "watch", ackVersion: ack, total: 1800)
+      let p = Resume.plan(local: local, row: sent, deviceId: "watch", ackVersion: ack, timeline: book1800)
       XCTAssertEqual(p, ResumePlan(position: 640.73, file: nil, filePos: nil, start: .resume, unfinish: false, tookRow: true))
     }
   }
@@ -199,7 +202,7 @@ final class ResumeTests: XCTestCase {
   func testOwnRowMustHaveADifferentPlaceAndBeAtLeastTheAcknowledgedVersion() {
     let local = LocalPlace(position: 300, file: "a.mp3", filePos: 20, at: at)
     for sent in [row(position: 300, version: 29, device: "watch"), row(version: 28, device: "watch")] {
-      let p = Resume.plan(local: local, row: sent, deviceId: "watch", ackVersion: 29, total: 1800)
+      let p = Resume.plan(local: local, row: sent, deviceId: "watch", ackVersion: 29, timeline: book1800)
       XCTAssertEqual(p, ResumePlan(position: 300, file: "a.mp3", filePos: 20, start: .resume, unfinish: false, tookRow: false))
     }
   }
@@ -210,7 +213,7 @@ final class ResumeTests: XCTestCase {
     let local = LocalPlace(position: 300, file: "a.mp3", filePos: 20, at: at)
     var r = row(position: 1800, finished: true, version: 29, device: "watch")
     r.finishedAt = "2026-10-25T07:00:00Z"
-    let p = Resume.plan(local: local, row: r, deviceId: "watch", ackVersion: 29, total: 1800)
+    let p = Resume.plan(local: local, row: r, deviceId: "watch", ackVersion: 29, timeline: book1800)
     XCTAssertEqual(p, ResumePlan(position: 300, file: "a.mp3", filePos: 20, start: .jump, unfinish: true, tookRow: false))
   }
 
@@ -218,7 +221,7 @@ final class ResumeTests: XCTestCase {
     let local = LocalPlace(position: 300, at: at)
     let sent = row(position: 640.73, version: 29, device: "watch", updatedAt: "2026-10-25T08:00:10Z")
     for skew in [10_000.0, 15_000.0] {
-      let p = Resume.plan(local: local, row: sent, deviceId: "watch", ackVersion: 29, total: 1800, clockSkewMs: skew)
+      let p = Resume.plan(local: local, row: sent, deviceId: "watch", ackVersion: 29, timeline: book1800, clockSkewMs: skew)
       XCTAssertEqual(p.position, 300)
       XCTAssertFalse(p.tookRow)
     }
@@ -226,34 +229,34 @@ final class ResumeTests: XCTestCase {
 
   func testAnotherDevicesNewerPlaceAtAnUnseenVersionIsTaken() {
     let local = LocalPlace(position: 300, file: nil, filePos: nil, at: at)
-    let p = Resume.plan(local: local, row: row(), deviceId: "watch", ackVersion: 4, total: 1800)
+    let p = Resume.plan(local: local, row: row(), deviceId: "watch", ackVersion: 4, timeline: book1800)
     XCTAssertEqual(p.position, 900)
     XCTAssertTrue(p.tookRow)
   }
 
   func testASeenVersionOrAnOlderRowLeavesThePlaceHere() {
     let local = LocalPlace(position: 300, file: nil, filePos: nil, at: at)
-    let seen = Resume.plan(local: local, row: row(version: 4), deviceId: "watch", ackVersion: 4, total: 1800)
+    let seen = Resume.plan(local: local, row: row(version: 4), deviceId: "watch", ackVersion: 4, timeline: book1800)
     XCTAssertEqual(seen.position, 300)
     let older = Resume.plan(local: local, row: row(updatedAt: "2026-10-25T07:00:00.000Z"), deviceId: "watch",
-                            ackVersion: 1, total: 1800)
+                            ackVersion: 1, timeline: book1800)
     XCTAssertEqual(older.position, 300)
     XCTAssertFalse(older.tookRow)
   }
 
   func testOfflineTheWatchsPlaceElseTheStart() {
     let local = LocalPlace(position: 300, file: nil, filePos: nil, at: at)
-    XCTAssertEqual(Resume.plan(local: local, row: nil, deviceId: "watch", ackVersion: nil, total: 1800).position, 300)
-    let fresh = Resume.plan(local: nil, row: nil, deviceId: "watch", ackVersion: nil, total: 1800)
+    XCTAssertEqual(Resume.plan(local: local, row: nil, deviceId: "watch", ackVersion: nil, timeline: book1800).position, 300)
+    let fresh = Resume.plan(local: nil, row: nil, deviceId: "watch", ackVersion: nil, timeline: book1800)
     XCTAssertEqual(fresh, ResumePlan(position: 0, file: nil, filePos: nil, start: .resume, unfinish: false, tookRow: false))
   }
 
   func testAFinishedBookOrAPlaceAtTheEndStartsAgainWithUnfinishAndRestart() {
     let finished = Resume.plan(local: nil, row: row(position: 1800, finished: true), deviceId: "watch", ackVersion: nil,
-                               total: 1800)
+                               timeline: book1800)
     XCTAssertEqual(finished, ResumePlan(position: 0, file: nil, filePos: nil, start: .restart, unfinish: true, tookRow: true))
     let local = LocalPlace(position: 1798, file: nil, filePos: nil, at: at)
-    let end = Resume.plan(local: local, row: nil, deviceId: "watch", ackVersion: nil, total: 1800)
+    let end = Resume.plan(local: local, row: nil, deviceId: "watch", ackVersion: nil, timeline: book1800)
     XCTAssertEqual(end.start, .restart)
     XCTAssertEqual(end.position, 0)
   }
@@ -263,7 +266,7 @@ final class ResumeTests: XCTestCase {
     let local = LocalPlace(position: 300, file: nil, filePos: nil, at: at)
     var r = row(position: 1800, finished: true, version: 5, device: "watch")
     r.finishedAt = "2026-10-25T08:30:00Z"
-    let p = Resume.plan(local: local, row: r, deviceId: "watch", ackVersion: 5, total: 1800)
+    let p = Resume.plan(local: local, row: r, deviceId: "watch", ackVersion: 5, timeline: book1800)
     XCTAssertEqual(p, ResumePlan(position: 0, file: nil, filePos: nil, start: .restart, unfinish: true, tookRow: true))
   }
 
@@ -273,26 +276,26 @@ final class ResumeTests: XCTestCase {
     let local = LocalPlace(position: 300, file: nil, filePos: nil, at: at)
     var r = row(position: 1800, finished: true, version: 5, device: "watch", updatedAt: "2026-10-25T08:00:10.000Z")
     r.finishedAt = "2026-10-25T08:00:10Z"
-    let ahead = Resume.plan(local: local, row: r, deviceId: "watch", ackVersion: 5, total: 1800, clockSkewMs: 15_000)
+    let ahead = Resume.plan(local: local, row: r, deviceId: "watch", ackVersion: 5, timeline: book1800, clockSkewMs: 15_000)
     XCTAssertEqual(ahead, ResumePlan(position: 300, file: nil, filePos: nil, start: .jump, unfinish: true, tookRow: false))
-    let level = Resume.plan(local: local, row: r, deviceId: "watch", ackVersion: 5, total: 1800)
+    let level = Resume.plan(local: local, row: r, deviceId: "watch", ackVersion: 5, timeline: book1800)
     XCTAssertEqual(level, ResumePlan(position: 0, file: nil, filePos: nil, start: .restart, unfinish: true, tookRow: true))
   }
 
   func testAnotherDevicesRowIsComparedWithThePlaceHereOnTheWatchsClock() {
     let local = LocalPlace(position: 300, file: nil, filePos: nil, at: at)
     let r = row(version: 6, updatedAt: "2026-10-25T08:00:10.000Z")
-    let ahead = Resume.plan(local: local, row: r, deviceId: "watch", ackVersion: 5, total: 1800, clockSkewMs: 15_000)
+    let ahead = Resume.plan(local: local, row: r, deviceId: "watch", ackVersion: 5, timeline: book1800, clockSkewMs: 15_000)
     XCTAssertEqual(ahead.position, 300)
     XCTAssertFalse(ahead.tookRow)
-    XCTAssertTrue(Resume.plan(local: local, row: r, deviceId: "watch", ackVersion: 5, total: 1800).tookRow)
+    XCTAssertTrue(Resume.plan(local: local, row: r, deviceId: "watch", ackVersion: 5, timeline: book1800).tookRow)
   }
 
   func testAFinishAtAVersionNotSeenHereStartsTheBookAgain() {
     let local = LocalPlace(position: 300, file: nil, filePos: nil, at: at)
     var r = row(position: 1800, finished: true, version: 6, updatedAt: "2026-10-25T07:00:00.000Z")
     r.finishedAt = "2026-10-25T07:00:00Z"
-    let p = Resume.plan(local: local, row: r, deviceId: "watch", ackVersion: 5, total: 1800)
+    let p = Resume.plan(local: local, row: r, deviceId: "watch", ackVersion: 5, timeline: book1800)
     XCTAssertEqual(p, ResumePlan(position: 0, file: nil, filePos: nil, start: .restart, unfinish: true, tookRow: true))
   }
 
@@ -300,7 +303,7 @@ final class ResumeTests: XCTestCase {
     let local = LocalPlace(position: 300, file: "a.mp3", filePos: 300, at: at)
     var r = row(position: 1800, finished: true, version: 6, device: "watch")
     r.finishedAt = "2026-10-25T08:30:00Z"
-    let p = Resume.plan(local: local, row: r, deviceId: "watch", ackVersion: 5, total: 1800, waiting: true)
+    let p = Resume.plan(local: local, row: r, deviceId: "watch", ackVersion: 5, timeline: book1800, waiting: true)
     XCTAssertEqual(p, ResumePlan(position: 300, file: "a.mp3", filePos: 300, start: .resume, unfinish: false, tookRow: false))
   }
 
@@ -310,7 +313,7 @@ final class ResumeTests: XCTestCase {
     let local = LocalPlace(position: 300, file: "a.mp3", filePos: 300, at: at)
     var r = row(position: 1800, finished: true, version: 5, device: "watch", updatedAt: "2026-10-25T07:00:00.000Z")
     r.finishedAt = "2026-10-25T07:00:00Z"
-    let p = Resume.plan(local: local, row: r, deviceId: "watch", ackVersion: 5, total: 1800)
+    let p = Resume.plan(local: local, row: r, deviceId: "watch", ackVersion: 5, timeline: book1800)
     XCTAssertEqual(p, ResumePlan(position: 300, file: "a.mp3", filePos: 300, start: .jump, unfinish: true, tookRow: false))
   }
 
@@ -346,7 +349,7 @@ final class ResumeTests: XCTestCase {
       let local = try v.local.map { p in
         LocalPlace(position: p.position, file: p.file, filePos: p.filePos, at: try XCTUnwrap(ISOTime.parse(p.at), v.name))
       }
-      let plan = Resume.plan(local: local, row: v.row, deviceId: "watch", ackVersion: v.ackVersion, total: 1800,
+      let plan = Resume.plan(local: local, row: v.row, deviceId: "watch", ackVersion: v.ackVersion, timeline: book1800,
                              clockSkewMs: v.clockSkewMs ?? 0)
       let e = v.expect
       XCTAssertEqual(plan, ResumePlan(position: e.position, file: e.file, filePos: e.filePos, start: e.start,
@@ -386,7 +389,7 @@ final class ResumeTests: XCTestCase {
 
   func testAPlaceThatIsNotANumberIsTheStart() {
     let local = LocalPlace(position: .nan, file: "a.mp3", filePos: .nan, at: at)
-    let p = Resume.plan(local: local, row: nil, deviceId: "watch", ackVersion: nil, total: 1800)
+    let p = Resume.plan(local: local, row: nil, deviceId: "watch", ackVersion: nil, timeline: book1800)
     XCTAssertEqual(p.position, 0)
     XCTAssertNil(p.file)
   }
@@ -411,7 +414,7 @@ final class SleepTimerTests: XCTestCase {
   let t0 = ISOTime.parse("2026-10-25T22:00:00.000Z")!
 
   func testADurationTimerCountsDownListeningOnly() {
-    var t = SleepTimer.arm(.minutes(15), position: 0, rate: 1, chapters: chapters, total: 1800)
+    var t = SleepTimer.arm(.minutes(15), position: 0, rate: 1, timeline: chaptered, playing: 0)
     XCTAssertEqual(t.left(position: 0, rate: 1), 900)
     t.played(600)
     XCTAssertFalse(t.due(position: 600))
@@ -424,25 +427,25 @@ final class SleepTimerTests: XCTestCase {
   }
 
   func testEndOfChapterStopsAtTheNextEndAtLeast30sAway() {
-    let t = SleepTimer.arm(.endOfChapter, position: 100, rate: 1, chapters: chapters, total: 1800)
+    let t = SleepTimer.arm(.endOfChapter, position: 100, rate: 1, timeline: chaptered, playing: 0)
     XCTAssertEqual(t.stopAt, 600)
     XCTAssertEqual(t.left(position: 300, rate: 2), 150)
     XCTAssertFalse(t.due(position: 599))
     XCTAssertTrue(t.due(position: 599.6))
     // 20 s from a chapter end: the next one.
-    XCTAssertEqual(SleepTimer.arm(.endOfChapter, position: 580, rate: 1, chapters: chapters, total: 1800).stopAt, 1200)
+    XCTAssertEqual(SleepTimer.arm(.endOfChapter, position: 580, rate: 1, timeline: chaptered, playing: 0).stopAt, 1200)
   }
 
   func testEndOfChapterWithNoChapterEndLeftAimsAtTheBooksEndElseFifteenMinutes() {
-    XCTAssertEqual(SleepTimer.arm(.endOfChapter, position: 100, rate: 1, chapters: [], total: 1800).stopAt, 1800)
-    let fallback = SleepTimer.arm(.endOfChapter, position: 1790, rate: 1, chapters: chapters, total: 1800)
+    XCTAssertEqual(SleepTimer.arm(.endOfChapter, position: 100, rate: 1, timeline: book1800, playing: 0).stopAt, 1800)
+    let fallback = SleepTimer.arm(.endOfChapter, position: 1790, rate: 1, timeline: chaptered, playing: 0)
     XCTAssertNil(fallback.stopAt)
     XCTAssertEqual(fallback.mode, .minutes(15))
     XCTAssertEqual(fallback.remaining, 900)
   }
 
   func testAShortPauseKeepsTheCountdownALongOneReArmsItAnAbandonedOneEndsIt() {
-    var t = SleepTimer.arm(.minutes(30), position: 0, rate: 1, chapters: [], total: 1800)
+    var t = SleepTimer.arm(.minutes(30), position: 0, rate: 1, timeline: book1800, playing: 0)
     t.played(1200)
     t.paused(at: t0)
     XCTAssertEqual(t.resumed(at: t0.addingTimeInterval(5 * 60))?.remaining, 600)
@@ -452,7 +455,7 @@ final class SleepTimerTests: XCTestCase {
   }
 
   func testAChapterTimerOutlivesAPause() {
-    var t = SleepTimer.arm(.endOfChapter, position: 100, rate: 1, chapters: chapters, total: 1800)
+    var t = SleepTimer.arm(.endOfChapter, position: 100, rate: 1, timeline: chaptered, playing: 0)
     t.paused(at: t0)
     XCTAssertEqual(t.resumed(at: t0.addingTimeInterval(5 * 3600))?.stopAt, 600)
   }

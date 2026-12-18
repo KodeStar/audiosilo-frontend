@@ -81,15 +81,21 @@ fun chapterEndPosition(ch: Chapter): Double = ch.bookOffset + max(0.0, ch.end - 
 /** The sleep timer's end of chapter: the chapter, its end on the timeline, wall seconds to it. */
 data class ChapterEnd(val chapter: Chapter, val endPosition: Double, val untilEnd: Double)
 
-/** The nearest chapter end more than `minSeconds` of wall clock ahead; null when none is. */
+/**
+ * The nearest chapter end more than `minSeconds` of wall clock ahead; null when none is.
+ * `reachable`: only the ends it says a stop can be told at (`Timeline.endsReachable`, the phone's
+ * `nextChapterEnd`).
+ */
 fun nextChapterEnd(
   chapters: List<Chapter>,
   position: Double,
   rate: Double,
   minSeconds: Double,
+  reachable: ((Chapter) -> Boolean)? = null,
 ): ChapterEnd? {
   var nearest: ChapterEnd? = null
   for (ch in chapters) {
+    if (reachable != null && !reachable(ch)) continue
     val end = chapterEndPosition(ch)
     val until = wallClockSeconds(end - position, rate)
     if (until > minSeconds && (nearest == null || end < nearest.endPosition)) {
@@ -167,6 +173,55 @@ data class Timeline(
    * whole-book seconds order places in the two.
    */
   private fun lengthsKnownBetween(a: Int, b: Int): Boolean = (min(a, b) until max(a, b)).all { lengthOf(it) > 0 }
+
+  /**
+   * Does every file from `index` to the last have a known length? Then the book's end can be told by
+   * whole-book seconds from a place in that file.
+   */
+  private fun lengthsKnownToEnd(from: Int): Boolean = from in offsets.indices && lengthsKnownBetween(from, offsets.size)
+
+  /**
+   * Which chapter ends a stop can be told at by whole-book seconds from a place in file `playing`
+   * (the sleep timer's end of chapter, the phone's `endsReachableFrom`); null for every end where
+   * files share no start. Where they do, only the end of a chapter with a
+   * length of its own, in the playing file or in a later one with every length up to it known. Any
+   * other end falls inside a file of unknown length on the whole-book timeline (or is no end: a
+   * chapter of no length there runs to its file's unknown end), and a stop there is mid-file.
+   */
+  fun endsReachable(playing: Int): ((Chapter) -> Boolean)? {
+    if (!hasTiedFiles(offsets)) return null
+    return { ch ->
+      ch.end > ch.start &&
+        (ch.fileIndex == playing ||
+          (ch.fileIndex > playing && lengthsKnownBetween(playing, ch.fileIndex)))
+    }
+  }
+
+  /**
+   * Can the book's end be told by whole-book seconds from a place in file `index` (the phone's
+   * `bookEndReachable`, `endsReachable`'s rule for the book's end)? Always where files share no start;
+   * else only with every length from that file to the last known.
+   */
+  fun bookEndReachable(index: Int): Boolean = !hasTiedFiles(offsets) || lengthsKnownToEnd(index)
+
+  /**
+   * Is a saved place the book's end (`Skips.atEnd`), where a load starts the book again? Read where it
+   * resumes (`resumePlace`): a place in a file of the book is at the end only when every length from
+   * that file on is known. A place in a file of unknown length runs on past the next file's start,
+   * and past the book's total, while still in that file, so its whole-book seconds never say it
+   * ended (fe#660). A place in no file of the book (a server row's) goes by its whole-book seconds,
+   * except past the total where `locate` puts it in a file of unknown length: only such a file plays
+   * on there, so it resumes in it.
+   */
+  fun atEnd(position: Double, file: String?, filePos: Double?): Boolean {
+    if (file == null || filePos == null || !filePos.isFinite() || files.none { it.path == file }) {
+      val at = locate(position)
+      if (position > total && at.index in offsets.indices && !(lengthOf(at.index) > 0)) return false
+      return Skips.atEnd(position, total)
+    }
+    val at = resumePlace(position, file, filePos)
+    return lengthsKnownToEnd(at.index) && Skips.atEnd(bookPosition(at.index, at.positionInTrack), total)
+  }
 
   /**
    * How far `place` is behind `mark` in play order, seconds (negative: ahead), the phone's

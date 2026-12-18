@@ -2842,7 +2842,9 @@ media GETs only.
   first tick. The sleep timer's end of chapter (`endsReachableFrom`, the tile, a shake, the stop
   after rows) stops only at an end it can tell by whole-book seconds: in a book whose files
   share a start, a chapter with a length of its own in the playing file or in a later one
-  with every length up to it known; else no chapter target (a duration instead). A same-book
+  with every length up to it known; else no chapter target (a duration instead). The watches'
+  End of chapter follows it (`SleepTimer.arm` over the timeline and the playing file,
+  `Timeline.endsReachable`, fe#662), and the shared `sleep` cases say where it stops. A same-book
   queue swap
   that reorders the files or moves their offsets (a reordered Retry, a download measuring
   other lengths) resets the jump-undo baseline and drops a live chip.
@@ -4492,7 +4494,13 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   another device's real place. A book starts again (an `unfinish`, then a
   `restart` span) only after it played to its end: a queue a failed file emptied plays on from
   the place, since the server applies a `restart` as a move to 0. Moved back after its end, the
-  next play sends the `unfinish` too (a listen never unfinishes).
+  next play sends the `unfinish` too (a listen never unfinishes). A kept place loads as the end
+  where it resumes (`Timeline.atEnd`): one in a file of the book only with every length from
+  that file on known, so a place in a file of unknown length, whose whole-book seconds run past
+  the next file's start and the book's total, resumes in that file (fe#660, both watches; the
+  shared `resume` cases in `timeline-ties.json`); one with no file (a server row, which the
+  server keeps past the total for such a place) goes by whole-book seconds, except past the
+  total where `locate` puts it in a file of unknown length, where it resumes.
 - **Spans and sending** follow the phone's rules exactly (CROSS-REPO section 25): open on play,
   close on pause / move / stop / end (then one `finish`) / sleep, cut every 15 s (the watch
   keeps that pace throughout: the phone's 60 s one is the phone's) while the last
