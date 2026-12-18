@@ -3839,7 +3839,7 @@ export function useUpcomingAll(): {
   const saved = useSession((s) => s.connections);
   // `combine` re-runs whenever its identity changes, so it is keyed on what it reads (each
   // connection, in order, its name, whether it is asked, whether its flags could not be
-  // read, and its flags' refusal: whether by a proxy, else null): the merge and sort run per
+  // read, and their refusal: whether by a proxy, else null): the merge and sort run per
   // answer, not per render.
   const sources = JSON.stringify(
     apis.map(({ connection: c }) => {
@@ -3848,7 +3848,7 @@ export function useUpcomingAll(): {
         c.id,
         serverDisplayName(c, saved),
         eligible.has(c.id),
-        unreadable.has(c.id) && !refusal,
+        unreadable.has(c.id),
         refusal ? refusal.proxy : null,
       ] as const;
     }),

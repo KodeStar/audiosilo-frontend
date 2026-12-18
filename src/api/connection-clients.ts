@@ -82,8 +82,8 @@ export function connectionClient(
     // Under the connection's id now, as the 401 above: a client built before the identity
     // migration moved it names the old one, which no reachability reader asks for.
     (at) => {
-      const now = connectionOf(conn.id);
-      if (now && sameUrl(at, effectiveUrl(now))) noteAnswer(now.id, at);
+      const now = connectionAt(conn.id, at);
+      if (now) noteAnswer(now.id, at);
     },
     proxy,
     // Under its id now, as above; a connection no longer signed in has nothing to say. Only
@@ -108,8 +108,8 @@ export function connectionClient(
     // The start gate or a gateway answered for the server (fe#610): have it checked, whatever
     // the request (a write alone included), on the address the connection uses now only.
     (e, at) => {
-      const now = connectionOf(conn.id);
-      if (now && sameUrl(at, effectiveUrl(now))) noteFailure(now.id, e);
+      const now = connectionAt(conn.id, at);
+      if (now) noteFailure(now.id, e);
     },
   );
 }
@@ -138,6 +138,13 @@ export function acceptsServerAnswer(cid: string, address: string, info: ServerIn
 export function connectionProxyFor(connectionId: string, url: string): ProxyHeaders | null {
   const { proxySets, signInProxySets } = useSession.getState();
   return connectionSetFor(proxySets, url, signInProxySets[connectionId]);
+}
+
+/** The connection an id names (`connectionOf`) while it still uses the address `at`: what
+ * an address it has since left answered says nothing of it (fe#147). */
+function connectionAt(connectionId: string, at: string): Connection | undefined {
+  const now = connectionOf(connectionId);
+  return now && sameUrl(at, effectiveUrl(now)) ? now : undefined;
 }
 
 /** The signed-in connection an id names: itself, else the connection an old id moved to

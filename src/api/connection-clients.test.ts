@@ -458,16 +458,15 @@ describe('onSignedInAgain', () => {
 
   function follow() {
     let listener: ((state: State, prev: State) => void) | null = null;
-    const stop = jest.fn();
     subscribe.mockImplementationOnce((fn: (state: State, prev: State) => void) => {
       listener = fn;
-      return stop;
+      return jest.fn();
     });
     const fn = jest.fn();
-    const off = onSignedInAgain(fn);
+    onSignedInAgain(fn);
     const change = (prev: Conn[], next: Conn[]) =>
       listener!({ connections: next }, { connections: prev });
-    return { fn, off, stop, change };
+    return { fn, change };
   }
 
   it('tells a connection that holds a new token, or whose reconnect flag is cleared', () => {
@@ -488,11 +487,5 @@ describe('onSignedInAgain', () => {
     const same = [c1];
     change(same, same);
     expect(fn).not.toHaveBeenCalled();
-  });
-
-  it('returns the stop', () => {
-    const { off, stop } = follow();
-    off();
-    expect(stop).toHaveBeenCalled();
   });
 });

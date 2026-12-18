@@ -670,9 +670,9 @@ export function isUnreachableError(e: unknown): boolean {
 
 /** Whether a failed request got no answer from the API: none at all
  * (`isUnreachableError`), the start gate's (`isServerStartingError`), or a gateway's for a
- * server behind it that is down (a proxy's 502 or 504, Cloudflare's 520 to 524, not in the
- * server's own envelope, fe#610). What reachability reads as the server down, so the queued
- * saves wait for it to come back instead of being sent into the gateway's error. */
+ * server behind it that is down (`isGatewayAwayError`, fe#610). What reachability reads as
+ * the server down, so the queued saves wait for it to come back instead of being sent into
+ * the gateway's error. */
 export function isNoAnswerError(e: unknown): boolean {
   return isUnreachableError(e) || isServerStartingError(e) || isGatewayAwayError(e);
 }
