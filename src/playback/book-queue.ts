@@ -319,7 +319,7 @@ export function buildBookQueue(
   });
 
   const offsets = fileStartsOf(specs);
-  const acc = specs.reduce((sum, s) => sum + (s.duration > 0 ? s.duration : 0), 0);
+  const acc = (offsets.at(-1) ?? 0) + knownLength(specs.at(-1));
 
   // Recompute each chapter's whole-book offset from our own file durations +
   // the in-file start (its file by `fileIndexOf`). The server's book_offset is
@@ -575,10 +575,14 @@ export function fileStartsOf(files: readonly { duration: number }[]): number[] {
   let at = 0;
   for (const f of files) {
     starts.push(at);
-    at += f.duration > 0 ? f.duration : 0;
+    at += knownLength(f);
   }
   return starts;
 }
+
+/** A file's length on the whole-book timeline: 0 when unknown. */
+const knownLength = (f: { duration: number } | undefined): number =>
+  f && f.duration > 0 ? f.duration : 0;
 
 /** Do files share a whole-book start (one of unknown length before the next)? Then
  * whole-book seconds do not order places in different files: a file of unknown length plays
@@ -651,31 +655,33 @@ export function skipPlace(
 }
 
 /**
- * Can a stop at `chapter`'s end be told by whole-book seconds from a place in file
- * `trackIndex` (the sleep timer's end of chapter)? Always, unless files share a start: then
- * only the end of a chapter with a length of its own, in the playing file or in a later file
- * with every length up to it known. Any other end falls somewhere inside a file of unknown
- * length on the whole-book timeline (or is no end: a chapter of no length there runs to its
- * file's unknown end), and a stop there would be mid-file.
+ * Which chapter ends a stop can be told at by whole-book seconds from a place in file
+ * `trackIndex` (the sleep timer's end of chapter), or undefined for every end: files share no
+ * start (or the place is not known). Where files share a start, only the end of a chapter with
+ * a length of its own, in the playing file or in a later file with every length up to it
+ * known. Any other end falls somewhere inside a file of unknown length on the whole-book
+ * timeline (or is no end: a chapter of no length there runs to its file's unknown end), and a
+ * stop there would be mid-file.
  */
-export function endReachable(
-  chapter: Pick<Chapter, 'file_index' | 'start' | 'end'>,
-  offsets: readonly number[],
-  trackIndex: number,
-): boolean {
-  if (!hasTiedFiles(offsets)) return true;
-  const file = chapter.file_index;
-  return (
-    chapter.end > chapter.start &&
-    (file === trackIndex ||
-      (file > trackIndex &&
-        file < offsets.length &&
-        lengthsKnownBetween(offsets, trackIndex, file)))
-  );
+export function endsReachableFrom(
+  offsets: readonly number[] | undefined,
+  trackIndex: number | undefined,
+): ((chapter: Pick<Chapter, 'file_index' | 'start' | 'end'>) => boolean) | undefined {
+  if (!offsets || trackIndex === undefined || !hasTiedFiles(offsets)) return undefined;
+  return (chapter) => {
+    const file = chapter.file_index;
+    return (
+      chapter.end > chapter.start &&
+      (file === trackIndex ||
+        (file > trackIndex &&
+          file < offsets.length &&
+          lengthsKnownBetween(offsets, trackIndex, file)))
+    );
+  };
 }
 
 /** Can the end of the book be told by whole-book seconds from a place in file `trackIndex`
- * (`endReachable`'s rule for the book's end)? */
+ * (`endsReachableFrom`'s rule for the book's end)? */
 export function bookEndReachable(
   queue: { offsets: readonly number[]; total: number },
   trackIndex: number,
@@ -811,7 +817,7 @@ export function nextChapterEnd(
   bookPosition: number,
   rate: number,
   minSeconds: number,
-  /** Only ends this says a stop can be told at (`endReachable` from the playing file). */
+  /** Only ends this says a stop can be told at (`endsReachableFrom` the playing file). */
   reachable?: (chapter: Chapter) => boolean,
 ): ChapterCountdown | null {
   let nearest: ChapterCountdown | null = null;

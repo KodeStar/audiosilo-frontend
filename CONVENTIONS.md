@@ -2816,7 +2816,7 @@ media GETs only.
   play order (`placeBehind`): across a file of unknown length a later file is ahead and an
   earlier one behind, whatever the seconds. Raised into such a later file, it takes that
   file's start, since a report naming the new file can carry the old one's seconds until its
-  first tick. The sleep timer's end of chapter (`endReachable`, the tile, a shake, the stop
+  first tick. The sleep timer's end of chapter (`endsReachableFrom`, the tile, a shake, the stop
   after rows) stops only at an end it can tell by whole-book seconds: in a book whose files
   share a start, a chapter with a length of its own in the playing file or in a later one
   with every length up to it known; else no chapter target (a duration instead). A same-book

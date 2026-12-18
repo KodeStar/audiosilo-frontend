@@ -1,5 +1,5 @@
 import type { Chapter } from '@/api/types';
-import { chapterCountdowns, chapterEndPosition, endReachable } from '@/playback/book-queue';
+import { chapterCountdowns, chapterEndPosition, endsReachableFrom } from '@/playback/book-queue';
 import {
   chapterSleepLabel,
   type SleepLabel,
@@ -33,7 +33,7 @@ export type StopAfterRow = {
  * and "stop after 3 chapters" over them would name an invented boundary. `playingFile` (its
  * rel path) picks this chapter among chapters sharing a start, as the player's heading does.
  * `trackIndex` (the playing file) keeps only the ends a stop can be told at where files
- * share a start (`endReachable`, the timer's own rule): in a file of unknown length, only its
+ * share a start (`endsReachableFrom`, the timer's own rule): in a file of unknown length, only its
  * own chapters' ends.
  */
 export function stopAfterRows(
@@ -51,13 +51,13 @@ export function stopAfterRows(
   if (queue.syntheticChapters || queue.chapters.length === 0) return [];
   const playing = playingFile === undefined ? undefined : (path: string) => path === playingFile;
   const countdowns = chapterCountdowns(queue.chapters, position, undefined, rate, playing);
-  const { offsets } = queue;
+  const reachable = endsReachableFrom(queue.offsets, trackIndex);
   return countdowns
     .filter(
       (c) =>
         c.endPosition > position + EPS &&
         (queue.total <= 0 || c.endPosition <= queue.total + EPS) &&
-        (!offsets || trackIndex === undefined || endReachable(c.chapter, offsets, trackIndex)),
+        (!reachable || reachable(c.chapter)),
     )
     .slice(0, STOP_AFTER_ROWS)
     .map((c, i) => ({ ...c, count: i + 1 }));

@@ -3,7 +3,7 @@ import { createStore } from 'zustand';
 import type { Chapter } from '@/api/types';
 import { quietOffScreen } from '@/lib/visible-store';
 
-import { bookEndReachable, endReachable, nextChapterEnd } from './book-queue';
+import { bookEndReachable, endsReachableFrom, nextChapterEnd } from './book-queue';
 import { engineTicker } from './engine-ticks';
 import { lastInteraction, noteInteraction, type Interaction } from './last-interaction';
 import { prettifyChapterTitle } from './prettify-title';
@@ -745,19 +745,18 @@ export function chapterTimerTarget(
   rate: number,
   allowEndOfBook: boolean,
   /** The playing file. Where files share a start, an end in another file's run is no stop
-   * (`endReachable`): a later file's chapter end, or the book's, falls inside a file of
+   * (`endsReachableFrom`): a later file's chapter end, or the book's, falls inside a file of
    * unknown length on the whole-book timeline, so the timer would stop mid-file. */
   trackIndex?: number,
 ): ChapterTimerTarget | null {
   const total = queue.total;
   const { offsets } = queue;
-  const from = offsets && trackIndex !== undefined ? { offsets, trackIndex } : null;
   const next = nextChapterEnd(
     queue.chapters,
     position,
     rate,
     MIN_CHAPTER_SECONDS,
-    from ? (ch) => endReachable(ch, from.offsets, from.trackIndex) : undefined,
+    endsReachableFrom(offsets, trackIndex),
   );
   // `total <= 0` is a book whose duration is unknown, where "does this chapter end where
   // the book does?" has no answer - take the chapter, which is a real boundary either way.
@@ -768,7 +767,9 @@ export function chapterTimerTarget(
       untilEnd: next.untilEnd,
     };
   }
-  if (from && !bookEndReachable({ offsets: from.offsets, total }, from.trackIndex)) return null;
+  if (offsets && trackIndex !== undefined && !bookEndReachable({ offsets, total }, trackIndex)) {
+    return null;
+  }
   const untilEnd = wallClockSeconds(total - position, rate);
   if (allowEndOfBook && untilEnd > MIN_CHAPTER_SECONDS) {
     return { position: total, label: { key: 'player.sleepTimer.endOfBook' }, untilEnd };
