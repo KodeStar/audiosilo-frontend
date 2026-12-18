@@ -649,11 +649,13 @@ final class WatchAudioEngine: NSObject, ObservableObject {
     // Play gone on past a file of unknown length into a file behind it in whole-book seconds: the
     // span ends in the earlier file and the next opens as a `jump` (`SpanRecorder.playsOn`), kept
     // and cut from here.
-    var moved = spans.playsOn(b.playing, at: spanEnd())
-    if moved {
+    if spans.playsOn(b.playing, at: spanEnd()) {
       lastKeep = now
       lastCut = now
+      savePlace()
+      return
     }
+    var moved = false
     if now.timeIntervalSince(lastKeep) >= Spans.OPEN_SPAN_KEEP {
       lastKeep = now
       spans.keep(at: spanEnd())
