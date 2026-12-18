@@ -354,12 +354,16 @@ export function PlayerBookTimeline({
     [chapters, t],
   );
   const playing = usePlayer(selectCurrentChapter);
-  const current = playing?.index;
+  // Positions in the chapter list, the timeline's runs (a chapter's own `index` need not be).
+  const playingAt = playing && chapters ? chapters.indexOf(playing) : -1;
+  const current = playingAt >= 0 ? playingAt : undefined;
   // A hovered or scrubbed second names its chapter as the heading would there: among
   // chapters sharing the playing one's start (files of unknown length), the playing one.
   const chapterAtSecond = (seconds: number) => {
-    const at = chapterAt(chapters ?? [], seconds);
-    return (at && playing && at.book_offset === playing.book_offset ? playing : at)?.index ?? 0;
+    const list = chapters ?? [];
+    const at = chapterAt(list, seconds);
+    const named = at && playing && at.book_offset === playing.book_offset ? playing : at;
+    return named ? Math.max(0, list.indexOf(named)) : 0;
   };
   const position = usePlayer((s) => timelinePosition(selectBookPosition(s), total, starts));
   if (!queue || total <= 0) return null;

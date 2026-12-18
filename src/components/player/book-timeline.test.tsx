@@ -404,6 +404,20 @@ describe('PlayerBookTimeline', () => {
     expect(screen.getByText('Three A · 1:30')).toBeTruthy();
   });
 
+  it("marks the playing chapter by its place in the list, not the chapter's own index", async () => {
+    // The server numbers these from 5: a chapter's `index` is no position on the timeline.
+    const chapters = STARTS.map((s, i) => ({ index: i + 5, title: TITLES[i], book_offset: s }));
+    player.setState({
+      nowPlaying: { queue: { total: 4000, offsets: [0], chapters } },
+      currentChapter: chapters[2],
+      bookPosition: 2000,
+    });
+    await render(<PlayerBookTimeline />);
+    expect(screen.getAllByTestId('timeline-segment-current')).toHaveLength(1);
+    expect(screen.getAllByTestId('timeline-segment-past')).toHaveLength(2);
+    expect(screen.getByRole('adjustable').props['aria-valuetext']).toMatch(/^Bridge Four, /);
+  });
+
   it('steps to the next chapter like the transport', async () => {
     await render(<PlayerBookTimeline />);
     await fireEvent(screen.getByRole('adjustable'), 'accessibilityAction', {
