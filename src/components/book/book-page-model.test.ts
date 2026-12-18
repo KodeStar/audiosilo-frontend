@@ -361,6 +361,21 @@ describe('stepJump', () => {
     });
   });
 
+  it('names the saved file for a chapter of no file it steps to, as the player seeks it', () => {
+    const lost = { ...chapter(5, 150, 0), file_index: -1, file_path: 'A/B/gone.mp3' };
+    const withLost = [...chapters.slice(0, 4), lost, chapters[4]];
+    const listed = chapterList({
+      chapters: withLost,
+      files,
+      chapterStarts: chapterStartsOf(withLost, files),
+      total: 240,
+      interval: 1800,
+      bookPath: 'A/B',
+    }).rows;
+    // Whole-book 150 is a's and b's: in b, where the saved place is, never the first of them.
+    expect(stepJump(listed, starts, 130, b(130), 1)).toEqual({ position: 150, file: b(150) });
+  });
+
   it('plays on from the saved place past the last chapter', () => {
     const c = { path: 'A/B/c.mp3', pos: 20 };
     expect(stepJump(rows, starts, 220, c, 1)).toEqual({ position: 220, file: c });

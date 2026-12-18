@@ -361,7 +361,16 @@ export function stepJump(
     );
     if (!to) return place ? { position, file: place } : { position };
     if (to.track !== undefined) return { track: to.track };
-    return to.file ? { position: to.bookPosition, file: to.file } : { position: to.bookPosition };
+    if (to.file) return { position: to.bookPosition, file: to.file };
+    // A chapter of no file stands where `stepInFileOrder` placed it: among files sharing its
+    // start, the saved place's. Named as that file's place, since a start by whole-book seconds
+    // alone would land in the first of them.
+    const at = locate(fileStarts, to.bookPosition, from.index);
+    const path =
+      filePaths?.[at.index] ?? rows.find((r) => r.fileIndex === at.index)?.jump.file?.path;
+    return path
+      ? { position: to.bookPosition, file: { path, pos: at.positionInTrack } }
+      : { position: to.bookPosition };
   }
   const starts = timelineStarts(rows);
   return {
