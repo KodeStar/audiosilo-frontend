@@ -11,6 +11,7 @@ import {
 } from '@/api/client';
 import {
   connectionOf,
+  onSignedInAgain,
   resolveClient,
   sessionReady,
   whenSessionReady,
@@ -37,7 +38,7 @@ import { getItemStrict, setItemStrict } from '@/lib/storage';
 import { ANNOTATION_OUTBOX_KEY as KEY, isRecord } from '@/lib/storage-keys';
 import { onStoredChange } from '@/lib/tab-channel';
 import { tabLock } from '@/lib/tab-lock';
-import { onConnectionRemoved, useSession } from '@/stores/session';
+import { onConnectionRemoved } from '@/stores/session';
 
 import { connectionGeneration } from './connection-generation';
 import { onlyConnection, queuedRoute, routeOnly, storedRoute } from './progress-sync';
@@ -1099,8 +1100,8 @@ function scheduleRetry(): void {
  * The outbox's own sending triggers, for the life of the app: every connection's bookmarks
  * once the session is ready (the launch), a connection's when its server comes back, a
  * connection's when the wait its server asked for (a 429, `rateLimited`) is over, as the
- * stored queues' (`onRateLimitOver`), a connection's when it is signed in again (a new
- * token, or its reconnect flag cleared: what its 401s kept waiting goes at once), and a
+ * stored queues' (`onRateLimitOver`), a connection's when it is signed in again
+ * (`onSignedInAgain`: what its 401s kept waiting goes at once), and a
  * connection's when a proxy's refusals of it end (`onProxyRefusalsOver`: the server itself
  * answered, so what the proxy turned away goes at once, not at the backoff's next try). The
  * foreground, the web's focus and `online` are the stored queues' (`startQueueReplays`), and
@@ -1113,15 +1114,7 @@ export const startBookmarkSync = sharedStart((): (() => void) => {
     onReconnect((cid) => flush(cid)),
     onRateLimitOver((cid) => flush(cid)),
     onProxyRefusalsOver((cid) => flush(cid)),
-    useSession.subscribe((state, prev) => {
-      if (state.connections === prev.connections) return;
-      for (const c of state.connections) {
-        const was = prev.connections.find((p) => p.id === c.id);
-        if (was && (was.token !== c.token || (was.needsReconnect && !c.needsReconnect))) {
-          flush(c.id);
-        }
-      }
-    }),
+    onSignedInAgain((cid) => flush(cid)),
   ];
   return () => {
     for (const stop of stops) stop();

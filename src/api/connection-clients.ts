@@ -175,3 +175,19 @@ export function whenSessionReady(fn: () => void): () => void {
   return stop;
 }
 
+/**
+ * Run `fn(connectionId)` each time a signed-in connection is signed in again: it holds a new
+ * token (a Sign in again, a re-pair), or its reconnect flag is cleared (a request with its
+ * token got through). What its 401s kept waiting on this device (the listening outbox, the
+ * bookmarks) then goes at once, not at the next reload or foreground (fe#602). A connection
+ * signed in for the first time is not one (nothing of it waits). Returns the stop.
+ */
+export function onSignedInAgain(fn: (connectionId: string) => void): () => void {
+  return useSession.subscribe((state, prev) => {
+    if (state.connections === prev.connections) return;
+    for (const c of state.connections) {
+      const was = prev.connections.find((p) => p.id === c.id);
+      if (was && (was.token !== c.token || (was.needsReconnect && !c.needsReconnect))) fn(c.id);
+    }
+  });
+}

@@ -2081,7 +2081,7 @@ keeps to one bookmark. On an older server, or flags not read yet, nothing is sto
 POST (a resend there could make it twice), and a storage write refused leaves the add direct as
 before. The outbox is sent
 at launch and on reconnect (`startBookmarkSync`, a root service; also once a connection a 401
-flagged is signed in again, with no backoff meanwhile, and once the wait a 429 asked of its
+flagged is signed in again (`onSignedInAgain`), with no backoff meanwhile, and once the wait a 429 asked of its
 server is over, `onRateLimitOver`; a 429 on a bookmark's own send, the tap's or a replay's, sets
 that wait, `noteRateLimit`: a replay stops there and a tap made meanwhile is stored unsent,
 `rateLimited`; and once a proxy's refusals of it end, the server answering itself again,
@@ -3441,7 +3441,9 @@ media GETs only.
     own bound, `syncRejectAge`, so the list's wording is true of both), so none holds its
     book pending forever. Every status but `rejected` removes
     the event; `rejected` moves it to the list. Triggers: the launch (after `recoverOpenSpan`),
-    a reconnect, the foreground, each closed span; the web `pagehide` sends what waits (up to
+    a reconnect, the foreground, each closed span, the connection signed in again
+    (`onSignedInAgain` in `connection-clients.ts`: a new token, or its reconnect flag cleared; a
+    session revoked during an outage kept its events waiting, fe#602); the web `pagehide` sends what waits (up to
     ~60 KB, the closes still queued behind a lock too: a lease's timer never fires on a page
     going) with `keepalive`. When a fresh `/server` confirms a rollback after 404/405, the
     outbox converts each book's remaining events to one legacy save (`legacySaveOf`).
