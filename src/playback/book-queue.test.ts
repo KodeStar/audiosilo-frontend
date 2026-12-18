@@ -480,6 +480,7 @@ describe('timeline math', () => {
   type Vector = (typeof vectors)[number] & {
     steps?: { at: number[]; next: number[] | null; previous: number[] | null }[];
     skips?: { at: number[]; by: number; to: number[] }[];
+    resume?: { at?: number[]; position?: number; restart: boolean }[];
   };
   it.each<Vector>(vectors)('$name (shared with the watches)', (v) => {
     const files = v.durations.map((duration, seq) => ({
@@ -554,6 +555,15 @@ describe('timeline math', () => {
         at,
         by,
         to,
+      ]);
+    }
+    // A file place the watches resume at: the phone's file place lands there too. (Whether
+    // the phone reads it as the book's end is its save path's `queueEndsBook`, not here.)
+    for (const { at, restart } of v.resume ?? []) {
+      if (!at || restart) continue;
+      expect([v.name, filePlaceIn(q, 2, `p${at[0]}`, at[1])]).toEqual([
+        v.name,
+        { index: at[0], positionInTrack: at[1] },
       ]);
     }
   });

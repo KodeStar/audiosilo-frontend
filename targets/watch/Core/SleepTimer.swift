@@ -2,7 +2,8 @@
 // auto sleep): a duration timer counts down listening time only (frozen while paused, re-armed
 // at full length after a pause past 20 minutes, ended after one past 2 hours), and an end of
 // chapter timer stops at the next chapter end at least 30 s of wall clock ahead (else at the
-// end of the book; with no book left, a 15 minute timer).
+// end of the book; with no book left, a 15 minute timer). Where files share a start, only an
+// end the phone's `chapterTimerTarget` would stop at (`Timeline.endsReachable`).
 import Foundation
 
 enum SleepMode: Codable, Equatable, Sendable {
@@ -28,16 +29,24 @@ struct SleepTimer: Equatable, Sendable {
   /// When playback paused with the timer frozen.
   var pausedAt: Date?
 
-  /// Arm `mode` at `position`.
-  static func arm(_ mode: SleepMode, position: Double, rate: Double, chapters: [Chapter], total: Double) -> SleepTimer {
+  /// Arm `mode` at `position` (whole-book seconds) in file `playing` of `timeline`. The phone's
+  /// `chapterTimerTarget` with the book's end allowed: in a book whose files share a start, a
+  /// chapter end, or the book's, that falls inside a file of unknown length is no stop
+  /// (`endsReachable`, `bookEndReachable`).
+  static func arm(_ mode: SleepMode, position: Double, rate: Double, timeline: Timeline, playing: Int) -> SleepTimer {
     switch mode {
     case .minutes(let n):
       return SleepTimer(mode: mode, remaining: Double(max(1, n)) * 60, stopAt: nil, pausedAt: nil)
     case .endOfChapter:
-      if let next = nextChapterEnd(chapters, position, rate: rate, minSeconds: MIN_CHAPTER_SECONDS) {
+      if let next = nextChapterEnd(timeline.chapters, position, rate: rate, minSeconds: MIN_CHAPTER_SECONDS,
+                                   reachable: timeline.endsReachable(from: playing))
+      {
         return SleepTimer(mode: mode, remaining: 0, stopAt: next.endPosition, pausedAt: nil)
       }
-      if total > 0, wallClockSeconds(total - position, rate: rate) > MIN_CHAPTER_SECONDS {
+      let total = timeline.total
+      if timeline.bookEndReachable(from: playing), total > 0,
+        wallClockSeconds(total - position, rate: rate) > MIN_CHAPTER_SECONDS
+      {
         return SleepTimer(mode: mode, remaining: 0, stopAt: total, pausedAt: nil)
       }
       return SleepTimer(mode: .minutes(FALLBACK_MINUTES), remaining: Double(FALLBACK_MINUTES) * 60, stopAt: nil,

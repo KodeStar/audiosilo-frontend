@@ -23,6 +23,9 @@ func file(_ path: String, seq: Int, duration: Double, size: Int64 = 0) -> BookFi
 
 func spec(_ path: String, _ duration: Double = 0) -> FileSpec { FileSpec(path: path, duration: duration, size: 0) }
 
+/// A book of one 30 minute file, "x" (the resume plan's tests).
+let book1800 = Timeline(book: makeBook(duration: 1800))
+
 final class BookFileSpecsTests: XCTestCase {
   func testPrefersTheExplicitFileListSortedBySeq() {
     let book = makeBook(relPath: "A/Book", files: [
@@ -193,6 +196,21 @@ final class SynthesizeAndTimelineMathTests: XCTestCase {
       let steps: [Step]?
       let skips: [Skip]?
       let playsOn: [PlayOn]?
+      let sleep: [Sleep]?
+      let resume: [ResumeCase]?
+    }
+    /// End of chapter armed at `at` ([file, seconds in it]) stops at whole-book `stopAt`; nil: no
+    /// chapter or book end it can tell, so a duration timer instead.
+    struct Sleep: Decodable {
+      let at: [Double]
+      let stopAt: Double?
+    }
+    /// A kept place, in a file (`at`, [file, seconds in it]) or by whole-book seconds alone
+    /// (`position`), loads as the book's end (`restart`), else resumes there.
+    struct ResumeCase: Decodable {
+      let at: [Double]?
+      let position: Double?
+      let restart: Bool
     }
     /// From `at` ([file, seconds in it]) previous and next land at [file, seconds in it], or nowhere.
     struct Step: Decodable {
@@ -250,6 +268,29 @@ final class SynthesizeAndTimelineMathTests: XCTestCase {
         let was = try XCTUnwrap(t.spanEnd(index: Int(run.from[0]), positionInTrack: run.from[1]))
         let here = try XCTUnwrap(t.spanEnd(index: Int(run.to[0]), positionInTrack: run.to[1]))
         XCTAssertEqual(t.playsOnBehind(was: was, here: here), run.behind, "\(v.name) \(run.from) to \(run.to)")
+      }
+      for sleep in v.sleep ?? [] {
+        let index = Int(sleep.at[0])
+        let armed = SleepTimer.arm(.endOfChapter, position: t.bookPosition(index: index, positionInTrack: sleep.at[1]),
+                                   rate: 1, timeline: t, playing: index)
+        XCTAssertEqual(armed.stopAt, sleep.stopAt, "\(v.name) sleep from \(sleep.at)")
+        if sleep.stopAt == nil { XCTAssertEqual(armed.mode, .minutes(SleepTimer.FALLBACK_MINUTES), v.name) }
+      }
+      for kept in v.resume ?? [] {
+        let local = try kept.at.map { at -> LocalPlace in
+          let index = Int(at[0])
+          return LocalPlace(position: t.bookPosition(index: index, positionInTrack: at[1]), file: "p\(index)",
+                            filePos: at[1], at: Date())
+        } ?? LocalPlace(position: XCTUnwrap(kept.position), file: nil, filePos: nil, at: Date())
+        let plan = Resume.plan(local: local, row: nil, deviceId: "watch", ackVersion: nil, timeline: t)
+        let label = "\(v.name) resume \(kept.at ?? [kept.position ?? -1])"
+        XCTAssertEqual(plan.start == .restart, kept.restart, label)
+        XCTAssertEqual(plan.unfinish, kept.restart, label)
+        if !kept.restart {
+          let place = t.resumePlace(position: plan.position, file: plan.file, filePos: plan.filePos)
+          XCTAssertEqual(t.bookPosition(index: place.index, positionInTrack: place.positionInTrack), local.position, label)
+          if let at = kept.at { XCTAssertEqual([Double(place.index), place.positionInTrack], at, label) }
+        }
       }
     }
   }

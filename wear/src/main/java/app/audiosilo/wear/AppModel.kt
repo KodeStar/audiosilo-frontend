@@ -843,7 +843,7 @@ class AppModel private constructor(private val context: Context) {
         row,
         deviceId,
         acks.ackVersion(record.ref),
-        timeline.total,
+        timeline,
         waiting = outbox.events.any { it.ref == record.ref },
         clockSkewMs = skew,
       )
