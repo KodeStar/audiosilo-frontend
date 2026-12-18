@@ -20,7 +20,7 @@ import type { DownloadManifest } from '@/downloads/types';
 import { isAway, onAppStateEdge } from '@/lib/app-activity';
 import { legacyIdOf, resolveConnectionId, sameConnection } from '@/lib/connection-id';
 import { contentKey, contentKeyOf } from '@/lib/content-key';
-import { isDeviceOnline, waitForDeviceOnline } from '@/lib/device-online';
+import { isDeviceOnline, waitForDeviceOnline, watchDeviceOnline } from '@/lib/device-online';
 import { canAutoDownload } from '@/lib/network';
 import type { FilePlace } from '@/lib/paths';
 import { quietly } from '@/lib/quietly';
@@ -7370,6 +7370,24 @@ function runDueSwap() {
 usePlayer.subscribe((state, prev) => {
   if (prev.loadingBook && !state.loadingBook) runDueSwap();
 });
+
+/**
+ * The system's network reading stays watched while a book is loaded (fe#468). The screens
+ * and the query wiring watch it only while the app's UI is up: with it gone and playback
+ * going on (Android, the activity closed, the book in its service), the last watcher left
+ * and the reading went back to unknown (`isDeviceOnline`), so a start made then (the car's,
+ * the next book) waited for a first reading again, and a partial download's end took the
+ * unknown as no network and never played on.
+ */
+let networkWatch: (() => void) | null = null;
+function watchNetworkWhileLoaded(loaded: boolean) {
+  if (loaded && !networkWatch) networkWatch = watchDeviceOnline(() => {});
+  else if (!loaded && networkWatch) {
+    networkWatch();
+    networkWatch = null;
+  }
+}
+usePlayer.subscribe((state) => watchNetworkWhileLoaded(!!state.nowPlaying));
 
 // A completed or removed download changes the loaded book's source on every platform.
 useDownloads.subscribe((state, prev) => {

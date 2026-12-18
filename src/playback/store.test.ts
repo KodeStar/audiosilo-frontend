@@ -3808,6 +3808,29 @@ describe('plays a downloaded book whose connection is gone', () => {
     });
   });
 
+  // fe#468: Android with the activity gone and the book playing in its service: the screens'
+  // watchers left, and the reading went back to unknown for the car's next start.
+  it('keeps the network reading watched while a book is loaded, and lets it go once stopped', async () => {
+    usePlayer.setState({ nowPlaying: null });
+    const stopWatching = jest.fn();
+    const watch = jest.spyOn(deviceNetwork, 'watchDeviceOnline').mockReturnValue(stopWatching);
+    try {
+      seedDownloaded('c1');
+      await usePlayer.getState().playBook('c1', 2, makeBook(), undefined);
+      expect(watch).toHaveBeenCalledTimes(1);
+      // Another book, the engine's reports: the one watch is kept.
+      await usePlayer.getState().playBook('c1', 2, makeBook(), undefined);
+      pushSnapshot({ ...usePlayer.getState().snapshot, state: 'playing', position: 3 });
+      expect(watch).toHaveBeenCalledTimes(1);
+      expect(stopWatching).not.toHaveBeenCalled();
+      await usePlayer.getState().stop();
+      expect(usePlayer.getState().nowPlaying).toBeNull();
+      expect(stopWatching).toHaveBeenCalledTimes(1);
+    } finally {
+      watch.mockRestore();
+    }
+  });
+
   // The device run: a frozen server held a downloaded book's car start for its whole request
   // timeout, past the car's 10 s wait, and the book loaded paused.
   it("waits on its server's place only briefly, and not at all when it is unreachable", async () => {
