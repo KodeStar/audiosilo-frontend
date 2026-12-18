@@ -56,6 +56,8 @@ final class WatchAudioEngine: NSObject, ObservableObject {
   @Published var speakerPrompt = false
   @Published private(set) var problem: String?
 
+  /// The listener's plays and moves so far: a held listen's place is offered again after a new one.
+  private(set) var localMoves = LocalMoves()
   /// Whether the server answered the last sync (the 15 s cut runs only then).
   var reachable: () -> Bool = { true }
   /// Told when the loaded book plays again after `PICKED_UP_AFTER` of pause.
@@ -347,7 +349,10 @@ final class WatchAudioEngine: NSObject, ObservableObject {
   func play(resumingOn output: String? = nil) {
     if let output, !canResume(on: output) { return }
     guard let b = book, !playing, !starting else { return }
-    if output == nil { interruption.held() }
+    if output == nil {
+      interruption.held()
+      localMoves.plays += 1
+    }
     problem = nil
     startRefusal.reset()
     if ended {
@@ -500,6 +505,7 @@ final class WatchAudioEngine: NSObject, ObservableObject {
     if reason == nil, Spans.movesNowhere(from: from, to: target), abs(position - to) < ChapterNav.AT_START {
       return acknowledge()
     }
+    localMoves.moves += 1
     // Read once: a rebuild below turns a playing book into a starting one until its audio advances.
     let wasPlaying = playing
     let keepPlace = { if let target { self.places.set(b.ref, LocalPlace(target, at: Date(), speed: self.rate)) } }

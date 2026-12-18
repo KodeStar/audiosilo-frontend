@@ -35,12 +35,12 @@ import app.audiosilo.wear.core.ExpediteGate
 import app.audiosilo.wear.core.FileSpanStore
 import app.audiosilo.wear.core.HeldBook
 import app.audiosilo.wear.core.HeldBooks
+import app.audiosilo.wear.core.HeldListen
 import app.audiosilo.wear.core.JsonFile
 import app.audiosilo.wear.core.JsonLoad
 import app.audiosilo.wear.core.ListeningStart
 import app.audiosilo.wear.core.OfferThrottle
 import app.audiosilo.wear.core.LocalPlace
-import app.audiosilo.wear.core.Offers
 import app.audiosilo.wear.core.Outbox
 import app.audiosilo.wear.core.PairMessage
 import app.audiosilo.wear.core.PhoneMessage
@@ -384,7 +384,7 @@ class AppModel private constructor(private val context: Context) {
       _syncRevision.value += 1
       publishState()
     }
-    outbox.onAnswer = { rows, staysHeld -> scope.launch { checkOffer(rows, staysHeld) } }
+    outbox.onAnswer = { rows, held -> scope.launch { checkOffer(rows, held) } }
     outbox.takesStay = { takesStay }
     // A refused `stay` went again as a `jump`: the flag the watch kept is asked again.
     outbox.onStayRefused = { scope.launch { checkServer() } }
@@ -892,15 +892,17 @@ class AppModel private constructor(private val context: Context) {
   }
 
   /**
-   * Offer another device's place for the loaded book (Offers.offerOf + the throttles; at once when
-   * the answer held this watch's Stay on it, `staysHeld`); not over the speaker question.
+   * Offer another device's place for the loaded book (Offers.offerOf + the throttles,
+   * `OfferThrottle.offer`): again after a new play or move when the answer held this watch's listen
+   * on it, at once when it held this watch's Stay (`held`); not over the speaker question.
    */
-  private fun checkOffer(rows: List<ProgressRow>, staysHeld: Set<BookRef> = emptySet()) {
+  private fun checkOffer(rows: List<ProgressRow>, held: Map<BookRef, HeldListen> = emptyMap()) {
     val ref = engine.loadedBook ?: return
     if (_offerPrompt.value != null || engine.state.value.speakerPrompt) return
     val row = rows.firstOrNull { it.ref == ref } ?: return
-    val offer = Offers.offerOf(row, deviceId, acks.ackVersion(ref), engine.currentPosition, acks.answered(ref)) ?: return
-    if (!offers.shouldShow(offer, ref, Instant.now(), ref in staysHeld)) return
+    val offer =
+      offers.offer(row, ref, deviceId, acks.ackVersion(ref), engine.currentPosition, acks.answered(ref), acks.ignored(ref),
+                   held[ref], engine.localMoves, Instant.now()) ?: return
     _offerPrompt.value = OfferPrompt(ref, offer, row)
   }
 
@@ -928,6 +930,7 @@ class AppModel private constructor(private val context: Context) {
    */
   fun stay(p: OfferPrompt) {
     acks.answerOffer(p.ref, p.row, p.offer.key)
+    offers.stayed(p.offer, p.ref, engine.localMoves)
     _offerPrompt.value = null
     if (engine.loadedBook == p.ref) engine.stay(takesStay)
   }

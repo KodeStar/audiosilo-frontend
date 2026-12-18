@@ -33,6 +33,7 @@ import app.audiosilo.wear.core.ChapterNav
 import app.audiosilo.wear.core.ChapterStop
 import app.audiosilo.wear.core.Halt
 import app.audiosilo.wear.core.ListeningStart
+import app.audiosilo.wear.core.LocalMoves
 import app.audiosilo.wear.core.LocalPlace
 import app.audiosilo.wear.core.Located
 import app.audiosilo.wear.core.NowPlayingTimes
@@ -95,6 +96,10 @@ class PlayerEngine(private val context: Context, private val spans: SpanRecorder
 
   /** Whether the server answered the last sync (the 15 s cut runs only then). */
   var reachable: () -> Boolean = { true }
+
+  /** The listener's plays and moves so far: a held listen's place is offered again after a new one. */
+  var localMoves = LocalMoves()
+    private set
 
   /** Told when the loaded book plays again after `PICKED_UP_AFTER` of pause. */
   var onPickedUp: (() -> Unit)? = null
@@ -274,6 +279,7 @@ class PlayerEngine(private val context: Context, private val spans: SpanRecorder
   fun play() {
     val b = book ?: return
     if (playing) return
+    localMoves = localMoves.copy(plays = localMoves.plays + 1)
     problem = null
     val p = player()
     val restarting = ended
@@ -426,6 +432,7 @@ class PlayerEngine(private val context: Context, private val spans: SpanRecorder
     // Previous at the book's start: nothing moves, so no span and no newer time on the place.
     val from = spanEnd()
     if (reason == null && Spans.movesNowhere(from, end) && abs(position - to) < ChapterNav.AT_START) return acknowledge()
+    localMoves = localMoves.copy(moves = localMoves.moves + 1)
     // Moved back into a book that played to its end: it is finished on the server and a listen
     // never unfinishes, so the next play sends the `unfinish` (its reason stays the move's).
     if (ended) spans.prepareStart(spans.nextStart, unfinish = true)

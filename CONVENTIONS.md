@@ -3490,8 +3490,9 @@ media GETs only.
     (`diverged`, `kept: stored`), or held a resume behind it (`not_applied`,
     `resume_behind`), a new play or move here allows the toast to offer that row again,
     including after a timeout. Periodic saves alone keep the usual throttle. A held
-    `stay` can also offer a new kept place immediately. The watches use that held-Stay
-    exception (`OfferThrottle.shouldShow(..., stayHeld:)`, `AckRules.staysHeld`).
+    `stay` can also offer a new kept place immediately. The watches port both rules
+    (`AckRules.heldListens`, `OfferThrottle.offer` with the engine's `LocalMoves`; a closed
+    offer's key is kept apart from the answered ones in `BookAck.ignored`, fe#463).
   - *Resume.* `resumeLookupOf` takes a file place for the same position, or one from the same
     device and finish state that falls within the 5 s age allowance (`holdsFilePlace`).
     Both records are compared on the device's clock, using the connection's known skew
@@ -4466,9 +4467,10 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   while playing with no place to send waiting for the span cut then or, with none open, the one
   that opens only while that play goes on (`close` with none open leaves the next play a `jump`;
   `cut` with none open leaves it waiting), the place a held Stay's answer kept offered at once
-  (`AckRules.staysHeld`, `OfferThrottle.shouldShow(..., stayHeld:)`), and the
-  outbox's `asServerTakes` sending a queued `stay` as a
-  `jump` while the flag is off. Both watches judge the answer by the flag used to build that
+  and a held listen's again after a new play or move (`AckRules.heldListens`,
+  `OfferThrottle.offer`), the outbox's `asServerTakes` sending a queued `stay` as a
+  `jump` while the flag is off, and a `stay` refused alone (a 400) sent once more as a `jump`
+  with the server's flag asked again (`onStayRefused`, the phone's `sendOneByOne`). Both watches judge the answer by the flag used to build that
   request, including a single-event retry. On Apple Watch the background upload's tag records
   whether the body contained a Stay, so a later wake uses the same decision. A playing Stay,
   cut or move replaces the stored Swift span in a single write. Wear OS ports the offer and send

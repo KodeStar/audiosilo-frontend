@@ -129,9 +129,9 @@ final class Outbox {
   /// Told when the server refused a `stay` the flag said it takes (it went again as a `jump`): the
   /// server's flag is asked again.
   var onStayRefused: (() -> Void)?
-  /// Told of every answer's progress rows (the offer check), and of the books whose `stay` it
-  /// held (`AckRules.staysHeld`).
-  var onAnswer: (([ProgressRow], Set<BookRef>) -> Void)?
+  /// Told of every answer's progress rows (the offer check), and of the books whose listens it
+  /// held (`AckRules.heldListens`).
+  var onAnswer: (([ProgressRow], [BookRef: HeldListen]) -> Void)?
   /// Told whenever the events or the state change (watch-state, Sync status).
   var onChange: (() -> Void)?
 
@@ -542,8 +542,8 @@ final class Outbox {
     for row in rows where AckRules.keptMine(row, deviceId: deviceId, sent: sent, results: results) {
       acks.ack(row.ref, version: row.version)
     }
-    // As sent: a `stay` that went as a `jump` (the flag gone) was held by the usual rule.
-    onAnswer?(rows, tookStay ? AckRules.staysHeld(sent: sent, results: results) : [])
+    // As sent: a `stay` that went as a `jump` (the flag gone) was held as a listen.
+    onAnswer?(rows, AckRules.heldListens(sent: Self.asServerTakes(sent, stay: tookStay), results: results))
   }
 
   // MARK: - The background upload (decision 10; SyncUploader sends it)

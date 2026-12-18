@@ -14,12 +14,18 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 
-/** What the watch keeps per book: the acknowledged version and the offers answered. */
+/** What the watch keeps per book: the acknowledged version and the offers settled. */
 @Serializable
 data class BookAck(
   val ackVersion: Int? = null,
   /** `device_id|updated_at` keys of the offers answered (the newest `MAX_ANSWERED`). */
   val answered: List<String> = emptyList(),
+  /**
+   * Keys of the offers closed with neither answer (the newest `MAX_ANSWERED`; empty in a file from
+   * before they were kept apart, whose closed offers are in `answered`). A held listen's new play or
+   * move offers such a place again (`OfferThrottle.offer`), an answered one never.
+   */
+  val ignored: List<String> = emptyList(),
 )
 
 /**
@@ -41,6 +47,8 @@ class AckStore(file: File?, writer: DurableWriter? = null) {
 
   @Synchronized fun answered(ref: BookRef): List<String> = books.value[ref.key]?.answered ?: emptyList()
 
+  @Synchronized fun ignored(ref: BookRef): List<String> = books.value[ref.key]?.ignored ?: emptyList()
+
   /** Acknowledge `version` of a book's row; never lowers a known acknowledgement. */
   @Synchronized
   fun ack(ref: BookRef, version: Int) {
@@ -55,7 +63,7 @@ class AckStore(file: File?, writer: DurableWriter? = null) {
   @Synchronized
   fun answerOffer(ref: BookRef, row: ProgressRow, key: String, save: Boolean = true) {
     update(ref, save) { b ->
-      BookAck(
+      b.copy(
         ackVersion = max(b.ackVersion ?: row.version, row.version),
         answered = (b.answered.filter { it != key } + key).takeLast(MAX_ANSWERED),
       )
@@ -69,14 +77,15 @@ class AckStore(file: File?, writer: DurableWriter? = null) {
   }
 
   /**
-   * An offer closed with neither Jump nor Stay: its key is noted so it is not offered again, and
-   * nothing is acknowledged, so this watch's next spans still never move the other device's place
-   * back (the phone's `ignoreOffer`, fe#208).
+   * An offer closed with neither Jump nor Stay: its key is noted so it is not offered again (unless a
+   * held listen's new play or move asks, `OfferThrottle.offer`), and nothing is acknowledged, so this
+   * watch's next spans still never move the other device's place back (the phone's `ignoreOffer`,
+   * fe#208).
    */
   @Synchronized
   fun ignoreOffer(ref: BookRef, key: String) {
     update(ref) { b ->
-      if (key in b.answered) b else b.copy(answered = (b.answered + key).takeLast(MAX_ANSWERED))
+      if (key in b.answered || key in b.ignored) b else b.copy(ignored = (b.ignored + key).takeLast(MAX_ANSWERED))
     }
   }
 
@@ -123,22 +132,39 @@ object AckRules {
   }
 
   /**
-   * The books whose `stay` this answer held: the server kept the stored row over it (`diverged`,
-   * `kept: stored`), another device's Stay holding it (CROSS-REPO section 25 "Stay wins", S2). Their
-   * kept place is offered again at once (`OfferThrottle.shouldShow`'s `stayHeld`; the phone's
-   * `heldListens` names these too, and also a held listen or resume, which the phone alone offers
-   * again after a new play or move).
+   * The books whose stored place this answer kept over a listen from here (the phone's
+   * `heldListens`): `diverged` with `kept: stored` (another device's Stay holding it, CROSS-REPO
+   * section 25 "Stay wins"), or a resume or continue behind a row it had not seen (`not_applied`,
+   * `resume_behind`). A held `stay` takes precedence over another held span of the book in the
+   * request. `sent` as it went: a `stay` sent as a `jump` (the flag gone) is a listen.
    */
-  fun staysHeld(sent: List<ListeningEvent>, results: Map<String, SyncResult>): Set<BookRef> =
-    sent
-      .filter { e ->
-        val r = results[e.id]
-        e is SpanEvent && e.start == ListeningStart.STAY && r != null && r.status == "diverged" &&
-          r.kept == "stored"
-      }
-      .map { it.ref }
-      .toSet()
+  fun heldListens(sent: List<ListeningEvent>, results: Map<String, SyncResult>): Map<BookRef, HeldListen> {
+    val held = LinkedHashMap<BookRef, HeldListen>()
+    for (e in sent) {
+      if (e !is SpanEvent) continue
+      val r = results[e.id] ?: continue
+      val kept = (r.status == "diverged" && r.kept == "stored") || (r.status == "not_applied" && r.reason == "resume_behind")
+      if (!kept) continue
+      if (held[e.ref] != HeldListen.STAY) held[e.ref] = if (e.start == ListeningStart.STAY) HeldListen.STAY else HeldListen.LISTEN
+    }
+    return held
+  }
 }
+
+/** What an answer held of this device's listens for a book (`AckRules.heldListens`). */
+enum class HeldListen {
+  /** A span the stored row was kept over: a new play or move offers that row again. */
+  LISTEN,
+
+  /** A Stay another device's Stay held: its kept place is offered again at once. */
+  STAY,
+}
+
+/**
+ * The listener's own plays and moves so far (the engine counts them; the phone's `localPlayAskedAt`
+ * and `localMoveCount`): a held listen's place is offered again after a new one.
+ */
+data class LocalMoves(val plays: Int = 0, val moves: Int = 0)
 
 /** Another device's place to offer (never to move to by itself). */
 data class PlaceOffer(
@@ -188,29 +214,64 @@ object Offers {
 }
 
 /**
- * Each offer once per launch, each device at most once per book in `OFFER_REPEAT`, except right
- * after this watch's Stay came back held (`stayHeld`).
+ * Each offer once per launch, each device at most once per book in `OFFER_REPEAT` (the phone's
+ * `offerLoadedPlace`), except a held listen's place (`HeldListen`): offered again after a new play
+ * or move of the listener's, even when it was shown or closed unanswered, and a held Stay's kept
+ * place at once.
  */
 class OfferThrottle {
+  private class Offered(val at: Instant, var local: LocalMoves)
+
   private val shown = HashSet<String>()
-  private val offeredAt = HashMap<String, Instant>()
+  private val offeredAt = HashMap<String, Offered>()
 
   /**
-   * Whether to show `offer` for `ref` now; records it when so. `stayHeld`: this watch's Stay came
-   * back held by another device's (`AckRules.staysHeld`), so the place kept is offered now, not
-   * `OFFER_REPEAT` after that device's last offer (still once per launch).
+   * The offer to show for `ref` from its server `row` now, recorded when there is one, else null.
+   * `answered`, `ignored`: the book's settled offer keys (`AckStore`); `held`: what the answer held of
+   * this watch's listens for the book; `local`: the listener's plays and moves so far.
    */
   @Synchronized
-  fun shouldShow(offer: PlaceOffer, ref: BookRef, now: Instant, stayHeld: Boolean = false): Boolean {
+  fun offer(
+    row: ProgressRow,
+    ref: BookRef,
+    deviceId: String,
+    ackVersion: Int?,
+    enginePosition: Double,
+    answered: List<String>,
+    ignored: List<String>,
+    held: HeldListen? = null,
+    local: LocalMoves = LocalMoves(),
+    now: Instant,
+  ): PlaceOffer? {
+    val keptKey = "${row.deviceId ?: ""}|${row.updatedAt}"
+    val previous = offeredAt["${ref.key}|${row.deviceId ?: ""}"]
+    // A held listen with a play or move since its place was last offered offers it again.
+    val changed = held != null && previous?.local != local
+    val settled = answered + ignored.filter { !changed || it != keptKey }
+    val offer = Offers.offerOf(row, deviceId, ackVersion, enginePosition, settled) ?: return null
+    val again = changed && offer.key == keptKey
     val shownKey = "${ref.key}|${offer.key}"
-    if (shown.contains(shownKey)) return false
-    val bar = offer.key.lastIndexOf('|')
-    val device = if (bar >= 0) offer.key.substring(0, bar) else offer.key
-    val deviceKey = "${ref.key}|$device"
+    if (!again && shownKey in shown) return null
+    val deviceKey = "${ref.key}|${deviceOf(offer)}"
+    val stayHeld = held == HeldListen.STAY && offer.key == keptKey
     val last = offeredAt[deviceKey]
-    if (!stayHeld && last != null && now.secondsSince(last) < Offers.OFFER_REPEAT) return false
+    if (!again && !stayHeld && last != null && now.secondsSince(last.at) < Offers.OFFER_REPEAT) return null
     shown.add(shownKey)
-    offeredAt[deviceKey] = now
-    return true
+    offeredAt[deviceKey] = Offered(now, local)
+    return offer
+  }
+
+  /**
+   * The listener answered `offer` with Stay: a move made while it showed is the Stay's, so only a
+   * later one offers its place again (the phone's `latest.moves`).
+   */
+  @Synchronized
+  fun stayed(offer: PlaceOffer, ref: BookRef, local: LocalMoves) {
+    offeredAt["${ref.key}|${deviceOf(offer)}"]?.let { it.local = it.local.copy(moves = local.moves) }
+  }
+
+  private fun deviceOf(offer: PlaceOffer): String {
+    val bar = offer.key.lastIndexOf('|')
+    return if (bar >= 0) offer.key.substring(0, bar) else offer.key
   }
 }

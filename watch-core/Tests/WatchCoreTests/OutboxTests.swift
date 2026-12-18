@@ -528,12 +528,12 @@ final class OutboxTests: XCTestCase {
   }
 
   // Another device's Stay held this watch's (`diverged`, `kept: stored`): the answer says so,
-  // so the kept place is offered at once (`OfferThrottle.shouldShow`'s `stayHeld`).
-  func testTheAnswerNamesTheBooksWhoseStayItHeld() async {
+  // so the kept place is offered at once (`OfferThrottle.offer`'s `held`); a held listen is named too.
+  func testTheAnswerNamesTheBooksWhoseListenItHeld() async {
     let o = outbox()
     o.append([listen("a", start: .stay), listen("b", path: "Other", start: .stay), listen("c", path: "Third")])
     o.takesStay = { true }
-    var held: Set<BookRef> = []
+    var held: [BookRef: HeldListen] = [:]
     o.onAnswer = { _, h in held = h }
     let stored = { (e: ListeningEvent) -> SyncResult? in
       e.id == "b" ? nil : SyncResult(id: e.id, status: "diverged", kept: "stored")
@@ -542,21 +542,21 @@ final class OutboxTests: XCTestCase {
       o.takesStay = { false }
       return answer($0, status: stored)
     })
-    XCTAssertEqual(held, [BookRef(libraryId: 3, path: "Author/Book")])
+    XCTAssertEqual(held, [BookRef(libraryId: 3, path: "Author/Book"): .stay, BookRef(libraryId: 3, path: "Third"): .listen])
   }
 
-  // A `stay` sent as a `jump` (the server no longer takes it) was held by the usual rule.
+  // A `stay` sent as a `jump` (the server no longer takes it) was held as a listen.
   func testAStaySentAsAJumpIsNotAHeldStay() async {
     let o = outbox()
     o.append([listen("a", start: .stay)])
     o.takesStay = { false }
-    var held: Set<BookRef> = [BookRef(libraryId: 0, path: "")]
+    var held: [BookRef: HeldListen] = [:]
     o.onAnswer = { _, h in held = h }
     await o.flush(via: FakeTransport {
       o.takesStay = { true }
       return answer($0, status: { SyncResult(id: $0.id, status: "diverged", kept: "stored") })
     })
-    XCTAssertEqual(held, [])
+    XCTAssertEqual(held, [BookRef(libraryId: 3, path: "Author/Book"): .listen])
   }
 
   func testEachRetryJudgesAHeldStayByItsOwnRequest() async {
@@ -566,14 +566,14 @@ final class OutboxTests: XCTestCase {
     o.append([a, b])
     var takes = false
     o.takesStay = { takes }
-    var held: [Set<BookRef>] = []
+    var held: [[BookRef: HeldListen]] = []
     o.onAnswer = { _, books in held.append(books) }
     await o.flush(via: FakeTransport { body in
       takes.toggle()
       if body.events.count > 1 { throw APIError(status: 400) }
       return answer(body, status: { SyncResult(id: $0.id, status: "diverged", kept: "stored") })
     })
-    XCTAssertEqual(held, [[a.ref], []])
+    XCTAssertEqual(held, [[a.ref: .stay], [b.ref: .listen]])
   }
 
   func testBackgroundAnswersUseTheStayRecordedInTheUploadTag() throws {
@@ -589,10 +589,10 @@ final class OutboxTests: XCTestCase {
       let tag = try XCTUnwrap(BackgroundSync.tag(description, as: SyncUploadTag.self))
       let after = outbox(dir)
       after.takesStay = { !takes }
-      var held: Set<BookRef>?
+      var held: [BookRef: HeldListen]?
       after.onAnswer = { _, books in held = books }
       after.applyBackground(response, tag: tag)
-      XCTAssertEqual(held, takes ? [event.ref] : [])
+      XCTAssertEqual(held, [event.ref: takes ? .stay : .listen])
       XCTAssertTrue(after.events.isEmpty)
     }
   }
@@ -602,10 +602,10 @@ final class OutboxTests: XCTestCase {
     o.append([listen("a", start: .stay)])
     o.takesStay = { true }
     let tag = try XCTUnwrap(BackgroundSync.tag(#"{"accountId":"s.1","ids":["a"]}"#, as: SyncUploadTag.self))
-    var held: Set<BookRef>?
+    var held: [BookRef: HeldListen]?
     o.onAnswer = { _, books in held = books }
     o.applyBackground(SyncResponse(results: [SyncResult(id: "a", status: "diverged", kept: "stored")]), tag: tag)
-    XCTAssertEqual(held, [])
+    XCTAssertEqual(held, [BookRef(libraryId: 3, path: "Author/Book"): .listen])
     XCTAssertTrue(o.events.isEmpty)
   }
 
@@ -1014,15 +1014,23 @@ final class AckAndOfferTests: XCTestCase {
     XCTAssertFalse(AckRules.keptMine(row(path: "Else", version: 1, device: "me"), deviceId: "me", sent: events, results: results("applied")))
   }
 
-  func testStaysHeldNamesOnlyAStayTheServerKeptTheStoredRowOver() {
-    let events = [listen("a", start: .stay), listen("b", path: "B"), listen("c", path: "C", start: .stay), listen("d", path: "D", start: .stay)]
+  // The phone's `heldListens`: a stored row kept over a span, or a resume behind a row it had
+  // not seen; a held Stay wins over another held span of the book.
+  func testHeldListensNameTheBooksTheServerKeptTheStoredRowFor() {
+    let events = [listen("a", start: .stay), listen("a2"), listen("b", path: "B"), listen("c", path: "C", start: .stay),
+                  listen("d", path: "D", start: .stay), listen("e", path: "E"), listen("f", path: "F")]
     let results: [String: SyncResult] = [
       "a": SyncResult(id: "a", status: "diverged", kept: "stored"),
+      "a2": SyncResult(id: "a2", status: "diverged", kept: "stored"),
       "b": SyncResult(id: "b", status: "diverged", kept: "stored"),
       "c": SyncResult(id: "c", status: "diverged", kept: "event"),
       "d": SyncResult(id: "d", status: "applied"),
+      "e": SyncResult(id: "e", status: "not_applied", reason: "resume_behind"),
+      "f": SyncResult(id: "f", status: "not_applied", reason: "stale"),
     ]
-    XCTAssertEqual(AckRules.staysHeld(sent: events, results: results), [ref])
+    XCTAssertEqual(AckRules.heldListens(sent: events, results: results), [
+      ref: .stay, BookRef(libraryId: 3, path: "B"): .listen, BookRef(libraryId: 3, path: "E"): .listen,
+    ])
   }
 
   func testAckNeverLowersAndResumeAcksAVersionAboveZero() {
@@ -1057,15 +1065,33 @@ final class AckAndOfferTests: XCTestCase {
     let key = "other-device|2026-10-08T10:00:00Z"
     acks.ignoreOffer(ref, key: key)
     acks.ignoreOffer(ref, key: key)
-    XCTAssertEqual(acks.answered(ref), [key])
+    XCTAssertEqual(acks.ignored(ref), [key])
+    XCTAssertEqual(acks.answered(ref), [])
     XCTAssertEqual(acks.ackVersion(ref), 4, "nothing acknowledged")
-    XCTAssertNil(Offers.offerOf(progressRow(version: 5), deviceId: "this-device", ackVersion: 4, enginePosition: 105,
-                                answered: acks.answered(ref)), "not offered again")
+    XCTAssertNil(OfferThrottle().offer(progressRow(version: 5), for: ref, deviceId: "this-device", ackVersion: 4,
+                                       enginePosition: 105, answered: acks.answered(ref), ignored: acks.ignored(ref),
+                                       now: Date()), "not offered again")
     // Jump or Stay noted it already: closing the sheet after either changes nothing.
     acks.answerOffer(ref, row: row(version: 9), key: "k2")
     acks.ignoreOffer(ref, key: "k2")
-    XCTAssertEqual(acks.answered(ref), [key, "k2"])
+    XCTAssertEqual(acks.answered(ref), ["k2"])
+    XCTAssertEqual(acks.ignored(ref), [key])
     XCTAssertEqual(acks.ackVersion(ref), 9)
+  }
+
+  // A file from before closed offers were kept apart (no `ignored`) still reads.
+  func testAnAckFileWithoutIgnoredKeysReads() throws {
+    let dir = try tempDir(self)
+    let url = dir.appendingPathComponent("acks.json")
+    struct OldAck: Encodable {
+      var ackVersion: Int
+      var answered: [String]
+    }
+    try JSONEncoder().encode([ref.key: OldAck(ackVersion: 3, answered: ["k"])]).write(to: url)
+    let acks = AckStore(url: url)
+    XCTAssertEqual(acks.ackVersion(ref), 3)
+    XCTAssertEqual(acks.answered(ref), ["k"])
+    XCTAssertEqual(acks.ignored(ref), [])
   }
 
   func progressRow(position: Double = 400, finished: Bool = false, version: Int = 3, device: String = "other-device",
@@ -1103,17 +1129,28 @@ final class AckAndOfferTests: XCTestCase {
     XCTAssertNil(Offers.offerOf(nil, deviceId: "this-device", ackVersion: 3, enginePosition: 105))
   }
 
+  /// Another device's kept row at `updatedAt`, above this watch's acknowledged version 3.
+  func keptRow(_ device: String, _ updatedAt: String, position: Double = 800) -> ProgressRow {
+    ProgressRow(libraryId: 2, path: "A/Book.m4b", position: position, duration: 1000, finished: false, playbackSpeed: 1,
+                version: 5, deviceId: device, updatedAt: updatedAt, deviceName: nil, otherPlace: nil)
+  }
+
   func testADevicePlayingOnIsOfferedOnceInTenMinutes() {
     let throttle = OfferThrottle()
     let t0 = Date()
-    let first = PlaceOffer(position: 800, deviceName: "Tablet", key: "tablet|2026-10-08T11:50:00Z")
-    XCTAssertTrue(throttle.shouldShow(first, for: ref, now: t0))
-    XCTAssertFalse(throttle.shouldShow(first, for: ref, now: t0.addingTimeInterval(Offers.OFFER_REPEAT * 2)), "each offer once per launch")
-    let next = PlaceOffer(position: 815, deviceName: "Tablet", key: "tablet|2026-10-08T11:50:15Z")
-    XCTAssertFalse(throttle.shouldShow(next, for: ref, now: t0.addingTimeInterval(15)))
-    let later = PlaceOffer(position: 900, deviceName: "Tablet", key: "tablet|2026-10-08T12:00:15Z")
-    XCTAssertTrue(throttle.shouldShow(later, for: ref, now: t0.addingTimeInterval(Offers.OFFER_REPEAT)))
-    XCTAssertTrue(throttle.shouldShow(next, for: BookRef(libraryId: 9, path: "other"), now: t0), "per book")
+    func offer(_ r: ProgressRow, for book: BookRef = BookRef(libraryId: 2, path: "A/Book.m4b"), at: TimeInterval)
+      -> String?
+    {
+      throttle.offer(r, for: book, deviceId: "this-device", ackVersion: 3, enginePosition: 105, answered: [],
+                     ignored: [], now: t0.addingTimeInterval(at))?.key
+    }
+    let first = keptRow("tablet", "2026-10-08T11:50:00Z")
+    XCTAssertEqual(offer(first, at: 0), "tablet|2026-10-08T11:50:00Z")
+    XCTAssertNil(offer(first, at: Offers.OFFER_REPEAT * 2), "each offer once per launch")
+    let next = keptRow("tablet", "2026-10-08T11:50:15Z", position: 815)
+    XCTAssertNil(offer(next, at: 15))
+    XCTAssertNotNil(offer(keptRow("tablet", "2026-10-08T12:00:15Z", position: 900), at: Offers.OFFER_REPEAT))
+    XCTAssertNotNil(offer(next, for: BookRef(libraryId: 9, path: "other"), at: 0), "per book")
   }
 
   // This watch's Stay came back held by the other device's: the place kept is offered at once,
@@ -1121,11 +1158,42 @@ final class AckAndOfferTests: XCTestCase {
   func testAStayHeldOffersTheKeptPlaceAtOnce() {
     let throttle = OfferThrottle()
     let t0 = Date()
-    let first = PlaceOffer(position: 800, deviceName: "Phone", key: "phone|2026-10-08T11:50:00Z")
-    XCTAssertTrue(throttle.shouldShow(first, for: ref, now: t0))
-    let stayed = PlaceOffer(position: 800, deviceName: "Phone", key: "phone|2026-10-08T11:50:20Z")
-    XCTAssertFalse(throttle.shouldShow(stayed, for: ref, now: t0.addingTimeInterval(30)))
-    XCTAssertTrue(throttle.shouldShow(stayed, for: ref, now: t0.addingTimeInterval(30), stayHeld: true))
-    XCTAssertFalse(throttle.shouldShow(stayed, for: ref, now: t0.addingTimeInterval(40), stayHeld: true), "once per launch")
+    func offer(_ r: ProgressRow, at: TimeInterval, held: HeldListen? = nil) -> PlaceOffer? {
+      throttle.offer(r, for: ref, deviceId: "this-device", ackVersion: 3, enginePosition: 105, answered: [],
+                     ignored: [], held: held, now: t0.addingTimeInterval(at))
+    }
+    XCTAssertNotNil(offer(keptRow("phone", "2026-10-08T11:50:00Z"), at: 0))
+    let stayed = keptRow("phone", "2026-10-08T11:50:20Z")
+    XCTAssertNil(offer(stayed, at: 30))
+    XCTAssertNotNil(offer(stayed, at: 30, held: .stay))
+    XCTAssertNil(offer(stayed, at: 40, held: .stay), "once per launch")
+  }
+
+  // The phone's re-offer of a held listen (fe#463): the server kept another device's row over a
+  // listen from here, so after a new play or move of the listener's that row is offered again,
+  // though it was shown already, within ten minutes, or closed unanswered. Never an answered one.
+  func testAHeldListenIsOfferedAgainAfterANewPlayOrMove() {
+    let throttle = OfferThrottle()
+    let acks = AckStore(url: nil)
+    let t0 = Date()
+    let kept = keptRow("phone", "2026-10-08T11:50:00Z")
+    func offer(at: TimeInterval, held: HeldListen? = .listen, plays: Int = 0, moves: Int = 0) -> PlaceOffer? {
+      throttle.offer(kept, for: ref, deviceId: "this-device", ackVersion: 3, enginePosition: 105,
+                     answered: acks.answered(ref), ignored: acks.ignored(ref), held: held,
+                     local: LocalMoves(plays: plays, moves: moves), now: t0.addingTimeInterval(at))
+    }
+    let first = offer(at: 0)
+    XCTAssertEqual(first?.key, "phone|2026-10-08T11:50:00Z")
+    acks.ignoreOffer(ref, key: "phone|2026-10-08T11:50:00Z")
+    XCTAssertNil(offer(at: 30), "no play or move since: closed unanswered")
+    XCTAssertNotNil(offer(at: 40, moves: 1), "a move")
+    XCTAssertNil(offer(at: 50, moves: 1), "that move offered it already")
+    XCTAssertNil(offer(at: 60, held: nil, moves: 2), "not held: closed unanswered")
+    XCTAssertNotNil(offer(at: 70, plays: 1, moves: 2), "a play")
+    // A move made while it showed is the Stay's.
+    throttle.stayed(first!, for: ref, local: LocalMoves(plays: 1, moves: 3))
+    XCTAssertNil(offer(at: 80, plays: 1, moves: 3))
+    acks.answerOffer(ref, row: kept, key: "phone|2026-10-08T11:50:00Z")
+    XCTAssertNil(offer(at: 90, plays: 2, moves: 4), "answered: never again")
   }
 }

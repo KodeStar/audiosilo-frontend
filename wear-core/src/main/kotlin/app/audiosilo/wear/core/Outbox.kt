@@ -273,10 +273,10 @@ class Outbox(
   @Volatile var onStayRefused: (() -> Unit)? = null
 
   /**
-   * Told of every answer's progress rows (the offer check), and of the books whose `stay` it held
-   * (`AckRules.staysHeld`).
+   * Told of every answer's progress rows (the offer check), and of the books whose listens it held
+   * (`AckRules.heldListens`).
    */
-  @Volatile var onAnswer: ((List<ProgressRow>, Set<BookRef>) -> Unit)? = null
+  @Volatile var onAnswer: ((List<ProgressRow>, Map<BookRef, HeldListen>) -> Unit)? = null
 
   /** Told whenever the events or the state change (watch-state, Sync status). */
   @Volatile var onChange: (() -> Unit)? = null
@@ -665,8 +665,8 @@ class Outbox(
     for (row in rows) {
       if (AckRules.keptMine(row, deviceId, sent, results)) acks.ack(row.ref, row.version)
     }
-    // As sent: a `stay` that went as a `jump` (the flag gone) was held by the usual rule.
-    onAnswer?.invoke(rows, if (tookStay) AckRules.staysHeld(sent, results) else emptySet())
+    // As sent: a `stay` that went as a `jump` (the flag gone) was held as a listen.
+    onAnswer?.invoke(rows, AckRules.heldListens(asServerTakes(sent, tookStay), results))
   }
 
   companion object {
