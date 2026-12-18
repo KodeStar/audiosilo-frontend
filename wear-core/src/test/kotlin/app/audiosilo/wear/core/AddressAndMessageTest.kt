@@ -965,7 +965,8 @@ class PhoneMessagesTest {
     // A Long's least, whose abs() stays negative, is past the bound too.
     assertNull(ref(JsonUnquotedLiteral("-9223372036854775808")))
     assertNull(ref(JsonUnquotedLiteral("-1e300")))
-    assertEquals(12L, ref(JsonPrimitive("12")))
+    // fe#412: numbers only, as the phone reads them.
+    assertNull(ref(JsonPrimitive("12")))
     val user = (PhoneMessages.decode(pair.with("user_id", 2_147_483_648L)) as PhoneMessage.Pair).message
     assertEquals(2_147_483_648L, user.userId)
     assertEquals("srv.2147483648", user.accountId)
@@ -1028,6 +1029,38 @@ class PhoneMessagesTest {
       val message = requireNotNull(PhoneMessages.decode(c.getValue("message").jsonObject)) { name }
       assertEquals(name, c.getValue("stale").jsonPrimitive.content.toBoolean(), PhoneMessages.staleRequest(message, now))
     }
+  }
+
+  /**
+   * fe#412: ids are JSON numbers only, a string of digits none. The vector watch-core and the
+   * phone's watch-model.test.ts read too, so the three sides take the same representation.
+   */
+  @Test
+  fun idsAreNumbersOnlySharedVector() {
+    val vectors = Wire.json.parseToJsonElement(requireNotNull(javaClass.getResource("/phone-messages.json")).readText()).jsonObject
+    val book = vectors.getValue("original_book").jsonObject
+    val pair = vectors.getValue("pair").jsonObject
+    val cases = vectors.getValue("numeric_ids").jsonObject.getValue("cases").jsonArray.map { it.jsonObject }
+    assertEquals(5, cases.size)
+    for (c in cases) {
+      val name = c.getValue("name").jsonPrimitive.content
+      val taken = c.getValue("taken").jsonPrimitive.content.toBoolean()
+      val user = c.getValue("user_id")
+      val lib = c.getValue("library_id")
+      val b = PhoneMessages.decode(book.with("user_id", user).with("library_id", lib)) as? PhoneMessage.Book
+      assertEquals(name, taken, b != null)
+      if (b != null) {
+        assertEquals(name, 7L, b.message.userId)
+        assertEquals(name, 3L, b.message.ref.libraryId)
+      }
+      // A pair carries no library: its user id alone decides.
+      val userTaken = PhoneMessages.id(user) != null
+      assertEquals(name, userTaken, PhoneMessages.decode(pair.with("user_id", user)) != null)
+    }
+    assertNull("a version as a string of digits", PhoneMessages.decode(book.with("v", "1")))
+    assertNull(PhoneMessages.int(JsonPrimitive("1")))
+    assertNull(PhoneMessages.id(JsonPrimitive("9007199254740991")))
+    assertEquals(9_007_199_254_740_991L, PhoneMessages.id(JsonPrimitive(9_007_199_254_740_991L)))
   }
 
   @Test

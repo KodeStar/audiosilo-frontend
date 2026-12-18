@@ -1848,6 +1848,39 @@ final class PhoneMessagesTests: XCTestCase {
     }
   }
 
+  /// fe#412: ids are numbers only, a string of digits none. The vector wear-core and the phone's
+  /// watch-model.test.ts read too, so the three sides take the same representation.
+  func testIdsAreNumbersOnlySharedVector() throws {
+    let url = try XCTUnwrap(Bundle.module.url(forResource: "phone-messages", withExtension: "json"))
+    let vector = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+    let book = try XCTUnwrap(vector["original_book"] as? [String: Any])
+    let pair = try XCTUnwrap(vector["pair"] as? [String: Any])
+    let cases = try XCTUnwrap((vector["numeric_ids"] as? [String: Any])?["cases"] as? [[String: Any]])
+    XCTAssertEqual(cases.count, 5)
+    for c in cases {
+      let name = "\(c["name"] ?? "")"
+      var m = book
+      m["user_id"] = c["user_id"]
+      m["library_id"] = c["library_id"]
+      if case .book(let b) = PhoneMessages.decode(m) {
+        XCTAssertEqual(c["taken"] as? Bool, true, name)
+        XCTAssertEqual(b.userId, 7, name)
+        XCTAssertEqual(b.ref.libraryId, 3, name)
+      } else {
+        XCTAssertEqual(c["taken"] as? Bool, false, name)
+      }
+      // A pair carries no library: its user id alone decides.
+      var p = pair
+      p["user_id"] = c["user_id"]
+      XCTAssertEqual(PhoneMessages.decode(p) != nil, PhoneMessages.int(c["user_id"]) != nil, name)
+    }
+    var v = book
+    v["v"] = "1"
+    XCTAssertNil(PhoneMessages.decode(v), "a version as a string of digits")
+    XCTAssertNil(PhoneMessages.int("1"))
+    XCTAssertEqual(PhoneMessages.int(7), 7)
+  }
+
   func testPairRefusalAndPasswordChangeUseOnlyNonSecretIdentifiers() throws {
     var message = pair
     message["pair_id"] = "attempt"
