@@ -266,11 +266,13 @@ export function noteAnswerClock(connectionId: string, clock: AnswerClock): void 
   if (syncMeasured.has(connectionId) || !rowsOnServerClock(connectionId)) return;
   const reading = headerSkewOf(clock);
   if (!reading) return;
+  // A reading still being weighed as its connection is removed is not the next sign-in's.
+  const since = connectionGeneration(connectionId);
   const before = headerReadings.get(connectionId);
   const weighed = (before ?? Promise.resolve())
     .then(async () => {
       const known = await storedSkew(connectionId);
-      if (syncMeasured.has(connectionId)) return;
+      if (syncMeasured.has(connectionId) || connectionGeneration(connectionId) !== since) return;
       if (Math.abs(reading.skew - known) > reading.slack)
         clockSkews.set(connectionId, reading.skew);
     })
@@ -1820,6 +1822,10 @@ onConnectionRemoved(async (id) => {
   if (lastHeld && sameConnection(lastHeld.connectionId, id)) lastHeld = null;
   clockSkews.delete(id);
   skewLooked.delete(id);
+  // Signed in again (a connection with no user id keeps its id), its place reads tell the
+  // server's clock again until a sync answer measures it (`noteAnswerClock`).
+  syncMeasured.delete(id);
+  headerReadings.delete(id);
   forgetRateLimit(id);
   // An early place read of its books is never taken by a start made once it is signed in
   // again (a connection with no user id keeps its id for whoever signs in next).

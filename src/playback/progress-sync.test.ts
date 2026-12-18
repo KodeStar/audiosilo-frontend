@@ -1785,6 +1785,18 @@ describe('the file place (fe#188) and the Sync v2 mirror fields', () => {
         expect(await knownSkew(cid)).toBe(0);
       });
 
+      // A connection with no user id keeps its id for the next sign-in: this launch's sync
+      // answer was the removed sign-in's, so the next one's place reads tell the clock again.
+      it('reads the header again once the connection measured is removed', async () => {
+        const cid = 'c-header-removed';
+        noteClockSkew(cid, 0);
+        await removalCleanup(cid);
+        const row = await setUp(cid, Date.now() - 30_000, Date.now() - 60_000 + FIVE_MIN);
+        const lookup = await loadInitialProgress(clockedApi(row, FIVE_MIN), cid, 1, 'A/Book');
+        expect(lookup).toMatchObject({ progress: { position: 604 } });
+        expect(Math.abs((await knownSkew(cid)) - FIVE_MIN)).toBeLessThan(1_500);
+      });
+
       it('keeps a stored skew it agrees with to the second', async () => {
         const cid = 'c-header-agrees';
         stored = { [cid]: 20_000 };
