@@ -290,15 +290,13 @@ object WearLink {
   }
 
   /**
-   * Try the alarm's sweep again later (fe#285): its `attempt`th retry (`WearRules.pruneRetryDelayMs`),
-   * none once they are spent (the next start's sweep then). It takes the alarm's place; a sweep that
-   * gets through sets the alarm at the next expiry again. Not under `lock` (the sweep it follows may
-   * have timed out waiting for it): `PruneAlarm` keeps the alarm and the boot receiver in step.
+   * Try the alarm's sweep again later (fe#285): its `attempt`th retry, none once they are spent (the
+   * next start's sweep then, and no more boots: `PruneAlarm.retry`). It takes the alarm's place; a
+   * sweep that gets through sets the alarm at the next expiry again. Not under `lock` (the sweep it
+   * follows may have timed out waiting for it): `PruneAlarm` keeps the alarm and the boot receiver
+   * in step.
    */
-  fun armRetry(context: Context, attempt: Int) {
-    val delay = WearRules.pruneRetryDelayMs(attempt) ?: return
-    pruneAlarm(context).retry(System.currentTimeMillis() + delay, attempt)
-  }
+  fun armRetry(context: Context, attempt: Int) = pruneAlarm(context).retry(System.currentTimeMillis(), attempt)
 
   /**
    * What `getSnapshot` answers, the expired pairs dropped first. "No watch" only where that is

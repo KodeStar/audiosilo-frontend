@@ -570,12 +570,43 @@ class PruneAlarmTest {
     val alarm = PruneAlarm(phone)
     alarm.arm(1_000L)
     alarm.due()
-    alarm.retry(61_000L, 1)
+    alarm.retry(1_000L, 1)
     assertEquals(listOf("alarm 61000 try 1", "receiver on"), phone.did.drop(2))
     // The retry's sweep got through: the pair's own time again, or none.
     alarm.due()
     alarm.arm(null)
     assertFalse(phone.receiverOn)
+  }
+
+  // fe#410: a Wearable service that never answers (its app removed) must not start this one at each boot.
+  @Test
+  fun theLastRetrySpentTurnsTheReceiverOffUntilTheNextPairing() {
+    val phone = Phone()
+    val alarm = PruneAlarm(phone)
+    alarm.arm(1_000L)
+    for (attempt in 1..WearRules.PRUNE_RETRIES + 1) {
+      assertTrue("on while try $attempt is to come", phone.receiverOn)
+      alarm.due()
+      alarm.retry(0L, attempt)
+    }
+    assertFalse(phone.receiverOn)
+    // A later pairing turns it on again, even one due at the very time armed before.
+    alarm.arm(1_000L)
+    assertTrue(phone.receiverOn)
+    assertEquals(1_000L, phone.alarmAt)
+  }
+
+  @Test
+  fun theLastRetrySpentLeavesADeadlineArmedSinceItsAlarmAlone() {
+    val phone = Phone()
+    val alarm = PruneAlarm(phone)
+    alarm.arm(1_000L)
+    alarm.due()
+    // A pair sent while the last retry's sweep waited for the Data Layer.
+    alarm.arm(5_000L)
+    alarm.retry(2_000L, WearRules.PRUNE_RETRIES + 1)
+    assertTrue(phone.receiverOn)
+    assertEquals(5_000L, phone.alarmAt)
   }
 
   // No alarm service: nothing is recorded as set, so the next answer tries again.

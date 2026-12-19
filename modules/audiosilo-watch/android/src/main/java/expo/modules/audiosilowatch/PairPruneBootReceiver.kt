@@ -2,7 +2,8 @@
 // held and the app not opened again, it would stay in the Data Layer past its `expires_at`. The
 // sweep runs again and sets the alarm (PairPruneReceiver.sweep). Exported for the system's
 // broadcasts, which only the system sends; anything else is ignored. Enabled only while a prune is
-// due (WearLink.armPrune), so a phone with no pending items stays asleep at boot.
+// due (WearLink.armPrune) and its retries are not spent (PruneAlarm.retry, fe#410), so a phone with no
+// pending items, or whose Wearable service never answers, stays asleep at boot.
 package expo.modules.audiosilowatch
 
 import android.content.BroadcastReceiver
