@@ -75,11 +75,18 @@ enum Spans {
 
   /// Whether `every` seconds have passed at `now` since `since`, both by the wall clock. A clock set
   /// back since cannot say how long it was, so the time is up (at worst early, once): waiting would
-  /// stop the keeps and cuts of a book playing on until the clock caught up (fe#460).
+  /// stop the keeps of a book playing on until the clock caught up (fe#460). Not for a cut (`cutDue`).
   static func due(since: Date, now: Date, every: TimeInterval) -> Bool {
     let elapsed = now.timeIntervalSince(since)
     return elapsed < 0 || elapsed >= every
   }
+
+  /// Whether the tick cuts the span, the last cut (or its opening) at `lastCut`. Never while the
+  /// clock reads behind that: the span would end held to its start, on the later clock, and the
+  /// server, which orders a batch by its ends, would put it after everything played since (fe#460).
+  /// It stays whole, its keeps going on (`due`), until the clock catches up or a pause or a move
+  /// closes it.
+  static func cutDue(lastCut: Date, now: Date) -> Bool { now.timeIntervalSince(lastCut) >= CUT_INTERVAL }
 
   /// How much further on than the wall clock allows a player's place may be before it reads as
   /// audio passed over, not heard (`passesOver`): a tick's lag and the player's own rounding.

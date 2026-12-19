@@ -99,12 +99,20 @@ object Spans {
   /**
    * Whether `every` seconds have passed at `now` since `since`, both by the wall clock. A clock set
    * back since cannot say how long it was, so the time is up (at worst early, once): waiting would
-   * stop the keeps and cuts of a book playing on until the clock caught up (fe#460).
+   * stop the keeps of a book playing on until the clock caught up (fe#460). Not for a cut (`cutDue`).
    */
   fun due(since: Instant, now: Instant, every: Double): Boolean {
     val elapsed = now.secondsSince(since)
     return elapsed < 0 || elapsed >= every
   }
+
+  /**
+   * Whether the tick cuts the span, the last cut (or its opening) at `lastCut`. Never while the clock
+   * reads behind that: the span would end held to its start, on the later clock, and the server,
+   * which orders a batch by its ends, would put it after everything played since (fe#460). It stays
+   * whole, its keeps going on (`due`), until the clock catches up or a pause or a move closes it.
+   */
+  fun cutDue(lastCut: Instant, now: Instant): Boolean = now.secondsSince(lastCut) >= CUT_INTERVAL
 
   /**
    * How much further on than the wall clock allows a player's place may be before it reads as audio
@@ -520,7 +528,7 @@ class SpanRecorder(
     heardAt: Instant? = null,
   ): Boolean {
     val s = span
-    val stalled = heardAt != null && Spans.due(heardAt, clock(), Spans.STALL)
+    val stalled = heardAt != null && clock().secondsSince(heardAt) >= Spans.STALL
     if (s == null) {
       if (playing && at != null && !stalled) open(book, at, speed)
       return false

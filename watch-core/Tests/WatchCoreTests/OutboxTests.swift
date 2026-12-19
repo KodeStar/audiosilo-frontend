@@ -425,6 +425,87 @@ final class OutboxTests: XCTestCase {
     XCTAssertEqual(next.places.place(folder)?.position, 20)
   }
 
+  /// Play on as the engine's tick does, every 5 s, its keep and cut by `Spans.due` and `Spans.cutDue`.
+  private func playOn(_ l: Launch, from: Double, to end: Double, lastKeep: inout Date, lastCut: inout Date,
+                      reachable: Bool = true)
+  {
+    for pos in stride(from: from + 5, through: end, by: 5) {
+      clock.advance(5)
+      var moved = false
+      if Spans.due(since: lastKeep, now: clock.now, every: Spans.OPEN_SPAN_KEEP) {
+        lastKeep = clock.now
+        l.spans.keep(at: at(pos))
+        moved = true
+      }
+      if Spans.cutDue(lastCut: lastCut, now: clock.now) {
+        lastCut = clock.now
+        l.spans.tick(book, at: at(pos), playing: true, reachable: reachable, speed: 1)
+        moved = true
+      }
+      if moved { l.places.set(folder, LocalPlace(at(pos), at: clock.now, speed: 1)) }
+    }
+  }
+
+  private func spanEvents(_ box: Outbox) -> [SpanEvent] {
+    box.events.compactMap { if case .listen(let e) = $0 { return e } else { return nil } }
+  }
+
+  // The clock set back an hour just after an answered cut, the book playing on online: no cut, and a
+  // kill resumes offline at the last keep, also over the row the watch kept of that cut (its own, at
+  // the version it acknowledged, dated on the clock before the step).
+  func testAKillWhileTheClockReadsBehindResumesAtTheNewestKeep() throws {
+    let dir = try tempDir(self)
+    let store = MemorySpanStore()
+    let first = launch(dir, store)
+    recover(first)
+    first.spans.open(book, at: at(0), speed: 1)
+    var lastKeep = clock.now
+    var lastCut = clock.now
+    playOn(first, from: 0, to: 15, lastKeep: &lastKeep, lastCut: &lastCut)
+    let cut = try XCTUnwrap(spanEvents(first.outbox).first)
+    answerAll(first.outbox)
+    clock.advance(-3600)
+    playOn(first, from: 15, to: 1200, lastKeep: &lastKeep, lastCut: &lastCut)
+    XCTAssertTrue(first.outbox.events.isEmpty, "no cut")
+    let next = launch(dir, store)
+    recover(next)
+    let place = try XCTUnwrap(next.places.place(folder))
+    XCTAssertEqual(place.position, 1200)
+    XCTAssertEqual(spanEvents(next.outbox).map { [$0.fromPos, $0.toPos] }, [[15, 1200]], "one span, whole")
+    let row = ProgressRow(libraryId: folder.libraryId, path: folder.path, position: 15, duration: 3600, finished: false,
+                          version: 6, deviceId: deviceId, updatedAt: cut.endedAt,
+                          lastSpan: LastSpan(endedAt: cut.endedAt, toPos: 15))
+    let timeline = Timeline(book: makeBook(duration: 3600))
+    let plan = Resume.plan(local: place, row: row, deviceId: deviceId, ackVersion: 6, timeline: timeline, waiting: true)
+    XCTAssertEqual(plan.position, 1200)
+    XCTAssertFalse(plan.tookRow)
+  }
+
+  // A jump, the clock set back within 15 s of it, a little heard online, then offline to a pause: one
+  // event, ending at the last place. Cut at the step, the first part ended on the later clock, and
+  // the server (which orders a batch by its ends) left the book there.
+  func testAJumpThenAClockSetBackIsOneEventEndingAtTheLastPlace() throws {
+    let l = launch(try tempDir(self), MemorySpanStore())
+    recover(l)
+    l.spans.open(book, at: at(0), speed: 1)
+    var lastKeep = clock.now
+    var lastCut = clock.now
+    playOn(l, from: 0, to: 10, lastKeep: &lastKeep, lastCut: &lastCut)
+    l.spans.move(book, to: at(1000), from: at(10), playing: true, speed: 1)
+    answerAll(l.outbox)
+    lastKeep = clock.now
+    lastCut = clock.now
+    playOn(l, from: 1000, to: 1010, lastKeep: &lastKeep, lastCut: &lastCut)
+    clock.advance(-3600)
+    playOn(l, from: 1010, to: 1020, lastKeep: &lastKeep, lastCut: &lastCut)
+    playOn(l, from: 1020, to: 2820, lastKeep: &lastKeep, lastCut: &lastCut, reachable: false)
+    l.spans.close(at: at(2820))
+    let events = spanEvents(l.outbox)
+    XCTAssertEqual(events.map { [$0.fromPos, $0.toPos] }, [[1000, 2820]])
+    XCTAssertEqual(events.first?.start, .jump)
+    XCTAssertEqual(l.places.place(folder)?.position, 2820)
+  }
+
   // A pause answered, the wall clock set back two hours, then half an hour played offline (no
   // cut): a kill resumes where play went on, not at the pause.
   func testAWallClockSetBackAfterAnAnsweredPauseResumesWherePlayWentOn() throws {

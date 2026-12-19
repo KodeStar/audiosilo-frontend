@@ -599,17 +599,17 @@ class DurableRateTest {
     first.spans.open(book, at(0.0), 1.0)
     clock.advance(15.0)
     first.tick(15.0, keepDue = true, cutDue = true) // saved: 15, stamped now
+    val openedAt = clock.now
     clock.advance(-3600.0)
     clock.advance(5.0)
     first.tick(20.0, keepDue = true, cutDue = false)
-    val keptAt = clock.now
     // A kill.
     val next = Launch()
     assertEquals(15.0, next.places.place(ref)!!.position, 0.0)
     next.recover()
     val place = next.places.place(ref)!!
     assertEquals(20.0, place.position, 0.0)
-    assertEquals(keptAt, place.at)
+    assertEquals("not before the span opened, on the later clock", openedAt, place.at)
   }
 
   // A play after a pause opened after the pause's event was queued, so a wall clock set back
@@ -1002,17 +1002,87 @@ class DurableRateTest {
     clock.advance(15.0)
     first.tick(15.0, keepDue = true, cutDue = true)
     answerAll(first.outbox)
+    val openedAt = clock.now
     clock.advance(-3600.0)
     for (pos in listOf(20.0, 25.0)) {
       clock.advance(5.0)
       first.tick(pos, keepDue = true, cutDue = false)
     }
-    val keptAt = clock.now
     val next = Launch(sent = true)
     next.recover()
     val place = next.places.place(ref)!!
     assertEquals(25.0, place.position, 0.0)
-    assertEquals(keptAt, place.at)
+    assertEquals("not before the span opened, on the later clock", openedAt, place.at)
+  }
+
+  /** Play on as the engine's tick does, every 5 s, its keep and cut by `Spans.due` and `Spans.cutDue`. */
+  private inner class Playing(val l: Launch, var pos: Double) {
+    var lastKeep = clock.now
+    var lastCut = clock.now
+
+    fun to(end: Double, reachable: Boolean = true) {
+      while (pos < end) {
+        pos += 5.0
+        clock.advance(5.0)
+        val keepDue = Spans.due(lastKeep, clock.now, Spans.OPEN_SPAN_KEEP)
+        val cutDue = Spans.cutDue(lastCut, clock.now)
+        if (keepDue) lastKeep = clock.now
+        if (cutDue) lastCut = clock.now
+        if (keepDue || cutDue) l.tick(pos, keepDue, cutDue, reachable, heardAt = clock.now)
+      }
+    }
+  }
+
+  // fe#460: the clock set back an hour just after an answered cut, the book playing on online: no cut,
+  // and a kill resumes offline at the last keep, also over the row the watch kept of that cut (its
+  // own, at the version it acknowledged, dated on the clock before the step).
+  @Test
+  fun aKillWhileTheClockReadsBehindResumesAtTheNewestKeep() {
+    val first = Launch(sent = true)
+    first.recover()
+    first.spans.open(book, at(0.0), 1.0)
+    val playing = Playing(first, 0.0)
+    playing.to(15.0)
+    val cut = first.outbox.events.single() as SpanEvent
+    answerAll(first.outbox)
+    clock.advance(-3600.0)
+    playing.to(1200.0)
+    assertEquals("no cut", emptyList<ListeningEvent>(), first.outbox.events)
+    val next = Launch(sent = true)
+    next.recover()
+    val place = next.places.place(ref)!!
+    assertEquals(1200.0, place.position, 0.0)
+    assertEquals("one span, whole", listOf(15.0 to 1200.0), next.outbox.events.map { (it as SpanEvent).fromPos to it.toPos })
+    val row =
+      ProgressRow(ref.libraryId, ref.path, 15.0, 3600.0, false, version = 6, deviceId = DEVICE_ID,
+        updatedAt = cut.endedAt, lastSpan = LastSpan(cut.endedAt, 15.0))
+    val timeline = Timeline.of(makeBook(duration = 3600.0))
+    val plan = Resume.plan(place, row, DEVICE_ID, 6, timeline, waiting = true)
+    assertEquals(1200.0, plan.position, 0.0)
+    assertFalse(plan.tookRow)
+  }
+
+  // fe#460: a jump, the clock set back within 15 s of it, a little heard online, then offline to a
+  // pause: one event, ending at the last place. Cut at the step, the first part ended on the later
+  // clock, and the server (which orders a batch by its ends) left the book there.
+  @Test
+  fun aJumpThenAClockSetBackIsOneEventEndingAtTheLastPlace() {
+    val l = Launch(sent = true)
+    l.recover()
+    l.spans.open(book, at(0.0), 1.0)
+    Playing(l, 0.0).to(10.0)
+    l.spans.move(book, at(1000.0), at(10.0), playing = true, speed = 1.0)
+    answerAll(l.outbox)
+    val playing = Playing(l, 1000.0)
+    playing.to(1010.0)
+    clock.advance(-3600.0)
+    playing.to(1020.0)
+    playing.to(2820.0, reachable = false)
+    l.spans.close(at(2820.0))
+    val event = l.outbox.events.single() as SpanEvent
+    assertEquals(ListeningStart.JUMP, event.start)
+    assertEquals(1000.0 to 2820.0, event.fromPos to event.toPos)
+    assertEquals(2820.0, l.places.place(ref)!!.position, 0.0)
   }
 
   // fe#460: a pause answered, the wall clock set back two hours, then half an hour played

@@ -972,34 +972,41 @@ final class SpanRecorderTests: XCTestCase {
   }
 
   // fe#460: keeps and cuts timed by the wall clock, as the engine's tick does (the loop here stands
-  // in for it). An hour back while the book plays on must not stop them until the clock catches up
-  // (a kill lost all of it).
-  func testABookPlayingOnIsKeptAndCutWhateverTheClockDoes() async throws {
-    for step: TimeInterval in [0, -3600, 3600] {
+  // in for it). An hour back while the book plays on must not stop the keeps until the clock catches
+  // up (a kill lost all of it), and cuts nothing: the span stays whole.
+  func testABookPlayingOnIsKeptWhateverTheClockDoesAndCutOnlyOnceItCatchesUp() async throws {
+    let cuts: [(step: TimeInterval, at: [Double])] =
+      [(0, [15, 30, 45, 60]), (3600, [15, 22.5, 37.5, 52.5]), (-3600, [15])]
+    for (step, expected) in cuts {
       try await setUp()
       let r = recorder()
       r.open(book, at: at(0), speed: 1)
       var lastKeep = clock.now
       var lastCut = clock.now
-      for tick in 1...120 {
-        clock.advance(0.5)
-        if tick == 45 { clock.advance(step) }
+      func tick(_ pos: Double) {
         let now = clock.now
-        let pos = Double(tick) * 0.5
         if Spans.due(since: lastKeep, now: now, every: Spans.OPEN_SPAN_KEEP) {
           lastKeep = now
           r.keep(at: at(pos))
         }
-        if Spans.due(since: lastCut, now: now, every: Spans.CUT_INTERVAL) {
+        if Spans.cutDue(lastCut: lastCut, now: now) {
           lastCut = now
           r.tick(book, at: at(pos), playing: true, reachable: true, speed: 1)
         }
         XCTAssertLessThan(pos - (store.stored?.to.pos ?? 0), Spans.OPEN_SPAN_KEEP, "clock \(step): kept at \(pos)")
-        XCTAssertLessThan(pos - (listens.last?.toPos ?? 0), Spans.CUT_INTERVAL, "clock \(step): cut at \(pos)")
       }
-      // At most one cut early, at the step, then every 15 s again.
-      let cuts: [Double] = step == 0 ? [15, 30, 45, 60] : [15, 22.5, 37.5, 52.5]
-      XCTAssertEqual(listens.map(\.toPos), cuts, "clock \(step)")
+      for i in 1...120 {
+        clock.advance(0.5)
+        if i == 45 { clock.advance(step) }
+        tick(Double(i) * 0.5)
+      }
+      XCTAssertEqual(listens.map(\.toPos), expected, "clock \(step)")
+      if step < 0 {
+        // The clock has caught up: the whole span in one cut.
+        clock.advance(-step)
+        tick(60.5)
+        XCTAssertEqual(listens.map { [$0.fromPos, $0.toPos] }, [[0, 15], [15, 60.5]])
+      }
       // ISO times compare as text: the server refuses a span that ends before it starts.
       XCTAssertTrue(listens.allSatisfy { $0.endedAt >= $0.startedAt }, "clock \(step): no span runs backwards")
     }
@@ -1011,6 +1018,8 @@ final class SpanRecorderTests: XCTestCase {
     XCTAssertEqual([0, 4.5, 5].map(due), [false, false, true])
     XCTAssertTrue(due(3600), "an hour forward")
     XCTAssertTrue(due(-3600), "an hour back")
+    func cutDue(_ after: TimeInterval) -> Bool { Spans.cutDue(lastCut: since, now: since.addingTimeInterval(after)) }
+    XCTAssertEqual([-3600, 14.5, 15, 3600].map(cutDue), [false, false, true, true], "a cut waits for a clock set back")
   }
 }
 

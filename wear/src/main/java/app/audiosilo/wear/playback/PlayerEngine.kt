@@ -662,7 +662,7 @@ class PlayerEngine(private val context: Context, private val spans: SpanRecorder
       return
     }
     val keepDue = Spans.due(lastKeep, now, Spans.OPEN_SPAN_KEEP)
-    val cutDue = Spans.due(lastCut, now, Spans.CUT_INTERVAL)
+    val cutDue = Spans.cutDue(lastCut, now)
     if (!keepDue && !cutDue) return
     if (keepDue) lastKeep = now
     if (cutDue) lastCut = now

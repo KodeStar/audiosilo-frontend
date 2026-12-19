@@ -4505,9 +4505,14 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   close on pause / move / stop / end (then one `finish`) / sleep, cut every 15 s (the watch
   keeps that pace throughout: the phone's 60 s one is the phone's) while the last
   sync answered (else after an hour), on a rate change and on going to the background; kept every
-  5 s; a kill's open span is recovered at launch. Both intervals go by the wall clock and are due at
-  once when it was set back (`Spans.due`, fe#460), as are `PICKED_UP_AFTER`, `Offers.OFFER_REPEAT`
-  and Wear's `Spans.STALL`. A bare move and a move to nowhere go as on the
+  5 s; a kill's open span is recovered at launch. Both intervals go by the wall clock. Once it was set
+  back the keep is due at once and every 5 s again (`Spans.due`, fe#460, as are `PICKED_UP_AFTER` and
+  `Offers.OFFER_REPEAT`), but the 15 s cut waits until the clock catches up (`Spans.cutDue`): the
+  span stays whole until then, or until something else closes it (a pause, a move), as offline. A
+  cut there would end it held to its start, on the later clock, and the server, ordering a batch by
+  its ends, would put it after all that was played since. The place recovered from such a span is dated no earlier than the
+  span's start (its event's time; on Wear `PlaceStore.recover`), so the watch's own row of the cut
+  before it does not read as newer offline. A bare move and a move to nowhere go as on the
   phone (`Spans.isBareMove`, `Spans.movesNowhere`; the phone's `spanIsBareMove`, `movesNowhere`).
   Stay is the phone's too (row 9c-2): `SpanRecorder.standBy(..., stay:)` with `stay` = the
   cached `/server`'s `listening_stay` (`AppModel.takesStay`), a Stay sent at once, playing or
@@ -5111,7 +5116,8 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   on that tick carries it: at launch `SpanRecorder.recover(carry)` hands the span a kill left to
   `PlaceStore.recover` before it leaves its file, which takes its newest end: its own event's when
   the outbox already holds it (a kill between a close's append and the span file's change), else
-  its last keep's `to` and `endedAt`. Only a place heard: one the span moved to (a second or more,
+  its last keep's `to` and `endedAt` (the span's start when the clock was set back below it since).
+  Only a place heard: one the span moved to (a second or more,
   `Spans.EMPTY_SPAN`), or its start when
   a cut or a playing Stay opened it where the closed span ended, or a move made while playing at
   its target (`fromHeard`); a play's span that never moved carries the loaded place. **The write

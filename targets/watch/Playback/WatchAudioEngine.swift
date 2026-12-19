@@ -677,7 +677,7 @@ final class WatchAudioEngine: NSObject, ObservableObject {
       spans.keep(at: spanEnd())
       moved = true
     }
-    if Spans.due(since: lastCut, now: now, every: Spans.CUT_INTERVAL) {
+    if Spans.cutDue(lastCut: lastCut, now: now) {
       lastCut = now
       spans.tick(b.playing, at: spanEnd(), playing: true, reachable: reachable(), speed: rate)
       moved = true
