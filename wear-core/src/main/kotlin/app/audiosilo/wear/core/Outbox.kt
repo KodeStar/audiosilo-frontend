@@ -23,6 +23,7 @@ package app.audiosilo.wear.core
 
 import java.io.File
 import java.time.Instant
+import java.util.UUID
 import kotlin.math.max
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -115,30 +116,63 @@ class Outbox(
       if (placeAccount == account || !readSentLocked()) return
       val queued = events
       val cuts = SentPlace.lastIn(queued)
-      val restored = keptLocked(account).books.toMutableMap()
-      for ((key, cut) in cuts) restored.merge(key, cut, SentPlace::newer)
+      val kept = keptLocked(account).books
+      val restored = kept.toMutableMap()
+      for ((key, cut) in cuts) restored.merge(key, cut) { old, new -> if (old.overtakenBy(new, queued)) new else old.newer(new) }
+      // A removal whose places.json write a full disk held back (the marker is on the other writer)
+      // brings no old place back (fe#460). A place heard since comes from the span below. Not an
+      // earlier version's marker (no id): a span that version opened after it carries nothing to
+      // follow it by, so places.json stands as that version left it.
+      places.remove(keys = restored.filterValues { it is SentPlace.Removed && it.id != null }.keys)
       places.recoverCuts(restored.heardPlaces())
       var carried: Pair<String, SentPlace.Heard>? = null
       spans.recover { left ->
         val key = left.ref.key
         val previous = restored[key]
         val closed = queued.firstOrNull { it.id == left.id } as? SpanEvent
+        // The book's newest record: the one kept (its writer lands also while the queue's is stuck),
+        // or the queue's last one where that surely came later (`overtakenBy`, or none kept). Else
+        // the span left here can be from before the kept record: a removal, a finish or a later cut
+        // the stuck queue never got.
+        val record = kept[key]
+        val queuedRecord = cuts[key]?.takeIf { record == null || record.overtakenBy(it, queued) }
+        val follows = left.follows(listOfNotNull(record?.mark, queuedRecord?.mark))
         if (closed != null && cuts[key] is SentPlace.Finished) {
           // The book's last span, appended with its finish: its end is the book's end, where the
           // book starts again. An older span left on disk stays forgotten, even if the clock went back.
           val last = queued.lastOrNull { it is SpanEvent && it.heardPlace && it.ref.key == key }
           if (last?.id == left.id) places.recover(left, closed)
+          // Behind the record kept, so is the finish: it replaces a removal's marker.
+          if (follows) restored[key] = cuts.getValue(key)
           return@recover
         }
         places.recover(left, closed) { place ->
           // A span still open on disk was written after every cut the queue on disk holds (one
           // writer, in order), even across a clock change: a cut's successor or a play after a
-          // pause. An independent sent cut may be newer if the old span's removal failed.
-          val followsQueue = closed == null && previous is SentPlace.Heard && previous == cuts[key]
-          val heard = SentPlace.Heard(place)
-          val accepted = followsQueue || previous == null || previous.newer(heard) == heard
+          // pause. An independent sent cut may be newer if the old span's removal failed. By
+          // place: an earlier version's record (no id) is the same cut as the queue's.
+          val followsQueue = closed == null && previous is SentPlace.Heard && previous.place == (cuts[key] as? SentPlace.Heard)?.place
+          val heard = SentPlace.Heard(place, left.id)
+          val accepted = followsQueue || follows || previous == null || previous.newer(heard) == heard
           if (accepted) carried = key to heard
           accepted
+        }
+        if (follows) {
+          // Its own record from now on, over the one it follows (a marker included): the place it
+          // carries, else its move's when it moved nowhere yet (a jump or a restart before its
+          // first keep), as the Apple Watch's `restorePlaces` takes its event.
+          val own = carried?.takeIf { it.first == key }?.second
+            ?: if (Spans.saysSomething(left)) SentPlace.lastIn(listOf(Spans.event(left)))[key] else null
+          if (own != null) {
+            restored[key] = own
+            if (own !== carried?.second) (own as? SentPlace.Heard)?.let { places.recoverCuts(mapOf(key to it.place)) }
+            if (previous is SentPlace.Removed) {
+              // On disk before the span leaves its file (`append`'s first cut likewise): a kill
+              // after that with the marker still there would drop this place at the next launch.
+              writePlacesLocked(SentPlaces(account, kept + (key to own)))
+              sentWriter?.drain()
+            }
+          }
         }
       }
       // By id, not by count: a save that finds the stuck outbox readable again joins its events first.
@@ -146,7 +180,9 @@ class Outbox(
       for ((key, cut) in SentPlace.lastIn(events.filter { it.id !in known })) {
         val open = carried
         if (open != null && open.first == key) {
-          // The wire event clamps its end to its start. Keep the time actually heard if the clock went back.
+          // The wire event holds its end to its start, and so does places.json (`PlaceStore.recover`).
+          // This record keeps the time actually heard if the clock went back: it is weighed against
+          // the cuts made after it, on that clock.
           restored[key] = open.second
         } else {
           // A bare move can emit a heard cut without carrying a five-second place.
@@ -167,23 +203,32 @@ class Outbox(
   fun forgetPlace(ref: BookRef) {
     synchronized(lock) {
       val kept = keptLocked(placeAccount ?: return)
-      savePlacesLocked(kept.copy(books = kept.books + (ref.key to SentPlace.Removed)))
+      // Its own id: a span opened after it is the book's fresh listening (`OpenSpan.after`).
+      val removed = SentPlace.Removed(UUID.randomUUID().toString(), over = SentPlace.lastIn(events)[ref.key]?.id)
+      savePlacesLocked(kept.copy(books = kept.books + (ref.key to removed)))
     }
     // A kill after the download is removed must see the marker, even with the normal writer stuck.
     sentWriter?.drain()
   }
 
-  /** Only fresh queue entries replace a marker. An upload retry never records its chunk again. */
-  private fun recordPlacesLocked(add: List<ListeningEvent>) {
-    val account = placeAccount ?: return
+  /** The book's newest resume record (`SentPlace.mark`), kept with each span opened (`OpenSpan.after`); null with none. */
+  fun mark(ref: BookRef): String? = synchronized(lock) { placeAccount?.let { keptLocked(it).books[ref.key]?.mark } }
+
+  /**
+   * Only fresh queue entries replace a marker. An upload retry never records its chunk again. True
+   * when a cut replaced a removal's marker.
+   */
+  private fun recordPlacesLocked(add: List<ListeningEvent>): Boolean {
+    val account = placeAccount ?: return false
     val cuts = SentPlace.lastIn(add)
     val kept = keptLocked(account)
     if (cuts.isEmpty()) {
       // The queue changed all the same, so a prune waiting on the old one gives up: ask again.
-      if (kept.books.values.any { it !is SentPlace.Heard }) savePlacesLocked(kept)
-      return
+      if (sentPlaces?.account == account) savePlacesLocked(kept)
+      return false
     }
     savePlacesLocked(kept.copy(books = kept.books + cuts))
+    return cuts.keys.any { kept.books[it] is SentPlace.Removed }
   }
 
   /** The account's resume record, or an empty one when the file holds another account's. */
@@ -196,10 +241,6 @@ class Outbox(
   }
 
   private fun savePlacesLocked(kept: SentPlaces) {
-    if (kept.books.values.all { it is SentPlace.Heard }) {
-      writePlacesLocked(kept)
-      return
-    }
     val books = kept.books.toMutableMap()
     val waiting = mutableSetOf<String>()
     val queued = events
@@ -209,19 +250,28 @@ class Outbox(
       waiting += key
       val finish = books[key] as? SentPlace.Finished ?: continue
       val at = event.time ?: continue
-      if (at > finish.through) books[key] = SentPlace.Finished(at)
+      if (at > finish.through) books[key] = finish.copy(through = at)
     }
     val marked = kept.copy(books = books)
     writePlacesLocked(marked)
     if (stuck || !queueWriteAccepted) return
-    val needed = books.filter { (key, value) -> value is SentPlace.Heard || key in waiting }
+    // A record retires once no heard listening of its book waits (fe#460): a marker once the old
+    // queue has left, a cut once places.json holds it too. Both on the normal writer, which writes
+    // places.json, so after every place asked before has landed; not without one (no order to lean
+    // on), where a cut stays.
+    val needed = books.filter { (key, value) -> key in waiting || (value is SentPlace.Heard && writer == null) }
     if (needed.size == books.size) return
-    // A failed queue write leaves its old cuts on disk. Retire the marker only after this
+    // A failed queue write leaves its old cuts on disk. Retire the record only after this
     // queue has landed, and only if neither the queue nor its resume record changed meanwhile.
     val prune = {
-      synchronized(lock) {
-        if (events === queued && sentPlaces == marked) writePlacesLocked(marked.copy(books = needed))
-      }
+      val pruned =
+        synchronized(lock) {
+          val unchanged = events === queued && sentPlaces == marked
+          if (unchanged) writePlacesLocked(marked.copy(books = needed))
+          unchanged
+        }
+      // On disk before any write after it (a span opened with no record to follow, `mark`).
+      if (pruned) sentWriter?.drain()
       true
     }
     if (writer == null || sentFile == null) prune() else writer.submit(JsonFile.writerKey(sentFile.file), prune)
@@ -337,14 +387,18 @@ class Outbox(
    * waiting, is dropped.
    */
   fun append(given: List<ListeningEvent>) {
-    synchronized(lock) {
-      val have = events.map { it.id }.toMutableSet()
-      val add = given.filter { it.isFinite && have.add(it.id) }
-      if (add.isEmpty()) return
-      events = events + add
-      saveEventsLocked()
-      recordPlacesLocked(add)
-    }
+    val replaced =
+      synchronized(lock) {
+        val have = events.map { it.id }.toMutableSet()
+        val add = given.filter { it.isFinite && have.add(it.id) }
+        if (add.isEmpty()) return
+        events = events + add
+        saveEventsLocked()
+        recordPlacesLocked(add)
+      }
+    // A fresh cut replaced a removal's marker: on disk before the place written after it, so a
+    // kill never finds that place with the marker that drops it (`recoverListening`, fe#460).
+    if (replaced) sentWriter?.drain()
     onChange?.invoke()
   }
 

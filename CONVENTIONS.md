@@ -4528,7 +4528,13 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   close on pause / move / stop / end (then one `finish`) / sleep, cut every 15 s (the watch
   keeps that pace throughout: the phone's 60 s one is the phone's) while the last
   sync answered (else after an hour), on a rate change and on going to the background; kept every
-  5 s; a kill's open span is recovered at launch. A bare move and a move to nowhere go as on the
+  5 s; a kill's open span is recovered at launch. Both intervals go by the wall clock. Once it was set
+  back the keep is due at once and every 5 s again (`Spans.due`, fe#460, as are `PICKED_UP_AFTER` and
+  `Offers.OFFER_REPEAT`), but the 15 s cut, and Wear's stall check with it, waits until the clock
+  catches up (`Spans.cutDue` says why): the span stays whole until then, or until something else
+  closes it (a pause, a move), as offline. The place recovered from such a span is dated no earlier
+  than the span's start (its event's time; on Wear `PlaceStore.recover`), so the watch's own row of
+  the cut before it does not read as newer offline. A bare move and a move to nowhere go as on the
   phone (`Spans.isBareMove`, `Spans.movesNowhere`; the phone's `spanIsBareMove`, `movesNowhere`).
   Stay is the phone's too (row 9c-2): `SpanRecorder.standBy(..., stay:)` with `stay` = the
   cached `/server`'s `listening_stay` (`AppModel.takesStay`), a Stay sent at once, playing or
@@ -4592,7 +4598,7 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   span's end when it has one), so a play that saves none still leaves it. The shared vectors are
   `watch-core/Tests/WatchCoreTests/Fixtures/resume-own-row.json`. The outbox keeps
   each book's last heard cut in `sent-places.json`, written atomically as it queues spans, before
-  either uploader sends them. Removing a download, finishing a book or taking a finished row drops
+  either uploader sends them (the ids, `after` and retirement: the Wear OS section, fe#460). Removing a download, finishing a book or taking a finished row drops
   its cut. While older listening still waits, a marker keeps it from restoring that cut. Signing
   out removes the file.
   On relaunch the outbox recovers the signed-in account's cuts and the last heard cut per book in
@@ -5093,7 +5099,26 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   `sent-places.json`. A download removal or an accepted finished server row forgets the book's
   cut. A queued finish covers older hearing even when the watch clock went back. The marker
   stays until the queue on disk no longer holds that hearing. A fresh heard cut replaces it.
-  The original events still sync. Also Wear-only are `SpanRecorder.forgetAccount` and
+  The original events still sync. Each record has an id (its event's, or the removal's own), and a
+  span keeps the book's newest record as it opens (`OpenSpan.after`, from the outbox's `mark`,
+  fe#460; a fixed name for an earlier version's record, which has no id): the launch after a kill
+  takes a span that opened after the book's newest record over that record by order, whatever the
+  wall clock did since (a book downloaded again or restarted after a finished row, before its first
+  cut; a cut or pause that left the queue, then the clock set back); a span that moved nowhere yet
+  (a jump or a restart before its first keep) is taken by its move's event the same way; any other
+  span is still weighed by the clock. The newest record is the one in `sent-places.json`, which can
+  land while the queue's and the span's files are stuck (a full disk): the span they leave is then
+  older than the removal, finish or cut kept since. The queue's last cut or finish replaces it, by
+  order too, only where it surely came later (`overtakenBy`, `overtaken`): the kept record's own
+  event, or the last one a removal covered (`over`), waits in that queue before it. A book still
+  marked removed at launch loses its `places.json` place too (a removal a full disk held back),
+  before the span that follows the marker puts its own back; an earlier version's marker leaves
+  `places.json` as that version did (a span that version opened names no record). A record retires once no heard listening of its book waits and
+  `places.json` has caught up with it (a cut's place, a removed book's absence): on Wear in a prune on the normal writer (after every place asked
+  before has landed), on the Apple Watch once `PlaceStore.saved` says the last write landed
+  (`Outbox.placesSaved`). On Wear the first cut that replaces a removal waits for the sent-places
+  writer before the place after it is asked for, and so does the launch's record of a span that
+  follows one, before that span leaves its file. Also Wear-only are `SpanRecorder.forgetAccount` and
   `AccountRules.awaitSignOut` in place of the Apple Watch's `signOut` gate, and `HeldBooks`'
   `hasCopy`, `settle(saved)` and `stateBooks` (a Send beside a playable copy, held until the
   index that records its time is saved). `JsonFile(durable = true)`
@@ -5113,7 +5138,8 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   on that tick carries it: at launch `SpanRecorder.recover(carry)` hands the span a kill left to
   `PlaceStore.recover` before it leaves its file, which takes its newest end: its own event's when
   the outbox already holds it (a kill between a close's append and the span file's change), else
-  its last keep's `to` and `endedAt`. Only a place heard: one the span moved to (a second or more,
+  its last keep's `to` and `endedAt` (the span's start when the clock was set back below it since).
+  Only a place heard: one the span moved to (a second or more,
   `Spans.EMPTY_SPAN`), or its start when
   a cut or a playing Stay opened it where the closed span ended, or a move made while playing at
   its target (`fromHeard`); a play's span that never moved carries the loaded place. **The write

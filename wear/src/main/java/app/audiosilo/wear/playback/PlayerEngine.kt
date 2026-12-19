@@ -328,7 +328,7 @@ class PlayerEngine(private val context: Context, private val spans: SpanRecorder
     if (playing) return
     sleep = sleep?.resumed(Instant.now())
     val now = Instant.now()
-    val pickedUp = pausedAt?.let { now.secondsSince(it) >= PICKED_UP_AFTER } ?: false
+    val pickedUp = pausedAt?.let { Spans.due(it, now, PICKED_UP_AFTER) } ?: false
     pausedAt = null
     PlaybackService.start(context)
     playing = true
@@ -661,8 +661,8 @@ class PlayerEngine(private val context: Context, private val spans: SpanRecorder
       if (exo?.isPlaying == true) savePlace(lastAdvance)
       return
     }
-    val keepDue = now.secondsSince(lastKeep) >= Spans.OPEN_SPAN_KEEP
-    val cutDue = now.secondsSince(lastCut) >= Spans.CUT_INTERVAL
+    val keepDue = Spans.due(lastKeep, now, Spans.OPEN_SPAN_KEEP)
+    val cutDue = Spans.cutDue(lastCut, now)
     if (!keepDue && !cutDue) return
     if (keepDue) lastKeep = now
     if (cutDue) lastCut = now

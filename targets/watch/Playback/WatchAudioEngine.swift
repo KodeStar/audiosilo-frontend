@@ -574,8 +574,13 @@ final class WatchAudioEngine: NSObject, ObservableObject {
     UserDefaults.standard.set(next, forKey: Self.speedKey)
     player.defaultRate = Float(next)
     if playback.wantsAudio && !settling { player.rate = Float(next) }
-    // The book's own from now on. Its place's time stays: the place did not move.
-    if let b = book, var kept = places.place(b.ref) {
+    // The book's own from now on. Playing, the place the span was cut at is kept with it, as at any
+    // cut: once the cut is sent its record retires, and nothing else says where it ended until the
+    // next keep (a kill then resumed up to 5 s behind, fe#460). Paused, the place did not move, so
+    // its time stays.
+    if playing {
+      savePlace()
+    } else if let b = book, var kept = places.place(b.ref) {
       kept.speed = next
       places.set(b.ref, kept)
     }
@@ -622,7 +627,7 @@ final class WatchAudioEngine: NSObject, ObservableObject {
     lastCut = now
     sleep = sleep?.resumed(at: now)
     spans.open(b.playing, at: origin, speed: rate)
-    if let pausedAt, now.timeIntervalSince(pausedAt) >= Self.PICKED_UP_AFTER { onPickedUp?() }
+    if let pausedAt, Spans.due(since: pausedAt, now: now, every: Self.PICKED_UP_AFTER) { onPickedUp?() }
     pausedAt = nil
   }
 
@@ -667,12 +672,12 @@ final class WatchAudioEngine: NSObject, ObservableObject {
       return
     }
     var moved = false
-    if now.timeIntervalSince(lastKeep) >= Spans.OPEN_SPAN_KEEP {
+    if Spans.due(since: lastKeep, now: now, every: Spans.OPEN_SPAN_KEEP) {
       lastKeep = now
       spans.keep(at: spanEnd())
       moved = true
     }
-    if now.timeIntervalSince(lastCut) >= Spans.CUT_INTERVAL {
+    if Spans.cutDue(lastCut: lastCut, now: now) {
       lastCut = now
       spans.tick(b.playing, at: spanEnd(), playing: true, reachable: reachable(), speed: rate)
       moved = true

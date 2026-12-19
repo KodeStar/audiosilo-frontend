@@ -468,7 +468,12 @@ class PlaceStore(file: File?, writer: DurableWriter? = null) {
     val at = closed?.let { ISOTime.parse(it.endedAt) } ?: span.endedAt
     if (!span.fromHeard && abs(to.pos - span.from.pos) < Spans.EMPTY_SPAN) return
     val place = LocalPlace.of(to, at, span.speed)
-    if (accepts(place)) set(span.ref, place)
+    if (!accepts(place)) return
+    // Moved on since it opened, yet dated before: the clock was set back since. Kept no earlier than
+    // the span's start, as its event claims it, or a row the watch kept of the cut before it would
+    // read as newer (`Resume.plan`).
+    val setBack = at < span.startedAt && to.pos != span.from.pos
+    set(span.ref, if (setBack) place.copy(at = span.startedAt) else place)
   }
 
   /**
@@ -488,6 +493,13 @@ class PlaceStore(file: File?, writer: DurableWriter? = null) {
   @Synchronized
   fun remove(ref: BookRef) {
     places.update { it - ref.key }
+  }
+
+  /** Drop the places of these books (`BookRef.key`): written only when one was kept. */
+  @Synchronized
+  fun remove(keys: Collection<String>) {
+    if (keys.none { it in places.value }) return
+    places.update { it - keys.toSet() }
   }
 
   @Synchronized

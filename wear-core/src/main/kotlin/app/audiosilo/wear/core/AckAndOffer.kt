@@ -261,7 +261,7 @@ class OfferThrottle {
     val deviceKey = "${ref.key}|${deviceOf(offer)}"
     val stayHeld = held == HeldListen.STAY && offer.key == keptKey
     val last = offeredAt[deviceKey]
-    if (!again && !stayHeld && last != null && now.secondsSince(last.at) < Offers.OFFER_REPEAT) return null
+    if (!again && !stayHeld && last != null && !Spans.due(last.at, now, Offers.OFFER_REPEAT)) return null
     shown.add(shownKey)
     offeredAt[deviceKey] = Offered(now, local)
     return offer

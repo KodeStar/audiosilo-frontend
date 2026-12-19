@@ -966,6 +966,56 @@ class SpanRecorderTest {
     assertEquals(clock.now, kept.last().at)
   }
 
+  // fe#460: keeps and cuts timed by the wall clock, as the engine's tick does (the loop here stands
+  // in for it). An hour back while the book plays on must not stop the keeps until the clock catches
+  // up (a kill lost all of it), and cuts nothing: the span stays whole.
+  @Test
+  fun aBookPlayingOnIsKeptWhateverTheClockDoesAndCutOnlyOnceItCatchesUp() {
+    val cuts =
+      mapOf(0.0 to listOf(15.0, 30.0, 45.0, 60.0), 3600.0 to listOf(15.0, 22.5, 37.5, 52.5), -3600.0 to listOf(15.0))
+    for ((step, expected) in cuts) {
+      setUp()
+      val r = recorder()
+      r.open(book, at(0.0), 1.0)
+      var lastKeep = clock.now
+      var lastCut = clock.now
+      fun tick(pos: Double) {
+        val now = clock.now
+        val keepDue = Spans.due(lastKeep, now, Spans.OPEN_SPAN_KEEP)
+        val cutDue = Spans.cutDue(lastCut, now)
+        if (keepDue) lastKeep = now
+        if (cutDue) lastCut = now
+        if (keepDue || cutDue) r.playingTick(book, at(pos), 1.0, keepDue, cutDue, reachable = true, heardAt = now)
+        assertTrue("clock $step: kept at $pos", pos - store.stored!!.to.pos < Spans.OPEN_SPAN_KEEP)
+      }
+      for (i in 1..120) {
+        clock.advance(0.5)
+        if (i == 45) clock.advance(step)
+        tick(i * 0.5)
+      }
+      assertEquals("clock $step", expected, listens.map { it.toPos })
+      if (step < 0) {
+        // The clock has caught up: the whole span in one cut.
+        clock.advance(-step)
+        tick(60.5)
+        assertEquals(listOf(0.0 to 15.0, 15.0 to 60.5), listens.map { it.fromPos to it.toPos })
+      }
+      // ISO times compare as text: the server refuses a span that ends before it starts.
+      assertTrue("clock $step: no span runs backwards", listens.all { it.endedAt >= it.startedAt })
+    }
+  }
+
+  @Test
+  fun anIntervalIsDueOnceItPassedOrTheClockWentBack() {
+    val since = clock.now
+    fun due(after: Double) = Spans.due(since, since.addingSeconds(after), 5.0)
+    assertEquals(listOf(false, false, true), listOf(0.0, 4.5, 5.0).map(::due))
+    assertTrue("an hour forward", due(3600.0))
+    assertTrue("an hour back", due(-3600.0))
+    fun cutDue(after: Double) = Spans.cutDue(since, since.addingSeconds(after))
+    assertEquals("a cut waits for a clock set back", listOf(false, false, true, true), listOf(-3600.0, 14.5, 15.0, 3600.0).map(::cutDue))
+  }
+
   // fe#285: a stalled span (the audio still for `Spans.STALL` at the 15 s tick) is never cut: it
   // closes where and when the audio last moved, no span opens while it stays still, and one opens
   // where it stands once it moves again.

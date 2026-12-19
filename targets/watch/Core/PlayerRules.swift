@@ -395,6 +395,9 @@ enum Resume {
 final class PlaceStore {
   private let file: JSONFile<[String: LocalPlace]>?
   private var places: [String: LocalPlace] = [:]
+  /// The last write landed, so the file holds every place set (a sent cut's record may retire:
+  /// `Outbox.placesSaved`). Kept in memory alone: true until a write fails.
+  private(set) var saved = true
 
   /// `url` nil keeps them in memory (tests).
   init(url: URL?) {
@@ -416,22 +419,34 @@ final class PlaceStore {
     let restored = places.merging(cuts, uniquingKeysWith: LocalPlace.newer)
     guard restored != places else { return }
     places = restored
-    file?.write(places)
+    write(places)
   }
 
   func set(_ ref: BookRef, _ place: LocalPlace) {
     guard place.position.isFinite else { return }
     places[ref.key] = place
-    file?.write(places)
+    write(places)
   }
 
   func remove(_ ref: BookRef) {
     places[ref.key] = nil
-    file?.write(places)
+    write(places)
+  }
+
+  /// Drop the places of these books (`BookRef.key`): written only when one was kept.
+  func remove(keys: some Collection<String>) {
+    guard keys.contains(where: { places[$0] != nil }) else { return }
+    for key in keys { places[key] = nil }
+    write(places)
+  }
+
+  private func write(_ value: [String: LocalPlace]?) {
+    guard let file else { return }
+    saved = file.write(value)
   }
 
   func clear() {
     places = [:]
-    file?.write(nil)
+    write(nil)
   }
 }

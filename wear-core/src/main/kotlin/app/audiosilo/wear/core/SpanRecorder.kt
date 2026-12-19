@@ -47,9 +47,22 @@ data class OpenSpan(
    * target of a move made while playing (the move's place is written after its span, fe#285).
    */
   val fromHeard: Boolean = false,
+  /**
+   * The book's newest resume record when it opened (`SentPlace.mark`, fe#460): a launch after a
+   * kill takes this span's place over that record's by order, not by the wall clock (set back
+   * since, or a removal's marker with no time at all).
+   */
+  val after: String? = null,
 ) {
   val ref: BookRef
     get() = BookRef(libraryId, path)
+
+  /**
+   * Opened after the book's newest record, one of these (`Outbox.recoverListening`, fe#460): newer
+   * by order, over a removal or a finished row's marker, and whatever the wall clock did since (a
+   * cut that left the queue, a pause).
+   */
+  fun follows(records: List<String>): Boolean = after != null && after in records
 }
 
 /** The book a span belongs to, the audio's length and its play order. */
@@ -82,6 +95,24 @@ object Spans {
    * hangs), so the span is stalled (`SpanRecorder.tick`).
    */
   const val STALL: Double = OPEN_SPAN_KEEP
+
+  /**
+   * Whether `every` seconds have passed at `now` since `since`, both by the wall clock. A clock set
+   * back since cannot say how long it was, so the time is up (at worst early, once): waiting would
+   * stop the keeps of a book playing on until the clock caught up (fe#460). Not for a cut (`cutDue`).
+   */
+  fun due(since: Instant, now: Instant, every: Double): Boolean {
+    val elapsed = now.secondsSince(since)
+    return elapsed < 0 || elapsed >= every
+  }
+
+  /**
+   * Whether the tick cuts the span, the last cut (or its opening) at `lastCut`. Never while the clock
+   * reads behind that: the span would end held to its start, on the later clock, and the server,
+   * which orders a batch by its ends, would put it after everything played since (fe#460). It stays
+   * whole, its keeps going on (`due`), until the clock catches up or a pause or a move closes it.
+   */
+  fun cutDue(lastCut: Instant, now: Instant): Boolean = now.secondsSince(lastCut) >= CUT_INTERVAL
 
   /**
    * How much further on than the wall clock allows a player's place may be before it reads as audio
@@ -233,6 +264,8 @@ class SpanRecorder(
    * place after its event and before it leaves its file, and a move keeps its target.
    */
   private val keepPlace: (BookRef, LocalPlace) -> Unit = { _, _ -> },
+  /** The book's newest resume record (the outbox's `mark`), kept with each span it opens. */
+  private val mark: (BookRef) -> String? = { null },
 ) {
   var span: OpenSpan? = null
     private set
@@ -393,6 +426,8 @@ class SpanRecorder(
         baseVersion = base,
         id = newId(),
         fromHeard = fromHeard,
+        // Asked last: the span closed above, or the unfinish, may have changed the record.
+        after = mark(book.ref),
       )
     span = opened
     store.save(opened)
