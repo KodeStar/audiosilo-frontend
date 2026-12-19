@@ -1581,6 +1581,8 @@ class AckAndOfferTest {
     val next = keptRow("tablet", "2026-10-08T11:50:15Z", position = 815.0)
     assertNull(offer(next, 15.0))
     assertNotNull(offer(keptRow("tablet", "2026-10-08T12:00:15Z", position = 900.0), Offers.OFFER_REPEAT))
+    val later = keptRow("tablet", "2026-10-08T12:00:30Z", position = 915.0)
+    assertNotNull("the clock set back an hour holds back no offer", offer(later, Offers.OFFER_REPEAT - 3600))
     assertNotNull("per book", offer(next, 0.0, BookRef(9, "other")))
   }
 

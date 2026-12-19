@@ -970,6 +970,43 @@ final class SpanRecorderTests: XCTestCase {
     acks.ack(folder, version: 40)  // never lowers
     XCTAssertEqual(acks.ackVersion(folder), 44)
   }
+
+  // fe#460: the engine's tick times its keeps and cuts by the wall clock. An hour back while the
+  // book plays on must not stop them until the clock catches up (a kill lost all of it).
+  func testABookPlayingOnIsKeptAndCutWhateverTheClockDoes() async throws {
+    for step: TimeInterval in [0, -3600, 3600] {
+      try await setUp()
+      let r = recorder()
+      r.open(book, at: at(0), speed: 1)
+      var lastKeep = clock.now
+      var lastCut = clock.now
+      for tick in 1...120 {
+        clock.advance(0.5)
+        if tick == 45 { clock.advance(step) }
+        let now = clock.now
+        let pos = Double(tick) * 0.5
+        if Spans.due(since: lastKeep, now: now, every: Spans.OPEN_SPAN_KEEP) {
+          lastKeep = now
+          r.keep(at: at(pos))
+        }
+        if Spans.due(since: lastCut, now: now, every: Spans.CUT_INTERVAL) {
+          lastCut = now
+          r.tick(book, at: at(pos), playing: true, reachable: true, speed: 1)
+        }
+        XCTAssertLessThan(pos - (store.stored?.to.pos ?? 0), Spans.OPEN_SPAN_KEEP, "clock \(step): kept at \(pos)")
+        XCTAssertLessThan(pos - (listens.last?.toPos ?? 0), Spans.CUT_INTERVAL, "clock \(step): cut at \(pos)")
+      }
+      XCTAssertEqual(listens.count, 4, "clock \(step): no cut more")
+    }
+  }
+
+  func testAnIntervalIsDueOnceItPassedOrTheClockWentBack() {
+    let since = clock.now
+    func due(_ after: TimeInterval) -> Bool { Spans.due(since: since, now: since.addingTimeInterval(after), every: 5) }
+    XCTAssertEqual([0, 4.5, 5].map(due), [false, false, true])
+    XCTAssertTrue(due(3600), "an hour forward")
+    XCTAssertTrue(due(-3600), "an hour back")
+  }
 }
 
 final class SpanEventTests: XCTestCase {

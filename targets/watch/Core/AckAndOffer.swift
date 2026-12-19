@@ -212,7 +212,9 @@ final class OfferThrottle {
     if !again && shown.contains(shownKey) { return nil }
     let deviceKey = "\(ref.key)|\(Self.deviceOf(offer))"
     let stayHeld = held == .stay && offer.key == keptKey
-    if !again, !stayHeld, let last = offeredAt[deviceKey], now.timeIntervalSince(last.at) < Offers.OFFER_REPEAT {
+    if !again, !stayHeld, let last = offeredAt[deviceKey],
+      !Spans.due(since: last.at, now: now, every: Offers.OFFER_REPEAT)
+    {
       return nil
     }
     shown.insert(shownKey)

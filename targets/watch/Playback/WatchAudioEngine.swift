@@ -627,7 +627,7 @@ final class WatchAudioEngine: NSObject, ObservableObject {
     lastCut = now
     sleep = sleep?.resumed(at: now)
     spans.open(b.playing, at: origin, speed: rate)
-    if let pausedAt, now.timeIntervalSince(pausedAt) >= Self.PICKED_UP_AFTER { onPickedUp?() }
+    if let pausedAt, Spans.due(since: pausedAt, now: now, every: Self.PICKED_UP_AFTER) { onPickedUp?() }
     pausedAt = nil
   }
 
@@ -672,12 +672,12 @@ final class WatchAudioEngine: NSObject, ObservableObject {
       return
     }
     var moved = false
-    if now.timeIntervalSince(lastKeep) >= Spans.OPEN_SPAN_KEEP {
+    if Spans.due(since: lastKeep, now: now, every: Spans.OPEN_SPAN_KEEP) {
       lastKeep = now
       spans.keep(at: spanEnd())
       moved = true
     }
-    if now.timeIntervalSince(lastCut) >= Spans.CUT_INTERVAL {
+    if Spans.due(since: lastCut, now: now, every: Spans.CUT_INTERVAL) {
       lastCut = now
       spans.tick(b.playing, at: spanEnd(), playing: true, reachable: reachable(), speed: rate)
       moved = true

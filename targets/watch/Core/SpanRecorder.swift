@@ -72,6 +72,15 @@ enum Spans {
   static let CUT_INTERVAL: TimeInterval = 15
   /// How often the open span is stored while playing.
   static let OPEN_SPAN_KEEP: TimeInterval = 5
+
+  /// Whether `every` seconds have passed at `now` since `since`, both by the wall clock. A clock set
+  /// back since cannot say how long it was, so the time is up (at worst early, once): waiting would
+  /// stop the keeps and cuts of a book playing on until the clock caught up (fe#460).
+  static func due(since: Date, now: Date, every: TimeInterval) -> Bool {
+    let elapsed = now.timeIntervalSince(since)
+    return elapsed < 0 || elapsed >= every
+  }
+
   /// How much further on than the wall clock allows a player's place may be before it reads as
   /// audio passed over, not heard (`passesOver`): a tick's lag and the player's own rounding.
   static let SKIP_SLACK: Double = 3

@@ -1631,6 +1631,8 @@ final class AckAndOfferTests: XCTestCase {
     let next = keptRow("tablet", "2026-10-08T11:50:15Z", position: 815)
     XCTAssertNil(offer(next, at: 15))
     XCTAssertNotNil(offer(keptRow("tablet", "2026-10-08T12:00:15Z", position: 900), at: Offers.OFFER_REPEAT))
+    let later = keptRow("tablet", "2026-10-08T12:00:30Z", position: 915)
+    XCTAssertNotNil(offer(later, at: Offers.OFFER_REPEAT - 3600), "the clock set back an hour holds back no offer")
     XCTAssertNotNil(offer(next, for: BookRef(libraryId: 9, path: "other"), at: 0), "per book")
   }
 

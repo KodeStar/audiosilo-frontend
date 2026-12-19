@@ -97,6 +97,16 @@ object Spans {
   const val STALL: Double = OPEN_SPAN_KEEP
 
   /**
+   * Whether `every` seconds have passed at `now` since `since`, both by the wall clock. A clock set
+   * back since cannot say how long it was, so the time is up (at worst early, once): waiting would
+   * stop the keeps and cuts of a book playing on until the clock caught up (fe#460).
+   */
+  fun due(since: Instant, now: Instant, every: Double): Boolean {
+    val elapsed = now.secondsSince(since)
+    return elapsed < 0 || elapsed >= every
+  }
+
+  /**
    * How much further on than the wall clock allows a player's place may be before it reads as audio
    * passed over, not heard (`passesOver`): a tick's lag and the player's own rounding.
    */
@@ -510,7 +520,7 @@ class SpanRecorder(
     heardAt: Instant? = null,
   ): Boolean {
     val s = span
-    val stalled = heardAt != null && clock().secondsSince(heardAt) >= Spans.STALL
+    val stalled = heardAt != null && Spans.due(heardAt, clock(), Spans.STALL)
     if (s == null) {
       if (playing && at != null && !stalled) open(book, at, speed)
       return false

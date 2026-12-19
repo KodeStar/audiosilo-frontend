@@ -966,6 +966,57 @@ class SpanRecorderTest {
     assertEquals(clock.now, kept.last().at)
   }
 
+  // fe#460: the engine's tick times its keeps and cuts by the wall clock. An hour back while the
+  // book plays on must not stop them until the clock catches up (a kill lost all of it).
+  @Test
+  fun aBookPlayingOnIsKeptAndCutWhateverTheClockDoes() {
+    for (step in listOf(0.0, -3600.0, 3600.0)) {
+      setUp()
+      val r = recorder()
+      r.open(book, at(0.0), 1.0)
+      var lastKeep = clock.now
+      var lastCut = clock.now
+      for (tick in 1..120) {
+        clock.advance(0.5)
+        if (tick == 45) clock.advance(step)
+        val now = clock.now
+        val pos = tick * 0.5
+        val keepDue = Spans.due(lastKeep, now, Spans.OPEN_SPAN_KEEP)
+        val cutDue = Spans.due(lastCut, now, Spans.CUT_INTERVAL)
+        if (keepDue) lastKeep = now
+        if (cutDue) lastCut = now
+        if (keepDue || cutDue) r.playingTick(book, at(pos), 1.0, keepDue, cutDue, reachable = true, heardAt = now)
+        assertTrue("clock $step: kept at $pos", pos - store.stored!!.to.pos < Spans.OPEN_SPAN_KEEP)
+        assertTrue("clock $step: cut at $pos", pos - (listens.lastOrNull()?.toPos ?: 0.0) < Spans.CUT_INTERVAL)
+      }
+      assertEquals("clock $step: no cut more", 4, listens.size)
+    }
+  }
+
+  @Test
+  fun anIntervalIsDueOnceItPassedOrTheClockWentBack() {
+    val since = clock.now
+    fun due(after: Double) = Spans.due(since, since.addingSeconds(after), 5.0)
+    assertEquals(listOf(false, false, true), listOf(0.0, 4.5, 5.0).map(::due))
+    assertTrue("an hour forward", due(3600.0))
+    assertTrue("an hour back", due(-3600.0))
+  }
+
+  // The clock went back while the audio stood still: still a stall, so no span every 15 s with
+  // nothing heard.
+  @Test
+  fun aSpanStalledAsTheClockWentBackIsNeverCut() {
+    val r = recorder()
+    r.open(book, at(0.0), 1.0)
+    clock.advance(10.0)
+    val heard = clock.now
+    r.keep(at(10.0), heardAt = heard)
+    clock.advance(-3600.0)
+    assertTrue(r.tick(book, at(10.0), playing = true, reachable = true, speed = 1.0, heardAt = heard))
+    assertNull(r.span)
+    assertEquals(listOf(0.0 to 10.0), listens.map { it.fromPos to it.toPos })
+  }
+
   // fe#285: a stalled span (the audio still for `Spans.STALL` at the 15 s tick) is never cut: it
   // closes where and when the audio last moved, no span opens while it stays still, and one opens
   // where it stands once it moves again.

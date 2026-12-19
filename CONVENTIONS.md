@@ -4505,7 +4505,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   close on pause / move / stop / end (then one `finish`) / sleep, cut every 15 s (the watch
   keeps that pace throughout: the phone's 60 s one is the phone's) while the last
   sync answered (else after an hour), on a rate change and on going to the background; kept every
-  5 s; a kill's open span is recovered at launch. A bare move and a move to nowhere go as on the
+  5 s (both intervals by the wall clock, due at once when it was set back: `Spans.due`, fe#460, also
+  `PICKED_UP_AFTER`, `Offers.OFFER_REPEAT` and Wear's `Spans.STALL`); a kill's open span is
+  recovered at launch. A bare move and a move to nowhere go as on the
   phone (`Spans.isBareMove`, `Spans.movesNowhere`; the phone's `spanIsBareMove`, `movesNowhere`).
   Stay is the phone's too (row 9c-2): `SpanRecorder.standBy(..., stay:)` with `stay` = the
   cached `/server`'s `listening_stay` (`AppModel.takesStay`), a Stay sent at once, playing or
