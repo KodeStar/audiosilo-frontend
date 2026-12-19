@@ -52,8 +52,8 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
   private var failedTransfers: [[String: Any]] = []
   /// The transfers this link cancelled (a `pair` replaced, or a `book`/`remove` moved behind a new
   /// `pair`): the system reports each with an error, which says nothing of the copy sent in its place,
-  /// and that copy may have been delivered by then. Weak: the system lets go of them once reported.
-  private let cancelled = NSHashTable<WCSessionUserInfoTransfer>.weakObjects()
+  /// and that copy may have been delivered by then. This run's only.
+  private var cancelled = CancelledTransfers()
 
   /// Idempotent. Runs on the main queue.
   func activate() {
@@ -177,7 +177,7 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
           // Only rows still outstanding now, in order behind the new pair.
           for transfer in session.outstandingUserInfoTransfers where Self.row(of: transfer.userInfo) != nil {
             self.cancel(transfer)
-            session.transferUserInfo(transfer.userInfo)
+            session.transferUserInfo(CancelledTransfers.stamped(transfer.userInfo))
           }
           complete(.success(()))
         }
@@ -301,7 +301,7 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
       guard Self.isPropertyList(message) else { return done(.failure(.badMessage)) }
       guard self.isWatchAppInstalled else { return done(.failure(.noWatch)) }
       if let row = Self.row(of: message) { self.failedTransfers.removeAll { Self.same($0, row) } }
-      WCSession.default.transferUserInfo(message)
+      WCSession.default.transferUserInfo(CancelledTransfers.stamped(message))
       done(.success(()))
     }
   }
@@ -309,7 +309,7 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
   /// Cancel a transfer this link no longer wants, remembering it so its error report is not read as
   /// a failure (`didFinish`).
   private func cancel(_ transfer: WCSessionUserInfoTransfer) {
-    cancelled.add(transfer)
+    cancelled.note(transfer.userInfo)
     transfer.cancel()
   }
 
@@ -363,13 +363,11 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
   }
 
   /// A `book` or `remove` went, or could not. One this link cancelled (`cancel`) is no failure: a
-  /// copy went in its place, delivered by now or still on its way, which is why a report on one with
-  /// a copy outstanding is none either (the system may hand over another object for the same transfer).
+  /// copy went in its place, delivered by now or still on its way. A report on one with a copy
+  /// outstanding is none either (one cancelled by the last run, which `cancelled` does not know).
   func session(_ session: WCSession, didFinish userInfoTransfer: WCSessionUserInfoTransfer, error: Error?) {
     DispatchQueue.main.async {
-      if self.cancelled.contains(userInfoTransfer) {
-        self.cancelled.remove(userInfoTransfer)
-      } else if error != nil, let row = Self.row(of: userInfoTransfer.userInfo),
+      if !self.cancelled.take(userInfoTransfer.userInfo), error != nil, let row = Self.row(of: userInfoTransfer.userInfo),
         !session.outstandingUserInfoTransfers.contains(where: {
           Self.row(of: $0.userInfo).map { Self.same($0, row) } ?? false
         })

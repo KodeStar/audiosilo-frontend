@@ -3,7 +3,7 @@ import UIKit
 import WatchConnectivity
 
 // The JS bridge over WatchLink.swift. Its TS surface is modules/audiosilo-watch/index.ts, used
-// only by src/watch/link.ios.ts.
+// only by src/watch/link.native.ts.
 
 /// Activates the session as the app launches, whatever launched it: the app delegate runs on a
 /// CarPlay-first and a background launch too, with no JS and no phone scene. A subscriber, so
