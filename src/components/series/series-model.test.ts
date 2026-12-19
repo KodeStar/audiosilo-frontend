@@ -169,6 +169,13 @@ describe('localEntries', () => {
       ['elsewhere', '3'],
       ['owned', '4'],
     ]);
+    // One numbered 3 itself comes first.
+    const third = { ...saga('Noon', 3), connectionId: 'maya', connectionName: "Maya's Shelf" };
+    const filled = localEntries([saga('Dawn', 1), saga('Dusk', 2), saga('Night', 4)], {
+      ...src,
+      elsewhere: [maya, third],
+    });
+    expect(filled[2]).toMatchObject({ kind: 'elsewhere', position: '3', title: 'Noon' });
   });
 });
 

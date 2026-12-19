@@ -354,7 +354,10 @@ export function localEntries(books: readonly Book[], src: Source): SeriesEntry[]
   // held by nothing on the shelf.
   for (const n of localGaps(groups.map((g) => bookSeriesPlace(g[0])))) {
     if (filled && spanCovers(filled, n)) continue;
-    const match = elsewhere.find((x) => x.place.start === n);
+    // A copy numbered n itself, before one only its title numbers.
+    const match =
+      elsewhere.find((x) => x.book.series_index === n) ??
+      elsewhere.find((x) => x.place.start === n);
     const fields = {
       key: `g:${n}`,
       position: match ? seriesNumber(match.place.start, match.place.end) : String(n),
