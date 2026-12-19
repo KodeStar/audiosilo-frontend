@@ -524,6 +524,35 @@ describe('FindShowsScreen', () => {
     expect(screen.getByTestId('section-search').props.children).toBe('search 7');
   });
 
+  it('reads the list again each time podcasts come back, as it left their libraries out', async () => {
+    mockCaps.podcasts = false;
+    mockLibraries = [{ id: 3 }];
+    await mountWithPortal(<FindShowsScreen />);
+    // Read while podcasts were off, after the page opened.
+    mockLibrariesReadAt = 2;
+    await mocksChanged();
+    expect(mockLibrariesRead).not.toHaveBeenCalled();
+
+    mockCaps.podcasts = true;
+    await mocksChanged();
+    expect(screen.queryByTestId('find-shows-library-missing')).toBeNull();
+    expect(mockLibrariesRead).toHaveBeenCalledTimes(1);
+    mockLibraries = [{ id: 3 }, { id: 7 }];
+    mockLibrariesReadAt = 3;
+    await mocksChanged();
+    expect(screen.getByTestId('section-search').props.children).toBe('search 7');
+
+    // Off and on again, the list read in between.
+    mockCaps.podcasts = false;
+    mockLibraries = [{ id: 3 }];
+    mockLibrariesReadAt = 4;
+    await mocksChanged();
+    mockCaps.podcasts = true;
+    await mocksChanged();
+    expect(mockLibrariesRead).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId('find-shows-library-missing')).toBeNull();
+  });
+
   it('reads the list again once per library the page moves to', async () => {
     mockLibraries = [{ id: 7 }];
     await mountWithPortal(<FindShowsScreen />);
