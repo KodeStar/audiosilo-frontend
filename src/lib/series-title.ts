@@ -57,6 +57,28 @@ export function seriesTitlePrefixes(seriesNames: readonly (string | undefined)[]
   return [...prefixes].sort((x, y) => y.length - x.length);
 }
 
+/** A name's `looseKey` without a leading article or a trailing "Series". */
+function plainSeriesKey(name: string): string {
+  return looseKey(
+    name
+      .trim()
+      .replace(/^(?:the|an?) (?=.)/iu, '')
+      .replace(/ series$/iu, ''),
+  );
+}
+
+/**
+ * Whether two names are one series, as the server's Upcoming takes a local series for a
+ * community one (`seriesOf` in `internal/upcoming/runner.go`): the same `looseKey`, give or
+ * take a leading article or a trailing "Series".
+ */
+export function sameSeriesName(a: string, b: string): boolean {
+  const key = looseKey(a);
+  if (key && key === looseKey(b)) return true;
+  const plain = plainSeriesKey(a);
+  return !!plain && plain === plainSeriesKey(b);
+}
+
 /** The numbers a title spells out, from one. */
 const NUMBER_WORDS = (
   'one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen ' +

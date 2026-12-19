@@ -6223,10 +6223,13 @@ place is matched to a rail work by title with `sameSeriesTitle` (server#665): `e
 name and its "Book <n>", never a bare number, and only when the numbers agree (positions read as the server
 does, `strictSeriesSpan`). Never a book with a `work_id`, and a book with a place only goes to a work there
 (an unnumbered one when its number is its title's and no work sits there), so the page and Upcoming hold the
-same books (fe#621). A book goes only to the work it names exactly, else the first it names loosely in the
-rail's main order (`mainWorks`) whichever order is shown, never on to a later one (`titledWorkOf`, also for a
-copy on another server, which its own number doesn't bind and which picks its work before the author check: a
-copy naming another author's work exactly is on no entry). The server keeps the same rules
+same books (fe#621); on a rail named otherwise (`sameSeriesName`: "City Watch" shown on "Discworld") its
+place counts another series and binds nothing. A book goes only to the work it names exactly, else the first
+it names loosely, never on to a later one (`titledWorkOf`), read by the order the series is numbered by
+whichever is shown (`numberingOrder`: the family's order named like the local series, as Upcoming resolves
+it, else the main one); a work only the shown order lists comes after, at any number. A copy on another
+server goes by `titledWorkOf` too, but its own number doesn't bind it, it picks its work before the author
+check (a copy naming another author's work exactly is on no entry). The server keeps the same rules
 (`internal/meta/seriestitle.go`: `BookPosition`, `TitlePosition`, `ReadSeriesTitle`, `SeriesPrefixes`;
 `titleMatch` and `titledWorks` in `internal/upcoming/classify.go`; `looseKey` is its `match.SeriesKey`), with
 the same vectors in the same order in its `TestTitlePosition` and `TestTitleMatch` and in

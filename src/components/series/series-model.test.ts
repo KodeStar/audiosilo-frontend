@@ -11,6 +11,7 @@ import {
   localEntries,
   localGaps,
   metadataAnchor,
+  numberingOrder,
   pickRail,
   type ProgressLike,
   railEntries,
@@ -551,7 +552,11 @@ describe('other recordings of a work (server#241)', () => {
 
   it('places by title only a book with no known work, and never off its own number (fe#621)', () => {
     const wimpy = (title: string, index: number, extra: Partial<Book> = {}) =>
-      book(title, index, { series: 'Wimpy Kid', rel_path: `Kinney/${title}`, ...extra });
+      book(title, index, {
+        series: 'The Diary of a Wimpy Kid Series',
+        rel_path: `Kinney/${title}`,
+        ...extra,
+      });
     const rail = seriesViews({
       id: 'wk',
       name: 'Diary of a Wimpy Kid',
@@ -608,12 +613,100 @@ describe('other recordings of a work (server#241)', () => {
         },
       ],
     });
-    const owned = (i: number) =>
-      railEntries(views[i], [hl], { ...src, mainWorks: [a, b] })
+    const order = { name: 'Wimpy', works: [a, b] };
+    const owned = (i: number, hard = hl) =>
+      railEntries(views[i], [hard], { ...src, order })
         .filter((e) => e.kind === 'owned')
         .map((e) => e.key);
     expect(owned(0)).toEqual(['w:a']);
     expect(owned(1)).toEqual(['w:a']);
+    // By that order's name too, when the local series goes by another.
+    const kid = book('Wimpy: Hard Luck!', 0, { series: 'Kid Books', rel_path: 'Kinney/WHL' });
+    const named = { ...a, title: 'Hard Luck' };
+    const story = { ...views[1], works: [{ ...b, title: 'Cabin Fever' }, named] };
+    expect(
+      railEntries(story, [kid], { ...src, order: { name: 'Wimpy', works: [named] } }).map((e) => [
+        e.key,
+        e.kind,
+      ]),
+    ).toEqual([
+      ['w:b', 'ghost'],
+      ['w:a', 'owned'],
+    ]);
+  });
+
+  it('numbers a series tagged as a variant by that order, whichever is shown', () => {
+    const at = (id: string, title: string, position: string) => ({
+      ...work(id, title, position),
+      authors: [],
+    });
+    const rail: BookMetaSeries = {
+      id: 'pub',
+      name: 'Drenai [publication order]',
+      position: '1',
+      works: [at('l', 'Legend', '1'), at('w', 'Waylander', '2')],
+      orderings: [
+        {
+          id: 'chron',
+          name: 'Drenai [chronological order]',
+          ordering_of: 'pub',
+          works: [at('w', 'Waylander', '1'), at('x', 'The Interlude', '2'), at('l', 'Legend', '3')],
+        },
+      ],
+    };
+    const views = seriesViews(rail);
+    const chron = 'Drenai [Chronological Order]';
+    expect(numberingOrder(rail, views, chron).works).toBe(views[1].works);
+    expect(numberingOrder(rail, views, 'Drenai [publication order]').works).toBe(rail.works);
+    expect(numberingOrder(rail, views, 'Drenai')).toBe(rail);
+    expect(numberingOrder(rail, views, '')).toBe(rail);
+    const shown = (view: (typeof views)[number], name: string, books: [string, number][]) =>
+      railEntries(
+        view,
+        books.map(([title, n]) => book(title, n, { series: name })),
+        { ...src, order: numberingOrder(rail, views, name) },
+      ).map((e) => [e.key, e.kind, e.position]);
+    expect(
+      shown(views[0], chron, [
+        ['Waylander', 1],
+        ['Legend', 3],
+      ]),
+    ).toEqual([
+      ['w:l', 'owned', '1'],
+      ['w:w', 'owned', '2'],
+    ]);
+    // A work only the shown order lists takes its book whatever the book's number.
+    expect(shown(views[1], 'Drenai [publication order]', [['The Interlude', 1.5]])).toEqual([
+      ['w:w', 'ghost', '1'],
+      ['w:x', 'owned', '2'],
+      ['w:l', 'ghost', '3'],
+    ]);
+  });
+
+  it("never holds a book to another series' count: City Watch 2 is Discworld 15", () => {
+    const watch = (title: string, n: number) => book(title, n, { series: 'City Watch' });
+    const guards = watch('Guards! Guards!', 1);
+    const works = [
+      work('com', 'The Colour of Magic', '1'),
+      work('tlf', 'The Light Fantastic', '2'),
+      work('gg', 'Guards! Guards!', '8', guards),
+      work('maa', 'Men at Arms', '15'),
+    ];
+    const rail: BookMetaSeries = { id: 'dw', name: 'Discworld', position: '8', works };
+    const views = seriesViews(rail);
+    const order = numberingOrder(rail, views, 'City Watch');
+    expect(order).toBe(rail);
+    expect(
+      railEntries(views[0], [guards, watch('Men at Arms', 2)], { ...src, order }).map((e) => [
+        e.key,
+        e.kind,
+      ]),
+    ).toEqual([
+      ['w:com', 'ghost'],
+      ['w:tlf', 'ghost'],
+      ['w:gg', 'owned'],
+      ['w:maa', 'owned'],
+    ]);
   });
 
   it('never places a book by a stripped title on another number, or on another work', () => {

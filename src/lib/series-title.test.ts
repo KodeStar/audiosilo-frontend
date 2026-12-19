@@ -4,6 +4,7 @@ import { seriesBook as book } from '@/testing/series-fixtures';
 import {
   bookSeriesPlace,
   looseKey,
+  sameSeriesName,
   sameSeriesTitle,
   seriesTitlePosition,
   seriesTitlePrefixes,
@@ -30,6 +31,25 @@ describe('looseKey', () => {
     expect(looseKey('--')).toBe('');
     // Each letter lowercased alone, as Go's strings.ToLower: no final sigma.
     expect(looseKey('ΟΔΥΣΣΕΙΑΣ')).toBe('οδυσσειασ');
+  });
+});
+
+describe('sameSeriesName', () => {
+  // As the server's Upcoming resolves a local series (`seriesOf`, match.NormalizeSeries).
+  it.each([
+    ['The Expanse', 'the expanse!', true],
+    ['The Primal Hunter', 'Primal Hunter', true],
+    ['Dragon Heart Series', 'Dragon Heart', true],
+    ['A Song of Ice and Fire', 'Song of Ice and Fire Series', true],
+    ['Series', 'The Series', true],
+    ['City Watch', 'Discworld', false],
+    ['Wimpy Kid', 'Diary of a Wimpy Kid', false],
+    ['Theodora', 'Odora', false],
+    ['', '', false],
+    ['?!', '!!', false],
+  ])('%j and %j: %s', (a, b, want) => {
+    expect(sameSeriesName(a, b)).toBe(want);
+    expect(sameSeriesName(b, a)).toBe(want);
   });
 });
 

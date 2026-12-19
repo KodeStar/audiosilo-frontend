@@ -379,6 +379,32 @@ describe('SeriesPage, community rail', () => {
     expect(screen.getByText('In story order')).toBeTruthy();
   });
 
+  it("reads a series tagged as a variant by that order's numbers, in the main order too", async () => {
+    useSeriesOrderings.setState({ picks: {} });
+    const chrono = 'The Expanse (chronological)';
+    const series = (mockMeta as { series: { works: unknown[] }[] }).series[0];
+    Object.assign(series, {
+      ordering: 'publication',
+      orderings: [
+        {
+          id: 'expanse-chrono',
+          name: chrono,
+          ordering: 'chronological',
+          ordering_of: 'the-expanse',
+          works: [work('cb', 'Cibola Burn', '1'), work('cw', "Caliban's War", '2', cw)],
+        },
+      ],
+    });
+    mockBooks = loaded([
+      { ...cw, series: chrono },
+      { ...book('Cibola Burn', 1), series: chrono },
+    ]);
+    await render(<SeriesPage libraryId={1} name={chrono} />);
+    expect(screen.getByText('The order the books came out.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Book 4, Cibola Burn' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^Book \d, Cibola Burn, Not in/ })).toBeNull();
+  });
+
   // server#241: a work held in two recordings is one spine, with a picker of both.
   describe('a work in two recordings', () => {
     const lwCast = book('Leviathan Wakes', 1, {

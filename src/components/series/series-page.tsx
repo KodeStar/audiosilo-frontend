@@ -43,6 +43,7 @@ import {
   localEntries,
   inSeries,
   metadataAnchor,
+  numberingOrder,
   pickRail,
   railEntries,
   seriesStats,
@@ -141,17 +142,18 @@ export function SeriesPage({
   const elsewhere = useElsewhereBooks(cid, rail ? familyName(rail, views) : name);
 
   const source = { connectionId: cid, connectionName: here, progressOf };
-  const entries = view
-    ? railEntries(view, owned.books, {
-        ...source,
-        elsewhere,
-        extraBooks: placed,
-        mainWorks: rail?.works,
-      })
-    : localEntries(owned.books, {
-        ...source,
-        elsewhere: elsewhere.flatMap((b) => inSeries(b, name) ?? []),
-      });
+  const entries =
+    rail && view
+      ? railEntries(view, owned.books, {
+          ...source,
+          elsewhere,
+          extraBooks: placed,
+          order: numberingOrder(rail, views, name),
+        })
+      : localEntries(owned.books, {
+          ...source,
+          elsewhere: elsewhere.flatMap((b) => inSeries(b, name) ?? []),
+        });
 
   const [picked, setPicked] = useState<string>();
   // Set in the same render as a new reading order, so the bookcase slides its spines.
