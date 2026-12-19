@@ -35,6 +35,7 @@ describe('proxyHeaderProblem', () => {
       'Authorization',
       'authorization',
       'X-AudioSilo-Client',
+      'X-AudioSilo-Accepts',
       'Content-Type',
       'Range',
       'Host',

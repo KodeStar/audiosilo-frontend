@@ -1296,7 +1296,7 @@ describe('ApiClient', () => {
   // force a CORS preflight that pre-header servers reject). Platform.OS and the page
   // origin are read in the constructor, so each case sets them before building.
 
-  describe('X-AudioSilo-Client header', () => {
+  describe('X-AudioSilo-Client and X-AudioSilo-Accepts headers', () => {
     const realOS = Platform.OS;
     const realLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
 
@@ -1320,10 +1320,11 @@ describe('ApiClient', () => {
     async function sentHeader(
       baseUrl: string,
       token: string | null = 'tok',
+      name = 'X-AudioSilo-Client',
     ): Promise<string | undefined> {
       const fetchMock = installFetch(() => ({ status: 200, body: {} }));
       await new ApiClient(baseUrl, token).serverInfo();
-      return headerValue(fetchMock.mock.calls[0][1] as RequestInit, 'X-AudioSilo-Client');
+      return headerValue(fetchMock.mock.calls[0][1] as RequestInit, name);
     }
 
     it('sends the client identity on native', async () => {
@@ -1347,6 +1348,16 @@ describe('ApiClient', () => {
       setPlatform('web');
       setPageOrigin('http://localhost:8081');
       expect(await sentHeader('https://h.test')).toBeUndefined();
+    });
+
+    it('lists the gated content it can show beside its identity, and never without it', async () => {
+      setPlatform('ios');
+      expect(await sentHeader('https://h', 'tok', 'X-AudioSilo-Accepts')).toBe(
+        'podcasts,narration-ebooks',
+      );
+      setPlatform('web');
+      setPageOrigin('http://localhost:8081');
+      expect(await sentHeader('https://h.test', 'tok', 'X-AudioSilo-Accepts')).toBeUndefined();
     });
 
     it('keeps the identity out of authHeaders (used by the media layers)', () => {

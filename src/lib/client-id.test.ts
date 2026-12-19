@@ -1,14 +1,22 @@
-import { CLIENT_HEADER, clientIdentity, shouldIdentify } from '@/lib/client-id';
+import { clientIdentity, identityHeaders, shouldIdentify } from '@/lib/client-id';
 
 describe('clientIdentity', () => {
   it('formats AudioSilo/<version> (<platform>)', () => {
-    expect(CLIENT_HEADER).toBe('X-AudioSilo-Client');
     expect(clientIdentity('1.4.2', 'ios')).toBe('AudioSilo/1.4.2 (ios)');
     expect(clientIdentity('2.0.0', 'web')).toBe('AudioSilo/2.0.0 (web)');
   });
 
   it('falls back to dev when the version is empty', () => {
     expect(clientIdentity('', 'android')).toBe('AudioSilo/dev (android)');
+  });
+});
+
+describe('identityHeaders', () => {
+  it('names the app and the gated content it can show', () => {
+    expect(identityHeaders('2.8.0', 'ios')).toEqual({
+      'X-AudioSilo-Client': 'AudioSilo/2.8.0 (ios)',
+      'X-AudioSilo-Accepts': 'podcasts,narration-ebooks',
+    });
   });
 });
 
