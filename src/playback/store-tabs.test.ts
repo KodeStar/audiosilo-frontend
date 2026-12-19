@@ -354,16 +354,11 @@ function threeFiles(id: number, path: string): { book: Book; chapters: ChaptersR
 /** A book of three files of `durations` seconds in `path` (0: the server lists no length) and
  * no chapters, 120 s long as far as the server knows. */
 function unsized(id: number, path: string, durations: readonly number[]) {
-  const files = durations.map((duration, seq) => ({
-    rel_path: `${path}/${seq + 1}.mp3`,
-    seq,
-    duration,
-    format: 'mp3',
-    size: 1,
-  }));
+  const own = threeFiles(id, path);
+  const files = own.chapters.files.map((file, i) => ({ ...file, duration: durations[i] }));
   return {
-    book: { ...book, id, rel_path: path, duration: 120 },
-    chapters: { ...chapters, path, duration: 120, files, chapters: [] },
+    book: { ...own.book, duration: 120 },
+    chapters: { ...own.chapters, duration: 120, files, chapters: [] },
   };
 }
 /** Books with a file of unknown length, and a place past the book's 120 s in that file (its

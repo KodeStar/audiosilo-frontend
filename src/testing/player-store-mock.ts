@@ -41,11 +41,11 @@ export type MockNowPlaying = {
   };
 };
 
-/** A mock book's queue for a test that arms the sleep timer, which reads the files' lengths:
- * one file of `total` seconds unless `tracks` (and `offsets`) say otherwise. */
+/** A mock book's queue for a test of what reads the files' lengths (the sleep timer, the
+ * credits): one file of `total` seconds unless `tracks` (and `offsets`) say otherwise. */
 export const mockQueue = (queue: MockNowPlaying['queue']): MockNowPlaying['queue'] => ({
   offsets: [0],
-  tracks: [{ duration: queue.total > 0 ? queue.total : undefined }],
+  tracks: [{ duration: queue.total }],
   ...queue,
 });
 

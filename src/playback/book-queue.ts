@@ -60,10 +60,8 @@ export function placeEndsBook(position: number, duration: number, partial: boole
 }
 
 /** Is a place in `queue` the book's end? Only where the end can be told from its file
- * (`bookEndReachable`): a file of unknown length plays on past the next file's start, and past
- * the book's total, so a place in it (or before it) is never the end by whole-book seconds. The
- * book played to its real end finishes by the engine's own end. The watches' `Timeline.atEnd`;
- * shared cases: timeline-ties.json `resume`. */
+ * (`bookEndReachable`); else the book finishes by the engine's own end. The watches'
+ * `Timeline.atEnd`; shared cases: timeline-ties.json `resume`. */
 export function queueEndsBook(
   queue: Pick<BookQueue, 'tracks' | 'total' | 'partial'>,
   at: FilePlaceAt,
@@ -709,10 +707,11 @@ export function endsReachableFrom(
  * a start: with the last file's unknown, the book's total is that file's start (or a chapter end
  * inside it). False for a file the queue lacks (-1). */
 export function bookEndReachable(queue: FileLengths, trackIndex: number): boolean {
-  const { length } = queue.tracks;
-  if (!(trackIndex >= 0 && trackIndex < length)) return false;
-  for (let i = trackIndex; i < length; i++) if (!(serverLength(queue, i) > 0)) return false;
-  return true;
+  return (
+    trackIndex >= 0 &&
+    trackIndex < queue.tracks.length &&
+    queue.tracks.every((_, i) => i < trackIndex || serverLength(queue, i) > 0)
+  );
 }
 
 /** Map (trackIndex, positionInTrack) back to a whole-book position. */

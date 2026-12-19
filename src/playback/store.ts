@@ -3741,8 +3741,9 @@ async function otherTabsPlace(
   if (!record || record.device_id !== (deviceId || cachedDeviceId())) return null;
   if (!(savedAt >= since)) return null;
   const stopped = { ...record, filePos: record.file_pos };
-  const here = toBookPosition(np.queue.offsets, snapshot.trackIndex, snapshot.position);
-  const place = tabPlaceOf(np, here, stopped, opts);
+  const { trackIndex } = snapshot;
+  const position = toBookPosition(np.queue.offsets, trackIndex, snapshot.position);
+  const place = tabPlaceOf(np, { position, trackIndex }, stopped, opts);
   // A new save within the two-second tolerance still belongs to the other tab. If
   // this is our own last capture, the other tab may simply have played another book.
   if (
@@ -3764,15 +3765,14 @@ async function otherTabsPlace(
  */
 function tabPlaceOf(
   np: NowPlaying,
-  here: number,
+  here: FilePlaceAt,
   stopped: { position: number; file?: string; filePos?: number; finished: boolean },
   { finished = true }: { finished?: boolean } = {},
 ): TabPlace | null {
   if (swapHold?.nowPlaying === np) return null;
   const { offsets, total } = np.queue;
   if (stopped.finished) {
-    const { trackIndex } = usePlayer.getState().snapshot;
-    if (!finished || queueEndsBook(np.queue, { position: here, trackIndex })) return null;
+    if (!finished || queueEndsBook(np.queue, here)) return null;
     return { index: 0, positionInTrack: 0, pos: 0, finished: true };
   }
   const saved = Math.max(0, total > 0 ? Math.min(stopped.position, total) : stopped.position);
@@ -3781,7 +3781,7 @@ function tabPlaceOf(
       ? filePlaceIn(np.queue, np.libraryId, stopped.file, stopped.filePos ?? 0)
       : null) ?? locate(offsets, saved);
   const pos = toBookPosition(offsets, at.index, at.positionInTrack);
-  if (!Number.isFinite(pos) || Math.abs(pos - here) <= SAME_PLACE_S) return null;
+  if (!Number.isFinite(pos) || Math.abs(pos - here.position) <= SAME_PLACE_S) return null;
   return { ...at, pos, finished: false };
 }
 
@@ -4096,7 +4096,8 @@ function onGaveWayAnswer(answer: GaveWay) {
   if (resolvedKeyOf(np) !== resolvedKeyOf(answer) || placeChosen || behindOtherTab(np)) return;
   // Against where this play began, not where it has played to since. If a different
   // file order is loading, compare and follow the answer on the committed queue.
-  if (swapHold?.nowPlaying !== np && !tabPlaceOf(np, play.pos, answer, { finished: false })) return;
+  const began: FilePlaceAt = { position: play.pos, trackIndex: -1 };
+  if (swapHold?.nowPlaying !== np && !tabPlaceOf(np, began, answer, { finished: false })) return;
   const attempt = playAttempts;
   const moves = localMoves;
   void moveWhilePlaying(async () => {
@@ -4114,7 +4115,7 @@ function onGaveWayAnswer(answer: GaveWay) {
       Date.now() - play.since > GAVE_WAY_ANSWER_MS
     )
       return null;
-    const place = tabPlaceOf(now, play.pos, answer, { finished: false });
+    const place = tabPlaceOf(now, began, answer, { finished: false });
     if (!place) return null;
     dropListening();
     return moveToTabPlace(svc, place);

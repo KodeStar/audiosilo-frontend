@@ -4,6 +4,7 @@ import { AppState } from 'react-native';
 
 import type { QueueEntry, UserStats } from '@/api/types';
 import { setFontScale } from '@/testing/font-scale';
+import { mockQueue } from '@/testing/player-store-mock';
 import { mountWithPortal } from '@/testing/render-overlay';
 import type { UpNextAnswer } from '@/playback/up-next-resolver';
 
@@ -139,7 +140,7 @@ import { useAutoPlayHold } from './end-of-book';
 
 const PATH = 'Sanderson/The Way of Kings';
 /** One file of 1000 s, of known length. */
-const QUEUE = { tracks: [{ duration: 1000 }], offsets: [0], total: 1000 };
+const QUEUE = mockQueue({ chapters: [], total: 1000 });
 const setPlayer = (s: object) =>
   (usePlayer as unknown as { setState: (s: object) => void }).setState(s);
 

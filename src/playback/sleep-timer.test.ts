@@ -1092,12 +1092,7 @@ describe('sleep timer', () => {
           start,
           end: end ?? 0,
         }));
-        const {
-          offsets,
-          tracks,
-          total,
-          chapters: laid,
-        } = buildBookQueue(null, 2, {
+        const queue = buildBookQueue(null, 2, {
           library_id: 2,
           rel_path: 'x',
           duration: 0,
@@ -1106,8 +1101,8 @@ describe('sleep timer', () => {
         } as unknown as Book);
         for (const { at, stopAt } of v.sleep ?? []) {
           useSleepTimer.getState().cancel();
-          setBook(book('author/vector/', { chapters: laid, total, offsets, tracks }));
-          inTrack(at[0], offsets[at[0]] + at[1]);
+          setBook(book('author/vector/', queue));
+          inTrack(at[0], queue.offsets[at[0]] + at[1]);
           useSleepTimer.getState().startChapterTimer({ allowEndOfBook: true });
           expect([at, useSleepTimer.getState().pauseAtPosition]).toEqual([at, stopAt]);
         }

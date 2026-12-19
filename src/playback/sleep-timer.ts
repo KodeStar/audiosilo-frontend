@@ -748,16 +748,15 @@ export function chapterTimerTarget(
    * (`endsReachableFrom`): a later file's chapter end falls inside a file of unknown length on
    * the whole-book timeline, so the timer would stop mid-file. Nor is the book's end with any
    * file from this one to the last of unknown length (`bookEndReachable`). */
-  trackIndex?: number,
+  trackIndex: number,
 ): ChapterTimerTarget | null {
   const total = queue.total;
-  const { offsets } = queue;
   const next = nextChapterEnd(
     queue.chapters,
     position,
     rate,
     MIN_CHAPTER_SECONDS,
-    endsReachableFrom(offsets, trackIndex),
+    endsReachableFrom(queue.offsets, trackIndex),
   );
   // `total <= 0` is a book whose duration is unknown, where "does this chapter end where
   // the book does?" has no answer - take the chapter, which is a real boundary either way.
@@ -768,9 +767,8 @@ export function chapterTimerTarget(
       untilEnd: next.untilEnd,
     };
   }
-  if (trackIndex !== undefined && !bookEndReachable(queue, trackIndex)) return null;
   const untilEnd = wallClockSeconds(total - position, rate);
-  if (allowEndOfBook && untilEnd > MIN_CHAPTER_SECONDS) {
+  if (allowEndOfBook && untilEnd > MIN_CHAPTER_SECONDS && bookEndReachable(queue, trackIndex)) {
     return { position: total, label: { key: 'player.sleepTimer.endOfBook' }, untilEnd };
   }
   return null;
