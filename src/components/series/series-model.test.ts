@@ -4,6 +4,7 @@ import { seriesViews } from '@/lib/series-orderings';
 import { seriesBook as book } from '@/testing/series-fixtures';
 
 import {
+  bookPlace,
   currentEntry,
   defaultSelection,
   type ElsewhereBook,
@@ -20,6 +21,7 @@ import {
   type SeriesEntry,
   seriesOf,
   seriesStats,
+  seriesTitlePosition,
   trackSegments,
   workRefs,
 } from './series-model';
@@ -161,6 +163,7 @@ describe('sameSeriesTitle', () => {
     jb: ['Disney Classics'],
     tjb: ['The Jungle Book'],
     wing: ['Wing'],
+    cafe: ['Café'],
     none: [],
   };
   const hl8 = 'Diary of a Wimpy Kid: Hard Luck (Book 8)';
@@ -217,6 +220,25 @@ describe('sameSeriesTitle', () => {
     ['Cafe\u0301wing', 'Caf\u00e9', '', 'wing', 'none'],
     ['Caf\u00e9wing', 'Caf\u00e9', '', 'wing', 'none'],
     ['Cafe\u0301 - Wing', 'Caf\u00e9', '', 'wing', 'loose'],
+    // The series name is cut from the front as whole words only too.
+    ['Wingspan', 'Span', '', 'wing', 'none'],
+    ['Wing: Span', 'Span', '', 'wing', 'loose'],
+    ["Wing's Span", 'S Span', '', 'wing', 'loose'],
+    ['Cafe\u0301s: Span', 'S: Span', '', 'cafe', 'none'],
+    ['Cafe\u0301: Span', 'Span', '', 'cafe', 'loose'],
+    // A "Book <n>" before the series name that ends the title.
+    ['Hard Luck (Book 8) - Diary of a Wimpy Kid', 'Hard Luck', '8', 'wimpy', 'loose'],
+    ['Hard Luck (Book 8) - Diary of a Wimpy Kid', 'Hard Luck', '7', 'wimpy', 'none'],
+    ['Hard Luck, Book 8: The Diary of a Wimpy Kid', 'Hard Luck', '8', 'wimpy', 'loose'],
+    ['Hard Luck (Book 8) - Extras', 'Hard Luck', '8', 'wimpy', 'none'],
+    // Spelled out, one to twenty.
+    ['Hard Luck (Book Eight)', 'Hard Luck', '8', 'wimpy', 'loose'],
+    ['Hard Luck (Book Eight)', 'Hard Luck', '9', 'wimpy', 'none'],
+    ['Hard Luck (Book Eight)', 'Hard Luck (Book 8)', '', 'wimpy', 'loose'],
+    ['Hard Luck (Book Twenty-One)', 'Hard Luck', '21', 'wimpy', 'none'],
+    // A mark is part of its word, so no "Book" starts after one.
+    ['Cafe\u0301book 2', 'Caf\u00e9', '', 'none', 'none'],
+    ['Caf\u00e9 Book 2', 'Cafe\u0301', '2', 'none', 'loose'],
   ])('%j names %j at %j (%s): %s', (book, member, position, set, want) => {
     expect(same(book, member, sets[set], position)).toBe(want);
   });
@@ -248,12 +270,135 @@ describe('sameSeriesTitle', () => {
   });
 
   it('gives the server\'s prefixes: a leading "the" word before any white space', () => {
+    expect(seriesTitlePrefixes(['The\u0085Expanse'])).toEqual(['theexpanse', 'expanse']);
+    expect(seriesTitlePrefixes(['The\ufeffExpanse'])).toEqual(['thetheexpanse', 'theexpanse']);
     expect(seriesTitlePrefixes(['The Expanse'])).toEqual(['theexpanse', 'expanse']);
     expect(seriesTitlePrefixes(['Expanse'])).toEqual(['theexpanse', 'expanse']);
     expect(seriesTitlePrefixes(['The\tExpanse'])).toEqual(['theexpanse', 'expanse']);
     expect(seriesTitlePrefixes(['The\u00a0Expanse'])).toEqual(['theexpanse', 'expanse']);
     expect(seriesTitlePrefixes(['The'])).toEqual(['thethe', 'the']);
     expect(seriesTitlePrefixes(['The !!'])).toEqual(['the']);
+  });
+});
+
+describe("a title's place in its series (server#679)", () => {
+  // The server's TestTitlePosition (internal/meta/seriestitle_test.go), line for line:
+  // title, series, position.
+  const kid = 'Diary of a Wimpy Kid';
+  it.each([
+    // Set off by a separator, or after the series' name.
+    ['Diary of a Wimpy Kid, Book 8', kid, 8],
+    ['Diary of a Wimpy Kid Book 8', kid, 8],
+    ['The Diary of a Wimpy Kid: Book #8.', kid, 8],
+    ['Hard Luck (Book 8)', kid, 8],
+    ['Hard Luck [Book 08]', kid, 8],
+    ['Hard Luck - Book 8', kid, 8],
+    ['Hard Luck \u2013 Book 8', kid, 8],
+    ['Hard Luck,\u00a0Book\u00a08', kid, 8],
+    ['Book 8', kid, 8],
+    ['Diary of a Wimpy Kid: Hard Luck (Book 8)', kid, 8],
+    ['Hard Luck - Diary of a Wimpy Kid, Book 8', kid, 8],
+    ['The Meltdown: Diary of a Wimpy Kid Book 13', kid, 13],
+    ['Azarinth Healer: A LitRPG Adventure (Book 5)', 'Azarinth Healer', 5],
+    // Before the series name that ends the title.
+    ['Hard Luck (Book 8) - Diary of a Wimpy Kid', kid, 8],
+    ['Hard Luck, Book 8 - The Diary of a Wimpy Kid', kid, 8],
+    ['Hard Luck (Book 8) [Diary of a Wimpy Kid]', kid, 8],
+    ['Hard Luck (Book 8) - Extras', kid, 0],
+    ['The Jungle Book 2 - Disney Classics', 'Disney Classics', 0],
+    // Spelled out, one to twenty.
+    ['Diary of a Wimpy Kid, Book One', kid, 1],
+    ['Diary of a Wimpy Kid: BOOK SIXTEEN', kid, 16],
+    ['Hard Luck (Book Twenty)', kid, 20],
+    ['Hard Luck (Book Twenty-One)', kid, 0],
+    ['Hard Luck (Book Twenty One)', kid, 0],
+    ['Hard Luck (Bookone)', kid, 0],
+    ['Hard Luck (Book Eighth)', kid, 0],
+    ['Hard Luck (Book VIII)', kid, 0],
+    // A title that only holds the words.
+    ['The Jungle Book 2', 'Disney Classics', 0],
+    ['The Jungle Book 2', 'The Jungle Book', 0],
+    ['The Jungle Book, Book 2', 'The Jungle Book', 2],
+    ['Sketchbook 2', 'Sketches', 0],
+    ['E-Book 2', 'Sketches', 0],
+    ['Read This Book One', 'Sketches', 0],
+    ['Book One of the Fallen', 'Sketches', 0],
+    ['Never Read Book 2 First', 'Sketches', 0],
+    ['Hard Luck, Book 8: The Return', kid, 0],
+    // Several volumes, parts of one, or no whole number.
+    ['Diary of a Wimpy Kid, Books 1-3', kid, 0],
+    ['Diary of a Wimpy Kid, Book 1-3', kid, 0],
+    ['Diary of a Wimpy Kid, Book 1 & 2', kid, 0],
+    ['Diary of a Wimpy Kid, Book One and Two', kid, 0],
+    ['Diary of a Wimpy Kid, Book 1, Book 2', kid, 0],
+    ['Diary of a Wimpy Kid, Books One & Two, Book 3', kid, 0],
+    ['Diary of a Wimpy Kid Omnibus, Book 2', kid, 0],
+    ['Diary of a Wimpy Kid Boxed Set, Book 2', kid, 0],
+    ['Diary of a Wimpy Kid, Volume 2, Book 1', kid, 0],
+    ['Books 1-3 - Diary of a Wimpy Kid', kid, 0],
+    ['Book 1 & 2 - Diary of a Wimpy Kid', kid, 0],
+    ['Diary of a Wimpy Kid, Book 2.5', kid, 0],
+    ['Diary of a Wimpy Kid, Book .5', kid, 0],
+    ['Hard Luck (Book 2.5) - Diary of a Wimpy Kid', kid, 0],
+    ['Diary of a Wimpy Kid, Book 0', kid, 0],
+    ['Diary of a Wimpy Kid, Book 1984', kid, 0],
+    // The number may be another series'.
+    ['The Way of Kings (The Stormlight Archive, Book 1)', 'Cosmere', 0],
+    ['The Way of Kings: The Stormlight Archive, Book 1', 'Cosmere', 0],
+    ['The Way of Kings (The Stormlight Archive, Book 1)', 'The Stormlight Archive', 1],
+    // Decomposed accents (NFD, as macOS folder names).
+    ['Cafe\u0301book 2', 'Café', 0],
+    ['Cafe\u0301 Book 2', 'Café', 2],
+    ['Café, Book 2', 'Cafe\u0301', 2],
+    ['Le Cafe\u0301 (Book 2) - Se\u0301rie', 'Série', 2],
+    ['Wingspan Book 2', 'Wing', 0],
+    ['', kid, 0],
+  ])('%j in %j is at %i', (title, series, want) => {
+    expect(seriesTitlePosition(title, series)).toBe(want);
+  });
+
+  it("is a book's place only without a number of its own, in one series", () => {
+    const at = (index: number, extra: Partial<Book> = {}) =>
+      bookPlace(book('Saga, Book 5', index, { series: 'Saga', ...extra }));
+    expect(at(0)).toEqual({ start: 5 });
+    expect(at(2.5)).toEqual({ start: 2.5 });
+    expect(at(1, { series_index_end: 3 })).toEqual({ start: 1, end: 3 });
+    const several = {
+      series_list: [
+        { name: 'Saga', position: 0 },
+        { name: 'Another', position: 0 },
+      ],
+    };
+    expect(at(0, several)).toEqual({ start: 0 });
+    expect(at(2, several)).toEqual({ start: 2 });
+  });
+
+  it('orders, numbers and fills the local shelf', () => {
+    const saga = (title: string, index = 0) => book(title, index, { series: 'Saga' });
+    const entries = localEntries(
+      [saga('Epilogue'), saga('Saga, Book Four'), saga('Dawn', 1), saga('Saga, Book 9', 2)],
+      src,
+    );
+    expect(entries.map((e) => [e.kind, e.position, e.title])).toEqual([
+      ['owned', '1', 'Dawn'],
+      ['owned', '2', 'Saga, Book 9'],
+      ['ghost', '3', undefined],
+      ['owned', '4', 'Saga, Book Four'],
+      ['owned', '', 'Epilogue'],
+    ]);
+    // Another server's copy fills the gap its title states.
+    const maya = { ...saga('Saga, Book 3'), connectionId: 'maya', connectionName: "Maya's Shelf" };
+    expect(
+      localEntries([saga('Saga, Book Four'), saga('Dawn', 1), saga('Dusk', 2)], {
+        ...src,
+        elsewhere: [maya],
+      }).map((e) => [e.kind, e.position]),
+    ).toEqual([
+      ['owned', '1'],
+      ['owned', '2'],
+      ['elsewhere', '3'],
+      ['owned', '4'],
+    ]);
   });
 });
 
@@ -584,9 +729,9 @@ describe('other recordings of a work (server#241)', () => {
     // "Hard Luck" unnumbered (held by the server's placement) and "Hard Luck" at 8 (an
     // adaptation): the book names the first, as Upcoming holds it, so it stays apart.
     const held = book('Hard Luck', 0, { series: 'Diary of a Wimpy Kid', rel_path: 'Kinney/HL' });
-    const hl8 = book('Diary of a Wimpy Kid: Hard Luck (Book 8)', 0, {
+    const again = book('Diary of a Wimpy Kid: Hard Luck', 0, {
       series: 'Diary of a Wimpy Kid',
-      rel_path: 'Kinney/HL8',
+      rel_path: 'Kinney/HL again',
     });
     const rail = seriesViews({
       id: 'wk',
@@ -597,11 +742,84 @@ describe('other recordings of a work (server#241)', () => {
         { ...work('hl8', 'Hard Luck', '8'), authors: [] },
       ],
     })[0];
-    expect(railEntries(rail, [held, hl8], src).map((e) => [e.key, e.kind])).toEqual([
+    expect(railEntries(rail, [held, again], src).map((e) => [e.key, e.kind])).toEqual([
       ['w:hl', 'owned'],
       ['w:hl8', 'ghost'],
-      [`b:${contentKey(CID, hl8.library_id, hl8.rel_path)}`, 'owned'],
+      [`b:${contentKey(CID, again.library_id, again.rel_path)}`, 'owned'],
     ]);
+    // One that states its number is the work there (server#679), as Upcoming holds it.
+    const hl8 = { ...again, title: 'Diary of a Wimpy Kid: Hard Luck (Book 8)' };
+    expect(railEntries(rail, [held, hl8], src).map((e) => [e.key, e.kind])).toEqual([
+      ['w:hl', 'owned'],
+      ['w:hl8', 'owned'],
+    ]);
+  });
+
+  it('places by title only a book with no known work, and never off its own number (fe#621)', () => {
+    const wimpy = (title: string, index: number, extra: Partial<Book> = {}) =>
+      book(title, index, { series: 'Wimpy Kid', rel_path: `Kinney/${title}`, ...extra });
+    const rail = seriesViews({
+      id: 'wk',
+      name: 'Diary of a Wimpy Kid',
+      position: '8',
+      works: [
+        { ...work('dk3', 'The Last Straw', '3'), authors: [] },
+        { ...work('dk8', 'Hard Luck', '8'), authors: [] },
+        { ...work('box', 'Hard Luck and More', '8-10'), authors: [] },
+        { ...work('extra', 'Do-It-Yourself Book', ''), authors: [] },
+      ],
+    })[0];
+    const shown = (b: Book) =>
+      railEntries(rail, [b], src)
+        .filter((e) => e.kind === 'owned')
+        .map((e) => [e.key, e.position]);
+    const apart = (b: Book) => `b:${contentKey(CID, b.library_id, b.rel_path)}`;
+    const title = 'Hard Luck, Diary of a Wimpy Kid';
+    expect(shown(wimpy(title, 0))).toEqual([['w:dk8', '8']]);
+    expect(shown(wimpy(title, 8))).toEqual([['w:dk8', '8']]);
+    // Numbered 3 (wrongly): the server's Upcoming holds 3 by it, never 8 by its title.
+    const three = wimpy(title, 3);
+    expect(shown(three)).toEqual([[apart(three), '3']]);
+    // A work the rail doesn't list is what the book is.
+    const known = wimpy(title, 0, { work_id: 'another' });
+    expect(shown(known)).toEqual([[apart(known), '']]);
+    // A range only at that range, an unnumbered work only for an unnumbered book.
+    const omnibus = wimpy('Hard Luck and More', 8, { series_index_end: 10 });
+    expect(shown(omnibus)).toEqual([['w:box', '8-10']]);
+    const single = wimpy('Hard Luck and More', 8);
+    expect(shown(single)).toEqual([[apart(single), '8']]);
+    expect(shown(wimpy('Do-It-Yourself Book', 0))).toEqual([['w:extra', '']]);
+    const numbered = wimpy('Do-It-Yourself Book', 12);
+    expect(shown(numbered)).toEqual([[apart(numbered), '12']]);
+  });
+
+  it('reads a title against the main order first, whichever order is shown (fe#621)', () => {
+    const hl = book('Hard Luck', 0, { series: 'Wimpy', rel_path: 'Kinney/HL' });
+    const a = { ...work('a', 'Wimpy: Hard Luck', '1'), authors: [] };
+    const b = { ...work('b', 'Hard Luck, Wimpy', '2'), authors: [] };
+    const views = seriesViews({
+      id: 'main',
+      name: 'Wimpy',
+      position: '1',
+      works: [a, b],
+      orderings: [
+        {
+          id: 'story',
+          name: 'Wimpy (story order)',
+          ordering_of: 'main',
+          works: [
+            { ...b, position: '1' },
+            { ...a, position: '2' },
+          ],
+        },
+      ],
+    });
+    const owned = (i: number) =>
+      railEntries(views[i], [hl], { ...src, mainWorks: [a, b] })
+        .filter((e) => e.kind === 'owned')
+        .map((e) => e.key);
+    expect(owned(0)).toEqual(['w:a']);
+    expect(owned(1)).toEqual(['w:a']);
   });
 
   it('never places a book by a stripped title on another number, or on another work', () => {

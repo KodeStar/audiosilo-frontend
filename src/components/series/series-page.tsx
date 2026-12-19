@@ -142,7 +142,12 @@ export function SeriesPage({
 
   const source = { connectionId: cid, connectionName: here, progressOf };
   const entries = view
-    ? railEntries(view, owned.books, { ...source, elsewhere, extraBooks: placed })
+    ? railEntries(view, owned.books, {
+        ...source,
+        elsewhere,
+        extraBooks: placed,
+        mainWorks: rail?.works,
+      })
     : localEntries(owned.books, {
         ...source,
         elsewhere: elsewhere.flatMap((b) => inSeries(b, name) ?? []),
