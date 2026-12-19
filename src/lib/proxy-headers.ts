@@ -1,6 +1,6 @@
 import type { User } from '@/api/types';
 import { isKidAccount } from '@/lib/account';
-import { CLIENT_HEADER } from '@/lib/client-id';
+import { ACCEPTS_HEADER, CLIENT_HEADER } from '@/lib/client-id';
 import { sameOrigin } from '@/lib/same-origin';
 
 /**
@@ -19,7 +19,7 @@ import { sameOrigin } from '@/lib/same-origin';
  * headers is the platform's rule, not this one's (CONVENTIONS.md). On the web it goes only
  * same-origin with the page: a custom header on a cross-origin request needs the server's
  * CORS to list it, and the server lists a fixed set (`Authorization`, `Content-Type`,
- * `X-AudioSilo-Client`, `Range`).
+ * `X-AudioSilo-Client`, `X-AudioSilo-Accepts`, `Range`).
  */
 
 /** One header, as the listener typed it (name trimmed). */
@@ -54,6 +54,7 @@ const RESERVED = new Set([
   'connection',
   'transfer-encoding',
   CLIENT_HEADER.toLowerCase(),
+  ACCEPTS_HEADER.toLowerCase(),
 ]);
 
 /** An HTTP header name (RFC 9110 `token`). */

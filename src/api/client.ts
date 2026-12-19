@@ -4,7 +4,7 @@ import { bytesToBase64 } from '@/lib/base64';
 import { webOrigin } from '@/lib/base-url';
 import { createBatchLoader } from '@/lib/batch-loader';
 import { READALONG_ALIGN } from '@/lib/bridge-jobs';
-import { CLIENT_HEADER, clientIdentity, shouldIdentify } from '@/lib/client-id';
+import { identityHeaders, shouldIdentify } from '@/lib/client-id';
 import { deviceNetworkAnswered, isDeviceOnline } from '@/lib/device-online';
 import { cleanAddresses } from '@/lib/pairing';
 import { originOf, type ProxyHeaders, proxyHeaderRecord } from '@/lib/proxy-headers';
@@ -848,7 +848,8 @@ function toQueryString(query?: Query): string {
  * URL and (optional) session token; every content call is addressed by
  * (library_id, path). Throws `ApiError` on non-2xx with the server's `error`.
  * Every request also sends `X-AudioSilo-Client: AudioSilo/<version> (<platform>)` so
- * the server can tell which app owns a session - on web only when same-origin with
+ * the server can tell which app owns a session, and `X-AudioSilo-Accepts`, the gated
+ * content this player can show - on web only when same-origin with
  * the page (see `shouldIdentify` in `src/lib/client-id.ts` for the CORS reason).
  * A connection behind an auth proxy also sends its custom headers (`proxy`, fe#167) on
  * every request to the origin they were entered for (`proxyHeaderRecord`), and hands them
@@ -857,7 +858,7 @@ function toQueryString(query?: Query): string {
 export class ApiClient {
   readonly baseUrl: string;
   private readonly token: string | null;
-  /** Identity header for `request()`; empty when this client must not send it. */
+  /** Identity headers for `request()`; empty when this client must not send them. */
   private readonly clientHeaders: Record<string, string>;
   /** The connection's proxy headers for this client's address (`proxyHeaderRecord`); empty
    * when it has none, or they belong to another origin, or the page can't send them. */
@@ -960,7 +961,7 @@ export class ApiClient {
     this.marksUnauthorized = marksUnauthorized;
     const page = webOrigin();
     this.clientHeaders = shouldIdentify(this.baseUrl, Platform.OS, page)
-      ? { [CLIENT_HEADER]: clientIdentity(APP_VERSION, Platform.OS) }
+      ? identityHeaders(APP_VERSION, Platform.OS)
       : {};
     this.proxyHeaders = proxyHeaderRecord(proxy, this.baseUrl, Platform.OS, page);
     this.proxyOrigin = Object.keys(this.proxyHeaders).length ? originOf(this.baseUrl) : null;

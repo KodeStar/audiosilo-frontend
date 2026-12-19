@@ -268,11 +268,17 @@ is enough), so a test of what it memoises first asserts `builtByCompiler(subject
 
 **Client identification.** `ApiClient.request()` sends
 `X-AudioSilo-Client: AudioSilo/<APP_VERSION or dev> (<Platform.OS>)` on every API call
-so the server can record which app owns each session token (`src/lib/client-id.ts`).
-On web it is sent **only when the API base is same-origin with the page**: a custom
+so the server can record which app owns each session token (`src/lib/client-id.ts`), and from
+2.8.0 `X-AudioSilo-Accepts: podcasts,narration-ebooks` beside it (`identityHeaders`,
+`ACCEPTED_KINDS`): the content kinds the server hides from a client that can't show them
+(server#736; the ones it knows are `ServerInfo.accepts`). Our players also pass those two gates by
+version, so nothing depends on the list yet; a **new gate** adds its kind to `ACCEPTED_KINDS` when
+the player can show it. The watch apps send no list (they show neither kind).
+On web both are sent **only when the API base is same-origin with the page**: a custom
 header makes a cross-origin request non-simple (CORS preflight), and servers released
-before the header don't allow it. The embedded `/web` player is same-origin and always
-identifies; native has no CORS. `authHeaders()` (media layers) does not carry it.
+before a header don't allow it. The embedded `/web` player is same-origin and always
+identifies; native has no CORS. `authHeaders()` (media layers) does not carry them: the server
+goes by what the token last sent.
 
 **Self-service password.** A signed-in user can set/change a password
 (`client.setPassword`) from the per-server account screen so they can get back in on any
@@ -609,8 +615,8 @@ service tokens, Authentik, Authelia and the like; nothing changes on the server)
   (`proxy-headers-shared`); saving it for another of the connection's addresses moves it
   (`setProxySet(origin, set, movedFrom)`), and Remove removes it for everyone. A value is never
   shown again: a stored row's field says "Kept as it is" and keeps it unless a new one is typed.
-  Reserved names (`Authorization`, `Cookie`, `Host`, `Range`, `Content-Type`, `X-AudioSilo-Client`
-  and framing headers) and values with control characters are refused at entry and dropped at load.
+  Reserved names (`Authorization`, `Cookie`, `Host`, `Range`, `Content-Type`, `X-AudioSilo-Client`,
+  `X-AudioSilo-Accepts` and framing headers) and values with control characters are refused at entry and dropped at load.
 - **Not carried:** Chromecast (`castBlockReason` `proxy`, when the address in use is the set's
   origin, on every platform: the receiver fetches by itself), the watch apps (they talk to the
   server themselves; the pair message is unchanged), calendar apps (the `releases.ics` link), and
@@ -1163,7 +1169,7 @@ while it is on AND its Bridge requirement is met (`contributions` is the first,
 
 **Podcasts (Bridge Phase 2d-1, `src/components/podcasts/`, `src/playback/episode-fetch.ts`).**
 The server lists a podcast library (`Library.kind === 'podcasts'`) only to a player of 2.2.0 or
-later (`X-AudioSilo-Client`; dev cross-origin needs `EXPO_PUBLIC_IDENTIFY_CROSS_ORIGIN=1`,
+later, or one that lists `podcasts` (`X-AudioSilo-Client`, `X-AudioSilo-Accepts`; dev cross-origin needs `EXPO_PUBLIC_IDENTIFY_CROSS_ORIGIN=1`,
 `client-id.ts`). An episode is an ordinary item at `/book` with `Book.episode` set (only `GET
 /item` sends it; list shapes leave it out, so a framework-free reader tells an episode by its
 library: `cachedPodcastLibrary`, `useIsPodcastLibrary`).
@@ -1341,7 +1347,7 @@ reads while `ebooks` is unknown, offline, never when it is `false`). The route i
   "Read from the narration: an ebook written from the audio"), About gets an "Ebook: Written from the narration" row (`aboutContent`; a
   real ebook gets none, Read says it), the full-screen reader's caption leads with "From the
   narration · " and both reader frames are titled `reader.frameTitleNarration`. The 2.8.0
-  gate is the server's (`auth.SeesNarrationEbooks` on `X-AudioSilo-Client`): an older player
+  gate is the server's (`auth.Credential.Sees`, on `X-AudioSilo-Client` or a listed `narration-ebooks`): an older player
   gets no `ebook`, no `readalong` and a 404 on `/ebook`, `/readalong`, `/reading-progress` for
   that book, so there is no client gate; `expo.version` is bumped only by a release commit.
 - **The reader is its own document**: `reader/src/` (foliate-js vendored unmodified at the

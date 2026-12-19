@@ -260,6 +260,10 @@ export type ServerInfo = {
   /** The rendition kinds the server makes (`["watch"]`; `[]` when `capabilities.renditions`
    * is false). Absent on older servers. */
   renditions?: string[];
+  /** The gated content kinds the server knows (`podcasts`, `narration-ebooks`; more may come):
+   * it shows one only to a client that can show it, which says so in `X-AudioSilo-Accepts`
+   * (`ACCEPTED_KINDS` in `src/lib/client-id.ts`). Absent on older servers. */
+  accepts?: string[];
   /** Present when the server runs in public demo mode (instant throwaway accounts). */
   demo?: { enabled: boolean };
   /** The online Bridge's version and the job families it offers (`sidecars`: generating
