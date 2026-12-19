@@ -374,9 +374,13 @@ object WearLink {
         val me = me(context) ?: throw NoWatchException()
         if (slot == WearPaths.PAIR) {
           drop(context, me, WearRules.stalePairs(view.own, now, sendingTo = target))
-          // Asked here, not on the way in: the view above can take seconds. The other accounts' pairs
-          // are gone by now, as JS takes it (`mintAndSendPair` in src/watch/send.ts).
-          if (cancelledMeanwhile(context, message)) throw PairCancelledException()
+          // Asked here, not on the way in: the view above can take seconds.
+          if (cancelledMeanwhile(context, message)) {
+            // The pair it was to take the place of goes too, whoever it is for: JS takes every other
+            // pair as gone by now (`mintAndSendPair` in src/watch/send.ts), as the iPhone cancels them.
+            drop(context, me, view.own.map { it.path }.filter { it == WearPaths.pair(target) })
+            throw PairCancelledException()
+          }
         }
         val path = WearPaths.to(target) + slot
         val put = PutDataRequest.create(path).setData(encoded).setUrgent()
