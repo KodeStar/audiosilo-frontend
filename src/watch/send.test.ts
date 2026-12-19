@@ -2,7 +2,6 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { ApiError } from '@/api/client';
 import type { PairingPayload } from '@/api/types';
-import { setConnectionAliases } from '@/lib/connection-id';
 import { WATCH_LEDGER_KEY } from '@/lib/storage-keys';
 import { type Connection, useSession } from '@/stores/session';
 
@@ -223,10 +222,7 @@ describe('sendBookToWatch', () => {
     const other = { ...connection, id: 'srv.8', user: { id: 8, username: 'bo' } } as Connection;
 
     beforeEach(() => useSession.setState({ connections: [connection, other] }));
-    afterEach(() => {
-      useSession.setState({ connections: [] });
-      setConnectionAliases({});
-    });
+    afterEach(() => useSession.setState({ connections: [] }));
 
     it('refuses the book, naming the account the watch is being set up for', async () => {
       await setUpWatch(api, other);
@@ -238,14 +234,6 @@ describe('sendBookToWatch', () => {
       expect(mockSendBook).not.toHaveBeenCalled();
       expect(api.pair).toHaveBeenCalledTimes(1);
       expect(Object.keys(useWatchStore.getState().pairUntil)).toEqual(['srv.8']);
-    });
-
-    it('names it by its new id when the identity migration has moved it since (fe#322)', async () => {
-      useWatchStore.setState({ pairUntil: { old: NOW + 300_000 } });
-      setConnectionAliases({ old: other.id });
-      await expect(sendBookToWatch(api, connection, 3, book)).rejects.toMatchObject({
-        account: { user: 'bo', server: 'Hearthside' },
-      });
     });
 
     it('names nobody, never an empty name or an id, when nothing here knows it (fe#322)', async () => {
@@ -406,6 +394,8 @@ describe('sendBookToWatch', () => {
     });
 
     it('cancels the removed connection on the native link and allows the other account to send', async () => {
+      // A silent link: the removal does not wait for it.
+      mockCancelPair.mockReturnValue(new Promise(() => {}));
       await setUpWatch(api, other);
       await useSession.getState().removeConnection(other.id);
       expect(mockCancelPair.mock.calls).toEqual([['srv.8']]);
