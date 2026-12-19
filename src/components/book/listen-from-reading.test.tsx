@@ -292,7 +292,7 @@ describe('the two clocks', () => {
     // The server's clock 10 min slow: its row is the newer one.
     expect(side(-10 * MIN)?.savedAt).toBe(T + 10 * MIN);
     expect(listeningSideOf(null, 0, 0)).toBeNull();
-    expect(listeningSideOf(null, 40, 0)).toEqual({ position: 40, finished: false });
+    expect(listeningSideOf(null, 40, 0)).toEqual({ position: 40, savedAt: 0, finished: false });
   });
 });
 
@@ -344,6 +344,7 @@ describe('ListenFromReadingLine', () => {
 
 describe('useListenFromReading', () => {
   beforeEach(() => {
+    target = TARGET;
     mockRow = undefined;
     mockKept = undefined;
     mockSkew = 0;
@@ -358,9 +359,37 @@ describe('useListenFromReading', () => {
     clients = [];
   });
   const TARGET = { connectionId: 'c1', libraryId: 1, path: 'Author/Book' };
-  const BOOK = {
-    ebook: { path: 'Author/Book/book.epub', size: 1000 },
-    readalong: { state: 'ready' as const, generated_at: '2026-12-01T00:00:00Z' },
+  const G1 = '2026-12-01T00:00:00Z';
+  let target = TARGET;
+  /** The book's page opened, with a client of its own unless given one. */
+  const open = async ({
+    client = new QueryClient(),
+    generated_at = G1,
+    progress = null,
+  }: { client?: QueryClient; generated_at?: string; progress?: Progress | null } = {}) => {
+    clients.push(client);
+    const hook = await renderHook(
+      (p: { generated_at: string }) =>
+        useListenFromReading({
+          target,
+          book: {
+            ebook: { path: 'Author/Book/book.epub', size: 1000 },
+            readalong: { state: 'ready', generated_at: p.generated_at },
+          },
+          progress,
+          here: undefined,
+          playing: false,
+          otherOffer: false,
+        }),
+      {
+        initialProps: { generated_at },
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+    await act(async () => undefined);
+    return hook;
   };
   const row = (p: Partial<ReadingProgress> = {}): ReadingProgress => ({
     library_id: 1,
@@ -378,22 +407,7 @@ describe('useListenFromReading', () => {
 
   it("takes this device's reader saves of the book as the server's reading row", async () => {
     const client = new QueryClient();
-    clients.push(client);
-    const wrapper = ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    );
-    const hook = await renderHook(
-      () =>
-        useListenFromReading({
-          target: TARGET,
-          book: BOOK,
-          progress: null,
-          here: undefined,
-          playing: false,
-          otherOffer: false,
-        }),
-      { wrapper },
-    );
+    const hook = await open({ client });
     const key = qk.readingProgress('c1', 1, 'Author/Book');
     await heard({ saved: { reading_progress: row() } });
     expect(client.getQueryData(key)).toEqual(row());
@@ -414,22 +428,7 @@ describe('useListenFromReading', () => {
 
   it('keeps a save over a read of the row that answers after it', async () => {
     const client = new QueryClient();
-    clients.push(client);
-    const wrapper = ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    );
-    const hook = await renderHook(
-      () =>
-        useListenFromReading({
-          target: TARGET,
-          book: BOOK,
-          progress: null,
-          here: undefined,
-          playing: false,
-          otherOffer: false,
-        }),
-      { wrapper },
-    );
+    const hook = await open({ client });
     const key = qk.readingProgress('c1', 1, 'Author/Book');
     // A read asked before the save, answered after it with the row from before.
     let answer!: (row: ReadingProgress) => void;
@@ -447,7 +446,6 @@ describe('useListenFromReading', () => {
   });
 
   describe('the map', () => {
-    const G1 = '2026-12-01T00:00:00Z';
     const MAP = {
       sections: [
         {
@@ -457,7 +455,6 @@ describe('useListenFromReading', () => {
       ],
     };
     let book = 0;
-    let target = TARGET;
     // A book of its own per test: what a map said is kept for the launch.
     beforeEach(() => {
       target = { ...TARGET, path: `Author/Map ${++book}` };
@@ -465,29 +462,6 @@ describe('useListenFromReading', () => {
       mockFetchMap.mockResolvedValue(MAP);
     });
     afterEach(() => jest.restoreAllMocks());
-    /** The page opened, with a client of its own unless given one. */
-    const open = async (client = new QueryClient(), generated_at = G1) => {
-      clients.push(client);
-      const hook = await renderHook(
-        (p: { generated_at: string }) =>
-          useListenFromReading({
-            target,
-            book: { ...BOOK, readalong: { state: 'ready', generated_at: p.generated_at } },
-            progress: null,
-            here: undefined,
-            playing: false,
-            otherOffer: false,
-          }),
-        {
-          initialProps: { generated_at },
-          wrapper: ({ children }: { children: ReactNode }) => (
-            <QueryClientProvider client={client}>{children}</QueryClientProvider>
-          ),
-        },
-      );
-      await act(async () => undefined);
-      return hook;
-    };
 
     it('places the reading place, and asks for no map again on the next visit', async () => {
       const first = await open();
@@ -517,7 +491,7 @@ describe('useListenFromReading', () => {
       const now = Date.now();
       jest.spyOn(Date, 'now').mockReturnValue(now + 11 * 60_000);
       mockFetchMap.mockResolvedValue(MAP);
-      const later = await open(undefined, '2026-12-02T00:00:00Z');
+      const later = await open({ generated_at: '2026-12-02T00:00:00Z' });
       await waitFor(() => expect(later.result.current?.position).toBe(1250));
     });
 
@@ -542,7 +516,7 @@ describe('useListenFromReading', () => {
 
     it('lets the map go once the place is read, the page still open', async () => {
       const client = new QueryClient();
-      const hook = await open(client);
+      const hook = await open({ client });
       await waitFor(() => expect(hook.result.current?.position).toBe(1250));
       const query = client
         .getQueryCache()
@@ -571,8 +545,6 @@ describe('useListenFromReading', () => {
       // The server 2 hours ahead. Listened (its clock) at 11:00, 09:00 here; read here 10:00.
       mockSkew = 2 * 3_600_000;
       mockRow = row({ path: target.path, device_id: 'this-device' });
-      const client = new QueryClient();
-      clients.push(client);
       const progress = {
         library_id: 1,
         path: target.path,
@@ -584,22 +556,7 @@ describe('useListenFromReading', () => {
         device_id: 'phone',
         updated_at: '2026-12-16T11:00:00Z',
       };
-      const hook = await renderHook(
-        () =>
-          useListenFromReading({
-            target,
-            book: BOOK,
-            progress,
-            here: undefined,
-            playing: false,
-            otherOffer: false,
-          }),
-        {
-          wrapper: ({ children }: { children: ReactNode }) => (
-            <QueryClientProvider client={client}>{children}</QueryClientProvider>
-          ),
-        },
-      );
+      const hook = await open({ progress });
       await waitFor(() => expect(hook.result.current?.here).toBe(true));
     });
   });

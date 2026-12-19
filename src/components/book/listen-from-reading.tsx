@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { create } from 'zustand';
 
 import { qk, useCapability, useReadalong, useServerReadingProgress } from '@/api/hooks';
 import { useCid } from '@/api/provider';
@@ -36,7 +37,7 @@ type Reading = Pick<ReadingProgress, 'cfi' | 'updated_at' | 'device_id' | 'devic
 /** Where the listener is: the place Resume plays from (the player's while this book is
  * loaded), when that place was written by this device's clock (ms; 0: no readable stamp),
  * and whether the book is finished. Null: never started. */
-export type ListeningSide = { position: number; savedAt?: number; finished: boolean } | null;
+export type ListeningSide = { position: number; savedAt: number; finished: boolean } | null;
 
 /** What reads the two sides' stamps on one clock, this device's: its id, and how far the
  * server's clock is ahead of it (ms, `knownSkew`). */
@@ -126,7 +127,7 @@ export function listenFromReadingOffer({
     position: time,
     deviceName: reading.device_name ?? '',
     source: reading.source,
-    here: reading.source !== 'koreader' && reading.device_id === clock.deviceId,
+    here: reading.device_id === clock.deviceId,
     key: placeKey(reading),
   };
 }
@@ -142,7 +143,9 @@ export function listeningSideOf(
   here: number | undefined,
   skewMs: number,
 ): ListeningSide {
-  if (!progress) return here !== undefined && here > 0 ? { position: here, finished: false } : null;
+  if (!progress) {
+    return here !== undefined && here > 0 ? { position: here, savedAt: 0, finished: false } : null;
+  }
   const row = progress.server ?? (progress.version > 0 ? progress : undefined);
   const own = progress === row ? 0 : timeOf(progress.updated_at);
   const savedAt = Math.max(own, row ? serverTimeOf(row.updated_at, skewMs) || 0 : 0);
@@ -160,41 +163,44 @@ type MapNote = { generatedAt: string } & (
 /** The last `MapNote` of each book, by `contentKey`: the book page visited again asks for no
  * map while the same reading place stands, nor for one that just failed. One per book, so a
  * book read page after page pushes out no other's. Memory only. */
-const mapNotes = new Map<string, MapNote>();
-/** How many books' `mapNotes` are kept (the one noted longest ago goes first). */
+const useMapNotes = create<{ notes: ReadonlyMap<string, MapNote> }>()(() => ({
+  notes: new Map(),
+}));
+/** How many books' notes are kept (the one noted longest ago goes first). */
 const MAP_NOTES_MAX = 64;
 /** How long a map that could not be read is left alone (up to 16 MiB a try). */
 const MAP_RETRY_MS = 10 * 60_000;
-/** How long the map stays cached once its place is read: long enough for a press that opens
- * the reader or the companion's Text tab, which keep the map they show themselves. */
+/** How long the query cache holds the map once its place is read: long enough for a press
+ * that opens the reader or the companion's Text tab, which keep the map they show
+ * themselves. */
 const MAP_CACHE_MS = 30_000;
 
-onConnectionRemoved((id) => {
-  for (const key of mapNotes.keys()) if (isKeyOf(key, id)) mapNotes.delete(key);
-});
+onConnectionRemoved((id) =>
+  useMapNotes.setState(({ notes }) => ({
+    notes: new Map([...notes].filter(([key]) => !isKeyOf(key, id))),
+  })),
+);
 
 function noteMap(bookKey: string, note: MapNote): void {
-  mapNotes.delete(bookKey);
-  mapNotes.set(bookKey, note);
-  for (const old of mapNotes.keys()) {
-    if (mapNotes.size <= MAP_NOTES_MAX) break;
-    mapNotes.delete(old);
-  }
+  useMapNotes.setState(({ notes }) => {
+    const others = [...notes].filter(([key]) => key !== bookKey);
+    return { notes: new Map([...others, [bookKey, note] as const].slice(-MAP_NOTES_MAX)) };
+  });
 }
 
 /**
  * The narration's time at the reading place `cfi` (undefined: not known, or before the first
- * sentence), off the book's map `generatedAt`, asked only while `wanted` and only for a place
+ * sentence), off the book's read-along map, asked only while `wanted` and only for a place
  * no `MapNote` answers. The map is the download's copy while it is that same map, else the
  * server's (the reader's rule, `readalongSource`; a copy that can't be read gives way to the
- * server's). Once the place is read the map is let go (`subscribed`, `MAP_CACHE_MS`).
+ * server's). Once the place is read the query cache lets the map go (`subscribed`,
+ * `MAP_CACHE_MS`).
  */
 function useTimeAtReading({
   target: { connectionId, libraryId, path },
   book,
   readable,
   serves,
-  generatedAt,
   cfi,
   wanted,
 }: {
@@ -202,17 +208,13 @@ function useTimeAtReading({
   book: Pick<Book, 'ebook' | 'readalong'> | undefined;
   readable: boolean;
   serves: boolean | undefined;
-  generatedAt: string;
   cfi: string | undefined;
   wanted: boolean;
 }): number | undefined {
   const bookKey = contentKey(connectionId, libraryId, path);
+  const generatedAt = book?.readalong?.generated_at ?? '';
   const [openedAt] = useState(() => Date.now());
-  const [noted, setNoted] = useState<{ bookKey: string; note: MapNote } | null>(null);
-  // A render read held on purpose (CONVENTIONS, "Cache reads at render"): the React Compiler
-  // reads it once per book, and what this page learns itself is `noted`.
-  const kept = mapNotes.get(bookKey);
-  const latest = noted?.bookKey === bookKey ? noted.note : kept;
+  const latest = useMapNotes((s) => s.notes.get(bookKey));
   const note = latest?.generatedAt === generatedAt ? latest : undefined;
   const placed = note && 'cfi' in note && note.cfi === cfi ? note : undefined;
   const failed = !!note && 'retryAt' in note && openedAt < note.retryAt;
@@ -234,19 +236,17 @@ function useTimeAtReading({
     connectionId,
   );
   const map = fromServer ? server.data : local.data;
-  const learned: MapNote | null = !asking
-    ? null
-    : map
-      ? { generatedAt, cfi, time: timeAtCfi(map, cfi) }
-      : fromServer && server.isError && !server.isFetching
-        ? { generatedAt, retryAt: Math.max(server.errorUpdatedAt, openedAt) + MAP_RETRY_MS }
-        : null;
-  // Set while rendering (as `useBookReadalong` keeps the map last shown): nothing is asking
-  // once it is known, so this ends with the next render.
-  if (learned) {
-    noteMap(bookKey, learned);
-    setNoted({ bookKey, note: learned });
-  }
+  const failedAt =
+    fromServer && server.isError && !server.isFetching ? server.errorUpdatedAt : null;
+  // Nothing is asking once this is noted.
+  useEffect(() => {
+    if (!asking) return;
+    if (map) {
+      noteMap(bookKey, { generatedAt, cfi, time: timeAtCfi(map, cfi) });
+    } else if (failedAt !== null) {
+      noteMap(bookKey, { generatedAt, retryAt: Math.max(failedAt, openedAt) + MAP_RETRY_MS });
+    }
+  }, [asking, map, failedAt, bookKey, generatedAt, cfi, openedAt]);
   return placed?.time;
 }
 
@@ -329,7 +329,6 @@ export function useListenFromReading({
     book,
     readable,
     serves: readalong,
-    generatedAt: book?.readalong?.generated_at ?? '',
     cfi: reading?.cfi,
     wanted: newer,
   });

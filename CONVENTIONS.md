@@ -253,11 +253,10 @@ observer, one cache listener per reader, notified in React Query's batches; `fal
 reads nothing; a test of it sets `notifyQueriesSynchronously()`), or `useCachedQueryState(key,
 pick)` beside it for another part of the entry's state (its `dataUpdatedAt`); both read the
 app's `queryClient`, never a context one. `getQueryData` stays fine in
-callbacks, effects and framework-free code. Two render reads are held on purpose: the Cast
+callbacks, effects and framework-free code. One render read is held on purpose: the Cast
 button's item and chapters (`use-cast-button.ts`), which a subscription would lose when the
-cache collects them with only the docked player showing; and the book page's `mapNotes`
-(`listen-from-reading.tsx`), read once per book (what the page learns itself is its own
-state). Jest builds the app's code with the compiler on too (the `src/` transform in `jest.config.js`; test files and `src/testing/` stay
+cache collects them with only the docked player showing. Jest builds the app's code with the
+compiler on too (the `src/` transform in `jest.config.js`; test files and `src/testing/` stay
 as written; `src/testing/react-compiler.test.ts` guards it), so a test renders what ships,
 with `--coverage` too: the compiler is a plugin there, with the preset's options, so it
 builds each file before istanbul adds its counters (why: the comment in `jest.config.js`). The
@@ -2313,10 +2312,10 @@ again too: a token made on a device ends with the sign-ins made there (the serve
   reading save its own (the server's once the server re-stamped one over 5 minutes ahead), and
   another device's a clock nothing here knows, read as whichever of the two makes it later (too
   new only offers). **The map is asked once per place** (`useTimeAtReading`): the download's
-  copy when it is the map the book names (`readalongSource`), else the server's; `mapNotes`
+  copy when it is the map the book names (`readalongSource`), else the server's; `useMapNotes`
   (one per book, the last 64, dropped with the connection) keeps the time of the place last
   put on it, so a place behind is read off the map once, or that the map could not be read
-  (asked again by a visit ten minutes on, or once made again); then it is let go
+  (asked again by a visit ten minutes on, or once made again); then the query cache lets it go
   (`subscribed`, 30 s of `gcTime`), since a map runs to 16 MiB. Then `timeAtCfi` must land more
   than `MOVE_THRESHOLD_S` past where Resume plays from (never back, never within 30 s). The
   press plays there (`play({ at: { position } })`, a `jump` span); listening is then the

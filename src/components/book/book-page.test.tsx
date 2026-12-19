@@ -902,7 +902,7 @@ describe('book page, listen from where you read', () => {
     expect(screen.queryByTestId('listen-from-reading')).toBeNull();
   });
 
-  // fe#470: one query key, so React Query sends one request for both.
+  // fe#470: asked with the same arguments, so under one query key (one request for both).
   it('asks the Read button and the offer of one reading row', async () => {
     await mountAt('desktop');
     expect(await screen.findByRole('button', { name: 'Read the ebook · 45%' })).toBeTruthy();
@@ -957,7 +957,7 @@ describe('book page, listen from where you read', () => {
   });
 
   it('reads a place behind the listening one off the map once, and never offers it', async () => {
-    // A CFI of its own: `mapNotes` outlives each test's page.
+    // A CFI of its own: `useMapNotes` outlives each test's page.
     mockProgress = progressAt(2400);
     mockReading = { ...KOBO, cfi: 'epubcfi(/6/42!/4/2/26/1:610)' };
     await mountAt('desktop');
