@@ -574,8 +574,13 @@ final class WatchAudioEngine: NSObject, ObservableObject {
     UserDefaults.standard.set(next, forKey: Self.speedKey)
     player.defaultRate = Float(next)
     if playback.wantsAudio && !settling { player.rate = Float(next) }
-    // The book's own from now on. Its place's time stays: the place did not move.
-    if let b = book, var kept = places.place(b.ref) {
+    // The book's own from now on. Playing, the place the span was cut at is kept with it, as at any
+    // cut: once the cut is sent its record retires, and nothing else says where it ended until the
+    // next keep (a kill then resumed up to 5 s behind, fe#460). Paused, the place did not move, so
+    // its time stays.
+    if playing {
+      savePlace()
+    } else if let b = book, var kept = places.place(b.ref) {
       kept.speed = next
       places.set(b.ref, kept)
     }
