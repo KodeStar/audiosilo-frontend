@@ -1,4 +1,6 @@
-import { renderHook } from '@testing-library/react-native';
+import { act, renderHook } from '@testing-library/react-native';
+
+import { useSession } from '@/stores/session';
 
 import { feedIdentity, noteRequestFeeds, useRequestFeeds } from './request-feeds';
 
@@ -50,5 +52,18 @@ describe('noteRequestFeeds', () => {
     expect(result.current.get(3)).toBe(result.current.get(1));
     const other = await renderHook(() => useRequestFeeds('c2'));
     expect(other.result.current.size).toBe(0);
+  });
+
+  it('forgets them with the connection, and only its own', async () => {
+    noteRequestFeeds('gone', [{ id: 1, feedUrl: 'http://nas.lan/private.xml' }]);
+    noteRequestFeeds('kept', [{ id: 1, feedUrl: 'http://nas.lan/feed.xml' }]);
+    const { result } = await renderHook(() => ({
+      gone: useRequestFeeds('gone'),
+      kept: useRequestFeeds('kept'),
+    }));
+    expect(result.current.gone.size).toBe(1);
+    await act(() => useSession.getState().removeConnection('gone'));
+    expect(result.current.gone.size).toBe(0);
+    expect(result.current.kept.size).toBe(1);
   });
 });

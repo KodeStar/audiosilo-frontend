@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 
 import { urlEndpoint } from '@/lib/url-host';
+import { onConnectionRemoved } from '@/stores/session';
 
 /**
  * Which feed each follow request this app made is for, by connection and request id
@@ -43,3 +44,6 @@ export function noteRequestFeeds(
 export function useRequestFeeds(connectionId: string): ReadonlyMap<number, string> {
   return useFeeds((s) => s[connectionId]) ?? NONE;
 }
+
+// A removed connection's feeds go with it: they may be private ones.
+onConnectionRemoved((id) => useFeeds.setState(({ [id]: _gone, ...rest }) => rest, true));
