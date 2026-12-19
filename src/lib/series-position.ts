@@ -141,3 +141,11 @@ export function strictSeriesSpan(text: string | undefined): SeriesSpan | undefin
 export function samePosition(a: number, b: number): boolean {
   return Math.abs(a - b) < 1e-6;
 }
+
+/** Whether a rail entry at `position` holds a book at `at`: a range entry ("1-3") that same
+ * range, a single one whatever starts there. */
+export function sitsAt(position: string | undefined, at: SeriesSpan): boolean {
+  const span = strictSeriesSpan(position);
+  if (!span || !samePosition(span.start, at.start)) return false;
+  return span.end === undefined || samePosition(span.end, spanEnd(at));
+}

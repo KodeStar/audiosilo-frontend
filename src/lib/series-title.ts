@@ -1,6 +1,12 @@
 import type { Book } from '@/api/types';
 
-import { bookSeriesSpan, samePosition, type SeriesSpan, strictSeriesSpan } from './series-position';
+import {
+  bookSeriesSpan,
+  samePosition,
+  type SeriesSpan,
+  sitsAt,
+  strictSeriesSpan,
+} from './series-position';
 
 /**
  * What a book's title says of its series: the number of its "Book <n>", and what is left of
@@ -117,8 +123,8 @@ const TITLE_PART = new RegExp(`[,:;|(\\[{\u2013\u2014]|-${SPACE}`, 'u');
 const PART_START = new RegExp(`(?:[)\\]},:;|(\\[{\u2013\u2014]|-${SPACE})${SPACE}*$`, 'u');
 /** Words after the series' name beginning a title that may be another series': a bracket left
  * open before the "Book <n>" ("Star Wars: Dark Force Rising (The Thrawn Trilogy, Book 2)"),
- * whatever closed ones it holds ("(Drenai [publication order], Book 1)"), or a second part. A
- * comma starts none: a book's own title may hold one. */
+ * closed ones inside it aside, one level deep ("(Drenai [publication order], Book 1)"), or a
+ * second part. A comma starts none: a book's own title may hold one. */
 const OTHER_PART = new RegExp(
   `[(\\[{](?:[^()\\[\\]{}]|[(\\[{][^()\\[\\]{}]*[)\\]}])*$|[\\p{L}\\p{M}\\p{N}].*(?:[:;|\u2013\u2014]|-${SPACE}).*[\\p{L}\\p{M}\\p{N}]`,
   'su',
@@ -330,10 +336,7 @@ export function wholeTitleWork<T extends { id: string; position: string }>(
   n: number,
 ): T | undefined {
   if (named.every((w) => w.id === named[0].id)) return named[0];
-  return named.find((w) => {
-    const span = strictSeriesSpan(w.position);
-    return span && samePosition(span.start, n) && samePosition(span.end ?? span.start, n);
-  });
+  return named.find((w) => sitsAt(w.position, { start: n }));
 }
 
 /**

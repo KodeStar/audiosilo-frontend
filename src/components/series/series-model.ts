@@ -16,11 +16,11 @@ import {
   parseSeriesPosition,
   placedPositionLabel,
   railPositionLabel,
-  samePosition,
   type SeriesSpan,
   seriesNumber,
   seriesPositionValue,
   seriesSpan,
+  sitsAt,
   spanCovers,
   spanEnd,
   strictSeriesSpan,
@@ -483,11 +483,6 @@ export function railEntries(
     if (!read) readers.set(series, (read = seriesTitleReader([order.name, series])));
     return read;
   };
-  const sitsAt = (w: BookMetaSeriesWork, at: SeriesSpan) => {
-    const span = strictSeriesSpan(w.position);
-    if (!span || !samePosition(span.start, at.start)) return false;
-    return span.end === undefined || samePosition(span.end, spanEnd(at));
-  };
   const foreign = new Set<Book>(src.elsewhere);
   // A copy elsewhere may be another series' (a search for "Ascend Online" finds "Ascend Online
   // Legacy"), so one whose title is only its own series and a number is read by this series'
@@ -496,31 +491,27 @@ export function railEntries(
     const read = readerOf(b.series);
     return foreign.has(b) && read(b.title).numbered ? readerOf(books[0]?.series ?? '') : read;
   };
-  const counted = (b: Book) => !foreign.has(b) && sameSeriesName(order.name, b.series);
-  // The works of `order` whose whole title, "Book <n>" included, is that of a book only its
-  // title numbers (`wholeTitleWork` picks between them).
-  const wholeTitled = (b: Book) => {
-    if (b.series_index > 0 || !counted(b) || !bookSeriesPlace(b).start) return [];
-    const read = readerOf(b.series);
-    const title = read(b.title);
-    return order.works.filter((w) => sameSeriesTitle(title, read(w.title), w.position) === 'exact');
-  };
-  // The works of `order` a book's title may name. The work of its whole title comes first,
-  // wherever it sits (that "Book <n>" may be a sub-series'; of several, the one at the number or
-  // none). Else an owned book's place (`bookSeriesPlace`) does, so a numbered book is only ever
+  // The works of `order` a book's title may name. For one only its title numbers, the work of
+  // that whole title comes first, "Book <n>" included, wherever it sits (the number may be a
+  // sub-series'; of several, `wholeTitleWork`'s one at the number or none). Else an owned book's place (`bookSeriesPlace`) does, so a numbered book is only ever
   // a work at that number, as in Upcoming; one numbered by its title alone may be an unnumbered
   // work, when none sits there. A book of a series named otherwise may name any ("City Watch" 2
   // is 15 in "Discworld"), and so may a copy elsewhere: their numbers count another series or
   // library, so they don't bind them.
   const worksFor = (b: Book) => {
-    const at = counted(b) ? bookSeriesPlace(b) : undefined;
+    const counted = !foreign.has(b) && sameSeriesName(order.name, b.series);
+    const at = counted ? bookSeriesPlace(b) : undefined;
     if (!at?.start) return order.works;
-    const whole = wholeTitled(b);
-    if (whole.length > 0) {
-      const w = wholeTitleWork(whole, at.start);
-      return w ? [w] : [];
+    if (!(b.series_index > 0)) {
+      const read = readerOf(b.series);
+      const key = read(b.title).key;
+      const whole = order.works.filter((w) => read(w.title).key === key);
+      if (whole.length > 0) {
+        const w = wholeTitleWork(whole, at.start);
+        return w ? [w] : [];
+      }
     }
-    const there = order.works.filter((w) => sitsAt(w, at));
+    const there = order.works.filter((w) => sitsAt(w.position, at));
     if (there.length > 0 || b.series_index > 0) return there;
     return order.works.filter((w) => !strictSeriesSpan(w.position));
   };
@@ -635,14 +626,14 @@ export function railEntries(
       });
     }
   }
-  // A book left over sits at its own place; one whose whole title is a work's, its entry
-  // another copy's, at that work's: its title's number is a sub-series'.
+  // A book left over sits at its own place; one only its title numbers, that whole title a
+  // work's whose entry another copy has, at that work's: the number may be a sub-series'.
   const placeOf = (b: Book): SeriesSpan => {
     const place = bookSeriesPlace(b);
-    const w = b.work_id ? undefined : wholeTitleWork(wholeTitled(b), place.start);
-    if (!w) return place;
-    const shown = view.works.find((x) => x.id === w.id) ?? w;
-    return strictSeriesSpan(shown.position) ?? { start: 0 };
+    if (b.work_id || b.series_index > 0 || !place.start) return place;
+    const { id, exact } = titledWorkOf(b);
+    const w = exact && [...view.works, ...order.works].find((x) => x.id === id);
+    return w ? (strictSeriesSpan(w.position) ?? { start: 0 }) : place;
   };
   for (const group of groupByWork(sorted.filter((b) => !used.has(bookKey(b))))) {
     const place = placeOf(group[0]);

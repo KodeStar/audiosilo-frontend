@@ -593,7 +593,8 @@ describe('other recordings of a work (server#241)', () => {
   });
 
   // The server's TestClassifyWholeTitle (internal/upcoming/classify_test.go), case for case:
-  // title, its own number, the works ("position|title"), the position the book is shown at.
+  // title, its own number, the works ("position|title"), the position the book is shown at, and
+  // whether that is on the work's own entry (else its own, beside the work's).
   const lion = 'The Lion Mistress: Book 3';
   const vampire = 'Vampire Bound: Book One';
   const ofWorks = (works: string[]) =>
@@ -607,34 +608,49 @@ describe('other recordings of a work (server#241)', () => {
       }),
     })[0];
   it.each([
-    ['another number than its place', lion, 0, ['3|The Forever King', `7|${lion}`], '7'],
-    ["a sub-series' number, spelled", vampire, 0, ['1|Blood Bound', `7|${vampire}`], '7'],
+    ['another number than its place', lion, 0, ['3|The Forever King', `7|${lion}`], '7', true],
+    ["a sub-series' number, spelled", vampire, 0, ['1|Blood Bound', `7|${vampire}`], '7', true],
     [
       'the title loosely spelled',
       'The Lion Mistress (Book 3)',
       0,
       ['3|The Forever King', `7|${lion}`],
       '7',
+      true,
     ],
-    ['a range', 'Shift: Bear Bites, Book 5', 0, ['1-5|Shift: Bear Bites, Book 5', '6|Claw'], '1-5'],
-    ['not the whole title', 'Hard Luck (Book 9)', 0, ['8|Hard Luck', '9|The Long Haul'], '9'],
-    ['two works, one at the number', lion, 0, [`3|${lion}`, `7|${lion}`], '3'],
-    ['two works, the later at the number', lion, 0, [`2|${lion}`, `3|${lion}`], '3'],
+    [
+      'a range',
+      'Shift: Bear Bites, Book 5',
+      0,
+      ['1-5|Shift: Bear Bites, Book 5', '6|Claw'],
+      '1-5',
+      true,
+    ],
+    [
+      'not the whole title',
+      'Hard Luck (Book 9)',
+      0,
+      ['8|Hard Luck', '9|The Long Haul'],
+      '9',
+      false,
+    ],
+    ['two works, one at the number', lion, 0, [`3|${lion}`, `7|${lion}`], '3', true],
+    ['two works, the later at the number', lion, 0, [`2|${lion}`, `3|${lion}`], '3', true],
     [
       'two works, neither at the number',
       lion,
       0,
       ['3|The Forever King', `7|${lion}`, `9|${lion}`],
       '3',
+      false,
     ],
-    ['its own index', lion, 3, ['3|The Forever King', `7|${lion}`], '3'],
-  ])('places a book at the work of its whole title: %s', (_, title, index, works, want) => {
+    ['its own index', lion, 3, ['3|The Forever King', `7|${lion}`], '3', false],
+  ])('places a book at the work of its whole title: %s', (_, title, index, works, want, onWork) => {
     const b = book(title, index, { series: 'The Series' });
     const owned = railEntries(ofWorks(works), [b], src).filter((e) => e.kind === 'owned');
     expect(owned.map((e) => e.position)).toEqual([want]);
-    // On the work's own entry, wherever the title alone says which it is.
-    const at = works.indexOf(`${want}|${title}`);
-    if (at >= 0) expect(owned[0].key).toBe(`w:w${at}`);
+    const at = works.findIndex((w) => w.startsWith(`${want}|`));
+    expect(owned[0].key === `w:w${at}`).toBe(onWork);
   });
 
   it("keeps a second copy of a whole-titled work at that work, not at its title's number", () => {
@@ -647,6 +663,12 @@ describe('other recordings of a work (server#241)', () => {
         ['owned', '7'],
       ],
     );
+    // Nor when only the shown order lists the work.
+    const order = ofWorks(['3|The Forever King']);
+    const extra = { ...view, works: [{ ...view.works[1], id: 'extra' }] };
+    expect(
+      railEntries(extra, [copy('A'), copy('B')], { ...src, order }).map((e) => e.position),
+    ).toEqual(['7', '7']);
   });
 
   it('reads a title against the main order first, whichever order is shown (fe#621)', () => {
