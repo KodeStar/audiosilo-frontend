@@ -366,6 +366,9 @@ class StalePairsTest {
     assertEquals(listOf(WearPaths.pair("w1"), WearPaths.pair("w2")), WearRules.stalePairs(own, now, cancels = cancels))
     assertTrue(WearRules.stalePairs(own, now).isEmpty())
     assertTrue("another server's user 7", WearRules.stalePairs(own, now, cancels = mapOf("two.7" to now)).isEmpty())
+    // Sent, then the clock was set back, then cancelled: its account's next pair ends a cancellation,
+    // so one held beside it is the cancelled one.
+    assertEquals(listOf(WearPaths.pair("w3")), WearRules.stalePairs(own, now, cancels = mapOf("srv.8" to now - 300_000)))
   }
 
   // A password change cancels the pair on its way; the one sent after it carries the new sign-in.
@@ -373,17 +376,20 @@ class StalePairsTest {
   fun aPairSentAfterItsAccountWasCancelledStays() {
     val cancels = mapOf("srv.1" to now)
     val pair = message("pair", "pairing_token" to "t")
-    assertTrue(WearRules.cancelled(pair + ("sent_at" to "2026-11-12T10:00:00.000Z"), cancels))
-    assertFalse(WearRules.cancelled(pair + ("sent_at" to "2026-11-12T10:00:00.001Z"), cancels))
-    assertFalse(WearRules.cancelled(pair - "user_id", cancels))
+    val before = pair + ("sent_at" to "2026-11-12T10:00:00.000Z")
+    assertTrue(WearRules.cancelled(before, cancels, now))
+    assertFalse(WearRules.cancelled(pair + ("sent_at" to "2026-11-12T10:00:00.001Z"), cancels, now + 1))
+    assertFalse(WearRules.cancelled(pair - "user_id", cancels, now))
+    // The clock was set back since that cancellation: this pair was sent after it all the same.
+    assertFalse(WearRules.cancelled(before, mapOf("srv.1" to now + 300_000), now))
   }
 
   @Test
   fun aCancellationIsKeptForAPairsLifeAndNoLonger() {
     val cancels = mapOf("now" to now, "old" to now - WearRules.PAIR_LIFE_MS, "recent" to now - WearRules.PAIR_LIFE_MS + 1,
-      // The clock was set back since: kept, it would cancel every pair sent from now to then.
+      // The clock was set back since: its pair may still be held.
       "ahead" to now + 1)
-    assertEquals(setOf("now", "recent"), WearRules.liveCancels(cancels, now).keys)
+    assertEquals(setOf("now", "recent", "ahead"), WearRules.liveCancels(cancels, now).keys)
   }
 
   @Test

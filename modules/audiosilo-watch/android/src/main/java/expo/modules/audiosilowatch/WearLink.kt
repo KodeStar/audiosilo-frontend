@@ -314,6 +314,19 @@ object WearLink {
   }
 
   /**
+   * Whether `pair`, about to go, was cancelled since it was built. If not, its account is in use again
+   * and an earlier cancellation ends, carried out by the read before this: kept, it would take this
+   * pair as well (`WearRules.stalePairs`).
+   */
+  @Synchronized
+  private fun cancelledMeanwhile(context: Context, pair: Map<String, Any?>): Boolean {
+    val now = System.currentTimeMillis()
+    if (WearRules.cancelled(pair, pairCancels(context, now), now)) return true
+    WearRules.pairAccount(pair)?.let { cancelPrefs(context).edit().remove(it).apply() }
+    return false
+  }
+
+  /**
    * Forget `account` (`<server_id>.<user_id>`: its connection was removed, or its password changed):
    * delete the pair held for it on any watch, so a watch back in reach does not sign in to it. One
    * the watch has taken already is past recall: its item is gone, or goes here as its receipt would
@@ -363,7 +376,7 @@ object WearLink {
           drop(context, me, WearRules.stalePairs(view.own, now, sendingTo = target))
           // Asked here, not on the way in: the view above can take seconds. The other accounts' pairs
           // are gone by now, as JS takes it (`mintAndSendPair` in src/watch/send.ts).
-          if (WearRules.cancelled(message, pairCancels(context, System.currentTimeMillis()))) throw PairCancelledException()
+          if (cancelledMeanwhile(context, message)) throw PairCancelledException()
         }
         val path = WearPaths.to(target) + slot
         val put = PutDataRequest.create(path).setData(encoded).setUrgent()

@@ -4915,7 +4915,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
     hold, even before the link answers. A removal or a password change cancels that account's
     undelivered pair on the native link (`cancelPair`, remembered for the token's 600 s across
     watch switches and launches; on Android every read of the phone's items carries it out,
-    `WearLink.ownItems`, and a retry alarm sweeps when the Data Layer gave no answer),
+    `WearLink.ownItems`, a retry alarm sweeps when the Data Layer gave no answer, and the account's
+    next pair ends it),
     never another account's; one the watch already received can't be recalled.
     While
     another account's pair has time left, a book is refused with "Your watch is being set up for
