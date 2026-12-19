@@ -4644,8 +4644,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   app be suspended, during it. watchOS decides when that refresh comes, and gives one only to an app with a complication on the
   active watch face (Apple's "Using background tasks"). Ours has none, so the simulators refuse every one
   (watchOS 26.5 and 27.2; Carousel logs "BAR is no longer supported for apps in the dock", fe#670; no real watch
-  checked), though scheduling it reports no error. What waits goes by the system's upload or the next time the app
-  runs: never rely on the refresh alone. `BGTaskSchedulerPermittedIdentifiers` in `targets/watch/Info.plist` does not
+  checked), though scheduling it reports no error. What waits goes by the system's upload, when a later span closes, or
+  when the app is next opened; a wake for a finished download or a book from the phone sends none of it. Never rely on
+  the refresh alone. `BGTaskSchedulerPermittedIdentifiers` in `targets/watch/Info.plist` does not
   change this (its comment says what it is for). A launch in the background that
   reads back listening a crash left asks for one as well (`scheduleRecovered`). With no pick yet there is
   no client ("No token to an address not proven" below). `GET /addresses` is read at each foreground under the capability
