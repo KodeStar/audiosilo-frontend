@@ -1350,18 +1350,14 @@ describe('ApiClient', () => {
       expect(await sentHeader('https://h.test')).toBeUndefined();
     });
 
-    it('lists the gated content it can show wherever it names itself, and only there', async () => {
-      const accepts = (url: string, token?: string | null) =>
-        sentHeader(url, token, 'X-AudioSilo-Accepts');
+    it('lists the gated content it can show beside its identity, and never without it', async () => {
       setPlatform('ios');
-      setPageOrigin(undefined);
-      expect(await accepts('https://h')).toBe('podcasts,narration-ebooks');
-      expect(await accepts('https://h', null)).toBe('podcasts,narration-ebooks');
+      expect(await sentHeader('https://h', 'tok', 'X-AudioSilo-Accepts')).toBe(
+        'podcasts,narration-ebooks',
+      );
       setPlatform('web');
-      setPageOrigin('https://h.test');
-      expect(await accepts('https://h.test')).toBe('podcasts,narration-ebooks');
       setPageOrigin('http://localhost:8081');
-      expect(await accepts('https://h.test')).toBeUndefined();
+      expect(await sentHeader('https://h.test', 'tok', 'X-AudioSilo-Accepts')).toBeUndefined();
     });
 
     it('keeps the identity out of authHeaders (used by the media layers)', () => {

@@ -7,20 +7,17 @@ import { sameOrigin } from '@/lib/same-origin';
  */
 
 /** Request header carrying the client identity. */
-export const CLIENT_HEADER = 'X-AudioSilo-Client';
+const CLIENT_HEADER = 'X-AudioSilo-Client';
 
 /** Request header listing the gated content kinds this player can show. */
-export const ACCEPTS_HEADER = 'X-AudioSilo-Accepts';
+const ACCEPTS_HEADER = 'X-AudioSilo-Accepts';
 
 /**
- * The content kinds the server hides from a client that can't show them
- * (`auth.ContentKinds`, `ServerInfo.accepts`), each of which this player shows: podcast
- * libraries, and a book's EPUB made from its narration. The server still lets a released
- * player through by its version, so nothing here depends on the list yet; a kind gated
- * later may have no version rule and then shows only once it is listed here. A server that
- * doesn't know a kind (or the header) ignores it.
+ * The gated content kinds (the server's `auth.ContentKinds`, `ServerInfo.accepts`) this
+ * player can show: podcast libraries, and a book's EPUB made from its narration. A new
+ * gate's kind goes here once the player can show it; a server ignores one it doesn't know.
  */
-export const ACCEPTED_KINDS = ['podcasts', 'narration-ebooks'] as const;
+const ACCEPTED_KINDS = ['podcasts', 'narration-ebooks'];
 
 /**
  * The header value, e.g. `AudioSilo/1.4.2 (ios)`. An empty version (Constants
@@ -30,7 +27,7 @@ export function clientIdentity(version: string, platform: string): string {
   return `AudioSilo/${version || 'dev'} (${platform})`;
 }
 
-/** Both headers, for a request `shouldIdentify` lets carry them. */
+/** Every header that identifies the player, for a request `shouldIdentify` lets carry them. */
 export function identityHeaders(version: string, platform: string): Record<string, string> {
   return {
     [CLIENT_HEADER]: clientIdentity(version, platform),

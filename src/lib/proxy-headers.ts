@@ -1,6 +1,6 @@
 import type { User } from '@/api/types';
 import { isKidAccount } from '@/lib/account';
-import { ACCEPTS_HEADER, CLIENT_HEADER } from '@/lib/client-id';
+import { identityHeaders } from '@/lib/client-id';
 import { sameOrigin } from '@/lib/same-origin';
 
 /**
@@ -18,8 +18,7 @@ import { sameOrigin } from '@/lib/same-origin';
  * `server_id` probe of the home address included). What a redirect does with a request's
  * headers is the platform's rule, not this one's (CONVENTIONS.md). On the web it goes only
  * same-origin with the page: a custom header on a cross-origin request needs the server's
- * CORS to list it, and the server lists a fixed set (`Authorization`, `Content-Type`,
- * `X-AudioSilo-Client`, `X-AudioSilo-Accepts`, `Range`).
+ * CORS to list it, and the server lists only the ones the app itself sends.
  */
 
 /** One header, as the listener typed it (name trimmed). */
@@ -53,8 +52,7 @@ const RESERVED = new Set([
   'cookie',
   'connection',
   'transfer-encoding',
-  CLIENT_HEADER.toLowerCase(),
-  ACCEPTS_HEADER.toLowerCase(),
+  ...Object.keys(identityHeaders('', '')).map((name) => name.toLowerCase()),
 ]);
 
 /** An HTTP header name (RFC 9110 `token`). */
