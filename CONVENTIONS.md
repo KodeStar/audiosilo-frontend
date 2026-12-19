@@ -6213,28 +6213,23 @@ collection; the owner edits, shares read-only (not for demo accounts), reorders 
 ordered entry list from the owned books plus, when `useBookMeta` matched one of them, the rail in the
 chosen reading order: `owned`, `elsewhere` (a copy on another signed-in server, found by title and
 author) or `ghost` (a community entry nobody has; a local gap without community data is only
-"Book 3"). A book's place in a series is `bookPlace` (server#679): its own number always, else,
-for a book in one series, the "Book <n>" its title states (`seriesTitlePosition`: digits or "one" to
-"twenty", ending the title or followed only by the series' name, set off by a separator or the series'
-name; none when unclear, as a false place hides a volume: "The Jungle Book 2", a range or decimal,
-another count or an omnibus before it, a title of several parts that names another series). The page's
-order, numbers and local gaps go by it, as the server's `local` and Upcoming do. A book the server did not
-place is matched to a rail work by title with `sameSeriesTitle` (server#665): `exact` for the whole title,
-`loose` for the title without the series' name (with and without "The") beginning it as whole words, its
-"Book <n>" ("Book" a word of its own: "Notebook 2" carries none), and the series' name ending what is left
-as whole words after another word ("Hard Luck - Diary of a Wimpy Kid, Book 8", "Hard Luck (Book 8) - Diary
-of a Wimpy Kid"), never a bare number, and only when the work sits at position n (or has none) and its own
-title carries no other number (positions read as the server does, `strictSeriesSpan`). Never a book with a
-`work_id`, and a book with a place only goes to a work there (an unnumbered one when its number is its
-title's and no work sits there), so the page and Upcoming hold the same books (fe#621). A book goes only to
-the work it names exactly, else the first it names loosely in the rail's main order (`mainWorks`) whichever
-order is shown, never on to a later one (`titledWorkOf`, also for a copy on another server, which its own
-number doesn't bind and which picks its work before the author check: a copy naming another author's work
-exactly is on no entry). The server keeps the same rules (`internal/meta/seriestitle.go`: `BookPosition`,
-`TitlePosition`, `ReadSeriesTitle`; `titleMatch` and `titledWorks` in `internal/upcoming/classify.go`), with
-the same vectors in the same order in its `TestTitlePosition` and `TestTitleMatch` and the player's two table
-tests, so change both together (`looseKey` is the server's `match.SeriesKey`: NFKD, letters and
-numbers, each lowercased alone; `seriesTitlePrefixes` its `SeriesPrefixes`). A series position may be a RANGE (an omnibus of books 1-3: `Book.series_index_end`,
+"Book 3"). What a title says of its series is read in `src/lib/series-title.ts`, whose doc comments hold
+the grammar. A book's place in a series is `bookSeriesPlace` (server#679): its own number always, else, for
+a book in one series, the "Book <n>" its title states (`seriesTitlePosition`: digits or "one" to "twenty";
+none when unclear, as a false place hides a volume). The page's order, numbers and local gaps go by it, as
+the server's `local` and Upcoming do. A book the server did not place is matched to a rail work by title
+with `sameSeriesTitle` (server#665): `exact` for the whole title, `loose` for the title without the series'
+name and its "Book <n>", never a bare number, and only when the numbers agree (positions read as the server
+does, `strictSeriesSpan`). Never a book with a `work_id`, and a book with a place only goes to a work there
+(an unnumbered one when its number is its title's and no work sits there), so the page and Upcoming hold the
+same books (fe#621). A book goes only to the work it names exactly, else the first it names loosely in the
+rail's main order (`mainWorks`) whichever order is shown, never on to a later one (`titledWorkOf`, also for a
+copy on another server, which its own number doesn't bind and which picks its work before the author check: a
+copy naming another author's work exactly is on no entry). The server keeps the same rules
+(`internal/meta/seriestitle.go`: `BookPosition`, `TitlePosition`, `ReadSeriesTitle`, `SeriesPrefixes`;
+`titleMatch` and `titledWorks` in `internal/upcoming/classify.go`; `looseKey` is its `match.SeriesKey`), with
+the same vectors in the same order in its `TestTitlePosition` and `TestTitleMatch` and in
+`series-title.test.ts`, so change both together. A series position may be a RANGE (an omnibus of books 1-3: `Book.series_index_end`,
 `SeriesMembership.position_end`, a rail entry's `"1-3"`; older servers send none): read, show
 and compare positions only through `src/lib/series-position.ts` (`parseSeriesPosition`,
 `bookSeriesNumber` -> "1-3", `spanCovers`; a range only within the server's bounds). A range is
