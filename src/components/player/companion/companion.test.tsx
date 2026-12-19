@@ -127,10 +127,7 @@ describe('Companion', () => {
     const holden = { id: 'holden', name: 'Holden', reveal: { chapter: 1 } };
     const recap = { text: 'So far.', through: { chapter: 1 } };
     const selected = () =>
-      screen
-        .getAllByRole('tab')
-        .filter((tab) => tab.props['aria-selected'] ?? tab.props.accessibilityState?.selected)
-        .map((tab) => tab.props.testID);
+      screen.getAllByRole('tab', { selected: true }).map((tab) => tab.props.testID);
     const mount = async (d: CompanionData) => {
       mockData = d;
       await render(<Companion variant="column" />);

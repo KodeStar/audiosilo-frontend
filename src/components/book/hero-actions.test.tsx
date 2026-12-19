@@ -376,9 +376,11 @@ describe('HeroActions Read', () => {
   it('asks how far they read of no book without an ebook to read', async () => {
     mockCaps = { ebooks: true };
     await mountBook(BOOK);
+    expect(mockReadingArgs).toHaveBeenLastCalledWith(1, 'A/Book', 'home', false);
+    mockReadingArgs.mockClear();
     mockCaps = { ebooks: false };
     await mountBook(EBOOK_BOOK);
-    expect(mockReadingArgs.mock.calls.every((args) => args[3] === false)).toBe(true);
+    expect(mockReadingArgs).toHaveBeenLastCalledWith(1, 'A/Book', 'home', false);
   });
 
   it('hides Read without the capability', async () => {
