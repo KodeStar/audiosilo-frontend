@@ -607,16 +607,23 @@ describe('useAdminModules (fe#608)', () => {
     expect(interval(qc)).toBe(false);
   });
 
-  it('asks an older server (404) once and no more', async () => {
+  it.each([
+    ['an older server (404)', 404, false],
+    ['a server that refuses them (403)', 403, false],
+    ['a server that refuses the token (401)', 401, false],
+    // One bad answer must not end the wait for the Bridge.
+    ['a server whose answer failed (500)', 500, BRIDGE_IDLE_POLL_MS],
+    ['a busy server (429)', 429, BRIDGE_IDLE_POLL_MS],
+  ])('asks %s once, then as the failure says', async (_, status, next) => {
     const { result, qc } = await mount(
       {},
       () => useAdminModules('c1', { admin: true, active: true }),
       undefined,
-      (c) => c.adminModules.mockRejectedValue(new ApiError(404, 'no route')),
+      (c) => c.adminModules.mockRejectedValue(new ApiError(status, 'x')),
     );
     await waitFor(() => expect(result.current.isError).toBe(true));
     expect(mockClients.c1.adminModules).toHaveBeenCalledTimes(1);
     (AppState as { currentState: string }).currentState = 'active';
-    expect(interval(qc)).toBe(false);
+    expect(interval(qc)).toBe(next);
   });
 });

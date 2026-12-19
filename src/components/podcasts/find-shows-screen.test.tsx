@@ -339,6 +339,13 @@ describe('FindShowsScreen', () => {
       expect(screen.queryByText(ASK)).toBeNull();
     });
 
+    it('keeps the general words while a read that failed is asked again', async () => {
+      mockModules = { data: undefined, isLoading: true, isError: false, errorUpdateCount: 1 };
+      await mountWithPortal(<FindShowsScreen />);
+      expect(screen.getByText(ASK)).toBeTruthy();
+      expect(screen.queryByTestId('add-shows-checking')).toBeNull();
+    });
+
     it('reads the server again once nothing is wrong any more, which opens the page', async () => {
       mockModules = podcasts({ bridge_state: 'offline' });
       await mountWithPortal(<FindShowsScreen />);

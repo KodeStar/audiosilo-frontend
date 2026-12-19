@@ -1254,8 +1254,9 @@ library: `cachedPodcastLibrary`, `useIsPodcastLibrary`).
   while the server can't (`podcasts` false: the module off, or its Bridge), its admin
   (`useAdminServerUrl`) is told which, with the console page that fixes it
   (`AddShowsUnavailable`, its `FIX` table over `GET /admin/modules`, `useAdminModules`, read
-  again every `BRIDGE_IDLE_POLL_MS` while the page is focused; once nothing is wrong `/server` is read again and the
-  page opens). Everyone else, an older server and a failed read get the general sentence, and
+  again every `BRIDGE_IDLE_POLL_MS` while the page is focused, after a failed read too, never
+  after a refusal; once nothing is wrong `/server` is read again and the page opens).
+  Everyone else, an older server and a failed read get the general sentence, and
   only an admin's player asks (fe#608). Both ways in go by `useOffersAddShows`: a listener who
   may add, and that admin while nobody can, never on a server with no `podcasts` flag at all;
   the sections follow the flags (`availableSections`: `search` needs `podcast_discovery`,

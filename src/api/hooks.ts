@@ -2903,10 +2903,10 @@ export function useCancelBridgeJob(connectionId?: string) {
 
 /** Why a module's capability flag is off (`GET /admin/modules`), for an admin who may act
  * on it. With `admin` false the query has no function at all, so nobody else asks. Asked
- * once (an older server answers 404, and the caller has words for that), then every
- * `BRIDGE_IDLE_POLL_MS` while the page is `active` (its screen focused) and the app in the
- * foreground until a read fails, so a page waiting on the Bridge or the toggle sees it come
- * back. */
+ * every `BRIDGE_IDLE_POLL_MS` while the page is `active` (its screen focused) and the app in
+ * the foreground, so a page waiting on the Bridge or the toggle sees it come back. A refusal
+ * (an older server's 404, which the caller has words for; a 401 or 403) is not asked again;
+ * any other failed read is, as `useLibrivoxJob`'s, or one bad answer would end the wait. */
 export function useAdminModules(
   connectionId: string,
   { admin, active }: { admin: boolean; active: boolean },
@@ -2917,10 +2917,11 @@ export function useAdminModules(
     queryFn: admin && client ? ({ signal }) => client.adminModules(signal) : skipToken,
     staleTime: 0,
     retry: false,
-    refetchInterval: (query) =>
-      active && query.state.status !== 'error' && AppState.currentState === 'active'
-        ? BRIDGE_IDLE_POLL_MS
-        : false,
+    refetchInterval: (query) => {
+      const { error } = query.state;
+      if (isSignedOutError(error) || isNotInLibraryError(error)) return false;
+      return active && AppState.currentState === 'active' ? BRIDGE_IDLE_POLL_MS : false;
+    },
   });
 }
 

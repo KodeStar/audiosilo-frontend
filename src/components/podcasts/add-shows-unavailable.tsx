@@ -66,7 +66,8 @@ export function AddShowsUnavailable({ connectionId }: { connectionId: string }) 
   }, [ready, dataUpdatedAt, readServer]);
 
   // `isLoading` is a read on its way: not one that nobody makes, nor one held for the network.
-  if (modules.isLoading || (ready && readingServer)) {
+  // One asked again after it failed with nothing kept is loading too: the words stay for it.
+  if ((modules.isLoading && !modules.errorUpdateCount) || (ready && readingServer)) {
     return (
       <View className="p-4" testID="add-shows-checking">
         <RowSkeletonList />
