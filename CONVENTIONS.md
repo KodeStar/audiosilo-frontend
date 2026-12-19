@@ -1245,10 +1245,18 @@ library: `cachedPodcastLibrary`, `useIsPodcastLibrary`).
   episode or any item of a podcast library), and Home's "New episodes" rail (followed shows'
   recent episodes with no progress, after Next in your series). Never "Bridge" in listener
   copy, never the server's English: refusals read through `fetchReasonKey` and the follow errors.
+  Only the words an admin alone is shown name it (`podcasts.find.admin.*`,
+  `podcasts.requests.reason.localAddressAdmin`; `locales.test.ts` holds both rules).
 - **Finding shows (Phase 2d-2)**: `/find-shows?connection=&library=[&section=]`
   (`findShowsHref`, `openFindShows`), opened from the Shows mode's Add shows (`ShowsActions`: in
   the sub-nav row on tablet and desktop, above the grid on a phone) and its empty state. Every
   section ends in a follow, so the page is only for a listener who may (`useAddShowsAccess`);
+  while the server can't (`podcasts` false: the module off, or its Bridge), its admin
+  (`isBridgeAdmin`) is told which, with the console page that fixes it
+  (`AddShowsUnavailable`, `podcastsBlock` over `GET /admin/modules`, `useAdminModules`, read
+  again every `BRIDGE_IDLE_POLL_MS`; once nothing is wrong `/server` is read again and the
+  page opens). Everyone else, an older server and a failed read get the general sentence, and
+  only an admin's player asks (fe#608);
   the sections follow the flags (`availableSections`: `search` needs `podcast_discovery`,
   `import` needs `podcast_opml`, the feed address is always there). The directory searches only
   on submit (never while typing), Apple Podcasts unless the server offers Podcast Index too
@@ -1276,7 +1284,15 @@ library: `cachedPodcastLibrary`, `useIsPodcastLibrary`).
   /podcasts/requests/{id}`; a server 404 dismisses it too). A follow by address keeps its
   request id and turns "Adding" into Following, failed (with the reason) or cancelled once the
   request ends (`requestEnd`), and says nothing more once the list no longer holds it (a
-  dismissed request), never "Adding" again.
+  dismissed request), never "Adding" again; the next Follow clears it, whatever the new
+  address comes to. **Shows being added has one row per feed** (`requestsByFeed`, fe#608),
+  though the form and an import can each make a request for it; Dismiss clears all of the
+  feed's ended ones. The wire's `feed` is redacted to its host, which two shows can share, so
+  feeds are told apart only by the addresses this app followed (`src/lib/request-feeds.ts`, in
+  memory: after a restart each request has its own row again). A local network's feed
+  (`blocked_address`) has no Try again (`canRetryImportRow`, an import's `recently_failed` row
+  read as what its request failed with), and `RequestReason` names the Bridge's
+  `podcasts.allow_networks` and links its guide for an admin.
 - **The OPML import is `OpmlWaves`**, a framework-free controller (its own timers, tested with
   fake timers; `useOpmlImport` wraps it at page level so it survives a section switch and ends
   with the page). It re-uploads the same bytes in waves (the server keeps nothing): after the

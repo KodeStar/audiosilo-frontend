@@ -31,6 +31,8 @@ const mockToast = jest.fn();
 jest.mock('@/components/ui/toast', () => ({ toast: (...a: unknown[]) => mockToast(...a) }));
 
 /* eslint-disable import/first */
+import { noteRequestFeeds } from '@/lib/request-feeds';
+
 import { FollowRequests } from './follow-requests';
 /* eslint-enable import/first */
 
@@ -165,6 +167,54 @@ describe('FollowRequests', () => {
     await fireEvent.press(screen.getByRole('button', { name: 'Dismiss Gone Show' }));
     expect(mockDismiss).toHaveBeenCalledWith({ id: 1 });
     expect(mockToast).not.toHaveBeenCalled();
+  });
+
+  describe('one row per feed (fe#608)', () => {
+    const LAN = 'http://192.168.1.50/...';
+    const failed = (id: number, over: Partial<PodcastRequest> = {}) =>
+      request(id, {
+        state: 'failed',
+        feed: LAN,
+        error: { code: 'blocked_address', message: 'x' },
+        ...over,
+      });
+    // Asked for by address (12) and from an import (11); 10 is another show on that host.
+    beforeEach(() => {
+      noteRequestFeeds('lan', [
+        { id: 12, feedUrl: 'http://192.168.1.50/feed.xml' },
+        { id: 11, feedUrl: 'http://192.168.1.50:80/feed.xml' },
+        { id: 10, feedUrl: 'http://192.168.1.50/other.xml' },
+      ]);
+      mockRequests = [failed(12), failed(11, { title: 'Kitchen News' }), failed(10)];
+    });
+    const mountLan = () => render(<FollowRequests connectionId="lan" libraryId={7} />);
+
+    it('joins the form and the import, and keeps another show on the same host', async () => {
+      await mountLan();
+      expect(rowIds()).toEqual([12, 10]);
+      expect(screen.getByTestId('follow-request-title-12').props.children).toBe('Kitchen News');
+    });
+
+    it("dismisses the feed's other ended requests first, so none comes up in its place", async () => {
+      await mountLan();
+      await fireEvent.press(screen.getByTestId('follow-request-dismiss-12'));
+      expect(mockDismiss.mock.calls.map(([v]) => v.id)).toEqual([11, 12]);
+    });
+
+    it('keeps the row when one of them could not go', async () => {
+      mockDismiss.mockImplementationOnce(() => Promise.reject(new Error('409')));
+      await mountLan();
+      await fireEvent.press(screen.getByTestId('follow-request-dismiss-12'));
+      expect(mockDismiss.mock.calls.map(([v]) => v.id)).toEqual([11]);
+      expect(mockToast).toHaveBeenCalledWith({ title: "Couldn't dismiss that. Try again." });
+    });
+
+    it('asks only for what may be dismissed: never one added earlier', async () => {
+      mockRequests = [failed(12), failed(11, { state: 'done', show_path: 'Kitchen News' })];
+      await mountLan();
+      await fireEvent.press(screen.getByTestId('follow-request-dismiss-12'));
+      expect(mockDismiss.mock.calls.map(([v]) => v.id)).toEqual([12]);
+    });
   });
 
   it('says so when a dismiss fails', async () => {

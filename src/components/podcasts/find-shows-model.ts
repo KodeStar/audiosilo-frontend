@@ -1,7 +1,7 @@
 import type { ParseKeys } from 'i18next';
 
 import { ApiError, apiErrorKind } from '@/api/client';
-import type { OpmlImportRow, PodcastRequest, PodcastShow } from '@/api/types';
+import type { AdminModules, OpmlImportRow, PodcastRequest, PodcastShow } from '@/api/types';
 import { FIND_SHOWS_SECTIONS, type FindShowsSection } from '@/lib/paths';
 import { isOpenRequest, requestShow } from '@/lib/podcast-requests';
 import { utf8 } from '@/lib/sha256';
@@ -18,7 +18,8 @@ import { requestReasonKey } from './podcast-model';
 /**
  * Find shows' pure rules (Bridge Phase 2d-2): which sections a server offers, the search
  * text as the server cleans it, a feed address's local check, and every refusal in the
- * listener's words (never the server's English, never "Bridge").
+ * listener's words (never the server's English, never "Bridge"), and why shows can't be
+ * added at all, for the server's admin (`podcastsBlock`).
  */
 
 /** The sections a server offers: Search with `podcast_discovery`, Import with
@@ -30,6 +31,28 @@ export function availableSections(caps: {
   return FIND_SHOWS_SECTIONS.filter(
     (s) => s === 'address' || (s === 'search' ? caps.discovery === true : caps.opml === true),
   );
+}
+
+/** Why the server can't add shows now, for its admin: the Podcasts module is off, or on
+ * with no Bridge heard from lately (`offline`, also when none is paired) or with one that
+ * does not offer podcasts (`noFeature`). `ready`: nothing stops it any more, so the
+ * `/server` answer that closed the page is out of date. Null when the modules don't say (not
+ * read, an older server, a state this build doesn't know). */
+export type PodcastsBlock = 'off' | 'offline' | 'noFeature' | 'ready';
+
+export function podcastsBlock(modules: AdminModules | undefined): PodcastsBlock | null {
+  const m = modules?.modules.find((x) => x.id === 'podcasts');
+  if (!m) return null;
+  if (m.active) return 'ready';
+  if (!m.enabled) return 'off';
+  switch (m.bridge_state) {
+    case 'offline':
+      return 'offline';
+    case 'no_feature':
+      return 'noFeature';
+    default:
+      return null;
+  }
 }
 
 /** The section to show: the link's when the server offers it, else the first offered. */
@@ -276,6 +299,39 @@ export function requestLabel(
   return title || r.title || r.feed;
 }
 
+/** A feed's row in Shows being added: its request, and the feed's other ones under it. */
+export type FeedRequests = { request: PodcastRequest; others: PodcastRequest[] };
+
+/**
+ * A library's follow requests as one row per feed (fe#608): the same feed followed by its
+ * address and again from an imported list is two requests on the server. `requests` in
+ * `libraryRequests`' order (open first, then newest), so a feed's row is its open request,
+ * else its newest. `feeds` is the feed each request was made for, where this app made it
+ * (`useRequestFeeds`): a request's own `feed` is redacted to its host, and two shows on one
+ * host must stay two rows, so a request whose feed isn't known keeps a row of its own. A
+ * row with no name takes one the feed was followed with before.
+ */
+export function requestsByFeed(
+  requests: readonly PodcastRequest[],
+  feeds: ReadonlyMap<number, string>,
+): FeedRequests[] {
+  const rows: FeedRequests[] = [];
+  const byFeed = new Map<string, FeedRequests>();
+  for (const r of requests) {
+    const feed = feeds.get(r.id);
+    const row = feed === undefined ? undefined : byFeed.get(feed);
+    if (row) {
+      row.others.push(r);
+      if (!row.request.title && r.title) row.request = { ...row.request, title: r.title };
+      continue;
+    }
+    const added = { request: r, others: [] };
+    rows.push(added);
+    if (feed !== undefined) byFeed.set(feed, added);
+  }
+  return rows;
+}
+
 /** How a follow request ended, read from the live follow requests: `null` while it is
  * open, or before the requests have been read (what the follow's answer said stands);
  * `unknown` once a read list no longer holds it (the server lists a week's requests, so an
@@ -344,6 +400,8 @@ export function withEndedRequests(
 
 /** An import's rows with each queued one's request read live: followed once it ended
  * done, cancelled, or an error (with the request's error) once it ended otherwise. A
+ * `recently_failed` row, which only names the request that failed, takes that request's
+ * error too, so its reason and its Try again (`canRetryImportRow`) go by what failed. A
  * request the list does not hold stands as the import's answer said: the import's own
  * requests are newer than any list's cut-off, and a list read before a wave's requests
  * landed must not end them (one dismissed since it ended is kept: `withEndedRequests`). */
@@ -352,8 +410,10 @@ export function liveImportRows(
   requests: readonly PodcastRequest[] | undefined,
 ): OpmlImportRow[] {
   return rows.map((r) => {
-    if (!isQueuedRow(r)) return r;
+    const recent = r.status === 'error' && r.error?.code === 'recently_failed';
+    if (!recent && !isQueuedRow(r)) return r;
     const end = requestEnd(requests, r.request_id);
+    if (recent) return end?.kind === 'failed' && end.error ? { ...r, error: end.error } : r;
     switch (end?.kind) {
       case 'following':
         return { ...r, status: 'followed', path: r.path ?? end.path };
@@ -367,8 +427,9 @@ export function liveImportRows(
   });
 }
 
-/** Whether repeating the same feed request can help. Privacy and account refusals need
- * a change outside this row; cancelled or transient failures can be tried again. */
+/** Whether repeating the same feed request can help. Privacy and account refusals, and a
+ * feed on a local network, need a change outside this row; cancelled or transient failures
+ * can be tried again. */
 export function canRetryImportRow(row: Pick<OpmlImportRow, 'status' | 'error'>): boolean {
   if (row.status === 'cancelled') return true;
   if (row.status !== 'error') return false;

@@ -33,6 +33,7 @@ jest.mock('@/lib/when-active', () => ({
 
 /* eslint-disable import/first */
 import { qk } from '@/api/hooks';
+import { feedIdentity, useRequestFeeds } from '@/lib/request-feeds';
 
 import { OPML_MAX_BYTES } from './find-shows-model';
 import { useOpmlImport } from './use-opml-import';
@@ -252,6 +253,17 @@ describe('useOpmlImport', () => {
         private: undefined,
         title: 'One',
       });
+    });
+
+    it("notes the feed each row's request is for, off the list's addresses (fe#608)", async () => {
+      await started([
+        { ...row(1, 'queued'), feed: 'https://example.com/...', request_id: 61 },
+        // An address the list doesn't hold at that place is never guessed.
+        { ...failed(2, 'https://third.example/...'), request_id: 62 },
+      ]);
+      const feeds = await renderHook(() => useRequestFeeds('c1'));
+      expect(feeds.result.current.get(61)).toBe(feedIdentity('https://example.com/one.xml'));
+      expect(feeds.result.current.has(62)).toBe(false);
     });
 
     it("offers none when the list's address there is not the row's feed", async () => {

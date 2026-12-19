@@ -14,6 +14,7 @@ import { type CheckedReadalongMap, parseReadalongMap } from '@/reader/readalong-
 import type {
   AddMemberBody,
   AddMemberResult,
+  AdminModules,
   ApiErrorResponse,
   ApiKeyCreated,
   ApiKeysResponse,
@@ -2511,6 +2512,14 @@ export class ApiClient {
       signal,
       timeoutMs: Math.max(this.timeoutMs, UPSTREAM_TIMEOUT_MS),
     });
+  }
+
+  // --- Managed modules (admin only: a non-admin gets a 403) ------------------------------
+  /** Each managed module's toggle and where it stands with the Bridge: why a module flag
+   * on `/server` is off. A 404 from a server older than the modules. */
+  async adminModules(signal?: AbortSignal): Promise<AdminModules> {
+    const r = await this.request<AdminModules>('GET', '/admin/modules', { signal });
+    return { modules: r.modules ?? [] };
   }
 
   // --- Add from LibriVox (LibriVox L6; admin only: a non-admin gets a 403) ---------------

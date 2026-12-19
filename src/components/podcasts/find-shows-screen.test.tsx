@@ -51,6 +51,12 @@ let mockServerFetching = false;
 let mockServerFailures = 0;
 const mockServerRetry = jest.fn();
 const mockLibrariesCids = new Set<string>();
+// The admin's read of the modules; `mockModulesAsked`: whether it was asked as an admin
+// (the hook asks the server nothing otherwise).
+let mockModules: Record<string, unknown> = {};
+const mockModulesAsked: boolean[] = [];
+const mockOpenUrl = jest.fn();
+jest.mock('@/lib/support', () => ({ openExternalUrl: (u: string) => mockOpenUrl(u) }));
 jest.mock('@/api/hooks', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { mockedHook } = require('@/testing/mock-hooks');
@@ -62,6 +68,10 @@ jest.mock('@/api/hooks', () => {
       errorUpdateCount: mockServerFailures,
       refetch: mockServerRetry,
     })),
+    useAdminModules: mockedHook((_cid: string, { admin }: { admin: boolean }) => {
+      mockModulesAsked.push(admin);
+      return admin ? mockModules : { data: undefined, isLoading: false, isError: false };
+    }),
     useCapability: mockedHook((flag: string, cid?: string) => {
       mockCapCids.add(cid);
       return mockCaps[flag];
@@ -157,6 +167,9 @@ beforeEach(() => {
   mockServerFailures = 0;
   mockServerRetry.mockReset().mockResolvedValue(undefined);
   mockLibrariesCids.clear();
+  mockModules = {};
+  mockModulesAsked.length = 0;
+  mockOpenUrl.mockReset();
   mockCaps = { podcasts: true, podcast_discovery: true, podcast_opml: true };
   mockSetParams.mockReset();
   mockTitles.length = 0;
@@ -228,6 +241,104 @@ describe('FindShowsScreen', () => {
     expect(screen.queryByTestId('section-search')).toBeNull();
     expect(screen.queryAllByRole('radio')).toHaveLength(0);
     expect(screen.getByText("Adding shows isn't available right now")).toBeTruthy();
+  });
+
+  describe('while it is unavailable (fe#608)', () => {
+    const ASK = /^Ask the person who runs your server/;
+    const podcasts = (o: object) => ({
+      data: { modules: [{ id: 'podcasts', enabled: true, active: false, ...o }] },
+      isLoading: false,
+      isError: false,
+      dataUpdatedAt: 1,
+    });
+    beforeEach(() => {
+      mockCaps = { podcasts: false, podcast_discovery: true, podcast_opml: true };
+      signIn({ role: 'admin' });
+    });
+
+    it.each([
+      [
+        'the Bridge offline',
+        { bridge_state: 'offline' },
+        'Your Bridge is offline',
+        'Adding shows needs a Bridge that is paired and running. Check it in the admin console, under Server > Settings > Bridge.',
+        'Open Bridge settings',
+        'u/admin/server?topic=bridge',
+      ],
+      [
+        'a Bridge without podcasts',
+        { bridge_state: 'no_feature' },
+        "Your Bridge can't add shows",
+        "It's online but doesn't offer podcasts. Update the Bridge, then check it in the admin console, under Server > Settings > Bridge.",
+        'Open Bridge settings',
+        'u/admin/server?topic=bridge',
+      ],
+      [
+        'the module off',
+        { enabled: false, bridge_state: 'ready' },
+        'Podcasts are turned off',
+        'Turn on the Podcasts module in the admin console, under Server > Settings > Modules.',
+        'Open Modules settings',
+        'u/admin/server?topic=modules',
+      ],
+    ])('tells an admin about %s, with its console page', async (_, o, title, hint, label, url) => {
+      mockModules = podcasts(o);
+      await mountWithPortal(<FindShowsScreen />);
+      expect(screen.getByText(title)).toBeTruthy();
+      expect(screen.getByText(hint)).toBeTruthy();
+      expect(screen.queryByText(ASK)).toBeNull();
+      expect(mockServerRetry).not.toHaveBeenCalled();
+      await fireEvent.press(screen.getByRole('button', { name: label }));
+      expect(mockOpenUrl).toHaveBeenCalledWith(url);
+    });
+
+    it.each([
+      ['a listener', { role: 'user' }],
+      ['a household member, whatever their role', { role: 'admin', member_kind: 'grownup' }],
+    ])('tells %s to ask, and reads no admin route', async (_, user) => {
+      signIn(user);
+      mockModules = podcasts({ bridge_state: 'offline' });
+      await mountWithPortal(<FindShowsScreen />);
+      expect(screen.getByText("Adding shows isn't available right now")).toBeTruthy();
+      expect(screen.getByText(ASK)).toBeTruthy();
+      expect(screen.queryByText(/Bridge/)).toBeNull();
+      expect(mockModulesAsked.length).toBeGreaterThan(0);
+      expect(mockModulesAsked).not.toContain(true);
+    });
+
+    it.each([
+      ['refused or missing (an older server)', { data: undefined, isError: true }],
+      ['failed over an answer kept', { ...podcasts({ bridge_state: 'offline' }), isError: true }],
+      ['held for the network', { data: undefined, isLoading: false }],
+      ['in a state this build does not know', podcasts({ bridge_state: 'updating' })],
+      ['without the module', { data: { modules: [] } }],
+    ])('falls back to the general words for a read %s', async (_, read) => {
+      mockModules = read;
+      await mountWithPortal(<FindShowsScreen />);
+      expect(screen.getByText("Adding shows isn't available right now")).toBeTruthy();
+      expect(screen.getByText(ASK)).toBeTruthy();
+      expect(screen.queryByText(/Bridge/)).toBeNull();
+    });
+
+    it('waits for the read rather than saying the general words first', async () => {
+      mockModules = { data: undefined, isLoading: true, isError: false };
+      await mountWithPortal(<FindShowsScreen />);
+      expect(screen.getByTestId('add-shows-checking')).toBeTruthy();
+      expect(screen.queryByText(ASK)).toBeNull();
+    });
+
+    it('reads the server again once nothing is wrong any more, which opens the page', async () => {
+      mockModules = podcasts({ bridge_state: 'offline' });
+      await mountWithPortal(<FindShowsScreen />);
+      mockServerRetry.mockImplementation(async () => {
+        mockCaps = { ...mockCaps, podcasts: true };
+      });
+      mockModules = { ...podcasts({ active: true, bridge_state: 'ready' }), dataUpdatedAt: 2 };
+      await mocksChanged();
+      expect(mockServerRetry).toHaveBeenCalledTimes(1);
+      await mocksChanged();
+      expect(screen.getByTestId('section-search')).toBeTruthy();
+    });
   });
 
   it('explains a held capability check before showing a loading state', async () => {

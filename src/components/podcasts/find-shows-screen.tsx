@@ -22,6 +22,7 @@ import { type FindShowsSection, parseFindShowsParams } from '@/lib/paths';
 import { useRouteParams } from '@/lib/route-params';
 import { usePageTitle } from '@/lib/use-page-title';
 
+import { AddShowsUnavailable } from './add-shows-unavailable';
 import { DirectorySearch } from './directory-search';
 import { availableSections, resolveSection } from './find-shows-model';
 import { FollowByUrl } from './follow-by-url';
@@ -36,7 +37,8 @@ import { useOpmlImport } from './use-opml-import';
  * `?connection=`. Its sections: a directory search (`podcast_discovery`), a feed's
  * address (always), an OPML list (`podcast_opml`). Every one ends in a follow, so the
  * page is for a listener who may follow (`useAddShowsAccess`); a kid's account, the
- * demo or a server that can't follow now get a sentence instead. A link naming a library
+ * demo or a server that can't follow now get a sentence instead, an admin the reason and
+ * where to put it right (`AddShowsUnavailable`). A link naming a library
  * the server does not have (a link without `?connection=` reads the default server's) gets
  * the broken-link sentence, never a follow into another library. An import carries on
  * while another section shows, and ends with the page.
@@ -97,18 +99,12 @@ function FindShowsContent() {
   if (access === 'unknown') {
     return <FindShowsAccessState connectionId={cid} />;
   }
+  if (access === 'unavailable') return <AddShowsUnavailable connectionId={cid} />;
   if (access !== 'allowed') {
     return (
       <EmptyState
         icon="microphone"
-        title={
-          access === 'kid'
-            ? t('podcasts.find.kid')
-            : access === 'demo'
-              ? t('podcasts.find.demo')
-              : t('podcasts.find.unavailable')
-        }
-        hint={access === 'unavailable' ? t('podcasts.find.unavailableHint') : undefined}
+        title={access === 'kid' ? t('podcasts.find.kid') : t('podcasts.find.demo')}
       />
     );
   }

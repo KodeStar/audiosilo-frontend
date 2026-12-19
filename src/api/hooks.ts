@@ -46,6 +46,7 @@ import {
 } from './startup-reads';
 
 import {
+  BRIDGE_IDLE_POLL_MS,
   bridgePollInterval,
   estimatePollInterval,
   latestDone,
@@ -82,6 +83,7 @@ import {
   libraryRequests,
   requestsDone,
 } from '@/lib/podcast-requests';
+import { noteRequestFeeds } from '@/lib/request-feeds';
 import { isKeptOffline, refreshKeptMeta } from '@/downloads/kept-offline';
 import { onFinishDelivered, tellFinishChangedElsewhere } from '@/playback/finish-delivery';
 import { finishedSave, recordFinishEvent } from '@/playback/finish-route';
@@ -2897,6 +2899,27 @@ export function useCancelBridgeJob(connectionId?: string) {
   );
 }
 
+// --- Managed modules (admin only) ------------------------------------------------------
+
+/** Why a module's capability flag is off (`GET /admin/modules`), for an admin who may act
+ * on it. With `admin` false the query has no function at all, so nobody else asks. Asked
+ * once (an older server answers 404, and the caller has words for that), then every
+ * `BRIDGE_IDLE_POLL_MS` in the foreground until a read fails, so a page waiting on the
+ * Bridge or the toggle sees it come back. */
+export function useAdminModules(connectionId: string, { admin }: { admin: boolean }) {
+  const client = useOptionalApi(connectionId);
+  return useQuery({
+    queryKey: qk.adminModules(connectionId),
+    queryFn: admin && client ? ({ signal }) => client.adminModules(signal) : skipToken,
+    staleTime: 0,
+    retry: false,
+    refetchInterval: (query) =>
+      query.state.status !== 'error' && AppState.currentState === 'active'
+        ? BRIDGE_IDLE_POLL_MS
+        : false,
+  });
+}
+
 // --- Add from LibriVox (LibriVox L6; admin only) --------------------------------------
 // The routes answer only an admin, and only a server whose Bridge runs `librivox.fetch`
 // (its `bridge.features`, which `/server` sends while the Bridge is online). These hooks
@@ -3277,7 +3300,8 @@ async function storeFollowByUrl(qc: QueryClient, cid: string, answer: PodcastFol
  * take it**: the server's decoder refuses unknown fields (an older one answers the follow 400
  * and follows nothing), and it came in the same server change (v2.7.0) as
  * `podcast_request_dismiss`, so that flag gates it (not known yet counts as no; the follow
- * still goes, unlabelled). The cache takes the answer (`storeFollowByUrl`). */
+ * still goes, unlabelled). The cache takes the answer (`storeFollowByUrl`), and the
+ * request's feed is noted so its list shows one row per feed (`noteRequestFeeds`). */
 export function useFollowPodcastByUrl(connectionId?: string) {
   const takesTitle = useCapability('podcast_request_dismiss', connectionId) === true;
   return useCapabilityMutation(
@@ -3288,7 +3312,12 @@ export function useFollowPodcastByUrl(connectionId?: string) {
         private: v.private,
         title: takesTitle ? v.title : undefined,
       }),
-    ({ qc, cid }, answer) => storeFollowByUrl(qc, cid, answer),
+    ({ qc, cid }, answer, v) => {
+      if (answer.state === 'subscribing') {
+        noteRequestFeeds(cid, [{ id: answer.request.id, feedUrl: v.feedUrl }]);
+      }
+      return storeFollowByUrl(qc, cid, answer);
+    },
   );
 }
 

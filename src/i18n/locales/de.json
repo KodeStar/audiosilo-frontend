@@ -3208,6 +3208,16 @@
       },
       "unavailable": "Sendungen hinzufügen ist gerade nicht möglich",
       "unavailableHint": "Frag die Person, die deinen Server betreibt: Podcasts sind dort vielleicht ausgeschaltet, oder er kann gerade keine Sendungen hinzufügen.",
+      "admin": {
+        "off": "Podcasts sind ausgeschaltet",
+        "offHint": "Schalte das Modul Podcasts in der Admin-Konsole unter Server > Einstellungen > Module ein.",
+        "offline": "Deine Bridge ist offline",
+        "offlineHint": "Zum Hinzufügen von Sendungen muss eine Bridge gekoppelt sein und laufen. Prüfe sie in der Admin-Konsole unter Server > Einstellungen > Bridge.",
+        "noFeature": "Deine Bridge kann keine Sendungen hinzufügen",
+        "noFeatureHint": "Sie ist online, bietet aber keine Podcasts an. Aktualisiere die Bridge und prüfe sie dann in der Admin-Konsole unter Server > Einstellungen > Bridge.",
+        "openModules": "Modul-Einstellungen öffnen",
+        "openBridge": "Bridge-Einstellungen öffnen"
+      },
       "kid": "Bitte einen Erwachsenen, Sendungen hinzuzufügen.",
       "demo": "In der Demo kann man keine Sendungen hinzufügen.",
       "search": {
@@ -3306,11 +3316,13 @@
         "notFound": "Unter dieser Adresse wurde nichts gefunden.",
         "denied": "Der Feed hat die Anfrage abgelehnt. Vielleicht braucht er eine Anmeldung.",
         "localAddress": "Diese Adresse liegt in einem lokalen Netzwerk. Die Person, die deinen Server betreibt, kann sie erlauben.",
+        "localAddressAdmin": "Diese Adresse liegt in einem lokalen Netzwerk. Um sie zu erlauben, trage ihren Adressbereich auf deiner Bridge in podcasts.allow_networks (AUDIOSILO_BRIDGE_PODCASTS_ALLOW_NETWORKS) ein und starte die Bridge neu.",
         "tooLarge": "Dieser Feed ist zu groß.",
         "feedError": "Der Server des Feeds hat mit einem Fehler geantwortet. Versuch es später noch einmal.",
         "redirectLoop": "Die Adresse des Feeds leitet zu oft weiter.",
         "interrupted": "Das Hinzufügen wurde unterbrochen. Folge dem Feed noch einmal, um es erneut zu versuchen."
       },
+      "localFeedsGuide": "Feeds in deinem lokalen Netzwerk",
       "dismissLabel": "{{title}} ausblenden",
       "dismissFailed": "Das hat nicht geklappt. Versuch es noch einmal."
     },

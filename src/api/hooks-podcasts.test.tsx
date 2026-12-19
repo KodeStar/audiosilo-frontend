@@ -4,7 +4,13 @@ import type { ReactNode } from 'react';
 import { AppState } from 'react-native';
 
 import { ApiError } from '@/api/client';
-import type { Capabilities, MyPodcasts, PodcastRequest, ServerInfo } from '@/api/types';
+import type {
+  AdminModules,
+  Capabilities,
+  MyPodcasts,
+  PodcastRequest,
+  ServerInfo,
+} from '@/api/types';
 import { podcastShow } from '@/testing/podcast-fixtures';
 import { golden2c3 } from '@/testing/podcast-fixtures-2c3';
 import { notifyQueriesSynchronously } from '@/testing/query-notify';
@@ -29,6 +35,7 @@ function makeClient() {
     myPodcasts: jest.fn(async (): Promise<MyPodcasts> => ({ shows: [], requests: [] })),
     dismissPodcastRequest: jest.fn(async (): Promise<void> => undefined),
     podcastFetchStatus: jest.fn(),
+    adminModules: jest.fn(async (): Promise<AdminModules> => ({ modules: [] })),
   };
 }
 const mockClients: Record<string, ReturnType<typeof makeClient>> = {};
@@ -48,6 +55,7 @@ jest.mock('@/playback/progress-sync', () => ({
 /* eslint-disable import/first */
 import {
   CapabilityError,
+  useAdminModules,
   qk,
   useCapability,
   useCheckPodcast,
@@ -60,6 +68,8 @@ import {
   usePodcastSearch,
   type PodcastSearchParams,
 } from '@/api/hooks';
+import { BRIDGE_IDLE_POLL_MS } from '@/lib/bridge-jobs';
+import { feedIdentity, useRequestFeeds } from '@/lib/request-feeds';
 /* eslint-enable import/first */
 
 function serverWith(caps: Partial<Capabilities>): ServerInfo {
@@ -261,6 +271,23 @@ describe('follow by address', () => {
       await result.current.m.mutateAsync({ libraryId: 5, feedUrl: 'https://f/x' });
     });
     expect(qc.getQueryData(qk.myPodcasts('c1'))).toEqual({ shows: [], requests: [fresh, old] });
+  });
+
+  it("notes a 202 request's feed, for the list's one row per feed (fe#608)", async () => {
+    const { result } = await mount({ podcasts: true }, () => ({
+      m: useFollowPodcastByUrl(),
+      known: useCapability('podcasts'),
+      feeds: useRequestFeeds('c1'),
+    }));
+    await waitFor(() => expect(result.current.known).toBe(true));
+    mockClients.c1.followPodcastByUrl.mockResolvedValue({
+      state: 'subscribing',
+      request: request({ id: 83 }),
+    });
+    await act(async () => {
+      await result.current.m.mutateAsync({ libraryId: 5, feedUrl: 'http://nas.lan/feed.xml' });
+    });
+    expect(result.current.feeds.get(83)).toBe(feedIdentity('http://nas.lan/feed.xml'));
   });
 
   it('keeps a 202 request when a read of the follow requests was already in flight', async () => {
@@ -541,5 +568,46 @@ describe('usePodcastFetchStatus', () => {
     );
     await waitFor(() => expect(result.current.error).toBeInstanceOf(ApiError));
     expect(result.current.data).toBeUndefined();
+  });
+});
+
+describe('useAdminModules (fe#608)', () => {
+  const original = AppState.currentState;
+  afterEach(() => {
+    (AppState as { currentState: typeof original }).currentState = original;
+  });
+
+  it('asks nothing for anyone but an admin', async () => {
+    const { result } = await mount({}, () => useAdminModules('c1', { admin: false }));
+    expect(result.current.fetchStatus).toBe('idle');
+    expect(mockClients.c1.adminModules).not.toHaveBeenCalled();
+  });
+
+  type Interval = (q: Query) => number | false;
+  const interval = (qc: QueryClient) => {
+    const query = qc.getQueryCache().find({ queryKey: qk.adminModules('c1') })!;
+    return (query.observers[0].options.refetchInterval as unknown as Interval)(query as Query);
+  };
+
+  it("reads an admin's modules, and again while the app is in the foreground", async () => {
+    const { result, qc } = await mount({}, () => useAdminModules('c1', { admin: true }));
+    await waitFor(() => expect(result.current.data).toEqual({ modules: [] }));
+    (AppState as { currentState: string }).currentState = 'active';
+    expect(interval(qc)).toBe(BRIDGE_IDLE_POLL_MS);
+    (AppState as { currentState: string }).currentState = 'background';
+    expect(interval(qc)).toBe(false);
+  });
+
+  it('asks an older server (404) once and no more', async () => {
+    const { result, qc } = await mount(
+      {},
+      () => useAdminModules('c1', { admin: true }),
+      undefined,
+      (c) => c.adminModules.mockRejectedValue(new ApiError(404, 'no route')),
+    );
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(mockClients.c1.adminModules).toHaveBeenCalledTimes(1);
+    (AppState as { currentState: string }).currentState = 'active';
+    expect(interval(qc)).toBe(false);
   });
 });

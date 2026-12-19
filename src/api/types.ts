@@ -1970,6 +1970,25 @@ export type LibrivoxHit = {
   release_date: string;
 };
 
+/** One managed module of GET /admin/modules (the server's `internal/api/modules.go`). */
+export type AdminModule = {
+  /** Its id, which is its capability flag too (`podcasts`). */
+  id: string;
+  /** The console's toggle. */
+  enabled: boolean;
+  /** The capability flag as the server has it now: on, with its Bridge requirement met. */
+  active: boolean;
+  /** The Bridge feature it needs; absent for a module that needs no Bridge. */
+  requires_bridge?: string;
+  /** Where it stands with that feature: no Bridge heard from lately (none paired reads the
+   * same), an online one that does not offer it, or one that does. Absent for a module
+   * that needs no Bridge; another word is a newer server's. */
+  bridge_state?: 'offline' | 'no_feature' | 'ready' | (string & {});
+};
+
+/** Response of GET /admin/modules (admin only): every managed module. */
+export type AdminModules = { modules: AdminModule[] };
+
 /** Response of GET /admin/librivox/search. */
 export type LibrivoxSearchResult = { results: LibrivoxHit[] };
 

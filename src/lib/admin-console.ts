@@ -1,8 +1,11 @@
 import type { Connection } from '@/stores/session';
 
-/** The server's admin console (`/admin`), or one of its pages: `setup` is the console's
- * "Set up your server" flow, where an admin adds the first library. */
-export function adminConsoleUrl(serverUrl: string, page: '' | 'setup' = ''): string {
+/** A console page the player links to: `setup` is its "Set up your server" flow, where an
+ * admin adds the first library; `server?topic=` is Server > Settings, one topic of it. */
+export type AdminConsolePage = 'setup' | 'server?topic=bridge' | 'server?topic=modules';
+
+/** The server's admin console (`/admin`), or one of its pages. */
+export function adminConsoleUrl(serverUrl: string, page: '' | AdminConsolePage = ''): string {
   return `${serverUrl.replace(/\/+$/, '')}/admin${page ? `/${page}` : ''}`;
 }
 

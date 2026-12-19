@@ -3208,6 +3208,16 @@
       },
       "unavailable": "Não é possível adicionar programas agora",
       "unavailableHint": "Pergunte a quem administra seu servidor: talvez os podcasts estejam desativados lá, ou ele não possa adicionar programas no momento.",
+      "admin": {
+        "off": "Os podcasts estão desativados",
+        "offHint": "Ative o módulo Podcasts na consola de administração, em Servidor > Definições > Módulos.",
+        "offline": "O seu Bridge está offline",
+        "offlineHint": "Para adicionar programas é preciso um Bridge associado e em funcionamento. Verifique-o na consola de administração, em Servidor > Definições > Bridge.",
+        "noFeature": "O seu Bridge não pode adicionar programas",
+        "noFeatureHint": "Está online, mas não oferece podcasts. Atualize o Bridge e verifique-o na consola de administração, em Servidor > Definições > Bridge.",
+        "openModules": "Abrir as definições de Módulos",
+        "openBridge": "Abrir as definições do Bridge"
+      },
       "kid": "Peça a um adulto para adicionar programas.",
       "demo": "Na demonstração não é possível adicionar programas.",
       "search": {
@@ -3306,11 +3316,13 @@
         "notFound": "Nada foi encontrado nesse endereço.",
         "denied": "O feed recusou o pedido. Talvez exija início de sessão.",
         "localAddress": "Esse endereço está numa rede local. Quem administra o seu servidor pode permiti-lo.",
+        "localAddressAdmin": "Esse endereço está numa rede local. Para o permitir, acrescente a respetiva gama a podcasts.allow_networks (AUDIOSILO_BRIDGE_PODCASTS_ALLOW_NETWORKS) no seu Bridge e reinicie-o.",
         "tooLarge": "Esse feed é demasiado grande.",
         "feedError": "O servidor do feed respondeu com um erro. Tente mais tarde.",
         "redirectLoop": "O endereço do feed redireciona demasiadas vezes.",
         "interrupted": "A adição foi interrompida. Siga o feed de novo para tentar outra vez."
       },
+      "localFeedsGuide": "Feeds na sua rede local",
       "dismissLabel": "Dispensar {{title}}",
       "dismissFailed": "Não foi possível dispensar. Tenta novamente."
     },

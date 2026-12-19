@@ -3208,6 +3208,16 @@
       },
       "unavailable": "Al momento non è possibile aggiungere programmi",
       "unavailableHint": "Chiedi a chi gestisce il tuo server: forse lì i podcast sono disattivati, o al momento non può aggiungere programmi.",
+      "admin": {
+        "off": "I podcast sono disattivati",
+        "offHint": "Attiva il modulo Podcast nella console di amministrazione, in Server > Impostazioni > Moduli.",
+        "offline": "Il tuo Bridge è offline",
+        "offlineHint": "Per aggiungere programmi serve un Bridge abbinato e in funzione. Controllalo nella console di amministrazione, in Server > Impostazioni > Bridge.",
+        "noFeature": "Il tuo Bridge non può aggiungere programmi",
+        "noFeatureHint": "È online, ma non offre i podcast. Aggiorna il Bridge, poi controllalo nella console di amministrazione, in Server > Impostazioni > Bridge.",
+        "openModules": "Apri le impostazioni Moduli",
+        "openBridge": "Apri le impostazioni Bridge"
+      },
       "kid": "Chiedi a un adulto di aggiungere programmi.",
       "demo": "Nella demo non si possono aggiungere programmi.",
       "search": {
@@ -3306,11 +3316,13 @@
         "notFound": "Non è stato trovato niente a questo indirizzo.",
         "denied": "Il feed ha rifiutato la richiesta. Forse richiede l'accesso.",
         "localAddress": "Questo indirizzo è su una rete locale. Chi gestisce il tuo server può consentirlo.",
+        "localAddressAdmin": "Questo indirizzo è su una rete locale. Per consentirlo, aggiungi il suo intervallo a podcasts.allow_networks (AUDIOSILO_BRIDGE_PODCASTS_ALLOW_NETWORKS) sul tuo Bridge, poi riavvialo.",
         "tooLarge": "Questo feed è troppo grande.",
         "feedError": "Il server del feed ha risposto con un errore. Riprova più tardi.",
         "redirectLoop": "L'indirizzo del feed reindirizza troppe volte.",
         "interrupted": "L'aggiunta si è interrotta. Segui di nuovo il feed per riprovare."
       },
+      "localFeedsGuide": "Feed sulla tua rete locale",
       "dismissLabel": "Rimuovi {{title}}",
       "dismissFailed": "Non è stato possibile rimuoverlo. Riprova."
     },

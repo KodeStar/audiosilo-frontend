@@ -240,12 +240,16 @@ export function episodeAsBook(ep: PodcastEpisode, show: PodcastShow): Book {
   };
 }
 
+/** The reason a feed on a local network reads by (`blocked_address`). */
+export const LOCAL_ADDRESS_REASON = 'podcasts.requests.reason.localAddress';
+
 /** Why a follow request (`PodcastRequest.error.code`) did not finish, in the listener's
  * words (`podcasts.requests.reason.*`): the feed could not be reached (`dns`, `timeout`,
  * `tls`, `network`), is not a podcast (`not_a_feed`, `not_a_podcast`), is gone (`gone`:
  * HTTP 410), was not found (`http_404`), refused the request (`http_401`, `http_403`),
  * answered another error (`http_<status>`), is on a local network the server may not
- * reach (`blocked_address`: the admin can allow it), is too large (`too_large`), redirects
+ * reach (`blocked_address`: `LOCAL_ADDRESS_REASON`, which `RequestReason` words for an
+ * admin with the Bridge setting that allows it), is too large (`too_large`), redirects
  * too many times (`redirect_loop`, an older Bridge's `http_310`), was cut off on its way
  * (`bridge_lost`: the Bridge doing it stopped reporting), or needs following again
  * (`request_expired`: the server restarted before the request was taken up;
@@ -269,7 +273,7 @@ export function requestReasonKey(code: string | null | undefined): ParseKeys {
     case 'http_403':
       return 'podcasts.requests.reason.denied';
     case 'blocked_address':
-      return 'podcasts.requests.reason.localAddress';
+      return LOCAL_ADDRESS_REASON;
     case 'too_large':
       return 'podcasts.requests.reason.tooLarge';
     case 'redirect_loop':

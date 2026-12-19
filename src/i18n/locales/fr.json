@@ -3208,6 +3208,16 @@
       },
       "unavailable": "Impossible d'ajouter des émissions pour le moment",
       "unavailableHint": "Demandez à la personne qui gère votre serveur : les podcasts y sont peut-être désactivés, ou il ne peut pas ajouter d'émissions pour l'instant.",
+      "admin": {
+        "off": "Les podcasts sont désactivés",
+        "offHint": "Activez le module Podcasts dans la console d'administration, sous Serveur > Réglages > Modules.",
+        "offline": "Votre Bridge est hors ligne",
+        "offlineHint": "Pour ajouter des émissions, il faut un Bridge associé et en marche. Vérifiez-le dans la console d'administration, sous Serveur > Réglages > Bridge.",
+        "noFeature": "Votre Bridge ne peut pas ajouter d'émissions",
+        "noFeatureHint": "Il est en ligne, mais ne propose pas les podcasts. Mettez le Bridge à jour, puis vérifiez-le dans la console d'administration, sous Serveur > Réglages > Bridge.",
+        "openModules": "Ouvrir les réglages Modules",
+        "openBridge": "Ouvrir les réglages Bridge"
+      },
       "kid": "Demande à un adulte d'ajouter des émissions.",
       "demo": "La démo ne permet pas d'ajouter des émissions.",
       "search": {
@@ -3306,11 +3316,13 @@
         "notFound": "Rien n'a été trouvé à cette adresse.",
         "denied": "Le flux a refusé la demande. Il nécessite peut-être une connexion.",
         "localAddress": "Cette adresse est sur un réseau local. La personne qui gère votre serveur peut l’autoriser.",
+        "localAddressAdmin": "Cette adresse est sur un réseau local. Pour l'autoriser, ajoutez sa plage à podcasts.allow_networks (AUDIOSILO_BRIDGE_PODCASTS_ALLOW_NETWORKS) sur votre Bridge, puis redémarrez-le.",
         "tooLarge": "Ce flux est trop volumineux.",
         "feedError": "Le serveur du flux a répondu par une erreur. Réessayez plus tard.",
         "redirectLoop": "L'adresse du flux redirige trop de fois.",
         "interrupted": "L'ajout a été interrompu. Suivez à nouveau le flux pour réessayer."
       },
+      "localFeedsGuide": "Flux sur votre réseau local",
       "dismissLabel": "Retirer {{title}}",
       "dismissFailed": "Le retrait n'a pas abouti. Réessayez."
     },

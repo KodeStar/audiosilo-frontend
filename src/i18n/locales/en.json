@@ -3208,6 +3208,16 @@
       },
       "unavailable": "Adding shows isn't available right now",
       "unavailableHint": "Ask the person who runs your server: podcasts may be turned off there, or it can't add shows at the moment.",
+      "admin": {
+        "off": "Podcasts are turned off",
+        "offHint": "Turn on the Podcasts module in the admin console, under Server > Settings > Modules.",
+        "offline": "Your Bridge is offline",
+        "offlineHint": "Adding shows needs a Bridge that is paired and running. Check it in the admin console, under Server > Settings > Bridge.",
+        "noFeature": "Your Bridge can't add shows",
+        "noFeatureHint": "It's online but doesn't offer podcasts. Update the Bridge, then check it in the admin console, under Server > Settings > Bridge.",
+        "openModules": "Open Modules settings",
+        "openBridge": "Open Bridge settings"
+      },
       "kid": "Ask a grown-up to add shows.",
       "demo": "The demo can't add shows.",
       "search": {
@@ -3306,11 +3316,13 @@
         "notFound": "Nothing was found at that address.",
         "denied": "The feed refused the request. It may need a login.",
         "localAddress": "That address is on a local network. The person who runs your server can allow it.",
+        "localAddressAdmin": "That address is on a local network. To allow it, add its range to podcasts.allow_networks (AUDIOSILO_BRIDGE_PODCASTS_ALLOW_NETWORKS) on your Bridge, then restart the Bridge.",
         "tooLarge": "That feed is too large.",
         "feedError": "The feed's server answered with an error. Try again later.",
         "redirectLoop": "The feed's address redirects too many times.",
         "interrupted": "Adding it was interrupted. Follow the feed again to try once more."
       },
+      "localFeedsGuide": "Feeds on your local network",
       "dismissLabel": "Dismiss {{title}}",
       "dismissFailed": "Couldn't dismiss that. Try again."
     },

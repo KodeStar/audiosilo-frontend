@@ -19,21 +19,34 @@ import { Text } from '@/components/ui/text';
 import { toast } from '@/components/ui/toast';
 import { useOpen } from '@/lib/open';
 import { isOpenRequest, requestShow } from '@/lib/podcast-requests';
+import { useRequestFeeds } from '@/lib/request-feeds';
 import { useThemeColors } from '@/theme/use-theme-colors';
 
-import { requestLabel, requestStateKey } from './find-shows-model';
+import {
+  type FeedRequests,
+  requestLabel,
+  requestsByFeed,
+  requestStateKey,
+} from './find-shows-model';
 import { requestReasonKey } from './podcast-model';
+import { RequestReason } from './request-reason';
 
-/** The ended requests a list keeps under the open ones (the server lists a week's). */
+/** The ended rows a list keeps under the open ones (the server lists a week's). */
 const ENDED_SHOWN = 10;
+
+/** The requests the server lets Dismiss take off (an ended state this build doesn't know
+ * isn't one). */
+const isDismissable = (r: PodcastRequest) => r.state === 'failed' || r.state === 'cancelled';
 
 /**
  * A podcast library's follow requests on the Find shows page (Bridge Phase 2d-2): the
- * shows being added (open first), then the ones that ended, newest first, each by the
+ * shows being added (open first), then the ones that ended, newest first, one row per feed
+ * (`requestsByFeed`: the feed address form and an import can each ask for one), each by the
  * show's name where it is known (`requestLabel`, fe#126) with its state in words, why it
  * could not be added, Open show once it is in the library, and Dismiss on one that failed
- * or was cancelled (capability `podcast_request_dismiss`). It polls only while one is open
- * and its screen is focused (`useFollowRequests`). Nothing when there are none.
+ * or was cancelled (capability `podcast_request_dismiss`), which takes the feed's other
+ * ended requests with it, so an older one never comes up in its place. It polls only while
+ * one is open and its screen is focused (`useFollowRequests`). Nothing when there are none.
  */
 export function FollowRequests({
   connectionId,
@@ -51,27 +64,39 @@ export function FollowRequests({
   });
   const canDismiss = useCapability('podcast_request_dismiss', connectionId) === true;
   const dismiss = useDismissPodcastRequest(connectionId);
+  const feeds = useRequestFeeds(connectionId);
   if (!data?.length) return null;
-  // `data` is open first: every open one, then the newest ended ones.
-  const shown = data.slice(0, data.filter(isOpenRequest).length + ENDED_SHOWN);
+  const rows = requestsByFeed(data, feeds);
+  // `rows` is open first, as `data` is: every open one, then the newest ended ones.
+  const shown = rows.slice(
+    0,
+    rows.filter(({ request }) => isOpenRequest(request)).length + ENDED_SHOWN,
+  );
   const onDismiss = canDismiss
-    ? (r: PodcastRequest) =>
-        dismiss.mutateAsync({ id: r.id }).catch((e: unknown) => {
+    ? async ({ request, others }: FeedRequests) => {
+        try {
+          // The row's own request last: it stands until the ones under it are gone.
+          for (const r of [...others.filter(isDismissable), request]) {
+            await dismiss.mutateAsync({ id: r.id });
+          }
+        } catch (e) {
           if (!(e instanceof CapabilityError))
             toast({ title: t('podcasts.requests.dismissFailed') });
-        })
+        }
+      }
     : undefined;
+  const dismissingId = dismiss.isPending ? dismiss.variables?.id : undefined;
   return (
     <View testID="follow-requests" className="gap-2 pt-6">
       <SectionTitle title={t('podcasts.requests.title')} small />
-      {shown.map((r) => (
+      {shown.map((row) => (
         <RequestRow
-          key={r.id}
+          key={row.request.id}
           connectionId={connectionId}
-          request={r}
+          request={row.request}
           shows={shows}
-          onDismiss={onDismiss}
-          dismissing={dismiss.isPending && dismiss.variables?.id === r.id}
+          onDismiss={onDismiss && (() => void onDismiss(row))}
+          dismissing={[row.request, ...row.others].some((r) => r.id === dismissingId)}
         />
       ))}
     </View>
@@ -89,7 +114,7 @@ function RequestRow({
   request: PodcastRequest;
   shows: readonly PodcastShow[] | undefined;
   /** Dismiss, where the server offers it; shown only on a row that failed or was cancelled. */
-  onDismiss?: (request: PodcastRequest) => void;
+  onDismiss?: () => void;
   dismissing: boolean;
 }) {
   const { t } = useTranslation();
@@ -97,8 +122,6 @@ function RequestRow({
   const { openPodcastShow } = useOpen();
   const open = isOpenRequest(request);
   const failed = !open && request.state !== 'done' && request.state !== 'cancelled';
-  // The rows the server lets Dismiss take off (an ended state this build doesn't know isn't).
-  const dismissable = request.state === 'failed' || request.state === 'cancelled';
   const show = requestShow(request);
   const label = requestLabel(request, shows);
   return (
@@ -126,9 +149,11 @@ function RequestRow({
           ) : null}
         </View>
         {failed ? (
-          <Text variant="caption" testID={`follow-request-reason-${request.id}`}>
-            {t(requestReasonKey(request.error?.code))}
-          </Text>
+          <RequestReason
+            connectionId={connectionId}
+            reasonKey={requestReasonKey(request.error?.code)}
+            testID={`follow-request-reason-${request.id}`}
+          />
         ) : null}
       </View>
       {show ? (
@@ -139,12 +164,12 @@ function RequestRow({
           onPress={() => openPodcastShow(connectionId, show.libraryId, show.path)}
         />
       ) : null}
-      {onDismiss && dismissable ? (
+      {onDismiss && isDismissable(request) ? (
         <Button
           variant="ghost"
           size="icon"
           loading={dismissing}
-          onPress={() => onDismiss(request)}
+          onPress={onDismiss}
           accessibilityLabel={t('podcasts.requests.dismissLabel', { title: label })}
           testID={`follow-request-dismiss-${request.id}`}
         >
