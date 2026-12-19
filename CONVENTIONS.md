@@ -4641,13 +4641,12 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   `cancelAll`) wherever it was going; its events stay in the outbox until a sign-out discards them. It is the upload's only: no request of the app's own, no download and
   nothing on Wear takes an address from it. Otherwise nothing is handed over. A refresh is scheduled
   for what still waits (`handOverUnsent`), and before a background send too: the wake can end, or the
-  app be suspended, during it. watchOS decides when that refresh comes, and can refuse it: it runs one only for an app
-  with a complication on the active watch face, and ours has none, so today every one is refused
-  (Carousel's log, watchOS 26.5 and 27.2 simulators: "BAR is no longer supported for apps in the dock", fe#670) and what
-  waits goes by the system's upload or the next time the app runs. Never rely on the refresh alone. Scheduling
-  still succeeds, so nothing in the app shows the refusal. `BGTaskSchedulerPermittedIdentifiers` in
-  `targets/watch/Info.plist` names the task only because SwiftUI on watchOS 27 also registers it with
-  BackgroundTasks, which logs "Registration rejected" otherwise; with a complication the refresh runs with or without the key. A launch in the background that
+  app be suspended, during it. watchOS decides when that refresh comes, and gives one only to an app with a complication on the
+  active watch face (Apple's "Using background tasks"). Ours has none, so the simulators refuse every one
+  (watchOS 26.5 and 27.2; Carousel logs "BAR is no longer supported for apps in the dock", fe#670; no real watch
+  checked), though scheduling it reports no error. What waits goes by the system's upload or the next time the app
+  runs: never rely on the refresh alone. `BGTaskSchedulerPermittedIdentifiers` in `targets/watch/Info.plist` does not
+  change this (its comment says what it is for). A launch in the background that
   reads back listening a crash left asks for one as well (`scheduleRecovered`). With no pick yet there is
   no client ("No token to an address not proven" below). `GET /addresses` is read at each foreground under the capability
   (`mergeAddresses`, the phone's `refreshAddresses`; shared cases in `address-merge.json`, read by
