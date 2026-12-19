@@ -180,7 +180,9 @@ class Outbox(
       for ((key, cut) in SentPlace.lastIn(events.filter { it.id !in known })) {
         val open = carried
         if (open != null && open.first == key) {
-          // The wire event clamps its end to its start. Keep the time actually heard if the clock went back.
+          // The wire event holds its end to its start, and so does places.json (`PlaceStore.recover`).
+          // This record keeps the time actually heard if the clock went back: it is weighed against
+          // the cuts made after it, on that clock.
           restored[key] = open.second
         } else {
           // A bare move can emit a heard cut without carrying a five-second place.

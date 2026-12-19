@@ -4507,12 +4507,11 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   sync answered (else after an hour), on a rate change and on going to the background; kept every
   5 s; a kill's open span is recovered at launch. Both intervals go by the wall clock. Once it was set
   back the keep is due at once and every 5 s again (`Spans.due`, fe#460, as are `PICKED_UP_AFTER` and
-  `Offers.OFFER_REPEAT`), but the 15 s cut waits until the clock catches up (`Spans.cutDue`): the
-  span stays whole until then, or until something else closes it (a pause, a move), as offline. A
-  cut there would end it held to its start, on the later clock, and the server, ordering a batch by
-  its ends, would put it after all that was played since. The place recovered from such a span is dated no earlier than the
-  span's start (its event's time; on Wear `PlaceStore.recover`), so the watch's own row of the cut
-  before it does not read as newer offline. A bare move and a move to nowhere go as on the
+  `Offers.OFFER_REPEAT`), but the 15 s cut, and Wear's stall check with it, waits until the clock
+  catches up (`Spans.cutDue` says why): the span stays whole until then, or until something else
+  closes it (a pause, a move), as offline. The place recovered from such a span is dated no earlier
+  than the span's start (its event's time; on Wear `PlaceStore.recover`), so the watch's own row of
+  the cut before it does not read as newer offline. A bare move and a move to nowhere go as on the
   phone (`Spans.isBareMove`, `Spans.movesNowhere`; the phone's `spanIsBareMove`, `movesNowhere`).
   Stay is the phone's too (row 9c-2): `SpanRecorder.standBy(..., stay:)` with `stay` = the
   cached `/server`'s `listening_stay` (`AppModel.takesStay`), a Stay sent at once, playing or
