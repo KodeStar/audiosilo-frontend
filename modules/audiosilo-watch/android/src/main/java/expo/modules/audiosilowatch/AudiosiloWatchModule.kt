@@ -1,6 +1,6 @@
 // The JS bridge over WearLink.kt on Android (the iOS one is ios/AudiosiloWatchModule.swift, over
 // WatchConnectivity). Its TS surface is modules/audiosilo-watch/index.ts, used only by
-// src/watch/link.native.ts: the same functions and event, plus `openInstallOnWatch`.
+// src/watch/link.native.ts: the same functions and event, with `openInstallOnWatch` and without `isAAC`.
 package expo.modules.audiosilowatch
 
 import android.util.Log
@@ -61,8 +61,8 @@ class AudiosiloWatchModule : Module() {
     AsyncFunction("getSnapshot") Coroutine { -> WearLink.snapshot(context) }
 
     // A `book` put once this answered is behind it: the watch takes the `pair` first. A refusal
-    // (NoWatchException, BadMessageException, PairCancelledException, a Data Layer error) rejects;
-    // nothing was sent.
+    // (NoWatchException, BadMessageException, PairCancelledException) rejects, nothing sent. So does a
+    // Data Layer error, or no answer, where the put may still land.
     AsyncFunction("sendPair") Coroutine { message: Map<String, Any?> -> WearLink.send(context, message) }
 
     // Never rejects: with no Data Layer answer the cancellation is kept and tried again.

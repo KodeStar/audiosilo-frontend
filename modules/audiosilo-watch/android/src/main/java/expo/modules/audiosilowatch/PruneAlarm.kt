@@ -3,8 +3,7 @@
 // time and turns the receiver under one lock, so a retry set from the alarm's receiver (outside
 // WearLink's `lock`) and a send arming its pair never leave the receiver off with an alarm set.
 // Two things turn the receiver off: `arm(null)`, which WearLink calls only under its `lock`, from
-// what the Data Layer holds then, and the last retry spent with nothing armed since its alarm went
-// off (`retry`), so a Data Layer that never answers does not start the app at every boot (fe#410).
+// what the Data Layer holds then, and the last retry spent (`retry`).
 // Pure (the alarm and the receiver are `Device`'s), so it is tested.
 package expo.modules.audiosilowatch
 
@@ -36,12 +35,15 @@ class PruneAlarm(private val device: Device) {
 
   /**
    * The `attempt`th retry of a sweep that did not get through, from `now` (`WearRules.pruneRetryDelayMs`):
-   * it takes the alarm's place. With the retries spent the receiver goes off, unless a send (or a
-   * sweep) armed a deadline since the alarm went off: that one needs it. The next `arm`, at the next
-   * send or the app's next start, is applied whatever it is, and turns it on again.
+   * it takes the alarm's place. None when the last answer left nothing to prune. With the retries
+   * spent the receiver goes off, so a Data Layer that never answers does not start the app at every
+   * boot (fe#410), unless a send (or a sweep) armed a deadline since the alarm went off: that one
+   * needs it. The next `arm`, at the next send or the app's next start, is applied whatever it is,
+   * and turns it on again.
    */
   @Synchronized
   fun retry(now: Long, attempt: Int) {
+    if (armedAt == null) return
     val delay = WearRules.pruneRetryDelayMs(attempt)
     if (delay != null) set(now + delay, attempt) else if (armedAt == UNKNOWN) device.bootReceiver(on = false)
   }

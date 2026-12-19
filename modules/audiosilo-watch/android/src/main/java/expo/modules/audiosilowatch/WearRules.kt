@@ -275,9 +275,9 @@ object WearRules {
       .filter { item ->
         val node = pairNode(item) ?: return@filter false
         if (sendingTo != null && node != sendingTo) return@filter true
-        if (item.payload?.let { cancelled(it, cancels) } == true) return@filter true
-        val expires = item.payload?.let(::expiresAt) ?: return@filter true
-        now >= expires
+        val pair = item.payload ?: return@filter true
+        val expires = expiresAt(pair) ?: return@filter true
+        now >= expires || cancelled(pair, cancels)
       }
       .map { it.path }
 

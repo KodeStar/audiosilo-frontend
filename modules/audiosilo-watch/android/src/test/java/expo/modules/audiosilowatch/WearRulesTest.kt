@@ -642,6 +642,21 @@ class PruneAlarmTest {
     assertEquals(5_000L, phone.alarmAt)
   }
 
+  // A cancelled pair's sweep that timed out, with nothing held as of the last answer: no wake-ups.
+  @Test
+  fun nothingLeftToPruneSetsNoRetry() {
+    val phone = Phone()
+    val alarm = PruneAlarm(phone)
+    alarm.arm(null)
+    val before = phone.did.size
+    alarm.retry(0L, 1)
+    assertEquals(before, phone.did.size)
+    // A new process does not know yet.
+    val fresh = Phone()
+    PruneAlarm(fresh).retry(0L, 1)
+    assertEquals(listOf("alarm 60000 try 1", "receiver on"), fresh.did)
+  }
+
   // No alarm service: nothing is recorded as set, so the next answer tries again.
   @Test
   fun anAlarmThatCouldNotBeSetIsTriedAtTheNextAnswer() {
