@@ -1590,15 +1590,16 @@
       "device": "Sur {{device}} : {{place}}",
       "unknown": "Sur un autre appareil : {{place}}",
       "play": "Lire à partir de là",
-      "playLabel": "Lire à partir de {{place}}"
+      "playLabel": "Lire à partir de là : {{place}}"
     },
     "readingOffer": {
       "ereader": "Ta liseuse ({{device}}) est plus loin : {{place}}",
       "ereaderUnnamed": "Ta liseuse est plus loin : {{place}}",
+      "here": "Tu as lu plus loin ici : {{place}}",
       "device": "Tu as lu plus loin sur {{device}} : {{place}}",
       "unknown": "Tu as lu plus loin : {{place}}",
       "listen": "Écouter à partir de là",
-      "listenLabel": "Écouter à partir de {{place}}"
+      "listenLabel": "Écouter à partir de là : {{place}}"
     }
   },
   "bridge": {
@@ -1659,8 +1660,8 @@
       "upTo": "Jusqu'à {{value}}",
       "kept": "Aucune : il utilise la transcription qu'il a gardée",
       "keptUntil": "Aucune : il utilise la transcription qu'il a gardée (jusqu'au {{date}})",
-      "again": "Nouvelle transcription : jusqu'à {{value}}",
       "transcribes": "Transcription : jusqu'à {{value}}",
+      "again": "Nouvelle transcription : jusqu'à {{value}}",
       "noAgent": "Aucun : aucun agent IA n'est utilisé",
       "confirm": "Créer la lecture synchronisée",
       "queued": "En file d'attente. Le texte apparaîtra ici une fois terminé.",
@@ -3410,12 +3411,12 @@
   },
   "reader": {
     "read": "Lire l'ebook",
-    "readNarration": "Lire · Depuis la narration",
     "readAt": "Lire l'ebook · {{percent}} %",
-    "readNarrationLabel": "Lire depuis la narration : un ebook écrit à partir de l'audio",
+    "readNarration": "Lire · Depuis la narration",
     "readNarrationAt": "Lire · Depuis la narration · {{percent}} %",
-    "close": "Fermer le lecteur",
+    "readNarrationLabel": "Lire depuis la narration : un ebook écrit à partir de l'audio",
     "readNarrationAtLabel": "Lire depuis la narration, {{percent}} % : un ebook écrit à partir de l'audio",
+    "close": "Fermer le lecteur",
     "contents": "Table des matières",
     "smaller": "Texte plus petit",
     "larger": "Texte plus grand",

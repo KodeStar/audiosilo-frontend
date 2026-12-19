@@ -255,10 +255,9 @@ pick)` beside it for another part of the entry's state (its `dataUpdatedAt`); bo
 app's `queryClient`, never a context one. `getQueryData` stays fine in
 callbacks, effects and framework-free code. Two render reads are held on purpose: the Cast
 button's item and chapters (`use-cast-button.ts`), which a subscription would lose when the
-cache collects them with only the docked player showing; and the book page's `placedTimes`
-(`listen-from-reading.tsx`), read again only for a new reading place or map (a place placed
-during the page's life keeps its map, already cached). Jest builds the app's code with the
-compiler on too (the `src/` transform in `jest.config.js`; test files and `src/testing/` stay
+cache collects them with only the docked player showing; and the book page's `mapNotes`
+(`listen-from-reading.tsx`), read once per book (what the page learns itself is its own
+state). Jest builds the app's code with the compiler on too (the `src/` transform in `jest.config.js`; test files and `src/testing/` stay
 as written; `src/testing/react-compiler.test.ts` guards it), so a test renders what ships,
 with `--coverage` too: the compiler is a plugin there, with the preset's options, so it
 builds each file before istanbul adds its counters (why: the comment in `jest.config.js`). The
@@ -2299,20 +2298,31 @@ again too: a token made on a device ends with the sign-ins made there (the serve
   (`listen-from-reading.tsx`, owner answer Q2: that page only, no player toast, nothing in
   `store.ts`) is one line under the actions; `PlaceOfferLine` shows Track W's
   `ListeningOfferLine` when `useListeningOffer` has an offer (answered or not), else this one.
+  Both buttons' names start with the words they show ("Listen from there: Chapter 2, 4:10").
   Gates (decision 15): the place Resume plays from known (not still on its way), `readalongReady`,
   no Track W offer (nor one still being worked out: `useListeningOffer` is `undefined` while it
   reads this device's id and mirror), the book not playing and not finished; then the server's
   reading row (`useServerReadingProgress`, `qk.readingProgress`, 30 s fresh, set from this
-  device's reader saves through `onReadingSaved`); the map (`useReadalong`) only once
+  device's reader saves through `onReadingSaved`; the Read button's query too, which shows its
+  percent, "Read the ebook · 42%", never 0%: fe#470); the map only once
   `readingNewer` holds (the row newer than the listening place; never a test of its
   `progression` against the share of audio heard: front and back matter and audio of part of
-  the book skew one against the other, so only the map's time says which is further), and not
-  for a place already placed on that map (`placedTimes`, by connection, book, `generated_at`
-  and CFI, the last 64: a place behind is read off the map once); then `timeAtCfi` must land more
+  the book skew one against the other, so only the map's time says which is further). **The two
+  stamps are compared on this device's clock** (fe#643, `readingSavedAt`, `listeningSideOf`,
+  `knownSkew`): a listening row and a KOReader push carry the server's clock, this device's own
+  reading save its own (the server's once the server re-stamped one over 5 minutes ahead), and
+  another device's a clock nothing here knows, read as whichever of the two makes it later (too
+  new only offers). **The map is asked once per place** (`useTimeAtReading`): the download's
+  copy when it is the map the book names (`readalongSource`), else the server's; `mapNotes`
+  (one per book, the last 64, dropped with the connection) keeps the time of the place last
+  put on it, so a place behind is read off the map once, or that the map could not be read
+  (asked again by a visit ten minutes on, or once made again); then it is let go
+  (`subscribed`, 30 s of `gcTime`), since a map runs to 16 MiB. Then `timeAtCfi` must land more
   than `MOVE_THRESHOLD_S` past where Resume plays from (never back, never within 30 s). The
   press plays there (`play({ at: { position } })`, a `jump` span); listening is then the
   newer, so no answered key is stored; `PlaceOfferLine` holds the pressed keys of both lines
-  for the page's life (a line unmounts while the book plays). `timeAtCfi` (`readalong-map.ts`)
+  for the page's life (a line unmounts while the book plays). A place this device saved itself
+  reads "You read further here", never its own name. `timeAtCfi` (`readalong-map.ts`)
   is the start of the last sentence at or before the CFI in `cfi-order.ts`'s order (spine
   step, path steps, offset, a text step with none at `:0`; a range is its parent and start;
   assertions and side bias read past; an element's start is at its first sentence), the map's
@@ -6744,6 +6754,9 @@ Route-driven side effects (search reset on leaving the Search tab, browse scroll
   Chapters)
   (one row, a sideways scroller where it doesn't fit; the phone's column is a flex column whose cover
   slot takes what the rest leaves, `phoneCoverSize`, so the player fits without scrolling);
+  opened on the tab last picked this session (`useCompanion`, never saved), else, once the
+  lookup has answered, on the first with something to show (fe#599: Chapters for a book with no
+  notes; never Text), which it keeps while that book plays there;
   gated by `useCompanionData` (the book page's `meta-gating` rules on the live position), one reveal
   per book and the "Just met" marks in `useCompanion`, the server's `attribution` on every community
 block (`communityCredit`, Story so far's `recapMarks`; generated panels wear `GeneratedMark`,
@@ -6755,9 +6768,6 @@ under their empty state).
   `INLINE_ALL_UP_TO` rows draws only the rows near the page's visible part (`PageRows`, fed the
   page's scroll by `usePageScroll`, `page-scroll.ts`), never a virtual list nested in the page.
   That window is iOS and Android only, and off with VoiceOver or TalkBack on (`useScreenReader`):
-  opened on the tab last picked this session (`useCompanion`, never saved), else, once the
-  lookup has answered, on the first with something to show (fe#599: Chapters for a book with no
-  notes; never Text), which it keeps while that book plays there;
   then, and always on the web (which can't tell a screen reader is on; a virtual cursor and
   find-in-page reach only drawn rows), it draws every row, so a swipe never skips a spacer. Focus
   moved in order (Tab, Full Keyboard Access, Switch Control) is not detected and skips the rows

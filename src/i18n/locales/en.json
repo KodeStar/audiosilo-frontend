@@ -1590,15 +1590,16 @@
       "device": "On {{device}}: {{place}}",
       "unknown": "On another device: {{place}}",
       "play": "Play from there",
-      "playLabel": "Play from {{place}}"
+      "playLabel": "Play from there: {{place}}"
     },
     "readingOffer": {
       "ereader": "Your e-reader ({{device}}) is further: {{place}}",
       "ereaderUnnamed": "Your e-reader is further: {{place}}",
+      "here": "You read further here: {{place}}",
       "device": "You read further on {{device}}: {{place}}",
       "unknown": "You read further: {{place}}",
       "listen": "Listen from there",
-      "listenLabel": "Listen from {{place}}"
+      "listenLabel": "Listen from there: {{place}}"
     }
   },
   "bridge": {
@@ -1659,8 +1660,8 @@
       "upTo": "Up to {{value}}",
       "kept": "None: it uses the transcript it kept",
       "keptUntil": "None: it uses the transcript it kept (until {{date}})",
-      "again": "Transcribes again: up to {{value}}",
       "transcribes": "Transcribes: up to {{value}}",
+      "again": "Transcribes again: up to {{value}}",
       "noAgent": "None: no AI agent is used",
       "confirm": "Make read-along",
       "queued": "Queued. The text appears here when it's done.",
@@ -3410,12 +3411,12 @@
   },
   "reader": {
     "read": "Read the ebook",
-    "readNarration": "Read · From the narration",
     "readAt": "Read the ebook · {{percent}}%",
-    "readNarrationLabel": "Read from the narration: an ebook written from the audio",
+    "readNarration": "Read · From the narration",
     "readNarrationAt": "Read · From the narration · {{percent}}%",
-    "close": "Close the reader",
+    "readNarrationLabel": "Read from the narration: an ebook written from the audio",
     "readNarrationAtLabel": "Read from the narration, {{percent}}%: an ebook written from the audio",
+    "close": "Close the reader",
     "contents": "Contents",
     "smaller": "Smaller text",
     "larger": "Larger text",

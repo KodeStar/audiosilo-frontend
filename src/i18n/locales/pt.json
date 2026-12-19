@@ -1590,15 +1590,16 @@
       "device": "No {{device}}: {{place}}",
       "unknown": "Noutro dispositivo: {{place}}",
       "play": "Ouvir a partir daí",
-      "playLabel": "Ouvir a partir de {{place}}"
+      "playLabel": "Ouvir a partir daí: {{place}}"
     },
     "readingOffer": {
       "ereader": "O teu leitor ({{device}}) está mais à frente: {{place}}",
       "ereaderUnnamed": "O teu leitor está mais à frente: {{place}}",
+      "here": "Leste mais à frente aqui: {{place}}",
       "device": "Leste mais à frente no {{device}}: {{place}}",
       "unknown": "Leste mais à frente: {{place}}",
       "listen": "Ouvir a partir daí",
-      "listenLabel": "Ouvir a partir de {{place}}"
+      "listenLabel": "Ouvir a partir daí: {{place}}"
     }
   },
   "bridge": {
@@ -1659,8 +1660,8 @@
       "upTo": "Até {{value}}",
       "kept": "Nenhuma: usa a transcrição que guardou",
       "keptUntil": "Nenhuma: usa a transcrição que guardou (até {{date}})",
-      "again": "Volta a transcrever: até {{value}}",
       "transcribes": "Transcreve: até {{value}}",
+      "again": "Volta a transcrever: até {{value}}",
       "noAgent": "Nenhum: não é usado nenhum agente de IA",
       "confirm": "Criar leitura sincronizada",
       "queued": "Em fila. O texto aparece aqui quando terminar.",
@@ -3410,12 +3411,12 @@
   },
   "reader": {
     "read": "Ler o ebook",
-    "readNarration": "Ler · A partir da narração",
     "readAt": "Ler o ebook · {{percent}}%",
-    "readNarrationLabel": "Ler a partir da narração: um ebook escrito a partir do áudio",
+    "readNarration": "Ler · A partir da narração",
     "readNarrationAt": "Ler · A partir da narração · {{percent}}%",
-    "close": "Fechar o leitor",
+    "readNarrationLabel": "Ler a partir da narração: um ebook escrito a partir do áudio",
     "readNarrationAtLabel": "Ler a partir da narração, {{percent}}%: um ebook escrito a partir do áudio",
+    "close": "Fechar o leitor",
     "contents": "Índice",
     "smaller": "Texto mais pequeno",
     "larger": "Texto maior",

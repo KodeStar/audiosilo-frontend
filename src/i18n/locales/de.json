@@ -1590,15 +1590,16 @@
       "device": "Auf {{device}}: {{place}}",
       "unknown": "Auf einem anderen Gerät: {{place}}",
       "play": "Dort weiterhören",
-      "playLabel": "Ab {{place}} abspielen"
+      "playLabel": "Dort weiterhören: {{place}}"
     },
     "readingOffer": {
       "ereader": "Dein E-Reader ({{device}}) ist weiter: {{place}}",
       "ereaderUnnamed": "Dein E-Reader ist weiter: {{place}}",
+      "here": "Hier hast du weiter gelesen: {{place}}",
       "device": "Auf {{device}} hast du weiter gelesen: {{place}}",
       "unknown": "Du hast weiter gelesen: {{place}}",
       "listen": "Dort weiterhören",
-      "listenLabel": "Ab {{place}} hören"
+      "listenLabel": "Dort weiterhören: {{place}}"
     }
   },
   "bridge": {
@@ -1659,8 +1660,8 @@
       "upTo": "Bis zu {{value}}",
       "kept": "Keine: Sie nutzt die aufbewahrte Transkription",
       "keptUntil": "Keine: Sie nutzt die aufbewahrte Transkription (bis {{date}})",
-      "again": "Neue Transkription: bis zu {{value}}",
       "transcribes": "Transkription: bis zu {{value}}",
+      "again": "Neue Transkription: bis zu {{value}}",
       "noAgent": "Keine: Es wird kein KI-Agent verwendet",
       "confirm": "Mitlesen erstellen",
       "queued": "In der Warteschlange. Der Text erscheint hier, sobald es fertig ist.",
@@ -3410,12 +3411,12 @@
   },
   "reader": {
     "read": "E-Book lesen",
-    "readNarration": "Lesen · Aus der Erzählung",
     "readAt": "E-Book lesen · {{percent}} %",
-    "readNarrationLabel": "Lesen aus der Erzählung: ein aus dem Hörbuch geschriebenes E-Book",
+    "readNarration": "Lesen · Aus der Erzählung",
     "readNarrationAt": "Lesen · Aus der Erzählung · {{percent}} %",
-    "close": "Leser schließen",
+    "readNarrationLabel": "Lesen aus der Erzählung: ein aus dem Hörbuch geschriebenes E-Book",
     "readNarrationAtLabel": "Lesen aus der Erzählung, {{percent}} %: ein aus dem Hörbuch geschriebenes E-Book",
+    "close": "Leser schließen",
     "contents": "Inhalt",
     "smaller": "Kleinere Schrift",
     "larger": "Größere Schrift",

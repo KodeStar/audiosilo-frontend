@@ -42,6 +42,26 @@ describe('locales', () => {
     expect(name).toContain('X');
   });
 
+  // The same rule for the book page's place offers (fe#643: "Listen from Chapter 2, 4:10"
+  // beside a visible "Listen from there") and Read on an ebook made from the narration,
+  // whose visible dots are punctuation (fe#470 adds the percent to both).
+  it.each(Object.entries(LOCALES))(
+    '%s names the place offers and Read by what they show',
+    (_, l) => {
+      const { placeOffer, readingOffer } = l.book;
+      expect(placeOffer.playLabel.startsWith(placeOffer.play)).toBe(true);
+      expect(readingOffer.listenLabel.startsWith(readingOffer.listen)).toBe(true);
+      const words = (s: string) =>
+        s
+          .toLowerCase()
+          .replace(/[^\p{L}\p{N}%{}']+/gu, ' ')
+          .trim();
+      const r = l.reader;
+      expect(words(r.readNarrationLabel).startsWith(words(r.readNarration))).toBe(true);
+      expect(words(r.readNarrationAtLabel).startsWith(words(r.readNarrationAt))).toBe(true);
+    },
+  );
+
   // The output pill opens AirPlay (iOS, Safari) or Android's output switcher; casting has
   // its own button (src/cast). Its name must not promise Cast.
   it.each(Object.entries(LOCALES))('%s names the output pill without Cast', (_, l) => {

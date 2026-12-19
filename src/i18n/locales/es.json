@@ -1590,15 +1590,16 @@
       "device": "En {{device}}: {{place}}",
       "unknown": "En otro dispositivo: {{place}}",
       "play": "Reproducir desde ahí",
-      "playLabel": "Reproducir desde {{place}}"
+      "playLabel": "Reproducir desde ahí: {{place}}"
     },
     "readingOffer": {
       "ereader": "Tu lector electrónico ({{device}}) va más adelante: {{place}}",
       "ereaderUnnamed": "Tu lector electrónico va más adelante: {{place}}",
+      "here": "Leíste más adelante aquí: {{place}}",
       "device": "Leíste más adelante en {{device}}: {{place}}",
       "unknown": "Leíste más adelante: {{place}}",
       "listen": "Escuchar desde ahí",
-      "listenLabel": "Escuchar desde {{place}}"
+      "listenLabel": "Escuchar desde ahí: {{place}}"
     }
   },
   "bridge": {
@@ -1659,8 +1660,8 @@
       "upTo": "Hasta {{value}}",
       "kept": "Ninguna: usa la transcripción que guardó",
       "keptUntil": "Ninguna: usa la transcripción que guardó (hasta el {{date}})",
-      "again": "Vuelve a transcribir: hasta {{value}}",
       "transcribes": "Transcribe: hasta {{value}}",
+      "again": "Vuelve a transcribir: hasta {{value}}",
       "noAgent": "Ninguno: no se usa ningún agente de IA",
       "confirm": "Crear lectura sincronizada",
       "queued": "En cola. El texto aparecerá aquí cuando termine.",
@@ -3410,12 +3411,12 @@
   },
   "reader": {
     "read": "Leer el ebook",
-    "readNarration": "Leer · Desde la narración",
     "readAt": "Leer el ebook · {{percent}} %",
-    "readNarrationLabel": "Leer desde la narración: un ebook escrito a partir del audio",
+    "readNarration": "Leer · Desde la narración",
     "readNarrationAt": "Leer · Desde la narración · {{percent}} %",
-    "close": "Cerrar el lector",
+    "readNarrationLabel": "Leer desde la narración: un ebook escrito a partir del audio",
     "readNarrationAtLabel": "Leer desde la narración, {{percent}} %: un ebook escrito a partir del audio",
+    "close": "Cerrar el lector",
     "contents": "Contenido",
     "smaller": "Texto más pequeño",
     "larger": "Texto más grande",
