@@ -67,11 +67,12 @@ jest.mock('@/components/shell/tab-root-nav', () => ({
     return mockLayout === 'phone' ? children : <View testID={`sub-nav-${id}`}>{children}</View>;
   },
 }));
-let mockAccess = 'allowed';
+// `useOffersAddShows`' own rule is shows-actions.test.tsx's.
+let mockOffersAdd = true;
 jest.mock('./shows-actions', () => {
   const { Text } = jest.requireActual('react-native');
   return {
-    useAddShowsAccess: () => mockAccess,
+    useOffersAddShows: () => mockOffersAdd,
     ShowsActions: ({ libraryId }: { libraryId: number }) => (
       <Text testID="actions">{`actions ${libraryId}`}</Text>
     ),
@@ -91,7 +92,7 @@ beforeEach(() => {
   mockShowsState = {};
   mockDeviceOnline = true;
   mockRefetch.mockReset();
-  mockAccess = 'allowed';
+  mockOffersAdd = true;
   mockOpenFind.mockReset();
 });
 
@@ -159,14 +160,14 @@ describe('PodcastShowsMode actions (Bridge Phase 2d-2)', () => {
     expect(screen.getByTestId('notice')).toBeTruthy();
   });
 
-  it('offers Add shows on an empty library to a listener who may add', async () => {
+  it('offers Add shows on an empty library where it is offered', async () => {
     await mount();
     await fireEvent.press(screen.getByRole('button', { name: 'Add shows' }));
     expect(mockOpenFind).toHaveBeenCalledWith('c1', 7);
   });
 
-  it('keeps the plain empty state for one who may not', async () => {
-    mockAccess = 'kid';
+  it('keeps the plain empty state where it is not', async () => {
+    mockOffersAdd = false;
     await mount();
     expect(screen.queryByRole('button', { name: 'Add shows' })).toBeNull();
   });

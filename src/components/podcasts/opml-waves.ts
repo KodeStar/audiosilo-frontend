@@ -107,6 +107,8 @@ export type AccountRefusal = (typeof ACCOUNT_REFUSALS)[number];
 const PERMANENT_REFUSALS: readonly string[] = [
   'privacy_conflict',
   'invalid_feed_url',
+  // A feed on a local network, until the Bridge's setting allows it (fe#608).
+  'blocked_address',
   ...ACCOUNT_REFUSALS,
 ];
 

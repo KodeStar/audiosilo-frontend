@@ -11,6 +11,8 @@ jest.mock('@/lib/device-online', () => ({
   useDeviceOnline: () => mockOnline,
 }));
 
+const mockOpenUrl = jest.fn();
+jest.mock('@/lib/support', () => ({ openExternalUrl: (u: string) => mockOpenUrl(u) }));
 const mockOpenShow = jest.fn();
 jest.mock('@/lib/open', () => ({
   useOpen: () => ({ openPodcastShow: (...a: unknown[]) => mockOpenShow(...a) }),
@@ -30,6 +32,8 @@ jest.mock('@/api/hooks', () => {
 });
 
 /* eslint-disable import/first */
+import { useSession } from '@/stores/session';
+
 import { FollowByUrl } from './follow-by-url';
 /* eslint-enable import/first */
 
@@ -48,6 +52,8 @@ beforeEach(() => {
   mockOnline = true;
   mockFollow.mockReset();
   mockOpenShow.mockReset();
+  mockOpenUrl.mockReset();
+  useSession.setState({ connections: [] });
 });
 
 describe('FollowByUrl', () => {
@@ -117,6 +123,52 @@ describe('FollowByUrl', () => {
       expect(screen.queryByTestId('follow-by-url-adding')).toBeNull();
       expect(screen.getByTestId('follow-by-url-failed').props.children).toBe(
         "Couldn't add the show. That address isn't a podcast feed.",
+      );
+    });
+
+    // fe#608: an address refused here must not show beside the last Follow's failure.
+    it.each(['not a url', ''])('clears the last result on a new Follow of %j', async (next) => {
+      const view = await asked();
+      mockRequests = [
+        request({ state: 'failed', error: { code: 'blocked_address', message: '' } }),
+      ];
+      await rerender(view);
+      expect(screen.getByTestId('follow-by-url-failed')).toBeTruthy();
+      await follow(next);
+      expect(screen.queryByTestId('follow-by-url-failed')).toBeNull();
+      expect(mockFollow).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      [
+        'an admin what allows it',
+        { role: 'admin' },
+        "Couldn't add the show. That address is on a local network. To allow it, add its range to podcasts.allow_networks (AUDIOSILO_BRIDGE_PODCASTS_ALLOW_NETWORKS) on your Bridge, then restart the Bridge.",
+        true,
+      ],
+      [
+        'a listener who can allow it',
+        { role: 'user' },
+        "Couldn't add the show. That address is on a local network. The person who runs your server can allow it.",
+        false,
+      ],
+    ])("tells %s for a local network's feed, with no Try again", async (_, user, copy, guide) => {
+      useSession.setState({
+        connections: [{ id: 'c1', name: 'H', serverUrl: 'u', token: 't', user } as never],
+      });
+      const view = await asked();
+      mockRequests = [
+        request({ state: 'failed', error: { code: 'blocked_address', message: '' } }),
+      ];
+      await rerender(view);
+      expect(screen.getByTestId('follow-by-url-failed').props.children).toBe(copy);
+      expect(screen.queryByText(/try again/i)).toBeNull();
+      const link = screen.queryByRole('button', { name: 'Feeds on your local network' });
+      expect(link !== null).toBe(guide);
+      if (!link) return;
+      await fireEvent.press(link);
+      expect(mockOpenUrl).toHaveBeenCalledWith(
+        'https://docs.audiosilo.app/users/getting-started/running-a-bridge#feeds-on-your-local-network',
       );
     });
 

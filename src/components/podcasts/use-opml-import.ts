@@ -8,6 +8,7 @@ import { useOptionalApi } from '@/api/provider';
 import type { MyPodcasts, OpmlImportRow, PodcastRequest } from '@/api/types';
 import { toast } from '@/components/ui/toast';
 import { FOLLOW_REQUEST_POLL_MS } from '@/lib/podcast-requests';
+import { noteRequestFeeds } from '@/lib/request-feeds';
 import { onForeground } from '@/lib/when-active';
 import { mayActFor } from '@/stores/profiles';
 
@@ -99,6 +100,17 @@ export function useOpmlImport(connectionId: string, libraryId: number) {
       if (requests) setEnded((seen) => rememberEnded(seen, requests));
     });
   }, [importing, qc, connectionId]);
+  // The feed each row's request is for, so Shows being added keeps one row for a feed that
+  // was followed by its address too (`requestsByFeed`).
+  const rows = state?.rows;
+  useEffect(() => {
+    if (!rows) return;
+    const made = rows.flatMap((r) => {
+      const feedUrl = rowFeedUrl(feeds, r);
+      return r.request_id !== null && feedUrl ? [{ id: r.request_id, feedUrl }] : [];
+    });
+    noteRequestFeeds(connectionId, made);
+  }, [rows, feeds, connectionId]);
   const waves = useRef<OpmlWaves | null>(null);
   const drop = useCallback(() => {
     waves.current?.dispose();

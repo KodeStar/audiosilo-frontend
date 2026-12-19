@@ -33,6 +33,7 @@ import {
   type WaveState,
   type WaveStatus,
 } from './opml-waves';
+import { RequestReason } from './request-reason';
 import { type OpmlImport, withRetries } from './use-opml-import';
 
 /** A countdown's line, by why the waves wait. */
@@ -227,6 +228,7 @@ function ImportProgress({
           {rows.map((row, i) => (
             <ImportRow
               key={row.outline_index}
+              connectionId={connectionId}
               row={row}
               title={titles?.get(row.outline_index) ?? null}
               number={i + 1}
@@ -235,7 +237,7 @@ function ImportProgress({
                   ? null
                   : (numbers.get(row.duplicate_of) ?? row.duplicate_of)
               }
-              reasonKey={importRowReasonKey(row, known)}
+              reasonKey={importRowReasonKey(row)}
               busy={retries[row.outline_index]?.kind === 'busy'}
               onRetry={online && canRetryRow(row) ? retryRow : undefined}
             />
@@ -269,6 +271,7 @@ function StatusText({ status, rows }: { status: WaveStatus; rows: readonly OpmlI
 }
 
 const ImportRow = memo(function ImportRow({
+  connectionId,
   row,
   title,
   number,
@@ -277,6 +280,7 @@ const ImportRow = memo(function ImportRow({
   busy,
   onRetry,
 }: {
+  connectionId: string;
   row: OpmlImportRow;
   /** The list's own name for it (`outlineTitles`), when it has one. */
   title: string | null;
@@ -322,9 +326,11 @@ const ImportRow = memo(function ImportRow({
             : t(importRowKey(row))}
         </Text>
         {reasonKey ? (
-          <Text variant="caption" testID={`opml-row-reason-${row.outline_index}`}>
-            {t(reasonKey)}
-          </Text>
+          <RequestReason
+            connectionId={connectionId}
+            reasonKey={reasonKey}
+            testID={`opml-row-reason-${row.outline_index}`}
+          />
         ) : null}
       </View>
       {onRetry ? (

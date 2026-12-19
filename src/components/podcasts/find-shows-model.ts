@@ -213,19 +213,10 @@ export function importRowKey(row: Pick<OpmlImportRow, 'status'>): ParseKeys {
   }
 }
 
-/** Why an import row could not be added, or null when it says nothing more: an `error`
- * row in the words of its follow request's failure when the requests list it (a queued
- * row that ended, or a `recently_failed` one naming the failed request), else by the row's
- * own code. */
-export function importRowReasonKey(
-  row: Pick<OpmlImportRow, 'status' | 'error' | 'request_id'>,
-  requests: readonly PodcastRequest[] | undefined,
-): ParseKeys | null {
-  if (row.status !== 'error') return null;
-  const request =
-    row.request_id === null ? undefined : requests?.find((r) => r.id === row.request_id);
-  if (request?.error) return requestReasonKey(request.error.code);
-  if (!row.error) return null;
+/** Why an import row (of `liveImportRows`, which puts its request's failure on it) could not
+ * be added, or null when it says nothing more. */
+export function importRowReasonKey(row: Pick<OpmlImportRow, 'status' | 'error'>): ParseKeys | null {
+  if (row.status !== 'error' || !row.error) return null;
   switch (row.error.code) {
     case 'recently_failed':
       return 'podcasts.import.reason.recentlyFailed';
@@ -274,6 +265,36 @@ export function requestLabel(
   const added = requestShow(r);
   const title = added ? shows?.find((s) => s.path === added.path)?.title : undefined;
   return title || r.title || r.feed;
+}
+
+/** A feed's row in Shows being added: its request, and the feed's other ones under it. */
+export type FeedRequests = { request: PodcastRequest; others: PodcastRequest[] };
+
+/**
+ * A library's follow requests as one row per feed (fe#608): the same feed followed by its
+ * address and again from an imported list is two requests on the server. `requests` in
+ * `libraryRequests`' order (open first, then newest), so a feed's row is its open request,
+ * else its newest. `feeds` is the feed each request was made for, where this app made it
+ * (`useRequestFeeds`): a request's own `feed` is redacted to its host, and two shows on one
+ * host must stay two rows, so a request whose feed isn't known keeps a row of its own. A
+ * row with no name takes one the feed was followed with before.
+ */
+export function requestsByFeed(
+  requests: readonly PodcastRequest[],
+  feeds: ReadonlyMap<number, string>,
+): FeedRequests[] {
+  const rows = new Map<string | number, FeedRequests>();
+  for (const r of requests) {
+    const key = feeds.get(r.id) ?? r.id;
+    const row = rows.get(key);
+    if (!row) {
+      rows.set(key, { request: r, others: [] });
+      continue;
+    }
+    row.others.push(r);
+    if (!row.request.title && r.title) row.request = { ...row.request, title: r.title };
+  }
+  return [...rows.values()];
 }
 
 /** How a follow request ended, read from the live follow requests: `null` while it is
@@ -342,8 +363,12 @@ export function withEndedRequests(
   return gone.length ? [...requests, ...gone] : requests;
 }
 
-/** An import's rows with each queued one's request read live: followed once it ended
- * done, cancelled, or an error (with the request's error) once it ended otherwise. A
+/** An import's rows with each request they stand for read live (a queued row's, and the
+ * failed one a `recently_failed` row only names): followed once it ended done, cancelled,
+ * or an error (with the request's error) once it ended otherwise, which the row's reason
+ * (`importRowReasonKey`) and its Try again (`canRetryImportRow`) go by. A `recently_failed`
+ * row takes only an error: the server counts a request stopped while its feed refused it
+ * as a failure too, listed `cancelled` with no error, and this import was not cancelled. A
  * request the list does not hold stands as the import's answer said: the import's own
  * requests are newer than any list's cut-off, and a list read before a wave's requests
  * landed must not end them (one dismissed since it ended is kept: `withEndedRequests`). */
@@ -352,8 +377,10 @@ export function liveImportRows(
   requests: readonly PodcastRequest[] | undefined,
 ): OpmlImportRow[] {
   return rows.map((r) => {
-    if (!isQueuedRow(r)) return r;
+    const recent = r.error?.code === 'recently_failed';
+    if (!isQueuedRow(r) && !recent) return r;
     const end = requestEnd(requests, r.request_id);
+    if (recent && end?.kind !== 'failed') return r;
     switch (end?.kind) {
       case 'following':
         return { ...r, status: 'followed', path: r.path ?? end.path };
@@ -367,8 +394,9 @@ export function liveImportRows(
   });
 }
 
-/** Whether repeating the same feed request can help. Privacy and account refusals need
- * a change outside this row; cancelled or transient failures can be tried again. */
+/** Whether repeating the same feed request can help. Privacy and account refusals, and a
+ * feed on a local network, need a change outside this row; cancelled or transient failures
+ * can be tried again. */
 export function canRetryImportRow(row: Pick<OpmlImportRow, 'status' | 'error'>): boolean {
   if (row.status === 'cancelled') return true;
   if (row.status !== 'error') return false;

@@ -3208,6 +3208,16 @@
       },
       "unavailable": "Ahora no se pueden añadir programas",
       "unavailableHint": "Pregunta a quien administra tu servidor: puede que los podcasts estén desactivados o que ahora no pueda añadir programas.",
+      "admin": {
+        "off": "Los pódcasts están desactivados",
+        "offHint": "Activa el módulo de pódcasts en la consola de administración, en Servidor > Ajustes > Módulos.",
+        "offline": "Tu Bridge no está en línea",
+        "offlineHint": "Para añadir programas hace falta un Bridge vinculado y en marcha. Revísalo en la consola de administración, en Servidor > Ajustes > Bridge.",
+        "noFeature": "Tu Bridge no puede añadir programas",
+        "noFeatureHint": "Está en línea, pero no ofrece pódcasts. Actualiza el Bridge y revísalo en la consola de administración, en Servidor > Ajustes > Bridge.",
+        "openModules": "Abrir los ajustes de Módulos",
+        "openBridge": "Abrir los ajustes de Bridge"
+      },
       "kid": "Pide a un adulto que añada programas.",
       "demo": "En la demo no se pueden añadir programas.",
       "search": {
@@ -3306,11 +3316,13 @@
         "notFound": "No se encontró nada en esa dirección.",
         "denied": "El feed rechazó la solicitud. Puede que necesite iniciar sesión.",
         "localAddress": "Esa dirección está en una red local. Quien administra tu servidor puede permitirla.",
+        "localAddressAdmin": "Esa dirección está en una red local. Para permitirla, añade su rango a podcasts.allow_networks (AUDIOSILO_BRIDGE_PODCASTS_ALLOW_NETWORKS) en tu Bridge y reinícialo.",
         "tooLarge": "Ese feed es demasiado grande.",
         "feedError": "El servidor del feed respondió con un error. Inténtalo más tarde.",
         "redirectLoop": "La dirección del feed redirige demasiadas veces.",
         "interrupted": "Se interrumpió al añadirlo. Vuelve a seguir el feed para intentarlo de nuevo."
       },
+      "localFeedsGuide": "Feeds en tu red local",
       "dismissLabel": "Descartar {{title}}",
       "dismissFailed": "No se pudo descartar. Inténtalo de nuevo."
     },

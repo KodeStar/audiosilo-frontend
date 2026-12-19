@@ -7,6 +7,13 @@ describe('adminConsoleUrl', () => {
     expect(adminConsoleUrl('https://h:8080')).toBe('https://h:8080/admin');
     expect(adminConsoleUrl('https://h:8080/', 'setup')).toBe('https://h:8080/admin/setup');
   });
+
+  // The console's own address for a settings topic (admin-ui router: `/server?topic=`).
+  it('names a Server > Settings topic', () => {
+    expect(adminConsoleUrl('https://h:8080/', 'server?topic=bridge')).toBe(
+      'https://h:8080/admin/server?topic=bridge',
+    );
+  });
 });
 
 describe('adminConnection', () => {
@@ -21,5 +28,13 @@ describe('adminConnection', () => {
   it('looks only at the given connections', () => {
     expect(adminConnection(list, ['a', 'c'])?.id).toBe('c');
     expect(adminConnection(list, ['a'])).toBeUndefined();
+  });
+
+  it("never takes a household member or the demo for the server's admin", () => {
+    const as = (user: object) =>
+      adminConnection([{ ...conn('a', 'admin'), user: { role: 'admin', ...user } } as never]);
+    expect(as({})?.id).toBe('a');
+    expect(as({ member_kind: 'grownup' })).toBeUndefined();
+    expect(as({ is_demo: true })).toBeUndefined();
   });
 });

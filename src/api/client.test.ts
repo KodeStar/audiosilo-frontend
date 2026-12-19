@@ -4408,6 +4408,24 @@ describe('ApiClient Add from LibriVox (LibriVox L6, admin)', () => {
     finished_at: null,
   };
 
+  it('reads the managed modules with GET /admin/modules, none for a null list', async () => {
+    const podcasts = {
+      id: 'podcasts',
+      enabled: true,
+      active: false,
+      requires_bridge: 'podcast',
+      bridge_state: 'offline',
+    };
+    const fetchMock = installFetch(() => ({ status: 200, body: { modules: [podcasts] } }));
+    await expect(c().adminModules()).resolves.toEqual({ modules: [podcasts] });
+    expect(sent(fetchMock)).toMatchObject({
+      url: 'https://h/api/v1/admin/modules',
+      method: 'GET',
+    });
+    installFetch(() => ({ status: 200, body: { modules: null } }));
+    await expect(c().adminModules()).resolves.toEqual({ modules: [] });
+  });
+
   it('searches with GET /admin/librivox/search?q= (no lang or limit)', async () => {
     const fetchMock = installFetch(() => ({ status: 200, body: { results: [hit] } }));
     await expect(c().librivoxSearch("Johnny Crow's")).resolves.toEqual({ results: [hit] });

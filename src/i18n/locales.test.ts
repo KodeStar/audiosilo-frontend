@@ -147,7 +147,9 @@ describe('locales', () => {
 
   // Podcasts (Bridge 2d-1): every string in every language, including each reason an
   // episode could not be fetched (`fetchReasonKey`), and none names the Bridge or uses
-  // an em dash.
+  // an em dash. Only what the server's admin alone is shown names it (fe#608).
+  const forAdmin = (key: string) =>
+    key.startsWith('podcasts.find.admin.') || key === 'podcasts.requests.reason.localAddressAdmin';
   const podcastStrings = (l: typeof en) =>
     leaves({ podcasts: l.podcasts, newEpisodes: l.home.newEpisodes, shows: l.library.modes.shows });
   it.each(Object.entries(LOCALES))('%s has every podcast string', (_, l) => {
@@ -166,8 +168,13 @@ describe('locales', () => {
       expect(keys).toContain(`podcasts.fetch.reason.${reason}`);
     }
     for (const [key, text] of podcastStrings(l)) {
-      expect([key, text]).toEqual([key, expect.not.stringMatching(/bridge|\u2014/i)]);
+      const banned = forAdmin(key) ? /\u2014/ : /bridge|\u2014/i;
+      expect([key, text]).toEqual([key, expect.not.stringMatching(banned)]);
     }
+    // The Bridge's setting under both its names, which no language may translate.
+    const { localAddressAdmin } = l.podcasts.requests.reason;
+    expect(localAddressAdmin).toContain('podcasts.allow_networks');
+    expect(localAddressAdmin).toContain('AUDIOSILO_BRIDGE_PODCASTS_ALLOW_NETWORKS');
   });
 
   // E-readers (v2.8.0 B3): every string in every language, each keeping the placeholders

@@ -23,6 +23,7 @@ jest.mock('@/api/hooks', () => ({
 /* eslint-disable import/first */
 import { mocksChanged } from '@/testing/mock-hooks';
 
+import { canRetryImportRow } from './find-shows-model';
 import { outlineTitles } from './opml-feeds';
 import { OpmlImportPanel } from './opml-import-panel';
 import type { WaveState } from './opml-waves';
@@ -406,6 +407,32 @@ describe('OpmlImportPanel', () => {
     expect(screen.getByTestId('opml-row-reason-1').props.children).toBe(
       "That address isn't a podcast feed.",
     );
+  });
+
+  it("offers no Try again for a local network's feed, a recent failure included (fe#608)", async () => {
+    const blocked = { code: 'blocked_address', message: 'x' };
+    mockRequests = [
+      { id: 9, state: 'failed', error: blocked },
+      { id: 8, state: 'failed', error: blocked },
+      { id: 7, state: 'failed', error: { code: 'dns', message: 'x' } },
+    ];
+    const recent = { code: 'recently_failed', message: 'x' };
+    const opml = importer({
+      state: state({ kind: 'done' }, [
+        row(1, { status: 'queued', request_id: 9 }),
+        row(2, { status: 'error', request_id: 8, error: recent }),
+        row(3, { status: 'error', request_id: 7, error: recent }),
+      ]),
+      canRetryRow: canRetryImportRow,
+    });
+    await render(<OpmlImportPanel opml={opml} connectionId="c1" libraryId={7} />);
+    for (const i of [1, 2]) {
+      expect(screen.getByTestId(`opml-row-reason-${i}`).props.children).toBe(
+        'That address is on a local network. The person who runs your server can allow it.',
+      );
+      expect(screen.queryByTestId(`opml-row-retry-${i}`)).toBeNull();
+    }
+    expect(screen.getByTestId('opml-row-retry-3')).toBeTruthy();
   });
 
   it("shows a row's Try again answer over the wave's", async () => {

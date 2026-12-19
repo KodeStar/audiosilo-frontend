@@ -22,6 +22,7 @@ import {
   liveImportRows,
   rememberEnded,
   requestEnd,
+  requestsByFeed,
   requestStateKey,
   resolveSection,
   searchErrorCopy,
@@ -393,6 +394,49 @@ describe('follow requests read live', () => {
   });
 });
 
+describe('requestsByFeed (fe#608)', () => {
+  const req = (id: number, o: Partial<PodcastRequest> = {}) =>
+    ({ id, state: 'failed', feed: 'http://nas.lan/...', title: null, ...o }) as PodcastRequest;
+  const ids = (rows: ReturnType<typeof requestsByFeed>) =>
+    rows.map(({ request, others }) => [request.id, others.map((r) => r.id)]);
+
+  it('keeps one row per feed, its first request (open, else newest), in order', () => {
+    const feeds = new Map([
+      [9, 'a'],
+      [7, 'b'],
+      [5, 'a'],
+      [3, 'a'],
+    ]);
+    const rows = requestsByFeed([req(9), req(7), req(5), req(3)], feeds);
+    expect(ids(rows)).toEqual([
+      [9, [5, 3]],
+      [7, []],
+    ]);
+  });
+
+  it('never joins two requests by their redacted address: two shows can share a host', () => {
+    expect(ids(requestsByFeed([req(2), req(1)], new Map()))).toEqual([
+      [2, []],
+      [1, []],
+    ]);
+    expect(ids(requestsByFeed([req(2), req(1)], new Map([[2, 'a']])))).toEqual([
+      [2, []],
+      [1, []],
+    ]);
+  });
+
+  it('names a follow by address as the list it was imported from did', () => {
+    const feeds = new Map([
+      [2, 'a'],
+      [1, 'a'],
+    ]);
+    const [row] = requestsByFeed([req(2), req(1, { title: 'Kitchen News' })], feeds);
+    expect(row.request).toMatchObject({ id: 2, title: 'Kitchen News' });
+    const [own] = requestsByFeed([req(2, { title: 'Mine' }), req(1, { title: 'Old' })], feeds);
+    expect(own.request.title).toBe('Mine');
+  });
+});
+
 describe('an import row that could not be added (BRIDGE-01)', () => {
   const row = (o: Partial<OpmlImportRow>) =>
     ({ status: 'error', request_id: null, error: null, ...o }) as OpmlImportRow;
@@ -405,25 +449,48 @@ describe('an import row that could not be added (BRIDGE-01)', () => {
   } as PodcastRequest;
 
   it("says why: its request's own reason when the list holds it", () => {
-    expect(
-      importRowReasonKey(row({ request_id: 8, error: { code: 'recently_failed', message: '' } }), [
-        failed,
-      ]),
-    ).toBe('podcasts.requests.reason.notFound');
+    const recent = row({ request_id: 8, error: { code: 'recently_failed', message: '' } });
+    expect(importRowReasonKey(liveImportRows([recent], [failed])[0])).toBe(
+      'podcasts.requests.reason.notFound',
+    );
+  });
+
+  // A row answered `recently_failed` only names the request that failed (fe#608).
+  it("goes by what its request failed with, so a local network's feed has no Try again", () => {
+    const recent = row({ request_id: 8, error: { code: 'recently_failed', message: '' } });
+    const blocked = { ...failed, error: { code: 'blocked_address', message: '' } };
+    const [live] = liveImportRows([recent], [blocked]);
+    expect(live.error?.code).toBe('blocked_address');
+    expect(canRetryImportRow(live)).toBe(false);
+    expect(canRetryImportRow(liveImportRows([recent], [failed])[0])).toBe(true);
+    // Its request not listed, or a row refused for another reason: as answered.
+    expect(liveImportRows([recent], [])).toEqual([recent]);
+    const refused = row({ request_id: 8, error: { code: 'privacy_conflict', message: '' } });
+    expect(liveImportRows([refused], [blocked])).toEqual([refused]);
+  });
+
+  // The server lists a request stopped as its feed refused it `cancelled`, with no error,
+  // and still answers the feed `recently_failed`.
+  it('stays a recent failure when the request it names was stopped', () => {
+    const recent = row({ request_id: 8, error: { code: 'recently_failed', message: '' } });
+    const stopped = { ...failed, state: 'cancelled', error: null } as PodcastRequest;
+    const live = liveImportRows([recent], [stopped]);
+    expect(live).toEqual([recent]);
+    expect(importRowReasonKey(live[0])).toBe('podcasts.import.reason.recentlyFailed');
   });
 
   it("else the row's own code, in words", () => {
     const key = (code: string) =>
-      importRowReasonKey(row({ request_id: 8, error: { code, message: '' } }), []);
+      importRowReasonKey(row({ request_id: 8, error: { code, message: '' } }));
     expect(key('recently_failed')).toBe('podcasts.import.reason.recentlyFailed');
     expect(key('privacy_conflict')).toBe('podcasts.find.followError.privacyConflict');
     expect(key('no_library_access')).toBe('podcasts.find.refusal.noAccess');
     expect(key('dns')).toBe('podcasts.requests.reason.unreachable');
-    expect(importRowReasonKey(row({}), undefined)).toBeNull();
+    expect(importRowReasonKey(row({}))).toBeNull();
   });
 
   it('gives no reason for a row that was added, and counts the failed ones', () => {
-    expect(importRowReasonKey(row({ status: 'followed' }), [failed])).toBeNull();
+    expect(importRowReasonKey(row({ status: 'followed' }))).toBeNull();
     expect(importRowKey({ status: 'cancelled' })).toBe('podcasts.import.row.cancelled');
     expect(
       failedRows([
@@ -453,6 +520,7 @@ describe('canRetryImportRow', () => {
     'no_library_access',
     'not_podcast_library',
     'invalid_feed_url',
+    'blocked_address',
   ])('refuses an unchanged %s request', (code) => {
     expect(canRetryImportRow({ status: 'error', error: { code, message: '' } })).toBe(false);
   });

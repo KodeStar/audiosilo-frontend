@@ -2,7 +2,7 @@ import { useIsFocused } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { Platform, View } from 'react-native';
 
-import { useCapability, useFollowRequests } from '@/api/hooks';
+import { useCapability, useFollowRequests, useServerInfo } from '@/api/hooks';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Text } from '@/components/ui/text';
 import { isKidAccount } from '@/lib/account';
+import { useAdminServerUrl } from '@/lib/admin-console';
 import { useOpen } from '@/lib/open';
 import { isOpenRequest } from '@/lib/podcast-requests';
 import { useSession } from '@/stores/session';
@@ -32,9 +33,22 @@ export function useAddShowsAccess(connectionId: string): AddShowsAccess {
   return can ? 'allowed' : 'unavailable';
 }
 
+/** Whether a podcast library offers Add shows on this connection: to a listener who may add
+ * (`useAddShowsAccess`), and to the server's admin while nobody can (the module off, or its
+ * Bridge), as the page it opens says why and where to fix it (`AddShowsUnavailable`,
+ * fe#608). Nobody else gets a button that only says no, and a server too old to know
+ * podcasts (no `podcasts` flag at all, where a newer one says `false`) offers nothing. */
+export function useOffersAddShows(connectionId: string): boolean {
+  const access = useAddShowsAccess(connectionId);
+  const admin = useAdminServerUrl(connectionId) !== null;
+  // The raw flag: `useCapability` reads a server too old to name it as `false` too.
+  const flag = useServerInfo(connectionId).data?.capabilities?.podcasts;
+  return access === 'allowed' || (admin && flag === false);
+}
+
 /**
- * The Shows mode's actions (Bridge Phase 2d-2): Add shows (Find shows, for a listener who
- * may add), and a menu with Export my shows (capability `podcast_opml`, not the demo; it
+ * The Shows mode's actions (Bridge Phase 2d-2): Add shows (Find shows, `useOffersAddShows`),
+ * and a menu with Export my shows (capability `podcast_opml`, not the demo; it
  * works with the module off, so it is not on the Find shows page). Rendered in the
  * sub-nav row on tablet and desktop (`SubNavActions`), so it takes its connection as a
  * prop and reads no screen context. Nothing when neither applies.
@@ -48,17 +62,17 @@ export function ShowsActions({
 }) {
   const { t } = useTranslation();
   const { openFindShows } = useOpen();
-  const access = useAddShowsAccess(connectionId);
+  const offersAdd = useOffersAddShows(connectionId);
   const opml = useCapability('podcast_opml', connectionId) === true;
   const demo = useSession(
     (s) => s.connections.find((c) => c.id === connectionId)?.user?.is_demo === true,
   );
   const exporter = useExportShows(connectionId);
   const canExport = opml && !demo;
-  if (access !== 'allowed' && !canExport) return null;
+  if (!offersAdd && !canExport) return null;
   return (
     <View testID="shows-actions" className="flex-row items-center gap-2">
-      {access === 'allowed' ? (
+      {offersAdd ? (
         <Button
           size="sm"
           icon="plus"

@@ -117,6 +117,8 @@ export const qk = {
   upcomingCalendarLink: (cid: string) => ['upcomingCalendarLink', cid] as const,
   /** The car's Library tab: a library's newest books, one page (`src/car`). */
   carLibrary: (cid: string, lib: number) => ['car', 'library', cid, lib] as const,
+  /** The managed modules as an admin sees them (`GET /admin/modules`). */
+  adminModules: (cid: string) => ['adminModules', cid] as const,
   // The Bridge, capability `bridge` (admin only; Bridge Phase 1a).
   /** A book's Bridge jobs, by its own path (`rel_path`). */
   bridgeJobs: (cid: string, lib: number, path: string) => ['bridgeJobs', cid, lib, path] as const,

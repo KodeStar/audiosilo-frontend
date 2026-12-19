@@ -24,6 +24,7 @@ import {
   requestLabel,
 } from './find-shows-model';
 import { requestReasonKey } from './podcast-model';
+import { RequestReason } from './request-reason';
 
 /** What the follow answered. `publicAlready`: asked as a private feed, but the library
  * already had the show as a public one, so the follow joined it as it is. `adding`: a
@@ -90,13 +91,15 @@ export function FollowByUrl({
   const submit = () => {
     // The keyboard's Go submits too, so a follow on its way holds both.
     if (!online || follow.isPending) return;
+    // What the last Follow came to goes first, so an address refused here never shows
+    // beside it (fe#608).
+    setOutcome(null);
     const problem = feedAddressProblem(address);
     if (problem) {
       setError(t(`podcasts.find.address.${problem}`));
       return;
     }
     setError(null);
-    setOutcome(null);
     const askedPrivate = isPrivate;
     follow.mutateAsync({ libraryId, feedUrl: address.trim(), private: askedPrivate }).then(
       (answer) => {
@@ -182,9 +185,15 @@ export function FollowByUrl({
           />
         </View>
       ) : ended?.kind === 'failed' ? (
-        <Text variant="body" accessibilityLiveRegion="polite" testID="follow-by-url-failed">
-          {`${t('podcasts.find.address.failed')} ${t(requestReasonKey(ended.error?.code))}`}
-        </Text>
+        <View accessibilityLiveRegion="polite">
+          <RequestReason
+            connectionId={connectionId}
+            reasonKey={requestReasonKey(ended.error?.code)}
+            lead={t('podcasts.find.address.failed')}
+            variant="body"
+            testID="follow-by-url-failed"
+          />
+        </View>
       ) : ended?.kind === 'cancelled' ? (
         <Text variant="body" accessibilityLiveRegion="polite" testID="follow-by-url-cancelled">
           {t('podcasts.find.address.cancelled')}
