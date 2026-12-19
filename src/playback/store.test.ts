@@ -438,6 +438,22 @@ describe('persist (via the engine snapshot transition)', () => {
       await flushMicrotasks();
       expect(saved().at(-1)).toMatchObject({ finished: true });
     });
+
+    it('a later save at its real end keeps it finished, one moved back from there does not', async () => {
+      await unsized();
+      pushSnapshot(snap('playing', 59, { trackIndex: 2, duration: 0 }));
+      pushSnapshot(snap('ended', 60, { trackIndex: 2, duration: 0 }));
+      await flushMicrotasks();
+      mockSaveProgress.mockClear();
+      await usePlayer.getState().setRate(1.5);
+      await flushMicrotasks();
+      expect(saved()).toEqual([expect.objectContaining({ finished: true, playback_speed: 1.5 })]);
+      mockSaveProgress.mockClear();
+      await usePlayer.getState().seekInTrack(30);
+      pushSnapshot(snap('ended', 30, { trackIndex: 2, duration: 0 }));
+      await flushMicrotasks();
+      expect(saved().at(-1)).toMatchObject({ finished: false, file_pos: 30 });
+    });
   });
 
   it('invalidates the progress lists AND the played book own progress key on halt', async () => {

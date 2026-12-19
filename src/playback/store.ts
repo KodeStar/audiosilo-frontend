@@ -1192,8 +1192,6 @@ type PlayerState = {
  * position/slip guards (they exist to protect an in-progress place, not a deliberate
  * completion) and records the whole-book duration so the book reads as 100% done.
  * `local`: only this device's own record of the place, with no request (`placeLoop`).
- * `ended`: the engine played the book to its end. That finishes it whatever its place reads: a
- * last file of unknown length has no end to compare it with (`queueEndsBook`).
  * `leaving`: the last save before the book unloads (a stop, a Mark as finished, a switch to
  * another book) or the app is suspended (a Cast checkpoint): a seek still landing saves its
  * target.
@@ -1201,7 +1199,6 @@ type PlayerState = {
  * when one goes), else undefined: none saved, or the server held it back or refused it. */
 async function persist(opts?: {
   forceFinished?: boolean;
-  ended?: boolean;
   unfinished?: boolean;
   local?: boolean;
   leaving?: boolean;
@@ -1292,7 +1289,7 @@ async function persist(opts?: {
     duration,
     finished:
       forceFinished ||
-      !!opts?.ended ||
+      atPlayedEnd(nowPlaying, snapshot.state, end) ||
       (!opts?.unfinished && queueEndsBook(nowPlaying.queue, { position, trackIndex })),
     playback_speed: rate,
     device_id: deviceId || cachedDeviceId(),
@@ -1354,6 +1351,22 @@ async function persist(opts?: {
   // straight on from here.
   if (guarded && outcome === 'saved' && placeGuard === guard) placeGuard = null;
   return outcome === 'saved' || outcome === 'queued' ? position : undefined;
+}
+
+/** Where the engine last played a book (`key`, its `contentKey`) to its end. */
+let playedOut: { key: string; to: SpanEnd } | null = null;
+
+/** Is `end` where the engine played `np` to its end (`playedOut`), still `ended` and not moved
+ * back since? Every save there says finished, not the end's own alone, whatever the place reads:
+ * a last file of unknown length has no end to compare it with (`queueEndsBook`). */
+function atPlayedEnd(np: NowPlaying, state: PlaybackState, end: SpanEnd | null): boolean {
+  return (
+    state === 'ended' &&
+    !!end &&
+    playedOut?.key === contentKeyOf(np) &&
+    playedOut.to.file === end.file &&
+    advanceOf(playedOut.to, end) >= -CAPTURED_PLACE_S
+  );
 }
 
 /** How far (s) a place may be from the last capture's and still be its place: `samePlace`'s
@@ -1601,10 +1614,9 @@ onAppStateEdge(isAway, onAwayChange);
 
 /** Capture the current position then stop the periodic save loop - shared by the
  * engine's terminal states (pause/end/error) and the stall watchdog. Refreshes the
- * progress lists on both outcomes so a queued-offline save still re-reads server state.
- * `ended`: the engine played the book to its end (`persist`). */
-function haltAndPersist(opts?: { ended?: boolean }) {
-  void persist(opts).then(invalidateProgressLists, invalidateProgressLists);
+ * progress lists on both outcomes so a queued-offline save still re-reads server state. */
+function haltAndPersist() {
+  void persist().then(invalidateProgressLists, invalidateProgressLists);
   stopSaveLoop();
   void flushTimeSaved(); // Smart Speed's counts are saved when playback halts, too
 }
@@ -5053,13 +5065,16 @@ async function createService(): Promise<PlaybackService> {
         if (wantsPlayback) armStallWatchdog();
       } else if (snapshot.state === 'ended') {
         // The book reached its natural end. Behave like a pause: clear intent and run a
-        // final persist (finished, by this end and not by its place), halting the save
-        // loop. But deliberately KEEP nowPlaying populated and the `ended`
+        // final persist (finished, by this end and not by its place: `playedOut`), halting
+        // the save loop. But deliberately KEEP nowPlaying populated and the `ended`
         // snapshot visible so a UI-layer listener can drive the end-of-book flow (end
         // credits, auto-play next). Do NOT navigate or clear state here.
         clearPlaybackIntent();
-        haltAndPersist({ ended: true });
         const np = usePlayer.getState().nowPlaying;
+        // The place the save reads (`placeNow`), so both name one end.
+        const end = np && placeNow(np, snapshot).end;
+        playedOut = np && end ? { key: contentKeyOf(np), to: end } : null;
+        haltAndPersist();
         if (np) sendFinish(np);
       } else {
         // Any other settled state (a start-window transient was normalized to `loading`
