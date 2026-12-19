@@ -13,7 +13,7 @@ import { useLayout } from '@/lib/layout';
 import { useUnreadQuery } from '@/lib/offline-state';
 import { useOpen } from '@/lib/open';
 
-import { FollowRequestsNotice, ShowsActions, useAddShowsAccess } from './shows-actions';
+import { FollowRequestsNotice, ShowsActions, useOffersAddShows } from './shows-actions';
 import { ShowTile } from './show-tile';
 
 type ShowsFilter = 'all' | 'following';
@@ -46,7 +46,7 @@ function ShowsBody({ connectionId, libraryId }: LibraryModeProps) {
   const { t } = useTranslation();
   const { openPodcastShow, openFindShows } = useOpen();
   const shows = usePodcastShows(libraryId, connectionId);
-  const canAdd = useAddShowsAccess(connectionId) === 'allowed';
+  const offersAdd = useOffersAddShows(connectionId);
   const [filter, setFilter] = useState<ShowsFilter>('all');
   const unread = useUnreadQuery(shows);
 
@@ -71,9 +71,9 @@ function ShowsBody({ connectionId, libraryId }: LibraryModeProps) {
     return (
       <EmptyShelf
         title={t('podcasts.shows.empty')}
-        hint={t(canAdd ? 'podcasts.shows.addShowsHint' : 'podcasts.shows.emptyHint')}
+        hint={t(offersAdd ? 'podcasts.shows.addShowsHint' : 'podcasts.shows.emptyHint')}
         action={
-          canAdd
+          offersAdd
             ? {
                 label: t('podcasts.shows.addShows'),
                 icon: 'plus',

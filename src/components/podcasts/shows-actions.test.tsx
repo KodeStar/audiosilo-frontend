@@ -17,7 +17,9 @@ let mockCaps: Record<string, boolean | undefined> = {};
 let mockRequests: Partial<PodcastRequest>[] | undefined;
 const mockRequestsAsked: unknown[][] = [];
 jest.mock('@/api/hooks', () => ({
-  useCapability: (flag: string) => mockCaps[flag],
+  // As the real one: `false` for a flag the server never named.
+  useCapability: (flag: string) => !!mockCaps[flag],
+  useServerInfo: () => ({ data: { capabilities: mockCaps } }),
   useFollowRequests: (...a: unknown[]) => {
     mockRequestsAsked.push(a);
     return { data: mockRequests };
@@ -59,11 +61,32 @@ describe('ShowsActions', () => {
     expect(mockRun).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps Export while the module is off (it needs only podcast_opml)', async () => {
+  it("keeps Add shows for the server's admin while nobody can add: its page says why (fe#608)", async () => {
+    signIn({ role: 'admin' });
+    mockCaps = { podcasts: false, podcast_opml: true };
+    await mountWithPortal(<ShowsActions connectionId="c1" libraryId={7} />);
+    await fireEvent.press(screen.getByTestId('shows-add'));
+    expect(mockOpenFind).toHaveBeenCalledWith('c1', 7);
+    expect(screen.getByTestId('shows-menu')).toBeTruthy();
+  });
+
+  it.each([
+    ['a listener', { role: 'user' }],
+    ['a household member, whatever their role', { role: 'admin', member_kind: 'grownup' }],
+    ["a kid's account", { role: 'admin', member_kind: 'kid' }],
+  ])('hides it from %s then, and keeps Export (it needs only podcast_opml)', async (_, user) => {
+    signIn(user);
     mockCaps = { podcasts: false, podcast_opml: true };
     await mountWithPortal(<ShowsActions connectionId="c1" libraryId={7} />);
     expect(screen.queryByTestId('shows-add')).toBeNull();
     expect(screen.getByTestId('shows-menu')).toBeTruthy();
+  });
+
+  it('offers even an admin nothing on a server too old to know podcasts', async () => {
+    signIn({ role: 'admin' });
+    mockCaps = {};
+    await mountWithPortal(<ShowsActions connectionId="c1" libraryId={7} />);
+    expect(screen.queryByTestId('shows-actions')).toBeNull();
   });
 
   it('has no menu without podcast_opml', async () => {
@@ -81,7 +104,10 @@ describe('ShowsActions', () => {
   });
 
   it('offers the demo nothing at all', async () => {
-    signIn({ is_demo: true });
+    signIn({ is_demo: true, role: 'admin' });
+    await mountWithPortal(<ShowsActions connectionId="c1" libraryId={7} />);
+    expect(screen.queryByTestId('shows-actions')).toBeNull();
+    mockCaps = { podcasts: false, podcast_opml: true };
     await mountWithPortal(<ShowsActions connectionId="c1" libraryId={7} />);
     expect(screen.queryByTestId('shows-actions')).toBeNull();
   });

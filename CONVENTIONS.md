@@ -1256,7 +1256,8 @@ library: `cachedPodcastLibrary`, `useIsPodcastLibrary`).
   (`AddShowsUnavailable`, `podcastsBlock` over `GET /admin/modules`, `useAdminModules`, read
   again every `BRIDGE_IDLE_POLL_MS`; once nothing is wrong `/server` is read again and the
   page opens). Everyone else, an older server and a failed read get the general sentence, and
-  only an admin's player asks (fe#608);
+  only an admin's player asks (fe#608). Both ways in go by `useOffersAddShows`: a listener who
+  may add, and that admin while nobody can, never on a server with no `podcasts` flag at all;
   the sections follow the flags (`availableSections`: `search` needs `podcast_discovery`,
   `import` needs `podcast_opml`, the feed address is always there). The directory searches only
   on submit (never while typing), Apple Podcasts unless the server offers Podcast Index too
