@@ -77,7 +77,7 @@ function FindShowsContent() {
   // A kept list may predate the linked library, and one whose last read failed is read
   // again only on a reconnect or a focus. So when the page opens on a library (or moves to
   // another) with such a list and nothing settled since, it reads the list once more, and
-  // calls the library missing only from a read since then. Once per library, and only for
+  // calls the library missing only from a read since then. Once per opening, and only for
   // a listener who may add shows (the other pages never use the list). The server leaves
   // podcast libraries out while podcasts are off, so a list read then says nothing once
   // they are back: the page counts as opened again.
@@ -89,24 +89,14 @@ function FindShowsContent() {
   const readSinceOpened = dataUpdatedAt > opened.dataUpdatedAt;
   const settledSinceOpened = readSinceOpened || errorUpdatedAt > opened.errorUpdatedAt;
   const stale = !settledSinceOpened && (!!librariesRead.error || lacksLinked);
-  const askedFor = useRef<string | null>(null);
+  const askedFor = useRef<typeof opened | null>(null);
   const { isFetching: librariesFetching, refetch: readLibraries } = librariesRead;
   useEffect(() => {
-    if (unavailable) askedFor.current = null;
-    if (linked === undefined || access !== 'allowed' || askedFor.current === page) return;
+    if (linked === undefined || access !== 'allowed' || askedFor.current === opened) return;
     if (!stale || librariesOffline || librariesFetching) return;
-    askedFor.current = page;
+    askedFor.current = opened;
     void readLibraries();
-  }, [
-    linked,
-    access,
-    unavailable,
-    page,
-    stale,
-    librariesOffline,
-    librariesFetching,
-    readLibraries,
-  ]);
+  }, [linked, access, opened, stale, librariesOffline, librariesFetching, readLibraries]);
 
   if (!params) return <EmptyState icon="microphone" title={t('library.detail.badLink')} />;
   if (access === 'unknown') {
