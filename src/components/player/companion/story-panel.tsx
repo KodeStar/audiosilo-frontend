@@ -24,6 +24,12 @@ import type { CompanionData } from './use-companion-data';
  * chapter) fades in; reduced motion shows it at once. */
 const ARRIVE = FadeIn.duration(520).reduceMotion(ReduceMotion.System);
 
+/** Whether Story so far has nothing to show: no recaps, and no whole-book summary that shows
+ * yet. Says nothing of a lookup still on its way (`status`, `metaKnown`). */
+export function storyIsEmpty(data: Pick<CompanionData, 'recaps' | 'summary' | 'listening'>) {
+  return data.recaps.length === 0 && !summaryIsVisible(data.summary, data.listening.finished);
+}
+
 /** One part of the story: the recap text, set for reading, with a small heading for the
  * parts that sit outside the book's chapters ("Previously, in earlier books"). */
 function StoryPart({ recap, spoiler }: { recap: BookMetaRecap; spoiler?: boolean }) {
@@ -63,7 +69,7 @@ export function StoryPanel({ data, generate }: { data: CompanionData; generate?:
 
   if (data.status === 'loading' || data.status === 'off') return null;
   const summaryVisible = summaryIsVisible(data.summary, data.listening.finished);
-  if (data.status === 'none' || (data.recaps.length === 0 && !summaryVisible)) {
+  if (data.status === 'none' || storyIsEmpty(data)) {
     return (
       <View>
         <EmptyState

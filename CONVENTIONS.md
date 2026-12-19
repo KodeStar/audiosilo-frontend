@@ -1729,7 +1729,7 @@ reader follows the narration in the book with it.
     Story: shown once the map is in (a stale or absent map: no tab for a listener), and always
     for an admin who may make one (`mayMakeReadalong`): a spinner while the map is on its way,
     the Make offer when there is none to follow ("again" for a stale map). Never the tab the
-    companion opens on unasked (`activeCompanionTab`: the first but Text). Phase 3d: a loaded
+    companion opens on unasked (`activeCompanionTab`). Phase 3d: a loaded
     book with no ebook shows an admin the tab (`fromNarration`, the narration hint
     `player.companion.textNarrationHint`, Make) only once its read-along estimate says
     `from_narration` (the library's switch, which the player never sees: `catalog.Library`
@@ -6754,6 +6754,9 @@ under their empty state).
   `INLINE_ALL_UP_TO` rows draws only the rows near the page's visible part (`PageRows`, fed the
   page's scroll by `usePageScroll`, `page-scroll.ts`), never a virtual list nested in the page.
   That window is iOS and Android only, and off with VoiceOver or TalkBack on (`useScreenReader`):
+  opened on the tab last picked this session (`useCompanion`, never saved), else, once the
+  lookup has answered, on the first with something to show (fe#599: Chapters for a book with no
+  notes; never Text), which it keeps while that book plays there;
   then, and always on the web (which can't tell a screen reader is on; a virtual cursor and
   find-in-page reach only drawn rows), it draws every row, so a swipe never skips a spacer. Focus
   moved in order (Tab, Full Keyboard Access, Switch Control) is not detected and skips the rows

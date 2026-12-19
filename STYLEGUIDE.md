@@ -430,7 +430,8 @@ seek bar** with live scrub preview ("41:12 · 17:26:50 in the book"), "21m left 
 **whole-book timeline** (compact), transport (54/76), and actions: speed, sleep, bookmark, output, Up next
 (phone/tablet), smart speed / voice boost ("Saved 2h 11m" Android, "Voice boost" web and iOS). Desktop: a 420 px
 companion column (Who's who · Story so far · Text · Chapters · Bookmarks · Notes; Text only for a book with a
-read-along, below). Tablet: the companion sits below the controls. Phone: chips open the companion as a 78%
+read-along, below). It opens on the tab last picked this session, else on the first with something to show (Chapters
+for a book with no community notes). Tablet: the companion sits below the controls. Phone: chips open the companion as a 78%
 bottom sheet.
 
 ### Seek bar (waveform) and chapter timeline *custom on primitives*
