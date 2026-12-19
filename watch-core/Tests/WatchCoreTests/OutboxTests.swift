@@ -550,6 +550,234 @@ final class OutboxTests: XCTestCase {
     XCTAssertEqual(places.place(old.ref), heard)
   }
 
+  // That marker, then the book played by this version, places.json refused (a full disk): the span
+  // follows the marker all the same.
+  func testASpanOpenedAfterAMarkerKeptBeforeTheIdsKeepsItsPlace() throws {
+    let dir = try tempDir(self)
+    let placeDir = try tempDir(self)
+    let store = MemorySpanStore()
+    outbox(dir).append([listen("old", lib: folder.libraryId, path: folder.path)])
+    let document: [String: Any] = ["accountId": "a", "books": [folder.key: ["removed": [String: Any]()]]]
+    try JSONSerialization.data(withJSONObject: document).write(to: dir.appendingPathComponent("sent-places.json"))
+    let first = launch(dir, store, placeDir: placeDir)
+    recover(first)
+    let reopen = try sealed(placeDir)
+    first.spans.open(book, at: at(100), speed: 1)
+    play(first, to: 105)
+    play(first, to: 110)
+    reopen()
+    let next = launch(dir, store, placeDir: placeDir)
+    recover(next)
+    XCTAssertEqual(next.places.place(folder)?.position, 110)
+  }
+
+  /// A run whose queue and span file stop at a cut (10) and the span after it (kept at 15): what a
+  /// disk refusing outbox.json leaves while sent-places.json still lands. `later` goes on from 15.
+  private func stuckAfterACut(_ dir: URL, _ store: MemorySpanStore, later: (Launch) throws -> Void) throws {
+    let first = launch(dir, store)
+    recover(first)
+    first.spans.open(book, at: at(0), speed: 1)
+    play(first, to: 5)
+    play(first, to: 10, cut: true)
+    play(first, to: 15)
+    let files = ["outbox.json", "places.json"].map(dir.appendingPathComponent)
+    let kept = try files.map { try Data(contentsOf: $0) }
+    let span = try XCTUnwrap(store.stored)
+    try later(first)
+    for (file, data) in zip(files, kept) { try data.write(to: file) }
+    store.stored = span
+  }
+
+  // The span left follows a cut the old queue still holds, but the records kept since are newer.
+  func testASpanLeftBehindByAFailedQueueNeverBeatsALaterCut() throws {
+    let dir = try tempDir(self)
+    let store = MemorySpanStore()
+    try stuckAfterACut(dir, store) { first in
+      for pos in stride(from: 20.0, through: 60, by: 5) { play(first, to: pos, cut: true) }
+    }
+    let next = launch(dir, store)
+    recover(next)
+    XCTAssertEqual(next.places.place(folder)?.position, 60)
+  }
+
+  func testASpanLeftBehindByAFailedQueueNeverBeatsItsOwnClose() throws {
+    let dir = try tempDir(self)
+    let store = MemorySpanStore()
+    try stuckAfterACut(dir, store) { first in
+      clock.advance(3)
+      first.spans.close(at: at(18))
+    }
+    let next = launch(dir, store)
+    recover(next)
+    XCTAssertEqual(next.places.place(folder)?.position, 18)
+  }
+
+  func testASpanLeftBehindByAFailedQueueBringsNoRemovedBookBack() throws {
+    let dir = try tempDir(self)
+    let store = MemorySpanStore()
+    try stuckAfterACut(dir, store) { first in
+      first.spans.close(at: at(15))
+      first.places.remove(folder)
+      first.outbox.forgetPlace(folder)
+    }
+    let next = launch(dir, store)
+    recover(next)
+    XCTAssertNil(next.places.place(folder))
+  }
+
+  // sent-places.json stopped at a cut the queue still holds, then the clock went back: the queue's
+  // last cut is the newer one, and the span follows that.
+  func testASpanFollowsTheQueuesLastCutWhenTheRecordKeptFellBehind() throws {
+    let dir = try tempDir(self)
+    let store = MemorySpanStore()
+    let first = launch(dir, store)
+    recover(first)
+    first.spans.open(book, at: at(0), speed: 1)
+    play(first, to: 5)
+    play(first, to: 10, cut: true)
+    let files = ["sent-places.json", "places.json"].map(dir.appendingPathComponent)
+    let behind = try files.map { try Data(contentsOf: $0) }
+    first.spans.close(at: at(10))
+    clock.advance(-3600)
+    first.spans.open(book, at: at(10), speed: 1)
+    play(first, to: 15, cut: true)
+    play(first, to: 20)
+    for (file, data) in zip(files, behind) { try data.write(to: file) }
+    let next = launch(dir, store)
+    recover(next)
+    XCTAssertEqual(next.places.place(folder)?.position, 20)
+  }
+
+  // A kill between the two files of a downloaded book's first cut: the queue holds it, the marker
+  // is not replaced yet. The span in its file, closed into that cut, still follows the marker.
+  func testAKillBetweenTheFirstCutAndItsRecordKeepsThePlace() throws {
+    let dir = try tempDir(self)
+    let store = MemorySpanStore()
+    let sent = dir.appendingPathComponent("sent-places.json")
+    let first = launch(dir, store)
+    recover(first)
+    first.outbox.append([listen("old", lib: folder.libraryId, path: folder.path)])
+    first.outbox.forgetPlace(folder)
+    let marker = try Data(contentsOf: sent)
+    first.spans.open(book, at: at(100), speed: 1)
+    play(first, to: 105)
+    let span = try XCTUnwrap(store.stored)
+    clock.advance(5)
+    first.spans.close(at: at(110))
+    try marker.write(to: sent)
+    store.stored = span
+    let next = launch(dir, store)
+    recover(next)
+    XCTAssertEqual(next.places.place(folder)?.position, 110)
+  }
+
+  // The same at the book's end: the finish the queue holds behind that span replaces the marker, not
+  // the span's own place.
+  func testAKillBetweenTheFinishAndItsRecordReplacesTheMarker() throws {
+    let dir = try tempDir(self)
+    let store = MemorySpanStore()
+    let sent = dir.appendingPathComponent("sent-places.json")
+    let first = launch(dir, store)
+    recover(first)
+    first.outbox.append([listen("old", lib: folder.libraryId, path: folder.path)])
+    first.outbox.forgetPlace(folder)
+    let marker = try Data(contentsOf: sent)
+    first.spans.open(book, at: at(100), speed: 1)
+    play(first, to: 105)
+    let span = try XCTUnwrap(store.stored)
+    clock.advance(5)
+    first.spans.finish(book, at: at(110))
+    try marker.write(to: sent)
+    store.stored = span
+    let next = launch(dir, store)
+    recover(next)
+    let document = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: sent)) as? [String: Any])
+    let record = (document["books"] as? [String: Any])?[folder.key] as? [String: Any]
+    XCTAssertNotNil(record?["finished"])
+  }
+
+  // sent-places.json never took the first cuts after a removal (its writes failed), the queue did:
+  // they came after the last listening the marker covers, so the marker drops no place, with the
+  // span open or paused.
+  func testAMarkerItsFileNeverReplacedDropsNoPlaceTheQueueHeardSince() throws {
+    for paused in [false, true] {
+      let dir = try tempDir(self)
+      let store = MemorySpanStore()
+      let sent = dir.appendingPathComponent("sent-places.json")
+      let first = launch(dir, store)
+      recover(first)
+      first.outbox.append([listen("old", lib: folder.libraryId, path: folder.path)])
+      first.outbox.forgetPlace(folder)
+      let marker = try Data(contentsOf: sent)
+      first.spans.open(book, at: at(100), speed: 1)
+      play(first, to: 105, cut: true)
+      play(first, to: 110)
+      if paused { first.spans.close(at: at(110)) }
+      try marker.write(to: sent)
+      let next = launch(dir, store)
+      recover(next)
+      XCTAssertEqual(next.places.place(folder)?.position, 110, "paused \(paused)")
+    }
+  }
+
+  // places.json stopped at an earlier place (a full disk), then the clock went back: the span that
+  // follows the record kept since is the newer one by order there too, as on Wear.
+  func testAStalePlaceFromBeforeTheClockWentBackDoesNotBeatTheSpan() throws {
+    let dir = try tempDir(self)
+    let placeDir = try tempDir(self)
+    let store = MemorySpanStore()
+    let first = launch(dir, store, placeDir: placeDir)
+    recover(first)
+    first.spans.open(book, at: at(0), speed: 1)
+    play(first, to: 5)
+    let reopen = try sealed(placeDir)
+    first.spans.close(at: at(5))
+    clock.advance(-3600)
+    first.spans.open(book, at: at(5), speed: 1)
+    play(first, to: 10)
+    play(first, to: 15)
+    reopen()
+    let next = launch(dir, store, placeDir: placeDir)
+    recover(next)
+    XCTAssertEqual(next.places.place(folder)?.position, 15)
+  }
+
+  // The span's own write fails (a disk with almost no room) while the place saved after it on the
+  // same tick lands: the kill leaves the span a tick behind places.json, and the place heard last wins.
+  func testASpanWhoseLastKeepFailedDoesNotHideTheNewerPlace() throws {
+    let dir = try tempDir(self)
+    let store = MemorySpanStore()
+    let first = launch(dir, store)
+    recover(first)
+    first.spans.open(book, at: at(0), speed: 1)
+    play(first, to: 5)
+    first.spans.close(at: at(5))
+    first.spans.open(book, at: at(5), speed: 1)
+    play(first, to: 10)
+    let left = try XCTUnwrap(store.stored)
+    play(first, to: 15)
+    store.stored = left
+    let next = launch(dir, store)
+    recover(next)
+    XCTAssertEqual(next.places.place(folder)?.position, 15)
+  }
+
+  // The token went, so the launch recovers the span into the queue with nobody signed in: it came
+  // after the listening the marker covers, so its place holds once the same account signs in again.
+  func testASpanRecoveredSignedOutKeepsItsPlaceAtTheNextSignIn() throws {
+    let dir = try tempDir(self)
+    let store = MemorySpanStore()
+    let first = launch(dir, store)
+    recover(first)
+    first.outbox.append([listen("old", lib: folder.libraryId, path: folder.path)])
+    first.outbox.forgetPlace(folder)
+    first.spans.open(book, at: at(100), speed: 1)
+    play(first, to: 105)
+    let next = launch(dir, store)
+    next.outbox.restorePlaces(for: nil, into: next.places, recoverSpan: next.spans.recover)
+    next.outbox.restorePlaces(for: "a", into: next.places)
+    XCTAssertEqual(next.places.place(folder)?.position, 105)
+  }
 
   func testFinishForgetsTheCutEvenIfTheFinishIsAnsweredBeforeTheSpan() async throws {
     let dir = try tempDir(self)

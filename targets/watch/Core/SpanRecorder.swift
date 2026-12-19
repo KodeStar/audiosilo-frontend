@@ -37,19 +37,18 @@ struct OpenSpan: Codable, Equatable, Sendable {
   var baseVersion: Int?
   /// Its event's id, chosen at open: a span closed twice is one event (`duplicate`).
   var id: String
-  /// The id of the book's newest resume record when it opened (`Outbox.mark`, fe#460): a launch
-  /// after a kill takes this span's place over that record's by order, not by the wall clock (set
-  /// back since, or a removal's marker with no time at all).
+  /// The book's newest resume record when it opened (`Outbox.mark`, fe#460): a launch after a kill
+  /// takes this span's place over that record's by order, not by the wall clock (set back since, or
+  /// a removal's marker with no time at all).
   var after: String? = nil
 
   var ref: BookRef { BookRef(libraryId: libraryId, path: path) }
 
-  /// Opened after one of the book's newest records (these ids, kept or queued) and not closed into
-  /// one since (fe#460): newer by order, over a removal or a finished row's marker, and whatever
-  /// the wall clock did since (a cut that left the queue, a pause).
+  /// Opened after the book's newest record, one of these (`Outbox.restorePlaces`, fe#460): newer by
+  /// order, over a removal or a finished row's marker, and whatever the wall clock did since (a cut
+  /// that left the queue, a pause).
   func follows(_ records: [String]) -> Bool {
-    guard let after else { return false }
-    return records.contains(after) && !records.contains(id)
+    after.map(records.contains) ?? false
   }
 }
 
@@ -194,7 +193,7 @@ final class SpanRecorder {
   private let newId: () -> String
   /// Takes closed events (the outbox's `append`; the caller sends after).
   private let emit: ([ListeningEvent]) -> Void
-  /// The id of the book's newest resume record (the outbox's `mark`), kept with each span it opens.
+  /// The book's newest resume record (the outbox's `mark`), kept with each span it opens.
   private let mark: (BookRef) -> String?
 
   private(set) var span: OpenSpan?

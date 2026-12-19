@@ -48,9 +48,9 @@ data class OpenSpan(
    */
   val fromHeard: Boolean = false,
   /**
-   * The id of the book's newest resume record when it opened (`SentPlace.id`, fe#460): a launch
-   * after a kill takes this span's place over that record's by order, not by the wall clock (set
-   * back since, or a removal's marker with no time at all).
+   * The book's newest resume record when it opened (`SentPlace.mark`, fe#460): a launch after a
+   * kill takes this span's place over that record's by order, not by the wall clock (set back
+   * since, or a removal's marker with no time at all).
    */
   val after: String? = null,
 ) {
@@ -58,11 +58,11 @@ data class OpenSpan(
     get() = BookRef(libraryId, path)
 
   /**
-   * Opened after one of the book's newest records (these ids, kept or queued) and not closed into
-   * one since (fe#460): newer by order, over a removal or a finished row's marker, and whatever
-   * the wall clock did since (a cut that left the queue, a pause).
+   * Opened after the book's newest record, one of these (`Outbox.recoverListening`, fe#460): newer
+   * by order, over a removal or a finished row's marker, and whatever the wall clock did since (a
+   * cut that left the queue, a pause).
    */
-  fun follows(records: List<String>): Boolean = after != null && after in records && id !in records
+  fun follows(records: List<String>): Boolean = after != null && after in records
 }
 
 /** The book a span belongs to, the audio's length and its play order. */
@@ -246,7 +246,7 @@ class SpanRecorder(
    * place after its event and before it leaves its file, and a move keeps its target.
    */
   private val keepPlace: (BookRef, LocalPlace) -> Unit = { _, _ -> },
-  /** The id of the book's newest resume record (the outbox's `mark`), kept with each span it opens. */
+  /** The book's newest resume record (the outbox's `mark`), kept with each span it opens. */
   private val mark: (BookRef) -> String? = { null },
 ) {
   var span: OpenSpan? = null

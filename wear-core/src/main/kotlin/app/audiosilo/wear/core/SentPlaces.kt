@@ -13,9 +13,17 @@ internal sealed interface SentPlace {
    */
   val id: String?
 
+  /**
+   * What a span opened after this record keeps (`OpenSpan.after`): its id, or `UNNAMED` for an
+   * earlier version's record, which a span this version opens follows all the same.
+   */
+  val mark: String
+    get() = id ?: UNNAMED
+
   @Serializable @SerialName("heard") data class Heard(val place: LocalPlace, override val id: String? = null) : SentPlace
   @Serializable @SerialName("finished") data class Finished(val through: StoredInstant, override val id: String? = null) : SentPlace
-  @Serializable @SerialName("removed") data class Removed(override val id: String? = null) : SentPlace
+  /** `over`: the id of the book's last cut or finish that waited as it was removed (`overtakenBy`). */
+  @Serializable @SerialName("removed") data class Removed(override val id: String? = null, val over: String? = null) : SentPlace
 
   /** Independent copies use the watch clock. A finish wins a tie. Only fresh listening clears a removal. */
   fun newer(other: SentPlace): SentPlace = when {
@@ -30,7 +38,19 @@ internal sealed interface SentPlace {
     }
   }
 
+  /**
+   * Whether the queue's last record of the book (`last`) surely came after this one: what this one
+   * was made from (its own event, or the last one a removal covered) waits in `queued` before it.
+   * By order, whatever the clock did; this record's file then fell behind the queue's.
+   */
+  fun overtakenBy(last: SentPlace, queued: List<ListeningEvent>): Boolean {
+    val from = (this as? Removed)?.over ?: id ?: return false
+    return last.id != from && queued.any { it.id == from }
+  }
+
   companion object {
+    private const val UNNAMED = "unnamed"
+
     /** Within one outbox, the last heard cut or finish in queue order wins, even across a clock change. */
     fun lastIn(events: List<ListeningEvent>): Map<String, SentPlace> = buildMap {
       for (event in events) {

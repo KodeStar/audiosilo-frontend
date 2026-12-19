@@ -5071,16 +5071,20 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   cut. A queued finish covers older hearing even when the watch clock went back. The marker
   stays until the queue on disk no longer holds that hearing. A fresh heard cut replaces it.
   The original events still sync. Each record has an id (its event's, or the removal's own), and a
-  span keeps the id of the book's newest record as it opens (`OpenSpan.after`, from the outbox's
-  `mark`, fe#460): the launch after a kill takes a span that opened after the book's newest record,
-  kept or queued, and was not closed into one since, over that record by order, whatever the wall
-  clock did since (a book downloaded again or restarted after a finished row, before its first cut;
-  a cut or pause that left the queue, then the clock set back); a span that moved nowhere yet (a
-  jump or a restart before its first keep) is taken by its move's event the same way; any other
-  span is still weighed by the clock. A book still marked removed at launch loses its `places.json`
-  place too (a removal a full disk held back), before the span that follows the marker puts its
-  own back; an earlier version's marker (no id, so no span can follow it) leaves `places.json` as
-  that version did. A record retires once no heard listening of its book waits and
+  span keeps the book's newest record as it opens (`OpenSpan.after`, from the outbox's `mark`,
+  fe#460; a fixed name for an earlier version's record, which has no id): the launch after a kill
+  takes a span that opened after the book's newest record over that record by order, whatever the
+  wall clock did since (a book downloaded again or restarted after a finished row, before its first
+  cut; a cut or pause that left the queue, then the clock set back); a span that moved nowhere yet
+  (a jump or a restart before its first keep) is taken by its move's event the same way; any other
+  span is still weighed by the clock. The newest record is the one in `sent-places.json`, which can
+  land while the queue's and the span's files are stuck (a full disk): the span they leave is then
+  older than the removal, finish or cut kept since. The queue's last cut or finish replaces it, by
+  order too, only where it surely came later (`overtakenBy`, `overtaken`): the kept record's own
+  event, or the last one a removal covered (`over`), waits in that queue before it. A book still
+  marked removed at launch loses its `places.json` place too (a removal a full disk held back),
+  before the span that follows the marker puts its own back; an earlier version's marker leaves
+  `places.json` as that version did (a span that version opened names no record). A record retires once no heard listening of its book waits and
   `places.json` has caught up with it (a cut's place, a removed book's absence): on Wear in a prune on the normal writer (after every place asked
   before has landed), on the Apple Watch once `PlaceStore.saved` says the last write landed
   (`Outbox.placesSaved`). On Wear the first cut that replaces a removal waits for the sent-places
