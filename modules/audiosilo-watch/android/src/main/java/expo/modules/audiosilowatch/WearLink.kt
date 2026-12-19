@@ -337,8 +337,22 @@ object WearLink {
    */
   suspend fun cancelPair(context: Context, account: String) {
     noteCancel(context, account)
-    if (withTimeoutOrNull(WAIT_MS) { sweep(context) } != true) armRetry(context, 1)
+    // With an alarm set an item was sent, so a Wearable API that does not answer is tried again, as in
+    // `pruneDue`. With none it is likely a phone with no Wear OS app, which is left asleep.
+    val sent = alarmSet(context)
+    // Before the sweep, which sets the alarm right once it gets through: the app may be closed
+    // while the Data Layer is slow to answer, with nothing left here to set it.
+    if (sent) armRetry(context, 1)
+    val done = withTimeoutOrNull(WAIT_MS) { sweep(context, noApiIsDone = !sent) }
+    if (done != true) armRetry(context, 1)
   }
+
+  /** Whether the prune alarm is set: the boot receiver is on with it, and a new process can read that. */
+  private fun alarmSet(context: Context): Boolean =
+    quietly("boot receiver") {
+      context.packageManager.getComponentEnabledSetting(ComponentName(context, PairPruneBootReceiver::class.java)) ==
+        PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+    } ?: false
 
   /**
    * What `getSnapshot` answers. "No watch" only where that is known (no Wearable API on this phone).
