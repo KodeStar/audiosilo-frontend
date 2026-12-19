@@ -1,5 +1,4 @@
 import type { ApiClient } from '@/api/client';
-import { sameConnection } from '@/lib/connection-id';
 import { getDeviceName } from '@/lib/device';
 import { serverDisplayName } from '@/lib/server-display-name';
 import { useSession, type Connection } from '@/stores/session';
@@ -130,12 +129,12 @@ export function setUpWatch(api: Pick<ApiClient, 'pair'>, connection: Connection)
   return pairing.sending;
 }
 
-/** The refusal naming the connection whose pair is on its way, as the watch card names it. Its id
- * can be one the identity migration has moved since; one gone, or saved with no name to give, is
- * named by nothing rather than by its id or an empty string. */
+/** The refusal naming the connection whose pair is on its way, as the watch card names it. One
+ * gone since, or saved with no name to give, is named by nothing rather than by its id or an empty
+ * string. */
 function busyFor(connectionId: string): WatchBusyError {
   const { connections } = useSession.getState();
-  const other = connections.find((c) => sameConnection(c.id, connectionId));
+  const other = connections.find((c) => c.id === connectionId);
   const user = other?.user.username;
   const server = other && serverDisplayName(other, connections);
   return new WatchBusyError(user && server ? { user, server } : null);
@@ -261,9 +260,7 @@ export function sendBookToWatch(
  * it sends the same message, with the first one's `asked_at`, and starts the row's hold limit over:
  * the first may not have reached the watch app. If it did, the repeat finds the book gone and does
  * nothing; a copy back on the watch since (its own Download button) was added after that `asked_at`,
- * so it stays (fe#219). Over a copy the watch lists without saying when it was added (a Wear OS
- * watch before 2.7.0), it is a new Remove, asked now, and over one stamped ahead of this phone's
- * clock it is asked just after that stamp (`removeAskedAt`).
+ * so it stays (fe#219). `removeAskedAt` says when it is a new Remove instead.
  */
 export function removeFromWatch(
   connection: Connection,

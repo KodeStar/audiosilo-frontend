@@ -48,8 +48,7 @@ export type LedgerRow = {
   /** Epoch ms of the last Remove, while no answer has come. */
   remove_at?: number;
   /** What the Remove carries as `asked_at` (epoch ms) when that is not `remove_at`
-   * (`removeAskedAt`): the first Remove's time when it was asked again, so a copy the watch added
-   * since stays (fe#219), or a moment after the copy's stamp from a watch whose clock is ahead. */
+   * (`removeAskedAt`). */
   remove_asked_at?: number;
   /** The watch was on another account or signed out when the `remove` reached it. */
   remove_refused?: boolean;
@@ -112,8 +111,8 @@ const removing = (row: LedgerRow, now: number): row is LedgerRow & { remove_at: 
  * watch may have lost the request before it could act on it. */
 export const REMOVE_RETRY_MS = 10 * 60_000;
 
-/** When the row's Remove was first asked, as the watch compares it (`remove_asked_at`). */
-const firstRemoveAt = (row: LedgerRow) => row.remove_asked_at ?? row.remove_at;
+/** What the row's Remove carried as `asked_at`, which is how the watch dates it. */
+const removeStamp = (row: LedgerRow) => row.remove_asked_at ?? row.remove_at;
 
 /** `now` as a Remove of the listed `copy` is asked. A copy from the watch's own Download or Try again
  * is stamped by the watch's clock, and the watch takes only a copy added no later than the Remove was
@@ -125,10 +124,10 @@ const askedOver = (copy: WatchBook | undefined, now: number): number =>
   copy?.added_at !== undefined && copy.added_at > now ? copy.added_at + STAMP_SLACK_MS : now;
 
 /** What a Remove tapped now carries as `asked_at`: the first one's time while that one is under
- * way, so asking again never takes a copy the watch added since; else now (`askedOver`). Now too over
- * a listed `copy` that does not say when it was added (a Wear OS watch before 2.7.0): the phone can't
- * learn that one came back (`addedSinceRemove`), the row would go on saying "removing", and the first
- * one's time would never take it. */
+ * way, so asking again never takes a copy the watch added since; else now, put right by a
+ * copy stamped ahead of it (`askedOver`). Now too over a listed `copy` that does not say when it was
+ * added (a Wear OS watch before 2.7.0): the phone can't learn that one came back (`addedSinceRemove`),
+ * the row would go on saying "removing", and the first one's time would never take it. */
 export function removeAskedAt(
   row: LedgerRow | undefined,
   copy: WatchBook | undefined,
@@ -136,7 +135,7 @@ export function removeAskedAt(
 ): number {
   if (!row || !removing(row, now)) return askedOver(copy, now);
   if (copy && copy.added_at === undefined) return now;
-  return firstRemoveAt(row) ?? now;
+  return removeStamp(row) ?? now;
 }
 
 /** A listed copy added before the row's last Send: an earlier one, not the copy sent. Only from a
@@ -170,7 +169,7 @@ function aboutToGo(
 /** A copy added after the row's Remove was asked, which the watch keeps (`asked_at`): that Remove
  * is over. */
 function addedSinceRemove(copy: WatchBook, row: LedgerRow): boolean {
-  const asked = firstRemoveAt(row);
+  const asked = removeStamp(row);
   return asked !== undefined && copy.added_at !== undefined && copy.added_at > asked;
 }
 

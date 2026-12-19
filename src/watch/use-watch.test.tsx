@@ -1,7 +1,5 @@
 import { act, renderHook } from '@testing-library/react-native';
 
-import type { TFunction } from 'i18next';
-
 import type { User } from '@/api/types';
 
 const mockSendPair = jest.fn();
@@ -65,6 +63,8 @@ const mockOpenDownloads = jest.fn();
 jest.mock('@/lib/open', () => ({ openDownloads: (c: string) => mockOpenDownloads(c) }));
 
 /* eslint-disable import/first */
+import i18n from '@/i18n';
+
 import { BOOK_CHECK_MS } from './original-quality';
 import { WatchBusyError } from './send';
 import { useSendToWatch, useWatchStatus, watchErrorText } from './use-watch';
@@ -305,10 +305,9 @@ describe('useSendToWatch', () => {
       title:
         'Your watch is being set up for another account. Send this book once it has signed in.',
     });
-    const t = ((key: string, p?: object) => JSON.stringify([key, p])) as unknown as TFunction;
-    const named = { user: 'bo', server: 'Hearthside' };
-    expect(watchErrorText(new WatchBusyError(named), 'x', t)).toBe(
-      JSON.stringify(['account.watch.settingUpFor', named]),
+    const busy = new WatchBusyError({ user: 'bo', server: 'Hearthside' });
+    expect(watchErrorText(busy, 'x', i18n.t.bind(i18n))).toBe(
+      'Your watch is being set up for bo on Hearthside. Send this book once it has signed in.',
     );
   });
 
