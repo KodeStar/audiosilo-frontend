@@ -20,7 +20,6 @@ import {
   importRowKey,
   importRowReasonKey,
   liveImportRows,
-  podcastsBlock,
   rememberEnded,
   requestEnd,
   requestsByFeed,
@@ -49,32 +48,6 @@ describe('sections', () => {
     expect(resolveSection('import', ['search', 'address', 'import'])).toBe('import');
     expect(resolveSection('import', ['address'])).toBe('address');
     expect(resolveSection(null, ['search', 'address'])).toBe('search');
-  });
-});
-
-describe('why shows can not be added, for an admin (fe#608)', () => {
-  const block = (o: object) =>
-    podcastsBlock({
-      modules: [
-        { id: 'contributions', enabled: true, active: true },
-        { id: 'podcasts', enabled: true, active: false, ...o },
-      ],
-    });
-
-  it('tells the module off from its Bridge away or without podcasts', () => {
-    expect(block({ bridge_state: 'offline' })).toBe('offline');
-    expect(block({ bridge_state: 'no_feature' })).toBe('noFeature');
-    // Off comes first: turning it on is the step whatever the Bridge does.
-    expect(block({ enabled: false, bridge_state: 'offline' })).toBe('off');
-    expect(block({ enabled: false, bridge_state: 'ready' })).toBe('off');
-    expect(block({ active: true, bridge_state: 'ready' })).toBe('ready');
-  });
-
-  it("says nothing of what it can't tell: not read, no such module, a newer state", () => {
-    expect(podcastsBlock(undefined)).toBeNull();
-    expect(podcastsBlock({ modules: [] })).toBeNull();
-    expect(block({ bridge_state: 'updating' })).toBeNull();
-    expect(block({})).toBeNull();
   });
 });
 
@@ -476,11 +449,10 @@ describe('an import row that could not be added (BRIDGE-01)', () => {
   } as PodcastRequest;
 
   it("says why: its request's own reason when the list holds it", () => {
-    expect(
-      importRowReasonKey(row({ request_id: 8, error: { code: 'recently_failed', message: '' } }), [
-        failed,
-      ]),
-    ).toBe('podcasts.requests.reason.notFound');
+    const recent = row({ request_id: 8, error: { code: 'recently_failed', message: '' } });
+    expect(importRowReasonKey(liveImportRows([recent], [failed])[0])).toBe(
+      'podcasts.requests.reason.notFound',
+    );
   });
 
   // A row answered `recently_failed` only names the request that failed (fe#608).
@@ -499,16 +471,16 @@ describe('an import row that could not be added (BRIDGE-01)', () => {
 
   it("else the row's own code, in words", () => {
     const key = (code: string) =>
-      importRowReasonKey(row({ request_id: 8, error: { code, message: '' } }), []);
+      importRowReasonKey(row({ request_id: 8, error: { code, message: '' } }));
     expect(key('recently_failed')).toBe('podcasts.import.reason.recentlyFailed');
     expect(key('privacy_conflict')).toBe('podcasts.find.followError.privacyConflict');
     expect(key('no_library_access')).toBe('podcasts.find.refusal.noAccess');
     expect(key('dns')).toBe('podcasts.requests.reason.unreachable');
-    expect(importRowReasonKey(row({}), undefined)).toBeNull();
+    expect(importRowReasonKey(row({}))).toBeNull();
   });
 
   it('gives no reason for a row that was added, and counts the failed ones', () => {
-    expect(importRowReasonKey(row({ status: 'followed' }), [failed])).toBeNull();
+    expect(importRowReasonKey(row({ status: 'followed' }))).toBeNull();
     expect(importRowKey({ status: 'cancelled' })).toBe('podcasts.import.row.cancelled');
     expect(
       failedRows([

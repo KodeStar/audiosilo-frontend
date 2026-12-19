@@ -14,10 +14,7 @@ jest.mock('@/lib/open', () => ({
 let mockShows: PodcastShow[] | undefined = [];
 let mockShowsState: { isPending?: boolean; isPaused?: boolean; error?: unknown } = {};
 const mockRefetch = jest.fn();
-let mockCaps: Record<string, boolean | undefined> = {};
 jest.mock('@/api/hooks', () => ({
-  useCapability: (flag: string) => !!mockCaps[flag],
-  useServerInfo: () => ({ data: { capabilities: mockCaps } }),
   usePodcastShows: () => ({
     data: mockShows,
     isPending: false,
@@ -70,11 +67,12 @@ jest.mock('@/components/shell/tab-root-nav', () => ({
     return mockLayout === 'phone' ? children : <View testID={`sub-nav-${id}`}>{children}</View>;
   },
 }));
-// Who is offered Add shows is the real rule (`useOffersAddShows`), the pieces stand-ins.
+// `useOffersAddShows`' own rule is shows-actions.test.tsx's.
+let mockOffersAdd = true;
 jest.mock('./shows-actions', () => {
   const { Text } = jest.requireActual('react-native');
   return {
-    useOffersAddShows: jest.requireActual('./shows-actions').useOffersAddShows,
+    useOffersAddShows: () => mockOffersAdd,
     ShowsActions: ({ libraryId }: { libraryId: number }) => (
       <Text testID="actions">{`actions ${libraryId}`}</Text>
     ),
@@ -83,15 +81,8 @@ jest.mock('./shows-actions', () => {
 });
 
 /* eslint-disable import/first */
-import { useSession } from '@/stores/session';
-
 import { PodcastShowsMode } from './shows-mode';
 /* eslint-enable import/first */
-
-const signIn = (user: object = {}) =>
-  useSession.setState({
-    connections: [{ id: 'c1', name: 'Home', serverUrl: 'u', token: 't', user } as never],
-  });
 
 const mount = () => render(<PodcastShowsMode connectionId="c1" libraryId={7} />);
 
@@ -101,8 +92,7 @@ beforeEach(() => {
   mockShowsState = {};
   mockDeviceOnline = true;
   mockRefetch.mockReset();
-  mockCaps = { podcasts: true };
-  signIn();
+  mockOffersAdd = true;
   mockOpenFind.mockReset();
 });
 
@@ -170,27 +160,14 @@ describe('PodcastShowsMode actions (Bridge Phase 2d-2)', () => {
     expect(screen.getByTestId('notice')).toBeTruthy();
   });
 
-  it('offers Add shows on an empty library to a listener who may add', async () => {
+  it('offers Add shows on an empty library where it is offered', async () => {
     await mount();
     await fireEvent.press(screen.getByRole('button', { name: 'Add shows' }));
     expect(mockOpenFind).toHaveBeenCalledWith('c1', 7);
   });
 
-  it("offers it to the server's admin while nobody can add: its page says why (fe#608)", async () => {
-    mockCaps = { podcasts: false };
-    signIn({ role: 'admin' });
-    await mount();
-    await fireEvent.press(screen.getByRole('button', { name: 'Add shows' }));
-    expect(mockOpenFind).toHaveBeenCalledWith('c1', 7);
-  });
-
-  it.each([
-    ["a kid's account", { podcasts: true }, { member_kind: 'kid' }],
-    ['a listener while nobody can add', { podcasts: false }, { role: 'user' }],
-    ['an admin of a server too old to know podcasts', {}, { role: 'admin' }],
-  ])('keeps the plain empty state for %s', async (_, caps, user) => {
-    mockCaps = caps;
-    signIn(user);
+  it('keeps the plain empty state where it is not', async () => {
+    mockOffersAdd = false;
     await mount();
     expect(screen.queryByRole('button', { name: 'Add shows' })).toBeNull();
   });

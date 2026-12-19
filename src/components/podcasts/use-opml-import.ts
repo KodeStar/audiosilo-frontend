@@ -104,10 +104,10 @@ export function useOpmlImport(connectionId: string, libraryId: number) {
   // was followed by its address too (`requestsByFeed`).
   const rows = state?.rows;
   useEffect(() => {
-    if (!rows || !feeds) return;
+    if (!rows) return;
     const made = rows.flatMap((r) => {
-      const feedUrl = r.request_id === null ? null : rowFeedUrl(feeds, r);
-      return feedUrl === null ? [] : [{ id: r.request_id!, feedUrl }];
+      const feedUrl = rowFeedUrl(feeds, r);
+      return r.request_id !== null && feedUrl ? [{ id: r.request_id, feedUrl }] : [];
     });
     noteRequestFeeds(connectionId, made);
   }, [rows, feeds, connectionId]);

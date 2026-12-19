@@ -1,3 +1,5 @@
+import { useIsFocused } from 'expo-router';
+import type { ParseKeys } from 'i18next';
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -5,14 +7,18 @@ import { View } from 'react-native';
 import { useAdminModules, useServerInfo } from '@/api/hooks';
 import { EmptyState } from '@/components/ui/empty-state';
 import { RowSkeletonList } from '@/components/ui/skeleton';
-import { adminConsoleUrl } from '@/lib/admin-console';
+import { type AdminConsolePage, adminConsoleUrl, useAdminServerUrl } from '@/lib/admin-console';
 import { openExternalUrl } from '@/lib/support';
 
-import { podcastsBlock } from './find-shows-model';
-import { useAdminServerUrl } from './use-server-admin';
-
-/** What an admin reads for each reason, and the Server > Settings topic that fixes it. */
-const FIX = {
+/** What an admin reads for each reason, and the Server > Settings topic that fixes it: the
+ * module's toggle first (turning it on is the step whatever the Bridge does), then its
+ * `bridge_state` (`offline` also when no Bridge is paired). A state this build doesn't know
+ * has none. */
+const FIX: Readonly<
+  Partial<
+    Record<string, { title: ParseKeys; hint: ParseKeys; action: ParseKeys; page: AdminConsolePage }>
+  >
+> = {
   off: {
     title: 'podcasts.find.admin.off',
     hint: 'podcasts.find.admin.offHint',
@@ -25,13 +31,13 @@ const FIX = {
     action: 'podcasts.find.admin.openBridge',
     page: 'server?topic=bridge',
   },
-  noFeature: {
+  no_feature: {
     title: 'podcasts.find.admin.noFeature',
     hint: 'podcasts.find.admin.noFeatureHint',
     action: 'podcasts.find.admin.openBridge',
     page: 'server?topic=bridge',
   },
-} as const;
+};
 
 /**
  * The Add shows page while the server can't add one (`podcasts` false). The flag is the
@@ -44,11 +50,16 @@ const FIX = {
 export function AddShowsUnavailable({ connectionId }: { connectionId: string }) {
   const { t } = useTranslation();
   const serverUrl = useAdminServerUrl(connectionId);
-  const modules = useAdminModules(connectionId, { admin: serverUrl !== null });
+  const modules = useAdminModules(connectionId, {
+    admin: serverUrl !== null,
+    active: useIsFocused(),
+  });
   const { refetch: readServer, isFetching: readingServer } = useServerInfo(connectionId);
   // A failed read keeps the last answer, which may no longer hold.
-  const block = modules.isError ? null : podcastsBlock(modules.data);
-  const ready = block === 'ready';
+  const podcasts = modules.isError
+    ? undefined
+    : modules.data?.modules.find((m) => m.id === 'podcasts');
+  const ready = podcasts?.active === true;
   const { dataUpdatedAt } = modules;
   useEffect(() => {
     if (ready) void readServer();
@@ -62,7 +73,9 @@ export function AddShowsUnavailable({ connectionId }: { connectionId: string }) 
       </View>
     );
   }
-  if (serverUrl === null || block === null || block === 'ready') {
+  const fix =
+    podcasts && !ready ? FIX[podcasts.enabled ? (podcasts.bridge_state ?? '') : 'off'] : undefined;
+  if (serverUrl === null || !fix) {
     return (
       <EmptyState
         icon="microphone"
@@ -71,7 +84,6 @@ export function AddShowsUnavailable({ connectionId }: { connectionId: string }) 
       />
     );
   }
-  const fix = FIX[block];
   return (
     <EmptyState
       icon="microphone"

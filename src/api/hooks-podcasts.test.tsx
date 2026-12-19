@@ -578,7 +578,7 @@ describe('useAdminModules (fe#608)', () => {
   });
 
   it('asks nothing for anyone but an admin', async () => {
-    const { result } = await mount({}, () => useAdminModules('c1', { admin: false }));
+    const { result } = await mount({}, () => useAdminModules('c1', { admin: false, active: true }));
     expect(result.current.fetchStatus).toBe('idle');
     expect(mockClients.c1.adminModules).not.toHaveBeenCalled();
   });
@@ -590,7 +590,9 @@ describe('useAdminModules (fe#608)', () => {
   };
 
   it("reads an admin's modules, and again while the app is in the foreground", async () => {
-    const { result, qc } = await mount({}, () => useAdminModules('c1', { admin: true }));
+    const { result, qc } = await mount({}, () =>
+      useAdminModules('c1', { admin: true, active: true }),
+    );
     await waitFor(() => expect(result.current.data).toEqual({ modules: [] }));
     (AppState as { currentState: string }).currentState = 'active';
     expect(interval(qc)).toBe(BRIDGE_IDLE_POLL_MS);
@@ -598,10 +600,17 @@ describe('useAdminModules (fe#608)', () => {
     expect(interval(qc)).toBe(false);
   });
 
+  it('does not ask again while another screen covers the page', async () => {
+    const { qc } = await mount({}, () => useAdminModules('c1', { admin: true, active: false }));
+    await waitFor(() => expect(mockClients.c1.adminModules).toHaveBeenCalledTimes(1));
+    (AppState as { currentState: string }).currentState = 'active';
+    expect(interval(qc)).toBe(false);
+  });
+
   it('asks an older server (404) once and no more', async () => {
     const { result, qc } = await mount(
       {},
-      () => useAdminModules('c1', { admin: true }),
+      () => useAdminModules('c1', { admin: true, active: true }),
       undefined,
       (c) => c.adminModules.mockRejectedValue(new ApiError(404, 'no route')),
     );

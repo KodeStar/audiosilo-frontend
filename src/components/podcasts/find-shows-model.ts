@@ -1,7 +1,7 @@
 import type { ParseKeys } from 'i18next';
 
 import { ApiError, apiErrorKind } from '@/api/client';
-import type { AdminModules, OpmlImportRow, PodcastRequest, PodcastShow } from '@/api/types';
+import type { OpmlImportRow, PodcastRequest, PodcastShow } from '@/api/types';
 import { FIND_SHOWS_SECTIONS, type FindShowsSection } from '@/lib/paths';
 import { isOpenRequest, requestShow } from '@/lib/podcast-requests';
 import { utf8 } from '@/lib/sha256';
@@ -18,8 +18,7 @@ import { requestReasonKey } from './podcast-model';
 /**
  * Find shows' pure rules (Bridge Phase 2d-2): which sections a server offers, the search
  * text as the server cleans it, a feed address's local check, and every refusal in the
- * listener's words (never the server's English, never "Bridge"), and why shows can't be
- * added at all, for the server's admin (`podcastsBlock`).
+ * listener's words (never the server's English, never "Bridge").
  */
 
 /** The sections a server offers: Search with `podcast_discovery`, Import with
@@ -31,28 +30,6 @@ export function availableSections(caps: {
   return FIND_SHOWS_SECTIONS.filter(
     (s) => s === 'address' || (s === 'search' ? caps.discovery === true : caps.opml === true),
   );
-}
-
-/** Why the server can't add shows now, for its admin: the Podcasts module is off, or on
- * with no Bridge heard from lately (`offline`, also when none is paired) or with one that
- * does not offer podcasts (`noFeature`). `ready`: nothing stops it any more, so the
- * `/server` answer that closed the page is out of date. Null when the modules don't say (not
- * read, an older server, a state this build doesn't know). */
-export type PodcastsBlock = 'off' | 'offline' | 'noFeature' | 'ready';
-
-export function podcastsBlock(modules: AdminModules | undefined): PodcastsBlock | null {
-  const m = modules?.modules.find((x) => x.id === 'podcasts');
-  if (!m) return null;
-  if (m.active) return 'ready';
-  if (!m.enabled) return 'off';
-  switch (m.bridge_state) {
-    case 'offline':
-      return 'offline';
-    case 'no_feature':
-      return 'noFeature';
-    default:
-      return null;
-  }
 }
 
 /** The section to show: the link's when the server offers it, else the first offered. */
@@ -236,19 +213,10 @@ export function importRowKey(row: Pick<OpmlImportRow, 'status'>): ParseKeys {
   }
 }
 
-/** Why an import row could not be added, or null when it says nothing more: an `error`
- * row in the words of its follow request's failure when the requests list it (a queued
- * row that ended, or a `recently_failed` one naming the failed request), else by the row's
- * own code. */
-export function importRowReasonKey(
-  row: Pick<OpmlImportRow, 'status' | 'error' | 'request_id'>,
-  requests: readonly PodcastRequest[] | undefined,
-): ParseKeys | null {
-  if (row.status !== 'error') return null;
-  const request =
-    row.request_id === null ? undefined : requests?.find((r) => r.id === row.request_id);
-  if (request?.error) return requestReasonKey(request.error.code);
-  if (!row.error) return null;
+/** Why an import row (of `liveImportRows`, which puts its request's failure on it) could not
+ * be added, or null when it says nothing more. */
+export function importRowReasonKey(row: Pick<OpmlImportRow, 'status' | 'error'>): ParseKeys | null {
+  if (row.status !== 'error' || !row.error) return null;
   switch (row.error.code) {
     case 'recently_failed':
       return 'podcasts.import.reason.recentlyFailed';
@@ -315,21 +283,18 @@ export function requestsByFeed(
   requests: readonly PodcastRequest[],
   feeds: ReadonlyMap<number, string>,
 ): FeedRequests[] {
-  const rows: FeedRequests[] = [];
-  const byFeed = new Map<string, FeedRequests>();
+  const rows = new Map<string | number, FeedRequests>();
   for (const r of requests) {
-    const feed = feeds.get(r.id);
-    const row = feed === undefined ? undefined : byFeed.get(feed);
-    if (row) {
-      row.others.push(r);
-      if (!row.request.title && r.title) row.request = { ...row.request, title: r.title };
+    const key = feeds.get(r.id) ?? r.id;
+    const row = rows.get(key);
+    if (!row) {
+      rows.set(key, { request: r, others: [] });
       continue;
     }
-    const added = { request: r, others: [] };
-    rows.push(added);
-    if (feed !== undefined) byFeed.set(feed, added);
+    row.others.push(r);
+    if (!row.request.title && r.title) row.request = { ...row.request, title: r.title };
   }
-  return rows;
+  return [...rows.values()];
 }
 
 /** How a follow request ended, read from the live follow requests: `null` while it is
@@ -398,10 +363,10 @@ export function withEndedRequests(
   return gone.length ? [...requests, ...gone] : requests;
 }
 
-/** An import's rows with each queued one's request read live: followed once it ended
- * done, cancelled, or an error (with the request's error) once it ended otherwise. A
- * `recently_failed` row, which only names the request that failed, takes that request's
- * error too, so its reason and its Try again (`canRetryImportRow`) go by what failed. A
+/** An import's rows with each request they stand for read live (a queued row's, and the
+ * failed one a `recently_failed` row only names): followed once it ended done, cancelled,
+ * or an error (with the request's error) once it ended otherwise, which the row's reason
+ * (`importRowReasonKey`) and its Try again (`canRetryImportRow`) go by. A
  * request the list does not hold stands as the import's answer said: the import's own
  * requests are newer than any list's cut-off, and a list read before a wave's requests
  * landed must not end them (one dismissed since it ended is kept: `withEndedRequests`). */
@@ -410,10 +375,8 @@ export function liveImportRows(
   requests: readonly PodcastRequest[] | undefined,
 ): OpmlImportRow[] {
   return rows.map((r) => {
-    const recent = r.status === 'error' && r.error?.code === 'recently_failed';
-    if (!recent && !isQueuedRow(r)) return r;
+    if (!isQueuedRow(r) && r.error?.code !== 'recently_failed') return r;
     const end = requestEnd(requests, r.request_id);
-    if (recent) return end?.kind === 'failed' && end.error ? { ...r, error: end.error } : r;
     switch (end?.kind) {
       case 'following':
         return { ...r, status: 'followed', path: r.path ?? end.path };

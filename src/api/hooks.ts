@@ -2904,9 +2904,13 @@ export function useCancelBridgeJob(connectionId?: string) {
 /** Why a module's capability flag is off (`GET /admin/modules`), for an admin who may act
  * on it. With `admin` false the query has no function at all, so nobody else asks. Asked
  * once (an older server answers 404, and the caller has words for that), then every
- * `BRIDGE_IDLE_POLL_MS` in the foreground until a read fails, so a page waiting on the
- * Bridge or the toggle sees it come back. */
-export function useAdminModules(connectionId: string, { admin }: { admin: boolean }) {
+ * `BRIDGE_IDLE_POLL_MS` while the page is `active` (its screen focused) and the app in the
+ * foreground until a read fails, so a page waiting on the Bridge or the toggle sees it come
+ * back. */
+export function useAdminModules(
+  connectionId: string,
+  { admin, active }: { admin: boolean; active: boolean },
+) {
   const client = useOptionalApi(connectionId);
   return useQuery({
     queryKey: qk.adminModules(connectionId),
@@ -2914,7 +2918,7 @@ export function useAdminModules(connectionId: string, { admin }: { admin: boolea
     staleTime: 0,
     retry: false,
     refetchInterval: (query) =>
-      query.state.status !== 'error' && AppState.currentState === 'active'
+      active && query.state.status !== 'error' && AppState.currentState === 'active'
         ? BRIDGE_IDLE_POLL_MS
         : false,
   });

@@ -237,7 +237,7 @@ function ImportProgress({
                   ? null
                   : (numbers.get(row.duplicate_of) ?? row.duplicate_of)
               }
-              reasonKey={importRowReasonKey(row, known)}
+              reasonKey={importRowReasonKey(row)}
               busy={retries[row.outline_index]?.kind === 'busy'}
               onRetry={online && canRetryRow(row) ? retryRow : undefined}
             />

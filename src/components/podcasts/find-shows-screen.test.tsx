@@ -10,6 +10,7 @@ jest.mock('expo-router', () => ({
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   useLocalSearchParams: require('@/testing/mock-hooks').mockedHook(() => mockParams),
   router: { setParams: (p: unknown) => mockSetParams(p) },
+  useIsFocused: () => true,
 }));
 jest.mock('@/components/layout/content-scope', () => ({
   ContentScope: ({ children }: { children: React.ReactNode }) => children,
@@ -276,6 +277,14 @@ describe('FindShowsScreen', () => {
       [
         'the module off',
         { enabled: false, bridge_state: 'ready' },
+        'Podcasts are turned off',
+        'Turn on the Podcasts module in the admin console, under Server > Settings > Modules.',
+        'Open Modules settings',
+        'u/admin/server?topic=modules',
+      ],
+      [
+        'the module off with the Bridge offline too',
+        { enabled: false, bridge_state: 'offline' },
         'Podcasts are turned off',
         'Turn on the Podcasts module in the admin console, under Server > Settings > Modules.',
         'Open Modules settings',
