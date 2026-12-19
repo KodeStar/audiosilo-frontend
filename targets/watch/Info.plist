@@ -12,6 +12,13 @@
   <array>
     <string>audio</string>
   </array>
+  <!-- `AppModel.refreshTask`: SwiftUI on watchOS 27 also registers it with BackgroundTasks, which logs
+       "Registration rejected" for an identifier not listed here. The refresh itself comes from
+       WatchKit, with or without this key (fe#670). -->
+  <key>BGTaskSchedulerPermittedIdentifiers</key>
+  <array>
+    <string>sync</string>
+  </array>
   <key>ITSAppUsesNonExemptEncryption</key>
   <false/>
   <key>NSAppTransportSecurity</key>
