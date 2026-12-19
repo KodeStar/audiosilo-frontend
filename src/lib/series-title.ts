@@ -116,10 +116,11 @@ const TITLE_PART = new RegExp(`[,:;|(\\[{\u2013\u2014]|-${SPACE}`, 'u');
  * to Dune" isn't. */
 const PART_START = new RegExp(`(?:[)\\]},:;|(\\[{\u2013\u2014]|-${SPACE})${SPACE}*$`, 'u');
 /** Words after the series' name beginning a title that may be another series': a bracket left
- * open before the "Book <n>" ("Star Wars: Dark Force Rising (The Thrawn Trilogy, Book 2)"), or
- * a second part. A comma starts none: a book's own title may hold one. */
+ * open before the "Book <n>" ("Star Wars: Dark Force Rising (The Thrawn Trilogy, Book 2)"),
+ * whatever closed ones it holds ("(Drenai [publication order], Book 1)"), or a second part. A
+ * comma starts none: a book's own title may hold one. */
 const OTHER_PART = new RegExp(
-  `[(\\[{][^)\\]}]*$|[\\p{L}\\p{M}\\p{N}].*(?:[:;|\u2013\u2014]|-${SPACE}).*[\\p{L}\\p{M}\\p{N}]`,
+  `[(\\[{](?:[^()\\[\\]{}]|[(\\[{][^()\\[\\]{}]*[)\\]}])*$|[\\p{L}\\p{M}\\p{N}].*(?:[:;|\u2013\u2014]|-${SPACE}).*[\\p{L}\\p{M}\\p{N}]`,
   'su',
 );
 /** A second count in a title (a split release's "1 of 5" and a later run's "Era 2" too), or a
