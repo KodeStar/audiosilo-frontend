@@ -1289,7 +1289,7 @@ async function persist(opts?: {
     duration,
     finished:
       forceFinished ||
-      atPlayedEnd(nowPlaying, snapshot.state, end) ||
+      atPlayedEnd(nowPlaying, end) ||
       (!opts?.unfinished && queueEndsBook(nowPlaying.queue, { position, trackIndex })),
     playback_speed: rate,
     device_id: deviceId || cachedDeviceId(),
@@ -1353,15 +1353,45 @@ async function persist(opts?: {
   return outcome === 'saved' || outcome === 'queued' ? position : undefined;
 }
 
-/** Where the engine last played a book (`key`, its `contentKey`) to its end. */
-let playedOut: { key: string; to: SpanEnd } | null = null;
+/** Where the engine last played a book (`key`, its `contentKey`) to its end, until the book
+ * plays again or is loaded again. `asked`: that place is still the target of a skip past the
+ * end, not the engine's own, and these are the listener's moves then (`localMoves`). */
+let playedOut: { key: string; to: SpanEnd; asked: number | null } | null = null;
 
-/** Is `end` where the engine played `np` to its end (`playedOut`), still `ended` and not moved
- * back since? Every save there says finished, not the end's own alone, whatever the place reads:
- * a last file of unknown length has no end to compare it with (`queueEndsBook`). */
-function atPlayedEnd(np: NowPlaying, state: PlaybackState, end: SpanEnd | null): boolean {
+/** The engine ended `np` at `at`: note where it played out (`playedOut`). Not when the
+ * listener moved the place back and the engine ended before that reached it (the seek still
+ * out, the report from before it, `stale`, or at its very target, which the native services
+ * show before the engine plays from there): the book is where they put it. */
+function notePlayedOut(np: NowPlaying, at: PlaybackSnapshot, stale: boolean) {
+  playedOut = null;
+  const to = endAt(np, at.trackIndex, at.position);
+  if (!to) return;
+  const left = seekLeft?.np === np ? seekLeft : null;
+  const asked = left?.to.trackIndex === at.trackIndex && left.to.position === at.position;
+  if (left && (asked || stale || seekOf(np))) {
+    const before = left.from[left.from.length - 1];
+    const from = asked ? endAt(np, before.trackIndex, before.position) : to;
+    const target = endAt(np, left.to.trackIndex, left.to.position);
+    if (from && target && movesBack(np, from, target)) return;
+  }
+  playedOut = { key: contentKeyOf(np), to, asked: asked ? localMoves : null };
+}
+
+/** A later report in `ended` gives the engine's own place where the end was told at a skip's
+ * target: a skip in a file of unknown length goes past its real end, and the native services
+ * show the target until the engine's next report. */
+function settlePlayedOut(np: NowPlaying, at: PlaybackSnapshot) {
+  if (!playedOut || playedOut.asked !== localMoves) return;
+  const to = endAt(np, at.trackIndex, at.position);
+  if (to && advanceOf(playedOut.to, to) !== 0) playedOut = { ...playedOut, to, asked: null };
+}
+
+/** Is `end` where the engine played `np` to its end (`playedOut`), not moved back since? Every
+ * save there says finished, not the end's own alone, whatever the place reads (a last file of
+ * unknown length has no end to compare it with, `queueEndsBook`) and whatever the engine's
+ * state: a download swapped in there makes it `ready`. */
+function atPlayedEnd(np: NowPlaying, end: SpanEnd | null): boolean {
   return (
-    state === 'ended' &&
     !!end &&
     playedOut?.key === contentKeyOf(np) &&
     playedOut.to.file === end.file &&
@@ -4882,6 +4912,7 @@ async function createService(): Promise<PlaybackService> {
       return;
     }
     let snapshot = throughSwap(reported, prev);
+    const engineAt = snapshot;
     // A report from before the last move (or one it quickly followed), come after the move
     // settled: the place is one a move left, so the snapshot keeps the one it has, and no span,
     // keep or save takes it (a kill then resumed at the place left). Its state is still the
@@ -5042,6 +5073,7 @@ async function createService(): Promise<PlaybackService> {
         wantsPlayback = true;
         startingPlayback = false;
         outsidePlay = null;
+        playedOut = null;
         endSeekPlayOn(false);
         cancelStallWatchdog();
         // Picked up again after a long pause, from anywhere (a press, the lock screen,
@@ -5071,9 +5103,7 @@ async function createService(): Promise<PlaybackService> {
         // credits, auto-play next). Do NOT navigate or clear state here.
         clearPlaybackIntent();
         const np = usePlayer.getState().nowPlaying;
-        // The place the save reads (`placeNow`), so both name one end.
-        const end = np && placeNow(np, snapshot).end;
-        playedOut = np && end ? { key: contentKeyOf(np), to: end } : null;
+        if (np) notePlayedOut(np, engineAt, stale);
         haltAndPersist();
         if (np) sendFinish(np);
       } else {
@@ -5088,7 +5118,7 @@ async function createService(): Promise<PlaybackService> {
         clearPlaybackIntent();
         haltAndPersist();
       }
-    }
+    } else if (snapshot.state === 'ended' && np) settlePlayedOut(np, engineAt);
     // The engine's events drive the periodic work (the save, the sleep timer, the stall
     // watchdog) where Android has paused the JS timers: see `engineTicker`.
     // This report could be ordinary playback reaching a timed-out seek's target. Give
@@ -5628,6 +5658,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       placeChosen = startBookPosition !== undefined || startTrack !== undefined;
       unfinishDue = unfinish && usesListeningSync(connectionId);
       finishSent = null;
+      playedOut = null;
       restoreOutputGain(svc); // only now can the old book's fade no longer write over it
       beginPlaybackAttempt(askedAt);
       onItsWay = { request, play: true };
@@ -7040,6 +7071,7 @@ async function adoptNow(
   // old snapshot must not move another device's further one back. Its PUT saves are
   // guarded until one is PUT, as an unchecked resume's.
   placeGuard = guardFor(contentKeyOf(nowPlaying));
+  playedOut = null;
   // A reload holds every save and remote move until it lands (`loadingBook`): until then a
   // tick still counts in the engine's old order.
   usePlayer.setState({

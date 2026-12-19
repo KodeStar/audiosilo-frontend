@@ -2877,7 +2877,9 @@ media GETs only.
   Play now and the sleep timer's end of the book all ask it (`queueEndsBook`), and the stored
   open span says when it can't be told (`OpenSpan.endUnknown`, for a kill's recovery, which has
   no queue). Such a book finishes by the engine's own end (`playedOut`, which every save
-  there reads, `finishBook`, the watches' end event). Shared `resume` and `sleep` cases. A same-book
+  there reads whatever the engine's state, until the place moves back, the book plays or is
+  loaded again; never from a seek back the end overtook; `finishBook`, the watches' end event).
+  Shared `resume` and `sleep` cases. A same-book
   queue swap
   that reorders the files or moves their offsets (a reordered Retry, a download measuring
   other lengths) resets the jump-undo baseline and drops a live chip.
