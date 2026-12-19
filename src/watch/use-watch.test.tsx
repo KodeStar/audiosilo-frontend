@@ -1,5 +1,7 @@
 import { act, renderHook } from '@testing-library/react-native';
 
+import type { TFunction } from 'i18next';
+
 import type { User } from '@/api/types';
 
 const mockSendPair = jest.fn();
@@ -64,7 +66,8 @@ jest.mock('@/lib/open', () => ({ openDownloads: (c: string) => mockOpenDownloads
 
 /* eslint-disable import/first */
 import { BOOK_CHECK_MS } from './original-quality';
-import { useSendToWatch, useWatchStatus } from './use-watch';
+import { WatchBusyError } from './send';
+import { useSendToWatch, useWatchStatus, watchErrorText } from './use-watch';
 import { NO_WATCH } from './watch-model';
 import { useWatchStore } from './watch-store';
 /* eslint-enable import/first */
@@ -291,6 +294,22 @@ describe('useSendToWatch', () => {
     expect(mockToast).toHaveBeenCalledWith({
       title: "Couldn't reach your watch. Nothing was sent, so try again.",
     });
+  });
+
+  it('says whose sign-in holds the book, or another account when it has no name (fe#322)', async () => {
+    const { result } = await mount();
+    useWatchStore.setState({ pairUntil: { 'gone.3': Date.now() + 300_000 } });
+    await act(async () => result.current!(book));
+    expect(mockSendBook).not.toHaveBeenCalled();
+    expect(mockToast).toHaveBeenCalledWith({
+      title:
+        'Your watch is being set up for another account. Send this book once it has signed in.',
+    });
+    const t = ((key: string, p?: object) => JSON.stringify([key, p])) as unknown as TFunction;
+    const named = { user: 'bo', server: 'Hearthside' };
+    expect(watchErrorText(new WatchBusyError(named), 'x', t)).toBe(
+      JSON.stringify(['account.watch.settingUpFor', named]),
+    );
   });
 
   it('says the server was not reached when the token could not be made', async () => {

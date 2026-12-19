@@ -36,7 +36,9 @@ export function useWatchStatus(): WatchStatus {
  * the server's when the token was the problem. */
 export function watchErrorText(e: unknown, server: string, t: TFunction): string {
   if (e instanceof WatchBusyError) {
-    return t('account.watch.settingUpFor', { user: e.user, server: e.server });
+    return e.account
+      ? t('account.watch.settingUpFor', e.account)
+      : t('account.watch.settingUpForOther');
   }
   return e instanceof WatchSendError ? t('account.watch.sendFailed') : pairingError(e, server, t);
 }

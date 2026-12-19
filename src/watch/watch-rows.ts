@@ -25,7 +25,8 @@ export const holdExpired = (at: number, now: number): boolean => now - at >= WAT
 
 /** How much older than the last Send a listed copy must be to be another copy: the watch keeps the
  * phone's `asked_at` as a `Date` and writes it back, which can lose a millisecond. A copy that
- * really is older came from a tap seconds or days before. */
+ * really is older came from a tap seconds or days before. Also how far past a copy's own stamp a
+ * Remove is asked (`askedOver`): the watch compares the part of a millisecond it does not write. */
 const STAMP_SLACK_MS = 1000;
 
 /** One book the phone asked this watch about, for one account. No DB id: `(library_id, path)`. */
@@ -46,8 +47,9 @@ export type LedgerRow = {
   seen?: boolean;
   /** Epoch ms of the last Remove, while no answer has come. */
   remove_at?: number;
-  /** Epoch ms of the first Remove, when it was asked again: the repeat carries it as `asked_at`, so
-   * a copy the watch added since stays (fe#219). */
+  /** What the Remove carries as `asked_at` (epoch ms) when that is not `remove_at`
+   * (`removeAskedAt`): the first Remove's time when it was asked again, so a copy the watch added
+   * since stays (fe#219), or a moment after the copy's stamp from a watch whose clock is ahead. */
   remove_asked_at?: number;
   /** The watch was on another account or signed out when the `remove` reached it. */
   remove_refused?: boolean;
@@ -110,20 +112,29 @@ const removing = (row: LedgerRow, now: number): row is LedgerRow & { remove_at: 
  * watch may have lost the request before it could act on it. */
 export const REMOVE_RETRY_MS = 10 * 60_000;
 
-/** When the row's Remove was first asked (`remove_asked_at` is kept only for one asked again). */
+/** When the row's Remove was first asked, as the watch compares it (`remove_asked_at`). */
 const firstRemoveAt = (row: LedgerRow) => row.remove_asked_at ?? row.remove_at;
 
+/** `now` as a Remove of the listed `copy` is asked. A copy from the watch's own Download or Try again
+ * is stamped by the watch's clock, and the watch takes only a copy added no later than the Remove was
+ * asked. `watch-state` carries no reading of that clock, but a stamp from ahead of `now`, on a copy
+ * listed already, shows it runs ahead by at least that much (fe#322). Put right by it, the Remove
+ * comes just after the stamp, so it takes this copy and still none the watch adds later. A clock
+ * behind can't be told from news that was slow to come, so it is left alone. */
+const askedOver = (copy: WatchBook | undefined, now: number): number =>
+  copy?.added_at !== undefined && copy.added_at > now ? copy.added_at + STAMP_SLACK_MS : now;
+
 /** What a Remove tapped now carries as `asked_at`: the first one's time while that one is under
- * way, so asking again never takes a copy the watch added since; else now. Now too over a listed
- * `copy` that does not say when it was added (a Wear OS watch before 2.7.0): the phone can't learn
- * that one came back (`addedSinceRemove`), the row would go on saying "removing", and the first
+ * way, so asking again never takes a copy the watch added since; else now (`askedOver`). Now too over
+ * a listed `copy` that does not say when it was added (a Wear OS watch before 2.7.0): the phone can't
+ * learn that one came back (`addedSinceRemove`), the row would go on saying "removing", and the first
  * one's time would never take it. */
 export function removeAskedAt(
   row: LedgerRow | undefined,
   copy: WatchBook | undefined,
   now: number,
 ): number {
-  if (!row || !removing(row, now)) return now;
+  if (!row || !removing(row, now)) return askedOver(copy, now);
   if (copy && copy.added_at === undefined) return now;
   return firstRemoveAt(row) ?? now;
 }
@@ -324,17 +335,20 @@ export function sameDetail(a: WatchRowDetail | undefined, b: WatchRowDetail | un
  * The row's actions. A `remove` still with the system has none: it is on its way, and it says so.
  * Delivered, it can offer Remove again: a watch before 2.7.0 kept what it had yet to handle only in
  * memory, so a kill lost it, and the row would otherwise sit with no way out until the hold limit.
+ * A book that could not go offers Stop showing in Remove's place: there is nothing of it on the watch
+ * to take off. An earlier copy that is there shows as the watch lists it once the row has gone, with
+ * its own Remove.
  */
 export function rowActions(phase: WatchRowPhase): {
   remove: boolean;
   sendAgain: boolean;
   dismiss: boolean;
 } {
-  const refused = phase === 'remove-refused';
+  const dismiss = phase === 'remove-refused' || phase === 'send-failed';
   return {
-    remove: phase !== 'removing-undelivered' && !refused,
+    remove: phase !== 'removing-undelivered' && !dismiss,
     sendAgain: phase === 'stale' || phase === 'send-failed' || phase === 'failed',
-    dismiss: refused,
+    dismiss,
   };
 }
 
