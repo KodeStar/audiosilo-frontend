@@ -50,6 +50,8 @@ describe('sameSeriesTitle', () => {
     tjb: ['The Jungle Book'],
     wing: ['Wing'],
     cafe: ['Café'],
+    santi: ['三体'],
+    naruto: ['ナルト'],
     none: [],
   };
   const hl8 = 'Diary of a Wimpy Kid: Hard Luck (Book 8)';
@@ -125,6 +127,16 @@ describe('sameSeriesTitle', () => {
     // A mark is part of its word, so no "Book" starts after one.
     ['Cafe\u0301book 2', 'Caf\u00e9', '', 'none', 'none'],
     ['Caf\u00e9 Book 2', 'Cafe\u0301', '2', 'none', 'loose'],
+    // The series' name and a number alone name the member of that number, a number alone none.
+    ['The Primal Hunter: Book Two', 'Primal Hunter: Book Two', '2', 'ph', 'loose'],
+    ['Primal Hunter, Book 2', 'Book Two', '', 'ph', 'loose'],
+    ['The Primal Hunter: Book Two', 'Primal Hunter: Book Two', '3', 'ph', 'none'],
+    ['The Primal Hunter: Book Two', 'Primal Hunter: Book Three', '', 'ph', 'none'],
+    ['The Primal Hunter: Book Two', 'Primal Hunter', '2', 'ph', 'none'],
+    ['Book Two', 'Primal Hunter: Book Two', '2', 'ph', 'none'],
+    // Scripts written without spaces: the name may end before any letter.
+    ['三体死神永生', '死神永生', '3', 'santi', 'loose'],
+    ['ナルト外伝', '外伝', '', 'naruto', 'loose'],
   ])('%j names %j at %j (%s): %s', (book, member, position, set, want) => {
     expect(same(book, member, sets[set], position)).toBe(want);
   });
@@ -182,6 +194,8 @@ describe("a title's place in its series (server#679)", () => {
     ['Hard Luck \u2013 Book 8', kid, 8],
     ['Hard Luck,\u00a0Book\u00a08', kid, 8],
     ['Book 8', kid, 8],
+    ['Diary of a Wimpy Kid! Book 8', kid, 8],
+    ['Diary of a Wimpy Kid: Diary of a Wimpy Kid Book 1', kid, 1],
     ['Diary of a Wimpy Kid: Hard Luck (Book 8)', kid, 8],
     ['Hard Luck - Diary of a Wimpy Kid, Book 8', kid, 8],
     ['The Meltdown: Diary of a Wimpy Kid Book 13', kid, 13],
@@ -221,6 +235,14 @@ describe("a title's place in its series (server#679)", () => {
     ['Diary of a Wimpy Kid Omnibus, Book 2', kid, 0],
     ['Diary of a Wimpy Kid Boxed Set, Book 2', kid, 0],
     ['Diary of a Wimpy Kid, Volume 2, Book 1', kid, 0],
+    [
+      'Words of Radiance (1 of 5) [Dramatized Adaptation]: The Stormlight Archive, Book 2',
+      'The Stormlight Archive',
+      0,
+    ],
+    ['Mistborn Era 2, Book 1', 'Mistborn', 0],
+    ['Mistborn Era 2, Book 1', 'Mistborn: Era 2', 1],
+    ['Shadows of Self: Mistborn Era 2, Book 2', 'Mistborn: Era 2', 2],
     ['Books 1-3 - Diary of a Wimpy Kid', kid, 0],
     ['Book 1 & 2 - Diary of a Wimpy Kid', kid, 0],
     ['Diary of a Wimpy Kid, Book 2.5', kid, 0],
@@ -232,6 +254,18 @@ describe("a title's place in its series (server#679)", () => {
     ['The Way of Kings (The Stormlight Archive, Book 1)', 'Cosmere', 0],
     ['The Way of Kings: The Stormlight Archive, Book 1', 'Cosmere', 0],
     ['The Way of Kings (The Stormlight Archive, Book 1)', 'The Stormlight Archive', 1],
+    ['Star Wars: Dark Force Rising (The Thrawn Trilogy, Book 2)', 'Star Wars', 0],
+    ['Star Wars (The Thrawn Trilogy, Book 2)', 'Star Wars', 0],
+    ['Star Wars - Dark Force Rising - The Thrawn Trilogy, Book 2', 'Star Wars', 0],
+    ['Star Wars: Dark Force Rising (Star Wars, Book 2)', 'Star Wars', 2],
+    [
+      'The Chronicles of Narnia: The Lion, the Witch and the Wardrobe (Book 2)',
+      'The Chronicles of Narnia',
+      2,
+    ],
+    ['The Scions of Shannara: The Heritage of Shannara, Book 1', 'Shannara', 0],
+    ['Dune: House Atreides (Prelude to Dune, Book 1)', 'Dune', 0],
+    ['Prelude to Dune Book 1', 'Dune', 0],
     // Decomposed accents (NFD, as macOS folder names).
     ['Cafe\u0301book 2', 'Café', 0],
     ['Cafe\u0301 Book 2', 'Café', 2],
