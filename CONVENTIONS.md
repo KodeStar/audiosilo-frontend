@@ -2867,7 +2867,20 @@ media GETs only.
   share a start, a chapter with a length of its own in the playing file or in a later one
   with every length up to it known; else no chapter target (a duration instead). The watches'
   End of chapter follows it (`SleepTimer.arm` over the timeline and the playing file,
-  `Timeline.endsReachable`, fe#662), and the shared `sleep` cases say where it stops. A same-book
+  `Timeline.endsReachable`, fe#662), and the shared `sleep` cases say where it stops.
+  **The book's end is judged from a file place, never from whole-book seconds alone**
+  (`bookEndReachable`, the watches' too; fe#663, fe#664): only where the server lists a length
+  for every file from that place's to the last, whether or not files share a start. A file of
+  unknown length plays on past the next file's start and the book's total, and with the last
+  file's unknown the total is that file's start, or a chapter end inside it (which is no length
+  of the file: `timelineLength`, the watches' `lengthOf`). So a save, the tab claim, the credits'
+  Play now and the sleep timer's end of the book all ask it (`queueEndsBook`), and the stored
+  open span says when it can't be told (`OpenSpan.endUnknown`, for a kill's recovery, which has
+  no queue). Such a book finishes by the engine's own end (`playedOut`, which every save
+  there reads whatever the engine's state, until the place moves back, the book plays or is
+  loaded again; never from a seek back the end overtook; `finishBook`, the watches' end event),
+  saved with a stamp after its pause's (`stampOfFinish`: the server keeps the first of two saves
+  of one stamp). Shared `resume` and `sleep` cases. A same-book
   queue swap
   that reorders the files or moves their offsets (a reordered Retry, a download measuring
   other lengths) resets the jump-undo baseline and drops a live chip.
@@ -4208,7 +4221,8 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
     a span sends it as its `duration` (0 sends none, and the server checks none) and a save
     as its `duration` (`bookLengthOf`), so a percent read from the mirror is of the book. A
     forced finish records that length as both position and duration. Every check of whether
-    a place ends the book goes through `placeEndsBook` (`queueEndsBook` for a queue). A
+    a place ends the book goes through `placeEndsBook` (`queueEndsBook` for a place in a
+    queue, which also asks whether the files' lengths can tell it, "Whole-book timeline"). A
     listen refused
     `duration_mismatch` over such a download goes back to the outbox at that length (or none)
     on every `flushAllOutboxes` (`resendMismatched`, through `downloadBookLength` in
@@ -4523,8 +4537,10 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   that file on known, so a place in a file of unknown length, whose whole-book seconds run past
   the next file's start and the book's total, resumes in that file (fe#660, both watches; the
   shared `resume` cases in `timeline-ties.json`); one with no file (a server row, which the
-  server keeps past the total for such a place) goes by whole-book seconds, except past the
-  total where `locate` puts it in a file of unknown length, where it resumes.
+  server keeps past the total for such a place, or the total the watch keeps for a book played
+  to its end) goes by whole-book seconds, except where it resumes: in a sized file with one of
+  unknown length after it (the book goes on past that total), past the total where `locate` puts
+  it in an unsized one, or inside an unsized last file short of a total a chapter end raised.
 - **Spans and sending** follow the phone's rules exactly (CROSS-REPO section 25): open on play,
   close on pause / move / stop / end (then one `finish`) / sleep, cut every 15 s (the watch
   keeps that pace throughout: the phone's 60 s one is the phone's) while the last

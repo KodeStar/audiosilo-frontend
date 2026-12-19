@@ -15,6 +15,7 @@ import {
   locate,
   nextChapterEnd,
   placeEndsBook,
+  queueEndsBook,
   restreamTracks,
   shortOfFileEnd,
   skipPlace,
@@ -557,10 +558,15 @@ describe('timeline math', () => {
         to,
       ]);
     }
-    // A file place the watches resume at: the phone's file place lands there too. (Whether
-    // the phone reads it as the book's end is its save path's `queueEndsBook`, not here.)
+    // A file place is the book's end where the watches start the book again (`queueEndsBook`,
+    // what the phone saves as finished). Where they resume, the phone's file place lands too.
+    // (A place with no file is a server row or a finished book's, which the phone reads by its
+    // `finished`.)
     for (const { at, restart } of v.resume ?? []) {
-      if (!at || restart) continue;
+      if (!at) continue;
+      const here = { trackIndex: at[0], position: toBookPosition(q.offsets, at[0], at[1]) };
+      expect([v.name, at, queueEndsBook(q, here)]).toEqual([v.name, at, restart]);
+      if (restart) continue;
       expect([v.name, filePlaceIn(q, 2, `p${at[0]}`, at[1])]).toEqual([
         v.name,
         { index: at[0], positionInTrack: at[1] },

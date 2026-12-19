@@ -1,5 +1,5 @@
 import type { Book, Chapter } from '@/api/types';
-import { playerStoreMock, type MockNowPlaying } from '@/testing/player-store-mock';
+import { mockQueue, playerStoreMock, type MockNowPlaying } from '@/testing/player-store-mock';
 
 // The sleep timer reads the player store for `nowPlaying`, the book position, the
 // transport state, `pause`/`toggle` and the fade's `setOutputVolume`, and it SUBSCRIBES
@@ -18,7 +18,7 @@ const { pause: mockPause, toggle: mockToggle, setVolume: mockSetVolume } = playe
 
 /** A loaded book, identified the way the app identifies content: `contentKey`. */
 function book(path: string, queue: MockNowPlaying['queue']): MockNowPlaying {
-  return { connectionId: 'srv-1', libraryId: 1, path, queue };
+  return { connectionId: 'srv-1', libraryId: 1, path, queue: mockQueue(queue) };
 }
 const BOOK_A = () => book('author/book-a.m4b', { chapters: [], total: 0 });
 
@@ -1048,6 +1048,7 @@ describe('sleep timer', () => {
           ],
           total: 150,
           offsets: [0, 60, 60],
+          tracks: [{ duration: 60 }, {}, { duration: 60 }],
         });
       const inTrack = (trackIndex: number, position: number) => {
         setPosition(position);
@@ -1091,11 +1092,7 @@ describe('sleep timer', () => {
           start,
           end: end ?? 0,
         }));
-        const {
-          offsets,
-          total,
-          chapters: laid,
-        } = buildBookQueue(null, 2, {
+        const queue = buildBookQueue(null, 2, {
           library_id: 2,
           rel_path: 'x',
           duration: 0,
@@ -1104,8 +1101,8 @@ describe('sleep timer', () => {
         } as unknown as Book);
         for (const { at, stopAt } of v.sleep ?? []) {
           useSleepTimer.getState().cancel();
-          setBook(book('author/vector/', { chapters: laid, total, offsets }));
-          inTrack(at[0], offsets[at[0]] + at[1]);
+          setBook(book('author/vector/', queue));
+          inTrack(at[0], queue.offsets[at[0]] + at[1]);
           useSleepTimer.getState().startChapterTimer({ allowEndOfBook: true });
           expect([at, useSleepTimer.getState().pauseAtPosition]).toEqual([at, stopAt]);
         }
