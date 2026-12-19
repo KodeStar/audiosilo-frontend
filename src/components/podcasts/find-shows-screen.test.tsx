@@ -120,9 +120,12 @@ jest.mock('./follow-by-url', () => ({
   },
 }));
 jest.mock('./follow-requests', () => ({
-  FollowRequests: () => {
+  // Says the connection it was mounted for, and the one it has now.
+  FollowRequests: ({ connectionId }: { connectionId: string }) => {
     const { Text } = jest.requireActual('react-native');
-    return <Text testID="requests">requests</Text>;
+    const { useState } = jest.requireActual('react');
+    const [mountedFor] = useState(connectionId);
+    return <Text testID="requests">{`${mountedFor} ${connectionId}`}</Text>;
   },
 }));
 jest.mock('./opml-import-panel', () => ({
@@ -459,6 +462,16 @@ describe('FindShowsScreen', () => {
     await mountWithPortal(<FindShowsScreen />);
     expect(screen.getByTestId('section-search').props.children).toBe('search 7');
     expect([...mockCapCids]).toEqual(['c2']);
+  });
+
+  it("starts each connection's requests list anew, so a Dismiss under way keeps its server", async () => {
+    mockParams = { library: '7', section: 'address' };
+    await mountWithPortal(<FindShowsScreen />);
+    expect(screen.getByTestId('requests').props.children).toBe('c1 c1');
+    mockCid = 'c2';
+    signIn({}, 'c2');
+    await mocksChanged();
+    expect(screen.getByTestId('requests').props.children).toBe('c2 c2');
   });
 
   it('refuses a library the default server does not have (no ?connection=)', async () => {

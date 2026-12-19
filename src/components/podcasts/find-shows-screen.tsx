@@ -148,7 +148,11 @@ function FindShowsContent() {
       ) : null}
     </View>
   );
-  const requests = <FollowRequests connectionId={cid} libraryId={libraryId} />;
+  // Its own for each library: a Dismiss sends one request after another, and the rest must not
+  // go to the server the page moved to meanwhile (the ids are each server's own).
+  const requests = (
+    <FollowRequests key={`requests:${cid}:${libraryId}`} connectionId={cid} libraryId={libraryId} />
+  );
 
   switch (section) {
     case 'search':
