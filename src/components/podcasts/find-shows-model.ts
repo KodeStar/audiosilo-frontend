@@ -366,7 +366,9 @@ export function withEndedRequests(
 /** An import's rows with each request they stand for read live (a queued row's, and the
  * failed one a `recently_failed` row only names): followed once it ended done, cancelled,
  * or an error (with the request's error) once it ended otherwise, which the row's reason
- * (`importRowReasonKey`) and its Try again (`canRetryImportRow`) go by. A
+ * (`importRowReasonKey`) and its Try again (`canRetryImportRow`) go by. A `recently_failed`
+ * row takes only an error: the server counts a request stopped while its feed refused it
+ * as a failure too, listed `cancelled` with no error, and this import was not cancelled. A
  * request the list does not hold stands as the import's answer said: the import's own
  * requests are newer than any list's cut-off, and a list read before a wave's requests
  * landed must not end them (one dismissed since it ended is kept: `withEndedRequests`). */
@@ -375,8 +377,10 @@ export function liveImportRows(
   requests: readonly PodcastRequest[] | undefined,
 ): OpmlImportRow[] {
   return rows.map((r) => {
-    if (!isQueuedRow(r) && r.error?.code !== 'recently_failed') return r;
+    const recent = r.error?.code === 'recently_failed';
+    if (!isQueuedRow(r) && !recent) return r;
     const end = requestEnd(requests, r.request_id);
+    if (recent && end?.kind !== 'failed') return r;
     switch (end?.kind) {
       case 'following':
         return { ...r, status: 'followed', path: r.path ?? end.path };

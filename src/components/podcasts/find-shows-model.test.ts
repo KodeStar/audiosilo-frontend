@@ -469,6 +469,16 @@ describe('an import row that could not be added (BRIDGE-01)', () => {
     expect(liveImportRows([refused], [blocked])).toEqual([refused]);
   });
 
+  // The server lists a request stopped as its feed refused it `cancelled`, with no error,
+  // and still answers the feed `recently_failed`.
+  it('stays a recent failure when the request it names was stopped', () => {
+    const recent = row({ request_id: 8, error: { code: 'recently_failed', message: '' } });
+    const stopped = { ...failed, state: 'cancelled', error: null } as PodcastRequest;
+    const live = liveImportRows([recent], [stopped]);
+    expect(live).toEqual([recent]);
+    expect(importRowReasonKey(live[0])).toBe('podcasts.import.reason.recentlyFailed');
+  });
+
   it("else the row's own code, in words", () => {
     const key = (code: string) =>
       importRowReasonKey(row({ request_id: 8, error: { code, message: '' } }));
