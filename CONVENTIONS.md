@@ -6756,9 +6756,9 @@ Route-driven side effects (search reset on leaving the Search tab, browse scroll
   Chapters)
   (one row, a sideways scroller where it doesn't fit; the phone's column is a flex column whose cover
   slot takes what the rest leaves, `phoneCoverSize`, so the player fits without scrolling);
-  opened on the tab last picked this session (`useCompanion`, never saved), else, once the
-  lookup has answered, on the first with something to show (fe#599: Chapters for a book with no
-  notes; never Text), which it keeps while that book plays there;
+  opened on the tab last picked this session (`useCompanion`, never saved) where the book has
+  it, else, once the lookup has answered, on the first with something to show (fe#599: Chapters
+  for a book with no notes; never Text), which it keeps while that book plays there;
   gated by `useCompanionData` (the book page's `meta-gating` rules on the live position), one reveal
   per book and the "Just met" marks in `useCompanion`, the server's `attribution` on every community
 block (`communityCredit`, Story so far's `recapMarks`; generated panels wear `GeneratedMark`,

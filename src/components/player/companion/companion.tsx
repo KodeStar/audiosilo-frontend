@@ -154,7 +154,9 @@ function CompanionBody({
   if (answered && opened?.key !== data.key) {
     setOpened({ key: data.key, tab: activeCompanionTab(tabs, null, emptyCommunityTabs(data)) });
   }
-  const tab = activeCompanionTab(tabs, wanted ?? (opened?.key === data.key ? opened.tab : null));
+  // A tab picked in another book that this one lacks (Text) is no pick here.
+  const picked = wanted && tabs.includes(wanted) ? wanted : null;
+  const tab = activeCompanionTab(tabs, picked ?? (opened?.key === data.key ? opened.tab : null));
   const scrolls = variant !== 'inline';
   return (
     <Tabs

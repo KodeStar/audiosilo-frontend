@@ -163,6 +163,13 @@ describe('Companion', () => {
       expect(selected()).toEqual(['companion-tab-who']);
     });
 
+    it('is its own first where the book lacks the tab picked', async () => {
+      // Text, picked in a book with a read-along; this one has none, and no notes.
+      useCompanion.setState({ tab: 'text' });
+      await mount(data());
+      expect(selected()).toEqual(['companion-tab-chapters']);
+    });
+
     it('is the one picked, for the session', async () => {
       await mount(data());
       await fireEvent.press(screen.getByTestId('companion-tab-who'));
