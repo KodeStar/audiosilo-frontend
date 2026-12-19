@@ -33,6 +33,7 @@ import {
   sameSeriesTitle,
   type SeriesTitle,
   seriesTitleReader,
+  wholeTitleWork,
 } from '@/lib/series-title';
 
 /**
@@ -318,12 +319,15 @@ function elsewhereEntry(
   };
 }
 
-/** A `groupByWork` group (one book, or every recording of its work): one entry at its first
- * book's place (`bookSeriesPlace`). A work's is keyed `r:` (never a rail entry's `w:`, which a
- * rail work it was not placed on keeps). */
-function ownedBookEntry(group: readonly Book[], src: Source): SeriesEntry {
+/** A `groupByWork` group (one book, or every recording of its work): one entry at `place`, its
+ * first book's (`bookSeriesPlace`) unless the rail says otherwise. A work's is keyed `r:`
+ * (never a rail entry's `w:`, which a rail work it was not placed on keeps). */
+function ownedBookEntry(
+  group: readonly Book[],
+  src: Source,
+  place: SeriesSpan = bookSeriesPlace(group[0]),
+): SeriesEntry {
   const b = group[0];
-  const place = bookSeriesPlace(b);
   return workEntry(
     {
       key:
@@ -432,10 +436,10 @@ export function numberingOrder(
  * carries (`work_id`), else by title (`sameSeriesTitle`) among the series' own books (a
  * series named unlike the rail is not placed by the server; never a book with a `work_id`,
  * nor, in a series named like the rail, one whose place, `bookSeriesPlace`, is another
- * number), neither fallback taking a book the server placed at another entry - then to a copy
- * on another server by title and author, else a ghost. By title, a book goes to one work only
- * (`titledWorkOf`). A work the listener
- * holds in several recordings (server#241: the server's `local_others`, and the series' own
+ * number, unless only its title states that and is the work's whole title), neither fallback
+ * taking a book the server placed at another entry - then to a copy on another server by title
+ * and author, else a ghost. By title, a book goes to one work only (`titledWorkOf`). A work the
+ * listener holds in several recordings (server#241: the server's `local_others`, and the series' own
  * books of the same `work_id`) is one entry (`workEntry`). Owned books the rail doesn't list
  * keep their place (`bookSeriesPlace`) among the numbered entries (unnumbered ones go last),
  * those of one work together, so nothing the listener owns ever disappears from the page. An
@@ -492,15 +496,30 @@ export function railEntries(
     const read = readerOf(b.series);
     return foreign.has(b) && read(b.title).numbered ? readerOf(books[0]?.series ?? '') : read;
   };
-  // The works of `order` a book's title may name. An owned book's place (`bookSeriesPlace`)
-  // comes first, as it does in Upcoming, so a numbered book is only ever a work at that number;
-  // one numbered by its title alone may be an unnumbered work, when none sits there. A book of
-  // a series named otherwise may name any ("City Watch" 2 is 15 in "Discworld"), and so may a
-  // copy elsewhere: their numbers count another series or library, so they don't bind them.
+  const counted = (b: Book) => !foreign.has(b) && sameSeriesName(order.name, b.series);
+  // The works of `order` whose whole title, "Book <n>" included, is that of a book only its
+  // title numbers (`wholeTitleWork` picks between them).
+  const wholeTitled = (b: Book) => {
+    if (b.series_index > 0 || !counted(b) || !bookSeriesPlace(b).start) return [];
+    const read = readerOf(b.series);
+    const title = read(b.title);
+    return order.works.filter((w) => sameSeriesTitle(title, read(w.title), w.position) === 'exact');
+  };
+  // The works of `order` a book's title may name. The work of its whole title comes first,
+  // wherever it sits (that "Book <n>" may be a sub-series'; of several, the one at the number or
+  // none). Else an owned book's place (`bookSeriesPlace`) does, so a numbered book is only ever
+  // a work at that number, as in Upcoming; one numbered by its title alone may be an unnumbered
+  // work, when none sits there. A book of a series named otherwise may name any ("City Watch" 2
+  // is 15 in "Discworld"), and so may a copy elsewhere: their numbers count another series or
+  // library, so they don't bind them.
   const worksFor = (b: Book) => {
-    const counted = !foreign.has(b) && sameSeriesName(order.name, b.series);
-    const at = counted ? bookSeriesPlace(b) : undefined;
+    const at = counted(b) ? bookSeriesPlace(b) : undefined;
     if (!at?.start) return order.works;
+    const whole = wholeTitled(b);
+    if (whole.length > 0) {
+      const w = wholeTitleWork(whole, at.start);
+      return w ? [w] : [];
+    }
     const there = order.works.filter((w) => sitsAt(w, at));
     if (there.length > 0 || b.series_index > 0) return there;
     return order.works.filter((w) => !strictSeriesSpan(w.position));
@@ -616,10 +635,19 @@ export function railEntries(
       });
     }
   }
+  // A book left over sits at its own place; one whose whole title is a work's, its entry
+  // another copy's, at that work's: its title's number is a sub-series'.
+  const placeOf = (b: Book): SeriesSpan => {
+    const place = bookSeriesPlace(b);
+    const w = b.work_id ? undefined : wholeTitleWork(wholeTitled(b), place.start);
+    if (!w) return place;
+    const shown = view.works.find((x) => x.id === w.id) ?? w;
+    return strictSeriesSpan(shown.position) ?? { start: 0 };
+  };
   for (const group of groupByWork(sorted.filter((b) => !used.has(bookKey(b))))) {
-    const entry = ownedBookEntry(group, src);
-    const { start } = bookSeriesPlace(group[0]);
-    if (start > 0) insertByPosition(out, entry, start, -Infinity);
+    const place = placeOf(group[0]);
+    const entry = ownedBookEntry(group, src, place);
+    if (place.start > 0) insertByPosition(out, entry, place.start, -Infinity);
     else out.push(entry);
   }
   const ranges = out.flatMap((e) => {

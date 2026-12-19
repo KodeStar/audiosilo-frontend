@@ -320,6 +320,23 @@ export function sameSeriesTitle(
 }
 
 /**
+ * Which of `named`, the works of a book's whole title (`sameSeriesTitle`'s `exact`), is the
+ * book, `n` the place that title states: the only one, wherever it sits ("The Lion Mistress:
+ * Book 3" is number 7 of The Eburosi Chronicles, the 3 its trilogy's), of several the one at
+ * `n`, else none (the title doesn't say which). The server's `WholeTitleWork`.
+ */
+export function wholeTitleWork<T extends { id: string; position: string }>(
+  named: readonly T[],
+  n: number,
+): T | undefined {
+  if (named.every((w) => w.id === named[0].id)) return named[0];
+  return named.find((w) => {
+    const span = strictSeriesSpan(w.position);
+    return span && samePosition(span.start, n) && samePosition(span.end ?? span.start, n);
+  });
+}
+
+/**
  * A book's effective place in its `series` (start 0 for none): its own number, which always
  * wins, else the "Book <n>" its title states (`seriesTitlePosition`), for a book in one series
  * (the title doesn't say which of several it counts). The server's `BookPosition`, by which it
