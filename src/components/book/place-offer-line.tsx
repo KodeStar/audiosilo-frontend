@@ -12,10 +12,11 @@ import { ListeningOfferLine, type Target, useListeningOffer } from './listening-
  * W's `ListeningOfferLine`, Sync v2) when there is one, else a reading place further on
  * ("Listen from where you read", `ListenFromReadingLine`, v2.8.0 B3b). Track W's wins: while
  * it offers (answered or not) or may still offer (this device's id and mirror still being
- * read), the reading offer asks for nothing of its own (the Read button reads the same row). Either press plays from the place through `onPlay`;
- * nothing moves by itself. A pressed offer's key is held here, for the page's life: its line
- * unmounts while the book plays or the other line shows, and an offer that comes back
- * unchanged (its row not read again yet) stays answered.
+ * read), the reading offer asks for nothing of its own (the Read button reads the same row).
+ * Either press plays from the place through `onPlay`; nothing moves by itself. A pressed
+ * offer's key is held here, for the page's life: its line unmounts while the book plays or the
+ * other line shows, and an offer that comes back unchanged (its row not read again yet) stays
+ * answered.
  */
 export function PlaceOfferLine({
   target,

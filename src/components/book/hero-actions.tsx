@@ -150,14 +150,17 @@ function HeroActionsView({
     canRead(ebooks, book),
   ).data;
   const readPercent = Math.round((reading?.progression ?? 0) * 100);
-  const read = narrationEbook ? 'reader.readNarration' : 'reader.read';
+  const readTitle =
+    readPercent > 0
+      ? t(narrationEbook ? 'reader.readNarrationAt' : 'reader.readAt', { percent: readPercent })
+      : t(narrationEbook ? 'reader.readNarration' : 'reader.read');
   const readButton = canRead(ebooks, book, downloadedEbook) ? (
     <Button
       testID="read-action"
       variant="outline"
       size="lg"
       icon="book-open"
-      title={readPercent > 0 ? t(`${read}At`, { percent: readPercent }) : t(read)}
+      title={readTitle}
       accessibilityLabel={
         !narrationEbook
           ? undefined

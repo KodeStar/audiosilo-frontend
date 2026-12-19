@@ -207,7 +207,7 @@ function CompanionBody({
  * Who's who, Story so far, Text (the read-along, Bridge Phase 3c), Chapters, Bookmarks,
  * Notes and History for the PLAYING book,
  * against that book's own server. The community tabs only where the server has
- * `metadata`. Which tab is open lives in `useCompanion`, so every surface agrees.
+ * `metadata`. The tab picked lives in `useCompanion`, so every surface agrees on it.
  */
 export function Companion({
   variant,
