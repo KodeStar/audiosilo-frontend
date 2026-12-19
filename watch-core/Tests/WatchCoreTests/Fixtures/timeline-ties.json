@@ -254,7 +254,8 @@
     "resume": [
       { "at": [1, 30], "restart": false },
       { "at": [0, 58], "restart": false },
-      { "position": 58, "restart": true },
+      { "position": 58, "restart": false },
+      { "position": 60, "restart": true },
       { "position": 90, "restart": false }
     ]
   },
@@ -326,7 +327,9 @@
     "playingChapter": 0,
     "resume": [
       { "at": [1, 38], "restart": false },
-      { "at": [2, 10], "restart": false }
+      { "at": [2, 10], "restart": false },
+      { "position": 98, "restart": false },
+      { "position": 100, "restart": true }
     ],
     "sleep": [
       { "at": [0, 5], "stopAt": null },

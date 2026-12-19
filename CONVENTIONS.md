@@ -4535,9 +4535,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   the next file's start and the book's total, resumes in that file (fe#660, both watches; the
   shared `resume` cases in `timeline-ties.json`); one with no file (a server row, which the
   server keeps past the total for such a place, or the total the watch keeps for a book played
-  to its end) goes by whole-book seconds, except where only a file of unknown length can hold
-  it, where it resumes: past the total where `locate` puts it in one, or inside an unsized last
-  file short of a total a chapter end raised.
+  to its end) goes by whole-book seconds, except where it resumes: in a sized file with one of
+  unknown length after it (the book goes on past that total), past the total where `locate` puts
+  it in an unsized one, or inside an unsized last file short of a total a chapter end raised.
 - **Spans and sending** follow the phone's rules exactly (CROSS-REPO section 25): open on play,
   close on pause / move / stop / end (then one `finish`) / sleep, cut every 15 s (the watch
   keeps that pace throughout: the phone's 60 s one is the phone's) while the last

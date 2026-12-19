@@ -227,17 +227,20 @@ struct Timeline: Equatable, Sendable {
   /// from that file on is known. A place in a file of unknown length runs on past the next file's
   /// start, and past the book's total, while still in that file, so its whole-book seconds never
   /// say it ended (fe#660). A place in no file of the book (a server row's, or the total this watch
-  /// keeps for a finished book) goes by its whole-book seconds, except where only a file of unknown
-  /// length can hold it, so it resumes in it: past the total where `locate` puts it in one, or short
-  /// of a total that a chapter end raised past the start of an unsized last file. The phone's
-  /// `queueEndsBook`. Shared cases: timeline-ties.json `resume`.
+  /// keeps for a finished book) goes by its whole-book seconds, except where it resumes in a file
+  /// the book goes on past, or in one of unknown length that alone can hold it: in a sized file with
+  /// an unsized one after it (the total is then no end), past the total where `locate` puts it in an
+  /// unsized one, or short of a total that a chapter end raised past the start of an unsized last
+  /// file. The phone's `queueEndsBook`. Shared cases: timeline-ties.json `resume`.
   func atEnd(position: Double, file: String?, filePos: Double?) -> Bool {
     guard let file, let filePos, filePos.isFinite, files.contains(where: { $0.path == file }) else {
       let at = locate(position)
-      if offsets.indices.contains(at.index), !(lengthOf(at.index) > 0),
-        position > total || (position < total && at.index == offsets.count - 1)
-      {
-        return false
+      if offsets.indices.contains(at.index) {
+        let goesOn =
+          lengthOf(at.index) > 0
+          ? !bookEndReachable(from: at.index)
+          : position > total || (position < total && at.index == offsets.count - 1)
+        if goesOn { return false }
       }
       return Skips.atEnd(position: position, total: total)
     }
