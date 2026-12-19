@@ -275,6 +275,23 @@ describe('railEntries', () => {
 });
 
 describe('other recordings of a work (server#241)', () => {
+  it("places a work by a recording's own number, not by another's title (server#679)", () => {
+    const of = (title: string, index: number, work_id: string) =>
+      book(title, index, { series: 'Narnia', work_id });
+    const entries = localEntries(
+      [
+        of('The Lion (Narnia, Book 1)', 0, 'lion'),
+        of('The Lion', 2, 'lion'),
+        of('The Nephew', 1, 'nephew'),
+      ],
+      src,
+    );
+    expect(entries.map((e) => [e.position, e.title, e.recordings?.length])).toEqual([
+      ['1', 'The Nephew', undefined],
+      ['2', 'The Lion', 2],
+    ]);
+  });
+
   // Two recordings of Leviathan Wakes: the server's pick (Mays) and a full cast one.
   const lw = book('Leviathan Wakes', 1, { work_id: 'lw' });
   const lwCast = book('Leviathan Wakes', 1, {

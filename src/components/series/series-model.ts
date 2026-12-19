@@ -270,12 +270,16 @@ function workEntry(
 }
 
 /** The series' own books in series order, those of one work together (server#241): each
- * group is one work, in the place of its first book. A book without a `work_id` (an older
- * server, community metadata off, an unmatched book) is a group of its own. */
+ * group is one work, in the place of its first book: one with a number of its own when it has
+ * one, as a number only another recording's title states never moves the work. A book without
+ * a `work_id` (an older server, community metadata off, an unmatched book) is a group of its
+ * own. */
 function groupByWork(books: readonly Book[]): Book[][] {
   const groups: Book[][] = [];
   const byWork = new Map<string, Book[]>();
-  for (const b of books) {
+  const numbered = new Set(books.map((b) => (b.series_index > 0 ? b.work_id : undefined)));
+  const waits = (b: Book) => !!b.work_id && !(b.series_index > 0) && numbered.has(b.work_id);
+  for (const b of [...books.filter((x) => !waits(x)), ...books.filter(waits)]) {
     const group = b.work_id ? byWork.get(b.work_id) : undefined;
     if (group) {
       group.push(b);
