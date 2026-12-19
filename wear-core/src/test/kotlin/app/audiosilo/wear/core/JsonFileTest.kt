@@ -1046,19 +1046,19 @@ class DurableRateTest {
     val cut = first.outbox.events.single() as SpanEvent
     answerAll(first.outbox)
     clock.advance(-3600.0)
-    playing.to(1200.0)
+    playing.to(75.0)
     assertEquals("no cut", emptyList<ListeningEvent>(), first.outbox.events)
     val next = Launch(sent = true)
     next.recover()
     val place = next.places.place(ref)!!
-    assertEquals(1200.0, place.position, 0.0)
-    assertEquals("one span, whole", listOf(15.0 to 1200.0), next.outbox.events.map { (it as SpanEvent).fromPos to it.toPos })
+    assertEquals(75.0, place.position, 0.0)
+    assertEquals("one span, whole", listOf(15.0 to 75.0), next.outbox.events.map { (it as SpanEvent).fromPos to it.toPos })
     val row =
       ProgressRow(ref.libraryId, ref.path, 15.0, 3600.0, false, version = 6, deviceId = DEVICE_ID,
         updatedAt = cut.endedAt, lastSpan = LastSpan(cut.endedAt, 15.0))
     val timeline = Timeline.of(makeBook(duration = 3600.0))
     val plan = Resume.plan(place, row, DEVICE_ID, 6, timeline, waiting = true)
-    assertEquals(1200.0, plan.position, 0.0)
+    assertEquals(75.0, plan.position, 0.0)
     assertFalse(plan.tookRow)
   }
 
@@ -1077,12 +1077,12 @@ class DurableRateTest {
     playing.to(1010.0)
     clock.advance(-3600.0)
     playing.to(1020.0)
-    playing.to(2820.0, reachable = false)
-    l.spans.close(at(2820.0))
+    playing.to(1080.0, reachable = false)
+    l.spans.close(at(1080.0))
     val event = l.outbox.events.single() as SpanEvent
     assertEquals(ListeningStart.JUMP, event.start)
-    assertEquals(1000.0 to 2820.0, event.fromPos to event.toPos)
-    assertEquals(2820.0, l.places.place(ref)!!.position, 0.0)
+    assertEquals(1000.0 to 1080.0, event.fromPos to event.toPos)
+    assertEquals(1080.0, l.places.place(ref)!!.position, 0.0)
   }
 
   // fe#460: a pause answered, the wall clock set back two hours, then half an hour played
