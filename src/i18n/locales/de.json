@@ -3411,8 +3411,11 @@
   "reader": {
     "read": "E-Book lesen",
     "readNarration": "Lesen · Aus der Erzählung",
+    "readAt": "E-Book lesen · {{percent}} %",
     "readNarrationLabel": "Lesen aus der Erzählung: ein aus dem Hörbuch geschriebenes E-Book",
+    "readNarrationAt": "Lesen · Aus der Erzählung · {{percent}} %",
     "close": "Leser schließen",
+    "readNarrationAtLabel": "Lesen aus der Erzählung, {{percent}} %: ein aus dem Hörbuch geschriebenes E-Book",
     "contents": "Inhalt",
     "smaller": "Kleinere Schrift",
     "larger": "Größere Schrift",

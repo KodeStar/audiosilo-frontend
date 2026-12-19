@@ -3411,8 +3411,11 @@
   "reader": {
     "read": "Read the ebook",
     "readNarration": "Read · From the narration",
+    "readAt": "Read the ebook · {{percent}}%",
     "readNarrationLabel": "Read from the narration: an ebook written from the audio",
+    "readNarrationAt": "Read · From the narration · {{percent}}%",
     "close": "Close the reader",
+    "readNarrationAtLabel": "Read from the narration, {{percent}}%: an ebook written from the audio",
     "contents": "Contents",
     "smaller": "Smaller text",
     "larger": "Larger text",

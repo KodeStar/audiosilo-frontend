@@ -1485,7 +1485,8 @@ export function useReadingPlace(
 const SERVER_READING_STALE_MS = 30_000;
 
 /** The server's own reading row of a book (capability `ebooks`; null: none), for the book
- * page's "Listen from where you read" (v2.8.0 B3b): the server's alone, never this device's
+ * page's Read button (its percent) and "Listen from where you read" (v2.8.0 B3b), one query
+ * for both: the server's alone, never this device's
  * places (`useReadingPlace` is where the reader opens), asked only while `enabled`. */
 export function useServerReadingProgress(
   libraryId: number,

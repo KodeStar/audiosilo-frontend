@@ -3411,8 +3411,11 @@
   "reader": {
     "read": "Ler o ebook",
     "readNarration": "Ler · A partir da narração",
+    "readAt": "Ler o ebook · {{percent}}%",
     "readNarrationLabel": "Ler a partir da narração: um ebook escrito a partir do áudio",
+    "readNarrationAt": "Ler · A partir da narração · {{percent}}%",
     "close": "Fechar o leitor",
+    "readNarrationAtLabel": "Ler a partir da narração, {{percent}}%: um ebook escrito a partir do áudio",
     "contents": "Índice",
     "smaller": "Texto mais pequeno",
     "larger": "Texto maior",

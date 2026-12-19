@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import { isFavouriteOf } from '@/api/favourite-match';
-import { useCapability, useFavourites, useQueue } from '@/api/hooks';
+import { useCapability, useFavourites, useQueue, useServerReadingProgress } from '@/api/hooks';
 import type { Book, ChaptersResponse, Progress } from '@/api/types';
 import {
   type BookAction,
@@ -68,7 +68,8 @@ export type HeroActionsProps = {
  * N, Start listening, Listen again, Pause), the download, Up next (Play next / Add to the
  * end, capability `queue`), favourite, Add to collection (capability `collections`) and
  * the book menu (Send to watch where offered, mark finished or not, more in this series; on a
- * phone Add to collection too), Read for a book with an ebook (`canRead`), and for an admin "Generate
+ * phone Add to collection too), Read for a book with an ebook (`canRead`, with how far the
+ * server says they read, never 0%), and for an admin "Generate
  * characters and recaps" (or Regenerate in the menu) where the page offers it. Nothing
  * here is pink: the hero's one pink thing is the progress bar. An active module's
  * `bookActions` (none yet) follow in the book menu.
@@ -140,14 +141,30 @@ function HeroActionsView({
   // Read the book's ebook (Bridge Phase 3b): its own button after the download (its own
   // row on a phone). One a Bridge wrote from the narration says so (Phase 3d).
   const narrationEbook = isNarrationEbook(book.ebook);
+  // The same query as the reading offer under the actions (`useListenFromReading`), which
+  // also hears this device's reader saves.
+  const reading = useServerReadingProgress(
+    libraryId,
+    path,
+    connectionId,
+    canRead(ebooks, book),
+  ).data;
+  const readPercent = Math.round((reading?.progression ?? 0) * 100);
+  const read = narrationEbook ? 'reader.readNarration' : 'reader.read';
   const readButton = canRead(ebooks, book, downloadedEbook) ? (
     <Button
       testID="read-action"
       variant="outline"
       size="lg"
       icon="book-open"
-      title={t(narrationEbook ? 'reader.readNarration' : 'reader.read')}
-      accessibilityLabel={narrationEbook ? t('reader.readNarrationLabel') : undefined}
+      title={readPercent > 0 ? t(`${read}At`, { percent: readPercent }) : t(read)}
+      accessibilityLabel={
+        !narrationEbook
+          ? undefined
+          : readPercent > 0
+            ? t('reader.readNarrationAtLabel', { percent: readPercent })
+            : t('reader.readNarrationLabel')
+      }
       onPress={() => router.push(readerHref(connectionId, libraryId, path))}
     />
   ) : null;
