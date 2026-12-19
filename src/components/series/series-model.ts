@@ -485,7 +485,13 @@ export function railEntries(
     return span.end === undefined || samePosition(span.end, spanEnd(at));
   };
   const foreign = new Set<Book>(src.elsewhere);
-  const readerFor = (b: Book) => readerOf(b.series);
+  // A copy elsewhere may be another series' (a search for "Ascend Online" finds "Ascend Online
+  // Legacy"), so one whose title is only its own series and a number is read by this series'
+  // names alone.
+  const readerFor = (b: Book) => {
+    const read = readerOf(b.series);
+    return foreign.has(b) && read(b.title).numbered ? readerOf(books[0]?.series ?? '') : read;
+  };
   // The works of `order` a book's title may name. An owned book's place (`bookSeriesPlace`)
   // comes first, as it does in Upcoming, so a numbered book is only ever a work at that number;
   // one numbered by its title alone may be an unnumbered work, when none sits there. A book of

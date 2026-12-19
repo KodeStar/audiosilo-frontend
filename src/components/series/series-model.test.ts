@@ -709,6 +709,28 @@ describe('other recordings of a work (server#241)', () => {
     ]);
   });
 
+  it('never takes another series\' "Book 2" on another server for this one\'s', () => {
+    const rail = seriesViews({
+      id: 'ao',
+      name: 'Ascend Online',
+      position: '1',
+      works: [work('ao1', 'Ascend Online: Book One', '1'), work('ao2', 'Book Two', '2')],
+    })[0];
+    const here = book('Ascend Online: Book One', 1, { series: 'Ascend' });
+    const kinds = (title: string, series: string) =>
+      railEntries(rail, [here], {
+        ...src,
+        elsewhere: [{ ...book(title, 2, { series }), connectionId: 'maya', connectionName: 'M' }],
+      }).map((e) => e.kind);
+    expect(kinds('Ascend Online Legacy, Book 2', 'Ascend Online Legacy')).toEqual([
+      'owned',
+      'ghost',
+    ]);
+    // This series', by the rail's name or the local one.
+    expect(kinds('Ascend Online, Book 2', 'Ascend Online Saga')).toEqual(['owned', 'elsewhere']);
+    expect(kinds('Ascend, Book 2', 'Ascend')).toEqual(['owned', 'elsewhere']);
+  });
+
   it('never places a book by a stripped title on another number, or on another work', () => {
     const hunter = (title: string, extra: Partial<Book> = {}) =>
       book(title, 0, { series: 'Primal Hunter', rel_path: `Zogarth/${title}`, ...extra });
