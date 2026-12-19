@@ -6,6 +6,7 @@ import { create } from 'zustand';
 
 import { qk, useCapability, useReadalong, useServerReadingProgress } from '@/api/hooks';
 import { useCid } from '@/api/provider';
+import { onReconnect } from '@/api/reachability';
 import type { Book, Chapter, ReadingProgress } from '@/api/types';
 import { useDownloadedReadalong } from '@/downloads/store';
 import { contentKey, isKeyOf } from '@/lib/content-key';
@@ -171,7 +172,8 @@ const useMapNotes = create<{ notes: ReadonlyMap<string, MapNote> }>()(() => ({
 }));
 /** How many books' notes are kept (the one noted longest ago goes first). */
 const MAP_NOTES_MAX = 64;
-/** How long a map that could not be read is left alone (up to 16 MiB a try). */
+/** How long a map that could not be read is left alone (up to 16 MiB a try), unless its
+ * server was down and answers again. */
 const MAP_RETRY_MS = 10 * 60_000;
 /** How long the query cache holds the map once its place is read: long enough for a press
  * that opens the reader or the companion's Text tab, which keep the map they show
@@ -181,6 +183,14 @@ const MAP_CACHE_MS = 30_000;
 onConnectionRemoved((id) =>
   useMapNotes.setState(({ notes }) => ({
     notes: new Map([...notes].filter(([key]) => !isKeyOf(key, id))),
+  })),
+);
+// A server that was down answers again: a map that failed meanwhile said nothing of itself, so
+// it is asked for again now, by the page still open too (with the failure noted nothing
+// observes its query, so the provider's refetch on reconnect passes it by).
+onReconnect((id) =>
+  useMapNotes.setState(({ notes }) => ({
+    notes: new Map([...notes].filter(([key, note]) => !('retryAt' in note && isKeyOf(key, id)))),
   })),
 );
 

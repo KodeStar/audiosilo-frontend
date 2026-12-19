@@ -2317,7 +2317,8 @@ again too: a token made on a device ends with the sign-ins made there (the serve
   copy when it is the map the book names (`readalongSource`), else the server's; `useMapNotes`
   (one per book, the last 64, dropped with the connection) keeps the time of the place last
   put on it, so a place behind is read off the map once, or that the map could not be read
-  (asked again by a visit ten minutes on, or once made again); then the query cache lets it go
+  (asked again by a visit ten minutes on, once made again, or once its server was down and
+  answers again, `onReconnect`); then the query cache lets it go
   (`subscribed`, 30 s of `gcTime`), since a map runs to 16 MiB. Then `timeAtCfi` must land more
   than `MOVE_THRESHOLD_S` past where Resume plays from (never back, never within 30 s). The
   press plays there (`play({ at: { position } })`, a `jump` span); listening is then the

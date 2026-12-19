@@ -74,6 +74,7 @@ jest.mock('@/reader/reading-progress', () => ({
 
 /* eslint-disable import/first */
 import { qk } from '@/api/query-keys';
+import { noteSuccess, useReachability } from '@/api/reachability';
 import type { Progress, ReadingProgress } from '@/api/types';
 import { useSession } from '@/stores/session';
 
@@ -533,6 +534,21 @@ describe('useListenFromReading', () => {
       mockFetchMap.mockResolvedValue(MAP);
       const later = await open({ generated_at: '2026-12-02T00:00:00Z' });
       await waitFor(() => expect(later.result.current?.position).toBe(1250));
+    });
+
+    it('asks again at once for a map that failed while its server was down', async () => {
+      mockFetchMap.mockRejectedValueOnce(new Error('down'));
+      const hook = await open();
+      await waitFor(() => expect(mockFetchMap).toHaveBeenCalledTimes(1));
+      await act(async () => new Promise((r) => setTimeout(r, 0)));
+      expect(hook.result.current).toBeNull();
+      // Another server back says nothing of this one.
+      useReachability.setState({ online: { c1: false, c2: false } });
+      await act(async () => noteSuccess('c2'));
+      expect(mockFetchMap).toHaveBeenCalledTimes(1);
+      await act(async () => noteSuccess('c1'));
+      await waitFor(() => expect(hook.result.current?.position).toBe(1250));
+      expect(mockFetchMap).toHaveBeenCalledTimes(2);
     });
 
     it("reads a download's own copy of the map, not the server's", async () => {
