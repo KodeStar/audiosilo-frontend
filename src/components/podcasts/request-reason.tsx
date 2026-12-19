@@ -4,10 +4,10 @@ import { View } from 'react-native';
 
 import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
+import { useAdminServerUrl } from '@/lib/admin-console';
 import { openExternalUrl } from '@/lib/support';
 
 import { LOCAL_ADDRESS_REASON } from './podcast-model';
-import { useAdminServerUrl } from './use-server-admin';
 
 /** The User Guide's "Feeds on your local network": the Bridge setting that allows one. */
 export const LOCAL_FEEDS_DOCS_URL =

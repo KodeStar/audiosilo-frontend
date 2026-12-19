@@ -29,4 +29,12 @@ describe('adminConnection', () => {
     expect(adminConnection(list, ['a', 'c'])?.id).toBe('c');
     expect(adminConnection(list, ['a'])).toBeUndefined();
   });
+
+  it("never takes a household member or the demo for the server's admin", () => {
+    const as = (user: object) =>
+      adminConnection([{ ...conn('a', 'admin'), user: { role: 'admin', ...user } } as never]);
+    expect(as({})?.id).toBe('a');
+    expect(as({ member_kind: 'grownup' })).toBeUndefined();
+    expect(as({ is_demo: true })).toBeUndefined();
+  });
 });

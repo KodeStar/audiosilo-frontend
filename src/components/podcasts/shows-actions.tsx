@@ -12,12 +12,12 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Text } from '@/components/ui/text';
 import { isKidAccount } from '@/lib/account';
+import { useAdminServerUrl } from '@/lib/admin-console';
 import { useOpen } from '@/lib/open';
 import { isOpenRequest } from '@/lib/podcast-requests';
 import { useSession } from '@/stores/session';
 
 import { useExportShows } from './opml-export';
-import { useAdminServerUrl } from './use-server-admin';
 
 /** Whether the listener may add shows on this connection: every way in ends in a follow,
  * which is the module's (`podcasts`: on, with its Bridge online), never for a kid's
@@ -41,8 +41,9 @@ export function useAddShowsAccess(connectionId: string): AddShowsAccess {
 export function useOffersAddShows(connectionId: string): boolean {
   const access = useAddShowsAccess(connectionId);
   const admin = useAdminServerUrl(connectionId) !== null;
-  const known = useServerInfo(connectionId).data?.capabilities?.podcasts !== undefined;
-  return access === 'allowed' || (access === 'unavailable' && admin && known);
+  // The raw flag: `useCapability` reads a server too old to name it as `false` too.
+  const flag = useServerInfo(connectionId).data?.capabilities?.podcasts;
+  return access === 'allowed' || (admin && flag === false);
 }
 
 /**
