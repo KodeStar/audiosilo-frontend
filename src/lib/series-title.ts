@@ -186,8 +186,11 @@ export function seriesTitlePosition(title: string, series: string | undefined): 
  * with the numbers agreeing, or not at all. */
 export type SeriesTitleMatch = 'exact' | 'loose' | 'none';
 
+/** A title as it names one book of a series (`seriesTitleReader`). */
+export type SeriesTitle = { key: string; rest: string; book: number };
+
 /**
- * A title as `sameSeriesTitle` reads it (the server's `ReadSeriesTitle`): its `looseKey`, its
+ * A title as `sameSeriesTitle` compares it (the server's `ReadSeriesTitle`): its `looseKey`, its
  * "Book <n>"'s number (0 for none, `BOOK_NUMBER`: wider than `seriesTitlePosition`, as here it
  * only ever rules a book out), and its rest: the key without a series name beginning it as
  * whole words, that "Book <n>", and a series name ending what is left when something stays:
@@ -195,7 +198,7 @@ export type SeriesTitleMatch = 'exact' | 'loose' | 'none';
  * leave "hardluck". The prefix goes first, so a series named "... Book" keeps its own word:
  * "Jungle Book 2" in "The Jungle Book" leaves "2".
  */
-function readSeriesTitle(title: string | undefined, prefixes: readonly string[]) {
+function readSeriesTitle(title: string | undefined, prefixes: readonly string[]): SeriesTitle {
   const raw = title ?? '';
   const start = seriesNameStart(raw, prefixes);
   let end = raw.length;
@@ -213,26 +216,38 @@ function readSeriesTitle(title: string | undefined, prefixes: readonly string[])
 }
 
 /**
- * How a book's title names a series work at `workPosition` (server#665): `exact` when
- * their `looseKey`s are equal; `loose` when their rests (`readSeriesTitle`, with
- * `seriesTitlePrefixes` of the rail's name and the book's series) are equal and not
- * empty, and, when the book's title carries "Book <n>", the work sits at position n (or
- * has none) and its own title carries no other number. So "Diary of a Wimpy Kid: Hard Luck (Book 8)"
- * and "Hard Luck - Diary of a Wimpy Kid, Book 8" in "Diary of a Wimpy Kid" name
+ * Reads titles for `sameSeriesTitle` in a series known by `names` (the rail's and the book's
+ * own), each title once however many it is compared with: a page compares up to every work
+ * of a rail with every copy elsewhere. Keep one for one build, not longer.
+ */
+export function seriesTitleReader(
+  names: readonly (string | undefined)[],
+): (title: string | undefined) => SeriesTitle {
+  const prefixes = seriesTitlePrefixes(names);
+  const read = new Map<string | undefined, SeriesTitle>();
+  return (title) => {
+    let t = read.get(title);
+    if (!t) read.set(title, (t = readSeriesTitle(title, prefixes)));
+    return t;
+  };
+}
+
+/**
+ * How a book's title names a series work at `workPosition` (server#665), both read by one
+ * `seriesTitleReader`: `exact` when their keys are equal; `loose` when their rests are equal
+ * and not empty, and, when the book's title carries "Book <n>", the work sits at position n
+ * (or has none) and its own title carries no other number. So "Diary of a Wimpy Kid: Hard
+ * Luck (Book 8)" and "Hard Luck - Diary of a Wimpy Kid, Book 8" in "Diary of a Wimpy Kid" name
  * "Hard Luck" at 8, while "Azarinth Healer: A LitRPG Adventure (Book 5)" never names the
  * work at 1 of that title. A bare number is never dropped: "Primal Hunter 15" never names
- * "Primal Hunter 16", and a title that is only the series' name names nothing. The
- * server's Upcoming holds a member by the same rule (`titleMatch` in
- * `internal/upcoming/classify.go`, the same vectors in its `TestTitleMatch`).
+ * "Primal Hunter 16", and a title that is only the series' name names nothing. The server's
+ * Upcoming holds a member by the same rule (`titleMatch`).
  */
 export function sameSeriesTitle(
-  bookTitle: string | undefined,
-  workTitle: string | undefined,
+  b: SeriesTitle,
+  w: SeriesTitle,
   workPosition: string | undefined,
-  prefixes: readonly string[],
 ): SeriesTitleMatch {
-  const b = readSeriesTitle(bookTitle, prefixes);
-  const w = readSeriesTitle(workTitle, prefixes);
   if (!b.key || !w.key) return 'none';
   if (b.key === w.key) return 'exact';
   if (!b.rest || b.rest !== w.rest) return 'none';

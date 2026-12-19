@@ -7,6 +7,7 @@ import {
   sameSeriesTitle,
   seriesTitlePosition,
   seriesTitlePrefixes,
+  seriesTitleReader,
 } from './series-title';
 
 describe('looseKey', () => {
@@ -34,8 +35,10 @@ describe('looseKey', () => {
 
 describe('sameSeriesTitle', () => {
   const wimpy = ['Diary of a Wimpy Kid'];
-  const same = (book: string, work: string, names: string[], position = '') =>
-    sameSeriesTitle(book, work, position, seriesTitlePrefixes(names));
+  const same = (book: string, work: string, names: string[], position = '') => {
+    const read = seriesTitleReader(names);
+    return sameSeriesTitle(read(book), read(work), position);
+  };
 
   // The server's TestTitleMatch (internal/upcoming/classify_test.go), line for line:
   // book title, member title, member position, prefix set, result.

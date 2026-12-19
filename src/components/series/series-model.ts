@@ -30,7 +30,8 @@ import {
   bookSeriesPlace,
   looseKey,
   sameSeriesTitle,
-  seriesTitlePrefixes,
+  type SeriesTitle,
+  seriesTitleReader,
 } from '@/lib/series-title';
 
 /**
@@ -403,13 +404,11 @@ function sameAuthor(work: BookMetaSeriesWork, book: Book): boolean {
  * series named unlike the rail is not placed by the server; never a book with a `work_id`,
  * nor one whose place, `bookSeriesPlace`, is another number), neither fallback taking a book the
  * server placed at another entry - then to a copy on another server by title and author,
- * else a ghost. By title, a book goes only to the work its title names exactly when the rail
- * has one, else the first it names loosely (`titledWorkOf`), as the server's Upcoming holds
- * one (`titledWorks`). A work the listener holds
- * in several recordings (server#241: the server's `local_others`, and the series' own
- * books of the same `work_id`) is one entry (`workEntry`). Owned books the rail doesn't list keep their
- * place (`bookSeriesPlace`) among the numbered entries (unnumbered ones go last), those of
- * one work together, so nothing the listener owns ever disappears from the page. An
+ * else a ghost. By title, a book goes to one work only (`titledWorkOf`). A work the listener
+ * holds in several recordings (server#241: the server's `local_others`, and the series' own
+ * books of the same `work_id`) is one entry (`workEntry`). Owned books the rail doesn't list
+ * keep their place (`bookSeriesPlace`) among the numbered entries (unnumbered ones go last),
+ * those of one work together, so nothing the listener owns ever disappears from the page. An
  * omnibus the server placed at the single entry it starts at shows its range there
  * (`placedPositionLabel`), and is one entry when the rail also lists its range. A ghost
  * inside a range a copy holds (`heldByRange`) is left out: the omnibus is that book.
@@ -436,13 +435,14 @@ export function railEntries(
     book: byKey.get(keyOf(r.library_id, r.path)),
   });
   const isRange = (w: BookMetaSeriesWork) => parseSeriesPosition(w.position)?.end !== undefined;
-  // A book's title prefixes (`sameSeriesTitle`): the rail's name and the book's own series,
-  // worked out once per series name rather than once per work the book is compared with.
-  const prefixes = new Map<string, string[]>();
-  const prefixesOf = (series: string | undefined) => {
-    let p = prefixes.get(series ?? '');
-    if (!p) prefixes.set(series ?? '', (p = seriesTitlePrefixes([view.name, series])));
-    return p;
+  // How a book's title and the rail's are read together (`sameSeriesTitle`): by the rail's name
+  // and the book's own series, one reader per series name, so each title is read once and not
+  // once per pair compared.
+  const readers = new Map<string, (title: string) => SeriesTitle>();
+  const readerFor = (b: Book) => {
+    let read = readers.get(b.series);
+    if (!read) readers.set(b.series, (read = seriesTitleReader([view.name, b.series])));
+    return read;
   };
   // The works a title is read against, in the main order first (`mainWorks`), then those only
   // the shown order lists: the server's Upcoming walks the main order, so a book two works'
@@ -455,48 +455,52 @@ export function railEntries(
     if (!span || !samePosition(span.start, at.start)) return false;
     return span.end === undefined || samePosition(span.end, spanEnd(at));
   };
-  // The works an owned book's title may name: its place (`bookSeriesPlace`) comes first, as it
-  // does in Upcoming, so a numbered book is only ever a work at that number. One numbered by its
-  // title alone may be an unnumbered work, when none sits there.
+  const foreign = new Set<Book>(src.elsewhere);
+  // The works a book's title may name. An owned book's place (`bookSeriesPlace`) comes first,
+  // as it does in Upcoming, so a numbered book is only ever a work at that number; one
+  // numbered by its title alone may be an unnumbered work, when none sits there. A copy
+  // elsewhere may name any: its number is another library's, so it doesn't bind it.
   const worksFor = (b: Book) => {
-    const at = bookSeriesPlace(b);
-    if (!(at.start > 0)) return walked;
+    const at = foreign.has(b) ? undefined : bookSeriesPlace(b);
+    if (!at?.start) return walked;
     const there = walked.filter((w) => sitsAt(w, at));
     if (there.length > 0 || b.series_index > 0) return there;
     return walked.filter((w) => !strictSeriesSpan(w.position));
   };
-  // The one rail work a book's title names (each book read once), as the server's
+  // The one rail work a book's title names (worked out once per book), as the server's
   // `titledWorks` gives it: the first it names exactly, else the first it names loosely.
   // Only that work takes the book by title, so an earlier, unnumbered work titled "X" never
   // takes "X (Book 5)" while the rail lists "X (Book 5)" too, and a book never moves on to
   // a later work when its own is held by another book.
-  const titledWorks = new Map<Book, string | undefined>();
-  const titledWorkOf = (b: Book, works: (b: Book) => readonly BookMetaSeriesWork[]) => {
-    if (!titledWorks.has(b)) {
-      let loose: string | undefined;
-      let exact: string | undefined;
-      for (const w of works(b)) {
-        const m = sameSeriesTitle(b.title, w.title, w.position, prefixesOf(b.series));
+  type Titled = { id?: string; exact?: boolean };
+  const titledWorks = new Map<Book, Titled>();
+  const titledWorkOf = (b: Book): Titled => {
+    let titled = titledWorks.get(b);
+    if (!titled) {
+      titled = {};
+      const read = readerFor(b);
+      const title = read(b.title);
+      for (const w of worksFor(b)) {
+        const m = sameSeriesTitle(title, read(w.title), w.position);
         if (m === 'exact') {
-          exact = w.id;
+          titled = { id: w.id, exact: true };
           break;
         }
-        if (m === 'loose') loose ??= w.id;
+        if (m === 'loose') titled.id ??= w.id;
       }
-      titledWorks.set(b, exact ?? loose);
+      titledWorks.set(b, titled);
     }
-    return titledWorks.get(b);
+    return titled;
   };
-  // A work's book by title among `candidates` that pass `ok`, each read against `works`: one
-  // whose title names it exactly first, else one naming it loosely.
+  // A work's book by title among `candidates` that pass `ok`: one whose title names it exactly
+  // first, else one naming it loosely.
   const titledBook = <T extends Book>(
     candidates: readonly T[],
     w: BookMetaSeriesWork,
     ok: (b: T) => boolean,
-    works: (b: Book) => readonly BookMetaSeriesWork[],
   ): T | undefined => {
-    const named = candidates.filter((b) => ok(b) && titledWorkOf(b, works) === w.id);
-    return named.find((b) => looseKey(b.title) === looseKey(w.title)) ?? named[0];
+    const named = candidates.filter((b) => ok(b) && titledWorkOf(b).id === w.id);
+    return named.find((b) => titledWorkOf(b).exact) ?? named[0];
   };
   // The server places an omnibus at its range entry ("1-3") AND at the single entry it
   // starts at ("1"): one entry, the range's (the single one is then a ghost it holds).
@@ -539,7 +543,7 @@ export function railEntries(
       // another of the rail's (two can share a title: an adaptation) or none of them.
       const b =
         sorted.find((x) => x.work_id === w.id && free(x)) ??
-        titledBook(books, w, (x) => free(x) && !x.work_id, worksFor);
+        titledBook(books, w, (x) => free(x) && !x.work_id);
       if (b) take(bookCopy(b, src.connectionId, src.connectionName));
     }
     const base = { key: `w:${w.id}`, position, workId: w.id, webUrl: w.web_url };
@@ -557,14 +561,8 @@ export function railEntries(
       continue;
     }
     // Picked by its title before the author check, so a copy naming another author's work
-    // exactly never falls back to a loosely named one: a book is one work. Its own number is
-    // another library's, so it doesn't bind it.
-    const match = titledBook(
-      src.elsewhere ?? [],
-      w,
-      (b) => sameAuthor(w, b),
-      () => walked,
-    );
+    // exactly never falls back to a loosely named one: a book is one work.
+    const match = titledBook(src.elsewhere ?? [], w, (b) => sameAuthor(w, b));
     if (match) {
       out.push(elsewhereEntry(base, match, src.progressOf));
     } else {
