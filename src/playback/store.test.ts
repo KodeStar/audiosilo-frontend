@@ -557,6 +557,19 @@ describe('persist (via the engine snapshot transition)', () => {
       await flushMicrotasks();
       expect(saved()).toEqual([expect.objectContaining({ finished: true, file_pos: 60 })]);
     });
+
+    it("the end's save is stamped after its pause's, told in one task (the web)", async () => {
+      await start();
+      last('playing', 59);
+      last('paused', 60);
+      last('ended', 60);
+      await usePlayer.getState().finishBook();
+      await flushMicrotasks();
+      const stamps = saved().map((s) => [s.finished, Date.parse(s.updated_at)] as const);
+      expect(stamps.map(([finished]) => finished)).toEqual([false, true, true]);
+      expect(stamps[1][1]).toBeGreaterThan(stamps[0][1]);
+      expect(stamps[2][1]).toBeGreaterThan(stamps[1][1]);
+    });
   });
 
   it('invalidates the progress lists AND the played book own progress key on halt', async () => {

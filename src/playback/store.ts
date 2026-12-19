@@ -1302,6 +1302,7 @@ async function persist(opts?: {
     ...(!forceFinished && partial ? { partial: true as const } : {}),
     ...(guarded ? { guard: true, guard_session: guard.id } : {}),
   };
+  if (save.finished) save.updated_at = stampOfFinish(key, save.updated_at);
   const sync = usesListeningSync(nowPlaying.connectionId);
   // The last legacy save of a paused book before it unloads (a stop, a sign-out's) is no new place:
   // nothing was heard since the capture that took it. It keeps that capture's stamp, held or
@@ -1397,6 +1398,22 @@ function atPlayedEnd(np: NowPlaying, end: SpanEnd | null): boolean {
     playedOut.to.file === end.file &&
     advanceOf(playedOut.to, end) >= -CAPTURED_PLACE_S
   );
+}
+
+/** How close (ms) two saves are to be one burst (`stampOfFinish`). */
+const FINISH_BURST_MS = 100;
+
+/** The stamp of a finished save of the book `key` made at `now`: later than that of the save
+ * just before it. The web tells the last file's pause and its end in one task, and a server
+ * keeps the first of two saves of one stamp, so the pause's (unfinished, in a file of unknown
+ * length) would stand. */
+function stampOfFinish(key: string, now: string): string {
+  if (lastCapture?.key !== key || lastCapture.resumed) return now;
+  const after = Date.parse(lastCapture.updated_at) + 1;
+  const ahead = after - Date.parse(now);
+  // A stamp further ahead is no save just before: another device's, saved again here
+  // (`stampOfPausedPlace`), or one from before the clock was set back.
+  return ahead > 0 && ahead <= FINISH_BURST_MS ? new Date(after).toISOString() : now;
 }
 
 /** How far (s) a place may be from the last capture's and still be its place: `samePlace`'s
