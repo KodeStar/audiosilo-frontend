@@ -1660,6 +1660,7 @@
       "kept": "Keine: Sie nutzt die aufbewahrte Transkription",
       "keptUntil": "Keine: Sie nutzt die aufbewahrte Transkription (bis {{date}})",
       "again": "Neue Transkription: bis zu {{value}}",
+      "transcribes": "Transkription: bis zu {{value}}",
       "noAgent": "Keine: Es wird kein KI-Agent verwendet",
       "confirm": "Mitlesen erstellen",
       "queued": "In der Warteschlange. Der Text erscheint hier, sobald es fertig ist.",

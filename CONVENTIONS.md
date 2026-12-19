@@ -1761,7 +1761,8 @@ reader follows the narration in the book with it.
     shared `BridgeJobStatus`, stage `readalong_aligning`); its confirmation quotes the source,
     the transcription (`readalongTranscriptKey`, the console's `readalongDialogView`: Phase
     3d's `transcripts` held is "None: it uses the transcript it kept (until D)", not held
-    "Transcribes again: up to N", unknown (null, or an older server) "Up to" `asr_hours`; "no
+    "Transcribes: up to N" ("Transcribes again" only with a read-along or a narration ebook
+    made before, server#705), unknown (null, or an older server) "Up to" `asr_hours`; "no
     estimate" without `figures`), no agent, and where the text appears (from the narration:
     the lead and the source say the Bridge writes the ebook from the transcript), held back
     (`readalongBlockKey`) on `no_ebook`,

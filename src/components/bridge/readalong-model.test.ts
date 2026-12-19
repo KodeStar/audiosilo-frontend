@@ -129,12 +129,23 @@ describe('readalongTranscriptKey', () => {
     ).toEqual({ key: 'bridge.readalong.kept' });
   });
 
-  it('says it transcribes again, up to the whole audio, when the Bridge keeps none', () => {
+  it('says it transcribes, up to the whole audio, when the Bridge keeps none', () => {
     const again = narrationEstimate({ transcripts: { held: false, until: null } });
+    // server#705: never "again" for a book not known to have been transcribed.
     expect(readalongTranscriptKey(again)).toEqual({
-      key: 'bridge.readalong.again',
+      key: 'bridge.readalong.transcribes',
       seconds: 3.5 * 3600,
     });
+    // Made before: a read-along the book has, or an ebook written from its narration.
+    for (const made of [
+      { ...again, readalong: { state: 'stale' as const } },
+      { ...again, ebook: NARRATION_EBOOK },
+    ]) {
+      expect(readalongTranscriptKey(made)).toEqual({
+        key: 'bridge.readalong.again',
+        seconds: 3.5 * 3600,
+      });
+    }
     expect(readalongTranscriptKey({ ...again, figures: false })).toEqual({
       key: 'bridge.generate.noEstimate',
     });

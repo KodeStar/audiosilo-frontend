@@ -1660,6 +1660,7 @@
       "kept": "Nessuna: usa la trascrizione che ha conservato",
       "keptUntil": "Nessuna: usa la trascrizione che ha conservato (fino a {{date}})",
       "again": "Trascrive di nuovo: fino a {{value}}",
+      "transcribes": "Trascrive: fino a {{value}}",
       "noAgent": "Nessuno: non viene usato alcun agente IA",
       "confirm": "Crea lettura sincronizzata",
       "queued": "In coda. Il testo apparirà qui quando sarà pronto.",

@@ -1660,6 +1660,7 @@
       "kept": "None: it uses the transcript it kept",
       "keptUntil": "None: it uses the transcript it kept (until {{date}})",
       "again": "Transcribes again: up to {{value}}",
+      "transcribes": "Transcribes: up to {{value}}",
       "noAgent": "None: no AI agent is used",
       "confirm": "Make read-along",
       "queued": "Queued. The text appears here when it's done.",

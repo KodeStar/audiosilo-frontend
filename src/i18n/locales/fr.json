@@ -1660,6 +1660,7 @@
       "kept": "Aucune : il utilise la transcription qu'il a gardée",
       "keptUntil": "Aucune : il utilise la transcription qu'il a gardée (jusqu'au {{date}})",
       "again": "Nouvelle transcription : jusqu'à {{value}}",
+      "transcribes": "Transcription : jusqu'à {{value}}",
       "noAgent": "Aucun : aucun agent IA n'est utilisé",
       "confirm": "Créer la lecture synchronisée",
       "queued": "En file d'attente. Le texte apparaîtra ici une fois terminé.",

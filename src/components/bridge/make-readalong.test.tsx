@@ -301,12 +301,12 @@ describe('the confirmation from the narration', () => {
     );
   });
 
-  it('says it transcribes again, up to the whole audio, when the Bridge kept none', async () => {
+  it('says it transcribes, up to the whole audio, when the Bridge kept none', async () => {
     mockEstimate.mockResolvedValue(
       narrationEstimate({ transcripts: { held: false, until: null } }),
     );
     await open();
-    expect(screen.getByText(/^Transcribes again: up to /)).toBeTruthy();
+    expect(screen.getByText(/^Transcribes: up to /)).toBeTruthy();
     expect(screen.getByTestId('readalong-confirm')).toBeEnabled();
   });
 

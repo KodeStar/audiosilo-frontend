@@ -121,13 +121,14 @@ export function readalongFromNarration(
 }
 
 /** The confirmation's transcription line (`readalongTranscriptKey`): its words, and the
- * hours (`seconds`, for `upTo` and `again`) or the date the kept transcript goes (`until`,
- * RFC 3339, for `keptUntil`) they quote. */
+ * hours (`seconds`, for `upTo`, `transcribes` and `again`) or the date the kept transcript
+ * goes (`until`, RFC 3339, for `keptUntil`) they quote. */
 export type ReadalongTranscriptLine = {
   key:
     | 'bridge.generate.noEstimate'
     | 'bridge.generate.noTranscription'
     | 'bridge.readalong.upTo'
+    | 'bridge.readalong.transcribes'
     | 'bridge.readalong.again'
     | 'bridge.readalong.kept'
     | 'bridge.readalong.keptUntil';
@@ -138,12 +139,14 @@ export type ReadalongTranscriptLine = {
 /**
  * The transcription a read-along job takes, from its estimate. Phase 3d's `transcripts`
  * first: held, none (the Bridge uses the transcript it kept, until `until` when that reads
- * as a date); not held, it transcribes again, up to the whole audio. Not known (null, or an
- * older server with no field): up to `asr_hours`, none at 0 (the Bridge kept the
- * transcript). Without the Bridge's figures there is no estimate of the hours.
+ * as a date); not held, it transcribes, up to the whole audio: "again" only where it did
+ * before, for a read-along the book has (a stale one made again) or an ebook written from its
+ * narration (server#705). Not known (null, or an older server with no field): up to
+ * `asr_hours`, none at 0 (the Bridge kept the transcript). Without the Bridge's figures there
+ * is no estimate of the hours.
  */
 export function readalongTranscriptKey(
-  e: Pick<ReadalongEstimate, 'figures' | 'asr_hours' | 'transcripts'>,
+  e: Pick<ReadalongEstimate, 'figures' | 'asr_hours' | 'transcripts' | 'ebook' | 'readalong'>,
 ): ReadalongTranscriptLine {
   const t = e.transcripts;
   if (t?.held) {
@@ -154,11 +157,14 @@ export function readalongTranscriptKey(
   const hours =
     e.figures === true && Number.isFinite(e.asr_hours) && e.asr_hours >= 0 ? e.asr_hours : null;
   if (hours === null) return { key: 'bridge.generate.noEstimate' };
-  // Not held, the Bridge transcribes again: 0 hours is no figure to quote.
+  // Not held, the Bridge transcribes: 0 hours is no figure to quote.
   if (t) {
-    return hours > 0
-      ? { key: 'bridge.readalong.again', seconds: hours * 3600 }
-      : { key: 'bridge.generate.noEstimate' };
+    if (hours === 0) return { key: 'bridge.generate.noEstimate' };
+    const again = !!e.readalong || isNarrationEbook(e.ebook);
+    return {
+      key: again ? 'bridge.readalong.again' : 'bridge.readalong.transcribes',
+      seconds: hours * 3600,
+    };
   }
   if (hours === 0) return { key: 'bridge.generate.noTranscription' };
   return { key: 'bridge.readalong.upTo', seconds: hours * 3600 };
