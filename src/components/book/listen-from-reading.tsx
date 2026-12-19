@@ -136,7 +136,9 @@ export function listenFromReadingOffer({
  * The listening side of the offer, from the place Resume plays from. Its stamp by this
  * device's clock: the place is this device's own record (its clock), with the server's row
  * beside it when there is one, or that row itself (it has a version), which the server's
- * clock stamped; the newer of the two. Pure.
+ * clock stamped; the newer of the two. A record read from this device alone (its server not
+ * reached) may be a server's row kept for a download, which it no longer says: the earlier of
+ * the two readings (as `mirrorIsNewest`), since one taken as too new hides the offer. Pure.
  */
 export function listeningSideOf(
   progress: PlacedProgress | null | undefined,
@@ -147,7 +149,7 @@ export function listeningSideOf(
     return here !== undefined && here > 0 ? { position: here, savedAt: 0, finished: false } : null;
   }
   const row = progress.server ?? (progress.version > 0 ? progress : undefined);
-  const own = progress === row ? 0 : timeOf(progress.updated_at);
+  const own = progress === row ? 0 : timeOf(progress.updated_at) - (row ? 0 : Math.max(0, skewMs));
   const savedAt = Math.max(own, row ? serverTimeOf(row.updated_at, skewMs) || 0 : 0);
   return { position: here ?? progress.position, savedAt, finished: progress.finished };
 }

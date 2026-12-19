@@ -284,6 +284,22 @@ describe('the two clocks', () => {
     expect(readingSavedAt(reading({ updated_at: 'soon' }), CLOCK)).toBe(0);
   });
 
+  it('never hides a newer place behind a record read from this device alone', () => {
+    // Offline, a download's place can be the server's row kept here, which no longer says so:
+    // heard at T, stamped by a server 10 min ahead.
+    const skewMs = 10 * MIN;
+    const kept = { position: 600, finished: false, version: 0, updated_at: iso(T + skewMs) };
+    const listening = listeningSideOf(kept as Progress, undefined, skewMs);
+    const clock: DeviceClock = { deviceId: 'this-device', skewMs };
+    const push = reading({ updated_at: iso(T + MIN + skewMs) });
+    expect(readingNewer({ reading: push, listening, clock })).toBe(true);
+    expect(readingNewer({ reading: own(T + MIN), listening, clock })).toBe(true);
+    expect(readingNewer({ reading: own(T - MIN), listening, clock })).toBe(false);
+    // An unreadable stamp is still none.
+    const bad = { ...kept, updated_at: 'soon' } as Progress;
+    expect(listeningSideOf(bad, undefined, skewMs)?.savedAt).toBe(0);
+  });
+
   it("takes the newer of this device's record and the server's row beside it", () => {
     const row = { position: 500, version: 3, finished: false, updated_at: iso(T) } as Progress;
     const mine = { ...row, position: 600, version: 0, updated_at: iso(T + 2 * MIN) };
