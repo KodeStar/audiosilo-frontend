@@ -58,6 +58,9 @@ class BadMessageException : CodedException("ERR_BAD_MESSAGE", "The message is no
  */
 class NoAnswerException : CodedException("ERR_NO_ANSWER", "The Data Layer did not answer", null)
 
+/** A `pair` for an account forgotten since it was built (`cancelPair`): nothing was sent. `ERR_PAIR_CANCELLED`. */
+class PairCancelledException : CodedException("ERR_PAIR_CANCELLED", "This watch sign-in was cancelled", null)
+
 object WearLink {
   private const val TAG = "AudiosiloWearLink"
   private const val PREFS = "audiosilo.watch"
@@ -258,11 +261,11 @@ object WearLink {
   }
 
   /**
-   * Drop the pairs past their time at `now` and return what is left of
-   * `own`. Under `lock`.
+   * Drop the pairs past their time at `now`, and those of an account cancelled since, and return
+   * what is left of `own`. Under `lock`.
    */
   private suspend fun prune(context: Context, me: String, own: List<Item>, now: Long): List<Item> {
-    val stale = WearRules.stalePairs(own, now)
+    val stale = WearRules.stalePairs(own, now, cancels = pairCancels(context, now))
     if (stale.isNotEmpty()) drop(context, me, stale)
     return own.filter { it.path !in stale }
   }
@@ -298,6 +301,48 @@ object WearLink {
    */
   fun armRetry(context: Context, attempt: Int) = pruneAlarm(context).retry(System.currentTimeMillis(), attempt)
 
+  private fun cancelPrefs(context: Context) = context.getSharedPreferences("audiosilo.watch.cancelled", Context.MODE_PRIVATE)
+
+  /** The accounts whose pairs were cancelled within a token's life, and when. */
+  private fun pairCancels(context: Context, now: Long): Map<String, Long> =
+    WearRules.liveCancels(
+      cancelPrefs(context).all.mapNotNull { (account, at) -> (at as? Long)?.let { account to it } }.toMap(), now)
+
+  /** Two connections removed at once each keep theirs. */
+  @Synchronized
+  private fun noteCancel(context: Context, account: String) {
+    val now = System.currentTimeMillis()
+    val edit = cancelPrefs(context).edit().clear()
+    for ((each, at) in pairCancels(context, now) + (account to now)) edit.putLong(each, at)
+    edit.apply()
+  }
+
+  /**
+   * Forget `account` (`<server_id>.<user_id>`: its connection was removed, or its password changed):
+   * delete the pair held for it on any watch, so a watch back in reach does not sign in to it. One
+   * the watch has taken already is past recall: its item is gone, or goes here as its receipt would
+   * have it, and its token ends by itself (`PAIR_LIFE_MS`). With no answer from the Data Layer the
+   * cancellation stays, kept across launches, and whatever reads the items next carries it out (a
+   * snapshot, a send, the sweep tried again in a minute); this never fails and never waits for longer
+   * than `WAIT_MS`. A `send` of that very pair still waiting its turn is refused.
+   */
+  suspend fun cancelPair(context: Context, account: String) {
+    noteCancel(context, account)
+    val done =
+      quietly("pair cancel") {
+        withTimeoutOrNull(WAIT_MS) {
+          // No Wear OS app on the phone: nothing was ever put.
+          if (!available(context)) return@withTimeoutOrNull true
+          lock.withLock {
+            val me = me(context) ?: return@withLock false
+            armPrune(context, prune(context, me, ownItems(context, me), System.currentTimeMillis()))
+            true
+          }
+        }
+      } ?: false
+    if (!done) armRetry(context, 1)
+  }
+
   /**
    * What `getSnapshot` answers, the expired pairs dropped first. "No watch" only where that is
    * known (no Wearable API on this phone). With no Data Layer answer within `WAIT_MS`, or a failed
@@ -327,6 +372,7 @@ object WearLink {
     withTimeoutOrNull(HOLD_LIMIT_MS) {
       lock.withLock {
         val now = System.currentTimeMillis()
+        if (slot == WearPaths.PAIR && WearRules.cancelled(message, pairCancels(context, now))) throw PairCancelledException()
         val view = withTimeoutOrNull(WAIT_MS) { view(context, now) } ?: throw NoAnswerException()
         val target = WearRules.target(view) ?: throw NoWatchException()
         val me = me(context) ?: throw NoWatchException()

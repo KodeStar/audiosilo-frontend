@@ -263,19 +263,47 @@ object WearRules {
 
   /**
    * The phone's items to delete at `now` (epoch ms): every `pair` past its `expires_at` (or with
-   * none readable), so a pairing token never lingers past its life on any watch, and, when a new
-   * pair goes to `sendingTo`, the pairs held for other watches (one watch at a time: the last pair
-   * is the one that counts, as a new pair cancels an undelivered one on iOS).
+   * none readable), so a pairing token never lingers past its life on any watch, every one its
+   * account was forgotten since (`cancels`, `cancelled`), and, when a new pair goes to `sendingTo`,
+   * the pairs held for other watches (one watch at a time: the last pair is the one that counts, as
+   * a new pair cancels an undelivered one on iOS).
    */
-  fun stalePairs(own: List<Item>, now: Long, sendingTo: String? = null): List<String> =
+  fun stalePairs(
+    own: List<Item>, now: Long, sendingTo: String? = null, cancels: Map<String, Long> = emptyMap(),
+  ): List<String> =
     own
       .filter { item ->
         val node = pairNode(item) ?: return@filter false
         if (sendingTo != null && node != sendingTo) return@filter true
+        if (item.payload?.let { cancelled(it, cancels) } == true) return@filter true
         val expires = item.payload?.let(::expiresAt) ?: return@filter true
         now >= expires
       }
       .map { it.path }
+
+  /** A pairing token's life: `WATCH_PAIR_TTL_SECONDS` in src/watch/watch-model.ts. */
+  const val PAIR_LIFE_MS = 600_000L
+
+  /**
+   * The cancellations still worth keeping at `now` (account to when it was cancelled, epoch ms): a
+   * pair sent before one has run out a token's life later. One from ahead of `now` (the clock was
+   * set back) is left out: it would cancel the pairs sent since.
+   */
+  fun liveCancels(cancels: Map<String, Long>, now: Long): Map<String, Long> =
+    cancels.filterValues { now - it in 0 until PAIR_LIFE_MS }
+
+  /**
+   * Whether a `pair` message is one its account (`<server_id>.<user_id>`, `connectionIdOf` in
+   * src/lib/connection-id.ts) was cancelled for: sent no later than that, so a pair sent after a
+   * password change stays. One that does not say when it was sent counts as before.
+   */
+  fun cancelled(pair: Map<String, Any?>, cancels: Map<String, Long>): Boolean {
+    val serverId = id(pair["server_id"]) ?: return false
+    val userId = watchId(pair["user_id"]) ?: return false
+    val at = cancels["$serverId.$userId"] ?: return false
+    val sent = (pair["sent_at"] as? String)?.let(::epochMs) ?: return true
+    return sent <= at
+  }
 
   private const val DAY_MS = 86_400_000L
 

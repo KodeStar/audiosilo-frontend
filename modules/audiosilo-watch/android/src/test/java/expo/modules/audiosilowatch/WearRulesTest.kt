@@ -353,6 +353,39 @@ class StalePairsTest {
     assertEquals(listOf(WearPaths.pair("w2")), WearRules.stalePairs(own, now, sendingTo = "w1"))
   }
 
+  // fe#322: the iPhone's `cancelPair`. Its account's pair goes from every watch; another's stays.
+  @Test
+  fun aCancelledAccountsPairsGoFromEveryWatch() {
+    val expires = "expires_at" to "2026-11-12T10:08:00.000Z"
+    fun sent(node: String, user: Double, at: String?) =
+      Item(WearPaths.pair(node), message("pair") + mapOf(expires, "user_id" to user, "sent_at" to at))
+    val before = "2026-11-12T09:59:00.000Z"
+    val own = listOf(sent("w1", 7.0, before), sent("w2", 7.0, null), sent("w3", 8.0, before),
+      Item(WearPaths.book("w1", "k"), message("book", "path" to "A/B", "user_id" to 7.0)))
+    val cancels = mapOf("srv.7" to now)
+    assertEquals(listOf(WearPaths.pair("w1"), WearPaths.pair("w2")), WearRules.stalePairs(own, now, cancels = cancels))
+    assertTrue(WearRules.stalePairs(own, now).isEmpty())
+    assertTrue("another server's user 7", WearRules.stalePairs(own, now, cancels = mapOf("two.7" to now)).isEmpty())
+  }
+
+  // A password change cancels the pair on its way; the one sent after it carries the new sign-in.
+  @Test
+  fun aPairSentAfterItsAccountWasCancelledStays() {
+    val cancels = mapOf("srv.1" to now)
+    val pair = message("pair", "pairing_token" to "t")
+    assertTrue(WearRules.cancelled(pair + ("sent_at" to "2026-11-12T10:00:00.000Z"), cancels))
+    assertFalse(WearRules.cancelled(pair + ("sent_at" to "2026-11-12T10:00:00.001Z"), cancels))
+    assertFalse(WearRules.cancelled(pair - "user_id", cancels))
+  }
+
+  @Test
+  fun aCancellationIsKeptForAPairsLifeAndNoLonger() {
+    val cancels = mapOf("now" to now, "old" to now - WearRules.PAIR_LIFE_MS, "recent" to now - WearRules.PAIR_LIFE_MS + 1,
+      // The clock was set back since: kept, it would cancel every pair sent from now to then.
+      "ahead" to now + 1)
+    assertEquals(setOf("now", "recent"), WearRules.liveCancels(cancels, now).keys)
+  }
+
   @Test
   fun readsTheTimesJavaScriptWrites() {
     assertEquals(1762941600000L, WearRules.epochMs("2025-11-12T10:00:00.000Z"))

@@ -61,8 +61,12 @@ class AudiosiloWatchModule : Module() {
     AsyncFunction("getSnapshot") Coroutine { -> WearLink.snapshot(context) }
 
     // A `book` put once this answered is behind it: the watch takes the `pair` first. A refusal
-    // (NoWatchException, BadMessageException, a Data Layer error) rejects; nothing was sent.
+    // (NoWatchException, BadMessageException, PairCancelledException, a Data Layer error) rejects;
+    // nothing was sent.
     AsyncFunction("sendPair") Coroutine { message: Map<String, Any?> -> WearLink.send(context, message) }
+
+    // Never rejects: with no Data Layer answer the cancellation is kept and tried again.
+    AsyncFunction("cancelPair") Coroutine { account: String -> WearLink.cancelPair(context, account) }
 
     AsyncFunction("sendBook") Coroutine { message: Map<String, Any?> -> WearLink.send(context, message) }
 

@@ -22,6 +22,11 @@ declare class AudiosiloWatchModule extends NativeModule<Events> {
   getSnapshot(): Promise<NativeWatchSnapshot>;
   /** Rejects when no watch has the app installed. When it answers, a `sendBook` is behind it. */
   sendPair(message: Record<string, unknown>): Promise<void>;
+  /** Cancel the pairs not taken yet for an account (`<server_id>.<user_id>`) the phone forgot, on
+   * any watch. Never rejects, and waits 5 s at most: with no answer by then (the session not
+   * activated, the Data Layer silent) the cancellation is kept for a pair's life, 10 minutes, and
+   * carried out once there is one. A pair the watch has taken is past recall; its token ends with
+   * that life. Absent on a binary from before it (Android before 2.8.0). */
   cancelPair?(account: string): Promise<void>;
   isAAC?(url: string, headers: Record<string, string>): Promise<boolean>;
   sendBook(message: Record<string, unknown>): Promise<void>;
