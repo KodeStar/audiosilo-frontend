@@ -971,8 +971,9 @@ final class SpanRecorderTests: XCTestCase {
     XCTAssertEqual(acks.ackVersion(folder), 44)
   }
 
-  // fe#460: the engine's tick times its keeps and cuts by the wall clock. An hour back while the
-  // book plays on must not stop them until the clock catches up (a kill lost all of it).
+  // fe#460: keeps and cuts timed by the wall clock, as the engine's tick does (the loop here stands
+  // in for it). An hour back while the book plays on must not stop them until the clock catches up
+  // (a kill lost all of it).
   func testABookPlayingOnIsKeptAndCutWhateverTheClockDoes() async throws {
     for step: TimeInterval in [0, -3600, 3600] {
       try await setUp()
@@ -996,7 +997,11 @@ final class SpanRecorderTests: XCTestCase {
         XCTAssertLessThan(pos - (store.stored?.to.pos ?? 0), Spans.OPEN_SPAN_KEEP, "clock \(step): kept at \(pos)")
         XCTAssertLessThan(pos - (listens.last?.toPos ?? 0), Spans.CUT_INTERVAL, "clock \(step): cut at \(pos)")
       }
-      XCTAssertEqual(listens.count, 4, "clock \(step): no cut more")
+      // At most one cut early, at the step, then every 15 s again.
+      let cuts: [Double] = step == 0 ? [15, 30, 45, 60] : [15, 22.5, 37.5, 52.5]
+      XCTAssertEqual(listens.map(\.toPos), cuts, "clock \(step)")
+      // ISO times compare as text: the server refuses a span that ends before it starts.
+      XCTAssertTrue(listens.allSatisfy { $0.endedAt >= $0.startedAt }, "clock \(step): no span runs backwards")
     }
   }
 

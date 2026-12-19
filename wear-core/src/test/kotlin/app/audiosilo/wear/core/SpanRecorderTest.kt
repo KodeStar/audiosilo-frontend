@@ -966,8 +966,9 @@ class SpanRecorderTest {
     assertEquals(clock.now, kept.last().at)
   }
 
-  // fe#460: the engine's tick times its keeps and cuts by the wall clock. An hour back while the
-  // book plays on must not stop them until the clock catches up (a kill lost all of it).
+  // fe#460: keeps and cuts timed by the wall clock, as the engine's tick does (the loop here stands
+  // in for it). An hour back while the book plays on must not stop them until the clock catches up
+  // (a kill lost all of it).
   @Test
   fun aBookPlayingOnIsKeptAndCutWhateverTheClockDoes() {
     for (step in listOf(0.0, -3600.0, 3600.0)) {
@@ -989,7 +990,11 @@ class SpanRecorderTest {
         assertTrue("clock $step: kept at $pos", pos - store.stored!!.to.pos < Spans.OPEN_SPAN_KEEP)
         assertTrue("clock $step: cut at $pos", pos - (listens.lastOrNull()?.toPos ?: 0.0) < Spans.CUT_INTERVAL)
       }
-      assertEquals("clock $step: no cut more", 4, listens.size)
+      // At most one cut early, at the step, then every 15 s again.
+      val cuts = if (step == 0.0) listOf(15.0, 30.0, 45.0, 60.0) else listOf(15.0, 22.5, 37.5, 52.5)
+      assertEquals("clock $step", cuts, listens.map { it.toPos })
+      // ISO times compare as text: the server refuses a span that ends before it starts.
+      assertTrue("clock $step: no span runs backwards", listens.all { it.endedAt >= it.startedAt })
     }
   }
 
