@@ -15,6 +15,12 @@ jest.mock('@/playback/store', () =>
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   require('@/testing/player-store-mock').createPlayerStoreMock(),
 );
+// Whether the book page is the screen on show (not under the reader).
+let mockFocused = true;
+jest.mock('expo-router', () => ({
+  ...jest.requireActual('expo-router'),
+  useIsFocused: () => mockFocused,
+}));
 // The hook's reads (`useListenFromReading`): the flags on, the row and the map below.
 let mockRow: unknown;
 const mockFetchMap = jest.fn();
@@ -364,6 +370,7 @@ describe('useListenFromReading', () => {
     mockRow = undefined;
     mockKept = undefined;
     mockSkew = 0;
+    mockFocused = true;
     mockFetchMap.mockReset();
     mockReadKept.mockReset();
   });
@@ -485,6 +492,23 @@ describe('useListenFromReading', () => {
       await first.unmount();
       const again = await open();
       await waitFor(() => expect(again.result.current?.position).toBe(1250));
+      expect(mockFetchMap).toHaveBeenCalledTimes(1);
+    });
+
+    // The page stays mounted under the reader, which saves a place per page read: the map,
+    // let go between two of them, was read again (up to 16 MiB) for each.
+    it('asks for no map under the reader, and once back for the last place read', async () => {
+      mockFocused = false;
+      const hook = await open();
+      for (const offset of [620, 630, 640]) {
+        mockRow = row({ path: target.path, cfi: `epubcfi(/6/42!/4/2/26/1:${offset})` });
+        await hook.rerender({ generated_at: G1 });
+        await act(async () => undefined);
+      }
+      expect(mockFetchMap).not.toHaveBeenCalled();
+      mockFocused = true;
+      await hook.rerender({ generated_at: G1 });
+      await waitFor(() => expect(hook.result.current?.position).toBe(1250));
       expect(mockFetchMap).toHaveBeenCalledTimes(1);
     });
 

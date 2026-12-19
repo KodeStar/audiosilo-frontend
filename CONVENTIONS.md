@@ -2311,7 +2311,9 @@ again too: a token made on a device ends with the sign-ins made there (the serve
   `knownSkew`): a listening row and a KOReader push carry the server's clock, this device's own
   reading save its own (the server's once the server re-stamped one over 5 minutes ahead), and
   another device's a clock nothing here knows, read as whichever of the two makes it later (too
-  new only offers). **The map is asked once per place** (`useTimeAtReading`): the download's
+  new only offers). **The map is asked once per place** (`useTimeAtReading`), and only while the
+  page's screen is focused (it stays mounted under the reader, where every page read is a new
+  place, and the map let go between two was read again for each): the download's
   copy when it is the map the book names (`readalongSource`), else the server's; `useMapNotes`
   (one per book, the last 64, dropped with the connection) keeps the time of the place last
   put on it, so a place behind is read off the map once, or that the map could not be read

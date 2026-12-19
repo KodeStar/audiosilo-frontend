@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useIsFocused } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { create } from 'zustand';
@@ -279,7 +280,9 @@ function useDeviceClock(connectionId: string, when: string | null): DeviceClock 
  * wins), the book is not playing (playing makes listening the newer) and not finished. Then
  * the server's reading row (the Read button's query: small, 30 s fresh, and kept current by
  * this device's own reader saves); the map only once `readingNewer` holds on one clock
- * (`useDeviceClock`), and once per place (`useTimeAtReading`).
+ * (`useDeviceClock`), once per place (`useTimeAtReading`), and only while the page's screen is
+ * focused: it stays mounted under the reader, where every page read is a new place, and the
+ * map let go between two of them would be read again for each.
  */
 export function useListenFromReading({
   target,
@@ -299,6 +302,7 @@ export function useListenFromReading({
   const { connectionId, libraryId, path } = target;
   const qc = useQueryClient();
   const cid = useCid(connectionId);
+  const focused = useIsFocused();
   const readalong = useCapability('readalong', connectionId);
   const ebooks = useCapability('ebooks', connectionId);
   const readable = canRead(ebooks, book);
@@ -332,7 +336,7 @@ export function useListenFromReading({
     readable,
     serves: readalong,
     cfi: reading?.cfi,
-    wanted: newer,
+    wanted: newer && focused,
   });
   return newer ? listenFromReadingOffer({ reading, listening, clock, time }) : null;
 }
