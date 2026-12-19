@@ -8,6 +8,7 @@ on:
     paths:
       - 'targets/watch/**'
       - 'watch-core/**'
+      - 'modules/audiosilo-watch/ios/**'
       - 'scripts/test-watch.sh'
       - '.github/workflows/watch.yml'
   push:
@@ -15,6 +16,7 @@ on:
     paths:
       - 'targets/watch/**'
       - 'watch-core/**'
+      - 'modules/audiosilo-watch/ios/**'
       - 'scripts/test-watch.sh'
       - '.github/workflows/watch.yml'
 
