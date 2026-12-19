@@ -76,7 +76,7 @@ export function booksBySeries(books: readonly Book[]): {
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([series, list]) => ({
         series,
-        books: sortSeriesBooks(list, (b) => inSeries(b, series)?.series_index ?? 0),
+        books: sortSeriesBooks(list, (b) => inSeries(b, series) ?? b),
       })),
     standalone: standalone.sort((a, b) => a.title.localeCompare(b.title)),
   };
