@@ -138,6 +138,8 @@ import { useAutoPlayHold } from './end-of-book';
 /* eslint-enable import/first */
 
 const PATH = 'Sanderson/The Way of Kings';
+/** One file of 1000 s, of known length. */
+const QUEUE = { tracks: [{ duration: 1000 }], offsets: [0], total: 1000 };
 const setPlayer = (s: object) =>
   (usePlayer as unknown as { setState: (s: object) => void }).setState(s);
 
@@ -453,7 +455,7 @@ describe('EndCredits', () => {
     useSettings.setState({ autoPlayNext: true });
     mockEnded = false;
     setPlayer({
-      nowPlaying: { connectionId: 'c1', libraryId: 1, path: PATH, queue: { total: 1000 } },
+      nowPlaying: { connectionId: 'c1', libraryId: 1, path: PATH, queue: QUEUE },
       snapshot: { state: 'playing' },
       position: 990,
     });
@@ -492,7 +494,7 @@ describe('EndCredits', () => {
       { library_id: 1, path: PATH, added_at: '' },
     ] satisfies QueueEntry[]);
     setPlayer({
-      nowPlaying: { connectionId: 'c1', libraryId: 1, path: PATH, queue: { total: 1000 } },
+      nowPlaying: { connectionId: 'c1', libraryId: 1, path: PATH, queue: QUEUE },
       snapshot: { state: 'playing' },
       rate: 1.5,
       position: 865,
@@ -522,8 +524,8 @@ describe('EndCredits', () => {
       { library_id: 1, path: PATH, added_at: '' },
     ] satisfies QueueEntry[]);
     setPlayer({
-      nowPlaying: { connectionId: 'c1', libraryId: 1, path: PATH, queue: { total: 1000 } },
-      snapshot: { state: 'playing' },
+      nowPlaying: { connectionId: 'c1', libraryId: 1, path: PATH, queue: QUEUE },
+      snapshot: { state: 'playing', trackIndex: 0 },
       position: 997,
     });
     mockStart.mockRejectedValueOnce(new Error('offline'));
@@ -550,9 +552,9 @@ describe('EndCredits', () => {
         connectionId: 'c1',
         libraryId: 1,
         path: PATH,
-        queue: { total: 1000, partial: { bookDuration: 3000 } },
+        queue: { ...QUEUE, partial: { bookDuration: 3000 } },
       },
-      snapshot: { state: 'paused' },
+      snapshot: { state: 'paused', trackIndex: 0 },
       position: 1000,
     });
     await mount();
@@ -563,9 +565,33 @@ describe('EndCredits', () => {
     expect(mockRemove.mock.calls).toEqual([[{ libraryId: 1, path: 'Weir/Project Hail Mary' }]]);
   });
 
+  // fe#663: a file of unknown length plays on past the next one's start, and past the total.
+  it('Play now never finishes a book playing in a file of unknown length', async () => {
+    mockEnded = false;
+    setPlayer({
+      nowPlaying: {
+        connectionId: 'c1',
+        libraryId: 1,
+        path: PATH,
+        queue: {
+          tracks: [{ duration: 600 }, {}, { duration: 400 }],
+          offsets: [0, 600, 600],
+          total: 1000,
+        },
+      },
+      snapshot: { state: 'playing', trackIndex: 1 },
+      position: 1100,
+    });
+    await mount();
+    await fireEvent.press(screen.getByText('Play now'));
+    await act(async () => {});
+    expect(mockFinishBook).not.toHaveBeenCalled();
+    expect(mockStop).toHaveBeenCalledTimes(1);
+  });
+
   it('Play now finishes a book opened by its end that is still loaded', async () => {
     setPlayer({
-      nowPlaying: { connectionId: 'c1', libraryId: 1, path: PATH, queue: { total: 1000 } },
+      nowPlaying: { connectionId: 'c1', libraryId: 1, path: PATH, queue: QUEUE },
       snapshot: { state: 'ended' },
       position: 1000,
     });

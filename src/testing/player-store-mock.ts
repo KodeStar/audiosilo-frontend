@@ -36,8 +36,18 @@ export type MockNowPlaying = {
     total: number;
     syntheticChapters?: boolean;
     offsets?: number[];
+    /** The files, each with the length the server lists (undefined: unknown). */
+    tracks?: { id?: string; duration?: number }[];
   };
 };
+
+/** A mock book's queue for a test that arms the sleep timer, which reads the files' lengths:
+ * one file of `total` seconds unless `tracks` (and `offsets`) say otherwise. */
+export const mockQueue = (queue: MockNowPlaying['queue']): MockNowPlaying['queue'] => ({
+  offsets: [0],
+  tracks: [{ duration: queue.total > 0 ? queue.total : undefined }],
+  ...queue,
+});
 
 export type MockSnapshot = {
   state: string;

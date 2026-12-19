@@ -185,21 +185,18 @@ struct Timeline: Equatable, Sendable {
     toBookPosition(offsets, index, positionInTrack)
   }
 
-  /// A file's length on the timeline, 0 when unknown (the last runs to `total`).
+  /// A file's length on the timeline (the last runs to `total`), 0 when the server lists none: a
+  /// chapter end inside an unsized last file raises `total`, and is still no length of that file
+  /// (the phone's `timelineLength`).
   private func lengthOf(_ i: Int) -> Double {
-    (offsets.indices.contains(i + 1) ? offsets[i + 1] : total) - offsets[i]
+    guard files[i].duration > 0 else { return 0 }
+    return (offsets.indices.contains(i + 1) ? offsets[i + 1] : total) - offsets[i]
   }
 
   /// Does every file between `a` and `b` (the later one not counted) have a known length? Then
   /// whole-book seconds order places in the two.
   private func lengthsKnownBetween(_ a: Int, _ b: Int) -> Bool {
     (min(a, b)..<max(a, b)).allSatisfy { lengthOf($0) > 0 }
-  }
-
-  /// Does every file from `index` to the last have a known length? Then the book's end can be told
-  /// by whole-book seconds from a place in that file.
-  private func lengthsKnownToEnd(from index: Int) -> Bool {
-    offsets.indices.contains(index) && lengthsKnownBetween(index, offsets.count)
   }
 
   /// Which chapter ends a stop can be told at by whole-book seconds from a place in file `playing`
@@ -218,27 +215,34 @@ struct Timeline: Equatable, Sendable {
   }
 
   /// Can the book's end be told by whole-book seconds from a place in file `index` (the phone's
-  /// `bookEndReachable`, `endsReachable`'s rule for the book's end)? Always where files share no
-  /// start; else only with every length from that file to the last known.
+  /// `bookEndReachable`)? Only with every length from that file to the last known, whether or not
+  /// files share a start: with the last file's unknown, `total` is that file's start (or a chapter
+  /// end inside it).
   func bookEndReachable(from index: Int) -> Bool {
-    !hasTiedFiles(offsets) || lengthsKnownToEnd(from: index)
+    offsets.indices.contains(index) && lengthsKnownBetween(index, offsets.count)
   }
 
   /// Is a saved place the book's end (`Skips.atEnd`), where a load starts the book again? Read where
   /// it resumes (`resumePlace`): a place in a file of the book is at the end only when every length
   /// from that file on is known. A place in a file of unknown length runs on past the next file's
   /// start, and past the book's total, while still in that file, so its whole-book seconds never
-  /// say it ended (fe#660). A place in no file of the book (a server row's) goes by its whole-book
-  /// seconds, except past the total where `locate` puts it in a file of unknown length: only such a
-  /// file plays on there, so it resumes in it.
+  /// say it ended (fe#660). A place in no file of the book (a server row's, or the total this watch
+  /// keeps for a finished book) goes by its whole-book seconds, except where only a file of unknown
+  /// length can hold it, so it resumes in it: past the total where `locate` puts it in one, or short
+  /// of a total that a chapter end raised past the start of an unsized last file. The phone's
+  /// `queueEndsBook`. Shared cases: timeline-ties.json `resume`.
   func atEnd(position: Double, file: String?, filePos: Double?) -> Bool {
     guard let file, let filePos, filePos.isFinite, files.contains(where: { $0.path == file }) else {
       let at = locate(position)
-      if position > total, offsets.indices.contains(at.index), !(lengthOf(at.index) > 0) { return false }
+      if offsets.indices.contains(at.index), !(lengthOf(at.index) > 0),
+        position > total || (position < total && at.index == offsets.count - 1)
+      {
+        return false
+      }
       return Skips.atEnd(position: position, total: total)
     }
     let at = resumePlace(position: position, file: file, filePos: filePos)
-    return lengthsKnownToEnd(from: at.index)
+    return bookEndReachable(from: at.index)
       && Skips.atEnd(position: bookPosition(index: at.index, positionInTrack: at.positionInTrack), total: total)
   }
 

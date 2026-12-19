@@ -386,6 +386,60 @@ describe('persist (via the engine snapshot transition)', () => {
     expect(mockSaveProgress.mock.calls[0][1]).toMatchObject({ position: 96, finished: true });
   });
 
+  // fe#663: a file the server lists at 0 s plays on past the next file's start, and past the
+  // book's total: a pause there is no end, and the book played out to its last file's is.
+  describe.each([
+    ['tied files (60 | unknown | 60)', [60, 0, 60], 1, 71.8],
+    ['an unsized last file (60 | 60 | unknown)', [60, 60, 0], 2, 12],
+  ] as const)('%s', (_name, durations, file, seconds) => {
+    const unsized = async () => {
+      const files = durations.map((duration, seq) => ({
+        rel_path: `A/Unsized/0${seq + 1}.mp3`,
+        seq,
+        duration,
+        format: 'mp3',
+        size: 1,
+      }));
+      const item = makeBook({ rel_path: 'A/Unsized', is_folder: true, duration: 120 });
+      const data: ChaptersResponse = {
+        library_id: 2,
+        path: 'A/Unsized',
+        duration: 120,
+        is_folder: true,
+        files,
+        chapters: [],
+      };
+      await usePlayer
+        .getState()
+        .playBook('c1', 2, item, data, 0, { path: files[file].rel_path, pos: 1 });
+      pushSnapshot(snap('playing', 1, { trackIndex: file, duration: 0 }));
+      mockSaveProgress.mockClear();
+    };
+    const saved = () => mockSaveProgress.mock.calls.map((c) => c[1]);
+
+    it('a pause inside it is saved unfinished, at its place in the file', async () => {
+      await unsized();
+      pushSnapshot(snap('playing', seconds, { trackIndex: file, duration: 0 }));
+      pushSnapshot(snap('paused', seconds, { trackIndex: file, duration: 0 }));
+      await flushMicrotasks();
+      expect(saved()).toEqual([
+        expect.objectContaining({
+          finished: false,
+          file: `A/Unsized/0${file + 1}.mp3`,
+          file_pos: seconds,
+        }),
+      ]);
+    });
+
+    it('played to its real end, it is saved finished', async () => {
+      await unsized();
+      pushSnapshot(snap('playing', 59, { trackIndex: 2, duration: 0 }));
+      pushSnapshot(snap('ended', 60, { trackIndex: 2, duration: 0 }));
+      await flushMicrotasks();
+      expect(saved().at(-1)).toMatchObject({ finished: true });
+    });
+  });
+
   it('invalidates the progress lists AND the played book own progress key on halt', async () => {
     await startBook(makeBook(), 0);
     pushSnapshot(snap('playing', 40));

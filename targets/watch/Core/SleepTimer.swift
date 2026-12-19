@@ -3,7 +3,9 @@
 // at full length after a pause past 20 minutes, ended after one past 2 hours), and an end of
 // chapter timer stops at the next chapter end at least 30 s of wall clock ahead (else at the
 // end of the book; with no book left, a 15 minute timer). Where files share a start, only an
-// end the phone's `chapterTimerTarget` would stop at (`Timeline.endsReachable`).
+// end the phone's `chapterTimerTarget` would stop at (`Timeline.endsReachable`), and
+// never the book's with a file from the playing one to the last of unknown length
+// (`Timeline.bookEndReachable`).
 import Foundation
 
 enum SleepMode: Codable, Equatable, Sendable {
@@ -31,8 +33,8 @@ struct SleepTimer: Equatable, Sendable {
 
   /// Arm `mode` at `position` (whole-book seconds) in file `playing` of `timeline`. The phone's
   /// `chapterTimerTarget` with the book's end allowed: in a book whose files share a start, a
-  /// chapter end, or the book's, that falls inside a file of unknown length is no stop
-  /// (`endsReachable`, `bookEndReachable`).
+  /// chapter end that falls inside a file of unknown length is no stop (`endsReachable`), nor, in
+  /// any book, is the book's end past one (`bookEndReachable`).
   static func arm(_ mode: SleepMode, position: Double, rate: Double, timeline: Timeline, playing: Int) -> SleepTimer {
     switch mode {
     case .minutes(let n):

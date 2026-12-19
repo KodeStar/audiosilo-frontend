@@ -3,7 +3,7 @@ import { createStore } from 'zustand';
 import type { Chapter } from '@/api/types';
 import { quietOffScreen } from '@/lib/visible-store';
 
-import { bookEndReachable, endsReachableFrom, nextChapterEnd } from './book-queue';
+import { bookEndReachable, type BookQueue, endsReachableFrom, nextChapterEnd } from './book-queue';
 import { engineTicker } from './engine-ticks';
 import { lastInteraction, noteInteraction, type Interaction } from './last-interaction';
 import { prettifyChapterTitle } from './prettify-title';
@@ -740,13 +740,14 @@ export type ChapterTimerTarget = { position: number; label: SleepLabel; untilEnd
  * the drift `nextChapterEnd` exists to prevent.
  */
 export function chapterTimerTarget(
-  queue: { chapters: Chapter[]; total: number; offsets?: readonly number[] },
+  queue: Pick<BookQueue, 'chapters' | 'total' | 'offsets' | 'tracks'>,
   position: number,
   rate: number,
   allowEndOfBook: boolean,
   /** The playing file. Where files share a start, an end in another file's run is no stop
-   * (`endsReachableFrom`): a later file's chapter end, or the book's, falls inside a file of
-   * unknown length on the whole-book timeline, so the timer would stop mid-file. */
+   * (`endsReachableFrom`): a later file's chapter end falls inside a file of unknown length on
+   * the whole-book timeline, so the timer would stop mid-file. Nor is the book's end with any
+   * file from this one to the last of unknown length (`bookEndReachable`). */
   trackIndex?: number,
 ): ChapterTimerTarget | null {
   const total = queue.total;
@@ -767,9 +768,7 @@ export function chapterTimerTarget(
       untilEnd: next.untilEnd,
     };
   }
-  if (offsets && trackIndex !== undefined && !bookEndReachable({ offsets, total }, trackIndex)) {
-    return null;
-  }
+  if (trackIndex !== undefined && !bookEndReachable(queue, trackIndex)) return null;
   const untilEnd = wallClockSeconds(total - position, rate);
   if (allowEndOfBook && untilEnd > MIN_CHAPTER_SECONDS) {
     return { position: total, label: { key: 'player.sleepTimer.endOfBook' }, untilEnd };

@@ -1191,6 +1191,8 @@ type PlayerState = {
  * position/slip guards (they exist to protect an in-progress place, not a deliberate
  * completion) and records the whole-book duration so the book reads as 100% done.
  * `local`: only this device's own record of the place, with no request (`placeLoop`).
+ * `ended`: the engine played the book to its end. That finishes it whatever its place reads: a
+ * last file of unknown length has no end to compare it with (`queueEndsBook`).
  * `leaving`: the last save before the book unloads (a stop, a Mark as finished, a switch to
  * another book) or the app is suspended (a Cast checkpoint): a seek still landing saves its
  * target.
@@ -1198,6 +1200,7 @@ type PlayerState = {
  * when one goes), else undefined: none saved, or the server held it back or refused it. */
 async function persist(opts?: {
   forceFinished?: boolean;
+  ended?: boolean;
   unfinished?: boolean;
   local?: boolean;
   leaving?: boolean;
@@ -1286,7 +1289,10 @@ async function persist(opts?: {
     path: nowPlaying.path,
     position,
     duration,
-    finished: forceFinished || (!opts?.unfinished && queueEndsBook(nowPlaying.queue, position)),
+    finished:
+      forceFinished ||
+      !!opts?.ended ||
+      (!opts?.unfinished && queueEndsBook(nowPlaying.queue, { position, trackIndex })),
     playback_speed: rate,
     device_id: deviceId || cachedDeviceId(),
     updated_at: new Date().toISOString(),
@@ -1594,9 +1600,10 @@ onAppStateEdge(isAway, onAwayChange);
 
 /** Capture the current position then stop the periodic save loop - shared by the
  * engine's terminal states (pause/end/error) and the stall watchdog. Refreshes the
- * progress lists on both outcomes so a queued-offline save still re-reads server state. */
-function haltAndPersist() {
-  void persist().then(invalidateProgressLists, invalidateProgressLists);
+ * progress lists on both outcomes so a queued-offline save still re-reads server state.
+ * `ended`: the engine played the book to its end (`persist`). */
+function haltAndPersist(opts?: { ended?: boolean }) {
+  void persist(opts).then(invalidateProgressLists, invalidateProgressLists);
   stopSaveLoop();
   void flushTimeSaved(); // Smart Speed's counts are saved when playback halts, too
 }
@@ -2830,7 +2837,7 @@ function giveWayTo(claim: PlayingClaim) {
         path: np.path,
         position: at.pos,
         ...(at.file !== undefined ? { file: at.file, filePos: at.filePos } : {}),
-        finished: queueEndsBook(np.queue, at.pos),
+        finished: queueEndsBook(np.queue, inPlayOrder(np, at)),
       });
     }
   }
@@ -3753,7 +3760,8 @@ function tabPlaceOf(
   if (swapHold?.nowPlaying === np) return null;
   const { offsets, total } = np.queue;
   if (stopped.finished) {
-    if (!finished || queueEndsBook(np.queue, here)) return null;
+    const { trackIndex } = usePlayer.getState().snapshot;
+    if (!finished || queueEndsBook(np.queue, { position: here, trackIndex })) return null;
     return { index: 0, positionInTrack: 0, pos: 0, finished: true };
   }
   const saved = Math.max(0, total > 0 ? Math.min(stopped.position, total) : stopped.position);
@@ -5033,12 +5041,12 @@ async function createService(): Promise<PlaybackService> {
         if (wantsPlayback) armStallWatchdog();
       } else if (snapshot.state === 'ended') {
         // The book reached its natural end. Behave like a pause: clear intent and run a
-        // final persist (which records finished:true via `queueEndsBook`), halting
-        // the save loop. But deliberately KEEP nowPlaying populated and the `ended`
+        // final persist (finished, by this end and not by its place), halting the save
+        // loop. But deliberately KEEP nowPlaying populated and the `ended`
         // snapshot visible so a UI-layer listener can drive the end-of-book flow (end
         // credits, auto-play next). Do NOT navigate or clear state here.
         clearPlaybackIntent();
-        haltAndPersist();
+        haltAndPersist({ ended: true });
         const np = usePlayer.getState().nowPlaying;
         if (np) sendFinish(np);
       } else {

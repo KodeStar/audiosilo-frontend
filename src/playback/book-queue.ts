@@ -52,15 +52,26 @@ export const DEFAULT_VIRTUAL_CHAPTER_INTERVAL = 30 * 60;
  * `scrubGuard`). */
 export const FINISHED_TOLERANCE = 5;
 
-/** Whether a place is within `FINISHED_TOLERANCE` of the whole book's end. Never at the end of
- * a queue that ends before its book (`partial`, D3). */
+/** Whether a place is within `FINISHED_TOLERANCE` of the whole book's end, by whole-book seconds
+ * alone (a place with a queue to read goes through `queueEndsBook`). Never at the end of a queue
+ * that ends before its book (`partial`, D3). */
 export function placeEndsBook(position: number, duration: number, partial: boolean): boolean {
   return !partial && duration > 0 && position >= duration - FINISHED_TOLERANCE;
 }
 
-/** `placeEndsBook` for a place in `queue`. */
-export function queueEndsBook(queue: Pick<BookQueue, 'total' | 'partial'>, position: number) {
-  return placeEndsBook(position, queue.total, !!queue.partial);
+/** Is a place in `queue` the book's end? Only where the end can be told from its file
+ * (`bookEndReachable`): a file of unknown length plays on past the next file's start, and past
+ * the book's total, so a place in it (or before it) is never the end by whole-book seconds. The
+ * book played to its real end finishes by the engine's own end. The watches' `Timeline.atEnd`;
+ * shared cases: timeline-ties.json `resume`. */
+export function queueEndsBook(
+  queue: Pick<BookQueue, 'tracks' | 'total' | 'partial'>,
+  at: FilePlaceAt,
+): boolean {
+  return (
+    placeEndsBook(at.position, queue.total, !!queue.partial) &&
+    bookEndReachable(queue, at.trackIndex)
+  );
 }
 
 /** The book's length for a percent heard: the queue's, but a partial queue's is the book's on
@@ -74,6 +85,15 @@ type FileLengths = { tracks: readonly { duration?: number }[] };
 /** File `trackIndex`'s server length, 0 when unknown. */
 const serverLength = (queue: FileLengths, trackIndex: number) =>
   queue.tracks[trackIndex]?.duration ?? 0;
+
+/** File `i`'s length on the whole-book timeline (the last runs to `total`), 0 when the server
+ * lists none: a chapter end inside an unsized last file raises the total, and is still no
+ * length of that file. */
+const timelineLength = (
+  queue: FileLengths & { offsets: readonly number[]; total: number },
+  i: number,
+): number =>
+  serverLength(queue, i) > 0 ? (queue.offsets[i + 1] ?? queue.total) - queue.offsets[i] : 0;
 
 /** A file's length as the player reads it: the engine's, unless the server measured the file
  * and the engine's is unknown or more than `FINISHED_TOLERANCE` shorter, then the server's. An
@@ -549,7 +569,7 @@ export function filePlaceIn(
 ): { index: number; positionInTrack: number } | null {
   const index = trackIndexById(queue, trackIdOf(libraryId, file));
   if (index < 0) return null;
-  const length = (queue.offsets[index + 1] ?? queue.total) - queue.offsets[index];
+  const length = timelineLength(queue, index);
   // A chapter tap carries its raw in-file start, which bad metadata can put below 0.
   const at = Math.max(0, pos);
   return { index, positionInTrack: length > 0 ? Math.min(at, length) : at };
@@ -634,14 +654,13 @@ export function placeBehind(
  * past the next file's start), and back it stops at the start of the file after it.
  */
 export function skipPlace(
-  queue: { offsets: readonly number[]; total: number },
+  queue: FileLengths & { offsets: readonly number[]; total: number },
   trackIndex: number,
   position: number,
   delta: number,
 ): { index: number; positionInTrack: number } {
-  const { offsets, total } = queue;
-  const last = offsets.length - 1;
-  const lengthOf = (i: number) => (offsets[i + 1] ?? total) - offsets[i];
+  const last = queue.offsets.length - 1;
+  const lengthOf = (i: number) => timelineLength(queue, i);
   let index = Math.max(0, Math.min(trackIndex, last));
   let at = position + delta;
   while (at < 0 && index > 0) {
@@ -685,20 +704,15 @@ export function endsReachableFrom(
   };
 }
 
-/** Can the end of the book be told by whole-book seconds from a place in file `trackIndex`
- * (`endsReachableFrom`'s rule for the book's end)? */
-export function bookEndReachable(
-  queue: { offsets: readonly number[]; total: number },
-  trackIndex: number,
-): boolean {
-  const { offsets, total } = queue;
-  const last = offsets.length - 1;
-  return (
-    !hasTiedFiles(offsets) ||
-    (trackIndex <= last &&
-      lengthsKnownBetween(offsets, trackIndex, last) &&
-      total > (offsets[last] ?? 0))
-  );
+/** Can the end of the book be told by whole-book seconds from a place in file `trackIndex`? Only
+ * when the server lists a length for every file from it to the last, whether or not files share
+ * a start: with the last file's unknown, the book's total is that file's start (or a chapter end
+ * inside it). False for a file the queue lacks (-1). */
+export function bookEndReachable(queue: FileLengths, trackIndex: number): boolean {
+  const { length } = queue.tracks;
+  if (!(trackIndex >= 0 && trackIndex < length)) return false;
+  for (let i = trackIndex; i < length; i++) if (!(serverLength(queue, i) > 0)) return false;
+  return true;
 }
 
 /** Map (trackIndex, positionInTrack) back to a whole-book position. */

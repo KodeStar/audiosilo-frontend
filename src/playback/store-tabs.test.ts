@@ -351,6 +351,27 @@ function threeFiles(id: number, path: string): { book: Book; chapters: ChaptersR
     },
   };
 }
+/** A book of three files of `durations` seconds in `path` (0: the server lists no length) and
+ * no chapters, 120 s long as far as the server knows. */
+function unsized(id: number, path: string, durations: readonly number[]) {
+  const files = durations.map((duration, seq) => ({
+    rel_path: `${path}/${seq + 1}.mp3`,
+    seq,
+    duration,
+    format: 'mp3',
+    size: 1,
+  }));
+  return {
+    book: { ...book, id, rel_path: path, duration: 120 },
+    chapters: { ...chapters, path, duration: 120, files, chapters: [] },
+  };
+}
+/** Books with a file of unknown length, and a place past the book's 120 s in that file (its
+ * index, the whole-book seconds a start just inside it is at, the seconds into it). */
+const unsizedBooks = [
+  ['tied files', unsized(5, 'E/Tied', [60, 0, 60]), 1, 61, 71.8],
+  ['an unsized last file', unsized(6, 'E/Last', [60, 60, 0]), 2, 121, 12],
+] as const;
 const long = hourLong(2, 'B/Long');
 const parts = threeFiles(4, 'D/Parts');
 const other = hourLong(3, 'C/Other');
@@ -718,6 +739,25 @@ describe.each([
     ]);
     expectNoSharedSeconds();
   });
+
+  // fe#663: past the book's total in whole-book seconds, such a place read as its end, and the
+  // tab playing on from here stayed at its own place.
+  it.each(unsizedBooks)(
+    'a place given way at in a file of unknown length is no end (%s)',
+    async (_name, which, file, at, seconds) => {
+      await b.start(5, 'c1', which);
+      await sleep(10);
+      await a.start(at, 'c1', which);
+      await until(() => b.player().snapshot.state === 'paused', 'B to give way');
+      await sleep(10);
+      a.engine.at(seconds);
+      await b.player().toggle();
+      await until(() => a.player().snapshot.state === 'paused', 'A to give way');
+      await until(() => b.player().snapshot.trackIndex === file, "B to take A's place");
+      expect(b.player().snapshot.position).toBe(seconds);
+      await b.player().pause();
+    },
+  );
 
   it('after the clock was set back, a play pressed since still wins over the one before it', async () => {
     await a.start(5);
@@ -2445,6 +2485,38 @@ describe.each([
       });
       expect(mockServer.events.filter((e) => e.kind === 'unfinish')).toHaveLength(1);
     });
+
+    // fe#663: its place past the total in a file of unknown length read as this tab's own end,
+    // and it played on from there.
+    it.each(unsizedBooks)(
+      'a book the other tab finished starts again from a file of unknown length (%s)',
+      async (_name, which, _file, at, seconds) => {
+        mockMirror.on = true;
+        await a.start(at, 'c1', which);
+        await sleep(10);
+        a.engine.at(seconds);
+        await b.start(5, 'c1', which);
+        await until(() => a.player().snapshot.state === 'paused', 'A to give way');
+        await sleep(10);
+        await b.player().pause();
+        mockMirror.records.set(mirrorKey('c1', 2, which.book.rel_path), {
+          connectionId: 'c1',
+          libraryId: 2,
+          path: which.book.rel_path,
+          position: 120,
+          finished: true,
+          device_id: 'dev-1',
+          updated_at: new Date().toISOString(),
+        });
+        await a.player().toggle();
+        expect(a.player().snapshot).toMatchObject({
+          state: 'playing',
+          trackIndex: 0,
+          position: 0,
+        });
+        await a.player().pause();
+      },
+    );
 
     it('looked at again while paused, it shows the place the other tab played to', async () => {
       await playedPast(a, b);

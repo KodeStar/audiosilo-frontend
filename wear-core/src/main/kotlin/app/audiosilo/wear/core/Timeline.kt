@@ -165,20 +165,19 @@ data class Timeline(
   fun bookPosition(index: Int, positionInTrack: Double): Double =
     toBookPosition(offsets, index, positionInTrack)
 
-  /** A file's length on the timeline, 0 when unknown (the last runs to `total`). */
-  private fun lengthOf(i: Int): Double = (offsets.getOrNull(i + 1) ?: total) - offsets[i]
+  /**
+   * A file's length on the timeline (the last runs to `total`), 0 when the server lists none: a
+   * chapter end inside an unsized last file raises `total`, and is still no length of that file (the
+   * phone's `timelineLength`).
+   */
+  private fun lengthOf(i: Int): Double =
+    if (files[i].duration > 0) (offsets.getOrNull(i + 1) ?: total) - offsets[i] else 0.0
 
   /**
    * Does every file between `a` and `b` (the later one not counted) have a known length? Then
    * whole-book seconds order places in the two.
    */
   private fun lengthsKnownBetween(a: Int, b: Int): Boolean = (min(a, b) until max(a, b)).all { lengthOf(it) > 0 }
-
-  /**
-   * Does every file from `index` to the last have a known length? Then the book's end can be told by
-   * whole-book seconds from a place in that file.
-   */
-  private fun lengthsKnownToEnd(from: Int): Boolean = from in offsets.indices && lengthsKnownBetween(from, offsets.size)
 
   /**
    * Which chapter ends a stop can be told at by whole-book seconds from a place in file `playing`
@@ -199,28 +198,33 @@ data class Timeline(
 
   /**
    * Can the book's end be told by whole-book seconds from a place in file `index` (the phone's
-   * `bookEndReachable`, `endsReachable`'s rule for the book's end)? Always where files share no start;
-   * else only with every length from that file to the last known.
+   * `bookEndReachable`)? Only with every length from that file to the last known, whether or not files
+   * share a start: with the last file's unknown, `total` is that file's start (or a chapter end inside
+   * it).
    */
-  fun bookEndReachable(index: Int): Boolean = !hasTiedFiles(offsets) || lengthsKnownToEnd(index)
+  fun bookEndReachable(index: Int): Boolean =
+    index in offsets.indices && lengthsKnownBetween(index, offsets.size)
 
   /**
    * Is a saved place the book's end (`Skips.atEnd`), where a load starts the book again? Read where it
    * resumes (`resumePlace`): a place in a file of the book is at the end only when every length from
    * that file on is known. A place in a file of unknown length runs on past the next file's start,
    * and past the book's total, while still in that file, so its whole-book seconds never say it
-   * ended (fe#660). A place in no file of the book (a server row's) goes by its whole-book seconds,
-   * except past the total where `locate` puts it in a file of unknown length: only such a file plays
-   * on there, so it resumes in it.
+   * ended (fe#660). A place in no file of the book (a server row's, or the total this watch keeps for
+   * a finished book) goes by its whole-book seconds, except where only a file of unknown length can
+   * hold it, so it resumes in it: past the total where `locate` puts it in one, or short of a total
+   * that a chapter end raised past the start of an unsized last file. The phone's `queueEndsBook`.
+   * Shared cases: timeline-ties.json `resume`.
    */
   fun atEnd(position: Double, file: String?, filePos: Double?): Boolean {
     if (file == null || filePos == null || !filePos.isFinite() || files.none { it.path == file }) {
       val at = locate(position)
-      if (position > total && at.index in offsets.indices && !(lengthOf(at.index) > 0)) return false
+      val unsized = at.index in offsets.indices && !(lengthOf(at.index) > 0)
+      if (unsized && (position > total || (position < total && at.index == offsets.size - 1))) return false
       return Skips.atEnd(position, total)
     }
     val at = resumePlace(position, file, filePos)
-    return lengthsKnownToEnd(at.index) && Skips.atEnd(bookPosition(at.index, at.positionInTrack), total)
+    return bookEndReachable(at.index) && Skips.atEnd(bookPosition(at.index, at.positionInTrack), total)
   }
 
   /**
