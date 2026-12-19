@@ -342,13 +342,17 @@ export function wholeTitleWork<T extends { id: string; position: string }>(
 /**
  * A book's effective place in its `series` (start 0 for none): its own number, which always
  * wins, else the "Book <n>" its title states (`seriesTitlePosition`), for a book in one series
- * (the title doesn't say which of several it counts). The server's `BookPosition`, by which it
- * places a rail's `local` and Upcoming holds.
+ * (the title doesn't say which of several it counts) whose number no admin cleared
+ * (`series_unnumbered`). The server's `BookPosition`, by which it places a rail's `local` and
+ * Upcoming holds.
  */
 export function bookSeriesPlace(
-  book: Pick<Book, 'title' | 'series' | 'series_index' | 'series_index_end' | 'series_list'>,
+  book: Pick<
+    Book,
+    'title' | 'series' | 'series_index' | 'series_index_end' | 'series_list' | 'series_unnumbered'
+  >,
 ): SeriesSpan {
   if (book.series_index > 0) return bookSeriesSpan(book);
-  if ((book.series_list?.length ?? 0) > 1) return { start: 0 };
+  if (book.series_unnumbered || (book.series_list?.length ?? 0) > 1) return { start: 0 };
   return { start: seriesTitlePosition(book.title, book.series) };
 }

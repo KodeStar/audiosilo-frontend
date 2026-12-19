@@ -559,6 +559,10 @@ export type Book = {
    * `series_index` 1, `series_index_end` 3); absent for a single position, and from
    * older servers. */
   series_index_end?: number;
+  /** An admin cleared the book's number in `series`, so none is read from its title either
+   * (`bookSeriesPlace`). Only ever true: absent for a number never set, and from older
+   * servers. */
+  series_unnumbered?: true;
   /** Every series the book is in, its main one (`series`) first, with its position in
    * each (0 = none) - present only for a book in more than one series (capability
    * `series_memberships`; absent from older servers and downloads saved from one). */

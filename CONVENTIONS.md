@@ -6308,8 +6308,11 @@ author) or `ghost` (a community entry nobody has; a local gap without community 
 "Book 3"). What a title says of its series is read in `src/lib/series-title.ts`, whose doc comments hold
 the grammar. A book's place in a series is `bookSeriesPlace` (server#679): its own number always, else, for
 a book in one series, the "Book <n>" its title states (`seriesTitlePosition`: digits or "one" to "twenty";
-none when unclear, as a false place hides a volume). The page's order, numbers and local gaps go by it, as
-the server's `local` and Upcoming do, and so do an author page's shelves. A book the server did not
+none when unclear, as a false place hides a volume), unless an admin cleared its number (`series_unnumbered`,
+server#733, about its main series only, so `inSeries` drops it in another): that book has no place, and a title
+that is only the series and a number names no work (a name of its own, or a work's whole title, still does). The
+page's order, numbers and local gaps go by it, as the server's `local` and Upcoming do, and so do an author
+page's shelves. A book the server did not
 place is matched to a rail work by title with `sameSeriesTitle` (server#665): `exact` for the whole title,
 `loose` for the title without the series'
 name and its "Book <n>", never a bare number, and only when the numbers agree (positions read as the server
@@ -6327,9 +6330,9 @@ check (a copy naming another author's work exactly is on no entry), and a title 
 number must name this series. The server keeps the same rules
 (`internal/meta/seriestitle.go`: `BookPosition`, `TitlePosition`, `WholeTitleWork`, `ReadSeriesTitle`,
 `SeriesPrefixes`; `titleMatch` and `titledWorks` in `internal/upcoming/classify.go`; `looseKey` is its `match.SeriesKey`), with
-the same vectors in the same order in its `TestTitlePosition` and `TestTitleMatch` and in
-`series-title.test.ts`, and the same whole-title cases (`TestClassifyWholeTitle`, `series-model.test.ts`), so
-change both together. A series position may be a RANGE (an omnibus of books 1-3: `Book.series_index_end`,
+the same vectors in the same order in its `TestTitlePosition`, `TestBookPosition` and `TestTitleMatch` and in
+`series-title.test.ts`, and the same whole-title and cleared-number cases (`TestClassifyWholeTitle`,
+`TestClassifyClearedNumber`, `series-model.test.ts`), so change both together. A series position may be a RANGE (an omnibus of books 1-3: `Book.series_index_end`,
 `SeriesMembership.position_end`, a rail entry's `"1-3"`; older servers send none): read, show
 and compare positions only through `src/lib/series-position.ts` (`parseSeriesPosition`,
 `bookSeriesNumber` -> "1-3", `spanCovers`; a range only within the server's bounds). A range is

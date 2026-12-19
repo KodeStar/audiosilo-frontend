@@ -153,8 +153,9 @@ export function seriesOf(
  * `series_index_end` that series' name and its position there (a range's end only when
  * it is one there), so a series page orders and numbers it by
  * that series, not its main one (Guards! Guards! is book 1 of City Watch though
- * Discworld #8). The name matches exactly, else loosely (case and punctuation
- * aside); undefined when the book isn't in the series.
+ * Discworld #8). `series_unnumbered` is about the main one, so it stays only there. The name
+ * matches exactly, else loosely (case and punctuation aside); undefined when the book isn't
+ * in the series.
  */
 export function inSeries<T extends Book>(book: T, name: string): T | undefined {
   const all = seriesOf(book);
@@ -171,7 +172,13 @@ export function inSeries<T extends Book>(book: T, name: string): T | undefined {
   ) {
     return book;
   }
-  return { ...book, series: s.name, series_index: s.position, series_index_end: s.position_end };
+  return {
+    ...book,
+    series: s.name,
+    series_index: s.position,
+    series_index_end: s.position_end,
+    series_unnumbered: s.name === book.series ? book.series_unnumbered : undefined,
+  };
 }
 
 /** Sort a series' own books: by place (`bookSeriesPlace`; `standing` gives a book as it stands
@@ -520,11 +527,13 @@ export function railEntries(
   // Only that work takes the book by title, so an earlier, unnumbered work titled "X" never
   // takes "X (Book 5)" while the rail lists "X (Book 5)" too, and a book never moves on to
   // a later work when its own is held by another book. A book that names none of `order`'s may
-  // name one only the shown order lists, at any number: that order counts otherwise.
+  // name one only the shown order lists, at any number: that order counts otherwise. The title
+  // of a book whose number an admin cleared names no volume by the series and a number alone.
   type Titled = { id?: string; exact?: boolean };
   const titledAmong = (b: Book, works: readonly BookMetaSeriesWork[]): Titled => {
     const read = readerFor(b);
-    const title = read(b.title);
+    const asRead = read(b.title);
+    const title = b.series_unnumbered ? { ...asRead, numbered: false } : asRead;
     const titled: Titled = {};
     for (const w of works) {
       const m = sameSeriesTitle(title, read(w.title), w.position);

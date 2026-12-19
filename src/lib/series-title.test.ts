@@ -1,4 +1,3 @@
-import type { Book } from '@/api/types';
 import { seriesBook as book } from '@/testing/series-fixtures';
 
 import {
@@ -310,19 +309,35 @@ describe("a title's place in its series (server#679)", () => {
     expect(seriesTitlePosition(title, series)).toBe(want);
   });
 
-  it("is a book's place only without a number of its own, in one series", () => {
-    const at = (index: number, extra: Partial<Book> = {}) =>
-      bookSeriesPlace(book('Saga, Book 5', index, { series: 'Saga', ...extra }));
-    expect(at(0)).toEqual({ start: 5 });
-    expect(at(2.5)).toEqual({ start: 2.5 });
-    expect(at(1, { series_index_end: 3 })).toEqual({ start: 1, end: 3 });
-    const several = {
-      series_list: [
-        { name: 'Saga', position: 0 },
+  // The server's TestBookPosition (internal/meta/seriestitle_test.go), row for row: the book's own
+  // number, its title, whether it is in several series, and whether an admin cleared its number.
+  it.each([
+    [0, 'Saga, Book 5', false, false, 5],
+    [2.5, 'Saga, Book 5', false, false, 2.5],
+    [2, 'Saga, Book 5', true, false, 2],
+    [0, 'Saga, Book 5', true, false, 0],
+    [0, 'Saga', false, false, 0],
+    [0, 'Saga, Book 5', false, true, 0],
+    [2, 'Saga, Book 5', false, true, 2],
+    [0, 'Saga, Book 5', true, true, 0],
+  ])(
+    "places a book numbered %d, titled %j (several series %s, cleared %s) at %d: its title's number only without its own",
+    (index, title, several, cleared, want) => {
+      const series_list = [
+        { name: 'Saga', position: index },
         { name: 'Another', position: 0 },
-      ],
-    };
-    expect(at(0, several)).toEqual({ start: 0 });
-    expect(at(2, several)).toEqual({ start: 2 });
+      ];
+      const b = book(title, index, {
+        series: 'Saga',
+        ...(several ? { series_list } : {}),
+        ...(cleared ? { series_unnumbered: true } : {}),
+      });
+      expect(bookSeriesPlace(b)).toEqual({ start: want });
+    },
+  );
+
+  it('keeps the end of a range of its own', () => {
+    const b = book('Saga, Book 5', 1, { series: 'Saga', series_index_end: 3 });
+    expect(bookSeriesPlace(b)).toEqual({ start: 1, end: 3 });
   });
 });
