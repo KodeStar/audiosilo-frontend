@@ -74,10 +74,13 @@ export function SeriesCard({
   // Per work, as the series page counts (fe#313): a work held in two recordings is one book
   // once the whole shelf is in (a long series' later pages, or one that failed, would count
   // short). Until then the list's own figures: its count of recordings, and the gaps in its
-  // positions (a range holds every slot it covers: 1-3 gives 1, 2, 3).
+  // positions (a range holds every slot it covers: 1-3 gives 1, 2, 3). With fewer positions
+  // than books, one may have no number of its own and hold a gap by its title
+  // (`bookSeriesPlace`), so the total waits for the shelf.
   const stats = entries && complete ? seriesStats(entries) : null;
   const owned = stats?.owned ?? series.books;
-  const gaps = stats?.missing ?? localGaps(series.positions).length;
+  const listGaps = series.positions.length < series.books ? 0 : localGaps(series.positions).length;
+  const gaps = stats?.missing ?? listGaps;
   const inProgress = stats?.inProgress ?? 0;
   const finished = stats?.finished ?? 0;
   const summary = [

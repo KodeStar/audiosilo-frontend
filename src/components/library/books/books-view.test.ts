@@ -338,6 +338,19 @@ describe('titles and sorting', () => {
     expect(sortBooks([a, c, b, d], 'author').map((x) => x.title)).toEqual(['B', 'D', 'C', 'A']);
   });
 
+  it("sorts an author's series by place: a title's number counts too, unless cleared (server#733)", () => {
+    const saga = { author: 'Amy', series: 'Saga' };
+    const two = book('Zero, Book 2', saga);
+    const three = book('A Third', { ...saga, series_index: 3 });
+    const cleared = book('Saga, Book 9', { ...saga, series_unnumbered: true });
+    const four = book('Alpha, Book 4', saga);
+    expect(sortBooks([four, three, two, cleared], 'author')).toEqual([cleared, two, three, four]);
+    // In no series a title's number is no place: by title.
+    const loose = book('Beta, Book 2', { author: 'Amy' });
+    const after = book('Gamma, Book 1', { author: 'Amy' });
+    expect(sortBooks([after, loose], 'author')).toEqual([loose, after]);
+  });
+
   it('does not reorder its input', () => {
     const list = [book('B'), book('A')];
     sortBooks(list, 'title');

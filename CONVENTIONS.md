@@ -6312,7 +6312,7 @@ none when unclear, as a false place hides a volume), unless an admin cleared its
 server#733, about its main series only, so `inSeries` drops it in another): that book has no place, and a title
 that is only the series and a number names no work (a name of its own, or a work's whole title, still does). The
 page's order, numbers and local gaps go by it, as the server's `local` and Upcoming do, and so do an author
-page's shelves. A book the server did not
+page's shelves and the Books mode's Author sort. A book the server did not
 place is matched to a rail work by title with `sameSeriesTitle` (server#665): `exact` for the whole title,
 `loose` for the title without the series'
 name and its "Book <n>", never a bare number, and only when the numbers agree (positions read as the server
@@ -6360,7 +6360,8 @@ beside the caption's badge and the list row's action opens its own dialog (a she
 The page reads the rows of a rail's `local_others` the listener has played; the picker reads the rest
 when it opens (fe#313). Counts are per work on both surfaces (`seriesStats`): the series page's, and
 a Series mode card's "N books", in progress and finished once its shelf is in (until then the list's
-recording count). A work's slot on the local shelf is its first recording's place (one with a number of its
+recording count, and no "of M" while the list has fewer positions than books: a book without a number may hold
+a gap by its title). A work's slot on the local shelf is its first recording's place (one with a number of its
 own before one only its title numbers), so another recording tagged elsewhere leaves that number a ghost.
 Without the fields (an older server, metadata off) every book is its own entry, as before; Home's
 Next keeps the server's pick and `/series` counts are unchanged.
