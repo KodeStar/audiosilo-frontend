@@ -446,6 +446,24 @@ describe('PersonPage', () => {
     expect(screen.getByRole('link', { name: 'James Marsters' })).toBeTruthy();
   });
 
+  it("sorts and numbers a series' shelf by the place a title states (server#679)", async () => {
+    const book = (title: string, index: number) =>
+      seriesBook(title, index, { id: title.length, rel_path: title });
+    mockBooks = {
+      books: [book('The Expanse, Book 3', 0), book('Leviathan Wakes', 1)],
+      isLoading: false,
+      isIdle: false,
+      error: null,
+      retry: jest.fn(),
+    };
+    await show(<PersonPage kind="author" libraryId={1} name="James S. A. Corey" />);
+    await fireEvent(screen.getByTestId('cover-grid'), 'layout', layoutEvent);
+    expect(screen.getAllByText(/^Book \d/).map((n) => n.props.children)).toEqual([
+      'Book 1',
+      'Book 3',
+    ]);
+  });
+
   // The first page is held for the network, which counts as loading: the skeleton never
   // ended.
   it('says offline, not a skeleton, while the books wait for the network', async () => {

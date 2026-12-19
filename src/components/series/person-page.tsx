@@ -16,7 +16,8 @@ import { useLayout } from '@/lib/layout';
 import { useUnreadBooks } from '@/lib/offline-state';
 import { useOpen } from '@/lib/open';
 import { yearOf } from '@/lib/published';
-import { bookSeriesNumber } from '@/lib/series-position';
+import { seriesNumber } from '@/lib/series-position';
+import { bookSeriesPlace } from '@/lib/series-title';
 import { cn } from '@/lib/utils';
 import { useThemeColors } from '@/theme/use-theme-colors';
 
@@ -252,8 +253,10 @@ function SeriesShelf({
         keyExtractor={(b) => b.rel_path}
         accessibilityLabel={series}
         renderItem={(b, width) => {
-          // Numbered by this shelf's series (a book in several is on each).
-          const position = bookSeriesNumber(inSeries(b, series) ?? b);
+          // Numbered by this shelf's series (a book in several is on each), by the place the
+          // shelf is sorted by.
+          const at = bookSeriesPlace(inSeries(b, series) ?? b);
+          const position = seriesNumber(at.start, at.end);
           return (
             <CoverTile
               connectionId={cid}

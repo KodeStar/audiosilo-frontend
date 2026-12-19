@@ -6217,8 +6217,9 @@ author) or `ghost` (a community entry nobody has; a local gap without community 
 the grammar. A book's place in a series is `bookSeriesPlace` (server#679): its own number always, else, for
 a book in one series, the "Book <n>" its title states (`seriesTitlePosition`: digits or "one" to "twenty";
 none when unclear, as a false place hides a volume). The page's order, numbers and local gaps go by it, as
-the server's `local` and Upcoming do. A book the server did not place is matched to a rail work by title
-with `sameSeriesTitle` (server#665): `exact` for the whole title, `loose` for the title without the series'
+the server's `local` and Upcoming do, and so do an author page's shelves. A book the server did not
+place is matched to a rail work by title with `sameSeriesTitle` (server#665): `exact` for the whole title,
+`loose` for the title without the series'
 name and its "Book <n>", never a bare number, and only when the numbers agree (positions read as the server
 does, `strictSeriesSpan`). Never a book with a `work_id`, and a book with a place only goes to a work there
 (an unnumbered one when its number is its title's and no work sits there), so the page and Upcoming hold the
