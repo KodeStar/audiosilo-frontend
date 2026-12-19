@@ -386,6 +386,192 @@ describe('persist (via the engine snapshot transition)', () => {
     expect(mockSaveProgress.mock.calls[0][1]).toMatchObject({ position: 96, finished: true });
   });
 
+  // fe#663: a file the server lists at 0 s plays on past the next file's start, and past the
+  // book's total: a pause there is no end, and the book played out to its last file's is.
+  describe.each([
+    ['tied files (60 | unknown | 60)', [60, 0, 60], 1, 71.8],
+    ['an unsized last file (60 | 60 | unknown)', [60, 60, 0], 2, 12],
+  ] as const)('%s', (_name, durations, file, seconds) => {
+    const unsized = async () => {
+      const files = durations.map((duration, seq) => ({
+        rel_path: `A/Unsized/0${seq + 1}.mp3`,
+        seq,
+        duration,
+        format: 'mp3',
+        size: 1,
+      }));
+      const item = makeBook({ rel_path: 'A/Unsized', is_folder: true, duration: 120 });
+      const data: ChaptersResponse = {
+        library_id: 2,
+        path: 'A/Unsized',
+        duration: 120,
+        is_folder: true,
+        files,
+        chapters: [],
+      };
+      await usePlayer
+        .getState()
+        .playBook('c1', 2, item, data, 0, { path: files[file].rel_path, pos: 1 });
+      pushSnapshot(snap('playing', 1, { trackIndex: file, duration: 0 }));
+      mockSaveProgress.mockClear();
+    };
+    const saved = () => mockSaveProgress.mock.calls.map((c) => c[1]);
+
+    it('a pause inside it is saved unfinished, at its place in the file', async () => {
+      await unsized();
+      pushSnapshot(snap('playing', seconds, { trackIndex: file, duration: 0 }));
+      pushSnapshot(snap('paused', seconds, { trackIndex: file, duration: 0 }));
+      await flushMicrotasks();
+      expect(saved()).toEqual([
+        expect.objectContaining({
+          finished: false,
+          file: `A/Unsized/0${file + 1}.mp3`,
+          file_pos: seconds,
+        }),
+      ]);
+    });
+
+    it('played to its real end, it is saved finished', async () => {
+      await unsized();
+      pushSnapshot(snap('playing', 59, { trackIndex: 2, duration: 0 }));
+      pushSnapshot(snap('ended', 60, { trackIndex: 2, duration: 0 }));
+      await flushMicrotasks();
+      expect(saved().at(-1)).toMatchObject({ finished: true });
+    });
+
+    it('a later save at its real end keeps it finished, one moved back from there does not', async () => {
+      await unsized();
+      pushSnapshot(snap('playing', 59, { trackIndex: 2, duration: 0 }));
+      pushSnapshot(snap('ended', 60, { trackIndex: 2, duration: 0 }));
+      await flushMicrotasks();
+      mockSaveProgress.mockClear();
+      await usePlayer.getState().setRate(1.5);
+      await flushMicrotasks();
+      expect(saved()).toEqual([expect.objectContaining({ finished: true, playback_speed: 1.5 })]);
+      mockSaveProgress.mockClear();
+      await usePlayer.getState().seekInTrack(30);
+      pushSnapshot(snap('ended', 30, { trackIndex: 2, duration: 0 }));
+      await flushMicrotasks();
+      expect(saved().at(-1)).toMatchObject({ finished: false, file_pos: 30 });
+    });
+
+    const endAtPlace = (state: PlaybackState, at: number) =>
+      pushSnapshot(snap(state, at, { trackIndex: 2, duration: 0 }));
+
+    it.each(['ready', 'paused', 'idle', 'error'] as const)(
+      'a save in another state there (%s) keeps it finished',
+      async (state) => {
+        await unsized();
+        endAtPlace('playing', 59);
+        endAtPlace('ended', 60);
+        await flushMicrotasks();
+        mockSaveProgress.mockClear();
+        endAtPlace(state, 60);
+        await flushMicrotasks();
+        expect(saved()).toEqual([expect.objectContaining({ finished: true, file_pos: 60 })]);
+      },
+    );
+
+    it('moved back as it ended, it is saved unfinished there', async () => {
+      await unsized();
+      endAtPlace('playing', 59);
+      let land = () => {};
+      jest
+        .mocked(mockSvc.seekTo)
+        .mockImplementationOnce(() => new Promise<void>((resolve) => (land = resolve)));
+      void usePlayer.getState().seekInTrack(30);
+      await flushMicrotasks();
+      endAtPlace('ended', 60);
+      land();
+      await flushMicrotasks(20);
+      endAtPlace('ended', 30);
+      await usePlayer.getState().setRate(1.5);
+      await flushMicrotasks();
+      expect(saved().length).toBeGreaterThan(0);
+      for (const save of saved()) expect(save).toMatchObject({ finished: false, file_pos: 30 });
+    });
+
+    it('a native end told at the target of a seek back is no end there', async () => {
+      await unsized();
+      endAtPlace('playing', 59);
+      await usePlayer.getState().seekInTrack(30);
+      endAtPlace('playing', 30);
+      mockSaveProgress.mockClear();
+      endAtPlace('ended', 30);
+      await flushMicrotasks();
+      expect(saved().at(-1)).toMatchObject({ finished: false, file_pos: 30 });
+    });
+
+    it('a restart of it paused near its end is not finished by the end before', async () => {
+      await unsized();
+      endAtPlace('playing', 59);
+      endAtPlace('ended', 60);
+      endAtPlace('playing', 59.5);
+      mockSaveProgress.mockClear();
+      endAtPlace('paused', 59.8);
+      await flushMicrotasks();
+      // The sized last file's own end still counts (`FINISHED_TOLERANCE`).
+      expect(saved().at(-1)).toMatchObject({ finished: durations[2] > 0 });
+    });
+  });
+
+  describe('a book ending in a file of unknown length', () => {
+    const files = [60, 60, 0].map((duration, seq) => ({
+      rel_path: `A/Unsized/0${seq + 1}.mp3`,
+      seq,
+      duration,
+      format: 'mp3',
+      size: 1,
+    }));
+    const start = async () => {
+      const item = makeBook({ rel_path: 'A/Unsized', is_folder: true, duration: 120 });
+      const data: ChaptersResponse = {
+        library_id: 2,
+        path: 'A/Unsized',
+        duration: 120,
+        is_folder: true,
+        files,
+        chapters: [],
+      };
+      await usePlayer
+        .getState()
+        .playBook('c1', 2, item, data, 0, { path: files[2].rel_path, pos: 1 });
+      last('playing', 50);
+      mockSaveProgress.mockClear();
+    };
+    const last = (state: PlaybackState, at: number) =>
+      pushSnapshot(snap(state, at, { trackIndex: 2, duration: 0 }));
+    const saved = () =>
+      mockSaveProgress.mock.calls.map((c) => c[1] as { finished: boolean; updated_at: string });
+
+    it('skipped past its real end, a later save at the engine place there keeps it finished', async () => {
+      await start();
+      // The native service shows the skip's target, and the engine's next report its place.
+      await usePlayer.getState().seekInTrack(70);
+      last('playing', 70);
+      last('ended', 70);
+      last('ended', 60);
+      await flushMicrotasks();
+      mockSaveProgress.mockClear();
+      await usePlayer.getState().setRate(1.5);
+      await flushMicrotasks();
+      expect(saved()).toEqual([expect.objectContaining({ finished: true, file_pos: 60 })]);
+    });
+
+    it("the end's save is stamped after its pause's, told in one task (the web)", async () => {
+      await start();
+      last('playing', 59);
+      last('paused', 60);
+      last('ended', 60);
+      await usePlayer.getState().finishBook();
+      await flushMicrotasks();
+      const stamps = saved().map((s) => [s.finished, Date.parse(s.updated_at)] as const);
+      expect(stamps.map(([finished]) => finished)).toEqual([false, true, true]);
+      expect(stamps[1][1]).toBeGreaterThan(stamps[0][1]);
+      expect(stamps[2][1]).toBeGreaterThan(stamps[1][1]);
+    });
+  });
+
   it('invalidates the progress lists AND the played book own progress key on halt', async () => {
     await startBook(makeBook(), 0);
     pushSnapshot(snap('playing', 40));

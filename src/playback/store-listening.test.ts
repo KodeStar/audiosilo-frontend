@@ -1748,6 +1748,21 @@ describe('with listening_sync', () => {
       ]);
     });
 
+    // fe#663: the recovery of a kill there has no queue to see that the place is no end.
+    it('keeps the span in it as one whose book end is unknown, and no other', async () => {
+      const kept = () => mockStoreOpenSpan.mock.lastCall?.[0];
+      await startTied();
+      await playFirstFile();
+      expect(kept()).toMatchObject({ to: { file: order[0] }, endUnknown: true });
+      for (const pos of [0, 2, 4, 6, 8]) {
+        jest.advanceTimersByTime(2_000);
+        pushSnapshot(snap('playing', 1, pos));
+        await settle();
+      }
+      expect(kept()).toMatchObject({ to: { file: order[1] } });
+      expect(kept()).not.toHaveProperty('endUnknown');
+    });
+
     it('a play that buffers into the next file begins there as a jump', async () => {
       await startTied();
       await playFirstFile();

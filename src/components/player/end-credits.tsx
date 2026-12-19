@@ -198,11 +198,16 @@ function EndCreditsBody({
     const np = player.nowPlaying;
     const loaded = selectIsLoaded(target)(player);
     // Never by its place when its queue ends short of the book (a partial download, D3,
-    // fe#185): that end is the downloaded part's, and Play now must not finish the book.
+    // fe#185): that end is the downloaded part's, and Play now must not finish the book. Nor
+    // where a file from its place on has no known length (`queueEndsBook`, fe#663).
     const over =
       ended ||
       player.snapshot.state === 'ended' ||
-      (!!np && queueEndsBook(np.queue, selectBookPosition(player)));
+      (!!np &&
+        queueEndsBook(np.queue, {
+          position: selectBookPosition(player),
+          trackIndex: player.snapshot.trackIndex,
+        }));
     let stopped: Promise<unknown> = Promise.resolve();
     if (loaded && over) {
       player.finishBook();

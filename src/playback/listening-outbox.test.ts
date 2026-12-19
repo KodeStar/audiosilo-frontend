@@ -666,6 +666,13 @@ describe("a recovered span brings this device's record of the place up to its en
     expect(await record()).toMatchObject({ position: 16800, finished: true });
   });
 
+  it('never reads a place in a file of unknown length as the end (fe#663)', async () => {
+    // Its whole-book seconds run past the book's total while still in that file.
+    await writeMirror(capture({ duration: 16790 }));
+    await relaunch(span({ endUnknown: true }));
+    expect(await record()).toMatchObject({ position: 16800, finished: false });
+  });
+
   it('never reads the end of a queue that ends before its book as finished (D3, fe#185)', async () => {
     // Captured playing a download that lacks the book's last file: its 16803 s are the
     // downloaded part's, and a kill in its last seconds leaves a span at that end.

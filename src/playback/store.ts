@@ -36,6 +36,7 @@ import type { LoadedBook } from '../../modules/audiosilo-player/src/AudiosiloPla
 import { sendBookmarksBeforeRemoval } from './annotation-outbox';
 import {
   bookFileSpecs,
+  bookEndReachable,
   bookLengthOf,
   buildBookQueue,
   chapterAt,
@@ -1286,7 +1287,10 @@ async function persist(opts?: {
     path: nowPlaying.path,
     position,
     duration,
-    finished: forceFinished || (!opts?.unfinished && queueEndsBook(nowPlaying.queue, position)),
+    finished:
+      forceFinished ||
+      atPlayedEnd(nowPlaying, end) ||
+      (!opts?.unfinished && queueEndsBook(nowPlaying.queue, { position, trackIndex })),
     playback_speed: rate,
     device_id: deviceId || cachedDeviceId(),
     updated_at: new Date().toISOString(),
@@ -1298,6 +1302,7 @@ async function persist(opts?: {
     ...(!forceFinished && partial ? { partial: true as const } : {}),
     ...(guarded ? { guard: true, guard_session: guard.id } : {}),
   };
+  if (save.finished) save.updated_at = stampOfFinish(key, save.updated_at);
   const sync = usesListeningSync(nowPlaying.connectionId);
   // The last legacy save of a paused book before it unloads (a stop, a sign-out's) is no new place:
   // nothing was heard since the capture that took it. It keeps that capture's stamp, held or
@@ -1347,6 +1352,68 @@ async function persist(opts?: {
   // straight on from here.
   if (guarded && outcome === 'saved' && placeGuard === guard) placeGuard = null;
   return outcome === 'saved' || outcome === 'queued' ? position : undefined;
+}
+
+/** Where the engine last played a book (`key`, its `contentKey`) to its end, until the book
+ * plays again or is loaded again. `asked`: that place is still the target of a skip past the
+ * end, not the engine's own, and these are the listener's moves then (`localMoves`). */
+let playedOut: { key: string; to: SpanEnd; asked: number | null } | null = null;
+
+/** The engine ended `np` at `at`: note where it played out (`playedOut`). Not when the
+ * listener moved the place back and the engine ended before that reached it (the seek still
+ * out, the report from before it, `stale`, or at its very target, which the native services
+ * show before the engine plays from there): the book is where they put it. */
+function notePlayedOut(np: NowPlaying, at: PlaybackSnapshot, stale: boolean) {
+  playedOut = null;
+  const to = endAt(np, at.trackIndex, at.position);
+  if (!to) return;
+  const left = seekLeft?.np === np ? seekLeft : null;
+  const asked = left?.to.trackIndex === at.trackIndex && left.to.position === at.position;
+  if (left && (asked || stale || seekOf(np))) {
+    const before = left.from[left.from.length - 1];
+    const from = asked ? endAt(np, before.trackIndex, before.position) : to;
+    const target = endAt(np, left.to.trackIndex, left.to.position);
+    if (from && target && movesBack(np, from, target)) return;
+  }
+  playedOut = { key: contentKeyOf(np), to, asked: asked ? localMoves : null };
+}
+
+/** A later report in `ended` gives the engine's own place where the end was told at a skip's
+ * target: a skip in a file of unknown length goes past its real end, and the native services
+ * show the target until the engine's next report. */
+function settlePlayedOut(np: NowPlaying, at: PlaybackSnapshot) {
+  if (!playedOut || playedOut.asked !== localMoves) return;
+  const to = endAt(np, at.trackIndex, at.position);
+  if (to && advanceOf(playedOut.to, to) !== 0) playedOut = { ...playedOut, to, asked: null };
+}
+
+/** Is `end` where the engine played `np` to its end (`playedOut`), not moved back since? Every
+ * save there says finished, not the end's own alone, whatever the place reads (a last file of
+ * unknown length has no end to compare it with, `queueEndsBook`) and whatever the engine's
+ * state: a download swapped in there makes it `ready`. */
+function atPlayedEnd(np: NowPlaying, end: SpanEnd | null): boolean {
+  return (
+    !!end &&
+    playedOut?.key === contentKeyOf(np) &&
+    playedOut.to.file === end.file &&
+    advanceOf(playedOut.to, end) >= -CAPTURED_PLACE_S
+  );
+}
+
+/** How close (ms) two saves are to be one burst (`stampOfFinish`). */
+const FINISH_BURST_MS = 100;
+
+/** The stamp of a finished save of the book `key` made at `now`: later than that of the save
+ * just before it. The web tells the last file's pause and its end in one task, and a server
+ * keeps the first of two saves of one stamp, so the pause's (unfinished, in a file of unknown
+ * length) would stand. */
+function stampOfFinish(key: string, now: string): string {
+  if (lastCapture?.key !== key || lastCapture.resumed) return now;
+  const after = Date.parse(lastCapture.updated_at) + 1;
+  const ahead = after - Date.parse(now);
+  // A stamp further ahead is no save just before: another device's, saved again here
+  // (`stampOfPausedPlace`), or one from before the clock was set back.
+  return ahead > 0 && ahead <= FINISH_BURST_MS ? new Date(after).toISOString() : now;
 }
 
 /** How far (s) a place may be from the last capture's and still be its place: `samePlace`'s
@@ -1723,6 +1790,16 @@ function spanAt(
   };
 }
 
+/** Store the loaded book's open span as it is now (`storeOpenSpan`), with whether the book's
+ * end can be told from where it ends (`OpenSpan.endUnknown`): the recovery has no queue to
+ * read it from. */
+function storeSpan(open: OpenSpan): Promise<OpenSpan | null> {
+  const np = usePlayer.getState().nowPlaying;
+  const unknown =
+    !!np && sameBook(open, np) && !bookEndReachable(np.queue, inPlayOrder(np, open.to).trackIndex);
+  return storeOpenSpan({ ...open, ...(unknown ? { endUnknown: true as const } : {}) });
+}
+
 /** Open a span at `at` (else where the engine is) when the loaded book's server takes
  * listening events and none is open. */
 function openListeningSpan(at?: SpanEnd, continuingRewind = false) {
@@ -1758,7 +1835,7 @@ function openListeningSpan(at?: SpanEnd, continuingRewind = false) {
   // A move's span (a seek, a Stay, starting again) is stored now, not at the next keep
   // (`OPEN_SPAN_KEEP_MS`): a kill in between would lose the move itself (fe#321). Behind the
   // close of the span before it (`spanOps` keeps the order), so the stored one is this.
-  if (spanSaysSomething(opened)) void storeOpenSpan({ ...opened });
+  if (spanSaysSomething(opened)) void storeSpan(opened);
   if (finishSent === contentKeyOf(np)) finishSent = null;
   void baseVersionOf(np).then((base) => {
     opened.baseVersion = base;
@@ -1941,7 +2018,7 @@ function keepOpenSpan() {
   // (`rewindSample`).
   if (rewindSample && advanceOf(was, kept.to) > 0) rewindSample = null;
   kept.endedAt = new Date().toISOString();
-  void storeOpenSpan({ ...kept }).then((stored) => {
+  void storeSpan(kept).then((stored) => {
     // Another tab took its last copy (and sent it): it plays on under the new id it was
     // stored with, so what played since is an event of its own.
     if (stored && span === kept) {
@@ -2671,7 +2748,7 @@ export async function answerAfterSpan<T = void>(
     // No move took it (none asked, or none made): stored as it begins again (behind a keep
     // made while the answer waited, at the place left), so a kill before the next keep
     // recovers this copy, not that one on the row's version.
-    if (reopened && span === reopened) void storeOpenSpan({ ...reopened });
+    if (reopened && span === reopened) void storeSpan(reopened);
   }
   return moving;
 }
@@ -2830,7 +2907,7 @@ function giveWayTo(claim: PlayingClaim) {
         path: np.path,
         position: at.pos,
         ...(at.file !== undefined ? { file: at.file, filePos: at.filePos } : {}),
-        finished: queueEndsBook(np.queue, at.pos),
+        finished: queueEndsBook(np.queue, inPlayOrder(np, at)),
       });
     }
   }
@@ -3723,8 +3800,9 @@ async function otherTabsPlace(
   if (!record || record.device_id !== (deviceId || cachedDeviceId())) return null;
   if (!(savedAt >= since)) return null;
   const stopped = { ...record, filePos: record.file_pos };
-  const here = toBookPosition(np.queue.offsets, snapshot.trackIndex, snapshot.position);
-  const place = tabPlaceOf(np, here, stopped, opts);
+  const { trackIndex } = snapshot;
+  const position = toBookPosition(np.queue.offsets, trackIndex, snapshot.position);
+  const place = tabPlaceOf(np, { position, trackIndex }, stopped, opts);
   // A new save within the two-second tolerance still belongs to the other tab. If
   // this is our own last capture, the other tab may simply have played another book.
   if (
@@ -3746,7 +3824,7 @@ async function otherTabsPlace(
  */
 function tabPlaceOf(
   np: NowPlaying,
-  here: number,
+  here: FilePlaceAt,
   stopped: { position: number; file?: string; filePos?: number; finished: boolean },
   { finished = true }: { finished?: boolean } = {},
 ): TabPlace | null {
@@ -3762,7 +3840,7 @@ function tabPlaceOf(
       ? filePlaceIn(np.queue, np.libraryId, stopped.file, stopped.filePos ?? 0)
       : null) ?? locate(offsets, saved);
   const pos = toBookPosition(offsets, at.index, at.positionInTrack);
-  if (!Number.isFinite(pos) || Math.abs(pos - here) <= SAME_PLACE_S) return null;
+  if (!Number.isFinite(pos) || Math.abs(pos - here.position) <= SAME_PLACE_S) return null;
   return { ...at, pos, finished: false };
 }
 
@@ -4077,7 +4155,8 @@ function onGaveWayAnswer(answer: GaveWay) {
   if (resolvedKeyOf(np) !== resolvedKeyOf(answer) || placeChosen || behindOtherTab(np)) return;
   // Against where this play began, not where it has played to since. If a different
   // file order is loading, compare and follow the answer on the committed queue.
-  if (swapHold?.nowPlaying !== np && !tabPlaceOf(np, play.pos, answer, { finished: false })) return;
+  const began: FilePlaceAt = { position: play.pos, trackIndex: -1 };
+  if (swapHold?.nowPlaying !== np && !tabPlaceOf(np, began, answer, { finished: false })) return;
   const attempt = playAttempts;
   const moves = localMoves;
   void moveWhilePlaying(async () => {
@@ -4095,7 +4174,7 @@ function onGaveWayAnswer(answer: GaveWay) {
       Date.now() - play.since > GAVE_WAY_ANSWER_MS
     )
       return null;
-    const place = tabPlaceOf(now, play.pos, answer, { finished: false });
+    const place = tabPlaceOf(now, began, answer, { finished: false });
     if (!place) return null;
     dropListening();
     return moveToTabPlace(svc, place);
@@ -4850,6 +4929,7 @@ async function createService(): Promise<PlaybackService> {
       return;
     }
     let snapshot = throughSwap(reported, prev);
+    const engineAt = snapshot;
     // A report from before the last move (or one it quickly followed), come after the move
     // settled: the place is one a move left, so the snapshot keeps the one it has, and no span,
     // keep or save takes it (a kill then resumed at the place left). Its state is still the
@@ -5010,6 +5090,7 @@ async function createService(): Promise<PlaybackService> {
         wantsPlayback = true;
         startingPlayback = false;
         outsidePlay = null;
+        playedOut = null;
         endSeekPlayOn(false);
         cancelStallWatchdog();
         // Picked up again after a long pause, from anywhere (a press, the lock screen,
@@ -5033,13 +5114,14 @@ async function createService(): Promise<PlaybackService> {
         if (wantsPlayback) armStallWatchdog();
       } else if (snapshot.state === 'ended') {
         // The book reached its natural end. Behave like a pause: clear intent and run a
-        // final persist (which records finished:true via `queueEndsBook`), halting
+        // final persist (finished, by this end and not by its place: `playedOut`), halting
         // the save loop. But deliberately KEEP nowPlaying populated and the `ended`
         // snapshot visible so a UI-layer listener can drive the end-of-book flow (end
         // credits, auto-play next). Do NOT navigate or clear state here.
         clearPlaybackIntent();
-        haltAndPersist();
         const np = usePlayer.getState().nowPlaying;
+        if (np) notePlayedOut(np, engineAt, stale);
+        haltAndPersist();
         if (np) sendFinish(np);
       } else {
         // Any other settled state (a start-window transient was normalized to `loading`
@@ -5053,7 +5135,7 @@ async function createService(): Promise<PlaybackService> {
         clearPlaybackIntent();
         haltAndPersist();
       }
-    }
+    } else if (snapshot.state === 'ended' && np) settlePlayedOut(np, engineAt);
     // The engine's events drive the periodic work (the save, the sleep timer, the stall
     // watchdog) where Android has paused the JS timers: see `engineTicker`.
     // This report could be ordinary playback reaching a timed-out seek's target. Give
@@ -5593,6 +5675,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       placeChosen = startBookPosition !== undefined || startTrack !== undefined;
       unfinishDue = unfinish && usesListeningSync(connectionId);
       finishSent = null;
+      playedOut = null;
       restoreOutputGain(svc); // only now can the old book's fade no longer write over it
       beginPlaybackAttempt(askedAt);
       onItsWay = { request, play: true };
@@ -7005,6 +7088,7 @@ async function adoptNow(
   // old snapshot must not move another device's further one back. Its PUT saves are
   // guarded until one is PUT, as an unchecked resume's.
   placeGuard = guardFor(contentKeyOf(nowPlaying));
+  playedOut = null;
   // A reload holds every save and remote move until it lands (`loadingBook`): until then a
   // tick still counts in the engine's old order.
   usePlayer.setState({

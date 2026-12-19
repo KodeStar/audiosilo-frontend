@@ -3,7 +3,7 @@ import { Dimensions, Platform } from 'react-native';
 
 import type { Chapter } from '@/api/types';
 import { mountWithPortal } from '@/testing/render-overlay';
-import { playerStoreMock, type MockNowPlaying } from '@/testing/player-store-mock';
+import { mockQueue, playerStoreMock, type MockNowPlaying } from '@/testing/player-store-mock';
 import { expectNativeTarget } from '@/testing/touch-target';
 
 // The button and the sheet need only the sleep-timer store and the player store. Mock
@@ -49,11 +49,11 @@ function loadBook(extra: Partial<MockNowPlaying['queue']> = {}) {
       connectionId: 'srv-1',
       libraryId: 1,
       path: 'b.m4b',
-      queue: {
+      queue: mockQueue({
         chapters: Array.from({ length: 6 }, (_, i) => chapter(i, i * 600, 600)),
         total: 3600,
         ...extra,
-      },
+      }),
     },
     bookPosition: 100,
   });
@@ -199,10 +199,10 @@ describe('SleepSheet', () => {
         connectionId: 'srv-1',
         libraryId: 1,
         path: 'b.m4b',
-        queue: {
+        queue: mockQueue({
           chapters: Array.from({ length: 6 }, (_, i) => chapter(i, i * length, length)),
           total: 6 * length,
-        },
+        }),
       },
       bookPosition: position,
     });
@@ -242,10 +242,10 @@ describe('SleepSheet', () => {
         connectionId: 'srv-1',
         libraryId: 1,
         path: 'b.m4b',
-        queue: {
+        queue: mockQueue({
           chapters: [chapter(0, 0, 100.5), chapter(1, 100.5, 360), chapter(2, 460.5, 360)],
           total: 820.5,
-        },
+        }),
       },
       bookPosition: 161.7,
     });

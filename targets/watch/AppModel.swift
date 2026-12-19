@@ -27,6 +27,7 @@ final class AppModel: ObservableObject {
   static let PULL_TIMEOUT: TimeInterval = 5
   /// The best-effort refresh task's interval (decision 10).
   static let REFRESH_INTERVAL: TimeInterval = 15 * 60
+  /// Also in Info.plist's `BGTaskSchedulerPermittedIdentifiers`.
   static let refreshTask = "sync"
   /// How often the foreground tries again while events wait (the reconnect trigger: a flush
   /// that gets an answer makes the server reachable, so the 15 s cuts start again).
@@ -565,6 +566,7 @@ final class AppModel: ObservableObject {
   }
 
   /// The best-effort refresh task (decision 10): flush, else leave the background upload.
+  /// watchOS runs it only with a complication on the active face, which the app does not have yet (fe#670).
   func backgroundRefresh() async {
     catchUp()
     // First: a wake that runs out of time, in the inbox or the send, must not be the last.

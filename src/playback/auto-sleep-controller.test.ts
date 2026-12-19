@@ -1,5 +1,5 @@
 import type { Chapter } from '@/api/types';
-import type { MockNowPlaying, PlayerStoreMock } from '@/testing/player-store-mock';
+import { mockQueue, type MockNowPlaying, type PlayerStoreMock } from '@/testing/player-store-mock';
 
 // A faithful (but engine-free) stand-in for the player store: a real zustand store, so
 // the controller's `subscribe(state, prev)` transition detection is exercised for real.
@@ -51,7 +51,7 @@ const BOOK: MockNowPlaying = {
   connectionId: 'srv-1',
   libraryId: 1,
   path: 'author/book.m4b',
-  queue: { chapters: [], total: 3600 },
+  queue: mockQueue({ chapters: [], total: 3600 }),
 };
 const OTHER_BOOK: MockNowPlaying = { ...BOOK, path: 'author/other.m4b' };
 
@@ -78,7 +78,10 @@ const BOOK_SECONDS = 12 * 3600;
 const CHAPTERED: MockNowPlaying = {
   ...BOOK,
   path: 'author/chaptered.m4b',
-  queue: { chapters: [chapter(0, 0, 1800), chapter(1, 1800, 1800)], total: BOOK_SECONDS },
+  queue: mockQueue({
+    chapters: [chapter(0, 0, 1800), chapter(1, 1800, 1800)],
+    total: BOOK_SECONDS,
+  }),
 };
 
 /** The same book with no chapter marks at all - a single long file, which is how plenty
@@ -86,7 +89,7 @@ const CHAPTERED: MockNowPlaying = {
 const CHAPTERLESS: MockNowPlaying = {
   ...BOOK,
   path: 'author/chapterless.m4b',
-  queue: { chapters: [], total: BOOK_SECONDS },
+  queue: mockQueue({ chapters: [], total: BOOK_SECONDS }),
 };
 
 /** No automatic timer may be further away than this. It is not a tuning knob - it is the

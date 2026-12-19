@@ -254,7 +254,8 @@
     "resume": [
       { "at": [1, 30], "restart": false },
       { "at": [0, 58], "restart": false },
-      { "position": 58, "restart": true },
+      { "position": 58, "restart": false },
+      { "position": 60, "restart": true },
       { "position": 90, "restart": false }
     ]
   },
@@ -281,6 +282,80 @@
       { "at": [0, 10], "stopAt": 60 },
       { "at": [2, 10], "stopAt": 120 },
       { "at": [1, 100], "stopAt": null }
+    ]
+  },
+  {
+    "name": "a chapter end inside an unsized last file gives that file no length",
+    "durations": [60, 40, 0],
+    "markers": [
+      [0, 0, 60],
+      [1, 0, 40],
+      [2, 0, 50]
+    ],
+    "position": 110,
+    "track": 2,
+    "seconds": 10,
+    "chapter": 2,
+    "playingFile": 2,
+    "playingChapter": 2,
+    "skips": [
+      { "at": [2, 40], "by": 30, "to": [2, 70] },
+      { "at": [1, 30], "by": 30, "to": [2, 20] }
+    ],
+    "resume": [
+      { "at": [2, 48], "restart": false },
+      { "at": [2, 70], "restart": false },
+      { "at": [1, 38], "restart": false },
+      { "position": 147, "restart": false },
+      { "position": 170, "restart": false },
+      { "position": 150, "restart": true }
+    ],
+    "sleep": [
+      { "at": [1, 5], "stopAt": 100 },
+      { "at": [2, 10], "stopAt": 150 }
+    ]
+  },
+  {
+    "name": "the book has no end to stop at before an unsized last file",
+    "durations": [60, 40, 0],
+    "markers": [[0, 0]],
+    "position": 70,
+    "track": 1,
+    "seconds": 10,
+    "chapter": 0,
+    "playingFile": 0,
+    "playingChapter": 0,
+    "resume": [
+      { "at": [1, 38], "restart": false },
+      { "at": [2, 10], "restart": false },
+      { "position": 98, "restart": false },
+      { "position": 100, "restart": true }
+    ],
+    "sleep": [
+      { "at": [0, 5], "stopAt": null },
+      { "at": [1, 5], "stopAt": null },
+      { "at": [2, 10], "stopAt": null }
+    ]
+  },
+  {
+    "name": "with every length known the book's end is the last file's",
+    "durations": [60, 40],
+    "markers": [[0, 0]],
+    "position": 70,
+    "track": 1,
+    "seconds": 10,
+    "chapter": 0,
+    "playingFile": 0,
+    "playingChapter": 0,
+    "resume": [
+      { "at": [1, 34], "restart": false },
+      { "at": [1, 36], "restart": true },
+      { "at": [0, 60], "restart": false },
+      { "position": 100, "restart": true }
+    ],
+    "sleep": [
+      { "at": [0, 5], "stopAt": 100 },
+      { "at": [1, 5], "stopAt": 100 }
     ]
   }
 ]

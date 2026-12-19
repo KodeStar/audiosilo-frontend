@@ -4,7 +4,8 @@
 // ended after one past 2 hours), and an end of chapter timer stops at the next chapter end at least
 // 30 s of wall clock ahead (else at the end of the book; with no book left, a 15 minute timer).
 // Where files share a start, only an end the phone's `chapterTimerTarget` would stop at
-// (`Timeline.endsReachable`).
+// (`Timeline.endsReachable`), and never the book's with a file from the playing one to the last of
+// unknown length (`Timeline.bookEndReachable`).
 package app.audiosilo.wear.core
 
 import java.time.Instant
@@ -80,8 +81,8 @@ data class SleepTimer(
     /**
      * Arm `mode` at `position` (whole-book seconds) in file `playing` of `timeline`. The phone's
      * `chapterTimerTarget` with the book's end allowed: in a book whose files share a start, a chapter
-     * end, or the book's, that falls inside a file of unknown length is no stop (`endsReachable`,
-     * `bookEndReachable`).
+     * end that falls inside a file of unknown length is no stop (`endsReachable`), nor, in any book, is
+     * the book's end past one (`bookEndReachable`).
      */
     fun arm(mode: SleepMode, position: Double, rate: Double, timeline: Timeline, playing: Int): SleepTimer =
       when (mode) {
