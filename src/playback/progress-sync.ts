@@ -1239,7 +1239,9 @@ function changeMirror(
  *   book's last file (`downloadEndsBefore`), unless the span ended in that file (streamed:
  *   its end is the book's); nor while the downloads registry is not read (not known). The
  *   download is asked as well because a server row written into the mirror since the last
- *   capture carries no `partial`.
+ *   capture carries no `partial`;
+ * - never finished where the span ended in, or before, a file of unknown length
+ *   (`OpenSpan.endUnknown`, fe#663): its whole-book seconds run past the book's total.
  * The record becomes this device's, with the span's file place (fe#188) or none.
  */
 export async function mirrorSpanEnd(span: OpenSpan, since: number, create: boolean): Promise<void> {
@@ -1276,7 +1278,8 @@ export async function mirrorSpanEnd(span: OpenSpan, since: number, create: boole
       ...kept,
       position: pos,
       duration,
-      finished: !!record && placeEndsBook(pos, duration, !!record.partial || shortEnd),
+      finished:
+        !!record && !span.endUnknown && placeEndsBook(pos, duration, !!record.partial || shortEnd),
       playback_speed: span.speed > 0 ? span.speed : (record?.playback_speed ?? 1),
       device_id: deviceId,
       updated_at: stamp,

@@ -36,6 +36,7 @@ import type { LoadedBook } from '../../modules/audiosilo-player/src/AudiosiloPla
 import { sendBookmarksBeforeRemoval } from './annotation-outbox';
 import {
   bookFileSpecs,
+  bookEndReachable,
   bookLengthOf,
   buildBookQueue,
   chapterAt,
@@ -1730,6 +1731,16 @@ function spanAt(
   };
 }
 
+/** Store the loaded book's open span as it is now (`storeOpenSpan`), with whether the book's
+ * end can be told from where it ends (`OpenSpan.endUnknown`): the recovery has no queue to
+ * read it from. */
+function storeSpan(open: OpenSpan): Promise<OpenSpan | null> {
+  const np = usePlayer.getState().nowPlaying;
+  const unknown =
+    !!np && sameBook(open, np) && !bookEndReachable(np.queue, inPlayOrder(np, open.to).trackIndex);
+  return storeOpenSpan({ ...open, ...(unknown ? { endUnknown: true as const } : {}) });
+}
+
 /** Open a span at `at` (else where the engine is) when the loaded book's server takes
  * listening events and none is open. */
 function openListeningSpan(at?: SpanEnd, continuingRewind = false) {
@@ -1765,7 +1776,7 @@ function openListeningSpan(at?: SpanEnd, continuingRewind = false) {
   // A move's span (a seek, a Stay, starting again) is stored now, not at the next keep
   // (`OPEN_SPAN_KEEP_MS`): a kill in between would lose the move itself (fe#321). Behind the
   // close of the span before it (`spanOps` keeps the order), so the stored one is this.
-  if (spanSaysSomething(opened)) void storeOpenSpan({ ...opened });
+  if (spanSaysSomething(opened)) void storeSpan(opened);
   if (finishSent === contentKeyOf(np)) finishSent = null;
   void baseVersionOf(np).then((base) => {
     opened.baseVersion = base;
@@ -1948,7 +1959,7 @@ function keepOpenSpan() {
   // (`rewindSample`).
   if (rewindSample && advanceOf(was, kept.to) > 0) rewindSample = null;
   kept.endedAt = new Date().toISOString();
-  void storeOpenSpan({ ...kept }).then((stored) => {
+  void storeSpan(kept).then((stored) => {
     // Another tab took its last copy (and sent it): it plays on under the new id it was
     // stored with, so what played since is an event of its own.
     if (stored && span === kept) {
@@ -2678,7 +2689,7 @@ export async function answerAfterSpan<T = void>(
     // No move took it (none asked, or none made): stored as it begins again (behind a keep
     // made while the answer waited, at the place left), so a kill before the next keep
     // recovers this copy, not that one on the row's version.
-    if (reopened && span === reopened) void storeOpenSpan({ ...reopened });
+    if (reopened && span === reopened) void storeSpan(reopened);
   }
   return moving;
 }

@@ -2874,7 +2874,9 @@ media GETs only.
   unknown length plays on past the next file's start and the book's total, and with the last
   file's unknown the total is that file's start, or a chapter end inside it (which is no length
   of the file: `timelineLength`, the watches' `lengthOf`). So a save, the tab claim, the credits'
-  Play now and the sleep timer's end of the book all ask it (`queueEndsBook`). Such a book finishes by the engine's own end (`persist`'s `ended`, `finishBook`,
+  Play now and the sleep timer's end of the book all ask it (`queueEndsBook`), and the stored
+  open span says when it can't be told (`OpenSpan.endUnknown`, for a kill's recovery, which has
+  no queue). Such a book finishes by the engine's own end (`persist`'s `ended`, `finishBook`,
   the watches' end event). Shared `resume` and `sleep` cases. A same-book
   queue swap
   that reorders the files or moves their offsets (a reordered Retry, a download measuring

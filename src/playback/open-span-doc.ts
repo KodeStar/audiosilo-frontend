@@ -18,6 +18,10 @@ export type OpenSpan = {
   to: SpanEnd;
   /** The device's length of the book (0 = unknown). */
   duration: number;
+  /** No end of the book can be told from `to`'s whole-book seconds: a file from its own to the
+   * last has no known length (`bookEndReachable`). Stored with the span, so one recovered
+   * there never makes this device's record finished (`mirrorSpanEnd`); never sent. */
+  endUnknown?: true;
   speed: number;
   /** ISO, device clock. */
   startedAt: string;
