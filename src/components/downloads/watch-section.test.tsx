@@ -299,6 +299,24 @@ describe('WatchSection', () => {
     );
   });
 
+  it('lets a book that could not go be cleared, a copy there before it staying listed (fe#322)', async () => {
+    const failed = { send_failed: true };
+    const there = { library_id: 1, path: 'C/D', title: 'Older copy', state: 'ready' as const };
+    await mount({ ...base, state: here([{ ...there, added_at: NOW - 60_000 }]) }, [
+      row(failed),
+      row({ ...failed, path: 'C/D', title: 'Older copy' }),
+    ]);
+    expect(screen.getAllByText("Couldn't reach your watch. Send it again.")).toHaveLength(2);
+    expect(screen.queryByLabelText('Remove Sent book from your watch')).toBeNull();
+    for (const title of ['Sent book', 'Older copy']) {
+      await act(async () => fireEvent.press(screen.getByLabelText(`Stop showing ${title} here`)));
+    }
+    expect(screen.queryByText('Sent book')).toBeNull();
+    expect(screen.getByText('On your watch')).toBeTruthy();
+    expect(screen.getByLabelText('Remove Older copy from your watch')).toBeTruthy();
+    expect(mockSendRemove).not.toHaveBeenCalled();
+  });
+
   it('offers no Send again from a server that no longer makes what a watch plays', async () => {
     mockRenditions = [];
     await mount(base, [row({ sent_at: NOW - 7 * 24 * 60 * 60 * 1000 })]);

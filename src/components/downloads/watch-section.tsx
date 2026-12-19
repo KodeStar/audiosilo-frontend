@@ -286,7 +286,7 @@ const WatchBookRow = memo(
               <RowAction
                 variant="ghost"
                 icon="close"
-                iconOnly={phone}
+                iconOnly={phone || offerAgain}
                 title={t('downloads.watch.dismiss')}
                 accessibilityLabel={t('downloads.watch.dismissLabel', { title: row.title })}
                 onPress={forget}

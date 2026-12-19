@@ -63,8 +63,11 @@ const mockOpenDownloads = jest.fn();
 jest.mock('@/lib/open', () => ({ openDownloads: (c: string) => mockOpenDownloads(c) }));
 
 /* eslint-disable import/first */
+import i18n from '@/i18n';
+
 import { BOOK_CHECK_MS } from './original-quality';
-import { useSendToWatch, useWatchStatus } from './use-watch';
+import { WatchBusyError } from './send';
+import { useSendToWatch, useWatchStatus, watchErrorText } from './use-watch';
 import { NO_WATCH } from './watch-model';
 import { useWatchStore } from './watch-store';
 /* eslint-enable import/first */
@@ -291,6 +294,21 @@ describe('useSendToWatch', () => {
     expect(mockToast).toHaveBeenCalledWith({
       title: "Couldn't reach your watch. Nothing was sent, so try again.",
     });
+  });
+
+  it('says whose sign-in holds the book, or another account when it has no name (fe#322)', async () => {
+    const { result } = await mount();
+    useWatchStore.setState({ pairUntil: { 'gone.3': Date.now() + 300_000 } });
+    await act(async () => result.current!(book));
+    expect(mockSendBook).not.toHaveBeenCalled();
+    expect(mockToast).toHaveBeenCalledWith({
+      title:
+        'Your watch is being set up for another account. Send this book once it has signed in.',
+    });
+    const busy = new WatchBusyError({ user: 'bo', server: 'Hearthside' });
+    expect(watchErrorText(busy, 'x', i18n.t.bind(i18n))).toBe(
+      'Your watch is being set up for bo on Hearthside. Send this book once it has signed in.',
+    );
   });
 
   it('says the server was not reached when the token could not be made', async () => {

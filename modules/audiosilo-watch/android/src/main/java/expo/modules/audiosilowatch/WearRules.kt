@@ -263,19 +263,55 @@ object WearRules {
 
   /**
    * The phone's items to delete at `now` (epoch ms): every `pair` past its `expires_at` (or with
-   * none readable), so a pairing token never lingers past its life on any watch, and, when a new
-   * pair goes to `sendingTo`, the pairs held for other watches (one watch at a time: the last pair
-   * is the one that counts, as a new pair cancels an undelivered one on iOS).
+   * none readable), so a pairing token never lingers past its life on any watch, every one of an
+   * account in `cancels`, and, when a new pair goes to `sendingTo`, the pairs held for other watches
+   * (one watch at a time: the last pair is the one that counts, as a new pair cancels an undelivered
+   * one on iOS). A cancellation ends as its account's next pair goes (WearLink), so a pair held
+   * beside one is from before it, whatever their times say (the clock may have been set since).
    */
-  fun stalePairs(own: List<Item>, now: Long, sendingTo: String? = null): List<String> =
+  fun stalePairs(
+    own: List<Item>, now: Long, sendingTo: String? = null, cancels: Map<String, Long> = emptyMap(),
+  ): List<String> =
     own
       .filter { item ->
         val node = pairNode(item) ?: return@filter false
         if (sendingTo != null && node != sendingTo) return@filter true
-        val expires = item.payload?.let(::expiresAt) ?: return@filter true
-        now >= expires
+        val pair = item.payload ?: return@filter true
+        val expires = expiresAt(pair) ?: return@filter true
+        now >= expires || pairAccount(pair) in cancels
       }
       .map { it.path }
+
+  /** A pairing token's life: `WATCH_PAIR_TTL_SECONDS` in src/watch/watch-model.ts. */
+  const val PAIR_LIFE_MS = 600_000L
+
+  /**
+   * The cancellations still worth keeping at `now` (account to when it was cancelled, epoch ms): a
+   * pair sent before one has run out a token's life later. One from ahead of `now` (the clock was
+   * set back) stays: the pair it is for may still be held.
+   */
+  fun liveCancels(cancels: Map<String, Long>, now: Long): Map<String, Long> =
+    cancels.filterValues { now - it < PAIR_LIFE_MS }
+
+  /**
+   * Whether a `pair` message about to go at `now` was cancelled since it was built: sent no later
+   * than its account's cancellation, so a pair sent after a password change goes. One that does not
+   * say when it was sent counts as before; a cancellation from ahead of `now` (the clock was set
+   * back since) is from before it.
+   */
+  fun cancelled(pair: Map<String, Any?>, cancels: Map<String, Long>, now: Long): Boolean {
+    val at = cancels[pairAccount(pair) ?: return false] ?: return false
+    if (at > now) return false
+    val sent = (pair["sent_at"] as? String)?.let(::epochMs) ?: return true
+    return sent <= at
+  }
+
+  /** The account a `pair` signs in, as a cancellation names it: `connectionIdOf` in src/lib/connection-id.ts. */
+  fun pairAccount(pair: Map<String, Any?>): String? {
+    val serverId = id(pair["server_id"]) ?: return null
+    val userId = watchId(pair["user_id"]) ?: return null
+    return "$serverId.$userId"
+  }
 
   private const val DAY_MS = 86_400_000L
 

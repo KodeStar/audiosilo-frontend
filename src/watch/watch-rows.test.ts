@@ -268,13 +268,21 @@ describe('rowActions', () => {
     expect(rowActions('delivered').sendAgain).toBe(false);
   });
 
+  it('gives a book that could not go a way out beside Send again, with nothing to remove (fe#322)', () => {
+    expect(rowActions('send-failed')).toEqual({ remove: false, sendAgain: true, dismiss: true });
+    // On the watch's own list, or held there: Remove is the way out.
+    for (const p of ['failed', 'stale', 'delivered', 'ready'] as const) {
+      expect(rowActions(p)).toMatchObject({ remove: true, dismiss: false });
+    }
+  });
+
   it('gives a refused row a way out, and a failed Remove another try', () => {
     expect(rowActions('remove-refused')).toEqual({
       remove: false,
       sendAgain: false,
       dismiss: true,
     });
-    expect(rowActions('remove-failed').remove).toBe(true);
+    expect(rowActions('remove-failed')).toEqual({ remove: true, sendAgain: false, dismiss: false });
     expect(rowActions('ready').remove).toBe(true);
   });
 });
@@ -534,6 +542,20 @@ describe('a copy added since a Remove, and a Remove asked again (fe#219)', () =>
     expect(removeAskedAt(again, copy, NOW)).toBe(NOW - 900);
     // Past the hold limit the row is the watch's again: a Remove then is a new one.
     expect(removeAskedAt(sent({ remove_at: NOW - WATCH_HOLD_MS }), copy, NOW)).toBe(NOW);
+  });
+
+  it('puts a Remove right by the stamp of a watch whose clock is ahead (fe#322)', () => {
+    const ahead = { ...listed, state: 'ready', added_at: NOW + 300_000 } as const;
+    const asked = removeAskedAt(undefined, ahead, NOW);
+    expect(asked).toBeGreaterThan(ahead.added_at);
+    const row = sent({ seen: true, remove_at: NOW, remove_asked_at: asked });
+    const on = state({ books: [ahead] });
+    expect(settle([row], on)).toEqual([row]);
+    expect(phase(row, on)).toBe('removing');
+    // Asked again it keeps that time. Downloaded again on the watch since, the copy stays.
+    expect(removeAskedAt(row, ahead, NOW + 60_000)).toBe(asked);
+    const back = state({ books: [{ ...ahead, added_at: NOW + 360_000 }] });
+    expect(settle([row], back)[0].remove_at).toBeUndefined();
   });
 
   it('asks again as a new Remove over a copy that does not say when it was added', () => {

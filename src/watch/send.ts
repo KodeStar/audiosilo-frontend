@@ -39,12 +39,9 @@ export class WatchSendError extends Error {}
 
 /** A book refused because the watch is being set up for another account (D5, fe#219): it would
  * sign in to that one first, and this book would only be held for an account it has just left.
- * `user` and `server` name that account as the watch card does. */
+ * `account` names that one as the watch card does, null when nothing here can (fe#322). */
 export class WatchBusyError extends Error {
-  constructor(
-    readonly user: string,
-    readonly server: string,
-  ) {
+  constructor(readonly account: { user: string; server: string } | null) {
     super('The watch is being set up for another account');
   }
 }
@@ -132,13 +129,15 @@ export function setUpWatch(api: Pick<ApiClient, 'pair'>, connection: Connection)
   return pairing.sending;
 }
 
-/** The refusal naming the connection whose pair is on its way, as the watch card names it. */
+/** The refusal naming the connection whose pair is on its way, as the watch card names it. One
+ * gone since, or saved with no name to give, is named by nothing rather than by its id or an empty
+ * string. */
 function busyFor(connectionId: string): WatchBusyError {
   const { connections } = useSession.getState();
   const other = connections.find((c) => c.id === connectionId);
-  return other
-    ? new WatchBusyError(other.user.username, serverDisplayName(other, connections))
-    : new WatchBusyError('', connectionId);
+  const user = other?.user.username;
+  const server = other && serverDisplayName(other, connections);
+  return new WatchBusyError(user && server ? { user, server } : null);
 }
 
 /** What is under way per book: its sends and Removes go one at a time, in the order asked. A send
@@ -261,8 +260,7 @@ export function sendBookToWatch(
  * it sends the same message, with the first one's `asked_at`, and starts the row's hold limit over:
  * the first may not have reached the watch app. If it did, the repeat finds the book gone and does
  * nothing; a copy back on the watch since (its own Download button) was added after that `asked_at`,
- * so it stays (fe#219). Over a copy the watch lists without saying when it was added (Wear OS), it
- * is a new Remove, asked now (`removeAskedAt`).
+ * so it stays (fe#219). `removeAskedAt` says when it is a new Remove instead.
  */
 export function removeFromWatch(
   connection: Connection,

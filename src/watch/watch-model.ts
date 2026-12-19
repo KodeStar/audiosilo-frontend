@@ -79,7 +79,8 @@ type RemoveMessage = {
   user_id: number;
   library_id: number;
   path: string;
-  /** RFC 3339, when Remove was first tapped for the copy it is about (`removeAskedAt`). */
+  /** RFC 3339, when Remove was first tapped for the copy it is about, never before that copy's own
+   * stamp (`removeAskedAt`). */
   asked_at: string;
   sent_at: string;
 };

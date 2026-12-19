@@ -15,6 +15,7 @@ import android.app.AlarmManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.util.Log
@@ -57,6 +58,9 @@ class BadMessageException : CodedException("ERR_BAD_MESSAGE", "The message is no
  * watch". JS gets `ERR_NO_ANSWER` and keeps its last answer.
  */
 class NoAnswerException : CodedException("ERR_NO_ANSWER", "The Data Layer did not answer", null)
+
+/** A `pair` for an account forgotten since it was built (`cancelPair`): nothing was sent. `ERR_PAIR_CANCELLED`. */
+class PairCancelledException : CodedException("ERR_PAIR_CANCELLED", "This watch sign-in was cancelled", null)
 
 object WearLink {
   private const val TAG = "AudiosiloWearLink"
@@ -208,7 +212,7 @@ object WearLink {
         withTimeoutOrNull(HOLD_LIMIT_MS) {
           lock.withLock {
             val me = me(context) ?: return@withLock
-            armPrune(context, settle(context, me, taken, ownItems(context, me)))
+            armPrune(context, settle(context, me, taken, ownItems(context, me, System.currentTimeMillis())))
           }
         }
       }
@@ -217,9 +221,9 @@ object WearLink {
   }
 
   /**
-   * At start and at the prune's alarm: drop the pairs past their time, and act on every receipt
-   * waiting (one put while no process ran and the service was not started, or one the last process
-   * died on). True when it got through (or there is no Data Layer to settle with, `noApiIsDone`);
+   * At start, at the prune's alarm and at a cancelled pair: drop the pairs to drop (`ownItems`), and
+   * act on every receipt waiting (one put while no process ran and the service was not started, or
+   * one the last process died on). True when it got through (or there is no Data Layer to settle with, `noApiIsDone`);
    * false when the Data Layer failed or did not answer, so the alarm's sweep is tried again
    * (`armRetry`).
    */
@@ -232,7 +236,7 @@ object WearLink {
           lock.withLock {
             val me = me(context) ?: return@withLock false
             val now = System.currentTimeMillis()
-            val own = prune(context, me, ownItems(context, me), now)
+            val own = ownItems(context, me, now)
             val taken =
               read(context, anyNode(WearPaths.FROM), prefix = true).mapNotNull { r ->
                 WearRules.receipt(r.item.payload)?.let { Taken(r.node, r.item.path, it) }
@@ -257,54 +261,104 @@ object WearLink {
     return own.filter { it.path !in gone }
   }
 
-  /**
-   * Drop the pairs past their time at `now` and return what is left of
-   * `own`. Under `lock`.
-   */
-  private suspend fun prune(context: Context, me: String, own: List<Item>, now: Long): List<Item> {
-    val stale = WearRules.stalePairs(own, now)
-    if (stale.isNotEmpty()) drop(context, me, stale)
-    return own.filter { it.path !in stale }
+  /** A preference file that holds only times (epoch ms) by key. */
+  private fun times(prefs: SharedPreferences): Map<String, Long> =
+    prefs.all.mapNotNull { (key, time) -> (time as? Long)?.let { key to it } }.toMap()
+
+  private fun keepTimes(prefs: SharedPreferences, times: Map<String, Long>) {
+    val edit = prefs.edit().clear()
+    for ((key, time) in times) edit.putLong(key, time)
+    edit.apply()
   }
 
   private fun absencePrefs(context: Context) = context.getSharedPreferences("audiosilo.watch.absent", Context.MODE_PRIVATE)
 
-  private fun absentSince(context: Context): Map<String, Long> =
-    absencePrefs(context).all.mapNotNull { (node, time) -> (time as? Long)?.let { node to it } }.toMap()
+  private fun absentSince(context: Context): Map<String, Long> = times(absencePrefs(context))
 
   /** Recompute with the same lock used for puts and deletes. The boot receiver re-arms this alarm. */
   private fun armPrune(context: Context, own: List<Item>, absent: Map<String, Long> = absentSince(context)) =
     pruneAlarm(context).arm(WearRules.nextPrune(own, absent))
 
   /**
-   * The alarm went off (PairPruneReceiver) or the phone booted: drop the pairs past their time, and
-   * set the next alarm. False when the sweep did not get through (the caller sets the retry).
+   * The alarm went off (PairPruneReceiver) or the phone booted: sweep, which sets the next
+   * alarm. False when the sweep did not get through (the caller sets the retry).
    */
   suspend fun pruneDue(context: Context): Boolean {
     // Set again whatever is found: an alarm a moment early must not leave the pair to the next
     // start. With no pending deadline, the sweep's own `armPrune` turns the boot receiver off under `lock`.
     pruneAlarm(context).due()
-    // A prune is due only after an item was sent, so the Wearable API answered here then: one that
-    // does not answer now is Play services not ready (just after a boot, an update), tried again.
+    // A prune is due only after an item was sent, or a cancelled pair the Data Layer did not answer
+    // for, so the Wearable API answered here then: one that does not answer now is
+    // Play services not ready (just after a boot, an update), tried again.
     return sweep(context, noApiIsDone = false)
   }
 
   /**
-   * Try the alarm's sweep again later (fe#285): its `attempt`th retry (`WearRules.pruneRetryDelayMs`),
-   * none once they are spent (the next start's sweep then). It takes the alarm's place; a sweep that
-   * gets through sets the alarm at the next expiry again. Not under `lock` (the sweep it follows may
-   * have timed out waiting for it): `PruneAlarm` keeps the alarm and the boot receiver in step.
+   * Try a sweep that did not get through again later (fe#285), its `attempt`th retry
+   * (`PruneAlarm.retry`); with those spent, the next start's sweep. Not under `lock`: the sweep it
+   * follows may have timed out waiting for it.
    */
-  fun armRetry(context: Context, attempt: Int) {
-    val delay = WearRules.pruneRetryDelayMs(attempt) ?: return
-    pruneAlarm(context).retry(System.currentTimeMillis() + delay, attempt)
+  fun armRetry(context: Context, attempt: Int) = pruneAlarm(context).retry(System.currentTimeMillis(), attempt)
+
+  private fun cancelPrefs(context: Context) = context.getSharedPreferences("audiosilo.watch.cancelled", Context.MODE_PRIVATE)
+
+  /** The accounts whose pairs were cancelled within a token's life, and when. */
+  private fun pairCancels(context: Context, now: Long): Map<String, Long> =
+    WearRules.liveCancels(times(cancelPrefs(context)), now)
+
+  /** Two connections removed at once each keep theirs. */
+  @Synchronized
+  private fun noteCancel(context: Context, account: String) {
+    val now = System.currentTimeMillis()
+    keepTimes(cancelPrefs(context), pairCancels(context, now) + (account to now))
   }
 
   /**
-   * What `getSnapshot` answers, the expired pairs dropped first. "No watch" only where that is
-   * known (no Wearable API on this phone). With no Data Layer answer within `WAIT_MS`, or a failed
-   * one, it throws (NoAnswerException, or the error): nothing is known, and JS keeps its last answer
-   * rather than taking a slow moment for a watch that has gone.
+   * Whether `pair`, about to go, was cancelled since it was built. If not, its account is in use again
+   * and an earlier cancellation ends, carried out by the read before this: kept, it would take this
+   * pair as well (`WearRules.stalePairs`).
+   */
+  @Synchronized
+  private fun cancelledMeanwhile(context: Context, pair: Map<String, Any?>): Boolean {
+    val now = System.currentTimeMillis()
+    if (WearRules.cancelled(pair, pairCancels(context, now), now)) return true
+    WearRules.pairAccount(pair)?.let { cancelPrefs(context).edit().remove(it).apply() }
+    return false
+  }
+
+  /**
+   * Forget `account` (`<server_id>.<user_id>`: its connection was removed, or its password changed):
+   * delete the pair held for it on any watch, so a watch back in reach does not sign in to it. One
+   * the watch has taken already is past recall: its item is gone, or goes here as its receipt would
+   * have it, and its token ends by itself (`PAIR_LIFE_MS`). With no answer from the Data Layer the
+   * cancellation stays, kept across launches, and whatever reads the items next carries it out
+   * (`ownItems`), or the sweep tried again in a minute; this never fails and never waits for longer than
+   * `WAIT_MS`. A `send` of that very pair still waiting its turn is refused.
+   */
+  suspend fun cancelPair(context: Context, account: String) {
+    noteCancel(context, account)
+    // With an alarm set an item was sent, so a Wearable API that does not answer is tried again, as in
+    // `pruneDue`. With none it is likely a phone with no Wear OS app, which is left asleep.
+    val sent = alarmSet(context)
+    // Before the sweep, which sets the alarm right once it gets through: the app may be closed
+    // while the Data Layer is slow to answer, with nothing left here to set it.
+    if (sent) armRetry(context, 1)
+    val done = withTimeoutOrNull(WAIT_MS) { sweep(context, noApiIsDone = !sent) }
+    if (done != true) armRetry(context, 1)
+  }
+
+  /** Whether the prune alarm is set: the boot receiver is on with it, and a new process can read that. */
+  private fun alarmSet(context: Context): Boolean =
+    quietly("boot receiver") {
+      context.packageManager.getComponentEnabledSetting(ComponentName(context, PairPruneBootReceiver::class.java)) ==
+        PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+    } ?: false
+
+  /**
+   * What `getSnapshot` answers. "No watch" only where that is known (no Wearable API on this phone).
+   * With no Data Layer answer within `WAIT_MS`, or a failed one, it throws (NoAnswerException, or the
+   * error): nothing is known, and JS keeps its last answer rather than taking a slow moment for a
+   * watch that has gone.
    */
   suspend fun snapshot(context: Context): Map<String, Any?> {
     val view = withTimeoutOrNull(WAIT_MS) { lock.withLock { view(context, System.currentTimeMillis()) } }
@@ -332,7 +386,16 @@ object WearLink {
         val view = withTimeoutOrNull(WAIT_MS) { view(context, now) } ?: throw NoAnswerException()
         val target = WearRules.target(view) ?: throw NoWatchException()
         val me = me(context) ?: throw NoWatchException()
-        if (slot == WearPaths.PAIR) drop(context, me, WearRules.stalePairs(view.own, now, sendingTo = target))
+        if (slot == WearPaths.PAIR) {
+          drop(context, me, WearRules.stalePairs(view.own, now, sendingTo = target))
+          // Asked here, not on the way in: the view above can take seconds.
+          if (cancelledMeanwhile(context, message)) {
+            // The pair it was to take the place of goes too, whoever it is for: JS takes every other
+            // pair as gone by now (`mintAndSendPair` in src/watch/send.ts), as the iPhone cancels them.
+            drop(context, me, view.own.map { it.path }.filter { it == WearPaths.pair(target) })
+            throw PairCancelledException()
+          }
+        }
         val path = WearPaths.to(target) + slot
         val put = PutDataRequest.create(path).setData(encoded).setUrgent()
         // A timed-out put may still land. Cover the pending and previous item until its task settles.
@@ -353,7 +416,7 @@ object WearLink {
     RemoteActivityHelper(context.applicationContext, Dispatchers.IO.asExecutor()).startRemoteActivity(intent, null).await()
   }
 
-  /** Everything the snapshot is made of, the pairs past their time at `now` dropped. Under `lock`. */
+  /** Everything the snapshot is made of (`ownItems` at `now`). Under `lock`. */
   private suspend fun view(context: Context, now: Long): LinkView {
     if (!available(context)) return LinkView.NONE
     val me = me(context) ?: throw NoAnswerException()
@@ -367,12 +430,11 @@ object WearLink {
           .mapNotNull { r -> r.item.payload?.let { r.node to it } }
           .toMap()
       }
-      val own = async { ownItems(context, me) }
-      val left = prune(context, me, own.await(), now)
+      val own = async { ownItems(context, me, now) }
       val installed = capable.await()
       val reported = states.await()
       noteStates(context, reported, put = false)
-      val (gone, kept) = pruneBooks(context, me, left, reported.keys, installed, now)
+      val (gone, kept) = pruneBooks(context, me, own.await(), reported.keys, installed, now)
       LinkView(true, connected.await(), installed, reported - gone, stateSeen(context), kept)
     }
   }
@@ -399,11 +461,7 @@ object WearLink {
     val previous = absentSince(context)
     val known = states + own.mapNotNull { WearPaths.addressee(it.path) }
     val next = WearRules.absences(known, capable, previous, now)
-    if (next != previous) {
-      val edit = absencePrefs(context).edit().clear()
-      for ((node, time) in next) edit.putLong(node, time)
-      edit.apply()
-    }
+    if (next != previous) keepTimes(absencePrefs(context), next)
     val gone = WearRules.gone(next, now)
     val stale = WearRules.staleItems(own, capable, gone, now).toSet()
     drop(context, me, stale)
@@ -412,9 +470,16 @@ object WearLink {
     return gone to left
   }
 
-  private suspend fun ownItems(context: Context, me: String): List<Item> {
+  /**
+   * The phone's own items, the only way to read them: the pairs past their time at `now`, or of an
+   * account cancelled since, are deleted first and left out. Under `lock`.
+   */
+  private suspend fun ownItems(context: Context, me: String, now: Long): List<Item> {
     mutations.settled()
-    return read(context, nodeItem(me, WearPaths.TO), prefix = true).map { it.item }
+    val own = read(context, nodeItem(me, WearPaths.TO), prefix = true).map { it.item }
+    val stale = WearRules.stalePairs(own, now, cancels = pairCancels(context, now))
+    drop(context, me, stale)
+    return own.filter { it.path !in stale }
   }
 
   private suspend fun read(context: Context, uri: Uri, prefix: Boolean): List<Read> {

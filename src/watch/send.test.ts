@@ -228,10 +228,26 @@ describe('sendBookToWatch', () => {
       await setUpWatch(api, other);
       const sending = sendBookToWatch(api, connection, 3, book);
       await expect(sending).rejects.toBeInstanceOf(WatchBusyError);
-      await expect(sending).rejects.toMatchObject({ user: 'bo', server: 'Hearthside' });
+      await expect(sending).rejects.toMatchObject({
+        account: { user: 'bo', server: 'Hearthside' },
+      });
       expect(mockSendBook).not.toHaveBeenCalled();
       expect(api.pair).toHaveBeenCalledTimes(1);
       expect(Object.keys(useWatchStore.getState().pairUntil)).toEqual(['srv.8']);
+    });
+
+    it('names nobody, never an empty name or an id, when nothing here knows it (fe#322)', async () => {
+      useWatchStore.setState({ pairUntil: { 'gone.3': NOW + 300_000 } });
+      await expect(sendBookToWatch(api, connection, 3, book)).rejects.toMatchObject({
+        account: null,
+      });
+      // Saved before usernames were kept.
+      const unnamed = { ...other, user: { id: 8, username: '' } } as Connection;
+      useSession.setState({ connections: [connection, unnamed] });
+      useWatchStore.setState({ pairUntil: { [unnamed.id]: NOW + 300_000 } });
+      await expect(sendBookToWatch(api, connection, 3, book)).rejects.toMatchObject({
+        account: null,
+      });
     });
 
     it('refuses it even with the watch signed in here: that pair gets there first', async () => {
@@ -247,7 +263,7 @@ describe('sendBookToWatch', () => {
       api.pair.mockReturnValueOnce(new Promise<PairingPayload>((r) => (answer = r)));
       const pairing = setUpWatch(api, other);
       await expect(sendBookToWatch(api, connection, 3, book)).rejects.toMatchObject({
-        user: 'bo',
+        account: { user: 'bo' },
       });
       expect(api.pair).toHaveBeenCalledTimes(1);
       answer(payload);
@@ -378,6 +394,8 @@ describe('sendBookToWatch', () => {
     });
 
     it('cancels the removed connection on the native link and allows the other account to send', async () => {
+      // A silent link: the removal does not wait for it.
+      mockCancelPair.mockReturnValue(new Promise(() => {}));
       await setUpWatch(api, other);
       await useSession.getState().removeConnection(other.id);
       expect(mockCancelPair.mock.calls).toEqual([['srv.8']]);
@@ -740,6 +758,29 @@ describe('the ledger', () => {
       await expect(removeFromWatch(connection, target)).rejects.toBeInstanceOf(WatchSendError);
       expect(rows()).toEqual(before);
     });
+  });
+
+  it('asks for a copy stamped by a watch with its clock ahead just after that stamp (fe#322)', async () => {
+    // Downloaded on the watch, whose clock runs four minutes ahead, a minute before this Remove.
+    const added = NOW + 3 * 60_000;
+    const target = { library_id: 3, path: 'A/B', title: 'B' };
+    const on = {
+      ...here,
+      state: { ...here.state, books: [{ ...target, state: 'ready', added_at: added }] },
+    };
+    mockRead.mockResolvedValue(on);
+    await refreshWatch();
+    await removeFromWatch(connection, target);
+    const sent = mockSendRemove.mock.calls[0][0];
+    // The watch takes a copy added no later than the Remove was asked.
+    expect(Date.parse(sent.asked_at)).toBeGreaterThan(added);
+    expect(sent.sent_at).toBe(new Date(NOW).toISOString());
+    // The row goes on removing: that copy is not one added since.
+    expect(rows()).toMatchObject([{ remove_at: NOW, remove_asked_at: Date.parse(sent.asked_at) }]);
+    // Asked again, it is the same Remove, so a copy the watch adds meanwhile stays.
+    jest.setSystemTime(NOW + 10 * 60_000);
+    await removeFromWatch(connection, target);
+    expect(mockSendRemove.mock.calls[1][0].asked_at).toBe(sent.asked_at);
   });
 
   it('holds a Remove tapped during a send, so it reaches the watch behind that book', async () => {

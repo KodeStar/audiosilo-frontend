@@ -177,6 +177,8 @@ if (watchLink.supported) {
       const { [account]: _gone, ...passwordEpochs } = s.passwordEpochs;
       return { passwordEpochs };
     });
-    await Promise.all([removeItem(epochKey(account)), watchLink.cancelPair?.(account)]);
+    // Not awaited: the link can take 5 s to answer, and it keeps the cancellation itself.
+    void watchLink.cancelPair?.(account).catch(() => {});
+    await removeItem(epochKey(account));
   });
 }

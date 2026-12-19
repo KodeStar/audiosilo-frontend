@@ -127,9 +127,9 @@ export function restoreRow(
   changeRows(watchId, account, (rows) => (before ? putRow(rows, before) : dropRow(rows, book)));
 }
 
-/** A `remove` went, asked for at `askedAt` (`removeAskedAt`; earlier than `now` when it was asked
- * again): the row says so until the watch's word settles it. A book the phone never sent (the
- * watch's own Download button) gets its row here, already seen. */
+/** A `remove` went, asked for at `askedAt` (`removeAskedAt`, which can be either side of `now`): the
+ * row says so until the watch's word settles it. A book the phone never sent (the watch's own
+ * Download button) gets its row here, already seen. */
 export function noteRemoving(
   watchId: string,
   account: string,
@@ -156,12 +156,13 @@ export function noteRemoving(
     return putRow(rows, {
       ...row,
       remove_at: now,
-      ...(askedAt < now ? { remove_asked_at: askedAt } : {}),
+      ...(askedAt !== now ? { remove_asked_at: askedAt } : {}),
     });
   });
 }
 
-/** The listener has read why a Remove was refused: the phone stops showing the row. */
+/** The listener has read why a Remove was refused, or a book could not go: the phone stops showing
+ * the row. */
 export function forgetRow(watchId: string, account: string, book: Book): void {
   changeRows(watchId, account, (rows) => dropRow(rows, book));
 }

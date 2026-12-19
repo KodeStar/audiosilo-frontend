@@ -1,6 +1,6 @@
 import { type Connection, useSession } from '@/stores/session';
 
-// A link with no native cancellation (Android, or an iOS binary from before it).
+// A link with no native cancellation (a binary from before it).
 jest.mock('./link', () => ({
   watchLink: {
     supported: true,

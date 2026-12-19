@@ -23,9 +23,9 @@
       android:name="expo.modules.audiosilowatch.PairPruneReceiver"
       android:exported="false" />
     <!-- A boot or this app's update drops every alarm: the prune's is set again
-         (PairPruneBootReceiver). Off until a prune is due (WearLink.armPrune turns it on and off),
-         so an idle phone wakes only for a pending deadline. Exported for the system's own
-         broadcasts, which no other app can send; it ignores any other action. -->
+         (PairPruneBootReceiver). On only while that alarm is set (PruneAlarm), so an idle phone
+         wakes only for a pending deadline. Exported for the system's own broadcasts, which no other
+         app can send; it ignores any other action. -->
     <receiver
       android:name="expo.modules.audiosilowatch.PairPruneBootReceiver"
       android:enabled="false"

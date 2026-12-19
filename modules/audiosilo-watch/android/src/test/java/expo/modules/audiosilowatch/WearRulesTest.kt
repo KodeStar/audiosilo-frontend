@@ -353,6 +353,45 @@ class StalePairsTest {
     assertEquals(listOf(WearPaths.pair("w2")), WearRules.stalePairs(own, now, sendingTo = "w1"))
   }
 
+  // fe#322: the iPhone's `cancelPair`. Its account's pair goes from every watch; another's stays.
+  @Test
+  fun aCancelledAccountsPairsGoFromEveryWatch() {
+    val expires = "expires_at" to "2026-11-12T10:08:00.000Z"
+    fun sent(node: String, user: Double, at: String?) =
+      Item(WearPaths.pair(node), message("pair") + mapOf(expires, "user_id" to user, "sent_at" to at))
+    val before = "2026-11-12T09:59:00.000Z"
+    val own = listOf(sent("w1", 7.0, before), sent("w2", 7.0, null), sent("w3", 8.0, before),
+      Item(WearPaths.book("w1", "k"), message("book", "path" to "A/B", "user_id" to 7.0)))
+    val cancels = mapOf("srv.7" to now)
+    assertEquals(listOf(WearPaths.pair("w1"), WearPaths.pair("w2")), WearRules.stalePairs(own, now, cancels = cancels))
+    assertTrue(WearRules.stalePairs(own, now).isEmpty())
+    assertTrue("another server's user 7", WearRules.stalePairs(own, now, cancels = mapOf("two.7" to now)).isEmpty())
+    // Sent, then the clock was set back, then cancelled: its account's next pair ends a cancellation,
+    // so one held beside it is the cancelled one.
+    assertEquals(listOf(WearPaths.pair("w3")), WearRules.stalePairs(own, now, cancels = mapOf("srv.8" to now - 300_000)))
+  }
+
+  // A password change cancels the pair on its way; the one sent after it carries the new sign-in.
+  @Test
+  fun aPairSentAfterItsAccountWasCancelledStays() {
+    val cancels = mapOf("srv.1" to now)
+    val pair = message("pair", "pairing_token" to "t")
+    val before = pair + ("sent_at" to "2026-11-12T10:00:00.000Z")
+    assertTrue(WearRules.cancelled(before, cancels, now))
+    assertFalse(WearRules.cancelled(pair + ("sent_at" to "2026-11-12T10:00:00.001Z"), cancels, now + 1))
+    assertFalse(WearRules.cancelled(pair - "user_id", cancels, now))
+    // The clock was set back since that cancellation: this pair was sent after it all the same.
+    assertFalse(WearRules.cancelled(before, mapOf("srv.1" to now + 300_000), now))
+  }
+
+  @Test
+  fun aCancellationIsKeptForAPairsLifeAndNoLonger() {
+    val cancels = mapOf("now" to now, "old" to now - WearRules.PAIR_LIFE_MS, "recent" to now - WearRules.PAIR_LIFE_MS + 1,
+      // The clock was set back since: its pair may still be held.
+      "ahead" to now + 1)
+    assertEquals(setOf("now", "recent", "ahead"), WearRules.liveCancels(cancels, now).keys)
+  }
+
   @Test
   fun readsTheTimesJavaScriptWrites() {
     assertEquals(1762941600000L, WearRules.epochMs("2025-11-12T10:00:00.000Z"))
@@ -570,12 +609,58 @@ class PruneAlarmTest {
     val alarm = PruneAlarm(phone)
     alarm.arm(1_000L)
     alarm.due()
-    alarm.retry(61_000L, 1)
+    alarm.retry(1_000L, 1)
     assertEquals(listOf("alarm 61000 try 1", "receiver on"), phone.did.drop(2))
     // The retry's sweep got through: the pair's own time again, or none.
     alarm.due()
     alarm.arm(null)
     assertFalse(phone.receiverOn)
+  }
+
+  // fe#410: a Wearable service that never answers (its app removed) must not start this one at each boot.
+  @Test
+  fun theLastRetrySpentTurnsTheReceiverOffUntilTheNextPairing() {
+    val phone = Phone()
+    val alarm = PruneAlarm(phone)
+    alarm.arm(1_000L)
+    for (attempt in 1..WearRules.PRUNE_RETRIES + 1) {
+      assertTrue("on while try $attempt is to come", phone.receiverOn)
+      alarm.due()
+      alarm.retry(0L, attempt)
+    }
+    assertFalse(phone.receiverOn)
+    // A later pairing turns it on again, even one due at the very time armed before.
+    alarm.arm(1_000L)
+    assertTrue(phone.receiverOn)
+    assertEquals(1_000L, phone.alarmAt)
+  }
+
+  @Test
+  fun theLastRetrySpentLeavesADeadlineArmedSinceItsAlarmAlone() {
+    val phone = Phone()
+    val alarm = PruneAlarm(phone)
+    alarm.arm(1_000L)
+    alarm.due()
+    // A pair sent while the last retry's sweep waited for the Data Layer.
+    alarm.arm(5_000L)
+    alarm.retry(2_000L, WearRules.PRUNE_RETRIES + 1)
+    assertTrue(phone.receiverOn)
+    assertEquals(5_000L, phone.alarmAt)
+  }
+
+  // A cancelled pair's sweep that timed out, with nothing held as of the last answer: no wake-ups.
+  @Test
+  fun nothingLeftToPruneSetsNoRetry() {
+    val phone = Phone()
+    val alarm = PruneAlarm(phone)
+    alarm.arm(null)
+    val before = phone.did.size
+    alarm.retry(0L, 1)
+    assertEquals(before, phone.did.size)
+    // A new process does not know yet.
+    val fresh = Phone()
+    PruneAlarm(fresh).retry(0L, 1)
+    assertEquals(listOf("alarm 60000 try 1", "receiver on"), fresh.did)
   }
 
   // No alarm service: nothing is recorded as set, so the next answer tries again.

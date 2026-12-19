@@ -47,13 +47,8 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
   private static let cancellationsKey = "audiosilo.watch.cancelPairs"
   /// The pair's token lifetime: `WATCH_PAIR_TTL_SECONDS` in src/watch/watch-model.ts.
   private static let pairLifetime: TimeInterval = 600
-  /// The `book`s and `remove`s the system could not deliver, this run: it answers once and forgets
-  /// them, so they would read as delivered. They stay until sent again or the watch changes.
-  private var failedTransfers: [[String: Any]] = []
-  /// The transfers this link cancelled (a `pair` replaced, or a `book`/`remove` moved behind a new
-  /// `pair`): the system reports each with an error, which says nothing of the copy sent in its place,
-  /// and that copy may have been delivered by then. Weak: the system lets go of them once reported.
-  private let cancelled = NSHashTable<WCSessionUserInfoTransfer>.weakObjects()
+  /// The `book`s and `remove`s cancelled here or not delivered, this run's only.
+  private var rows = RowTransfers()
 
   /// Idempotent. Runs on the main queue.
   func activate() {
@@ -137,8 +132,8 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
   /// a `pair` carries a token, and nothing here needs it.
   private var outstanding: [[String: Any]] {
     guard active else { return [] }
-    return WCSession.default.outstandingUserInfoTransfers.compactMap { Self.row(of: $0.userInfo) }
-      + failedTransfers.map { $0.merging(["failed": true]) { _, new in new } }
+    return WCSession.default.outstandingUserInfoTransfers.compactMap { RowTransfers.row(of: $0.userInfo) }
+      + rows.failed.map { $0.merging(["failed": true]) { _, new in new } }
   }
 
   func snapshot() -> [String: Any] {
@@ -171,13 +166,14 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
         guard !settled else { return }
         guard self.isWatchAppInstalled else { return complete(.failure(.noWatch)) }
         let session = WCSession.default
-        session.outstandingUserInfoTransfers.filter { Self.type(of: $0.userInfo) == "pair" }.forEach(self.cancel)
+        session.outstandingUserInfoTransfers.filter { Self.type(of: $0.userInfo) == "pair" }.forEach { $0.cancel() }
         let finish = {
           guard !settled else { return }
           // Only rows still outstanding now, in order behind the new pair.
-          for transfer in session.outstandingUserInfoTransfers where Self.row(of: transfer.userInfo) != nil {
-            self.cancel(transfer)
-            session.transferUserInfo(transfer.userInfo)
+          for transfer in session.outstandingUserInfoTransfers where RowTransfers.row(of: transfer.userInfo) != nil {
+            self.rows.cancelling(transfer.userInfo)
+            transfer.cancel()
+            session.transferUserInfo(self.rows.sending(transfer.userInfo))
           }
           complete(.success(()))
         }
@@ -290,7 +286,7 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
       let info = transfer.userInfo
       guard let account = Self.pairAccount(info), let cancelled = cancellations[account] else { continue }
       if let id = info["pair_id"] as? String, cancelled.allowed.contains(id) { continue }
-      cancel(transfer)
+      transfer.cancel()
     }
   }
 
@@ -300,30 +296,12 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
     whenActivated {
       guard Self.isPropertyList(message) else { return done(.failure(.badMessage)) }
       guard self.isWatchAppInstalled else { return done(.failure(.noWatch)) }
-      if let row = Self.row(of: message) { self.failedTransfers.removeAll { Self.same($0, row) } }
-      WCSession.default.transferUserInfo(message)
+      WCSession.default.transferUserInfo(self.rows.sending(message))
       done(.success(()))
     }
   }
 
-  /// Cancel a transfer this link no longer wants, remembering it so its error report is not read as
-  /// a failure (`didFinish`).
-  private func cancel(_ transfer: WCSessionUserInfoTransfer) {
-    cancelled.add(transfer)
-    transfer.cancel()
-  }
-
   private static func type(of message: [String: Any]) -> String? { message["type"] as? String }
-
-  /// What a `book` or `remove` names, nil for anything else.
-  private static func row(of message: [String: Any]) -> [String: Any]? {
-    guard let type = type(of: message), type == "book" || type == "remove" else { return nil }
-    return message.filter { ["type", "server_id", "user_id", "library_id", "path"].contains($0.key) }
-  }
-
-  private static func same(_ a: [String: Any], _ b: [String: Any]) -> Bool {
-    (a as NSDictionary).isEqual(to: b)
-  }
 
   private static func isPropertyList(_ message: [String: Any]) -> Bool {
     PropertyListSerialization.propertyList(message, isValidFor: .binary)
@@ -351,7 +329,7 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
   /// The listener switched to another watch: the session must be activated again to reach it.
   func sessionDidDeactivate(_ session: WCSession) {
     DispatchQueue.main.async {
-      self.failedTransfers = []
+      self.rows.watchChanged()
       session.activate()
       self.notify()
     }
@@ -362,21 +340,11 @@ final class WatchLink: NSObject, WCSessionDelegate, @unchecked Sendable {
     DispatchQueue.main.async { self.notify() }
   }
 
-  /// A `book` or `remove` went, or could not. One this link cancelled (`cancel`) is no failure: a
-  /// copy went in its place, delivered by now or still on its way, which is why a report on one with
-  /// a copy outstanding is none either (the system may hand over another object for the same transfer).
+  /// A transfer went, or could not. `RowTransfers` says whether that is a row's failure.
   func session(_ session: WCSession, didFinish userInfoTransfer: WCSessionUserInfoTransfer, error: Error?) {
     DispatchQueue.main.async {
-      if self.cancelled.contains(userInfoTransfer) {
-        self.cancelled.remove(userInfoTransfer)
-      } else if error != nil, let row = Self.row(of: userInfoTransfer.userInfo),
-        !session.outstandingUserInfoTransfers.contains(where: {
-          Self.row(of: $0.userInfo).map { Self.same($0, row) } ?? false
-        })
-      {
-        self.failedTransfers.removeAll { Self.same($0, row) }
-        self.failedTransfers.append(row)
-      }
+      self.rows.finished(
+        userInfoTransfer.userInfo, error: error != nil, outstanding: session.outstandingUserInfoTransfers.map(\.userInfo))
       self.notify()
     }
   }

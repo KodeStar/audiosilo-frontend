@@ -4310,7 +4310,8 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   WatchKit, AVFoundation, WatchConnectivity), so `watch-core/` (a SwiftPM package whose
   `Sources/WatchCore` is a symlink to it) runs its XCTest on macOS: `npm run test:watch` (skips
   without `swift`), CI `.github/workflows/watch.yml`. The package also links `Net/APIClient.swift`
-  (so that file is Foundation only too, and uses nothing but Core), for tests of its real requests;
+  (so that file is Foundation only too, and uses nothing but Core), for tests of its real requests,
+  and the phone's `modules/audiosilo-watch/ios/RowTransfers.swift`;
   the rest of Net/, Storage/, Phone/, Playback/ and UI/ is the platform shell around it and is only
   compiled by Xcode. No file of Core uses `APIClient`.
 - **One WatchConnectivity delegate.** `Phone/PhoneLink.swift` is the only `WCSessionDelegate`,
@@ -4867,11 +4868,13 @@ downloads and talks to the server directly; the phone only hands it a pairing to
     app's update drops the alarm: `PairPruneBootReceiver` (BOOT_COMPLETED, MY_PACKAGE_REPLACED;
     `RECEIVE_BOOT_COMPLETED`) runs the sweep again, enabled only while a prune is due (`armPrune`
     and `armRetry` turn it on, a sweep that leaves nothing to prune turns it off, there under the
-    link's `lock` where a send arms too; `PruneAlarm` sets the alarm and the receiver under one
+    link's `lock` where a send arms too, and so do the retries spent, fe#410; `PruneAlarm` sets
+    the alarm and the receiver under one
     lock, so the receiver is never off with an alarm set), so a phone with
     no pending deadline is not woken at boot. A sweep that does not get through (the Data Layer failed or
     gave no answer in the receiver's 9 s, or the Wearable API did not answer: Play services not
-    ready after a boot or an update, as a prune is due only after a pair was sent) sets a retry
+    ready after a boot or an update, as a prune is due only after a pair was sent or cancelled)
+    sets a retry
     alarm, 1, 2, 4 ... 32 minutes
     (`WearRules.pruneRetryDelayMs`, `PRUNE_RETRIES` 6, fe#285). An idle phone holds one past its
     life only after a force stop (no alarm survives it) or the retries spent, until the app next
@@ -4916,8 +4919,11 @@ downloads and talks to the server directly; the phone only hands it a pairing to
     (`handedToOlderWatch`). Each pair carries a random `pair_id`, and the watch reports the last
     one it refused (expired, failed, Keep this account) as `rejected_pair_id`, which ends only that
     hold, even before the link answers. A removal or a password change cancels that account's
-    undelivered pair on the native link (`cancelPair`, iOS, remembered for the token's 600 s across
-    watch switches), never another account's; one the watch already received can't be recalled.
+    undelivered pair on the native link (`cancelPair`, remembered for the token's 600 s across
+    watch switches and launches; on Android every read of the phone's items carries it out,
+    `WearLink.ownItems`, a retry alarm sweeps when the Data Layer gave no answer, and the account's
+    next pair ends it),
+    never another account's; one the watch already received can't be recalled.
     While
     another account's pair has time left, a book is refused with "Your watch is being set up for
     {user} on {server}" (`bookPairStep` `busy`, `WatchBusyError`, D5; one still being minted, in
