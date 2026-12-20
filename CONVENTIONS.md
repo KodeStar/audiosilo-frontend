@@ -3081,7 +3081,8 @@ media GETs only.
   The `/player` route only shows a book started that way; it never starts it. A book that ends
   while a sleep timer runs for it does not move on by itself (`useAutoPlayHold` in
   `end-of-book.ts`): the background start in place is skipped and the credits hold their
-  countdown (Play now still plays), since the listener asked the timer to end the night. The
+  countdown (Play now still plays), since the listener asked the timer to end the night. So does
+  a book that ends just as it is paused (the store's `pausedSincePlay`, fe#681). The
   framework-free reads this flow (and the play path's capability read) wait on go through
   `fetchFailFast` (`api/hooks.ts`), which TanStack can't hold for the browser's online flag or
   a hidden tab's focus; the credits' countdown counts only the time its ticks saw, so a

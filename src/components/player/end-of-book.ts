@@ -13,8 +13,9 @@ import { startBookInPlace } from './start-book';
  * end of the book is where it stopped, so nothing plays on by itself after it: the
  * background start in place is skipped (`startBookEndWatch`) and the credits hold their
  * countdown (`EndCredits`; Play now still plays). Another book started there would play to
- * nobody for hours and move its saved place with it. Written at every end of a book (null
- * when no timer ran for it), so a later end is never held by an old one.
+ * nobody for hours and move its saved place with it. A book that ended just as the
+ * listener paused it is held the same way (`pausedSincePlay`, fe#681). Written at every end of
+ * a book (null when neither applies), so a later end is never held by an old one.
  */
 export const useAutoPlayHold = create<{ key: string | null }>(() => ({ key: null }));
 

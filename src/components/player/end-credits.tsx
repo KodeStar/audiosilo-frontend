@@ -161,10 +161,10 @@ function EndCreditsBody({
   const [cancelled, setCancelled] = useState(false);
   // Play now (or the countdown) is starting the next book.
   const [starting, setStarting] = useState(false);
-  // The book ended under the listener's sleep timer (`startBookEndWatch`): that end is
-  // where the timer stopped the night, so the countdown never starts the next book for a
-  // listener who is asleep. Play now still does.
-  const sleptThrough = useAutoPlayHold((s) => s.key === contentKey(cid, libraryId, path));
+  // The book ended under the listener's sleep timer, or just as they paused it
+  // (`startBookEndWatch`): that end is where they asked it to stop, so the countdown never
+  // starts the next book. Play now still does.
+  const endHeld = useAutoPlayHold((s) => s.key === contentKey(cid, libraryId, path));
 
   // Fire at most once - Play now (manual) and the countdown share this. The next book
   // starts in place (`advanceTo`, which also takes it off Up next), then the player
@@ -448,7 +448,7 @@ function EndCreditsBody({
             finished={target}
             autoPlayNext={autoPlayNext}
             stillPlaying={stillPlaying}
-            held={cancelled || starting || sleptThrough}
+            held={cancelled || starting || endHeld}
             phone={phone}
             starting={starting}
             onPlay={playNext}

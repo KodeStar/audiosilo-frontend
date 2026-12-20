@@ -46,9 +46,11 @@ jest.mock('@/playback/up-next-sources', () => ({
 const mockStart = jest.fn();
 jest.mock('./start-book', () => ({ startBookInPlace: (t: unknown) => mockStart(t) }));
 const mockFinishBook = jest.fn();
+let mockPaused = false;
 jest.mock('@/playback/store', () => {
   const { create } = jest.requireActual('zustand');
   return {
+    pausedSincePlay: () => mockPaused,
     selectIsEnded: (s: { snapshot: { state: string } }) => s.snapshot.state === 'ended',
     selectBookKey: ({
       nowPlaying: np,
@@ -163,6 +165,7 @@ beforeEach(() => {
   mockBack.mockReset();
   mockResolve.mockReset().mockResolvedValue(headAnswer);
   mockFinishBook.mockReset().mockReturnValue(FINISHED);
+  mockPaused = false;
   mockPathname = '/library';
   appState = 'active';
   Object.defineProperty(AppState, 'currentState', { get: () => appState, configurable: true });
@@ -334,6 +337,20 @@ describe('the end-of-book flow', () => {
     expect(mockResolve).not.toHaveBeenCalled();
     expect(mockStart).not.toHaveBeenCalled();
     // The credits hold their countdown for this book.
+    expect(useAutoPlayHold.getState().key).toBe(FINISHED_KEY);
+    await becomeActive();
+    expect(mockPush).toHaveBeenCalledWith(finishedHref('c1', 1, FINISHED.path, true));
+  });
+
+  // fe#681: the pause landed just as the last file ended, so the engine ended the book.
+  it('after a pause as it ended starts nothing, and the credits hold their countdown', async () => {
+    appState = 'background';
+    mockPaused = true;
+    await playThenEnd();
+    await waitFor(() => expect(appStateListeners).toHaveLength(1));
+    expect(mockFinishBook).toHaveBeenCalledTimes(1); // finished all the same
+    expect(mockResolve).not.toHaveBeenCalled();
+    expect(mockStart).not.toHaveBeenCalled();
     expect(useAutoPlayHold.getState().key).toBe(FINISHED_KEY);
     await becomeActive();
     expect(mockPush).toHaveBeenCalledWith(finishedHref('c1', 1, FINISHED.path, true));

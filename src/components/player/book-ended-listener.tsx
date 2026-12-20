@@ -11,6 +11,7 @@ import { useSleepTimer } from '@/playback/sleep-timer';
 import {
   type FinishedBook,
   type NowPlaying,
+  pausedSincePlay,
   selectBookKey,
   selectIsEnded,
   usePlayer,
@@ -100,12 +101,13 @@ function bookEnded(): void {
   // Did the book end under a sleep timer armed for it? Read before finishBook clears
   // nowPlaying, because the timer then ends itself on its next tick as a timer whose book
   // went away. Such an end IS the timer's stop: the listener asked it to end the night,
-  // so nothing may play on by itself (`useAutoPlayHold`). Written at every end, so a
-  // later end without a timer is not held by this one.
+  // so nothing may play on by itself (`useAutoPlayHold`). Nor after a pause that landed just
+  // as the last file ended (`pausedSincePlay`, fe#681): the book is finished, and stops there.
+  // Written at every end, so a later end with neither is not held by this one.
   const timer = useSleepTimer.getState();
   const bookKey = selectBookKey(player);
-  const sleptThrough = timer.phase !== 'idle' && timer.bookKey === bookKey;
-  useAutoPlayHold.setState({ key: sleptThrough ? bookKey : null });
+  const held = (timer.phase !== 'idle' && timer.bookKey === bookKey) || pausedSincePlay();
+  useAutoPlayHold.setState({ key: held ? bookKey : null });
   // Capture the finished book's identity and tear playback down (persists finished,
   // clears nowPlaying, optionally deletes the local copy). Done even when the credits
   // screen is already open, so a natural end ALWAYS finalizes the book - otherwise
@@ -113,26 +115,26 @@ function bookEnded(): void {
   // `ended` and the mini-player would remain docked showing the just-finished book.
   const info = player.finishBook();
   if (!info) return;
-  handleBookEnded(info, sleptThrough);
+  handleBookEnded(info, held);
 }
 
 /** Decide what to do once the current book has ended, given the route we're on and
- * whether it ended under the sleep timer (`sleptThrough`: then nothing starts by itself;
+ * whether it ended under the sleep timer or a pause (`held`: then nothing starts by itself;
  * the credits hold their countdown through `useAutoPlayHold`). */
-function handleBookEnded(info: FinishedBook, sleptThrough: boolean): void {
+function handleBookEnded(info: FinishedBook, held: boolean): void {
   // A finished book is no longer "up next". The credits opened by the end (`auto=1`)
   // take it off the queue themselves (so does "Mark as finished", which opens them the
   // same way); the two paths that don't open them right away do it here, at once.
   const finished: BookRef = { library_id: info.libraryId, path: info.path };
 
   if (info.episode) {
-    endEpisode(info, finished, sleptThrough);
+    endEpisode(info, finished, held);
     return;
   }
 
   // Already showing the end-credits screen: it drives its own countdown + Play now from
-  // here (the countdown held after an end under the sleep timer), so don't navigate again
-  // (that would stack a duplicate /finished).
+  // here (the countdown held after an end under the sleep timer or a pause), so don't navigate
+  // again (that would stack a duplicate /finished).
   if (route === '/finished') {
     void dropFromQueue(info.connectionId, [finished]);
     return;
@@ -145,9 +147,10 @@ function handleBookEnded(info: FinishedBook, sleptThrough: boolean): void {
   // next book (the same answer the credits screen would give: Up next first, then the
   // series) and start it in place; on return the mini player / docked bar shows it. With
   // nothing to play (or auto-play off, or a start that failed), the credits open once
-  // the app is back in the foreground. So they do after an end under the sleep timer: the
-  // listener is asleep, and the next book would play to nobody all night. With no root
-  // layout mounted (a car-only session) it goes the same way, and the credits wait for one.
+  // the app is back in the foreground. So they do after an end under the sleep timer (the
+  // listener is asleep, and the next book would play to nobody all night) or a pause. With
+  // no root layout mounted (a car-only session) it goes the same way, and the credits wait for
+  // one.
   if (AppState.currentState !== 'active' || route === null) {
     // Now, not when the deferred credits open: they may never (something else is loaded
     // on return, or iOS ends the suspended app overnight), and the book is finished
@@ -157,8 +160,7 @@ function handleBookEnded(info: FinishedBook, sleptThrough: boolean): void {
     // credits are as stale as the book itself.
     waitingCredits = info;
     void (async () => {
-      if (!sleptThrough && useSettings.getState().autoPlayNext && (await playNextInPlace(info)))
-        return;
+      if (!held && useSettings.getState().autoPlayNext && (await playNextInPlace(info))) return;
       whenActive(() =>
         whenRouted(() => {
           if (waitingCredits !== info) return;
@@ -179,14 +181,13 @@ function handleBookEnded(info: FinishedBook, sleptThrough: boolean): void {
 /**
  * The end of a podcast episode (Bridge Phase 2d-1): never the end credits (an episode has
  * no series, rating or next book). It leaves Up next, and with auto-play on (and not
- * under the sleep timer) the next item of Up next starts in place; else playback stops,
- * and a full player left open on it closes once the app is in the foreground.
+ * under the sleep timer or a pause) the next item of Up next starts in place; else playback
+ * stops, and a full player left open on it closes once the app is in the foreground.
  */
-function endEpisode(info: FinishedBook, finished: BookRef, sleptThrough: boolean): void {
+function endEpisode(info: FinishedBook, finished: BookRef, held: boolean): void {
   void dropFromQueue(info.connectionId, [finished]);
   void (async () => {
-    if (!sleptThrough && useSettings.getState().autoPlayNext && (await playNextInPlace(info, true)))
-      return;
+    if (!held && useSettings.getState().autoPlayNext && (await playNextInPlace(info, true))) return;
     whenActive(() => {
       if (usePlayer.getState().nowPlaying || route !== '/player') return;
       const nav = rootRouter ?? router;
