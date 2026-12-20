@@ -1556,7 +1556,8 @@ reads while `ebooks` is unknown, offline, never when it is `false`). The route i
   Jump shows at the open after a replay from Home (fe#173). A row older than the version this
   device acknowledged (read before the open's own replay was answered) counts as no row: the
   server no longer holds it, so the reader neither opens there nor offers it. One older than the
-  version acknowledged before the request went out is no late answer: the server's versions
+  version known before the request went out (acknowledged, or that of a row kept here and not
+  shown yet: `knownVersion`) is no late answer: the server's versions
   started again (a backup restored, the row deleted), so the acknowledgement is void, in the
   mirror too (`startedAgain`: version 0, or the row's when it is this device's own), and the
   clocks decide. The answer's `seen` also counts the very version this

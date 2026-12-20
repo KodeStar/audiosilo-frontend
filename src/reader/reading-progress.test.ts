@@ -1135,6 +1135,22 @@ describe('reading-progress', () => {
         expect((await opens(null)).cfi).toBe(CFI_B);
       });
 
+      it('goes by the clocks against a row the server kept, never acknowledged here', async () => {
+        // The tablet's place was kept over a page of this device's, and no reader showed it.
+        const kept = { cfi: CFI_C, progression: 0.6, version: 12, updated_at: iso(T + 2 * MIN) };
+        const page = { device_id: me, progression: 0.55, updated_at: iso(T + MIN) };
+        await saveReadingPlace(
+          fakeApi(async () => ({ reading_progress: row({ device_id: 'tablet', ...kept }) })),
+          save({ ...page, base_version: 9 }),
+        );
+        expect((await opens(null)).cfi).toBe(CFI_C);
+        // The backup restored still holds a version past the one acknowledged here.
+        const later = restored({ progression: 0.7, version: 10, updated_at: iso(T + 3 * MIN) });
+        expect(await find(later)).toMatchObject({ place: { cfi: CFI_B }, fromServer: later });
+        await adoptServerPlace('c1', 1, 'A/Book', later);
+        expect((await opens(null)).cfi).toBe(CFI_B);
+      });
+
       it('never takes a page made on no version as made since a row kept from before', async () => {
         const kept = { device_id: 'tablet', cfi: CFI_C, version: 10, updated_at: iso(T + MIN) };
         await adoptServerPlace('c1', 1, 'A/Book', restored(kept));

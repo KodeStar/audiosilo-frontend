@@ -298,15 +298,25 @@ const offVersions = (place: KeptPlace): KeptPlace => ({
   ...(place.row_version !== undefined && { row_version: 0 }),
 });
 
-/** `entry` once the server answered `row` below the version acknowledged before it was asked:
- * its versions started again (a backup restored, the book's row deleted), so the
- * acknowledgement is void. Left standing, it read as the sight of another device's row that
+/** The latest of the server's versions `entry` knows of: the one acknowledged, or its place's
+ * row's, which can be past it (a row the server kept over a save, not shown by a reader yet). */
+const knownVersion = (entry: MirrorEntry | null): number =>
+  Math.max(entry?.version ?? 0, entry?.place?.row_version ?? 0);
+
+/** `entry` once the server answered `row` below the version known before it was asked
+ * (`knownVersion`): its versions started again (a backup restored, the book's row deleted), so
+ * the acknowledgement is void. Left standing, it read as the sight of another device's row that
  * came to that version again, which a save from here then replaced. This device's own row
- * counts as seen, as `seenBy` has it: on 0, a page turned back would diverge from it. */
-const startedAgain = (entry: MirrorEntry, row: ReadingProgress, deviceId: string): MirrorEntry => ({
+ * counts as seen, up to the version acknowledged, as `seenBy` has it: on 0, a page turned back
+ * would diverge from it. */
+const startedAgain = (
+  entry: MirrorEntry,
+  row: ReadingProgress,
+  clock: DeviceClock,
+): MirrorEntry => ({
   ...entry,
   place: entry.place && offVersions(entry.place),
-  version: row.device_id === deviceId ? row.version : 0,
+  version: row.device_id === clock.deviceId ? Math.min(row.version, entry.version) : 0,
   own: false,
 });
 
@@ -407,8 +417,8 @@ export function readServerReading(
  * device acknowledged (an answer read before a save of the book overtook it) counts as no
  * row at all: the server no longer holds it, so the reader neither opens there nor offers it
  * (opened there, its next save moved the place the server had kept back). A row older than the
- * version acknowledged before it was asked for is no such answer: the server's versions started
- * again (`startedAgain`), and the clocks decide.
+ * version known before it was asked for (`knownVersion`) is no such answer: the server's
+ * versions started again (`startedAgain`), and the clocks decide.
  * `place` null: none anywhere, open at the start. With no answer from the server, this
  * device's own places stand; with none either, the lookup fails (throws the request's
  * error) instead of opening at the start: a start saved over a place read elsewhere would
@@ -440,8 +450,9 @@ export async function lookupReadingPlace(
 ): Promise<ReadingPlaceLookup> {
   const book = { connectionId, libraryId, path };
   let server: ReadingProgress | null = null;
-  // The version acknowledged before the server is asked: it holds that one or a later one.
-  const asked = (await readMirror(connectionId, libraryId, path))?.version ?? 0;
+  // What is known before the server is asked: it holds that version or a later one.
+  const before = await readMirror(connectionId, libraryId, path);
+  const asked = before?.version ?? 0;
   // Why the server's place is unknown (no client, or the request failed); null: it answered.
   let unknown: unknown = api ? null : new Error('no client for this connection');
   if (api) {
@@ -466,16 +477,16 @@ export async function lookupReadingPlace(
   const queued = queue.find((s) => sameBook(s, book) && !settledHere(s)) ?? null;
   const clock = await deviceClockFor(connectionId);
   let mirror = kept;
-  if (server && mirror && server.version < mirror.version) {
+  if (server && mirror) {
     const row = server;
-    if (mirror.version === asked) {
+    if (mirror.version === asked && row.version < knownVersion(before)) {
       // The server's versions started again.
-      mirror = startedAgain(mirror, row, clock.deviceId);
+      mirror = startedAgain(mirror, row, clock);
       // Unless a save of the book was acknowledged since: on the versions as they are now.
       await updateMirror(book, (entry) =>
-        entry.version === asked ? startedAgain(entry, row, clock.deviceId) : entry,
+        entry.version === asked ? startedAgain(entry, row, clock) : entry,
       );
-    } else {
+    } else if (row.version < mirror.version) {
       // Read before a save of the book overtook it (the open's own replay, answered while the
       // lookup waited its turn): the server no longer holds it, so it is neither where to open
       // nor a place to offer.
