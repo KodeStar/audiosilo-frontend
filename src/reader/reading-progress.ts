@@ -466,13 +466,11 @@ export async function lookupReadingPlace(
   const queued = queue.find((s) => sameBook(s, book) && !settledHere(s)) ?? null;
   const clock = await deviceClockFor(connectionId);
   let mirror = kept;
-  let queuedPlace: KeptPlace | null = queued;
   if (server && mirror && server.version < mirror.version) {
     const row = server;
     if (mirror.version === asked) {
       // The server's versions started again.
       mirror = startedAgain(mirror, row, clock.deviceId);
-      queuedPlace = queued && offVersions(queued);
       // Unless a save of the book was acknowledged since: on the versions as they are now.
       await updateMirror(book, (entry) =>
         entry.version === asked ? startedAgain(entry, row, clock.deviceId) : entry,
@@ -484,6 +482,10 @@ export async function lookupReadingPlace(
       server = null;
     }
   }
+  // Voided by the version standing now, not only as the restart is found: the queued copy keeps
+  // its old base, which the next open read as made since every new row.
+  const queuedPlace: KeptPlace | null =
+    queued && mirror ? onItsVersions({ ...mirror, place: queued }).place : queued;
   const row = server && rowPlace(server);
   let best: KeptPlace | null = row;
   for (const place of [mirror?.place ?? null, queuedPlace]) {

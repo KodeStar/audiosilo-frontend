@@ -1108,6 +1108,8 @@ describe('reading-progress', () => {
         );
         const later = restored({ progression: 0.6, updated_at: iso(T + 2 * MIN) });
         expect(await find(later)).toMatchObject({ place: { cfi: CFI_B }, fromServer: later });
+        // Opened again with the page still queued, on its old version: the same answer.
+        expect(await find(later)).toMatchObject({ place: { cfi: CFI_B }, fromServer: later });
         const before = restored({ updated_at: iso(T) });
         expect(await find(before)).toMatchObject({ place: { cfi: CFI_C }, fromServer: null });
       });
