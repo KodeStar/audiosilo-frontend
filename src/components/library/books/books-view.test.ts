@@ -349,6 +349,10 @@ describe('titles and sorting', () => {
     const loose = book('Beta, Book 2', { author: 'Amy' });
     const after = book('Gamma, Book 1', { author: 'Amy' });
     expect(sortBooks([after, loose], 'author')).toEqual([loose, after]);
+    // But its own number (its folder's, "Amy/01 - Zeta") still orders it.
+    const first = book('Zeta', { author: 'Amy', series_index: 1 });
+    const second = book('Eta', { author: 'Amy', series_index: 2 });
+    expect(sortBooks([second, first], 'author')).toEqual([first, second]);
   });
 
   it('does not reorder its input', () => {
