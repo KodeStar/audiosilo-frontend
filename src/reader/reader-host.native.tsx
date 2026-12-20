@@ -164,26 +164,24 @@ export function ReaderHost({
       });
     // The file, identified where a map could apply to it; rejects when it can't be read.
     const check = async (file: LocalEbook, source: OpenedEbook['source']) => {
-      const stamp = ebookStamp(file.uri);
-      // The length read is what the chunks announce.
-      let size = file.size;
       const name = async () => {
         const ebook = await identifyEbook(file, source);
-        size = ebook.size;
         return abort.signal.aborted ? null : ebook;
       };
-      const named = await readalong.identify(
-        name,
+      const ebook = await readalong.identify(name, () => {
         // Later the path may hold another file (a download made again): never named as this one.
-        () => async () => {
+        const stamp = ebookStamp(file.uri);
+        return async () => {
           if (ebookStamp(file.uri) !== stamp) return null;
-          const ebook = await name();
-          return ebookStamp(file.uri) === stamp ? ebook : null;
-        },
-      );
+          const late = await name();
+          return ebookStamp(file.uri) === stamp ? late : null;
+        };
+      });
+      // The length read is what the chunks announce.
+      if (ebook) return { ...file, size: ebook.size };
       // Not read through: a first byte says whether it reads at all.
-      if (!named) await chunkReader(file.uri)(0, 1);
-      return { ...file, size };
+      await chunkReader(file.uri)(0, 1);
+      return file;
     };
     book.current = find(saved)
       .then(async (file) => {

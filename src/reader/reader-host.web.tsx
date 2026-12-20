@@ -116,17 +116,17 @@ export function ReaderHost({
         .then(async ({ book, source }) => {
           if (abort.signal.aborted) return book;
           const size = book.byteLength;
-          const name = (bytes: () => Promise<ArrayBuffer>) => async () => {
-            const sha256 = await ebookSha256(await bytes());
+          const name = async (bytes: ArrayBuffer) => {
+            const sha256 = await ebookSha256(bytes);
             return abort.signal.aborted ? null : { source, size, sha256 };
           };
           await readalong.identify(
-            name(async () => book),
+            () => name(book),
             () => {
               // The bytes go to the reader as they open, and a file read again later could be
               // another: a Blob, which the browser may keep on disk.
               const copy = new Blob([book]);
-              return name(() => copy.arrayBuffer());
+              return async () => name(await copy.arrayBuffer());
             },
           );
           await placeGate();

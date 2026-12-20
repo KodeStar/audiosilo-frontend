@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useMemo, useRef, useState } from 'react';
+import { type RefObject, useEffect, useMemo, useRef } from 'react';
 
 import { useLatestRef } from '@/lib/use-latest';
 
@@ -25,9 +25,9 @@ export type ReaderReadalong = ReadalongLink & {
    * not the one opened any more), then the screen hears of it (`onEbook`) and its map goes.
    * Put off while the book has no map that could apply (`readalongPossible`): `defer` is
    * called at once, while the host still has the file, for what names it later, should a map
-   * come after all. Resolves whether it was named now; rejects as `name` does.
+   * come after all. Resolves the EPUB named now (null: none was); rejects as `name` does.
    */
-  identify(name: NameEbook, defer: () => NameEbook): Promise<boolean>;
+  identify(name: NameEbook, defer: () => NameEbook): Promise<OpenedEbook | null>;
 };
 
 type NameEbook = () => Promise<OpenedEbook | null>;
@@ -37,7 +37,7 @@ type LinkProps = ReaderReadalongProps & Pick<ReaderHostProps, 'onEbook'>;
 /** Whether the map is held back: the host identifies the EPUB it opens (`onEbook`), and
  * `opened`, that EPUB's digest (null: not known yet), is not the one the map describes. */
 const holds = (p: LinkProps, opened: string | null): boolean =>
-  !!p.onEbook && (opened === null || opened !== p.readalongEbookSha256);
+  !!p.onEbook && opened !== p.readalongEbookSha256;
 
 const mapPossible = (p: LinkProps): boolean => p.readalongPossible !== false || !!p.readalongMap;
 
@@ -71,10 +71,8 @@ export function useReaderReadalong(
   const latest = useLatestRef(props);
   // What the reader last said of following (null: nothing yet for this map).
   const following = useRef<boolean | null>(null);
-  // The opened EPUB's digest: the ref for a document that says `ready` before the state has
-  // rendered, the state (a new object each time) to send the map once it is known.
+  // The opened EPUB's digest (null: not known yet).
   const opened = useRef<string | null>(null);
-  const [identity, setIdentity] = useState<{ sha256: string | null }>({ sha256: null });
   // Names the opened EPUB, put off until a map could apply to it.
   const deferred = useRef<NameEbook | null>(null);
 
@@ -84,13 +82,6 @@ export function useReaderReadalong(
     const currentMap = () => {
       const map = latest.current.readalongMap ?? null;
       return map && holds(latest.current, opened.current) ? undefined : map;
-    };
-    const publish = async (name: NameEbook) => {
-      const ebook = await name();
-      if (!ebook) return;
-      opened.current = ebook.sha256;
-      setIdentity({ sha256: ebook.sha256 });
-      latest.current.onEbook?.(ebook);
     };
     const syncPosition = () => {
       const ch = readyChannel();
@@ -115,26 +106,34 @@ export function useReaderReadalong(
         ch.send({ type: 'follow' });
       }
     };
+    // A document that never had a map is sent none (a map going away is: the effect).
+    const documentReady = () => {
+      if (currentMap()) sendMap();
+    };
+    const publish = async (name: NameEbook) => {
+      const ebook = await name();
+      if (!ebook) return null;
+      opened.current = ebook.sha256;
+      latest.current.onEbook?.(ebook);
+      // A document made again may have the same file and the same map.
+      documentReady();
+      return ebook;
+    };
     return {
       sendMap,
-      // A document that never had a map is sent none (a map going away is: the effect).
-      documentReady: () => {
-        if (currentMap()) sendMap();
-      },
+      documentReady,
       syncPosition,
       opening() {
         deferred.current = null;
         opened.current = null;
-        setIdentity({ sha256: null });
       },
       async identify(name, defer) {
-        if (!latest.current.onEbook) return false;
+        if (!latest.current.onEbook) return null;
         if (!mapPossible(latest.current)) {
           deferred.current = defer();
-          return false;
+          return null;
         }
-        await publish(name);
-        return true;
+        return publish(name);
       },
       publish,
       follow() {
@@ -156,17 +155,14 @@ export function useReaderReadalong(
             return;
         }
       },
-    } satisfies ReaderReadalong & { sendMap(): void; publish(name: NameEbook): Promise<void> };
+    } satisfies ReaderReadalong & { sendMap(): void; publish: typeof publish };
   }, [channel, latest, chunked]);
 
   const map = props.readalongMap ?? null;
-  const held = map !== null && holds(props, identity.sha256);
-  // A document identified again (a reload) may have the same file and the same map.
-  const identifiedFor = map && props.onEbook ? identity : null;
   useEffect(() => {
     if (!map) following.current = null;
     link.sendMap();
-  }, [link, map, held, identifiedFor]);
+  }, [link, map]);
 
   // A map could apply after all: the EPUB already open is named now, then its map goes. One
   // that can't be read any more stays unnamed, and the map held back.
@@ -178,12 +174,12 @@ export function useReaderReadalong(
     link.publish(name).catch(() => undefined);
   }, [link, possible]);
 
-  const sending = map !== null && !held;
+  const hasMap = map !== null;
   useEffect(() => {
-    if (!sending) return;
+    if (!hasMap) return;
     const timer = setInterval(link.syncPosition, POSITION_MS);
     return () => clearInterval(timer);
-  }, [link, sending]);
+  }, [link, hasMap]);
 
   return link;
 }
