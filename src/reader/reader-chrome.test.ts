@@ -1,4 +1,6 @@
 import { act, renderHook } from '@testing-library/react-native';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { Platform } from 'react-native';
 
 import {
@@ -9,6 +11,8 @@ import {
   chromeTimerRuns,
   mayHide,
   nextChrome,
+  PAGE_MARGIN,
+  pageShift,
   resetCentreTapForTests,
   settleChrome,
   turnShows,
@@ -17,6 +21,22 @@ import {
 
 const READING: ChromeHold = { autoHide: true, screenReader: false, reading: true, menuOpen: false };
 const hidden = { hidden: true, epoch: 0 };
+
+describe('pageShift', () => {
+  it('clears the first line of the bar, moving no more than the page’s blank margin (fe#601)', () => {
+    // Not measured yet, or within the margin: the first line is clear as it is.
+    expect(pageShift(0)).toBe(0);
+    expect(pageShift(30)).toBe(0);
+    expect(pageShift(57)).toBe(25);
+    // A bar at a very large text size.
+    expect(pageShift(90)).toBe(PAGE_MARGIN);
+  });
+
+  it('goes by the margin the reader document lays its pages out with', () => {
+    const reader = readFileSync(join(__dirname, '../../reader/src/reader.js'), 'utf8');
+    expect(reader).toContain(`setAttribute('margin', '${PAGE_MARGIN}px')`);
+  });
+});
 
 describe('mayHide', () => {
   it('hides only with auto-hide on, no screen reader, the book showing and no menu open', () => {

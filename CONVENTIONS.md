@@ -1576,7 +1576,10 @@ reads while `ebooks` is unknown, offline, never when it is `false`). The route i
   edges, the cards; never the book's frame), so a keyboard user tabbing out of the book
   brings the hidden bar back. While it can hide, the bar lies over the page (in the apps an
   `Animated.View`, a slide that reduce motion drops), so showing it never lays the book out
-  again. On the web, which cannot tell a screen reader is on, the hidden bar stays mounted,
+  again. The page moves down under it meanwhile, clear of the first line (`pageShift`, fe#601):
+  a transform of the bar's measured height less the page's own 32 px margin (`PAGE_MARGIN`,
+  the document's `margin`, which a test keeps in step), never more than that margin, so only
+  blank page goes out of sight at the foot. On the web, which cannot tell a screen reader is on, the hidden bar stays mounted,
   only slid off the top (a CSS transform, never `display:none`, `aria-hidden` or `inert`): a
   virtual cursor still reaches Close and Contents, any focus arriving in it shows and holds
   it (`focusHoldsBar`), and it comes before the book in the DOM, so Close is the first Tab
