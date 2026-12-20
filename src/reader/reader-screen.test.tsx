@@ -1,5 +1,5 @@
 import { act, fireEvent, screen, waitFor } from '@testing-library/react-native';
-import { Dimensions, Platform, ScrollView } from 'react-native';
+import { Dimensions, Platform, ScrollView, StyleSheet } from 'react-native';
 
 import { ApiError } from '@/api/client';
 import type { ReadingProgress } from '@/api/types';
@@ -47,6 +47,7 @@ jest.mock('./use-book-readalong', () => ({
   // As the hook does: nothing while the screen does not ask (`enabled`, its book not playing).
   useBookReadalong: (_ref: unknown, _book: unknown, _readable: boolean, enabled = true) => ({
     map: enabled ? mockMap : null,
+    possible: mockMap !== null,
     pending: false,
   }),
 }));
@@ -602,6 +603,28 @@ describe('ReaderScreen', () => {
       // A second tap puts it away again.
       await say({ type: 'centreTap' });
       expect(bar()).toBeNull();
+    });
+
+    it('moves the page down clear of the bar while it lies over it, never by a new layout (fe#601)', async () => {
+      const { rerender } = await mount();
+      await opened();
+      const page = () => StyleSheet.flatten(screen.getByTestId('reader-page').props.style);
+      const measured = (height: number) =>
+        fireEvent(screen.getByTestId('reader-bar'), 'layout', {
+          nativeEvent: { layout: { height } },
+        });
+      await measured(57);
+      expect(page()).toEqual({ transform: [{ translateY: 25 }] });
+      await turn();
+      expect(page()).toEqual({ transform: [{ translateY: 0 }] });
+      await say({ type: 'centreTap' });
+      expect(page()).toEqual({ transform: [{ translateY: 25 }] });
+      // Never between the two clicks that select a word: the first one shows the bar.
+      expect(screen.getByTestId('reader-page').props.className).toMatch(/\bweb:delay-300\b/);
+      // A screen reader on: the bar sits above the page, which stays where it is.
+      mockScreenReader = true;
+      await rerender(<ReaderScreen connectionId="c1" libraryId={1} path="A/Book" />);
+      expect(page()).toEqual({});
     });
 
     it('in the app, shows the bar at each page turn until a centre tap has arrived', async () => {
@@ -1234,6 +1257,8 @@ describe('ReaderScreen', () => {
       await mount();
       await opened();
       expect(mockHost!.readalongMap).toBeNull();
+      // Its map could still come: the host identifies the EPUB as it opens.
+      expect(mockHost!.readalongPossible).toBe(true);
       expect(screen.queryByTestId('readalong-follow')).toBeNull();
       expect(screen.queryByLabelText('Pause')).toBeNull();
       expect(screen.queryByLabelText('Play')).toBeNull();
@@ -1255,6 +1280,13 @@ describe('ReaderScreen', () => {
       expect(saveReaderPlace).not.toHaveBeenCalled();
     });
 
+    it('tells the host of a book with no map at all, so it opens unhashed (fe#234)', async () => {
+      mockMap = null;
+      await mount();
+      await opened();
+      expect(mockHost!.readalongPossible).toBe(false);
+    });
+
     it('hands the host the map, the narration and the seek while this book plays', async () => {
       await mount();
       await opened();
@@ -1268,12 +1300,13 @@ describe('ReaderScreen', () => {
     it('ends the page above the follow pill while it shows (fe#192)', async () => {
       await mount();
       await opened();
-      const page = () => screen.getByTestId('reader-page');
-      expect(page().props.style).toBeUndefined();
+      const room = () =>
+        StyleSheet.flatten(screen.getByTestId('reader-page').props.style).paddingBottom;
+      expect(room()).toBeUndefined();
       await mapOk();
-      expect(page().props.style).toEqual({ paddingBottom: FOLLOW_PILL_ROOM });
+      expect(room()).toBe(FOLLOW_PILL_ROOM);
       await follows(true);
-      expect(page().props.style).toBeUndefined();
+      expect(room()).toBeUndefined();
     });
 
     it('offers Follow narration once the reader takes the map, and follows on a press', async () => {

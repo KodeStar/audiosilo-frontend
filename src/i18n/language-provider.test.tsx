@@ -3,6 +3,7 @@ import { act, render, waitFor } from '@testing-library/react-native';
 import { getItem, setItem } from '@/lib/storage';
 
 import de from './locales/de.json';
+import fr from './locales/fr.json';
 import italian from './locales/it.json';
 
 jest.mock('expo-localization', () => ({ getLocales: () => [{ languageCode: 'en' }] }));
@@ -10,7 +11,7 @@ jest.mock('expo-localization', () => ({ getLocales: () => [{ languageCode: 'en' 
 // eslint-disable-next-line import/first
 import * as i18nModule from './index';
 // eslint-disable-next-line import/first
-import i18n from './index';
+import i18n, { switchLanguage } from './index';
 // eslint-disable-next-line import/first
 import {
   LANGUAGE_WAIT_MS,
@@ -44,7 +45,7 @@ async function mountProvider() {
 
 afterEach(async () => {
   await setItem(STORAGE_KEY, 'system');
-  await i18n.changeLanguage('en');
+  await switchLanguage('en');
 });
 
 describe('LanguageProvider', () => {
@@ -83,11 +84,12 @@ describe('LanguageProvider', () => {
     await setItem(STORAGE_KEY, 'fr');
     // The web's fr chunk, still on its way.
     let arrive: () => void = () => {};
+    const realSwitch = i18nModule.switchLanguage;
     const switching = jest.spyOn(i18nModule, 'switchLanguage').mockImplementation(
       (code) =>
         new Promise<void>((resolve) => {
           arrive = () => {
-            void i18n.changeLanguage(code).then(() => resolve());
+            void realSwitch(code).then(resolve);
           };
         }),
     );
@@ -105,6 +107,7 @@ describe('LanguageProvider', () => {
         arrive();
       });
       await waitFor(() => expect(i18n.language).toBe('fr'));
+      expect(i18n.t('settings.title')).toBe(fr.settings.title);
     } finally {
       jest.useRealTimers();
       switching.mockRestore();

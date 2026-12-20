@@ -78,6 +78,9 @@ export type BookReadalongMap = {
   /** The host's selection session. Companion hosts key themselves by it when a download
    * changes; a full-screen reader keeps the file it already opened. */
   ebookSelectionKey: string;
+  /** Whether a map could apply to the book's EPUB (one ready or stale on the server, or kept
+   * with the download): a host need not identify the file it opens while none could. */
+  possible: boolean;
   /** The host's actual file selection, bound to this book. */
   onEbook: (ebook: OpenedEbook) => void;
   /** The recorded download identity rejected the map before a host selected its file.
@@ -287,6 +290,7 @@ export function useBookReadalong(
     map: held?.map ?? map,
     ebookSha256: held?.sha256 ?? data?.ebook.sha256,
     ebookSelectionKey,
+    possible: !!kept || !!book?.readalong,
     onEbook,
     selectingEbook: actual === null && ebookChanged,
     pending: !held && pending,

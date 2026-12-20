@@ -31,7 +31,15 @@ import { keyedSerialQueue, serialQueue } from '@/lib/serial-queue';
 import { getItem, getItemStrict, setItem, setItemStrict } from '@/lib/storage';
 import { READING_MIRROR_KEY, READING_QUEUE_KEY } from '@/lib/storage-keys';
 import { holdWebLock, tabLock } from '@/lib/tab-lock';
-import { getDeviceId, onlyConnection, routeOnly, storedRoute } from '@/playback/progress-sync';
+import {
+  getDeviceId,
+  knownSkew,
+  noteAnswerClock,
+  onlyConnection,
+  routeOnly,
+  serverTimeOf,
+  storedRoute,
+} from '@/playback/progress-sync';
 import { onConnectionRemoved } from '@/stores/session';
 
 import { clearEbookCache } from './ebook-file';
@@ -64,16 +72,26 @@ export type ReadingPlace = {
   updated_at: string;
 };
 
-/** The mirror's record for one book: the newest place this device knows of (by
- * `updated_at`) and the server version it last acknowledged (0 = none). `own`: that version
- * is this device's own save's, acknowledged from its answer, not one the reader adopted
- * from elsewhere (`adoptServerPlace`); absent in a record from an older build (taken as
- * not). */
+/** A place as the mirror keeps it. `row_version`: it came from the server's row, whoever
+ * saved it, at that version (0: one of versions since void, `offVersions`); `base_version`: a
+ * capture made here, on that version (`ReadingSave`'s); `saved_version`: that capture is this
+ * device's acknowledged save, stored at that version. None in a record from an older build,
+ * which told a row of another device by its `device_id` alone. */
+type KeptPlace = ReadingPlace & {
+  row_version?: number;
+  base_version?: number;
+  saved_version?: number;
+};
+
+/** The mirror's record for one book: the newest place this device knows of (`newer`) and
+ * the server version it last acknowledged (0 = none). `own`: that version is this device's
+ * own save's, acknowledged from its answer, not one the reader adopted from elsewhere
+ * (`adoptServerPlace`); absent in a record from an older build (taken as not). */
 type MirrorEntry = {
   connectionId: string;
   libraryId: number;
   path: string;
-  place: ReadingPlace | null;
+  place: KeptPlace | null;
   version: number;
   own?: boolean;
 };
@@ -111,6 +129,152 @@ const placeOf = (p: ReadingPlace): ReadingPlace => ({
   updated_at: p.updated_at,
 });
 
+/** The server's row as a place kept here. */
+const rowPlace = (row: ReadingProgress): KeptPlace => ({
+  ...placeOf(row),
+  row_version: row.version,
+});
+
+/** A capture made here as a place kept here. */
+const capturePlace = (save: ReadingSave): KeptPlace => ({
+  ...placeOf(save),
+  base_version: save.base_version,
+});
+
+// --- whose clock stamped a place ------------------------------------------------------------
+
+/** What reads places' stamps on one clock, this device's: its id, and how far the server's
+ * clock is ahead of it (ms, `knownSkew`). */
+export type DeviceClock = { deviceId: string; skewMs: number };
+
+/** This device's id and its connection's clock skew, as known now. */
+export async function deviceClockFor(connectionId: string): Promise<DeviceClock> {
+  const [deviceId, skewMs] = await Promise.all([getDeviceId(), knownSkew(connectionId)]);
+  return { deviceId, skewMs };
+}
+
+/** A device's stamp further ahead of the server's clock than this is replaced by the
+ * server's own time (`plausibleUpdatedAt`, audiosilo-server `internal/catalog`). */
+const SERVER_RESTAMP_MS = 5 * 60_000;
+
+/** Whether the server's `row` is this device's own save with the server's time on it: this
+ * clock is that far ahead. */
+const restamped = (row: Pick<ReadingProgress, 'device_id'>, clock: DeviceClock): boolean =>
+  row.device_id === clock.deviceId && clock.skewMs < -SERVER_RESTAMP_MS;
+
+/**
+ * When the server's reading row was saved, by this device's clock (ms; 0: no readable stamp),
+ * from whose clock stamped it (fe#643, fe#683):
+ * - this device's own save: this device's, so as it stands, unless this clock is so far ahead
+ *   that the server put its own time on it;
+ * - another device's save, or an e-reader's push (KOReader): the server's clock. A push has
+ *   the server's time. Another device's clock is one nothing here knows, but the server
+ *   orders the saves it gets by its own, and its clock is the one usually kept right. Pure.
+ */
+export function readingSavedAt(
+  row: Pick<ReadingProgress, 'updated_at' | 'device_id'>,
+  clock: DeviceClock,
+): number {
+  return row.device_id === clock.deviceId && !restamped(row, clock)
+    ? timeOf(row)
+    : serverTimeOf(row.updated_at, clock.skewMs) || 0;
+}
+
+/** Whether `place` is a capture made here (a queued save, the mirror's own), so stamped by
+ * this device's clock whatever the server made of it. */
+const capturedHere = (place: KeptPlace, { deviceId }: DeviceClock): boolean =>
+  place.device_id === deviceId && place.row_version === undefined;
+
+/** Whether `place` carries the time this device's clock gave it: a capture made here, or the
+ * server's row of one, its time left as sent. */
+const stampedHere = (place: KeptPlace, clock: DeviceClock): boolean =>
+  place.device_id === clock.deviceId &&
+  (place.row_version === undefined || !restamped(place, clock));
+
+/** Whether `capture` was made here once this device had seen the server's `row`, whoever
+ * saved it: on its version, or a later one. */
+const madeSince = (capture: KeptPlace, row: KeptPlace, clock: DeviceClock): boolean =>
+  capturedHere(capture, clock) &&
+  !!row.row_version &&
+  (capture.base_version ?? 0) >= row.row_version;
+
+/**
+ * Whether the server stored its `row` after `place`, and took it for the newer: a place the
+ * server held too (a row of its, or this device's acknowledged save), at a lower version, and
+ * the row is no further on. By the server's rule (catalog.ResolvePlace) a save made without
+ * seeing the stored place replaces it only from further on, so a row no further on came from a
+ * writer that had seen what it replaced, or was the later by the server's own order. A row
+ * further on may be such a diverged save, kept however old: the clocks decide that one. Not
+ * told apart: an old save that diverged from a row in between, itself further back than
+ * `place` (three devices, one long offline); that is the place the server holds.
+ */
+const storedSince = (row: KeptPlace, place: KeptPlace): boolean => {
+  const held = place.row_version ?? place.saved_version;
+  return !!held && (row.row_version ?? 0) > held && row.progression <= place.progression;
+};
+
+/** How far past this clock a capture's stamp may be: `captureReadingSave` counts on from the
+ * last one's within this. */
+const CAPTURE_AHEAD_MS = 1000;
+
+/** Whether `capture` has a time this device's clock has not reached: it was made before the
+ * clock was set back, so when is not known, only that it was before any capture made since. */
+const beforeClockSet = (capture: { updated_at: string }): boolean =>
+  timeOf(capture) > Date.now() + CAPTURE_AHEAD_MS;
+
+/** The order two captures were made in (above 0: `a` is the later): by their times, but one
+ * from before the clock was set back is earlier than any made since. */
+function captureOrder(a: { updated_at: string }, b: { updated_at: string }): number {
+  const before = beforeClockSet(a);
+  if (before !== beforeClockSet(b)) return before ? -1 : 1;
+  return timeOf(a) - timeOf(b);
+}
+
+/** Whether no clock can order `capture`, made here, and the server's `row`, so the capture
+ * stands: the row is this device's own save re-stamped by the server (its time is when the
+ * server took it, which can be after a page turned here since), or the capture is from before
+ * this clock was set back (`beforeClockSet`). Not known is not the oldest: another device's
+ * row, however old, then opened over the capture, with nothing offered. */
+const unordered = (capture: KeptPlace, row: KeptPlace, clock: DeviceClock): boolean =>
+  capturedHere(capture, clock) &&
+  row.row_version !== undefined &&
+  (restamped(row, clock) || beforeClockSet(capture));
+
+/**
+ * Whether place `a` is newer than `b`, both read on this device's clock (a capture as it
+ * stands, a server's row by `readingSavedAt`). Except, where the clocks say nothing sure:
+ * - a capture made since this device saw the server's row (`madeSince`) is the newer,
+ *   whatever the stamps: the skew can be unknown or out of date (offline), this clock set back
+ *   since its own row was saved, and another device's clock up to 5 minutes fast;
+ * - a server's row stored since a place the server held, and no further on (`storedSince`), is
+ *   the newer, whatever the stamps: the server's own clock can be the one that is wrong;
+ * - a capture no clock can order against a server's row (`unordered`) stands, unless both are
+ *   the same place: kept here, and a row further on that was not seen is offered.
+ */
+function newer(a: KeptPlace, b: KeptPlace, clock: DeviceClock): boolean {
+  if (madeSince(a, b, clock)) return true;
+  if (madeSince(b, a, clock)) return false;
+  if (storedSince(a, b)) return true;
+  if (storedSince(b, a)) return false;
+  if (unordered(a, b, clock)) return a.cfi !== b.cfi;
+  if (unordered(b, a, clock)) return false;
+  if (stampedHere(a, clock) && stampedHere(b, clock)) return captureOrder(a, b) > 0;
+  const savedAt = (p: KeptPlace) => (capturedHere(p, clock) ? timeOf(p) : readingSavedAt(p, clock));
+  return savedAt(a) > savedAt(b);
+}
+
+/** Whether the `queued` page, from before this clock was set back, gave way here to the server's
+ * row the mirror holds (`kept`). The mirror took the page as it was captured, so a row there in
+ * its place was found the newer, or shown, while more was known of the page's time than now:
+ * `unordered` would put it back over a place opened here since, its replay's answer offering
+ * nothing (that row was seen). */
+const gaveWay = (queued: KeptPlace | null, kept: KeptPlace | null, clock: DeviceClock): boolean =>
+  queued !== null &&
+  kept !== null &&
+  kept.row_version !== undefined &&
+  beforeClockSet(queued) &&
+  !madeSince(queued, kept, clock);
+
 /** Same book: connection, library and path. */
 const sameBook = (
   a: { connectionId: string; libraryId: number; path: string },
@@ -128,12 +292,69 @@ async function readMirrorMap(): Promise<Record<string, MirrorEntry>> {
 // the whole mirror over another tab's change made meanwhile.
 const withMirrorLock = tabLock(READING_MIRROR_KEY);
 
-/** Change one book's mirror record (created empty when absent). */
+/** `entry`, its capture's versions (`base_version`, `saved_version`) dropped when past the one
+ * acknowledged: the server's versions started again below those seen here (a backup restored,
+ * the book's row deleted), and a page made on an old one read as made since every new row
+ * (`madeSince`) until they caught up. */
+function onItsVersions(entry: MirrorEntry): MirrorEntry {
+  const { place, version } = entry;
+  if (!place) return entry;
+  const { base_version, saved_version, ...kept } = place;
+  const known = (v: number | undefined) => v !== undefined && v <= version;
+  return {
+    ...entry,
+    place: {
+      ...kept,
+      ...(known(base_version) && { base_version }),
+      ...(known(saved_version) && { saved_version }),
+    },
+  };
+}
+
+/** `place` with no version to go by, the server's having started again: the clocks alone tell
+ * it from another. A row's time is no later than now, when it is already here: by a clock a
+ * little fast it read as newer than the next page turned here, which no version says was made
+ * since any more (`madeSince`). */
+function offVersions(place: KeptPlace, clock: DeviceClock): KeptPlace {
+  if (place.row_version === undefined) return placeOf(place);
+  const ahead = Math.max(0, readingSavedAt(place, clock) - Date.now());
+  return {
+    ...placeOf(place),
+    ...(ahead > 0 && { updated_at: new Date(timeOf(place) - ahead).toISOString() }),
+    row_version: 0,
+  };
+}
+
+/** The latest of the server's versions `entry` knows of: the one acknowledged, or its place's
+ * row's, which can be past it (a row the server kept over a save, not shown by a reader yet). */
+const knownVersion = (entry: MirrorEntry | null): number =>
+  Math.max(entry?.version ?? 0, entry?.place?.row_version ?? 0);
+
+/** `entry` once the server answered `row` below the version known before it was asked
+ * (`knownVersion`): its versions started again (a backup restored, the book's row deleted), so
+ * the acknowledgement is void. Left standing, it read as the sight of another device's row that
+ * came to that version again, which a save from here then replaced. This device's own row
+ * counts as seen, up to the version acknowledged, as `seenBy` has it: on 0, a page turned back
+ * would diverge from it. */
+const startedAgain = (
+  entry: MirrorEntry,
+  row: ReadingProgress,
+  clock: DeviceClock,
+): MirrorEntry => ({
+  ...entry,
+  place: entry.place && offVersions(entry.place, clock),
+  version: row.device_id === clock.deviceId ? Math.min(row.version, entry.version) : 0,
+  own: false,
+});
+
+/** Change one book's mirror record (created empty when absent), on the clock its places are
+ * compared by. */
 async function updateMirror(
   book: { connectionId: string; libraryId: number; path: string },
-  change: (entry: MirrorEntry) => MirrorEntry,
+  change: (entry: MirrorEntry, clock: DeviceClock) => MirrorEntry,
 ): Promise<void> {
   await withMirrorLock(async () => {
+    const clock = await deviceClockFor(book.connectionId);
     const map = await readMirrorMap();
     const key = contentKey(book.connectionId, book.libraryId, book.path);
     const entry = map[key] ?? {
@@ -143,28 +364,50 @@ async function updateMirror(
       place: null,
       version: 0,
     };
-    map[key] = change(entry);
+    map[key] = onItsVersions(change(entry, clock));
     await setItem(READING_MIRROR_KEY, map);
   });
 }
 
-/** Keep `place` when it is newer (by `updated_at`) than the mirror's. */
+/** Keep `place` unless the mirror's is newer. */
 const withNewerPlace =
-  (place: ReadingPlace) =>
-  (entry: MirrorEntry): MirrorEntry =>
-    !entry.place || timeOf(place) >= timeOf(entry.place)
-      ? { ...entry, place: placeOf(place) }
-      : entry;
+  (place: KeptPlace) =>
+  (entry: MirrorEntry, clock: DeviceClock): MirrorEntry =>
+    entry.place && newer(entry.place, place, clock) ? entry : { ...entry, place };
 
-/** Take the server's `row` as seen: its place when newer, and its version (`own`: the
- * answer to this device's own save, not a place adopted from elsewhere). */
+/** Take the server's `row` as seen: its place unless the mirror's is newer, and its version.
+ * `own`: this device's save it is the answer to, not a place adopted from elsewhere; that
+ * place is kept as it was captured, its time not the server's, with the version it was stored
+ * at (`saved_version`). */
 const acknowledged =
-  (row: ReadingProgress, own: boolean) =>
-  (entry: MirrorEntry): MirrorEntry => ({
-    ...withNewerPlace(row)(entry),
+  (row: ReadingProgress, own?: ReadingSave) =>
+  (entry: MirrorEntry, clock: DeviceClock): MirrorEntry => ({
+    ...withNewerPlace(own ? { ...capturePlace(own), saved_version: row.version } : rowPlace(row))(
+      entry,
+      clock,
+    ),
     version: row.version,
-    own,
+    own: !!own,
   });
+
+/** `acknowledged` for a `row` the open reader has shown. A page here from before this clock was
+ * set back stands against a row only until that row is seen (`unordered`): left standing after
+ * a Jump whose own save was never made (the app ended first), the book reopened at that page
+ * with nothing offered, and the next page turn, made on the row's version, replaced the row.
+ * Not a page the server's versions put at or after the row, nor one at the same place
+ * (`SAME_PLACE`: nothing was offered, the reader was already there). */
+const shown =
+  (row: ReadingProgress) =>
+  (entry: MirrorEntry, clock: DeviceClock): MirrorEntry => {
+    const { place } = entry;
+    const givesWay =
+      place !== null &&
+      capturedHere(place, clock) &&
+      beforeClockSet(place) &&
+      (place.saved_version ?? place.base_version ?? 0) < row.version &&
+      Math.abs(place.progression - row.progression) >= SAME_PLACE;
+    return acknowledged(row)(givesWay ? { ...entry, place: null } : entry, clock);
+  };
 
 /** Whether this device has seen the server's `row`: the very version it acknowledged (that
  * row: a version is one write), or its own row at a version it had acknowledged. */
@@ -187,11 +430,25 @@ async function readMirror(
   return (await readMirrorMap())[contentKey(connectionId, libraryId, path)] ?? null;
 }
 
+/** `readingProgress` of `api`, its answer's clock read for `connectionId`
+ * (`noteAnswerClock`): the row is compared with the places here. */
+export function readServerReading(
+  api: ApiClient,
+  connectionId: string,
+  libraryId: number,
+  path: string,
+  signal?: AbortSignal,
+): Promise<ReadingProgress | null> {
+  return api.readingProgress(libraryId, path, signal, (clock) =>
+    noteAnswerClock(connectionId, clock),
+  );
+}
+
 // --- where to open -------------------------------------------------------------------------
 
-/** Where the reader opens a book: the newest place (by `updated_at`) of the server's row,
- * the mirror and the offline queue, except that a queued save the server will keep (one
- * that diverged and is further on) beats the row, however old; `fromServer` when it is
+/** Where the reader opens a book: the newest place of the server's row, the mirror and the
+ * offline queue, read on one clock (`newer`), except that a queued save the server will keep
+ * (one that diverged and is further on) beats the row, however old; `fromServer` when it is
  * the server's row (then the reader adopts it with `adoptServerPlace`). `unseen`: opening
  * at a local place, the server's row when this device has not seen it (another device's
  * kept place, after an offline session's replay from Home answered while no reader was
@@ -205,7 +462,9 @@ async function readMirror(
  * and the row it acknowledged was offered back as unseen. A row older than the version this
  * device acknowledged (an answer read before a save of the book overtook it) counts as no
  * row at all: the server no longer holds it, so the reader neither opens there nor offers it
- * (opened there, its next save moved the place the server had kept back).
+ * (opened there, its next save moved the place the server had kept back). A row older than the
+ * version known before it was asked for (`knownVersion`) is no such answer: the server's
+ * versions started again (`startedAgain`), and the clocks decide.
  * `place` null: none anywhere, open at the start. With no answer from the server, this
  * device's own places stand; with none either, the lookup fails (throws the request's
  * error) instead of opening at the start: a start saved over a place read elsewhere would
@@ -235,12 +494,16 @@ export async function lookupReadingPlace(
   signal?: AbortSignal,
   { hasLocalCopy }: { hasLocalCopy?: () => Promise<boolean> } = {},
 ): Promise<ReadingPlaceLookup> {
+  const book = { connectionId, libraryId, path };
   let server: ReadingProgress | null = null;
+  // What is known before the server is asked: it holds that version or a later one.
+  const before = await readMirror(connectionId, libraryId, path);
+  const asked = before?.version ?? 0;
   // Why the server's place is unknown (no client, or the request failed); null: it answered.
   let unknown: unknown = api ? null : new Error('no client for this connection');
   if (api) {
     try {
-      server = await api.readingProgress(libraryId, path, signal);
+      server = await readServerReading(api, connectionId, libraryId, path, signal);
     } catch (e) {
       if (signal?.aborted) throw e;
       // A dead token is never masked by the local places: the client flagged it, and a
@@ -253,19 +516,38 @@ export async function lookupReadingPlace(
       unknown = e;
     }
   }
-  const book = { connectionId, libraryId, path };
-  const [mirror, queue] = await withSendTurn(contentKeyOf(book), () =>
+  const [kept, queue] = await withSendTurn(contentKeyOf(book), () =>
     Promise.all([readMirror(connectionId, libraryId, path), readQueue()]),
   );
   // A save this tab sent or had refused since it was queued is not one the reader replays.
   const queued = queue.find((s) => sameBook(s, book) && !settledHere(s)) ?? null;
-  // A row older than the version this device acknowledged was read before a save of the book
-  // overtook it (the open's own replay, answered while the lookup waited its turn): the
-  // server no longer holds it, so it is neither where to open nor a place to offer.
-  if (server && server.version < (mirror?.version ?? 0)) server = null;
-  let best: ReadingPlace | null = server;
-  for (const place of [mirror?.place ?? null, queued]) {
-    if (place && (!best || timeOf(place) > timeOf(best))) best = place;
+  const clock = await deviceClockFor(connectionId);
+  let mirror = kept;
+  if (server && mirror) {
+    const row = server;
+    if (mirror.version === asked && row.version < knownVersion(before)) {
+      // The server's versions started again.
+      mirror = startedAgain(mirror, row, clock);
+      // Unless a save of the book was acknowledged since: on the versions as they are now.
+      await updateMirror(book, (entry) =>
+        entry.version === asked ? startedAgain(entry, row, clock) : entry,
+      );
+    } else if (row.version < mirror.version) {
+      // Read before a save of the book overtook it (the open's own replay, answered while the
+      // lookup waited its turn): the server no longer holds it, so it is neither where to open
+      // nor a place to offer.
+      server = null;
+    }
+  }
+  // Voided by the version standing now, not only as the restart is found: the queued copy keeps
+  // its old base, which the next open read as made since every new row.
+  const queuedPlace: KeptPlace | null =
+    queued && mirror ? onItsVersions({ ...mirror, place: queued }).place : queued;
+  const row = server && rowPlace(server);
+  let best: KeptPlace | null = row;
+  for (const place of [mirror?.place ?? null, queuedPlace]) {
+    if (place === queuedPlace && gaveWay(queuedPlace, mirror?.place ?? null, clock)) continue;
+    if (place && (!best || newer(place, best, clock))) best = place;
   }
   if (queued && server && diverges(queued, server) && queued.progression > server.progression) {
     best = queued;
@@ -277,14 +559,14 @@ export async function lookupReadingPlace(
       !(unknown instanceof TimeoutError && isReachable(connectionId));
     if (!offline || !(await localCopy(hasLocalCopy))) throw unknown;
   }
-  const fromServer = best !== null && best === server ? server : null;
+  const fromServer = best !== null && best === row ? server : null;
   const unseen =
     server &&
     best &&
     !fromServer &&
     !queued &&
     server.progression > best.progression &&
-    !seenBy(server, mirror, await getDeviceId())
+    !seenBy(server, mirror, clock.deviceId)
       ? server
       : null;
   return { place: best ? placeOf(best) : null, fromServer, unseen };
@@ -317,9 +599,7 @@ export async function adoptServerPlace(
   path: string,
   row: ReadingProgress,
 ): Promise<void> {
-  await withReaderPlaceLock(() =>
-    updateMirror({ connectionId, libraryId, path }, acknowledged(row, false)),
-  );
+  await withReaderPlaceLock(() => updateMirror({ connectionId, libraryId, path }, shown(row)));
 }
 
 // --- saving ----------------------------------------------------------------------------------
@@ -342,7 +622,7 @@ export async function captureReadingSave(
   const now = Date.now();
   const last = lastCaptured.get(key) ?? -Infinity;
   // Within a second of the last: not a clock set back, which captures follow.
-  const at = now <= last && last - now < 1000 ? last + 1 : now;
+  const at = now <= last && last - now < CAPTURE_AHEAD_MS ? last + 1 : now;
   lastCaptured.set(key, at);
   return {
     connectionId,
@@ -435,9 +715,10 @@ async function put(client: ApiClient, save: ReadingSave): Promise<ReadingProgres
   // clock with its own (plausibleUpdatedAt), and an own row at the same place is seen anyway.
   const thisSave = own && row.cfi === save.cfi && row.progression === save.progression;
   let seen = false;
-  await updateMirror(save, (entry) => {
+  await updateMirror(save, (entry, clock) => {
     seen = thisSave || seenBy(row, entry, save.device_id);
-    return thisSave ? acknowledged(row, true)(entry) : withNewerPlace(row)(entry);
+    const change = thisSave ? acknowledged(row, save) : withNewerPlace(rowPlace(row));
+    return change(entry, clock);
   });
   const answer: ReadingSaved = {
     connectionId: save.connectionId,
@@ -469,7 +750,7 @@ export async function saveReadingPlace(
   api: ApiClient | null,
   save: ReadingSave,
 ): Promise<ReadingProgressSaved | null> {
-  await updateMirror(save, withNewerPlace(save));
+  await updateMirror(save, withNewerPlace(capturePlace(save)));
   return sendThenFlush(api, save);
 }
 
@@ -582,20 +863,27 @@ const withSendTurn = keyedSerialQueue();
  * (`flushReadingConnection`) let the token be revoked under saves still on their way. */
 const withReplayTurn = serialQueue();
 
-/** Per book (`contentKey`), the time of the newest save this tab sent and had answered, or
- * had refused for good: a queued save of the book made no later is settled (superseded, or
+/** Per book (`contentKey`), the newest save this tab sent and had answered, or had refused
+ * for good (`captureOrder`): a queued save of the book made no later is settled (superseded, or
  * that very save), never sent after it. A replay claims its saves before it sends them, so
  * one it claimed can be overtaken by a reader's save meanwhile. */
-const settledUntil = new Map<string, number>();
+const settledUntil = new Map<string, ReadingSave>();
 
 function noteSettled(save: ReadingSave): void {
   const key = contentKeyOf(save);
-  if (timeOf(save) > (settledUntil.get(key) ?? -Infinity)) settledUntil.set(key, timeOf(save));
+  const until = settledUntil.get(key);
+  if (!until || captureOrder(save, until) > 0) settledUntil.set(key, save);
 }
 
-/** Whether `save` is settled in this tab (`settledUntil`). */
-const settledHere = (save: ReadingSave) =>
-  timeOf(save) <= (settledUntil.get(contentKeyOf(save)) ?? -Infinity);
+/** Whether `save` is settled in this tab (`settledUntil`), or never to be sent
+ * (`sentUnsettled`). Both its place in the order and its time must say so: a save from before
+ * the clock was set back can also have been made after one sent before the clock was ahead,
+ * and taken as settled it was never sent. One really made before it has left the queue. */
+const settledHere = (save: ReadingSave): boolean => {
+  if (sentUnsettled.has(queuedKey(save))) return true;
+  const until = settledUntil.get(contentKeyOf(save));
+  return until !== undefined && captureOrder(save, until) <= 0 && timeOf(save) <= timeOf(until);
+};
 
 /** The stored queue's read-modify-writes, in this tab and across tabs (`tabLock`): the tabs
  * of the web player share one queue. Storage only: a replay claims what it sends under it
@@ -603,14 +891,14 @@ const settledHere = (save: ReadingSave) =>
  * seconds. */
 const withStoredQueue = tabLock(READING_QUEUE_KEY);
 
-/** Queue `save`, the latest per book winning: by the time each was made, not the order the
- * writes come in (another tab's save, or a replay's, written after a newer one of the book
- * never puts the older place back). Whether it was written (`write`, by default best effort:
- * a failure is not told). */
+/** Queue `save`, the latest per book winning: by when each was made (`captureOrder`), not the
+ * order the writes come in (another tab's save, or a replay's, written after a newer one of
+ * the book never puts the older place back). Whether it was written (`write`, by default best
+ * effort: a failure is not told). */
 async function queueSave(save: Claimed<ReadingSave>, write = setItem): Promise<boolean> {
   return withStoredQueue(async () => {
     const queue = await readQueue();
-    if (queue.some((s) => sameBook(s, save) && timeOf(s) > timeOf(save))) return false;
+    if (queue.some((s) => sameBook(s, save) && captureOrder(s, save) > 0)) return false;
     const next = queue.filter((s) => !sameBook(s, save));
     next.push(save);
     await write(READING_QUEUE_KEY, next);
@@ -622,14 +910,14 @@ async function queueSave(save: Claimed<ReadingSave>, write = setItem): Promise<b
  * never holds a place older than one on its way (closed under the request, the older one was
  * replayed later over it). The lock only when there is one: every page turn sends a save. */
 async function queueAhead(save: ReadingSave): Promise<void> {
-  const older = (s: ReadingSave) => sameBook(s, save) && timeOf(s) < timeOf(save);
+  const older = (s: ReadingSave) => sameBook(s, save) && captureOrder(s, save) < 0;
   if ((await readQueue()).some(older)) await queueSave(save);
 }
 
 /** Drop a queued save of `sent`'s book made no later than it; whether any save is still
  * queued. The lock only when there is one to drop: every page turn sends a save. */
 async function dropQueuedBefore(sent: ReadingSave): Promise<boolean> {
-  const stale = (s: ReadingSave) => sameBook(s, sent) && timeOf(s) <= timeOf(sent);
+  const stale = (s: ReadingSave) => sameBook(s, sent) && captureOrder(s, sent) <= 0;
   const queued = await readQueue();
   if (!queued.some(stale)) return queued.length > 0;
   return withStoredQueue(async () => {

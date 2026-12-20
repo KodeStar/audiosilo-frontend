@@ -60,7 +60,8 @@ void i18n.use(initReactI18next).init({
 export async function ensureLanguage(code: SupportedCode): Promise<void> {
   if (i18n.hasResourceBundle(code, 'translation')) return;
   const catalog = await loadCatalog(code);
-  if (catalog) i18n.addResourceBundle(code, 'translation', catalog, true, true);
+  // Not deep: there is nothing of the language yet to merge its 155 KB into.
+  if (catalog) i18n.addResourceBundle(code, 'translation', catalog, false, true);
 }
 
 let switches = 0;
@@ -81,7 +82,7 @@ export function switchLanguage(code: SupportedCode): Promise<void> {
       // the language's strings fall back to English
     }
     if (mine !== switches) return latestSwitch;
-    // eslint-disable-next-line import/no-named-as-default-member -- the instance's own API.
+    // eslint-disable-next-line import/no-named-as-default-member, no-restricted-syntax -- the instance's own API, and the one place that switches.
     await i18n.changeLanguage(code);
   })();
   latestSwitch = run;

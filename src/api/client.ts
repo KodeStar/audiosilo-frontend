@@ -1974,12 +1974,13 @@ export class ApiClient {
     if (!map) throw new ReadalongMapError();
     return map;
   }
-  /** The caller's place in a book's ebook; null when they have none there yet. */
-  async readingProgress(libraryId: number, path: string, signal?: AbortSignal) {
+  /** The caller's place in a book's ebook; null when they have none there yet. `onClock` as
+   * for `getProgress`. */
+  async readingProgress(libraryId: number, path: string, signal?: AbortSignal, onClock?: OnClock) {
     const r = await this.request<ReadingProgressResponse>(
       'GET',
       `/libraries/${libraryId}/reading-progress`,
-      { query: { path }, signal },
+      { query: { path }, signal, onClock },
     );
     return r.reading_progress;
   }

@@ -21,6 +21,19 @@ import { Platform } from 'react-native';
 /** How long the top bar stays after it shows, or after the last touch on it. */
 export const CHROME_HIDE_MS = 4000;
 
+/** The blank margin above and below the text on every page (the reader document's `margin`,
+ * reader/src/reader.js), at least this tall. */
+export const PAGE_MARGIN = 32;
+
+/**
+ * How far the page moves down while the bar lies over it (fe#601): the part of the bar,
+ * `barHeight` tall, the page's own top margin leaves over the first line. Never more than
+ * the bottom margin, so only blank page goes out of sight there; the bar of a very large
+ * text size still covers a little.
+ */
+export const pageShift = (barHeight: number): number =>
+  Math.min(PAGE_MARGIN, Math.max(0, barHeight - PAGE_MARGIN));
+
 /** `hidden`: hidden by a wait or a page turn. `epoch` counts each show and each touch on the
  * bar, so the wait starts again from it. */
 export type ChromeState = { hidden: boolean; epoch: number };

@@ -76,17 +76,16 @@ jest.mock('@/reader/reading-progress', () => ({
 import { qk } from '@/api/query-keys';
 import { noteSuccess, useReachability } from '@/api/reachability';
 import type { Progress, ReadingProgress } from '@/api/types';
+import { type DeviceClock, readingSavedAt } from '@/reader/reading-progress';
 import { useSession } from '@/stores/session';
 
 import {
-  type DeviceClock,
   ListenFromReadingLine,
   listenFromReadingOffer,
   listeningSideOf,
   type ListeningSide,
   readingNewer,
   type ReadingOffer,
-  readingSavedAt,
   useListenFromReading,
 } from './listen-from-reading';
 /* eslint-enable import/first */
@@ -245,7 +244,10 @@ describe('the two clocks', () => {
     reading({ source: undefined, device_id: 'this-device', updated_at: iso(stamp) });
 
   it.each([
-    ['3 min fast', 3 * MIN],
+    ['right', 0],
+    ['4 min fast', 4 * MIN],
+    ['4 min slow', -4 * MIN],
+    ['10 min slow', -10 * MIN],
     ['an hour slow', -60 * MIN],
   ])("reads this device's own save by its own clock: %s", (_name, ahead) => {
     const clock = clockOf(ahead);
@@ -255,36 +257,36 @@ describe('the two clocks', () => {
     expect(readingNewer({ reading: own(T - MIN + ahead), listening, clock })).toBe(false);
   });
 
-  it("reads this device's own save by the server's clock where the server re-stamped it", () => {
-    // An hour fast: more than the server believes, so the row holds its own time.
-    const clock = clockOf(60 * MIN);
-    const listening = heard(T, 60 * MIN);
+  it.each([
+    ['10 min fast', 10 * MIN],
+    ['an hour fast', 60 * MIN],
+  ])("reads this device's own save re-stamped by the server by its clock: %s", (_name, ahead) => {
+    // More than the server believes, so the row holds its own time.
+    const clock = clockOf(ahead);
+    const listening = heard(T, ahead);
     expect(readingNewer({ reading: own(T + MIN), listening, clock })).toBe(true);
     expect(readingNewer({ reading: own(T - MIN), listening, clock })).toBe(false);
   });
 
-  it.each([
-    ['an hour fast', 60 * MIN],
-    ['an hour slow', -60 * MIN],
-  ])("reads an e-reader's push by the server's clock: %s", (_name, ahead) => {
-    const clock = clockOf(ahead);
-    const listening = heard(T, ahead);
-    const push = (trueTime: number) => reading({ updated_at: iso(trueTime) });
-    expect(readingNewer({ reading: push(T + MIN), listening, clock })).toBe(true);
-    expect(readingNewer({ reading: push(T - MIN), listening, clock })).toBe(false);
-  });
-
-  it("never hides another device's newer save, whichever of the two clocks is off", () => {
-    const other = reading({ source: undefined, device_id: 'phone', updated_at: iso(T + MIN) });
-    // This device's clock off either way, the other device's and the server's right.
-    for (const ahead of [60 * MIN, -60 * MIN]) {
-      expect(
-        readingNewer({ reading: other, listening: heard(T, ahead), clock: clockOf(ahead) }),
-      ).toBe(true);
-    }
-    // The server's an hour fast instead, both devices' right: its row is stamped ahead.
-    const listening = heard(T + 60 * MIN, -60 * MIN);
-    expect(readingNewer({ reading: other, listening, clock: clockOf(-60 * MIN) })).toBe(true);
+  // Another device's too (fe#683): read there, then listened here since, the offer goes,
+  // whichever way this device's clock is off.
+  describe.each([
+    ["an e-reader's push", {}],
+    ["another device's save", { source: undefined, device_id: 'phone' }],
+  ])("reads %s by the server's clock", (_origin, origin) => {
+    it.each([
+      ['right', 0],
+      ['10 min fast', 10 * MIN],
+      ['10 min slow', -10 * MIN],
+      ['an hour fast', 60 * MIN],
+      ['an hour slow', -60 * MIN],
+    ])('this clock %s', (_name, ahead) => {
+      const clock = clockOf(ahead);
+      const listening = heard(T, ahead);
+      const read = (trueTime: number) => reading({ ...origin, updated_at: iso(trueTime) });
+      expect(readingNewer({ reading: read(T + MIN), listening, clock })).toBe(true);
+      expect(readingNewer({ reading: read(T - MIN), listening, clock })).toBe(false);
+    });
   });
 
   it('reads an unreadable stamp as none', () => {

@@ -13,7 +13,7 @@ import {
 const t = i18n.t.bind(i18n);
 
 afterEach(async () => {
-  await i18n.changeLanguage('en');
+  await switchLanguage('en');
 });
 
 describe('bookSpeed', () => {

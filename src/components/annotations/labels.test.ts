@@ -16,7 +16,7 @@ describe('labelText', () => {
     try {
       expect(labelText(t, 'relisten')).toBe('Nochmal hören');
     } finally {
-      await i18n.changeLanguage('en');
+      await switchLanguage('en');
     }
   });
 

@@ -123,7 +123,7 @@ async function mountInPage({
   const container = document.createElement('div');
   document.body.append(container);
   const root = createRoot(container);
-  const draw = (known: boolean | undefined) =>
+  const draw = (known: boolean | undefined, along = readalong) =>
     root.render(
       <ReaderHost
         api={{ ebook } as unknown as ApiClient}
@@ -141,7 +141,7 @@ async function mountInPage({
         onEbook={onEbook}
         placeKnown={known}
         at={{ cfi: 'epubcfi(/6/2!/4/2)' }}
-        {...readalong}
+        {...along}
       />,
     );
   await act(async () => {
@@ -151,6 +151,11 @@ async function mountInPage({
   const placeFound = () =>
     act(async () => {
       draw(true);
+    });
+  /** The screen renders the host with other read-along props (a map that came). */
+  const follow = (along: ReaderReadalongProps) =>
+    act(async () => {
+      draw(placeKnown, along);
     });
   const reader = container.querySelector('iframe')!.contentWindow!;
   const posted = jest.spyOn(reader, 'postMessage').mockImplementation(() => {});
@@ -166,8 +171,28 @@ async function mountInPage({
       root.unmount();
       container.remove();
     });
-  return { ebook, onMessage, onLoadError, onReopen, say, types, unmount, posted, placeFound };
+  return {
+    ebook,
+    onMessage,
+    onLoadError,
+    onReopen,
+    say,
+    types,
+    unmount,
+    posted,
+    placeFound,
+    follow,
+  };
 }
+
+// jsdom's Blob has no `arrayBuffer()` (every browser the player runs in does).
+Blob.prototype.arrayBuffer ??= function arrayBuffer(this: Blob) {
+  return new Promise<ArrayBuffer>((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as ArrayBuffer);
+    reader.readAsArrayBuffer(this);
+  });
+};
 
 describe('ReaderHost (web) in a page', () => {
   it.each([true, false])(
@@ -189,7 +214,7 @@ describe('ReaderHost (web) in a page', () => {
         onEbook: jest.fn(),
         readalong: {
           readalongMap: { sections: [] },
-          readalongEbookSha256: ebookSha256(book),
+          readalongEbookSha256: await ebookSha256(book),
           followNarration: !following,
         },
       });
@@ -235,9 +260,124 @@ describe('ReaderHost (web) in a page', () => {
       readalong: { readalongMap: { sections: [] }, readalongEbookSha256: 'sha-old' },
     });
     await host.say({ type: 'ready' });
-    expect(onEbook).toHaveBeenCalledWith({ source: 'server', size: 4, sha256: ebookSha256(book) });
+    expect(onEbook).toHaveBeenCalledWith({
+      source: 'server',
+      size: 4,
+      sha256: await ebookSha256(book),
+    });
     expect(host.types()).toEqual(['open']);
     await host.unmount();
+  });
+
+  describe('a book no map could apply to (fe#234)', () => {
+    const map = { sections: [] };
+    /** A second file of the same size: another edition. */
+    const other = () => new Uint8Array([9, 9, 9, 9]).buffer;
+
+    it('opens unidentified, and is named only once a map comes, by the bytes it opened', async () => {
+      const book = new Uint8Array([1, 2, 3, 4]).buffer;
+      const sha256 = await ebookSha256(book);
+      const onEbook = jest.fn();
+      const host = await mountInPage({
+        ebook: jest.fn(async () => book),
+        onEbook,
+        readalong: { readalongPossible: false },
+      });
+      await host.say({ type: 'ready' });
+      expect(host.types()).toEqual(['open']);
+      expect(onEbook).not.toHaveBeenCalled();
+      // The bytes went to the reader with the open (a real transfer empties them here).
+      new Uint8Array(book).fill(0);
+      await host.follow({ readalongMap: map, readalongEbookSha256: sha256 });
+      await waitFor(() => expect(onEbook).toHaveBeenCalled());
+      expect(onEbook).toHaveBeenCalledWith({ source: 'server', size: 4, sha256 });
+      await waitFor(() => expect(host.types()).toContain('readalong'));
+      expect(host.posted.mock.calls.map(([m]) => m)).not.toContainEqual({
+        type: 'readalong',
+        map: null,
+      });
+      expect(host.ebook).toHaveBeenCalledTimes(1);
+      await host.unmount();
+    });
+
+    it('is named when a map turns possible, and gets no map of another ebook', async () => {
+      const onEbook = jest.fn();
+      const host = await mountInPage({ onEbook, readalong: { readalongPossible: false } });
+      await host.say({ type: 'ready' });
+      await host.follow({ readalongPossible: true });
+      await waitFor(() => expect(onEbook).toHaveBeenCalledTimes(1));
+      await host.follow({
+        readalongPossible: true,
+        readalongMap: map,
+        readalongEbookSha256: await ebookSha256(other()),
+      });
+      expect(host.types()).toEqual(['open']);
+      await host.unmount();
+    });
+
+    it('names the file of the reloaded document, not the one before it', async () => {
+      const onEbook = jest.fn();
+      let fetched!: (book: ArrayBuffer) => void;
+      const ebook = jest
+        .fn()
+        .mockResolvedValueOnce(new ArrayBuffer(4))
+        .mockImplementationOnce(() => new Promise((resolve) => (fetched = resolve)));
+      const host = await mountInPage({ ebook, onEbook, readalong: { readalongPossible: false } });
+      await host.say({ type: 'ready' });
+      // Reloading, its file on the way again, as the map comes.
+      await host.say({ type: 'ready' });
+      const sha256 = await ebookSha256(other());
+      await host.follow({ readalongMap: map, readalongEbookSha256: sha256 });
+      expect(onEbook).not.toHaveBeenCalled();
+      expect(host.types()).not.toContain('readalong');
+      await act(async () => fetched(other()));
+      await waitFor(() => expect(host.types()).toContain('readalong'));
+      expect(onEbook).toHaveBeenCalledTimes(1);
+      expect(onEbook).toHaveBeenCalledWith({ source: 'server', size: 4, sha256 });
+      await host.unmount();
+    });
+  });
+
+  it('drops the identity of a file a reload replaced while it was read', async () => {
+    let digested!: () => void;
+    const was = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+    const digest = jest
+      .fn(async () => new ArrayBuffer(32))
+      .mockImplementationOnce(
+        () => new Promise((resolve) => (digested = () => resolve(new ArrayBuffer(32)))),
+      );
+    Object.defineProperty(globalThis, 'crypto', {
+      value: { subtle: { digest } },
+      configurable: true,
+    });
+    const onEbook = jest.fn();
+    let fetched!: (book: ArrayBuffer) => void;
+    // The reader reloads only after an open, so the first file opens, then is read again.
+    const ebook = jest
+      .fn()
+      .mockResolvedValueOnce(new ArrayBuffer(4))
+      .mockImplementationOnce(() => new Promise((resolve) => (fetched = resolve)));
+    const host = await mountInPage({
+      ebook,
+      onEbook,
+      readalong: { readalongPossible: false },
+    });
+    try {
+      await host.say({ type: 'ready' });
+      const along = { readalongMap: { sections: [] }, readalongEbookSha256: '00'.repeat(32) };
+      await host.follow(along);
+      await waitFor(() => expect(digest).toHaveBeenCalledTimes(1));
+      await host.say({ type: 'ready' });
+      await act(async () => digested());
+      expect(onEbook).not.toHaveBeenCalled();
+      expect(host.types()).not.toContain('readalong');
+      await act(async () => fetched(new ArrayBuffer(4)));
+      await waitFor(() => expect(host.types()).toContain('readalong'));
+      expect(onEbook).toHaveBeenCalledTimes(1);
+    } finally {
+      if (was) Object.defineProperty(globalThis, 'crypto', was);
+      await host.unmount();
+    }
   });
 
   it('opens the book once when it arrives before the reader is ready', async () => {

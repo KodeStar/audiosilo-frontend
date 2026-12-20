@@ -9,7 +9,7 @@ import { endConnectFlow, kidsConnectAllowed } from '@/components/profiles/connec
 import { remember } from '@/lib/known-servers';
 import { forgetProxySets } from '@/lib/proxy-headers-store';
 import { resetProfilesForTests, useProfiles } from '@/stores/profiles';
-import i18n from '@/i18n';
+import { switchLanguage } from '@/i18n';
 import { useSession } from '@/stores/session';
 import { mountWithPortal } from '@/testing/render-overlay';
 import { seedProfile } from '@/testing/seed-profile';
@@ -2035,14 +2035,14 @@ describe("a single sign-on's return (?oidc=1)", () => {
         await waitFor(() => expect(screen.getByTestId('oidc-try-again')).toBeTruthy());
         await act(async () => jest.advanceTimersByTime(20_000));
         await act(async () => {
-          await i18n.changeLanguage('de');
+          await switchLanguage('de');
         });
         await act(async () => jest.advanceTimersByTime(10_000));
         await fireEvent.press(screen.getByTestId('oidc-try-again'));
         expect(mockApi.oidcFinish).toHaveBeenCalledTimes(2);
       } finally {
         await act(async () => {
-          await i18n.changeLanguage('en');
+          await switchLanguage('en');
         });
         jest.useRealTimers();
       }

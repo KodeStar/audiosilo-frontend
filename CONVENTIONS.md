@@ -155,7 +155,8 @@ can never log anyone out (`{ authReset, cacheReset }`):
   and switches when the chunk lands), so a string needed in every language at once has its own table (`fell-asleep-notes.ts`, held
   to the catalogs by its test). Native starts with English alone too (`i18n/catalogs.ts`, PERF-SPIKE
   P5): the others stay in its one bundle but are `require()`d only when `switchLanguage` asks for
-  one, so never `i18n.changeLanguage` directly (tests included: the catalog would not be in). A new module for the first screen keeps a static import; one
+  one, so never `i18n.changeLanguage` directly (tests included: the catalog would not be in; a
+  `no-restricted-syntax` lint rule says so). A new module for the first screen keeps a static import; one
   for an overlay or a listener goes behind `deferred` in a web file, never in a shared one
   (native must not change).
   The web export writes its startup scripts and CSS, route chunks, language catalogs and fonts
@@ -1362,7 +1363,10 @@ reads while `ebooks` is unknown, offline, never when it is `false`). The route i
   only with Safari 17.4 and Chrome 117 (the app's iOS floor is 16.4). A foliate bug is fixed
   on our side, never in the vendored copy: `reader/src/render-guard.js` skips the paginator's
   relayout (its ResizeObserver's `render()`) while the section it shows has no root or body
-  yet, which threw in `columnize` when the frame resized during a section load (fe#239). Its
+  yet, which threw in `columnize` when the frame resized during a section load (fe#239), or is
+  still the frame's `about:blank`, which relocated to a place in no section (fe#257);
+  `render-guard-paginator.test.mjs` runs it on the vendored paginator itself, so a re-vendor
+  that leaves the guard dead fails. Its
   `watchRelayouts` reads each relocate where the paginator dispatches it (foliate's view
   drops the reason): a relayout (a resize, a rotation, a new text size, fonts loaded) goes to
   the host as `progress` with `relayout: true`, which the host shows and never saves, since
@@ -1522,14 +1526,49 @@ reads while `ebooks` is unknown, offline, never when it is `false`). The route i
   finds itself already there, is made on the acknowledged version, never on the one read
   while the acknowledgement was still being written. The answer's
   `seen` says which;
-  the offer "Jump there?" (`jumpOffer`) is judged against the page on screen. The lookup opens at
+  the offer "Jump there?" (`jumpOffer`) is judged against the page on screen. **Which place is the
+  newest is told on one clock, this device's** (`newer`, `readingSavedAt`, fe#683), in the lookup,
+  in the mirror and on the book page alike: a capture made here as it stands; a row of the
+  server's (its `row_version` kept in the mirror) by the server's clock (`knownSkew`, measured
+  from the row's own answer too) when an e-reader or another device saved it, since the server
+  orders the saves by its own clock and it is the one usually kept right; this device's own row as
+  it stands, unless this clock is more than 5 minutes ahead, when the server put its own time on
+  it. That time is when the save arrived, so it never beats a page captured here (the mirror
+  keeps its own save as it was captured). One order needs no clock (`madeSince`): a page turned here
+  on the version of the server's row, whoever saved it, or a later one, is the newer, whatever the
+  stamps, since the skew can be unknown or out of date (offline), this clock set back since and
+  another's a little fast. Nor does the order of a row stored since a place the server held (its row kept
+  here, or this device's acknowledged save: `saved_version`) and no further on (`storedSince`) need one:
+  `ResolvePlace` keeps a save that never saw the stored place only from further on, so that row
+  is the newer, whatever the stamps (the server's own clock wrong: the phone's page back was
+  opened over here, then replaced). A row further on may be a diverged save, however old: the
+  clocks decide, and it is offered. A page whose version is past the one acknowledged has none to go by (the
+  server's versions started again, a backup restored: `onItsVersions`). One stamped later than
+  this clock says now was captured before the clock was set back, so when is not known, which is
+  not the oldest: what the versions leave open, it stands against a row of the server's (`unordered`),
+  and a row further on is offered. Once the open reader has shown that row (`shown`), over 1% away, the page gives
+  way to it: a Jump whose own save was never made reopened at the page, nothing offered. Its queued
+  copy does too, once the mirror holds a row in its place (`gaveWay`). Taken as the oldest, it gave way to another device's place 30
+  minutes older, with nothing offered. Read raw, a
+  clock 10 minutes off opened the book at the older of two places. Two places this clock stamped
+  (the queue's saves, and this device's own row with its time as sent) go by their own times, but one
+  from before the clock was set back is earlier than any
+  made since (`captureOrder`): by time alone it was replayed over the page read since. A queued save
+  counts as settled (`settledHere`) only when its time says so too: a page read on the fast clock
+  after one was sent on the right clock was never sent. The lookup opens at
   the newest place, or at a queued save the server will keep (diverged and further on);
   opening at a local place, a server row this device never saw comes back as `unseen` (no save
   of the book queued; only a row further on than that place; the local places read once a
   save of the book in flight is answered), which the screen takes as the first answer, so
   Jump shows at the open after a replay from Home (fe#173). A row older than the version this
   device acknowledged (read before the open's own replay was answered) counts as no row: the
-  server no longer holds it, so the reader neither opens there nor offers it. The answer's `seen` also counts the very version this
+  server no longer holds it, so the reader neither opens there nor offers it. One older than the
+  version known before the request went out (acknowledged, or that of a row kept here and not
+  shown yet: `knownVersion`) is no late answer: the server's versions
+  started again (a backup restored, the row deleted), so the acknowledgement is void, in the
+  mirror too (`startedAgain`: version 0, or the row's when it is this device's own), and the
+  clocks decide (a row kept from before counts as no later than now, so the next page turned here
+  is the newer). The answer's `seen` also counts the very version this
   device acknowledged (one version is one write). The open reader marks that version seen
   as soon as it is acknowledged, so a late save cannot show its offer again while the mirror
   write is pending. A newer unseen version can still offer. With no answer from the server
@@ -1576,10 +1615,15 @@ reads while `ebooks` is unknown, offline, never when it is `false`). The route i
   edges, the cards; never the book's frame), so a keyboard user tabbing out of the book
   brings the hidden bar back. While it can hide, the bar lies over the page (in the apps an
   `Animated.View`, a slide that reduce motion drops), so showing it never lays the book out
-  again. On the web, which cannot tell a screen reader is on, the hidden bar stays mounted,
-  only slid off the top (a CSS transform, never `display:none`, `aria-hidden` or `inert`): a
-  virtual cursor still reaches Close and Contents, any focus arriving in it shows and holds
-  it (`focusHoldsBar`), and it comes before the book in the DOM, so Close is the first Tab
+  again. The page moves down under it meanwhile, clear of the first line (`pageShift`, fe#601):
+  a transform of the bar's measured height less the page's own 32 px margin (`PAGE_MARGIN`,
+  the document's `margin`, which a test keeps in step), never more than that margin, so only
+  blank page goes out of sight at the foot. The web starts it 300 ms late (`delay-300`, with reduced
+  motion too), after a double click that selects a word: its first click shows the bar. On the web,
+  which cannot tell a screen reader is on, the hidden bar stays mounted, only slid off the top (a
+  CSS transform, never `display:none`, `aria-hidden` or `inert`): a virtual cursor still reaches
+  Close and Contents, any focus arriving in it shows and holds it (`focusHoldsBar`), and it
+  comes before the book in the DOM, so Close is the first Tab
   stop and Shift+Tab out of the book lands on it. The room above the page is the page's
   colour and holds its largest top inset per window size (`useHeldTopInset`, each size its
   own, keyed by the insets' own
@@ -1654,6 +1698,19 @@ reader follows the narration in the book with it.
   Nothing is held for a document that is not ready: each `ready` gets the map, then the place,
   then `follow` when the last document last said it followed (else `followNarration`). A
   document that never had a map is sent none.
+  **The map waits for its EPUB** (`holds`, one rule for both hosts, fe#235): with `onEbook` a
+  host calls `opening()` as it starts on a document's file (before that document's `ready`
+  reaches the hook) and `identify` once it has the bytes; until their SHA-256 is
+  `readalongEbookSha256` nothing at all is said of the map (never `map: null`: the reader would
+  answer `none`, a Text tab would take it as a map naming nothing, and following would stop).
+  **The file is hashed only when a map could apply** (fe#234): `readalongPossible`
+  (`BookReadalong.possible`: a map ready, stale or kept) false opens it unhashed, and `identify`
+  puts the naming off until that turns or a map comes, then names the bytes that were opened
+  before the map goes: the web from a Blob kept as the bytes were handed over (never a second
+  fetch, which could be another edition), the app from the file while its `ebookStamp` (size,
+  time written) is the one it opened, else no map. The app then reads one byte first, so a
+  download that does not read still gives way to the server's file. The web hashes with
+  `crypto.subtle`, in JS where a plain-HTTP page has none.
 - **The core** (`reader/src/readalong.js`, ported from the spike's `readalong-core.js`): the map
   is indexed only once the book shows its first place (`attach` after `opened`: a follow `goTo`
   racing the opening one would supersede it); spans sort by time (`indexMap`, a section by the
@@ -2316,8 +2373,8 @@ again too: a token made on a device ends with the sign-ins made there (the serve
   stamps are compared on this device's clock** (fe#643, `readingSavedAt`, `listeningSideOf`,
   `knownSkew`): a listening row and a KOReader push carry the server's clock, this device's own
   reading save its own (the server's once the server re-stamped one over 5 minutes ahead), and
-  another device's a clock nothing here knows, read as whichever of the two makes it later (too
-  new only offers). **The map is asked once per place** (`useTimeAtReading`), and only while the
+  another device's is read on the server's too (fe#683; the rule is the reader's, "The place"
+  above). **The map is asked once per place** (`useTimeAtReading`), and only while the
   page's screen is focused (it stays mounted under the reader, where every page read is a new
   place, and the map let go between two was read again for each): the download's
   copy when it is the map the book names (`readalongSource`), else the server's; `useMapNotes`

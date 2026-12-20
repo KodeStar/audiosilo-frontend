@@ -33,6 +33,9 @@ test('a document lays out only with its root element and its body', () => {
   assert.equal(canLayout(loaded), true);
   assert.equal(canLayout({ documentElement: {}, body: null }), false);
   assert.equal(canLayout({ documentElement: null, body: null }), false);
+  // The frame's own empty page, before the section's document has come.
+  assert.equal(canLayout({ ...loaded, URL: 'about:blank' }), false);
+  assert.equal(canLayout({ ...loaded, URL: 'blob:https://h/1' }), true);
   // A frame taken out of the page has no document at all.
   assert.equal(canLayout(null), false);
   assert.equal(canLayout(undefined), false);

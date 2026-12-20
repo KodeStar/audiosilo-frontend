@@ -1,7 +1,7 @@
 import { act, render, screen } from '@testing-library/react-native';
 
 import type { Book } from '@/api/types';
-import i18n, { switchLanguage } from '@/i18n';
+import { switchLanguage } from '@/i18n';
 
 // The tile itself (cover, progress, menu) has its own tests: this one reads its caption.
 jest.mock('../cover-tile', () => ({
@@ -44,7 +44,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   jest.useRealTimers();
-  await i18n.changeLanguage('en');
+  await switchLanguage('en');
 });
 
 // fe#162: the grid's "added" caption kept the language and minute of its first render.

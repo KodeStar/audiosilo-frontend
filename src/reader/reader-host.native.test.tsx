@@ -46,6 +46,10 @@ const mockLocalEbook = jest.fn(async (_a: unknown) => ({
   uri: 'file:///cache/book.epub',
   size: CHUNK_BYTES + 5,
 }));
+/** The local file's size and time, as the device has them. */
+let mockStamp = '1:1';
+/** A local file that does not read. */
+let mockUnreadable: string | null = null;
 const mockIdentifyEbook = jest.fn(async (_file: unknown, source: string) => ({
   source,
   size: CHUNK_BYTES + 5,
@@ -54,8 +58,11 @@ const mockIdentifyEbook = jest.fn(async (_file: unknown, source: string) => ({
 jest.mock('./ebook-file.native', () => ({
   localEbook: (a: unknown) => mockLocalEbook(a),
   identifyEbook: (file: unknown, source: string) => mockIdentifyEbook(file, source),
-  chunkReader: (uri: string) => async (position: number, length: number) =>
-    `${uri}@${position}+${length}`,
+  ebookStamp: () => mockStamp,
+  chunkReader: (uri: string) => async (position: number, length: number) => {
+    if (uri === mockUnreadable) throw new Error('EIO');
+    return `${uri}@${position}+${length}`;
+  },
 }));
 jest.mock('./reader-html.native', () => ({ READER_HTML: '<!doctype html><title>Reader</title>' }));
 // A book's download (the store has its own tests): the host hands its EPUB to the file lookup.
@@ -158,6 +165,8 @@ function fakeAppState() {
 beforeEach(() => {
   mockViews.length = 0;
   jest.clearAllMocks();
+  mockStamp = '1:1';
+  mockUnreadable = null;
   mockIdentifyEbook.mockReset().mockImplementation(async (_file, source) => ({
     source,
     size: CHUNK_BYTES + 5,
@@ -610,6 +619,54 @@ describe('ReaderHost (app) read-along', () => {
       }
     },
   );
+
+  describe('a book no map could apply to (fe#234)', () => {
+    const sha = { readalongMap: small, readalongEbookSha256: 'sha-server' };
+
+    it('opens without reading the whole file, and names it before the map that comes late', async () => {
+      const onEbook = jest.fn();
+      const along = await mountAlong({ onEbook, readalongPossible: false });
+      await say({ type: 'ready' });
+      await waitFor(() => expect(types()).toContain('chunk'));
+      expect(latest().posted[0]).toMatchObject({ type: 'open', size: CHUNK_BYTES + 5 });
+      expect(mockIdentifyEbook).not.toHaveBeenCalled();
+      let identified!: () => void;
+      mockIdentifyEbook.mockImplementationOnce(
+        (_file, source) =>
+          new Promise((resolve) => {
+            identified = () => resolve({ source, size: CHUNK_BYTES + 5, sha256: 'sha-server' });
+          }),
+      );
+      await act(async () => along.rerender(sha));
+      expect(types()).not.toContain('readalong');
+      await act(async () => identified());
+      expect(onEbook).toHaveBeenCalledTimes(1);
+      expect(latest().posted).toContainEqual({ type: 'readalong', map: small });
+    });
+
+    it('gets no map once another file took its path (the download made again)', async () => {
+      const onEbook = jest.fn();
+      const along = await mountAlong({ onEbook, readalongPossible: false });
+      await say({ type: 'ready' });
+      await waitFor(() => expect(types()).toContain('chunk'));
+      mockStamp = '1:2';
+      await act(async () => along.rerender(sha));
+      expect(onEbook).not.toHaveBeenCalled();
+      expect(types()).not.toContain('readalong');
+    });
+
+    it('still opens the server’s file when the download’s does not read', async () => {
+      const saved = 'file:///downloads/book.epub';
+      mockDownloaded.mockReturnValueOnce({ manifest: { ebookUri: saved } });
+      mockLocalEbook.mockResolvedValueOnce({ uri: saved, size: 9 });
+      mockUnreadable = saved;
+      await mountAlong({ onEbook: jest.fn(), readalongPossible: false });
+      await say({ type: 'ready' });
+      await waitFor(() => expect(types()).toContain('chunk'));
+      expect(mockLocalEbook).toHaveBeenCalledTimes(2);
+      expect(latest().posted[0]).toMatchObject({ type: 'open', size: CHUNK_BYTES + 5 });
+    });
+  });
 
   it('sends a small map whole once ready, the place, and follow when asked to follow', async () => {
     await mountAlong({ readalongMap: small, followNarration: true });

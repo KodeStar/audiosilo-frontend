@@ -47,7 +47,7 @@ describe('resolveLanguage', () => {
 
 describe('catalog switching', () => {
   afterEach(async () => {
-    await i18n.changeLanguage('en');
+    await switchLanguage('en');
   });
 
   it('resolves translated strings per active language', async () => {
@@ -66,6 +66,8 @@ describe('catalog switching', () => {
     i18n.options.supportedLngs = [...(prevSupported || []), 'zz'];
     i18n.addResourceBundle('zz', 'translation', { settings: { title: 'Zz Settings' } });
     try {
+      // Not a language the app has, so not one `switchLanguage` takes.
+      // eslint-disable-next-line no-restricted-syntax
       await i18n.changeLanguage('zz');
       expect(i18n.language).toBe('zz');
 
@@ -87,7 +89,7 @@ describe('catalog switching', () => {
 
 describe('plural forms', () => {
   afterEach(async () => {
-    await i18n.changeLanguage('en');
+    await switchLanguage('en');
   });
 
   it('picks the one form for a count of 1 and the other form otherwise', async () => {

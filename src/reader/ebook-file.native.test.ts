@@ -133,6 +133,7 @@ import {
   chunkReader,
   clearEbookCache,
   hasLocalEbook,
+  ebookStamp,
   identifyEbook,
   localEbook,
 } from './ebook-file.native';
@@ -172,6 +173,15 @@ it('identifies the selected native file by its actual bytes and length', async (
     sha256: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
   });
   expect(mockBytes).toHaveBeenCalledWith(SAVED);
+});
+
+it('stamps a file so another written over it, the same size too, is told apart', () => {
+  mockTree.set(SAVED, 1234);
+  mockTimes.set(SAVED, 1);
+  const stamp = ebookStamp(SAVED);
+  expect(ebookStamp(SAVED)).toBe(stamp);
+  mockTimes.set(SAVED, 2);
+  expect(ebookStamp(SAVED)).not.toBe(stamp);
 });
 
 describe('localEbook', () => {

@@ -71,7 +71,7 @@ import { hasLocalEbook } from './ebook-file';
 import { useNarration } from './narration';
 import { FollowPill, followPillRoom, PageEdges, turnPage, usePageEdges } from './page-edge';
 import type { ReaderPlace, TocEntry } from './protocol';
-import { useReaderChrome } from './reader-chrome';
+import { pageShift, useReaderChrome } from './reader-chrome';
 import { ReaderHost } from './reader-host';
 import { type ReaderHostEvent, type ReaderHostHandle, ReaderStartError } from './reader-host-types';
 import {
@@ -166,9 +166,10 @@ const loadFailure = (e: unknown): ReaderFailure =>
  * Immersive mode (fe#246, `useReaderChrome`): the top bar lies over the page and hides a few
  * seconds after it shows or at the first page turn, the status bar with it in the apps; a tap
  * in the middle of the page shows it again, as (web) the keyboard's focus on the screen's own
- * controls does. Off in the reader menu, and never with a screen reader on: the bar then
- * sits above the page. The web cannot tell a screen reader is on, so there the hidden bar
- * stays in the page, slid off its top, ahead of the book in the focus order.
+ * controls does. The page moves down clear of it meanwhile (`pageShift`). Off in the reader
+ * menu, and never with a screen reader on: the bar then sits above the page. The web cannot
+ * tell a screen reader is on, so there the hidden bar stays in the page, slid off its top,
+ * ahead of the book in the focus order.
  */
 export function ReaderScreen({
   connectionId,
@@ -220,6 +221,7 @@ export function ReaderScreen({
   const {
     map: readalongMap,
     ebookSha256: mapEbookSha,
+    possible: mapPossible,
     onEbook,
   } = useBookReadalong({ connectionId, libraryId, path }, book, readable, narration.narrating);
   // What the reader made of the map, and whether it follows the narration (null: it never
@@ -430,6 +432,7 @@ export function ReaderScreen({
   // hidden bar (`focusHoldsBar`).
   const [menuOpen, setMenuOpen] = useState(false);
   const [focusIn, setFocusIn] = useState(false);
+  const [barHeight, setBarHeight] = useState(0);
   const topBar = useRef<ComponentRef<typeof View>>(null);
   const chrome = useReaderChrome({
     autoHide: autoHideOn,
@@ -611,7 +614,11 @@ export function ReaderScreen({
   // The top bar: close, the title and where the reader is, then the narration, the contents,
   // the text size and the reading settings.
   const bar = (
-    <View className="flex-row items-center gap-1 border-b border-border px-2 py-1.5">
+    <View
+      testID="reader-bar"
+      className="flex-row items-center gap-1 border-b border-border px-2 py-1.5"
+      onLayout={(e) => setBarHeight(e.nativeEvent.layout.height)}
+    >
       <Button
         variant="ghost"
         size="icon"
@@ -738,10 +745,23 @@ export function ReaderScreen({
           }}
         >
           {immersive ? null : bar}
-          <View className="relative flex-1" onLayout={edges.onLayout}>
+          <View className="relative flex-1 overflow-hidden" onLayout={edges.onLayout}>
             {ready && !shown ? (
               // The page ends above the follow pill while it shows (fe#192).
-              <View testID="reader-page" className="flex-1" style={followPillRoom(!!followLabel)}>
+              // Under the bar it moves down clear of it: a transform, so the book is never
+              // laid out again for it. The web waits out a double click first (reduced
+              // motion too): moved between its two clicks, the page had it select a word of
+              // the next line.
+              <View
+                testID="reader-page"
+                className="flex-1 web:transition-transform web:delay-300 web:duration-200 web:motion-reduce:duration-0"
+                style={[
+                  followPillRoom(!!followLabel),
+                  immersive && {
+                    transform: [{ translateY: chrome.shown ? pageShift(barHeight) : 0 }],
+                  },
+                ]}
+              >
                 <ReaderHost
                   key={attempt}
                   ref={host}
@@ -768,6 +788,7 @@ export function ReaderScreen({
                   }}
                   readalongMap={readalongMap}
                   readalongEbookSha256={mapEbookSha}
+                  readalongPossible={mapPossible}
                   onEbook={onEbook}
                   readalongPosition={narration.readalongPosition}
                   onSeek={narration.onSeek}

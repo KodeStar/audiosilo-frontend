@@ -45,6 +45,11 @@ export type ReaderReadalongProps = {
   /** Digest of the EPUB the map describes. A host with `onEbook` withholds maps until
    * this matches the bytes it selected, including during a server fallback. */
   readalongEbookSha256?: string;
+  /** False while the book has no map that could apply (none ready, stale or kept on the
+   * device, `BookReadalong.possible`): the host opens the EPUB without reading and hashing
+   * all of it first (fe#234), and identifies it once this turns or a map comes. Absent:
+   * possible. */
+  readalongPossible?: boolean;
   /** The narration's place now (whole-book seconds, speed, playing), or null while there is
    * none (another book playing): read once a second while a map is in, and on
    * `syncPosition()`. */
@@ -97,7 +102,8 @@ export type ReaderHostProps = ReaderReadalongProps & {
    * Called before any file of it exists; never on the web, which keeps no cache. */
   onFetch?: () => void;
   /** The EPUB actually selected for this session. Never the unreadable download's
-   * recorded identity when the host falls back to the server's file. */
+   * recorded identity when the host falls back to the server's file. Not said while no map
+   * could apply (`readalongPossible`). */
   onEbook?: (ebook: OpenedEbook) => void;
   /** The reader document was made again (the app's WebView after its content process
    * died, the web's frame after it reloaded): the book shows again with its next

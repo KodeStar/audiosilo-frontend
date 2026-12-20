@@ -595,6 +595,8 @@ describe('useServerReadingProgress', () => {
       1,
       'Author/Book',
       expect.anything(),
+      // The answer's clock, which the row's time is read with.
+      expect.any(Function),
     );
     expect(qc.getQueryData(qk.readingProgress('c1', 1, 'Author/Book'))).toEqual(READING_ROW);
     expect(qc.getQueryData(qk.readingPlace('c1', 1, 'Author/Book'))).toBeUndefined();
