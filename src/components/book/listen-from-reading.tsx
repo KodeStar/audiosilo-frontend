@@ -11,17 +11,16 @@ import type { Book, Chapter, ReadingProgress } from '@/api/types';
 import { useDownloadedReadalong } from '@/downloads/store';
 import { contentKey, isKeyOf } from '@/lib/content-key';
 import { describePlace, MOVE_THRESHOLD_S, timeOf } from '@/playback/place-reconcile';
-import {
-  getDeviceId,
-  knownSkew,
-  type PlacedProgress,
-  placeKey,
-  serverTimeOf,
-} from '@/playback/progress-sync';
+import { type PlacedProgress, placeKey, serverTimeOf } from '@/playback/progress-sync';
 import { canRead } from '@/reader/can-read';
 import { readalongReady } from '@/reader/readalong-gating';
 import { timeAtCfi } from '@/reader/readalong-map';
-import { onReadingSaved } from '@/reader/reading-progress';
+import {
+  type DeviceClock,
+  deviceClockFor,
+  onReadingSaved,
+  readingSavedAt,
+} from '@/reader/reading-progress';
 import { downloadedReadalongQuery, readalongSource } from '@/reader/use-book-readalong';
 import { onConnectionRemoved } from '@/stores/session';
 
@@ -41,10 +40,6 @@ type Reading = Pick<ReadingProgress, 'cfi' | 'updated_at' | 'device_id' | 'devic
  * and whether the book is finished. Null: never started. */
 export type ListeningSide = { position: number; savedAt: number; finished: boolean } | null;
 
-/** What reads the two sides' stamps on one clock, this device's: its id, and how far the
- * server's clock is ahead of it (ms, `knownSkew`). */
-export type DeviceClock = { deviceId: string; skewMs: number };
-
 /** "Listen from there": the reading place's narration time, and who read there. */
 export type ReadingOffer = {
   /** Whole-book seconds: the start of the sentence the reading place is at. */
@@ -58,31 +53,6 @@ export type ReadingOffer = {
   /** The reading row's `device_id|updated_at`: pressed once, the line goes. */
   key: string;
 };
-
-/** A device's stamp further ahead of the server's clock than this is replaced by the
- * server's own time (`plausibleUpdatedAt`, audiosilo-server `internal/catalog`). */
-const SERVER_RESTAMP_MS = 5 * 60_000;
-
-/**
- * When a reading row was saved, by this device's clock (ms; 0: no readable stamp), from whose
- * clock stamped it (a listening row is always the server's; a reading row is not):
- * - a KOReader push: the server's clock;
- * - this device's own save: this device's, so as it stands, unless this clock is so far ahead
- *   that the server put its own time on it;
- * - another device's save: a clock nothing here knows. It agrees with this device's or with
- *   the server's (whichever of the two is right), so the later of those readings: a row taken
- *   as too new only offers, one taken as too old hides the offer. Pure.
- */
-export function readingSavedAt(
-  reading: Pick<Reading, 'updated_at' | 'device_id' | 'source'>,
-  { deviceId, skewMs }: DeviceClock,
-): number {
-  const asServer = serverTimeOf(reading.updated_at, skewMs) || 0;
-  if (reading.source === 'koreader') return asServer;
-  const asDevice = timeOf(reading.updated_at);
-  if (reading.device_id === deviceId && skewMs >= -SERVER_RESTAMP_MS) return asDevice;
-  return Math.max(asDevice, asServer);
-}
 
 /**
  * The map-free half of the gate (decision 17): a reading row, written after the listening
@@ -271,8 +241,8 @@ function useDeviceClock(connectionId: string, when: string | null): DeviceClock 
   useEffect(() => {
     if (when === null) return;
     let live = true;
-    void Promise.all([getDeviceId(), knownSkew(connectionId)])
-      .then(([deviceId, skewMs]) => live && setClock({ connectionId, deviceId, skewMs }))
+    void deviceClockFor(connectionId)
+      .then((now) => live && setClock({ connectionId, ...now }))
       // No device id to be had: no offer (as `useListeningOffer`).
       .catch(() => undefined);
     return () => {

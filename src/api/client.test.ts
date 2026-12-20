@@ -1767,7 +1767,9 @@ describe('ApiClient user state (Phase 1b)', () => {
       }));
       const onClock = jest.fn();
       await c().getProgress(2, 'Saga/Book 1', undefined, onClock);
-      expect(onClock).toHaveBeenCalledWith({
+      await c().readingProgress(2, 'Saga/Book 1', undefined, onClock);
+      expect(onClock).toHaveBeenCalledTimes(2);
+      expect(onClock).toHaveBeenLastCalledWith({
         date: Date.parse('2026-12-18T12:05:00Z'),
         sentAt: expect.any(Number),
         answeredAt: expect.any(Number),

@@ -1526,7 +1526,17 @@ reads while `ebooks` is unknown, offline, never when it is `false`). The route i
   finds itself already there, is made on the acknowledged version, never on the one read
   while the acknowledgement was still being written. The answer's
   `seen` says which;
-  the offer "Jump there?" (`jumpOffer`) is judged against the page on screen. The lookup opens at
+  the offer "Jump there?" (`jumpOffer`) is judged against the page on screen. **Which place is the
+  newest is told on one clock, this device's** (`newer`, `readingSavedAt`, fe#683), in the lookup,
+  in the mirror and on the book page alike: a capture made here as it stands; a row of the
+  server's (marked `server_clock` in the mirror) by the server's clock (`knownSkew`, measured
+  from the row's own answer too) when an e-reader or another device saved it, since the server
+  orders the saves by its own clock and it is the one usually kept right; this device's own row as
+  it stands, unless this clock is more than 5 minutes ahead, when the server put its own time on
+  it. That time is when the save arrived, so it never beats a page captured here (the mirror
+  keeps its own save as it was captured). Read raw, a clock 10 minutes off opened the book at the
+  older of two places. The queue's own comparisons stay raw: all its saves are captures made here.
+  The lookup opens at
   the newest place, or at a queued save the server will keep (diverged and further on);
   opening at a local place, a server row this device never saw comes back as `unseen` (no save
   of the book queued; only a row further on than that place; the local places read once a
@@ -2336,8 +2346,8 @@ again too: a token made on a device ends with the sign-ins made there (the serve
   stamps are compared on this device's clock** (fe#643, `readingSavedAt`, `listeningSideOf`,
   `knownSkew`): a listening row and a KOReader push carry the server's clock, this device's own
   reading save its own (the server's once the server re-stamped one over 5 minutes ahead), and
-  another device's a clock nothing here knows, read as whichever of the two makes it later (too
-  new only offers). **The map is asked once per place** (`useTimeAtReading`), and only while the
+  another device's is read on the server's too (fe#683; the rule is the reader's, "The place"
+  above). **The map is asked once per place** (`useTimeAtReading`), and only while the
   page's screen is focused (it stays mounted under the reader, where every page read is a new
   place, and the map let go between two was read again for each): the download's
   copy when it is the map the book names (`readalongSource`), else the server's; `useMapNotes`
