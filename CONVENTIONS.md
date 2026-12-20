@@ -4022,9 +4022,13 @@ media GETs only.
   `ended` at a file's natural end; when another file follows, `service.web.ts` ignores it
   (the store keeps its intent through the next file's load, under the same 3 s watchdog as
   a transcoded seek), so a chapter sleep timer aimed at that boundary finds the book live and
-  pauses it. A load plays on `loadedmetadata` only if `pendingAutoplay` is still set (a
-  `pause()` inside the load, the listener's or the sleep timer's, clears it and settles the
-  snapshot on `paused`). A pause the element makes itself (an OS interruption) clears it too, in
+  pauses it. Whether the next file plays is `wantsPlay`'s to say, never the element's state: one
+  that has ended takes no `pause()`, so a pause landing at a file's end (a press, the sleep
+  timer) would be lost and the next file play (fe#681). It is the one wish every load goes by
+  (the next file, a skip, a transcoded seek, the download swap): set by a play, cleared by a
+  pause, read again at `loadedmetadata` (a `pause()` inside the load clears it and settles the
+  snapshot on `paused`). Held at a file's end, the next file loads paused at its start, the
+  place saved there. A pause the element makes itself (an OS interruption) clears it too, in
   the start window as well, so a later transcoded seek or skip never starts the book; a 'pause'
   event while the current load awaits its metadata (the browser's own around a src change) or
   one landing after a play went out is not that pause. A transcoded stream is never requested

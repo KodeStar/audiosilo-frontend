@@ -248,16 +248,18 @@ class WebPlaybackService implements PlaybackService {
    * failed: a load of a failed source asks for it afresh (`freshUrl`). */
   private loadingUrl: string | null = null;
   private failedUrl: string | null = null;
-  /** Playback is intended but hasn't started yet: set by an autoplaying load (the
-   * advance to the next file, a skip or a transcoded seek while playing) and by `play()`
-   * on a transcoded track; cleared on `playing`, `error`, `pause()`, `reset()` and a pause
-   * the element made itself (an OS interruption in the start window: see the 'pause'
-   * listener for the ones it ignores). A load plays only if this is still set when its
-   * metadata arrives, so a pause inside the window (the listener's, or the sleep timer's at
-   * a chapter end) holds. A transcoded
-   * seek reloads the source, so the window recurs on every seek, and a second seek (or a
-   * skip) inside it must keep playing. */
-  private pendingAutoplay = false;
+  /** Whether the book should be playing, whatever the element is doing just now: what every
+   * load (the next file at a file's end, a skip, a transcoded seek, the swap onto a download)
+   * goes by to play on or wait. Set by `play()`, an autoplaying load and a 'playing'; cleared
+   * by `pause()`, a load made paused, the book's end, `error`, a refused play, `reset()` and a
+   * pause the element made itself (an OS interruption: see the 'pause' listener for the ones
+   * that are not that, its own at a file's natural end among them).
+   * Kept apart from the element's state because that cannot tell: a load pauses it, a stall
+   * leaves it unpaused, and once it has ended a `pause()` does nothing to it, so a pause
+   * landing just as a file ends (a press, the sleep timer at a chapter's end) was lost and the
+   * next file played (fe#681). A load reads it when its metadata arrives, so a pause while it
+   * loads holds too, and a second seek or a skip then plays on. */
+  private wantsPlay = false;
   /** The track-absolute position the last early-end reload started from (see
    * `isEarlyTranscodeEnd`), null when none is in play. */
   private earlyEndRetryAt: number | null = null;
@@ -299,18 +301,6 @@ class WebPlaybackService implements PlaybackService {
       : a.currentTime;
   }
 
-  /** Is playback running or about to (see `pendingAutoplay`)? A skip while the next file
-   * loads after an advance, or while a transcoded seek reloads, keeps playing. So does one
-   * during a network stall: 'waiting' reports `loading` but leaves the element unpaused,
-   * and a transcoded seek there reloads the source; reloading it paused would leave the
-   * store wanting playback that never comes, which its stall watchdog turns into an error.
-   * (A load pauses the element, so a `loading` from a load never reads as playing here.) */
-  private intendsToPlay(): boolean {
-    if (this.pendingAutoplay) return true;
-    const { state } = this.snapshot;
-    return state === 'playing' || (state === 'loading' && !!this.audio && !this.audio.paused);
-  }
-
   /** Apply the rate so it survives a source change: the media element load algorithm
    * resets `playbackRate` to `defaultPlaybackRate`, which a transcoded seek (a new src
    * each time) would otherwise drop back to 1x. */
@@ -348,7 +338,7 @@ class WebPlaybackService implements PlaybackService {
       // as a new play that takes the connection from the tab playing now
       // (`playing-claim.ts`).
       if (!active() || a.paused) return;
-      this.pendingAutoplay = false;
+      this.wantsPlay = true;
       // Read again, however it started (a browser resuming it after a transient interruption).
       this.unreadSince = null;
       this.update({ state: 'playing' });
@@ -365,7 +355,7 @@ class WebPlaybackService implements PlaybackService {
       // A pause the element made itself (an OS interruption, a headset unplugged) is one as
       // through `pause()`: the stream goes unread, and the play intent ends, in the start
       // window too (a play out, no 'playing' yet), or a later transcoded seek or skip would
-      // start the book by itself (`intendsToPlay`). Two 'pause' events are not that pause:
+      // start the book by itself (`wantsPlay`). Two 'pause' events are not that pause:
       // - one while the current load waits on its metadata (`awaitingMetadata`) with no play
       //   out since (`playedSinceLoad`): the load algorithm paused the element and nothing
       //   has played it since, so it is the browser's own around the src change (or one
@@ -374,7 +364,7 @@ class WebPlaybackService implements PlaybackService {
       // - one that lands with the element no longer paused: a play went out after it.
       if (a.paused && !a.ended && (this.awaitingMetadata !== a || this.playedSinceLoad)) {
         this.unreadSince ??= Date.now();
-        this.pendingAutoplay = false;
+        this.wantsPlay = false;
       }
       this.update({ state: 'paused' });
     });
@@ -386,7 +376,7 @@ class WebPlaybackService implements PlaybackService {
       // intent would have a later skip, or the swap onto the downloaded copy, start the
       // book by itself long after the error. The position stays where the load put it
       // (the place to retry from), never the dead element's 0.
-      this.pendingAutoplay = false;
+      this.wantsPlay = false;
       this.failedUrl = this.loadingUrl;
       this.update({ state: 'error' });
     });
@@ -413,7 +403,7 @@ class WebPlaybackService implements PlaybackService {
     this.index = index;
     this.offset = source.offset;
     this.earlyEndRetryAt = null; // handleEnded re-sets it for its own reload
-    this.pendingAutoplay = autoplay;
+    this.wantsPlay = autoplay;
     // A new request, unread until its 'playing', autoplay or not.
     this.unreadSince = Date.now();
     const seq = ++this.loadSeq;
@@ -453,7 +443,7 @@ class WebPlaybackService implements PlaybackService {
       if (this.placing === a) this.placing = null;
       // Read the intent now, not as it was when the load began: a pause inside the load
       // (the listener's, or the sleep timer's) cleared it and must hold.
-      if (this.pendingAutoplay) {
+      if (this.wantsPlay) {
         // A play() interrupted by the next source change rejects with AbortError;
         // that load owns playback now.
         a.play()?.catch(() => undefined);
@@ -464,7 +454,7 @@ class WebPlaybackService implements PlaybackService {
   }
 
   /** Re-request the current transcoded track at a track-absolute position (a seek, an
-   * auto-rewind, a stale resume, an early end), keeping play intent. */
+   * auto-rewind, a stale resume), keeping play intent. */
   private reloadTranscodedAt(positionInTrack: number, autoplay: boolean) {
     this.loadTrack(this.index, positionInTrack, autoplay);
   }
@@ -477,16 +467,25 @@ class WebPlaybackService implements PlaybackService {
       // instead of skipping the rest of the file.
       const position = this.positionOf(this.audio);
       if (isEarlyTranscodeEnd(position, track.duration, this.earlyEndRetryAt)) {
-        this.reloadTranscodedAt(position, true);
+        this.runOn(this.index, position);
         this.earlyEndRetryAt = position; // after the reload, which clears it
         return;
       }
     }
     if (this.index < this.tracks.length - 1) {
-      this.loadTrack(this.index + 1, 0, true);
+      this.runOn(this.index + 1, 0);
     } else {
+      this.wantsPlay = false;
       this.update({ state: 'ended' });
     }
+  }
+
+  /** The element ended: on to `positionInTrack` of file `index`, playing unless a pause came
+   * as it did (`wantsPlay`). Paused, it says so: no event would end the load's `loading`. */
+  private runOn(index: number, positionInTrack: number) {
+    const play = this.wantsPlay;
+    this.loadTrack(index, positionInTrack, play);
+    if (!play) this.update({ state: 'paused' });
   }
 
   async setup() {
@@ -731,7 +730,7 @@ class WebPlaybackService implements PlaybackService {
     // Read now, not before the wait: a pause made while the local source buffered stands
     // (the listener's, or this tab giving way to another tab's play: the swapped-in element
     // playing regardless would take the connection back, `playing-claim.ts`).
-    const wasPlaying = this.intendsToPlay();
+    const wasPlaying = this.wantsPlay;
 
     // Switch. The active() guard makes the old element's teardown events no-ops.
     const old = this.audio;
@@ -739,7 +738,6 @@ class WebPlaybackService implements PlaybackService {
     this.tracks = tracks;
     this.index = startIndex;
     this.offset = source.offset;
-    this.pendingAutoplay = false;
     this.earlyEndRetryAt = null;
     this.loadSeq++; // the old element's pending load handler (if any) is moot
     this.placing = null; // the swapped-in element is already at its place
@@ -786,17 +784,18 @@ class WebPlaybackService implements PlaybackService {
     } catch (err) {
       const name = (err as { name?: unknown } | null)?.name;
       if (name === 'NotAllowedError') {
-        this.pendingAutoplay = false;
+        this.wantsPlay = false;
         this.unreadSince ??= Date.now();
         if (a === this.audio) this.update({ state: 'paused' });
         throw new AutoplayBlockedError();
       }
       if (name === 'NotSupportedError' || (name === 'AbortError' && a.error)) {
-        this.pendingAutoplay = false;
+        this.wantsPlay = false;
         if (a === this.audio) this.update({ state: 'error' });
         throw new PlaybackStartError('audio', { cause: err });
       }
       if (name === 'AbortError') return;
+      this.wantsPlay = false;
       throw err;
     }
   }
@@ -816,11 +815,11 @@ class WebPlaybackService implements PlaybackService {
         ? Math.min(this.config.autoRewindMax, pausedFor / 1000)
         : 0;
     this.pausedAt = null;
+    this.wantsPlay = true;
     // Not cleared here: a play that never starts (refused, or paused before its 'playing')
     // leaves the stream as unread as before it.
     const unreadFor = this.unreadSince != null ? Date.now() - this.unreadSince : 0;
     if (this.current()?.transcoded) {
-      this.pendingAutoplay = true;
       // A transcoded stream can't seek in place: an auto-rewind re-requests it further
       // back, and so does a play after the stream went unread a long time, paused or loaded
       // and never played (the transcode may have been dropped; reading a dead connection
@@ -850,7 +849,7 @@ class WebPlaybackService implements PlaybackService {
     this.pausedAt = Date.now();
     // Unread from the first pause, or from the load before it: a second one moves nothing.
     this.unreadSince ??= Date.now();
-    this.pendingAutoplay = false;
+    this.wantsPlay = false;
     if (settle) this.update({ state: 'paused' });
   }
 
@@ -861,10 +860,7 @@ class WebPlaybackService implements PlaybackService {
     if (track?.transcoded) {
       // Not byte-seekable: re-request the stream from the target (track-absolute),
       // never at the very end, where there is nothing left to encode.
-      this.reloadTranscodedAt(
-        transcodeStartAt(positionInTrack, track.duration),
-        this.intendsToPlay(),
-      );
+      this.reloadTranscodedAt(transcodeStartAt(positionInTrack, track.duration), this.wantsPlay);
       return;
     }
     const a = this.el();
@@ -882,8 +878,7 @@ class WebPlaybackService implements PlaybackService {
   }
 
   async skipToTrack(index: number, positionInTrack = 0) {
-    const wasPlaying = this.intendsToPlay();
-    this.loadTrack(index, positionInTrack, wasPlaying);
+    this.loadTrack(index, positionInTrack, this.wantsPlay);
   }
 
   async setRate(rate: number) {
@@ -924,7 +919,7 @@ class WebPlaybackService implements PlaybackService {
     this.loadSeq++;
     this.queueSeq++;
     this.placing = null;
-    this.pendingAutoplay = false;
+    this.wantsPlay = false;
     this.earlyEndRetryAt = null;
     this.snapshot = { ...INITIAL_SNAPSHOT, rate: this.rate };
     this.releaseArtwork();
