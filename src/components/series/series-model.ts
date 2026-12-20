@@ -642,10 +642,14 @@ export function railEntries(
     }
   }
   // A book left over sits at its own place; one only its title numbers, that whole title a
-  // work's whose entry another copy has, at that work's: the number may be a sub-series'.
+  // work's whose entry another copy has, at that work's: the number may be a sub-series'. So
+  // does one whose title's number an admin cleared: it is that work by name, as the first copy is.
   const placeOf = (b: Book): SeriesSpan => {
     const place = bookSeriesPlace(b);
-    if (b.work_id || b.series_index > 0 || !place.start) return place;
+    const stated = b.series_unnumbered
+      ? bookSeriesPlace({ ...b, series_unnumbered: undefined })
+      : place;
+    if (b.work_id || b.series_index > 0 || !stated.start) return place;
     const { id, exact } = titledWorkOf(b);
     const w = exact && [...view.works, ...order.works].find((x) => x.id === id);
     return w ? (strictSeriesSpan(w.position) ?? { start: 0 }) : place;

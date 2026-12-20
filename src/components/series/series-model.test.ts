@@ -751,6 +751,22 @@ describe('other recordings of a work (server#241)', () => {
     expect(
       railEntries(extra, [copy('A'), copy('B')], { ...src, order }).map((e) => e.position),
     ).toEqual(['7', '7']);
+    // Nor once an admin cleared that number, on both copies or on one.
+    const cleared = (path: string) => ({ ...copy(path), series_unnumbered: true as const });
+    for (const books of [
+      [cleared('A'), cleared('B')],
+      [copy('A'), cleared('B')],
+    ]) {
+      expect(railEntries(view, books, src).map((e) => e.position)).toEqual(['3', '7', '7']);
+    }
+    // A title that states no number places no second copy, cleared or never numbered.
+    for (const extra of [{}, { series_unnumbered: true as const }]) {
+      const plain = ['A', 'B'].map((path) =>
+        book('Hard Luck', 0, { series: 'The Series', rel_path: path, ...extra }),
+      );
+      const positions = railEntries(ofWorks(['8|Hard Luck']), plain, src).map((e) => e.position);
+      expect(positions).toEqual(['8', '']);
+    }
   });
 
   it('reads a title against the main order first, whichever order is shown (fe#621)', () => {
