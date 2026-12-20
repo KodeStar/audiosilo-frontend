@@ -1151,6 +1151,32 @@ describe('reading-progress', () => {
         expect((await opens(null)).cfi).toBe(CFI_B);
       });
 
+      it('keeps a page turned here over a place kept from before, its clock a little fast', async () => {
+        const now = Date.now();
+        await adoptServerPlace(
+          'c1',
+          1,
+          'A/Book',
+          restored({
+            device_id: 'tablet',
+            cfi: CFI_B,
+            version: 10,
+            updated_at: iso(now + 4 * MIN),
+          }),
+        );
+        // Opens at the tablet's place, which the restored server no longer has.
+        const found = await find(restored({ progression: 0.2, updated_at: iso(now - MIN) }));
+        expect(found.place?.cfi).toBe(CFI_B);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        const api = fakeApi(storedAt(6));
+        const saved = await saveReaderPlace(api, 'c1', 1, 'A/Book', {
+          cfi: CFI_C,
+          progression: 0.31,
+        });
+        expect((await find(saved!.reading_progress)).place?.cfi).toBe(CFI_C);
+        expect((await opens(null)).cfi).toBe(CFI_C);
+      });
+
       it('never takes a page made on no version as made since a row kept from before', async () => {
         const kept = { device_id: 'tablet', cfi: CFI_C, version: 10, updated_at: iso(T + MIN) };
         await adoptServerPlace('c1', 1, 'A/Book', restored(kept));

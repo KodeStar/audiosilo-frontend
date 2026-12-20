@@ -1560,7 +1560,8 @@ reads while `ebooks` is unknown, offline, never when it is `false`). The route i
   shown yet: `knownVersion`) is no late answer: the server's versions
   started again (a backup restored, the row deleted), so the acknowledgement is void, in the
   mirror too (`startedAgain`: version 0, or the row's when it is this device's own), and the
-  clocks decide. The answer's `seen` also counts the very version this
+  clocks decide (a row kept from before counts as no later than now, so the next page turned here
+  is the newer). The answer's `seen` also counts the very version this
   device acknowledged (one version is one write). The open reader marks that version seen
   as soon as it is acknowledged, so a late save cannot show its offer again while the mirror
   write is pending. A newer unseen version can still offer. With no answer from the server

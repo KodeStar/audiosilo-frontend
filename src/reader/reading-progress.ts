@@ -292,11 +292,18 @@ function onItsVersions(entry: MirrorEntry): MirrorEntry {
 }
 
 /** `place` with no version to go by, the server's having started again: the clocks alone tell
- * it from another. */
-const offVersions = (place: KeptPlace): KeptPlace => ({
-  ...placeOf(place),
-  ...(place.row_version !== undefined && { row_version: 0 }),
-});
+ * it from another. A row's time is no later than now, when it is already here: by a clock a
+ * little fast it read as newer than the next page turned here, which no version says was made
+ * since any more (`madeSince`). */
+function offVersions(place: KeptPlace, clock: DeviceClock): KeptPlace {
+  if (place.row_version === undefined) return placeOf(place);
+  const ahead = Math.max(0, readingSavedAt(place, clock) - Date.now());
+  return {
+    ...placeOf(place),
+    ...(ahead > 0 && { updated_at: new Date(timeOf(place) - ahead).toISOString() }),
+    row_version: 0,
+  };
+}
 
 /** The latest of the server's versions `entry` knows of: the one acknowledged, or its place's
  * row's, which can be past it (a row the server kept over a save, not shown by a reader yet). */
@@ -315,7 +322,7 @@ const startedAgain = (
   clock: DeviceClock,
 ): MirrorEntry => ({
   ...entry,
-  place: entry.place && offVersions(entry.place),
+  place: entry.place && offVersions(entry.place, clock),
   version: row.device_id === clock.deviceId ? Math.min(row.version, entry.version) : 0,
   own: false,
 });
