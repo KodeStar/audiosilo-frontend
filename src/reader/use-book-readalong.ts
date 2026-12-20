@@ -2,6 +2,7 @@ import {
   hashKey,
   type QueryClient,
   QueryObserver,
+  queryOptions,
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
@@ -121,6 +122,22 @@ export function readalongFailure(error: unknown): ReadalongFailure | null {
   return 'retry';
 }
 
+/** The query of the map a download keeps (`kept`: its `generated_at`), read from the device
+ * (null: none there, or no map). */
+export const downloadedReadalongQuery = (
+  ref: { connectionId: string; libraryId: number; path: string },
+  kept: string | undefined,
+) =>
+  queryOptions({
+    queryKey: qk.readalongLocal(ref.connectionId, ref.libraryId, ref.path, kept ?? ''),
+    queryFn: () => readDownloadedReadalong(ref),
+    staleTime: Infinity,
+    retry: false,
+    // It reads the device, so it runs offline too.
+    networkMode: 'always',
+    meta: { local: true },
+  });
+
 /**
  * A book's read-along map for the reader (Bridge Phase 3c): the download's copy when one is
  * kept (offline too, with the capability unknown), else the server's (`useReadalong`), by
@@ -183,14 +200,8 @@ export function useBookReadalong(
       { size: book?.ebook?.size, map: server.data },
     );
   const local = useQuery({
-    queryKey: qk.readalongLocal(connectionId, libraryId, path, kept ?? ''),
-    queryFn: () => readDownloadedReadalong({ connectionId, libraryId, path }),
+    ...downloadedReadalongQuery({ connectionId, libraryId, path }, kept),
     enabled: wanted === 'local' || (wanted === 'server' && foreign && !!kept),
-    staleTime: Infinity,
-    retry: false,
-    // It reads the device, so it runs offline too.
-    networkMode: 'always',
-    meta: { local: true },
   });
   // A copy that could not be read or does not fit the selected EPUB gives way to the
   // server's, when it has the map ready; else a copy that is gone is none, one whose read

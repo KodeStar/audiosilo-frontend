@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ScrollView, View } from 'react-native';
 
@@ -23,7 +24,7 @@ import {
   companionTabs,
 } from './companion-model';
 import { useCompanion } from './companion-store';
-import { StoryPanel } from './story-panel';
+import { storyIsEmpty, StoryPanel } from './story-panel';
 import { TextPanel } from './text-panel';
 import { type CompanionData, useCompanionData } from './use-companion-data';
 import { useTextTab } from './use-text-tab';
@@ -122,6 +123,14 @@ function Panel({
   }
 }
 
+/** The community tabs with nothing to show for a book whose lookup has answered. */
+function emptyCommunityTabs(data: CompanionData): CompanionTab[] {
+  return [
+    ...(data.characters.length === 0 ? (['who'] as const) : []),
+    ...(storyIsEmpty(data) ? (['story'] as const) : []),
+  ];
+}
+
 function CompanionBody({
   target,
   variant,
@@ -137,7 +146,17 @@ function CompanionBody({
   const tabs = companionTabs(data.status !== 'off', text.shown);
   const wanted = useCompanion((s) => s.tab);
   const setTab = useCompanion((s) => s.setTab);
-  const tab = activeCompanionTab(tabs, wanted);
+  // The tab it opens on unasked: the first with something to show, once the lookup has
+  // answered (fe#599), then that one while this book plays here: notes arriving later (a
+  // Bridge job that finished) never move a listener off it.
+  const [opened, setOpened] = useState<{ key: string; tab: CompanionTab } | null>(null);
+  const answered = data.metaKnown && (data.status === 'ready' || data.status === 'none');
+  if (answered && opened?.key !== data.key) {
+    setOpened({ key: data.key, tab: activeCompanionTab(tabs, null, emptyCommunityTabs(data)) });
+  }
+  // A tab picked in another book that this one lacks (Text) is no pick here.
+  const picked = wanted && tabs.includes(wanted) ? wanted : null;
+  const tab = activeCompanionTab(tabs, picked ?? (opened?.key === data.key ? opened.tab : null));
   const scrolls = variant !== 'inline';
   return (
     <Tabs
@@ -190,7 +209,7 @@ function CompanionBody({
  * Who's who, Story so far, Text (the read-along, Bridge Phase 3c), Chapters, Bookmarks,
  * Notes and History for the PLAYING book,
  * against that book's own server. The community tabs only where the server has
- * `metadata`. Which tab is open lives in `useCompanion`, so every surface agrees.
+ * `metadata`. The tab picked lives in `useCompanion`, so every surface agrees on it.
  */
 export function Companion({
   variant,

@@ -479,6 +479,25 @@ describe('useReadalong', () => {
     expect(qc.getQueryData(qk.readalong('c1', 1, 'Author/Book', 'g1'))).toEqual(MAP);
   });
 
+  it('holds the map no longer than its caller asks (`subscribed`, `gcTime`)', async () => {
+    let asking = true;
+    const { result, qc, rerender } = await mount(withReadalong(true), () =>
+      useReadalong(1, 'Author/Book', {
+        enabled: asking,
+        generatedAt: 'g1',
+        subscribed: asking,
+        gcTime: 1000,
+      }),
+    );
+    await waitFor(() => expect(result.current.data).toEqual(MAP));
+    const query = qc.getQueryCache().find({ queryKey: qk.readalong('c1', 1, 'Author/Book', 'g1') });
+    expect(query?.getObserversCount()).toBe(1);
+    expect(query?.gcTime).toBe(1000);
+    asking = false;
+    await rerender({});
+    expect(query?.getObserversCount()).toBe(0);
+  });
+
   it("reads the book's item again once a readalong.align job is done, never a map", async () => {
     const { qc } = await mount(bridgeServer(), () => null);
     const ITEM_KEY = qk.item('c1', 1, 'Author/Book');

@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react-native';
+import { act, fireEvent, render, screen } from '@testing-library/react-native';
 
 jest.mock('@/playback/store', () =>
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -45,15 +45,32 @@ jest.mock('./text-panel', () => ({
   },
 }));
 
+// The community data, where a test sets it (its own tests cover the hook).
+let mockData: CompanionData | undefined;
+jest.mock('./use-companion-data', () => {
+  const actual = jest.requireActual('./use-companion-data');
+  return {
+    ...actual,
+    useCompanionData: (target: PlayTarget) => {
+      const read = actual.useCompanionData(target);
+      return mockData ?? read;
+    },
+  };
+});
+jest.mock('@/components/bridge/generate-offer', () => ({ GenerateOffer: () => null }));
+
 /* eslint-disable import/first */
+import type { PlayTarget } from '../use-play-book';
 import { Companion } from './companion';
 import type { CompanionTab } from './companion-model';
 import { useCompanion } from './companion-store';
+import type { CompanionData } from './use-companion-data';
 /* eslint-enable import/first */
 
 describe('Companion', () => {
   beforeEach(() => {
     mockText = { shown: false, map: null, book: undefined };
+    mockData = undefined;
   });
 
   it('has no Text tab for a book without a read-along to follow', async () => {
@@ -94,4 +111,72 @@ describe('Companion', () => {
       expect(screen.getByText("This book's server isn't connected")).toBeTruthy();
     },
   );
+
+  // fe#599: a book with no community notes opened on an empty Who's who.
+  describe('the tab it opens on', () => {
+    const data = (over: Partial<CompanionData> = {}): CompanionData => ({
+      target: { connectionId: 'gone', libraryId: 1, path: 'Corey/Calibans War' },
+      key: 'gone:1:Corey/Calibans War',
+      status: 'none',
+      characters: [],
+      recaps: [],
+      metaKnown: true,
+      listening: { chapter: 1, finished: false },
+      ...over,
+    });
+    const holden = { id: 'holden', name: 'Holden', reveal: { chapter: 1 } };
+    const recap = { text: 'So far.', through: { chapter: 1 } };
+    const selected = () =>
+      screen.getAllByRole('tab', { selected: true }).map((tab) => tab.props.testID);
+    const mount = async (d: CompanionData) => {
+      mockData = d;
+      await render(<Companion variant="column" />);
+    };
+    beforeEach(() => useCompanion.setState({ tab: null }));
+
+    it("is Chapters for a book with no notes, Who's who or Story so far where they have some", async () => {
+      await mount(data());
+      expect(selected()).toEqual(['companion-tab-chapters']);
+      await mount(data({ status: 'ready', recaps: [recap] as CompanionData['recaps'] }));
+      expect(selected()).toEqual(['companion-tab-story']);
+      await mount(data({ status: 'ready', characters: [holden] }));
+      expect(selected()).toEqual(['companion-tab-who']);
+    });
+
+    it('waits for the lookup, and keeps its tab when notes arrive later', async () => {
+      await mount(data({ status: 'loading', metaKnown: false }));
+      expect(selected()).toEqual(['companion-tab-who']);
+      mockData = data();
+      await screen.rerender(<Companion variant="column" className="answered" />);
+      expect(selected()).toEqual(['companion-tab-chapters']);
+      mockData = data({ status: 'ready', characters: [holden] });
+      await screen.rerender(<Companion variant="column" className="generated" />);
+      expect(selected()).toEqual(['companion-tab-chapters']);
+      // The next book opens on its own first tab.
+      mockData = data({ key: 'gone:1:Other', status: 'ready', characters: [holden] });
+      await screen.rerender(<Companion variant="column" className="next" />);
+      expect(selected()).toEqual(['companion-tab-who']);
+    });
+
+    it('says nothing is there only once the lookup answered (a failed one has not)', async () => {
+      await mount(data({ metaKnown: false }));
+      expect(selected()).toEqual(['companion-tab-who']);
+    });
+
+    it('is its own first where the book lacks the tab picked', async () => {
+      // Text, picked in a book with a read-along; this one has none, and no notes.
+      useCompanion.setState({ tab: 'text' });
+      await mount(data());
+      expect(selected()).toEqual(['companion-tab-chapters']);
+    });
+
+    it('is the one picked, for the session', async () => {
+      await mount(data());
+      await fireEvent.press(screen.getByTestId('companion-tab-who'));
+      expect(selected()).toEqual(['companion-tab-who']);
+      await screen.unmount();
+      await mount(data({ key: 'gone:1:Other' }));
+      expect(selected()).toEqual(['companion-tab-who']);
+    });
+  });
 });

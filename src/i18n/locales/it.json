@@ -1590,15 +1590,16 @@
       "device": "Su {{device}}: {{place}}",
       "unknown": "Su un altro dispositivo: {{place}}",
       "play": "Riproduci da lì",
-      "playLabel": "Riproduci da {{place}}"
+      "playLabel": "Riproduci da lì: {{place}}"
     },
     "readingOffer": {
       "ereader": "Il tuo e-reader ({{device}}) è più avanti: {{place}}",
       "ereaderUnnamed": "Il tuo e-reader è più avanti: {{place}}",
+      "here": "Hai letto più avanti qui: {{place}}",
       "device": "Hai letto più avanti su {{device}}: {{place}}",
       "unknown": "Hai letto più avanti: {{place}}",
       "listen": "Ascolta da lì",
-      "listenLabel": "Ascolta da {{place}}"
+      "listenLabel": "Ascolta da lì: {{place}}"
     }
   },
   "bridge": {
@@ -1659,6 +1660,7 @@
       "upTo": "Fino a {{value}}",
       "kept": "Nessuna: usa la trascrizione che ha conservato",
       "keptUntil": "Nessuna: usa la trascrizione che ha conservato (fino a {{date}})",
+      "transcribes": "Trascrive: fino a {{value}}",
       "again": "Trascrive di nuovo: fino a {{value}}",
       "noAgent": "Nessuno: non viene usato alcun agente IA",
       "confirm": "Crea lettura sincronizzata",
@@ -3409,8 +3411,11 @@
   },
   "reader": {
     "read": "Leggi l'ebook",
+    "readAt": "Leggi l'ebook · {{percent}}%",
     "readNarration": "Leggi · Dalla narrazione",
+    "readNarrationAt": "Leggi · Dalla narrazione · {{percent}}%",
     "readNarrationLabel": "Leggi dalla narrazione: un ebook scritto dall'audio",
+    "readNarrationAtLabel": "Leggi dalla narrazione, {{percent}}%: un ebook scritto dall'audio",
     "close": "Chiudi il lettore",
     "contents": "Indice",
     "smaller": "Testo più piccolo",

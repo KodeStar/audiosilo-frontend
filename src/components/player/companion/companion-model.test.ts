@@ -72,6 +72,14 @@ describe('companionTabs', () => {
     expect(activeCompanionTab(companionTabs(false, true), 'who')).toBe('chapters');
     expect(activeCompanionTab(companionTabs(false, true), 'text')).toBe('text');
   });
+
+  it('opens on the first tab with something to show, never on Text', () => {
+    const tabs = companionTabs(true, true);
+    expect(activeCompanionTab(tabs, null, ['who'])).toBe('story');
+    expect(activeCompanionTab(tabs, null, ['who', 'story'])).toBe('chapters');
+    // The listener's own pick wins, empty or not.
+    expect(activeCompanionTab(tabs, 'who', ['who', 'story'])).toBe('who');
+  });
 });
 
 describe('whoOrder', () => {

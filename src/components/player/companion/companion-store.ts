@@ -3,7 +3,8 @@ import { create } from 'zustand';
 import type { CompanionTab } from './companion-model';
 
 type CompanionState = {
-  /** The tab asked for (null: the first the book has). Kept across opens of the player,
+  /** The tab asked for (null: none yet, so the first with something to
+   * show, `activeCompanionTab`). Kept across opens of the player,
    * so the companion comes back where the listener left it. */
   tab: CompanionTab | null;
   /** The book (its `contentKey`) whose hidden characters and recaps the listener chose

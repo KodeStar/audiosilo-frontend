@@ -58,14 +58,16 @@ export function textTab(opts: {
   return opts.map || opts.failed === true || (opts.mayMake && opts.offline !== true);
 }
 
-/** The tab to show: the one asked for when it exists, else the first but Text (the
- * read-along opens a reader: only when asked for, never where Chapters led before). */
+/** The tab to show: the one asked for when it exists, else the first with something to show
+ * (not in `empty`) but Text (the read-along opens a reader: only when asked for, never where
+ * Chapters led before). */
 export function activeCompanionTab(
   tabs: readonly CompanionTab[],
   wanted: CompanionTab | null,
+  empty: readonly CompanionTab[] = [],
 ): CompanionTab {
   if (wanted && tabs.includes(wanted)) return wanted;
-  return tabs.find((tab) => tab !== 'text') ?? tabs[0];
+  return tabs.find((tab) => tab !== 'text' && !empty.includes(tab)) ?? tabs[0];
 }
 
 /** Who's who order: newest first (the latest first appearance on top), so the person

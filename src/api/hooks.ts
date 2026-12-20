@@ -1485,8 +1485,9 @@ export function useReadingPlace(
 const SERVER_READING_STALE_MS = 30_000;
 
 /** The server's own reading row of a book (capability `ebooks`; null: none), for the book
- * page's "Listen from where you read" (v2.8.0 B3b): the server's alone, never this device's
- * places (`useReadingPlace` is where the reader opens), asked only while `enabled`. */
+ * page's Read button (its percent) and "Listen from where you read" (v2.8.0 B3b), one query
+ * for both: the server's alone, never this device's places (`useReadingPlace` is where the
+ * reader opens), asked only while `enabled`. */
 export function useServerReadingProgress(
   libraryId: number,
   path: string,
@@ -1508,11 +1509,17 @@ export function useServerReadingProgress(
  * is the gate). One fetch per map: kept while the book's answer names the same
  * `generated_at`, fetched again under a new one (made again). No retry: a 404
  * `no_readalong` or a 409 `readalong_stale` is final, and the surface shows no read-along
- * (an `ApiError` with that code; a `ReadalongMapError` for an answer that is no map). */
+ * (an `ApiError` with that code; a `ReadalongMapError` for an answer that is no map).
+ * `subscribed` and `gcTime`: for a caller that needs the map only for a moment (the book
+ * page's "Listen from where you read"; a map is up to 16 MiB). */
 export function useReadalong(
   libraryId: number,
   path: string,
-  { enabled, generatedAt }: { enabled: boolean; generatedAt: string },
+  {
+    enabled,
+    generatedAt,
+    ...hold
+  }: { enabled: boolean; generatedAt: string; subscribed?: boolean; gcTime?: number },
   connectionId?: string,
 ) {
   return useCapabilityQuery<CheckedReadalongMap>(
@@ -1520,7 +1527,7 @@ export function useReadalong(
     (cid) => qk.readalong(cid, libraryId, path, generatedAt),
     (api, signal) => api.readalong(libraryId, path, signal),
     connectionId,
-    { ready: enabled && path.length > 0, staleTime: Infinity, retry: false },
+    { ready: enabled && path.length > 0, staleTime: Infinity, retry: false, ...hold },
   );
 }
 

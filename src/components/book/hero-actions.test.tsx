@@ -4,6 +4,7 @@ import type { ReactElement } from 'react';
 import { Platform } from 'react-native';
 
 import type { Book, QueueEntry } from '@/api/types';
+import { NARRATION_EBOOK } from '@/testing/bridge-fixtures';
 import { mountWithPortal } from '@/testing/render-overlay';
 
 // The hero's action row: Up next's Play next / Add to the end (with Undo back to where
@@ -12,11 +13,19 @@ import { mountWithPortal } from '@/testing/render-overlay';
 let mockCaps: Record<string, boolean | undefined> = {};
 let mockQueue: QueueEntry[] = [];
 const mockToggleFavourite = jest.fn();
+let mockProgression: number | undefined;
+const mockReadingArgs = jest.fn();
 jest.mock('@/api/hooks', () => ({
   useCapability: (flag: string) => mockCaps[flag],
   useFavourites: () => ({ data: [{ library_id: 1, path: 'A/Book' }] }),
   useToggleFavourite: () => ({ mutate: mockToggleFavourite }),
   useQueue: () => ({ data: mockQueue }),
+  useServerReadingProgress: (...args: unknown[]) => {
+    mockReadingArgs(...args);
+    return {
+      data: args[3] && mockProgression !== undefined ? { progression: mockProgression } : undefined,
+    };
+  },
 }));
 
 const mockAdd = jest.fn();
@@ -298,6 +307,8 @@ describe('HeroActions Read', () => {
 
   beforeEach(() => {
     mockDownload = undefined;
+    mockProgression = undefined;
+    mockReadingArgs.mockClear();
   });
   afterEach(() => jest.restoreAllMocks());
 
@@ -335,6 +346,41 @@ describe('HeroActions Read', () => {
         name: 'Read from the narration: an ebook written from the audio',
       }),
     ).toBeTruthy();
+  });
+
+  // fe#470: how far the server says they read, on the button.
+  it('says how far they read, and nothing at 0%', async () => {
+    mockCaps = { ebooks: true };
+    mockProgression = 0.416;
+    await mountBook(EBOOK_BOOK);
+    expect(screen.getByRole('button', { name: 'Read the ebook · 42%' })).toBeTruthy();
+    expect(mockReadingArgs).toHaveBeenLastCalledWith(1, 'A/Book', 'home', true);
+    // A page or two in rounds to nothing.
+    mockProgression = 0.004;
+    await mountBook(EBOOK_BOOK);
+    expect(screen.getByRole('button', { name: 'Read the ebook' })).toBeTruthy();
+  });
+
+  it('says how far they read in an ebook written from the narration', async () => {
+    mockCaps = { ebooks: true };
+    mockProgression = 0.42;
+    await mountBook({ ...EBOOK_BOOK, ebook: NARRATION_EBOOK });
+    expect(screen.getByTestId('read-action')).toHaveTextContent('Read · From the narration · 42%');
+    expect(
+      screen.getByRole('button', {
+        name: 'Read from the narration, 42%: an ebook written from the audio',
+      }),
+    ).toBeTruthy();
+  });
+
+  it('asks how far they read of no book without an ebook to read', async () => {
+    mockCaps = { ebooks: true };
+    await mountBook(BOOK);
+    expect(mockReadingArgs).toHaveBeenLastCalledWith(1, 'A/Book', 'home', false);
+    mockReadingArgs.mockClear();
+    mockCaps = { ebooks: false };
+    await mountBook(EBOOK_BOOK);
+    expect(mockReadingArgs).toHaveBeenLastCalledWith(1, 'A/Book', 'home', false);
   });
 
   it('hides Read without the capability', async () => {

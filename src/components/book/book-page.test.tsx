@@ -1,5 +1,5 @@
 import { type InfiniteData, QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react-native';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react-native';
 import { type ReactElement, type ReactNode, type Ref, useState } from 'react';
 import { Platform, type ScrollViewInstance, type ScrollViewProps } from 'react-native';
 
@@ -221,6 +221,7 @@ jest.mock('@/downloads/store', () => ({
   useIsDownloaded: (cid: string, libraryId: number, path: string) =>
     mockIsDownloaded(cid, libraryId, path),
   useDownloadedEbook: () => undefined,
+  useDownloadedReadalong: () => undefined,
   useDownloads: (select: (s: object) => unknown) => select({ supported: true }),
 }));
 jest.mock('@/theme/theme-provider', () => ({ useTheme: () => ({ scheme: 'light' }) }));
@@ -297,10 +298,23 @@ const THIS_BOOK = {
   queue: { chapters: CHAPTERS.chapters, total: 3000 },
 };
 
+/** Every test's query clients, emptied once its pages are gone. */
+let clients: QueryClient[] = [];
 /** A query client for one render. gcTime Infinity: an entry left behind holds no
- * five-minute collection timer, which kept the suite from exiting (fe#160). */
-const testClient = () =>
-  new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+ * five-minute collection timer, which kept the suite from exiting (fe#160); the map's own
+ * short one goes with the client (`afterEach`). */
+const testClient = () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
+  clients.push(client);
+  return client;
+};
+afterEach(async () => {
+  await cleanup();
+  for (const client of clients) client.clear();
+  clients = [];
+});
 
 /** Renders the page and, for a measured width, lays it out at that width (the page
  * starts at 0, "not measured", which trusts the layout class). */
@@ -880,12 +894,25 @@ describe('book page, listen from where you read', () => {
     expect(
       await screen.findByText('Your e-reader (Kobo Clara) is further: Chapter 2, 4:10'),
     ).toBeTruthy();
-    await fireEvent.press(screen.getByLabelText('Listen from Chapter 2, 4:10'));
+    await fireEvent.press(screen.getByLabelText('Listen from there: Chapter 2, 4:10'));
     expect(mockStartBook).toHaveBeenCalledWith(
       { connectionId: 'home', libraryId: 1, path: 'Author/Book' },
       { at: { position: 1250 } },
     );
     expect(screen.queryByTestId('listen-from-reading')).toBeNull();
+  });
+
+  // fe#470: asked with the same arguments, so under one query key (one request for both).
+  it('asks the Read button and the offer of one reading row', async () => {
+    await mountAt('desktop');
+    expect(await screen.findByRole('button', { name: 'Read the ebook · 45%' })).toBeTruthy();
+    expect(await screen.findByTestId('listen-from-reading')).toBeTruthy();
+    const asked = mockReadingArgs.mock.calls
+      .filter((args) => args[3])
+      .map((args) => args.slice(0, 3));
+    expect(new Set(asked.map((args) => JSON.stringify(args)))).toEqual(
+      new Set([JSON.stringify([1, 'Author/Book', 'home'])]),
+    );
   });
 
   it('names the chapter by its offset in the files, not the server book_offset', async () => {
@@ -901,7 +928,7 @@ describe('book page, listen from where you read', () => {
     ).toBeTruthy();
   });
 
-  it("shows Track W's line instead, and asks nothing of the reading place", async () => {
+  it("shows Track W's line instead, and reads no map", async () => {
     mockCaps = { ...mockCaps, listening_sync: true };
     mockProgress = { ...progressAt(600), version: 2, device_id: 'watch', device_name: 'Watch' };
     mockListeningOffer = { position: 2100, deviceName: 'Watch', key: 'watch|t' };
@@ -930,7 +957,7 @@ describe('book page, listen from where you read', () => {
   });
 
   it('reads a place behind the listening one off the map once, and never offers it', async () => {
-    // A CFI of its own: `placedTimes` outlives each test's page.
+    // A CFI of its own: `useMapNotes` outlives each test's page.
     mockProgress = progressAt(2400);
     mockReading = { ...KOBO, cfi: 'epubcfi(/6/42!/4/2/26/1:610)' };
     await mountAt('desktop');
@@ -1025,7 +1052,7 @@ describe('book page, listen from where you read', () => {
 
   it('keeps a pressed offer answered when its line comes back after a play', async () => {
     await mountAt('desktop');
-    await fireEvent.press(await screen.findByLabelText('Listen from Chapter 2, 4:10'));
+    await fireEvent.press(await screen.findByLabelText('Listen from there: Chapter 2, 4:10'));
     expect(screen.queryByTestId('listen-from-reading')).toBeNull();
     // Played (the line unmounts), then paused before the place was read again: the same
     // offer stands, and stays answered.
