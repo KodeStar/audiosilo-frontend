@@ -263,6 +263,18 @@ function newer(a: KeptPlace, b: KeptPlace, clock: DeviceClock): boolean {
   return savedAt(a) > savedAt(b);
 }
 
+/** Whether the `queued` page, from before this clock was set back, gave way here to the server's
+ * row the mirror holds (`kept`). The mirror took the page as it was captured, so a row there in
+ * its place was found the newer, or shown, while more was known of the page's time than now:
+ * `unordered` would put it back over a place opened here since, its replay's answer offering
+ * nothing (that row was seen). */
+const gaveWay = (queued: KeptPlace | null, kept: KeptPlace | null, clock: DeviceClock): boolean =>
+  queued !== null &&
+  kept !== null &&
+  kept.row_version !== undefined &&
+  beforeClockSet(queued) &&
+  !madeSince(queued, kept, clock);
+
 /** Same book: connection, library and path. */
 const sameBook = (
   a: { connectionId: string; libraryId: number; path: string },
@@ -534,6 +546,7 @@ export async function lookupReadingPlace(
   const row = server && rowPlace(server);
   let best: KeptPlace | null = row;
   for (const place of [mirror?.place ?? null, queuedPlace]) {
+    if (place === queuedPlace && gaveWay(queuedPlace, mirror?.place ?? null, clock)) continue;
     if (place && (!best || newer(place, best, clock))) best = place;
   }
   if (queued && server && diverges(queued, server) && queued.progression > server.progression) {

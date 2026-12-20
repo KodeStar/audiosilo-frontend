@@ -1547,7 +1547,8 @@ reads while `ebooks` is unknown, offline, never when it is `false`). The route i
   this clock says now was captured before the clock was set back, so when is not known, which is
   not the oldest: what the versions leave open, it stands against a row of the server's (`unordered`),
   and a row further on is offered. Once the open reader has shown that row (`shown`), over 1% away, the page gives
-  way to it: a Jump whose own save was never made reopened at the page, nothing offered. Taken as the oldest, it gave way to another device's place 30
+  way to it: a Jump whose own save was never made reopened at the page, nothing offered. Its queued
+  copy does too, once the mirror holds a row in its place (`gaveWay`). Taken as the oldest, it gave way to another device's place 30
   minutes older, with nothing offered. Read raw, a
   clock 10 minutes off opened the book at the older of two places. Two places this clock stamped
   (the queue's saves, and this device's own row with its time as sent) go by their own times, but one

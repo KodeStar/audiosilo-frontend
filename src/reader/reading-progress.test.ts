@@ -1274,6 +1274,24 @@ describe('reading-progress', () => {
           expect((await opens(null)).cfi).toBe(CFI_A);
         });
 
+        it('gives way, still queued, to a place opened here before the clock was set back', async () => {
+          const now = Date.now();
+          const there = { ...older(0.64), updated_at: iso(now + MIN) };
+          await read();
+          const clock = jest.spyOn(Date, 'now').mockReturnValue(now + (ahead + 2) * MIN);
+          mockSkew = -ahead * MIN;
+          try {
+            expect((await find(there)).fromServer).toBe(there);
+            await adoptServerPlace('c1', 1, 'A/Book', there);
+          } finally {
+            clock.mockRestore();
+          }
+          mockSkew = 0;
+          // Its replay did not go meanwhile; its answer would offer nothing: that row was seen.
+          expect(await readQueue()).toHaveLength(1);
+          expect((await find(there)).place?.cfi).toBe(CFI_C);
+        });
+
         it('stands against an earlier row shown late', async () => {
           const at = iso(Date.now() + ahead * MIN);
           await readHere(CFI_A, Date.parse(at), 5, fakeApi(storedAt(6)));
