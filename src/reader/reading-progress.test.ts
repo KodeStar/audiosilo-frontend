@@ -828,9 +828,9 @@ describe('reading-progress', () => {
           ['queued', false],
         ])('opens at the newer of it and the place read here (%s)', async (_name, online) => {
           await clockAhead(ahead).read(CFI_A, T, { sent: online });
-          const later = there(T + 2 * MIN, online ? 4 : 2);
+          const later = there(T + 2 * MIN, online ? 4 : 3);
           expect(await opens(later)).toEqual({ cfi: CFI_B, fromServer: later });
-          expect(await opens(there(T - 2 * MIN, online ? 4 : 2))).toEqual({
+          expect(await opens(there(T - 2 * MIN, online ? 4 : 3))).toEqual({
             cfi: CFI_A,
             fromServer: null,
           });
@@ -895,6 +895,35 @@ describe('reading-progress', () => {
       await adoptServerPlace('c1', 1, 'A/Book', row(held));
       await here.read(CFI_B, T + MIN, { sent: true });
       expect((await opens(null)).cfi).toBe(CFI_B);
+    });
+
+    describe('a page read here on a place seen here, where the clocks mislead', () => {
+      /** Read there, seen here (version 4). */
+      const seen = row({ device_id: 'phone', cfi: CFI_B, version: 4, updated_at: iso(T) });
+      const readHere = (at: number, base_version: number) =>
+        saveReadingPlace(
+          null,
+          save({ device_id: me, cfi: CFI_A, updated_at: iso(at), base_version }),
+        );
+
+      it.each([
+        // Measured before this clock was set right, and read again offline.
+        ['a skew kept from before this clock was set', -10 * MIN, 5 * MIN],
+        ['this clock slow, its skew not known', 0, -8 * MIN],
+        ["the other device's clock fast", 0, -2 * MIN],
+      ])('opens at the page: %s', async (_name, skew, since) => {
+        mockSkew = skew;
+        await adoptServerPlace('c1', 1, 'A/Book', seen);
+        await readHere(T + since, 4);
+        expect((await opens(null)).cfi).toBe(CFI_A);
+        expect(await opens(seen)).toEqual({ cfi: CFI_A, fromServer: null });
+      });
+
+      it('goes by the clocks for a page turned before that place was seen', async () => {
+        await adoptServerPlace('c1', 1, 'A/Book', seen);
+        await readHere(T - MIN, 3);
+        expect((await opens(null)).cfi).toBe(CFI_B);
+      });
     });
 
     it('reads a place another build kept by the device that saved it', async () => {

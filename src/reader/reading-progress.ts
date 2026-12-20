@@ -72,10 +72,11 @@ export type ReadingPlace = {
   updated_at: string;
 };
 
-/** A place as the mirror keeps it. `server_clock`: it came from the server's row, whoever
- * saved it, not from a capture made here (absent in a record from an older build, which told
- * a row of another device by its `device_id` alone). */
-type KeptPlace = ReadingPlace & { server_clock?: true };
+/** A place as the mirror keeps it. `row_version`: it came from the server's row, whoever
+ * saved it, at that version; `base_version`: a capture made here, on that version
+ * (`ReadingSave`'s). Neither in a record from an older build, which told a row of another
+ * device by its `device_id` alone. */
+type KeptPlace = ReadingPlace & { row_version?: number; base_version?: number };
 
 /** The mirror's record for one book: the newest place this device knows of (`newer`) and
  * the server version it last acknowledged (0 = none). `own`: that version is this device's
@@ -124,7 +125,16 @@ const placeOf = (p: ReadingPlace): ReadingPlace => ({
 });
 
 /** The server's row as a place kept here. */
-const rowPlace = (row: ReadingProgress): KeptPlace => ({ ...placeOf(row), server_clock: true });
+const rowPlace = (row: ReadingProgress): KeptPlace => ({
+  ...placeOf(row),
+  row_version: row.version,
+});
+
+/** A capture made here as a place kept here. */
+const capturePlace = (save: ReadingSave): KeptPlace => ({
+  ...placeOf(save),
+  base_version: save.base_version,
+});
 
 // --- whose clock stamped a place ------------------------------------------------------------
 
@@ -168,19 +178,32 @@ export function readingSavedAt(
 /** Whether `place` is a capture made here (a queued save, the mirror's own), so stamped by
  * this device's clock whatever the server made of it. */
 const capturedHere = (place: KeptPlace, { deviceId }: DeviceClock): boolean =>
-  place.device_id === deviceId && !place.server_clock;
+  place.device_id === deviceId && place.row_version === undefined;
+
+/** Whether `capture` was made here once this device had seen another device's `row`: on its
+ * version, or a later one. */
+const madeSince = (capture: KeptPlace, row: KeptPlace, clock: DeviceClock): boolean =>
+  capturedHere(capture, clock) &&
+  row.device_id !== clock.deviceId &&
+  row.row_version !== undefined &&
+  (capture.base_version ?? 0) >= row.row_version;
 
 /**
  * Whether place `a` is newer than `b`, both read on this device's clock (a capture as it
- * stands, a server's row by `readingSavedAt`).
- *
- * Except this device's own save re-stamped by the server: its time is when the server took
- * it, which can be after a page turned here since, so it says nothing against a capture
- * (kept here before it is ever sent). The capture stands, unless both are the same place. Pure.
+ * stands, a server's row by `readingSavedAt`). Except, where the clocks say nothing sure:
+ * - a capture made since this device saw another device's row (`madeSince`) is the newer,
+ *   whatever the stamps: the skew can be unknown or out of date (offline), and the other
+ *   device's clock up to 5 minutes fast;
+ * - this device's own save re-stamped by the server: its time is when the server took it,
+ *   which can be after a page turned here since, so it says nothing against a capture (kept
+ *   here before it is ever sent). The capture stands, unless both are the same place. Pure.
  */
 function newer(a: KeptPlace, b: KeptPlace, clock: DeviceClock): boolean {
-  if (b.server_clock && restamped(b, clock) && capturedHere(a, clock)) return a.cfi !== b.cfi;
-  if (a.server_clock && restamped(a, clock) && capturedHere(b, clock)) return false;
+  if (madeSince(a, b, clock)) return true;
+  if (madeSince(b, a, clock)) return false;
+  const restampedRow = (p: KeptPlace) => p.row_version !== undefined && restamped(p, clock);
+  if (restampedRow(b) && capturedHere(a, clock)) return a.cfi !== b.cfi;
+  if (restampedRow(a) && capturedHere(b, clock)) return false;
   const savedAt = (p: KeptPlace) => (capturedHere(p, clock) ? timeOf(p) : readingSavedAt(p, clock));
   return savedAt(a) > savedAt(b);
 }
@@ -236,7 +259,7 @@ const withNewerPlace =
 const acknowledged =
   (row: ReadingProgress, own?: ReadingSave) =>
   (entry: MirrorEntry, clock: DeviceClock): MirrorEntry => ({
-    ...withNewerPlace(own ? placeOf(own) : rowPlace(row))(entry, clock),
+    ...withNewerPlace(own ? capturePlace(own) : rowPlace(row))(entry, clock),
     version: row.version,
     own: !!own,
   });
@@ -561,7 +584,7 @@ export async function saveReadingPlace(
   api: ApiClient | null,
   save: ReadingSave,
 ): Promise<ReadingProgressSaved | null> {
-  await updateMirror(save, withNewerPlace(placeOf(save)));
+  await updateMirror(save, withNewerPlace(capturePlace(save)));
   return sendThenFlush(api, save);
 }
 

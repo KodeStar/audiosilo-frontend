@@ -1529,14 +1529,16 @@ reads while `ebooks` is unknown, offline, never when it is `false`). The route i
   the offer "Jump there?" (`jumpOffer`) is judged against the page on screen. **Which place is the
   newest is told on one clock, this device's** (`newer`, `readingSavedAt`, fe#683), in the lookup,
   in the mirror and on the book page alike: a capture made here as it stands; a row of the
-  server's (marked `server_clock` in the mirror) by the server's clock (`knownSkew`, measured
+  server's (its `row_version` kept in the mirror) by the server's clock (`knownSkew`, measured
   from the row's own answer too) when an e-reader or another device saved it, since the server
   orders the saves by its own clock and it is the one usually kept right; this device's own row as
   it stands, unless this clock is more than 5 minutes ahead, when the server put its own time on
   it. That time is when the save arrived, so it never beats a page captured here (the mirror
-  keeps its own save as it was captured). Read raw, a clock 10 minutes off opened the book at the
-  older of two places. The queue's own comparisons stay raw: all its saves are captures made here.
-  The lookup opens at
+  keeps its own save as it was captured). One order needs no clock (`madeSince`): a page turned here
+  on the version of another device's row, or a later one, is the newer, whatever the stamps, since
+  the skew can be unknown or out of date (offline) and the other clock a little fast. Read raw, a
+  clock 10 minutes off opened the book at the older of two places. The queue's own comparisons stay
+  raw: all its saves are captures made here. The lookup opens at
   the newest place, or at a queued save the server will keep (diverged and further on);
   opening at a local place, a server row this device never saw comes back as `unseen` (no save
   of the book queued; only a row further on than that place; the local places read once a
