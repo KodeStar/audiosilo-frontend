@@ -1362,7 +1362,10 @@ reads while `ebooks` is unknown, offline, never when it is `false`). The route i
   only with Safari 17.4 and Chrome 117 (the app's iOS floor is 16.4). A foliate bug is fixed
   on our side, never in the vendored copy: `reader/src/render-guard.js` skips the paginator's
   relayout (its ResizeObserver's `render()`) while the section it shows has no root or body
-  yet, which threw in `columnize` when the frame resized during a section load (fe#239). Its
+  yet, which threw in `columnize` when the frame resized during a section load (fe#239), or is
+  still the frame's `about:blank`, which relocated to a place in no section (fe#257);
+  `render-guard-paginator.test.mjs` runs it on the vendored paginator itself, so a re-vendor
+  that leaves the guard dead fails. Its
   `watchRelayouts` reads each relocate where the paginator dispatches it (foliate's view
   drops the reason): a relayout (a resize, a rotation, a new text size, fonts loaded) goes to
   the host as `progress` with `relayout: true`, which the host shows and never saves, since

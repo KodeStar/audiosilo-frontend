@@ -10,9 +10,11 @@
 // relayout of a document that is not there yet is skipped. Nothing is lost, as the section's
 // own load lays it out at the size the paginator has then.
 
-/** Whether a section's document can be laid out: it has its root element and a body. */
+/** Whether a section's document can be laid out: it has its root element and a body, and is
+ * the section's own. Until that has come the frame holds its first empty page
+ * (`about:blank`), which has both: laid out, it relocated to a place in no section (fe#257). */
 export function canLayout(doc) {
-  return Boolean(doc?.documentElement && doc.body);
+  return Boolean(doc?.documentElement && doc.body) && doc.URL !== 'about:blank';
 }
 
 /**
