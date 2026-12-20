@@ -180,23 +180,44 @@ export function readingSavedAt(
 const capturedHere = (place: KeptPlace, { deviceId }: DeviceClock): boolean =>
   place.device_id === deviceId && place.row_version === undefined;
 
-/** Whether `capture` was made here once this device had seen another device's `row`: on its
- * version, or a later one. */
+/** Whether `capture` was made here once this device had seen the server's `row`, whoever
+ * saved it: on its version, or a later one. */
 const madeSince = (capture: KeptPlace, row: KeptPlace, clock: DeviceClock): boolean =>
   capturedHere(capture, clock) &&
-  row.device_id !== clock.deviceId &&
   row.row_version !== undefined &&
   (capture.base_version ?? 0) >= row.row_version;
 
+/** How far past this clock a capture's stamp may be: `captureReadingSave` counts on from the
+ * last one's within this. */
+const CAPTURE_AHEAD_MS = 1000;
+
+/** Whether `capture` has a time this device's clock has not reached: it was made before the
+ * clock was set back, so its time says nothing. Left as it was, it read as the newest place
+ * until that time came. */
+const beforeClockSet = (capture: { updated_at: string }): boolean =>
+  timeOf(capture) > Date.now() + CAPTURE_AHEAD_MS;
+
+/** When `capture` was made, by this device's clock (ms); 0: not known (`beforeClockSet`). */
+const capturedAt = (capture: { updated_at: string }): number =>
+  beforeClockSet(capture) ? 0 : timeOf(capture);
+
+/** The order two captures were made in (above 0: `a` is the later): by their times, but one
+ * from before the clock was set back is earlier than any made since. */
+function captureOrder(a: { updated_at: string }, b: { updated_at: string }): number {
+  const before = beforeClockSet(a);
+  if (before !== beforeClockSet(b)) return before ? -1 : 1;
+  return timeOf(a) - timeOf(b);
+}
+
 /**
- * Whether place `a` is newer than `b`, both read on this device's clock (a capture as it
- * stands, a server's row by `readingSavedAt`). Except, where the clocks say nothing sure:
- * - a capture made since this device saw another device's row (`madeSince`) is the newer,
- *   whatever the stamps: the skew can be unknown or out of date (offline), and the other
- *   device's clock up to 5 minutes fast;
+ * Whether place `a` is newer than `b`, both read on this device's clock (a capture by
+ * `capturedAt`, a server's row by `readingSavedAt`). Except, where the clocks say nothing sure:
+ * - a capture made since this device saw the server's row (`madeSince`) is the newer,
+ *   whatever the stamps: the skew can be unknown or out of date (offline), this clock set back
+ *   since its own row was saved, and another device's clock up to 5 minutes fast;
  * - this device's own save re-stamped by the server: its time is when the server took it,
  *   which can be after a page turned here since, so it says nothing against a capture (kept
- *   here before it is ever sent). The capture stands, unless both are the same place. Pure.
+ *   here before it is ever sent). The capture stands, unless both are the same place.
  */
 function newer(a: KeptPlace, b: KeptPlace, clock: DeviceClock): boolean {
   if (madeSince(a, b, clock)) return true;
@@ -204,7 +225,9 @@ function newer(a: KeptPlace, b: KeptPlace, clock: DeviceClock): boolean {
   const restampedRow = (p: KeptPlace) => p.row_version !== undefined && restamped(p, clock);
   if (restampedRow(b) && capturedHere(a, clock)) return a.cfi !== b.cfi;
   if (restampedRow(a) && capturedHere(b, clock)) return false;
-  const savedAt = (p: KeptPlace) => (capturedHere(p, clock) ? timeOf(p) : readingSavedAt(p, clock));
+  if (capturedHere(a, clock) && capturedHere(b, clock)) return captureOrder(a, b) > 0;
+  const savedAt = (p: KeptPlace) =>
+    capturedHere(p, clock) ? capturedAt(p) : readingSavedAt(p, clock);
   return savedAt(a) > savedAt(b);
 }
 
@@ -466,7 +489,7 @@ export async function captureReadingSave(
   const now = Date.now();
   const last = lastCaptured.get(key) ?? -Infinity;
   // Within a second of the last: not a clock set back, which captures follow.
-  const at = now <= last && last - now < 1000 ? last + 1 : now;
+  const at = now <= last && last - now < CAPTURE_AHEAD_MS ? last + 1 : now;
   lastCaptured.set(key, at);
   return {
     connectionId,
@@ -707,20 +730,23 @@ const withSendTurn = keyedSerialQueue();
  * (`flushReadingConnection`) let the token be revoked under saves still on their way. */
 const withReplayTurn = serialQueue();
 
-/** Per book (`contentKey`), the time of the newest save this tab sent and had answered, or
- * had refused for good: a queued save of the book made no later is settled (superseded, or
+/** Per book (`contentKey`), the newest save this tab sent and had answered, or had refused
+ * for good (`captureOrder`): a queued save of the book made no later is settled (superseded, or
  * that very save), never sent after it. A replay claims its saves before it sends them, so
  * one it claimed can be overtaken by a reader's save meanwhile. */
-const settledUntil = new Map<string, number>();
+const settledUntil = new Map<string, ReadingSave>();
 
 function noteSettled(save: ReadingSave): void {
   const key = contentKeyOf(save);
-  if (timeOf(save) > (settledUntil.get(key) ?? -Infinity)) settledUntil.set(key, timeOf(save));
+  const until = settledUntil.get(key);
+  if (!until || captureOrder(save, until) > 0) settledUntil.set(key, save);
 }
 
 /** Whether `save` is settled in this tab (`settledUntil`). */
-const settledHere = (save: ReadingSave) =>
-  timeOf(save) <= (settledUntil.get(contentKeyOf(save)) ?? -Infinity);
+const settledHere = (save: ReadingSave): boolean => {
+  const until = settledUntil.get(contentKeyOf(save));
+  return until !== undefined && captureOrder(save, until) <= 0;
+};
 
 /** The stored queue's read-modify-writes, in this tab and across tabs (`tabLock`): the tabs
  * of the web player share one queue. Storage only: a replay claims what it sends under it
@@ -728,14 +754,14 @@ const settledHere = (save: ReadingSave) =>
  * seconds. */
 const withStoredQueue = tabLock(READING_QUEUE_KEY);
 
-/** Queue `save`, the latest per book winning: by the time each was made, not the order the
- * writes come in (another tab's save, or a replay's, written after a newer one of the book
- * never puts the older place back). Whether it was written (`write`, by default best effort:
- * a failure is not told). */
+/** Queue `save`, the latest per book winning: by when each was made (`captureOrder`), not the
+ * order the writes come in (another tab's save, or a replay's, written after a newer one of
+ * the book never puts the older place back). Whether it was written (`write`, by default best
+ * effort: a failure is not told). */
 async function queueSave(save: Claimed<ReadingSave>, write = setItem): Promise<boolean> {
   return withStoredQueue(async () => {
     const queue = await readQueue();
-    if (queue.some((s) => sameBook(s, save) && timeOf(s) > timeOf(save))) return false;
+    if (queue.some((s) => sameBook(s, save) && captureOrder(s, save) > 0)) return false;
     const next = queue.filter((s) => !sameBook(s, save));
     next.push(save);
     await write(READING_QUEUE_KEY, next);
@@ -747,14 +773,14 @@ async function queueSave(save: Claimed<ReadingSave>, write = setItem): Promise<b
  * never holds a place older than one on its way (closed under the request, the older one was
  * replayed later over it). The lock only when there is one: every page turn sends a save. */
 async function queueAhead(save: ReadingSave): Promise<void> {
-  const older = (s: ReadingSave) => sameBook(s, save) && timeOf(s) < timeOf(save);
+  const older = (s: ReadingSave) => sameBook(s, save) && captureOrder(s, save) < 0;
   if ((await readQueue()).some(older)) await queueSave(save);
 }
 
 /** Drop a queued save of `sent`'s book made no later than it; whether any save is still
  * queued. The lock only when there is one to drop: every page turn sends a save. */
 async function dropQueuedBefore(sent: ReadingSave): Promise<boolean> {
-  const stale = (s: ReadingSave) => sameBook(s, sent) && timeOf(s) <= timeOf(sent);
+  const stale = (s: ReadingSave) => sameBook(s, sent) && captureOrder(s, sent) <= 0;
   const queued = await readQueue();
   if (!queued.some(stale)) return queued.length > 0;
   return withStoredQueue(async () => {

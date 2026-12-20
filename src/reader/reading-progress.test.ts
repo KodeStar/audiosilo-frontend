@@ -946,6 +946,61 @@ describe('reading-progress', () => {
       expect(await opens(later)).toEqual({ cfi: CFI_B, fromServer: later });
     });
 
+    describe('this clock set back', () => {
+      const readHere = (cfi: string, at: number, base_version: number) =>
+        saveReadingPlace(null, save({ device_id: me, cfi, updated_at: iso(at), base_version }));
+
+      it('never keeps a page captured while it was far ahead over one read since', async () => {
+        const now = Date.now();
+        await readHere(CFI_A, now + 24 * 60 * MIN, 5);
+        // Read elsewhere since (it was saved here as version 6).
+        const there = row({ device_id: 'phone', cfi: CFI_C, version: 7, updated_at: iso(now) });
+        expect(await opens(there)).toEqual({ cfi: CFI_C, fromServer: there });
+        await readHere(CFI_B, now, 5);
+        expect((await opens(null)).cfi).toBe(CFI_B);
+      });
+
+      it('keeps a page turned on its own row, stamped a few minutes ahead', async () => {
+        const held = row({ device_id: me, cfi: CFI_A, version: 5, updated_at: iso(T + 4 * MIN) });
+        await adoptServerPlace('c1', 1, 'A/Book', held);
+        await readHere(CFI_B, T + MIN, 5);
+        expect((await opens(null)).cfi).toBe(CFI_B);
+        expect((await opens(held)).cfi).toBe(CFI_B);
+      });
+
+      /** A page captured here at `at`, on version 1. */
+      const page = (cfi: string, at: number, progression: number) =>
+        save({ device_id: me, cfi, progression, updated_at: iso(at), base_version: 1 });
+
+      it('sends the page turned since, not the queued one from before', async () => {
+        const now = Date.now();
+        const server = ruleServer('This phone');
+        await saveReadingPlace(null, page(CFI_A, now + 3 * MIN, 0.5));
+        routeClients({ c1: server.api });
+        await saveReadingPlace(server.api, page(CFI_B, now, 0.4));
+        await flushReadingQueue();
+        expect(server.row()?.cfi).toBe(CFI_B);
+        expect(await readQueue()).toEqual([]);
+      });
+
+      it('queues the page turned since over the one from before', async () => {
+        const now = Date.now();
+        await saveReadingPlace(null, page(CFI_A, now + 3 * MIN, 0.5));
+        await saveReadingPlace(null, page(CFI_B, now, 0.4));
+        expect((await readQueue()).map((s) => s.cfi)).toEqual([CFI_B]);
+      });
+
+      it('replays a page queued since a save it sent from before', async () => {
+        const now = Date.now();
+        const api = fakeApi();
+        await saveReadingPlace(api, page(CFI_A, now + 3 * MIN, 0.5));
+        await saveReadingPlace(null, page(CFI_B, now, 0.4));
+        routeClients({ c1: api });
+        await flushReadingQueue();
+        expect(sent(api, 'cfi')).toEqual([CFI_A, CFI_B]);
+      });
+    });
+
     it('reads a place another build kept by the device that saved it', async () => {
       mockSkew = 10 * MIN;
       // Kept from the server's row by a build that did not say so.
@@ -1906,11 +1961,10 @@ describe('reading-progress', () => {
       const server = ruleServer('This phone');
       await saveReaderPlace(server.api, 'c1', 1, 'A/Book', { cfi: CFI_A, progression: 0.3 });
       // A newer local place not yet sent (the mirror only).
-      await captureReadingSave('c1', 1, 'A/Book', { cfi: CFI_B, progression: 0.31 }).then((s) =>
-        saveReadingPlace(null, { ...s, updated_at: new Date(Date.now() + 60_000).toISOString() }),
-      );
+      await saveReaderPlace(null, 'c1', 1, 'A/Book', { cfi: CFI_B, progression: 0.31 });
       await flushReadingQueue();
       const found = await lookupReadingPlace(server.api, 'c1', 1, 'A/Book');
+      expect(found.place?.cfi).toBe(CFI_B);
       expect(found.fromServer).toBeNull();
       expect(found.unseen).toBeNull();
     });

@@ -1535,12 +1535,15 @@ reads while `ebooks` is unknown, offline, never when it is `false`). The route i
   it stands, unless this clock is more than 5 minutes ahead, when the server put its own time on
   it. That time is when the save arrived, so it never beats a page captured here (the mirror
   keeps its own save as it was captured). One order needs no clock (`madeSince`): a page turned here
-  on the version of another device's row, or a later one, is the newer, whatever the stamps, since
-  the skew can be unknown or out of date (offline) and the other clock a little fast. A page whose version is past the one
-  acknowledged has none to go by (the server's versions started again, a backup restored:
-  `onItsVersions`). Read raw, a
-  clock 10 minutes off opened the book at the older of two places. The queue's own comparisons stay
-  raw: all its saves are captures made here. The lookup opens at
+  on the version of the server's row, whoever saved it, or a later one, is the newer, whatever the
+  stamps, since the skew can be unknown or out of date (offline), this clock set back since and
+  another's a little fast. A page whose version is past the one acknowledged has none to go by (the
+  server's versions started again, a backup restored: `onItsVersions`), and one stamped later than
+  this clock says now was captured before the clock was set back: it is never the newest by its
+  time (`capturedAt`). Read raw, a
+  clock 10 minutes off opened the book at the older of two places. Two captures, the queue's saves
+  included, go by their own times, but one from before the clock was set back is earlier than any
+  made since (`captureOrder`): by time alone it was replayed over the page read since. The lookup opens at
   the newest place, or at a queued save the server will keep (diverged and further on);
   opening at a local place, a server row this device never saw comes back as `unseen` (no save
   of the book queued; only a row further on than that place; the local places read once a
