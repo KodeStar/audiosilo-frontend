@@ -1654,6 +1654,11 @@ reader follows the narration in the book with it.
   Nothing is held for a document that is not ready: each `ready` gets the map, then the place,
   then `follow` when the last document last said it followed (else `followNarration`). A
   document that never had a map is sent none.
+  **The map waits for its EPUB** (`holds`, one rule for both hosts, fe#235): with `onEbook` a
+  host calls `identified(null)` as it starts on a document's file (before that document's
+  `ready` reaches the hook) and `identified(sha256)` once it knows the bytes; until that is
+  `readalongEbookSha256` nothing at all is said of the map (never `map: null`: the reader would
+  answer `none`, a Text tab would take it as a map naming nothing, and following would stop).
 - **The core** (`reader/src/readalong.js`, ported from the spike's `readalong-core.js`): the map
   is indexed only once the book shows its first place (`attach` after `opened`: a follow `goTo`
   racing the opening one would supersede it); spans sort by time (`indexMap`, a section by the

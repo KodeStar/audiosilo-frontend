@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 
 import { engine } from '@/downloads/engine';
 import { downloadedEntryOf } from '@/downloads/store';
@@ -70,21 +70,9 @@ export function ReaderHost({
     onLoadError,
     onReopen,
     onEbook,
-    readalongEbookSha256: readalongProps.readalongEbookSha256,
   });
 
-  const [ebookSha, setEbookSha] = useState<string | null>(null);
-  const selectedSha = useRef<string | null>(null);
-  const withholdMap = !!onEbook && ebookSha !== readalongProps.readalongEbookSha256;
-  const readalong = useReaderReadalong(
-    channel,
-    {
-      ...readalongProps,
-      readalongMap: withholdMap ? null : readalongProps.readalongMap,
-    },
-    false,
-    withholdMap && !!readalongProps.readalongMap,
-  );
+  const readalong = useReaderReadalong(channel, { ...readalongProps, onEbook }, false);
   useReaderControls(channel, ref, theme, fontScale, readalong);
 
   // One reader session per book: the channel, the window listener and the book's bytes. The
@@ -94,9 +82,6 @@ export function ReaderHost({
     // An open the reader has had: posted, not just held until its first `ready`.
     let delivered = false;
     let fetching: AbortController | null = null;
-    const mapFits = () =>
-      !latest.current.onEbook ||
-      (selectedSha.current !== null && selectedSha.current === latest.current.readalongEbookSha256);
     const session = startReaderSession({
       post: (message: HostMessage, transfer: Transferable[]) => {
         if (message.type === 'open') delivered = true;
@@ -112,20 +97,14 @@ export function ReaderHost({
         latest.current.onReopen?.();
         openBook();
       },
-      readalong: {
-        ...readalong,
-        // A reloaded document must not receive the previous EPUB's map while its
-        // replacement is being read. React's state update has not rendered yet here.
-        documentReady: () => {
-          if (mapFits()) readalong.documentReady();
-        },
-      },
+      readalong,
     });
     channel.current = session.channel;
     const openBook = () => {
       fetching?.abort();
-      selectedSha.current = null;
-      setEbookSha(null);
+      // Before this document's `ready` reaches the read-along: the last file's map is not
+      // for a file still being read.
+      readalong.identified(null);
       const publishEbook = latest.current.onEbook;
       const abort = new AbortController();
       fetching = abort;
@@ -140,12 +119,8 @@ export function ReaderHost({
           if (abort.signal.aborted) return book;
           if (publishEbook) {
             const sha256 = ebookSha256(book);
-            selectedSha.current = sha256;
-            setEbookSha(sha256);
+            readalong.identified(sha256);
             publishEbook({ source, size: book.byteLength, sha256 });
-            // The same bytes and map may keep their React identities across a reload,
-            // so send them explicitly once this new document's file is identified.
-            if (mapFits()) readalong.documentReady();
           }
           await placeGate();
           return book;

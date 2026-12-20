@@ -1,21 +1,32 @@
-import { type RefObject, useEffect, useMemo, useRef } from 'react';
+import { type RefObject, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useLatestRef } from '@/lib/use-latest';
 
 import { readalongMessages } from './book-chunks';
 import type { HostChannel, HostMessage, ReadalongPosition } from './protocol';
-import type { ReaderReadalongProps } from './reader-host-types';
+import type { ReaderHostProps, ReaderReadalongProps } from './reader-host-types';
 import type { ReadalongLink } from './reader-session';
 
 /** How often the narration's place is sent while a map is in: the reader's clock moves the
  * highlight on between samples (`PositionClock`, reader/src/readalong.js). */
 const POSITION_MS = 1000;
 
-/** What both hosts' read-along side is: the session's link, and the handle's commands. */
+/** What both hosts' read-along side is: the session's link, the handle's commands, and the
+ * EPUB the host opened. */
 export type ReaderReadalong = ReadalongLink & {
   follow(): void;
   syncPosition(): void;
+  /** The digest of the EPUB this reader document has, or null while a new document's is
+   * being read: the map waits for it (`holds`). */
+  identified(sha256: string | null): void;
 };
+
+type LinkProps = ReaderReadalongProps & Pick<ReaderHostProps, 'onEbook'>;
+
+/** Whether the map is held back: the host identifies the EPUB it opens (`onEbook`), and
+ * `opened`, that EPUB's digest (null: not known yet), is not the one the map describes. */
+const holds = (p: LinkProps, opened: string | null): boolean =>
+  !!p.onEbook && (opened === null || opened !== p.readalongEbookSha256);
 
 /** A position worth sending: finite, not negative, a speed above 0. */
 function checkPosition(p: ReadalongPosition | null | undefined): ReadalongPosition | null {
@@ -33,30 +44,42 @@ function checkPosition(p: ReadalongPosition | null | undefined): ReadalongPositi
  * `seek`, `following` and `readalong` handed to the props' callbacks. A document made again
  * follows if the last one last said it followed (else `followNarration`). Nothing is held
  * for a document that is not ready yet: it gets the latest of everything when it is.
+ *
+ * A map is held back until the host has identified the EPUB its document has as the one the
+ * map describes (`identified`, `holds`). Held back is not gone: nothing is said of it
+ * meanwhile. A null map would have the document answer `readalong: none` (a Text tab would
+ * take that as a map naming nothing in this ebook) and stop following.
  */
 export function useReaderReadalong(
   channel: RefObject<HostChannel | null>,
-  props: ReaderReadalongProps,
+  props: LinkProps,
   chunked: boolean,
-  // A map held back while identifying the EPUB has not gone away: keep the follow choice.
-  withheld = false,
 ): ReaderReadalong {
   const latest = useLatestRef(props);
   // What the reader last said of following (null: nothing yet for this map).
   const following = useRef<boolean | null>(null);
+  // The opened EPUB's digest: the ref for a document that says `ready` before the state has
+  // rendered, the state (a new object each time) to send the map once it is known.
+  const opened = useRef<string | null>(null);
+  const [identity, setIdentity] = useState<{ sha256: string | null }>({ sha256: null });
 
   const link = useMemo(() => {
     const readyChannel = () => (channel.current?.isReady() ? channel.current : null);
+    /** The map this document may have now: null for none, undefined while it is held back. */
+    const currentMap = () => {
+      const map = latest.current.readalongMap ?? null;
+      return map && holds(latest.current, opened.current) ? undefined : map;
+    };
     const syncPosition = () => {
       const ch = readyChannel();
-      if (!ch || !latest.current.readalongMap) return;
+      if (!ch || !currentMap()) return;
       const position = checkPosition(latest.current.readalongPosition?.());
       if (position) ch.send({ type: 'position', ...position });
     };
     const sendMap = () => {
       const ch = readyChannel();
-      if (!ch) return;
-      const map = latest.current.readalongMap ?? null;
+      const map = currentMap();
+      if (!ch || map === undefined) return;
       // Made for each send (a map, a document made again): a large map's pieces are not
       // held between them.
       const messages: HostMessage[] = chunked
@@ -74,9 +97,13 @@ export function useReaderReadalong(
       sendMap,
       // A document that never had a map is sent none (a map going away is: the effect).
       documentReady: () => {
-        if (latest.current.readalongMap) sendMap();
+        if (currentMap()) sendMap();
       },
       syncPosition,
+      identified(sha256) {
+        opened.current = sha256;
+        setIdentity({ sha256 });
+      },
       follow() {
         following.current = true;
         readyChannel()?.send({ type: 'follow' });
@@ -100,21 +127,20 @@ export function useReaderReadalong(
   }, [channel, latest, chunked]);
 
   const map = props.readalongMap ?? null;
+  const held = map !== null && holds(props, identity.sha256);
+  // A document identified again (a reload) may have the same file and the same map.
+  const identifiedFor = map && props.onEbook ? identity : null;
   useEffect(() => {
-    // Nothing is sent while a map is held back: a null map would have the document answer
-    // `readalong: none` (a Text tab would take that as a map naming nothing in this ebook)
-    // and stop following. The map goes once the EPUB is identified.
-    if (withheld) return;
     if (!map) following.current = null;
     link.sendMap();
-  }, [link, map, withheld]);
+  }, [link, map, held, identifiedFor]);
 
-  const hasMap = map !== null;
+  const sending = map !== null && !held;
   useEffect(() => {
-    if (!hasMap) return;
+    if (!sending) return;
     const timer = setInterval(link.syncPosition, POSITION_MS);
     return () => clearInterval(timer);
-  }, [link, hasMap]);
+  }, [link, sending]);
 
   return link;
 }

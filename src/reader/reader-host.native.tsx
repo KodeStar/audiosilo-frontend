@@ -130,23 +130,7 @@ export function ReaderHost({
   const endSession = useRef(() => {});
 
   const bookKey = contentKey(connectionId, libraryId, path);
-  const [selected, setSelected] = useState<{
-    book: string;
-    generation: number;
-    sha256: string;
-  } | null>(null);
-  const ebookSha =
-    selected?.book === bookKey && selected.generation === generation ? selected.sha256 : null;
-  const withholdMap = !!onEbook && ebookSha !== readalongProps.readalongEbookSha256;
-  const readalong = useReaderReadalong(
-    channel,
-    {
-      ...readalongProps,
-      readalongMap: withholdMap ? null : readalongProps.readalongMap,
-    },
-    true,
-    withholdMap && !!readalongProps.readalongMap,
-  );
+  const readalong = useReaderReadalong(channel, { ...readalongProps, onEbook }, true);
   useReaderControls(channel, ref, theme, fontScale, readalong);
 
   useEffect(() => {
@@ -158,6 +142,7 @@ export function ReaderHost({
   // new document selects and identifies the file again: its path may have been replaced.
   useEffect(() => {
     const abort = new AbortController();
+    readalong.identified(null);
     const publishEbook = latest.current.onEbook;
     const saved = downloadedEntryOf({ connectionId, libraryId, path })?.manifest.ebookUri;
     const find = (saved?: string) =>
@@ -185,7 +170,7 @@ export function ReaderHost({
           identity = await identifyEbook(file, 'server');
         }
         if (abort.signal.aborted) return null;
-        setSelected({ book: bookKey, generation, sha256: identity.sha256 });
+        readalong.identified(identity.sha256);
         publishEbook(identity);
         return { ...file, size: identity.size };
       })
@@ -194,7 +179,7 @@ export function ReaderHost({
         return null;
       });
     return () => abort.abort();
-  }, [connectionId, libraryId, path, bookKey, generation, latest]);
+  }, [connectionId, libraryId, path, generation, latest, readalong]);
 
   // One reader session per WebView: the channel, the start timeout and the transfers.
   useEffect(() => {
