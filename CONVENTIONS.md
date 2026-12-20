@@ -6311,7 +6311,8 @@ a book in one series, the "Book <n>" its title states (`seriesTitlePosition`: di
 none when unclear, as a false place hides a volume). The page's order, numbers and local gaps go by that
 place, as the server's `local` and Upcoming do, and so do an author page's shelves and the Books mode's
 Author sort (a book in no series there by its own number alone, its folder's). A book whose number an admin
-cleared (`series_unnumbered`, server#733, about its main series only, so `inSeries` drops it in another) has no place, and its title names
+cleared (`series_unnumbered`, server#733, about its main series only, so `inSeries` drops it in another, and
+a copy elsewhere's counts on a rail only when its main series is that one) has no place, and its title names
 no work by the series and a number alone (a name of its own, or a work's whole title, still does). A book the server did not
 place is matched to a rail work by title with `sameSeriesTitle` (server#665): `exact` for the whole title,
 `loose` for the title without the series'

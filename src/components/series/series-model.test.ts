@@ -722,6 +722,17 @@ describe('other recordings of a work (server#241)', () => {
       ['w:w0', 'owned'],
     ]);
     expect(inSeries(b, 'Nevermore')?.series_unnumbered).toBe(true);
+    // A copy elsewhere comes as its server lists it, in its main series.
+    const copy = (extra: Partial<Book>) => ({
+      ...b,
+      ...extra,
+      connectionId: 'maya',
+      connectionName: 'M',
+    });
+    const kinds = (extra: Partial<Book>) =>
+      railEntries(rail, [], { ...src, elsewhere: [copy(extra)] }).map((e) => e.kind);
+    expect(kinds({})).toEqual(['elsewhere']);
+    expect(kinds({ series: 'The Primal Hunter', series_list: undefined })).toEqual(['ghost']);
   });
 
   it("keeps a second copy of a whole-titled work at that work, not at its title's number", () => {

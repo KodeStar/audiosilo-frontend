@@ -522,6 +522,12 @@ export function railEntries(
     if (there.length > 0 || b.series_index > 0) return there;
     return order.works.filter((w) => !strictSeriesSpan(w.position));
   };
+  // Whether an admin cleared the book's number in this series. A copy elsewhere stands in its
+  // own main series, not in this one (`inSeries`), so its flag counts only when they are one.
+  const cleared = (b: Book) =>
+    !!b.series_unnumbered &&
+    (!foreign.has(b) ||
+      [order.name, books[0]?.series ?? ''].some((name) => sameSeriesName(name, b.series)));
   // The one rail work a book's title names (worked out once per book), as the server's
   // `titledWorks` gives it: the first it names exactly, else the first it names loosely.
   // Only that work takes the book by title, so an earlier, unnumbered work titled "X" never
@@ -533,7 +539,7 @@ export function railEntries(
   const titledAmong = (b: Book, works: readonly BookMetaSeriesWork[]): Titled => {
     const read = readerFor(b);
     const asRead = read(b.title);
-    const title = b.series_unnumbered ? { ...asRead, numbered: false } : asRead;
+    const title = cleared(b) ? { ...asRead, numbered: false } : asRead;
     const titled: Titled = {};
     for (const w of works) {
       const m = sameSeriesTitle(title, read(w.title), w.position);
