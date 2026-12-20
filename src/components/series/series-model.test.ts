@@ -597,10 +597,10 @@ describe('other recordings of a work (server#241)', () => {
   // whether that is on the work's own entry (else its own, beside the work's).
   const lion = 'The Lion Mistress: Book 3';
   const vampire = 'Vampire Bound: Book One';
-  const ofWorks = (works: string[]) =>
+  const ofWorks = (works: string[], name = 'The Series') =>
     seriesViews({
       id: 's',
-      name: 'The Series',
+      name,
       position: '1',
       works: works.map((w, i) => {
         const [position, title] = w.split('|');
@@ -653,6 +653,88 @@ describe('other recordings of a work (server#241)', () => {
     expect(owned[0].key === `w:w${at}`).toBe(onWork);
   });
 
+  // The server's TestClassifyClearedNumber (internal/upcoming/classify_test.go), case for case:
+  // the series, the book's title, the works, and the position of the work it is shown on as it
+  // is and with its number cleared ('' for none).
+  const two = 'The Primal Hunter: Book Two';
+  it.each([
+    ['by its number', 'The Primal Hunter', two, ['2|Second Blood'], '2', ''],
+    [
+      'the series and a number alone',
+      'The Primal Hunter',
+      two,
+      ['2|Primal Hunter, Book 2'],
+      '2',
+      '',
+    ],
+    [
+      'a name of its own',
+      'Diary of a Wimpy Kid',
+      'Hard Luck (Book 8)',
+      ['7|The Third Wheel', '8|Hard Luck'],
+      '8',
+      '8',
+    ],
+    [
+      "a member's whole title",
+      'The Eburosi Chronicles',
+      lion,
+      ['3|The Forever King', `7|${lion}`],
+      '7',
+      '7',
+    ],
+    [
+      "a member's whole title, the series and a number",
+      'The Primal Hunter',
+      two,
+      [`2|${two}`],
+      '2',
+      '2',
+    ],
+  ])(
+    'a cleared number places nothing by the title: %s',
+    (_, series, title, works, want, cleared) => {
+      for (const [extra, position] of [
+        [{}, want],
+        [{ series_unnumbered: true as const }, cleared],
+      ] as const) {
+        const b = book(title, 0, { series, ...extra });
+        const owned = railEntries(ofWorks(works, series), [b], src).filter(
+          (e) => e.kind === 'owned',
+        );
+        expect(owned.map((e) => e.position)).toEqual([position]);
+      }
+    },
+  );
+
+  it('a cleared number is its main series alone', () => {
+    const b = book(two, 0, {
+      series: 'Nevermore',
+      series_unnumbered: true,
+      series_list: [
+        { name: 'Nevermore', position: 0 },
+        { name: 'The Primal Hunter', position: 0 },
+      ],
+    });
+    const there = inSeries(b, 'The Primal Hunter')!;
+    const rail = ofWorks(['2|Primal Hunter, Book 2'], 'The Primal Hunter');
+    expect(railEntries(rail, [there], src).map((e) => [e.key, e.kind])).toEqual([
+      ['w:w0', 'owned'],
+    ]);
+    expect(inSeries(b, 'Nevermore')?.series_unnumbered).toBe(true);
+    // A copy elsewhere comes as its server lists it, in its main series.
+    const copy = (extra: Partial<Book>) => ({
+      ...b,
+      ...extra,
+      connectionId: 'maya',
+      connectionName: 'M',
+    });
+    const kinds = (extra: Partial<Book>) =>
+      railEntries(rail, [], { ...src, elsewhere: [copy(extra)] }).map((e) => e.kind);
+    expect(kinds({})).toEqual(['elsewhere']);
+    expect(kinds({ series: 'The Primal Hunter', series_list: undefined })).toEqual(['ghost']);
+  });
+
   it("keeps a second copy of a whole-titled work at that work, not at its title's number", () => {
     const copy = (path: string) => book(lion, 0, { series: 'The Series', rel_path: path });
     const view = ofWorks(['3|The Forever King', `7|${lion}`]);
@@ -669,6 +751,22 @@ describe('other recordings of a work (server#241)', () => {
     expect(
       railEntries(extra, [copy('A'), copy('B')], { ...src, order }).map((e) => e.position),
     ).toEqual(['7', '7']);
+    // Nor once an admin cleared that number, on both copies or on one.
+    const cleared = (path: string) => ({ ...copy(path), series_unnumbered: true as const });
+    for (const books of [
+      [cleared('A'), cleared('B')],
+      [copy('A'), cleared('B')],
+    ]) {
+      expect(railEntries(view, books, src).map((e) => e.position)).toEqual(['3', '7', '7']);
+    }
+    // A title that states no number places no second copy, cleared or never numbered.
+    for (const extra of [{}, { series_unnumbered: true as const }]) {
+      const plain = ['A', 'B'].map((path) =>
+        book('Hard Luck', 0, { series: 'The Series', rel_path: path, ...extra }),
+      );
+      const positions = railEntries(ofWorks(['8|Hard Luck']), plain, src).map((e) => e.position);
+      expect(positions).toEqual(['8', '']);
+    }
   });
 
   it('reads a title against the main order first, whichever order is shown (fe#621)', () => {

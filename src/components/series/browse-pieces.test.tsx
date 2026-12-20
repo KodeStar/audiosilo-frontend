@@ -358,6 +358,43 @@ describe('SeriesMode', () => {
     ).toBeTruthy();
   });
 
+  it('says no "of M", shelf in or not, while a title fills the gap (server#733)', async () => {
+    // Books 1, 2 and 4 by number, the one between them by its title alone.
+    const books = [
+      seriesBook('Leviathan Wakes', 1),
+      seriesBook("Caliban's War", 2),
+      seriesBook("Abaddon's Gate (The Expanse, Book 3)", 0),
+      seriesBook('Cibola Burn', 4),
+    ];
+    mockSeries = {
+      isPending: false,
+      data: [
+        {
+          name: 'The Expanse',
+          author: 'James S. A. Corey',
+          books: 4,
+          duration: 144_000,
+          positions: [1, 2, 4],
+        },
+      ],
+      refetch: jest.fn(),
+    };
+    for (const shelf of [
+      { books: [], isLoading: true },
+      { books: books.slice(0, 2), complete: false, isLoading: false },
+      { books, complete: true, isLoading: false },
+    ]) {
+      mockBooks = { isIdle: false, error: null, retry: jest.fn(), ...shelf };
+      const view = await show(<SeriesMode connectionId="home" libraryId={1} />);
+      await fireEvent(screen.getByTestId('card-grid'), 'layout', layoutEvent);
+      await settleFlashList();
+      expect(
+        screen.getByRole('button', { name: /^The Expanse, James S\. A\. Corey · .+, 4 books$/ }),
+      ).toBeTruthy();
+      await view.unmount();
+    }
+  });
+
   it('has an empty state', async () => {
     mockSeries = { isPending: false, data: [], refetch: jest.fn() };
     await show(<SeriesMode connectionId="home" libraryId={1} />);

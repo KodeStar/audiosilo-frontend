@@ -153,8 +153,9 @@ export function seriesOf(
  * `series_index_end` that series' name and its position there (a range's end only when
  * it is one there), so a series page orders and numbers it by
  * that series, not its main one (Guards! Guards! is book 1 of City Watch though
- * Discworld #8). The name matches exactly, else loosely (case and punctuation
- * aside); undefined when the book isn't in the series.
+ * Discworld #8). `series_unnumbered` is about the main one, so it stays only there. The name
+ * matches exactly, else loosely (case and punctuation aside); undefined when the book isn't
+ * in the series.
  */
 export function inSeries<T extends Book>(book: T, name: string): T | undefined {
   const all = seriesOf(book);
@@ -171,7 +172,13 @@ export function inSeries<T extends Book>(book: T, name: string): T | undefined {
   ) {
     return book;
   }
-  return { ...book, series: s.name, series_index: s.position, series_index_end: s.position_end };
+  return {
+    ...book,
+    series: s.name,
+    series_index: s.position,
+    series_index_end: s.position_end,
+    series_unnumbered: s.name === book.series ? book.series_unnumbered : undefined,
+  };
 }
 
 /** Sort a series' own books: by place (`bookSeriesPlace`; `standing` gives a book as it stands
@@ -515,16 +522,24 @@ export function railEntries(
     if (there.length > 0 || b.series_index > 0) return there;
     return order.works.filter((w) => !strictSeriesSpan(w.position));
   };
+  // Whether an admin cleared the book's number in this series. A copy elsewhere stands in its
+  // own main series, not in this one (`inSeries`), so its flag counts only when they are one.
+  const cleared = (b: Book) =>
+    !!b.series_unnumbered &&
+    (!foreign.has(b) ||
+      [order.name, books[0]?.series ?? ''].some((name) => sameSeriesName(name, b.series)));
   // The one rail work a book's title names (worked out once per book), as the server's
   // `titledWorks` gives it: the first it names exactly, else the first it names loosely.
   // Only that work takes the book by title, so an earlier, unnumbered work titled "X" never
   // takes "X (Book 5)" while the rail lists "X (Book 5)" too, and a book never moves on to
   // a later work when its own is held by another book. A book that names none of `order`'s may
-  // name one only the shown order lists, at any number: that order counts otherwise.
+  // name one only the shown order lists, at any number: that order counts otherwise. The title
+  // of a book whose number an admin cleared names no volume by the series and a number alone.
   type Titled = { id?: string; exact?: boolean };
   const titledAmong = (b: Book, works: readonly BookMetaSeriesWork[]): Titled => {
     const read = readerFor(b);
-    const title = read(b.title);
+    const asRead = read(b.title);
+    const title = cleared(b) ? { ...asRead, numbered: false } : asRead;
     const titled: Titled = {};
     for (const w of works) {
       const m = sameSeriesTitle(title, read(w.title), w.position);
@@ -627,10 +642,14 @@ export function railEntries(
     }
   }
   // A book left over sits at its own place; one only its title numbers, that whole title a
-  // work's whose entry another copy has, at that work's: the number may be a sub-series'.
+  // work's whose entry another copy has, at that work's: the number may be a sub-series'. So
+  // does one whose title's number an admin cleared: it is that work by name, as the first copy is.
   const placeOf = (b: Book): SeriesSpan => {
     const place = bookSeriesPlace(b);
-    if (b.work_id || b.series_index > 0 || !place.start) return place;
+    const stated = b.series_unnumbered
+      ? bookSeriesPlace({ ...b, series_unnumbered: undefined })
+      : place;
+    if (b.work_id || b.series_index > 0 || !stated.start) return place;
     const { id, exact } = titledWorkOf(b);
     const w = exact && [...view.works, ...order.works].find((x) => x.id === id);
     return w ? (strictSeriesSpan(w.position) ?? { start: 0 }) : place;

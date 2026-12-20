@@ -6,6 +6,7 @@ import { bookLabels, LABEL_KINDS, type LabelKind, labelKey } from '@/lib/labels'
 import { foldAccents } from '@/lib/names';
 import { bookTitle, firstParam, type RawParams } from '@/lib/paths';
 import { isInProgress } from '@/lib/progress-view';
+import { bookSeriesPlace } from '@/lib/series-title';
 
 /**
  * The Library's Books mode as pure rules: the URL params it reads and writes (the
@@ -256,7 +257,7 @@ export function titleKey(title: string): string {
 }
 
 /** A book with its sort keys worked out once, not on every comparison. */
-type Keyed = { book: Book; title: string; added: number };
+type Keyed = { book: Book; title: string; added: number; place: number };
 
 const COMPARE: Record<BooksSort, (a: Keyed, b: Keyed) => number> = {
   recent: (a, b) => b.added - a.added || b.book.id - a.book.id,
@@ -265,7 +266,7 @@ const COMPARE: Record<BooksSort, (a: Keyed, b: Keyed) => number> = {
   author: (a, b) =>
     collator.compare(a.book.author, b.book.author) ||
     collator.compare(a.book.series, b.book.series) ||
-    a.book.series_index - b.book.series_index ||
+    a.place - b.place ||
     collator.compare(a.title, b.title),
   length: (a, b) => b.book.duration - a.book.duration || collator.compare(a.title, b.title),
 };
@@ -280,6 +281,9 @@ export function sortBooks(books: readonly Book[], sort: BooksSort): Book[] {
       book,
       title: shownTitleKey(book),
       added: book.added_at ? Date.parse(book.added_at) || 0 : 0,
+      // Read by the author order alone. A book in no series keeps its own number (its
+      // folder's: "Author/02 - Title"), but its title's "Book 2" counts something else.
+      place: sort !== 'author' ? 0 : book.series ? bookSeriesPlace(book).start : book.series_index,
     }))
     .sort(COMPARE[sort])
     .map((k) => k.book);
