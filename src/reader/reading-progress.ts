@@ -74,9 +74,14 @@ export type ReadingPlace = {
 
 /** A place as the mirror keeps it. `row_version`: it came from the server's row, whoever
  * saved it, at that version; `base_version`: a capture made here, on that version
- * (`ReadingSave`'s). Neither in a record from an older build, which told a row of another
- * device by its `device_id` alone. */
-type KeptPlace = ReadingPlace & { row_version?: number; base_version?: number };
+ * (`ReadingSave`'s); `saved_version`: that capture is this device's acknowledged save, stored
+ * at that version. None in a record from an older build, which told a row of another device by
+ * its `device_id` alone. */
+type KeptPlace = ReadingPlace & {
+  row_version?: number;
+  base_version?: number;
+  saved_version?: number;
+};
 
 /** The mirror's record for one book: the newest place this device knows of (`newer`) and
  * the server version it last acknowledged (0 = none). `own`: that version is this device's
@@ -187,6 +192,24 @@ const madeSince = (capture: KeptPlace, row: KeptPlace, clock: DeviceClock): bool
   row.row_version !== undefined &&
   (capture.base_version ?? 0) >= row.row_version;
 
+/**
+ * Whether the server stored its `row` after `place`, and took it for the newer: a place the
+ * server held too (a row of its, or this device's acknowledged save), at a lower version, and
+ * the row is no further on. By the server's rule (catalog.ResolvePlace) a save made without
+ * seeing the stored place replaces it only from further on, so a row no further on came from a
+ * writer that had seen what it replaced, or was the later by the server's own order. A row
+ * further on may be such a diverged save, kept however old: the clocks decide that one.
+ */
+const storedSince = (row: KeptPlace, place: KeptPlace): boolean => {
+  const held = place.row_version ?? place.saved_version;
+  return (
+    row.row_version !== undefined &&
+    held !== undefined &&
+    row.row_version > held &&
+    row.progression <= place.progression
+  );
+};
+
 /** How far past this clock a capture's stamp may be: `captureReadingSave` counts on from the
  * last one's within this. */
 const CAPTURE_AHEAD_MS = 1000;
@@ -215,6 +238,8 @@ function captureOrder(a: { updated_at: string }, b: { updated_at: string }): num
  * - a capture made since this device saw the server's row (`madeSince`) is the newer,
  *   whatever the stamps: the skew can be unknown or out of date (offline), this clock set back
  *   since its own row was saved, and another device's clock up to 5 minutes fast;
+ * - a server's row stored since a place the server held, and no further on (`storedSince`), is
+ *   the newer, whatever the stamps: the server's own clock can be the one that is wrong;
  * - this device's own save re-stamped by the server: its time is when the server took it,
  *   which can be after a page turned here since, so it says nothing against a capture (kept
  *   here before it is ever sent). The capture stands, unless both are the same place.
@@ -222,6 +247,8 @@ function captureOrder(a: { updated_at: string }, b: { updated_at: string }): num
 function newer(a: KeptPlace, b: KeptPlace, clock: DeviceClock): boolean {
   if (madeSince(a, b, clock)) return true;
   if (madeSince(b, a, clock)) return false;
+  if (storedSince(a, b)) return true;
+  if (storedSince(b, a)) return false;
   const restampedRow = (p: KeptPlace) => p.row_version !== undefined && restamped(p, clock);
   if (restampedRow(b) && capturedHere(a, clock)) return a.cfi !== b.cfi;
   if (restampedRow(a) && capturedHere(b, clock)) return false;
@@ -248,14 +275,23 @@ async function readMirrorMap(): Promise<Record<string, MirrorEntry>> {
 // the whole mirror over another tab's change made meanwhile.
 const withMirrorLock = tabLock(READING_MIRROR_KEY);
 
-/** `entry`, its place's `base_version` dropped when it is past the version acknowledged: the
- * server's versions started again below those seen here (a backup restored, the book's row
- * deleted), and a page made on an old one read as made since every new row (`madeSince`) until
- * they caught up. */
+/** `entry`, its capture's versions (`base_version`, `saved_version`) dropped when past the one
+ * acknowledged: the server's versions started again below those seen here (a backup restored,
+ * the book's row deleted), and a page made on an old one read as made since every new row
+ * (`madeSince`) until they caught up. */
 function onItsVersions(entry: MirrorEntry): MirrorEntry {
   const { place, version } = entry;
-  if (!place || (place.base_version ?? 0) <= version) return entry;
-  return { ...entry, place: placeOf(place) };
+  if (!place) return entry;
+  const { base_version, saved_version, ...kept } = place;
+  const known = (v: number | undefined) => v !== undefined && v <= version;
+  return {
+    ...entry,
+    place: {
+      ...kept,
+      ...(known(base_version) && { base_version }),
+      ...(known(saved_version) && { saved_version }),
+    },
+  };
 }
 
 /** Change one book's mirror record (created empty when absent), on the clock its places are
@@ -288,11 +324,15 @@ const withNewerPlace =
 
 /** Take the server's `row` as seen: its place unless the mirror's is newer, and its version.
  * `own`: this device's save it is the answer to, not a place adopted from elsewhere; that
- * place is kept as it was captured, its time not the server's. */
+ * place is kept as it was captured, its time not the server's, with the version it was stored
+ * at (`saved_version`). */
 const acknowledged =
   (row: ReadingProgress, own?: ReadingSave) =>
   (entry: MirrorEntry, clock: DeviceClock): MirrorEntry => ({
-    ...withNewerPlace(own ? capturePlace(own) : rowPlace(row))(entry, clock),
+    ...withNewerPlace(own ? { ...capturePlace(own), saved_version: row.version } : rowPlace(row))(
+      entry,
+      clock,
+    ),
     version: row.version,
     own: !!own,
   });

@@ -820,8 +820,8 @@ describe('reading-progress', () => {
     describe.each(ORIGINS)('%s', (_origin, origin) => {
       describe.each(CLOCKS)('this clock %s', (_clock, ahead) => {
         /** Read there at `time`, on the version after the one seen here. */
-        const there = (time: number, version = 4) =>
-          row({ ...origin, cfi: CFI_B, progression: 0.5, version, updated_at: iso(time) });
+        const there = (time: number, version = 4, progression = 0.5) =>
+          row({ ...origin, cfi: CFI_B, progression, version, updated_at: iso(time) });
 
         it.each([
           ['sent', true],
@@ -830,10 +830,15 @@ describe('reading-progress', () => {
           await clockAhead(ahead).read(CFI_A, T, { sent: online });
           const later = there(T + 2 * MIN, online ? 4 : 3);
           expect(await opens(later)).toEqual({ cfi: CFI_B, fromServer: later });
-          expect(await opens(there(T - 2 * MIN, online ? 4 : 3))).toEqual({
-            cfi: CFI_A,
-            fromServer: null,
-          });
+          // Further on than the save the server held: its version alone does not say newer.
+          const before = online ? there(T - 2 * MIN, 4, 0.6) : there(T - 2 * MIN, 3);
+          expect(await opens(before)).toEqual({ cfi: CFI_A, fromServer: null });
+        });
+
+        it('opens at it, whatever its time, when stored since the save here and no further on', async () => {
+          await clockAhead(ahead).read(CFI_A, T, { sent: true });
+          const since = there(T - 2 * MIN);
+          expect(await opens(since)).toEqual({ cfi: CFI_B, fromServer: since });
         });
 
         it('keeps the newer of the two for an open with no answer', async () => {
@@ -923,6 +928,95 @@ describe('reading-progress', () => {
         await adoptServerPlace('c1', 1, 'A/Book', seen);
         await readHere(T - MIN, 3);
         expect((await opens(null)).cfi).toBe(CFI_B);
+      });
+    });
+
+    describe('a place stored since this device’s own save, the server’s clock 10 min fast', () => {
+      /** Read here to 60% at T, the server's version 3. */
+      const readHere = () =>
+        saveReadingPlace(
+          fakeApi(async (input) => ({
+            reading_progress: row({ ...(input as Partial<ReadingProgress>), version: 3 }),
+          })),
+          save({
+            device_id: me,
+            cfi: CFI_A,
+            progression: 0.6,
+            updated_at: iso(T),
+            base_version: 2,
+          }),
+        );
+      /** Read there five minutes later, by a clock as right as this one. */
+      const there = (p: Partial<ReadingProgress> = {}) =>
+        row({
+          device_id: 'phone',
+          cfi: CFI_B,
+          progression: 0.3,
+          version: 4,
+          updated_at: iso(T + 5 * MIN),
+          ...p,
+        });
+      beforeEach(async () => {
+        mockSkew = 10 * MIN;
+        await readHere();
+      });
+
+      it.each([
+        ['another device turned back', {}],
+        [
+          'an e-reader turned back',
+          { device_id: 'koreader:7', source: 'koreader', updated_at: iso(T + 15 * MIN) },
+        ],
+        ['another device saved the same place', { progression: 0.6 }],
+      ] as [string, Partial<ReadingProgress>][])('opens at it: %s', async (_name, p) => {
+        const since = there(p);
+        expect(await opens(since)).toEqual({ cfi: CFI_B, fromServer: since });
+        // Seen: an open with no answer is there too, and the next page is made on it.
+        await adoptServerPlace('c1', 1, 'A/Book', since);
+        expect((await opens(null)).cfi).toBe(CFI_B);
+        const next = await captureReadingSave('c1', 1, 'A/Book', { cfi: CFI_C, progression: 0.31 });
+        expect(next.base_version).toBe(4);
+      });
+
+      it('opens at it after the book was opened here again at its own row', async () => {
+        const own = there({ device_id: me, cfi: CFI_A, progression: 0.6, version: 3 });
+        await adoptServerPlace('c1', 1, 'A/Book', { ...own, updated_at: iso(T) });
+        expect((await opens(there())).cfi).toBe(CFI_B);
+      });
+
+      it('keeps it over the earlier row, acknowledged late', async () => {
+        await adoptServerPlace('c1', 1, 'A/Book', there());
+        await adoptServerPlace('c1', 1, 'A/Book', {
+          ...there({ device_id: 'tablet', cfi: CFI_C, progression: 0.6, version: 3 }),
+          updated_at: iso(T + 8 * MIN),
+        });
+        expect((await opens(null)).cfi).toBe(CFI_B);
+      });
+
+      it('leaves one further on to the clocks, and offers it', async () => {
+        const further = there({ progression: 0.8 });
+        const found = await lookupReadingPlace(
+          fakeApi(undefined, async () => further),
+          'c1',
+          1,
+          'A/Book',
+        );
+        expect(found).toMatchObject({ place: { cfi: CFI_A }, fromServer: null, unseen: further });
+      });
+
+      it('leaves a page captured here since that save to the clocks', async () => {
+        reachable.mockReturnValue(false);
+        await saveReadingPlace(
+          null,
+          save({
+            device_id: me,
+            cfi: CFI_C,
+            progression: 0.61,
+            updated_at: iso(T + MIN),
+            base_version: 3,
+          }),
+        );
+        expect(await opens(there())).toEqual({ cfi: CFI_C, fromServer: null });
       });
     });
 

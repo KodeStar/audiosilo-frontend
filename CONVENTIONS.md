@@ -1537,7 +1537,12 @@ reads while `ebooks` is unknown, offline, never when it is `false`). The route i
   keeps its own save as it was captured). One order needs no clock (`madeSince`): a page turned here
   on the version of the server's row, whoever saved it, or a later one, is the newer, whatever the
   stamps, since the skew can be unknown or out of date (offline), this clock set back since and
-  another's a little fast. A page whose version is past the one acknowledged has none to go by (the
+  another's a little fast. Nor does the order of a row stored since a place the server held (its row kept
+  here, or this device's acknowledged save: `saved_version`) and no further on (`storedSince`) need one:
+  `ResolvePlace` keeps a save that never saw the stored place only from further on, so that row
+  is the newer, whatever the stamps (the server's own clock wrong: the phone's page back was
+  opened over here, then replaced). A row further on may be a diverged save, however old: the
+  clocks decide, and it is offered. A page whose version is past the one acknowledged has none to go by (the
   server's versions started again, a backup restored: `onItsVersions`), and one stamped later than
   this clock says now was captured before the clock was set back: it is never the newest by its
   time (`capturedAt`). Read raw, a
