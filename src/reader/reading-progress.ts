@@ -142,6 +142,11 @@ export async function deviceClockFor(connectionId: string): Promise<DeviceClock>
  * server's own time (`plausibleUpdatedAt`, audiosilo-server `internal/catalog`). */
 const SERVER_RESTAMP_MS = 5 * 60_000;
 
+/** Whether the server's `row` is this device's own save with the server's time on it: this
+ * clock is that far ahead. */
+const restamped = (row: Pick<ReadingProgress, 'device_id'>, clock: DeviceClock): boolean =>
+  row.device_id === clock.deviceId && clock.skewMs < -SERVER_RESTAMP_MS;
+
 /**
  * When the server's reading row was saved, by this device's clock (ms; 0: no readable stamp),
  * from whose clock stamped it (fe#643, fe#683):
@@ -153,11 +158,11 @@ const SERVER_RESTAMP_MS = 5 * 60_000;
  */
 export function readingSavedAt(
   row: Pick<ReadingProgress, 'updated_at' | 'device_id'>,
-  { deviceId, skewMs }: DeviceClock,
+  clock: DeviceClock,
 ): number {
-  return row.device_id === deviceId && skewMs >= -SERVER_RESTAMP_MS
+  return row.device_id === clock.deviceId && !restamped(row, clock)
     ? timeOf(row)
-    : serverTimeOf(row.updated_at, skewMs) || 0;
+    : serverTimeOf(row.updated_at, clock.skewMs) || 0;
 }
 
 /** Whether `place` is a capture made here (a queued save, the mirror's own), so stamped by
@@ -174,10 +179,8 @@ const capturedHere = (place: KeptPlace, { deviceId }: DeviceClock): boolean =>
  * (kept here before it is ever sent). The capture stands, unless both are the same place. Pure.
  */
 function newer(a: KeptPlace, b: KeptPlace, clock: DeviceClock): boolean {
-  const restamped = (p: KeptPlace) =>
-    !!p.server_clock && p.device_id === clock.deviceId && clock.skewMs < -SERVER_RESTAMP_MS;
-  if (restamped(b) && capturedHere(a, clock)) return a.cfi !== b.cfi;
-  if (restamped(a) && capturedHere(b, clock)) return false;
+  if (b.server_clock && restamped(b, clock) && capturedHere(a, clock)) return a.cfi !== b.cfi;
+  if (a.server_clock && restamped(a, clock) && capturedHere(b, clock)) return false;
   const savedAt = (p: KeptPlace) => (capturedHere(p, clock) ? timeOf(p) : readingSavedAt(p, clock));
   return savedAt(a) > savedAt(b);
 }
@@ -259,6 +262,20 @@ async function readMirror(
   return (await readMirrorMap())[contentKey(connectionId, libraryId, path)] ?? null;
 }
 
+/** `readingProgress` of `api`, its answer's clock read for `connectionId`
+ * (`noteAnswerClock`): the row is compared with the places here. */
+export function readServerReading(
+  api: ApiClient,
+  connectionId: string,
+  libraryId: number,
+  path: string,
+  signal?: AbortSignal,
+): Promise<ReadingProgress | null> {
+  return api.readingProgress(libraryId, path, signal, (clock) =>
+    noteAnswerClock(connectionId, clock),
+  );
+}
+
 // --- where to open -------------------------------------------------------------------------
 
 /** Where the reader opens a book: the newest place of the server's row, the mirror and the
@@ -312,10 +329,7 @@ export async function lookupReadingPlace(
   let unknown: unknown = api ? null : new Error('no client for this connection');
   if (api) {
     try {
-      // Its clock too: the row is compared with the places here.
-      server = await api.readingProgress(libraryId, path, signal, (clock) =>
-        noteAnswerClock(connectionId, clock),
-      );
+      server = await readServerReading(api, connectionId, libraryId, path, signal);
     } catch (e) {
       if (signal?.aborted) throw e;
       // A dead token is never masked by the local places: the client flagged it, and a

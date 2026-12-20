@@ -104,7 +104,7 @@ import {
 } from '@/playback/use-local-places';
 import { spanRecovered } from '@/playback/span-recovery';
 import type { CheckedReadalongMap } from '@/reader/readalong-map';
-import { lookupReadingPlace } from '@/reader/reading-progress';
+import { lookupReadingPlace, readServerReading } from '@/reader/reading-progress';
 import { onConnectionRemoved, useSession } from '@/stores/session';
 
 import {
@@ -1494,10 +1494,11 @@ export function useServerReadingProgress(
   connectionId: string | undefined,
   enabled: boolean,
 ) {
+  const cid = useCid(connectionId);
   return useCapabilityQuery(
     'ebooks',
-    (cid) => qk.readingProgress(cid, libraryId, path),
-    (api, signal) => api.readingProgress(libraryId, path, signal),
+    () => qk.readingProgress(cid, libraryId, path),
+    (api, signal) => readServerReading(api, cid, libraryId, path, signal),
     connectionId,
     { ready: enabled && path.length > 0, staleTime: SERVER_READING_STALE_MS },
   );
