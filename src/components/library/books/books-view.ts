@@ -281,8 +281,9 @@ export function sortBooks(books: readonly Book[], sort: BooksSort): Book[] {
       book,
       title: shownTitleKey(book),
       added: book.added_at ? Date.parse(book.added_at) || 0 : 0,
-      // A book in no series has no place: its title's "Book 2" counts something else.
-      place: book.series ? bookSeriesPlace(book).start : 0,
+      // Read by the author order alone. A book in no series has no place: its title's
+      // "Book 2" counts something else.
+      place: sort === 'author' && book.series ? bookSeriesPlace(book).start : 0,
     }))
     .sort(COMPARE[sort])
     .map((k) => k.book);

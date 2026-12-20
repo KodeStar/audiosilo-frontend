@@ -12,8 +12,8 @@ import {
  * What a book's title says of its series: the number of its "Book <n>", and what is left of
  * it without the series' name. The server reads titles by the same rules
  * (`internal/meta/seriestitle.go`, and `titleMatch` in `internal/upcoming/classify.go`), with
- * the same vectors in the same order in its `TestTitlePosition` and `TestTitleMatch`: change
- * the two together. Pure.
+ * the same vectors in the same order in its `TestTitlePosition`, `TestBookPosition` and
+ * `TestTitleMatch`: change the two together. Pure.
  */
 
 /**

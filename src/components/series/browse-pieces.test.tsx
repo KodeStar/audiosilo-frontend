@@ -358,7 +358,7 @@ describe('SeriesMode', () => {
     ).toBeTruthy();
   });
 
-  it('says no "of M" before its shelf is in while a book has no number (server#733)', async () => {
+  it('says no "of M", shelf in or not, while a title fills the gap (server#733)', async () => {
     // Books 1, 2 and 4 by number, the one between them by its title alone.
     const books = [
       seriesBook('Leviathan Wakes', 1),

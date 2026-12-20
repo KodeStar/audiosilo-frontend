@@ -79,8 +79,9 @@ export function SeriesCard({
   // (`bookSeriesPlace`), so the total waits for the shelf.
   const stats = entries && complete ? seriesStats(entries) : null;
   const owned = stats?.owned ?? series.books;
-  const listGaps = series.positions.length < series.books ? 0 : localGaps(series.positions).length;
-  const gaps = stats?.missing ?? listGaps;
+  const gaps =
+    stats?.missing ??
+    (series.positions.length < series.books ? 0 : localGaps(series.positions).length);
   const inProgress = stats?.inProgress ?? 0;
   const finished = stats?.finished ?? 0;
   const summary = [

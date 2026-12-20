@@ -6308,11 +6308,11 @@ author) or `ghost` (a community entry nobody has; a local gap without community 
 "Book 3"). What a title says of its series is read in `src/lib/series-title.ts`, whose doc comments hold
 the grammar. A book's place in a series is `bookSeriesPlace` (server#679): its own number always, else, for
 a book in one series, the "Book <n>" its title states (`seriesTitlePosition`: digits or "one" to "twenty";
-none when unclear, as a false place hides a volume), unless an admin cleared its number (`series_unnumbered`,
-server#733, about its main series only, so `inSeries` drops it in another): that book has no place, and a title
-that is only the series and a number names no work (a name of its own, or a work's whole title, still does). The
-page's order, numbers and local gaps go by it, as the server's `local` and Upcoming do, and so do an author
-page's shelves and the Books mode's Author sort. A book the server did not
+none when unclear, as a false place hides a volume). The page's order, numbers and local gaps go by that
+place, as the server's `local` and Upcoming do, and so do an author page's shelves and the Books mode's
+Author sort. A book whose number an admin cleared (`series_unnumbered`, server#733, about its main series only,
+so `inSeries` drops it in another) has no place, and its title names no work by the series and a number alone
+(a name of its own, or a work's whole title, still does). A book the server did not
 place is matched to a rail work by title with `sameSeriesTitle` (server#665): `exact` for the whole title,
 `loose` for the title without the series'
 name and its "Book <n>", never a bare number, and only when the numbers agree (positions read as the server
