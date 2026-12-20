@@ -185,6 +185,12 @@ export function readingSavedAt(
 const capturedHere = (place: KeptPlace, { deviceId }: DeviceClock): boolean =>
   place.device_id === deviceId && place.row_version === undefined;
 
+/** Whether `place` carries the time this device's clock gave it: a capture made here, or the
+ * server's row of one, its time left as sent. */
+const stampedHere = (place: KeptPlace, clock: DeviceClock): boolean =>
+  place.device_id === clock.deviceId &&
+  (place.row_version === undefined || !restamped(place, clock));
+
 /** Whether `capture` was made here once this device had seen the server's `row`, whoever
  * saved it: on its version, or a later one. */
 const madeSince = (capture: KeptPlace, row: KeptPlace, clock: DeviceClock): boolean =>
@@ -212,14 +218,9 @@ const storedSince = (row: KeptPlace, place: KeptPlace): boolean => {
 const CAPTURE_AHEAD_MS = 1000;
 
 /** Whether `capture` has a time this device's clock has not reached: it was made before the
- * clock was set back, so its time says nothing. Left as it was, it read as the newest place
- * until that time came. */
+ * clock was set back, so when is not known, only that it was before any capture made since. */
 const beforeClockSet = (capture: { updated_at: string }): boolean =>
   timeOf(capture) > Date.now() + CAPTURE_AHEAD_MS;
-
-/** When `capture` was made, by this device's clock (ms); 0: not known (`beforeClockSet`). */
-const capturedAt = (capture: { updated_at: string }): number =>
-  beforeClockSet(capture) ? 0 : timeOf(capture);
 
 /** The order two captures were made in (above 0: `a` is the later): by their times, but one
  * from before the clock was set back is earlier than any made since. */
@@ -229,29 +230,36 @@ function captureOrder(a: { updated_at: string }, b: { updated_at: string }): num
   return timeOf(a) - timeOf(b);
 }
 
+/** Whether no clock can order `capture`, made here, and the server's `row`, so the capture
+ * stands: the row is this device's own save re-stamped by the server (its time is when the
+ * server took it, which can be after a page turned here since), or the capture is from before
+ * this clock was set back (`beforeClockSet`). Not known is not the oldest: another device's
+ * row, however old, then opened over the capture, with nothing offered. */
+const unordered = (capture: KeptPlace, row: KeptPlace, clock: DeviceClock): boolean =>
+  capturedHere(capture, clock) &&
+  row.row_version !== undefined &&
+  (restamped(row, clock) || beforeClockSet(capture));
+
 /**
- * Whether place `a` is newer than `b`, both read on this device's clock (a capture by
- * `capturedAt`, a server's row by `readingSavedAt`). Except, where the clocks say nothing sure:
+ * Whether place `a` is newer than `b`, both read on this device's clock (a capture as it
+ * stands, a server's row by `readingSavedAt`). Except, where the clocks say nothing sure:
  * - a capture made since this device saw the server's row (`madeSince`) is the newer,
  *   whatever the stamps: the skew can be unknown or out of date (offline), this clock set back
  *   since its own row was saved, and another device's clock up to 5 minutes fast;
  * - a server's row stored since a place the server held, and no further on (`storedSince`), is
  *   the newer, whatever the stamps: the server's own clock can be the one that is wrong;
- * - this device's own save re-stamped by the server: its time is when the server took it,
- *   which can be after a page turned here since, so it says nothing against a capture (kept
- *   here before it is ever sent). The capture stands, unless both are the same place.
+ * - a capture no clock can order against a server's row (`unordered`) stands, unless both are
+ *   the same place: kept here, and a row further on that was not seen is offered.
  */
 function newer(a: KeptPlace, b: KeptPlace, clock: DeviceClock): boolean {
   if (madeSince(a, b, clock)) return true;
   if (madeSince(b, a, clock)) return false;
   if (storedSince(a, b)) return true;
   if (storedSince(b, a)) return false;
-  const restampedRow = (p: KeptPlace) => p.row_version !== undefined && restamped(p, clock);
-  if (restampedRow(b) && capturedHere(a, clock)) return a.cfi !== b.cfi;
-  if (restampedRow(a) && capturedHere(b, clock)) return false;
-  if (capturedHere(a, clock) && capturedHere(b, clock)) return captureOrder(a, b) > 0;
-  const savedAt = (p: KeptPlace) =>
-    capturedHere(p, clock) ? capturedAt(p) : readingSavedAt(p, clock);
+  if (unordered(a, b, clock)) return a.cfi !== b.cfi;
+  if (unordered(b, a, clock)) return false;
+  if (stampedHere(a, clock) && stampedHere(b, clock)) return captureOrder(a, b) > 0;
+  const savedAt = (p: KeptPlace) => (capturedHere(p, clock) ? timeOf(p) : readingSavedAt(p, clock));
   return savedAt(a) > savedAt(b);
 }
 
@@ -837,10 +845,14 @@ function noteSettled(save: ReadingSave): void {
   if (!until || captureOrder(save, until) > 0) settledUntil.set(key, save);
 }
 
-/** Whether `save` is settled in this tab (`settledUntil`). */
+/** Whether `save` is settled in this tab (`settledUntil`), or never to be sent
+ * (`sentUnsettled`). Both its place in the order and its time must say so: a save from before
+ * the clock was set back can also have been made after one sent before the clock was ahead,
+ * and taken as settled it was never sent. One really made before it has left the queue. */
 const settledHere = (save: ReadingSave): boolean => {
+  if (sentUnsettled.has(queuedKey(save))) return true;
   const until = settledUntil.get(contentKeyOf(save));
-  return until !== undefined && captureOrder(save, until) <= 0;
+  return until !== undefined && captureOrder(save, until) <= 0 && timeOf(save) <= timeOf(until);
 };
 
 /** The stored queue's read-modify-writes, in this tab and across tabs (`tabLock`): the tabs

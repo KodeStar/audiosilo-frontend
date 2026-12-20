@@ -1543,12 +1543,17 @@ reads while `ebooks` is unknown, offline, never when it is `false`). The route i
   is the newer, whatever the stamps (the server's own clock wrong: the phone's page back was
   opened over here, then replaced). A row further on may be a diverged save, however old: the
   clocks decide, and it is offered. A page whose version is past the one acknowledged has none to go by (the
-  server's versions started again, a backup restored: `onItsVersions`), and one stamped later than
-  this clock says now was captured before the clock was set back: it is never the newest by its
-  time (`capturedAt`). Read raw, a
-  clock 10 minutes off opened the book at the older of two places. Two captures, the queue's saves
-  included, go by their own times, but one from before the clock was set back is earlier than any
-  made since (`captureOrder`): by time alone it was replayed over the page read since. The lookup opens at
+  server's versions started again, a backup restored: `onItsVersions`). One stamped later than
+  this clock says now was captured before the clock was set back, so when is not known, which is
+  not the oldest: what the versions leave open, it stands against a row of the server's (`unordered`),
+  and a row further on is offered. Taken as the oldest, it gave way to another device's place 30
+  minutes older, with nothing offered. Read raw, a
+  clock 10 minutes off opened the book at the older of two places. Two places this clock stamped
+  (the queue's saves, and this device's own row with its time as sent) go by their own times, but one
+  from before the clock was set back is earlier than any
+  made since (`captureOrder`): by time alone it was replayed over the page read since. A queued save
+  counts as settled (`settledHere`) only when its time says so too: a page read on the fast clock
+  after one was sent on the right clock was never sent. The lookup opens at
   the newest place, or at a queued save the server will keep (diverged and further on);
   opening at a local place, a server row this device never saw comes back as `unseen` (no save
   of the book queued; only a row further on than that place; the local places read once a

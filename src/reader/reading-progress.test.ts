@@ -1198,17 +1198,97 @@ describe('reading-progress', () => {
     });
 
     describe('this clock set back', () => {
-      const readHere = (cfi: string, at: number, base_version: number) =>
-        saveReadingPlace(null, save({ device_id: me, cfi, updated_at: iso(at), base_version }));
+      const readHere = (
+        cfi: string,
+        at: number,
+        base_version: number,
+        api: ApiClient | null = null,
+      ) => saveReadingPlace(api, save({ device_id: me, cfi, updated_at: iso(at), base_version }));
+      /** A page captured here at `at`, on version 1. */
+      const page = (cfi: string, at: number, progression: number) =>
+        save({ device_id: me, cfi, progression, updated_at: iso(at), base_version: 1 });
 
       it('never keeps a page captured while it was far ahead over one read since', async () => {
         const now = Date.now();
-        await readHere(CFI_A, now + 24 * 60 * MIN, 5);
-        // Read elsewhere since (it was saved here as version 6).
+        await readHere(CFI_A, now + 24 * 60 * MIN, 5, fakeApi(storedAt(6)));
+        // Read elsewhere since, no further on: the order the server stored them in says so.
         const there = row({ device_id: 'phone', cfi: CFI_C, version: 7, updated_at: iso(now) });
         expect(await opens(there)).toEqual({ cfi: CFI_C, fromServer: there });
-        await readHere(CFI_B, now, 5);
+        await readHere(CFI_B, now, 6);
         expect((await opens(null)).cfi).toBe(CFI_B);
+      });
+
+      describe.each([
+        ['3 minutes', 3],
+        ['10 minutes', 10],
+        ['a day', 24 * 60],
+      ])('from %s ahead, a page read before it', (_name, ahead) => {
+        /** Read here to 26% on the fast clock; `api`: saved on it, else left in the queue. */
+        const read = (api: ApiClient | null = null) =>
+          saveReadingPlace(
+            api,
+            save({
+              device_id: me,
+              progression: 0.26,
+              updated_at: iso(Date.now() + ahead * MIN),
+              base_version: 0,
+            }),
+          );
+        /** The tablet's place, read 30 minutes ago without seeing that page. */
+        const older = (progression: number) =>
+          row({
+            device_id: 'tablet',
+            cfi: CFI_C,
+            progression,
+            version: 2,
+            updated_at: iso(Date.now() - 30 * MIN),
+          });
+        const find = (server: ReadingProgress) =>
+          lookupReadingPlace(
+            fakeApi(undefined, async () => server),
+            'c1',
+            1,
+            'A/Book',
+          );
+
+        it('stands against an older place saved elsewhere further on, which is offered', async () => {
+          await read(fakeApi(storedAt(1)));
+          const there = older(0.64);
+          const found = await find(there);
+          expect(found).toMatchObject({ place: { cfi: CFI_A }, fromServer: null, unseen: there });
+        });
+
+        it.each([
+          ['queued', 'further on', 0.64],
+          ['queued', 'at the same place', 0.26],
+          ['refused', 'further on', 0.64],
+          ['refused', 'further back', 0.1],
+        ])('never saved (%s), stands against one %s', async (state, _where, progression) => {
+          const refuses = fakeApi(() => Promise.reject(new ApiError(403, 'forbidden')));
+          await read(state === 'refused' ? refuses : null);
+          const found = await find(older(progression));
+          expect(found).toMatchObject({ place: { cfi: CFI_A }, fromServer: null });
+        });
+
+        it('stays the place here when the server keeps the one further on', async () => {
+          await read(fakeApi(async () => ({ reading_progress: older(0.64) })));
+          expect((await opens(null)).cfi).toBe(CFI_A);
+        });
+
+        it('is sent, though an earlier page went before the clock was ahead', async () => {
+          const api = fakeApi();
+          await saveReadingPlace(api, page(CFI_B, Date.now() - MIN, 0.2));
+          await read();
+          routeClients({ c1: api });
+          await flushReadingQueue();
+          expect(sent(api, 'cfi')).toEqual([CFI_B, CFI_A]);
+        });
+
+        it('gives way to a page turned since, its own answer lost', async () => {
+          const held = { ...older(0.26), device_id: me, updated_at: iso(Date.now() + ahead * MIN) };
+          await saveReadingPlace(null, page(CFI_B, Date.now(), 0.2));
+          expect(await opens(held)).toEqual({ cfi: CFI_B, fromServer: null });
+        });
       });
 
       it('keeps a page turned on its own row, stamped a few minutes ahead', async () => {
@@ -1218,10 +1298,6 @@ describe('reading-progress', () => {
         expect((await opens(null)).cfi).toBe(CFI_B);
         expect((await opens(held)).cfi).toBe(CFI_B);
       });
-
-      /** A page captured here at `at`, on version 1. */
-      const page = (cfi: string, at: number, progression: number) =>
-        save({ device_id: me, cfi, progression, updated_at: iso(at), base_version: 1 });
 
       it('sends the page turned since, not the queued one from before', async () => {
         const now = Date.now();
@@ -2726,5 +2802,33 @@ describe('reading places across tabs', () => {
     await flushReadingQueue();
     expect(sent).toEqual([CFI_B]);
     expect(await readQueue()).toEqual([]);
+  });
+
+  it('never opens at such a place captured before this clock was set back', async () => {
+    const now = Date.now();
+    const device_id = await getDeviceId();
+    const at = (ms: number) => new Date(now + ms).toISOString();
+    await saveReadingPlace(
+      null,
+      save({ device_id, cfi: CFI_A, progression: 0.5, updated_at: at(3 * 60_000) }),
+    );
+    const server = ruleServer('This phone');
+    const setItem = AsyncStorage.setItem as jest.Mock;
+    const write = setItem.getMockImplementation()!;
+    setItem.mockImplementation(async (key: string, value: string) => {
+      if (key === READING_QUEUE_KEY) throw new Error('quota');
+      return write(key, value);
+    });
+    try {
+      await saveReadingPlace(
+        server.api,
+        save({ device_id, cfi: CFI_B, progression: 0.4, updated_at: at(0) }),
+      );
+    } finally {
+      setItem.mockImplementation(write);
+    }
+    expect(await readQueue()).toHaveLength(1);
+    const found = await lookupReadingPlace(server.api, 'c1', 1, 'A/Book');
+    expect(found.place?.cfi).toBe(CFI_B);
   });
 });
