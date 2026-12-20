@@ -1258,6 +1258,29 @@ describe('reading-progress', () => {
           expect(found).toMatchObject({ place: { cfi: CFI_A }, fromServer: null, unseen: there });
         });
 
+        it('gives way to the one further on once that was shown here', async () => {
+          await read(fakeApi(storedAt(1)));
+          const there = older(0.64);
+          expect((await find(there)).unseen).toBe(there);
+          // Jump, and the app ends before the move there is saved: seen, so not offered again.
+          await adoptServerPlace('c1', 1, 'A/Book', there);
+          expect(await find(there)).toMatchObject({ place: { cfi: CFI_C }, fromServer: there });
+          expect((await opens(null)).cfi).toBe(CFI_C);
+        });
+
+        it('stays when the one shown was at the same place, so not offered', async () => {
+          await read(fakeApi(storedAt(1)));
+          await adoptServerPlace('c1', 1, 'A/Book', older(0.264));
+          expect((await opens(null)).cfi).toBe(CFI_A);
+        });
+
+        it('stands against an earlier row shown late', async () => {
+          const at = iso(Date.now() + ahead * MIN);
+          await readHere(CFI_A, Date.parse(at), 5, fakeApi(storedAt(6)));
+          await adoptServerPlace('c1', 1, 'A/Book', { ...older(0.64), version: 4 });
+          expect((await opens(null)).cfi).toBe(CFI_A);
+        });
+
         it.each([
           ['queued', 'further on', 0.64],
           ['queued', 'at the same place', 0.26],

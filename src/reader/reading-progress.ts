@@ -378,6 +378,25 @@ const acknowledged =
     own: !!own,
   });
 
+/** `acknowledged` for a `row` the open reader has shown. A page here from before this clock was
+ * set back stands against a row only until that row is seen (`unordered`): left standing after
+ * a Jump whose own save was never made (the app ended first), the book reopened at that page
+ * with nothing offered, and the next page turn, made on the row's version, replaced the row.
+ * Not a page the server's versions put at or after the row, nor one at the same place
+ * (`SAME_PLACE`: nothing was offered, the reader was already there). */
+const shown =
+  (row: ReadingProgress) =>
+  (entry: MirrorEntry, clock: DeviceClock): MirrorEntry => {
+    const { place } = entry;
+    const givesWay =
+      place !== null &&
+      capturedHere(place, clock) &&
+      beforeClockSet(place) &&
+      (place.saved_version ?? place.base_version ?? 0) < row.version &&
+      Math.abs(place.progression - row.progression) >= SAME_PLACE;
+    return acknowledged(row)(givesWay ? { ...entry, place: null } : entry, clock);
+  };
+
 /** Whether this device has seen the server's `row`: the very version it acknowledged (that
  * row: a version is one write), or its own row at a version it had acknowledged. */
 const seenBy = (row: ReadingProgress, entry: MirrorEntry | null, deviceId: string) =>
@@ -567,9 +586,7 @@ export async function adoptServerPlace(
   path: string,
   row: ReadingProgress,
 ): Promise<void> {
-  await withReaderPlaceLock(() =>
-    updateMirror({ connectionId, libraryId, path }, acknowledged(row)),
-  );
+  await withReaderPlaceLock(() => updateMirror({ connectionId, libraryId, path }, shown(row)));
 }
 
 // --- saving ----------------------------------------------------------------------------------
