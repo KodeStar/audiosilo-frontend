@@ -52,7 +52,7 @@ describe('catalogs', () => {
 
 describe('ensureLanguage / switchLanguage', () => {
   afterEach(async () => {
-    await i18n.changeLanguage('en');
+    await switchLanguage('en');
   });
 
   it("loads a language's catalog when it is missing, then switches to it", async () => {
@@ -62,6 +62,19 @@ describe('ensureLanguage / switchLanguage', () => {
     expect(i18n.hasResourceBundle('fr', 'translation')).toBe(true);
     expect(i18n.language).toBe('fr');
     expect(i18n.t('player.sleepTimer.fellAsleepNote')).toBe(fr.player.sleepTimer.fellAsleepNote);
+  });
+
+  it('takes a catalog whole, never merging it key by key (fe#257)', async () => {
+    i18n.removeResourceBundle('fr', 'translation');
+    const add = jest.spyOn(i18n, 'addResourceBundle');
+    try {
+      await ensureLanguage('fr');
+      expect(add).toHaveBeenCalledTimes(1);
+      expect(add).toHaveBeenCalledWith('fr', 'translation', fr, false, true);
+      expect(i18n.getResourceBundle('fr', 'translation')).toEqual(fr);
+    } finally {
+      add.mockRestore();
+    }
   });
 
   it('applies only the last of two switches', async () => {

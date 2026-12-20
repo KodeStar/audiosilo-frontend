@@ -49,6 +49,22 @@ module.exports = [
     },
   },
   {
+    // A language's catalog is loaded before it is switched to (`switchLanguage`, src/i18n):
+    // switched to directly, the UI shows English under that language's name (fe#257). Tests
+    // too.
+    files: ['**/*.ts', '**/*.tsx'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: "CallExpression[callee.property.name='changeLanguage']",
+          message:
+            "Use switchLanguage from '@/i18n': changeLanguage does not load the language's catalog first.",
+        },
+      ],
+    },
+  },
+  {
     // Unused code fails the lint instead of warning (fe#161): `npm run lint` passes with
     // warnings, so a warning never stopped one landing. Severity only, so Expo's options for
     // the rule stay (an unused argument is allowed).

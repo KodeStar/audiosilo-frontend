@@ -213,7 +213,7 @@ import { queryClient } from '@/api/provider';
 import { useDownloads } from '@/downloads/store';
 import type { DownloadEntry } from '@/downloads/types';
 import { bootstrapPlayback } from '@/lib/bootstrap';
-import i18n, { ensureLanguage } from '@/i18n';
+import { switchLanguage } from '@/i18n';
 import { setConnectionAliases } from '@/lib/connection-id';
 import * as store from '@/playback/store';
 import { useLibrarySelection } from '@/stores/library-selection';
@@ -1359,8 +1359,7 @@ describe('the resumable snapshot (Android, fe#251)', () => {
     const writes = () => mockNative.setSnapshot.mock.calls.length;
     const before = writes();
     try {
-      await ensureLanguage('de');
-      await i18n.changeLanguage('de');
+      await switchLanguage('de');
       await flushPromises();
       expect(writes()).toBe(before + 1);
       expect(lastSnapshot().labels.unavailable).toBe(
@@ -1381,7 +1380,7 @@ describe('the resumable snapshot (Android, fe#251)', () => {
         settings.virtualChapterInterval + 600,
       );
     } finally {
-      await i18n.changeLanguage('en');
+      await switchLanguage('en');
       useSettings.setState({
         defaultRate: settings.defaultRate,
         virtualChapterInterval: settings.virtualChapterInterval,

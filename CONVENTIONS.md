@@ -155,7 +155,8 @@ can never log anyone out (`{ authReset, cacheReset }`):
   and switches when the chunk lands), so a string needed in every language at once has its own table (`fell-asleep-notes.ts`, held
   to the catalogs by its test). Native starts with English alone too (`i18n/catalogs.ts`, PERF-SPIKE
   P5): the others stay in its one bundle but are `require()`d only when `switchLanguage` asks for
-  one, so never `i18n.changeLanguage` directly (tests included: the catalog would not be in). A new module for the first screen keeps a static import; one
+  one, so never `i18n.changeLanguage` directly (tests included: the catalog would not be in; a
+  `no-restricted-syntax` lint rule says so). A new module for the first screen keeps a static import; one
   for an overlay or a listener goes behind `deferred` in a web file, never in a shared one
   (native must not change).
   The web export writes its startup scripts and CSS, route chunks, language catalogs and fonts
