@@ -1536,7 +1536,9 @@ reads while `ebooks` is unknown, offline, never when it is `false`). The route i
   it. That time is when the save arrived, so it never beats a page captured here (the mirror
   keeps its own save as it was captured). One order needs no clock (`madeSince`): a page turned here
   on the version of another device's row, or a later one, is the newer, whatever the stamps, since
-  the skew can be unknown or out of date (offline) and the other clock a little fast. Read raw, a
+  the skew can be unknown or out of date (offline) and the other clock a little fast. A page whose version is past the one
+  acknowledged has none to go by (the server's versions started again, a backup restored:
+  `onItsVersions`). Read raw, a
   clock 10 minutes off opened the book at the older of two places. The queue's own comparisons stay
   raw: all its saves are captures made here. The lookup opens at
   the newest place, or at a queued save the server will keep (diverged and further on);

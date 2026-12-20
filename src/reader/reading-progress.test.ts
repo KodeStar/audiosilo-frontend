@@ -926,6 +926,26 @@ describe('reading-progress', () => {
       });
     });
 
+    it('goes by the clocks once the server’s versions started again below those seen here', async () => {
+      // A backup restored, or the book's row deleted: the page read here on version 10 was
+      // stored as version 7, and the phone's next one is only version 8.
+      await adoptServerPlace('c1', 1, 'A/Book', row({ device_id: 'phone', version: 10 }));
+      const restored = fakeApi(async (input) => ({
+        reading_progress: row({ ...(input as Partial<ReadingProgress>), version: 7 }),
+      }));
+      await saveReadingPlace(
+        restored,
+        save({ device_id: me, cfi: CFI_A, updated_at: iso(T), base_version: 10 }),
+      );
+      const later = row({
+        device_id: 'phone',
+        cfi: CFI_B,
+        version: 8,
+        updated_at: iso(T + 2 * MIN),
+      });
+      expect(await opens(later)).toEqual({ cfi: CFI_B, fromServer: later });
+    });
+
     it('reads a place another build kept by the device that saved it', async () => {
       mockSkew = 10 * MIN;
       // Kept from the server's row by a build that did not say so.

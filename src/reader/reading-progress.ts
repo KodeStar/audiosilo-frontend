@@ -225,6 +225,16 @@ async function readMirrorMap(): Promise<Record<string, MirrorEntry>> {
 // the whole mirror over another tab's change made meanwhile.
 const withMirrorLock = tabLock(READING_MIRROR_KEY);
 
+/** `entry`, its place's `base_version` dropped when it is past the version acknowledged: the
+ * server's versions started again below those seen here (a backup restored, the book's row
+ * deleted), and a page made on an old one read as made since every new row (`madeSince`) until
+ * they caught up. */
+function onItsVersions(entry: MirrorEntry): MirrorEntry {
+  const { place, version } = entry;
+  if (!place || (place.base_version ?? 0) <= version) return entry;
+  return { ...entry, place: placeOf(place) };
+}
+
 /** Change one book's mirror record (created empty when absent), on the clock its places are
  * compared by. */
 async function updateMirror(
@@ -242,7 +252,7 @@ async function updateMirror(
       place: null,
       version: 0,
     };
-    map[key] = change(entry, clock);
+    map[key] = onItsVersions(change(entry, clock));
     await setItem(READING_MIRROR_KEY, map);
   });
 }
