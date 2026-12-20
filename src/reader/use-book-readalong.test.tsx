@@ -152,6 +152,17 @@ describe('useBookReadalong', () => {
     expect(mockReadKept).not.toHaveBeenCalled();
   });
 
+  it('says whether a map could apply: ready, stale or kept on the device (fe#234)', async () => {
+    const possible = async (book: Pick<Book, 'ebook' | 'readalong'>) =>
+      (await renderHook(() => useBookReadalong(REF, book, true, false), { wrapper })).result.current
+        .possible;
+    expect(await possible({ ebook: EBOOK })).toBe(false);
+    expect(await possible(ready())).toBe(true);
+    expect(await possible({ ebook: EBOOK, readalong: { state: 'stale' } })).toBe(true);
+    mockKept = 'g1';
+    expect(await possible({ ebook: EBOOK })).toBe(true);
+  });
+
   it('reads the copy on the device offline, asking the server nothing', async () => {
     mockServes = undefined;
     mockKept = 'g1';

@@ -220,6 +220,7 @@ export function ReaderScreen({
   const {
     map: readalongMap,
     ebookSha256: mapEbookSha,
+    possible: mapPossible,
     onEbook,
   } = useBookReadalong({ connectionId, libraryId, path }, book, readable, narration.narrating);
   // What the reader made of the map, and whether it follows the narration (null: it never
@@ -768,6 +769,7 @@ export function ReaderScreen({
                   }}
                   readalongMap={readalongMap}
                   readalongEbookSha256={mapEbookSha}
+                  readalongPossible={mapPossible}
                   onEbook={onEbook}
                   readalongPosition={narration.readalongPosition}
                   onSeek={narration.onSeek}

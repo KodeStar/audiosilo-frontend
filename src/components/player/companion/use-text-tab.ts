@@ -10,8 +10,9 @@ import type { PlayTarget } from '../use-play-book';
 import { textTab } from './companion-model';
 
 /** The companion's Text tab for the playing book (see `useTextTab`): the book's
- * read-along (`useBookReadalong`, but `offline`, which only decides `shown`), and: */
-export type TextTabModel = Omit<BookReadalongMap, 'offline'> & {
+ * read-along (`useBookReadalong`, but `offline`, which only decides `shown`,
+ * and `possible`: the tab opens the book only for a map), and: */
+export type TextTabModel = Omit<BookReadalongMap, 'offline' | 'possible'> & {
   /** The tab shows (`textTab`). */
   shown: boolean;
   book: Book | undefined;
@@ -38,7 +39,11 @@ export function useTextTab(target: PlayTarget): TextTabModel {
   const ebooks = useCapability('ebooks', connectionId);
   const savedEbook = useDownloadedEbook(connectionId, libraryId, path);
   const readable = canRead(ebooks, book, !!savedEbook);
-  const { offline, ...readalong } = useBookReadalong(target, book, readable, true, {
+  const {
+    offline,
+    possible: _,
+    ...readalong
+  } = useBookReadalong(target, book, readable, true, {
     reselectOnDownloadChange: true,
   });
   const user = useSession((s) => s.connections.find((c) => c.id === connectionId)?.user);

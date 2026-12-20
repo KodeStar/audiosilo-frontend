@@ -8,7 +8,14 @@ import { useLatestRef } from '@/lib/use-latest';
 import { whenActive } from '@/lib/when-active';
 
 import { sendInChunks } from './book-chunks';
-import { chunkReader, identifyEbook, type LocalEbook, localEbook } from './ebook-file.native';
+import type { OpenedEbook } from './ebook-identity';
+import {
+  chunkReader,
+  ebookStamp,
+  identifyEbook,
+  type LocalEbook,
+  localEbook,
+} from './ebook-file.native';
 import {
   type HostChannel,
   type HostMessage,
@@ -112,7 +119,6 @@ export function ReaderHost({
     onLoadError,
     onReopen,
     onFetch,
-    onEbook,
   });
   // The WebView's life: a new one after its content process died.
   const [generation, setGeneration] = useState(0);
@@ -142,8 +148,7 @@ export function ReaderHost({
   // new document selects and identifies the file again: its path may have been replaced.
   useEffect(() => {
     const abort = new AbortController();
-    readalong.identified(null);
-    const publishEbook = latest.current.onEbook;
+    readalong.opening();
     const saved = downloadedEntryOf({ connectionId, libraryId, path })?.manifest.ebookUri;
     const find = (saved?: string) =>
       localEbook({
@@ -157,22 +162,38 @@ export function ReaderHost({
         signal: abort.signal,
         onFetch: () => latest.current.onFetch?.(),
       });
+    // The file, identified where a map could apply to it; rejects when it can't be read.
+    const check = async (file: LocalEbook, source: OpenedEbook['source']) => {
+      const stamp = ebookStamp(file.uri);
+      // The length read is what the chunks announce.
+      let size = file.size;
+      const name = async () => {
+        const ebook = await identifyEbook(file, source);
+        size = ebook.size;
+        return abort.signal.aborted ? null : ebook;
+      };
+      const named = await readalong.identify(
+        name,
+        // Later the path may hold another file (a download made again): never named as this one.
+        () => async () => {
+          if (ebookStamp(file.uri) !== stamp) return null;
+          const ebook = await name();
+          return ebookStamp(file.uri) === stamp ? ebook : null;
+        },
+      );
+      // Not read through: a first byte says whether it reads at all.
+      if (!named) await chunkReader(file.uri)(0, 1);
+      return { ...file, size };
+    };
     book.current = find(saved)
-      .then(async (selected) => {
-        if (!publishEbook) return selected;
-        let file = selected;
-        let identity;
+      .then(async (file) => {
+        if (file.uri !== saved) return check(file, 'server');
         try {
-          identity = await identifyEbook(file, file.uri === saved ? 'download' : 'server');
+          return await check(file, 'download');
         } catch (error) {
-          if (file.uri !== saved || abort.signal.aborted) throw error;
-          file = await find();
-          identity = await identifyEbook(file, 'server');
+          if (abort.signal.aborted) throw error;
+          return check(await find(), 'server');
         }
-        if (abort.signal.aborted) return null;
-        readalong.identified(identity.sha256);
-        publishEbook(identity);
-        return { ...file, size: identity.size };
       })
       .catch((e: unknown) => {
         if (!abort.signal.aborted) latest.current.onLoadError(e);

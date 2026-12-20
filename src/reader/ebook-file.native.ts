@@ -74,6 +74,13 @@ export async function identifyEbook(
   };
 }
 
+/** What tells a local EPUB from another written over it at the same path: its size and when
+ * it was written. */
+export function ebookStamp(uri: string): string {
+  const file = new File(uri);
+  return `${sizeOf(file)}:${writtenAt(file)}`;
+}
+
 function sizeOf(file: File): number {
   try {
     return file.exists ? nativeNumber(file.size) : 0;

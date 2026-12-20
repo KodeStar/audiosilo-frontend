@@ -30,7 +30,13 @@ async function mount(props: Props) {
     },
   });
   const types = () => sent.map((m) => m.type);
-  return { sent, types, link: () => view.result.current, rerender: view.rerender };
+  /** The host names the file it opened. */
+  const identified = (sha256: string) =>
+    view.result.current.identify(
+      async () => ({ source: 'server', size: 1, sha256 }),
+      () => async () => ({ source: 'server', size: 1, sha256 }),
+    );
+  return { sent, types, identified, link: () => view.result.current, rerender: view.rerender };
 }
 
 describe('useReaderReadalong: the map waits for its EPUB', () => {
@@ -39,25 +45,25 @@ describe('useReaderReadalong: the map waits for its EPUB', () => {
     await act(async () => along.link().documentReady());
     await act(async () => along.link().syncPosition());
     expect(along.sent).toEqual([]);
-    await act(async () => along.link().identified('sha-a'));
+    await act(async () => void (await along.identified('sha-a')));
     expect(along.sent).toEqual([{ type: 'readalong', map: MAP }]);
   });
 
   it('never sends a map of another EPUB, however often the document is ready', async () => {
     const along = await mount({});
-    await act(async () => along.link().identified('sha-b'));
+    await act(async () => void (await along.identified('sha-b')));
     await act(async () => along.link().documentReady());
     expect(along.sent).toEqual([]);
   });
 
   it('holds the map back from a reloaded document before the state has rendered', async () => {
     const along = await mount({});
-    await act(async () => along.link().identified('sha-a'));
+    await act(async () => void (await along.identified('sha-a')));
     along.sent.length = 0;
     // As the web host does on a reload: the file is being read again, and the same `ready`
     // goes on to the read-along at once.
     await act(async () => {
-      along.link().identified(null);
+      along.link().opening();
       along.link().documentReady();
     });
     expect(along.sent).toEqual([]);
@@ -65,28 +71,28 @@ describe('useReaderReadalong: the map waits for its EPUB', () => {
 
   it('sends a reloaded document its map though neither it nor the file changed', async () => {
     const along = await mount({});
-    await act(async () => along.link().identified('sha-a'));
+    await act(async () => void (await along.identified('sha-a')));
     along.sent.length = 0;
     await act(async () => {
-      along.link().identified(null);
-      along.link().identified('sha-a');
+      along.link().opening();
+      await along.identified('sha-a');
     });
     expect(along.sent).toEqual([{ type: 'readalong', map: MAP }]);
   });
 
   it('keeps the follow choice while the map is held back', async () => {
     const along = await mount({});
-    await act(async () => along.link().identified('sha-a'));
+    await act(async () => void (await along.identified('sha-a')));
     along.link().receive({ type: 'following', value: true });
     along.sent.length = 0;
-    await act(async () => along.link().identified(null));
-    await act(async () => along.link().identified('sha-a'));
+    await act(async () => along.link().opening());
+    await act(async () => void (await along.identified('sha-a')));
     expect(along.types()).toEqual(['readalong', 'follow']);
   });
 
   it('says none once the map is really gone', async () => {
     const along = await mount({});
-    await act(async () => along.link().identified('sha-a'));
+    await act(async () => void (await along.identified('sha-a')));
     along.sent.length = 0;
     await act(async () => along.rerender({ onEbook: jest.fn(), readalongMap: null }));
     expect(along.sent).toEqual([{ type: 'readalong', map: null }]);

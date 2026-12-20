@@ -47,6 +47,7 @@ jest.mock('./use-book-readalong', () => ({
   // As the hook does: nothing while the screen does not ask (`enabled`, its book not playing).
   useBookReadalong: (_ref: unknown, _book: unknown, _readable: boolean, enabled = true) => ({
     map: enabled ? mockMap : null,
+    possible: mockMap !== null,
     pending: false,
   }),
 }));
@@ -1234,6 +1235,8 @@ describe('ReaderScreen', () => {
       await mount();
       await opened();
       expect(mockHost!.readalongMap).toBeNull();
+      // Its map could still come: the host identifies the EPUB as it opens.
+      expect(mockHost!.readalongPossible).toBe(true);
       expect(screen.queryByTestId('readalong-follow')).toBeNull();
       expect(screen.queryByLabelText('Pause')).toBeNull();
       expect(screen.queryByLabelText('Play')).toBeNull();
@@ -1253,6 +1256,13 @@ describe('ReaderScreen', () => {
       expect(mockToggle).toHaveBeenCalledTimes(2);
       await view.unmount();
       expect(saveReaderPlace).not.toHaveBeenCalled();
+    });
+
+    it('tells the host of a book with no map at all, so it opens unhashed (fe#234)', async () => {
+      mockMap = null;
+      await mount();
+      await opened();
+      expect(mockHost!.readalongPossible).toBe(false);
     });
 
     it('hands the host the map, the narration and the seek while this book plays', async () => {

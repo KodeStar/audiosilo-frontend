@@ -8,7 +8,9 @@ export type OpenedEbook = {
   sha256: string;
 };
 
-/** Hash the bytes handed to the web reader, including on plain HTTP LAN servers. */
-export function ebookSha256(bytes: ArrayBuffer): string {
-  return toHex(sha256(new Uint8Array(bytes)));
+/** Hash the bytes handed to the web reader: by the browser, off the main thread, where it
+ * may (`crypto.subtle`: a secure context), else in JS (a server on plain HTTP). */
+export async function ebookSha256(bytes: ArrayBuffer): Promise<string> {
+  const digest = await globalThis.crypto?.subtle?.digest('SHA-256', bytes).catch(() => null);
+  return toHex(digest ? new Uint8Array(digest) : sha256(new Uint8Array(bytes)));
 }

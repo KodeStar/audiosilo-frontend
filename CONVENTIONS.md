@@ -1655,10 +1655,18 @@ reader follows the narration in the book with it.
   then `follow` when the last document last said it followed (else `followNarration`). A
   document that never had a map is sent none.
   **The map waits for its EPUB** (`holds`, one rule for both hosts, fe#235): with `onEbook` a
-  host calls `identified(null)` as it starts on a document's file (before that document's
-  `ready` reaches the hook) and `identified(sha256)` once it knows the bytes; until that is
+  host calls `opening()` as it starts on a document's file (before that document's `ready`
+  reaches the hook) and `identify` once it has the bytes; until their SHA-256 is
   `readalongEbookSha256` nothing at all is said of the map (never `map: null`: the reader would
   answer `none`, a Text tab would take it as a map naming nothing, and following would stop).
+  **The file is hashed only when a map could apply** (fe#234): `readalongPossible`
+  (`BookReadalong.possible`: a map ready, stale or kept) false opens it unhashed, and `identify`
+  puts the naming off until that turns or a map comes, then names the bytes that were opened
+  before the map goes: the web from a Blob kept as the bytes were handed over (never a second
+  fetch, which could be another edition), the app from the file while its `ebookStamp` (size,
+  time written) is the one it opened, else no map. The app then reads one byte first, so a
+  download that does not read still gives way to the server's file. The web hashes with
+  `crypto.subtle`, in JS where a plain-HTTP page has none.
 - **The core** (`reader/src/readalong.js`, ported from the spike's `readalong-core.js`): the map
   is indexed only once the book shows its first place (`attach` after `opened`: a follow `goTo`
   racing the opening one would supersede it); spans sort by time (`indexMap`, a section by the

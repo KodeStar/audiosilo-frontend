@@ -69,7 +69,6 @@ export function ReaderHost({
     onMessage,
     onLoadError,
     onReopen,
-    onEbook,
   });
 
   const readalong = useReaderReadalong(channel, { ...readalongProps, onEbook }, false);
@@ -104,8 +103,7 @@ export function ReaderHost({
       fetching?.abort();
       // Before this document's `ready` reaches the read-along: the last file's map is not
       // for a file still being read.
-      readalong.identified(null);
-      const publishEbook = latest.current.onEbook;
+      readalong.opening();
       const abort = new AbortController();
       fetching = abort;
       downloadedEbook(connectionId, libraryId, path)
@@ -117,11 +115,20 @@ export function ReaderHost({
         // The bytes are in: the book goes over once the screen knows where it opens.
         .then(async ({ book, source }) => {
           if (abort.signal.aborted) return book;
-          if (publishEbook) {
-            const sha256 = ebookSha256(book);
-            readalong.identified(sha256);
-            publishEbook({ source, size: book.byteLength, sha256 });
-          }
+          const size = book.byteLength;
+          const name = (bytes: () => Promise<ArrayBuffer>) => async () => {
+            const sha256 = await ebookSha256(await bytes());
+            return abort.signal.aborted ? null : { source, size, sha256 };
+          };
+          await readalong.identify(
+            name(async () => book),
+            () => {
+              // The bytes go to the reader as they open, and a file read again later could be
+              // another: a Blob, which the browser may keep on disk.
+              const copy = new Blob([book]);
+              return name(() => copy.arrayBuffer());
+            },
+          );
           await placeGate();
           return book;
         })
