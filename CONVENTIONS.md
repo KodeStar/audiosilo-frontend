@@ -1595,10 +1595,12 @@ reads while `ebooks` is unknown, offline, never when it is `false`). The route i
   again. The page moves down under it meanwhile, clear of the first line (`pageShift`, fe#601):
   a transform of the bar's measured height less the page's own 32 px margin (`PAGE_MARGIN`,
   the document's `margin`, which a test keeps in step), never more than that margin, so only
-  blank page goes out of sight at the foot. On the web, which cannot tell a screen reader is on, the hidden bar stays mounted,
-  only slid off the top (a CSS transform, never `display:none`, `aria-hidden` or `inert`): a
-  virtual cursor still reaches Close and Contents, any focus arriving in it shows and holds
-  it (`focusHoldsBar`), and it comes before the book in the DOM, so Close is the first Tab
+  blank page goes out of sight at the foot. The web starts it 300 ms late (`delay-300`, with reduced
+  motion too), after a double click that selects a word: its first click shows the bar. On the web,
+  which cannot tell a screen reader is on, the hidden bar stays mounted, only slid off the top (a
+  CSS transform, never `display:none`, `aria-hidden` or `inert`): a virtual cursor still reaches
+  Close and Contents, any focus arriving in it shows and holds it (`focusHoldsBar`), and it
+  comes before the book in the DOM, so Close is the first Tab
   stop and Shift+Tab out of the book lands on it. The room above the page is the page's
   colour and holds its largest top inset per window size (`useHeldTopInset`, each size its
   own, keyed by the insets' own

@@ -619,6 +619,8 @@ describe('ReaderScreen', () => {
       expect(page()).toEqual({ transform: [{ translateY: 0 }] });
       await say({ type: 'centreTap' });
       expect(page()).toEqual({ transform: [{ translateY: 25 }] });
+      // Never between the two clicks that select a word: the first one shows the bar.
+      expect(screen.getByTestId('reader-page').props.className).toMatch(/\bweb:delay-300\b/);
       // A screen reader on: the bar sits above the page, which stays where it is.
       mockScreenReader = true;
       await rerender(<ReaderScreen connectionId="c1" libraryId={1} path="A/Book" />);

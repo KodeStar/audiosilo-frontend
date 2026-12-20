@@ -749,10 +749,12 @@ export function ReaderScreen({
             {ready && !shown ? (
               // The page ends above the follow pill while it shows (fe#192).
               // Under the bar it moves down clear of it: a transform, so the book is never
-              // laid out again for it.
+              // laid out again for it. The web waits out a double click first (reduced
+              // motion too): moved between its two clicks, the page had it select a word of
+              // the next line.
               <View
                 testID="reader-page"
-                className="flex-1 web:transition-transform web:duration-200 web:motion-reduce:transition-none"
+                className="flex-1 web:transition-transform web:delay-300 web:duration-200 web:motion-reduce:duration-0"
                 style={[
                   followPillRoom(!!followLabel),
                   immersive && {
