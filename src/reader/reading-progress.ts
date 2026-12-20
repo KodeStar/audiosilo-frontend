@@ -198,13 +198,13 @@ const madeSince = (capture: KeptPlace, row: KeptPlace, clock: DeviceClock): bool
  * the row is no further on. By the server's rule (catalog.ResolvePlace) a save made without
  * seeing the stored place replaces it only from further on, so a row no further on came from a
  * writer that had seen what it replaced, or was the later by the server's own order. A row
- * further on may be such a diverged save, kept however old: the clocks decide that one.
+ * further on may be such a diverged save, kept however old: the clocks decide that one. Not
+ * told apart: an old save that diverged from a row in between, itself further back than
+ * `place` (three devices, one long offline); that is the place the server holds.
  */
 const storedSince = (row: KeptPlace, place: KeptPlace): boolean => {
   const held = place.row_version ?? place.saved_version;
-  return (
-    !!row.row_version && !!held && row.row_version > held && row.progression <= place.progression
-  );
+  return !!held && (row.row_version ?? 0) > held && row.progression <= place.progression;
 };
 
 /** How far past this clock a capture's stamp may be: `captureReadingSave` counts on from the

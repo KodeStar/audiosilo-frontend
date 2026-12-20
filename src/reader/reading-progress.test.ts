@@ -109,11 +109,16 @@ function save(p: Partial<ReadingSave> = {}): ReadingSave {
   };
 }
 
+/** A PUT's answer: the save as the kept row at `version`. */
+const storedAt =
+  (version: number) =>
+  async (input: Record<string, unknown>): Promise<ReadingProgressSaved> => ({
+    reading_progress: row({ ...(input as Partial<ReadingProgress>), version }),
+  });
+
 /** An api whose PUT answers with the save as the kept row at `version` (or fails). */
 function fakeApi(
-  impl: (input: Record<string, unknown>) => Promise<ReadingProgressSaved> = async (input) => ({
-    reading_progress: row({ ...(input as Partial<ReadingProgress>), version: 5 }),
-  }),
+  impl: (input: Record<string, unknown>) => Promise<ReadingProgressSaved> = storedAt(5),
   get: () => Promise<ReadingProgress | null> = async () => null,
 ) {
   return {
@@ -375,9 +380,7 @@ describe('reading-progress', () => {
     reachable.mockReturnValue(false);
     await saveReadingPlace(null, save({ base_version: 2 }));
     reachable.mockReturnValue(true);
-    const api = fakeApi(async (input) => ({
-      reading_progress: row({ ...(input as Partial<ReadingProgress>), version: 9 }),
-    }));
+    const api = fakeApi(storedAt(9));
     routeClients({ c1: api });
     await flushReadingQueue();
     expect(api.saveReadingProgress).toHaveBeenCalledWith(
@@ -935,9 +938,7 @@ describe('reading-progress', () => {
       /** Read here to 60% at T, the server's version 3. */
       const readHere = () =>
         saveReadingPlace(
-          fakeApi(async (input) => ({
-            reading_progress: row({ ...(input as Partial<ReadingProgress>), version: 3 }),
-          })),
+          fakeApi(storedAt(3)),
           save({
             device_id: me,
             cfi: CFI_A,
@@ -1024,9 +1025,7 @@ describe('reading-progress', () => {
       // A backup restored, or the book's row deleted: the page read here on version 10 was
       // stored as version 7, and the phone's next one is only version 8.
       await adoptServerPlace('c1', 1, 'A/Book', row({ device_id: 'phone', version: 10 }));
-      const restored = fakeApi(async (input) => ({
-        reading_progress: row({ ...(input as Partial<ReadingProgress>), version: 7 }),
-      }));
+      const restored = fakeApi(storedAt(7));
       await saveReadingPlace(
         restored,
         save({ device_id: me, cfi: CFI_A, updated_at: iso(T), base_version: 10 }),
@@ -1044,9 +1043,7 @@ describe('reading-progress', () => {
       /** Read here to 50% at T, acknowledged as version 9; then a backup was restored. */
       beforeEach(() =>
         saveReadingPlace(
-          fakeApi(async (input) => ({
-            reading_progress: row({ ...(input as Partial<ReadingProgress>), version: 9 }),
-          })),
+          fakeApi(storedAt(9)),
           save({
             device_id: me,
             cfi: CFI_A,
@@ -1148,15 +1145,10 @@ describe('reading-progress', () => {
       });
 
       it('leaves a save acknowledged while the row was on its way alone', async () => {
-        const api = fakeApi(
-          async (input) => ({
-            reading_progress: row({ ...(input as Partial<ReadingProgress>), version: 6 }),
-          }),
-          async () => {
-            await saveReaderPlace(api, 'c1', 1, 'A/Book', { cfi: CFI_C, progression: 0.51 });
-            return restored({ progression: 0.7, updated_at: new Date().toISOString() });
-          },
-        );
+        const api = fakeApi(storedAt(6), async () => {
+          await saveReaderPlace(api, 'c1', 1, 'A/Book', { cfi: CFI_C, progression: 0.51 });
+          return restored({ progression: 0.7, updated_at: new Date().toISOString() });
+        });
         const found = await lookupReadingPlace(api, 'c1', 1, 'A/Book');
         expect(found).toMatchObject({ place: { cfi: CFI_C }, fromServer: null, unseen: null });
         expect(await nextBase()).toBe(6);
@@ -2131,15 +2123,10 @@ describe('reading-progress', () => {
       });
       await adoptServerPlace('c1', 1, 'A/Book', { ...stale, version: 4 });
       // The answer is on its way as a save made here is sent and answered.
-      const api = fakeApi(
-        async (input) => ({
-          reading_progress: row({ ...(input as Partial<ReadingProgress>), version: 6 }),
-        }),
-        async () => {
-          await saveReaderPlace(api, 'c1', 1, 'A/Book', { cfi: CFI_B, progression: 0.3 });
-          return stale;
-        },
-      );
+      const api = fakeApi(storedAt(6), async () => {
+        await saveReaderPlace(api, 'c1', 1, 'A/Book', { cfi: CFI_B, progression: 0.3 });
+        return stale;
+      });
       const found = await lookupReadingPlace(api, 'c1', 1, 'A/Book');
       expect(found).toEqual({
         place: expect.objectContaining({ cfi: CFI_B }),
