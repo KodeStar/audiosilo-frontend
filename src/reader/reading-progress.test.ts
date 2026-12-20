@@ -1040,6 +1040,127 @@ describe('reading-progress', () => {
       expect(await opens(later)).toEqual({ cfi: CFI_B, fromServer: later });
     });
 
+    describe('the server’s versions started again below the one acknowledged here', () => {
+      /** Read here to 50% at T, acknowledged as version 9; then a backup was restored. */
+      beforeEach(() =>
+        saveReadingPlace(
+          fakeApi(async (input) => ({
+            reading_progress: row({ ...(input as Partial<ReadingProgress>), version: 9 }),
+          })),
+          save({
+            device_id: me,
+            cfi: CFI_A,
+            progression: 0.5,
+            updated_at: iso(T),
+            base_version: 8,
+          }),
+        ),
+      );
+      const restored = (p: Partial<ReadingProgress>) =>
+        row({ device_id: 'phone', cfi: CFI_B, progression: 0.3, version: 5, ...p });
+      const find = (server: ReadingProgress) =>
+        lookupReadingPlace(
+          fakeApi(undefined, async () => server),
+          'c1',
+          1,
+          'A/Book',
+        );
+      const nextBase = async () =>
+        (await captureReadingSave('c1', 1, 'A/Book', { cfi: CFI_C, progression: 0.51 }))
+          .base_version;
+
+      it.each([
+        ['behind', 0.3],
+        ['further on', 0.7],
+      ])('opens at another device’s newer place: %s', async (_name, progression) => {
+        const later = restored({ progression, updated_at: iso(T + 2 * MIN) });
+        expect(await find(later)).toMatchObject({ place: { cfi: CFI_B }, fromServer: later });
+        // Shown: an open with no answer is there too, and the next page is made on it.
+        await adoptServerPlace('c1', 1, 'A/Book', later);
+        expect((await opens(null)).cfi).toBe(CFI_B);
+        expect(await nextBase()).toBe(5);
+      });
+
+      it('offers another device’s older place further on, and has seen none of its versions', async () => {
+        const older = restored({ progression: 0.7, updated_at: iso(T - 2 * MIN) });
+        expect(await find(older)).toMatchObject({
+          place: { cfi: CFI_A },
+          fromServer: null,
+          unseen: older,
+        });
+        // The phone's saves may come to version 9 again: a save from here still diverges.
+        expect(await nextBase()).toBe(0);
+        const again = restored({ progression: 0.7, version: 9, updated_at: iso(T - MIN) });
+        expect((await find(again)).unseen).toBe(again);
+      });
+
+      it('opens at a page captured here since, and at a newer place over an older one', async () => {
+        reachable.mockReturnValue(false);
+        await saveReadingPlace(
+          null,
+          save({
+            device_id: me,
+            cfi: CFI_C,
+            progression: 0.5,
+            updated_at: iso(T + MIN),
+            base_version: 9,
+          }),
+        );
+        const later = restored({ progression: 0.6, updated_at: iso(T + 2 * MIN) });
+        expect(await find(later)).toMatchObject({ place: { cfi: CFI_B }, fromServer: later });
+        const before = restored({ updated_at: iso(T) });
+        expect(await find(before)).toMatchObject({ place: { cfi: CFI_C }, fromServer: null });
+      });
+
+      it('keeps its own later page over its own older row, with nothing to offer', async () => {
+        const own = restored({ device_id: me, progression: 0.7, updated_at: iso(T - MIN) });
+        expect(await find(own)).toEqual({
+          place: expect.objectContaining({ cfi: CFI_A }),
+          fromServer: null,
+          unseen: null,
+        });
+        // On its version, so a page turned back applies.
+        expect(await nextBase()).toBe(5);
+      });
+
+      it('goes by the clocks against another row kept here too', async () => {
+        await adoptServerPlace(
+          'c1',
+          1,
+          'A/Book',
+          restored({ device_id: 'tablet', cfi: CFI_C, version: 10, updated_at: iso(T + MIN) }),
+        );
+        const later = restored({ updated_at: iso(T + 2 * MIN) });
+        expect(await find(later)).toMatchObject({ place: { cfi: CFI_B }, fromServer: later });
+        await adoptServerPlace('c1', 1, 'A/Book', later);
+        expect((await opens(null)).cfi).toBe(CFI_B);
+      });
+
+      it('never takes a page made on no version as made since a row kept from before', async () => {
+        const kept = { device_id: 'tablet', cfi: CFI_C, version: 10, updated_at: iso(T + MIN) };
+        await adoptServerPlace('c1', 1, 'A/Book', restored(kept));
+        expect((await find(restored({ updated_at: iso(T) }))).place?.cfi).toBe(CFI_C);
+        // Captured here before the tablet's page, and only now written.
+        await saveReadingPlace(null, save({ device_id: me, updated_at: iso(T) }));
+        expect((await opens(null)).cfi).toBe(CFI_C);
+      });
+
+      it('leaves a save acknowledged while the row was on its way alone', async () => {
+        const api = fakeApi(
+          async (input) => ({
+            reading_progress: row({ ...(input as Partial<ReadingProgress>), version: 6 }),
+          }),
+          async () => {
+            await saveReaderPlace(api, 'c1', 1, 'A/Book', { cfi: CFI_C, progression: 0.51 });
+            return restored({ progression: 0.7, updated_at: new Date().toISOString() });
+          },
+        );
+        const found = await lookupReadingPlace(api, 'c1', 1, 'A/Book');
+        expect(found).toMatchObject({ place: { cfi: CFI_C }, fromServer: null, unseen: null });
+        expect(await nextBase()).toBe(6);
+      });
+    });
+
     describe('this clock set back', () => {
       const readHere = (cfi: string, at: number, base_version: number) =>
         saveReadingPlace(null, save({ device_id: me, cfi, updated_at: iso(at), base_version }));
@@ -1999,26 +2120,32 @@ describe('reading-progress', () => {
     });
 
     it('offers no row older than the version this device acknowledged (an answer overtaken)', async () => {
-      await adoptServerPlace(
-        'c1',
-        1,
-        'A/Book',
-        row({
-          device_id: 'phone',
-          version: 9,
-          progression: 0.2,
-          updated_at: new Date().toISOString(),
+      // Further on and later by the clocks, so only its version says it is gone.
+      const stale = row({
+        device_id: 'tablet',
+        version: 5,
+        progression: 0.8,
+        updated_at: new Date(Date.now() + 60_000).toISOString(),
+      });
+      await adoptServerPlace('c1', 1, 'A/Book', { ...stale, version: 4 });
+      // The answer is on its way as a save made here is sent and answered.
+      const api = fakeApi(
+        async (input) => ({
+          reading_progress: row({ ...(input as Partial<ReadingProgress>), version: 6 }),
         }),
+        async () => {
+          await saveReaderPlace(api, 'c1', 1, 'A/Book', { cfi: CFI_B, progression: 0.3 });
+          return stale;
+        },
       );
-      const stale = row({ device_id: 'tablet', version: 5, progression: 0.8 });
-      const found = await lookupReadingPlace(
-        fakeApi(undefined, async () => stale),
-        'c1',
-        1,
-        'A/Book',
-      );
-      expect(found.fromServer).toBeNull();
-      expect(found.unseen).toBeNull();
+      const found = await lookupReadingPlace(api, 'c1', 1, 'A/Book');
+      expect(found).toEqual({
+        place: expect.objectContaining({ cfi: CFI_B }),
+        fromServer: null,
+        unseen: null,
+      });
+      const next = await captureReadingSave('c1', 1, 'A/Book', { cfi: CFI_C, progression: 0.4 });
+      expect(next.base_version).toBe(6);
     });
 
     it('offers no row behind the place it opens at: the next save keeps the further', async () => {

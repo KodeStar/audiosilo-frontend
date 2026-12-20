@@ -1555,7 +1555,11 @@ reads while `ebooks` is unknown, offline, never when it is `false`). The route i
   save of the book in flight is answered), which the screen takes as the first answer, so
   Jump shows at the open after a replay from Home (fe#173). A row older than the version this
   device acknowledged (read before the open's own replay was answered) counts as no row: the
-  server no longer holds it, so the reader neither opens there nor offers it. The answer's `seen` also counts the very version this
+  server no longer holds it, so the reader neither opens there nor offers it. One older than the
+  version acknowledged before the request went out is no late answer: the server's versions
+  started again (a backup restored, the row deleted), so the acknowledgement is void, in the
+  mirror too (`startedAgain`: version 0, or the row's when it is this device's own), and the
+  clocks decide. The answer's `seen` also counts the very version this
   device acknowledged (one version is one write). The open reader marks that version seen
   as soon as it is acknowledged, so a late save cannot show its offer again while the mirror
   write is pending. A newer unseen version can still offer. With no answer from the server

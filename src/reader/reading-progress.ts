@@ -73,10 +73,10 @@ export type ReadingPlace = {
 };
 
 /** A place as the mirror keeps it. `row_version`: it came from the server's row, whoever
- * saved it, at that version; `base_version`: a capture made here, on that version
- * (`ReadingSave`'s); `saved_version`: that capture is this device's acknowledged save, stored
- * at that version. None in a record from an older build, which told a row of another device by
- * its `device_id` alone. */
+ * saved it, at that version (0: one of versions since void, `offVersions`); `base_version`: a
+ * capture made here, on that version (`ReadingSave`'s); `saved_version`: that capture is this
+ * device's acknowledged save, stored at that version. None in a record from an older build,
+ * which told a row of another device by its `device_id` alone. */
 type KeptPlace = ReadingPlace & {
   row_version?: number;
   base_version?: number;
@@ -189,7 +189,7 @@ const capturedHere = (place: KeptPlace, { deviceId }: DeviceClock): boolean =>
  * saved it: on its version, or a later one. */
 const madeSince = (capture: KeptPlace, row: KeptPlace, clock: DeviceClock): boolean =>
   capturedHere(capture, clock) &&
-  row.row_version !== undefined &&
+  !!row.row_version &&
   (capture.base_version ?? 0) >= row.row_version;
 
 /**
@@ -203,10 +203,7 @@ const madeSince = (capture: KeptPlace, row: KeptPlace, clock: DeviceClock): bool
 const storedSince = (row: KeptPlace, place: KeptPlace): boolean => {
   const held = place.row_version ?? place.saved_version;
   return (
-    row.row_version !== undefined &&
-    held !== undefined &&
-    row.row_version > held &&
-    row.progression <= place.progression
+    !!row.row_version && !!held && row.row_version > held && row.progression <= place.progression
   );
 };
 
@@ -293,6 +290,25 @@ function onItsVersions(entry: MirrorEntry): MirrorEntry {
     },
   };
 }
+
+/** `place` with no version to go by, the server's having started again: the clocks alone tell
+ * it from another. */
+const offVersions = (place: KeptPlace): KeptPlace => ({
+  ...placeOf(place),
+  ...(place.row_version !== undefined && { row_version: 0 }),
+});
+
+/** `entry` once the server answered `row` below the version acknowledged before it was asked:
+ * its versions started again (a backup restored, the book's row deleted), so the
+ * acknowledgement is void. Left standing, it read as the sight of another device's row that
+ * came to that version again, which a save from here then replaced. This device's own row
+ * counts as seen, as `seenBy` has it: on 0, a page turned back would diverge from it. */
+const startedAgain = (entry: MirrorEntry, row: ReadingProgress, deviceId: string): MirrorEntry => ({
+  ...entry,
+  place: entry.place && offVersions(entry.place),
+  version: row.device_id === deviceId ? row.version : 0,
+  own: false,
+});
 
 /** Change one book's mirror record (created empty when absent), on the clock its places are
  * compared by. */
@@ -390,7 +406,9 @@ export function readServerReading(
  * and the row it acknowledged was offered back as unseen. A row older than the version this
  * device acknowledged (an answer read before a save of the book overtook it) counts as no
  * row at all: the server no longer holds it, so the reader neither opens there nor offers it
- * (opened there, its next save moved the place the server had kept back).
+ * (opened there, its next save moved the place the server had kept back). A row older than the
+ * version acknowledged before it was asked for is no such answer: the server's versions started
+ * again (`startedAgain`), and the clocks decide.
  * `place` null: none anywhere, open at the start. With no answer from the server, this
  * device's own places stand; with none either, the lookup fails (throws the request's
  * error) instead of opening at the start: a start saved over a place read elsewhere would
@@ -420,7 +438,10 @@ export async function lookupReadingPlace(
   signal?: AbortSignal,
   { hasLocalCopy }: { hasLocalCopy?: () => Promise<boolean> } = {},
 ): Promise<ReadingPlaceLookup> {
+  const book = { connectionId, libraryId, path };
   let server: ReadingProgress | null = null;
+  // The version acknowledged before the server is asked: it holds that one or a later one.
+  const asked = (await readMirror(connectionId, libraryId, path))?.version ?? 0;
   // Why the server's place is unknown (no client, or the request failed); null: it answered.
   let unknown: unknown = api ? null : new Error('no client for this connection');
   if (api) {
@@ -438,20 +459,34 @@ export async function lookupReadingPlace(
       unknown = e;
     }
   }
-  const book = { connectionId, libraryId, path };
-  const [mirror, queue] = await withSendTurn(contentKeyOf(book), () =>
+  const [kept, queue] = await withSendTurn(contentKeyOf(book), () =>
     Promise.all([readMirror(connectionId, libraryId, path), readQueue()]),
   );
   // A save this tab sent or had refused since it was queued is not one the reader replays.
   const queued = queue.find((s) => sameBook(s, book) && !settledHere(s)) ?? null;
-  // A row older than the version this device acknowledged was read before a save of the book
-  // overtook it (the open's own replay, answered while the lookup waited its turn): the
-  // server no longer holds it, so it is neither where to open nor a place to offer.
-  if (server && server.version < (mirror?.version ?? 0)) server = null;
   const clock = await deviceClockFor(connectionId);
+  let mirror = kept;
+  let queuedPlace: KeptPlace | null = queued;
+  if (server && mirror && server.version < mirror.version) {
+    const row = server;
+    if (mirror.version === asked) {
+      // The server's versions started again.
+      mirror = startedAgain(mirror, row, clock.deviceId);
+      queuedPlace = queued && offVersions(queued);
+      // Unless a save of the book was acknowledged since: on the versions as they are now.
+      await updateMirror(book, (entry) =>
+        entry.version === asked ? startedAgain(entry, row, clock.deviceId) : entry,
+      );
+    } else {
+      // Read before a save of the book overtook it (the open's own replay, answered while the
+      // lookup waited its turn): the server no longer holds it, so it is neither where to open
+      // nor a place to offer.
+      server = null;
+    }
+  }
   const row = server && rowPlace(server);
   let best: KeptPlace | null = row;
-  for (const place of [mirror?.place ?? null, queued]) {
+  for (const place of [mirror?.place ?? null, queuedPlace]) {
     if (place && (!best || newer(place, best, clock))) best = place;
   }
   if (queued && server && diverges(queued, server) && queued.progression > server.progression) {
