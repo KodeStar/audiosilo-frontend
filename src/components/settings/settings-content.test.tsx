@@ -290,6 +290,22 @@ describe('SettingsContent, stacked', () => {
     expect(useSettings.getState().portraitStyle).toBe('flat');
   });
 
+  // Four equal segments in the 280 wide inline control cut the words to "Pain...".
+  it('puts the portrait choices under their label, wrapping, even in a wide card', async () => {
+    await render(<SettingsContent section="appearance" />);
+    await fireEvent(screen.getByTestId('settings-pane-appearance'), 'layout', {
+      nativeEvent: { layout: { width: 800, height: 600, x: 0, y: 0 } },
+    });
+    const rowClass = (id: string) => String(screen.getByTestId(id).props.className);
+    expect(rowClass('settings-high-contrast')).toContain('flex-row');
+    expect(rowClass('settings-portraits')).not.toContain('flex-row');
+    const row = within(screen.getByTestId('settings-portraits'));
+    expect(String(row.getByLabelText('Portraits').props.className)).toContain('flex-wrap');
+    expect(String(row.getByRole('radio', { name: 'Engraved' }).props.className)).not.toContain(
+      'flex-1',
+    );
+  });
+
   it('keeps the version line', async () => {
     await render(<SettingsContent />);
     expect(screen.getByText(/^AudioSilo v/)).toBeTruthy();

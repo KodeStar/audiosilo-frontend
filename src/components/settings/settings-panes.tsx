@@ -391,9 +391,12 @@ function AppearancePane() {
           accessibilityLabel={t('settings.highContrast.label')}
         />
       </SettingRow>
-      {/* How authors and narrators are pictured: kept on this device, never synced. */}
+      {/* How authors and narrators are pictured: kept on this device, never synced. Four
+          words do not fit the 280 wide inline control (nor a phone's width) in equal
+          segments, so the row is a block and its segments size to their words and wrap,
+          as the languages do. */}
       <SettingRow
-        control="wide"
+        control="block"
         testID="settings-portraits"
         label={t('settings.portraits.label')}
         description={t('settings.portraits.description')}
@@ -402,8 +405,9 @@ function AppearancePane() {
           options={portraitOptions}
           value={portraitStyle}
           onChange={setPortraitStyle}
-          grow
+          wrap
           accessibilityLabel={t('settings.portraits.label')}
+          className="self-start"
         />
       </SettingRow>
     </SettingsCard>
