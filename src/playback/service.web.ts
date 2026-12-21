@@ -248,17 +248,13 @@ class WebPlaybackService implements PlaybackService {
    * failed: a load of a failed source asks for it afresh (`freshUrl`). */
   private loadingUrl: string | null = null;
   private failedUrl: string | null = null;
-  /** Whether the book should be playing, whatever the element is doing just now: what every
-   * load (the next file at a file's end, a skip, a transcoded seek, the swap onto a download)
-   * goes by to play on or wait. Set by `play()`, an autoplaying load and a 'playing'; cleared
-   * by `pause()`, a load made paused, the book's end, `error`, a refused play, `reset()` and a
-   * pause the element made itself (an OS interruption: see the 'pause' listener for the ones
-   * that are not that, its own at a file's natural end among them).
-   * Kept apart from the element's state because that cannot tell: a load pauses it, a stall
-   * leaves it unpaused, and once it has ended a `pause()` does nothing to it, so a pause
-   * landing just as a file ends (a press, the sleep timer at a chapter's end) was lost and the
-   * next file played (fe#681). A load reads it when its metadata arrives, so a pause while it
-   * loads holds too, and a second seek or a skip then plays on. */
+  /** Whether the book should be playing, whatever the element is doing just now: every load
+   * (the next file at a file's end, a skip, a transcoded seek, the swap onto a download) plays
+   * on or waits by it, read when the metadata arrives, so a pause while it loads holds too.
+   * Never read off the element, which cannot tell: a load pauses it, a stall leaves it
+   * unpaused, and once it has ended a `pause()` does nothing to it (fe#681). A pause the
+   * element made itself clears it as `pause()` does, but for the ones the 'pause' listener
+   * tells apart (its own at a file's natural end among them). */
   private wantsPlay = false;
   /** The track-absolute position the last early-end reload started from (see
    * `isEarlyTranscodeEnd`), null when none is in play. */
@@ -388,7 +384,9 @@ class WebPlaybackService implements PlaybackService {
     return this.audio;
   }
 
-  private loadTrack(index: number, positionInTrack: number, autoplay: boolean) {
+  /** Load file `index` at `positionInTrack`, playing once its metadata is in if `wantsPlay`
+   * still says so then. */
+  private loadTrack(index: number, positionInTrack: number) {
     const track = this.tracks[index];
     if (!track) return;
     const source = sourceFor(track, positionInTrack);
@@ -403,7 +401,6 @@ class WebPlaybackService implements PlaybackService {
     this.index = index;
     this.offset = source.offset;
     this.earlyEndRetryAt = null; // handleEnded re-sets it for its own reload
-    this.wantsPlay = autoplay;
     // A new request, unread until its 'playing', autoplay or not.
     this.unreadSince = Date.now();
     const seq = ++this.loadSeq;
@@ -453,12 +450,6 @@ class WebPlaybackService implements PlaybackService {
     a.load();
   }
 
-  /** Re-request the current transcoded track at a track-absolute position (a seek, an
-   * auto-rewind, a stale resume), keeping play intent. */
-  private reloadTranscodedAt(positionInTrack: number, autoplay: boolean) {
-    this.loadTrack(this.index, positionInTrack, autoplay);
-  }
-
   private handleEnded() {
     const track = this.current();
     if (track?.transcoded && this.audio) {
@@ -483,9 +474,8 @@ class WebPlaybackService implements PlaybackService {
   /** The element ended: on to `positionInTrack` of file `index`, playing unless a pause came
    * as it did (`wantsPlay`). Paused, it says so: no event would end the load's `loading`. */
   private runOn(index: number, positionInTrack: number) {
-    const play = this.wantsPlay;
-    this.loadTrack(index, positionInTrack, play);
-    if (!play) this.update({ state: 'paused' });
+    this.loadTrack(index, positionInTrack);
+    if (!this.wantsPlay) this.update({ state: 'paused' });
   }
 
   async setup() {
@@ -590,7 +580,8 @@ class WebPlaybackService implements PlaybackService {
     // auto-rewind for it.
     this.pausedAt = null;
     this.queueSeq++;
-    this.loadTrack(startIndex, positionInTrack, false);
+    this.wantsPlay = false;
+    this.loadTrack(startIndex, positionInTrack);
     this.update({ state: 'ready' });
   }
 
@@ -783,19 +774,17 @@ class WebPlaybackService implements PlaybackService {
       await a.play();
     } catch (err) {
       const name = (err as { name?: unknown } | null)?.name;
+      if (name === 'AbortError' && !a.error) return;
+      this.wantsPlay = false;
       if (name === 'NotAllowedError') {
-        this.wantsPlay = false;
         this.unreadSince ??= Date.now();
         if (a === this.audio) this.update({ state: 'paused' });
         throw new AutoplayBlockedError();
       }
-      if (name === 'NotSupportedError' || (name === 'AbortError' && a.error)) {
-        this.wantsPlay = false;
+      if (name === 'NotSupportedError' || name === 'AbortError') {
         if (a === this.audio) this.update({ state: 'error' });
         throw new PlaybackStartError('audio', { cause: err });
       }
-      if (name === 'AbortError') return;
-      this.wantsPlay = false;
       throw err;
     }
   }
@@ -825,7 +814,7 @@ class WebPlaybackService implements PlaybackService {
       // and never played (the transcode may have been dropped; reading a dead connection
       // would only stall into the watchdog).
       if (rewind > 0.5 || unreadFor > TRANSCODE_STALE_PAUSE_MS) {
-        this.reloadTranscodedAt(Math.max(0, this.snapshot.position - rewind), true);
+        this.loadTrack(this.index, Math.max(0, this.snapshot.position - rewind));
         return;
       }
       await this.playElement(a);
@@ -860,7 +849,7 @@ class WebPlaybackService implements PlaybackService {
     if (track?.transcoded) {
       // Not byte-seekable: re-request the stream from the target (track-absolute),
       // never at the very end, where there is nothing left to encode.
-      this.reloadTranscodedAt(transcodeStartAt(positionInTrack, track.duration), this.wantsPlay);
+      this.loadTrack(this.index, transcodeStartAt(positionInTrack, track.duration));
       return;
     }
     const a = this.el();
@@ -878,7 +867,7 @@ class WebPlaybackService implements PlaybackService {
   }
 
   async skipToTrack(index: number, positionInTrack = 0) {
-    this.loadTrack(index, positionInTrack, this.wantsPlay);
+    this.loadTrack(index, positionInTrack);
   }
 
   async setRate(rate: number) {
