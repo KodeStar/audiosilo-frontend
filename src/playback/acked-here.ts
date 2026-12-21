@@ -1,6 +1,5 @@
 import { sameConnection } from '@/lib/connection-id';
 import { contentKey } from '@/lib/content-key';
-import { onConnectionRemoved } from '@/stores/session';
 
 /** The highest version of each book's server row this tab (the app: this launch)
  * acknowledged, by `contentKey`, as `ackVersion` and `answerOffer` (`progress-sync.ts`) wrote
@@ -21,15 +20,17 @@ export function ackedHere(connectionId: string, libraryId: number, path: string)
   return acked.get(contentKey(connectionId, libraryId, path))?.version;
 }
 
+/** Forget a removed sign-in's acknowledgements: a connection with no user id keeps its id for
+ * whoever signs in next, whose rows these versions are not. Called by the mirror's purge
+ * under the mirror's lock (`progress-sync.ts`), so an acknowledgement already waiting on
+ * that lock (noted by its mirror change) is forgotten with the record it wrote. */
+export function forgetAcks(connectionId: string): void {
+  for (const [key, ack] of acked) {
+    if (sameConnection(ack.connectionId, connectionId)) acked.delete(key);
+  }
+}
+
 /** Test-only: forget every acknowledgement (a relaunch). */
 export function resetAckedForTests(): void {
   acked.clear();
 }
-
-// A removed sign-in's acknowledgements go with it: a connection with no user id keeps its id
-// for whoever signs in next, whose rows these versions are not.
-onConnectionRemoved((id) => {
-  for (const [key, ack] of acked) {
-    if (sameConnection(ack.connectionId, id)) acked.delete(key);
-  }
-});

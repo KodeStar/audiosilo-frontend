@@ -43,7 +43,7 @@ import {
 import { onConnectionRemoved } from '@/stores/session';
 import { shallow } from 'zustand/shallow';
 
-import { noteAck } from './acked-here';
+import { forgetAcks, noteAck } from './acked-here';
 import { finishDelivered } from './finish-delivery';
 import { placeEndsBook } from './book-queue';
 import { connectionGeneration } from './connection-generation';
@@ -1846,6 +1846,9 @@ onConnectionRemoved(async (id) => {
   // purge them concurrently rather than serializing the two storage round-trips.
   await Promise.all([
     withMirrorLock(async () => {
+      // This tab's acknowledgements go with its records, in the same turn: one waiting on
+      // this lock notes its version as it writes the record this purge then drops.
+      forgetAcks(id);
       const map = await readMirrorMap();
       let changed = false;
       for (const [key, save] of Object.entries(map)) {
