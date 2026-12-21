@@ -3,6 +3,8 @@ import { AccessibilityInfo, Platform, type ViewInstance } from 'react-native';
 
 import i18n from '@/i18n';
 
+// No server: the people's portraits are their monograms.
+jest.mock('@/api/hooks', () => ({ usePersonPortraits: () => undefined }));
 jest.mock('@/components/library/book-cover', () => ({
   BookCover: () => null,
   coverSizeFor: () => 640,

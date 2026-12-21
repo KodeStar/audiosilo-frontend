@@ -14,6 +14,7 @@ jest.mock('expo-router', () => ({
   },
 }));
 jest.mock('@/api/provider', () => ({
+  useCid: (id?: string) => id ?? 'a',
   useOptionalApi: () => ({ coverUrl: () => 'https://s/cover', authHeaders: () => ({}) }),
   useApis: () => [
     { connection: { id: 'a', name: 'Home Library' } },
@@ -25,6 +26,7 @@ let mockCaps: { browse_people?: boolean; collections?: boolean } | undefined = {
   collections: true,
 };
 jest.mock('@/api/hooks', () => ({
+  usePersonPortraits: () => undefined,
   useServerInfo: () => ({ data: { capabilities: {} } }),
   useCapability: (flag: 'browse_people' | 'collections') =>
     mockCaps === undefined ? undefined : !!mockCaps[flag],

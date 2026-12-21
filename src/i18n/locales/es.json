@@ -79,6 +79,14 @@
       "description": "Texto más marcado y fondos mejor diferenciados. Sistema sigue el ajuste de contraste de este dispositivo.",
       "deviceOn": "Texto más marcado y fondos mejor diferenciados. Sistema: este dispositivo pide más contraste, así que está activado."
     },
+    "portraits": {
+      "label": "Retratos",
+      "description": "Cómo se muestran autores y narradores: una ilustración del catálogo de la comunidad si tu servidor tiene una, o solo sus iniciales.",
+      "flat": "Plano",
+      "painted": "Pintado",
+      "engraved": "Grabado",
+      "initials": "Iniciales"
+    },
     "language": {
       "label": "Idioma",
       "system": "Sistema",

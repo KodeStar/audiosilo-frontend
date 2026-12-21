@@ -24,8 +24,8 @@ export type ShareCardState = {
    * the foreground (Android's share sheet answers as soon as a target is picked, while
    * that app is still open over this one). */
   busy: boolean;
-  /** The card draws its covers as plain title blocks: the second try of a capture that
-   * failed with covers (an image the capture could not read). */
+  /** The card draws its covers as plain title blocks and its people as monograms: the
+   * second try of a capture that failed with them (an image the capture could not read). */
   coversOff: boolean;
   share: (card: RefObject<ViewInstance | null>, opts: ShareCardOptions) => Promise<void>;
 };
@@ -33,8 +33,8 @@ export type ShareCardState = {
 /**
  * "Share this card": capture the card on screen as a 1080 x 1920 PNG and share it
  * (`captureCard`, `deliverCard`). One share at a time. When a capture fails, it tries once more with the
- * covers drawn as title blocks (an image a capture can't read must not cost the whole
- * card), then says it couldn't make the image. A download on the web says where it went.
+ * covers drawn as title blocks and the people as monograms (an image a capture can't read
+ * must not cost the whole card), then says it couldn't make the image. A download on the web says where it went.
  */
 export function useShareCard(): ShareCardState {
   const { t } = useTranslation();

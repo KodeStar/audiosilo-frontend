@@ -25,14 +25,18 @@ export function NameToken({
   kind,
   size,
   hidden,
+  connectionId,
 }: {
   name?: string;
   kind: 'author' | 'narrator' | 'character';
+  /** The server whose portrait an author or narrator shows (the route's scope when absent). */
+  connectionId?: string;
   size: number;
   hidden?: boolean;
 }) {
   const themed = useThemeColors();
-  if (!hidden && kind !== 'character') return <Portrait name={name} kind={kind} size={size} />;
+  if (!hidden && kind !== 'character')
+    return <Portrait name={name} kind={kind} size={size} connectionId={connectionId} />;
   return (
     <View
       accessibilityElementsHidden

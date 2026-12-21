@@ -8,6 +8,8 @@ import {
   personStats,
   portraitColors,
   portraitHue,
+  portraitSizeFor,
+  portraitStyles,
 } from './people-model';
 import { luminance } from './spine-colors';
 
@@ -136,5 +138,40 @@ describe('portrait colours', () => {
     expect(u.ink).toBe('#ffffff');
     expect(luminance(u.to)).toBeLessThan(0.5);
     expect(portraitColors('chris', 'user')).toEqual(u);
+  });
+});
+
+describe('portraitStyles', () => {
+  const entry = (portraits: Record<string, string>) => ({
+    name: 'Jim Butcher',
+    role: 'author' as const,
+    person_id: 'jim-butcher',
+    portraits,
+  });
+
+  it('tries the chosen style first, then painted, engraved and flat', () => {
+    const all = entry({ flat: 'a', painted: 'b', engraved: 'c' });
+    expect(portraitStyles(all, 'painted')).toEqual(['painted', 'engraved', 'flat']);
+    expect(portraitStyles(all, 'engraved')).toEqual(['engraved', 'painted', 'flat']);
+    expect(portraitStyles(all, 'flat')).toEqual(['flat', 'painted', 'engraved']);
+  });
+
+  it('keeps only the styles the person has', () => {
+    expect(portraitStyles(entry({ flat: 'a', engraved: 'c' }), 'painted')).toEqual([
+      'engraved',
+      'flat',
+    ]);
+    expect(portraitStyles(entry({}), 'flat')).toEqual([]);
+  });
+});
+
+describe('portraitSizeFor', () => {
+  it('asks for the smallest size that covers the drawn pixels, else the largest', () => {
+    expect(portraitSizeFor(34, 2)).toBe(160);
+    expect(portraitSizeFor(34, 3)).toBe(160);
+    expect(portraitSizeFor(96, 2)).toBe(320);
+    expect(portraitSizeFor(140, 2)).toBe(320);
+    expect(portraitSizeFor(140, 3)).toBe(640);
+    expect(portraitSizeFor(400, 3)).toBe(640);
   });
 });

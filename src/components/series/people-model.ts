@@ -1,5 +1,6 @@
-import type { Book } from '@/api/types';
+import type { Book, PersonPortrait, PortraitSize, PortraitStyle } from '@/api/types';
 import { hashString } from '@/lib/monogram';
+import { PORTRAIT_STYLES } from '@/stores/settings';
 
 import { inSeries, type ProgressLookup, seriesOf, sortSeriesBooks } from './series-model';
 
@@ -130,4 +131,24 @@ export function portraitColors(
   return kind === 'narrator'
     ? { from: hslHex(h, 60, 62), to: hslHex(h2, 55, 30), ink: '#ffffff' }
     : { from: hslHex(h, 46, 88), to: hslHex(h2, 40, 74), ink: hslHex(h, 50, 22) };
+}
+
+/** The portrait sizes asked for, smallest first: the cover thumbnails' sizes. The server
+ * also makes 96, left out by plan (a 34-40 point chip at a ratio of 2 could use it). */
+const PORTRAIT_SIZES: readonly PortraitSize[] = [160, 320, 640];
+
+/** The smallest portrait that covers one drawn `size` points wide on a screen of
+ * `pixelRatio`, else the largest. */
+export function portraitSizeFor(size: number, pixelRatio: number): PortraitSize {
+  const px = Math.ceil(size * pixelRatio);
+  return PORTRAIT_SIZES.find((s) => s >= px) ?? 640;
+}
+
+/** The styles to try for a person's portrait, best first: the listener's choice, then the
+ * rest in `PORTRAIT_STYLES` order, keeping only those the person has (none: the monogram).
+ * The initials-only choice never gets here: it mounts no illustrated portrait at all. */
+export function portraitStyles(entry: PersonPortrait, choice: PortraitStyle): PortraitStyle[] {
+  return [choice, ...PORTRAIT_STYLES.filter((s) => s !== choice)].filter(
+    (s) => !!entry.portraits[s],
+  );
 }

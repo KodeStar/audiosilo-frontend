@@ -88,6 +88,7 @@ describe('settings store', () => {
         shakeSensitivity: 'medium',
         smartSpeed: false,
         voiceBoost: false,
+        portraitStyle: 'painted',
         version: 1,
       }),
     );
@@ -225,6 +226,27 @@ describe('settings store', () => {
     await restart();
     expect(useSettings.getState().smartSpeed).toBe(true);
     expect(useSettings.getState().voiceBoost).toBe(true);
+  });
+
+  it('pictures people in the painted style for a blob saved before the setting, or a corrupt one', async () => {
+    await AsyncStorage.setItem(KEY, JSON.stringify({ skipForward: 45 }));
+    await useSettings.getState().hydrate();
+    expect(useSettings.getState().portraitStyle).toBe('painted');
+
+    load();
+    await AsyncStorage.setItem(KEY, JSON.stringify({ portraitStyle: 'photo' }));
+    await useSettings.getState().hydrate();
+    expect(useSettings.getState().portraitStyle).toBe('painted');
+  });
+
+  it('persists and round-trips the portrait style', async () => {
+    await useSettings.getState().hydrate();
+    useSettings.getState().setPortraitStyle('initials');
+    await restart();
+    expect(useSettings.getState().portraitStyle).toBe('initials');
+    useSettings.getState().setPortraitStyle('engraved');
+    await restart();
+    expect(useSettings.getState().portraitStyle).toBe('engraved');
   });
 });
 

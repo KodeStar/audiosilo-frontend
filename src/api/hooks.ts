@@ -125,6 +125,7 @@ import {
 } from './server-read-error';
 import { resolveClient } from './connection-clients';
 import { isFavouriteOf } from './favourite-match';
+import { portraitLookup, type PortraitLookup } from './portrait-lookup';
 import { queryClient, useApi, useApis, useCid, useOptionalApi } from './provider';
 import { noteFailure, useReachability } from './reachability';
 
@@ -162,6 +163,7 @@ import type {
   NotePatch,
   Page,
   PageQuery,
+  PersonPortraitsResponse,
   PodcastEpisodeOrder,
   PodcastEpisodePage,
   PodcastFetchResponse,
@@ -716,6 +718,9 @@ type CapabilityOptions<T, S, K extends QueryKey> = {
   enabled?: boolean;
   staleTime?: number;
   retry?: boolean;
+  /** React Query's own: false, a read that failed is not asked again by an observer
+   * mounting after it. */
+  retryOnMount?: boolean;
   refetchInterval?: (query: Query<T, Error, T, K>) => number | false;
   select?: (data: T) => S;
   /** React Query's own: false, the caller reads no updates and is no observer of the
@@ -745,6 +750,7 @@ function useCapabilitySpec<T, S = T, K extends QueryKey = QueryKey>(
     ...(opts.enabled !== undefined ? { enabled: opts.enabled } : {}),
     ...(opts.staleTime !== undefined ? { staleTime: opts.staleTime } : {}),
     ...(opts.retry !== undefined ? { retry: opts.retry } : {}),
+    ...(opts.retryOnMount !== undefined ? { retryOnMount: opts.retryOnMount } : {}),
     ...(opts.refetchInterval !== undefined ? { refetchInterval: opts.refetchInterval } : {}),
     ...(opts.select !== undefined ? { select: opts.select } : {}),
     ...(opts.subscribed !== undefined ? { subscribed: opts.subscribed } : {}),
@@ -3979,6 +3985,44 @@ export function useUpcomingAll(): {
     },
     retrying: all.retrying || readingFlags,
   };
+}
+
+// --- Person portraits (capability `person_portraits`) ---------------------------------
+
+/** How long the list of who has a portrait is fresh: the server's job links names at most
+ * once an hour. */
+const PERSON_PORTRAITS_STALE_MS = 60 * 60 * 1000;
+
+/** Each answer's lookup, built once however many portraits read it (`select` runs per
+ * observer, and a grid has one per card). */
+const portraitLookups = new WeakMap<PersonPortraitsResponse, PortraitLookup>();
+
+/** The list by role, then by name (the exact spelling in the books). */
+function portraitsByRole(r: PersonPortraitsResponse): PortraitLookup {
+  let lookup = portraitLookups.get(r);
+  if (!lookup) {
+    lookup = portraitLookup(r.people);
+    portraitLookups.set(r, lookup);
+  }
+  return lookup;
+}
+
+/** The people of the connection's books that have a portrait, by role, then name (a
+ * `Portrait` reads only the role it draws): `undefined` until known, and always on a
+ * server without `person_portraits` (never asked: `skipToken`; the initials-only choice
+ * mounts no reader at all, `Portrait`). One read per connection,
+ * shared by every `Portrait` on screen. A read that failed is not asked again by each
+ * portrait that mounts after it (`retryOnMount: false`, as `/server`'s): a palette
+ * keystroke or a grid's new cells would each ask a failing server again. A retry, a
+ * reconnect or the list falling out of the cache asks again. */
+export function usePersonPortraits(connectionId?: string): PortraitLookup | undefined {
+  return useCapabilityQuery(
+    'person_portraits',
+    qk.personPortraits,
+    (api, signal) => api.personPortraits(signal),
+    connectionId,
+    { staleTime: PERSON_PORTRAITS_STALE_MS, retryOnMount: false, select: portraitsByRole },
+  ).data;
 }
 
 // --- The upcoming releases calendar (capability `upcoming_calendar`, Track U3) -------

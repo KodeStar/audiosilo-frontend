@@ -34,6 +34,7 @@ jest.mock('@/api/provider', () => ({ useCid: (id?: string) => id ?? 'a' }));
 jest.mock('@/stores/session', () => ({
   useSession: (sel: (s: object) => unknown) =>
     sel({ connections: [{ id: 'a', name: 'Hearthside', user: { username: 'alex' } }] }),
+  onConnectionRemoved: () => () => {},
 }));
 jest.mock('@/components/library/book-cover', () => ({
   BookCover: () => null,

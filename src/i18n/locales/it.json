@@ -79,6 +79,14 @@
       "description": "Testo più marcato e sfondi più distinti. Sistema segue l'impostazione di contrasto di questo dispositivo.",
       "deviceOn": "Testo più marcato e sfondi più distinti. Sistema: questo dispositivo chiede più contrasto, quindi è attivo."
     },
+    "portraits": {
+      "label": "Ritratti",
+      "description": "Come appaiono autori e narratori: un'illustrazione dal catalogo della community, se il tuo server ne ha una, oppure solo le iniziali.",
+      "flat": "Piatto",
+      "painted": "Dipinto",
+      "engraved": "Inciso",
+      "initials": "Iniziali"
+    },
     "language": {
       "label": "Lingua",
       "system": "Sistema",

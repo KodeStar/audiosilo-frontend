@@ -268,7 +268,7 @@ function useNamedItems(results: SearchResults) {
       subtitle: [t('search.roleAuthor'), books(p.books), where(p.source.connectionName)]
         .filter(Boolean)
         .join(' · '),
-      token: { kind: 'author', name: p.name },
+      token: { kind: 'author', name: p.name, connectionId: p.source.connectionId },
       run: () => openAuthor(p.source.connectionId, p.source.libraryId, p.name),
     })),
     narrators: results.narrators.map((p): PaletteItem => ({
@@ -277,7 +277,7 @@ function useNamedItems(results: SearchResults) {
       subtitle: [t('search.roleNarrator'), books(p.books), where(p.source.connectionName)]
         .filter(Boolean)
         .join(' · '),
-      token: { kind: 'narrator', name: p.name },
+      token: { kind: 'narrator', name: p.name, connectionId: p.source.connectionId },
       run: () => openNarrator(p.source.connectionId, p.source.libraryId, p.name),
     })),
     characters: results.characters.hits.map((c): PaletteItem => {
@@ -348,7 +348,12 @@ function Option({
       {item.cover ? (
         <CoverThumb cover={item.cover} label={item.title} />
       ) : item.token ? (
-        <NameToken name={item.token.name} kind={item.token.kind} size={36} />
+        <NameToken
+          name={item.token.name}
+          kind={item.token.kind}
+          size={36}
+          connectionId={item.token.connectionId}
+        />
       ) : (
         <View className="h-9 w-9 items-center justify-center rounded-control bg-muted">
           <Icon name={item.icon ?? 'chevron-right'} size={17} color={themed.mutedForeground} />

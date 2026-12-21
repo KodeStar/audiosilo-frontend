@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { View } from 'react-native';
 
 import { Logo } from '@/components/brand/logo';
+import { portraitSizeFor } from '@/components/series/people-model';
 import { Portrait } from '@/components/series/portrait';
 import { Icon } from '@/components/ui/icon';
 import { tabularNums } from '@/theme/tabular-nums';
@@ -10,7 +11,7 @@ import { colors } from '@/theme/tokens';
 import { CARD_DESIGN_WIDTH, cardHeight } from './card-size';
 import { StoryBackground } from './story-background';
 import { StoryClock } from './story-clock';
-import { StoryCoverArt } from './story-cover';
+import { SHARE_SCALE, StoryCoverArt } from './story-cover';
 import { StreakGrid, Tower } from './story-pieces';
 import { StoryText } from './story-text';
 import type { CardCopy } from './year-copy';
@@ -19,13 +20,22 @@ import type { YearCard } from './year-model';
 /** The product's name beside its mark on the summary card (a name, not translated). */
 const BRAND = 'AudioSilo';
 
+/** The portraits' sizes on a card, in design units, and the image each asks for: the one
+ * that covers it in the 1080-wide share image (a share scales the card to that width,
+ * however wide it is on screen). */
+const NARRATOR_PORTRAIT = 140;
+const AUTHOR_PORTRAIT = 64;
+const NARRATOR_THUMB = portraitSizeFor(NARRATOR_PORTRAIT, SHARE_SCALE);
+const AUTHOR_THUMB = portraitSizeFor(AUTHOR_PORTRAIT, SHARE_SCALE);
+
 /**
  * One story card (STYLEGUIDE section 8, "Year in listening"; the prototype's
  * `YearCards()`), drawn at any width as a 9:16 picture: its theme's ground, then the
  * card's words (`cardCopy`) and drawing. The SAME component is what the story shows and
  * what a share captures, so it holds no controls: the progress bars and the tap zones are
- * the stage's, laid over it. `plainCovers` draws covers as title blocks (a share's second
- * try).
+ * the stage's, laid over it. `plainCovers` draws covers as title blocks and people as their
+ * monograms (a share's second try: no server image at all). A person's portrait, like a
+ * cover, is asked for at the size of the 1080-wide share image.
  */
 export function StoryCard({
   card,
@@ -129,7 +139,14 @@ function CardBody({
       return (
         <View className="flex-1 justify-center" style={{ gap: 6 * u, paddingBottom: 24 * u }}>
           <View style={{ marginBottom: 12 * u }}>
-            <Portrait name={card.narrator.name} kind="narrator" size={140 * u} />
+            <Portrait
+              name={card.narrator.name}
+              kind="narrator"
+              size={NARRATOR_PORTRAIT * u}
+              connectionId={connectionId}
+              plain={plainCovers}
+              thumbnail={NARRATOR_THUMB}
+            />
           </View>
           {copy.title ? <Heading u={u}>{copy.title}</Heading> : null}
           <Lines u={u} lines={copy.body} />
@@ -175,7 +192,14 @@ function CardBody({
           {(copy.rows ?? []).map((row, i) => (
             <View key={row.label} className="flex-row items-center" style={{ gap: 14 * u }}>
               {i === 0 && card.author ? (
-                <Portrait name={card.author.name} kind="author" size={64 * u} />
+                <Portrait
+                  name={card.author.name}
+                  kind="author"
+                  size={AUTHOR_PORTRAIT * u}
+                  connectionId={connectionId}
+                  plain={plainCovers}
+                  thumbnail={AUTHOR_THUMB}
+                />
               ) : (
                 <View
                   className="items-center justify-center"

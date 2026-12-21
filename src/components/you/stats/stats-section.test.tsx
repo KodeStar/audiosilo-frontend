@@ -35,6 +35,7 @@ jest.mock('@/components/layout/sign-in-again', () => ({
 
 let mockConnections = [{ id: 'a', name: 'Hearthside' }];
 jest.mock('@/api/provider', () => ({
+  useOptionalApi: () => null,
   useApis: () => mockConnections.map((connection) => ({ connection, client: {} })),
   useCid: () => 'a',
 }));
@@ -64,6 +65,7 @@ const mockSetGoal = { mutate: jest.fn(), isPending: false, variables: undefined 
 const mockClearGoal = { mutate: jest.fn(), isPending: false };
 const mockCalls: string[] = [];
 jest.mock('@/api/hooks', () => ({
+  usePersonPortraits: () => undefined,
   CapabilityError: class extends Error {},
   useCapabilitiesAll: () => mockCaps,
   useCapability: (flag: string, cid: string) => {

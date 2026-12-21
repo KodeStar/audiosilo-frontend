@@ -3,11 +3,10 @@ import { PixelRatio, Platform, View } from 'react-native';
 
 import { useServerInfo } from '@/api/hooks';
 import { useOptionalApi } from '@/api/provider';
-import { isReachable, onReconnect } from '@/api/reachability';
 import type { CoverSize } from '@/api/types';
 import { Cover } from '@/components/ui/cover';
 import { useDownloadedCoverUri } from '@/downloads/store';
-import { isDeviceOnline } from '@/lib/device-online';
+import { failedImages } from '@/lib/failed-images';
 import { cn } from '@/lib/utils';
 
 import { CoverFrame } from './cover-frame';
@@ -52,18 +51,12 @@ export function coverCandidates(opts: {
 }
 
 /**
- * The cover URIs that failed to load this session (fe#616), shared by every `BookCover` so
- * a tile, a row and a hero of one book don't each ask again. A book whose full art is here
- * has no cover, so no thumbnail is asked for it either. A new cover changes
- * `cover_version` and so the URI, which is asked again. Only a failure while the device
- * and the server are online counts (a failure offline says nothing about the cover).
- * Cleared past `MEMO_LIMIT` URIs, and whenever a server answers again: a server is
- * thought up until a check finds it down, so the covers that failed before that check
- * (a launch away from a LAN-only server) were not missing.
+ * The cover URIs that failed to load this session (`failedImages`), shared by every
+ * `BookCover` so a tile, a row and a hero of one book don't each ask again. A book whose
+ * full art is here has no cover, so no thumbnail is asked for it either. A new cover
+ * changes `cover_version` and so the URI, which is asked again.
  */
-const failedUris = new Set<string>();
-const MEMO_LIMIT = 4000;
-onReconnect(() => failedUris.clear());
+const failedUris = failedImages(4000);
 
 /** Forget what the session learned about missing covers (tests). */
 export function resetCoverMemo() {
@@ -166,10 +159,7 @@ export function BookCover({
           priority={firstScreen ? 'high' : undefined}
           onError={() => {
             if (!uri) return;
-            if (uri !== local && isDeviceOnline() !== false && isReachable(connectionId)) {
-              if (failedUris.size >= MEMO_LIMIT) failedUris.clear();
-              failedUris.add(uri);
-            }
+            if (uri !== local) failedUris.note(uri, connectionId);
             setFailed((f) => (f.includes(uri) ? f : [...f, uri]));
           }}
         />

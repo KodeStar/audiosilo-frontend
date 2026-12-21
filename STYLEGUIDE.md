@@ -578,8 +578,12 @@ blue and violet chart colours, not pink.
 
 ### Avatar, portrait, character token *custom*
 Household avatars: gradient monograms (two hues per person), Bricolage initials; a pink ring marks who is
-listening on this device. Author portraits: pale gradient discs with Fraunces initials (no photos); narrator
-portraits are rounded squares with a faint waveform. Character tokens: initial on a hue per character; hidden
+listening on this device. Author portraits: pale gradient discs with Fraunces initials; narrator portraits
+are rounded squares with a faint waveform. Where the community catalogue has an illustrated portrait of an
+author or narrator (served through the listener's own server), it fills the same shape over the
+monogram, in the style the listener picks in Settings > Appearance (Painted, the default, Engraved, Flat,
+or Initials only), never a photograph. The monogram is the fallback: it shows while the image loads, for anyone without
+one, and when every style fails. Listeners are always monograms. Character tokens: initial on a hue per character; hidden
 tokens are dashed with an eye-off icon.
 
 ### Profile picker and kids mode *custom, signature*

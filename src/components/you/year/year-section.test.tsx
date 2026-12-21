@@ -32,6 +32,7 @@ let mockYears: number[] = [];
 jest.mock('./year-probes', () => ({ useStoryYears: () => mockYears }));
 jest.mock('@/stores/session', () => ({
   useSession: (sel: (s: object) => unknown) => sel({ connections: mockConnections }),
+  onConnectionRemoved: () => () => {},
 }));
 // A cover needs the server's flags and the downloads registry; the card only places it.
 jest.mock('@/components/library/book-cover', () => ({

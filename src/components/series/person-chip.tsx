@@ -19,9 +19,12 @@ export function PersonChip({
   caption,
   accessibilityLabel,
   accessibilityRole = 'link',
+  connectionId,
 }: {
   name: string;
   kind: 'author' | 'narrator';
+  /** The server whose portrait the chip shows (the route's scope when absent). */
+  connectionId?: string;
   onPress: () => void;
   label?: ReactNode;
   caption?: string;
@@ -40,7 +43,7 @@ export function PersonChip({
         }),
       )}
     >
-      <Portrait name={name} kind={kind} size={34} />
+      <Portrait name={name} kind={kind} size={34} connectionId={connectionId} />
       <View className="shrink">
         {label ?? (
           <Text variant="label" numberOfLines={1}>

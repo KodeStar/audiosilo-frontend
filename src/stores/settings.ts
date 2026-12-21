@@ -1,6 +1,8 @@
 import { Platform } from 'react-native';
 import { create } from 'zustand';
 
+import type { PortraitStyle } from '@/api/types';
+
 import { getItemStrict, persistedDocument, setItem, setItemStrict } from '@/lib/storage';
 import { isRecord } from '@/lib/storage-keys';
 import { DEFAULT_VIRTUAL_CHAPTER_INTERVAL } from '@/playback/book-queue';
@@ -34,6 +36,20 @@ export function toShakeSensitivity(value: unknown): ShakeSensitivity {
   return SHAKE_SENSITIVITIES.includes(value as ShakeSensitivity)
     ? (value as ShakeSensitivity)
     : 'medium';
+}
+
+/** How authors and narrators are pictured: a portrait in one illustration style (another
+ * style, then the monogram, when the person has none in it), or their initials only, which
+ * never asks the server for a portrait. */
+export type PortraitChoice = PortraitStyle | 'initials';
+/** The illustration styles, in the order a portrait falls back through them and Settings
+ * offers them. */
+export const PORTRAIT_STYLES: readonly PortraitStyle[] = ['painted', 'engraved', 'flat'];
+export const PORTRAIT_CHOICES: readonly PortraitChoice[] = [...PORTRAIT_STYLES, 'initials'];
+
+/** A stored value read back as a valid choice: anything that isn't one is `painted`. */
+function toPortraitChoice(value: unknown): PortraitChoice {
+  return PORTRAIT_CHOICES.includes(value as PortraitChoice) ? (value as PortraitChoice) : 'painted';
 }
 
 export type PlaybackSettings = {
@@ -86,6 +102,9 @@ export type PlaybackSettings = {
   /** Voice Boost: compress and lift speech (native, and the web outside Safari).
    * Device-wide, not per book. */
   voiceBoost: boolean;
+  /** How authors and narrators are pictured (an appearance setting kept with these: one
+   * document per device, never synced). */
+  portraitStyle: PortraitChoice;
 };
 
 /** The `autoDownloadNext` a listener starts with. Off on the web: a browser cannot tell
@@ -114,6 +133,7 @@ const DEFAULTS: PlaybackSettings = {
   shakeSensitivity: 'medium',
   smartSpeed: false,
   voiceBoost: false,
+  portraitStyle: 'painted',
 };
 
 /** The stored document's schema version, written with every save. A document without one
@@ -195,6 +215,7 @@ type SettingsState = PlaybackSettings & {
   setShakeSensitivity: (sensitivity: ShakeSensitivity) => void;
   setSmartSpeed: (on: boolean) => void;
   setVoiceBoost: (on: boolean) => void;
+  setPortraitStyle: (style: PortraitChoice) => void;
 };
 
 /** The persisted settings, under the shared hydration rule (`persistedDocument`): a
@@ -226,6 +247,7 @@ export const useSettings = create<SettingsState>()((set, get) => {
           smartSpeed: doc.smartSpeed === true,
           autoDownloadEpisodes: doc.autoDownloadEpisodes === true,
           voiceBoost: doc.voiceBoost === true,
+          portraitStyle: toPortraitChoice(doc.portraitStyle),
         }),
       );
     },
@@ -247,5 +269,6 @@ export const useSettings = create<SettingsState>()((set, get) => {
     setShakeSensitivity: (shakeSensitivity) => update({ shakeSensitivity }),
     setSmartSpeed: (smartSpeed) => update({ smartSpeed }),
     setVoiceBoost: (voiceBoost) => update({ voiceBoost }),
+    setPortraitStyle: (portraitStyle) => update({ portraitStyle }),
   };
 });
