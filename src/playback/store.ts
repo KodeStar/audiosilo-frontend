@@ -82,6 +82,7 @@ import {
   type OpenSpan,
   type OutboxEntry,
   seenBase,
+  seenEvent,
   sendOnPageHide,
   type SpanEnd,
   spanIsBareMove,
@@ -1805,7 +1806,10 @@ function storeSpan(open: OpenSpan): Promise<OpenSpan | null> {
 /** Open a span at `at` (else where the engine is) when the loaded book's server takes
  * listening events and none is open. `after`: the span of this tab's play it goes on from (a
  * cut, a move, a Stay while playing), whose base it opens on (`seenBase`). */
-function openListeningSpan(at?: SpanEnd, continuingRewind = false, after?: OpenSpan | null) {
+function openListeningSpan(
+  at?: SpanEnd,
+  { continuingRewind = false, after }: { continuingRewind?: boolean; after?: OpenSpan | null } = {},
+) {
   const np = usePlayer.getState().nowPlaying;
   if (!np || !usesListeningSync(np.connectionId)) return;
   // Not from a place on its way to another tab's (`catchUpPlaying` opens it there), nor while
@@ -1827,12 +1831,12 @@ function openListeningSpan(at?: SpanEnd, continuingRewind = false, after?: OpenS
       ? 'jump'
       : nextStart;
   nextStart = 'resume';
-  // Going on from this tab's own span of the book: on the base that one has here, never a
-  // read of the mirror, where another tab may have acknowledged a version since (an old app's
-  // place it resumed from) that this play never saw (fe#689). In the app, the same version.
+  // Going on from this tab's own span of the book: on its base here, not a read of the
+  // mirror, which may hold another tab's acknowledgement (fe#689).
   const carried = after && sameBook(after, np) ? seenBase(after) : undefined;
   const opened = spanAt(np, here, start, now, carried);
   span = opened;
+  // A carried 0 is none in memory: its keeps go on it (`readBase`), not on a read.
   if (carried !== undefined) noteOpeningBase(opened, carried);
   // A rewind's span counts from now and here. One a cut continues counts on from the rewind
   // (`rewindSample`).
@@ -1966,7 +1970,7 @@ function cutListeningSpan(start: ListeningStart = 'continue') {
   if (!closed || !isPlayingState(usePlayer.getState().snapshot.state)) return;
   // A bare move's reason is already there (`takeSpan`); a reason asked for (Stay) still wins.
   if (start !== 'continue' || !carriesMove(closed)) nextStart = start;
-  openListeningSpan(closed.to, rewindGuard() !== null, closed);
+  openListeningSpan(closed.to, { continuingRewind: rewindGuard() !== null, after: closed });
 }
 
 /** The save loop's tick (`saveIntervalMs`): cut while the server is reachable (live
@@ -2323,7 +2327,7 @@ function moveListeningSpan(
   if ((closed || movingToTabPlace(np)) && isPlayingState(usePlayer.getState().snapshot.state)) {
     clearLateTabSeek();
     nextStart = reason;
-    openListeningSpan(target, false, closed);
+    openListeningSpan(target, { after: closed });
     return;
   }
   sendStill(np, target, reason, closed?.baseVersion);
@@ -2695,7 +2699,7 @@ export function standByPlace(): void {
     // The open span (a playing one, or one a stall left open) ends where the Stay is.
     const closed = closeListeningSpan({ at: here });
     sendStill(np, here, start, closed?.baseVersion);
-    if (playing && closed) openListeningSpan(here, false, closed);
+    if (playing && closed) openListeningSpan(here, { after: closed });
     return;
   }
   if (playing) {
@@ -2789,11 +2793,7 @@ function closeSpanOnPageHide() {
   const closing = takeSpan();
   const extra: OutboxEntry[] = [];
   if (closing) {
-    // On the base this tab has seen, as the close's own copy (`closeSpan`).
-    const event = spanToEvent({
-      ...closing,
-      baseVersion: seenBase(closing) ?? closing.baseVersion,
-    });
+    const event = seenEvent(closing);
     void closeSpan(closing, event);
     extra.push({ connectionId: closing.connectionId, event });
   }

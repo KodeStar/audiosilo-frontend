@@ -3540,7 +3540,7 @@ media GETs only.
     the mirror's `ack_version` (0 when none: a cold start). With none in memory (a span opened on
     none, or a keep before the open's read came back) it goes on the one it opened on
     (`readBase`): the open's read (`noteOpeningBase`), else the mirror read once as the open
-    reads it (`baseAtClose`; a keep notes that read, so a move's span stored as it opens is
+    reads it (`mirrorBase`; a keep notes that read, so a move's span stored as it opens is
     never below its open). Its later keeps and its close take that, also under the new id it
     goes on under when another tab took its copy (`goingOnFrom`), and the mirror stays off the
     5 s keeper. In the app (one process) this is the mirror's `ack_version`, as before: every

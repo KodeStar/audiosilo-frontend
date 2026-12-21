@@ -170,6 +170,8 @@ jest.mock('./listening-outbox', () => {
     newEventId: actual.newEventId,
     noteOpeningBase: () => {},
     seenBase: (span: OpenSpan) => mockSeenBase(span),
+    seenEvent: (span: OpenSpan) =>
+      actual.spanToEvent({ ...span, baseVersion: mockSeenBase(span) ?? span.baseVersion }),
     usesListeningSync: () => mockSync,
     usesListeningStay: () => mockSync && mockStay,
     closeSpan: jest.fn(async (span: OpenSpan) => {

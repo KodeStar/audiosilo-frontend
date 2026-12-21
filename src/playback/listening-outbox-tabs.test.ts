@@ -145,6 +145,18 @@ function openTab(
   };
 }
 
+/** A book's server row at `version`, the other device's place. */
+const row = (version: number) => ({
+  library_id: 3,
+  path: 'Author/Book',
+  position: 60,
+  duration: 1000,
+  finished: false,
+  playback_speed: 1,
+  version,
+  device_id: 'phone',
+  updated_at: new Date().toISOString(),
+});
 const finish = (id: string, path = 'Author/Book') =>
   ({ id, kind: 'finish', library_id: 3, path, at: new Date().toISOString() }) as ListeningEvent;
 const listen = (id: string) =>
@@ -715,17 +727,6 @@ describe('a tab that sweeps the span another tab left sends it (fe#211)', () => 
   // old app's place (version 4) and acknowledged it. The span never saw that place, not even
   // when its tab kept it once more after that acknowledgement.
   it('the span goes on the base its own tab kept, not one another tab acknowledged', async () => {
-    const row = (version: number) => ({
-      library_id: 3,
-      path: 'Author/Book',
-      position: 60,
-      duration: 1000,
-      finished: false,
-      playback_speed: 1,
-      version,
-      device_id: 'phone',
-      updated_at: new Date().toISOString(),
-    });
     const storedBase = () =>
       (JSON.parse(browser.data.get(OPEN_SPAN)!) as Record<string, unknown>[])[0].baseVersion;
     await a.ackVersion('c1', 3, 'Author/Book', 3, row(3));
@@ -755,17 +756,7 @@ describe('a tab that sweeps the span another tab left sends it (fe#211)', () => 
       (JSON.parse(browser.data.get(OPEN_SPAN)!) as Record<string, unknown>[])[0].baseVersion;
     await a.storeOpenSpan({ ...keptSpan(), baseVersion: 0 });
     expect(storedBase()).toBe(0);
-    await b.ackVersion('c1', 3, 'Author/Book', 4, {
-      library_id: 3,
-      path: 'Author/Book',
-      position: 60,
-      duration: 1000,
-      finished: false,
-      playback_speed: 1,
-      version: 4,
-      device_id: 'phone',
-      updated_at: new Date().toISOString(),
-    });
+    await b.ackVersion('c1', 3, 'Author/Book', 4, row(4));
     await a.storeOpenSpan({ ...keptSpan(), baseVersion: 0 });
     expect(storedBase()).toBe(0);
   });
@@ -776,17 +767,6 @@ describe('a tab that sweeps the span another tab left sends it (fe#211)', () => 
 // and closed on B's acknowledgement the server took A's span as made after it and replaced
 // the old app's place without offering it.
 describe('a span its tab closes goes on the base that tab saw (fe#689)', () => {
-  const row = (version: number) => ({
-    library_id: 3,
-    path: 'Author/Book',
-    position: 60,
-    duration: 1000,
-    finished: false,
-    playback_speed: 1,
-    version,
-    device_id: 'phone',
-    updated_at: new Date().toISOString(),
-  });
   const playing = (baseVersion: number) => ({
     connectionId: 'c1',
     libraryId: 3,
