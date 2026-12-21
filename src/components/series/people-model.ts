@@ -133,8 +133,8 @@ export function portraitColors(
     : { from: hslHex(h, 46, 88), to: hslHex(h2, 40, 74), ink: hslHex(h, 50, 22) };
 }
 
-/** The portrait sizes asked for, smallest first (the server also makes 96, which no
- * screen of ratio 2 or more can use for even the smallest portrait). */
+/** The portrait sizes asked for, smallest first: the cover thumbnails' sizes. The server
+ * also makes 96, left out by plan (a 34-40 point chip at a ratio of 2 could use it). */
 const PORTRAIT_SIZES: readonly PortraitSize[] = [160, 320, 640];
 
 /** The smallest portrait that covers one drawn `size` points wide on a screen of

@@ -170,6 +170,7 @@ describe('portraitStyles', () => {
 
 describe('portraitSizeFor', () => {
   it('asks for the smallest size that covers the drawn pixels, else the largest', () => {
+    expect(portraitSizeFor(34, 2)).toBe(160);
     expect(portraitSizeFor(34, 3)).toBe(160);
     expect(portraitSizeFor(96, 2)).toBe(320);
     expect(portraitSizeFor(140, 2)).toBe(320);
