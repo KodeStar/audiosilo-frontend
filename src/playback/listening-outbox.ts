@@ -774,16 +774,26 @@ export async function storeOpenSpan(span: OpenSpan | null): Promise<OpenSpan | n
   });
 }
 
+/** The base the first keep of a span with none known read from the mirror (`keptBase`), by
+ * the span's id: its later keeps take it. */
+let readBase: { id: string; base: number | undefined } | null = null;
+
 /** The base a keep stores with `span` (`storeOpenSpan`): the one it opened with, raised by
  * what this tab acknowledged for its book since (`ackedHere`), not by another tab's
- * acknowledgements in the mirror. With neither known yet (a keep before the open's read of
- * the base came back) it is read as a close reads it (`baseAtClose`). */
+ * acknowledgements in the mirror. With neither known (a keep before the open's read of the
+ * base came back, or a span opened on none) it is read as a close reads it (`baseAtClose`),
+ * once: the span's later keeps take that read (`readBase`), never a version another tab
+ * acknowledged while it played, and the mirror stays off the 5 s keeper. */
 async function keptBase(span: OpenSpan): Promise<number | undefined> {
   const base = Math.max(
     span.baseVersion ?? 0,
     ackedHere(span.connectionId, span.libraryId, span.path) ?? 0,
   );
-  return base > 0 ? base : baseAtClose(span);
+  if (base > 0) return base;
+  if (span.id !== undefined && readBase?.id === span.id) return readBase.base;
+  const read = await baseAtClose(span);
+  if (span.id !== undefined) readBase = { id: span.id, base: read };
+  return read;
 }
 
 /**
@@ -2102,6 +2112,7 @@ export function resetOutboxForTests(): void {
   clearSpanOwner();
   lastStored = null;
   wentOn = null;
+  readBase = null;
   queued.clear();
   appendsInTurn.clear();
   tabId = randomUUID();

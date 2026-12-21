@@ -744,4 +744,27 @@ describe('a tab that sweeps the span another tab left sends it (fe#211)', () => 
     expect(request.events).toEqual([expect.objectContaining({ id: 'crashed', base_version: 3 })]);
     await until(() => storedIds().length === 0, 'its answer');
   });
+
+  // The same with no version known when the span opened (a cold start: none acknowledged
+  // here, none in the mirror): its keeps read the mirror once, never another tab's
+  // acknowledgement made while it played.
+  it('a span opened on no version never takes one another tab acknowledged since', async () => {
+    const storedBase = () =>
+      (JSON.parse(browser.data.get(OPEN_SPAN)!) as Record<string, unknown>[])[0].baseVersion;
+    await a.storeOpenSpan({ ...keptSpan(), baseVersion: 0 });
+    expect(storedBase()).toBe(0);
+    await b.ackVersion('c1', 3, 'Author/Book', 4, {
+      library_id: 3,
+      path: 'Author/Book',
+      position: 60,
+      duration: 1000,
+      finished: false,
+      playback_speed: 1,
+      version: 4,
+      device_id: 'phone',
+      updated_at: new Date().toISOString(),
+    });
+    await a.storeOpenSpan({ ...keptSpan(), baseVersion: 0 });
+    expect(storedBase()).toBe(0);
+  });
 });

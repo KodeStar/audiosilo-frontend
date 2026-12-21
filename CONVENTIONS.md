@@ -3529,9 +3529,12 @@ media GETs only.
     `base_version` is the mirror's `ack_version` at the close (0 when none: a cold start),
     never below the one the span opened with (`baseAtClose`). Each keep of the open span stores
     it with the base its own tab has seen (`keptBase`, under the span lock): the one it opened
-    with, raised by what that tab acknowledged since (`ackedHere` in `acked-here.ts`, noted by `ackVersion` and
-    `answerOffer`; the mirror is read only while neither is known, a keep before the open's
-    read came back, and is kept off the 5 s keeper otherwise). A span a kill left goes on that
+    with, raised by what that tab acknowledged since (`ackedHere` in `acked-here.ts`, noted by
+    `ackVersion` and `answerOffer`, forgotten with a removed sign-in's mirror records under the
+    mirror's lock). With neither known (a keep before the open's read came back, or a span
+    opened on none) the mirror is read once, at the span's first keep (`readBase`): its later
+    keeps take that read, never a version another tab acknowledged while it played, and the
+    mirror stays off the 5 s keeper. A span a kill left goes on that
     stored base (`closeLeftBehind`), never on the mirror's at the recovery (fe#689): a version
     acknowledged by another tab (one resuming from an old app's newer place) is one the span
     never saw, and the server took the span as made after that place and replaced it. A span
