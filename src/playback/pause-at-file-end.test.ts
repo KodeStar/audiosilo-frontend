@@ -41,7 +41,6 @@ jest.mock('@/api/connection-clients', () => ({
   resolveClient: () => mockClient,
   sessionReady: jest.fn(() => true),
 }));
-jest.mock('@/api/live-client', () => ({ liveClient: () => mockClient }));
 
 /* eslint-disable import/first */
 import { useSleepTimer } from './sleep-timer';

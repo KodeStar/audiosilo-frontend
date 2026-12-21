@@ -149,8 +149,8 @@ function handleBookEnded(info: FinishedBook, held: boolean): void {
   // nothing to play (or auto-play off, or a start that failed), the credits open once
   // the app is back in the foreground. So they do after an end under the sleep timer (the
   // listener is asleep, and the next book would play to nobody all night) or a pause. With
-  // no root layout mounted (a car-only session) it goes the same way, and the credits wait for
-  // one.
+  // no root layout mounted (a car-only session) it goes the same way, and the credits wait
+  // until there is one.
   if (AppState.currentState !== 'active' || route === null) {
     // Now, not when the deferred credits open: they may never (something else is loaded
     // on return, or iOS ends the suspended app overnight), and the book is finished
