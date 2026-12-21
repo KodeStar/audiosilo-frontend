@@ -23,9 +23,12 @@ export function RankList({
   rows,
   kind,
   onOpen,
+  connectionId,
 }: {
   rows: readonly RankRow[];
   kind: RankKind;
+  /** The server the stats are from (its portraits). */
+  connectionId?: string;
   onOpen: (row: RankRow) => void;
 }) {
   const { t } = useTranslation();
@@ -63,7 +66,7 @@ export function RankList({
               <Cover label={row.name} size={THUMB} rounded="rounded-cover" />
             </View>
           ) : (
-            <Portrait name={row.name} kind={kind} size={THUMB} />
+            <Portrait name={row.name} kind={kind} size={THUMB} connectionId={connectionId} />
           )}
           <View className="min-w-0 flex-1 gap-[5px]">
             <Text variant="label" numberOfLines={1}>

@@ -79,6 +79,14 @@
       "description": "Kräftigere Schrift und deutlicher abgesetzte Hintergründe. System folgt der Kontrasteinstellung dieses Geräts.",
       "deviceOn": "Kräftigere Schrift und deutlicher abgesetzte Hintergründe. System: Dieses Gerät verlangt mehr Kontrast, daher ist er eingeschaltet."
     },
+    "portraits": {
+      "label": "Porträts",
+      "description": "Wie Autoren und Sprecher gezeigt werden: als Illustration aus dem Community-Katalog, wenn dein Server eine hat, oder nur mit ihren Initialen.",
+      "flat": "Flach",
+      "painted": "Gemalt",
+      "engraved": "Gestochen",
+      "initials": "Initialen"
+    },
     "language": {
       "label": "Sprache",
       "system": "System",

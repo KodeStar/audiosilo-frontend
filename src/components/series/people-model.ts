@@ -1,5 +1,6 @@
-import type { Book } from '@/api/types';
+import type { Book, PersonPortrait, PortraitSize, PortraitStyle } from '@/api/types';
 import { hashString } from '@/lib/monogram';
+import type { PortraitChoice } from '@/stores/settings';
 
 import { inSeries, type ProgressLookup, seriesOf, sortSeriesBooks } from './series-model';
 
@@ -130,4 +131,31 @@ export function portraitColors(
   return kind === 'narrator'
     ? { from: hslHex(h, 60, 62), to: hslHex(h2, 55, 30), ink: '#ffffff' }
     : { from: hslHex(h, 46, 88), to: hslHex(h2, 40, 74), ink: hslHex(h, 50, 22) };
+}
+
+/** The portrait sizes asked for, smallest first (the server also makes 96, which no
+ * screen of ratio 2 or more can use for even the smallest portrait). */
+const PORTRAIT_SIZES: readonly PortraitSize[] = [160, 320, 640];
+
+/** The smallest portrait that covers one drawn `size` points wide on a screen of
+ * `pixelRatio`, else the largest. */
+export function portraitSizeFor(size: number, pixelRatio: number): PortraitSize {
+  const px = Math.ceil(size * pixelRatio);
+  return PORTRAIT_SIZES.find((s) => s >= px) ?? 640;
+}
+
+/** The order a portrait's styles are tried in after the listener's own choice. */
+const PORTRAIT_FALLBACK: readonly PortraitStyle[] = ['flat', 'painted', 'engraved'];
+
+/** The styles to try for a person's portrait, best first: the listener's choice, then flat,
+ * painted and engraved, keeping only those the person has. Empty (the monogram) for no
+ * portrait or the initials-only choice. */
+export function portraitStyles(
+  entry: PersonPortrait | undefined,
+  choice: PortraitChoice,
+): PortraitStyle[] {
+  if (!entry || choice === 'initials') return [];
+  return [choice, ...PORTRAIT_FALLBACK.filter((s) => s !== choice)].filter(
+    (s) => !!entry.portraits[s],
+  );
 }

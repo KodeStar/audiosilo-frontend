@@ -38,8 +38,13 @@ export type PaletteItem = {
   run: () => void;
 };
 
-/** A person's or character's initials disc in place of an icon. */
-export type PaletteToken = { kind: 'author' | 'narrator' | 'character'; name: string };
+/** A person's or character's initials disc in place of an icon (an author's or narrator's
+ * portrait from `connectionId`'s server). */
+export type PaletteToken = {
+  kind: 'author' | 'narrator' | 'character';
+  name: string;
+  connectionId?: string;
+};
 
 export type PaletteGroup = {
   key: PaletteGroupKey;

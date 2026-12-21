@@ -79,6 +79,14 @@
       "description": "Stronger text and clearer separation between backgrounds. System follows this device's contrast setting.",
       "deviceOn": "Stronger text and clearer separation between backgrounds. System: this device asks for more contrast, so it is on."
     },
+    "portraits": {
+      "label": "Portraits",
+      "description": "How authors and narrators are pictured: an illustration from the community catalogue where your server has one, or just their initials.",
+      "flat": "Flat",
+      "painted": "Painted",
+      "engraved": "Engraved",
+      "initials": "Initials"
+    },
     "language": {
       "label": "Language",
       "system": "System",

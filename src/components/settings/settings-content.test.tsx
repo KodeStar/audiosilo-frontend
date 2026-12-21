@@ -274,6 +274,22 @@ describe('SettingsContent, stacked', () => {
     ).toBeTruthy();
   });
 
+  it('offers Flat, Painted, Engraved and Initials for portraits, Flat by default', async () => {
+    useSettings.setState({ portraitStyle: 'flat' });
+    await render(<SettingsContent section="appearance" />);
+    const row = screen.getByTestId('settings-portraits');
+    expect(
+      within(row)
+        .getAllByRole('radio')
+        .map((r) => r.props.accessibilityLabel),
+    ).toEqual(['Flat', 'Painted', 'Engraved', 'Initials']);
+    expect(within(row).getByRole('radio', { name: 'Flat', checked: true })).toBeTruthy();
+    await fireEvent.press(within(row).getByRole('radio', { name: 'Initials' }));
+    expect(useSettings.getState().portraitStyle).toBe('initials');
+    await fireEvent.press(within(row).getByRole('radio', { name: 'Painted' }));
+    expect(useSettings.getState().portraitStyle).toBe('painted');
+  });
+
   it('keeps the version line', async () => {
     await render(<SettingsContent />);
     expect(screen.getByText(/^AudioSilo v/)).toBeTruthy();

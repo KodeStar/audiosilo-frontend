@@ -412,7 +412,7 @@ function StatsContent({
               }}
             >
               <SectionTitle title={r.title} sub={r.sub} small />
-              <RankList rows={r.rows} kind={r.kind} onOpen={openRank(r.kind)} />
+              <RankList rows={r.rows} kind={r.kind} onOpen={openRank(r.kind)} connectionId={cid} />
             </Card>
           ))}
         </View>

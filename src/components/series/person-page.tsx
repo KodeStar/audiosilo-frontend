@@ -176,7 +176,7 @@ function PersonHeader({
   return (
     <View className="gap-6">
       <View className="flex-row flex-wrap items-center gap-x-7 gap-y-4">
-        <Portrait name={name} kind={kind} size={phone ? 96 : 140} />
+        <Portrait name={name} kind={kind} size={phone ? 96 : 140} connectionId={cid} />
         <View className="min-w-0 flex-1 gap-2">
           <Text variant="eyebrow">
             {kind === 'author' ? t('people.author') : t('people.narrator')}

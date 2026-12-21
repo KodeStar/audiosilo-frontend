@@ -25,6 +25,7 @@ let mockCaps: { browse_people?: boolean; collections?: boolean } | undefined = {
   collections: true,
 };
 jest.mock('@/api/hooks', () => ({
+  usePersonPortraits: () => undefined,
   useServerInfo: () => ({ data: { capabilities: {} } }),
   useCapability: (flag: 'browse_people' | 'collections') =>
     mockCaps === undefined ? undefined : !!mockCaps[flag],

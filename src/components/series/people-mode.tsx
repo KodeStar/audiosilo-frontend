@@ -181,7 +181,7 @@ function PersonCard({
       accessibilityLabel={`${person.name}, ${line}`}
       className={CARD}
     >
-      <Portrait name={person.name} kind={kind} size={size} />
+      <Portrait name={person.name} kind={kind} size={size} connectionId={connectionId} />
       <View className="w-full items-center gap-0.5">
         <Text
           className={cn(

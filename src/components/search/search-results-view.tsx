@@ -526,6 +526,7 @@ function PersonResult({
     <PersonChip
       name={hit.name}
       kind={kind}
+      connectionId={hit.source.connectionId}
       label={<Highlighted text={hit.name} query={query} />}
       caption={role}
       accessibilityRole="button"

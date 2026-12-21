@@ -129,7 +129,12 @@ function CardBody({
       return (
         <View className="flex-1 justify-center" style={{ gap: 6 * u, paddingBottom: 24 * u }}>
           <View style={{ marginBottom: 12 * u }}>
-            <Portrait name={card.narrator.name} kind="narrator" size={140 * u} />
+            <Portrait
+              name={card.narrator.name}
+              kind="narrator"
+              size={140 * u}
+              connectionId={connectionId}
+            />
           </View>
           {copy.title ? <Heading u={u}>{copy.title}</Heading> : null}
           <Lines u={u} lines={copy.body} />
@@ -175,7 +180,12 @@ function CardBody({
           {(copy.rows ?? []).map((row, i) => (
             <View key={row.label} className="flex-row items-center" style={{ gap: 14 * u }}>
               {i === 0 && card.author ? (
-                <Portrait name={card.author.name} kind="author" size={64 * u} />
+                <Portrait
+                  name={card.author.name}
+                  kind="author"
+                  size={64 * u}
+                  connectionId={connectionId}
+                />
               ) : (
                 <View
                   className="items-center justify-center"

@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react-native';
 
-import type { Book, PeopleList } from '@/api/types';
+import type { Book, PeopleList, PersonPortrait } from '@/api/types';
 import { settleFlashList } from '@/testing/flash-list';
 import { seriesBook } from '@/testing/series-fixtures';
 
@@ -31,7 +31,11 @@ jest.mock('@/lib/layout', () => ({
 }));
 jest.mock('@/api/provider', () => ({
   useCid: () => 'home',
-  useOptionalApi: () => ({ coverUrl: () => 'https://s/c', authHeaders: () => ({}) }),
+  useOptionalApi: () => ({
+    coverUrl: () => 'https://s/c',
+    portraitUrl: () => 'https://s/p',
+    authHeaders: () => ({}),
+  }),
 }));
 jest.mock('@/stores/session', () => ({
   useSession: (sel: (s: unknown) => unknown) =>
@@ -41,6 +45,8 @@ jest.mock('@/stores/session', () => ({
   onConnectionRemoved: () => () => {},
 }));
 let mockCaps: Record<string, boolean | undefined> = {};
+// The people with a portrait, by name, per connection (`usePersonPortraits`).
+let mockPortraits: Record<string, Map<string, PersonPortrait>> = {};
 let mockProgressOf: ProgressLookup = () => undefined;
 let mockSeries: {
   isPending: boolean;
@@ -60,6 +66,7 @@ let mockBooks: {
   retry: jest.Mock;
 };
 jest.mock('@/api/hooks', () => ({
+  usePersonPortraits: (cid: string) => mockPortraits[cid],
   useSavedProgress: () => undefined,
   useServerInfo: () => ({ data: { capabilities: {} } }),
   useCapability: (flag: string) => mockCaps[flag],
@@ -89,6 +96,7 @@ beforeEach(() => {
   mockPush.mockClear();
   mockSetParams.mockClear();
   mockCaps = { browse_people: true };
+  mockPortraits = {};
 });
 
 describe('Spine', () => {
@@ -441,6 +449,32 @@ describe('SeriesMode', () => {
 });
 
 describe('PersonPage', () => {
+  it("shows the person's portrait from the page's server, with no credit", async () => {
+    mockBooks = {
+      books: [seriesBook('Storm Front', 1, { author: 'Jim Butcher' })],
+      isLoading: false,
+      isIdle: false,
+      error: null,
+      retry: jest.fn(),
+    };
+    await show(<PersonPage kind="author" libraryId={1} name="Jim Butcher" />);
+    await fireEvent(screen.getByTestId('cover-grid'), 'layout', layoutEvent);
+    expect(screen.getByRole('header', { name: 'Jim Butcher' })).toBeTruthy();
+    expect(screen.queryByTestId('portrait-image', { includeHiddenElements: true })).toBeNull();
+    mockPortraits = {
+      home: new Map([
+        [
+          'Jim Butcher',
+          { name: 'Jim Butcher', person_id: 'jim-butcher', portraits: { flat: 'f1' } },
+        ],
+      ]),
+    };
+    await show(<PersonPage kind="author" libraryId={1} name="Jim Butcher" />);
+    await fireEvent(screen.getByTestId('cover-grid'), 'layout', layoutEvent);
+    expect(screen.queryByText(/fanart/i)).toBeNull();
+    expect(screen.getByTestId('portrait-image', { includeHiddenElements: true })).toBeTruthy();
+  });
+
   it("says a server without the narrator filter can't list a narrator's books", async () => {
     mockCaps = { browse_people: false };
     mockBooks = { books: [], isLoading: false, isIdle: true, error: null, retry: jest.fn() };

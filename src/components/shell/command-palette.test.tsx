@@ -16,6 +16,7 @@ jest.mock('expo-router', () => ({
 jest.mock('@/lib/layout', () => ({ useLayout: () => 'desktop' }));
 jest.mock('@/downloads/engine', () => ({ engine: { supported: true } }));
 jest.mock('@/api/provider', () => ({
+  useOptionalApi: () => null,
   useApi: () => ({
     coverUrl: (_lib: number, path: string, o?: { version?: string }) =>
       `https://x/cover?path=${path}${o?.version ? `&v=${o.version}` : ''}`,
@@ -146,6 +147,7 @@ jest.mock('@tanstack/react-query', () => ({
   },
 }));
 jest.mock('@/api/hooks', () => ({
+  usePersonPortraits: () => undefined,
   itemQuery: (cid: string, _client: unknown, libraryId: number, path: string) => ({
     queryKey: ['item', cid, libraryId, path],
   }),

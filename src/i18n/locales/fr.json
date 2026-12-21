@@ -79,6 +79,14 @@
       "description": "Texte plus marqué et arrière-plans mieux séparés. Système suit le réglage de contraste de cet appareil.",
       "deviceOn": "Texte plus marqué et arrière-plans mieux séparés. Système : cet appareil demande plus de contraste, il est donc activé."
     },
+    "portraits": {
+      "label": "Portraits",
+      "description": "Comment les auteurs et les narrateurs apparaissent : une illustration du catalogue communautaire si votre serveur en a une, ou seulement leurs initiales.",
+      "flat": "À plat",
+      "painted": "Peint",
+      "engraved": "Gravé",
+      "initials": "Initiales"
+    },
     "language": {
       "label": "Langue",
       "system": "Système",

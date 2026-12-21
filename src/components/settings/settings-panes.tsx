@@ -30,7 +30,7 @@ import { formatSpeed } from '@/lib/format';
 import { openSupport } from '@/lib/support';
 import { shakeAvailable } from '@/playback/use-shake-to-extend';
 import type { Connection } from '@/stores/session';
-import { useSettings, type AutoSleepType } from '@/stores/settings';
+import { PORTRAIT_CHOICES, useSettings, type AutoSleepType } from '@/stores/settings';
 import { type HighContrastPref, useTheme, type SchemePref } from '@/theme/theme-provider';
 
 import type { SettingsPane } from './settings-model';
@@ -350,6 +350,12 @@ function AppearancePane() {
     { value: 'system', label: t('settings.appearance.system') },
     ...useOnOff(),
   ];
+  const portraitStyle = useSettings((s) => s.portraitStyle);
+  const setPortraitStyle = useSettings((s) => s.setPortraitStyle);
+  const portraitOptions = PORTRAIT_CHOICES.map((value) => ({
+    value,
+    label: t(`settings.portraits.${value}`),
+  }));
   return (
     <SettingsCard testID="settings-pane-appearance">
       <SettingRow
@@ -383,6 +389,21 @@ function AppearancePane() {
           onChange={setHighContrastPref}
           grow
           accessibilityLabel={t('settings.highContrast.label')}
+        />
+      </SettingRow>
+      {/* How authors and narrators are pictured: kept on this device, never synced. */}
+      <SettingRow
+        control="wide"
+        testID="settings-portraits"
+        label={t('settings.portraits.label')}
+        description={t('settings.portraits.description')}
+      >
+        <SegmentedControl
+          options={portraitOptions}
+          value={portraitStyle}
+          onChange={setPortraitStyle}
+          grow
+          accessibilityLabel={t('settings.portraits.label')}
         />
       </SettingRow>
     </SettingsCard>
