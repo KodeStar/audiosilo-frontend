@@ -85,6 +85,7 @@ import {
   resendMismatched,
   resetOutboxForTests,
   movesNowhere,
+  noteOpeningBase,
   spanIsBareMove,
   spanSaysSomething,
   spanToEvent,
@@ -442,6 +443,27 @@ describe('the outbox', () => {
       const kept = await storeOpenSpan({ ...playing, to: { pos: 17000 } });
       expect(kept?.id).not.toBe('mine');
       expect((await storedOpenSpan())?.baseVersion).toBe(0);
+    });
+
+    // The open's read came back with none: its keeps go on that, not on a read made later,
+    // which takes a version another tab acknowledged after the span opened.
+    it('a span opened on none keeps none though another tab acknowledges before its keep', async () => {
+      const opened = span({ id: 'opened', baseVersion: 0 });
+      noteOpeningBase(opened, 0);
+      await ackVersion('c1', 3, 'Author/Book', 4, rowAt(4));
+      resetAckedForTests(); // that acknowledgement was another tab's
+      await storeOpenSpan(opened);
+      expect((await storedOpenSpan())?.baseVersion).toBe(0);
+    });
+
+    // A move's span is stored as it opens, before its read of the base comes back: on what
+    // that read gives, never below it for an older acknowledgement of this tab's.
+    it("a move stored before its open's read is never below what that read gives", async () => {
+      await ackVersion('c1', 3, 'Author/Book', 5, rowAt(5));
+      resetAckedForTests(); // acknowledged by another tab, before this span opened
+      await ackVersion('c1', 3, 'Author/Book', 3, rowAt(3)); // this tab's, older
+      await storeOpenSpan(span({ id: 'moved', start: 'moved_back', baseVersion: 0 }));
+      expect((await storedOpenSpan())?.baseVersion).toBe(5);
     });
   });
 

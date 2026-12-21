@@ -78,6 +78,7 @@ import {
   flushOutbox,
   movesNowhere,
   newEventId,
+  noteOpeningBase,
   type OpenSpan,
   type OutboxEntry,
   sendOnPageHide,
@@ -1839,6 +1840,8 @@ function openListeningSpan(at?: SpanEnd, continuingRewind = false) {
   if (finishSent === contentKeyOf(np)) finishSent = null;
   void baseVersionOf(np).then((base) => {
     opened.baseVersion = base;
+    // None there: its keeps go on that, not on a later read (`noteOpeningBase`).
+    if (span === opened) noteOpeningBase(opened, base);
   });
   // A finished book started again: unfinished first, then the span from 0. In turn
   // (`appendInTurn`), behind a finish still waiting its own (a Mark as finished, then Play at

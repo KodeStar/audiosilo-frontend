@@ -3531,10 +3531,13 @@ media GETs only.
     it with the base its own tab has seen (`keptBase`, under the span lock): the one it opened
     with, raised by what that tab acknowledged since (`ackedHere` in `acked-here.ts`, noted by
     `ackVersion` and `answerOffer`, forgotten with a removed sign-in's mirror records under the
-    mirror's lock). With neither known (a keep before the open's read came back, or a span
-    opened on none) the mirror is read once, at the span's first keep (`readBase`): its later
-    keeps take that read, never a version another tab acknowledged while it played, and the
-    mirror stays off the 5 s keeper. A span a kill left goes on that
+    mirror's lock). With none in memory (a span opened on none, or a keep before the open's
+    read came back) it goes on the one it opened on (`readBase`): the open's read
+    (`noteOpeningBase`), else, for a keep before that read came back (a move's span, stored
+    as it opens), the mirror read once as the open reads it, so that copy is never below its
+    open. Its later keeps take that, also under the new id it goes on under when another tab
+    took its copy (`goingOnFrom`), never a version another tab acknowledged while it played,
+    and the mirror stays off the 5 s keeper. A span a kill left goes on that
     stored base (`closeLeftBehind`), never on the mirror's at the recovery (fe#689): a version
     acknowledged by another tab (one resuming from an old app's newer place) is one the span
     never saw, and the server took the span as made after that place and replaced it. A span

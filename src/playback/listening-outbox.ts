@@ -719,11 +719,25 @@ let lastStored: OpenSpan | null = null;
  * a close of it still under that id (one already queued) goes as the new one. */
 let wentOn: { from: string; span: OpenSpan } | null = null;
 
+/** The base a span opened on while its in-memory one is none (0), by the span's id: what
+ * its open read (`noteOpeningBase`), else what its first keep read from the mirror before
+ * that read came back (`keptBase`). Its later keeps take it, also under the new id it goes
+ * on under (`goingOnFrom`): never a read made later, which would take a version another
+ * tab acknowledged while it played. */
+let readBase: { id: string; base: number } | null = null;
+
 /** `span` under the id a keep moved it to (`wentOn`), else as it is. */
 function asStored(span: OpenSpan): OpenSpan {
   if (!wentOn || wentOn.from !== span.id) return span;
   const { id, from, startedAt, start } = wentOn.span;
   return { ...span, id, from, startedAt, start };
+}
+
+/** Note the base `span`'s open read (`openListeningSpan` in the store): with none there, its
+ * keeps go on it (`keptBase`), not on the mirror as a later keep finds it. */
+export function noteOpeningBase(span: OpenSpan, base: number): void {
+  const { id } = asStored(span);
+  if (id !== undefined) readBase = { id, base };
 }
 
 /** The copy of `span` another tab took, else null: this tab's last stored copy of it is
@@ -761,7 +775,7 @@ export async function storeOpenSpan(span: OpenSpan | null): Promise<OpenSpan | n
     const taken = current && takenFrom(spans, current);
     const kept = current && taken ? goingOnFrom(current, taken) : current;
     if (kept && taken && span?.id !== undefined) wentOn = { from: span.id, span: kept };
-    // Going on under a new id, on the base its first keep read (`readBase`), not a read now.
+    // Going on under a new id, on the base it opened on (`readBase`), never a read made now.
     if (kept?.id !== undefined && taken && readBase && readBase.id === current?.id) {
       readBase = { id: kept.id, base: readBase.base };
     }
@@ -778,26 +792,26 @@ export async function storeOpenSpan(span: OpenSpan | null): Promise<OpenSpan | n
   });
 }
 
-/** The base the first keep of a span with none known read from the mirror (`keptBase`), by
- * the span's id: its later keeps take it. */
-let readBase: { id: string; base: number | undefined } | null = null;
-
 /** The base a keep stores with `span` (`storeOpenSpan`): the one it opened with, raised by
  * what this tab acknowledged for its book since (`ackedHere`), not by another tab's
- * acknowledgements in the mirror. With neither known (a keep before the open's read of the
- * base came back, or a span opened on none) it is read as a close reads it (`baseAtClose`),
- * once: the span's later keeps take that read (`readBase`), never a version another tab
- * acknowledged while it played, and the mirror stays off the 5 s keeper. */
+ * acknowledgements in the mirror. With none in memory (a keep before the open's read of the
+ * base came back, or a span opened on none) the one it opened on (`readBase`); a keep before
+ * the open's read came back reads it as the open does (`baseAtClose`), once per span, so the
+ * mirror stays off the 5 s keeper and a move stored as it opens is never below its open. */
 async function keptBase(span: OpenSpan): Promise<number | undefined> {
-  const base = Math.max(
-    span.baseVersion ?? 0,
-    ackedHere(span.connectionId, span.libraryId, span.path) ?? 0,
-  );
-  if (base > 0) return base;
-  if (span.id !== undefined && readBase?.id === span.id) return readBase.base;
-  const read = await baseAtClose(span);
-  if (span.id !== undefined) readBase = { id: span.id, base: read };
-  return read;
+  const here = ackedHere(span.connectionId, span.libraryId, span.path) ?? 0;
+  const opened = span.baseVersion ?? 0;
+  if (opened > 0) return Math.max(opened, here);
+  if (span.id === undefined) return here > 0 ? here : baseAtClose(span);
+  const { id } = span;
+  let read = readBase?.id === id ? readBase.base : undefined;
+  if (read === undefined) {
+    read = (await baseAtClose(span)) ?? 0;
+    // The open's own read landed meanwhile (`noteOpeningBase`): that one stands.
+    if (readBase?.id === id) read = readBase.base;
+    else readBase = { id, base: read };
+  }
+  return Math.max(read, here);
 }
 
 /**
