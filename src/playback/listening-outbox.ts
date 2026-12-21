@@ -761,6 +761,10 @@ export async function storeOpenSpan(span: OpenSpan | null): Promise<OpenSpan | n
     const taken = current && takenFrom(spans, current);
     const kept = current && taken ? goingOnFrom(current, taken) : current;
     if (kept && taken && span?.id !== undefined) wentOn = { from: span.id, span: kept };
+    // Going on under a new id, on the base its first keep read (`readBase`), not a read now.
+    if (kept?.id !== undefined && taken && readBase && readBase.id === current?.id) {
+      readBase = { id: kept.id, base: readBase.base };
+    }
     const others = spans.filter((s) => s.owner !== tabId);
     const stored = kept && { ...kept, baseVersion: await keptBase(kept), owner: tabId };
     await writeSpans(stored ? [...others, { ...stored, keptAt: Date.now() }] : others);

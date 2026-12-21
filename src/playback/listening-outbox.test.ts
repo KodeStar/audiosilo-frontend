@@ -58,6 +58,7 @@ import { PROGRESS_MIRROR_KEY } from '@/lib/storage-keys';
 import { onConnectionRemoved } from '@/stores/session';
 import { until } from '@/testing/fake-browser';
 
+import { resetAckedForTests } from './acked-here';
 import { onFinishDelivered, setFinishChannelForTests } from './finish-delivery';
 import { connectionGeneration } from './connection-generation';
 import {
@@ -428,6 +429,19 @@ describe('the outbox', () => {
       await ackVersion('c1', 3, 'Author/Book', 4, rowAt(4));
       await closeSpan(span({ id: 'live', baseVersion: 3 }));
       expect(await recoveredBase()).toBe(4);
+    });
+
+    // Its keeps stood still and another tab took its copy: it goes on under a new id, on the
+    // read its first keep made, never a version another tab acknowledged meanwhile.
+    it('a span going on under a new id keeps the read of its first keep', async () => {
+      const playing = span({ id: 'mine', baseVersion: 0 });
+      await storeOpenSpan(playing);
+      await ackVersion('c1', 3, 'Author/Book', 4, rowAt(4));
+      resetAckedForTests(); // that acknowledgement was another tab's
+      await AsyncStorage.setItem(OPEN_SPAN, JSON.stringify([]));
+      const kept = await storeOpenSpan({ ...playing, to: { pos: 17000 } });
+      expect(kept?.id).not.toBe('mine');
+      expect((await storedOpenSpan())?.baseVersion).toBe(0);
     });
   });
 
