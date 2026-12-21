@@ -163,9 +163,8 @@ describe('portraitStyles', () => {
     expect(portraitStyles(entry({}), 'flat')).toEqual([]);
   });
 
-  it('tries none for initials only or a person with no portrait', () => {
+  it('tries none for initials only', () => {
     expect(portraitStyles(entry({ flat: 'a' }), 'initials')).toEqual([]);
-    expect(portraitStyles(undefined, 'flat')).toEqual([]);
   });
 });
 

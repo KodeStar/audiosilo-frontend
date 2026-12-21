@@ -42,12 +42,10 @@ export function toShakeSensitivity(value: unknown): ShakeSensitivity {
  * style, then the monogram, when the person has none in it), or their initials only, which
  * never asks the server for a portrait. */
 export type PortraitChoice = PortraitStyle | 'initials';
-export const PORTRAIT_CHOICES: readonly PortraitChoice[] = [
-  'painted',
-  'engraved',
-  'flat',
-  'initials',
-];
+/** The illustration styles, in the order a portrait falls back through them and Settings
+ * offers them. */
+export const PORTRAIT_STYLES: readonly PortraitStyle[] = ['painted', 'engraved', 'flat'];
+export const PORTRAIT_CHOICES: readonly PortraitChoice[] = [...PORTRAIT_STYLES, 'initials'];
 
 /** A stored value read back as a valid choice: anything that isn't one is `painted`. */
 function toPortraitChoice(value: unknown): PortraitChoice {

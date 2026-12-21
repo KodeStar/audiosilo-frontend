@@ -1,6 +1,6 @@
 import type { Book, PersonPortrait, PortraitSize, PortraitStyle } from '@/api/types';
 import { hashString } from '@/lib/monogram';
-import type { PortraitChoice } from '@/stores/settings';
+import { PORTRAIT_STYLES, type PortraitChoice } from '@/stores/settings';
 
 import { inSeries, type ProgressLookup, seriesOf, sortSeriesBooks } from './series-model';
 
@@ -144,18 +144,12 @@ export function portraitSizeFor(size: number, pixelRatio: number): PortraitSize 
   return PORTRAIT_SIZES.find((s) => s >= px) ?? 640;
 }
 
-/** The order a portrait's styles are tried in after the listener's own choice. */
-const PORTRAIT_FALLBACK: readonly PortraitStyle[] = ['painted', 'engraved', 'flat'];
-
-/** The styles to try for a person's portrait, best first: the listener's choice, then
- * painted, engraved and flat, keeping only those the person has. Empty (the monogram) for no
- * portrait or the initials-only choice. */
-export function portraitStyles(
-  entry: PersonPortrait | undefined,
-  choice: PortraitChoice,
-): PortraitStyle[] {
-  if (!entry || choice === 'initials') return [];
-  return [choice, ...PORTRAIT_FALLBACK.filter((s) => s !== choice)].filter(
+/** The styles to try for a person's portrait, best first: the listener's choice, then the
+ * rest in `PORTRAIT_STYLES` order, keeping only those the person has. Empty (the monogram)
+ * for the initials-only choice. */
+export function portraitStyles(entry: PersonPortrait, choice: PortraitChoice): PortraitStyle[] {
+  if (choice === 'initials') return [];
+  return [choice, ...PORTRAIT_STYLES.filter((s) => s !== choice)].filter(
     (s) => !!entry.portraits[s],
   );
 }
