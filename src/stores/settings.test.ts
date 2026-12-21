@@ -88,7 +88,7 @@ describe('settings store', () => {
         shakeSensitivity: 'medium',
         smartSpeed: false,
         voiceBoost: false,
-        portraitStyle: 'flat',
+        portraitStyle: 'painted',
         version: 1,
       }),
     );
@@ -228,15 +228,15 @@ describe('settings store', () => {
     expect(useSettings.getState().voiceBoost).toBe(true);
   });
 
-  it('pictures people in the flat style for a blob saved before the setting, or a corrupt one', async () => {
+  it('pictures people in the painted style for a blob saved before the setting, or a corrupt one', async () => {
     await AsyncStorage.setItem(KEY, JSON.stringify({ skipForward: 45 }));
     await useSettings.getState().hydrate();
-    expect(useSettings.getState().portraitStyle).toBe('flat');
+    expect(useSettings.getState().portraitStyle).toBe('painted');
 
     load();
     await AsyncStorage.setItem(KEY, JSON.stringify({ portraitStyle: 'photo' }));
     await useSettings.getState().hydrate();
-    expect(useSettings.getState().portraitStyle).toBe('flat');
+    expect(useSettings.getState().portraitStyle).toBe('painted');
   });
 
   it('persists and round-trips the portrait style', async () => {

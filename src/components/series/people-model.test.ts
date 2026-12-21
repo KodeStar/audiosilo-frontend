@@ -148,17 +148,17 @@ describe('portraitStyles', () => {
     portraits,
   });
 
-  it('tries the chosen style first, then flat, painted and engraved', () => {
+  it('tries the chosen style first, then painted, engraved and flat', () => {
     const all = entry({ flat: 'a', painted: 'b', engraved: 'c' });
+    expect(portraitStyles(all, 'painted')).toEqual(['painted', 'engraved', 'flat']);
+    expect(portraitStyles(all, 'engraved')).toEqual(['engraved', 'painted', 'flat']);
     expect(portraitStyles(all, 'flat')).toEqual(['flat', 'painted', 'engraved']);
-    expect(portraitStyles(all, 'engraved')).toEqual(['engraved', 'flat', 'painted']);
-    expect(portraitStyles(all, 'painted')).toEqual(['painted', 'flat', 'engraved']);
   });
 
   it('keeps only the styles the person has', () => {
     expect(portraitStyles(entry({ flat: 'a', engraved: 'c' }), 'painted')).toEqual([
-      'flat',
       'engraved',
+      'flat',
     ]);
     expect(portraitStyles(entry({}), 'flat')).toEqual([]);
   });

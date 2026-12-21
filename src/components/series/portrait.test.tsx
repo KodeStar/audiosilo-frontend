@@ -80,7 +80,7 @@ describe('Portrait, illustrated (person_portraits)', () => {
 
   beforeEach(() => {
     mockPeople = new Map([[jim.name, jim]]);
-    useSettings.setState({ portraitStyle: 'flat' });
+    useSettings.setState({ portraitStyle: 'painted' });
     jest.spyOn(PixelRatio, 'get').mockReturnValue(2);
   });
 
@@ -89,7 +89,7 @@ describe('Portrait, illustrated (person_portraits)', () => {
     expect(mockUsePeople).toHaveBeenLastCalledWith('c2', true);
     const src = image()!.props.source;
     expect(src.uri).toBe(
-      'https://h/api/v1/meta/portrait?person=jim-butcher&style=flat&size=320&v=f1&token=tok',
+      'https://h/api/v1/meta/portrait?person=jim-butcher&style=engraved&size=320&v=e1&token=tok',
     );
     expect(src.headers).toEqual({ Authorization: 'Bearer tok' });
     expect(image()!.props.contentFit).toBe('cover');
@@ -106,20 +106,23 @@ describe('Portrait, illustrated (person_portraits)', () => {
     expect(radius()).toBe(50);
   });
 
-  it('falls back to flat when the chosen style is missing', async () => {
-    useSettings.setState({ portraitStyle: 'painted' });
-    await render(<Portrait name="Jim Butcher" kind="author" size={40} />);
-    expect(style()).toBe('flat');
-    useSettings.setState({ portraitStyle: 'engraved' });
+  it('falls back to engraved, then flat, when the chosen style is missing', async () => {
     await render(<Portrait name="Jim Butcher" kind="author" size={40} />);
     expect(style()).toBe('engraved');
+    mockPeople = new Map([[jim.name, { ...jim, portraits: { flat: 'f1' } }]]);
+    await render(<Portrait name="Jim Butcher" kind="author" size={40} />);
+    expect(style()).toBe('flat');
+    mockPeople = new Map([[jim.name, jim]]);
+    useSettings.setState({ portraitStyle: 'flat' });
+    await render(<Portrait name="Jim Butcher" kind="author" size={40} />);
+    expect(style()).toBe('flat');
   });
 
   it('moves to the next style when one fails to load, then to the monogram', async () => {
     await render(<Portrait name="Jim Butcher" kind="author" size={40} />);
-    expect(style()).toBe('flat');
-    await fireEvent(image()!, 'error');
     expect(style()).toBe('engraved');
+    await fireEvent(image()!, 'error');
+    expect(style()).toBe('flat');
     await fireEvent(image()!, 'error');
     expect(image()).toBeNull();
     expect(screen.getByText('JB', hidden)).toBeTruthy();

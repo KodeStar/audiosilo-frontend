@@ -274,20 +274,20 @@ describe('SettingsContent, stacked', () => {
     ).toBeTruthy();
   });
 
-  it('offers Flat, Painted, Engraved and Initials for portraits, Flat by default', async () => {
-    useSettings.setState({ portraitStyle: 'flat' });
+  it('offers Painted, Engraved, Flat and Initials for portraits, Painted by default', async () => {
+    useSettings.setState({ portraitStyle: 'painted' });
     await render(<SettingsContent section="appearance" />);
     const row = screen.getByTestId('settings-portraits');
     expect(
       within(row)
         .getAllByRole('radio')
         .map((r) => r.props.accessibilityLabel),
-    ).toEqual(['Flat', 'Painted', 'Engraved', 'Initials']);
-    expect(within(row).getByRole('radio', { name: 'Flat', checked: true })).toBeTruthy();
+    ).toEqual(['Painted', 'Engraved', 'Flat', 'Initials']);
+    expect(within(row).getByRole('radio', { name: 'Painted', checked: true })).toBeTruthy();
     await fireEvent.press(within(row).getByRole('radio', { name: 'Initials' }));
     expect(useSettings.getState().portraitStyle).toBe('initials');
-    await fireEvent.press(within(row).getByRole('radio', { name: 'Painted' }));
-    expect(useSettings.getState().portraitStyle).toBe('painted');
+    await fireEvent.press(within(row).getByRole('radio', { name: 'Flat' }));
+    expect(useSettings.getState().portraitStyle).toBe('flat');
   });
 
   it('keeps the version line', async () => {

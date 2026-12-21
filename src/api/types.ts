@@ -747,7 +747,7 @@ export type CoverColor = { bg: string; accent?: string; on_accent?: string };
 export type CoverSize = 160 | 320 | 640;
 
 /** The illustration styles of a person's portrait (capability `person_portraits`). */
-export type PortraitStyle = 'flat' | 'painted' | 'engraved';
+export type PortraitStyle = 'painted' | 'engraved' | 'flat';
 
 /** The sizes `GET /meta/portrait` takes as `?size=` (a square JPEG that many pixels a
  * side). Any other value is a 400. */

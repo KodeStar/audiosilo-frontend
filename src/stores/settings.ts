@@ -43,15 +43,15 @@ export function toShakeSensitivity(value: unknown): ShakeSensitivity {
  * never asks the server for a portrait. */
 export type PortraitChoice = PortraitStyle | 'initials';
 export const PORTRAIT_CHOICES: readonly PortraitChoice[] = [
-  'flat',
   'painted',
   'engraved',
+  'flat',
   'initials',
 ];
 
-/** A stored value read back as a valid choice: anything that isn't one is `flat`. */
+/** A stored value read back as a valid choice: anything that isn't one is `painted`. */
 function toPortraitChoice(value: unknown): PortraitChoice {
-  return PORTRAIT_CHOICES.includes(value as PortraitChoice) ? (value as PortraitChoice) : 'flat';
+  return PORTRAIT_CHOICES.includes(value as PortraitChoice) ? (value as PortraitChoice) : 'painted';
 }
 
 export type PlaybackSettings = {
@@ -135,7 +135,7 @@ const DEFAULTS: PlaybackSettings = {
   shakeSensitivity: 'medium',
   smartSpeed: false,
   voiceBoost: false,
-  portraitStyle: 'flat',
+  portraitStyle: 'painted',
 };
 
 /** The stored document's schema version, written with every save. A document without one

@@ -145,10 +145,10 @@ export function portraitSizeFor(size: number, pixelRatio: number): PortraitSize 
 }
 
 /** The order a portrait's styles are tried in after the listener's own choice. */
-const PORTRAIT_FALLBACK: readonly PortraitStyle[] = ['flat', 'painted', 'engraved'];
+const PORTRAIT_FALLBACK: readonly PortraitStyle[] = ['painted', 'engraved', 'flat'];
 
-/** The styles to try for a person's portrait, best first: the listener's choice, then flat,
- * painted and engraved, keeping only those the person has. Empty (the monogram) for no
+/** The styles to try for a person's portrait, best first: the listener's choice, then
+ * painted, engraved and flat, keeping only those the person has. Empty (the monogram) for no
  * portrait or the initials-only choice. */
 export function portraitStyles(
   entry: PersonPortrait | undefined,

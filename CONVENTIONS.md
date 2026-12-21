@@ -6431,7 +6431,7 @@ the card. Authors / Narrators modes and the person pages are
 by series). Every author and narrator `Portrait` (`portrait.tsx`) draws the illustrated portrait of
 capability `person_portraits` over its monogram: `usePersonPortraits(cid)` reads `/people/portraits`
 once per connection (1 h fresh, by exact name; never on initials only, the device's `portraitStyle`
-setting), `portraitStyles` orders the styles (the choice, then flat, painted, engraved, those the
+setting), `portraitStyles` orders the styles (the choice, then painted, engraved, flat, those the
 person has), a style that fails to load gives way to the next and the last to the monogram, and the
 image is always `client.portraitUrl` (`/meta/portrait`, the media token, `portraitSizeFor`'s size):
 the device never asks the image's host. Pass the row's `connectionId` wherever it is not the route's.
