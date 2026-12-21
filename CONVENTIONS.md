@@ -3527,7 +3527,30 @@ media GETs only.
     `duration` is the audio's own length (`BookQueue.audio`, never a timeline a chapter
     overhangs: the server refuses a span more than 10 s off, `duration_mismatch`); a place that
     is not a finite number never reaches a span or an event (`finiteEnd`, `eventIsFinite`).
-    `base_version` is the mirror's `ack_version` at the close (0 when none: a cold start). An
+    `base_version` is the base the span's own tab has seen (`seenBase`), at every close (the
+    15 s cut, a pause, a move, `pagehide`, the copy waiting its turn in `closeSpan`) and every
+    keep (`keptBase`, under the span lock): the one it opened with, raised by what that tab
+    acknowledged since (`ackedHere` in `acked-here.ts`, noted by `ackVersion` and
+    `answerOffer`: its resume from a server row, the place reconcile, an offer answered, its own
+    sync answers (`keptMine`); forgotten with a removed sign-in's mirror records under the
+    mirror's lock), never a version another tab acknowledged (fe#689): tab B resuming without
+    playing acknowledges an old app's newer place, and tab A's next cut on that version had the
+    server take A's span as made after that place and replace it, with no offer. A span its tab
+    opens after one of its own (a cut, a move or a Stay while playing: `openListeningSpan`'s
+    `after`) opens on that one's `seenBase`, not on a read of the mirror. Any other open reads
+    the mirror's `ack_version` (0 when none: a cold start). With none in memory (a span opened on
+    none, or a keep before the open's read came back) it goes on the one it opened on
+    (`readBase`): the open's read (`noteOpeningBase`), else the mirror read once as the open
+    reads it (`mirrorBase`; a keep notes that read, so a move's span stored as it opens is
+    never below its open). Its later keeps and its close take that, also under the new id it
+    goes on under when another tab took its copy (`goingOnFrom`), and the mirror stays off the
+    5 s keeper. A close takes the one it opened on as `closeSpan` is called, not at its turn:
+    by then the span opened after it has noted its own. In the app (one process) this is the mirror's `ack_version`, as before: every
+    acknowledgement there was read at the open or is this launch's since. A span a kill left
+    goes on its stored base (`closeLeftBehind`), never on the mirror's at the recovery. A span
+    an older build stored carries the base it opened with (0 when kept before that
+    read came back) and goes on that: a lower base can only make the server keep the further
+    place and offer the other, never replace a place this device did not see. An
     offer answered by a move (the toast's Jump, the book page's Play from there), and a move to
     another device's newer row (`decide` in `place-reconcile.ts`), cuts that
     book's open span first and acknowledges the row in the outbox's turn after its close

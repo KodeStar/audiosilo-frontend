@@ -138,6 +138,9 @@ const mockClosed: OpenSpan[] = [];
 const mockAppended: ListeningEvent[] = [];
 const mockSendOnPageHide = jest.fn((..._a: unknown[]) => {});
 const mockFlushOutbox = jest.fn(async (..._a: unknown[]) => {});
+// The base a span has in this tab (`seenBase`): the one it opened on, unless a test says.
+const seenAsOpened = (span: OpenSpan) => span.baseVersion || undefined;
+const mockSeenBase = jest.fn(seenAsOpened);
 const mockStoreOpenSpan = jest.fn(async (..._a: unknown[]): Promise<OpenSpan | null> => null);
 // The sign-in each connection is on (`connectionGeneration`).
 let mockGeneration = 0;
@@ -165,6 +168,10 @@ jest.mock('./listening-outbox', () => {
     movesNowhere: actual.movesNowhere,
     finishEvent: actual.finishEvent,
     newEventId: actual.newEventId,
+    noteOpeningBase: () => {},
+    seenBase: (span: OpenSpan) => mockSeenBase(span),
+    seenEvent: (span: OpenSpan) =>
+      actual.spanToEvent({ ...span, baseVersion: mockSeenBase(span) ?? span.baseVersion }),
     usesListeningSync: () => mockSync,
     usesListeningStay: () => mockSync && mockStay,
     closeSpan: jest.fn(async (span: OpenSpan) => {
@@ -358,6 +365,7 @@ beforeEach(() => {
   mockFinishedRecords.length = 0;
   mockGeneration = 0;
   mockAppendInTurn.mockImplementation(appendedInTurn);
+  mockSeenBase.mockImplementation(seenAsOpened);
   mockSync = true;
   mockStay = false;
   mockReadMirror.mockResolvedValue({ ack_version: 41 });
@@ -1194,6 +1202,61 @@ describe('with listening_sync', () => {
     ]);
     // Past the history minimum, still no POST /history: the spans are the history.
     expect(mockClient.addHistory).not.toHaveBeenCalled();
+  });
+
+  // fe#689: another tab acknowledged a version meanwhile (the mirror reads 57). The span a
+  // cut opens goes on the closed one's base here (`seenBase`: 41, or 45 once this tab
+  // acknowledged that), never on the mirror's read.
+  it("the span a cut opens goes on the closed one's base in this tab, not the mirror's", async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 5));
+    await settle();
+    mockReadMirror.mockResolvedValue({ ack_version: 57 });
+    pushSnapshot(snap('playing', 0, 20));
+    jest.advanceTimersByTime(21_000);
+    await settle();
+    mockSeenBase.mockImplementation((span) => (span.baseVersion ? 45 : undefined));
+    pushSnapshot(snap('playing', 0, 35));
+    jest.advanceTimersByTime(15_000);
+    await settle();
+    pushSnapshot(snap('paused', 0, 40));
+    await settle();
+    expect(mockClosed.map((s) => [s.start, s.baseVersion])).toEqual([
+      ['resume', 41],
+      ['continue', 41],
+      ['continue', 45],
+    ]);
+  });
+
+  it("a seek while playing opens its span on the closed one's base, not the mirror's", async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 30));
+    await settle();
+    mockReadMirror.mockResolvedValue({ ack_version: 57 });
+    await usePlayer.getState().seekBook(70);
+    pushSnapshot(snap('playing', 1, 20));
+    pushSnapshot(snap('paused', 1, 25));
+    await settle();
+    expect(mockClosed.map((s) => [s.start, s.baseVersion])).toEqual([
+      ['resume', 41],
+      ['jump', 41],
+    ]);
+  });
+
+  // A span that closed before its open's read came back has none known here: the next one
+  // reads the mirror, as any open does.
+  it('a cut of a span with no base known yet opens the next on a read of the mirror', async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 5));
+    await settle();
+    mockSeenBase.mockImplementation(() => undefined);
+    mockReadMirror.mockResolvedValue({ ack_version: 57 });
+    pushSnapshot(snap('playing', 0, 20));
+    jest.advanceTimersByTime(21_000);
+    await settle();
+    pushSnapshot(snap('paused', 0, 30));
+    await settle();
+    expect(mockClosed.map((s) => s.baseVersion)).toEqual([41, 57]);
   });
 
   it('a seek while playing ends the span where it was; the next begins with the move', async () => {
@@ -2309,6 +2372,8 @@ describe('with listening_sync', () => {
     pushSnapshot(snap('playing', 0, 5));
     await settle();
     pushSnapshot(snap('playing', 0, 25));
+    // This tab acknowledged a version since the span opened (`seenBase`).
+    mockSeenBase.mockImplementation((span) => (span.baseVersion === 41 ? 45 : undefined));
     flushHistoryOnHide(true);
     expect(mockSendOnPageHide).toHaveBeenCalledTimes(1);
     const [extra, deviceId] = mockSendOnPageHide.mock.calls[0] as [
@@ -2319,7 +2384,12 @@ describe('with listening_sync', () => {
     expect(extra).toEqual([
       {
         connectionId: 'c1',
-        event: expect.objectContaining({ kind: 'listen', from_pos: 5, to_pos: 25 }),
+        event: expect.objectContaining({
+          kind: 'listen',
+          from_pos: 5,
+          to_pos: 25,
+          base_version: 45,
+        }),
       },
     ]);
     expect(mockClient.addHistory).not.toHaveBeenCalled();

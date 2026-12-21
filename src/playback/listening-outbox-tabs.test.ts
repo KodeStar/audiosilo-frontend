@@ -108,12 +108,14 @@ function openTab(
   g.removeEventListener = tab.removeEventListener;
   let outbox!: typeof import('./listening-outbox');
   let api!: typeof import('@/api/client');
+  let progress!: typeof import('./progress-sync');
   try {
     jest.isolateModules(() => {
       /* eslint-disable @typescript-eslint/no-require-imports */
       require('react-native').Platform.OS = 'web';
       outbox = require('./listening-outbox') as typeof import('./listening-outbox');
       api = require('@/api/client') as typeof import('@/api/client');
+      progress = require('./progress-sync') as typeof import('./progress-sync');
       /* eslint-enable @typescript-eslint/no-require-imports */
     });
   } finally {
@@ -127,6 +129,10 @@ function openTab(
     session,
     tab,
     client,
+    /** Acknowledge a row's version in this tab (its copy of `progress-sync`). */
+    ackVersion: progress.ackVersion,
+    /** Answer an offer of a row in this tab (Jump, Stay, Play from there). */
+    answerOffer: progress.answerOffer,
     /** Answer this tab's sends with `fn` from here on. */
     sync: (fn: Sync) => client.syncListening.mockImplementation(fn),
     /** The server's own refusal, as this tab's copy of the client throws it. */
@@ -139,6 +145,18 @@ function openTab(
   };
 }
 
+/** A book's server row at `version`, the other device's place. */
+const row = (version: number) => ({
+  library_id: 3,
+  path: 'Author/Book',
+  position: 60,
+  duration: 1000,
+  finished: false,
+  playback_speed: 1,
+  version,
+  device_id: 'phone',
+  updated_at: new Date().toISOString(),
+});
 const finish = (id: string, path = 'Author/Book') =>
   ({ id, kind: 'finish', library_id: 3, path, at: new Date().toISOString() }) as ListeningEvent;
 const listen = (id: string) =>
@@ -703,5 +721,147 @@ describe('a tab that sweeps the span another tab left sends it (fe#211)', () => 
     expect(a.sent()).toEqual([['left']]);
     await until(() => storedIds().length === 0, 'its answer');
     expect(JSON.parse(browser.data.get(OPEN_SPAN) ?? 'null')).toBeNull();
+  });
+
+  // fe#689: the tab left its span on version 3; a tab opened after the kill resumed from an
+  // old app's place (version 4) and acknowledged it. The span never saw that place, not even
+  // when its tab kept it once more after that acknowledgement.
+  it('the span goes on the base its own tab kept, not one another tab acknowledged', async () => {
+    const storedBase = () =>
+      (JSON.parse(browser.data.get(OPEN_SPAN)!) as Record<string, unknown>[])[0].baseVersion;
+    await a.ackVersion('c1', 3, 'Author/Book', 3, row(3));
+    await a.storeOpenSpan({ ...keptSpan(), baseVersion: 0 });
+    expect(storedBase()).toBe(3);
+    await b.ackVersion('c1', 3, 'Author/Book', 4, row(4));
+    await a.storeOpenSpan({ ...keptSpan(), baseVersion: 0 });
+    expect(storedBase()).toBe(3);
+    // Killed: its keeps stop, and its span goes stale.
+    const [left] = JSON.parse(browser.data.get(OPEN_SPAN)!) as Record<string, unknown>[];
+    browser.data.set(
+      OPEN_SPAN,
+      JSON.stringify([{ ...left, owner: 'gone', keptAt: Date.now() - a.LIVE_SPAN_MS - 1 }]),
+    );
+    await b.recoverOpenSpan();
+    await until(() => b.client.syncListening.mock.calls.length === 1, 'the swept span to be sent');
+    const [request] = b.client.syncListening.mock.calls[0] as [ListeningSyncRequest];
+    expect(request.events).toEqual([expect.objectContaining({ id: 'crashed', base_version: 3 })]);
+    await until(() => storedIds().length === 0, 'its answer');
+  });
+
+  // The same with no version known when the span opened (a cold start: none acknowledged
+  // here, none in the mirror): its keeps read the mirror once, never another tab's
+  // acknowledgement made while it played.
+  it('a span opened on no version never takes one another tab acknowledged since', async () => {
+    const storedBase = () =>
+      (JSON.parse(browser.data.get(OPEN_SPAN)!) as Record<string, unknown>[])[0].baseVersion;
+    await a.storeOpenSpan({ ...keptSpan(), baseVersion: 0 });
+    expect(storedBase()).toBe(0);
+    await b.ackVersion('c1', 3, 'Author/Book', 4, row(4));
+    await a.storeOpenSpan({ ...keptSpan(), baseVersion: 0 });
+    expect(storedBase()).toBe(0);
+  });
+});
+
+// fe#689: tab A plays; an old app PUTs a place; tab B opens the book and resumes it without
+// playing, so it acknowledges the old app's row. A plays on: its spans never saw that place,
+// and closed on B's acknowledgement the server took A's span as made after it and replaced
+// the old app's place without offering it.
+describe('a span its tab closes goes on the base that tab saw (fe#689)', () => {
+  const playing = (baseVersion: number) => ({
+    connectionId: 'c1',
+    libraryId: 3,
+    path: 'Author/Book',
+    id: 'live',
+    from: { pos: 223 },
+    to: { pos: 238 },
+    duration: 1000,
+    speed: 1,
+    start: 'continue' as const,
+    startedAt: new Date(Date.now() - 15_000).toISOString(),
+    endedAt: new Date().toISOString(),
+    baseVersion,
+  });
+  /** The base each event of the tab's requests carried. */
+  const bases = (tab: Tab) =>
+    tab.client.syncListening.mock.calls.flatMap((c) =>
+      (c[0] as ListeningSyncRequest).events.map((e) => (e.kind === 'listen' ? e.base_version : -1)),
+    );
+
+  it('a close never takes the version another tab acknowledged', async () => {
+    await a.ackVersion('c1', 3, 'Author/Book', 15, row(15));
+    await a.storeOpenSpan(playing(15));
+    await b.ackVersion('c1', 3, 'Author/Book', 16, row(16));
+    await a.closeSpan(playing(15));
+    await a.flushOutbox('c1');
+    expect(bases(a)).toEqual([15]);
+  });
+
+  it("its own tab's acknowledgement since raises it", async () => {
+    await a.ackVersion('c1', 3, 'Author/Book', 15, row(15));
+    await a.storeOpenSpan(playing(15));
+    await b.ackVersion('c1', 3, 'Author/Book', 16, row(16));
+    // A's own (its sync answer kept its place, an offer answered, the place reconcile).
+    await a.ackVersion('c1', 3, 'Author/Book', 17, row(17));
+    await b.ackVersion('c1', 3, 'Author/Book', 18, row(18));
+    await a.closeSpan(playing(15));
+    await a.flushOutbox('c1');
+    expect(bases(a)).toEqual([17]);
+  });
+
+  it('an offer this tab answered raises it (Jump, Stay, Play from there)', async () => {
+    await a.ackVersion('c1', 3, 'Author/Book', 15, row(15));
+    await a.storeOpenSpan(playing(15));
+    await a.answerOffer('c1', 3, 'Author/Book', row(16), 'phone|then');
+    await b.ackVersion('c1', 3, 'Author/Book', 18, row(18));
+    await a.closeSpan(playing(15));
+    await a.flushOutbox('c1');
+    expect(bases(a)).toEqual([16]);
+  });
+
+  // Opened before its read of the base came back (0): the close reads the mirror once, as a
+  // keep does, and that read is the span's from then on.
+  it('a span opened on none known closes on the read its keep made', async () => {
+    await a.ackVersion('c1', 3, 'Author/Book', 15, row(15));
+    await a.storeOpenSpan(playing(0));
+    await b.ackVersion('c1', 3, 'Author/Book', 16, row(16));
+    await a.closeSpan(playing(0));
+    await a.flushOutbox('c1');
+    expect(bases(a)).toEqual([15]);
+  });
+
+  // A span opened on none known (0, its open's read) is cut: the next one opens, and notes
+  // its own base, before the close's turn comes. The close still goes on what it saw.
+  it('a span opened on 0 closes on 0 though the next one opened before its turn', async () => {
+    a.noteOpeningBase(playing(0), 0);
+    await a.storeOpenSpan(playing(0));
+    await b.ackVersion('c1', 3, 'Author/Book', 16, row(16));
+    const closing = a.closeSpan(playing(0));
+    a.noteOpeningBase({ ...playing(0), id: 'next' }, 0);
+    await closing;
+    await a.flushOutbox('c1');
+    expect(bases(a)).toEqual([0]);
+  });
+
+  // The copy waiting its turn is what the web's `pagehide` sends: on the same base.
+  it('the copy waiting its turn carries it too', async () => {
+    await a.ackVersion('c1', 3, 'Author/Book', 15, row(15));
+    await a.storeOpenSpan(playing(15));
+    await a.ackVersion('c1', 3, 'Author/Book', 17, row(17));
+    await b.ackVersion('c1', 3, 'Author/Book', 18, row(18));
+    const closing = a.closeSpan(playing(15));
+    a.sendOnPageHide([], 'dev-1');
+    await closing;
+    await until(() => a.client.syncListening.mock.calls.length >= 1, 'the keepalive send');
+    expect(a.client.syncListening.mock.calls[0][1]).toEqual({ keepalive: true });
+    expect(bases(a)[0]).toBe(17);
+  });
+
+  // What the store's next span opens on after a cut (`openListeningSpan`'s `after`).
+  it("seenBase is the tab's, not the mirror's", async () => {
+    await a.ackVersion('c1', 3, 'Author/Book', 15, row(15));
+    await b.ackVersion('c1', 3, 'Author/Book', 16, row(16));
+    expect(a.seenBase(playing(14))).toBe(15);
+    expect(b.seenBase(playing(14))).toBe(16);
+    expect(a.seenBase({ ...playing(0), id: 'unread' })).toBeUndefined();
   });
 });

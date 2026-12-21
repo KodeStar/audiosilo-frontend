@@ -49,6 +49,7 @@ import {
   readPlaceEarly,
   EARLY_READ_MS,
 } from '@/playback/progress-sync';
+import { ackedHere } from './acked-here';
 import { onFinishDelivered } from './finish-delivery';
 import { provideServerClockRows, provideStoredSkews } from '@/playback/stored-skews';
 
@@ -589,6 +590,16 @@ describe('progress-sync', () => {
     expect(mirror['c2:1:X']).toBeDefined();
     const q = await readQueue();
     expect(q.map((s) => s.connectionId)).toEqual(['c2']);
+  });
+
+  // An acknowledgement already waiting on the mirror's lock as the connection goes notes its
+  // version as it writes: the purge behind it drops that record, and this tab's note with it
+  // (the next sign-in under the same id must not raise its spans' bases by it, fe#689).
+  it('onConnectionRemoved forgets an acknowledgement still waiting on the mirror', async () => {
+    const acking = ackVersion('c1', 1, 'A/Acked', 5, makeProgress({ path: 'A/Acked', version: 5 }));
+    await Promise.all([acking, removalCleanup('c1')]);
+    expect((await readMirror())['c1:1:A/Acked']).toBeUndefined();
+    expect(ackedHere('c1', 1, 'A/Acked')).toBeUndefined();
   });
 
   // --- flushConnection: last-chance drain of one connection before it's purged --------
