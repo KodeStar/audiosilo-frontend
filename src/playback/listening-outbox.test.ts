@@ -347,6 +347,73 @@ describe('the outbox', () => {
     expect(events.map((e) => (e.kind === 'listen' ? e.base_version : null))).toEqual([42, 50]);
   });
 
+  // fe#689: a span a kill left open closes on the base its own tab had while it played. Read
+  // at the recovery, the version another tab acknowledged after the kill (an old app's place
+  // read back) made the span look as if it had seen that place, and it replaced it.
+  describe('a recovered span goes on the base it was kept with', () => {
+    const rowAt = (version: number) => ({
+      library_id: 3,
+      path: 'Author/Book',
+      position: 60,
+      duration: 61200,
+      finished: false,
+      playback_speed: 1,
+      version,
+      device_id: 'phone',
+      updated_at: '2026-10-25T07:34:00.000Z',
+    });
+    const recoveredBase = async () => {
+      const [entry] = await outboxEvents('c1');
+      return entry.event.kind === 'listen' ? entry.event.base_version : null;
+    };
+
+    it('left open on version 3, another tab acknowledges 4: sent with base 3', async () => {
+      await ackVersion('c1', 3, 'Author/Book', 3, rowAt(3));
+      await storeOpenSpan(span({ id: 'killed', baseVersion: 3 }));
+      // The tab is killed; another one resumes from the phone's row and acknowledges it.
+      await ackVersion('c1', 3, 'Author/Book', 4, rowAt(4));
+      resetOutboxForTests();
+      await recoverOpenSpan();
+      expect(await recoveredBase()).toBe(3);
+    });
+
+    it("kept current while its own tab acknowledges versions: a keep takes the tab's", async () => {
+      // Opened before its read of the base came back (0), then acknowledged while it played.
+      await ackVersion('c1', 3, 'Author/Book', 5, rowAt(5));
+      await storeOpenSpan(span({ id: 'kept', baseVersion: 0 }));
+      expect(JSON.parse((await AsyncStorage.getItem(OPEN_SPAN))!)[0].baseVersion).toBe(5);
+      await ackVersion('c1', 3, 'Author/Book', 6, rowAt(6));
+      resetOutboxForTests();
+      await recoverOpenSpan();
+      expect(await recoveredBase()).toBe(5);
+    });
+
+    it('never below the base it opened on', async () => {
+      await ackVersion('c1', 3, 'Author/Book', 2, rowAt(2));
+      await storeOpenSpan(span({ id: 'kept', baseVersion: 7 }));
+      resetOutboxForTests();
+      await recoverOpenSpan();
+      expect(await recoveredBase()).toBe(7);
+    });
+
+    // A span an older build stored carries the base it opened with (0 when it was stored
+    // before its read came back), never raised since: it goes on that one.
+    it('a span stored by an older build goes on the base stored with it', async () => {
+      await AsyncStorage.setItem(OPEN_SPAN, JSON.stringify(span({ baseVersion: 0 })));
+      await ackVersion('c1', 3, 'Author/Book', 9, rowAt(9));
+      resetOutboxForTests();
+      await recoverOpenSpan();
+      expect(await recoveredBase()).toBe(0);
+    });
+
+    it('the normal close still goes on the base acknowledged by then', async () => {
+      await storeOpenSpan(span({ id: 'live', baseVersion: 3 }));
+      await ackVersion('c1', 3, 'Author/Book', 4, rowAt(4));
+      await closeSpan(span({ id: 'live', baseVersion: 3 }));
+      expect(await recoveredBase()).toBe(4);
+    });
+  });
+
   it('a stored outbox that could not be read is never written over', async () => {
     await AsyncStorage.setItem(
       OUTBOX,

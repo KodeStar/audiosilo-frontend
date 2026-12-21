@@ -704,4 +704,43 @@ describe('a tab that sweeps the span another tab left sends it (fe#211)', () => 
     await until(() => storedIds().length === 0, 'its answer');
     expect(JSON.parse(browser.data.get(OPEN_SPAN) ?? 'null')).toBeNull();
   });
+
+  // fe#689: the tab left its span on version 3; a tab opened after the kill resumed from an
+  // old app's place (version 4) and acknowledged it. The span never saw that place.
+  it('the span goes on the base its own tab kept, not one another tab acknowledged since', async () => {
+    const MIRROR = 'audiosilo.progressMirror';
+    const ackedAt = (version: number) =>
+      browser.data.set(
+        MIRROR,
+        JSON.stringify({
+          'c1:3:Author/Book': {
+            connectionId: 'c1',
+            libraryId: 3,
+            path: 'Author/Book',
+            position: 60,
+            duration: 1000,
+            finished: false,
+            playback_speed: 1,
+            device_id: 'phone',
+            updated_at: new Date().toISOString(),
+            ack_version: version,
+          },
+        }),
+      );
+    ackedAt(3);
+    await a.storeOpenSpan({ ...keptSpan(), baseVersion: 0 });
+    // Killed: its keeps stop, and its span goes stale.
+    const [left] = JSON.parse(browser.data.get(OPEN_SPAN)!) as Record<string, unknown>[];
+    expect(left.baseVersion).toBe(3);
+    browser.data.set(
+      OPEN_SPAN,
+      JSON.stringify([{ ...left, owner: 'gone', keptAt: Date.now() - a.LIVE_SPAN_MS - 1 }]),
+    );
+    ackedAt(4);
+    await b.recoverOpenSpan();
+    await until(() => b.client.syncListening.mock.calls.length === 1, 'the swept span to be sent');
+    const [request] = b.client.syncListening.mock.calls[0] as [ListeningSyncRequest];
+    expect(request.events).toEqual([expect.objectContaining({ id: 'crashed', base_version: 3 })]);
+    await until(() => storedIds().length === 0, 'its answer');
+  });
 });
