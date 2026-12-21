@@ -1,6 +1,6 @@
 import type { Book, PersonPortrait, PortraitSize, PortraitStyle } from '@/api/types';
 import { hashString } from '@/lib/monogram';
-import { PORTRAIT_STYLES, type PortraitChoice } from '@/stores/settings';
+import { PORTRAIT_STYLES } from '@/stores/settings';
 
 import { inSeries, type ProgressLookup, seriesOf, sortSeriesBooks } from './series-model';
 
@@ -145,10 +145,9 @@ export function portraitSizeFor(size: number, pixelRatio: number): PortraitSize 
 }
 
 /** The styles to try for a person's portrait, best first: the listener's choice, then the
- * rest in `PORTRAIT_STYLES` order, keeping only those the person has. Empty (the monogram)
- * for the initials-only choice. */
-export function portraitStyles(entry: PersonPortrait, choice: PortraitChoice): PortraitStyle[] {
-  if (choice === 'initials') return [];
+ * rest in `PORTRAIT_STYLES` order, keeping only those the person has (none: the monogram).
+ * The initials-only choice never gets here: it mounts no illustrated portrait at all. */
+export function portraitStyles(entry: PersonPortrait, choice: PortraitStyle): PortraitStyle[] {
   return [choice, ...PORTRAIT_STYLES.filter((s) => s !== choice)].filter(
     (s) => !!entry.portraits[s],
   );

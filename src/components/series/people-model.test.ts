@@ -162,10 +162,6 @@ describe('portraitStyles', () => {
     ]);
     expect(portraitStyles(entry({}), 'flat')).toEqual([]);
   });
-
-  it('tries none for initials only', () => {
-    expect(portraitStyles(entry({ flat: 'a' }), 'initials')).toEqual([]);
-  });
 });
 
 describe('portraitSizeFor', () => {
