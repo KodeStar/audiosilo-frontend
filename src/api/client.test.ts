@@ -2520,6 +2520,7 @@ describe('ApiClient person portraits (capability person_portraits)', () => {
   it('lists the people with a portrait from GET /people/portraits', async () => {
     const person = {
       name: 'Ursula K. Le Guin',
+      role: 'author',
       person_id: 'ursula-k-le-guin',
       portraits: { flat: '1a2b3c4d', engraved: '5e6f7a8b' },
     };

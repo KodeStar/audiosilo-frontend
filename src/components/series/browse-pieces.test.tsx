@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react-native';
 
-import type { Book, PeopleList, PersonPortrait } from '@/api/types';
+import { portraitLookup, type PortraitLookup } from '@/api/portrait-lookup';
+import type { Book, PeopleList } from '@/api/types';
 import { settleFlashList } from '@/testing/flash-list';
 import { seriesBook } from '@/testing/series-fixtures';
 
@@ -45,8 +46,8 @@ jest.mock('@/stores/session', () => ({
   onConnectionRemoved: () => () => {},
 }));
 let mockCaps: Record<string, boolean | undefined> = {};
-// The people with a portrait, by name, per connection (`usePersonPortraits`).
-let mockPortraits: Record<string, Map<string, PersonPortrait>> = {};
+// The people with a portrait, by role and name, per connection (`usePersonPortraits`).
+let mockPortraits: Record<string, PortraitLookup> = {};
 let mockProgressOf: ProgressLookup = () => undefined;
 let mockSeries: {
   isPending: boolean;
@@ -462,11 +463,13 @@ describe('PersonPage', () => {
     expect(screen.getByRole('header', { name: 'Jim Butcher' })).toBeTruthy();
     expect(screen.queryByTestId('portrait-image', { includeHiddenElements: true })).toBeNull();
     mockPortraits = {
-      home: new Map([
-        [
-          'Jim Butcher',
-          { name: 'Jim Butcher', person_id: 'jim-butcher', portraits: { flat: 'f1' } },
-        ],
+      home: portraitLookup([
+        {
+          name: 'Jim Butcher',
+          role: 'author',
+          person_id: 'jim-butcher',
+          portraits: { flat: 'f1' },
+        },
       ]),
     };
     await show(<PersonPage kind="author" libraryId={1} name="Jim Butcher" />);

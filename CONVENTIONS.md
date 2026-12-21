@@ -6430,8 +6430,9 @@ the card. Authors / Narrators modes and the person pages are
 `people-mode.tsx` / `person-page.tsx` over `people-model.ts` (letter heads, portraits, books grouped
 by series). Every author and narrator `Portrait` (`portrait.tsx`) draws the illustrated portrait of
 capability `person_portraits` over its monogram: `usePersonPortraits(cid)` reads `/people/portraits`
-once per connection (1 h fresh, by exact name; a failed read is not asked again by each portrait
-mounting after it; initials only, the device's `portraitStyle` setting, mounts no reader at all),
+once per connection (1 h fresh, by role then exact name, `portraitLookup`: an author `Portrait`
+reads only the authors, a narrator only the narrators, never the other role; a failed read is not
+asked again by each portrait mounting after it; initials only, the device's `portraitStyle` setting, mounts no reader at all),
 `portraitStyles` orders the styles (the choice, then painted, engraved, flat, those the person has),
 a style that fails to load gives way to the next and the last to the monogram, a URI that failed
 online is not asked again this session (`failedPortraits`, a `failedImages` memo like `BookCover`'s, cleared on reconnect),

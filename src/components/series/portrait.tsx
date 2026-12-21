@@ -145,7 +145,8 @@ function IllustratedPortrait({
 }) {
   const api = useOptionalApi(connectionId);
   const cid = useCid(connectionId);
-  const entry = usePersonPortraits(connectionId)?.get(name);
+  // Only the role drawn: a name linked in the other role keeps its monogram here.
+  const entry = usePersonPortraits(connectionId)?.[kind].get(name);
   const px = thumbnail ?? portraitSizeFor(size, PixelRatio.get());
   const uris = useMemo(
     () =>

@@ -6,15 +6,27 @@ import type { Capabilities, PersonPortraitsResponse, ServerInfo } from '@/api/ty
 import { notifyQueriesSynchronously } from '@/testing/query-notify';
 
 // usePersonPortraits: one read of `/people/portraits` per connection, asked only of a server
-// that advertises `person_portraits`, handed back by name, and not asked again by every
+// that advertises `person_portraits`, handed back by role and name, and not asked again by every
 // reader that mounts after a failed read.
 function makeClient() {
   return {
     serverInfo: jest.fn<Promise<ServerInfo>, []>(),
     personPortraits: jest.fn<Promise<PersonPortraitsResponse>, [AbortSignal?]>(async () => ({
       people: [
-        { name: 'Jim Butcher', person_id: 'jim-butcher', portraits: { flat: '1a2b3c4d' } },
-        { name: 'Kate Reading', person_id: 'kate-reading', portraits: { painted: '5e6f7a8b' } },
+        {
+          name: 'Jim Butcher',
+          role: 'author',
+          person_id: 'jim-butcher',
+          portraits: { flat: '1a2b3c4d' },
+        },
+        {
+          name: 'Kate Reading',
+          role: 'narrator',
+          person_id: 'kate-reading',
+          portraits: { painted: '5e6f7a8b' },
+        },
+        { name: 'Zoe Doe', role: 'author', person_id: 'zoe-writes', portraits: { flat: 'aa' } },
+        { name: 'Zoe Doe', role: 'narrator', person_id: 'zoe-reads', portraits: { flat: 'bb' } },
       ],
     })),
   };
@@ -83,12 +95,38 @@ afterEach(() => {
 });
 
 describe('usePersonPortraits', () => {
-  it('hands back the people with a portrait by name', async () => {
+  it('hands back the people with a portrait by role and name', async () => {
     const { result } = await mount({ person_portraits: true }, () => usePersonPortraits());
     await waitFor(() => expect(result.current).toBeDefined());
-    expect(result.current?.get('Jim Butcher')?.portraits).toEqual({ flat: '1a2b3c4d' });
-    expect(result.current?.get('Kate Reading')?.person_id).toBe('kate-reading');
-    expect(result.current?.get('Nobody')).toBeUndefined();
+    expect(result.current?.author.get('Jim Butcher')?.portraits).toEqual({ flat: '1a2b3c4d' });
+    expect(result.current?.narrator.get('Kate Reading')?.person_id).toBe('kate-reading');
+    expect(result.current?.author.get('Nobody')).toBeUndefined();
+  });
+
+  it('keeps each role to itself: a name in both, or in only one', async () => {
+    const { result } = await mount({ person_portraits: true }, () => usePersonPortraits());
+    await waitFor(() => expect(result.current).toBeDefined());
+    expect(result.current?.author.get('Zoe Doe')?.person_id).toBe('zoe-writes');
+    expect(result.current?.narrator.get('Zoe Doe')?.person_id).toBe('zoe-reads');
+    expect(result.current?.narrator.get('Jim Butcher')).toBeUndefined();
+    expect(result.current?.author.get('Kate Reading')).toBeUndefined();
+  });
+
+  it('leaves out an entry in a role it does not know', async () => {
+    const { result } = await mount(
+      { person_portraits: true },
+      () => usePersonPortraits(),
+      (c) =>
+        c.personPortraits.mockResolvedValue({
+          people: [
+            // A role a later server might add.
+            { name: 'Ann Editor', role: 'editor' as 'author', person_id: 'ann', portraits: {} },
+          ],
+        }),
+    );
+    await waitFor(() => expect(result.current).toBeDefined());
+    expect(result.current?.author.get('Ann Editor')).toBeUndefined();
+    expect(result.current?.narrator.get('Ann Editor')).toBeUndefined();
   });
 
   it('asks once for every portrait on screen, and builds one lookup', async () => {

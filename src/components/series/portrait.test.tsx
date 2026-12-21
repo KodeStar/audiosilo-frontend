@@ -2,11 +2,12 @@ import { fireEvent, render, screen } from '@testing-library/react-native';
 import { PixelRatio } from 'react-native';
 
 import { ApiClient } from '@/api/client';
+import { portraitLookup, type PortraitLookup } from '@/api/portrait-lookup';
 import type { PersonPortrait } from '@/api/types';
 
-// The server's people with a portrait, by name (`usePersonPortraits`), and the connection
-// it was asked for.
-let mockPeople: Map<string, PersonPortrait> | undefined;
+// The server's people with a portrait, by role and name (`usePersonPortraits`), and the
+// connection it was asked for.
+let mockPeople: PortraitLookup | undefined;
 const mockUsePeople = jest.fn((_cid?: string) => mockPeople);
 jest.mock('@/api/hooks', () => ({
   usePersonPortraits: (cid?: string) => mockUsePeople(cid),
@@ -79,14 +80,17 @@ describe('Portrait', () => {
 describe('Portrait, illustrated (person_portraits)', () => {
   const jim: PersonPortrait = {
     name: 'Jim Butcher',
+    role: 'author',
     person_id: 'jim-butcher',
     portraits: { flat: 'f1', engraved: 'e1' },
   };
+  /** The lookup with `p` linked as both an author and a narrator. */
+  const both = (p: PersonPortrait) => portraitLookup([p, { ...p, role: 'narrator' }]);
   const image = () => screen.queryByTestId('portrait-image', hidden);
   const style = () => new URL(image()!.props.source.uri).searchParams.get('style');
 
   beforeEach(() => {
-    mockPeople = new Map([[jim.name, jim]]);
+    mockPeople = both(jim);
     useSettings.setState({ portraitStyle: 'painted' });
     jest.spyOn(PixelRatio, 'get').mockReturnValue(2);
     resetPortraitMemo();
@@ -118,10 +122,10 @@ describe('Portrait, illustrated (person_portraits)', () => {
   it('falls back to engraved, then flat, when the chosen style is missing', async () => {
     await render(<Portrait name="Jim Butcher" kind="author" size={40} />);
     expect(style()).toBe('engraved');
-    mockPeople = new Map([[jim.name, { ...jim, portraits: { flat: 'f1' } }]]);
+    mockPeople = both({ ...jim, portraits: { flat: 'f1' } });
     await render(<Portrait name="Jim Butcher" kind="author" size={40} />);
     expect(style()).toBe('flat');
-    mockPeople = new Map([[jim.name, jim]]);
+    mockPeople = both(jim);
     useSettings.setState({ portraitStyle: 'flat' });
     await render(<Portrait name="Jim Butcher" kind="author" size={40} />);
     expect(style()).toBe('flat');
@@ -184,8 +188,29 @@ describe('Portrait, illustrated (person_portraits)', () => {
     expect(image()).toBeNull();
   });
 
+  it('picks the portrait of the role it draws when a name is linked in both', async () => {
+    mockPeople = portraitLookup([
+      { ...jim, person_id: 'jim-the-writer', portraits: { engraved: 'w1' } },
+      { ...jim, role: 'narrator', person_id: 'jim-the-reader', portraits: { engraved: 'r1' } },
+    ]);
+    const person = () => new URL(image()!.props.source.uri).searchParams.get('person');
+    await render(<Portrait name="Jim Butcher" kind="author" size={40} />);
+    expect(person()).toBe('jim-the-writer');
+    await render(<Portrait name="Jim Butcher" kind="narrator" size={40} />);
+    expect(person()).toBe('jim-the-reader');
+  });
+
+  it("draws an author's monogram for a name linked only as a narrator", async () => {
+    mockPeople = portraitLookup([{ ...jim, role: 'narrator' }]);
+    await render(<Portrait name="Jim Butcher" kind="author" size={40} />);
+    expect(image()).toBeNull();
+    expect(screen.getByText('JB', hidden)).toBeTruthy();
+    await render(<Portrait name="Jim Butcher" kind="narrator" size={40} />);
+    expect(image()).toBeTruthy();
+  });
+
   it('never pictures a listener', async () => {
-    mockPeople = new Map([['sam', { ...jim, name: 'sam' }]]);
+    mockPeople = both({ ...jim, name: 'sam' });
     mockUsePeople.mockClear();
     await render(<Portrait name="sam" kind="user" size={38} />);
     expect(image()).toBeNull();

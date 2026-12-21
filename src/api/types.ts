@@ -753,12 +753,18 @@ export type PortraitStyle = 'painted' | 'engraved' | 'flat';
  * side). Any other value is a 400. */
 export type PortraitSize = 96 | 160 | 320 | 640;
 
-/** One person of `GET /people/portraits`: `name` is the exact spelling in the caller's
- * books (an author or narrator field, split into names), `person_id` the community
- * catalogue's id, and `portraits` the styles it has, each mapped to its version (the
- * `v` of `client.portraitUrl`, a cache buster). A style it lacks is absent. */
+/** The credit a portrait of `GET /people/portraits` is for. */
+export type PortraitRole = 'author' | 'narrator';
+
+/** One person of `GET /people/portraits`, in one role: `name` is the exact spelling in
+ * the caller's books (an author or narrator field, split into names) and `role` the field
+ * it was linked from, so a name credited both ways is listed once per role (and may be
+ * linked in only one: a wrong face is worse than a monogram). `person_id` is the community
+ * catalogue's id, and `portraits` the styles it has, each mapped to its version (the `v`
+ * of `client.portraitUrl`, a cache buster). A style it lacks is absent. */
 export type PersonPortrait = {
   name: string;
+  role: PortraitRole;
   person_id: string;
   portraits: Partial<Record<PortraitStyle, string>>;
 };

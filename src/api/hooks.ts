@@ -125,6 +125,7 @@ import {
 } from './server-read-error';
 import { resolveClient } from './connection-clients';
 import { isFavouriteOf } from './favourite-match';
+import { portraitLookup, type PortraitLookup } from './portrait-lookup';
 import { queryClient, useApi, useApis, useCid, useOptionalApi } from './provider';
 import { noteFailure, useReachability } from './reachability';
 
@@ -162,7 +163,6 @@ import type {
   NotePatch,
   Page,
   PageQuery,
-  PersonPortrait,
   PersonPortraitsResponse,
   PodcastEpisodeOrder,
   PodcastEpisodePage,
@@ -3993,34 +3993,35 @@ export function useUpcomingAll(): {
  * once an hour. */
 const PERSON_PORTRAITS_STALE_MS = 60 * 60 * 1000;
 
-/** Each answer's list by name, built once however many portraits read it (`select` runs per
+/** Each answer's lookup, built once however many portraits read it (`select` runs per
  * observer, and a grid has one per card). */
-const portraitMaps = new WeakMap<PersonPortraitsResponse, Map<string, PersonPortrait>>();
+const portraitLookups = new WeakMap<PersonPortraitsResponse, PortraitLookup>();
 
-/** The list by name (the exact spelling in the books). */
-function portraitsByName(r: PersonPortraitsResponse): Map<string, PersonPortrait> {
-  let byName = portraitMaps.get(r);
-  if (!byName) {
-    byName = new Map(r.people.map((p) => [p.name, p]));
-    portraitMaps.set(r, byName);
+/** The list by role, then by name (the exact spelling in the books). */
+function portraitsByRole(r: PersonPortraitsResponse): PortraitLookup {
+  let lookup = portraitLookups.get(r);
+  if (!lookup) {
+    lookup = portraitLookup(r.people);
+    portraitLookups.set(r, lookup);
   }
-  return byName;
+  return lookup;
 }
 
-/** The people of the connection's books that have a portrait, by name: `undefined` until
- * known, and always on a server without `person_portraits` (never asked: `skipToken`; the
- * initials-only choice mounts no reader at all, `Portrait`). One read per connection,
+/** The people of the connection's books that have a portrait, by role, then name (a
+ * `Portrait` reads only the role it draws): `undefined` until known, and always on a
+ * server without `person_portraits` (never asked: `skipToken`; the initials-only choice
+ * mounts no reader at all, `Portrait`). One read per connection,
  * shared by every `Portrait` on screen. A read that failed is not asked again by each
  * portrait that mounts after it (`retryOnMount: false`, as `/server`'s): a palette
  * keystroke or a grid's new cells would each ask a failing server again. A retry, a
  * reconnect or the list falling out of the cache asks again. */
-export function usePersonPortraits(connectionId?: string): Map<string, PersonPortrait> | undefined {
+export function usePersonPortraits(connectionId?: string): PortraitLookup | undefined {
   return useCapabilityQuery(
     'person_portraits',
     qk.personPortraits,
     (api, signal) => api.personPortraits(signal),
     connectionId,
-    { staleTime: PERSON_PORTRAITS_STALE_MS, retryOnMount: false, select: portraitsByName },
+    { staleTime: PERSON_PORTRAITS_STALE_MS, retryOnMount: false, select: portraitsByRole },
   ).data;
 }
 

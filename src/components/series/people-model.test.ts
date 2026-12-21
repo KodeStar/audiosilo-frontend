@@ -144,6 +144,7 @@ describe('portrait colours', () => {
 describe('portraitStyles', () => {
   const entry = (portraits: Record<string, string>) => ({
     name: 'Jim Butcher',
+    role: 'author' as const,
     person_id: 'jim-butcher',
     portraits,
   });
