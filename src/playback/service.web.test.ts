@@ -1,3 +1,5 @@
+import { END_STEPS, FakeAudio } from '@/testing/fake-audio';
+
 import {
   ARTWORK_FETCH_MS,
   createPlaybackService,
@@ -60,89 +62,7 @@ describe('hasAirPlayPicker', () => {
   });
 });
 
-// --- The engine over a fake <audio> --------------------------------------------
-// Models the parts of HTMLMediaElement the engine leans on, including the load
-// algorithm's reset of `currentTime` and of `playbackRate` to `defaultPlaybackRate`
-// (which is what a transcoded seek, a new src each time, runs into), its silent pause
-// (no 'pause' event, so a pause() inside a load fires none either), and the natural
-// end's 'pause' before 'ended'.
-class FakeAudio {
-  static all: FakeAudio[] = [];
-  /** Every `src` set, with the `crossOrigin` in force when it was. */
-  srcLog: { src: string; crossOrigin: string | null }[] = [];
-  crossOrigin: string | null = null;
-  private source = '';
-  get src() {
-    return this.source;
-  }
-  set src(value: string) {
-    this.source = value;
-    this.srcLog.push({ src: value, crossOrigin: this.crossOrigin });
-  }
-  preload = '';
-  volume = 1;
-  currentTime = 0;
-  duration = Number.NaN;
-  paused = true;
-  ended = false;
-  readyState = 0;
-  /** A MediaError once the source failed (set with `fail()`), else null. */
-  error: { code: number } | null = null;
-  playbackRate = 1;
-  defaultPlaybackRate = 1;
-  loads = 0;
-  plays = 0;
-  private listeners = new Map<string, Set<() => void>>();
-  constructor() {
-    FakeAudio.all.push(this);
-  }
-  addEventListener(type: string, fn: () => void) {
-    if (!this.listeners.has(type)) this.listeners.set(type, new Set());
-    this.listeners.get(type)!.add(fn);
-  }
-  removeEventListener(type: string, fn: () => void) {
-    this.listeners.get(type)?.delete(fn);
-  }
-  emit(type: string) {
-    for (const fn of [...(this.listeners.get(type) ?? [])]) fn();
-  }
-  load() {
-    this.loads++;
-    this.error = null;
-    this.currentTime = 0;
-    this.ended = false;
-    this.paused = true; // silently: the load algorithm fires no 'pause'
-    this.playbackRate = this.defaultPlaybackRate;
-  }
-  play() {
-    this.plays++;
-    this.paused = false;
-    return Promise.resolve();
-  }
-  pause() {
-    if (this.paused) return; // already paused: no event
-    this.paused = true;
-    this.emit('pause');
-  }
-  /** Play out to the end of the resource: the element pauses itself, then ends. */
-  reachEnd() {
-    this.ended = true;
-    if (!this.paused) {
-      this.paused = true;
-      this.emit('pause');
-    }
-    this.emit('ended');
-  }
-  /** The source failed to load: the element errors (MEDIA_ERR_SRC_NOT_SUPPORTED). */
-  fail() {
-    this.error = { code: 4 };
-    this.emit('error');
-  }
-  removeAttribute(name: string) {
-    if (name === 'src') this.src = '';
-  }
-}
-
+// --- The engine over a fake <audio> (`FakeAudio`) ------------------------------
 const STREAM = 'https://s/api/v1/libraries/2/stream?path=A%2F01.ac3&transcode=1&token=k';
 const STREAM2 = 'https://s/api/v1/libraries/2/stream?path=A%2F02.ac3&transcode=1&token=k';
 const transcodedTracks: PlaybackTrack[] = [
@@ -611,6 +531,18 @@ describe('WebPlaybackService (transcoded tracks)', () => {
     expect(svc.getSnapshot().state).toBe('ended');
   });
 
+  it('a pause as a stream dies early holds where it stopped', async () => {
+    await startPlaying(0);
+    const a = el();
+    const plays = a.plays;
+    a.currentTime = 400; // the connection died at 400 of 1000
+    await a.reachEndWith('pause', () => svc.pause());
+    a.emit('loadedmetadata');
+    expect(a.src).toBe(`${STREAM}&t=400`);
+    expect(a.plays).toBe(plays);
+    expect(svc.getSnapshot()).toMatchObject({ trackIndex: 0, position: 400, state: 'paused' });
+  });
+
   it('swaps from a transcoded stream to the local copy with no offset left over', async () => {
     jest.useFakeTimers();
     try {
@@ -924,6 +856,76 @@ describe('WebPlaybackService file boundaries (direct tracks)', () => {
     expect(a.plays).toBe(plays);
     expect(a.paused).toBe(true);
     expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, state: 'paused' });
+  });
+
+  // fe#681: the element has ended, so a pause() there does nothing to it, and the next file
+  // loaded playing.
+  it.each(END_STEPS)(
+    "a pause at the '%s' of a file's end holds: the next file waits at its start",
+    async (step) => {
+      await startPlaying(0);
+      const a = el();
+      const plays = a.plays;
+      await a.reachEndWith(step, () => svc.pause());
+      a.emit('loadedmetadata');
+      expect(a.src).toBe(FILE2);
+      expect(a.plays).toBe(plays);
+      expect(a.paused).toBe(true);
+      // Settled on `paused`, never left on a spinner.
+      expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 0, state: 'paused' });
+      // Play goes on from there, and the next end plays on again by itself.
+      await svc.play();
+      a.emit('playing');
+      expect(a.src).toBe(FILE2);
+      expect(a.plays).toBe(plays + 1);
+      expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, state: 'playing' });
+    },
+  );
+
+  it('a play pressed after a pause at the end of a file plays on into the next', async () => {
+    await startPlaying(0);
+    const a = el();
+    const plays = a.plays;
+    await a.reachEndWith('pause', () => svc.pause());
+    await svc.play(); // before the next file's metadata
+    a.emit('loadedmetadata');
+    a.emit('playing');
+    expect(a.plays).toBeGreaterThan(plays);
+    expect(a.paused).toBe(false);
+    expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, state: 'playing' });
+  });
+
+  it('a paused file sought to its end moves on to the next without playing it', async () => {
+    await startPlaying(0);
+    const a = el();
+    await svc.pause();
+    const plays = a.plays;
+    await svc.seekTo(600);
+    a.reachEnd(); // a browser ends a paused element sought to its end too
+    a.emit('loadedmetadata');
+    expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, state: 'paused' });
+    expect(a.plays).toBe(plays);
+  });
+
+  it('a pause at the end of the last file still ends the book, and no skip after it plays', async () => {
+    await startPlaying(1);
+    const a = el();
+    await a.reachEndWith('timeupdate', () => svc.pause());
+    expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, state: 'ended' });
+    const plays = a.plays;
+    await svc.skipToTrack(0, 30);
+    a.emit('loadedmetadata');
+    expect(a.plays).toBe(plays);
+  });
+
+  it('a skip after the book played out waits for the play button', async () => {
+    await startPlaying(1);
+    const a = el();
+    a.reachEnd();
+    const plays = a.plays;
+    await svc.skipToTrack(0, 30);
+    a.emit('loadedmetadata');
+    expect(a.plays).toBe(plays);
   });
 
   it('a skip while the next file loads keeps playing', async () => {

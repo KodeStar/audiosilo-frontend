@@ -203,6 +203,7 @@ import {
   localMoveCount,
   NETWORK_WATCH_LINGER_MS,
   onPickedUpAgain,
+  pausedSincePlay,
   selectBookKey,
   selectBookPosition,
   selectCurrentChapter,
@@ -1267,6 +1268,35 @@ describe('stall watchdog promotes a stuck loading to error', () => {
 });
 
 // --- clampRate (reached via setRate) ---------------------------------------
+
+// What holds the next book when the pause landed as the last file ended (fe#681).
+describe('pausedSincePlay', () => {
+  it.each<[string, () => unknown]>([
+    ['a pause pressed in the app', () => usePlayer.getState().toggle()],
+    ["the store's pause (the sleep timer)", () => usePlayer.getState().pause()],
+    ['a pause on the OS controls', () => pauseAsked?.()],
+  ])('%s stands until a play', async (_name, pause) => {
+    await startBook(makeBook(), 0);
+    pushSnapshot(snap('playing', 10));
+    expect(pausedSincePlay()).toBe(false);
+    await pause();
+    expect(pausedSincePlay()).toBe(true);
+    pushSnapshot(snap('ended', 100));
+    expect(pausedSincePlay()).toBe(true);
+    // A play the engine begins by itself (the car, a headset) ends it too.
+    pushSnapshot(snap('playing', 10));
+    expect(pausedSincePlay()).toBe(false);
+  });
+
+  it('a play asked for ends it at once', async () => {
+    await startBook(makeBook(), 0);
+    pushSnapshot(snap('playing', 10));
+    await usePlayer.getState().toggle();
+    pushSnapshot(snap('paused', 10));
+    await usePlayer.getState().toggle();
+    expect(pausedSincePlay()).toBe(false);
+  });
+});
 
 describe('a browser autoplay refusal reads as a plain pause', () => {
   const blockNextPlay = () =>

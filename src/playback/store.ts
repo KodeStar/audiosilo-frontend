@@ -234,6 +234,11 @@ let playOnStops = 0;
 /** The play attempt (`playAttempts`) the last of those pauses came in: no play asked since while
  * it is still the latest (`retry`). */
 let pausedAttempt = -1;
+/** A pause was asked for since the last play: the app's own and the sleep timer's
+ * (`stopPlayOnThroughStall`), and the OS controls' where the engine tells of them
+ * (`onPauseAsked`: the web, Android). Read as a book ends (`pausedSincePlay`). Unlike
+ * `pausedAttempt`, a play the engine begins by itself ends it too. */
+let pausedSince = false;
 /** How long a move asked to play on keeps its stalled engine waiting (ms, from the ask). */
 const SEEK_PLAY_ON_MS = 30_000;
 /** A play asked of the engine from outside the app that the store follows
@@ -4312,10 +4317,12 @@ export function playOnThroughStall(): void {
 /** The listener paused, or the sleep timer ran out, while a move asked to play on was on its way
  * (`playOnDue`) or held in its stall (`seekPlayOn`): an engine held so is stopped now, or it would
  * start playing once the move lands, with nothing in the store asking it to (`pause` no-ops on an
- * error). */
+ * error). Also notes the pause, for `retry` (`pausedAttempt`) and the end of the book
+ * (`pausedSincePlay`). */
 export function stopPlayOnThroughStall(): void {
   playOnStops++;
   pausedAttempt = playAttempts;
+  pausedSince = true;
   endSeekPlayOn(true);
 }
 
@@ -4429,6 +4436,7 @@ function playAskedFromOutside() {
  * store's own starts and an OS-controls play the engine starts by itself. */
 function notePlayAsked(askedAt: number, intent: typeof playIntent) {
   pauseFenceUntil = 0;
+  pausedSince = false;
   playAttempts++;
   cancelTabSwapMoves();
   playAskedAt = askedAt;
@@ -4465,6 +4473,10 @@ function clearPlaybackIntent() {
   outsidePlay = null;
   cancelStallWatchdog();
 }
+
+/** Whether a pause was asked for since the last play: read as a book ends, so one that landed
+ * just as its last file did keeps the next book from starting by itself (fe#681). */
+export const pausedSincePlay = () => pausedSince;
 
 /** Start the engine. The browser's autoplay refusal (web, no user gesture yet: a cold
  * `/player` deep link) is a plain pause, not a failure: drop the intent (so the stall
@@ -5089,6 +5101,7 @@ async function createService(): Promise<PlaybackService> {
         // Reached playback - the stream is alive and we're no longer "connecting".
         wantsPlayback = true;
         startingPlayback = false;
+        pausedSince = false;
         outsidePlay = null;
         playedOut = null;
         endSeekPlayOn(false);
@@ -5338,8 +5351,10 @@ async function createService(): Promise<PlaybackService> {
   // A Media Session Pause or refused Play ends a web request still waiting for audio.
   // Native (Android): the engine stopped wanting to play, so the watchdog's pause has reached
   // it: a `playing` from here is a new play (a car or headset play the engine did not tell
-  // of), never a report from before the pause.
+  // of), never a report from before the pause. Either holds the next book should this one
+  // end now (`pausedSincePlay`).
   svc.onPauseAsked?.(() => {
+    pausedSince = true;
     if (playIntent === 'remote') playIntent = null;
     pauseFenceUntil = 0;
   });
@@ -7115,6 +7130,9 @@ async function adoptNow(
     beginPlaybackAttempt();
   } else if (playing) {
     wantsPlayback = true;
+    // Played by the engine with no play asked here: a pause of an earlier book never holds
+    // this one's end (`pausedSincePlay`), as no engine transition clears it.
+    pausedSince = false;
     // Before the first save: the place reconcile holds the saves while it asks the server,
     // so this place can't overwrite another device's newer one (last-write-wins).
     void pickedUpAgainListener?.();

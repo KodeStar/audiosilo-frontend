@@ -325,7 +325,8 @@ export interface PlaybackService {
    * before the state that comes with it. A pause the store sent has reached the engine, so a
    * `playing` it reports from here is a new play (the fence of a pause the store sent ends,
    * `pauseFenceUntil`). Web Media Session also tells of its Pause or a refused Play, which
-   * cancels that remote play request before a playing report. Optional.
+   * cancels that remote play request before a playing report. Either keeps the next book from
+   * starting by itself when this one ends now (the store's `pausedSincePlay`). Optional.
    */
   onPauseAsked?(handler: (() => void) | null): void;
   /**
