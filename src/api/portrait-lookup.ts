@@ -6,9 +6,10 @@ import type { PersonPortrait, PortraitRole } from '@/api/types';
 export type PortraitLookup = Record<PortraitRole, Map<string, PersonPortrait>>;
 
 /** The people of `GET /people/portraits` as a `PortraitLookup`. An entry in a role this
- * player doesn't know is left out. */
+ * player doesn't know is left out (an own key only: a role such as `constructor` names
+ * no `Map`). */
 export function portraitLookup(people: readonly PersonPortrait[]): PortraitLookup {
   const lookup: PortraitLookup = { author: new Map(), narrator: new Map() };
-  for (const p of people) lookup[p.role]?.set(p.name, p);
+  for (const p of people) if (Object.hasOwn(lookup, p.role)) lookup[p.role].set(p.name, p);
   return lookup;
 }

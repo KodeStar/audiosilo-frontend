@@ -121,6 +121,10 @@ describe('usePersonPortraits', () => {
           people: [
             // A role a later server might add.
             { name: 'Ann Editor', role: 'editor' as 'author', person_id: 'ann', portraits: {} },
+            // Roles that name an object's own built-ins, not a role.
+            { name: 'Ann Editor', role: 'constructor' as 'author', person_id: 'c', portraits: {} },
+            { name: 'Ann Editor', role: '__proto__' as 'author', person_id: 'p', portraits: {} },
+            { name: 'Ann Editor', role: 'toString' as 'author', person_id: 't', portraits: {} },
           ],
         }),
     );
@@ -137,7 +141,7 @@ describe('usePersonPortraits', () => {
     ]);
     await waitFor(() => expect(result.current.every(Boolean)).toBe(true));
     expect(mockClients.c1.personPortraits).toHaveBeenCalledTimes(1);
-    // One lookup by name, shared by every reader.
+    // One lookup by role and name, shared by every reader.
     expect(result.current[1]).toBe(result.current[0]);
     expect(result.current[2]).toBe(result.current[0]);
   });
