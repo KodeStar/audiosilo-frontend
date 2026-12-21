@@ -155,7 +155,9 @@ import {
   onOtherBookReported,
   onPartialDownloadEnd,
   onPickedUpAgain,
+  pausedSincePlay,
   resumeOtherBook,
+  stopPlayOnThroughStall,
   usePlayer,
 } from './store';
 /* eslint-enable import/first */
@@ -396,6 +398,17 @@ describe('adoptLoaded', () => {
     answer({ kind: 'empty' });
     await starting;
     expect(usePlayer.getState().nowPlaying?.path).toBe('Y');
+  });
+
+  // fe#681: the store shows this play itself, so no engine `playing` transition clears a pause
+  // made earlier; left standing, the adopted book's end was held as one paused as it ended.
+  it('a book adopted playing is not held at its end by an earlier pause', async () => {
+    useDownloads.setState({ entries: { 'c1:2:B': downloadedB() } });
+    stopPlayOnThroughStall(); // the listener paused another book earlier
+    expect(pausedSincePlay()).toBe(true);
+    await usePlayer.getState().adoptLoaded(loadedB({ playing: true }));
+    expect(usePlayer.getState().snapshot.state).toBe('playing');
+    expect(pausedSincePlay()).toBe(false);
   });
 
   it('sends a speed outside the range back to the engine, clamped', async () => {

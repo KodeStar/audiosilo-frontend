@@ -7130,6 +7130,9 @@ async function adoptNow(
     beginPlaybackAttempt();
   } else if (playing) {
     wantsPlayback = true;
+    // Played by the engine with no play asked here: a pause of an earlier book never holds
+    // this one's end (`pausedSincePlay`), as no engine transition clears it.
+    pausedSince = false;
     // Before the first save: the place reconcile holds the saves while it asks the server,
     // so this place can't overwrite another device's newer one (last-write-wins).
     void pickedUpAgainListener?.();
