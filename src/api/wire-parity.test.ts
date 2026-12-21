@@ -71,6 +71,7 @@ const ENVELOPES: Record<string, string> = {
   'reader-token-create': 'T.ReaderTokenCreated',
   'member-reader-tokens': 'T.MemberReaderTokensResponse',
   'podcast-shows': 'T.PodcastShowsResponse',
+  'people-portraits': 'T.PersonPortraitsResponse',
   'admin-modules': 'T.AdminModules',
 };
 
