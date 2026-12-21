@@ -4,15 +4,18 @@ import { PixelRatio } from 'react-native';
 import { ApiClient } from '@/api/client';
 import type { PersonPortrait } from '@/api/types';
 
-// The server's people with a portrait, by name (`usePersonPortraits`), and what it was
-// asked with: the connection and whether the read may run.
+// The server's people with a portrait, by name (`usePersonPortraits`), and the connection
+// it was asked for.
 let mockPeople: Map<string, PersonPortrait> | undefined;
-const mockUsePeople = jest.fn((_cid?: string, _ready?: boolean) => mockPeople);
+const mockUsePeople = jest.fn((_cid?: string) => mockPeople);
 jest.mock('@/api/hooks', () => ({
-  usePersonPortraits: (cid?: string, ready?: boolean) => mockUsePeople(cid, ready),
+  usePersonPortraits: (cid?: string) => mockUsePeople(cid),
 }));
 const mockApi = new ApiClient('https://h', 'tok');
-jest.mock('@/api/provider', () => ({ useOptionalApi: () => mockApi }));
+jest.mock('@/api/provider', () => ({
+  useOptionalApi: () => mockApi,
+  useCid: (id?: string) => id ?? 'c1',
+}));
 jest.mock('expo-image', () => {
   const { View } = jest.requireActual('react-native');
   return { Image: (props: object) => <View {...props} /> };
@@ -21,8 +24,10 @@ jest.mock('expo-image', () => {
 /* eslint-disable import/first */
 import { useSettings } from '@/stores/settings';
 
+import { useReachability } from '@/api/reachability';
+
 import { portraitColors } from './people-model';
-import { Portrait, RING_ROOM } from './portrait';
+import { Portrait, resetPortraitMemo, RING_ROOM } from './portrait';
 /* eslint-enable import/first */
 
 // A portrait is hidden from screen readers, so every query includes hidden elements.
@@ -84,11 +89,13 @@ describe('Portrait, illustrated (person_portraits)', () => {
     mockPeople = new Map([[jim.name, jim]]);
     useSettings.setState({ portraitStyle: 'painted' });
     jest.spyOn(PixelRatio, 'get').mockReturnValue(2);
+    resetPortraitMemo();
+    useReachability.setState({ online: {} });
   });
 
   it("draws the person's portrait from their server over the monogram, in its shape", async () => {
     await render(<Portrait name="Jim Butcher" kind="author" size={96} connectionId="c2" />);
-    expect(mockUsePeople).toHaveBeenLastCalledWith('c2', true);
+    expect(mockUsePeople).toHaveBeenLastCalledWith('c2');
     const src = image()!.props.source;
     expect(src.uri).toBe(
       'https://h/api/v1/meta/portrait?person=jim-butcher&style=engraved&size=320&v=e1&token=tok',
@@ -130,11 +137,43 @@ describe('Portrait, illustrated (person_portraits)', () => {
     expect(screen.getByText('JB', hidden)).toBeTruthy();
   });
 
+  it('does not ask again for a portrait that failed, on a remount or in another place', async () => {
+    await render(<Portrait name="Jim Butcher" kind="author" size={40} />);
+    await fireEvent(image()!, 'error');
+    expect(style()).toBe('flat');
+    await render(<Portrait name="Jim Butcher" kind="narrator" size={40} />);
+    expect(style()).toBe('flat');
+  });
+
+  it('asks again for one that failed while its server was down', async () => {
+    useReachability.setState({ online: { c1: false } });
+    await render(<Portrait name="Jim Butcher" kind="author" size={40} />);
+    await fireEvent(image()!, 'error');
+    expect(style()).toBe('flat');
+    useReachability.setState({ online: {} });
+    await render(<Portrait name="Jim Butcher" kind="author" size={40} />);
+    expect(style()).toBe('engraved');
+  });
+
   it('asks nothing for initials only', async () => {
+    mockUsePeople.mockClear();
     useSettings.setState({ portraitStyle: 'initials' });
     await render(<Portrait name="Jim Butcher" kind="author" size={40} />);
-    expect(mockUsePeople).toHaveBeenLastCalledWith(undefined, false);
     expect(image()).toBeNull();
+    expect(screen.getByText('JB', hidden)).toBeTruthy();
+    expect(mockUsePeople).not.toHaveBeenCalled();
+  });
+
+  it('asks nothing on a share retry (plain)', async () => {
+    mockUsePeople.mockClear();
+    await render(<Portrait name="Jim Butcher" kind="author" size={40} plain />);
+    expect(image()).toBeNull();
+    expect(mockUsePeople).not.toHaveBeenCalled();
+  });
+
+  it('asks for the size it is given instead of the screen one', async () => {
+    await render(<Portrait name="Jim Butcher" kind="author" size={64} thumbnail={640} />);
+    expect(new URL(image()!.props.source.uri).searchParams.get('size')).toBe('640');
   });
 
   it('draws the monogram for a person with no portrait, or before the list is known', async () => {

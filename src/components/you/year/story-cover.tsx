@@ -5,7 +5,7 @@ import { PlainCover, type StoryCoverProps } from './plain-cover';
 import { SHARE_WIDTH } from './share-types';
 
 /** How much larger than the card on screen a shared card is drawn. */
-const SHARE_SCALE = SHARE_WIDTH / CARD_DESIGN_WIDTH;
+export const SHARE_SCALE = SHARE_WIDTH / CARD_DESIGN_WIDTH;
 
 /**
  * A book's cover on a story card: the app's `BookCover` (on the web a plain `?token=`

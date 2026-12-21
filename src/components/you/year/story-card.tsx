@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { View } from 'react-native';
 
 import { Logo } from '@/components/brand/logo';
+import { portraitSizeFor } from '@/components/series/people-model';
 import { Portrait } from '@/components/series/portrait';
 import { Icon } from '@/components/ui/icon';
 import { tabularNums } from '@/theme/tabular-nums';
@@ -10,7 +11,7 @@ import { colors } from '@/theme/tokens';
 import { CARD_DESIGN_WIDTH, cardHeight } from './card-size';
 import { StoryBackground } from './story-background';
 import { StoryClock } from './story-clock';
-import { StoryCoverArt } from './story-cover';
+import { SHARE_SCALE, StoryCoverArt } from './story-cover';
 import { StreakGrid, Tower } from './story-pieces';
 import { StoryText } from './story-text';
 import type { CardCopy } from './year-copy';
@@ -24,8 +25,9 @@ const BRAND = 'AudioSilo';
  * `YearCards()`), drawn at any width as a 9:16 picture: its theme's ground, then the
  * card's words (`cardCopy`) and drawing. The SAME component is what the story shows and
  * what a share captures, so it holds no controls: the progress bars and the tap zones are
- * the stage's, laid over it. `plainCovers` draws covers as title blocks (a share's second
- * try).
+ * the stage's, laid over it. `plainCovers` draws covers as title blocks and people as their
+ * monograms (a share's second try: no server image at all). A person's portrait, like a
+ * cover, is asked for at the size of the 1080-wide share image.
  */
 export function StoryCard({
   card,
@@ -134,6 +136,8 @@ function CardBody({
               kind="narrator"
               size={140 * u}
               connectionId={connectionId}
+              plain={plainCovers}
+              thumbnail={portraitSizeFor(140 * u, SHARE_SCALE)}
             />
           </View>
           {copy.title ? <Heading u={u}>{copy.title}</Heading> : null}
@@ -185,6 +189,8 @@ function CardBody({
                   kind="author"
                   size={64 * u}
                   connectionId={connectionId}
+                  plain={plainCovers}
+                  thumbnail={portraitSizeFor(64 * u, SHARE_SCALE)}
                 />
               ) : (
                 <View

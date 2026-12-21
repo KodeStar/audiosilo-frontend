@@ -6,8 +6,8 @@ import type { Capabilities, PersonPortraitsResponse, ServerInfo } from '@/api/ty
 import { notifyQueriesSynchronously } from '@/testing/query-notify';
 
 // usePersonPortraits: one read of `/people/portraits` per connection, asked only of a server
-// that advertises `person_portraits` and only while the caller is `ready` (the initials-only
-// choice is not), handed back by name.
+// that advertises `person_portraits`, handed back by name, and not asked again by every
+// reader that mounts after a failed read.
 function makeClient() {
   return {
     serverInfo: jest.fn<Promise<ServerInfo>, []>(),
@@ -59,9 +59,14 @@ function server(caps: Partial<Capabilities>): ServerInfo {
   };
 }
 
-async function mount<T>(caps: Partial<Capabilities>, useHooks: () => T) {
+async function mount<T>(
+  caps: Partial<Capabilities>,
+  useHooks: () => T,
+  setup?: (client: ReturnType<typeof makeClient>) => void,
+) {
   mockClients.c1 = makeClient();
   mockClients.c1.serverInfo.mockResolvedValue(server(caps));
+  setup?.(mockClients.c1);
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
   });
@@ -112,13 +117,22 @@ describe('usePersonPortraits', () => {
     expect(mockClients.c1.personPortraits).not.toHaveBeenCalled();
   });
 
-  it('asks nothing while not ready (initials only)', async () => {
-    const { result } = await mount({ person_portraits: true }, () => ({
-      known: useCapability('person_portraits'),
-      people: usePersonPortraits(undefined, false),
-    }));
-    await waitFor(() => expect(result.current.known).toBe(true));
-    expect(result.current.people).toBeUndefined();
-    expect(mockClients.c1.personPortraits).not.toHaveBeenCalled();
+  it('does not ask a failed read again for each portrait that mounts after it', async () => {
+    const first = await mount(
+      { person_portraits: true },
+      () => ({ known: useCapability('person_portraits'), people: usePersonPortraits() }),
+      (c) => c.personPortraits.mockRejectedValue(new Error('boom')),
+    );
+    const client = mockClients.c1;
+    await waitFor(() => expect(first.result.current.known).toBe(true));
+    await waitFor(() => expect(client.personPortraits).toHaveBeenCalledTimes(1));
+    // A later reader of the same cache (a grid's next cell, a palette row).
+    const qc = queryClients[queryClients.length - 1];
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    );
+    const later = await renderHook(() => usePersonPortraits(), { wrapper });
+    expect(later.result.current).toBeUndefined();
+    expect(client.personPortraits).toHaveBeenCalledTimes(1);
   });
 });

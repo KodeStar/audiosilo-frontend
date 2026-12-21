@@ -16,6 +16,7 @@ jest.mock('expo-router', () => ({
 jest.mock('@/lib/layout', () => ({ useLayout: () => 'desktop' }));
 jest.mock('@/downloads/engine', () => ({ engine: { supported: true } }));
 jest.mock('@/api/provider', () => ({
+  useCid: (id?: string) => id ?? 'c1',
   useOptionalApi: () => null,
   useApi: () => ({
     coverUrl: (_lib: number, path: string, o?: { version?: string }) =>

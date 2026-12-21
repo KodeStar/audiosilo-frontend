@@ -718,6 +718,9 @@ type CapabilityOptions<T, S, K extends QueryKey> = {
   enabled?: boolean;
   staleTime?: number;
   retry?: boolean;
+  /** React Query's own: false, a read that failed is not asked again by an observer
+   * mounting after it. */
+  retryOnMount?: boolean;
   refetchInterval?: (query: Query<T, Error, T, K>) => number | false;
   select?: (data: T) => S;
   /** React Query's own: false, the caller reads no updates and is no observer of the
@@ -747,6 +750,7 @@ function useCapabilitySpec<T, S = T, K extends QueryKey = QueryKey>(
     ...(opts.enabled !== undefined ? { enabled: opts.enabled } : {}),
     ...(opts.staleTime !== undefined ? { staleTime: opts.staleTime } : {}),
     ...(opts.retry !== undefined ? { retry: opts.retry } : {}),
+    ...(opts.retryOnMount !== undefined ? { retryOnMount: opts.retryOnMount } : {}),
     ...(opts.refetchInterval !== undefined ? { refetchInterval: opts.refetchInterval } : {}),
     ...(opts.select !== undefined ? { select: opts.select } : {}),
     ...(opts.subscribed !== undefined ? { subscribed: opts.subscribed } : {}),
@@ -4004,19 +4008,19 @@ function portraitsByName(r: PersonPortraitsResponse): Map<string, PersonPortrait
 }
 
 /** The people of the connection's books that have a portrait, by name: `undefined` until
- * known, and always on a server without `person_portraits` or while not `ready` (never
- * asked: `skipToken`; the initials-only choice passes false). One read per connection,
- * shared by every `Portrait` on screen. */
-export function usePersonPortraits(
-  connectionId?: string,
-  ready = true,
-): Map<string, PersonPortrait> | undefined {
+ * known, and always on a server without `person_portraits` (never asked: `skipToken`; the
+ * initials-only choice mounts no reader at all, `Portrait`). One read per connection,
+ * shared by every `Portrait` on screen. A read that failed is not asked again by each
+ * portrait that mounts after it (`retryOnMount: false`, as `/server`'s): a palette
+ * keystroke or a grid's new cells would each ask a failing server again. A retry, a
+ * reconnect or the list falling out of the cache asks again. */
+export function usePersonPortraits(connectionId?: string): Map<string, PersonPortrait> | undefined {
   return useCapabilityQuery(
     'person_portraits',
     qk.personPortraits,
     (api, signal) => api.personPortraits(signal),
     connectionId,
-    { ready, staleTime: PERSON_PORTRAITS_STALE_MS, select: portraitsByName },
+    { staleTime: PERSON_PORTRAITS_STALE_MS, retryOnMount: false, select: portraitsByName },
   ).data;
 }
 
