@@ -780,7 +780,7 @@ export async function storeOpenSpan(span: OpenSpan | null): Promise<OpenSpan | n
       readBase = { id: kept.id, base: readBase.base };
     }
     const others = spans.filter((s) => s.owner !== tabId);
-    const stored = kept && { ...kept, baseVersion: await keptBase(kept), owner: tabId };
+    const stored = kept && { ...kept, baseVersion: await keptBase(kept, true), owner: tabId };
     await writeSpans(stored ? [...others, { ...stored, keptAt: Date.now() }] : others);
     lastStored = kept;
     // The pending count changes only when a span comes or goes, not with each rewrite.
@@ -792,34 +792,50 @@ export async function storeOpenSpan(span: OpenSpan | null): Promise<OpenSpan | n
   });
 }
 
-/** The base a keep stores with `span` (`storeOpenSpan`): the one it opened with, raised by
- * what this tab acknowledged for its book since (`ackedHere`), not by another tab's
- * acknowledgements in the mirror. With none in memory (a keep before the open's read of the
- * base came back, or a span opened on none) the one it opened on (`readBase`); a keep before
- * the open's read came back reads it as the open does (`baseAtClose`), once per span, so the
- * mirror stays off the 5 s keeper and a move stored as it opens is never below its open. */
-async function keptBase(span: OpenSpan): Promise<number | undefined> {
-  const here = ackedHere(span.connectionId, span.libraryId, span.path) ?? 0;
-  const opened = span.baseVersion ?? 0;
-  if (opened > 0) return Math.max(opened, here);
-  if (span.id === undefined) return here > 0 ? here : baseAtClose(span);
+/** The base `span` goes on as this tab has seen its book, without a read: the base it opened
+ * on (in memory, else its open's read: `readBase`), raised by what this tab acknowledged for
+ * the book since (`ackedHere`), never by another tab's acknowledgements in the mirror: a
+ * version another tab acknowledged (an old app's place it resumed from) is one this span
+ * never saw, and on it the server takes the span as made after that place and replaces it
+ * (fe#689). Every base an open span goes on is this one: its keeps (`storeOpenSpan`), its
+ * close and the copy waiting its turn (`closeSpan`), the web's `pagehide`, and the span its
+ * tab opens after it (a cut, a move: `openListeningSpan` in the store). In the app (one
+ * process) it is the mirror's: every acknowledgement there since the open's read is this
+ * launch's. Undefined when it opened on none known and none was read yet. */
+export function seenBase(span: OpenSpan): number | undefined {
+  const { id } = asStored(span);
+  const opened =
+    (span.baseVersion ?? 0) > 0
+      ? span.baseVersion
+      : id !== undefined && readBase?.id === id
+        ? readBase.base
+        : undefined;
+  if (opened === undefined) return undefined;
+  return Math.max(opened, ackedHere(span.connectionId, span.libraryId, span.path) ?? 0);
+}
+
+/** `seenBase`, read from the mirror when none is known yet (a span stored or closed before
+ * its open's read came back), as the open reads it (`baseAtClose`), once per span: a keep
+ * (`remember`) notes that read as its open's, so the mirror stays off the 5 s keeper, its
+ * later keeps and its close take that read and never one made later, and a move stored as it
+ * opens is never below its open. */
+async function keptBase(span: OpenSpan, remember = false): Promise<number | undefined> {
+  const seen = seenBase(span);
+  if (seen !== undefined) return seen;
+  const here = () => ackedHere(span.connectionId, span.libraryId, span.path) ?? 0;
+  if (span.id === undefined) return here() > 0 ? here() : baseAtClose(span);
   const { id } = span;
-  let read = readBase?.id === id ? readBase.base : undefined;
-  if (read === undefined) {
-    read = (await baseAtClose(span)) ?? 0;
-    // The open's own read landed meanwhile (`noteOpeningBase`): that one stands.
-    if (readBase?.id === id) read = readBase.base;
-    else readBase = { id, base: read };
-  }
-  return Math.max(read, here);
+  let read = (await baseAtClose(span)) ?? 0;
+  // The open's own read landed meanwhile (`noteOpeningBase`): that one stands.
+  if (readBase?.id === id) read = readBase.base;
+  else if (remember) readBase = { id, base: read };
+  return Math.max(read, here());
 }
 
 /**
- * A span's `base_version` as it closes: the version acknowledged for its book now (its
- * mirror's `ack_version`), never below the one it opened with. Read at the close: one that
- * closed before its open's read came back would go with none known (0, a cold start to the
- * server), and what was acknowledged while it played (an unfinish the server applied, an
- * offer answered) is what the server resolves it on.
+ * The version this device acknowledged for `span`'s book (its mirror's `ack_version`), never
+ * below the one the span opened with: a span's base when none is known yet (`keptBase`), as
+ * its open reads it. Never more than once per span: later, it may hold another tab's.
  */
 async function baseAtClose(span: OpenSpan): Promise<number | undefined> {
   const mirror = await readMirror(span.connectionId, span.libraryId, span.path).catch(() => null);
@@ -827,15 +843,15 @@ async function baseAtClose(span: OpenSpan): Promise<number | undefined> {
   return acked === undefined ? span.baseVersion : Math.max(span.baseVersion ?? 0, acked);
 }
 
-/** Append `span`'s event, when it says something (on the base acknowledged by now), for
- * the sign-in `since` when given (`appendEvents`). */
+/** Append `span`'s event, when it says something (on the base its tab has seen:
+ * `keptBase`), for the sign-in `since` when given (`appendEvents`). */
 async function appendClosed(
   span: OpenSpan,
   event?: ListeningSpanEvent,
   since?: number,
 ): Promise<void> {
   if (!spanSaysSomething(span)) return;
-  const closed = event ?? spanToEvent({ ...span, baseVersion: await baseAtClose(span) });
+  const closed = event ?? spanToEvent({ ...span, baseVersion: await keptBase(span) });
   await appendEvents(span.connectionId, [closed], since);
 }
 
@@ -860,12 +876,14 @@ async function closeInto(
 }
 
 /**
- * Close `span` into its `listen` event (when it says something, on the base acknowledged by
- * now: `baseAtClose`) and clear the stored open span. `event` is the span's event when the
- * caller made it already (the web's `pagehide` sends it at once).
+ * Close `span` into its `listen` event (when it says something, on the base its tab has
+ * seen: `keptBase`) and clear the stored open span. `event` is the span's event when the
+ * caller made it already (the web's `pagehide` sends it at once, on `seenBase`).
  */
 export async function closeSpan(span: OpenSpan, event?: ListeningSpanEvent): Promise<void> {
-  const waiting = spanSaysSomething(span) ? [event ?? spanToEvent(span)] : [];
+  // The copy waiting its turn (the web's `pagehide` sends it) goes on the same base.
+  const seen = { ...span, baseVersion: seenBase(span) ?? span.baseVersion };
+  const waiting = spanSaysSomething(span) ? [event ?? spanToEvent(seen)] : [];
   // Signed out before its turn: the span is the removed sign-in's, never appended after it.
   await inTurn(span.connectionId, waiting, (since) => closeInto(span, event, since));
 }

@@ -3,10 +3,10 @@ import { contentKey } from '@/lib/content-key';
 
 /** The highest version of each book's server row this tab (the app: this launch)
  * acknowledged, by `contentKey`, as `ackVersion` and `answerOffer` (`progress-sync.ts`) wrote
- * it to the mirror. A keep of the open span raises its base by it (`keptBase` in
- * `listening-outbox.ts`), not by the mirror's: that is one document holding every book's
- * record, too big to read every 5 s, and another tab's acknowledgements in it are versions
- * this tab's span never saw (fe#689). */
+ * it to the mirror. A span of this tab goes on its base raised by it (`seenBase` in
+ * `listening-outbox.ts`: its keeps, its close, the span it goes on into), not by the
+ * mirror's: that is one document holding every book's record, too big to read every 5 s, and
+ * another tab's acknowledgements in it are versions this tab's span never saw (fe#689). */
 const acked = new Map<string, { connectionId: string; version: number }>();
 
 /** Note that this tab acknowledged `version` of a book's row. */

@@ -81,6 +81,7 @@ import {
   noteOpeningBase,
   type OpenSpan,
   type OutboxEntry,
+  seenBase,
   sendOnPageHide,
   type SpanEnd,
   spanIsBareMove,
@@ -1802,8 +1803,9 @@ function storeSpan(open: OpenSpan): Promise<OpenSpan | null> {
 }
 
 /** Open a span at `at` (else where the engine is) when the loaded book's server takes
- * listening events and none is open. */
-function openListeningSpan(at?: SpanEnd, continuingRewind = false) {
+ * listening events and none is open. `after`: the span of this tab's play it goes on from (a
+ * cut, a move, a Stay while playing), whose base it opens on (`seenBase`). */
+function openListeningSpan(at?: SpanEnd, continuingRewind = false, after?: OpenSpan | null) {
   const np = usePlayer.getState().nowPlaying;
   if (!np || !usesListeningSync(np.connectionId)) return;
   // Not from a place on its way to another tab's (`catchUpPlaying` opens it there), nor while
@@ -1825,8 +1827,13 @@ function openListeningSpan(at?: SpanEnd, continuingRewind = false) {
       ? 'jump'
       : nextStart;
   nextStart = 'resume';
-  const opened = spanAt(np, here, start, now);
+  // Going on from this tab's own span of the book: on the base that one has here, never a
+  // read of the mirror, where another tab may have acknowledged a version since (an old app's
+  // place it resumed from) that this play never saw (fe#689). In the app, the same version.
+  const carried = after && sameBook(after, np) ? seenBase(after) : undefined;
+  const opened = spanAt(np, here, start, now, carried);
   span = opened;
+  if (carried !== undefined) noteOpeningBase(opened, carried);
   // A rewind's span counts from now and here. One a cut continues counts on from the rewind
   // (`rewindSample`).
   if (!continuingRewind) {
@@ -1838,11 +1845,13 @@ function openListeningSpan(at?: SpanEnd, continuingRewind = false) {
   // close of the span before it (`spanOps` keeps the order), so the stored one is this.
   if (spanSaysSomething(opened)) void storeSpan(opened);
   if (finishSent === contentKeyOf(np)) finishSent = null;
-  void baseVersionOf(np).then((base) => {
-    opened.baseVersion = base;
-    // None there: its keeps go on that, not on a later read (`noteOpeningBase`).
-    if (span === opened) noteOpeningBase(opened, base);
-  });
+  if (carried === undefined) {
+    void baseVersionOf(np).then((base) => {
+      opened.baseVersion = base;
+      // None there: its keeps go on that, not on a later read (`noteOpeningBase`).
+      if (span === opened) noteOpeningBase(opened, base);
+    });
+  }
   // A finished book started again: unfinished first, then the span from 0. In turn
   // (`appendInTurn`), behind a finish still waiting its own (a Mark as finished, then Play at
   // once): overtaking it, the unfinish went first and the book ended finished.
@@ -1957,7 +1966,7 @@ function cutListeningSpan(start: ListeningStart = 'continue') {
   if (!closed || !isPlayingState(usePlayer.getState().snapshot.state)) return;
   // A bare move's reason is already there (`takeSpan`); a reason asked for (Stay) still wins.
   if (start !== 'continue' || !carriesMove(closed)) nextStart = start;
-  openListeningSpan(closed.to, rewindGuard() !== null);
+  openListeningSpan(closed.to, rewindGuard() !== null, closed);
 }
 
 /** The save loop's tick (`saveIntervalMs`): cut while the server is reachable (live
@@ -2314,7 +2323,7 @@ function moveListeningSpan(
   if ((closed || movingToTabPlace(np)) && isPlayingState(usePlayer.getState().snapshot.state)) {
     clearLateTabSeek();
     nextStart = reason;
-    openListeningSpan(target);
+    openListeningSpan(target, false, closed);
     return;
   }
   sendStill(np, target, reason, closed?.baseVersion);
@@ -2686,7 +2695,7 @@ export function standByPlace(): void {
     // The open span (a playing one, or one a stall left open) ends where the Stay is.
     const closed = closeListeningSpan({ at: here });
     sendStill(np, here, start, closed?.baseVersion);
-    if (playing && closed) openListeningSpan(here);
+    if (playing && closed) openListeningSpan(here, false, closed);
     return;
   }
   if (playing) {
@@ -2703,8 +2712,8 @@ export function standByPlace(): void {
  * there), and a move to another device's newer row (`decide` in place-reconcile.ts): the
  * span of that book still open is cut first, and `answer` (the row
  * acknowledged) is made in the outbox's turn once that close is in (`afterInTurn`). What was
- * heard before the answer then goes on the version this device knew while it heard it
- * (`baseAtClose`), never the offered row's: on that one the place left behind would replace
+ * heard before the answer then goes on the version this tab knew while it heard it
+ * (`seenBase`), never the offered row's: on that one the place left behind would replace
  * the other device's newer place on the server, sent alone when the app is killed before
  * the move's own span is kept (fe#285). The move made once this resolves goes on the row's.
  * In turn with no span of the book open too (a server taking listening events): a close
@@ -2780,7 +2789,11 @@ function closeSpanOnPageHide() {
   const closing = takeSpan();
   const extra: OutboxEntry[] = [];
   if (closing) {
-    const event = spanToEvent(closing);
+    // On the base this tab has seen, as the close's own copy (`closeSpan`).
+    const event = spanToEvent({
+      ...closing,
+      baseVersion: seenBase(closing) ?? closing.baseVersion,
+    });
     void closeSpan(closing, event);
     extra.push({ connectionId: closing.connectionId, event });
   }
@@ -5582,8 +5595,8 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
             startFile = r.file;
           }
           // Resumed from the server's row (this device's own records read as version 0):
-          // its version is the one this device has seen. Stored before the book plays: a
-          // span's base is read when it closes (`closeSpan`).
+          // its version is the one this tab has seen. Stored before the book plays: its
+          // spans open on it and go on it (`seenBase`).
           if (r.progress.version > 0) {
             await ackVersion(
               connectionId,

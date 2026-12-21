@@ -425,12 +425,35 @@ describe('the outbox', () => {
       expect(await recoveredBase()).toBe(0);
     });
 
-    it('the normal close still goes on the base acknowledged by then', async () => {
+    it("the normal close goes on its base raised by its own tab's acknowledgement", async () => {
       await storeOpenSpan(span({ id: 'live', baseVersion: 3 }));
       await ackVersion('c1', 3, 'Author/Book', 4, rowAt(4));
       await closeSpan(span({ id: 'live', baseVersion: 3 }));
       expect(await recoveredBase()).toBe(4);
     });
+
+    // In the app (one process) the tab is the launch: every acknowledgement in the mirror was
+    // there when the span's open read it, or is this launch's since. So a close goes on the
+    // mirror's acknowledged version, as before fe#689, whatever the order of what happened.
+    it.each([
+      ['opened on 6, then 7', 6, 6, [7], false],
+      ['opened on 6, an older row acknowledged since (never lowered)', 6, 6, [4], false],
+      ['opened before its read came back, nothing since', 6, 0, [], false],
+      ['opened before its read came back, kept, then 8', 6, 0, [8], true],
+      ['a book with no acknowledgement yet, then 2', null, 0, [2], false],
+    ] as const)(
+      'in the app a close goes on the mirror: %s',
+      async (_c, prior, opened, acks, kept) => {
+        if (prior !== null) await ackVersion('c1', 3, 'Author/Book', prior, rowAt(prior));
+        resetAckedForTests(); // a relaunch: the mirror holds it, this launch has noted none
+        const playing = span({ id: 'native', baseVersion: opened });
+        if (kept) await storeOpenSpan(playing);
+        for (const v of acks) await ackVersion('c1', 3, 'Author/Book', v, rowAt(v));
+        await closeSpan(playing);
+        const mirror = await readMirror('c1', 3, 'Author/Book');
+        expect(await recoveredBase()).toBe(mirror?.ack_version ?? 0);
+      },
+    );
 
     // Its keeps stood still and another tab took its copy: it goes on under a new id, on the
     // read its first keep made, never a version another tab acknowledged meanwhile.

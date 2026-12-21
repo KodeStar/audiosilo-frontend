@@ -54,7 +54,12 @@ jest.mock('./progress-sync', () => ({
   readServerPlace: jest.requireActual('./progress-sync').readServerPlace,
   localTimeOf: jest.requireActual('./progress-sync').localTimeOf,
   serverTimeOf: jest.requireActual('./progress-sync').serverTimeOf,
-  ackVersion: (...a: unknown[]) => mockAckVersion(...a),
+  // Noted as this tab's acknowledgement too, as the real ones do (`noteAck`): the spans of
+  // the tab go on it (`seenBase`).
+  ackVersion: (cid: string, lib: number, path: string, version: number, row: unknown) => {
+    jest.requireActual('./acked-here').noteAck(cid, lib, path, version);
+    return mockAckVersion(cid, lib, path, version, row);
+  },
   answerOffer: async (
     cid: string,
     lib: number,
@@ -62,6 +67,7 @@ jest.mock('./progress-sync', () => ({
     row: { version: number },
     key: string,
   ) => {
+    jest.requireActual('./acked-here').noteAck(cid, lib, path, row.version);
     await mockAckVersion(cid, lib, path, row.version, row);
     await mockMarkAnswered(cid, lib, path, key, row);
   },
@@ -169,6 +175,7 @@ import { useSettings } from '@/stores/settings';
 
 import { queryClient } from '@/api/provider';
 
+import { resetAckedForTests } from './acked-here';
 import { resetOutboxForTests } from './listening-outbox';
 import {
   OFFER_REPEAT_MS,
@@ -263,13 +270,14 @@ const sentEvents = () =>
 let foreground: ((s: AppStateStatus) => void) | null = null;
 let stop: () => void = () => {};
 
-/** Book loaded here, resumed at 100 s, played to 105 s and paused: the save of that
- * pause is this device's last (`mockMirror`). */
-async function loadedAndPaused(unchecked = false) {
+/** Book loaded here from its row at `version` (acknowledged), resumed at 100 s, played to
+ * 105 s and paused: the save of that pause is this device's last (`mockMirror`). */
+async function loadedAndPaused(unchecked = false, version = 3) {
   mockLoadInitialProgress.mockResolvedValueOnce({
     kind: 'progress',
     ...(unchecked ? { unchecked: true } : {}),
     progress: record({
+      version,
       position: 100,
       device_id: 'this-device',
       updated_at: '2026-10-08T09:00:00Z',
@@ -286,6 +294,7 @@ async function loadedAndPaused(unchecked = false) {
 beforeEach(() => {
   jest.useFakeTimers();
   jest.setSystemTime(new Date('2026-10-08T12:00:00Z'));
+  resetAckedForTests(); // what an earlier test acknowledged is not this one's
   useSettings.setState({ autoDownloadNext: 'never' });
   usePlayer.setState({ nowPlaying: null, snapshot: snap('idle', 0), rate: 1 });
   mockMirror = null;
@@ -1517,7 +1526,8 @@ describe('on a server with listening_sync', () => {
   // in (a pause just before, its close still on its way): that span goes on the version it
   // was heard on, the move's own on the row's.
   it("a move sends the span heard before it on the version before the row's", async () => {
-    await loadedAndPaused();
+    // Resumed from the row at version 2 (acknowledged), the other device's newer one is 3.
+    await loadedAndPaused(false, 2);
     mockMirror = { ...mockMirror!, ack_version: 2 };
     mockAckVersion.mockImplementationOnce(async (...a: unknown[]) => {
       mockMirror = { ...mockMirror!, ack_version: a[3] as number };
