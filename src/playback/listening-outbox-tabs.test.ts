@@ -829,6 +829,19 @@ describe('a span its tab closes goes on the base that tab saw (fe#689)', () => {
     expect(bases(a)).toEqual([15]);
   });
 
+  // A span opened on none known (0, its open's read) is cut: the next one opens, and notes
+  // its own base, before the close's turn comes. The close still goes on what it saw.
+  it('a span opened on 0 closes on 0 though the next one opened before its turn', async () => {
+    a.noteOpeningBase(playing(0), 0);
+    await a.storeOpenSpan(playing(0));
+    await b.ackVersion('c1', 3, 'Author/Book', 16, row(16));
+    const closing = a.closeSpan(playing(0));
+    a.noteOpeningBase({ ...playing(0), id: 'next' }, 0);
+    await closing;
+    await a.flushOutbox('c1');
+    expect(bases(a)).toEqual([0]);
+  });
+
   // The copy waiting its turn is what the web's `pagehide` sends: on the same base.
   it('the copy waiting its turn carries it too', async () => {
     await a.ackVersion('c1', 3, 'Author/Book', 15, row(15));

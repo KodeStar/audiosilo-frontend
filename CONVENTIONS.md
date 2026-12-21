@@ -3543,7 +3543,8 @@ media GETs only.
     reads it (`mirrorBase`; a keep notes that read, so a move's span stored as it opens is
     never below its open). Its later keeps and its close take that, also under the new id it
     goes on under when another tab took its copy (`goingOnFrom`), and the mirror stays off the
-    5 s keeper. In the app (one process) this is the mirror's `ack_version`, as before: every
+    5 s keeper. A close takes the one it opened on as `closeSpan` is called, not at its turn:
+    by then the span opened after it has noted its own. In the app (one process) this is the mirror's `ack_version`, as before: every
     acknowledgement there was read at the open or is this launch's since. A span a kill left
     goes on its stored base (`closeLeftBehind`), never on the mirror's at the recovery. A span
     an older build stored carries the base it opened with (0 when kept before that

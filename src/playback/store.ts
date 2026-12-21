@@ -1837,7 +1837,7 @@ function openListeningSpan(
   const opened = spanAt(np, here, start, now, carried);
   span = opened;
   // A carried 0 is none in memory: its keeps go on it (`readBase`), not on a read.
-  if (carried !== undefined) noteOpeningBase(opened, carried);
+  if (carried === 0) noteOpeningBase(opened, carried);
   // A rewind's span counts from now and here. One a cut continues counts on from the rewind
   // (`rewindSample`).
   if (!continuingRewind) {
