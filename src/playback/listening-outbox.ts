@@ -33,6 +33,7 @@ import {
 } from '@/lib/storage-keys';
 import { onConnectionRemoved } from '@/stores/session';
 
+import { ackedHere, resetAckedForTests } from './acked-here';
 import { finishDelivered } from './finish-delivery';
 import { captureConnectionGenerations, connectionGeneration } from './connection-generation';
 import { isPos, type OpenSpan, type SpanEnd, type StoredSpan, storedSpans } from './open-span-doc';
@@ -646,13 +647,14 @@ async function closeLeftBehind(
   for (const s of left) {
     const closed = bare(s);
     const since = generationAt(s.connectionId);
+    const says = spanSaysSomething(closed);
     // On the base it was kept with (`storeOpenSpan`), never the one acknowledged by now: a
     // version acknowledged since the kill (another tab resuming from a newer row) is one this
     // span never saw, and on it the server took the span as made after that row (fe#689).
-    await appendClosed(closed, spanToEvent(closed), since);
+    if (says) await appendEvents(closed.connectionId, [spanToEvent(closed)], since);
     // The mirror is written less often than the span is kept: its record of the book is
     // brought up to where the span ended (never back, never over a newer record).
-    await mirrorSpanEnd(closed, since, spanSaysSomething(closed)).catch(() => undefined);
+    await mirrorSpanEnd(closed, since, says).catch(() => undefined);
   }
   if (left.length > 0) {
     await writeSpans(spans.filter((s) => !left.includes(s)));
@@ -745,24 +747,23 @@ function goingOnFrom(span: OpenSpan, taken: OpenSpan): OpenSpan {
   };
 }
 
-/** Keep the span being played (every few seconds while it plays; null clears it), with the
- * base it would close on now (`baseAtClose`, read under the lock, so behind an answer's
+/** Keep the span being played (every few seconds while it plays; null clears it), stored
+ * with the base this tab has seen for it (`keptBase`, under the lock, so behind an answer's
  * acknowledgement made in turn): a span a kill leaves goes on it (`closeLeftBehind`), never
- * on a version acknowledged after its tab stopped keeping it. Returns the span as stored
- * when it goes on under a new id (another tab took its last copy: `takenFrom`), for the
- * caller to play on with; else null. */
+ * on a version acknowledged after its tab stopped keeping it, or by another tab. Returns the
+ * span as stored when it goes on under a new id (another tab took its last copy:
+ * `takenFrom`), for the caller to play on with; else null. */
 export async function storeOpenSpan(span: OpenSpan | null): Promise<OpenSpan | null> {
   await recoverOpenSpan();
   return spanOps(async () => {
     const spans = await readSpans();
     const current = span && asStored(span);
     const taken = current && takenFrom(spans, current);
-    const going = current && taken ? goingOnFrom(current, taken) : current;
-    const base = going ? await baseAtClose(going) : undefined;
-    const kept = going && base !== undefined ? { ...going, baseVersion: base } : going;
+    const kept = current && taken ? goingOnFrom(current, taken) : current;
     if (kept && taken && span?.id !== undefined) wentOn = { from: span.id, span: kept };
     const others = spans.filter((s) => s.owner !== tabId);
-    await writeSpans(kept ? [...others, { ...kept, owner: tabId, keptAt: Date.now() }] : others);
+    const stored = kept && { ...kept, baseVersion: await keptBase(kept), owner: tabId };
+    await writeSpans(stored ? [...others, { ...stored, keptAt: Date.now() }] : others);
     lastStored = kept;
     // The pending count changes only when a span comes or goes, not with each rewrite.
     const wasStored = !!releaseSpanOwner;
@@ -773,14 +774,24 @@ export async function storeOpenSpan(span: OpenSpan | null): Promise<OpenSpan | n
   });
 }
 
+/** The base a keep stores with `span` (`storeOpenSpan`): the one it opened with, raised by
+ * what this tab acknowledged for its book since (`ackedHere`), not by another tab's
+ * acknowledgements in the mirror. With neither known yet (a keep before the open's read of
+ * the base came back) it is read as a close reads it (`baseAtClose`). */
+async function keptBase(span: OpenSpan): Promise<number | undefined> {
+  const base = Math.max(
+    span.baseVersion ?? 0,
+    ackedHere(span.connectionId, span.libraryId, span.path) ?? 0,
+  );
+  return base > 0 ? base : baseAtClose(span);
+}
+
 /**
  * A span's `base_version` as it closes: the version acknowledged for its book now (its
  * mirror's `ack_version`), never below the one it opened with. Read at the close: one that
  * closed before its open's read came back would go with none known (0, a cold start to the
  * server), and what was acknowledged while it played (an unfinish the server applied, an
- * offer answered) is what the server resolves it on. Read at each keep too
- * (`storeOpenSpan`): a span a kill left goes on the base of its last keep, never on one read
- * at the recovery (fe#689).
+ * offer answered) is what the server resolves it on.
  */
 async function baseAtClose(span: OpenSpan): Promise<number | undefined> {
   const mirror = await readMirror(span.connectionId, span.libraryId, span.path).catch(() => null);
@@ -788,8 +799,8 @@ async function baseAtClose(span: OpenSpan): Promise<number | undefined> {
   return acked === undefined ? span.baseVersion : Math.max(span.baseVersion ?? 0, acked);
 }
 
-/** Append `span`'s event, when it says something (`event`, else on the base acknowledged
- * by now), for the sign-in `since` when given (`appendEvents`). */
+/** Append `span`'s event, when it says something (on the base acknowledged by now), for
+ * the sign-in `since` when given (`appendEvents`). */
 async function appendClosed(
   span: OpenSpan,
   event?: ListeningSpanEvent,
@@ -2105,4 +2116,5 @@ export function resetOutboxForTests(): void {
   flushAgain.clear();
   lastChance.clear();
   answerListeners.clear();
+  resetAckedForTests(); // what a keep's base is raised by (`keptBase`)
 }

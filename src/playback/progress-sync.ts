@@ -43,6 +43,7 @@ import {
 import { onConnectionRemoved } from '@/stores/session';
 import { shallow } from 'zustand/shallow';
 
+import { noteAck } from './acked-here';
 import { finishDelivered } from './finish-delivery';
 import { placeEndsBook } from './book-queue';
 import { connectionGeneration } from './connection-generation';
@@ -1289,7 +1290,8 @@ export async function mirrorSpanEnd(span: OpenSpan, since: number, create: boole
 }
 
 /** Acknowledge `version` of a book's server row (Sync v2): the next span sends it as its
- * `base_version`. Never lowers a known acknowledgement. */
+ * `base_version`. Never lowers a known acknowledgement. Noted as this tab's too (`noteAck`):
+ * the open span's keeps take it. */
 export function ackVersion(
   connectionId: string,
   libraryId: number,
@@ -1301,8 +1303,12 @@ export function ackVersion(
     connectionId,
     libraryId,
     path,
-    (s) =>
-      s.ack_version !== undefined && s.ack_version >= version ? s : { ...s, ack_version: version },
+    (s) => {
+      noteAck(connectionId, libraryId, path, version);
+      return s.ack_version !== undefined && s.ack_version >= version
+        ? s
+        : { ...s, ack_version: version };
+    },
     row,
   );
 }
@@ -1313,7 +1319,8 @@ const MAX_ANSWERED = 20;
 
 /** Answer an offer of another place (Jump, Stay, the book page's "Play from there"): the
  * row's version acknowledged (never lowered) and the offer's `key` (`device_id|updated_at`)
- * noted, the newest `MAX_ANSWERED` kept, in one change of the mirror. */
+ * noted, the newest `MAX_ANSWERED` kept, in one change of the mirror. The version is noted
+ * as this tab's too (`noteAck`). */
 export function answerOffer(
   connectionId: string,
   libraryId: number,
@@ -1326,6 +1333,7 @@ export function answerOffer(
     libraryId,
     path,
     (s) => {
+      noteAck(connectionId, libraryId, path, row.version);
       const acked = Math.max(s.ack_version ?? row.version, row.version);
       return { ...s, ack_version: acked, answered: withKey(s.answered, key) };
     },

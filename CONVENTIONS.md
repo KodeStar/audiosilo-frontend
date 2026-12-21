@@ -3528,11 +3528,14 @@ media GETs only.
     is not a finite number never reaches a span or an event (`finiteEnd`, `eventIsFinite`).
     `base_version` is the mirror's `ack_version` at the close (0 when none: a cold start),
     never below the one the span opened with (`baseAtClose`). Each keep of the open span stores
-    the base it would close on then (read under the span lock), and a span a kill left goes on
-    that stored base (`closeLeftBehind`), never on the mirror's at the recovery (fe#689): a
-    version acknowledged after the kill (another tab resuming from an old app's newer place) is
-    one the span never saw, and the server took the span as made after that place and replaced
-    it. A span an older build stored carries the base it opened with (0 when kept before that
+    it with the base its own tab has seen (`keptBase`, under the span lock): the one it opened
+    with, raised by what that tab acknowledged since (`ackedHere` in `acked-here.ts`, noted by `ackVersion` and
+    `answerOffer`; the mirror is read only while neither is known, a keep before the open's
+    read came back, and is kept off the 5 s keeper otherwise). A span a kill left goes on that
+    stored base (`closeLeftBehind`), never on the mirror's at the recovery (fe#689): a version
+    acknowledged by another tab (one resuming from an old app's newer place) is one the span
+    never saw, and the server took the span as made after that place and replaced it. A span
+    an older build stored carries the base it opened with (0 when kept before that
     read came back) and goes on that: a lower base can only make the server keep the further
     place and offer the other, never replace a place this device did not see. An
     offer answered by a move (the toast's Jump, the book page's Play from there), and a move to

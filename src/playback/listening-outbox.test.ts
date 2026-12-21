@@ -381,11 +381,28 @@ describe('the outbox', () => {
       // Opened before its read of the base came back (0), then acknowledged while it played.
       await ackVersion('c1', 3, 'Author/Book', 5, rowAt(5));
       await storeOpenSpan(span({ id: 'kept', baseVersion: 0 }));
-      expect(JSON.parse((await AsyncStorage.getItem(OPEN_SPAN))!)[0].baseVersion).toBe(5);
+      expect((await storedOpenSpan())?.baseVersion).toBe(5);
       await ackVersion('c1', 3, 'Author/Book', 6, rowAt(6));
       resetOutboxForTests();
       await recoverOpenSpan();
       expect(await recoveredBase()).toBe(5);
+    });
+
+    // Not another tab's: what this one acknowledged (here, before a relaunch) is in the mirror
+    // only, and a keep that knows a base reads none there.
+    it("a keep raises the base only by this tab's acknowledgements", async () => {
+      await ackVersion('c1', 3, 'Author/Book', 6, rowAt(6));
+      resetOutboxForTests();
+      await storeOpenSpan(span({ id: 'kept', baseVersion: 3 }));
+      expect((await storedOpenSpan())?.baseVersion).toBe(3);
+    });
+
+    // A keep before the open's read of the base came back (0) reads it as a close would.
+    it('a keep with no base known reads the acknowledged one', async () => {
+      await ackVersion('c1', 3, 'Author/Book', 6, rowAt(6));
+      resetOutboxForTests();
+      await storeOpenSpan(span({ id: 'kept', baseVersion: 0 }));
+      expect((await storedOpenSpan())?.baseVersion).toBe(6);
     });
 
     it('never below the base it opened on', async () => {

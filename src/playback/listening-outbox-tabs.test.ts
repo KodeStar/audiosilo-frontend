@@ -108,12 +108,14 @@ function openTab(
   g.removeEventListener = tab.removeEventListener;
   let outbox!: typeof import('./listening-outbox');
   let api!: typeof import('@/api/client');
+  let progress!: typeof import('./progress-sync');
   try {
     jest.isolateModules(() => {
       /* eslint-disable @typescript-eslint/no-require-imports */
       require('react-native').Platform.OS = 'web';
       outbox = require('./listening-outbox') as typeof import('./listening-outbox');
       api = require('@/api/client') as typeof import('@/api/client');
+      progress = require('./progress-sync') as typeof import('./progress-sync');
       /* eslint-enable @typescript-eslint/no-require-imports */
     });
   } finally {
@@ -127,6 +129,8 @@ function openTab(
     session,
     tab,
     client,
+    /** Acknowledge a row's version in this tab (its copy of `progress-sync`). */
+    ackVersion: progress.ackVersion,
     /** Answer this tab's sends with `fn` from here on. */
     sync: (fn: Sync) => client.syncListening.mockImplementation(fn),
     /** The server's own refusal, as this tab's copy of the client throws it. */
@@ -706,37 +710,34 @@ describe('a tab that sweeps the span another tab left sends it (fe#211)', () => 
   });
 
   // fe#689: the tab left its span on version 3; a tab opened after the kill resumed from an
-  // old app's place (version 4) and acknowledged it. The span never saw that place.
-  it('the span goes on the base its own tab kept, not one another tab acknowledged since', async () => {
-    const MIRROR = 'audiosilo.progressMirror';
-    const ackedAt = (version: number) =>
-      browser.data.set(
-        MIRROR,
-        JSON.stringify({
-          'c1:3:Author/Book': {
-            connectionId: 'c1',
-            libraryId: 3,
-            path: 'Author/Book',
-            position: 60,
-            duration: 1000,
-            finished: false,
-            playback_speed: 1,
-            device_id: 'phone',
-            updated_at: new Date().toISOString(),
-            ack_version: version,
-          },
-        }),
-      );
-    ackedAt(3);
+  // old app's place (version 4) and acknowledged it. The span never saw that place, not even
+  // when its tab kept it once more after that acknowledgement.
+  it('the span goes on the base its own tab kept, not one another tab acknowledged', async () => {
+    const row = (version: number) => ({
+      library_id: 3,
+      path: 'Author/Book',
+      position: 60,
+      duration: 1000,
+      finished: false,
+      playback_speed: 1,
+      version,
+      device_id: 'phone',
+      updated_at: new Date().toISOString(),
+    });
+    const storedBase = () =>
+      (JSON.parse(browser.data.get(OPEN_SPAN)!) as Record<string, unknown>[])[0].baseVersion;
+    await a.ackVersion('c1', 3, 'Author/Book', 3, row(3));
     await a.storeOpenSpan({ ...keptSpan(), baseVersion: 0 });
+    expect(storedBase()).toBe(3);
+    await b.ackVersion('c1', 3, 'Author/Book', 4, row(4));
+    await a.storeOpenSpan({ ...keptSpan(), baseVersion: 0 });
+    expect(storedBase()).toBe(3);
     // Killed: its keeps stop, and its span goes stale.
     const [left] = JSON.parse(browser.data.get(OPEN_SPAN)!) as Record<string, unknown>[];
-    expect(left.baseVersion).toBe(3);
     browser.data.set(
       OPEN_SPAN,
       JSON.stringify([{ ...left, owner: 'gone', keptAt: Date.now() - a.LIVE_SPAN_MS - 1 }]),
     );
-    ackedAt(4);
     await b.recoverOpenSpan();
     await until(() => b.client.syncListening.mock.calls.length === 1, 'the swept span to be sent');
     const [request] = b.client.syncListening.mock.calls[0] as [ListeningSyncRequest];
