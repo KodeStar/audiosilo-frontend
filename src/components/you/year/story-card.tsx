@@ -20,6 +20,14 @@ import type { YearCard } from './year-model';
 /** The product's name beside its mark on the summary card (a name, not translated). */
 const BRAND = 'AudioSilo';
 
+/** The portraits' sizes on a card, in design units, and the image each asks for: the one
+ * that covers it in the 1080-wide share image (a share scales the card to that width,
+ * however wide it is on screen). */
+const NARRATOR_PORTRAIT = 140;
+const AUTHOR_PORTRAIT = 64;
+const NARRATOR_THUMB = portraitSizeFor(NARRATOR_PORTRAIT, SHARE_SCALE);
+const AUTHOR_THUMB = portraitSizeFor(AUTHOR_PORTRAIT, SHARE_SCALE);
+
 /**
  * One story card (STYLEGUIDE section 8, "Year in listening"; the prototype's
  * `YearCards()`), drawn at any width as a 9:16 picture: its theme's ground, then the
@@ -134,10 +142,10 @@ function CardBody({
             <Portrait
               name={card.narrator.name}
               kind="narrator"
-              size={140 * u}
+              size={NARRATOR_PORTRAIT * u}
               connectionId={connectionId}
               plain={plainCovers}
-              thumbnail={portraitSizeFor(140 * u, SHARE_SCALE)}
+              thumbnail={NARRATOR_THUMB}
             />
           </View>
           {copy.title ? <Heading u={u}>{copy.title}</Heading> : null}
@@ -187,10 +195,10 @@ function CardBody({
                 <Portrait
                   name={card.author.name}
                   kind="author"
-                  size={64 * u}
+                  size={AUTHOR_PORTRAIT * u}
                   connectionId={connectionId}
                   plain={plainCovers}
-                  thumbnail={portraitSizeFor(64 * u, SHARE_SCALE)}
+                  thumbnail={AUTHOR_THUMB}
                 />
               ) : (
                 <View
