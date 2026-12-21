@@ -3989,10 +3989,18 @@ export function useUpcomingAll(): {
  * once an hour. */
 const PERSON_PORTRAITS_STALE_MS = 60 * 60 * 1000;
 
-/** The list by name (the exact spelling in the books). Module level, so each reader's
- * `select` result is kept until the answer changes. */
+/** Each answer's list by name, built once however many portraits read it (`select` runs per
+ * observer, and a grid has one per card). */
+const portraitMaps = new WeakMap<PersonPortraitsResponse, Map<string, PersonPortrait>>();
+
+/** The list by name (the exact spelling in the books). */
 function portraitsByName(r: PersonPortraitsResponse): Map<string, PersonPortrait> {
-  return new Map(r.people.map((p) => [p.name, p]));
+  let byName = portraitMaps.get(r);
+  if (!byName) {
+    byName = new Map(r.people.map((p) => [p.name, p]));
+    portraitMaps.set(r, byName);
+  }
+  return byName;
 }
 
 /** The people of the connection's books that have a portrait, by name: `undefined` until

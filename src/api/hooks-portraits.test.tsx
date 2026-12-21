@@ -86,7 +86,7 @@ describe('usePersonPortraits', () => {
     expect(result.current?.get('Nobody')).toBeUndefined();
   });
 
-  it('asks once for every portrait on screen', async () => {
+  it('asks once for every portrait on screen, and builds one lookup', async () => {
     const { result } = await mount({ person_portraits: true }, () => [
       usePersonPortraits(),
       usePersonPortraits(),
@@ -94,6 +94,9 @@ describe('usePersonPortraits', () => {
     ]);
     await waitFor(() => expect(result.current.every(Boolean)).toBe(true));
     expect(mockClients.c1.personPortraits).toHaveBeenCalledTimes(1);
+    // One lookup by name, shared by every reader.
+    expect(result.current[1]).toBe(result.current[0]);
+    expect(result.current[2]).toBe(result.current[0]);
   });
 
   it.each([

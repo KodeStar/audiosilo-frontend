@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from 'react';
+import { type ReactNode, useMemo, useState } from 'react';
 import { PixelRatio, View } from 'react-native';
 import Svg, { Defs, LinearGradient, RadialGradient, Rect, Stop } from 'react-native-svg';
 
@@ -91,7 +91,7 @@ export function Portrait({ name, kind, size, ring, connectionId }: PortraitProps
  * the image's own host. Styles are tried in `portraitStyles` order: one that fails to load
  * gives way to the next, and after the last the monogram shows alone (as it does while one
  * loads, and for a person with no portrait). Initials only asks the server nothing. The
- * thumbnail asked for is the smallest of 160, 320 and 640 that covers the drawn pixels.
+ * thumbnail is `portraitSizeFor`'s.
  */
 function IllustratedPortrait({
   name,
@@ -103,12 +103,15 @@ function IllustratedPortrait({
   const api = useOptionalApi(connectionId);
   const entry = usePersonPortraits(connectionId, choice !== 'initials')?.get(name);
   const px = portraitSizeFor(size, PixelRatio.get());
-  const uris =
-    api && entry
-      ? portraitStyles(entry, choice).map((style) =>
-          api.portraitUrl(entry.person_id, style, { size: px, version: entry.portraits[style] }),
-        )
-      : [];
+  const uris = useMemo(
+    () =>
+      api && entry
+        ? portraitStyles(entry, choice).map((style) =>
+            api.portraitUrl(entry.person_id, style, { size: px, version: entry.portraits[style] }),
+          )
+        : [],
+    [api, entry, choice, px],
+  );
   // The URIs that failed (not an index), so a recycled row's next person starts afresh.
   const [failed, setFailed] = useState<readonly string[]>([]);
   const uri = uris.find((u) => !failed.includes(u));
