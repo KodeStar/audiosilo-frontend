@@ -66,6 +66,8 @@ describe('Portrait', () => {
     const ringed = screen.getByTestId('portrait-ringed', hidden);
     expect(ringed.props.accessibilityElementsHidden).toBe(true);
     expect(ringed.props.importantForAccessibility).toBe('no-hide-descendants');
+    // The web reads `aria-hidden` (react-native-web drops the two native props).
+    expect(ringed.props['aria-hidden']).toBe(true);
   });
 });
 
@@ -155,5 +157,6 @@ describe('Portrait, illustrated (person_portraits)', () => {
     await render(<Portrait name="Jim Butcher" kind="author" size={96} />);
     expect(screen.queryByTestId('portrait-image')).toBeNull();
     expect(image()).toBeTruthy();
+    expect(image()!.parent!.props['aria-hidden']).toBe(true);
   });
 });

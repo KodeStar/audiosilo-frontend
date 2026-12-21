@@ -63,6 +63,7 @@ export function Portrait({ name, kind, size, ring, connectionId }: PortraitProps
       testID="portrait-ringed"
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
+      aria-hidden
       className="shrink-0"
       style={{ margin: RING_ROOM }}
     >
@@ -151,6 +152,8 @@ function Monogram({
     <View
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
+      // The web reads only this (react-native-web drops the two above).
+      aria-hidden
       style={{
         width: size,
         height: size,
