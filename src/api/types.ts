@@ -236,6 +236,13 @@ export type Capabilities = {
    * read with an e-reader token as HTTP Basic. Absent on older servers: treat missing as
    * false and show no catalog address when an e-reader token is made. */
   opds?: boolean;
+  /** Whether the server shows the community catalogue's illustrated portraits of authors
+   * and narrators: `GET /people/portraits` ({@link PersonPortraitsResponse},
+   * `client.personPortraits`), the people of the caller's books it has a portrait of, and
+   * `GET /meta/portrait` (`client.portraitUrl`), the image itself as a JPEG. Tracks
+   * `metadata` (false while it is off). Absent on older servers: treat missing as false and
+   * draw the monogram. */
+  person_portraits?: boolean;
 };
 
 /** A server's two addresses (capability `addresses`). Either may be absent. `home` is
@@ -738,6 +745,27 @@ export type CoverColor = { bg: string; accent?: string; on_accent?: string };
  * 2:3 portrait cover at 320 comes back 213x320). Never scaled up: smaller art comes
  * back at its own size. Any other value is a 400. */
 export type CoverSize = 160 | 320 | 640;
+
+/** The illustration styles of a person's portrait (capability `person_portraits`). */
+export type PortraitStyle = 'flat' | 'painted' | 'engraved';
+
+/** The sizes `GET /meta/portrait` takes as `?size=` (a square JPEG that many pixels a
+ * side). Any other value is a 400. */
+export type PortraitSize = 96 | 160 | 320 | 640;
+
+/** One person of `GET /people/portraits`: `name` is the exact spelling in the caller's
+ * books (an author or narrator field, split into names), `person_id` the community
+ * catalogue's id, and `portraits` the styles it has, each mapped to its version (the
+ * `v` of `client.portraitUrl`, a cache buster). A style it lacks is absent. */
+export type PersonPortrait = {
+  name: string;
+  person_id: string;
+  portraits: Partial<Record<PortraitStyle, string>>;
+};
+
+/** `GET /api/v1/people/portraits` (capability `person_portraits`): the people in the books
+ * the caller can see that have a portrait, in no particular order. */
+export type PersonPortraitsResponse = { people: PersonPortrait[] };
 
 /** A content address, (library_id, path): a book the caller can open. */
 export type BookRef = { library_id: number; path: string };

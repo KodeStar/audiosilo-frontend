@@ -162,6 +162,8 @@ import type {
   NotePatch,
   Page,
   PageQuery,
+  PersonPortrait,
+  PersonPortraitsResponse,
   PodcastEpisodeOrder,
   PodcastEpisodePage,
   PodcastFetchResponse,
@@ -3979,6 +3981,35 @@ export function useUpcomingAll(): {
     },
     retrying: all.retrying || readingFlags,
   };
+}
+
+// --- Person portraits (capability `person_portraits`) ---------------------------------
+
+/** How long the list of who has a portrait is fresh: the server's job links names at most
+ * once an hour. */
+const PERSON_PORTRAITS_STALE_MS = 60 * 60 * 1000;
+
+/** The list by name (the exact spelling in the books). Module level, so each reader's
+ * `select` result is kept until the answer changes. */
+function portraitsByName(r: PersonPortraitsResponse): Map<string, PersonPortrait> {
+  return new Map(r.people.map((p) => [p.name, p]));
+}
+
+/** The people of the connection's books that have a portrait, by name: `undefined` until
+ * known, and always on a server without `person_portraits` or while not `ready` (never
+ * asked: `skipToken`; the initials-only choice passes false). One read per connection,
+ * shared by every `Portrait` on screen. */
+export function usePersonPortraits(
+  connectionId?: string,
+  ready = true,
+): Map<string, PersonPortrait> | undefined {
+  return useCapabilityQuery(
+    'person_portraits',
+    qk.personPortraits,
+    (api, signal) => api.personPortraits(signal),
+    connectionId,
+    { ready, staleTime: PERSON_PORTRAITS_STALE_MS, select: portraitsByName },
+  ).data;
 }
 
 // --- The upcoming releases calendar (capability `upcoming_calendar`, Track U3) -------

@@ -2514,6 +2514,39 @@ describe('ApiClient upcoming calendar and covers (Track U3)', () => {
   });
 });
 
+describe('ApiClient person portraits (capability person_portraits)', () => {
+  const c = () => new ApiClient('https://h', 'tok');
+
+  it('lists the people with a portrait from GET /people/portraits', async () => {
+    const person = {
+      name: 'Ursula K. Le Guin',
+      person_id: 'ursula-k-le-guin',
+      portraits: { flat: '1a2b3c4d', engraved: '5e6f7a8b' },
+    };
+    const fetchMock = installFetch(() => ({ status: 200, body: { people: [person] } }));
+    await expect(c().personPortraits()).resolves.toEqual({ people: [person] });
+    expect(sent(fetchMock)).toMatchObject({
+      url: 'https://h/api/v1/people/portraits',
+      method: 'GET',
+    });
+  });
+
+  it('reads a null list as empty', async () => {
+    installFetch(() => ({ status: 200, body: { people: null } }));
+    await expect(c().personPortraits()).resolves.toEqual({ people: [] });
+  });
+
+  it('builds the portrait URL with the person, style, size, version and media token', () => {
+    expect(c().portraitUrl('le guin/1', 'painted', { size: 320, version: '1a2b3c4d' })).toBe(
+      'https://h/api/v1/meta/portrait?person=le+guin%2F1&style=painted&size=320&v=1a2b3c4d&token=tok',
+    );
+    // No size or version: neither in the URL. No token: none in the URL.
+    expect(new ApiClient('https://h').portraitUrl('p1', 'flat')).toBe(
+      'https://h/api/v1/meta/portrait?person=p1&style=flat',
+    );
+  });
+});
+
 describe('ApiClient household and cast (Phase 8)', () => {
   const c = () => new ApiClient('https://h', 'tok');
   // The server's exact answers (audiosilo-server internal/api household_test.go).

@@ -79,6 +79,7 @@ import type {
   PasswordChange,
   PeopleList,
   PeopleResponse,
+  PersonPortraitsResponse,
   PodcastCheckResult,
   PodcastDiscoveryProvider,
   PodcastDiscoveryProviders,
@@ -91,6 +92,8 @@ import type {
   PodcastFollowResult,
   PodcastShow,
   PodcastShowsResponse,
+  PortraitSize,
+  PortraitStyle,
   ProgressEdit,
   ProgressInput,
   ProgressListResponse,
@@ -2438,6 +2441,32 @@ export class ApiClient {
   upcomingCoverUrl(workId: string, opts?: { size?: CoverSize; version?: string }) {
     return this.apiUrl('/me/upcoming/cover', {
       work: workId,
+      size: opts?.size,
+      v: opts?.version || undefined,
+      ...this.mediaTokenQuery(),
+    });
+  }
+
+  // --- Person portraits (capability `person_portraits`) ---------------------
+  /** The people in the caller's books that have a portrait (`people` never null). The
+   * server scopes it to the books the caller can see. */
+  async personPortraits(signal?: AbortSignal): Promise<PersonPortraitsResponse> {
+    const r = await this.request<PersonPortraitsResponse>('GET', '/people/portraits', { signal });
+    return { ...r, people: r.people ?? [] };
+  }
+  /** The URL of a person's portrait in `style`, served by this server (`GET /meta/portrait`):
+   * a square JPEG of a portrait `/people/portraits` lists (anything else is a 404), with the
+   * media token. The device never contacts the image's own host. `version` is the style's
+   * version from that list, appended as `v` purely as a cache buster, like
+   * {@link coverUrl}'s. */
+  portraitUrl(
+    personId: string,
+    style: PortraitStyle,
+    opts?: { size?: PortraitSize; version?: string },
+  ) {
+    return this.apiUrl('/meta/portrait', {
+      person: personId,
+      style,
       size: opts?.size,
       v: opts?.version || undefined,
       ...this.mediaTokenQuery(),

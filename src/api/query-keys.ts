@@ -115,6 +115,8 @@ export const qk = {
   upcomingCalendar: (cid: string) => ['upcomingCalendar', cid] as const,
   /** This device's copy of that link (the secure store, never the network: Track U3). */
   upcomingCalendarLink: (cid: string) => ['upcomingCalendarLink', cid] as const,
+  /** The people of the caller's books with a portrait, capability `person_portraits`. */
+  personPortraits: (cid: string) => ['personPortraits', cid] as const,
   /** The car's Library tab: a library's newest books, one page (`src/car`). */
   carLibrary: (cid: string, lib: number) => ['car', 'library', cid, lib] as const,
   /** The managed modules as an admin sees them (`GET /admin/modules`). */
