@@ -4,11 +4,10 @@ import Svg, { Defs, LinearGradient, RadialGradient, Rect, Stop } from 'react-nat
 
 import { usePersonPortraits } from '@/api/hooks';
 import { useCid, useOptionalApi } from '@/api/provider';
-import { isReachable, onReconnect } from '@/api/reachability';
 import type { PortraitSize, PortraitStyle } from '@/api/types';
 import { CoverImage } from '@/components/ui/cover-image';
 import { Text } from '@/components/ui/text';
-import { isDeviceOnline } from '@/lib/device-online';
+import { failedImages } from '@/lib/failed-images';
 import { hashString } from '@/lib/monogram';
 import { initials } from '@/lib/names';
 import { useDomId } from '@/lib/use-dom-id';
@@ -26,15 +25,11 @@ const RING_WIDTH = 2;
 export const RING_ROOM = RING_GAP + RING_WIDTH;
 
 /**
- * The portrait URIs that failed to load this session, shared by every `Portrait` (as
- * `BookCover`'s `failedUris`, fe#616), so a person whose image is missing isn't asked for
- * again by every chip, card, palette row or remount that shows them. Only a failure while
- * the device and the server are online counts; cleared past `MEMO_LIMIT` URIs and whenever
- * a server answers again. A new image changes its version, and so its URI.
+ * The portrait URIs that failed to load this session (`failedImages`, as `BookCover`'s
+ * covers), shared by every `Portrait`, so a person whose image is missing isn't asked for
+ * again by every chip, card, palette row or remount that shows them.
  */
-const failedPortraits = new Set<string>();
-const MEMO_LIMIT = 2000;
-onReconnect(() => failedPortraits.clear());
+const failedPortraits = failedImages(2000);
 
 /** Forget what the session learned about missing portraits (tests). */
 export function resetPortraitMemo() {
@@ -174,10 +169,7 @@ function IllustratedPortrait({
           transition={150}
           recyclingKey={uri}
           onError={() => {
-            if (isDeviceOnline() !== false && isReachable(cid)) {
-              if (failedPortraits.size >= MEMO_LIMIT) failedPortraits.clear();
-              failedPortraits.add(uri);
-            }
+            failedPortraits.note(uri, cid);
             setFailed((f) => (f.includes(uri) ? f : [...f, uri]));
           }}
           testID="portrait-image"

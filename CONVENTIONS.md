@@ -6434,7 +6434,7 @@ once per connection (1 h fresh, by exact name; a failed read is not asked again 
 mounting after it; initials only, the device's `portraitStyle` setting, mounts no reader at all),
 `portraitStyles` orders the styles (the choice, then painted, engraved, flat, those the person has),
 a style that fails to load gives way to the next and the last to the monogram, a URI that failed
-online is not asked again this session (`failedPortraits`, cleared on reconnect, as `BookCover`'s),
+online is not asked again this session (`failedPortraits`, a `failedImages` memo like `BookCover`'s, cleared on reconnect),
 and the image is always `client.portraitUrl` (`/meta/portrait`, the media token, `portraitSizeFor`'s
 size, or `thumbnail`: a story card's is its share image's, and its share retry passes `plain`): the
 device never asks the image's host. Pass the row's `connectionId` wherever it is not the route's.
