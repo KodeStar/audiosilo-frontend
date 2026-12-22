@@ -69,7 +69,8 @@ export function EntryRow({
   // Under large text the siblings yield to the name (fe#305: at a 32 px browser font on a
   // 320 px screen it was one letter per line beside the rem-sized tile, chevron and
   // heart): the glyph tile goes, and the row wraps, so the heart takes a line of its own
-  // when the link would have less than its basis beside it.
+  // when the link would have less than its basis beside it. The link also shrinks: alone on
+  // its line, a row narrower than its basis (9rem is 288 px at a 32 px font) still holds it.
   return (
     <View className={cn('my-1 w-full flex-row items-center gap-2', large && 'flex-wrap')}>
       <Link href={href} asChild>
@@ -77,7 +78,7 @@ export function EntryRow({
           accessibilityRole="link"
           className={cn(
             'flex-row items-center gap-3 px-3 py-2',
-            large ? 'grow basis-36' : 'flex-1',
+            large ? 'shrink grow basis-36' : 'flex-1',
           )}
         >
           {large ? null : (

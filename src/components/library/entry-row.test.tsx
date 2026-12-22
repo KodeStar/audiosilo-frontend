@@ -173,6 +173,8 @@ describe('EntryRow', () => {
       expect(screen.queryByTestId('glyph-tile')).toBeNull();
       const link = String(screen.getByRole('link').props.className);
       expect(link).toContain('basis-36');
+      // Alone on its line in a row narrower than the basis, it shrinks to the row.
+      expect(link.split(/\s+/)).toContain('shrink');
       expect(link).not.toContain('flex-1');
       expect(String(screen.getByRole('link').parent?.props.className)).toContain('flex-wrap');
     } finally {
