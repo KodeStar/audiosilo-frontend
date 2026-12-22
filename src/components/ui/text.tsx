@@ -7,7 +7,6 @@ import {
   type TextStyle,
 } from 'react-native';
 
-import { WRAP_BETWEEN_WORDS } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
 import { tabularNums } from '@/theme/tabular-nums';
 
@@ -120,32 +119,15 @@ function isHeading(props: TextProps): boolean {
   return props.accessibilityRole === 'header' || role === 'heading';
 }
 
-/** Running-text roles: a description, show notes, a paragraph. On the web they keep
- * react-native-web's `overflow-wrap: break-word`, so a word or URL wider than the column
- * breaks onto the next line and every word of the text stays readable. */
-const PROSE: ReadonlySet<TextVariant> = new Set(['body', 'muted']);
-
-/** Whether text wraps between words only on this platform (`WRAP_BETWEEN_WORDS`): on the
- * web, a label or title role with no line cap (none, or one `linesFor` lifted under large
- * text). Not under a cap: one line react-native-web already keeps whole, and over two or
- * more a word wider than the column would end the first line in "..." and leave the rest
- * empty, where breaking it fills the lines it was given. Not running text (`PROSE`), where
- * a word ending in "..." would lose words, and not `mono`, whose paths and codes have no
- * spaces to wrap at and still break anywhere. */
-function wrapsBetweenWords(variant: TextVariant, numberOfLines: number | undefined): boolean {
-  return Platform.OS === 'web' && variant !== 'mono' && !PROSE.has(variant) && !numberOfLines;
-}
-
 /**
  * Themed text on the Stacks type scale, and the app's only Text component. A caller's
  * class replaces the variant's class for the same property and variant (`cn`), so
  * `<Text variant="caption" className="text-brand-ink">` recolours the caption in both
- * themes (the colour is one themed token, not a light/dark pair). On the web a label or
- * title with no line cap breaks between words only (fe#305: under large text, where a caller
- * lifts its line cap with `linesFor`, a long word broke mid-word in a narrow column), and a
- * word that still does not fit ends in "..."; running text (`body`, `muted`) breaks a word
- * that does not fit onto the next line instead. A label drawn in a prose role spreads
- * `WRAP_BETWEEN_WORDS` itself under large text; a caller's `style` still overrides it.
+ * themes (the colour is one themed token, not a light/dark pair). Words wrap whole wherever
+ * they fit, and a word wider than its column breaks onto the next line rather than end in
+ * "..." or lose letters (fe#305; on the web react-native-web's `overflow-wrap: break-word`,
+ * which leaves a flex item its longest word as its minimum width). Only a caller's
+ * `numberOfLines` cap ends its last line in "...".
  */
 export function Text({ variant = 'body', className, style, level, ...props }: AppTextProps) {
   const contextClass = useContext(TextClassContext);
@@ -164,11 +146,10 @@ export function Text({ variant = 'body', className, style, level, ...props }: Ap
       : TABULAR.has(variant)
         ? tabularNums
         : null;
-  const wrap = wrapsBetweenWords(variant, props.numberOfLines) ? WRAP_BETWEEN_WORDS : null;
   return (
     <RNText
       className={cn(variants[variant], contextClass, className)}
-      style={base || (wrap && style) ? [wrap, base, style] : (wrap ?? style)}
+      style={base ? [base, style] : style}
       maxFontSizeMultiplier={display ? DISPLAY_MAX_FONT_SCALE : undefined}
       {...heading}
       {...props}

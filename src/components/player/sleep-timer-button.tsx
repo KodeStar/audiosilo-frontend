@@ -11,7 +11,7 @@ import { Text } from '@/components/ui/text';
 import { SegmentedControl } from '@/components/ui/toggle-group';
 import { chapterLabel } from '@/lib/chapter-label';
 import { formatClock, formatDuration, formatTimeOfDay, formatWallClock } from '@/lib/format';
-import { linesFor, useLargeText, WRAP_BETWEEN_WORDS } from '@/lib/text-scale';
+import { linesFor, useLargeText } from '@/lib/text-scale';
 import { useNow } from '@/lib/use-now';
 import { cn } from '@/lib/utils';
 import { fileOf } from '@/playback/book-queue';
@@ -218,16 +218,9 @@ function SleepSheetBody({ onClose }: { onClose: () => void }) {
                   selected && 'border-primary',
                 )}
               >
-                <Text
-                  numberOfLines={linesFor(1, large)}
-                  className={large ? undefined : 'flex-1'}
-                  style={large ? WRAP_BETWEEN_WORDS : undefined}
-                >
+                <Text numberOfLines={linesFor(1, large)} className={large ? undefined : 'flex-1'}>
                   <Text variant="label">{name}</Text>
-                  <Text
-                    variant="muted"
-                    style={large ? WRAP_BETWEEN_WORDS : undefined}
-                  >{` · ${chapter}`}</Text>
+                  <Text variant="muted">{` · ${chapter}`}</Text>
                 </Text>
                 <Text variant="caption" style={tabularNums}>
                   {`${ends} · ${length}`}

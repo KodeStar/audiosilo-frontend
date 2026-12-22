@@ -21,7 +21,7 @@ import { Text } from '@/components/ui/text';
 import { useBehindModalProps } from '@/components/ui/modal-layer';
 import { chapterLabel } from '@/lib/chapter-label';
 import { useLayout } from '@/lib/layout';
-import { linesFor, useFontScale, useLargeText, WRAP_BETWEEN_WORDS } from '@/lib/text-scale';
+import { linesFor, useFontScale, useLargeText } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
 import { prettifyChapterTitle } from '@/playback/prettify-title';
 import { selectCurrentChapter, selectIsPlaying, usePlayer } from '@/playback/store';
@@ -129,12 +129,7 @@ function PlayerTitles({ phone, onChapters }: { phone: boolean; onChapters: () =>
           {heading}
         </Text>
       )}
-      <Text
-        variant="muted"
-        className="text-center"
-        numberOfLines={linesFor(1, large)}
-        style={large ? WRAP_BETWEEN_WORDS : undefined}
-      >
+      <Text variant="muted" className="text-center" numberOfLines={linesFor(1, large)}>
         {author ? `${title} · ${author}` : title}
       </Text>
     </View>

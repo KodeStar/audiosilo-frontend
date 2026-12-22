@@ -5,7 +5,7 @@ import { Text as RNText, View } from 'react-native';
 import { AnimatedPressable } from '@/components/ui/animated-pressable';
 import { Icon } from '@/components/ui/icon';
 import { SafeAreaView } from '@/components/ui/safe-area-view';
-import { linesFor, useLargeText, WRAP_BETWEEN_WORDS } from '@/lib/text-scale';
+import { linesFor, useLargeText } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
 import { useThemeColors } from '@/theme/use-theme-colors';
 
@@ -56,10 +56,9 @@ export function PhoneTabBar() {
               {/* The label follows the browser's text size up to 13.5 px (about 1.3x). Below
                   large text its slot is a fifth of the width and a long name ends in "...", so
                   no tab is pushed off screen; under large text a long label can borrow space
-                  from its neighbours or wrap between words. */}
+                  from its neighbours or wrap, breaking only a word wider than its tab. */}
               <RNText
                 numberOfLines={linesFor(1, large)}
-                style={large ? WRAP_BETWEEN_WORDS : undefined}
                 className={`${large ? 'max-w-full text-center ' : ''}font-sans-semibold text-[10.5px] web:text-[length:min(0.65625rem,13.5px)] ${
                   selected ? 'text-foreground' : 'text-muted-foreground'
                 }`}

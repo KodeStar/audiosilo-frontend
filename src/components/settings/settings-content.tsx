@@ -12,7 +12,7 @@ import { FOCUS_RING_CLASS, Text } from '@/components/ui/text';
 import { openHousehold } from '@/lib/open';
 import { useLayout } from '@/lib/layout';
 import { isSupportAvailable } from '@/lib/support';
-import { linesFor, useLargeText, WRAP_BETWEEN_WORDS } from '@/lib/text-scale';
+import { linesFor, useLargeText } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
 import { APP_VERSION } from '@/lib/version';
 import { useThemeColors } from '@/theme/use-theme-colors';
@@ -210,7 +210,6 @@ function SectionNav({
                     current ? 'font-sans-semibold text-foreground' : 'text-muted-foreground',
                   )}
                   numberOfLines={lines}
-                  style={large ? WRAP_BETWEEN_WORDS : undefined}
                 >
                   {t(paneKey(p))}
                 </Text>
@@ -227,11 +226,7 @@ function SectionNav({
               className={navItemClass(false)}
             >
               <Icon name={HOUSEHOLD_ICON} size={16} color={themed.mutedForeground} />
-              <Text
-                className="flex-1 text-sm text-muted-foreground"
-                numberOfLines={lines}
-                style={large ? WRAP_BETWEEN_WORDS : undefined}
-              >
+              <Text className="flex-1 text-sm text-muted-foreground" numberOfLines={lines}>
                 {t(HOUSEHOLD_LABEL)}
               </Text>
               <Icon name="chevron-right" size={14} color={themed.mutedForeground} />

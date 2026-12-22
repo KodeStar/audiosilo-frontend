@@ -6100,15 +6100,11 @@ tokens, type and components; its section 17 maps them onto these files.
     `ToggleGroup` wrap their words (`ToggleGroup` stacks unless scrollable), stat grids
     halve their columns (`statsGrid(width, large)`), one-line labels wrap. Fixed heights
     become `min-h-*` (buttons, inputs, selects, tabs, chips, badges, the player's action
-    pills) so a second line fits. A label that wraps on the web wraps between words
-    (`WRAP_BETWEEN_WORDS`, `text-scale.ts`: react-native-web's Text otherwise breaks inside
-    a word): `<Text>` applies it on the web to a label or title role (not `body`, `muted`
-    or `mono`) with no line cap (none, or one `linesFor` lifted); under a cap of two or more
-    a too-wide word still breaks to fill its lines. Running text (`body`, `muted`: a
-    description, show notes) keeps react-native-web's `overflow-wrap: break-word`, so a long
-    word or URL breaks onto the next line instead of ending in "..."; a label drawn in a
-    prose role spreads it itself where its cap lifts (`style={large ? WRAP_BETWEEN_WORDS :
-    undefined}`, as a plain React Native Text does). Below 1.3x nothing stacks, yet a 20 px browser font on a 320 px screen still
+    pills) so a second line fits. A wrapped word stays whole wherever it fits its column, and one wider than
+    its column breaks onto the next line with every letter shown, never clipped or ended in
+    "..." (fe#305; on the web react-native-web's `overflow-wrap: break-word`, which leaves a
+    flex item its longest word as its minimum width; nothing on `<Text>` or a call site
+    overrides it). Only a caller's `numberOfLines` cap ends its last line in "...". Below 1.3x nothing stacks, yet a 20 px browser font on a 320 px screen still
     squeezes words beside a rem-sized control: a row that puts text beside a control gives
     the text a rem min width and wraps (`flex-wrap`), so the control moves under it
     (`SettingRow`, `ListeningAsCard`); under large text a decorative sibling may go instead

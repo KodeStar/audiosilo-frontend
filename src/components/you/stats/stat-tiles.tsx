@@ -13,13 +13,7 @@ import { Text } from '@/components/ui/text';
 import { toast } from '@/components/ui/toast';
 import { touchTarget } from '@/components/ui/touch-target';
 import { failureTitle } from '@/lib/failure-title';
-import {
-  linesFor,
-  scaleCapped,
-  useFontScale,
-  useLargeText,
-  WRAP_BETWEEN_WORDS,
-} from '@/lib/text-scale';
+import { linesFor, scaleCapped, useFontScale, useLargeText } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
 import { tabularNums } from '@/theme/tabular-nums';
 import { useThemeColors } from '@/theme/use-theme-colors';
@@ -34,8 +28,7 @@ export type ValuePart = { n: string; unit?: string; spaced?: boolean };
  * and units small and muted. */
 export function StatValue({ parts, compact }: { parts: readonly ValuePart[]; compact: boolean }) {
   // Under large text a value wraps rather than end in "...".
-  const large = useLargeText();
-  const lines = linesFor(1, large);
+  const lines = linesFor(1, useLargeText());
   return (
     <Text
       numberOfLines={lines}
@@ -45,7 +38,7 @@ export function StatValue({ parts, compact }: { parts: readonly ValuePart[]; com
           ? 'text-[25px] web:text-[1.5625rem] leading-[28px] web:leading-[1.75rem]'
           : 'text-[32px] web:text-[2rem] leading-[34px] web:leading-[2.125rem]',
       )}
-      style={large ? [tabularNums, WRAP_BETWEEN_WORDS] : tabularNums}
+      style={tabularNums}
     >
       {/* Figures are plain strings, so they keep the outer text's style (a nested themed
           Text would reset them to its body variant). */}

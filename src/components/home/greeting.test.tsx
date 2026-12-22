@@ -10,7 +10,6 @@ jest.mock('@/lib/layout', () => ({
 /* eslint-disable import/first */
 import { StyleSheet } from 'react-native';
 
-import { WRAP_BETWEEN_WORDS } from '@/lib/text-scale';
 import { setFontScale } from '@/testing/font-scale';
 
 import { Greeting } from './greeting';
@@ -53,20 +52,25 @@ describe('Greeting', () => {
     }
   });
 
-  // fe#305: the pill and the date are drawn in a prose role, which keeps breaking a long
-  // word onto the next line; as labels they wrap between words once their cap lifts.
-  it('keeps the pill and date words whole once their line cap lifts', async () => {
+  // fe#305: once their line cap lifts the pill and the date wrap, and a word too wide for
+  // the column breaks onto the next line: nothing clips it or ends it in "...".
+  it('lets the pill and date wrap whole once their line cap lifts, clipping nothing', async () => {
     mockLayout = 'phone';
     const at = new Date(NOW).toISOString();
-    const style = (text: string | RegExp) =>
-      StyleSheet.flatten(screen.getByText(text).props.style) ?? {};
+    const text = (match: RegExp) => screen.getByText(match);
+    const clipped = (match: RegExp) => {
+      const s = (StyleSheet.flatten(text(match).props.style) ?? {}) as Record<string, unknown>;
+      return [s.overflow, s.overflowX, s.textOverflow, s.wordWrap].some((v) => v !== undefined);
+    };
     await render(<Greeting name="Sam" sync={{ kind: 'synced', at }} servers={1} />);
-    expect(style(/October/).wordWrap).toBeUndefined();
+    expect(text(/October/).props.numberOfLines).toBe(1);
     try {
       await setFontScale(3);
       await render(<Greeting name="Sam" sync={{ kind: 'synced', at }} servers={1} />);
-      expect(style(/October/)).toMatchObject(WRAP_BETWEEN_WORDS);
-      expect(style(/[Ss]ynced/)).toMatchObject(WRAP_BETWEEN_WORDS);
+      for (const match of [/October/, /[Ss]ynced/]) {
+        expect(text(match).props.numberOfLines).toBeUndefined();
+        expect(clipped(match)).toBe(false);
+      }
     } finally {
       await setFontScale(1);
     }

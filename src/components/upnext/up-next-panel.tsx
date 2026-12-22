@@ -209,7 +209,7 @@ function NowPlayingCard({ nowPlaying }: { nowPlaying: NowPlaying }) {
   const isPlaying = usePlayer(selectIsPlaying);
   const toggle = usePlayer((s) => s.toggle);
   const left = usePlayingTimeLeft();
-  // Under large text the lines wrap, between words, instead of ending in "..." (fe#267).
+  // Under large text the lines wrap instead of ending in "..." (fe#267).
   const large = useLargeText();
   const chapterName = chapter ? chapterLabel(chapter, t) : '';
   // The title sits right above: a chapter named the same (an episode's lone chapter, or

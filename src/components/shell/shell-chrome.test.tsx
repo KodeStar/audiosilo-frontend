@@ -166,13 +166,9 @@ describe('PhoneTabBar', () => {
     try {
       await setFontScale(2);
       expect(screen.getByText('Downloads').props.numberOfLines).toBeUndefined();
-      // It wraps between words only: a word wider than its slot ends in "..." (French
-      // "Accueil" broke as "Accue/il" at 32 px on a 320 px screen).
-      expect(screen.getByText('Downloads')).toHaveStyle({
-        wordWrap: 'normal',
-        overflowX: 'clip',
-        textOverflow: 'ellipsis',
-      });
+      // It wraps, and a word wider than its tab breaks onto the next line with every letter
+      // shown: nothing clips it or ends it in "...".
+      expect(screen.getByText('Downloads').props.style).toBeUndefined();
       expect(screen.getByLabelText('Downloads').props.className).toContain('basis-auto');
     } finally {
       await setFontScale(1);

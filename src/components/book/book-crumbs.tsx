@@ -5,7 +5,7 @@ import { Platform, Pressable, View } from 'react-native';
 import type { Crumb } from '@/components/ui/breadcrumbs';
 import { Icon } from '@/components/ui/icon';
 import { FOCUS_RING_CLASS, Text } from '@/components/ui/text';
-import { linesFor, useLargeText, WRAP_BETWEEN_WORDS } from '@/lib/text-scale';
+import { linesFor, useLargeText } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
 import { useThemeColors } from '@/theme/use-theme-colors';
 
@@ -47,18 +47,13 @@ export function BookCrumbs({ crumbs }: { crumbs: Crumb[] }) {
                 Platform.select({ web: `cursor-pointer hover:underline ${FOCUS_RING_CLASS}` }),
               )}
             >
-              <Text
-                variant="muted"
-                numberOfLines={lines}
-                style={large ? WRAP_BETWEEN_WORDS : undefined}
-              >
+              <Text variant="muted" numberOfLines={lines}>
                 {c.label}
               </Text>
             </Pressable>
           ) : (
             <Text
               numberOfLines={lines}
-              style={large ? WRAP_BETWEEN_WORDS : undefined}
               className="min-w-0 shrink font-sans-semibold text-sm text-foreground"
             >
               {c.label}

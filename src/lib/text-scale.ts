@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { Dimensions, Platform, type TextStyle } from 'react-native';
+import { Dimensions, Platform } from 'react-native';
 
 /**
  * The reader's text size, as one number every platform agrees on (fe#267), and the one
@@ -61,24 +61,13 @@ export function scaleCapped(base: number, scale: number, maxScale: number): numb
 }
 
 /** A one- or few-line cap that lifts under large text: the words wrap instead of ending in
- * "...". `undefined` is no cap (React Native's `numberOfLines`). */
+ * "...". `undefined` is no cap (React Native's `numberOfLines`). On the web a word wraps
+ * whole wherever it fits its column and breaks onto the next line only where it does not
+ * (react-native-web's `overflow-wrap: break-word`, which still sizes a flex item to its
+ * longest word), so every letter shows (`Text`). */
 export function linesFor(lines: number, large: boolean): number | undefined {
   return large ? undefined : lines;
 }
-
-/** On the web, text that wraps between words only: react-native-web's Text breaks inside a
- * word ("Accue/il", "Franken/stein") where a word is wider than its box, so a word that
- * still does not fit ends in "..." on its line instead. Clipped across only (`overflowX`):
- * a glyph above or below its line still draws, and a flex item keeps its longest word as
- * its minimum width, as it does today. Native Text already wraps between words and ignores
- * the web-only keys. The app's `<Text>` applies it to every label or title on the web with
- * no line cap, never to running text (`text.tsx`); spread it on a label drawn in a prose
- * role or on a plain React Native Text whose line cap lifts (`linesFor`). */
-export const WRAP_BETWEEN_WORDS = {
-  wordWrap: 'normal',
-  overflowX: 'clip',
-  textOverflow: 'ellipsis',
-} as TextStyle;
 
 // The web's scale while anything listens under a probe, else null (a read measures). One
 // hidden probe, 1rem wide, under a ResizeObserver: a browser font size changed mid-session

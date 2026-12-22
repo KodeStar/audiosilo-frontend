@@ -7,7 +7,7 @@ import { Text } from '@/components/ui/text';
 import { useLocale } from '@/i18n/locale';
 import { formatLongDate, formatRelative } from '@/lib/format';
 import { useLayout } from '@/lib/layout';
-import { linesFor, useLargeText, WRAP_BETWEEN_WORDS } from '@/lib/text-scale';
+import { linesFor, useLargeText } from '@/lib/text-scale';
 import { useMinuteClock } from '@/lib/use-now';
 import { cn } from '@/lib/utils';
 import { useThemeColors } from '@/theme/use-theme-colors';
@@ -102,7 +102,6 @@ export function Greeting({
       <Text
         className="shrink font-sans-semibold text-[12.5px] web:text-[0.78125rem] text-muted-foreground"
         numberOfLines={lines}
-        style={large ? WRAP_BETWEEN_WORDS : undefined}
       >
         {syncText}
       </Text>
@@ -115,7 +114,6 @@ export function Greeting({
         <Text
           className="shrink font-sans-semibold text-[12.5px] web:text-[0.78125rem] text-muted-foreground"
           numberOfLines={lines}
-          style={large ? WRAP_BETWEEN_WORDS : undefined}
         >
           {serversText}
         </Text>
@@ -136,12 +134,7 @@ export function Greeting({
             large ? 'items-start gap-2' : 'min-h-[30px] flex-row items-center justify-between gap-3'
           }
         >
-          <Text
-            variant="muted"
-            className={large ? undefined : 'flex-1'}
-            numberOfLines={lines}
-            style={large ? WRAP_BETWEEN_WORDS : undefined}
-          >
+          <Text variant="muted" className={large ? undefined : 'flex-1'} numberOfLines={lines}>
             {date}
           </Text>
           {besideDate ? syncPill : null}
