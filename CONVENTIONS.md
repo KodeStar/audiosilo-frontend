@@ -5923,7 +5923,7 @@ on first need). NOT device-verified (no Cast device yet).
   the origin's session without stopping the receiver).
 - **Transcoded streams** can't seek on the receiver: a seek or a jump to another file reloads
   the queue from there (`&t=`, the offset added back to every place read); a start within
-  `TRANSCODE_TAIL_S` (2 s) of a file's end starts the next file at 0 instead, in the book's last
+  `CAST_TRANSCODE_TAIL_S` (2 s) of a file's end starts the next file at 0 instead, in the book's last
   file `LAST_FILE_TAIL_START_S` (5 s) before its end (`castStartPlace`: a stream that short
   stays BUFFERING on the Default Media Receiver, fe#594), the snapshot following that place; an idle `finished`
   before the last file's end is a stream that died (`isEarlyTranscodeEnd`), reloaded at the
