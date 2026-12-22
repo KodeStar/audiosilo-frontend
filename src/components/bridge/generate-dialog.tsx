@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ScrollView, type ScrollViewInstance, View } from 'react-native';
+import { ScrollView, type ScrollViewInstance, useWindowDimensions, View } from 'react-native';
 
 import { useBridgeEstimate } from '@/api/hooks';
 import type { BridgeEstimateSeries } from '@/api/types';
@@ -24,6 +24,7 @@ import { Text } from '@/components/ui/text';
 import { formatDuration, formatUsd } from '@/lib/format';
 import { useDialogRead } from '@/lib/offline-state';
 import { bookTitle, pathLeaf } from '@/lib/paths';
+import { linesFor, useLargeText } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
 import { tabularNums } from '@/theme/tabular-nums';
 
@@ -59,6 +60,11 @@ import type { GenerateModel } from './use-generate';
  * known not to be ready. The estimate is read afresh each time it opens, again on Retry
  * after a failure, while a share holds Generate back (so the hold lifts once it ends) and
  * after a refused queue (`useBridgeEstimate`).
+ *
+ * The estimate scrolls within the body cap (`useBodyCap`) and never below a floor
+ * (`BODY_FLOOR`, or its own height when shorter), so the header and the footer can't
+ * squeeze it to nothing; under large text the header scrolls with it, since the header
+ * alone can fill a phone's dialog there (a 32 px browser font, Android's 2x).
  */
 export function GenerateDialog({ model, title }: { model: GenerateModel; title?: string }) {
   return (
@@ -68,6 +74,10 @@ export function GenerateDialog({ model, title }: { model: GenerateModel; title?:
   );
 }
 
+/** The least of the window the estimate's scroller keeps, whatever the header and footer
+ * take (it is never taller than its content). */
+const BODY_FLOOR = 0.3;
+
 function GenerateBody({ model, title }: { model: GenerateModel; title?: string }) {
   const { t } = useTranslation();
   const { connectionId, libraryId, path } = model.target;
@@ -75,6 +85,11 @@ function GenerateBody({ model, title }: { model: GenerateModel; title?: string }
   const [withEarlier, setWithEarlier] = useState(true);
   const [choice, setChoice] = useState<SeriesChoice>();
   const cap = useBodyCap();
+  const { height } = useWindowDimensions();
+  const large = useLargeText();
+  // The scroller's content height: the floor is never taller than what it holds.
+  const [content, setContent] = useState(0);
+  const floor = Math.min(cap, Math.round(height * BODY_FLOOR), content);
   const { unread, offline } = useDialogRead(estimate);
   const data = estimate.data;
   const series = data?.series ?? undefined;
@@ -106,96 +121,109 @@ function GenerateBody({ model, title }: { model: GenerateModel; title?: string }
     if (await model.queue(books)) model.setConfirming(false);
   };
 
+  // Under large text the icon goes above the words, which keep the dialog's width.
+  const header = (
+    <View className={large ? 'gap-3.5' : 'flex-row items-start gap-3.5'}>
+      <DialogIcon name="sparkles" />
+      <DialogHeader className={large ? undefined : 'flex-1'}>
+        <DialogTitle>{t('bridge.generate.title')}</DialogTitle>
+        <DialogDescription>
+          {title ? t('bridge.generate.lead', { title }) : t('bridge.generate.leadUntitled')}
+        </DialogDescription>
+      </DialogHeader>
+    </View>
+  );
+  const body = data ? (
+    <View testID="generate-estimate" className="gap-3">
+      <Fact
+        label={t('bridge.generate.source')}
+        value={
+          data.source === 'ebook'
+            ? t('bridge.generate.sourceEbook', { file: pathLeaf(data.ebook ?? '') })
+            : t('bridge.generate.sourceAudio')
+        }
+      />
+      <Fact
+        label={t('bridge.generate.transcription')}
+        value={
+          run?.asrHours === 0
+            ? t('bridge.generate.noTranscription')
+            : typeof run?.asrHours === 'number'
+              ? about(formatDuration(run.asrHours * 3600))
+              : t('bridge.generate.noEstimate')
+        }
+      />
+      <Fact
+        label={t('bridge.generate.cost')}
+        value={
+          typeof run?.costUsd === 'number'
+            ? about(formatUsd(run.costUsd))
+            : t('bridge.generate.noEstimate')
+        }
+        note={data.subscription ? t('bridge.generate.subscription') : undefined}
+      />
+      <Fact label={t('bridge.generate.results')} value={t('bridge.generate.onThisServer')} />
+      {replaces ? (
+        <Text testID="generate-replaces" variant="caption">
+          {t(replaces)}
+        </Text>
+      ) : null}
+      {series ? (
+        <SeriesSection
+          series={series}
+          choices={offered}
+          choice={seriesChoice}
+          onChoice={setChoice}
+          carryover={data.can_carryover === true}
+          skipped={chosen.busy.length}
+        />
+      ) : null}
+      {earlier.length > 0 ? (
+        <View className="flex-row items-center gap-3 rounded-xl bg-muted p-3">
+          <View className="min-w-0 flex-1 gap-0.5">
+            <Text variant="label">{t('bridge.generate.earlier', { count: earlier.length })}</Text>
+            <Text variant="caption" numberOfLines={linesFor(3, large)}>
+              {earlier.map((b) => b.title || b.path).join(', ')}
+            </Text>
+          </View>
+          <Switch
+            testID="generate-earlier"
+            checked={withEarlier}
+            onCheckedChange={setWithEarlier}
+            accessibilityLabel={t('bridge.generate.earlier', { count: earlier.length })}
+          />
+        </View>
+      ) : null}
+    </View>
+  ) : unread === 'failed' ? (
+    (readRefusalState(estimate.error, connectionId, () => model.setConfirming(false)) ?? (
+      // No automatic retry (`useBridgeEstimate`): the admin asks again from here.
+      <View testID="generate-estimate-failed">
+        <ErrorNote
+          message={t(bridgeRefusalKey(estimate.error, 'bridge.generate.estimateFailed'))}
+          onRetry={offline ? undefined : () => void estimate.refetch()}
+        />
+      </View>
+    ))
+  ) : offline ? null : (
+    <SkeletonText lines={4} className="py-1" />
+  );
+
   return (
     <DialogContent>
-      <View className="flex-row items-start gap-3.5">
-        <DialogIcon name="sparkles" />
-        <DialogHeader className="flex-1">
-          <DialogTitle>{t('bridge.generate.title')}</DialogTitle>
-          <DialogDescription>
-            {title ? t('bridge.generate.lead', { title }) : t('bridge.generate.leadUntitled')}
-          </DialogDescription>
-        </DialogHeader>
-      </View>
-
-      {data ? (
-        <ScrollView style={{ maxHeight: cap, flexShrink: 1 }}>
-          <View testID="generate-estimate" className="gap-3">
-            <Fact
-              label={t('bridge.generate.source')}
-              value={
-                data.source === 'ebook'
-                  ? t('bridge.generate.sourceEbook', { file: pathLeaf(data.ebook ?? '') })
-                  : t('bridge.generate.sourceAudio')
-              }
-            />
-            <Fact
-              label={t('bridge.generate.transcription')}
-              value={
-                run?.asrHours === 0
-                  ? t('bridge.generate.noTranscription')
-                  : typeof run?.asrHours === 'number'
-                    ? about(formatDuration(run.asrHours * 3600))
-                    : t('bridge.generate.noEstimate')
-              }
-            />
-            <Fact
-              label={t('bridge.generate.cost')}
-              value={
-                typeof run?.costUsd === 'number'
-                  ? about(formatUsd(run.costUsd))
-                  : t('bridge.generate.noEstimate')
-              }
-              note={data.subscription ? t('bridge.generate.subscription') : undefined}
-            />
-            <Fact label={t('bridge.generate.results')} value={t('bridge.generate.onThisServer')} />
-            {replaces ? (
-              <Text testID="generate-replaces" variant="caption">
-                {t(replaces)}
-              </Text>
-            ) : null}
-            {series ? (
-              <SeriesSection
-                series={series}
-                choices={offered}
-                choice={seriesChoice}
-                onChoice={setChoice}
-                carryover={data.can_carryover === true}
-                skipped={chosen.busy.length}
-              />
-            ) : null}
-            {earlier.length > 0 ? (
-              <View className="flex-row items-center gap-3 rounded-xl bg-muted p-3">
-                <View className="min-w-0 flex-1 gap-0.5">
-                  <Text variant="label">
-                    {t('bridge.generate.earlier', { count: earlier.length })}
-                  </Text>
-                  <Text variant="caption" numberOfLines={3}>
-                    {earlier.map((b) => b.title || b.path).join(', ')}
-                  </Text>
-                </View>
-                <Switch
-                  testID="generate-earlier"
-                  checked={withEarlier}
-                  onCheckedChange={setWithEarlier}
-                  accessibilityLabel={t('bridge.generate.earlier', { count: earlier.length })}
-                />
-              </View>
-            ) : null}
-          </View>
+      {large ? null : header}
+      {large || data ? (
+        <ScrollView
+          testID="generate-body"
+          style={{ maxHeight: cap, minHeight: floor, flexShrink: 1 }}
+          contentContainerClassName="gap-4"
+          onContentSizeChange={(_w, h) => setContent(Math.ceil(h))}
+        >
+          {large ? header : null}
+          {body}
         </ScrollView>
-      ) : unread === 'failed' ? (
-        (readRefusalState(estimate.error, connectionId, () => model.setConfirming(false)) ?? (
-          // No automatic retry (`useBridgeEstimate`): the admin asks again from here.
-          <View testID="generate-estimate-failed">
-            <ErrorNote
-              message={t(bridgeRefusalKey(estimate.error, 'bridge.generate.estimateFailed'))}
-              onRetry={offline ? undefined : () => void estimate.refetch()}
-            />
-          </View>
-        ))
-      ) : offline ? null : (
-        <SkeletonText lines={4} className="py-1" />
+      ) : (
+        body
       )}
 
       {/* Why Generate is held back stays beside the button, never below the scroller's

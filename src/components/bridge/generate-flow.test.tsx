@@ -1,6 +1,6 @@
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, screen, waitFor } from '@testing-library/react-native';
-import { AppState, Text } from 'react-native';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react-native';
+import { AppState, Dimensions, StyleSheet, Text } from 'react-native';
 
 import type {
   BridgeEstimate,
@@ -54,6 +54,7 @@ import { qk } from '@/api/hooks';
 import { BRIDGE_POLL_MS } from '@/lib/bridge-jobs';
 import { useSession } from '@/stores/session';
 import { ADMIN, bridgeEstimate, bridgeJob, bridgeServer } from '@/testing/bridge-fixtures';
+import { setFontScale } from '@/testing/font-scale';
 import { notifyQueriesSynchronously } from '@/testing/query-notify';
 import { mountWithPortal } from '@/testing/render-overlay';
 
@@ -742,6 +743,40 @@ describe('the series in the confirmation', () => {
     await waitFor(() => expect(screen.queryByTestId('generate-series-whole')).toBeNull());
     expect(screen.getByRole('radio', { name: /^Up to here/, checked: true })).toBeTruthy();
     expect(screen.getByTestId('generate-confirm')).toHaveTextContent('Generate 2 books');
+  });
+
+  describe('under large text', () => {
+    afterEach(async () => {
+      await setFontScale(1);
+    });
+
+    // At a 32 px browser font the header alone filled the dialog and the estimate's
+    // scroller shrank to nothing.
+    it('scrolls the header with the estimate, which keeps a floor of the window', async () => {
+      await setFontScale(2);
+      await open();
+      const scroller = screen.getByTestId('generate-body');
+      expect(
+        within(scroller).getByText('Generate characters, recaps and a description'),
+      ).toBeTruthy();
+      expect(within(scroller).getByTestId('generate-series')).toBeTruthy();
+      const { height } = Dimensions.get('window');
+      await fireEvent(scroller, 'contentSizeChange', 390, 5000);
+      expect(StyleSheet.flatten(scroller.props.style).minHeight).toBe(Math.round(height * 0.3));
+      // Never taller than what it holds.
+      await fireEvent(scroller, 'contentSizeChange', 390, 120);
+      expect(StyleSheet.flatten(scroller.props.style).minHeight).toBe(120);
+    });
+
+    it('keeps the header above the scroller at the usual size, the floor too', async () => {
+      await open();
+      const scroller = screen.getByTestId('generate-body');
+      expect(
+        within(scroller).queryByText('Generate characters, recaps and a description'),
+      ).toBeNull();
+      await fireEvent(scroller, 'contentSizeChange', 390, 5000);
+      expect(StyleSheet.flatten(scroller.props.style).minHeight).toBeGreaterThan(0);
+    });
   });
 
   // The whole series refused at a later book: this book is queued, so its status takes
