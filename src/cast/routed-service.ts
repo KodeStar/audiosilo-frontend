@@ -203,7 +203,8 @@ export class RoutedPlaybackService implements PlaybackService {
    * `adopt`: a session the app joined again (`cast-rejoin.ts`) whose receiver plays the book
    * on: nothing is handed over (the loaded book, the one the phone took back paused, would
    * reload the receiver at that older place), the phone's engine is unloaded, and the receiver's
-   * book is the store's to adopt (`adoptReceiverBook`).
+   * book is the store's to adopt (`adoptReceiverBook`). Never over a book the store is loading
+   * into the phone's engine (the listener's start): the session then does not take the route.
    */
   async beginCast(cast: CastPlaybackService, opts?: { adopt?: boolean }): Promise<void> {
     if (this.cast === cast || this.beginning?.cast === cast) return;
@@ -211,6 +212,8 @@ export class RoutedPlaybackService implements PlaybackService {
     this.stopBeginning();
     const beginning: Beginning = { cast };
     this.beginning = beginning;
+    /** A book the store was loading into the phone's engine as the session began. */
+    const loadingHere = this.localLoad !== null;
     // A load of the store's own still on its way into the phone's engine: the engine's place
     // is the book it replaces until it lands, and the loaded book would go over at that one's
     // place. It goes over from where its load put it, so the session waits for that.
@@ -220,6 +223,13 @@ export class RoutedPlaybackService implements PlaybackService {
     // lands, never from the reset engine's start, and that load never lands after the reset.
     if (this.beginning === beginning && this.ending) await this.ending;
     if (this.beginning !== beginning) return;
+    // A rejoin never takes the route over a book the store loads (or just loaded) into the
+    // phone's engine: that start is the listener's, and `adopt` would unload it. The session
+    // never becomes the route (`startCastSync` leaves it).
+    if (opts?.adopt && (loadingHere || this.localLoad)) {
+      this.stopBeginning();
+      return;
+    }
     this.beginning = null;
     // Asked while the phone is still the route: the store reads the phone's last report. A
     // load that never landed leaves the engine holding the book it replaced, as another book.

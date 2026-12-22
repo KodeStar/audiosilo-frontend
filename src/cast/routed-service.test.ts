@@ -179,6 +179,21 @@ describe('RoutedPlaybackService', () => {
     expect(plain.load).toHaveBeenCalledWith(TRACKS, 1, 100, [], BOOK);
   });
 
+  it('a rejoin gives way to a book the phone is loading: never the route, the load kept', async () => {
+    const landed = Promise.withResolvers<void>();
+    const t = setup({ load: jest.fn(() => landed.promise) });
+    const loading = t.router.load(TRACKS, 1, 100, [], BOOK); // the listener's start here
+    const cast = fakeCast();
+    const begin = t.router.beginCast(cast as unknown as CastPlaybackService, { adopt: true });
+    landed.resolve();
+    await loading;
+    await begin;
+    expect(t.router.castRoute()).toBeNull();
+    expect(t.router.isCasting()).toBe(false);
+    expect(t.local.reset).not.toHaveBeenCalled();
+    expect(cast.detach).toHaveBeenCalled();
+  });
+
   it("a rejoin's receiver before its book is adopted is no place of the held book's", async () => {
     const t = setup();
     await t.router.load(TRACKS, 1, 100, [], BOOK);

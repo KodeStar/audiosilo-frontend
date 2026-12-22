@@ -5636,7 +5636,11 @@ on first need). NOT device-verified (no Cast device yet).
   no session and when the Wi-Fi (or Ethernet) is back (`watchLanBack`; not
   `watchDeviceOnline`, which mobile data keeps true), never on a mere return to the foreground.
   Each look is counted on the record (`searches`); after `REJOIN_MAX_SEARCHES` (3) looks that
-  found no device it is dropped. A record is
+  found no device it is dropped. A session asked for stays the rejoin's until it reports
+  (re-armed while its `starting` is under way), also when the rejoin was called off as it was
+  asked (its start then finds no record and is left): never taken for a cast the listener
+  asked for. A session started from the Cast dialog replaces the record (cleared at its
+  `started`, written once it takes the route; none when its device id was not read). A record is
   rejoined while younger than a cast token (`REJOIN_MAX_AGE_MS`, 24 h), and one the network
   ended (`isNetworkEnd`: `NETWORK_ERROR`, `TIMEOUT`, ...) only within `DROP_REJOIN_MS` (30 min) of
   the drop. Dropped: an end with no error (Stop casting from the app, the dialog or the
@@ -5656,7 +5660,10 @@ on first need). NOT device-verified (no Cast device yet).
   which the store would save as its book's place), and a session left unadopted hands the
   phone's book back at the phone's own place (`RoutedPlaybackService.adopting`); a receiver
   queue the route could not rebuild (`adoptQueue` failed) is not adopted, so the session is
-  left, and a joined receiver that does not answer is asked up to 4 times first. Anything else
+  left, and a joined receiver that does not answer is asked up to 4 times first. A rejoin never
+  takes the route over a book the store is loading into the phone's engine (the listener's
+  start: `beginCast` gives way, the session is left), and one the phone sent to the receiver
+  while the adoption ran keeps the session as a cast. Anything else
   is left with `endSession(false)` (never stopped: not ours to stop), its start failure said to
   nobody. iOS (whose SDK resumes) and the web keep no record.
 - **The receiver never gets the session token**: `prepareCast` builds the queue with cast tokens

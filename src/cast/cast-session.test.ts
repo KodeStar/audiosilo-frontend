@@ -945,6 +945,106 @@ describe('Android rejoin (fe#593, fe#352 A4)', () => {
     stop();
   });
 
+  it('leaves the session a rejoin asked for after it was called off, never taking it as a cast', async () => {
+    const { records, value } = memoryRecords(RECORD);
+    const driver = rejoinDriver();
+    const asked = Promise.withResolvers<boolean>();
+    driver.rejoin.mockImplementation(() => asked.promise);
+    mockPlayer.nowPlaying = { ...BOOK, queue: { tracks: [], chapterClips: [] } };
+    const handlers = jest.requireMock<{ removedHandlers: ((id: string) => void)[] }>(
+      '@/stores/session',
+    ).removedHandlers;
+    const before = handlers.length;
+    const stop = startCastSync({
+      driver,
+      prepare: async () => ({ items: [] }),
+      rejoin: records,
+      now: () => NOW,
+      watchLan: () => () => {},
+    });
+    await flush();
+    // The person is removed while the session is being asked; the route was selected anyway.
+    for (const fn of handlers.slice(before)) fn('srv.1');
+    await flush();
+    expect(value()).toBeNull();
+    asked.resolve(true);
+    await flush();
+    const rx = remote();
+    playingHere(rx);
+    driver.fire({ type: 'starting' });
+    driver.fire({ type: 'started', remote: rx, deviceId: 'tv-1' });
+    await flush();
+    await flush();
+    expect(driver.endSession).toHaveBeenCalledWith(false);
+    expect(rx.load).not.toHaveBeenCalled();
+    expect(mockAdopt).not.toHaveBeenCalled();
+    expect(useCast.getState().status).toBe('off');
+    stop();
+  });
+
+  it("takes its own session's late start as the rejoin, however long its start took", async () => {
+    jest.useFakeTimers();
+    try {
+      const { records } = memoryRecords(RECORD);
+      const driver = rejoinDriver();
+      mockAdopt.mockImplementation(async () => {
+        mockPlayer.nowPlaying = { ...BOOK, queue: { tracks: [], chapterClips: [] } };
+        return true;
+      });
+      const stop = startCastSync({
+        driver,
+        prepare: async () => ({ items: [] }),
+        rejoin: records,
+        now: () => NOW,
+        watchLan: () => () => {},
+      });
+      await flush();
+      expect(driver.rejoin).toHaveBeenCalled();
+      driver.fire({ type: 'starting' });
+      // A slow join (a busy UI thread, poor Wi-Fi just back): past the rejoin's own wait.
+      jest.advanceTimersByTime(40_000);
+      const rx = remote();
+      playingHere(rx);
+      driver.fire({ type: 'started', remote: rx, deviceId: 'tv-1' });
+      await flush();
+      await flush();
+      expect(mockAdopt).toHaveBeenCalledWith(expect.objectContaining({ ...BOOK, position: 61 }));
+      expect(rx.load).not.toHaveBeenCalled();
+      stop();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('gives way to a book the phone starts as the rejoin takes the route', async () => {
+    const landed = Promise.withResolvers<void>();
+    const router = routed({ ...localEngine(), load: () => landed.promise });
+    const { records, value } = memoryRecords(RECORD);
+    const driver = rejoinDriver();
+    const stop = startCastSync({
+      driver,
+      prepare: async () => ({ items: [] }),
+      rejoin: records,
+      now: () => NOW,
+      watchLan: () => () => {},
+    });
+    await flush();
+    const rx = remote();
+    playingHere(rx);
+    driver.fire({ type: 'started', remote: rx, deviceId: 'tv-1' });
+    // The listener starts a book here while the receiver is read (still loading: no `playing`).
+    const start = router.load([], 0, 0, [], BOOK);
+    await flush();
+    landed.resolve();
+    await start;
+    await flush();
+    expect(router.castRoute()).toBeNull();
+    expect(mockAdopt).not.toHaveBeenCalled();
+    expect(driver.endSession).toHaveBeenCalledWith(false);
+    expect(value()).toBeNull();
+    stop();
+  });
+
   it('asks a joined receiver again while it gives no answer, before leaving it', async () => {
     jest.useFakeTimers();
     try {
@@ -1004,6 +1104,26 @@ describe('Android rejoin (fe#593, fe#352 A4)', () => {
     await flush();
     warn.mockRestore();
     expect(driver.endSession).toHaveBeenCalledWith(false);
+    expect(value()).toBeNull();
+    stop();
+  });
+
+  it('a session started from the Cast dialog replaces the record, also one with no device id', async () => {
+    routed(localEngine());
+    const { records, value } = memoryRecords({ ...RECORD, droppedAt: NOW, searches: 1 });
+    const driver = rejoinDriver();
+    driver.rejoin.mockResolvedValue(false);
+    const stop = startCastSync({
+      driver,
+      prepare: async () => ({ items: [] }),
+      rejoin: records,
+      now: () => NOW,
+      watchLan: () => () => {},
+    });
+    await flush();
+    // The device's id read timed out: no record of another device stands for this session.
+    driver.fire({ type: 'started', remote: remote() });
+    await flush();
     expect(value()).toBeNull();
     stop();
   });
