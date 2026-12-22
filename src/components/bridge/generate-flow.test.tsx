@@ -1,6 +1,6 @@
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react-native';
-import { AppState, Dimensions, StyleSheet, Text } from 'react-native';
+import { AppState, Dimensions, Text } from 'react-native';
 
 import type {
   BridgeEstimate,
@@ -788,14 +788,16 @@ describe('the series in the confirmation', () => {
     });
 
     // A rem cap grew with a 32 px browser font to the body's whole height, so the book
-    // list was a scroller as tall as the one around it.
-    it('caps the book list at half the body under large text', async () => {
+    // list was a scroller as tall as the one around it; the scroller starts below the
+    // close button, which the header no longer keeps clear once it scrolls away.
+    it('keeps the book list below the body floor and the body below the close button', async () => {
       await setFontScale(2);
       await open();
-      const cap = StyleSheet.flatten(screen.getByTestId('generate-body').props.style).maxHeight;
+      const { height } = Dimensions.get('window');
       expect(screen.getByTestId('generate-series-list')).toHaveStyle({
-        maxHeight: Math.round(Number(cap) / 2),
+        maxHeight: Math.round(height * 0.2),
       });
+      expect(screen.getByTestId('generate-body').props.className).toMatch(/\bmt-7\b/);
     });
 
     it('keeps the header above the scroller at the usual size, the floor too', async () => {

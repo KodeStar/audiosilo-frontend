@@ -84,6 +84,10 @@ export function GenerateDialog({ model, title }: { model: GenerateModel; title?:
  * take (it is never taller than its content). */
 const BODY_FLOOR = 0.3;
 
+/** The series list's cap under large text, of the window: two thirds of `BODY_FLOOR`, so
+ * even a scroller held at its floor has room outside the list to drag. */
+const LARGE_LIST_CAP = 0.2;
+
 function GenerateBody({ model, title }: { model: GenerateModel; title?: string }) {
   const { t } = useTranslation();
   const { connectionId, libraryId, path } = model.target;
@@ -183,7 +187,7 @@ function GenerateBody({ model, title }: { model: GenerateModel; title?: string }
           carryover={data.can_carryover === true}
           skipped={chosen.busy.length}
           large={large}
-          listCap={large ? Math.round(cap / 2) : undefined}
+          listCap={large ? Math.round(height * LARGE_LIST_CAP) : undefined}
         />
       ) : null}
       {earlier.length > 0 ? (
@@ -220,8 +224,11 @@ function GenerateBody({ model, title }: { model: GenerateModel; title?: string }
   return (
     <DialogContent>
       {large ? null : header}
+      {/* Under large text the scroller starts below the close button (top-3 + h-10 past the
+          card's p-6), so what scrolls up under the header's place never runs beneath it. */}
       <ScrollView
         testID="generate-body"
+        className={large ? 'mt-7' : undefined}
         style={{ maxHeight: cap, minHeight: floor, flexShrink: 1 }}
         contentContainerClassName="gap-4"
         onContentSizeChange={(_w, h) => setContent(Math.ceil(h))}
@@ -286,9 +293,9 @@ function SeriesSection({
   /** The busy books the choice passes over (`seriesChoiceBooks`), counted apart. */
   skipped: number;
   large: boolean;
-  /** The book list's height cap under large text, tied to the body's (a rem cap grows with
-   * a browser font past the body, nesting a scroller as tall as its parent); `undefined`
-   * keeps the usual 12 rem. */
+  /** The book list's height cap under large text, below the body's floor (a rem cap grows
+   * with a browser font past the body, nesting a scroller as tall as its parent);
+   * `undefined` keeps the usual 12 rem. */
   listCap: number | undefined;
 }) {
   const { t } = useTranslation();
