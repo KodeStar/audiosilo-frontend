@@ -20,7 +20,13 @@ import { cn } from '@/lib/utils';
 import { useThemeColors } from '@/theme/use-theme-colors';
 
 import { Icon, type IconName } from './icon';
-import { ModalOverlay, NativeOnlyAnimatedView, useRootInsets, withFlatStyle } from './overlay';
+import {
+  ModalOverlay,
+  NativeOnlyAnimatedView,
+  useDialogFocus,
+  useRootInsets,
+  withFlatStyle,
+} from './overlay';
 
 /**
  * Stacks dialogs (STYLEGUIDE.md section 8): react-native-reusables' Dialog, restyled.
@@ -197,6 +203,9 @@ const Content = withFlatStyle(DialogPrimitive.Content);
 export function DialogContent({ children, showClose = true, ...props }: DialogContentProps) {
   const { t } = useTranslation();
   const themed = useThemeColors();
+  // Web: focus goes back to what had it once the dialog closes (Radix's own first-tabbable
+  // focus moves it in).
+  const focus = useDialogFocus(props, false);
   return (
     <DialogPrimitive.Portal>
       <DialogFrame
@@ -204,6 +213,7 @@ export function DialogContent({ children, showClose = true, ...props }: DialogCo
         Content={Content}
         contentProps={{
           ...props,
+          ...focus,
           children: (
             <>
               {children}

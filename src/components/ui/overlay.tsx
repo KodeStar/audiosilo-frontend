@@ -3,6 +3,7 @@ import {
   Fragment,
   useContext,
   useMemo,
+  useState,
   type ComponentType,
   type ReactNode,
 } from 'react';
@@ -139,4 +140,65 @@ export function withFlatStyle<P extends { style?: StyleProp<ViewStyle> }>(
   }
   FlatStyleContent.displayName = `FlatStyle(${Content.displayName ?? Content.name ?? 'Content'})`;
   return FlatStyleContent;
+}
+
+/** What can take the keyboard's focus inside a dialog on the web (react-native-web draws
+ * a Pressable as a div with `tabindex="0"`). */
+const TABBABLE =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/** Radix's focus events for a dialog's content (`onOpenAutoFocus`, `onCloseAutoFocus`). */
+export type DialogAutoFocus = {
+  onOpenAutoFocus?: (event: Event) => void;
+  onCloseAutoFocus?: (event: Event) => void;
+};
+
+/**
+ * The web keyboard focus of a dialog its caller opens by `open`, with no Radix Trigger
+ * (every Dialog and AlertDialog here, fe#305). Radix gives focus back on close only to
+ * its Trigger, so it was lost; and AlertDialog moves focus in only to its own Cancel
+ * part, which callers do not use (plain Buttons), so focus stayed on the button behind
+ * the dialog and Tab left it (Radix's FocusScope traps Tab only once focus is inside).
+ * These remember what had focus as the dialog opened and give it back on close; with
+ * `firstControl` they move focus to the dialog's first control (a ConfirmDialog's
+ * Cancel, first in its footer), else Radix's own first-tabbable focus stands.
+ */
+export function dialogFocus(firstControl: boolean): Required<DialogAutoFocus> {
+  let opener: HTMLElement | null = null;
+  return {
+    onOpenAutoFocus: (event) => {
+      const active = document.activeElement;
+      opener = active instanceof HTMLElement ? active : null;
+      const content = event.target;
+      if (!firstControl || !(content instanceof HTMLElement)) return;
+      event.preventDefault();
+      const first = Array.from(content.querySelectorAll<HTMLElement>(TABBABLE)).find(
+        (el) => el.getAttribute('aria-disabled') !== 'true',
+      );
+      (first ?? content).focus({ preventScroll: true });
+    },
+    onCloseAutoFocus: (event) => {
+      event.preventDefault();
+      const back = opener;
+      opener = null;
+      if (back?.isConnected) back.focus({ preventScroll: true });
+    },
+  };
+}
+
+/** `dialogFocus` for a dialog content part, after the caller's own handlers (a caller
+ * that prevents the default keeps the focus where it put it). Nothing off the web. */
+export function useDialogFocus(props: DialogAutoFocus, firstControl: boolean): DialogAutoFocus {
+  const [focus] = useState(() => dialogFocus(firstControl));
+  if (Platform.OS !== 'web') return {};
+  return {
+    onOpenAutoFocus: (event) => {
+      props.onOpenAutoFocus?.(event);
+      if (!event.defaultPrevented) focus.onOpenAutoFocus(event);
+    },
+    onCloseAutoFocus: (event) => {
+      props.onCloseAutoFocus?.(event);
+      if (!event.defaultPrevented) focus.onCloseAutoFocus(event);
+    },
+  };
 }
