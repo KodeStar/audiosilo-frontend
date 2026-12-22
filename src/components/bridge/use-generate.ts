@@ -1,6 +1,7 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 
-import { CapabilityError, useServerInfo } from '@/api/hooks';
+import { CapabilityError, qk, useServerInfo } from '@/api/hooks';
 import type { BookRef, BridgeJob } from '@/api/types';
 import { toast } from '@/components/ui/toast';
 import { SIDECARS_GENERATE } from '@/lib/bridge-jobs';
@@ -40,8 +41,8 @@ export type GenerateModel = {
   /** The confirmation is open (never while `allowed` is off: it closes with it). */
   confirming: boolean;
   setConfirming: (open: boolean) => void;
-  /** Queue `books` in order (the confirmation's choice): true once every one is queued,
-   * false (the confirmation stays open, to press again) when one couldn't be. */
+  /** Queue `books` in order (the confirmation's choice): true once this book is queued (the
+   * confirmation closes), false (it stays open, to press again) while it isn't. */
   queue: (books: readonly BookRef[]) => Promise<boolean>;
   queueing: boolean;
   cancel: (job: BridgeJob) => void;
@@ -77,6 +78,7 @@ export function useGenerate({
   metaKnown: boolean;
 }): GenerateModel {
   const { t } = useTranslation();
+  const qc = useQueryClient();
   const { connectionId, libraryId, path } = target;
   const user = useSession((s) => s.connections.find((c) => c.id === connectionId)?.user);
   const server = useServerInfo(connectionId).data;
@@ -101,11 +103,17 @@ export function useGenerate({
       queueJob.mutateAsync({ kind: SIDECARS_GENERATE, ...book, params: GENERATE_PARAMS }),
     );
     setQueueing(false);
-    // The refusal stopped the run at books[queued.length]: an earlier book of the series
-    // (queued first) isn't this one, so a refusal about its own open job is never worded
-    // as this book's (`bridgeRefusalKey`'s `otherBook`).
+    // The refusal stopped the run at books[queued.length]: another book of the series
+    // (an earlier one, queued first, or a later one) isn't this one, so a refusal about its
+    // own open job is never worded as this book's (`bridgeRefusalKey`'s `otherBook`).
     const refused = books[queued.length];
-    const otherBook = !!refused && (refused.library_id !== libraryId || refused.path !== path);
+    const isThis = (b: BookRef) => b.library_id === libraryId && b.path === path;
+    const otherBook = !!refused && !isThis(refused);
+    // The refused book's estimate is read again (`useQueueBridgeJob`); another book's
+    // refusal changes this one's series list too, so this book's is as well.
+    if (error !== undefined && otherBook) {
+      void qc.invalidateQueries({ queryKey: qk.bridgeEstimate(connectionId, libraryId, path) });
+    }
     if (queued.length === 0) {
       // A CapabilityError was never sent (the Bridge went offline meanwhile): the button
       // goes with the flag, so there is nothing to say.
@@ -115,14 +123,23 @@ export function useGenerate({
       return false;
     }
     if (error !== undefined) {
-      // Stopped part-way: the books after the refusal (this one, queued last, among them)
-      // aren't queued. Say why when the Bridge said, and keep the confirmation open to
-      // press again: the books already queued answer with their open job.
+      // Stopped part-way: the books after the refusal aren't queued. Say why when the
+      // Bridge said. While this book is among them, keep the confirmation open to press
+      // again (the books already queued answer with their open job); once it is queued
+      // (the whole series, refused at a later book), its status takes the dialog's place,
+      // so the rest are queued from a later book.
+      const thisQueued = books.slice(0, queued.length).some(isThis);
       toast({
         title: t('bridge.generate.queuedSome', { count: queued.length, total: books.length }),
-        description: t(bridgeRefusalKey(error, 'bridge.generate.queuedRestFailed', otherBook)),
+        description: t(
+          bridgeRefusalKey(
+            error,
+            thisQueued ? 'bridge.generate.queuedLaterFailed' : 'bridge.generate.queuedRestFailed',
+            otherBook,
+          ),
+        ),
       });
-      return false;
+      return thisQueued;
     }
     toast({
       title:
