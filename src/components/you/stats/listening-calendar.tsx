@@ -66,6 +66,12 @@ export function ListeningCalendar({
   const pitch = cell + GAP;
   const gridWidth = CALENDAR_WEEKS * pitch - GAP;
   const gridHeight = 7 * pitch - GAP;
+  // A weekday label is centred on its row by a line as tall as a square. Native multiplies
+  // a line height by the font scale: below large text the line is divided by it, so the
+  // drawn line is the square's again (at 1.2 a `cell` line overflowed the square and
+  // clipped the label, fe#305); under large text it keeps the font's own line. The web's
+  // px line height doesn't grow, and stays the square's.
+  const weekdayLine = Platform.OS === 'web' ? cell : large ? undefined : cell / scale;
   const months = t('stats.calendar.months').split(',');
   const weekdays = t('stats.calendar.weekdays').split(',');
   const listenedDays = daysWithListening(days);
@@ -145,13 +151,7 @@ export function ListeningCalendar({
               key={i}
               numberOfLines={1}
               className="font-sans-semibold text-[10.5px] web:text-[0.65625rem] text-subtle-foreground"
-              // Centred on its row by a line as tall as a square. Native multiplies a line
-              // height by the font scale, so under large text it keeps the font's own line;
-              // the web's px line height doesn't grow, and stays the square's.
-              style={{
-                height: cell,
-                lineHeight: large && Platform.OS !== 'web' ? undefined : cell,
-              }}
+              style={{ height: cell, lineHeight: weekdayLine }}
             >
               {d}
             </Text>
