@@ -228,8 +228,11 @@ export function PlayerStatusLine() {
   );
 }
 
-/** One of the player's action pills: a glyph, an optional word, a full label. A min height,
- * not a fixed one, so a word at the largest text sizes is not clipped (fe#305). */
+/** An action pill's box (the speed, sleep and Up next pills, and Cast): a min height, not a
+ * fixed one, so a word at the largest text sizes is not clipped (fe#305). */
+const ACTION_PILL_CLASS = 'min-h-11 min-w-[44px] flex-row gap-2 px-3.5 py-1.5';
+
+/** One of the player's action pills: a glyph, an optional word, a full label. */
 function Pill({
   icon,
   label,
@@ -254,7 +257,7 @@ function Pill({
       label={label}
       testID={testID}
       hitSlop={ROUND_SLOP}
-      className="min-h-11 min-w-[44px] flex-row gap-2 px-3.5 py-1.5"
+      className={ACTION_PILL_CLASS}
     >
       {icon ? (
         <Icon name={icon} size={17} color={active ? themed.brandInk : themed.foreground} />
@@ -331,7 +334,7 @@ export function PlayerActions({ wide, upNext }: { wide: boolean; upNext: boolean
       ) : null}
       <CastButton
         look="outline"
-        className="min-h-11 min-w-[44px] flex-row gap-2 px-3.5 py-1.5"
+        className={ACTION_PILL_CLASS}
         hitSlop={ROUND_SLOP}
         testID="player-cast"
       />

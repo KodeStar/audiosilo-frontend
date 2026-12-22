@@ -261,11 +261,12 @@ function NowPlayingCard({ nowPlaying }: { nowPlaying: NowPlaying }) {
       <Icon name={isPlaying ? 'pause' : 'play'} size={16} color={themed.foreground} />
     </AnimatedPressable>
   );
+  const card = 'mx-1.5 mb-3 gap-3 rounded-2xl bg-muted p-3';
   // Under large text the card stacks (fe#267): the cover and play/pause on one row, the
   // words full width below, so a long title is not squeezed into a column beside them.
   if (large) {
     return (
-      <View className="mx-1.5 mb-3 gap-3 rounded-2xl bg-muted p-3">
+      <View className={card}>
         <View testID="upnext-now-row" className="flex-row items-center justify-between gap-3">
           {cover}
           {play}
@@ -275,10 +276,7 @@ function NowPlayingCard({ nowPlaying }: { nowPlaying: NowPlaying }) {
     );
   }
   return (
-    <View
-      testID="upnext-now-row"
-      className="mx-1.5 mb-3 flex-row items-center gap-3 rounded-2xl bg-muted p-3"
-    >
+    <View testID="upnext-now-row" className={cn(card, 'flex-row items-center')}>
       {cover}
       {text}
       {play}

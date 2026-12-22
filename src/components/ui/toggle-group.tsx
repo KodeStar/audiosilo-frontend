@@ -153,17 +153,15 @@ export function SegmentedControl<T extends string>({
         value={o.value}
         onLayout={onItemLayout ? (e) => onItemLayout(o.value, e) : undefined}
         accessibilityLabel={o.count === undefined ? o.label : `${o.label}, ${o.count}`}
-        className={
-          stacked
-            ? cn('py-1', Platform.OS === 'web' && 'whitespace-normal')
-            : halves
-              ? cn('flex-1', Platform.OS === 'web' && 'whitespace-normal')
-              : undefined
-        }
+        className={cn(
+          stacked && 'py-1',
+          halves && 'flex-1',
+          (stacked || halves) && Platform.OS === 'web' && 'whitespace-normal',
+        )}
       >
         <Text
           numberOfLines={linesFor(halves ? 2 : 1, stacked)}
-          className={stacked ? 'shrink' : halves ? 'shrink text-center' : undefined}
+          className={cn((stacked || halves) && 'shrink', halves && 'text-center')}
           style={halves ? WRAP_BETWEEN_WORDS : undefined}
         >
           {o.label}
