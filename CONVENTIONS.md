@@ -5654,7 +5654,9 @@ on first need). NOT device-verified (no Cast device yet).
   (`adoptReceiverBook`). Until that book is adopted (`loadedBook`) the router forwards none of
   the receiver's reports (a status with no queue known reads as file 0 at the receiver's time,
   which the store would save as its book's place), and a session left unadopted hands the
-  phone's book back at the phone's own place (`RoutedPlaybackService.adopting`). Anything else
+  phone's book back at the phone's own place (`RoutedPlaybackService.adopting`); a receiver
+  queue the route could not rebuild (`adoptQueue` failed) is not adopted, so the session is
+  left, and a joined receiver that does not answer is asked up to 4 times first. Anything else
   is left with `endSession(false)` (never stopped: not ours to stop), its start failure said to
   nobody. iOS (whose SDK resumes) and the web keep no record.
 - **The receiver never gets the session token**: `prepareCast` builds the queue with cast tokens

@@ -674,6 +674,7 @@ describe('Android rejoin (fe#593, fe#352 A4)', () => {
     });
     const stop = startCastSync({
       driver,
+      prepare: async () => ({ items: [] }),
       rejoin: records,
       now: () => NOW,
       watchLan: () => () => {},
@@ -940,6 +941,69 @@ describe('Android rejoin (fe#593, fe#352 A4)', () => {
     expect(value()).not.toBeNull();
     for (const fn of removed) fn('srv.1');
     await flush();
+    expect(value()).toBeNull();
+    stop();
+  });
+
+  it('asks a joined receiver again while it gives no answer, before leaving it', async () => {
+    jest.useFakeTimers();
+    try {
+      const { records, value } = memoryRecords(RECORD);
+      const driver = rejoinDriver();
+      mockAdopt.mockImplementation(async () => {
+        mockPlayer.nowPlaying = { ...BOOK, queue: { tracks: [], chapterClips: [] } };
+        return true;
+      });
+      const stop = startCastSync({
+        driver,
+        prepare: async () => ({ items: [] }),
+        rejoin: records,
+        now: () => NOW,
+        watchLan: () => () => {},
+      });
+      await flush();
+      const rx = remote();
+      playingHere(rx);
+      // A cold start's first reads time out: no answer is not "nothing of ours".
+      jest.mocked(rx.readStatus).mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined);
+      driver.fire({ type: 'started', remote: rx, deviceId: 'tv-1' });
+      await jest.advanceTimersByTimeAsync(2_000);
+      await flush();
+      expect(driver.endSession).not.toHaveBeenCalled();
+      expect(mockAdopt).toHaveBeenCalledWith(expect.objectContaining({ ...BOOK, position: 61 }));
+      expect(value()).toMatchObject({ deviceId: 'tv-1', at: NOW });
+      stop();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('leaves a rejoined session whose receiver queue could not be rebuilt', async () => {
+    const { records, value } = memoryRecords(RECORD);
+    const driver = rejoinDriver();
+    mockAdopt.mockImplementation(async () => {
+      mockPlayer.nowPlaying = { ...BOOK, queue: { tracks: [], chapterClips: [] } };
+      return true;
+    });
+    const stop = startCastSync({
+      driver,
+      // No cast token (the server out of reach): the route never learns the receiver's queue.
+      prepare: async () => {
+        throw new Error('unreachable');
+      },
+      rejoin: records,
+      now: () => NOW,
+      watchLan: () => () => {},
+    });
+    await flush();
+    const rx = remote();
+    playingHere(rx);
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    driver.fire({ type: 'started', remote: rx, deviceId: 'tv-1' });
+    await flush();
+    await flush();
+    warn.mockRestore();
+    expect(driver.endSession).toHaveBeenCalledWith(false);
     expect(value()).toBeNull();
     stop();
   });

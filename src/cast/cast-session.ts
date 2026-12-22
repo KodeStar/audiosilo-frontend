@@ -113,10 +113,16 @@ async function adoptReceiverBook(
     chapters: np.queue.chapterClips,
     book: bookRefOf(np),
   });
-  await cast.adoptQueue(np.queue.tracks, bookRefOf(np), status).catch((err) => {
-    console.warn('[cast] could not rebuild the receiver queue', err);
-  });
-  return true;
+  // A queue the route could not rebuild (no cast token, the server out of reach) leaves the
+  // receiver's book unknown to the route: not adopted (a rejoin leaves its session, whose
+  // reports the router would otherwise hold back for good, `RoutedPlaybackService.adopting`).
+  return cast.adoptQueue(np.queue.tracks, bookRefOf(np), status).then(
+    () => true,
+    (err: unknown) => {
+      console.warn('[cast] could not rebuild the receiver queue', err);
+      return false;
+    },
+  );
 }
 
 /** The phone's own engine plays (not a cast, nor one on its way to the route). */
@@ -134,10 +140,20 @@ function markedRemote(remote: CastRemote, sender: string): CastRemote {
   return { ...remote, load: (request) => remote.load({ ...request, sender }) };
 }
 
-/** A status read of a receiver just joined, asked twice before it counts as no answer. */
-async function readJoined(remote: CastRemote) {
-  const first = await remote.readStatus();
-  return first !== undefined ? first : remote.readStatus();
+/** How many times a receiver just joined is asked for its status before no answer counts as
+ * nothing of ours (which leaves the session and drops the record), and how long (ms) apart: a
+ * cold start's busy UI thread, or a media channel not open yet, answers none at first. */
+const JOINED_READS = 4;
+const JOINED_READ_GAP_MS = 750;
+
+/** A status read of a receiver just joined, asked again while it gives no answer and the
+ * session is still `wanted`. */
+async function readJoined(remote: CastRemote, wanted: () => boolean) {
+  for (let n = 1; ; n++) {
+    const status = await remote.readStatus();
+    if (status !== undefined || n >= JOINED_READS || !wanted()) return status;
+    await new Promise<void>((resolve) => setTimeout(resolve, JOINED_READ_GAP_MS));
+  }
 }
 
 /**
@@ -246,7 +262,7 @@ export function startCastSync(
       // A record that names no person never had a book of this phone's on the receiver
       // (`RejoinRecords.named`): whatever plays there is another sender's.
       const record = (await records?.read()) ?? null;
-      const status = await readJoined(remote);
+      const status = await readJoined(remote, () => gen === generation && !stopped);
       if (gen !== generation || stopped) return;
       if (
         !record?.connectionId ||
