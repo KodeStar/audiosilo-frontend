@@ -9,7 +9,7 @@ import {
   type RejoinRecord,
 } from './cast-rejoin';
 
-const RECORD: RejoinRecord = { deviceId: 'dev-1', deviceName: 'Upstairs TV', at: 1_000 };
+const RECORD: RejoinRecord = { deviceId: 'dev-1', at: 1_000 };
 
 function memoryStore(initial: unknown = null) {
   let value: unknown = initial;
@@ -37,7 +37,7 @@ describe('the Cast rejoin record', () => {
     expect(parseRejoinRecord({ deviceId: '', at: 1 })).toBeNull();
     expect(parseRejoinRecord({ deviceId: 'd', at: 'yesterday' })).toBeNull();
     // Stray fields of the wrong type are dropped, the record kept.
-    expect(parseRejoinRecord({ deviceId: 'd', at: 1, deviceName: 7, droppedAt: 'x' })).toEqual({
+    expect(parseRejoinRecord({ deviceId: 'd', at: 1, connectionId: 7, droppedAt: 'x' })).toEqual({
       deviceId: 'd',
       at: 1,
     });

@@ -1,7 +1,7 @@
 import { Platform } from 'react-native';
 import * as Network from 'expo-network';
 
-import { canAutoDownload, onNetworkChange } from './network';
+import { canAutoDownload, onNetworkChange, watchLanBack } from './network';
 
 // The real module needs a native ExpoNetwork; stub it and drive each branch.
 jest.mock('expo-network', () => ({
@@ -87,5 +87,34 @@ describe('onNetworkChange', () => {
   it('subscribes to nothing on the web', () => {
     Platform.OS = 'web';
     expect(() => onNetworkChange(jest.fn())()).not.toThrow();
+  });
+});
+
+describe('watchLanBack', () => {
+  it('calls back only when Wi-Fi or Ethernet comes back after it was gone', async () => {
+    const remove = jest.fn();
+    const add = jest.fn(() => ({ remove }));
+    (Network as unknown as { addNetworkStateListener: unknown }).addNetworkStateListener = add;
+    Platform.OS = 'android';
+    const wifi = { isConnected: true, type: Network.NetworkStateType.WIFI };
+    const cellular = { isConnected: true, type: Network.NetworkStateType.CELLULAR };
+    mockGetState.mockResolvedValueOnce(wifi);
+    const back = jest.fn();
+    const off = watchLanBack(back);
+    await Promise.resolve();
+    await Promise.resolve();
+    const fire = (add.mock.calls[0] as unknown as [(s: unknown) => void])[0];
+    fire(wifi);
+    expect(back).not.toHaveBeenCalled();
+    fire(cellular);
+    fire({ isConnected: true, type: Network.NetworkStateType.ETHERNET });
+    expect(back).toHaveBeenCalledTimes(1);
+    off();
+    expect(remove).toHaveBeenCalled();
+  });
+
+  it('watches nothing on the web', () => {
+    Platform.OS = 'web';
+    expect(() => watchLanBack(jest.fn())()).not.toThrow();
   });
 });

@@ -621,7 +621,7 @@ function emittingEngine() {
 describe('Android rejoin (fe#593, fe#352 A4)', () => {
   const NOW = 10_000_000;
   const BOOK = { connectionId: 'srv.1', libraryId: 2, path: 'B' };
-  const RECORD: RejoinRecord = { deviceId: 'tv-1', deviceName: 'Upstairs TV', at: NOW - 60_000 };
+  const RECORD: RejoinRecord = { deviceId: 'tv-1', at: NOW - 60_000 };
   const playingHere = (rx: CastRemote) =>
     jest.mocked(rx.readStatus).mockResolvedValue({
       playerState: 'playing',
@@ -776,7 +776,7 @@ describe('Android rejoin (fe#593, fe#352 A4)', () => {
     await flush();
     driver.fire({ type: 'started', remote: remote(), deviceName: 'Upstairs TV', deviceId: 'tv-1' });
     await flush();
-    expect(value()).toEqual({ deviceId: 'tv-1', deviceName: 'Upstairs TV', at: NOW });
+    expect(value()).toEqual({ deviceId: 'tv-1', at: NOW });
     driver.fire({ type: 'ending' });
     driver.fire({ type: 'ended' }); // Stop casting: no error
     await flush();

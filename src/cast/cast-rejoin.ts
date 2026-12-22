@@ -1,5 +1,4 @@
-import * as Network from 'expo-network';
-
+import { sameConnection } from '@/lib/connection-id';
 import { getItem, removeItem, setItem } from '@/lib/storage';
 import { CAST_REJOIN_KEY, isRecord } from '@/lib/storage-keys';
 
@@ -27,7 +26,6 @@ export const REJOIN_WAIT_MS = 15_000;
 export type RejoinRecord = {
   /** The Cast device's id (`Device.deviceId`). */
   deviceId: string;
-  deviceName?: string;
   /** The connection of the book the session played when it took the route (whose person it
    * is); none when nothing was loaded then. */
   connectionId?: string;
@@ -44,7 +42,6 @@ export function parseRejoinRecord(v: unknown): RejoinRecord | null {
   return {
     deviceId: v.deviceId,
     at: v.at,
-    ...(typeof v.deviceName === 'string' ? { deviceName: v.deviceName } : {}),
     ...(typeof v.connectionId === 'string' ? { connectionId: v.connectionId } : {}),
     ...(typeof v.droppedAt === 'number' && Number.isFinite(v.droppedAt)
       ? { droppedAt: v.droppedAt }
@@ -80,7 +77,7 @@ export function holdsOurCast(
 ): boolean {
   const book = status?.book;
   if (!status || !book || status.playerState === 'idle') return false;
-  return !record.connectionId || book.connectionId === record.connectionId;
+  return !record.connectionId || sameConnection(book.connectionId, record.connectionId);
 }
 
 /** The stored record, read once and kept in memory after (every phone play asks whether
@@ -139,39 +136,6 @@ export function createRejoinRecords(
       return queue(() => store.remove());
     },
   };
-}
-
-/** Wi-Fi or Ethernet connected (a Cast device is on the local network). */
-function onLan(s: Network.NetworkState | undefined): boolean {
-  return (
-    s?.isConnected === true &&
-    (s.type === Network.NetworkStateType.WIFI || s.type === Network.NetworkStateType.ETHERNET)
-  );
-}
-
-/**
- * Call `fn` each time the device is back on a local network (Wi-Fi or Ethernet connected after
- * it was not). Not `watchDeviceOnline`: a phone with mobile data stays online through a Wi-Fi
- * drop, and only the Wi-Fi's return can reach the TV again. Returns the stop.
- */
-export function watchLanBack(fn: () => void): () => void {
-  let was: boolean | undefined;
-  try {
-    const sub = Network.addNetworkStateListener((s) => {
-      const now = onLan(s);
-      if (was === false && now) fn();
-      was = now;
-    });
-    void Promise.resolve(Network.getNetworkStateAsync()).then(
-      (s) => {
-        was ??= onLan(s);
-      },
-      () => undefined,
-    );
-    return () => sub.remove();
-  } catch {
-    return () => undefined;
-  }
 }
 
 /** The app's one record (Android: `startCastSync`, `endCastForCar`, `stopCasting`). */

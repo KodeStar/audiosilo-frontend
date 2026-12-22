@@ -5625,8 +5625,8 @@ on first need). NOT device-verified (no Cast device yet).
   likely leaves the TV playing (not device-checked).
 - **Android rejoin (fe#593, fe#352 A4, `cast-rejoin.ts`).** The SDK resumed no session after
   the app's process was ended mid-cast (Play services 26.45) and ends one a Wi-Fi drop takes,
-  while the TV plays on. So the app keeps its own record (`CAST_REJOIN_KEY`: the device id and
-  name, the connection of the book then, when), written once a session took the route (after a
+  while the TV plays on. So the app keeps its own record (`CAST_REJOIN_KEY`: the device id, the
+  connection of the book then, when), written once a session took the route (after a
   resumed one's adoption), and joins that device's running receiver again itself
   (`CastDriver.rejoin`: discovery, 3 s for the SDK's own resume, then `startSession(deviceId)`
   each second until the media router lists it, up to `REJOIN_WAIT_MS`, 15 s): at a launch with

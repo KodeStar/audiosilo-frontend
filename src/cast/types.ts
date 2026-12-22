@@ -88,18 +88,20 @@ export interface CastRemote {
   onProgress(handler: () => void): () => void;
 }
 
+/** A connected session: its receiver, and the device it runs on. */
+export type ConnectedCast = {
+  remote: CastRemote;
+  deviceName?: string;
+  /** The Cast device's id (native only), for a rejoin (`cast-rejoin.ts`). */
+  deviceId?: string;
+};
+
 /** A Cast session's life, as the drivers report it. `resumed` is a session that was already
  * running: the app came back from the background (iOS suspends the sender there), or it was
  * relaunched while the TV kept playing. */
 export type CastSessionEvent =
   | { type: 'starting' }
-  | {
-      type: 'started' | 'resumed';
-      remote: CastRemote;
-      deviceName?: string;
-      /** The Cast device's id (native only), for a rejoin (`cast-rejoin.ts`). */
-      deviceId?: string;
-    }
+  | ({ type: 'started' | 'resumed' } & ConnectedCast)
   | { type: 'startFailed'; error?: string }
   | { type: 'suspended' }
   | { type: 'ending' }
@@ -118,7 +120,7 @@ export interface CastDriver {
   /** Session events. Returns the unsubscribe. */
   subscribe(handler: (event: CastSessionEvent) => void): () => void;
   /** The session already connected when the app started listening, if any. */
-  current(): Promise<{ remote: CastRemote; deviceName?: string; deviceId?: string } | null>;
+  current(): Promise<ConnectedCast | null>;
   /** Leave the session; `stopCasting` also stops the receiver's media. */
   endSession(stopCasting: boolean): Promise<void>;
   /** Android: join the receiver running on device `deviceId` again (`cast-rejoin.ts`): look
