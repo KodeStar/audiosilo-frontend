@@ -410,13 +410,17 @@ At default text size, an 84 tall translucent bar with a 3 px whole-book progress
 book · author, sync state. Centre: previous chapter, skip back, play, skip forward, next chapter; chapter
 scrubber with bookmark ticks and time left in the book at your speed, centred on the bar (the left and right
 columns are equal; a bar narrower than 732 has no room for that, so there the right column is as wide as its
-actions and the transport sits off the centre). Right: speed, sleep (shows its countdown and turns
-`--brand-soft` while running), bookmark, output, Up next, expand. After a jump the Undo chip floats just above
-the bar, centred on the bar (over the transport wherever the columns are equal); the bar never re-lays out for
-it. The transport grows with the text size, up to 1.5x. On a narrow dock where larger text leaves the book
-too little room (or under large text no equal columns), it moves below the book and actions. From 800 wide
-the chapter scrubber's track never drops below 100; where larger text leaves it less between the book and
-the actions, the transport and scrubber take their own row below them.
+actions, never narrower than with the sleep pill at its widest, so the transport stays put as a timer
+runs, and the transport sits off the centre). Right: speed, sleep (shows its countdown and turns
+`--brand-soft` while running), bookmark, output, Up next, expand; speed, bookmark, output and cast only
+where they leave the scrubber row at least 440 wide (the widths are measured). After a jump the Undo chip
+floats just above the bar, over the transport, inside the bar's safe-area insets; the bar never re-lays out
+for it. The transport grows with the text size, up to 1.5x. On a narrow dock where larger text leaves the
+book too little room (or under large text no equal columns), it moves below the book and actions, which
+then show every action where the book keeps its room. From 800 wide the chapter scrubber's track never
+drops below 100 and the scrubber never goes; where larger text leaves it less between the book and the
+actions, the transport and scrubber take their own row below them, and past the whole row the scrubber's
+times sit under its track. Its arrow keys skip by the listener's skip lengths.
 Click the book to open the full player.
 
 ### Mini player (phone) *custom*
@@ -554,7 +558,7 @@ in listening, Switch profile, appearance), Books (cover, server, progress), Seri
 Toasts are ink, one line + one description + at most one action (Undo, Add note, Show); bottom-right (above the
 tab bar on phone). Dialogs radius 20 with a 40 px tinted icon badge; on phone they become bottom sheets. Banners
 sit under the top bar for app-wide states. Notices (icon tile + bold headline + one sentence + at most two
-actions) explain local situations.
+actions) explain local situations; under large text the tile sits above the words.
 
 ### Stat tile, listening calendar, listening clock *custom on react-native-svg*
 Stat tile: label with icon, Bricolage 32 value (25 on a narrow page) with small units, one line of context or a

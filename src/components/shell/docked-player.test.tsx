@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react-native';
+import { act, fireEvent, render, screen, within } from '@testing-library/react-native';
 import { Dimensions } from 'react-native';
 
 import type { PlayerStoreMock } from '@/testing/player-store-mock';
@@ -13,8 +13,9 @@ jest.mock('expo-router', () => ({
 let mockLayout: 'phone' | 'tablet' | 'desktop' = 'desktop';
 jest.mock('@/lib/layout', () => ({ useLayout: () => mockLayout }));
 
+let mockInsets = { top: 0, bottom: 0, left: 0, right: 0 };
 jest.mock('react-native-safe-area-context', () => ({
-  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+  useSafeAreaInsets: () => mockInsets,
 }));
 jest.mock('@/theme/theme-provider', () => ({ useTheme: () => ({ scheme: 'light' }) }));
 jest.mock('@/playback/store', () => ({
@@ -24,7 +25,21 @@ jest.mock('@/playback/store', () => ({
 }));
 // The cover, the scrubber and Up next have their own suites.
 jest.mock('@/components/library/book-cover', () => ({ BookCover: () => null }));
-jest.mock('@/components/ui/slider', () => ({ Slider: () => null }));
+// The scrubber's slider, as its props and a count of its mounts.
+let mockSlider: { onStep?: (direction: 1 | -1) => void } = {};
+let mockSliderMounts = 0;
+jest.mock('@/components/ui/slider', () => {
+  const { useEffect } = jest.requireActual('react');
+  return {
+    Slider: (props: typeof mockSlider) => {
+      mockSlider = props;
+      useEffect(() => {
+        mockSliderMounts += 1;
+      }, []);
+      return null;
+    },
+  };
+});
 jest.mock('@/components/upnext/up-next-button', () => {
   const { Text: RNText } = jest.requireActual('react-native');
   return {
@@ -78,6 +93,8 @@ beforeEach(() => {
   mockLayout = 'desktop';
   mockSegments = ['(app)'];
   mockBookmarks = [];
+  mockInsets = { top: 0, bottom: 0, left: 0, right: 0 };
+  mockSliderMounts = 0;
   player = playerStoreMock();
   player.reset();
   player.usePlayer.setState({
@@ -100,12 +117,29 @@ beforeEach(() => {
   useReachability.setState({ online: {} });
 });
 
+/** A bar wide enough for every action at the default text size. */
+const WIDE = 1440;
+
 /** Render the dock and lay it out at `width`. */
 async function renderAt(width: number) {
   await render(<DockedPlayer />);
   await fireEvent(screen.getByTestId('shell-docked-player'), 'layout', {
     nativeEvent: { layout: { x: 0, y: 0, width, height: 84 } },
   });
+}
+
+/** Lay out the hidden probe's two rows: the actions column measured (`DockActionsProbe`). */
+async function measureSides(all: number, tablet: number) {
+  for (const [set, width] of [
+    ['all', all],
+    ['tablet', tablet],
+  ] as const) {
+    await fireEvent(
+      screen.getByTestId(`dock-probe-${set}`, { includeHiddenElements: true }),
+      'layout',
+      { nativeEvent: { layout: { x: 0, y: 0, width, height: 36 } } },
+    );
+  }
 }
 
 /** A jump of more than a minute in the playing book: the Undo chip shows. */
@@ -122,21 +156,24 @@ const offerUndo = () =>
   );
 
 describe('dockLayout', () => {
-  it('shows every action from 1144, the tablet set below, and drops the scrubber below 800', () => {
+  it('shows every action from 1284, the tablet set below, and drops the scrubber below 800', () => {
     expect(dockLayout(1440)).toMatchObject({ allActions: true, scrubber: true });
-    expect(dockLayout(1144)).toMatchObject({ allActions: true, scrubber: true });
-    expect(dockLayout(1143)).toMatchObject({ allActions: false, scrubber: true });
+    expect(dockLayout(1284)).toMatchObject({ allActions: true, scrubber: true });
+    expect(dockLayout(1283)).toMatchObject({ allActions: false, scrubber: true });
+    expect(dockLayout(1144)).toMatchObject({ allActions: false, scrubber: true });
     expect(dockLayout(1024)).toMatchObject({ allActions: false, scrubber: true });
     expect(dockLayout(900)).toMatchObject({ allActions: false, scrubber: true });
     expect(dockLayout(700)).toMatchObject({ allActions: false, scrubber: false });
   });
 
   it('sizes the middle column to leave the side columns room for their actions', () => {
-    // 1280: 1280 - 64 (padding and gaps) - 2 x 390 = 436 for the transport and scrubber.
-    expect(dockLayout(1280).centre).toBe(436);
+    // 1300: 1300 - 64 (padding and gaps) - 2 x 390 = 456 for the transport and scrubber.
+    expect(dockLayout(1300).centre).toBe(456);
     // Never wider than 560, never narrower than 300 while it has the scrubber.
     expect(dockLayout(1880).centre).toBe(560);
-    expect(dockLayout(1144).centre).toBe(300);
+    // 1280 and 1144 keep the tablet set rather than squeeze the scrubber (fe#256).
+    expect(dockLayout(1280).centre).toBe(560);
+    expect(dockLayout(1144).centre).toBe(560);
     // 1024, the tablet set: 960 - 2 x 220.
     expect(dockLayout(1024).centre).toBe(520);
     expect(dockLayout(834).centre).toBe(330);
@@ -171,6 +208,7 @@ describe('dockLayout', () => {
       expect(dockLayout(width)).toEqual({
         allActions: false,
         scrubber: false,
+        labelsBelow: false,
         centre: 228,
         centred: false,
         stacked: false,
@@ -183,6 +221,7 @@ describe('dockLayout', () => {
     expect(dockLayout(732)).toEqual({
       allActions: false,
       scrubber: false,
+      labelsBelow: false,
       centre: 228,
       centred: true,
       stacked: false,
@@ -218,9 +257,12 @@ describe('dockLayout', () => {
   it('never squeezes or hides the scrubber from 800: larger text stacks it instead', () => {
     // A 32 px font at 1280 left the scrubber a 30 px stub between its labels; a 20 px font
     // hid it on 800 and 832 docks, which show it at the default size.
+    // Stacked, the actions share their row with the book alone: 1248 - 780 leaves the
+    // book 468, room for every action.
     expect(dockLayout(1280, 2)).toEqual({
-      allActions: false,
+      allActions: true,
       scrubber: true,
+      labelsBelow: false,
       centre: 560,
       centred: false,
       stacked: true,
@@ -232,8 +274,9 @@ describe('dockLayout', () => {
     // Its track keeps 100 beside its labels (200 at the default size, grown with the text).
     for (const scale of [1, 1.1, 1.25, 1.5, 2, 3.1]) {
       for (let width = 800; width <= 1880; width += 4) {
-        const { scrubber, centre } = dockLayout(width, scale);
+        const { scrubber, centre, labelsBelow } = dockLayout(width, scale);
         expect(scrubber).toBe(true);
+        expect(labelsBelow).toBe(false);
         expect(centre - 200 * scale).toBeGreaterThanOrEqual(100);
       }
     }
@@ -246,7 +289,8 @@ describe('dockLayout', () => {
     for (let width = 600; width <= 1880; width += 2) {
       const inner = width - 64;
       const { allActions, scrubber, centre, centred, stacked } = dockLayout(width);
-      expect(allActions).toBe(inner - 780 >= 300);
+      // Every action only beside a comfortable scrubber row (fe#256: from 300 before).
+      expect(allActions).toBe(inner - 780 >= 440);
       expect(scrubber).toBe(width >= 800);
       const side = allActions ? 390 : 220;
       expect(centre).toBe(scrubber ? Math.min(560, Math.max(300, inner - 2 * side)) : 228);
@@ -256,7 +300,185 @@ describe('dockLayout', () => {
   });
 });
 
+describe('dockLayout with the measured actions column (fe#256)', () => {
+  it('lays out as the estimates did when the measures match them', () => {
+    for (const scale of [1, 1.25, 2]) {
+      const estimates = { all: 390 * scale, tablet: 220 * scale };
+      for (let width = 600; width <= 1880; width += 4) {
+        expect(dockLayout(width, scale, estimates)).toEqual(dockLayout(width, scale));
+      }
+    }
+  });
+
+  it('follows the measures: narrower sets show more, wider ones less', () => {
+    // A 14 pt rem (native) makes narrower pills: every action from 1164, centred from 700.
+    const native = { all: 330, tablet: 190 };
+    expect(dockLayout(1164, 1, native)).toMatchObject({ allActions: true, centre: 440 });
+    expect(dockLayout(1163, 1, native).allActions).toBe(false);
+    expect(dockLayout(700).centred).toBe(false);
+    expect(dockLayout(700, 1, native).centred).toBe(true);
+    // A longer "Keep going" in another language: the scrubber row gives way to it.
+    expect(dockLayout(1024, 1, { all: 430, tablet: 260 }).centre).toBe(440);
+  });
+
+  it('shows every action only beside a comfortable scrubber row, at any size', () => {
+    for (const scale of [1, 1.1, 1.25, 1.5, 2, 3.1]) {
+      for (let width = 640; width <= 1880; width += 2) {
+        const { allActions, stacked, centre } = dockLayout(width, scale);
+        if (allActions && !stacked) expect(centre).toBeGreaterThanOrEqual(440);
+      }
+    }
+    // An 11" iPad in landscape (1194) keeps the tablet set and a 560 scrubber row.
+    expect(dockLayout(1194)).toMatchObject({ allActions: false, centre: 560 });
+  });
+
+  it('keeps the scrubber past 4x on an 800 to 1031 dock, its times under the track', () => {
+    for (let width = 800; width <= 1031; width += 1) {
+      expect(dockLayout(width, 4.5)).toMatchObject({
+        scrubber: true,
+        labelsBelow: true,
+        stacked: true,
+        centre: width - 32,
+      });
+    }
+    // Where the row holds the labels beside the track (1000 at 4.5x), they stay there.
+    expect(dockLayout(1032, 4.5)).toMatchObject({ labelsBelow: false, centre: 1000 });
+    expect(dockLayout(799, 4.5).scrubber).toBe(false);
+  });
+
+  it('stacked, shows every action where the book keeps its room beside them', () => {
+    // 832 at 1.25: 800 - 487.5 leaves the book 312, over its 160.
+    expect(dockLayout(832, 1.25)).toMatchObject({ stacked: true, allActions: true });
+    // Measured wider, the book would keep 100: the tablet set.
+    expect(dockLayout(832, 1.25, { all: 700, tablet: 280 })).toMatchObject({
+      stacked: true,
+      allActions: false,
+    });
+    // Below 800 too.
+    expect(dockLayout(780, 1.5, { all: 400, tablet: 330 })).toMatchObject({
+      stacked: true,
+      allActions: true,
+    });
+  });
+});
+
 describe('DockedPlayer', () => {
+  it('lays out from the measured actions once the probe has its width', async () => {
+    await renderAt(1200);
+    // The estimates: 1136 - 780 leaves the scrubber row 356, under 440.
+    expect(screen.queryByTestId('dock-speed')).toBeNull();
+    await measureSides(300, 200);
+    // Measured: 1136 - 600 = 536.
+    expect(screen.getByTestId('dock-speed')).toBeTruthy();
+    expect(screen.getByTestId('dock-centre').props.style).toMatchObject({ width: 536 });
+    // The probe is hidden from screen readers and holds no control (nor a second Cast).
+    const probe = screen.getByTestId('dock-probe-all', { includeHiddenElements: true });
+    expect(screen.queryByTestId('dock-probe-all')).toBeNull();
+    const hidden = { includeHiddenElements: true };
+    expect(within(probe).queryAllByRole('button', hidden)).toHaveLength(0);
+    expect(screen.getAllByTestId('dock-cast', hidden)).toHaveLength(1);
+  });
+
+  it('keeps a content-sized actions column as wide as its widest sleep pill (a steady transport)', async () => {
+    mockLayout = 'tablet';
+    await renderAt(680);
+    // Before the probe is laid out, the estimate.
+    expect(screen.getByTestId('dock-actions')).toHaveStyle({ minWidth: 220 });
+    await measureSides(420, 236);
+    const floors: unknown[] = [];
+    for (const state of [
+      { phase: 'idle', remaining: null, label: null },
+      {
+        phase: 'running',
+        remaining: 36_300,
+        label: { key: 'player.sleepTimer.minutes', params: { count: 15 } },
+      },
+      { phase: 'grace', remaining: 20 },
+    ] as const) {
+      await act(async () => useSleepTimer.setState(state as never));
+      expect(screen.getByTestId('dock-actions').props.className).toContain('shrink-0 basis-auto');
+      floors.push(screen.getByTestId('dock-actions').props.style);
+    }
+    expect(floors).toEqual([{ minWidth: 236 }, { minWidth: 236 }, { minWidth: 236 }]);
+  });
+
+  it('withdraws its edge and forgets its width while hidden', async () => {
+    await renderAt(WIDE);
+    expect(screen.getByTestId('dock-cast')).toBeTruthy();
+    expect(useShellMetrics.getState().edges.dock).toBe(84);
+    mockSegments = ['player'];
+    await screen.rerender(<DockedPlayer />);
+    expect(screen.queryByTestId('shell-docked-player')).toBeNull();
+    expect(useShellMetrics.getState().edges.dock).toBeUndefined();
+    // Shown again on a narrower window: its first frame lays out for the window, not for
+    // the width it had (which drew, and mounted, the Cast button).
+    const spy = jest
+      .spyOn(Dimensions, 'get')
+      .mockReturnValue({ width: 1100, height: 800, scale: 1, fontScale: 1 });
+    try {
+      mockSegments = ['(app)'];
+      await screen.rerender(<DockedPlayer />);
+      expect(screen.queryByTestId('dock-cast')).toBeNull();
+      expect(useShellMetrics.getState().edges.dock).toBeUndefined();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('keeps the scrubber mounted as the row stacks and its labels move under it', async () => {
+    try {
+      await setFontScale(1.25);
+      await renderAt(1280);
+      expect(screen.getByTestId('dock-row').props.className).toContain('flex-row');
+      expect(mockSliderMounts).toBe(1);
+      await fireEvent(screen.getByTestId('shell-docked-player'), 'layout', {
+        nativeEvent: { layout: { x: 0, y: 0, width: 832, height: 160 } },
+      });
+      expect(screen.getByTestId('dock-row').props.className).not.toContain('flex-row');
+      await setFontScale(4.5);
+      expect(screen.getByTestId('dock-scrubber-labels')).toBeTruthy();
+      expect(screen.getByTestId('dock-centre')).toHaveStyle({ width: 800 });
+      expect(screen.getByText('47m left at 1.25×').props.numberOfLines).toBeUndefined();
+      await setFontScale(1.25);
+      expect(screen.queryByTestId('dock-scrubber-labels')).toBeNull();
+      await fireEvent(screen.getByTestId('shell-docked-player'), 'layout', {
+        nativeEvent: { layout: { x: 0, y: 0, width: 1280, height: 84 } },
+      });
+      expect(screen.getByTestId('dock-row').props.className).toContain('flex-row');
+      expect(mockSliderMounts).toBe(1);
+    } finally {
+      await setFontScale(1);
+    }
+  });
+
+  it("skips by the listener's skip lengths on the scrubber's arrow keys", async () => {
+    const skipSeconds = jest.fn();
+    player.usePlayer.setState({ skipSeconds } as never);
+    useSettings.setState({ skipForward: 45, skipBackward: 10 });
+    await renderAt(WIDE);
+    mockSlider.onStep?.(1);
+    mockSlider.onStep?.(-1);
+    expect(skipSeconds.mock.calls).toEqual([[45], [-10]]);
+  });
+
+  it('floats the Undo chip over the transport, inside the side insets', async () => {
+    mockInsets = { top: 0, bottom: 0, left: 20, right: 10 };
+    await renderAt(WIDE);
+    await offerUndo();
+    expect(screen.getByTestId('dock-undo')).toHaveStyle({ paddingLeft: 20, paddingRight: 10 });
+    // Off the centre (680: a content-sized actions column), moved to the transport's
+    // centre: 300 + 114 in a 650 row is 89 right of its middle.
+    mockLayout = 'tablet';
+    await renderAt(680);
+    await fireEvent(screen.getByTestId('dock-centre'), 'layout', {
+      nativeEvent: { layout: { x: 300, y: 0, width: 228, height: 68 } },
+    });
+    expect(screen.getByTestId('dock-undo')).toHaveStyle({
+      paddingLeft: 20 + 178,
+      paddingRight: 10,
+    });
+  });
+
   it('gives the enlarged transport its own row on a narrow dock and grows the bar with it', async () => {
     try {
       await setFontScale(2);
@@ -289,7 +511,7 @@ describe('DockedPlayer', () => {
   });
 
   it('carries every action on a wide bar, all labelled', async () => {
-    await renderAt(1280);
+    await renderAt(WIDE);
     for (const label of [
       'Previous chapter',
       'Back 15 seconds',
@@ -315,7 +537,7 @@ describe('DockedPlayer', () => {
 
   it('keeps the book and author under a chapter heading', async () => {
     player.usePlayer.setState({ chapter: { title: 'Prologue', index: 0 } } as never);
-    await renderAt(1280);
+    await renderAt(WIDE);
     expect(screen.getByText('Prologue')).toBeTruthy();
     expect(screen.getByText('The Way of Kings · Brandon Sanderson')).toBeTruthy();
   });
@@ -361,7 +583,7 @@ describe('DockedPlayer', () => {
 
   // 2.25 rem pills are 31.5 pt on native (a 14 pt rem): their slop makes up 44.
   it('gives its pills a 44 pt target on native', async () => {
-    await renderAt(1280);
+    await renderAt(WIDE);
     for (const id of ['dock-speed', 'dock-bookmark', 'dock-output', 'dock-expand']) {
       expectNativeTarget(screen.getByTestId(id));
     }
@@ -369,7 +591,7 @@ describe('DockedPlayer', () => {
 
   it('shows output only where the engine can pick a route', async () => {
     player.usePlayer.setState({ canRoutePick: false } as never);
-    await renderAt(1280);
+    await renderAt(WIDE);
     expect(screen.queryByTestId('dock-output')).toBeNull();
   });
 
@@ -394,7 +616,7 @@ describe('DockedPlayer', () => {
   });
 
   it('opens the speed and sleep sheets through the shared sheet store', async () => {
-    await renderAt(1280);
+    await renderAt(WIDE);
     await fireEvent.press(screen.getByTestId('dock-speed'));
     expect(usePlayerSheets.getState().open).toBe('speed');
     await fireEvent.press(screen.getByLabelText('Sleep timer'));
@@ -402,7 +624,7 @@ describe('DockedPlayer', () => {
   });
 
   it('adds a bookmark here, picks an output, and expands to the full player', async () => {
-    await renderAt(1280);
+    await renderAt(WIDE);
     await fireEvent.press(screen.getByTestId('dock-bookmark'));
     expect(mockAddBookmark).toHaveBeenCalledTimes(1);
     await fireEvent.press(screen.getByTestId('dock-output'));
@@ -487,7 +709,7 @@ describe('DockedPlayer', () => {
   );
 
   it('keeps the transport centred: the side columns flex equally from nothing', async () => {
-    await renderAt(1280);
+    await renderAt(1300);
     // Equal side columns, and the same padding on both sides, put the middle on the centre.
     for (const id of ['dock-book', 'dock-actions']) {
       expect(screen.getByTestId(id).props.className).toEqual(
@@ -500,8 +722,10 @@ describe('DockedPlayer', () => {
     expect(screen.getByTestId('dock-actions').props.className).toContain('px-1.5');
     expect(screen.getByTestId('dock-row').props.style).toMatchObject({ paddingHorizontal: 16 });
     expect(screen.getByTestId('dock-row').props.style.paddingVertical).toBeUndefined();
-    expect(screen.getByTestId('dock-centre').props.style).toMatchObject({ width: 436 });
+    expect(screen.getByTestId('dock-centre').props.style).toMatchObject({ width: 456 });
     expect(screen.getByTestId('dock-centre').props.className).toContain('shrink-0');
+    // Equal columns need no floor under the actions.
+    expect(screen.getByTestId('dock-actions').props.style).toBeUndefined();
   });
 
   it.each([640, 680, 711])(
@@ -556,11 +780,11 @@ describe('DockedPlayer', () => {
     });
 
     it('shows every action at once on a window with room for them', async () => {
-      windowIs(1280);
+      windowIs(1300);
       await render(<DockedPlayer />);
       expect(screen.getByTestId('dock-cast')).toBeTruthy();
       expect(screen.getByTestId('dock-speed')).toBeTruthy();
-      expect(screen.getByTestId('dock-centre').props.style).toMatchObject({ width: 436 });
+      expect(screen.getByTestId('dock-centre').props.style).toMatchObject({ width: 456 });
     });
 
     it('takes the measured width over the window once the bar is laid out', async () => {
@@ -574,7 +798,7 @@ describe('DockedPlayer', () => {
 
   it.each([
     [1024, false, 520],
-    [1280, true, 436],
+    [1300, true, 456],
   ])(
     'at %i with a running sleep timer the actions keep clear of the transport',
     async (width, all, centre) => {
