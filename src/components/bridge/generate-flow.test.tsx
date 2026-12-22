@@ -750,6 +750,24 @@ describe('the series in the confirmation', () => {
       await setFontScale(1);
     });
 
+    // Beside the place and the state, the title had a few letters' width ("Thre/e").
+    it('stacks each row: place and title together, the state below', async () => {
+      await setFontScale(2);
+      await open();
+      const row = screen.getByTestId('generate-series-current');
+      expect(within(row).getByText('3 Book 3 · this book')).toBeTruthy();
+      expect(within(row).getByText('Not yet')).toBeTruthy();
+      expect(StyleSheet.flatten(row.props.style)?.flexDirection).not.toBe('row');
+    });
+
+    it('lays each row out in one line at the usual size', async () => {
+      await open();
+      const row = screen.getByTestId('generate-series-current');
+      expect(within(row).queryByText('3 Book 3 · this book')).toBeNull();
+      expect(within(row).getByText('3')).toBeTruthy();
+      expect(within(row).getByText('Book 3 · this book')).toBeTruthy();
+    });
+
     // At a 32 px browser font the header alone filled the dialog and the estimate's
     // scroller shrank to nothing.
     it('scrolls the header with the estimate, which keeps a floor of the window', async () => {

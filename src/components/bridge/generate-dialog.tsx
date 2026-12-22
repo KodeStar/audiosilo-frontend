@@ -1,9 +1,15 @@
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ScrollView, type ScrollViewInstance, useWindowDimensions, View } from 'react-native';
+import {
+  ScrollView,
+  type ScrollViewInstance,
+  useWindowDimensions,
+  View,
+  type ViewProps,
+} from 'react-native';
 
 import { useBridgeEstimate } from '@/api/hooks';
-import type { BridgeEstimateSeries } from '@/api/types';
+import type { BridgeEstimateSeries, BridgeSeriesBook } from '@/api/types';
 import { readRefusalState } from '@/components/layout/server-refusal-state';
 import { Button } from '@/components/ui/button';
 import {
@@ -281,6 +287,7 @@ function SeriesSection({
   skipped: number;
 }) {
   const { t } = useTranslation();
+  const large = useLargeText();
   const count = (c: SeriesChoice) => {
     const { before, after } = seriesChoiceBooks(series.books, c);
     return before.length + after.length;
@@ -313,44 +320,22 @@ function SeriesSection({
         {series.more_before ? (
           <Text variant="caption">{t('bridge.generate.series.moreBefore')}</Text>
         ) : null}
-        {series.books.map((b) => {
-          const key = seriesStateKey(b);
-          return (
-            <View
-              key={`${b.library_id}:${b.path}`}
-              testID={b.current ? 'generate-series-current' : undefined}
-              className="flex-row gap-2"
-              onLayout={
-                b.current
-                  ? (e) => {
-                      const { y, height } = e.nativeEvent.layout;
-                      seen.current.bottom = y + height;
-                      reveal();
-                    }
-                  : undefined
-              }
-            >
-              {/* A min width, never a fixed one, so a long place ("12.5") under large text
-                  doesn't wrap; the state is capped so a long one (German's busy) wraps
-                  rather than squeezing the title to nothing on a phone. */}
-              <Text variant="caption" className="min-w-8 text-right" style={tabularNums}>
-                {b.series_index}
-              </Text>
-              <Text
-                variant={b.current ? 'label' : 'muted'}
-                className={cn('min-w-0 flex-1', !b.current && 'text-foreground')}
-              >
-                {bookTitle(b.title, b.path)}
-                {b.current ? (
-                  <Text variant="muted">{` · ${t('bridge.generate.series.current')}`}</Text>
-                ) : null}
-              </Text>
-              <Text variant="caption" className="max-w-[40%] text-right">
-                {key ? t(key) : ''}
-              </Text>
-            </View>
-          );
-        })}
+        {series.books.map((b) => (
+          <SeriesRow
+            key={`${b.library_id}:${b.path}`}
+            book={b}
+            large={large}
+            onLayout={
+              b.current
+                ? (e) => {
+                    const { y, height } = e.nativeEvent.layout;
+                    seen.current.bottom = y + height;
+                    reveal();
+                  }
+                : undefined
+            }
+          />
+        ))}
         {series.more_after ? (
           <Text variant="caption">{t('bridge.generate.series.moreAfter')}</Text>
         ) : null}
@@ -385,6 +370,63 @@ function SeriesSection({
       ) : null}
       <Text testID="generate-series-sentence" variant="muted" className="text-foreground">
         {t(sentence.key, sentence.values)}
+      </Text>
+    </View>
+  );
+}
+
+/**
+ * One book of the series list: its place, its title (this book's marked) and its state.
+ * Under large text the row stacks: the place and title wrap together between words, the
+ * state on its own line below (beside them the title had a few letters' width, broken
+ * mid-word: "Thre/e").
+ */
+function SeriesRow({
+  book: b,
+  large,
+  onLayout,
+}: {
+  book: BridgeSeriesBook;
+  large: boolean;
+  onLayout?: ViewProps['onLayout'];
+}) {
+  const { t } = useTranslation();
+  const key = seriesStateKey(b);
+  const testID = b.current ? 'generate-series-current' : undefined;
+  const title = (
+    <>
+      {bookTitle(b.title, b.path)}
+      {b.current ? (
+        <Text variant="muted">{` · ${t('bridge.generate.series.current')}`}</Text>
+      ) : null}
+    </>
+  );
+  const titleVariant = b.current ? 'label' : 'muted';
+  const titleClass = !b.current && 'text-foreground';
+  if (large) {
+    return (
+      <View testID={testID} className="gap-0.5" onLayout={onLayout}>
+        <Text variant={titleVariant} className={cn(titleClass)}>
+          <Text variant="caption" style={tabularNums}>{`${b.series_index} `}</Text>
+          {title}
+        </Text>
+        {key ? <Text variant="caption">{t(key)}</Text> : null}
+      </View>
+    );
+  }
+  return (
+    <View testID={testID} className="flex-row gap-2" onLayout={onLayout}>
+      {/* A min width, never a fixed one, so a long place ("12.5") doesn't wrap; the state
+          is capped so a long one (German's busy) wraps rather than squeezing the title to
+          nothing on a phone. */}
+      <Text variant="caption" className="min-w-8 text-right" style={tabularNums}>
+        {b.series_index}
+      </Text>
+      <Text variant={titleVariant} className={cn('min-w-0 flex-1', titleClass)}>
+        {title}
+      </Text>
+      <Text variant="caption" className="max-w-[40%] text-right">
+        {key ? t(key) : ''}
       </Text>
     </View>
   );
