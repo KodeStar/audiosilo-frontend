@@ -131,11 +131,12 @@ function GenerateBody({ model, title }: { model: GenerateModel; title?: string }
     if (await model.queue(books)) model.setConfirming(false);
   };
 
-  // Under large text the icon goes above the words, which keep the dialog's width.
+  // Under large text the icon goes above the words, which keep the dialog's width:
+  // the header then scrolls below the close button, so it needs no room beside it.
   const header = (
     <View className={cn('gap-3.5', !large && 'flex-row items-start')}>
       <DialogIcon name="sparkles" />
-      <DialogHeader className={large ? undefined : 'flex-1'}>
+      <DialogHeader className={large ? 'pr-0' : 'flex-1'}>
         <DialogTitle>{t('bridge.generate.title')}</DialogTitle>
         <DialogDescription>
           {title ? t('bridge.generate.lead', { title }) : t('bridge.generate.leadUntitled')}
