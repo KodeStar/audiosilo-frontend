@@ -103,4 +103,33 @@ describe('the Cast rejoin record', () => {
     held.resolve(null);
     expect(await reading).toEqual(RECORD);
   });
+
+  it("names the person of the session's book, never on a dropped or replaced record", async () => {
+    const store = memoryStore(RECORD);
+    const records = createRejoinRecords(store);
+    await records.named('srv.1');
+    expect(store.value()).toEqual({ ...RECORD, connectionId: 'srv.1' });
+    await records.named('srv.1'); // the same person: nothing written
+    expect(store.set).toHaveBeenCalledTimes(1);
+    // A record written while it was read (the next session's) stands.
+    await records.write(RECORD);
+    const naming = records.named('srv.2');
+    await records.write({ deviceId: 'dev-2', at: 2_000 });
+    await naming;
+    expect(store.value()).toEqual({ deviceId: 'dev-2', at: 2_000 });
+    await records.dropped(3_000);
+    await records.named('srv.3');
+    expect(store.value()).toEqual({ deviceId: 'dev-2', at: 2_000, droppedAt: 3_000 });
+  });
+
+  it('a clear made while a drop is marked stands: the record never comes back', async () => {
+    const store = memoryStore(RECORD);
+    const records = createRejoinRecords(store);
+    await records.read();
+    const dropping = records.dropped(9_000);
+    await records.clear();
+    await dropping;
+    expect(store.value()).toBeNull();
+    expect(await records.read()).toBeNull();
+  });
 });

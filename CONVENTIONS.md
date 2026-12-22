@@ -5606,7 +5606,8 @@ on first need). NOT device-verified (no Cast device yet).
   to. A session that begins waits for the previous receiver's final read and hand-back (one an
   earlier end started included) and checks it still owns the route change before taking over;
   an `ending` whose `ended` never comes is dropped after `ENDING_STALE_MS`, or at the next
-  `starting` once its read is done, so it never takes a later session's end for its own.
+  `starting` once its read is done, so it never takes a later session's end for its own; an
+  `ended` that still comes after that hands the dropped session back (`endingDropped`).
   `endCastForCar` hands back only the session it read (`endCast(cast)`).
   `startCastSync` (the root's services, `root-services-impl.tsx`) follows the driver's session events; `endCastForCar` and
   `stopCasting` end a session from the app. A user's Stop casting stops the receiver's app (from
@@ -5627,7 +5628,9 @@ on first need). NOT device-verified (no Cast device yet).
   the app's process was ended mid-cast (Play services 26.45) and ends one a Wi-Fi drop takes,
   while the TV plays on. So the app keeps its own record (`CAST_REJOIN_KEY`: the device id, the
   connection of the book then, when), written once a session took the route (after a
-  resumed one's adoption), and joins that device's running receiver again itself
+  resumed one's adoption), its person named again whenever the receiver's book is another
+  person's (`named`; a record that names no person had no book of this phone's on the receiver
+  and is never joined), and joins that device's running receiver again itself
   (`CastDriver.rejoin`: discovery, 3 s for the SDK's own resume, then `startSession(deviceId)`
   each second until the media router lists it, up to `REJOIN_WAIT_MS`, 15 s): at a launch with
   no session, back in the foreground, and when the Wi-Fi (or Ethernet) is back
@@ -5635,15 +5638,20 @@ on first need). NOT device-verified (no Cast device yet).
   rejoined while younger than a cast token (`REJOIN_MAX_AGE_MS`, 24 h), and one the network
   ended (`isNetworkEnd`: `NETWORK_ERROR`, `TIMEOUT`, ...) only within `DROP_REJOIN_MS` (30 min) of
   the drop. Dropped: an end with no error (Stop casting from the app, the dialog or the
-  notification, the car's `endCastForCar`) or any other error, a failed start, and a play on
+  notification, the car's `endCastForCar`) or any other error, a failed start (which also calls
+  off a rejoin still looking), a removed connection's (`onConnectionRemoved`), and a play on
   the phone's own engine since (two players of one book are worse than a missed rejoin). The
-  rejoined session's `started` is taken only when the receiver holds media of ours, not idle,
-  of the record's person (`holdsOurCast`), and nothing plays here: it takes the route without
-  a handover (`beginCast(cast, { adopt: true })`: the book the phone took back at a drop would
-  reload the TV at that older place) and the store adopts the receiver's book
-  (`adoptReceiverBook`). Anything else is left with `endSession(false)` (never stopped: not
-  ours to stop), its start failure said to nobody. iOS (whose SDK resumes) and the web keep no
-  record.
+  rejoined session's `started` (or the SDK's own `resumed` of that device while the rejoin
+  looks) is taken only when the receiver holds media of ours, not idle, of the record's person
+  (`holdsOurCast`), and nothing plays here, checked again as it takes the route: it takes the
+  route without a handover (`beginCast(cast, { adopt: true })`: the book the phone took back at
+  a drop would reload the TV at that older place) and the store adopts the receiver's book
+  (`adoptReceiverBook`). Until that book is adopted (`loadedBook`) the router forwards none of
+  the receiver's reports (a status with no queue known reads as file 0 at the receiver's time,
+  which the store would save as its book's place), and a session left unadopted hands the
+  phone's book back at the phone's own place (`RoutedPlaybackService.adopting`). Anything else
+  is left with `endSession(false)` (never stopped: not ours to stop), its start failure said to
+  nobody. iOS (whose SDK resumes) and the web keep no record.
 - **The receiver never gets the session token**: `prepareCast` builds the queue with cast tokens
   (`POST /cast/token`, book-scoped, 24 h; `castTokens` caches one per book until an hour before it
   expires, drops expired ones and forgets a removed connection's), on the connection's address in

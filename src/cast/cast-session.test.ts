@@ -12,11 +12,19 @@ jest.mock('@/playback/store', () => ({
   initializePlayback: () => mockInitialize(),
   usePlayer: { getState: () => mockPlayer },
 }));
-jest.mock('@/stores/session', () => ({
-  onConnectionRemoved: () => () => {},
-  onConnectionRenamed: () => () => {},
-  useSession: { subscribe: () => () => {} },
-}));
+jest.mock('@/stores/session', () => {
+  // Every `onConnectionRemoved` handler (modules register theirs as they load).
+  const removed: ((id: string) => void)[] = [];
+  return {
+    onConnectionRemoved: (fn: (id: string) => void) => {
+      removed.push(fn);
+      return () => {};
+    },
+    onConnectionRenamed: () => () => {},
+    useSession: { subscribe: () => () => {} },
+    removedHandlers: removed,
+  };
+});
 
 /* eslint-disable import/first */
 import { driveAppState } from '@/testing/app-state';
@@ -621,7 +629,7 @@ function emittingEngine() {
 describe('Android rejoin (fe#593, fe#352 A4)', () => {
   const NOW = 10_000_000;
   const BOOK = { connectionId: 'srv.1', libraryId: 2, path: 'B' };
-  const RECORD: RejoinRecord = { deviceId: 'tv-1', at: NOW - 60_000 };
+  const RECORD: RejoinRecord = { deviceId: 'tv-1', at: NOW - 60_000, connectionId: 'srv.1' };
   const playingHere = (rx: CastRemote) =>
     jest.mocked(rx.readStatus).mockResolvedValue({
       playerState: 'playing',
@@ -801,12 +809,13 @@ describe('Android rejoin (fe#593, fe#352 A4)', () => {
       },
     });
     await flush();
+    mockPlayer.nowPlaying = { ...BOOK, queue: { tracks: [], chapterClips: [] } };
     driver.fire({ type: 'started', remote: remote(), deviceId: 'tv-1' });
     await flush();
     driver.fire({ type: 'ending' });
     driver.fire({ type: 'ended', error: 'NETWORK_ERROR' });
     await flush();
-    expect(value()).toMatchObject({ deviceId: 'tv-1', droppedAt: NOW });
+    expect(value()).toMatchObject({ deviceId: 'tv-1', connectionId: 'srv.1', droppedAt: NOW });
     expect(driver.rejoin).not.toHaveBeenCalled();
     lanBack();
     await flush();
@@ -831,6 +840,7 @@ describe('Android rejoin (fe#593, fe#352 A4)', () => {
       },
     });
     await flush();
+    mockPlayer.nowPlaying = { ...BOOK, queue: { tracks: [], chapterClips: [] } };
     driver.fire({ type: 'started', remote: remote(), deviceId: 'tv-1' });
     await flush();
     driver.fire({ type: 'ending' });
@@ -855,6 +865,72 @@ describe('Android rejoin (fe#593, fe#352 A4)', () => {
     const car = memoryRecords(RECORD);
     await endCastForCar(fakeDriver(), car.records);
     expect(car.value()).toBeNull();
+  });
+
+  it('never joins a record that names no person: no book of this phone was on the receiver', async () => {
+    const { records, value } = memoryRecords({ deviceId: 'tv-1', at: NOW - 60_000 });
+    const driver = rejoinDriver();
+    const stop = startCastSync({
+      driver,
+      rejoin: records,
+      now: () => NOW,
+      watchLan: () => () => {},
+    });
+    await flush();
+    expect(driver.rejoin).not.toHaveBeenCalled();
+    expect(value()).toBeNull();
+    stop();
+  });
+
+  it("takes the SDK's own resume during the rejoin's look as the rejoin: adopted, never handed over", async () => {
+    const { records } = memoryRecords(RECORD);
+    const driver = rejoinDriver();
+    // Still looking for the device when the SDK resumes its session by itself.
+    driver.rejoin.mockImplementation(() => new Promise<boolean>(() => {}));
+    // The phone holds the book (taken back at a drop), at an older place than the TV's.
+    mockPlayer.nowPlaying = { ...BOOK, queue: { tracks: [], chapterClips: [] } };
+    const stop = startCastSync({
+      driver,
+      prepare: async () => ({ items: [] }),
+      rejoin: records,
+      now: () => NOW,
+      watchLan: () => () => {},
+    });
+    await flush();
+    expect(driver.rejoin).toHaveBeenCalled();
+    const rx = remote();
+    playingHere(rx);
+    driver.fire({ type: 'resumed', remote: rx, deviceId: 'tv-1' });
+    await flush();
+    await flush();
+    expect(mockAdopt).toHaveBeenCalledWith(expect.objectContaining({ ...BOOK, position: 61 }));
+    expect(rx.load).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("forgets a removed connection's record", async () => {
+    const { records, value } = memoryRecords({ ...RECORD, droppedAt: NOW });
+    const driver = rejoinDriver();
+    driver.rejoin.mockImplementation(() => new Promise<boolean>(() => {}));
+    const handlers = jest.requireMock<{ removedHandlers: ((id: string) => void)[] }>(
+      '@/stores/session',
+    ).removedHandlers;
+    const before = handlers.length;
+    const stop = startCastSync({
+      driver,
+      rejoin: records,
+      now: () => NOW,
+      watchLan: () => () => {},
+    });
+    await flush();
+    const removed = handlers.slice(before);
+    for (const fn of removed) fn('srv.2');
+    await flush();
+    expect(value()).not.toBeNull();
+    for (const fn of removed) fn('srv.1');
+    await flush();
+    expect(value()).toBeNull();
+    stop();
   });
 });
 
@@ -882,6 +958,25 @@ describe("a session's ending with no end after it (fe#458)", () => {
     // would make it another session's, and leave "connected" on screen.
     driver.fire({ type: 'ended', error: 'NETWORK_ERROR' });
     await flush();
+    expect(useCast.getState().status).toBe('off');
+    stop();
+  });
+
+  it('still hands its session back when its end comes after it was dropped', async () => {
+    const router = routed(localEngine());
+    const driver = fakeDriver();
+    const stop = startCastSync({ driver, prepare: async () => ({ items: [] }) });
+    await flush();
+    driver.fire({ type: 'started', remote: remote() });
+    await flush();
+    expect(router.castRoute()).not.toBeNull();
+    driver.fire({ type: 'ending' });
+    await flush();
+    jest.advanceTimersByTime(ENDING_STALE_MS);
+    // The end arrives late (a stop the TV never answered): the route is no receiver's now.
+    driver.fire({ type: 'ended' });
+    await flush();
+    expect(router.castRoute()).toBeNull();
     expect(useCast.getState().status).toBe('off');
     stop();
   });

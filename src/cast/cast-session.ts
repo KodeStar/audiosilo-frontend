@@ -3,6 +3,7 @@ import { AppState, Platform } from 'react-native';
 import { toast } from '@/components/ui/toast';
 import i18n from '@/i18n';
 import { bootstrapPlayback } from '@/lib/bootstrap';
+import { sameConnection } from '@/lib/connection-id';
 import { watchLanBack } from '@/lib/network';
 import { initializePlayback, usePlayer } from '@/playback/store';
 import { bookRefOf } from '@/playback/types';
@@ -163,6 +164,10 @@ export function startCastSync(
     read: Promise<void>;
     readDone: boolean;
   } | null = null;
+  /** The session of an `ending` dropped with no `ended` yet (stale, or at the next `starting`):
+   * an `ended` that still comes late hands it back (`router.endCast` ignores it once another
+   * session has the route), or the route would stay on a receiver that is gone. */
+  let endingDropped: CastPlaybackService | null = null;
   /** That read until it settles: a session that begins waits for it (fe#458), so the place of
    * the receiver it leaves is the store's before the new one takes the route. */
   let finalRead: Promise<void> | null = null;
@@ -192,6 +197,16 @@ export function startCastSync(
     });
   };
 
+  /** Leave a session the app's rejoin joined and does not take: the receiver is never stopped
+   * (not ours to stop), and the record goes. */
+  const leaveRejoin = (why: string) => {
+    castTrailLine(`rejoin: ${why}`);
+    void records?.clear();
+    generation++;
+    useCast.setState({ status: 'off', deviceName: null });
+    void driver.endSession(false);
+  };
+
   /** `rejoined`: a session the app's rejoin asked for (`tryRejoin`), taken as a resumed one
    * once the receiver holds our book. */
   const connect = async (
@@ -208,15 +223,13 @@ export function startCastSync(
       // Joined again by the app: only media of ours, still playing or paused there, is taken
       // back. Anything else (the TV stopped meanwhile, another sender's media) is left as it
       // is, the receiver never stopped: not ours to stop.
+      // A record that names no person never had a book of this phone's on the receiver
+      // (`RejoinRecords.named`): whatever plays there is another sender's.
       const record = (await records?.read()) ?? null;
       const status = await readJoined(remote);
       if (gen !== generation || stopped) return;
-      if (!record || !holdsOurCast(status, record) || phonePlaying(currentRouter())) {
-        castTrailLine(`rejoin: nothing of ours on the receiver (${status?.playerState ?? 'none'})`);
-        void records?.clear();
-        generation++;
-        useCast.setState({ status: 'off', deviceName: null });
-        void driver.endSession(false);
+      if (!record?.connectionId || !holdsOurCast(status, record) || phonePlaying(currentRouter())) {
+        leaveRejoin(`nothing of ours on the receiver (${status?.playerState ?? 'none'})`);
         return;
       }
       castTrailLine(`rejoin: joined, the receiver ${status?.playerState}`);
@@ -234,6 +247,12 @@ export function startCastSync(
         const existing = router.castRoute();
         if (existing && existing === session && kind === 'resumed') {
           void existing.refresh();
+          return;
+        }
+        // The phone began playing since the receiver was read (a launch's engine the router
+        // only now reports, a play meanwhile): taking the route would unload it (`adopt`).
+        if (kind === 'rejoined' && phonePlaying(router)) {
+          leaveRejoin('the phone plays, session left');
           return;
         }
         const cast = new CastPlaybackService(remote, prepare);
@@ -283,6 +302,13 @@ export function startCastSync(
       return;
     }
     if (useCast.getState().status !== 'off' || phonePlaying(currentRouter())) return;
+    if (!record.connectionId) {
+      // No book of this phone's was ever on that receiver: nothing there to take back
+      // (`connect`), and a session asked would launch the receiver app for nothing.
+      castTrailLine(`rejoin (${why}): no book was cast, dropped`);
+      void records.clear();
+      return;
+    }
     const attempt = { deviceId: record.deviceId, asked: false };
     rejoining = attempt;
     castTrailLine(`rejoin (${why}): looking for the device`);
@@ -311,13 +337,25 @@ export function startCastSync(
     }, REJOIN_WAIT_MS);
   };
 
+  /** A removed connection's session is never joined again: its record goes, and a rejoin still
+   * looking for the device is called off (one already asked finds no record: `connect`). */
+  const forgetPerson = async (rec: RejoinRecords, id: string) => {
+    const record = await rec.read();
+    if (!record?.connectionId || !sameConnection(record.connectionId, id)) return;
+    if (rejoining && !rejoining.asked) rejoining = null;
+    await rec.clear();
+  };
+
   /** A session took over: the new generation, said connected (a rejoin once the receiver
    * holds our book, `connect`). */
   const open = (kind: 'started' | 'resumed' | 'rejoined', cast: ConnectedCast) => {
     const gen = ++generation;
-    if (kind !== 'rejoined') {
-      useCast.setState({ status: 'connected', deviceName: cast.deviceName ?? null });
-    }
+    useCast.setState(
+      kind === 'rejoined'
+        ? // Not `off` while it is read (a resume comes with no `starting`): no rejoin over it.
+          { status: 'connecting' }
+        : { status: 'connected', deviceName: cast.deviceName ?? null },
+    );
     void connect(gen, kind, cast);
   };
 
@@ -326,14 +364,20 @@ export function startCastSync(
     switch (event.type) {
       case 'starting':
         // An `ending` whose read is done and whose `ended` never came is no session's now.
-        if (ending?.readDone) ending = null;
+        if (ending?.readDone) {
+          endingDropped = ending.session;
+          ending = null;
+        }
         useCast.setState({ status: 'connecting' });
         break;
       case 'started':
       case 'resumed': {
+        // The rejoin's own start, or the SDK's own resume of that device while the rejoin
+        // looks for it (`CastDriver.rejoin`): taken back as a rejoin either way, never by a
+        // handover of the book the phone holds (an older place than the TV's).
         const rejoined =
-          event.type === 'started' &&
-          !!rejoining?.asked &&
+          !!rejoining &&
+          (event.type === 'resumed' || rejoining.asked) &&
           (!event.deviceId || event.deviceId === rejoining.deviceId);
         rejoining = null;
         open(rejoined ? 'rejoined' : event.type, event);
@@ -349,6 +393,9 @@ export function startCastSync(
           rejoining = null;
           break;
         }
+        // A rejoin still looking for its device has no record to join now: called off, so it
+        // never starts a session on that device after this.
+        rejoining = null;
         toast({ title: i18n.t('cast.failed.connect') });
         break;
       case 'suspended':
@@ -371,7 +418,9 @@ export function startCastSync(
         });
         clearTimeout(endingTimer);
         endingTimer = setTimeout(() => {
-          if (ending === record) ending = null;
+          if (ending !== record) return;
+          endingDropped = record.session;
+          ending = null;
         }, ENDING_STALE_MS);
         session = null;
         break;
@@ -381,7 +430,8 @@ export function startCastSync(
         const own = !ending || ending.generation === generation;
         // A connect that was still awaiting the router at `ending` took the route since: no
         // later session has begun (same generation), so that one is the session ending.
-        const ended = ending?.session ?? (own ? session : null);
+        const ended = ending?.session ?? (own ? (session ?? endingDropped) : null);
+        endingDropped = null;
         const read = ending?.read ?? Promise.resolve();
         if (own) {
           generation++;
@@ -473,6 +523,7 @@ export function startCastSync(
     onConnectionRemoved((id) => {
       castTokens.clear(id);
       castCovers.clear(id);
+      if (records) void forgetPerson(records, id);
     }),
   );
   if (records) {
@@ -484,7 +535,14 @@ export function startCastSync(
       whenRouter((router) => {
         cleanups.push(
           router.subscribe(() => {
-            if (phonePlaying(router)) void records.clear();
+            if (phonePlaying(router)) {
+              void records.clear();
+              return;
+            }
+            // The book on the receiver names the record's person (a session that took the
+            // route with nothing loaded, another book since): a rejoin takes back only theirs.
+            const book = router.isCasting() ? router.reportedBook() : null;
+            if (book) void records.named(book.connectionId);
           }),
         );
       }),

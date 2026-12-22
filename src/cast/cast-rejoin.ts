@@ -87,6 +87,9 @@ export type RejoinRecords = {
   write(record: RejoinRecord): Promise<void>;
   /** The network ended the session at `at`: kept for a rejoin within `DROP_REJOIN_MS`. */
   dropped(at: number): Promise<void>;
+  /** The live session casts a book of `connectionId`'s: the record names that person (a session
+   * that took the route with nothing loaded names none). A dropped record is left as it is. */
+  named(connectionId: string): Promise<void>;
   clear(): Promise<void>;
 };
 
@@ -125,8 +128,17 @@ export function createRejoinRecords(
     },
     async dropped(at) {
       const record = await read();
-      if (!record) return;
+      // A write or clear since it was read stands: a cleared record is never brought back.
+      if (!record || known !== record) return;
       const next = { ...record, droppedAt: at };
+      known = next;
+      return queue(() => store.set(next));
+    },
+    async named(connectionId) {
+      const record = await read();
+      if (!record || known !== record || record.droppedAt !== undefined) return;
+      if (record.connectionId && sameConnection(record.connectionId, connectionId)) return;
+      const next = { ...record, connectionId };
       known = next;
       return queue(() => store.set(next));
     },
