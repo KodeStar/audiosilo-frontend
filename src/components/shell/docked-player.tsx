@@ -472,17 +472,20 @@ export function DockedPlayer() {
   // for the root toasts and the sleep grace card), and the Undo chip's band above it
   // while the chip shows, so they clear it. Its width picks what fits.
   const [size, setSize] = useState<{ width: number; height: number }>();
-  // The actions column's measured widths (`DockActionsProbe`), and where the middle
-  // column sits in the row (the Undo chip floats over it).
+  // The actions column's measured widths (`DockActionsProbe`), and where the book column
+  // ends in the row: the middle column (the Undo chip floats over it) starts a gap after
+  // it. Measured on the book, not the middle, because the web's onLayout reports a size
+  // change, never a move: the middle keeps its width as the window narrows, the book
+  // takes the squeeze.
   const [sides, setSides] = useState<Partial<DockSides>>({});
-  const [middle, setMiddle] = useState<{ x: number; width: number }>();
+  const [bookEnd, setBookEnd] = useState<number>();
   const fetching = useEpisodeFetch((s) => s.pending !== null);
   const hidden = onTop || (!nowPlaying && !fetching);
   // A hidden bar forgets its measures: shown again, its first frame lays out for the
   // window (as on its first mount), not for the width it had, and its edge is withdrawn.
-  if (hidden && (size || middle)) {
+  if (hidden && (size || bookEnd !== undefined)) {
     setSize(undefined);
-    setMiddle(undefined);
+    setBookEnd(undefined);
   }
   const chipBand = nowPlaying && undo ? CHIP_BAND : 0;
   useChromeEdge('dock', !hidden && size ? size.height + chipBand : undefined);
@@ -526,8 +529,10 @@ export function DockedPlayer() {
   );
   const onMeasure = (set: keyof DockSides, width: number) =>
     setSides((was) => (was[set] === width ? was : { ...was, [set]: width }));
-  // Off the centre the chip moves over the transport (its centre from the row's).
-  const chipShift = !centred && middle ? middle.x + middle.width / 2 - row / 2 : 0;
+  // Off the centre the chip moves over the transport (its centre from the row's). Stacked,
+  // the middle column is centred on its own row.
+  const chipShift =
+    !centred && !stacked && bookEnd !== undefined ? bookEnd + DOCK_GAP + centre / 2 - row / 2 : 0;
   const { queue, title, author } = nowPlaying;
   // Under a chapter heading the book and its author; when the heading is already the
   // title (a chapterless book, an episode) only the author or show, never the title twice.
@@ -538,6 +543,10 @@ export function DockedPlayer() {
     <AnimatedPressable
       key="book"
       testID="dock-book"
+      onLayout={(e) => {
+        const { x, width } = e.nativeEvent.layout;
+        setBookEnd(x + width);
+      }}
       onPress={openPlayer}
       accessibilityRole="button"
       accessibilityLabel={t('shell.openPlayer', { title })}
@@ -573,10 +582,6 @@ export function DockedPlayer() {
     <View
       key="controls"
       testID="dock-centre"
-      onLayout={(e) => {
-        const { x, width } = e.nativeEvent.layout;
-        setMiddle((was) => (was?.x === x && was.width === width ? was : { x, width }));
-      }}
       style={{ width: centre }}
       className="shrink-0 justify-center"
     >

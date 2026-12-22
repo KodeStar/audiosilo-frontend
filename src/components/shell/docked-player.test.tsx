@@ -458,14 +458,24 @@ describe('DockedPlayer', () => {
     await offerUndo();
     expect(screen.getByTestId('dock-undo')).toHaveStyle({ paddingLeft: 20, paddingRight: 10 });
     // Off the centre (680: a content-sized actions column), moved to the transport's
-    // centre: 300 + 114 in a 650 row is 89 right of its middle.
+    // centre: a book ending at 284 puts it at 284 + 16 + 114, in a 650 row 89 right of
+    // its middle.
     mockLayout = 'tablet';
     await renderAt(680);
-    await fireEvent(screen.getByTestId('dock-centre'), 'layout', {
-      nativeEvent: { layout: { x: 300, y: 0, width: 228, height: 68 } },
-    });
+    const layBook = (width: number) =>
+      fireEvent(screen.getByTestId('dock-book'), 'layout', {
+        nativeEvent: { layout: { x: 16, y: 0, width, height: 68 } },
+      });
+    await layBook(268);
     expect(screen.getByTestId('dock-undo')).toHaveStyle({
       paddingLeft: 20 + 178,
+      paddingRight: 10,
+    });
+    // The book takes the squeeze and the transport moves with no change to its own size
+    // (which the web's onLayout would never report): the chip follows the book's end.
+    await layBook(218);
+    expect(screen.getByTestId('dock-undo')).toHaveStyle({
+      paddingLeft: 20 + 78,
       paddingRight: 10,
     });
   });

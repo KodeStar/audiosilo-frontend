@@ -6885,8 +6885,10 @@ the squeeze and the transport sits off the centre; from 732 the columns are equa
 lays out for the window's width (`Dimensions`), never a guess by form factor: 1280 on a 1024 to 1143
 desktop drew every action for a frame and mounted the Cast button; a hidden bar forgets its width
 (and withdraws its edge), so it lays out for the window again when shown. The `UndoChip` floats above
-the bar, inside the bar's side insets, over the transport (off the centre it moves by the middle
-column's measured centre), and nothing in the bar lays out around it (it
+the bar, inside the bar's side insets, over the transport (off the centre it moves to the middle
+column's centre, a gap past the book column's measured end: the web's `onLayout` reports a size
+change, never a move, and the middle keeps its width as the book takes the squeeze), and nothing in
+the bar lays out around it (it
 used to take room from the scrubber, which moved under the pointer that made the jump); while it shows
 the dock's published edge includes its band, so toasts clear it. While the sleep grace card is open the
 chip gives way, as in the full player (no chip, no band), so the card never drops when the chip
