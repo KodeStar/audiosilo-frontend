@@ -35,7 +35,7 @@ import { AnimatedPressable } from '@/components/ui/animated-pressable';
 import { Icon } from '@/components/ui/icon';
 import { Slider } from '@/components/ui/slider';
 import { FOCUS_RING_CLASS, Text } from '@/components/ui/text';
-import { UpNextButton } from '@/components/upnext/up-next-button';
+import { UP_NEXT_SQUARE, UpNextButton } from '@/components/upnext/up-next-button';
 import { formatClock, formatSpeed } from '@/lib/format';
 import { useLayout } from '@/lib/layout';
 import { isLargeText, useFontScale, useLargeText } from '@/lib/text-scale';
@@ -101,7 +101,7 @@ export type DockSides = { all: number; tablet: number };
 
 /** The side columns' widths: the measured ones (`DockActionsProbe`), else the estimates
  * grown with the text (the first frame). */
-export function dockSides(fontScale: number, measured?: DockSides): DockSides {
+function dockSides(fontScale: number, measured?: DockSides): DockSides {
   const text = Math.max(1, fontScale);
   return measured ?? { all: SIDE_ALL * text, tablet: SIDE_TABLET * text };
 }
@@ -347,8 +347,8 @@ function SpeedPill() {
 /** The sleep pill's widest countdown ("10:05:00"), and a speed with two decimals. */
 const SLEEP_WIDEST_S = 10 * 3600 + 5 * 60;
 const SPEED_WIDEST = 1.75;
-/** A pill's glyph in the probe: the row's largest (the moon), so a pill is never
- * measured narrower than it draws. */
+/** An icon pill's glyph in the probe: the row's largest size (the moon's), above the icon
+ * pills' 16 and Cast's 17, so a pill is never measured narrower than it draws. */
 const PROBE_GLYPH = 18;
 /** Room for the probe's rows, whatever the text size: they never wrap. */
 const PROBE_ROOM = 4096;
@@ -384,8 +384,7 @@ function DockActionsProbe({
       ))}
     </View>
   );
-  // `UpNextButton`'s dock square.
-  const upNext = <View className="h-[38px] w-[38px]" />;
+  const upNext = <View className={UP_NEXT_SQUARE} />;
   const row = (set: keyof DockSides, pills: ReactNode) => (
     <View
       testID={`dock-probe-${set}`}
@@ -516,14 +515,14 @@ export function DockedPlayer() {
   // action over the scrubber, and mounted the Cast button, for one frame on a window of
   // 1024 to 1143.
   const row = (size?.width ?? Dimensions.get('window').width) - insets.left - insets.right;
-  const measured =
-    sides.all !== undefined && sides.tablet !== undefined
-      ? { all: sides.all, tablet: sides.tablet }
-      : undefined;
+  const sideWidths = dockSides(
+    fontScale,
+    sides.all !== undefined && sides.tablet !== undefined ? (sides as DockSides) : undefined,
+  );
   const { allActions, scrubber, labelsBelow, centre, centred, stacked } = dockLayout(
     row,
     fontScale,
-    measured,
+    sideWidths,
   );
   const onMeasure = (set: keyof DockSides, width: number) =>
     setSides((was) => (was[set] === width ? was : { ...was, [set]: width }));
@@ -574,7 +573,10 @@ export function DockedPlayer() {
     <View
       key="controls"
       testID="dock-centre"
-      onLayout={(e) => setMiddle({ x: e.nativeEvent.layout.x, width: e.nativeEvent.layout.width })}
+      onLayout={(e) => {
+        const { x, width } = e.nativeEvent.layout;
+        setMiddle((was) => (was?.x === x && was.width === width ? was : { x, width }));
+      }}
       style={{ width: centre }}
       className="shrink-0 justify-center"
     >
@@ -593,7 +595,7 @@ export function DockedPlayer() {
       // Content-sized, it is never narrower than the tablet set with the sleep pill at its
       // widest, so the transport beside it stays put as a timer starts, counts and pauses.
       className={cn(centred ? SIDE_EQUAL : SIDE_CONTENT, ACTIONS_ROW, 'justify-end')}
-      style={centred ? undefined : { minWidth: dockSides(fontScale, measured).tablet }}
+      style={centred ? undefined : { minWidth: sideWidths.tablet }}
     >
       {allActions ? <SpeedPill /> : null}
       <View testID="dock-sleep">

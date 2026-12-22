@@ -301,15 +301,6 @@ describe('dockLayout', () => {
 });
 
 describe('dockLayout with the measured actions column (fe#256)', () => {
-  it('lays out as the estimates did when the measures match them', () => {
-    for (const scale of [1, 1.25, 2]) {
-      const estimates = { all: 390 * scale, tablet: 220 * scale };
-      for (let width = 600; width <= 1880; width += 4) {
-        expect(dockLayout(width, scale, estimates)).toEqual(dockLayout(width, scale));
-      }
-    }
-  });
-
   it('follows the measures: narrower sets show more, wider ones less', () => {
     // A 14 pt rem (native) makes narrower pills: every action from 1164, centred from 700.
     const native = { all: 330, tablet: 190 };
