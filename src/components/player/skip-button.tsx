@@ -1,12 +1,12 @@
 import { Text as RNText, type StyleProp, type ViewStyle } from 'react-native';
 
 import { AnimatedPressable } from '@/components/ui/animated-pressable';
-import { scaleCapped, useFontScale } from '@/lib/text-scale';
+import { SLOT_TEXT_MAX_SCALE, scaleCapped, useFontScale } from '@/lib/text-scale';
 import { tabularNums } from '@/theme/tabular-nums';
 
 /** How far the label follows the text size inside a compact button (the mini player's
  * pill, the iOS accessory pill): "-15s" still fits at this. */
-export const SKIP_LABEL_MAX_SCALE = 1.3;
+export const SKIP_LABEL_MAX_SCALE = SLOT_TEXT_MAX_SCALE;
 
 /** The compact pill's box (mini player, iOS accessory): a min width, so the label grows
  * with the text size on one line instead of wrapping to "-15 / s" (fe#267). */

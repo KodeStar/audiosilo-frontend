@@ -6112,7 +6112,7 @@ tokens, type and components; its section 17 maps them onto these files.
     against the capped unit on the web, including at a breakpoint. The
     Android tab labels grow up to 1.3x; under large text they shrink to fit the widest
     translated name measured in the system typeface, down to 10 sp (`TAB_LABEL_MIN_SP`),
-    and below it never draw smaller than the system size (a long name ends in "..."). Text in a slot of fixed size stops at 1.3x (`SLOT_TEXT_MAX_SCALE`: the iOS tab accessory's two lines, the Up next count, the A-Z rail's letters, with a capped web twin). Elsewhere prefer a row that stacks or a min width over capping: a value
+    and below it never draw smaller than the system size (a long name ends in "..."). Text in a slot of fixed size stops at 1.3x (`SLOT_TEXT_MAX_SCALE`: the iOS tab accessory's two lines, the compact skip pill's label, the Android tab bar's labels, the Up next count, the A-Z rail's letters; the rail and the phone tab bar also cap their web twin). Elsewhere prefer a row that stacks or a min width over capping: a value
     in a fixed width ("15 / s") is a bug.
   - **px text on the web**: every `text-[Npx]` / `leading-[Npx]` carries a `web:` twin in
     rem, N/16, with the same variants (`text-[13px] web:text-[0.8125rem]`, `lg:text-[17px]
