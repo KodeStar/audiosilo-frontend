@@ -6,6 +6,7 @@ import {
   castBlockReason,
   castContentType,
   castNeedsTranscode,
+  castStartPlace,
   castStreamOffset,
   castTrackIndex,
   isReachableByReceiver,
@@ -161,6 +162,43 @@ describe('buildCastItems', () => {
     expect(item.url).toContain('transcode=1');
     expect(item.contentType).toBe('audio/mpeg');
     expect(item.transcoded).toBe(true);
+  });
+});
+
+describe('buildCastItems without a cover (fe#597)', () => {
+  it('sends no image for a book the server has no cover for', () => {
+    const items = buildCastItems([track('B/01.mp3', 600)], BOOK, urls, false, false);
+    expect(items[0].cover).toBeUndefined();
+  });
+});
+
+describe('castStartPlace (fe#594)', () => {
+  const coded = buildCastItems([track('B/01.m4b', 300), track('B/02.m4b', 300)], BOOK, urls, true);
+  const direct = buildCastItems(
+    [track('B/01.mp3', 300), track('B/02.mp3', 300)],
+    BOOK,
+    urls,
+    false,
+  );
+
+  it("starts a transcoded start in a file's last 2 s at the next file's start", () => {
+    expect(castStartPlace(coded, 0, 299.5)).toEqual({ index: 1, position: 0 });
+    expect(castStartPlace(coded, 0, 298)).toEqual({ index: 1, position: 0 });
+  });
+
+  it("starts one in the book's last file 5 s before its end, where it plays and ends", () => {
+    expect(castStartPlace(coded, 1, 299.5)).toEqual({ index: 1, position: 295 });
+    // A file shorter than that starts at 0.
+    const [tiny] = buildCastItems([track('B/x.m4b', 3)], BOOK, urls, true);
+    expect(castStartPlace([tiny], 0, 2.5)).toEqual({ index: 0, position: 0 });
+  });
+
+  it('leaves every other start as asked: earlier in the file, a direct stream, no duration', () => {
+    expect(castStartPlace(coded, 0, 297.9)).toEqual({ index: 0, position: 297.9 });
+    expect(castStartPlace(coded, 0, 100)).toEqual({ index: 0, position: 100 });
+    expect(castStartPlace(direct, 0, 299.5)).toEqual({ index: 0, position: 299.5 });
+    const [unknown] = buildCastItems([track('B/y.m4b')], BOOK, urls, true);
+    expect(castStartPlace([unknown, unknown], 0, 299.5)).toEqual({ index: 0, position: 299.5 });
   });
 });
 

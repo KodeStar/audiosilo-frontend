@@ -17,7 +17,7 @@ jest.mock('@/playback/book-source', () => ({ bookSourceOf: () => mockSource() })
 import { ApiClient, ApiError } from '@/api/client';
 import { useSession } from '@/stores/session';
 
-import { CastBlockedError, prepareCast } from './cast-prepare';
+import { castCovers, CastBlockedError, createCoverCache, prepareCast } from './cast-prepare';
 import { castTokens } from './cast-token';
 /* eslint-enable import/first */
 
@@ -26,10 +26,20 @@ const TRACKS: PlaybackTrack[] = [
   { id: '2:A/B/01.m4b', url: 'file:///local/01.m4b', title: 'B', duration: 100 },
 ];
 
+const realFetch = global.fetch;
+const mockFetch = jest.fn();
+
 describe('prepareCast', () => {
   let castToken: jest.Mock;
+  afterAll(() => {
+    global.fetch = realFetch;
+  });
   beforeEach(() => {
     castTokens.clear();
+    castCovers.clear();
+    mockFetch.mockReset();
+    mockFetch.mockResolvedValue({ ok: true, status: 200 });
+    global.fetch = mockFetch;
     const client = new ApiClient('http://192.168.1.5:8080', 'SESSION-TOKEN');
     castToken = jest.fn(async () => ({
       token: 'CAST-TOKEN',
@@ -56,6 +66,43 @@ describe('prepareCast', () => {
     expect(JSON.stringify(items)).not.toContain('SESSION-TOKEN');
     expect(JSON.stringify(items)).not.toContain('file://'); // a downloaded book casts from its server
     expect(items[0].contentType).toBe('audio/mp4');
+  });
+
+  // fe#597: the Default Media Receiver asks again for a cover it was refused about once a second.
+  it('asks the server for the cover once per book, with the cast token, and sends none it lacks', async () => {
+    mockFetch.mockResolvedValue({ ok: false, status: 404 });
+    const first = await prepareCast(TRACKS, BOOK);
+    expect(first.items[0].cover).toBeUndefined();
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch).toHaveBeenCalledWith(expect.stringContaining('token=CAST-TOKEN'), {
+      method: 'HEAD',
+    });
+    expect(mockFetch.mock.calls[0][0]).toContain('/libraries/2/cover?path=A%2FB');
+    // Kept for the book: a mint, a reload, a recast ask no more.
+    expect((await prepareCast(TRACKS, BOOK, { freshToken: true })).items[0].cover).toBeUndefined();
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends the cover the server has, and asks again once the cover changes', async () => {
+    mockSource.mockResolvedValue({
+      book: { codec: 'aac', direct_playable: true, cover_version: 'v1' },
+    });
+    mockFetch.mockResolvedValue({ ok: false, status: 404 });
+    expect((await prepareCast(TRACKS, BOOK)).items[0].cover).toBeUndefined();
+    mockSource.mockResolvedValue({
+      book: { codec: 'aac', direct_playable: true, cover_version: 'v2' },
+    });
+    mockFetch.mockResolvedValue({ ok: true, status: 200 });
+    expect((await prepareCast(TRACKS, BOOK)).items[0].cover).toContain('token=CAST-TOKEN');
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the cover when the probe gets no answer, and asks again next time', async () => {
+    mockFetch.mockRejectedValue(new TypeError('Network request failed'));
+    expect((await prepareCast(TRACKS, BOOK)).items[0].cover).toContain('token=CAST-TOKEN');
+    mockFetch.mockResolvedValue({ ok: false, status: 503 });
+    expect((await prepareCast(TRACKS, BOOK)).items[0].cover).toContain('token=CAST-TOKEN');
+    expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 
   it('mints a new cast token in place of the cached one when asked (fe#158)', async () => {
@@ -134,5 +181,31 @@ describe('prepareCast', () => {
     const refused = new ApiError(403, 'no access to this library');
     castToken.mockRejectedValue(refused);
     await expect(prepareCast(TRACKS, BOOK)).rejects.toBe(refused);
+  });
+});
+
+describe('createCoverCache', () => {
+  const BOOK_A = { connectionId: 'srv.3', libraryId: 2, path: 'A' };
+
+  it('shares one probe between asks at the same time', async () => {
+    const answer = Promise.withResolvers<boolean | null>();
+    const probe = jest.fn(() => answer.promise);
+    const covers = createCoverCache(probe);
+    const both = Promise.all([covers.has(BOOK_A, 'v', 'u'), covers.has(BOOK_A, 'v', 'u')]);
+    answer.resolve(false);
+    expect(await both).toEqual([false, false]);
+    expect(probe).toHaveBeenCalledTimes(1);
+  });
+
+  it("forgets a removed connection's answers, and never keeps one probed before", async () => {
+    const answer = Promise.withResolvers<boolean | null>();
+    const probe = jest.fn().mockReturnValueOnce(answer.promise).mockResolvedValue(true);
+    const covers = createCoverCache(probe);
+    const asked = covers.has(BOOK_A, undefined, 'u');
+    covers.clear('srv.3');
+    answer.resolve(false);
+    expect(await asked).toBe(false); // used for the load that asked
+    expect(await covers.has(BOOK_A, undefined, 'u')).toBe(true);
+    expect(probe).toHaveBeenCalledTimes(2);
   });
 });

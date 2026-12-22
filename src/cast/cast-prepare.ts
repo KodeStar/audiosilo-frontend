@@ -2,6 +2,8 @@ import { ApiClient, apiErrorKind } from '@/api/client';
 import { resolveClient } from '@/api/connection-clients';
 import { cachedPodcastLibrary, fetchCapabilities } from '@/api/hooks';
 import type { Capabilities } from '@/api/types';
+import { contentKey, isKeyOf } from '@/lib/content-key';
+import { withTimeout } from '@/lib/with-timeout';
 import { bookSourceOf } from '@/playback/book-source';
 import type { BookRef, PlaybackTrack } from '@/playback/types';
 import { useSession } from '@/stores/session';
@@ -24,6 +26,76 @@ export class CastBlockedError extends Error {
     this.name = 'CastBlockedError';
   }
 }
+
+/** What a probe of a cover URL says: the server has the cover (true), has none (false, a 404),
+ * or no word (null: no answer, or another status). */
+export type CoverProbe = (url: string) => Promise<boolean | null>;
+
+/** How long (ms) a cover probe may hold up a cast before it counts as no word. */
+const COVER_PROBE_MS = 3_000;
+
+/** One HEAD request for the cover the receiver would be sent. */
+export const headCover: CoverProbe = async (url) => {
+  try {
+    const res = await withTimeout(fetch(url, { method: 'HEAD' }), COVER_PROBE_MS, 'cover probe');
+    if (res.ok) return true;
+    return res.status === 404 ? false : null;
+  } catch {
+    return null;
+  }
+};
+
+export type CoverCache = {
+  /** Whether a book's cover goes to the receiver: asked of the server once per book and
+   * `cover_version` (concurrent asks share one probe), and sent unless it answered 404. No
+   * word (a network failure, another status) sends it, as before, and is asked again next
+   * time. */
+  has(book: BookRef, version: string | undefined, url: string): Promise<boolean>;
+  /** Forget a connection's answers (it was removed), or all of them. */
+  clear(connectionId?: string): void;
+};
+
+/**
+ * A book with no cover sent to the Default Media Receiver as one has it fetch the 404 about
+ * once a second for as long as it plays (fe#597): the cover is asked once, and left out of the
+ * queue when the server has none. `Book` carries no cover flag, so the server is asked.
+ */
+export function createCoverCache(probe: CoverProbe = headCover): CoverCache {
+  const known = new Map<string, boolean>();
+  const inFlight = new Map<string, Promise<boolean | null>>();
+  /** Bumped by `clear`: an answer to a probe sent before it is used, never kept. */
+  let epoch = 0;
+  return {
+    async has(book, version, url) {
+      const key = `${contentKey(book.connectionId, book.libraryId, book.path)}\n${version ?? ''}`;
+      const answer = known.get(key);
+      if (answer !== undefined) return answer;
+      const at = epoch;
+      let asked = inFlight.get(key);
+      if (!asked) {
+        const request = probe(url).finally(() => {
+          if (inFlight.get(key) === request) inFlight.delete(key);
+        });
+        inFlight.set(key, request);
+        asked = request;
+      }
+      const said = await asked;
+      if (said !== null && at === epoch) known.set(key, said);
+      return said !== false;
+    },
+    clear(connectionId) {
+      epoch++;
+      for (const map of [known, inFlight]) {
+        for (const key of [...map.keys()]) {
+          if (connectionId === undefined || isKeyOf(key, connectionId)) map.delete(key);
+        }
+      }
+    },
+  };
+}
+
+/** The app's one cover cache (beside `castTokens`). */
+export const castCovers = createCoverCache();
 
 /** What the cast engine needs to load a book on the receiver. */
 export type PreparedCast = { items: CastItem[] };
@@ -80,5 +152,10 @@ export const prepareCast: PrepareCast = async (tracks, book, opts) => {
   // The existing URL builders, on the same address, with the cast token in place of the
   // session token.
   const castClient = new ApiClient(client.baseUrl, token);
-  return { items: buildCastItems(tracks, book, castClient, transcode) };
+  const withCover = await castCovers.has(
+    book,
+    source?.book.cover_version,
+    castClient.coverUrl(book.libraryId, book.path),
+  );
+  return { items: buildCastItems(tracks, book, castClient, transcode, withCover) };
 };
