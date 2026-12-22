@@ -44,6 +44,10 @@ const itemBase = cn(
   }),
 );
 
+/** A measured segment (`SegmentMeasures`): out of the flow, as wide as its content (up to
+ * the room). */
+const MEASURE = 'absolute left-0 top-0';
+
 // The raised segment. Dark mode lifts it to `secondary`: the dark `card` is darker
 // than the `muted` track, so a card-coloured segment would read as sunken.
 const segmentActive =
@@ -192,10 +196,13 @@ export function SegmentedControl<T extends string>({
   // text size and language: unknown until the first layout, when the segments share the
   // row by flex alone.
   const [room, setRoom] = useState(0);
-  const [sizes, setSizes] = useState<Partial<Record<string, Partial<SegmentSize>>>>({});
+  const [sizes, setSizes] = useState<Partial<Record<string, SegmentSize>>>({});
+  // Each measure lands here first; the control draws again only once every segment has
+  // both, not once per measure (each arrives on its own on the web).
+  const measured = useRef<Partial<Record<string, Partial<SegmentSize>>>>({});
   const known = options.map((o) => sizes[o.value]);
   const widths =
-    shares && !large && room > 0 && known.every((k) => k?.min && k.max)
+    shares && !large && room > 0 && known.every((k) => k !== undefined)
       ? shareSegments(
           room - TRACK_INSET - SEGMENT_GAP * Math.max(1, scale) * (options.length - 1),
           known as SegmentSize[],
@@ -258,11 +265,14 @@ export function SegmentedControl<T extends string>({
       {large ? null : (
         <SegmentMeasures
           options={options}
-          onMeasure={(v, key, width) =>
-            setSizes((prev) =>
-              prev[v]?.[key] === width ? prev : { ...prev, [v]: { ...prev[v], [key]: width } },
-            )
-          }
+          onMeasure={(v, key, width) => {
+            const all = measured.current;
+            if (all[v]?.[key] === width) return;
+            all[v] = { ...all[v], [key]: width };
+            if (options.every((o) => all[o.value]?.min && all[o.value]?.max)) {
+              setSizes({ ...all } as Record<string, SegmentSize>);
+            }
+          }}
         />
       )}
     </View>
@@ -340,9 +350,6 @@ function SegmentMeasures<T extends string>({
     </View>
   );
 }
-
-/** A measured segment: out of the flow, as wide as its content (up to the room). */
-const MEASURE = 'absolute left-0 top-0';
 
 /** The width of the fade over a cut-off side of a scrolling segmented control. */
 const FADE = 28;
