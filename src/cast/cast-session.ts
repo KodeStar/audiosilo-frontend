@@ -17,6 +17,7 @@ import {
   castSender,
   holdsOurCast,
   isNetworkEnd,
+  REJOIN_MAX_SEARCHES,
   REJOIN_WAIT_MS,
   rejoinDue,
   type RejoinRecords,
@@ -145,7 +146,7 @@ async function readJoined(remote: CastRemote) {
  * the store's playback route (`RoutedPlaybackService`) to the receiver and back, and keep
  * `useCast` current. On the web nothing is loaded until the Cast button asks
  * (`ensureCastReady`). On Android it also joins a session again that the SDK lost while the TV
- * played on (`cast-rejoin.ts`): at launch, after a Wi-Fi drop, back in the foreground.
+ * played on (`cast-rejoin.ts`): at launch, and once the Wi-Fi is back after a drop.
  */
 export function startCastSync(
   deps: {
@@ -314,13 +315,19 @@ export function startCastSync(
     );
   };
 
-  /** Join the recorded session again, when it is due and nothing plays here (`cast-rejoin.ts`). */
+  /** Join the recorded session again, when it is due and nothing plays here (`cast-rejoin.ts`):
+   * at a launch and when the Wi-Fi is back, `REJOIN_MAX_SEARCHES` looks for the device in all. */
   const tryRejoin = async (why: string) => {
     if (!records || !driver.rejoin || !begun || stopped || rejoining) return;
     const record = await records.read();
     if (!record || rejoining || stopped) return;
     if (!rejoinDue(record, now())) {
       castTrailLine(`rejoin (${why}): record too old, dropped`);
+      void records.clear();
+      return;
+    }
+    if ((record.searches ?? 0) >= REJOIN_MAX_SEARCHES) {
+      castTrailLine(`rejoin (${why}): looked ${REJOIN_MAX_SEARCHES} times, dropped`);
       void records.clear();
       return;
     }
@@ -334,7 +341,14 @@ export function startCastSync(
     }
     const attempt = { deviceId: record.deviceId, asked: false };
     rejoining = attempt;
-    castTrailLine(`rejoin (${why}): looking for the device`);
+    const searches = await records.searched(record);
+    if (rejoining !== attempt) return;
+    if (searches === null || stopped) {
+      // The record was written or cleared meanwhile (a session took the route, a play here).
+      rejoining = null;
+      return;
+    }
+    castTrailLine(`rejoin (${why}): looking for the device (${searches}/${REJOIN_MAX_SEARCHES})`);
     const asked = await driver
       .rejoin(
         record.deviceId,
@@ -348,8 +362,11 @@ export function startCastSync(
       .catch(() => false);
     if (rejoining !== attempt) return;
     if (!asked) {
-      castTrailLine(`rejoin (${why}): not joined`);
       rejoining = null;
+      if (searches >= REJOIN_MAX_SEARCHES) {
+        castTrailLine(`rejoin (${why}): not joined, dropped after ${searches} looks`);
+        void records.clear();
+      } else castTrailLine(`rejoin (${why}): not joined`);
       return;
     }
     attempt.asked = true;
@@ -533,10 +550,7 @@ export function startCastSync(
   // iOS suspends the app (and with it the sender) soon after it leaves the foreground: the
   // receiver's place is saved as it goes.
   const appState = AppState.addEventListener('change', (state) => {
-    if (state === 'active') {
-      void askSupport();
-      void tryRejoin('foreground');
-    }
+    if (state === 'active') void askSupport();
     if (state === 'background' && useCast.getState().status === 'connected') {
       currentRouter()?.checkpoint();
     }

@@ -15,7 +15,8 @@ import type { CastMediaStatus } from './types';
  * the Cast dialog's or notification's stop, which end with no error) drops the record, as does a
  * play on the phone since: two players of one book are worse than a missed rejoin. Only media this
  * install sent (its `castSender` mark) is taken back: a cast the same person started from another
- * of their devices meanwhile is left to that device.
+ * of their devices meanwhile is left to that device. A rejoin that finds no device is tried again
+ * only at the next launch or Wi-Fi return, `REJOIN_MAX_SEARCHES` looks per record in all.
  */
 
 /** A record older than this (ms) is never rejoined: the receiver's cast token (24 h) is over. */
@@ -24,6 +25,8 @@ export const REJOIN_MAX_AGE_MS = 24 * 60 * 60_000;
 export const DROP_REJOIN_MS = 30 * 60_000;
 /** How long (ms) a rejoin looks for the device before it gives up. */
 export const REJOIN_WAIT_MS = 15_000;
+/** How many looks for the device one record gets; after the last that finds none it is dropped. */
+export const REJOIN_MAX_SEARCHES = 3;
 
 /** The session to join again. Never a URL, token, path or title. */
 export type RejoinRecord = {
@@ -36,6 +39,8 @@ export type RejoinRecord = {
   at: number;
   /** When the network ended it (ms), the phone holding the book since. */
   droppedAt?: number;
+  /** How many rejoins have looked for the device (`REJOIN_MAX_SEARCHES`). */
+  searches?: number;
 };
 
 /** A stored record, or null for anything else. */
@@ -48,6 +53,9 @@ export function parseRejoinRecord(v: unknown): RejoinRecord | null {
     ...(typeof v.connectionId === 'string' ? { connectionId: v.connectionId } : {}),
     ...(typeof v.droppedAt === 'number' && Number.isFinite(v.droppedAt)
       ? { droppedAt: v.droppedAt }
+      : {}),
+    ...(typeof v.searches === 'number' && Number.isInteger(v.searches) && v.searches > 0
+      ? { searches: v.searches }
       : {}),
   };
 }
@@ -139,7 +147,9 @@ export type RejoinRecords = {
   /** The live session casts a book of `connectionId`'s: the record names that person (a session
    * that took the route with nothing loaded names none). A dropped record is left as it is. */
   named(connectionId: string): Promise<void>;
-
+  /** A rejoin starts looking for `record`'s device: its look is counted. Resolves the count, or
+   * null when `record` is no longer the stored one (written or cleared since). */
+  searched(record: RejoinRecord): Promise<number | null>;
   clear(): Promise<void>;
 };
 
@@ -191,6 +201,14 @@ export function createRejoinRecords(
       const next = { ...record, connectionId };
       known = next;
       return queue(() => store.set(next));
+    },
+    async searched(record) {
+      if ((await read()) !== record) return null;
+      const searches = (record.searches ?? 0) + 1;
+      const next = { ...record, searches };
+      known = next;
+      await queue(() => store.set(next));
+      return searches;
     },
     clear() {
       if (known === null) return chain;

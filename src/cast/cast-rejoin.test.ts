@@ -38,7 +38,9 @@ describe('the Cast rejoin record', () => {
     expect(parseRejoinRecord({ deviceId: '', at: 1 })).toBeNull();
     expect(parseRejoinRecord({ deviceId: 'd', at: 'yesterday' })).toBeNull();
     // Stray fields of the wrong type are dropped, the record kept.
-    expect(parseRejoinRecord({ deviceId: 'd', at: 1, connectionId: 7, droppedAt: 'x' })).toEqual({
+    expect(
+      parseRejoinRecord({ deviceId: 'd', at: 1, connectionId: 7, droppedAt: 'x', searches: -1 }),
+    ).toEqual({
       deviceId: 'd',
       at: 1,
     });
@@ -109,6 +111,26 @@ describe('the Cast rejoin record', () => {
     );
     expect(await broken.ready()).toBe('made-3');
     expect(stored).toBe('made-1');
+  });
+
+  it('counts the looks for the device, never on a replaced or cleared record', async () => {
+    const store = memoryStore(RECORD);
+    const records = createRejoinRecords(store);
+    const read = await records.read();
+    expect(await records.searched(read!)).toBe(1);
+    const once = await records.read();
+    expect(once).toEqual({ ...RECORD, searches: 1 });
+    expect(await records.searched(once!)).toBe(2);
+    expect(store.value()).toEqual({ ...RECORD, searches: 2 });
+    expect(parseRejoinRecord(store.value())).toEqual({ ...RECORD, searches: 2 });
+    // A stale record (the one read before the last count) counts nothing.
+    expect(await records.searched(once!)).toBeNull();
+    // A new session's record starts again.
+    await records.write({ deviceId: 'dev-2', at: 2_000 });
+    expect(await records.searched((await records.read())!)).toBe(1);
+    await records.clear();
+    expect(await records.searched(RECORD)).toBeNull();
+    expect(store.value()).toBeNull();
   });
 
   it('writes, marks a drop and clears through storage, read once', async () => {

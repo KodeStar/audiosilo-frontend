@@ -1040,6 +1040,77 @@ describe('Android rejoin (fe#593, fe#352 A4)', () => {
     expect(rx.load).toHaveBeenCalledWith(expect.objectContaining({ sender: 'me', book: BOOK }));
     stop();
   });
+
+  describe('a rejoin that finds no device', () => {
+    function startWith(records: ReturnType<typeof memoryRecords>['records']) {
+      const driver = rejoinDriver();
+      driver.rejoin.mockResolvedValue(false);
+      let lanBack: () => void = () => {};
+      const stop = startCastSync({
+        driver,
+        rejoin: records,
+        now: () => NOW,
+        watchLan: (fn) => {
+          lanBack = fn;
+          return () => {};
+        },
+      });
+      return { driver, stop, lanBack: () => lanBack() };
+    }
+
+    it('looks again only on the Wi-Fi return, never as the app comes to the foreground', async () => {
+      const { records, value } = memoryRecords(RECORD);
+      const { driver, stop, lanBack } = startWith(records);
+      await flush();
+      expect(driver.rejoin).toHaveBeenCalledTimes(1);
+      expect(value()).toEqual({ ...RECORD, searches: 1 });
+      appState.becomes('background');
+      appState.becomes('active');
+      await flush();
+      expect(driver.rejoin).toHaveBeenCalledTimes(1);
+      lanBack();
+      await flush();
+      expect(driver.rejoin).toHaveBeenCalledTimes(2);
+      expect(value()).toEqual({ ...RECORD, searches: 2 });
+      stop();
+    });
+
+    it('drops the record after its third look, across launches', async () => {
+      const { records, value } = memoryRecords({ ...RECORD, searches: 1 });
+      const { driver, stop, lanBack } = startWith(records);
+      await flush();
+      expect(value()).toEqual({ ...RECORD, searches: 2 });
+      lanBack();
+      await flush();
+      expect(driver.rejoin).toHaveBeenCalledTimes(2);
+      expect(value()).toBeNull();
+      lanBack();
+      await flush();
+      expect(driver.rejoin).toHaveBeenCalledTimes(2);
+      stop();
+    });
+
+    it('drops a record whose looks ran out without looking again', async () => {
+      const { records, value } = memoryRecords({ ...RECORD, searches: 3 });
+      const { driver, stop } = startWith(records);
+      await flush();
+      expect(driver.rejoin).not.toHaveBeenCalled();
+      expect(value()).toBeNull();
+      stop();
+    });
+
+    it('starts the count again for the next session the phone casts', async () => {
+      routed(localEngine());
+      const { records, value } = memoryRecords({ ...RECORD, searches: 2 });
+      const { driver, stop } = startWith(records);
+      await flush();
+      expect(value()).toBeNull(); // the third look found nothing
+      driver.fire({ type: 'started', remote: remote(), deviceId: 'tv-1' });
+      await flush();
+      expect(value()).toEqual({ deviceId: 'tv-1', at: NOW });
+      stop();
+    });
+  });
 });
 
 describe("a session's ending with no end after it (fe#458)", () => {

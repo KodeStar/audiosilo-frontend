@@ -5633,8 +5633,10 @@ on first need). NOT device-verified (no Cast device yet).
   and is never joined), and joins that device's running receiver again itself
   (`CastDriver.rejoin`: discovery, 3 s for the SDK's own resume, then `startSession(deviceId)`
   each second until the media router lists it, up to `REJOIN_WAIT_MS`, 15 s): at a launch with
-  no session, back in the foreground, and when the Wi-Fi (or Ethernet) is back
-  (`watchLanBack`; not `watchDeviceOnline`, which mobile data keeps true). A record is
+  no session and when the Wi-Fi (or Ethernet) is back (`watchLanBack`; not
+  `watchDeviceOnline`, which mobile data keeps true), never on a mere return to the foreground.
+  Each look is counted on the record (`searches`); after `REJOIN_MAX_SEARCHES` (3) looks that
+  found no device it is dropped. A record is
   rejoined while younger than a cast token (`REJOIN_MAX_AGE_MS`, 24 h), and one the network
   ended (`isNetworkEnd`: `NETWORK_ERROR`, `TIMEOUT`, ...) only within `DROP_REJOIN_MS` (30 min) of
   the drop. Dropped: an end with no error (Stop casting from the app, the dialog or the
