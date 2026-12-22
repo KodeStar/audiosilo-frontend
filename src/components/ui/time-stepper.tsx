@@ -1,10 +1,9 @@
 import { useTranslation } from 'react-i18next';
-import { View } from 'react-native';
 
 import { formatTimeOfDay } from '@/lib/format';
 import { formatHhMm, parseHhMm } from '@/lib/hhmm';
 
-import { StepButton } from './stepper';
+import { StepButton, StepperFrame } from './stepper';
 import { Text } from './text';
 
 /** Time-of-day bounds step by half an hour, wrapping around the day. */
@@ -30,20 +29,26 @@ export function TimeStepper({
   const minutes = parseHhMm(value) ?? 0;
   const shift = (delta: number) => onChange(formatHhMm(minutes + delta));
   return (
-    <View className="flex-row items-center gap-3">
-      <StepButton
-        icon="minus"
-        onPress={() => shift(-TIME_STEP_MINUTES)}
-        accessibilityLabel={t('settings.sleep.earlier', { label, minutes: TIME_STEP_MINUTES })}
-      />
-      <Text variant="label" className="w-24 text-center">
-        {formatTimeOfDay(value)}
-      </Text>
-      <StepButton
-        icon="plus"
-        onPress={() => shift(TIME_STEP_MINUTES)}
-        accessibilityLabel={t('settings.sleep.later', { label, minutes: TIME_STEP_MINUTES })}
-      />
-    </View>
+    <StepperFrame
+      minus={
+        <StepButton
+          icon="minus"
+          onPress={() => shift(-TIME_STEP_MINUTES)}
+          accessibilityLabel={t('settings.sleep.earlier', { label, minutes: TIME_STEP_MINUTES })}
+        />
+      }
+      value={
+        <Text variant="label" className="w-24 text-center">
+          {formatTimeOfDay(value)}
+        </Text>
+      }
+      plus={
+        <StepButton
+          icon="plus"
+          onPress={() => shift(TIME_STEP_MINUTES)}
+          accessibilityLabel={t('settings.sleep.later', { label, minutes: TIME_STEP_MINUTES })}
+        />
+      }
+    />
   );
 }

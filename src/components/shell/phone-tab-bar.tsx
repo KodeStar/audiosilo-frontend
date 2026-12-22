@@ -1,24 +1,16 @@
 import { useTranslation } from 'react-i18next';
 import { useState } from 'react';
-import { Text as RNText, type TextStyle, View } from 'react-native';
+import { Text as RNText, View } from 'react-native';
 
 import { AnimatedPressable } from '@/components/ui/animated-pressable';
 import { Icon } from '@/components/ui/icon';
 import { SafeAreaView } from '@/components/ui/safe-area-view';
-import { linesFor, useLargeText } from '@/lib/text-scale';
+import { linesFor, useLargeText, WRAP_BETWEEN_WORDS } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
 import { useThemeColors } from '@/theme/use-theme-colors';
 
 import { PHONE_TABS, useTabPress } from './destinations';
 import { useChromeEdge } from './shell-metrics';
-
-// Under large text a label wraps between words only: react-native-web's Text breaks inside a
-// word ("Accue/il"), so a word wider than its slot ends in "..." on its line instead.
-const LARGE_LABEL_STYLE = {
-  wordWrap: 'normal',
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-} as TextStyle;
 
 /**
  * The phone tab bar on web (iOS and Android use the native tab bar): the five
@@ -67,7 +59,7 @@ export function PhoneTabBar() {
                   from its neighbours or wrap between words. */}
               <RNText
                 numberOfLines={linesFor(1, large)}
-                style={large ? LARGE_LABEL_STYLE : undefined}
+                style={large ? WRAP_BETWEEN_WORDS : undefined}
                 className={`${large ? 'max-w-full text-center ' : ''}font-sans-semibold text-[10.5px] web:text-[length:min(0.65625rem,13.5px)] ${
                   selected ? 'text-foreground' : 'text-muted-foreground'
                 }`}

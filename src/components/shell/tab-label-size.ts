@@ -1,4 +1,4 @@
-import { isLargeText } from '@/lib/text-scale';
+import { isLargeText, SLOT_TEXT_MAX_SCALE } from '@/lib/text-scale';
 
 /**
  * The Android tab bar's label size (fe#267). react-native-screens sets the Material bar's
@@ -17,7 +17,7 @@ import { isLargeText } from '@/lib/text-scale';
 export const TAB_LABEL_BASE_SP = 12;
 
 /** How far the bar's labels follow the text size. */
-export const TAB_LABEL_MAX_SCALE = 1.3;
+export const TAB_LABEL_MAX_SCALE = SLOT_TEXT_MAX_SCALE;
 
 /** The smallest a label shrinks to under large text so the widest name fits (dp, as drawn):
  * the size of iOS's own tab labels (10 pt), still readable; a name wider ends in "...". */

@@ -6083,7 +6083,21 @@ tokens, type and components; its section 17 maps them onto these files.
     label above its control: `SettingsRow`, the connect address step), option tiles and
     `ToggleGroup` wrap their words (`ToggleGroup` stacks unless scrollable), stat grids
     halve their columns (`statsGrid(width, large)`), one-line labels wrap. Fixed heights
-    become `min-h-*` (buttons, inputs, selects, tabs, chips, badges) so a second line fits.
+    become `min-h-*` (buttons, inputs, selects, tabs, chips, badges, the player's action
+    pills) so a second line fits. A label that wraps on the web wraps between words
+    (`WRAP_BETWEEN_WORDS`, `text-scale.ts`: react-native-web's Text otherwise breaks inside
+    a word). Below 1.3x nothing stacks, yet a 20 px browser font on a 320 px screen still
+    squeezes words beside a rem-sized control: a row that puts text beside a control gives
+    the text a rem min width and wraps (`flex-wrap`), so the control moves under it
+    (`SettingRow`, `ListeningAsCard`); under large text a decorative sibling may go instead
+    (`EntryRow`'s glyph tile). A grown `SegmentedControl` sizes its segments to their labels
+    and shares the row (`shareSegments`, from measured one-line and longest-word widths):
+    one line each while they fit, else the longest wrap between words (never at a hyphen,
+    `unbreakableLabel`), and it stacks where even the longest words don't fit side by side;
+    it never scrolls or cuts a label. A stepper whose row is wider than its room under
+    large text puts its value above its buttons (`StepperFrame`). The desktop top bar
+    drops its destinations to icons when their labels do not fit its middle
+    (`tabLabelsFit`), as the tablet's are.
   - **Controls scale, capped**: the player's transport and scrubber follow the scale up to
     `CONTROL_MAX_SCALE` (1.5) and shrink back to fit the room (`controlScale(size, scale,
     room)`, `transport-controls.tsx`), so the player fits a 320-wide phone at the largest
@@ -6103,7 +6117,7 @@ tokens, type and components; its section 17 maps them onto these files.
     against the capped unit on the web, including at a breakpoint. The
     Android tab labels grow up to 1.3x; under large text they shrink to fit the widest
     translated name measured in the system typeface, down to 10 sp (`TAB_LABEL_MIN_SP`),
-    and below it never draw smaller than the system size (a long name ends in "..."). In the iOS tab accessory, a 1.3x cap leaves room for both lines. Elsewhere prefer a row that stacks or a min width over capping: a value
+    and below it never draw smaller than the system size (a long name ends in "..."). Text in a slot of fixed size stops at 1.3x (`SLOT_TEXT_MAX_SCALE`: the iOS tab accessory's two lines, the compact skip pill's label, the Android tab bar's labels, the Up next count, the A-Z rail's letters; the rail and the phone tab bar also cap their web twin). Elsewhere prefer a row that stacks or a min width over capping: a value
     in a fixed width ("15 / s") is a bug.
   - **px text on the web**: every `text-[Npx]` / `leading-[Npx]` carries a `web:` twin in
     rem, N/16, with the same variants (`text-[13px] web:text-[0.8125rem]`, `lg:text-[17px]
@@ -6136,7 +6150,14 @@ tokens, type and components; its section 17 maps them onto these files.
     (Radix hides the rest of the page on the web). The sheet itself is `accessibilityViewIsModal`
     (iOS), escapes on the two-finger Z, and moves focus in on open (web: the panel,
     restored on close; native: an accessibility focus event on the title, else the panel). On the web
-    it is a named `role="dialog"` with `aria-modal`. A new full-page root that can sit
+    it is a named `role="dialog"` with `aria-modal`. A Dialog or AlertDialog on the web
+    gives focus back to what had it once it closes (noted at the render that opens it, so a
+    field's autoFocus does not lose it), and an AlertDialog moves focus in to its first
+    control as it opens (a ConfirmDialog's Cancel), or to the control spread with
+    `ALERT_CANCEL` where a destructive one comes first (the sign-out confirm), so Radix's
+    focus scope traps Tab (`useDialogFocus`, overlay.tsx: Radix returns focus only to a
+    Trigger, and the alert's focus-in only to its own Cancel part, neither of which callers
+    use). A new full-page root that can sit
     behind a sheet, or that opens a Dialog, Select or menu of its own, spreads the props too.
   - **Toasts** (`toast.tsx`, `toastDuration`): with a screen reader on
     (`src/lib/screen-reader.ts`), a toast with an action stays until dismissed and a

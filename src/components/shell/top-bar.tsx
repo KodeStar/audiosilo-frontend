@@ -16,6 +16,7 @@ import { useDownloads } from '@/downloads/store';
 import { useDeviceOnline } from '@/lib/device-online';
 import { useLayout } from '@/lib/layout';
 import { openSettings } from '@/lib/open';
+import { useFontScale } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
 import { useSearchStore } from '@/stores/search';
 import { useProfileConnections } from '@/stores/profiles';
@@ -115,6 +116,22 @@ export function omnisearchFits(middle: number, tabs: number): boolean {
   return middle - tabs - MIDDLE_GAP >= OMNISEARCH_MIN;
 }
 
+/** The search icon button's width (its `w-[38px]` below), beside the destinations when the
+ * field does not fit. */
+const SEARCH_ICON = 38;
+
+/**
+ * Whether the destinations' labels fit in the top bar's middle (`middle` wide) beside the
+ * search icon button, given the destinations' width WITH their labels (`labelled`). Unknown
+ * widths (0, before the first layout) count as fitting. Where they do not (a 32 px browser
+ * font at 1024 or 1280 wide, fe#305: the tabs ran under the mark and its server line), the
+ * desktop drops to icons, as the tablet does; each tab keeps its name for a screen reader.
+ */
+export function tabLabelsFit(middle: number, labelled: number): boolean {
+  if (middle <= 0 || labelled <= 0) return true;
+  return labelled + MIDDLE_GAP + SEARCH_ICON <= middle;
+}
+
 /** A top bar destination or icon button: a quiet card when selected, else a hover fill. */
 function topBarItemClass(selected: boolean): string {
   return cn(
@@ -128,7 +145,8 @@ function topBarItemClass(selected: boolean): string {
  * The tablet/desktop top bar (64, STYLEGUIDE section 2): the mark with the server it
  * talks to, the destinations (Home, Library, Downloads, You), the omnisearch, Up next
  * (with its count), the Settings gear (a page pushed on the current tab, `openSettings`)
- * and the profile button. Tablet keeps the destinations as icons only.
+ * and the profile button. Tablet keeps the destinations as icons only, and so does a desktop
+ * whose middle is too narrow for their labels (`tabLabelsFit`).
  *
  * The omnisearch is a field-shaped button: on web it opens the command palette (⌘K);
  * on a native tablet it jumps to the Search tab and focuses its input. Where the middle
@@ -138,7 +156,7 @@ function topBarItemClass(selected: boolean): string {
  * appearance).
  */
 export function TopBar() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const themed = useThemeColors();
   const insets = useSafeAreaInsets();
   const desktop = useLayout() === 'desktop';
@@ -152,6 +170,14 @@ export function TopBar() {
   const [middle, setMiddle] = useState(0);
   const [tabs, setTabs] = useState(0);
   const field = omnisearchFits(middle, tabs);
+  // The destinations' width with their labels, measured while they show them. It belongs
+  // to the text size and language it was measured at: under another one it is unknown, so
+  // the labels show again and are measured afresh.
+  const scale = useFontScale();
+  const [labelled, setLabelled] = useState<{ key: string; width: number } | null>(null);
+  const labelledKey = `${scale}:${i18n.language}`;
+  const labels =
+    desktop && tabLabelsFit(middle, labelled?.key === labelledKey ? labelled.width : 0);
 
   const openSearch = () => {
     if (web) return openPalette();
@@ -174,7 +200,7 @@ export function TopBar() {
           onPress={() => press('(home)')}
           accessibilityRole="button"
           accessibilityLabel={t('shell.home')}
-          className="flex-row items-center gap-2.5 rounded-control py-1.5 pl-1 pr-2 active:bg-accent"
+          className="shrink-0 flex-row items-center gap-2.5 rounded-control py-1.5 pl-1 pr-2 active:bg-accent"
         >
           <View className="h-[30px] w-[30px] items-center justify-center rounded-control bg-primary">
             <Logo size={16} />
@@ -189,13 +215,25 @@ export function TopBar() {
         </AnimatedPressable>
 
         <View
+          testID="top-bar-middle"
           className="min-w-0 flex-1 flex-row items-center justify-center gap-4"
           onLayout={(e) => setMiddle(e.nativeEvent.layout.width)}
         >
           <View
+            testID="top-bar-tabs"
             accessibilityRole="tablist"
             className="flex-row gap-0.5"
-            onLayout={(e) => setTabs(e.nativeEvent.layout.width)}
+            onLayout={(e) => {
+              const width = e.nativeEvent.layout.width;
+              setTabs(width);
+              if (labels) {
+                setLabelled((was) =>
+                  was?.key === labelledKey && was.width === width
+                    ? was
+                    : { key: labelledKey, width },
+                );
+              }
+            }}
           >
             {TOP_BAR_TABS.map((d) => {
               const selected = active === d.name;
@@ -215,7 +253,7 @@ export function TopBar() {
                     size={18}
                     color={selected ? themed.brand : themed.mutedForeground}
                   />
-                  {desktop ? (
+                  {labels ? (
                     <Text
                       className={`font-sans-semibold text-sm ${
                         selected ? 'text-foreground' : 'text-muted-foreground'

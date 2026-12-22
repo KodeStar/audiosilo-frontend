@@ -12,7 +12,9 @@ import {
   dialogHeaderClass,
   dialogTitleClass,
 } from './dialog';
-import { ModalOverlay, NativeOnlyAnimatedView, withFlatStyle } from './overlay';
+import { ModalOverlay, NativeOnlyAnimatedView, useDialogFocus, withFlatStyle } from './overlay';
+
+export { ALERT_CANCEL } from './overlay';
 
 /**
  * A confirmation that needs an answer (STYLEGUIDE.md section 8): react-native-reusables'
@@ -46,10 +48,19 @@ type AlertDialogContentProps = React.ComponentProps<typeof AlertDialogPrimitive.
 
 const Content = withFlatStyle(AlertDialogPrimitive.Content);
 
+/** The alert's card. On the web, focus moves in to its Cancel as it opens (the control
+ * marked `ALERT_CANCEL`, else the first, where a confirmation puts its Cancel), Tab stays
+ * inside, and focus goes back to what had it once it closes (`useDialogFocus`). */
 export function AlertDialogContent(props: AlertDialogContentProps) {
+  const { open } = AlertDialogPrimitive.useRootContext();
+  const focus = useDialogFocus(props, true, open);
   return (
     <AlertDialogPrimitive.Portal>
-      <DialogFrame Overlay={AlertDialogOverlay} Content={Content} contentProps={props} />
+      <DialogFrame
+        Overlay={AlertDialogOverlay}
+        Content={Content}
+        contentProps={{ ...props, ...focus }}
+      />
     </AlertDialogPrimitive.Portal>
   );
 }

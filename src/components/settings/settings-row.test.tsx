@@ -31,4 +31,21 @@ describe('SettingRow under large text (fe#267)', () => {
     expect(rowClass()).not.toContain('flex-row');
     expect(String(screen.getByTestId('row-text').props.className)).not.toContain('flex-1');
   });
+
+  // fe#305: at a 20 px browser font (1.25, below the threshold) on a 320 px screen the
+  // stepper left "Skip back" one letter per line. The words keep a rem min width and the
+  // row wraps, so the stepper moves under them when the row is too narrow.
+  it('keeps the words a min width below the threshold, the row wrapping', async () => {
+    await setFontScale(1.25);
+    await render(
+      <SettingRow label="Skip back" testID="row">
+        <Text>stepper</Text>
+      </SettingRow>,
+    );
+    expect(rowClass()).toContain('flex-row');
+    expect(rowClass()).toContain('flex-wrap');
+    const words = String(screen.getByTestId('row-text').props.className);
+    expect(words).toContain('min-w-20');
+    expect(words).not.toContain('min-w-0');
+  });
 });

@@ -3,6 +3,7 @@ import { Platform, Pressable, View } from 'react-native';
 
 import { FOCUS_RING_CLASS, Text } from '@/components/ui/text';
 import { RAIL_LETTERS } from '@/lib/alpha-sections';
+import { SLOT_TEXT_MAX_SCALE } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
 
 /**
@@ -46,10 +47,17 @@ export function AzRail({
               }),
             )}
           >
+            {/* The rail is a fixed pitch, 27 buttons in a column, so the letters stop growing
+                at 1.3x (fe#305, audit C9: at 2x they overlapped); each button keeps its full
+                name for a screen reader. */}
             <Text
+              maxFontSizeMultiplier={SLOT_TEXT_MAX_SCALE}
               className={cn(
                 'font-sans-bold',
-                compact ? 'text-[9.5px]' : 'text-[10.5px]',
+                // The web twin: the browser font's rem, capped at the same 1.3x.
+                compact
+                  ? 'text-[9.5px] web:text-[length:min(0.59375rem,12.35px)]'
+                  : 'text-[10.5px] web:text-[length:min(0.65625rem,13.65px)]',
                 on ? 'text-muted-foreground' : 'text-subtle-foreground opacity-40',
               )}
             >

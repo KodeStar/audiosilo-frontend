@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { Dimensions, Platform } from 'react-native';
+import { Dimensions, Platform, type TextStyle } from 'react-native';
 
 /**
  * The reader's text size, as one number every platform agrees on (fe#267), and the one
@@ -19,6 +19,13 @@ import { Dimensions, Platform } from 'react-native';
  * 1.3 is Android's "Largest" before its accessibility steps, iOS's largest standard size
  * (xxxLarge 1.35) and every accessibility size, and a 21 px browser font or more. */
 export const LARGE_TEXT_SCALE = 1.3;
+
+/** Text in a slot of fixed size follows the scale up to this, no further: the iOS tab
+ * accessory's two lines (`ACCESSORY_TEXT_MAX_SCALE`), the compact skip pill's label
+ * (`SKIP_LABEL_MAX_SCALE`), the Android tab bar's labels (`TAB_LABEL_MAX_SCALE`), the Up
+ * next count on its icon's corner, the A-Z rail's fixed-pitch letters. Elsewhere a layout
+ * changes shape instead. */
+export const SLOT_TEXT_MAX_SCALE = 1.3;
 
 /** The browser's default root font size, which a scale of 1 means. */
 const WEB_BASE_PX = 16;
@@ -58,6 +65,17 @@ export function scaleCapped(base: number, scale: number, maxScale: number): numb
 export function linesFor(lines: number, large: boolean): number | undefined {
   return large ? undefined : lines;
 }
+
+/** On the web, text that wraps between words only: react-native-web's Text breaks inside a
+ * word ("Accue/il", "Franken/stein") where a word is wider than its box, so a word that
+ * still does not fit ends in "..." on its line instead. Native Text already wraps between
+ * words and ignores the web-only keys. Spread under large text, where a line cap lifts
+ * (`linesFor`). */
+export const WRAP_BETWEEN_WORDS = {
+  wordWrap: 'normal',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+} as TextStyle;
 
 // The web's scale while anything listens under a probe, else null (a read measures). One
 // hidden probe, 1rem wide, under a ResizeObserver: a browser font size changed mid-session

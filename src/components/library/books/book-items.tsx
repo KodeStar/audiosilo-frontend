@@ -205,14 +205,10 @@ export function BookListRow({
     seriesIndex: book.series_index,
     seriesIndexEnd: book.series_index_end,
   });
-  // Without columns the subtitle carries the length and the state.
-  const phoneLine = [
-    byline,
-    formatDuration(book.duration),
-    listenedWords(t, savedProgressView(progress, book.duration)),
-  ]
-    .filter(Boolean)
-    .join(' · ');
+  const listened = listenedWords(t, savedProgressView(progress, book.duration));
+  // Without columns the subtitle carries the length and the state; with them the progress
+  // column shows the state, and the row's name says it (fe#305, audit C7).
+  const phoneLine = [byline, formatDuration(book.duration), listened].filter(Boolean).join(' · ');
   return (
     <CoverListRow
       connectionId={connectionId}
@@ -222,6 +218,7 @@ export function BookListRow({
       author={book.author}
       coverVersion={book.cover_version}
       subtitle={columns === 'none' ? phoneLine : byline}
+      state={columns === 'none' ? undefined : listened}
       onPress={() => openBook(connectionId, libraryId, book.rel_path)}
       aside={
         columns === 'none' ? null : (

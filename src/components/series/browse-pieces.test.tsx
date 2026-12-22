@@ -80,7 +80,8 @@ jest.mock('@/api/hooks', () => ({
 /* eslint-disable import/first */
 import { ICON_DATA } from '@/components/ui/icon-data';
 import { colors } from '@/theme/tokens';
-import { ScopedThemeColors } from '@/theme/use-theme-colors';
+import { themeColors } from '@/theme/high-contrast';
+import { ScopedThemeColors, ThemeColorsProvider } from '@/theme/use-theme-colors';
 import { GhostCover } from '@/components/library/ghost-cover';
 import { SeriesMode } from '@/components/library/modes/series-mode';
 
@@ -129,6 +130,21 @@ describe('Spine', () => {
     const checks = screen.root?.queryAll((node) => node.props.d === ICON_DATA.check.path);
     expect(checks?.map((node) => node.props.fill.payload)).toEqual([
       parseInt(`ff${colors.dark.successForeground.slice(1)}`, 16),
+    ]);
+  });
+
+  // fe#305: the check keeps its foreground in high contrast too.
+  it('draws the finished check in the dark high-contrast foreground', async () => {
+    await render(
+      <ThemeColorsProvider highContrast>
+        <ScopedThemeColors theme="dark">
+          <Spine title="Dune" width={30} height={180} scale={1} variant="book" finished />
+        </ScopedThemeColors>
+      </ThemeColorsProvider>,
+    );
+    const checks = screen.root?.queryAll((node) => node.props.d === ICON_DATA.check.path);
+    expect(checks?.map((node) => node.props.fill.payload)).toEqual([
+      parseInt(`ff${themeColors('dark', true).successForeground.slice(1)}`, 16),
     ]);
   });
 

@@ -36,7 +36,8 @@ jest.mock('@/lib/layout', () => ({
 /* eslint-disable import/first */
 import { ICON_DATA } from '@/components/ui/icon-data';
 import { colors } from '@/theme/tokens';
-import { ScopedThemeColors } from '@/theme/use-theme-colors';
+import { themeColors } from '@/theme/high-contrast';
+import { ScopedThemeColors, ThemeColorsProvider } from '@/theme/use-theme-colors';
 
 import { ChipRow, FilterChip } from '@/components/ui/filter-chip';
 
@@ -138,6 +139,23 @@ describe('CoverTile', () => {
       parseInt(`ff${colors.dark.successForeground.slice(1)}`, 16),
     ]);
     expect(screen.getByRole('button', { name: 'Dune, Finished' })).toBeTruthy();
+  });
+
+  // fe#305: the check on the success fill keeps its foreground in high contrast too.
+  it('draws the finished check in the dark high-contrast foreground', async () => {
+    await render(
+      <ThemeColorsProvider highContrast>
+        <ScopedThemeColors theme="dark">
+          <CoverTile {...tile} progress={1} finished />
+        </ScopedThemeColors>
+      </ThemeColorsProvider>,
+    );
+    const checks = screen
+      .getByTestId('tile-flags')
+      .queryAll((node) => node.props.d === ICON_DATA.check.path);
+    expect(checks.map((node) => node.props.fill.payload)).toEqual([
+      parseInt(`ff${themeColors('dark', true).successForeground.slice(1)}`, 16),
+    ]);
   });
 
   it('takes its own press handler', async () => {

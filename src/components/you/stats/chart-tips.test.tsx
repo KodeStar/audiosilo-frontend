@@ -53,6 +53,20 @@ describe('ListeningCalendar tooltip across reloads', () => {
     }
   });
 
+  // fe#305: native multiplies a line height by the font scale, so at 1.2 a line as tall as
+  // the square overflowed it and clipped the weekday labels.
+  it('keeps the native weekday line inside its square below large text', async () => {
+    try {
+      await setFontScale(1.2);
+      await render(<ListeningCalendar days={daysTo(SUNDAY, 400)} today={SUNDAY} width={750} />);
+      const { height, lineHeight } = screen.getByText('Mon').props.style;
+      expect(lineHeight).toBeLessThan(height);
+      expect(lineHeight * 1.2).toBeCloseTo(height);
+    } finally {
+      await setFontScale(1);
+    }
+  });
+
   it("centres the web's weekday labels on their rows at large text sizes", async () => {
     // The web's px line height does not grow with the browser font: the square's height.
     const prevOS = Platform.OS;

@@ -1,10 +1,11 @@
 import { useTranslation } from 'react-i18next';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 
 import { Portrait } from '@/components/series/portrait';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Text } from '@/components/ui/text';
+import { cn } from '@/lib/utils';
 import { useActiveProfile, useProfiles } from '@/stores/profiles';
 
 import { profileName } from './profiles-model';
@@ -22,9 +23,12 @@ export function ListeningAsCard() {
   if (!active) return null;
   const name = profileName(active, t);
   return (
-    <Card className="flex-row items-center gap-3 p-4" testID="listening-as">
+    // The words keep a rem min width and the row wraps, so the button yields a line of its
+    // own instead of squeezing "LISTENING AS" to one letter per line (fe#305, at a 20 px
+    // browser font on a 320 px screen); alone there, it may wrap its own words.
+    <Card className="flex-row flex-wrap items-center gap-3 p-4" testID="listening-as">
       <Portrait name={name} kind="user" size={40} ring />
-      <View className="min-w-0 flex-1 gap-0.5">
+      <View testID="listening-as-words" className="min-w-28 flex-1 gap-0.5">
         <Text variant="eyebrow">{t('profiles.menu.listeningAs')}</Text>
         <Text variant="title" numberOfLines={1}>
           {name}
@@ -37,6 +41,7 @@ export function ListeningAsCard() {
         size="sm"
         icon={count > 1 ? 'users' : 'plus'}
         onPress={openProfiles}
+        className={cn('max-w-full', Platform.OS === 'web' && 'whitespace-normal')}
       />
     </Card>
   );

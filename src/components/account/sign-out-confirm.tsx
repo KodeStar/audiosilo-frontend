@@ -5,6 +5,7 @@ import { View } from 'react-native';
 import type { User } from '@/api/types';
 
 import {
+  ALERT_CANCEL,
   AlertDialog,
   AlertDialogContent,
   AlertDialogDescription,
@@ -80,7 +81,8 @@ export function SignOutConfirm({
             ) : null}
           </AlertDialogHeader>
         </View>
-        {/* Stacked, the way out first: setting a password is the recommended answer. */}
+        {/* Stacked, the way out first: setting a password is the recommended answer. The
+            web's focus opens on Cancel, not on a kid's first control, Sign out. */}
         <View className="gap-2">
           {isKidAccount(user) ? null : (
             <Button title={t('account.signOut.setPassword')} size="lg" onPress={onSetPassword} />
@@ -92,7 +94,13 @@ export function SignOutConfirm({
             icon="logout"
             onPress={onSignOut}
           />
-          <Button title={t('common.cancel')} variant="ghost" size="lg" onPress={onCancel} />
+          <Button
+            title={t('common.cancel')}
+            variant="ghost"
+            size="lg"
+            onPress={onCancel}
+            {...ALERT_CANCEL}
+          />
         </View>
       </AlertDialogContent>
     </AlertDialog>

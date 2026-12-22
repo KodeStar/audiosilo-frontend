@@ -161,4 +161,24 @@ describe('EntryRow', () => {
       await setFontScale(1);
     }
   });
+
+  // fe#305: at 32 px on a 320 px screen the name was one letter per line. Under large text
+  // the glyph tile yields and the row wraps, so the link keeps a rem basis for the name.
+  it('makes room for the name under large text', async () => {
+    await mount(<EntryRow entry={dir} connectionId="c1" libraryId={1} />);
+    expect(screen.getByTestId('glyph-tile')).toBeTruthy();
+    expect(String(screen.getByRole('link').props.className)).toContain('flex-1');
+    try {
+      await setFontScale(1.5);
+      expect(screen.queryByTestId('glyph-tile')).toBeNull();
+      const link = String(screen.getByRole('link').props.className);
+      expect(link).toContain('basis-36');
+      // Alone on its line in a row narrower than the basis, it shrinks to the row.
+      expect(link.split(/\s+/)).toContain('shrink');
+      expect(link).not.toContain('flex-1');
+      expect(String(screen.getByRole('link').parent?.props.className)).toContain('flex-wrap');
+    } finally {
+      await setFontScale(1);
+    }
+  });
 });

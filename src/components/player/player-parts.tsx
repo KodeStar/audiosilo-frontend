@@ -39,7 +39,7 @@ import { usePlayingTarget } from './playing-target';
 import { addBookmarkHere } from './player-shortcuts';
 import { usePlayerSheets } from './player-sheets';
 import { playerContext } from './player-view-model';
-import { UndoChip, useUndoVisible } from './undo-chip';
+import { UNDO_CHIP_HEIGHT, UndoChip, useUndoVisible } from './undo-chip';
 import type { PlayTarget } from './use-play-book';
 import { useSleepPill } from './use-sleep-countdown';
 import { usePlayingTimeLeft } from './use-time-left';
@@ -197,7 +197,11 @@ export function PlayerStatusLine() {
 
   if (undo) {
     return (
-      <View className="h-[34px] items-center justify-center">
+      <View
+        testID="player-undo-band"
+        style={{ minHeight: UNDO_CHIP_HEIGHT }}
+        className="items-center justify-center"
+      >
         <UndoChip />
       </View>
     );
@@ -224,6 +228,10 @@ export function PlayerStatusLine() {
   );
 }
 
+/** An action pill's box (the speed, sleep and Up next pills, and Cast): a min height, not a
+ * fixed one, so a word at the largest text sizes is not clipped (fe#305). */
+const ACTION_PILL_CLASS = 'min-h-11 min-w-[44px] flex-row gap-2 px-3.5 py-1.5';
+
 /** One of the player's action pills: a glyph, an optional word, a full label. */
 function Pill({
   icon,
@@ -249,7 +257,7 @@ function Pill({
       label={label}
       testID={testID}
       hitSlop={ROUND_SLOP}
-      className="h-11 min-w-[44px] flex-row gap-2 px-3.5"
+      className={ACTION_PILL_CLASS}
     >
       {icon ? (
         <Icon name={icon} size={17} color={active ? themed.brandInk : themed.foreground} />
@@ -326,7 +334,7 @@ export function PlayerActions({ wide, upNext }: { wide: boolean; upNext: boolean
       ) : null}
       <CastButton
         look="outline"
-        className="h-11 min-w-[44px] flex-row gap-2 px-3.5"
+        className={ACTION_PILL_CLASS}
         hitSlop={ROUND_SLOP}
         testID="player-cast"
       />
