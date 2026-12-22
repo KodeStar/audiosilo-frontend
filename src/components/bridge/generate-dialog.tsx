@@ -302,7 +302,10 @@ function SeriesSection({
                   : undefined
               }
             >
-              <Text variant="caption" className="w-8 text-right" style={tabularNums}>
+              {/* A min width, never a fixed one, so a long place ("12.5") under large text
+                  doesn't wrap; the state is capped so a long one (German's busy) wraps
+                  rather than squeezing the title to nothing on a phone. */}
+              <Text variant="caption" className="min-w-8 text-right" style={tabularNums}>
                 {b.series_index}
               </Text>
               <Text
@@ -314,7 +317,9 @@ function SeriesSection({
                   <Text variant="muted">{` · ${t('bridge.generate.series.current')}`}</Text>
                 ) : null}
               </Text>
-              <Text variant="caption">{key ? t(key) : ''}</Text>
+              <Text variant="caption" className="max-w-[40%] text-right">
+                {key ? t(key) : ''}
+              </Text>
             </View>
           );
         })}
