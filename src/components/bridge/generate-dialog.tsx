@@ -306,14 +306,17 @@ function SeriesSection({
   const sentence = seriesSentence(series.books, choice, carryover);
   const title = t('bridge.generate.series.title', { name: series.name });
   // Bring this book into view once: scroll the list (never the dialog) by the least that
-  // shows its row, so the books before it stay in view.
+  // shows its row, so the books before it stay in view (its top first, for a row taller
+  // than the list: a long title stacked under large text).
   const list = useRef<ScrollViewInstance>(null);
-  const seen = useRef<{ height?: number; bottom?: number; done?: boolean }>({});
+  const seen = useRef<{ height?: number; top?: number; bottom?: number; done?: boolean }>({});
   const reveal = () => {
     const s = seen.current;
-    if (s.done || s.height === undefined || s.bottom === undefined) return;
+    if (s.done || s.height === undefined || s.top === undefined || s.bottom === undefined) return;
     s.done = true;
-    if (s.bottom > s.height) list.current?.scrollTo({ y: s.bottom - s.height, animated: false });
+    if (s.bottom > s.height) {
+      list.current?.scrollTo({ y: Math.min(s.top, s.bottom - s.height), animated: false });
+    }
   };
   return (
     <View testID="generate-series" className="gap-2.5 rounded-xl border border-border p-3">
@@ -342,6 +345,7 @@ function SeriesSection({
               b.current
                 ? (e) => {
                     const { y, height } = e.nativeEvent.layout;
+                    seen.current.top = y;
                     seen.current.bottom = y + height;
                     reveal();
                   }

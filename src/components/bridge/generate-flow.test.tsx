@@ -1,6 +1,6 @@
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react-native';
-import { AppState, Dimensions, Text } from 'react-native';
+import { AppState, Dimensions, ScrollView, Text } from 'react-native';
 
 import type {
   BridgeEstimate,
@@ -798,6 +798,21 @@ describe('the series in the confirmation', () => {
         maxHeight: Math.round(height * 0.2),
       });
       expect(screen.getByTestId('generate-body').props.className).toMatch(/\bmt-7\b/);
+    });
+
+    // Lining up the row's bottom with the list's cut off the place and the title's start
+    // of a row taller than the list (a long title, stacked).
+    it('opens the list on the top of a book row taller than the list', async () => {
+      await setFontScale(2);
+      await open();
+      const scrollTo = jest.mocked(ScrollView.prototype.scrollTo);
+      scrollTo.mockClear();
+      const layout = (height: number, y = 0) => ({
+        nativeEvent: { layout: { x: 0, y, width: 300, height } },
+      });
+      await fireEvent(screen.getByTestId('generate-series-list'), 'layout', layout(120));
+      await fireEvent(screen.getByTestId('generate-series-current'), 'layout', layout(200, 150));
+      expect(scrollTo).toHaveBeenCalledWith({ y: 150, animated: false });
     });
 
     it('keeps the header above the scroller at the usual size, the floor too', async () => {
