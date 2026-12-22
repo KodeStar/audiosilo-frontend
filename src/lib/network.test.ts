@@ -1,7 +1,7 @@
 import { Platform } from 'react-native';
 import * as Network from 'expo-network';
 
-import { canAutoDownload, onNetworkChange, watchLanBack } from './network';
+import { canAutoDownload, isOnLan, onNetworkChange, watchLanBack } from './network';
 
 // The real module needs a native ExpoNetwork; stub it and drive each branch.
 jest.mock('expo-network', () => ({
@@ -116,5 +116,24 @@ describe('watchLanBack', () => {
   it('watches nothing on the web', () => {
     Platform.OS = 'web';
     expect(() => watchLanBack(jest.fn())()).not.toThrow();
+  });
+});
+
+describe('isOnLan', () => {
+  it('is true on Wi-Fi or Ethernet only, and false when it cannot tell', async () => {
+    Platform.OS = 'android';
+    mockGetState.mockResolvedValueOnce({ isConnected: true, type: Network.NetworkStateType.WIFI });
+    expect(await isOnLan()).toBe(true);
+    mockGetState.mockResolvedValueOnce({
+      isConnected: true,
+      type: Network.NetworkStateType.CELLULAR,
+    });
+    expect(await isOnLan()).toBe(false);
+    mockGetState.mockResolvedValueOnce({ isConnected: false, type: Network.NetworkStateType.WIFI });
+    expect(await isOnLan()).toBe(false);
+    mockGetState.mockRejectedValueOnce(new Error('no module'));
+    expect(await isOnLan()).toBe(false);
+    Platform.OS = 'web';
+    expect(await isOnLan()).toBe(false);
   });
 });

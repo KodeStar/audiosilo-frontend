@@ -11,7 +11,9 @@ import type { CastMediaStatus } from './types';
  * on. So the app keeps its own record of the session it casts to (the device, the person, when)
  * and joins that device's running receiver again by itself (`startCastSync`): at a cold start
  * while the record is younger than a cast token's life, and after a Wi-Fi drop once the Wi-Fi is
- * back, within `DROP_REJOIN_MS`. An end the app asked for (Stop casting, the car taking the book,
+ * back (or at once, when the network ends the session after the Wi-Fi came back), within
+ * `DROP_REJOIN_MS`; a look due in the background waits for the foreground, where the media
+ * router can find the device. An end the app asked for (Stop casting, the car taking the book,
  * the Cast dialog's or notification's stop, which end with no error) drops the record, as does a
  * play on the phone since: two players of one book are worse than a missed rejoin. Only media this
  * install sent (its `castSender` mark) is taken back: a cast the same person started from another

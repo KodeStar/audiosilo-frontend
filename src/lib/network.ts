@@ -75,3 +75,14 @@ export function watchLanBack(fn: () => void): () => void {
     return () => undefined;
   }
 }
+
+/** Is the device on a local network now (Wi-Fi or Ethernet connected)? False when it can't
+ * tell, and on the web. */
+export async function isOnLan(): Promise<boolean> {
+  if (Platform.OS === 'web') return false;
+  try {
+    return onLan(await Network.getNetworkStateAsync());
+  } catch {
+    return false;
+  }
+}

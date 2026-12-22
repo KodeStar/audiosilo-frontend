@@ -4,7 +4,7 @@ import { toast } from '@/components/ui/toast';
 import i18n from '@/i18n';
 import { bootstrapPlayback } from '@/lib/bootstrap';
 import { sameConnection } from '@/lib/connection-id';
-import { watchLanBack } from '@/lib/network';
+import { isOnLan, watchLanBack } from '@/lib/network';
 import { initializePlayback, usePlayer } from '@/playback/store';
 import { bookRefOf } from '@/playback/types';
 import { onConnectionRemoved } from '@/stores/session';
@@ -172,6 +172,8 @@ export function startCastSync(
     rejoin?: RejoinRecords | null;
     /** Calls back each time the device is on its local network again (`watchLanBack`). */
     watchLan?: (fn: () => void) => () => void;
+    /** Whether the device is on its local network now (`isOnLan`). */
+    lanNow?: () => Promise<boolean>;
     now?: () => number;
     /** This install's mark on what it casts. */
     sender?: CastSender;
@@ -182,6 +184,7 @@ export function startCastSync(
   const senders = deps.sender ?? castSender;
   const records = deps.rejoin !== undefined ? deps.rejoin : defaultRejoins();
   const now = deps.now ?? Date.now;
+  const lanNow = deps.lanNow ?? isOnLan;
   let stopped = false;
   /** A connect still awaiting the stores gives way when a session replaces it or ends. */
   let generation = 0;
@@ -207,6 +210,9 @@ export function startCastSync(
   let rejoining: { deviceId: string; asked: boolean } | null = null;
   /** `begin` ran: a rejoin may be tried. */
   let begun = false;
+  /** A rejoin's look put off while the app was in the background (why it was tried): looked
+   * once the app is in the foreground again. */
+  let deferredRejoin: string | null = null;
   /** The timers of the latest `ending` (`ENDING_STALE_MS`) and rejoin asked for. */
   let endingTimer: ReturnType<typeof setTimeout> | undefined;
   let rejoinTimer: ReturnType<typeof setTimeout> | undefined;
@@ -377,6 +383,15 @@ export function startCastSync(
       void records.clear();
       return;
     }
+    // In the background the media router lists no device (discovery runs only while the app
+    // is in the foreground: `startDiscovery`): the look waits for the app's return instead of
+    // being spent on a search that cannot find the TV.
+    if (AppState.currentState === 'background') {
+      castTrailLine(`rejoin (${why}): put off until the app is in the foreground`);
+      deferredRejoin = why;
+      return;
+    }
+    deferredRejoin = null;
     const attempt = { deviceId: record.deviceId, asked: false };
     rejoining = attempt;
     const searches = await records.searched(record);
@@ -541,8 +556,13 @@ export function startCastSync(
           // The network ended it (Android ends a session the Wi-Fi drop took): joined again
           // once the Wi-Fi is back. Any other end is for good.
           castTrailLine(`session ended${event.error ? ` (${event.error})` : ''}`);
-          if (isNetworkEnd(event.error)) void records.dropped(now());
-          else void records.clear();
+          if (isNetworkEnd(event.error)) {
+            // The Wi-Fi can be back already (the SDK ends the session once its own reconnect
+            // failed): no return of it is left to wait for, so the rejoin is tried now.
+            void records.dropped(now()).then(async () => {
+              if (await lanNow()) void tryRejoin('network end');
+            });
+          } else void records.clear();
         }
         break;
       }
@@ -607,7 +627,13 @@ export function startCastSync(
   // iOS suspends the app (and with it the sender) soon after it leaves the foreground: the
   // receiver's place is saved as it goes.
   const appState = AppState.addEventListener('change', (state) => {
-    if (state === 'active') void askSupport();
+    if (state === 'active') {
+      void askSupport();
+      // A rejoin put off while in the background looks now (never a mere return: `tryRejoin`).
+      const why = deferredRejoin;
+      deferredRejoin = null;
+      if (why) void tryRejoin(`${why}, in the foreground`);
+    }
     if (state === 'background' && useCast.getState().status === 'connected') {
       currentRouter()?.checkpoint();
     }

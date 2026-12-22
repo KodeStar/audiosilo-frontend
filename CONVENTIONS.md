@@ -5633,8 +5633,12 @@ on first need). NOT device-verified (no Cast device yet).
   and is never joined), and joins that device's running receiver again itself
   (`CastDriver.rejoin`: discovery, 3 s for the SDK's own resume, then `startSession(deviceId)`
   each second until the media router lists it, up to `REJOIN_WAIT_MS`, 15 s): at a launch with
-  no session and when the Wi-Fi (or Ethernet) is back (`watchLanBack`; not
-  `watchDeviceOnline`, which mobile data keeps true), never on a mere return to the foreground.
+  no session, when the Wi-Fi (or Ethernet) is back (`watchLanBack`; not
+  `watchDeviceOnline`, which mobile data keeps true), and at a network end that comes once the
+  Wi-Fi is already back (`isOnLan`: the SDK ends the session after its own reconnect failed),
+  never on a mere return to the foreground. A look due while the app is in the background is
+  put off until it is in the foreground again (the patched `startDiscovery` asks the media
+  router only while the activity is resumed, so no device could be found), and not counted.
   Each look is counted on the record (`searches`); after `REJOIN_MAX_SEARCHES` (3) looks that
   found no device it is dropped. A session asked for stays the rejoin's until it reports
   (re-armed while its `starting` is under way), also when the rejoin was called off as it was

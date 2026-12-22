@@ -1108,6 +1108,64 @@ describe('Android rejoin (fe#593, fe#352 A4)', () => {
     stop();
   });
 
+  it('tries the rejoin at once when the network ends a session after the Wi-Fi is back', async () => {
+    routed(localEngine());
+    const { records } = memoryRecords();
+    const driver = rejoinDriver();
+    driver.rejoin.mockResolvedValue(false);
+    let onLan = false;
+    const stop = startCastSync({
+      driver,
+      prepare: async () => ({ items: [] }),
+      rejoin: records,
+      now: () => NOW,
+      watchLan: () => () => {},
+      lanNow: async () => onLan,
+    });
+    await flush();
+    mockPlayer.nowPlaying = { ...BOOK, queue: { tracks: [], chapterClips: [] } };
+    driver.fire({ type: 'started', remote: remote(), deviceId: 'tv-1' });
+    await flush();
+    driver.fire({ type: 'ended', error: 'NETWORK_ERROR' }); // the Wi-Fi still down
+    await flush();
+    expect(driver.rejoin).not.toHaveBeenCalled();
+    driver.fire({ type: 'started', remote: remote(), deviceId: 'tv-1' });
+    await flush();
+    onLan = true;
+    driver.fire({ type: 'ended', error: 'NETWORK_ERROR' }); // its reconnect failed, Wi-Fi back
+    await flush();
+    expect(driver.rejoin).toHaveBeenCalledWith('tv-1', 15_000, expect.any(Function));
+    stop();
+  });
+
+  it('puts a look off while the app is in the background, and looks once it is back', async () => {
+    const { records, value } = memoryRecords({ ...RECORD, droppedAt: NOW });
+    const driver = rejoinDriver();
+    driver.rejoin.mockResolvedValue(false);
+    let lanBack: () => void = () => {};
+    const stop = startCastSync({
+      driver,
+      rejoin: records,
+      now: () => NOW,
+      watchLan: (fn) => {
+        lanBack = fn;
+        return () => {};
+      },
+    });
+    await flush();
+    expect(driver.rejoin).toHaveBeenCalledTimes(1);
+    appState.becomes('background');
+    lanBack(); // the Wi-Fi back with the phone in a pocket: the TV cannot be found from here
+    await flush();
+    expect(driver.rejoin).toHaveBeenCalledTimes(1);
+    expect(value()).toMatchObject({ searches: 1 });
+    appState.becomes('active');
+    await flush();
+    expect(driver.rejoin).toHaveBeenCalledTimes(2);
+    expect(value()).toMatchObject({ searches: 2 });
+    stop();
+  });
+
   it('a session started from the Cast dialog replaces the record, also one with no device id', async () => {
     routed(localEngine());
     const { records, value } = memoryRecords({ ...RECORD, droppedAt: NOW, searches: 1 });
