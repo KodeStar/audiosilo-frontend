@@ -12,7 +12,7 @@ import { useReducedMotion } from 'react-native-reanimated';
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 
 import { formatCount } from '@/lib/format';
-import { linesFor, useLargeText } from '@/lib/text-scale';
+import { linesFor, useLargeText, WRAP_BETWEEN_WORDS } from '@/lib/text-scale';
 import { useDomId } from '@/lib/use-dom-id';
 import { useLatestRef } from '@/lib/use-latest';
 import { cn } from '@/lib/utils';
@@ -127,9 +127,10 @@ export function SegmentedControl<T extends string>({
   options: SegmentedOption<T>[];
   value: T;
   onChange: (value: T) => void;
-  /** Equal-width segments filling the row. Ignored when `scrollable` (a scroller has
-   * no width to divide, and a flex-1 segment in one collapses to nothing) and under large
-   * text (the segments stack then). */
+  /** Equal-width segments filling the row, each label wrapping between words onto a
+   * second line where its share is too narrow (fe#417: "Invite code" at 320 px). Ignored
+   * when `scrollable` (a scroller has no width to divide, and a flex-1 segment in one
+   * collapses to nothing) and under large text (the segments stack then). */
   grow?: boolean;
   /** Scroll horizontally when the options don't fit (long labels, many options): the
    * chosen segment is kept in view and scroll arrows mark the sides with more. */
@@ -144,6 +145,7 @@ export function SegmentedControl<T extends string>({
   // the full width, and a label wraps rather than cut the chosen option to "Sys...". A
   // scrolling one keeps its row (it has the room) with whole labels.
   const stacked = useLargeText() && !scrollable;
+  const halves = !!grow && !scrollable && !stacked;
   const items = (onItemLayout?: (value: T, e: LayoutChangeEvent) => void) =>
     options.map((o) => (
       <ToggleGroupItem
@@ -154,12 +156,16 @@ export function SegmentedControl<T extends string>({
         className={
           stacked
             ? cn('py-1', Platform.OS === 'web' && 'whitespace-normal')
-            : grow && !scrollable
-              ? 'flex-1'
+            : halves
+              ? cn('flex-1', Platform.OS === 'web' && 'whitespace-normal')
               : undefined
         }
       >
-        <Text numberOfLines={linesFor(1, stacked)} className={stacked ? 'shrink' : undefined}>
+        <Text
+          numberOfLines={linesFor(halves ? 2 : 1, stacked)}
+          className={stacked ? 'shrink' : halves ? 'shrink text-center' : undefined}
+          style={halves ? WRAP_BETWEEN_WORDS : undefined}
+        >
           {o.label}
         </Text>
         {o.count === undefined ? null : (

@@ -73,6 +73,9 @@ describe('SegmentedControl', () => {
   it('stretches the segments when grow is set, but not inside a scroller', async () => {
     await mount(<SegmentedControl options={[...options]} value="all" onChange={jest.fn()} grow />);
     expect(String(screen.getAllByRole('radio')[0].props.className)).toContain('flex-1');
+    // fe#417: a label wraps between words onto a second line where its half is narrow.
+    expect(screen.getByText('Books').props.numberOfLines).toBe(2);
+    expect(screen.getByText('Books')).toHaveStyle({ wordWrap: 'normal' });
   });
 
   it('ignores grow when scrollable (a flex-1 segment would collapse)', async () => {

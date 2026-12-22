@@ -115,6 +115,17 @@ it('names the server and its host, and talks to the server being connected to', 
   expect(screen.getByLabelText('Step 2 of 3')).toBeTruthy();
 });
 
+// fe#417: the mode switch scrolled, so at 320 px "Invite code" sat cut off at its edge.
+// Two halves show both modes, their labels wrapping between words.
+it('shows both sign-in modes as two halves, not a scroller', async () => {
+  await render(<SignInStep server={AWAY} serverName="Hearthside" />);
+  expect(String(screen.getByLabelText('How to sign in').props.className)).not.toContain('flex-col');
+  for (const name of ['Invite code', 'Username and password']) {
+    expect(String(screen.getByRole('radio', { name }).props.className)).toContain('flex-1');
+  }
+  expect(screen.getByText('Username and password').props.numberOfLines).toBe(2);
+});
+
 it('an invite code: the redeem payload and the exchange answer teach the addresses', async () => {
   mockApi.redeemCode.mockResolvedValue({
     server_name: 'Hearthside',

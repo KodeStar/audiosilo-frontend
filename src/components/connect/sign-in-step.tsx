@@ -291,7 +291,9 @@ export function SignInStep({
           setError(null);
           setMissing(null);
         }}
-        scrollable
+        // Two halves, never a scroller: both modes stay in view at 320 px, a label
+        // wrapping between words where its half is narrow (fe#417).
+        grow
       />
 
       {mode === 'code' ? (
