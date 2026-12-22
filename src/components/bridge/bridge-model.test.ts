@@ -1,5 +1,6 @@
 import { ApiError } from '@/api/client';
 import type { BridgeSeriesBook } from '@/api/types';
+import i18n from '@/i18n';
 import en from '@/i18n/locales/en.json';
 import { ADMIN, bridgeEstimate, bridgeJob, bridgeServer } from '@/testing/bridge-fixtures';
 
@@ -20,6 +21,7 @@ import {
   seriesChoiceBooks,
   seriesChoices,
   seriesSentence,
+  seriesStateKey,
   stageOf,
   statusJob,
 } from './bridge-model';
@@ -603,15 +605,13 @@ describe('the series in the confirmation (server#638)', () => {
   });
   const cur = (over: Partial<BridgeSeriesBook> = {}) => sb('3', { current: true, ...over });
   const paths = (books: readonly BridgeSeriesBook[]) => books.map((b) => b.path);
-  const strings = en.bridge.generate.series as Record<string, unknown>;
   const sentence = (
     books: BridgeSeriesBook[],
     choice: SeriesChoice = 'upTo',
     carryover = false,
   ) => {
     const p = seriesSentence(books, choice, carryover);
-    const text = strings[p.key.slice('bridge.generate.series.'.length)] as string;
-    return text.replace(/\{\{(\w+)\}\}/g, (_, k: 'book' | 'prev') => p.values[k]);
+    return i18n.t(p.key, p.values);
   };
 
   it('offers up to here while an earlier book is missing, the whole series while a later one is, and the book alone beside them', () => {
@@ -753,6 +753,21 @@ describe('the series in the confirmation (server#638)', () => {
         "Book 2 is busy with another job and isn't generated now, so book 3 may start without it.",
       );
     }
+  });
+
+  it("words each listed book's state, a done book's by where its recaps come from, and none for a state this player doesn't know", () => {
+    expect(seriesStateKey({ state: 'done', recaps_from: 'generated' })).toBe(
+      'bridge.generate.series.state.done',
+    );
+    expect(seriesStateKey({ state: 'done', recaps_from: 'community' })).toBe(
+      'bridge.generate.series.state.doneCommunity',
+    );
+    for (const state of ['queued', 'generating', 'waiting', 'busy', 'missing', 'unknown']) {
+      const key = seriesStateKey({ state });
+      expect(key).toBe(`bridge.generate.series.state.${state}`);
+      expect(i18n.exists(key!)).toBe(true);
+    }
+    expect(seriesStateKey({ state: 'archived' })).toBeNull();
   });
 
   it('warns a run rewrites what the book has, a summary-only recaps.json in words of its own (server#616)', () => {

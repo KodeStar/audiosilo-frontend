@@ -19,6 +19,7 @@ import {
   SIDECARS_GENERATE,
   statusJobOf,
 } from '@/lib/bridge-jobs';
+import { seriesPositionValue } from '@/lib/series-position';
 
 // The rules behind the player's one Bridge action, "Generate characters and recaps"
 // (Bridge Phase 1a): who may see it, when it is offered, how a job's state reads and the
@@ -143,9 +144,13 @@ export function queueOrder(
   after: readonly BookRef[] = [],
 ): BookRef[] {
   const ref = (b: BookRef) => ({ library_id: b.library_id, path: b.path });
-  const other = (b: BookRef) => !(b.library_id === current.library_id && b.path === current.path);
+  const other = (b: BookRef) => !sameBook(b, current);
   return [...before.filter(other).map(ref), current, ...after.filter(other).map(ref)];
 }
+
+/** Whether two refs name the same book (library and path). */
+export const sameBook = (a: BookRef, b: BookRef) =>
+  a.library_id === b.library_id && a.path === b.path;
 
 /** Queue `books` one after another (each waits for the one before, so their ids keep
  * the order), stopping at the first refusal: the books queued before it stay queued. */
@@ -450,7 +455,7 @@ export function runEstimate(
   };
   let asrHours = e.source === 'ebook' ? 0 : hoursOf(e.asr_hours);
   let costUsd = figure(e.agent_cost_usd);
-  const rest = others.filter((b) => !(b.library_id === e.library_id && b.path === e.path));
+  const rest = others.filter((b) => !sameBook(b, e));
   for (const b of rest) {
     const hours = hoursOf(b.asr_hours);
     asrHours = asrHours === null || hours === null ? null : asrHours + hours;
@@ -473,7 +478,7 @@ export function runEstimate(
 export type SeriesChoice = 'upTo' | 'whole' | 'just';
 
 /** Where a listed book's place in the series starts (a range's start: "3-4" is 3). */
-const placeStart = (b: BridgeSeriesBook) => parseFloat(b.series_index);
+const placeStart = (b: BridgeSeriesBook) => seriesPositionValue(b.series_index) ?? NaN;
 
 /**
  * The series' books split around the confirmation's book, in reading order, and `earlier`:
@@ -540,6 +545,28 @@ export function seriesChoiceBooks(
     after: inAfter.filter(missing),
     busy: [...inBefore, ...inAfter].filter((b) => b.state === 'busy'),
   };
+}
+
+const SERIES_STATES = [
+  'done',
+  'queued',
+  'generating',
+  'waiting',
+  'busy',
+  'missing',
+  'unknown',
+] as const;
+type KnownSeriesState = (typeof SERIES_STATES)[number];
+
+/** A listed book's state words (a done book's by where its recaps come from), or null for a
+ * state a newer server adds. */
+export function seriesStateKey(b: Pick<BridgeSeriesBook, 'state' | 'recaps_from'>) {
+  if (b.state === 'done' && b.recaps_from === 'community') {
+    return 'bridge.generate.series.state.doneCommunity' as const;
+  }
+  return (SERIES_STATES as readonly string[]).includes(b.state)
+    ? (`bridge.generate.series.state.${b.state as KnownSeriesState}` as const)
+    : null;
 }
 
 /** The series sentence's words (`seriesSentence`). */

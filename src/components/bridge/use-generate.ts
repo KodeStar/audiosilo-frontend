@@ -15,6 +15,7 @@ import {
   generateOffer,
   mayGenerate,
   queueInOrder,
+  sameBook,
   statusJob,
 } from './bridge-model';
 import { useBridgeJobSurface } from './use-bridge-job-surface';
@@ -107,7 +108,7 @@ export function useGenerate({
     // (an earlier one, queued first, or a later one) isn't this one, so a refusal about its
     // own open job is never worded as this book's (`bridgeRefusalKey`'s `otherBook`).
     const refused = books[queued.length];
-    const isThis = (b: BookRef) => b.library_id === libraryId && b.path === path;
+    const isThis = (b: BookRef) => sameBook(b, { library_id: libraryId, path });
     const otherBook = !!refused && !isThis(refused);
     // The refused book's estimate is read again (`useQueueBridgeJob`); another book's
     // refusal changes this one's series list too, so this book's is as well.

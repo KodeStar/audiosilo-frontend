@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { ScrollView, type ScrollViewInstance, View } from 'react-native';
 
 import { useBridgeEstimate } from '@/api/hooks';
-import type { BridgeEstimateSeries, BridgeSeriesBook } from '@/api/types';
+import type { BridgeEstimateSeries } from '@/api/types';
 import { readRefusalState } from '@/components/layout/server-refusal-state';
 import { Button } from '@/components/ui/button';
 import {
@@ -23,7 +23,7 @@ import { Switch } from '@/components/ui/switch';
 import { Text } from '@/components/ui/text';
 import { formatDuration, formatUsd } from '@/lib/format';
 import { useDialogRead } from '@/lib/offline-state';
-import { pathLeaf } from '@/lib/paths';
+import { bookTitle, pathLeaf } from '@/lib/paths';
 import { cn } from '@/lib/utils';
 import { tabularNums } from '@/theme/tabular-nums';
 
@@ -38,6 +38,7 @@ import {
   seriesChoiceBooks,
   seriesChoices,
   seriesSentence,
+  seriesStateKey,
 } from './bridge-model';
 import type { GenerateModel } from './use-generate';
 
@@ -82,10 +83,9 @@ function GenerateBody({ model, title }: { model: GenerateModel; title?: string }
   // A choice the list read again no longer offers (a refused queue reads it again) gives
   // way to the default.
   const seriesBooks = series?.books ?? [];
+  const offered = seriesChoices(seriesBooks);
   const seriesChoice =
-    choice && seriesChoices(seriesBooks).includes(choice)
-      ? choice
-      : defaultSeriesChoice(seriesBooks);
+    choice && offered.includes(choice) ? choice : defaultSeriesChoice(seriesBooks);
   const chosen = series
     ? seriesChoiceBooks(seriesBooks, seriesChoice)
     : { before: withEarlier ? earlier : [], after: [], busy: [] };
@@ -157,6 +157,7 @@ function GenerateBody({ model, title }: { model: GenerateModel; title?: string }
             {series ? (
               <SeriesSection
                 series={series}
+                choices={offered}
                 choice={seriesChoice}
                 onChoice={setChoice}
                 carryover={data.can_carryover === true}
@@ -226,26 +227,6 @@ function GenerateBody({ model, title }: { model: GenerateModel; title?: string }
   );
 }
 
-/** Each state's words in the series list. */
-const STATE_KEY = {
-  done: 'bridge.generate.series.state.done',
-  queued: 'bridge.generate.series.state.queued',
-  generating: 'bridge.generate.series.state.generating',
-  waiting: 'bridge.generate.series.state.waiting',
-  busy: 'bridge.generate.series.state.busy',
-  missing: 'bridge.generate.series.state.missing',
-  unknown: 'bridge.generate.series.state.unknown',
-} as const;
-
-/** A listed book's state words (a done book's by where its recaps come from), or none for a
- * state a newer server adds. */
-function stateKey(b: BridgeSeriesBook) {
-  if (b.state === 'done' && b.recaps_from === 'community') {
-    return 'bridge.generate.series.state.doneCommunity' as const;
-  }
-  return Object.hasOwn(STATE_KEY, b.state) ? STATE_KEY[b.state as keyof typeof STATE_KEY] : null;
-}
-
 /**
  * The book's series around it (server#638): each book with its state (the list scrolls on
  * its own, this book brought into view), the choice of what to queue when there is one,
@@ -254,12 +235,15 @@ function stateKey(b: BridgeSeriesBook) {
  */
 function SeriesSection({
   series,
+  choices,
   choice,
   onChoice,
   carryover,
   skipped,
 }: {
   series: BridgeEstimateSeries;
+  /** The choices offered (`seriesChoices`). */
+  choices: readonly SeriesChoice[];
   choice: SeriesChoice;
   onChoice: (c: SeriesChoice) => void;
   carryover: boolean;
@@ -267,7 +251,6 @@ function SeriesSection({
   skipped: number;
 }) {
   const { t } = useTranslation();
-  const choices = seriesChoices(series.books);
   const count = (c: SeriesChoice) => {
     const { before, after } = seriesChoiceBooks(series.books, c);
     return before.length + after.length;
@@ -301,7 +284,7 @@ function SeriesSection({
           <Text variant="caption">{t('bridge.generate.series.moreBefore')}</Text>
         ) : null}
         {series.books.map((b) => {
-          const key = stateKey(b);
+          const key = seriesStateKey(b);
           return (
             <View
               key={`${b.library_id}:${b.path}`}
@@ -324,7 +307,7 @@ function SeriesSection({
                 variant={b.current ? 'label' : 'muted'}
                 className={cn('min-w-0 flex-1', !b.current && 'text-foreground')}
               >
-                {b.title || pathLeaf(b.path)}
+                {bookTitle(b.title, b.path)}
                 {b.current ? (
                   <Text variant="muted">{` · ${t('bridge.generate.series.current')}`}</Text>
                 ) : null}
