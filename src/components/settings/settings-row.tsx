@@ -61,15 +61,18 @@ export function SettingRow({
       className={cn(
         'py-3.5',
         !first && 'border-t border-border',
-        inline ? 'flex-row items-center justify-between gap-4' : 'gap-2.5',
+        inline ? 'flex-row flex-wrap items-center justify-between gap-4' : 'gap-2.5',
       )}
     >
       {/* Inline, the words take the room the control leaves (`flex-1`, not `shrink`): a
           shrunk column kept the height of its unshrunk one-line text on native (Yoga), so
-          a description that wrapped beside two buttons was cut to its first line. */}
+          a description that wrapped beside two buttons was cut to its first line. They
+          keep a rem min width and the row wraps, so below large text a stepper too wide
+          for the row moves under its label instead of leaving it a letter's width ("Skip
+          back" at a 20 px browser font on a 320 px screen, fe#305). */}
       <View
         testID={testID ? `${testID}-text` : undefined}
-        className={cn('gap-0.5', inline && 'min-w-0 flex-1')}
+        className={cn('gap-0.5', inline && 'min-w-20 flex-1')}
       >
         <Text>{label}</Text>
         {typeof description === 'string' && description ? (

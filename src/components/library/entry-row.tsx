@@ -10,7 +10,8 @@ import { PressableRow } from '@/components/ui/row-surface';
 import { Text } from '@/components/ui/text';
 import { formatBitrate, formatDurationFull } from '@/lib/format';
 import { bookHref, libraryHref } from '@/lib/paths';
-import { linesFor, useLargeText } from '@/lib/text-scale';
+import { linesFor, useLargeText, WRAP_BETWEEN_WORDS } from '@/lib/text-scale';
+import { cn } from '@/lib/utils';
 import { useThemeColors } from '@/theme/use-theme-colors';
 
 import { GlyphTile } from './glyph-tile';
@@ -64,16 +65,30 @@ export function EntryRow({
   // The heart must NOT be inside the Link: a nested press bubbles to the Link's
   // anchor on web and navigates into the row. So the navigable area (icon + text
   // + chevron) and the heart are siblings within the row.
+  //
+  // Under large text the siblings yield to the name (fe#305: at a 32 px browser font on a
+  // 320 px screen it was one letter per line beside the rem-sized tile, chevron and
+  // heart): the glyph tile goes, and the row wraps, so the heart takes a line of its own
+  // when the link would have less than its basis beside it.
   return (
-    <View className="my-1 w-full flex-row items-center gap-2">
+    <View className={cn('my-1 w-full flex-row items-center gap-2', large && 'flex-wrap')}>
       <Link href={href} asChild>
         <PressableRow
           accessibilityRole="link"
-          className="flex-1 flex-row items-center gap-3 px-3 py-2"
+          className={cn(
+            'flex-row items-center gap-3 px-3 py-2',
+            large ? 'grow basis-36' : 'flex-1',
+          )}
         >
-          <GlyphTile icon={isDir ? 'folder' : 'book'} tone={isDir ? 'muted' : 'info'} />
+          {large ? null : (
+            <GlyphTile icon={isDir ? 'folder' : 'book'} tone={isDir ? 'muted' : 'info'} />
+          )}
           <View className="flex-1">
-            <Text variant="label" numberOfLines={linesFor(1, large)}>
+            <Text
+              variant="label"
+              numberOfLines={linesFor(1, large)}
+              style={large ? WRAP_BETWEEN_WORDS : undefined}
+            >
               {title}
             </Text>
             {meta ? (
@@ -99,7 +114,7 @@ export function EntryRow({
         accessibilityLabel={
           isFavourite ? t('library.favourite.remove') : t('library.favourite.add')
         }
-        className="h-11 w-11 items-center justify-center"
+        className={cn('h-11 w-11 items-center justify-center', large && 'ml-auto')}
       >
         <Icon
           name={isFavourite ? 'heart-solid' : 'heart'}
