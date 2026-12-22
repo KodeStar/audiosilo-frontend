@@ -24,7 +24,11 @@ import {
 } from '@/components/player/transport-controls';
 import { UNDO_CHIP_HEIGHT, UndoChip, useUndoVisible } from '@/components/player/undo-chip';
 import { usePlayingPins } from '@/components/player/use-playing-pins';
-import { SEGMENT_LABEL, usePlayingSegment } from '@/components/player/use-playing-segment';
+import {
+  SEGMENT_LABEL,
+  usePlayingSegment,
+  useSkipStep,
+} from '@/components/player/use-playing-segment';
 import { usePlayingTimeLeft } from '@/components/player/use-time-left';
 import { EpisodeFetchStrip } from '@/components/podcasts/episode-fetch-panel';
 import { AnimatedPressable } from '@/components/ui/animated-pressable';
@@ -33,13 +37,11 @@ import { Slider } from '@/components/ui/slider';
 import { FOCUS_RING_CLASS, Text } from '@/components/ui/text';
 import { UpNextButton } from '@/components/upnext/up-next-button';
 import { formatClock, formatSpeed } from '@/lib/format';
-import { quietly } from '@/lib/quietly';
 import { useLayout } from '@/lib/layout';
 import { isLargeText, useFontScale, useLargeText } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
 import { useEpisodeFetch } from '@/playback/episode-fetch';
 import { selectIsPlaying, usePlayer } from '@/playback/store';
-import { useSettings } from '@/stores/settings';
 import { tabularNums } from '@/theme/tabular-nums';
 import { useThemeColors } from '@/theme/use-theme-colors';
 
@@ -210,9 +212,7 @@ function ChapterScrubber({
   const large = useLargeText();
   const { t } = useTranslation();
   const left = usePlayingTimeLeft();
-  const skipSeconds = usePlayer((s) => s.skipSeconds);
-  const skipForward = useSettings((s) => s.skipForward);
-  const skipBackward = useSettings((s) => s.skipBackward);
+  const onStep = useSkipStep();
   const [scrub, setScrub] = useState<number | null>(null);
   const {
     segment,
@@ -248,7 +248,7 @@ function ChapterScrubber({
         max={Math.max(0, segment.length)}
         // Page Up and Down move ten of these; the arrows skip (`onStep`).
         step={15}
-        onStep={(dir) => quietly(skipSeconds(dir === 1 ? skipForward : -skipBackward))}
+        onStep={onStep}
         tone="ink"
         onValueCommit={onSeek}
         onPreview={setScrub}
