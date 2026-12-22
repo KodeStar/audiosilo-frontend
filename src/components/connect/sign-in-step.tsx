@@ -291,8 +291,8 @@ export function SignInStep({
           setError(null);
           setMissing(null);
         }}
-        // Two halves, never a scroller: both modes stay in view at 320 px, a label
-        // wrapping between words where its half is narrow (fe#417).
+        // Never a scroller: both modes stay in view at 320 px, each label on one line
+        // where they fit and wrapping between words where they don't (fe#417).
         grow
       />
 

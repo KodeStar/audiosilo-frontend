@@ -1,5 +1,5 @@
 import * as ToggleGroupPrimitive from '@rn-primitives/toggle-group';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { Fragment, type ReactNode, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   type LayoutChangeEvent,
@@ -12,7 +12,7 @@ import { useReducedMotion } from 'react-native-reanimated';
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 
 import { formatCount } from '@/lib/format';
-import { linesFor, useLargeText, WRAP_BETWEEN_WORDS } from '@/lib/text-scale';
+import { isLargeText, linesFor, useFontScale } from '@/lib/text-scale';
 import { useDomId } from '@/lib/use-dom-id';
 import { useLatestRef } from '@/lib/use-latest';
 import { cn } from '@/lib/utils';
@@ -65,6 +65,9 @@ export function ToggleGroup({
   );
 }
 
+/** A segment's type: one weight chosen or not, so a choice never moves the widths. */
+const SEGMENT_TEXT = 'font-sans-semibold text-sm';
+
 export function ToggleGroupItem({
   className,
   children,
@@ -74,10 +77,7 @@ export function ToggleGroupItem({
   const selected = ToggleGroupPrimitive.utils.getIsSelected(value, props.value);
   return (
     <TextClassContext.Provider
-      value={cn(
-        'font-sans-semibold text-sm',
-        selected ? 'text-foreground' : 'text-muted-foreground',
-      )}
+      value={cn(SEGMENT_TEXT, selected ? 'text-foreground' : 'text-muted-foreground')}
     >
       <ToggleGroupPrimitive.Item
         // A 30 tall segment in a 36 track; the slop makes the touch the minimum target.
@@ -109,6 +109,48 @@ export type SegmentedOption<T extends string> = {
   count?: number;
 };
 
+/** A label's hyphens with a word joiner after each, so a line never breaks inside a
+ * hyphenated word ("On Wi- / Fi"). The joiner is zero width; the segment's accessible
+ * name keeps the plain label. */
+function unbreakableLabel(label: string): string {
+  return label.replace(/-/g, '-\u2060');
+}
+
+/** A segment's width with its label on one line (`max`) and with only its longest word
+ * per line (`min`), padding and count included. */
+type SegmentSize = { min: number; max: number };
+
+/**
+ * The widths of a `grow` control's segments in `room` px (the track's inside): each
+ * starts at its longest word and the rest of the room is shared out evenly, a segment
+ * taking no more than its one-line width until every one has it (the auto columns of a
+ * table). So a label stays on one line whenever the labels fit, and the longest ones wrap
+ * between words first when they don't. `null` when even the longest words don't fit side
+ * by side: the segments stack then.
+ */
+export function shareSegments(room: number, sizes: SegmentSize[]): number[] | null {
+  const widths = sizes.map((s) => s.min);
+  let free = room - widths.reduce((sum, w) => sum + w, 0);
+  if (free < 0) return null;
+  let open = sizes.map((_, i) => i).filter((i) => sizes[i].max > widths[i]);
+  while (free > 0.01 && open.length) {
+    const share = free / open.length;
+    open = open.filter((i) => {
+      const give = Math.min(share, sizes[i].max - widths[i]);
+      widths[i] += give;
+      free -= give;
+      return sizes[i].max - widths[i] > 0.01;
+    });
+  }
+  return free > 0.01 ? widths.map((w) => w + free / widths.length) : widths;
+}
+
+/** The track's border and padding (`track`: 1 + 3 a side). */
+const TRACK_INSET = 8;
+/** The gap between segments (`gap-0.5`). Counted at the text scale: on the web it is a
+ * rem and grows with the root font; on native that leaves a pixel or two spare. */
+const SEGMENT_GAP = 2;
+
 /**
  * A typed one-of-N segmented control over a string union: the common case of
  * `ToggleGroup type="single"` with one text segment per option. Pressing the chosen
@@ -127,10 +169,12 @@ export function SegmentedControl<T extends string>({
   options: SegmentedOption<T>[];
   value: T;
   onChange: (value: T) => void;
-  /** Equal-width segments filling the row, each label wrapping between words onto a
-   * second line where its share is too narrow (fe#417: "Invite code" at 320 px). Ignored
+  /** Segments filling the row, each as wide as its label and sharing the rest
+   * (`shareSegments`): a label stays on one line while they fit and wraps between words,
+   * never inside one, where they don't (fe#417: "Invite code" at 320 px). Where even the
+   * longest words don't fit side by side, the segments stack, as under large text. Ignored
    * when `scrollable` (a scroller has no width to divide, and a flex-1 segment in one
-   * collapses to nothing) and under large text (the segments stack then). */
+   * collapses to nothing). */
   grow?: boolean;
   /** Scroll horizontally when the options don't fit (long labels, many options): the
    * chosen segment is kept in view and scroll arrows mark the sides with more. */
@@ -141,13 +185,30 @@ export function SegmentedControl<T extends string>({
   accessibilityLabel?: string;
   className?: string;
 }) {
+  const scale = useFontScale();
+  const large = isLargeText(scale);
+  const shares = !!grow && !scrollable;
+  // A grown control's room and its segments' measured sizes (`SegmentMeasures`), at this
+  // text size and language: unknown until the first layout, when the segments share the
+  // row by flex alone.
+  const [room, setRoom] = useState(0);
+  const [sizes, setSizes] = useState<Partial<Record<string, Partial<SegmentSize>>>>({});
+  const known = options.map((o) => sizes[o.value]);
+  const widths =
+    shares && !large && room > 0 && known.every((k) => k?.min && k.max)
+      ? shareSegments(
+          room - TRACK_INSET - SEGMENT_GAP * Math.max(1, scale) * (options.length - 1),
+          known as SegmentSize[],
+        )
+      : undefined;
   // Under large text a control that does not scroll stacks its segments, one per line at
   // the full width, and a label wraps rather than cut the chosen option to "Sys...". A
-  // scrolling one keeps its row (it has the room) with whole labels.
-  const stacked = useLargeText() && !scrollable;
-  const halves = !!grow && !scrollable && !stacked;
+  // scrolling one keeps its row (it has the room) with whole labels. A grown one also
+  // stacks where its longest words don't fit side by side (DE at 20 px on 320).
+  const stacked = !scrollable && (large || widths === null);
+  const shared = shares && !stacked;
   const items = (onItemLayout?: (value: T, e: LayoutChangeEvent) => void) =>
-    options.map((o) => (
+    options.map((o, i) => (
       <ToggleGroupItem
         key={o.value}
         value={o.value}
@@ -155,28 +216,25 @@ export function SegmentedControl<T extends string>({
         accessibilityLabel={o.count === undefined ? o.label : `${o.label}, ${o.count}`}
         className={cn(
           stacked && 'py-1',
-          halves && 'flex-1',
-          (stacked || halves) && Platform.OS === 'web' && 'whitespace-normal',
+          shared && 'flex-auto',
+          (stacked || shared) && Platform.OS === 'web' && 'whitespace-normal',
         )}
+        style={
+          shared && widths
+            ? { flexBasis: widths[i], flexGrow: 1, flexShrink: 1, minWidth: known[i]?.min }
+            : undefined
+        }
       >
         <Text
-          numberOfLines={linesFor(halves ? 2 : 1, stacked)}
-          className={cn((stacked || halves) && 'shrink', halves && 'text-center')}
-          style={halves ? WRAP_BETWEEN_WORDS : undefined}
+          numberOfLines={shared ? undefined : linesFor(1, stacked)}
+          className={cn((stacked || shared) && 'shrink', shared && 'text-center')}
         >
-          {o.label}
+          {stacked || shared ? unbreakableLabel(o.label) : o.label}
         </Text>
-        {o.count === undefined ? null : (
-          <Text
-            className="font-sans text-[11px] web:text-[0.6875rem] text-subtle-foreground"
-            style={tabularNums}
-          >
-            {formatCount(o.count)}
-          </Text>
-        )}
+        {o.count === undefined ? null : <SegmentCount count={o.count} />}
       </ToggleGroupItem>
     ));
-  return (
+  const control = (
     <ToggleGroup
       type="single"
       value={value}
@@ -193,7 +251,98 @@ export function SegmentedControl<T extends string>({
       )}
     </ToggleGroup>
   );
+  if (!shares) return control;
+  return (
+    <View testID="segment-room" onLayout={(e) => setRoom(e.nativeEvent.layout.width)}>
+      {control}
+      {large ? null : (
+        <SegmentMeasures
+          options={options}
+          onMeasure={(v, key, width) =>
+            setSizes((prev) =>
+              prev[v]?.[key] === width ? prev : { ...prev, [v]: { ...prev[v], [key]: width } },
+            )
+          }
+        />
+      )}
+    </View>
+  );
 }
+
+function SegmentCount({ count }: { count: number }) {
+  return (
+    <Text
+      className="font-sans text-[11px] web:text-[0.6875rem] text-subtle-foreground"
+      style={tabularNums}
+    >
+      {formatCount(count)}
+    </Text>
+  );
+}
+
+/**
+ * A grown control's segments drawn unseen, to measure each one's width with its label on
+ * one line and with only its longest word per line (`SegmentSize`), at the text size and
+ * language they are drawn in: they lay out again when either changes. Hidden from screen
+ * readers and touches. A measure rounds up a pixel, so a label measured on one line stays
+ * on one in a segment that wide.
+ */
+function SegmentMeasures<T extends string>({
+  options,
+  onMeasure,
+}: {
+  options: SegmentedOption<T>[];
+  onMeasure: (value: T, key: keyof SegmentSize, width: number) => void;
+}) {
+  const measure = (v: T, key: keyof SegmentSize) => (e: LayoutChangeEvent) =>
+    onMeasure(v, key, Math.ceil(e.nativeEvent.layout.width) + 1);
+  return (
+    <View
+      testID="segment-measures"
+      pointerEvents="none"
+      aria-hidden
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      className="absolute inset-x-0 top-0 opacity-0"
+    >
+      <TextClassContext.Provider value={SEGMENT_TEXT}>
+        {options.map((o) => {
+          const label = unbreakableLabel(o.label);
+          const count = o.count === undefined ? null : <SegmentCount count={o.count} />;
+          return (
+            <Fragment key={o.value}>
+              <View
+                testID={`segment-measure-${o.value}-max`}
+                className={cn(itemBase, MEASURE)}
+                onLayout={measure(o.value, 'max')}
+              >
+                <Text numberOfLines={1}>{label}</Text>
+                {count}
+              </View>
+              <View
+                testID={`segment-measure-${o.value}-min`}
+                className={cn(itemBase, MEASURE)}
+                onLayout={measure(o.value, 'min')}
+              >
+                <View>
+                  {label.split(/\s+/).map((word, i) => (
+                    <Text key={i} numberOfLines={1}>
+                      {word}
+                    </Text>
+                  ))}
+                </View>
+                {count}
+              </View>
+            </Fragment>
+          );
+        })}
+      </TextClassContext.Provider>
+    </View>
+  );
+}
+
+/** A measured segment: out of the flow, as wide as its content (up to the room). */
+const MEASURE = 'absolute left-0 top-0';
 
 /** The width of the fade over a cut-off side of a scrolling segmented control. */
 const FADE = 28;

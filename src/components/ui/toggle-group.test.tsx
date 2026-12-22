@@ -3,7 +3,7 @@ import { Platform, ScrollView, StyleSheet } from 'react-native';
 
 import { setFontScale } from '@/testing/font-scale';
 
-import { SegmentedControl } from './toggle-group';
+import { SegmentedControl, shareSegments } from './toggle-group';
 
 function mount(ui: React.ReactElement) {
   return render(ui);
@@ -70,19 +70,117 @@ describe('SegmentedControl', () => {
     expect(chosen).not.toContain('bg-brand');
   });
 
-  it('stretches the segments when grow is set, but not inside a scroller', async () => {
+  it('sizes grown segments to their labels and never cuts a label (fe#417)', async () => {
     await mount(<SegmentedControl options={[...options]} value="all" onChange={jest.fn()} grow />);
-    expect(String(screen.getAllByRole('radio')[0].props.className)).toContain('flex-1');
-    // fe#417: a label wraps between words onto a second line where its half is narrow.
-    expect(screen.getByText('Books').props.numberOfLines).toBe(2);
-    expect(screen.getByText('Books')).toHaveStyle({ wordWrap: 'normal' });
+    // Before a layout the segments share the row by flex alone.
+    expect(String(screen.getAllByRole('radio')[0].props.className)).toContain('flex-auto');
+    expect(String(screen.getAllByRole('radio')[0].props.className)).not.toContain('flex-1');
+    expect(screen.getByText('Books').props.numberOfLines).toBeUndefined();
   });
 
-  it('ignores grow when scrollable (a flex-1 segment would collapse)', async () => {
+  /** Lays out a grown control: its room, then each option's measured widths. */
+  async function layOut(room: number, sizes: Record<string, { min: number; max: number }>) {
+    const width = (testID: string, w: number) =>
+      fireEvent(screen.getByTestId(testID, { includeHiddenElements: true }), 'layout', {
+        nativeEvent: { layout: { x: 0, y: 0, width: w, height: 30 } },
+      });
+    await width('segment-room', room);
+    for (const [value, { min, max }] of Object.entries(sizes)) {
+      // A measure rounds up and adds a pixel (`SegmentMeasures`).
+      await width(`segment-measure-${value}-min`, min - 1);
+      await width(`segment-measure-${value}-max`, max - 1);
+    }
+  }
+
+  const flat = (node: { props: { style?: unknown } }) =>
+    StyleSheet.flatten(node.props.style as never);
+
+  it('gives each grown segment its one-line width where the labels fit', async () => {
+    await mount(
+      <SegmentedControl
+        options={[
+          { value: 'code', label: 'Invite code' },
+          { value: 'password', label: 'Username and password' },
+        ]}
+        value="code"
+        onChange={jest.fn()}
+        grow
+        accessibilityLabel="Sign in with"
+      />,
+    );
+    // 300 wide: 290 inside after the track's inset and the gap, 100 + 180 of labels.
+    await layOut(300, { code: { min: 60, max: 100 }, password: { min: 90, max: 180 } });
+    const [code, password] = screen.getAllByRole('radio');
+    expect(flat(code)).toMatchObject({ flexBasis: 105, minWidth: 60 });
+    expect(flat(password)).toMatchObject({ flexBasis: 185, minWidth: 90 });
+    expect(String(screen.getByLabelText('Sign in with').props.className)).not.toContain('flex-col');
+  });
+
+  it('wraps the longest label between words first where the labels do not fit', async () => {
+    await mount(
+      <SegmentedControl
+        options={[
+          { value: 'code', label: 'Invite code' },
+          { value: 'password', label: 'Username and password' },
+        ]}
+        value="code"
+        onChange={jest.fn()}
+        grow
+      />,
+    );
+    // 250 inside: "Invite code" keeps its 100, the other takes the 150 left (>= 90).
+    await layOut(260, { code: { min: 60, max: 100 }, password: { min: 90, max: 180 } });
+    const [code, password] = screen.getAllByRole('radio');
+    expect(flat(code)).toMatchObject({ flexBasis: 100 });
+    expect(flat(password)).toMatchObject({ flexBasis: 150, minWidth: 90 });
+    expect(screen.getByText('Username and password').props.numberOfLines).toBeUndefined();
+  });
+
+  it('stacks grown segments whose longest words do not fit side by side', async () => {
+    await mount(
+      <SegmentedControl
+        options={[
+          { value: 'code', label: 'Einladungscode' },
+          { value: 'password', label: 'Benutzername und Passwort' },
+        ]}
+        value="code"
+        onChange={jest.fn()}
+        grow
+        accessibilityLabel="Anmelden mit"
+      />,
+    );
+    await layOut(272, { code: { min: 150, max: 150 }, password: { min: 130, max: 260 } });
+    expect(String(screen.getByLabelText('Anmelden mit').props.className)).toContain('flex-col');
+    const code = screen.getByRole('radio', { name: 'Einladungscode' });
+    expect(flat(code)?.flexBasis).toBeUndefined();
+    expect(screen.getByText('Einladungscode').props.numberOfLines).toBeUndefined();
+    // Room again (a wider window): back to a row.
+    await layOut(400, { code: { min: 150, max: 150 }, password: { min: 130, max: 260 } });
+    expect(String(screen.getByLabelText('Anmelden mit').props.className)).not.toContain('flex-col');
+  });
+
+  it('never breaks a grown label at its hyphen, and keeps its name plain', async () => {
+    await mount(
+      <SegmentedControl
+        options={[
+          { value: 'never', label: 'Never' },
+          { value: 'wifi', label: 'On Wi-Fi' },
+        ]}
+        value="never"
+        onChange={jest.fn()}
+        grow
+      />,
+    );
+    expect(screen.getByText('On Wi-\u2060Fi')).toBeTruthy();
+    expect(screen.getByRole('radio', { name: 'On Wi-Fi' })).toBeTruthy();
+  });
+
+  it('ignores grow when scrollable (a flex segment would collapse)', async () => {
     await mount(
       <SegmentedControl options={[...options]} value="all" onChange={jest.fn()} grow scrollable />,
     );
-    expect(String(screen.getAllByRole('radio')[0].props.className)).not.toContain('flex-1');
+    expect(String(screen.getAllByRole('radio')[0].props.className)).not.toContain('flex-auto');
+    expect(screen.queryByTestId('segment-measures', { includeHiddenElements: true })).toBeNull();
   });
 
   it('presses a segment like a tap (Space on web reaches the same press: rnw-button-fix)', async () => {
@@ -167,10 +265,48 @@ describe('SegmentedControl', () => {
       );
       expect(String(screen.getByLabelText('Kind').props.className)).toContain('flex-col');
       const all = screen.getByRole('radio', { name: 'All' });
-      expect(String(all.props.className)).not.toContain('flex-1');
+      expect(String(all.props.className)).not.toContain('flex-auto');
       expect(screen.getByText('All').props.numberOfLines).toBeUndefined();
+      // Stacked by the text size alone: nothing is measured.
+      expect(screen.queryByTestId('segment-measures', { includeHiddenElements: true })).toBeNull();
     } finally {
       await setFontScale(1);
     }
+  });
+});
+
+describe('shareSegments', () => {
+  it('shares out the room past each one-line width evenly', () => {
+    expect(
+      shareSegments(100, [
+        { min: 20, max: 30 },
+        { min: 20, max: 30 },
+      ]),
+    ).toEqual([50, 50]);
+  });
+
+  it('fills the shortest labels first, then the longest up to what is left', () => {
+    expect(
+      shareSegments(200, [
+        { min: 30, max: 40 },
+        { min: 30, max: 50 },
+        { min: 60, max: 200 },
+      ]),
+    ).toEqual([40, 50, 110]);
+  });
+
+  it('keeps every segment at least as wide as its longest word, or gives up', () => {
+    expect(
+      shareSegments(100, [
+        { min: 50, max: 90 },
+        { min: 50, max: 90 },
+      ]),
+    ).toEqual([50, 50]);
+    expect(
+      shareSegments(99, [
+        { min: 50, max: 90 },
+        { min: 50, max: 90 },
+      ]),
+    ).toBeNull();
   });
 });
