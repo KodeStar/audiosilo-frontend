@@ -35,6 +35,7 @@ jest.mock('./undo-chip', () => {
   return {
     UndoChip: () => <T>Back to 1:00:00</T>,
     useUndoVisible: jest.requireActual('./undo-chip').useUndoVisible,
+    UNDO_CHIP_HEIGHT: jest.requireActual('./undo-chip').UNDO_CHIP_HEIGHT,
   };
 });
 
@@ -57,6 +58,7 @@ import { expectNativeTarget } from '@/testing/touch-target';
 
 import { CompanionChips, PlayerActions, PlayerHeader, PlayerStatusLine } from './player-parts';
 import { usePlayerSheets } from './player-sheets';
+import { UNDO_CHIP_HEIGHT } from './undo-chip';
 /* eslint-enable import/first */
 
 const BOOK = {
@@ -120,6 +122,8 @@ describe('PlayerStatusLine', () => {
     await mount(<PlayerStatusLine />);
     expect(screen.getByText('Back to 1:00:00')).toBeTruthy();
     expect(screen.queryByText(/Synced/)).toBeNull();
+    // The band reserves the chip's own height (fe#256), as the dock's band does.
+    expect(screen.getByTestId('player-undo-band')).toHaveStyle({ minHeight: UNDO_CHIP_HEIGHT });
   });
 });
 
@@ -219,6 +223,23 @@ describe('PlayerActions', () => {
       fireEvent.press(screen.getByLabelText('Add a bookmark'));
     });
     expect(mockAddBookmark).toHaveBeenCalledTimes(1);
+  });
+
+  // fe#305: at iOS AX5 the speed "1.2x" and Up next "4" pills clipped their words in a
+  // fixed h-11; a min height lets the pill grow with its text.
+  it('gives the text pills a min height, not a fixed one, at the largest text', async () => {
+    usePlayer.setState({ canRoutePick: true });
+    try {
+      await setFontScale(3);
+      await mount(<PlayerActions wide upNext />);
+      for (const id of ['player-speed', 'player-sleep', 'player-upnext', 'player-output']) {
+        const cls = String(screen.getByTestId(id).props.className).split(/\s+/);
+        expect(cls).toContain('min-h-11');
+        expect(cls).not.toContain('h-11');
+      }
+    } finally {
+      await setFontScale(1);
+    }
   });
 
   it('offers Up next with its count where asked and the server has a queue', async () => {
