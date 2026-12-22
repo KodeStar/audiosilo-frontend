@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react-native';
 import { Platform } from 'react-native';
 
+import { setFontScale } from '@/testing/font-scale';
 import { expectNativeTarget } from '@/testing/touch-target';
 import { colors } from '@/theme/tokens';
 
@@ -74,5 +75,52 @@ describe('Stepper', () => {
     const fills = glyphFills(screen.toJSON());
     expect(fills.length).toBeGreaterThan(0);
     expect(new Set(fills)).toEqual(new Set([argb(colors.light.foreground)]));
+  });
+
+  /** Lays the stepper out in `room`, its row ending at `rowEnd` (the + button's far edge). */
+  async function layOut(room: number, rowEnd: number) {
+    const plus = screen.queryByTestId('stepper-plus');
+    if (plus) {
+      await fireEvent(plus, 'layout', {
+        nativeEvent: { layout: { x: rowEnd - 72, y: 0, width: 72, height: 72 } },
+      });
+    }
+    await fireEvent(screen.getByTestId('stepper-room'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: room, height: 72 } },
+    });
+  }
+
+  // The verify pass: a 32 px font at 320 put "Skip back, more" at x 313-385 in a card ending
+  // at 288.
+  it('puts the value above its buttons under large text where the row does not fit', async () => {
+    await setFontScale(2);
+    try {
+      await render(<Stepper {...props} onChange={jest.fn()} />);
+      await layOut(190, 320);
+      // Stacked: the value, then the two buttons on their own row.
+      expect(screen.queryByTestId('stepper-plus')).toBeNull();
+      expect(screen.getByTestId('stepper-value')).toBeTruthy();
+      expect(screen.getByLabelText('Skip back, less')).toBeTruthy();
+      expect(screen.getByLabelText('Skip back, more')).toBeTruthy();
+      // A wider room (the window grew): the row again.
+      await layOut(400, 320);
+      expect(screen.getByTestId('stepper-plus')).toBeTruthy();
+    } finally {
+      await setFontScale(1);
+    }
+  });
+
+  it('keeps its row under large text where it fits, and always at the normal size', async () => {
+    await setFontScale(2);
+    try {
+      await render(<Stepper {...props} onChange={jest.fn()} />);
+      await layOut(330, 320);
+      expect(screen.getByTestId('stepper-plus')).toBeTruthy();
+    } finally {
+      await setFontScale(1);
+    }
+    await render(<Stepper {...props} onChange={jest.fn()} />);
+    await layOut(150, 200);
+    expect(screen.getByTestId('stepper-plus')).toBeTruthy();
   });
 });

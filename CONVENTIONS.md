@@ -6094,8 +6094,10 @@ tokens, type and components; its section 17 maps them onto these files.
     and shares the row (`shareSegments`, from measured one-line and longest-word widths):
     one line each while they fit, else the longest wrap between words (never at a hyphen,
     `unbreakableLabel`), and it stacks where even the longest words don't fit side by side;
-    it never scrolls or cuts a label. The desktop top bar drops its destinations to icons
-    when their labels do not fit its middle (`tabLabelsFit`), as the tablet's are.
+    it never scrolls or cuts a label. A stepper whose row is wider than its room under
+    large text puts its value above its buttons (`StepperFrame`). The desktop top bar
+    drops its destinations to icons when their labels do not fit its middle
+    (`tabLabelsFit`), as the tablet's are.
   - **Controls scale, capped**: the player's transport and scrubber follow the scale up to
     `CONTROL_MAX_SCALE` (1.5) and shrink back to fit the room (`controlScale(size, scale,
     room)`, `transport-controls.tsx`), so the player fits a 320-wide phone at the largest
