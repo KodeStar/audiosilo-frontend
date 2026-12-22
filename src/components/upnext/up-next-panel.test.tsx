@@ -1,4 +1,4 @@
-import { fireEvent, render, renderHook, screen } from '@testing-library/react-native';
+import { fireEvent, render, renderHook, screen, within } from '@testing-library/react-native';
 
 import { ApiError } from '@/api/client';
 import { ServerReadError } from '@/api/server-read-error';
@@ -241,6 +241,34 @@ describe('UpNextPanel', () => {
       ).toBeUndefined();
     } finally {
       await setFontScale(1);
+    }
+  });
+
+  // fe#267 PLAYER-04: under large text the Now playing card stacks, so the title takes the
+  // card's full width below the cover and play/pause, and wraps between words.
+  it('stacks the Now playing card under large text', async () => {
+    usePlayer.setState({
+      nowPlaying: {
+        connectionId: 'c',
+        libraryId: 1,
+        path: 'F',
+        title: 'Frankenstein; or, The Modern Prometheus',
+        queue: { chapters: [] },
+      },
+    } as never);
+    const title = 'Frankenstein; or, The Modern Prometheus';
+    try {
+      await render(<UpNextPanel cid="c" data={data()} />);
+      const row = () => within(screen.getByTestId('upnext-now-row'));
+      expect(row().getByText(title).props.numberOfLines).toBe(1);
+      await setFontScale(1.5);
+      expect(row().queryByText(title)).toBeNull();
+      expect(row().getByLabelText('Play')).toBeTruthy();
+      expect(screen.getByText(title).props.numberOfLines).toBeUndefined();
+      expect(screen.getByText(title)).toHaveStyle({ wordWrap: 'normal' });
+    } finally {
+      await setFontScale(1);
+      usePlayer.setState({ nowPlaying: null } as never);
     }
   });
 

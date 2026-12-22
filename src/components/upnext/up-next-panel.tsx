@@ -31,7 +31,7 @@ import {
   usePlayer,
 } from '@/playback/store';
 import { useProfileConnections } from '@/stores/profiles';
-import { linesFor, useLargeText } from '@/lib/text-scale';
+import { linesFor, useLargeText, WRAP_BETWEEN_WORDS } from '@/lib/text-scale';
 import { useConnectionName } from '@/stores/session';
 import { useSettings } from '@/stores/settings';
 import { tabularNums } from '@/theme/tabular-nums';
@@ -209,7 +209,7 @@ function NowPlayingCard({ nowPlaying }: { nowPlaying: NowPlaying }) {
   const isPlaying = usePlayer(selectIsPlaying);
   const toggle = usePlayer((s) => s.toggle);
   const left = usePlayingTimeLeft();
-  // Under large text the lines wrap instead of ending in "..." (fe#267).
+  // Under large text the lines wrap, between words, instead of ending in "..." (fe#267).
   const large = useLargeText();
   const chapterName = chapter ? chapterLabel(chapter, t) : '';
   // The title sits right above: a chapter named the same (an episode's lone chapter, or
@@ -217,45 +217,71 @@ function NowPlayingCard({ nowPlaying }: { nowPlaying: NowPlaying }) {
   const where = [sameTitle(nowPlaying.title, chapterName) ? '' : chapterName, left]
     .filter(Boolean)
     .join(' · ');
-  return (
-    <View className="mx-1.5 mb-3 flex-row items-center gap-3 rounded-2xl bg-muted p-3">
-      <BookCover
-        connectionId={nowPlaying.connectionId}
-        libraryId={nowPlaying.libraryId}
-        path={nowPlaying.path}
-        width={48}
-        title={nowPlaying.title}
-        author={nowPlaying.author}
-      />
-      <View className="flex-1 gap-0.5">
-        <Text variant="eyebrow" className="text-[10.5px] web:text-[0.65625rem]">
-          {t('upnext.nowPlaying')}
-        </Text>
-        <Text
-          variant="label"
-          className="text-[13.5px] web:text-[0.84375rem]"
-          numberOfLines={linesFor(1, large)}
-        >
-          {nowPlaying.title}
-        </Text>
-        <Text variant="caption" numberOfLines={linesFor(1, large)}>
-          {where}
-        </Text>
-      </View>
-      <AnimatedPressable
-        onPress={() => void toggle()}
-        hitSlop={slopTo44(2.75)}
-        accessibilityRole="button"
-        accessibilityLabel={isPlaying ? t('player.controls.pause') : t('player.controls.play')}
-        className={cn(
-          'h-11 w-11 items-center justify-center rounded-full active:bg-accent',
-          Platform.select({
-            web: `hover:bg-accent ${FOCUS_RING_CLASS}`,
-          }),
-        )}
+  const cover = (
+    <BookCover
+      connectionId={nowPlaying.connectionId}
+      libraryId={nowPlaying.libraryId}
+      path={nowPlaying.path}
+      width={48}
+      title={nowPlaying.title}
+      author={nowPlaying.author}
+    />
+  );
+  const text = (
+    <View className={large ? 'gap-0.5' : 'flex-1 gap-0.5'}>
+      <Text variant="eyebrow" className="text-[10.5px] web:text-[0.65625rem]">
+        {t('upnext.nowPlaying')}
+      </Text>
+      <Text
+        variant="label"
+        className="text-[13.5px] web:text-[0.84375rem]"
+        numberOfLines={linesFor(1, large)}
+        style={large ? WRAP_BETWEEN_WORDS : undefined}
       >
-        <Icon name={isPlaying ? 'pause' : 'play'} size={16} color={themed.foreground} />
-      </AnimatedPressable>
+        {nowPlaying.title}
+      </Text>
+      <Text variant="caption" numberOfLines={linesFor(1, large)}>
+        {where}
+      </Text>
+    </View>
+  );
+  const play = (
+    <AnimatedPressable
+      onPress={() => void toggle()}
+      hitSlop={slopTo44(2.75)}
+      accessibilityRole="button"
+      accessibilityLabel={isPlaying ? t('player.controls.pause') : t('player.controls.play')}
+      className={cn(
+        'h-11 w-11 items-center justify-center rounded-full active:bg-accent',
+        Platform.select({
+          web: `hover:bg-accent ${FOCUS_RING_CLASS}`,
+        }),
+      )}
+    >
+      <Icon name={isPlaying ? 'pause' : 'play'} size={16} color={themed.foreground} />
+    </AnimatedPressable>
+  );
+  // Under large text the card stacks (fe#267): the cover and play/pause on one row, the
+  // words full width below, so a long title is not squeezed into a column beside them.
+  if (large) {
+    return (
+      <View className="mx-1.5 mb-3 gap-3 rounded-2xl bg-muted p-3">
+        <View testID="upnext-now-row" className="flex-row items-center justify-between gap-3">
+          {cover}
+          {play}
+        </View>
+        {text}
+      </View>
+    );
+  }
+  return (
+    <View
+      testID="upnext-now-row"
+      className="mx-1.5 mb-3 flex-row items-center gap-3 rounded-2xl bg-muted p-3"
+    >
+      {cover}
+      {text}
+      {play}
     </View>
   );
 }
