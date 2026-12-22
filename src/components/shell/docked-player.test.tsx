@@ -72,7 +72,7 @@ import { useSession } from '@/stores/session';
 import { useSettings } from '@/stores/settings';
 import { playerStoreMock } from '@/testing/player-store-mock';
 
-import { DockedPlayer, dockLayout } from './docked-player';
+import { dockActionsBounds, DockedPlayer, dockLayout } from './docked-player';
 import { useShellMetrics } from './shell-metrics';
 /* eslint-enable import/first */
 
@@ -353,6 +353,30 @@ describe('dockLayout with the measured actions column (fe#256)', () => {
   });
 });
 
+describe('dockActionsBounds', () => {
+  // The bar's row is the width less its 16 padding a side; the book keeps BOOK_MIN (128).
+  it('keeps the tablet floor beside the transport and none on equal columns', () => {
+    expect(dockActionsBounds(680, 236, { centred: false, stacked: false })).toEqual({
+      minWidth: 236,
+    });
+    expect(dockActionsBounds(1440, 236, { centred: true, stacked: false })).toBeUndefined();
+  });
+
+  it('stacked, never leaves the book less than its room, dropping a floor that cannot fit', () => {
+    // 2x on a 640 bar: the floor (374) fits under 608 - 128.
+    expect(dockActionsBounds(640, 374, { centred: false, stacked: true })).toEqual({
+      minWidth: 374,
+      maxWidth: 480,
+    });
+    // 4.5x (the measured 769 set) from 640 to 800: the floor would push the row past the bar.
+    for (const width of [640, 700, 731, 800]) {
+      const bounds = dockActionsBounds(width, 769, { centred: false, stacked: true });
+      expect(bounds).toEqual({ maxWidth: width - 32 - 128 });
+      expect(bounds!.maxWidth! + 128).toBeLessThanOrEqual(width - 32);
+    }
+  });
+});
+
 describe('DockedPlayer', () => {
   it('lays out from the measured actions once the probe has its width', async () => {
     await renderAt(1200);
@@ -478,6 +502,39 @@ describe('DockedPlayer', () => {
       paddingLeft: 20 + 78,
       paddingRight: 10,
     });
+  });
+
+  it('stacked at 4.5x, bounds the actions by the row and wraps them, idle or timing', async () => {
+    try {
+      await setFontScale(4.5);
+      for (const width of [640, 731, 800]) {
+        await renderAt(width);
+        await measureSides(1500, 769);
+        for (const state of [
+          { phase: 'idle', remaining: null, label: null },
+          { phase: 'running', remaining: 36_300, label: null },
+        ] as const) {
+          await act(async () => useSleepTimer.setState(state as never));
+          expect(screen.getByTestId('dock-row').props.className).not.toContain('flex-row');
+          const actions = screen.getByTestId('dock-actions');
+          expect(actions.props.style).toEqual({ maxWidth: width - 32 - 128 });
+          expect(actions.props.className).toContain('flex-wrap');
+        }
+        await act(async () =>
+          useSleepTimer.setState({ phase: 'idle', remaining: null, label: null }),
+        );
+      }
+      // At 2x the tablet floor still fits beside the book: kept, a steady book column.
+      await setFontScale(2);
+      await renderAt(640);
+      await measureSides(900, 374);
+      expect(screen.getByTestId('dock-actions').props.style).toEqual({
+        minWidth: 374,
+        maxWidth: 480,
+      });
+    } finally {
+      await setFontScale(1);
+    }
   });
 
   it('gives the enlarged transport its own row on a narrow dock and grows the bar with it', async () => {

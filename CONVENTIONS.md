@@ -6881,7 +6881,11 @@ false`, a bar of 640 to 731: with no scrubber row an equal side column, (width -
 than `SIDE_TABLET` (a running sleep pill reached the next-chapter button there), so the actions column
 is content-sized and never shrinks (`shrink-0 basis-auto`), never narrower than the measured tablet
 set (`minWidth`, so the transport stays put as a timer starts, counts and pauses), the book column takes
-the squeeze and the transport sits off the centre; from 732 the columns are equal again. Before its first layout the bar
+the squeeze and the transport sits off the centre; from 732 the columns are equal again. Stacked (the
+transport on its own row), the actions share their row with the book alone: `dockActionsBounds` caps
+them at the row less `BOOK_MIN` (`maxWidth`, `flex-wrap`: a 4.5x running sleep pill puts Up next and
+expand on a second line) and keeps the tablet floor only where it fits under that cap, so a 4.5x bar of
+640 to 800 never runs past its width and keeps the title in view while idle. Before its first layout the bar
 lays out for the window's width (`Dimensions`), never a guess by form factor: 1280 on a 1024 to 1143
 desktop drew every action for a frame and mounted the Cast button; a hidden bar forgets its width
 (and withdraws its edge), so it lays out for the window again when shown. The `UndoChip` floats above

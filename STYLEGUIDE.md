@@ -417,7 +417,7 @@ where they leave the scrubber row at least 440 wide (the widths are measured). A
 floats just above the bar, over the transport, inside the bar's safe-area insets; the bar never re-lays out
 for it. The transport grows with the text size, up to 1.5x. On a narrow dock where larger text leaves the
 book too little room (or under large text no equal columns), it moves below the book and actions, which
-then show every action where the book keeps its room. From 800 wide the chapter scrubber's track never
+then show every action where the book keeps its room, wrapping onto a second line rather than run past the bar. From 800 wide the chapter scrubber's track never
 drops below 100 and the scrubber never goes; where larger text leaves it less between the book and the
 actions, the transport and scrubber take their own row below them, and past the whole row the scrubber's
 times sit under its track. Its arrow keys skip by the listener's skip lengths.

@@ -195,6 +195,28 @@ export function dockLayout(
   };
 }
 
+/**
+ * The actions column's bounds where it is content-sized (not `centred`). Beside the
+ * transport it is never narrower than the tablet set with the sleep pill at its widest
+ * (`tablet`), so the transport stays put as a timer starts, counts and pauses; `dockLayout`
+ * only puts it there where that leaves the book its room. Stacked, it shares its row with
+ * the book alone and never takes more than the row leaves the book (`BOOK_MIN`): its
+ * actions wrap onto a second line instead (past about 4x, a running sleep pill). The
+ * tablet set's floor holds where it fits under that cap and is dropped where it does not,
+ * so an idle bar at 4.5x keeps the book's title in view. `width` is `dockLayout`'s; none
+ * where the side columns are equal.
+ */
+export function dockActionsBounds(
+  width: number,
+  tablet: number,
+  layout: { centred: boolean; stacked: boolean },
+): { minWidth?: number; maxWidth?: number } | undefined {
+  if (layout.centred) return undefined;
+  if (!layout.stacked) return { minWidth: tablet };
+  const maxWidth = Math.max(0, width - 2 * DOCK_PAD - BOOK_MIN);
+  return tablet <= maxWidth ? { minWidth: tablet, maxWidth } : { maxWidth };
+}
+
 /** The chapter scrubber row: elapsed in the chapter, a thin scrubber with the chapter's
  * bookmark ticks (`bookmarks`: the playing book's, whole-book seconds), and the time
  * left in the whole book at the listener's speed; with `labelsBelow` the two times sit
@@ -597,10 +619,15 @@ export function DockedPlayer() {
       // or content-sized where an equal one would be too narrow (`centred`). Its side
       // padding is the book's (`p-1.5`): a flex basis of 0 still counts padding, so
       // unequal padding would make unequal columns and move the transport off the centre.
-      // Content-sized, it is never narrower than the tablet set with the sleep pill at its
-      // widest, so the transport beside it stays put as a timer starts, counts and pauses.
-      className={cn(centred ? SIDE_EQUAL : SIDE_CONTENT, ACTIONS_ROW, 'justify-end')}
-      style={centred ? undefined : { minWidth: sideWidths.tablet }}
+      // Content-sized, its width is bounded (`dockActionsBounds`): a steady transport
+      // beside it, and a row that never runs past the bar once stacked.
+      className={cn(
+        centred ? SIDE_EQUAL : SIDE_CONTENT,
+        ACTIONS_ROW,
+        stacked && 'flex-wrap',
+        'justify-end',
+      )}
+      style={dockActionsBounds(row, sideWidths.tablet, { centred, stacked })}
     >
       {allActions ? <SpeedPill /> : null}
       <View testID="dock-sleep">
