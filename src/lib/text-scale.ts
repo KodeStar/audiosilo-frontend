@@ -68,12 +68,14 @@ export function linesFor(lines: number, large: boolean): number | undefined {
 
 /** On the web, text that wraps between words only: react-native-web's Text breaks inside a
  * word ("Accue/il", "Franken/stein") where a word is wider than its box, so a word that
- * still does not fit ends in "..." on its line instead. Native Text already wraps between
- * words and ignores the web-only keys. Spread under large text, where a line cap lifts
- * (`linesFor`). */
+ * still does not fit ends in "..." on its line instead. Clipped across only (`overflowX`):
+ * a glyph above or below its line still draws, and a flex item keeps its longest word as
+ * its minimum width, as it does today. Native Text already wraps between words and ignores
+ * the web-only keys. The app's `<Text>` applies it to every multi-line text on the web
+ * (`text.tsx`); spread it on a plain React Native Text whose line cap lifts (`linesFor`). */
 export const WRAP_BETWEEN_WORDS = {
   wordWrap: 'normal',
-  overflow: 'hidden',
+  overflowX: 'clip',
   textOverflow: 'ellipsis',
 } as TextStyle;
 

@@ -31,7 +31,7 @@ import {
   usePlayer,
 } from '@/playback/store';
 import { useProfileConnections } from '@/stores/profiles';
-import { linesFor, useLargeText, WRAP_BETWEEN_WORDS } from '@/lib/text-scale';
+import { linesFor, useLargeText } from '@/lib/text-scale';
 import { useConnectionName } from '@/stores/session';
 import { useSettings } from '@/stores/settings';
 import { tabularNums } from '@/theme/tabular-nums';
@@ -236,7 +236,6 @@ function NowPlayingCard({ nowPlaying }: { nowPlaying: NowPlaying }) {
         variant="label"
         className="text-[13.5px] web:text-[0.84375rem]"
         numberOfLines={linesFor(1, large)}
-        style={large ? WRAP_BETWEEN_WORDS : undefined}
       >
         {nowPlaying.title}
       </Text>

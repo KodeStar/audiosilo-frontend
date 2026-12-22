@@ -264,8 +264,8 @@ describe('UpNextPanel', () => {
       await setFontScale(1.5);
       expect(row().queryByText(title)).toBeNull();
       expect(row().getByLabelText('Play')).toBeTruthy();
+      // No line cap: on the web Text then wraps it between words (text.test.tsx).
       expect(screen.getByText(title).props.numberOfLines).toBeUndefined();
-      expect(screen.getByText(title)).toHaveStyle({ wordWrap: 'normal' });
     } finally {
       await setFontScale(1);
       usePlayer.setState({ nowPlaying: null } as never);

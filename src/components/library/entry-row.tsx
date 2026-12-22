@@ -10,7 +10,7 @@ import { PressableRow } from '@/components/ui/row-surface';
 import { Text } from '@/components/ui/text';
 import { formatBitrate, formatDurationFull } from '@/lib/format';
 import { bookHref, libraryHref } from '@/lib/paths';
-import { linesFor, useLargeText, WRAP_BETWEEN_WORDS } from '@/lib/text-scale';
+import { linesFor, useLargeText } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
 import { useThemeColors } from '@/theme/use-theme-colors';
 
@@ -85,11 +85,7 @@ export function EntryRow({
             <GlyphTile icon={isDir ? 'folder' : 'book'} tone={isDir ? 'muted' : 'info'} />
           )}
           <View className="flex-1">
-            <Text
-              variant="label"
-              numberOfLines={linesFor(1, large)}
-              style={large ? WRAP_BETWEEN_WORDS : undefined}
-            >
+            <Text variant="label" numberOfLines={linesFor(1, large)}>
               {title}
             </Text>
             {meta ? (

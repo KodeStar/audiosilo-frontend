@@ -7,6 +7,7 @@ import {
   type TextStyle,
 } from 'react-native';
 
+import { WRAP_BETWEEN_WORDS } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
 import { tabularNums } from '@/theme/tabular-nums';
 
@@ -119,11 +120,22 @@ function isHeading(props: TextProps): boolean {
   return props.accessibilityRole === 'header' || role === 'heading';
 }
 
+/** Whether text wraps between words only on this platform (`WRAP_BETWEEN_WORDS`): on the
+ * web, any text that may take more than one line (no `numberOfLines`, or more than one:
+ * react-native-web already keeps a one-line text whole), except `mono`, whose paths and
+ * codes have no spaces to wrap at and still break anywhere. */
+function wrapsBetweenWords(variant: TextVariant, numberOfLines: number | undefined): boolean {
+  return Platform.OS === 'web' && variant !== 'mono' && numberOfLines !== 1;
+}
+
 /**
  * Themed text on the Stacks type scale, and the app's only Text component. A caller's
  * class replaces the variant's class for the same property and variant (`cn`), so
  * `<Text variant="caption" className="text-brand-ink">` recolours the caption in both
- * themes (the colour is one themed token, not a light/dark pair).
+ * themes (the colour is one themed token, not a light/dark pair). On the web a text that
+ * may wrap breaks between words only (fe#305: under large text, where a caller lifts its
+ * line cap with `linesFor`, a long word broke mid-word in a narrow column); a caller's
+ * `style` still overrides it.
  */
 export function Text({ variant = 'body', className, style, level, ...props }: AppTextProps) {
   const contextClass = useContext(TextClassContext);
@@ -142,10 +154,11 @@ export function Text({ variant = 'body', className, style, level, ...props }: Ap
       : TABULAR.has(variant)
         ? tabularNums
         : null;
+  const wrap = wrapsBetweenWords(variant, props.numberOfLines) ? WRAP_BETWEEN_WORDS : null;
   return (
     <RNText
       className={cn(variants[variant], contextClass, className)}
-      style={base ? [base, style] : style}
+      style={base || wrap ? [wrap, base, style] : style}
       maxFontSizeMultiplier={display ? DISPLAY_MAX_FONT_SCALE : undefined}
       {...heading}
       {...props}

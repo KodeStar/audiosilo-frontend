@@ -170,7 +170,7 @@ describe('PhoneTabBar', () => {
       // "Accueil" broke as "Accue/il" at 32 px on a 320 px screen).
       expect(screen.getByText('Downloads')).toHaveStyle({
         wordWrap: 'normal',
-        overflow: 'hidden',
+        overflowX: 'clip',
         textOverflow: 'ellipsis',
       });
       expect(screen.getByLabelText('Downloads').props.className).toContain('basis-auto');
