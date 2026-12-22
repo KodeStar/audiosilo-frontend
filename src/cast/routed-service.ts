@@ -90,6 +90,9 @@ export class RoutedPlaybackService implements PlaybackService {
   /** The book a hand-back is of, while it gives the phone that book (`handBack`): it may not
    * be the store's (`reportedBook`). */
   private handingBack: BookRef | null = null;
+  /** A session a rejoin made the route (`beginCast(cast, { adopt })`): until the receiver's
+   * book is adopted (`loadedBook`), its reports are of no book the store holds (`unadopted`). */
+  private adopting: CastPlaybackService | null = null;
   /** The hand-back of a session that ended, while it runs (a load the end interrupted
    * waits for it: `load`). */
   private ending: Promise<void> | null = null;
@@ -229,6 +232,7 @@ export class RoutedPlaybackService implements PlaybackService {
     const current = () => generation === this.generation && this.cast === cast;
     this.mode = 'switching';
     this.cast = cast;
+    this.adopting = opts?.adopt ? cast : null;
     this.handoverAsk = null;
     // A hand-back still loading the phone is over for the store: this session takes the route.
     this.handingBack = null;
@@ -238,7 +242,9 @@ export class RoutedPlaybackService implements PlaybackService {
       void this.returnUnplayable(cast, new UnplayableCastBook('LOAD_REFUSED'));
     });
     this.castUnsub = cast.subscribe((s) => {
-      if (live()) this.forward(s);
+      // A rejoin's receiver before its book is adopted: its place (no file of a queue known,
+      // the receiver's time) would be taken as the held book's, and saved so.
+      if (live() && !this.unadopted(cast)) this.forward(s);
     });
     cast.onRemoteMove((trackIndex, position) => {
       if (live()) this.remoteMove?.(trackIndex, position);
@@ -345,9 +351,11 @@ export class RoutedPlaybackService implements PlaybackService {
     // unloaded: the place to restore is the one being handed over, of the book handed over.
     const pending = this.pending;
     this.pending = null;
+    // A rejoin's session that ends before its receiver's book was adopted hands the phone's
+    // book back at the phone's own place (the router's, never forwarded over since).
     const at: PlaybackSnapshot = pending
       ? this.placeOf(pending)
-      : this.mode === 'cast'
+      : this.mode === 'cast' && !this.unadopted(cast)
         ? cast.getSnapshot()
         : this.snapshot;
     // The book that place is of: the one on its way to the receiver, the one it holds, or the
@@ -481,8 +489,14 @@ export class RoutedPlaybackService implements PlaybackService {
     swap?.();
   }
 
+  /** `cast` is a rejoin's session whose receiver's book is not adopted yet (`adopting`). */
+  private unadopted(cast: CastPlaybackService): boolean {
+    return this.adopting === cast && cast.loadedBook() === null;
+  }
+
   private dropCast() {
     this.handover = null;
+    this.adopting = null;
     this.castUnsub?.();
     this.castUnsub = null;
     this.cast?.onRemoteMove(null);

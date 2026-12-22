@@ -179,6 +179,23 @@ describe('RoutedPlaybackService', () => {
     expect(plain.load).toHaveBeenCalledWith(TRACKS, 1, 100, [], BOOK);
   });
 
+  it("a rejoin's receiver before its book is adopted is no place of the held book's", async () => {
+    const t = setup();
+    await t.router.load(TRACKS, 1, 100, [], BOOK);
+    await t.router.pause();
+    const cast = fakeCast();
+    await t.router.beginCast(cast as unknown as CastPlaybackService, { adopt: true });
+    const seen = t.seen.length;
+    // The receiver's status with no queue of ours known: file 0, the receiver's own time.
+    cast.emit({ state: 'playing', trackIndex: 0, position: 7 });
+    expect(t.seen.length).toBe(seen);
+    // Left with its book not adopted: the phone's book comes back at the phone's own place.
+    (t.local.load as jest.Mock).mockClear();
+    await t.router.endCast(cast as unknown as CastPlaybackService);
+    expect(t.local.load).toHaveBeenCalledWith(TRACKS, 1, 100, [], BOOK);
+    expect(t.seen.at(-1)).toMatchObject({ trackIndex: 1, position: 100, state: 'paused' });
+  });
+
   it('retries a buffering download interrupted by a Cast session even if hand-back already ended', async () => {
     const copy = Promise.withResolvers<'refused'>();
     const t = setup({ swapTo: () => copy.promise });
