@@ -49,7 +49,7 @@ describe('Text', () => {
 describe('words stay whole on the web (fe#305)', () => {
   const style = (text: string) => StyleSheet.flatten(screen.getByText(text).props.style) ?? {};
 
-  it('wraps a label or title that may take more lines between words only, on the web', async () => {
+  it('wraps an uncapped label or title between words only, on the web', async () => {
     const os = jest.replaceProperty(Platform, 'OS', 'web');
     try {
       await render(
@@ -71,7 +71,10 @@ describe('words stay whole on the web (fe#305)', () => {
         </>,
       );
       expect(style('Frankenstein')).toMatchObject(WRAP_BETWEEN_WORDS);
-      expect(style('Two lines')).toMatchObject(WRAP_BETWEEN_WORDS);
+      // Under a cap of two or more a word too wide for the column breaks to fill its lines
+      // (whole, it would end line one in "..." and leave line two empty).
+      expect(style('Two lines').wordWrap).toBeUndefined();
+      expect(style('Two lines').overflowX).toBeUndefined();
       expect(style('A caption')).toMatchObject(WRAP_BETWEEN_WORDS);
       // Kept with the role's own style (tabular figures, the display cap).
       expect(style('11h 6m')).toMatchObject({

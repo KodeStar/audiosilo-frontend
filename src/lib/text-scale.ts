@@ -71,9 +71,9 @@ export function linesFor(lines: number, large: boolean): number | undefined {
  * still does not fit ends in "..." on its line instead. Clipped across only (`overflowX`):
  * a glyph above or below its line still draws, and a flex item keeps its longest word as
  * its minimum width, as it does today. Native Text already wraps between words and ignores
- * the web-only keys. The app's `<Text>` applies it to every multi-line label or title on the
- * web, never to running text (`text.tsx`); spread it on a label drawn in a prose role or on
- * a plain React Native Text whose line cap lifts (`linesFor`). */
+ * the web-only keys. The app's `<Text>` applies it to every label or title on the web with
+ * no line cap, never to running text (`text.tsx`); spread it on a label drawn in a prose
+ * role or on a plain React Native Text whose line cap lifts (`linesFor`). */
 export const WRAP_BETWEEN_WORDS = {
   wordWrap: 'normal',
   overflowX: 'clip',

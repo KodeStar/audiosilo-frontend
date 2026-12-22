@@ -6103,7 +6103,8 @@ tokens, type and components; its section 17 maps them onto these files.
     pills) so a second line fits. A label that wraps on the web wraps between words
     (`WRAP_BETWEEN_WORDS`, `text-scale.ts`: react-native-web's Text otherwise breaks inside
     a word): `<Text>` applies it on the web to a label or title role (not `body`, `muted`
-    or `mono`) that may take more than one line. Running text (`body`, `muted`: a
+    or `mono`) with no line cap (none, or one `linesFor` lifted); under a cap of two or more
+    a too-wide word still breaks to fill its lines. Running text (`body`, `muted`: a
     description, show notes) keeps react-native-web's `overflow-wrap: break-word`, so a long
     word or URL breaks onto the next line instead of ending in "..."; a label drawn in a
     prose role spreads it itself where its cap lifts (`style={large ? WRAP_BETWEEN_WORDS :
