@@ -158,6 +158,27 @@ async function playingLocally(t: ReturnType<typeof setup>) {
 describe('RoutedPlaybackService', () => {
   afterEach(() => forgetRouter());
 
+  // fe#352 A4: after a Wi-Fi drop the phone holds the book paused at the hand-back's place,
+  // while the TV played on. Joined again, the receiver's book is adopted where it plays.
+  it('a rejoin takes the route without handing the phone book over, and unloads the phone', async () => {
+    const t = setup();
+    await t.router.load(TRACKS, 1, 100, [], BOOK);
+    await t.router.pause();
+    const cast = fakeCast();
+    await t.router.beginCast(cast as unknown as CastPlaybackService, { adopt: true });
+    expect(t.router.castRoute()).toBe(cast);
+    expect(cast.load).not.toHaveBeenCalled();
+    expect(cast.play).not.toHaveBeenCalled();
+    expect(t.local.reset).toHaveBeenCalled();
+    // A plain session hands the book over at the phone's place (the other side of the rule).
+    const u = setup();
+    await u.router.load(TRACKS, 1, 100, [], BOOK);
+    await u.router.pause();
+    const plain = fakeCast();
+    await u.router.beginCast(plain as unknown as CastPlaybackService);
+    expect(plain.load).toHaveBeenCalledWith(TRACKS, 1, 100, [], BOOK);
+  });
+
   it('retries a buffering download interrupted by a Cast session even if hand-back already ended', async () => {
     const copy = Promise.withResolvers<'refused'>();
     const t = setup({ swapTo: () => copy.promise });

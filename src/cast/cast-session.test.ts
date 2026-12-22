@@ -22,7 +22,14 @@ jest.mock('@/stores/session', () => ({
 import { driveAppState } from '@/testing/app-state';
 
 import { CastBlockedError } from './cast-prepare';
-import { endCastForCar, startCastSync, SUPPORT_RETRY_MS } from './cast-session';
+import { createRejoinRecords, REJOIN_MAX_AGE_MS, type RejoinRecord } from './cast-rejoin';
+import {
+  ENDING_STALE_MS,
+  endCastForCar,
+  startCastSync,
+  stopCasting,
+  SUPPORT_RETRY_MS,
+} from './cast-session';
 import { useCast } from './cast-state';
 import { currentRouter, forgetRouter, routed } from './routed-service';
 import type { CastDriver, CastRemote, CastSessionEvent } from './types';
@@ -257,7 +264,8 @@ describe('startCastSync', () => {
     const next = remote();
     driver.fire({ type: 'started', remote: next });
     await flush();
-    expect(router.beginningCast()).toBe(true);
+    // It waits for the read of the receiver it replaces (fe#458).
+    expect(router.beginningCast()).toBe(false);
     driver.fire({ type: 'ended' });
     finalRead.resolve(null);
     await flush();
@@ -525,7 +533,10 @@ describe('endCastForCar (finding 9)', () => {
     };
     jest.spyOn(router, 'isCasting').mockReturnValue(true);
     jest.spyOn(router, 'castRoute').mockReturnValue(cast as never);
-    jest.spyOn(router, 'endCast').mockImplementation(async () => void order.push('hand back'));
+    jest.spyOn(router, 'castSession').mockReturnValue(cast as never);
+    const endCast = jest
+      .spyOn(router, 'endCast')
+      .mockImplementation(async () => void order.push('hand back'));
     const driver = fakeDriver();
     (driver.endSession as jest.Mock).mockImplementation(async (stop: boolean) => {
       order.push(`end session (stop ${stop})`);
@@ -534,6 +545,8 @@ describe('endCastForCar (finding 9)', () => {
     expect(order).toEqual(['read the place', 'hand back', 'end session (stop true)']);
     // The last read: it never mints nor reloads for the receiver it leaves.
     expect(cast.refresh).toHaveBeenCalledWith({ final: true });
+    // Only the session it read is handed back (fe#458): a session that replaced it is not.
+    expect(endCast).toHaveBeenCalledWith(cast);
   });
 
   it('does nothing when nothing is cast', async () => {
@@ -566,5 +579,328 @@ describe('endCastForCar (finding 9)', () => {
     await begin;
     expect(router.isCasting()).toBe(false);
     expect(cast.detach).toHaveBeenCalled();
+  });
+});
+
+/** A rejoin record kept in memory, `value` the stored document. */
+function memoryRecords(initial: RejoinRecord | null = null) {
+  let value: unknown = initial;
+  const records = createRejoinRecords({
+    get: async () => value,
+    set: async (v) => {
+      value = v;
+    },
+    remove: async () => {
+      value = null;
+    },
+  });
+  return { records, value: () => value };
+}
+
+/** A phone engine whose reports the test makes (`emit`). */
+function emittingEngine() {
+  const listeners = new Set<(s: PlaybackSnapshot) => void>();
+  let snap: PlaybackSnapshot = { ...INITIAL_SNAPSHOT };
+  const engine: PlaybackService = {
+    ...localEngine(),
+    getSnapshot: () => snap,
+    subscribe: (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+  };
+  return {
+    engine,
+    emit: (s: Partial<PlaybackSnapshot>) => {
+      snap = { ...snap, ...s };
+      for (const l of listeners) l(snap);
+    },
+  };
+}
+
+describe('Android rejoin (fe#593, fe#352 A4)', () => {
+  const NOW = 10_000_000;
+  const BOOK = { connectionId: 'srv.1', libraryId: 2, path: 'B' };
+  const RECORD: RejoinRecord = { deviceId: 'tv-1', deviceName: 'Upstairs TV', at: NOW - 60_000 };
+  const playingHere = (rx: CastRemote) =>
+    jest.mocked(rx.readStatus).mockResolvedValue({
+      playerState: 'playing',
+      position: 61,
+      rate: 1,
+      customIndex: 0,
+      book: BOOK,
+    });
+
+  function rejoinDriver() {
+    const driver = fakeDriver();
+    const rejoin = jest.fn(async (_id: string, _wait: number, _cancelled: () => boolean) => true);
+    return Object.assign(driver, { rejoin });
+  }
+
+  beforeEach(() => {
+    forgetRouter();
+    useCast.setState({ supported: null, status: 'off', deviceName: null });
+    mockToast.mockClear();
+    mockAdopt.mockReset();
+    mockAdopt.mockResolvedValue(false);
+    mockPlayer.nowPlaying = null;
+  });
+
+  it('joins the recorded device at launch and adopts the book the TV plays on', async () => {
+    const { records, value } = memoryRecords(RECORD);
+    const driver = rejoinDriver();
+    mockAdopt.mockImplementation(async () => {
+      mockPlayer.nowPlaying = { ...BOOK, queue: { tracks: [], chapterClips: [] } };
+      return true;
+    });
+    const stop = startCastSync({
+      driver,
+      rejoin: records,
+      now: () => NOW,
+      watchLan: () => () => {},
+    });
+    await flush();
+    expect(driver.rejoin).toHaveBeenCalledWith('tv-1', 15_000, expect.any(Function));
+    // The SDK starts a session on the device: it joins the receiver app running there.
+    const rx = remote();
+    playingHere(rx);
+    driver.fire({ type: 'starting' });
+    driver.fire({ type: 'started', remote: rx, deviceName: 'Upstairs TV', deviceId: 'tv-1' });
+    await flush();
+    await flush();
+    expect(useCast.getState()).toMatchObject({ status: 'connected', deviceName: 'Upstairs TV' });
+    expect(currentRouter()?.castRoute()).not.toBeNull();
+    expect(mockAdopt).toHaveBeenCalledWith(
+      expect.objectContaining({ ...BOOK, position: 61, playing: true }),
+    );
+    // Taken as it plays: nothing loaded on the receiver, nothing paused or stopped there.
+    expect(rx.load).not.toHaveBeenCalled();
+    expect(rx.pause).not.toHaveBeenCalled();
+    expect(driver.endSession).not.toHaveBeenCalled();
+    // The session on the route is recorded again, for the next relaunch.
+    expect(value()).toMatchObject({ deviceId: 'tv-1', at: NOW, connectionId: 'srv.1' });
+    stop();
+  });
+
+  it('leaves a receiver that holds nothing of ours without stopping it, and forgets the record', async () => {
+    const { records, value } = memoryRecords(RECORD);
+    const driver = rejoinDriver();
+    const stop = startCastSync({
+      driver,
+      rejoin: records,
+      now: () => NOW,
+      watchLan: () => () => {},
+    });
+    await flush();
+    const rx = remote(); // its status read says no media
+    driver.fire({ type: 'started', remote: rx, deviceId: 'tv-1' });
+    await flush();
+    expect(driver.endSession).toHaveBeenCalledWith(false);
+    expect(useCast.getState().status).toBe('off');
+    expect(currentRouter()?.castRoute() ?? null).toBeNull();
+    expect(value()).toBeNull();
+    stop();
+  });
+
+  it("leaves another person's book on the receiver", async () => {
+    const { records } = memoryRecords({ ...RECORD, connectionId: 'srv.9' });
+    const driver = rejoinDriver();
+    const stop = startCastSync({
+      driver,
+      rejoin: records,
+      now: () => NOW,
+      watchLan: () => () => {},
+    });
+    await flush();
+    const rx = remote();
+    playingHere(rx);
+    driver.fire({ type: 'started', remote: rx, deviceId: 'tv-1' });
+    await flush();
+    expect(driver.endSession).toHaveBeenCalledWith(false);
+    expect(mockAdopt).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it('never joins a record older than a cast token, nor with none', async () => {
+    const old = memoryRecords({ ...RECORD, at: NOW - REJOIN_MAX_AGE_MS });
+    const driver = rejoinDriver();
+    let stop = startCastSync({
+      driver,
+      rejoin: old.records,
+      now: () => NOW,
+      watchLan: () => () => {},
+    });
+    await flush();
+    expect(driver.rejoin).not.toHaveBeenCalled();
+    expect(old.value()).toBeNull();
+    stop();
+    stop = startCastSync({
+      driver,
+      rejoin: memoryRecords().records,
+      now: () => NOW,
+      watchLan: () => () => {},
+    });
+    await flush();
+    expect(driver.rejoin).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it('says nothing when its own start fails, and forgets the record', async () => {
+    const { records, value } = memoryRecords(RECORD);
+    const driver = rejoinDriver();
+    const stop = startCastSync({
+      driver,
+      rejoin: records,
+      now: () => NOW,
+      watchLan: () => () => {},
+    });
+    await flush();
+    driver.fire({ type: 'startFailed', error: 'TIMEOUT' });
+    await flush();
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(value()).toBeNull();
+    stop();
+  });
+
+  it('records the session that takes the route; an end the app asked for forgets it', async () => {
+    routed(localEngine());
+    const { records, value } = memoryRecords();
+    const driver = rejoinDriver();
+    const stop = startCastSync({
+      driver,
+      prepare: async () => ({ items: [] }),
+      rejoin: records,
+      now: () => NOW,
+      watchLan: () => () => {},
+    });
+    await flush();
+    driver.fire({ type: 'started', remote: remote(), deviceName: 'Upstairs TV', deviceId: 'tv-1' });
+    await flush();
+    expect(value()).toEqual({ deviceId: 'tv-1', deviceName: 'Upstairs TV', at: NOW });
+    driver.fire({ type: 'ending' });
+    driver.fire({ type: 'ended' }); // Stop casting: no error
+    await flush();
+    expect(value()).toBeNull();
+    stop();
+  });
+
+  it('a Wi-Fi drop keeps the record, and the Wi-Fi back joins the session again', async () => {
+    const { engine } = emittingEngine();
+    routed(engine);
+    const { records, value } = memoryRecords();
+    const driver = rejoinDriver();
+    let lanBack: () => void = () => {};
+    const stop = startCastSync({
+      driver,
+      prepare: async () => ({ items: [] }),
+      rejoin: records,
+      now: () => NOW,
+      watchLan: (fn) => {
+        lanBack = fn;
+        return () => {};
+      },
+    });
+    await flush();
+    driver.fire({ type: 'started', remote: remote(), deviceId: 'tv-1' });
+    await flush();
+    driver.fire({ type: 'ending' });
+    driver.fire({ type: 'ended', error: 'NETWORK_ERROR' });
+    await flush();
+    expect(value()).toMatchObject({ deviceId: 'tv-1', droppedAt: NOW });
+    expect(driver.rejoin).not.toHaveBeenCalled();
+    lanBack();
+    await flush();
+    expect(driver.rejoin).toHaveBeenCalledWith('tv-1', 15_000, expect.any(Function));
+    stop();
+  });
+
+  it('a play on the phone after the drop forgets the record: never two players of one book', async () => {
+    const phone = emittingEngine();
+    routed(phone.engine);
+    const { records, value } = memoryRecords();
+    const driver = rejoinDriver();
+    let lanBack: () => void = () => {};
+    const stop = startCastSync({
+      driver,
+      prepare: async () => ({ items: [] }),
+      rejoin: records,
+      now: () => NOW,
+      watchLan: (fn) => {
+        lanBack = fn;
+        return () => {};
+      },
+    });
+    await flush();
+    driver.fire({ type: 'started', remote: remote(), deviceId: 'tv-1' });
+    await flush();
+    driver.fire({ type: 'ending' });
+    driver.fire({ type: 'ended', error: 'NETWORK_ERROR' });
+    await flush();
+    phone.emit({ state: 'playing' });
+    await flush();
+    expect(value()).toBeNull();
+    lanBack();
+    await flush();
+    expect(driver.rejoin).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it('Stop casting and the car forget the record before the session ends', async () => {
+    const stopped = memoryRecords(RECORD);
+    await stopCasting(fakeDriver(), stopped.records);
+    expect(stopped.value()).toBeNull();
+
+    const router = routed(localEngine());
+    jest.spyOn(router, 'isCasting').mockReturnValue(true);
+    const car = memoryRecords(RECORD);
+    await endCastForCar(fakeDriver(), car.records);
+    expect(car.value()).toBeNull();
+  });
+});
+
+describe("a session's ending with no end after it (fe#458)", () => {
+  beforeEach(() => {
+    forgetRouter();
+    useCast.setState({ supported: null, status: 'off', deviceName: null });
+    jest.useFakeTimers();
+  });
+  afterEach(() => jest.useRealTimers());
+
+  it('is dropped after a while, so the next session ends as its own', async () => {
+    routed(localEngine());
+    const driver = fakeDriver();
+    const stop = startCastSync({ driver, prepare: async () => ({ items: [] }) });
+    await flush();
+    driver.fire({ type: 'started', remote: remote() });
+    await flush();
+    driver.fire({ type: 'ending' }); // its `ended` never comes
+    await flush();
+    jest.advanceTimersByTime(ENDING_STALE_MS);
+    driver.fire({ type: 'started', remote: remote() });
+    await flush();
+    // An end with no `ending` before it (a session the network ended): the stale record
+    // would make it another session's, and leave "connected" on screen.
+    driver.fire({ type: 'ended', error: 'NETWORK_ERROR' });
+    await flush();
+    expect(useCast.getState().status).toBe('off');
+    stop();
+  });
+
+  it('is dropped by the next start once its read is done', async () => {
+    routed(localEngine());
+    const driver = fakeDriver();
+    const stop = startCastSync({ driver, prepare: async () => ({ items: [] }) });
+    await flush();
+    driver.fire({ type: 'started', remote: remote() });
+    await flush();
+    driver.fire({ type: 'ending' });
+    await flush();
+    driver.fire({ type: 'starting' });
+    driver.fire({ type: 'started', remote: remote() });
+    await flush();
+    driver.fire({ type: 'ended', error: 'NETWORK_ERROR' }); // the new session's end
+    await flush();
+    expect(useCast.getState().status).toBe('off');
+    stop();
   });
 });

@@ -196,8 +196,13 @@ export class RoutedPlaybackService implements PlaybackService {
    * the receiver would play the loaded book from it), and it goes over paused: the play heard
    * was the other book's. That book stops with the phone's engine, also when the loaded book
    * has no place to hand over (it ended).
+   *
+   * `adopt`: a session the app joined again (`cast-rejoin.ts`) whose receiver plays the book
+   * on: nothing is handed over (the loaded book, the one the phone took back paused, would
+   * reload the receiver at that older place), the phone's engine is unloaded, and the receiver's
+   * book is the store's to adopt (`adoptReceiverBook`).
    */
-  async beginCast(cast: CastPlaybackService): Promise<void> {
+  async beginCast(cast: CastPlaybackService, opts?: { adopt?: boolean }): Promise<void> {
     if (this.cast === cast || this.beginning?.cast === cast) return;
     // A session still waiting to become the route is replaced by this one.
     this.stopBeginning();
@@ -245,11 +250,12 @@ export class RoutedPlaybackService implements PlaybackService {
     const at = this.snapshot;
     const load = this.lastLoad;
     this.handover = load;
-    if (!load || at.state === 'idle' || at.state === 'ended') {
+    if (opts?.adopt || !load || at.state === 'idle' || at.state === 'ended') {
       this.mode = 'cast';
-      // Nothing to hand over, but the phone's engine holds that other book: it stops here too,
-      // or it played on out of the app's reach (a Pause goes to the receiver from now).
-      if (own) await this.local.reset().catch(() => undefined);
+      // Nothing to hand over, but the phone's engine holds that other book (or the book a
+      // rejoin adopts from the receiver): it stops here too, or it played on out of the app's
+      // reach (a Pause goes to the receiver from now).
+      if (own || (opts?.adopt && load)) await this.local.reset().catch(() => undefined);
       return;
     }
     const wasPlaying = !own && (at.state === 'playing' || at.state === 'loading');

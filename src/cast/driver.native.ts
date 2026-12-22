@@ -9,6 +9,7 @@ import GoogleCast, {
 
 import { withTimeout as rejectAfter } from '@/lib/with-timeout';
 
+import { castTrailLine } from './cast-trail';
 import { fromSdkStatus, nativeLoadRequest, type SdkStatus } from './sdk-shapes';
 import {
   type CastDriver,
@@ -120,10 +121,24 @@ function remoteOf(client: RemoteMediaClient): CastRemote {
   };
 }
 
-async function deviceNameOf(session: CastSession): Promise<string | undefined> {
+/** The session's device: its name to show, and its id for a rejoin (`cast-rejoin.ts`). */
+async function deviceOf(session: CastSession): Promise<{ deviceName?: string; deviceId?: string }> {
   const device = await withTimeout(session.getCastDevice(), READ_TIMEOUT_MS, null);
-  return device?.friendlyName || undefined;
+  return {
+    ...(device?.friendlyName ? { deviceName: device.friendlyName } : {}),
+    ...(device?.deviceId ? { deviceId: device.deviceId } : {}),
+  };
 }
+
+/** How long (ms) a rejoin first waits for the SDK's own resume of its saved session, before
+ * it asks for a session itself (`rejoin`). */
+const SDK_RESUME_GRACE_MS = 3_000;
+/** How often (ms) a rejoin looks for its device. */
+const REJOIN_POLL_MS = 1_000;
+
+const elapsedOf = (since: number) => Math.round(performance.now() - since);
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** The library keeps one `RemoteMediaClient` per session object; the app keeps one for all,
  * so a progress listener is never registered twice. */
@@ -166,8 +181,8 @@ export const castDriver: CastDriver = {
     let generation = 0;
     const connected = (type: 'started' | 'resumed') => (session: CastSession) => {
       const gen = generation;
-      void deviceNameOf(session).then((deviceName) => {
-        if (gen === generation) handler({ type, remote: remoteOf(client()), deviceName });
+      void deviceOf(session).then((device) => {
+        if (gen === generation) handler({ type, remote: remoteOf(client()), ...device });
       });
     };
     const moved = (event: CastSessionEvent) => {
@@ -196,7 +211,35 @@ export const castDriver: CastDriver = {
       null,
     );
     if (!session) return null;
-    return { remote: remoteOf(client()), deviceName: await deviceNameOf(session) };
+    return { remote: remoteOf(client()), ...(await deviceOf(session)) };
+  },
+
+  async rejoin(deviceId, waitMs, cancelled) {
+    if (!moduleInBinary() || Platform.OS !== 'android') return false;
+    const sm = GoogleCast.getSessionManager();
+    const started = performance.now();
+    // The patched bridge asks the media router for discovery with the Cast selector (it does
+    // on every resume too); the SDK's resume of its saved session needs the device found. A
+    // session it resumes is reported as `resumed`, which calls this off (`cancelled`): no
+    // session the SDK holds is read here, as one it is still resuming (and may never finish:
+    // fe#593) would call it off for good.
+    await GoogleCast.getDiscoveryManager()
+      .startDiscovery()
+      .catch(() => undefined);
+    while (performance.now() - started < waitMs) {
+      if (cancelled()) return false;
+      // The SDK's own resume first.
+      if (performance.now() - started >= SDK_RESUME_GRACE_MS) {
+        // Resolves false while the media router does not list the device.
+        const asked = await withTimeout(sm.startSession(deviceId), READ_TIMEOUT_MS, false);
+        if (asked) {
+          castTrailLine(`rejoin: session asked after ${elapsedOf(started)} ms`);
+          return true;
+        }
+      }
+      await sleep(REJOIN_POLL_MS);
+    }
+    return false;
   },
 
   async endSession(stopCasting) {

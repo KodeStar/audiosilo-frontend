@@ -5603,8 +5603,11 @@ on first need). NOT device-verified (no Cast device yet).
   place, named (`handingBack`) for its report and while the phone loads it: when that is not
   the store's book (an adoption landed mid-handover) the store holds it as another book's and
   is told of no load of its own. The final receiver read ends only the session it belongs
-  to. A session that begins waits for the previous receiver's hand-back (one an earlier end
-  started included) and checks it still owns the route change before taking over.
+  to. A session that begins waits for the previous receiver's final read and hand-back (one an
+  earlier end started included) and checks it still owns the route change before taking over;
+  an `ending` whose `ended` never comes is dropped after `ENDING_STALE_MS`, or at the next
+  `starting` once its read is done, so it never takes a later session's end for its own.
+  `endCastForCar` hands back only the session it read (`endCast(cast)`).
   `startCastSync` (the root's services, `root-services-impl.tsx`) follows the driver's session events; `endCastForCar` and
   `stopCasting` end a session from the app. A user's Stop casting stops the receiver's app (from
   the app, the Cast dialog or the notification), so the TV never plays on while the book comes
@@ -5620,12 +5623,36 @@ on first need). NOT device-verified (no Cast device yet).
   notification's stop is `ACTION_STOP_CASTING`; `withCast.test.ts` fails if the patch is lost.
   A stop from outside the app (the system output switcher, Google Home) is not covered and
   likely leaves the TV playing (not device-checked).
+- **Android rejoin (fe#593, fe#352 A4, `cast-rejoin.ts`).** The SDK resumed no session after
+  the app's process was ended mid-cast (Play services 26.45) and ends one a Wi-Fi drop takes,
+  while the TV plays on. So the app keeps its own record (`CAST_REJOIN_KEY`: the device id and
+  name, the connection of the book then, when), written once a session took the route (after a
+  resumed one's adoption), and joins that device's running receiver again itself
+  (`CastDriver.rejoin`: discovery, 3 s for the SDK's own resume, then `startSession(deviceId)`
+  each second until the media router lists it, up to `REJOIN_WAIT_MS`, 15 s): at a launch with
+  no session, back in the foreground, and when the Wi-Fi (or Ethernet) is back
+  (`watchLanBack`; not `watchDeviceOnline`, which mobile data keeps true). A record is
+  rejoined while younger than a cast token (`REJOIN_MAX_AGE_MS`, 24 h), and one the network
+  ended (`isNetworkEnd`: `NETWORK_ERROR`, `TIMEOUT`, ...) only within `DROP_REJOIN_MS` (30 min) of
+  the drop. Dropped: an end with no error (Stop casting from the app, the dialog or the
+  notification, the car's `endCastForCar`) or any other error, a failed start, and a play on
+  the phone's own engine since (two players of one book are worse than a missed rejoin). The
+  rejoined session's `started` is taken only when the receiver holds media of ours, not idle,
+  of the record's person (`holdsOurCast`), and nothing plays here: it takes the route without
+  a handover (`beginCast(cast, { adopt: true })`: the book the phone took back at a drop would
+  reload the TV at that older place) and the store adopts the receiver's book
+  (`adoptReceiverBook`). Anything else is left with `endSession(false)` (never stopped: not
+  ours to stop), its start failure said to nobody. iOS (whose SDK resumes) and the web keep no
+  record.
 - **The receiver never gets the session token**: `prepareCast` builds the queue with cast tokens
   (`POST /cast/token`, book-scoped, 24 h; `castTokens` caches one per book until an hour before it
   expires, drops expired ones and forgets a removed connection's), on the connection's address in
   use (`effectiveUrl`), and refuses with `CastBlockedError` (no `cast`, an address another device
   can't reach, a codec neither the receiver nor the server's transcoder handles). A downloaded book
-  casts from its server. The web's Remote Playback prompt is NOT used (it would hand over the
+  casts from its server. The cover goes to the receiver only when the server has one
+  (`castCovers`: one HEAD of the cast-token cover URL per book and `cover_version`; a 404 sends
+  no image, which the Default Media Receiver would ask again every second, fe#597; no answer
+  sends it and asks again next time). The web's Remote Playback prompt is NOT used (it would hand over the
   element's URL, token included). The server keeps the 20 most recently used cast tokens per device
   and 100 per person and ends the rest, which a receiver may still be playing with (fe#158), so a
   queue load the receiver refuses is sent once more with a newly minted token (`freshToken`,
@@ -5895,7 +5922,10 @@ on first need). NOT device-verified (no Cast device yet).
   On the web only the tab that started a session follows it (`sessionStorage`; other tabs leave
   the origin's session without stopping the receiver).
 - **Transcoded streams** can't seek on the receiver: a seek or a jump to another file reloads
-  the queue from there (`&t=`, the offset added back to every place read); an idle `finished`
+  the queue from there (`&t=`, the offset added back to every place read); a start within
+  `TRANSCODE_TAIL_S` (2 s) of a file's end starts the next file at 0 instead, in the book's last
+  file `LAST_FILE_TAIL_START_S` (5 s) before its end (`castStartPlace`: a stream that short
+  stays BUFFERING on the Default Media Receiver, fe#594), the snapshot following that place; an idle `finished`
   before the last file's end is a stream that died (`isEarlyTranscodeEnd`), reloaded at the
   place, never the book's end (unless the phone last saw it playing long enough before to have
   reached the end unseen, an iPhone suspended through it: then it is the book's end). A file's `finished` said at 0 keeps the snapshot's position

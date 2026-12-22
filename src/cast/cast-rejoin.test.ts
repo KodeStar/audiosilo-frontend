@@ -1,0 +1,106 @@
+import {
+  createRejoinRecords,
+  DROP_REJOIN_MS,
+  holdsOurCast,
+  isNetworkEnd,
+  parseRejoinRecord,
+  REJOIN_MAX_AGE_MS,
+  rejoinDue,
+  type RejoinRecord,
+} from './cast-rejoin';
+
+const RECORD: RejoinRecord = { deviceId: 'dev-1', deviceName: 'Upstairs TV', at: 1_000 };
+
+function memoryStore(initial: unknown = null) {
+  let value: unknown = initial;
+  const store = {
+    get: jest.fn(async () => value),
+    set: jest.fn(async (v: RejoinRecord) => {
+      value = v;
+    }),
+    remove: jest.fn(async () => {
+      value = null;
+    }),
+    value: () => value,
+  };
+  return store;
+}
+
+describe('the Cast rejoin record', () => {
+  it('reads back only a well-formed record', () => {
+    expect(parseRejoinRecord({ ...RECORD, connectionId: 'srv.1', droppedAt: 5 })).toEqual({
+      ...RECORD,
+      connectionId: 'srv.1',
+      droppedAt: 5,
+    });
+    expect(parseRejoinRecord(null)).toBeNull();
+    expect(parseRejoinRecord({ deviceId: '', at: 1 })).toBeNull();
+    expect(parseRejoinRecord({ deviceId: 'd', at: 'yesterday' })).toBeNull();
+    // Stray fields of the wrong type are dropped, the record kept.
+    expect(parseRejoinRecord({ deviceId: 'd', at: 1, deviceName: 7, droppedAt: 'x' })).toEqual({
+      deviceId: 'd',
+      at: 1,
+    });
+  });
+
+  it('is rejoined while younger than a cast token, and never after', () => {
+    expect(rejoinDue(RECORD, RECORD.at + REJOIN_MAX_AGE_MS - 1)).toBe(true);
+    expect(rejoinDue(RECORD, RECORD.at + REJOIN_MAX_AGE_MS)).toBe(false);
+  });
+
+  it('a session the network ended is rejoined only within 30 min of the drop', () => {
+    const dropped = { ...RECORD, droppedAt: 50_000 };
+    expect(rejoinDue(dropped, 50_000 + DROP_REJOIN_MS - 1)).toBe(true);
+    expect(rejoinDue(dropped, 50_000 + DROP_REJOIN_MS)).toBe(false);
+  });
+
+  it('keeps the record only for an end the network caused', () => {
+    expect(isNetworkEnd('NETWORK_ERROR')).toBe(true);
+    expect(isNetworkEnd('TIMEOUT')).toBe(true);
+    expect(isNetworkEnd(undefined)).toBe(false); // Stop casting, the car, the dialog
+    expect(isNetworkEnd('APPLICATION_NOT_RUNNING')).toBe(false);
+    expect(isNetworkEnd('CANCELED')).toBe(false);
+  });
+
+  it('takes back only media of ours, of the same person, that is not idle', () => {
+    const book = { connectionId: 'srv.1', libraryId: 2, path: 'A' };
+    const playing = { playerState: 'playing' as const, position: 1, rate: 1, book };
+    expect(holdsOurCast(playing, { connectionId: 'srv.1' })).toBe(true);
+    expect(holdsOurCast({ ...playing, playerState: 'paused' }, {})).toBe(true);
+    // Allowed above; denied: another person's book, another sender's media, nothing, idle.
+    expect(holdsOurCast(playing, { connectionId: 'srv.2' })).toBe(false);
+    expect(holdsOurCast({ ...playing, book: null }, {})).toBe(false);
+    expect(holdsOurCast(null, {})).toBe(false);
+    expect(holdsOurCast(undefined, {})).toBe(false);
+    expect(holdsOurCast({ ...playing, playerState: 'idle' }, {})).toBe(false);
+  });
+
+  it('writes, marks a drop and clears through storage, read once', async () => {
+    const store = memoryStore(RECORD);
+    const records = createRejoinRecords(store);
+    expect(await records.read()).toEqual(RECORD);
+    expect(await records.read()).toEqual(RECORD);
+    expect(store.get).toHaveBeenCalledTimes(1);
+    await records.dropped(9_000);
+    expect(store.value()).toEqual({ ...RECORD, droppedAt: 9_000 });
+    await records.clear();
+    expect(store.value()).toBeNull();
+    expect(await records.read()).toBeNull();
+    // Cleared already: no second write.
+    await records.clear();
+    expect(store.remove).toHaveBeenCalledTimes(1);
+    // No record: a drop marks nothing.
+    await records.dropped(10_000);
+    expect(store.set).toHaveBeenCalledTimes(1);
+  });
+
+  it('a write made while the stored record is read stands', async () => {
+    const held = Promise.withResolvers<unknown>();
+    const store = { ...memoryStore(), get: jest.fn(() => held.promise) };
+    const records = createRejoinRecords(store);
+    const reading = records.read();
+    await records.write(RECORD);
+    held.resolve(null);
+    expect(await reading).toEqual(RECORD);
+  });
+});

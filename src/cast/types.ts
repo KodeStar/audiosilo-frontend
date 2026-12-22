@@ -93,7 +93,13 @@ export interface CastRemote {
  * relaunched while the TV kept playing. */
 export type CastSessionEvent =
   | { type: 'starting' }
-  | { type: 'started' | 'resumed'; remote: CastRemote; deviceName?: string }
+  | {
+      type: 'started' | 'resumed';
+      remote: CastRemote;
+      deviceName?: string;
+      /** The Cast device's id (native only), for a rejoin (`cast-rejoin.ts`). */
+      deviceId?: string;
+    }
   | { type: 'startFailed'; error?: string }
   | { type: 'suspended' }
   | { type: 'ending' }
@@ -112,9 +118,15 @@ export interface CastDriver {
   /** Session events. Returns the unsubscribe. */
   subscribe(handler: (event: CastSessionEvent) => void): () => void;
   /** The session already connected when the app started listening, if any. */
-  current(): Promise<{ remote: CastRemote; deviceName?: string } | null>;
+  current(): Promise<{ remote: CastRemote; deviceName?: string; deviceId?: string } | null>;
   /** Leave the session; `stopCasting` also stops the receiver's media. */
   endSession(stopCasting: boolean): Promise<void>;
+  /** Android: join the receiver running on device `deviceId` again (`cast-rejoin.ts`): look
+   * for the device for up to `waitMs` and ask the SDK to start a session on it, which joins the
+   * receiver app running there (its `started` follows, or `startFailed`). Resolves whether one
+   * was asked for: false when the device never showed, `cancelled` said so meanwhile, or a
+   * session came by itself (the SDK's own resume). */
+  rejoin?(deviceId: string, waitMs: number, cancelled: () => boolean): Promise<boolean>;
   /** Web only: open the browser's Cast chooser (native uses the SDK's own Cast button). */
   requestSession?(): Promise<void>;
 }
