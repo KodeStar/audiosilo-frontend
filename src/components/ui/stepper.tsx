@@ -74,23 +74,24 @@ export function StepperFrame({
   const [room, setRoom] = useState(0);
   const [row, setRow] = useState<{ scale: number; width: number } | null>(null);
   const stacked = isLargeText(scale) && room > 0 && row?.scale === scale && row.width > room;
+  // One tree either way, so the buttons stay mounted when the value moves: a + press that
+  // widens the value past the room must not drop the focus off the + (keyboard, screen
+  // reader). Only the value moves, above the buttons' row or between them.
   return (
     <View testID="stepper-room" onLayout={(e) => setRoom(e.nativeEvent.layout.width)}>
-      {stacked ? (
-        <View className="self-start items-center gap-2">
-          {value}
-          <View className="flex-row items-center gap-3">
-            {minus}
-            {plus}
-          </View>
-        </View>
-      ) : (
+      <View
+        testID={stacked ? 'stepper-stacked' : undefined}
+        className={stacked ? 'self-start items-center gap-2' : 'flex-row items-center'}
+      >
+        {stacked ? value : null}
         <View className="flex-row items-center gap-3">
           {minus}
-          {value}
+          {stacked ? null : value}
           <View
             testID="stepper-plus"
             onLayout={(e) => {
+              // The row's width is only measured while the value sits in it.
+              if (stacked) return;
               const { x, width } = e.nativeEvent.layout;
               setRow((was) =>
                 was?.scale === scale && was.width === x + width ? was : { scale, width: x + width },
@@ -100,7 +101,7 @@ export function StepperFrame({
             {plus}
           </View>
         </View>
-      )}
+      </View>
     </View>
   );
 }
