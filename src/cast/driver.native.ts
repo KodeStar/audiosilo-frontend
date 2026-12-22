@@ -230,8 +230,11 @@ export const castDriver: CastDriver = {
       if (cancelled()) return false;
       // The SDK's own resume first.
       if (performance.now() - started >= SDK_RESUME_GRACE_MS) {
-        // Resolves false while the media router does not list the device.
-        const asked = await withTimeout(sm.startSession(deviceId), READ_TIMEOUT_MS, false);
+        // Resolves false while the media router does not list the device. Its answer is
+        // awaited however late (a cold start's busy UI thread): a `true` given up on would have
+        // the route selected all the same, and its `started` taken for a cast the listener
+        // asked for (a handover of the phone's older place over the TV's).
+        const asked = await sm.startSession(deviceId).catch(() => false);
         if (asked) {
           castTrailLine(`rejoin: session asked after ${elapsedOf(started)} ms`);
           return true;

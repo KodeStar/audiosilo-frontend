@@ -259,6 +259,17 @@ describe('the native Cast driver on a binary with it', () => {
       expect(start).toHaveBeenCalledWith('tv-1');
     });
 
+    it('takes a late answer as asked: the route was selected however long the UI thread took', async () => {
+      const start = jest
+        .spyOn(sm(), 'startSession')
+        .mockImplementation(() => new Promise<boolean>((r) => setTimeout(() => r(true), 4_000)));
+      spies.push(start);
+      const asked = castDriver.rejoin!('tv-1', 15_000, () => false);
+      await jest.advanceTimersByTimeAsync(3_000 + 4_000);
+      await expect(asked).resolves.toBe(true);
+      expect(start).toHaveBeenCalledTimes(1);
+    });
+
     // A session the SDK resumes itself is reported as `resumed`, which calls the rejoin off.
     it('gives up when the device never shows, or when called off', async () => {
       const start = jest.spyOn(sm(), 'startSession').mockResolvedValue(false);
