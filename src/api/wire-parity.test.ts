@@ -73,6 +73,10 @@ const ENVELOPES: Record<string, string> = {
   'podcast-shows': 'T.PodcastShowsResponse',
   'people-portraits': 'T.PersonPortraitsResponse',
   'admin-modules': 'T.AdminModules',
+  // The admin-only Generate dialog's estimate (server#638): with the series list, and with
+  // the community unreachable (`has.community_unknown`).
+  'admin-bridge-estimate': 'T.BridgeEstimate',
+  'admin-bridge-estimate-outage': 'T.BridgeEstimate',
 };
 
 // Fields the server sends that types.ts leaves out on purpose, per ENVELOPES
@@ -82,6 +86,10 @@ const UNMIRRORED: Record<string, Record<string, string>> = {
   'T.ServerInfo': {
     '$.capabilities.audible':
       'console-only module flag: no player surface yet (CROSS-REPO.md, Capability flags)',
+  },
+  'T.BridgeEstimate': {
+    '$.readalong_follows':
+      "console-only: the player's Generate dialog doesn't mention the read-along a run queues after it",
   },
 };
 
