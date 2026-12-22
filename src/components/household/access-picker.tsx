@@ -1,7 +1,7 @@
 import type { TFunction } from 'i18next';
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Platform, Pressable, View } from 'react-native';
+import { View } from 'react-native';
 
 import { useCapability, useCollections } from '@/api/hooks';
 import type { MemberAccess } from '@/api/types';
@@ -9,8 +9,8 @@ import { ownCollections, toggleId } from '@/components/library/collections/colle
 import { Button } from '@/components/ui/button';
 import { ErrorNote } from '@/components/ui/query-state';
 import { Skeleton } from '@/components/ui/skeleton';
-import { FOCUS_RING_CLASS, Text } from '@/components/ui/text';
-import { cn } from '@/lib/utils';
+import { RadioCard } from '@/components/ui/radio-card';
+import { Text } from '@/components/ui/text';
 
 import { CheckRow } from '@/components/ui/check-row';
 import { namedCollection, validMemberName } from './household-model';
@@ -67,14 +67,14 @@ export function AccessPicker({
         </Text>
       ) : null}
       <View role="radiogroup" aria-label={label} accessibilityLabel={label} className="gap-2">
-        <AccessOption
+        <RadioCard
           testID="access-all"
           selected={access === 'all'}
           title={t('household.access.all')}
           body={t('household.access.allBody', { server: serverName })}
           onPress={() => onAccess('all')}
         />
-        <AccessOption
+        <RadioCard
           testID="access-collections"
           selected={access === 'collections'}
           title={t('household.access.collections')}
@@ -94,50 +94,6 @@ export function AccessPicker({
         />
       ) : null}
     </View>
-  );
-}
-
-/** One radio card: a ring that fills when chosen, the option's name and one line. */
-function AccessOption({
-  selected,
-  title,
-  body,
-  onPress,
-  testID,
-}: {
-  selected: boolean;
-  title: string;
-  body: string;
-  onPress: () => void;
-  testID: string;
-}) {
-  return (
-    <Pressable
-      testID={testID}
-      role="radio"
-      aria-checked={selected}
-      accessibilityState={{ checked: selected }}
-      accessibilityLabel={`${title}, ${body}`}
-      onPress={onPress}
-      className={cn(
-        'min-h-[56px] flex-row items-start gap-3 rounded-card border bg-card px-3.5 py-3 active:bg-accent',
-        selected ? 'border-primary' : 'border-border',
-        Platform.select({ web: `cursor-pointer hover:bg-accent ${FOCUS_RING_CLASS}` }),
-      )}
-    >
-      <View
-        className={cn(
-          'mt-0.5 h-5 w-5 items-center justify-center rounded-full border-2',
-          selected ? 'border-primary' : 'border-border-strong',
-        )}
-      >
-        {selected ? <View className="h-2.5 w-2.5 rounded-full bg-primary" /> : null}
-      </View>
-      <View className="min-w-0 flex-1 gap-0.5">
-        <Text variant="label">{title}</Text>
-        <Text variant="caption">{body}</Text>
-      </View>
-    </Pressable>
   );
 }
 

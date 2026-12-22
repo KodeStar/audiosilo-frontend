@@ -342,6 +342,8 @@ Android adds a ripple from the press point; iOS adds a light haptic on primary a
 ### Input, Textarea, Select, Switch, Checkbox, RadioGroup (radio cards), Slider
 Inputs 40 (48 for invite code and server address), radius 10, focus = `--ring` border + 3 px 20% ring. Switch on
 = `--brand` (Android: Material 3 thumb that grows when on). Slider (speed) is hand-built: ink fill, white thumb.
+Radio cards are `ui/radio-card.tsx` (`RadioCard`, in a `role="radiogroup"` View): household access, the Generate
+confirmation's series choice.
 
 ### Segmented control (Tabs, "segmented" variant) and underline Tabs
 Sub-nav, Library browse modes, reading-order switcher, Appearance: muted track + raised card for the active item,
