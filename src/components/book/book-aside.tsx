@@ -7,6 +7,7 @@ import type { MatchedBookMeta } from '@/components/library/book-meta';
 import { BookVersions } from '@/components/library/book-versions';
 import { Card } from '@/components/ui/card';
 import { Text } from '@/components/ui/text';
+import { useLargeText } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
 import { tabularNums } from '@/theme/tabular-nums';
 
@@ -60,8 +61,11 @@ export function BookAside({
   );
 }
 
+/** Two figures a row; one under large text, where half a 320 px screen at a 32 px font
+ * left a figure a few letters a line. */
 function YourListening({ figures }: { figures: ListeningFigures }) {
   const { t } = useTranslation();
+  const large = useLargeText();
   const rows = [
     { key: 'listened', label: t('book.listening.listened'), value: figures.listened },
     { key: 'speed', label: t('book.listening.speed'), value: figures.speed },
@@ -75,7 +79,11 @@ function YourListening({ figures }: { figures: ListeningFigures }) {
       <Text variant="eyebrow">{t('book.listening.title')}</Text>
       <View className="flex-row flex-wrap gap-y-3">
         {rows.map((r) => (
-          <View key={r.key} className="w-1/2 gap-0.5 pr-2">
+          <View
+            key={r.key}
+            testID={`book-listening-${r.key}`}
+            className={cn(large ? 'w-full' : 'w-1/2 pr-2', 'gap-0.5')}
+          >
             <Text variant="caption">{r.label}</Text>
             <Text
               className="font-display text-lg tracking-tight text-foreground"
