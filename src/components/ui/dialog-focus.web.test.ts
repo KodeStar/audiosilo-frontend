@@ -53,6 +53,19 @@ describe('dialogFocus (fe#305: the shared ConfirmDialog on the web)', () => {
     expect(document.activeElement).toBe(opener);
   });
 
+  it("goes to an alert's marked Cancel where a destructive control comes first", () => {
+    document.body.innerHTML = `
+      <div role="button" tabindex="0" id="opener">Sign out</div>
+      <div id="content" tabindex="-1">
+        <div role="button" tabindex="0" id="destroy">Sign out</div>
+        <div role="button" tabindex="0" id="cancel" data-alert-cancel="true">Cancel</div>
+      </div>`;
+    (document.getElementById('opener') as HTMLElement).focus();
+    const focus = dialogFocus(true);
+    fire(document.getElementById('content') as HTMLElement, focus.onOpenAutoFocus);
+    expect(document.activeElement?.id).toBe('cancel');
+  });
+
   it('skips a disabled control, and gives focus to nothing that has left the page', () => {
     const { opener, content, cancel } = page();
     cancel.setAttribute('aria-disabled', 'true');

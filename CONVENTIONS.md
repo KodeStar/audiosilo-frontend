@@ -6148,7 +6148,9 @@ tokens, type and components; its section 17 maps them onto these files.
     it is a named `role="dialog"` with `aria-modal`. A Dialog or AlertDialog on the web
     gives focus back to what had it once it closes (noted at the render that opens it, so a
     field's autoFocus does not lose it), and an AlertDialog moves focus in to its first
-    control as it opens (a ConfirmDialog's Cancel), so Radix's focus scope traps Tab (`useDialogFocus`, overlay.tsx: Radix returns focus only to a
+    control as it opens (a ConfirmDialog's Cancel), or to the control spread with
+    `ALERT_CANCEL` where a destructive one comes first (the sign-out confirm), so Radix's
+    focus scope traps Tab (`useDialogFocus`, overlay.tsx: Radix returns focus only to a
     Trigger, and the alert's focus-in only to its own Cancel part, neither of which callers
     use). A new full-page root that can sit
     behind a sheet, or that opens a Dialog, Select or menu of its own, spreads the props too.

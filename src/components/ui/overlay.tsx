@@ -147,6 +147,17 @@ export function withFlatStyle<P extends { style?: StyleProp<ViewStyle> }>(
 const TABBABLE =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+/** The mark of an alert's least destructive control (`ALERT_CANCEL`). */
+const ALERT_CANCEL_SELECTOR = '[data-alert-cancel]';
+
+/**
+ * Spread on an alert's least destructive control (its Cancel) where another control comes
+ * first, so the web's focus goes to it as the alert opens (`dialogFocus`), not to a
+ * destructive action listed above it. react-native-web draws `dataSet` as `data-*`.
+ */
+export const ALERT_CANCEL: object =
+  Platform.OS === 'web' ? { dataSet: { alertCancel: 'true' } } : {};
+
 /** Radix's focus events for a dialog's content (`onOpenAutoFocus`, `onCloseAutoFocus`). */
 export type DialogAutoFocus = {
   onOpenAutoFocus?: (event: Event) => void;
@@ -161,8 +172,9 @@ export type DialogAutoFocus = {
  * the dialog and Tab left it (Radix's FocusScope traps Tab only once focus is inside).
  * These remember what had focus as the dialog opened (`noteOpener` at the opening render,
  * else at Radix's open event) and give it back on close; with `firstControl` they move
- * focus to the dialog's first control (a ConfirmDialog's Cancel, first in its footer);
- * without it Radix's own first-tabbable focus stands.
+ * focus to the alert's marked Cancel (`ALERT_CANCEL`), else its first control (a
+ * ConfirmDialog's Cancel, first in its footer); without it Radix's own first-tabbable
+ * focus stands.
  */
 export function dialogFocus(
   firstControl: boolean,
@@ -179,9 +191,11 @@ export function dialogFocus(
       const content = event.target;
       if (!firstControl || !(content instanceof HTMLElement)) return;
       event.preventDefault();
-      const first = Array.from(content.querySelectorAll<HTMLElement>(TABBABLE)).find(
-        (el) => el.getAttribute('aria-disabled') !== 'true',
-      );
+      const first =
+        content.querySelector<HTMLElement>(ALERT_CANCEL_SELECTOR) ??
+        Array.from(content.querySelectorAll<HTMLElement>(TABBABLE)).find(
+          (el) => el.getAttribute('aria-disabled') !== 'true',
+        );
       (first ?? content).focus({ preventScroll: true });
     },
     onCloseAutoFocus: (event) => {
