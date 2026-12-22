@@ -129,7 +129,7 @@ function GenerateBody({ model, title }: { model: GenerateModel; title?: string }
 
   // Under large text the icon goes above the words, which keep the dialog's width.
   const header = (
-    <View className={large ? 'gap-3.5' : 'flex-row items-start gap-3.5'}>
+    <View className={cn('gap-3.5', !large && 'flex-row items-start')}>
       <DialogIcon name="sparkles" />
       <DialogHeader className={large ? undefined : 'flex-1'}>
         <DialogTitle>{t('bridge.generate.title')}</DialogTitle>
@@ -182,6 +182,8 @@ function GenerateBody({ model, title }: { model: GenerateModel; title?: string }
           onChoice={setChoice}
           carryover={data.can_carryover === true}
           skipped={chosen.busy.length}
+          large={large}
+          listCap={large ? Math.round(cap / 2) : undefined}
         />
       ) : null}
       {earlier.length > 0 ? (
@@ -218,19 +220,15 @@ function GenerateBody({ model, title }: { model: GenerateModel; title?: string }
   return (
     <DialogContent>
       {large ? null : header}
-      {large || data ? (
-        <ScrollView
-          testID="generate-body"
-          style={{ maxHeight: cap, minHeight: floor, flexShrink: 1 }}
-          contentContainerClassName="gap-4"
-          onContentSizeChange={(_w, h) => setContent(Math.ceil(h))}
-        >
-          {large ? header : null}
-          {body}
-        </ScrollView>
-      ) : (
-        body
-      )}
+      <ScrollView
+        testID="generate-body"
+        style={{ maxHeight: cap, minHeight: floor, flexShrink: 1 }}
+        contentContainerClassName="gap-4"
+        onContentSizeChange={(_w, h) => setContent(Math.ceil(h))}
+      >
+        {large ? header : null}
+        {body}
+      </ScrollView>
 
       {/* Why Generate is held back stays beside the button, never below the scroller's
           fold (a long series pushes the estimate's end out of view on a phone). */}
@@ -276,6 +274,8 @@ function SeriesSection({
   onChoice,
   carryover,
   skipped,
+  large,
+  listCap,
 }: {
   series: BridgeEstimateSeries;
   /** The choices offered (`seriesChoices`). */
@@ -285,9 +285,13 @@ function SeriesSection({
   carryover: boolean;
   /** The busy books the choice passes over (`seriesChoiceBooks`), counted apart. */
   skipped: number;
+  large: boolean;
+  /** The book list's height cap under large text, tied to the body's (a rem cap grows with
+   * a browser font past the body, nesting a scroller as tall as its parent); `undefined`
+   * keeps the usual 12 rem. */
+  listCap: number | undefined;
 }) {
   const { t } = useTranslation();
-  const large = useLargeText();
   const count = (c: SeriesChoice) => {
     const { before, after } = seriesChoiceBooks(series.books, c);
     return before.length + after.length;
@@ -309,8 +313,10 @@ function SeriesSection({
       <Text variant="label">{title}</Text>
       <ScrollView
         ref={list}
+        testID="generate-series-list"
         nestedScrollEnabled
-        className="max-h-48"
+        className={listCap === undefined ? 'max-h-48' : undefined}
+        style={listCap === undefined ? undefined : { maxHeight: listCap }}
         contentContainerClassName="gap-1"
         onLayout={(e) => {
           seen.current.height = e.nativeEvent.layout.height;
@@ -402,11 +408,11 @@ function SeriesRow({
     </>
   );
   const titleVariant = b.current ? 'label' : 'muted';
-  const titleClass = !b.current && 'text-foreground';
+  const titleClass = b.current ? undefined : 'text-foreground';
   if (large) {
     return (
       <View testID={testID} className="gap-0.5" onLayout={onLayout}>
-        <Text variant={titleVariant} className={cn(titleClass)}>
+        <Text variant={titleVariant} className={titleClass}>
           <Text variant="caption" style={tabularNums}>{`${b.series_index} `}</Text>
           {title}
         </Text>

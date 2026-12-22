@@ -745,7 +745,7 @@ describe('the series in the confirmation', () => {
     expect(screen.getByTestId('generate-confirm')).toHaveTextContent('Generate 2 books');
   });
 
-  describe('under large text', () => {
+  describe('at each text size', () => {
     afterEach(async () => {
       await setFontScale(1);
     });
@@ -757,13 +757,14 @@ describe('the series in the confirmation', () => {
       const row = screen.getByTestId('generate-series-current');
       expect(within(row).getByText('3 Book 3 · this book')).toBeTruthy();
       expect(within(row).getByText('Not yet')).toBeTruthy();
-      expect(StyleSheet.flatten(row.props.style)?.flexDirection).not.toBe('row');
+      expect(row.props.className).not.toMatch(/\bflex-row\b/);
     });
 
     it('lays each row out in one line at the usual size', async () => {
       await open();
       const row = screen.getByTestId('generate-series-current');
       expect(within(row).queryByText('3 Book 3 · this book')).toBeNull();
+      expect(row.props.className).toMatch(/\bflex-row\b/);
       expect(within(row).getByText('3')).toBeTruthy();
       expect(within(row).getByText('Book 3 · this book')).toBeTruthy();
     });
@@ -780,10 +781,21 @@ describe('the series in the confirmation', () => {
       expect(within(scroller).getByTestId('generate-series')).toBeTruthy();
       const { height } = Dimensions.get('window');
       await fireEvent(scroller, 'contentSizeChange', 390, 5000);
-      expect(StyleSheet.flatten(scroller.props.style).minHeight).toBe(Math.round(height * 0.3));
+      expect(scroller).toHaveStyle({ minHeight: Math.round(height * 0.3) });
       // Never taller than what it holds.
       await fireEvent(scroller, 'contentSizeChange', 390, 120);
-      expect(StyleSheet.flatten(scroller.props.style).minHeight).toBe(120);
+      expect(scroller).toHaveStyle({ minHeight: 120 });
+    });
+
+    // A rem cap grew with a 32 px browser font to the body's whole height, so the book
+    // list was a scroller as tall as the one around it.
+    it('caps the book list at half the body under large text', async () => {
+      await setFontScale(2);
+      await open();
+      const cap = StyleSheet.flatten(screen.getByTestId('generate-body').props.style).maxHeight;
+      expect(screen.getByTestId('generate-series-list')).toHaveStyle({
+        maxHeight: Math.round(Number(cap) / 2),
+      });
     });
 
     it('keeps the header above the scroller at the usual size, the floor too', async () => {
@@ -793,7 +805,9 @@ describe('the series in the confirmation', () => {
         within(scroller).queryByText('Generate characters, recaps and a description'),
       ).toBeNull();
       await fireEvent(scroller, 'contentSizeChange', 390, 5000);
-      expect(StyleSheet.flatten(scroller.props.style).minHeight).toBeGreaterThan(0);
+      expect(scroller).toHaveStyle({
+        minHeight: Math.round(Dimensions.get('window').height * 0.3),
+      });
     });
   });
 
