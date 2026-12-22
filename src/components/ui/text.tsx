@@ -120,22 +120,30 @@ function isHeading(props: TextProps): boolean {
   return props.accessibilityRole === 'header' || role === 'heading';
 }
 
+/** Running-text roles: a description, show notes, a paragraph. On the web they keep
+ * react-native-web's `overflow-wrap: break-word`, so a word or URL wider than the column
+ * breaks onto the next line and every word of the text stays readable. */
+const PROSE: ReadonlySet<TextVariant> = new Set(['body', 'muted']);
+
 /** Whether text wraps between words only on this platform (`WRAP_BETWEEN_WORDS`): on the
- * web, any text that may take more than one line (no `numberOfLines`, or more than one:
- * react-native-web already keeps a one-line text whole), except `mono`, whose paths and
- * codes have no spaces to wrap at and still break anywhere. */
+ * web, a label or title role that may take more than one line (no `numberOfLines`, or more
+ * than one: react-native-web already keeps a one-line text whole). Not running text
+ * (`PROSE`), where a word wider than its column ending in "..." would lose words, and not
+ * `mono`, whose paths and codes have no spaces to wrap at and still break anywhere. */
 function wrapsBetweenWords(variant: TextVariant, numberOfLines: number | undefined): boolean {
-  return Platform.OS === 'web' && variant !== 'mono' && numberOfLines !== 1;
+  return Platform.OS === 'web' && variant !== 'mono' && !PROSE.has(variant) && numberOfLines !== 1;
 }
 
 /**
  * Themed text on the Stacks type scale, and the app's only Text component. A caller's
  * class replaces the variant's class for the same property and variant (`cn`), so
  * `<Text variant="caption" className="text-brand-ink">` recolours the caption in both
- * themes (the colour is one themed token, not a light/dark pair). On the web a text that
- * may wrap breaks between words only (fe#305: under large text, where a caller lifts its
- * line cap with `linesFor`, a long word broke mid-word in a narrow column); a caller's
- * `style` still overrides it.
+ * themes (the colour is one themed token, not a light/dark pair). On the web a label or
+ * title that may wrap breaks between words only (fe#305: under large text, where a caller
+ * lifts its line cap with `linesFor`, a long word broke mid-word in a narrow column), and a
+ * word that still does not fit ends in "..."; running text (`body`, `muted`) breaks a word
+ * that does not fit onto the next line instead. A label drawn in a prose role spreads
+ * `WRAP_BETWEEN_WORDS` itself under large text; a caller's `style` still overrides it.
  */
 export function Text({ variant = 'body', className, style, level, ...props }: AppTextProps) {
   const contextClass = useContext(TextClassContext);

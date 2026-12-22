@@ -8,6 +8,9 @@ jest.mock('@/lib/layout', () => ({
 }));
 
 /* eslint-disable import/first */
+import { StyleSheet } from 'react-native';
+
+import { WRAP_BETWEEN_WORDS } from '@/lib/text-scale';
 import { setFontScale } from '@/testing/font-scale';
 
 import { Greeting } from './greeting';
@@ -45,6 +48,25 @@ describe('Greeting', () => {
       expect(pill()).toContain('min-h-[30px]');
       expect(pill()).not.toMatch(/(^|\s)h-\[30px\]/);
       expect(pill()).toContain('rounded-2xl');
+    } finally {
+      await setFontScale(1);
+    }
+  });
+
+  // fe#305: the pill and the date are drawn in a prose role, which keeps breaking a long
+  // word onto the next line; as labels they wrap between words once their cap lifts.
+  it('keeps the pill and date words whole once their line cap lifts', async () => {
+    mockLayout = 'phone';
+    const at = new Date(NOW).toISOString();
+    const style = (text: string | RegExp) =>
+      StyleSheet.flatten(screen.getByText(text).props.style) ?? {};
+    await render(<Greeting name="Sam" sync={{ kind: 'synced', at }} servers={1} />);
+    expect(style(/October/).wordWrap).toBeUndefined();
+    try {
+      await setFontScale(3);
+      await render(<Greeting name="Sam" sync={{ kind: 'synced', at }} servers={1} />);
+      expect(style(/October/)).toMatchObject(WRAP_BETWEEN_WORDS);
+      expect(style(/[Ss]ynced/)).toMatchObject(WRAP_BETWEEN_WORDS);
     } finally {
       await setFontScale(1);
     }

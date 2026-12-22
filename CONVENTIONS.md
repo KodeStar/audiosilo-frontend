@@ -6102,8 +6102,12 @@ tokens, type and components; its section 17 maps them onto these files.
     become `min-h-*` (buttons, inputs, selects, tabs, chips, badges, the player's action
     pills) so a second line fits. A label that wraps on the web wraps between words
     (`WRAP_BETWEEN_WORDS`, `text-scale.ts`: react-native-web's Text otherwise breaks inside
-    a word): `<Text>` applies it on the web to any text that may take more than one line,
-    except `mono` (paths break anywhere); spread it only on a plain React Native Text. Below 1.3x nothing stacks, yet a 20 px browser font on a 320 px screen still
+    a word): `<Text>` applies it on the web to a label or title role (not `body`, `muted`
+    or `mono`) that may take more than one line. Running text (`body`, `muted`: a
+    description, show notes) keeps react-native-web's `overflow-wrap: break-word`, so a long
+    word or URL breaks onto the next line instead of ending in "..."; a label drawn in a
+    prose role spreads it itself where its cap lifts (`style={large ? WRAP_BETWEEN_WORDS :
+    undefined}`, as a plain React Native Text does). Below 1.3x nothing stacks, yet a 20 px browser font on a 320 px screen still
     squeezes words beside a rem-sized control: a row that puts text beside a control gives
     the text a rem min width and wraps (`flex-wrap`), so the control moves under it
     (`SettingRow`, `ListeningAsCard`); under large text a decorative sibling may go instead

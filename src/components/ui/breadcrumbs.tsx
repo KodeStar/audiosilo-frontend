@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Pressable, ScrollView } from 'react-native';
 
-import { linesFor, useLargeText } from '@/lib/text-scale';
+import { linesFor, useLargeText, WRAP_BETWEEN_WORDS } from '@/lib/text-scale';
 
 import { HORIZONTAL_SCROLLER } from './horizontal-scroller';
 import { Text } from './text';
@@ -77,6 +77,7 @@ export function BreadCrumbs({ crumbs }: { crumbs: Crumb[] }) {
         >
           <Text
             numberOfLines={linesFor(1, large)}
+            style={large ? WRAP_BETWEEN_WORDS : undefined}
             className={c.active ? 'font-sans-medium text-sm text-brand-ink' : 'text-sm'}
           >
             {c.label}

@@ -49,22 +49,30 @@ describe('Text', () => {
 describe('words stay whole on the web (fe#305)', () => {
   const style = (text: string) => StyleSheet.flatten(screen.getByText(text).props.style) ?? {};
 
-  it('wraps a text that may take more lines between words only, on the web', async () => {
+  it('wraps a label or title that may take more lines between words only, on the web', async () => {
     const os = jest.replaceProperty(Platform, 'OS', 'web');
     try {
       await render(
         <>
-          <Text>Frankenstein</Text>
-          <Text numberOfLines={2}>Two lines</Text>
-          <Text numberOfLines={1}>One line</Text>
+          <Text variant="label">Frankenstein</Text>
+          <Text variant="title" numberOfLines={2}>
+            Two lines
+          </Text>
+          <Text variant="caption">A caption</Text>
+          <Text variant="label" numberOfLines={1}>
+            One line
+          </Text>
           <Text variant="mono">Books/Author/Title.m4b</Text>
           <Text variant="stat">11h 6m</Text>
           <Text variant="display">Settings</Text>
-          <Text style={{ wordWrap: 'break-word' } as never}>Own</Text>
+          <Text variant="label" style={{ wordWrap: 'break-word' } as never}>
+            Own
+          </Text>
         </>,
       );
       expect(style('Frankenstein')).toMatchObject(WRAP_BETWEEN_WORDS);
       expect(style('Two lines')).toMatchObject(WRAP_BETWEEN_WORDS);
+      expect(style('A caption')).toMatchObject(WRAP_BETWEEN_WORDS);
       // Kept with the role's own style (tabular figures, the display cap).
       expect(style('11h 6m')).toMatchObject({
         ...WRAP_BETWEEN_WORDS,
@@ -82,8 +90,36 @@ describe('words stay whole on the web (fe#305)', () => {
     }
   });
 
+  it('lets running text break a word that does not fit onto the next line, on the web', async () => {
+    const os = jest.replaceProperty(Platform, 'OS', 'web');
+    try {
+      const url = 'https://example.com/a-very-long-show-notes-link-with-no-spaces';
+      await render(
+        <>
+          <Text variant="body">{url}</Text>
+          <Text variant="muted">A secondary line</Text>
+          <Text>Default role</Text>
+          <Text variant="muted" style={WRAP_BETWEEN_WORDS}>
+            A label in a prose role
+          </Text>
+        </>,
+      );
+      // No whole-word style: react-native-web's own overflow-wrap: break-word applies, so
+      // nothing ends in "..." (overflowX clip, textOverflow ellipsis).
+      for (const text of [url, 'A secondary line', 'Default role']) {
+        expect(style(text).wordWrap).toBeUndefined();
+        expect(style(text).overflowX).toBeUndefined();
+        expect(style(text).textOverflow).toBeUndefined();
+      }
+      // A label drawn in a prose role opts in itself.
+      expect(style('A label in a prose role')).toMatchObject(WRAP_BETWEEN_WORDS);
+    } finally {
+      os.restore();
+    }
+  });
+
   it('leaves native text alone: it already wraps between words', async () => {
-    await render(<Text>Frankenstein</Text>);
+    await render(<Text variant="label">Frankenstein</Text>);
     expect(style('Frankenstein').wordWrap).toBeUndefined();
   });
 });
