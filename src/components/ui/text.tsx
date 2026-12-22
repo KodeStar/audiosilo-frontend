@@ -158,7 +158,7 @@ export function Text({ variant = 'body', className, style, level, ...props }: Ap
   return (
     <RNText
       className={cn(variants[variant], contextClass, className)}
-      style={base || wrap ? [wrap, base, style] : style}
+      style={base || (wrap && style) ? [wrap, base, style] : (wrap ?? style)}
       maxFontSizeMultiplier={display ? DISPLAY_MAX_FONT_SCALE : undefined}
       {...heading}
       {...props}
