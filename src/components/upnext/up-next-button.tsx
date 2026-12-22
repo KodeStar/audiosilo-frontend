@@ -7,6 +7,7 @@ import { Icon } from '@/components/ui/icon';
 import { FOCUS_RING_CLASS, Text } from '@/components/ui/text';
 import { formatCount } from '@/lib/format';
 import { useLayout } from '@/lib/layout';
+import { SLOT_TEXT_MAX_SCALE } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
 import { tabularNums } from '@/theme/tabular-nums';
 import { useThemeColors } from '@/theme/use-theme-colors';
@@ -79,7 +80,7 @@ export function UpNextButton({ variant }: { variant: 'bar' | 'header' | 'dock' }
               the count). */}
           <Text
             style={tabularNums}
-            maxFontSizeMultiplier={1.3}
+            maxFontSizeMultiplier={SLOT_TEXT_MAX_SCALE}
             className="font-sans-bold text-[10px] web:text-[0.625rem] leading-[12px] web:leading-[0.75rem] text-primary-foreground"
           >
             {badgeText(count)}

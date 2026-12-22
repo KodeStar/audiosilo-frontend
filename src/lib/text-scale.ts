@@ -20,6 +20,11 @@ import { Dimensions, Platform, type TextStyle } from 'react-native';
  * (xxxLarge 1.35) and every accessibility size, and a 21 px browser font or more. */
 export const LARGE_TEXT_SCALE = 1.3;
 
+/** Text in a slot of fixed size follows the scale up to this, no further: the iOS tab
+ * accessory's two lines (`ACCESSORY_TEXT_MAX_SCALE`), the Up next count on its icon's
+ * corner, the A-Z rail's fixed-pitch letters. Elsewhere a layout changes shape instead. */
+export const SLOT_TEXT_MAX_SCALE = 1.3;
+
 /** The browser's default root font size, which a scale of 1 means. */
 const WEB_BASE_PX = 16;
 
