@@ -116,7 +116,8 @@ export function omnisearchFits(middle: number, tabs: number): boolean {
   return middle - tabs - MIDDLE_GAP >= OMNISEARCH_MIN;
 }
 
-/** The search icon button's width, beside the destinations when the field does not fit. */
+/** The search icon button's width (its `w-[38px]` below), beside the destinations when the
+ * field does not fit. */
 const SEARCH_ICON = 38;
 
 /**
@@ -225,7 +226,13 @@ export function TopBar() {
             onLayout={(e) => {
               const width = e.nativeEvent.layout.width;
               setTabs(width);
-              if (labels) setLabelled({ key: labelledKey, width });
+              if (labels) {
+                setLabelled((was) =>
+                  was?.key === labelledKey && was.width === width
+                    ? was
+                    : { key: labelledKey, width },
+                );
+              }
             }}
           >
             {TOP_BAR_TABS.map((d) => {
