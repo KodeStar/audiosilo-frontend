@@ -205,7 +205,8 @@ export function DialogContent({ children, showClose = true, ...props }: DialogCo
   const themed = useThemeColors();
   // Web: focus goes back to what had it once the dialog closes (Radix's own first-tabbable
   // focus moves it in).
-  const focus = useDialogFocus(props, false);
+  const { open } = DialogPrimitive.useRootContext();
+  const focus = useDialogFocus(props, false, open);
   return (
     <DialogPrimitive.Portal>
       <DialogFrame

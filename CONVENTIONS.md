@@ -6146,10 +6146,11 @@ tokens, type and components; its section 17 maps them onto these files.
     (iOS), escapes on the two-finger Z, and moves focus in on open (web: the panel,
     restored on close; native: an accessibility focus event on the title, else the panel). On the web
     it is a named `role="dialog"` with `aria-modal`. A Dialog or AlertDialog on the web
-    gives focus back to what had it once it closes, and an AlertDialog moves focus in to its
-    first control as it opens (a ConfirmDialog's Cancel), so Radix's focus scope traps Tab
-    (`useDialogFocus`, overlay.tsx: Radix returns focus only to a Trigger, and the alert's
-    focus-in only to its own Cancel part, neither of which callers use). A new full-page root that can sit
+    gives focus back to what had it once it closes (noted at the render that opens it, so a
+    field's autoFocus does not lose it), and an AlertDialog moves focus in to its first
+    control as it opens (a ConfirmDialog's Cancel), so Radix's focus scope traps Tab (`useDialogFocus`, overlay.tsx: Radix returns focus only to a
+    Trigger, and the alert's focus-in only to its own Cancel part, neither of which callers
+    use). A new full-page root that can sit
     behind a sheet, or that opens a Dialog, Select or menu of its own, spreads the props too.
   - **Toasts** (`toast.tsx`, `toastDuration`): with a screen reader on
     (`src/lib/screen-reader.ts`), a toast with an action stays until dismissed and a

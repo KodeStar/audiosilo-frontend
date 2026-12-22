@@ -77,18 +77,34 @@ describe('useDialogFocus', () => {
     const { opener, content, cancel } = page();
     opener.focus();
     const own = jest.fn((event: Event) => event.preventDefault());
-    const { result } = await renderHook(() => useDialogFocus({ onOpenAutoFocus: own }, true));
+    const { result } = await renderHook(() => useDialogFocus({ onOpenAutoFocus: own }, true, true));
     fire(content, result.current.onOpenAutoFocus!);
     expect(own).toHaveBeenCalledTimes(1);
     expect(document.activeElement).toBe(opener);
-    const { result: plain } = await renderHook(() => useDialogFocus({}, true));
+    const { result: plain } = await renderHook(() => useDialogFocus({}, true, true));
     fire(content, plain.current.onOpenAutoFocus!);
     expect(document.activeElement).toBe(cancel);
   });
 
+  // A field's autoFocus takes the focus in as the content mounts, so Radix sends no open
+  // event: what had the focus is noted at the render that opens the dialog.
+  it('gives focus back after a dialog whose field took the focus as it mounted', async () => {
+    Platform.OS = 'web';
+    const { opener, content, cancel } = page();
+    opener.focus();
+    const { result, rerender } = await renderHook(
+      ({ open }: { open: boolean }) => useDialogFocus({}, false, open),
+      { initialProps: { open: false } },
+    );
+    await rerender({ open: true });
+    cancel.focus();
+    fire(content, result.current.onCloseAutoFocus!);
+    expect(document.activeElement).toBe(opener);
+  });
+
   it('does nothing off the web', async () => {
     Platform.OS = 'ios';
-    const { result } = await renderHook(() => useDialogFocus({}, true));
+    const { result } = await renderHook(() => useDialogFocus({}, true, true));
     expect(result.current).toEqual({});
   });
 });

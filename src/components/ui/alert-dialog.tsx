@@ -50,7 +50,8 @@ const Content = withFlatStyle(AlertDialogPrimitive.Content);
  * Cancel a confirmation puts first), Tab stays inside, and focus goes back to what had it
  * once it closes (`useDialogFocus`). */
 export function AlertDialogContent(props: AlertDialogContentProps) {
-  const focus = useDialogFocus(props, true);
+  const { open } = AlertDialogPrimitive.useRootContext();
+  const focus = useDialogFocus(props, true, open);
   return (
     <AlertDialogPrimitive.Portal>
       <DialogFrame

@@ -159,16 +159,23 @@ export type DialogAutoFocus = {
  * its Trigger, so it was lost; and AlertDialog moves focus in only to its own Cancel
  * part, which callers do not use (plain Buttons), so focus stayed on the button behind
  * the dialog and Tab left it (Radix's FocusScope traps Tab only once focus is inside).
- * These remember what had focus as the dialog opened and give it back on close; with
- * `firstControl` they move focus to the dialog's first control (a ConfirmDialog's
- * Cancel, first in its footer), else Radix's own first-tabbable focus stands.
+ * These remember what had focus as the dialog opened (`noteOpener` at the opening render,
+ * else at Radix's open event) and give it back on close; with `firstControl` they move
+ * focus to the dialog's first control (a ConfirmDialog's Cancel, first in its footer);
+ * without it Radix's own first-tabbable focus stands.
  */
-export function dialogFocus(firstControl: boolean): Required<DialogAutoFocus> {
+export function dialogFocus(
+  firstControl: boolean,
+): Required<DialogAutoFocus> & { noteOpener: () => void } {
   let opener: HTMLElement | null = null;
+  const noteOpener = () => {
+    const active = document.activeElement;
+    opener = active instanceof HTMLElement && active !== document.body ? active : null;
+  };
   return {
+    noteOpener,
     onOpenAutoFocus: (event) => {
-      const active = document.activeElement;
-      opener = active instanceof HTMLElement ? active : null;
+      if (!opener) noteOpener();
       const content = event.target;
       if (!firstControl || !(content instanceof HTMLElement)) return;
       event.preventDefault();
@@ -187,9 +194,21 @@ export function dialogFocus(firstControl: boolean): Required<DialogAutoFocus> {
 }
 
 /** `dialogFocus` for a dialog content part, after the caller's own handlers (a caller
- * that prevents the default keeps the focus where it put it). Nothing off the web. */
-export function useDialogFocus(props: DialogAutoFocus, firstControl: boolean): DialogAutoFocus {
+ * that prevents the default keeps the focus where it put it). `open` is the dialog root's:
+ * what had the focus is noted at the render that opens it, since a field's autoFocus takes
+ * the focus in as the content mounts and Radix then sends no open event. Nothing off the
+ * web. */
+export function useDialogFocus(
+  props: DialogAutoFocus,
+  firstControl: boolean,
+  open: boolean,
+): DialogAutoFocus {
   const [focus] = useState(() => dialogFocus(firstControl));
+  const [opened, setOpened] = useState(false);
+  if (open !== opened) {
+    setOpened(open);
+    if (open && Platform.OS === 'web') focus.noteOpener();
+  }
   if (Platform.OS !== 'web') return {};
   return {
     onOpenAutoFocus: (event) => {
