@@ -182,11 +182,6 @@ function GenerateBody({ model, title }: { model: GenerateModel; title?: string }
                 />
               </View>
             ) : null}
-            {blocked ? (
-              <Text testID="generate-blocked" variant="muted" className="text-warning">
-                {t(blocked)}
-              </Text>
-            ) : null}
           </View>
         </ScrollView>
       ) : unread === 'failed' ? (
@@ -203,6 +198,13 @@ function GenerateBody({ model, title }: { model: GenerateModel; title?: string }
         <SkeletonText lines={4} className="py-1" />
       )}
 
+      {/* Why Generate is held back stays beside the button, never below the scroller's
+          fold (a long series pushes the estimate's end out of view on a phone). */}
+      {blocked ? (
+        <Text testID="generate-blocked" variant="muted" className="text-warning">
+          {t(blocked)}
+        </Text>
+      ) : null}
       {offline ? <Text variant="muted">{t('bridge.generate.offline')}</Text> : null}
       <DialogFooter>
         <Button
