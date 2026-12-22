@@ -1,6 +1,7 @@
 import { sameConnection } from '@/lib/connection-id';
-import { getItem, removeItem, setItem } from '@/lib/storage';
-import { CAST_REJOIN_KEY, isRecord } from '@/lib/storage-keys';
+import { randomBytes, toHex } from '@/lib/random';
+import { getItem, getItemStrict, removeItem, setItem } from '@/lib/storage';
+import { CAST_REJOIN_KEY, CAST_SENDER_KEY, isRecord } from '@/lib/storage-keys';
 
 import type { CastMediaStatus } from './types';
 
@@ -12,7 +13,9 @@ import type { CastMediaStatus } from './types';
  * while the record is younger than a cast token's life, and after a Wi-Fi drop once the Wi-Fi is
  * back, within `DROP_REJOIN_MS`. An end the app asked for (Stop casting, the car taking the book,
  * the Cast dialog's or notification's stop, which end with no error) drops the record, as does a
- * play on the phone since: two players of one book are worse than a missed rejoin.
+ * play on the phone since: two players of one book are worse than a missed rejoin. Only media this
+ * install sent (its `castSender` mark) is taken back: a cast the same person started from another
+ * of their devices meanwhile is left to that device.
  */
 
 /** A record older than this (ms) is never rejoined: the receiver's cast token (24 h) is over. */
@@ -67,18 +70,64 @@ export function isNetworkEnd(error: string | undefined): boolean {
 }
 
 /**
- * Is what a rejoined receiver plays this record's to take back? Media of ours (an item that
- * names its book, `customData`), not idle, of the record's person when it names one. Anything
- * else (nothing, another sender's media, another person's book) is left as it is.
+ * Is what a joined receiver plays this device's to take back? Media this install sent (its
+ * `sender` mark and a book in the item's `customData`), not idle, of the record's person when it
+ * names one. Anything else (nothing, another app's media, the same person's cast from another of
+ * their devices, another person's book) is left as it is.
  */
 export function holdsOurCast(
   status: CastMediaStatus | null | undefined,
-  record: Pick<RejoinRecord, 'connectionId'>,
+  mine: { sender: string; connectionId?: string },
 ): boolean {
   const book = status?.book;
   if (!status || !book || status.playerState === 'idle') return false;
-  return !record.connectionId || sameConnection(book.connectionId, record.connectionId);
+  if (!mine.sender || status.sender !== mine.sender) return false;
+  return !mine.connectionId || sameConnection(book.connectionId, mine.connectionId);
 }
+
+/** This install's mark on what it casts, read (or made and saved) once. */
+export type CastSender = {
+  /** The mark, once `ready` has settled (none before: nothing is sent with a mark then). */
+  id(): string | undefined;
+  ready(): Promise<string>;
+};
+
+export function createCastSender(
+  store: { get(): Promise<unknown>; set(v: string): Promise<void> } = {
+    get: () => getItemStrict<unknown>(CAST_SENDER_KEY),
+    set: (v) => setItem(CAST_SENDER_KEY, v),
+  },
+  make: () => string = () => toHex(randomBytes(8)),
+): CastSender {
+  let id: string | undefined;
+  let loading: Promise<string> | undefined;
+  return {
+    id: () => id,
+    ready() {
+      loading ??= (async () => {
+        let stored: unknown;
+        try {
+          stored = await store.get();
+        } catch {
+          // Unreadable: a mark for this launch only, the stored one never overwritten.
+          id = make();
+          return id;
+        }
+        if (typeof stored === 'string' && stored) {
+          id = stored;
+          return id;
+        }
+        id = make();
+        await store.set(id).catch(() => undefined);
+        return id;
+      })();
+      return loading;
+    },
+  };
+}
+
+/** The app's one mark (`startCastSync`). */
+export const castSender = createCastSender();
 
 /** The stored record, read once and kept in memory after (every phone play asks whether
  * there is one to drop). */
@@ -90,6 +139,7 @@ export type RejoinRecords = {
   /** The live session casts a book of `connectionId`'s: the record names that person (a session
    * that took the route with nothing loaded names none). A dropped record is left as it is. */
   named(connectionId: string): Promise<void>;
+
   clear(): Promise<void>;
 };
 

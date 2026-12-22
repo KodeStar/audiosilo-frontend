@@ -1,4 +1,5 @@
 import {
+  createCastSender,
   createRejoinRecords,
   DROP_REJOIN_MS,
   holdsOurCast,
@@ -62,17 +63,52 @@ describe('the Cast rejoin record', () => {
     expect(isNetworkEnd('CANCELED')).toBe(false);
   });
 
-  it('takes back only media of ours, of the same person, that is not idle', () => {
+  it('takes back only media this install sent, of the same person, that is not idle', () => {
     const book = { connectionId: 'srv.1', libraryId: 2, path: 'A' };
-    const playing = { playerState: 'playing' as const, position: 1, rate: 1, book };
-    expect(holdsOurCast(playing, { connectionId: 'srv.1' })).toBe(true);
-    expect(holdsOurCast({ ...playing, playerState: 'paused' }, {})).toBe(true);
-    // Allowed above; denied: another person's book, another sender's media, nothing, idle.
-    expect(holdsOurCast(playing, { connectionId: 'srv.2' })).toBe(false);
-    expect(holdsOurCast({ ...playing, book: null }, {})).toBe(false);
-    expect(holdsOurCast(null, {})).toBe(false);
-    expect(holdsOurCast(undefined, {})).toBe(false);
-    expect(holdsOurCast({ ...playing, playerState: 'idle' }, {})).toBe(false);
+    const playing = { playerState: 'playing' as const, position: 1, rate: 1, book, sender: 'me' };
+    const me = { sender: 'me' };
+    expect(holdsOurCast(playing, { ...me, connectionId: 'srv.1' })).toBe(true);
+    expect(holdsOurCast({ ...playing, playerState: 'paused' }, me)).toBe(true);
+    // Allowed above; denied: another person's book, the same person's cast from another of
+    // their devices (another mark, or none: an older build), another app's media, nothing, idle.
+    expect(holdsOurCast(playing, { ...me, connectionId: 'srv.2' })).toBe(false);
+    expect(holdsOurCast({ ...playing, sender: 'tablet' }, { ...me, connectionId: 'srv.1' })).toBe(
+      false,
+    );
+    expect(holdsOurCast({ ...playing, sender: null }, me)).toBe(false);
+    expect(holdsOurCast(playing, { sender: '' })).toBe(false);
+    expect(holdsOurCast({ ...playing, book: null }, me)).toBe(false);
+    expect(holdsOurCast(null, me)).toBe(false);
+    expect(holdsOurCast(undefined, me)).toBe(false);
+    expect(holdsOurCast({ ...playing, playerState: 'idle' }, me)).toBe(false);
+  });
+
+  it('keeps one mark per install: read once, made and saved only when there is none', async () => {
+    let stored: unknown = null;
+    const store = {
+      get: jest.fn(async () => stored),
+      set: jest.fn(async (v: string) => {
+        stored = v;
+      }),
+    };
+    const first = createCastSender(store, () => 'made-1');
+    expect(first.id()).toBeUndefined();
+    expect(await first.ready()).toBe('made-1');
+    expect(await first.ready()).toBe('made-1');
+    expect(first.id()).toBe('made-1');
+    expect(store.get).toHaveBeenCalledTimes(1);
+    expect(stored).toBe('made-1');
+    // The next launch reads it back.
+    const next = createCastSender(store, () => 'made-2');
+    expect(await next.ready()).toBe('made-1');
+    expect(store.set).toHaveBeenCalledTimes(1);
+    // Unreadable storage: a mark for this launch, the stored one never overwritten.
+    const broken = createCastSender(
+      { get: async () => Promise.reject(new Error('io')), set: store.set },
+      () => 'made-3',
+    );
+    expect(await broken.ready()).toBe('made-3');
+    expect(stored).toBe('made-1');
   });
 
   it('writes, marks a drop and clears through storage, read once', async () => {

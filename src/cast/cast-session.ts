@@ -13,6 +13,8 @@ import { castFilePath, castStreamOffset, receiverContentId, receiverSlot } from 
 import { castCovers, CastBlockedError, type PrepareCast, prepareCast } from './cast-prepare';
 import {
   castRejoins,
+  type CastSender,
+  castSender,
   holdsOurCast,
   isNetworkEnd,
   REJOIN_WAIT_MS,
@@ -65,20 +67,24 @@ function explain(err: unknown, deviceName: string | null) {
 }
 
 /**
- * A session resumed with media of ours playing while the app has no book loaded (it was
- * killed or relaunched mid-cast): take that book into the store the way the Android car
+ * A session resumed with media this install sent playing while the app has no book loaded (it
+ * was killed or relaunched mid-cast): take that book into the store the way the Android car
  * adoption does (`adoptLoaded`: no reload, the receiver's place and speed, its play state),
  * then give the cast route the queue the store built, so seeks and file jumps work and the
- * book can come back to the phone when the session ends.
+ * book can come back to the phone when the session ends. Another device's cast (`sender`) is
+ * left to it.
  */
 async function adoptReceiverBook(
   router: RoutedPlaybackService,
   cast: CastPlaybackService,
   remote: CastRemote,
+  sender: string,
 ): Promise<boolean> {
   const status = await remote.readStatus();
   const book = status?.book;
-  if (!status || !book || !holdsOurCast(status, {}) || router.castRoute() !== cast) return false;
+  if (!status || !book || !holdsOurCast(status, { sender }) || router.castRoute() !== cast) {
+    return false;
+  }
   const contentId = receiverContentId(status);
   const currentFile = castFilePath(contentId);
   if (contentId && !currentFile) return false;
@@ -122,6 +128,11 @@ function phonePlaying(router: RoutedPlaybackService | null): boolean {
   );
 }
 
+/** `remote` with every load marked as this install's (`CastQueueLoad.sender`). */
+function markedRemote(remote: CastRemote, sender: string): CastRemote {
+  return { ...remote, load: (request) => remote.load({ ...request, sender }) };
+}
+
 /** A status read of a receiver just joined, asked twice before it counts as no answer. */
 async function readJoined(remote: CastRemote) {
   const first = await remote.readStatus();
@@ -145,10 +156,13 @@ export function startCastSync(
     /** Calls back each time the device is on its local network again (`watchLanBack`). */
     watchLan?: (fn: () => void) => () => void;
     now?: () => number;
+    /** This install's mark on what it casts. */
+    sender?: CastSender;
   } = {},
 ): () => void {
   const driver = deps.driver ?? castDriver;
   const prepare = deps.prepare ?? prepareCast;
+  const senders = deps.sender ?? castSender;
   const records = deps.rejoin !== undefined ? deps.rejoin : defaultRejoins();
   const now = deps.now ?? Date.now;
   let stopped = false;
@@ -212,23 +226,32 @@ export function startCastSync(
   const connect = async (
     gen: number,
     kind: 'started' | 'resumed' | 'rejoined',
-    { remote, deviceName, deviceId }: ConnectedCast,
+    { remote: sdkRemote, deviceName, deviceId }: ConnectedCast,
   ) => {
     // The receiver a session that is ending leaves is read first (its final read).
     if (finalRead) await finalRead;
     if (gen !== generation || stopped) return;
     await bootstrapPlayback(); // the session's books need the stores hydrated
     if (gen !== generation || stopped) return;
+    // What this session loads carries this install's mark (a rejoin checks it).
+    const sender = await senders.ready();
+    if (gen !== generation || stopped) return;
+    const remote = markedRemote(sdkRemote, sender);
     if (kind === 'rejoined') {
-      // Joined again by the app: only media of ours, still playing or paused there, is taken
-      // back. Anything else (the TV stopped meanwhile, another sender's media) is left as it
-      // is, the receiver never stopped: not ours to stop.
+      // Joined again by the app: only media this install sent, still playing or paused there,
+      // is taken back. Anything else (the TV stopped meanwhile, another app's media, a cast the
+      // same person started from another of their devices) is left as it is, the receiver
+      // never stopped: not ours to stop, and nothing said.
       // A record that names no person never had a book of this phone's on the receiver
       // (`RejoinRecords.named`): whatever plays there is another sender's.
       const record = (await records?.read()) ?? null;
       const status = await readJoined(remote);
       if (gen !== generation || stopped) return;
-      if (!record?.connectionId || !holdsOurCast(status, record) || phonePlaying(currentRouter())) {
+      if (
+        !record?.connectionId ||
+        !holdsOurCast(status, { sender, connectionId: record.connectionId }) ||
+        phonePlaying(currentRouter())
+      ) {
         leaveRejoin(`nothing of ours on the receiver (${status?.playerState ?? 'none'})`);
         return;
       }
@@ -274,7 +297,7 @@ export function startCastSync(
               remember(deviceId);
               return;
             }
-            const adopted = await adoptReceiverBook(router, cast, remote);
+            const adopted = await adoptReceiverBook(router, cast, remote, sender);
             if (router.castRoute() !== cast) return;
             if (kind === 'rejoined' && !adopted) {
               // The receiver's book could not be taken (another person's, gone from the server):

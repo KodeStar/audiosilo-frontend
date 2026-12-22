@@ -39,6 +39,9 @@ export type CastQueueLoad = {
   book: BookRef;
   /** The book's title and cover for the queue's container metadata. */
   title: string;
+  /** This install's mark (`castSender`), carried in every item's `customData`: a rejoin takes
+   * back only media this device sent. */
+  sender?: string;
 };
 
 /** The receiver's player state (the Cast `MediaPlayerState`, lower-case). */
@@ -65,6 +68,8 @@ export type CastMediaStatus = {
   rate: number;
   /** The book named in the current item's `customData` (ours), else null. */
   book?: BookRef | null;
+  /** The mark of the install that sent the current item (`CastQueueLoad.sender`), else null. */
+  sender?: string | null;
 };
 
 /** A status read distinguishes a receiver with no media (null) from no answer (undefined). */

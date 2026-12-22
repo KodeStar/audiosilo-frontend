@@ -12,6 +12,11 @@ jest.mock('@/playback/store', () => ({
   initializePlayback: () => mockInitialize(),
   usePlayer: { getState: () => mockPlayer },
 }));
+// This install's mark on what it casts: what the statuses below carry as `sender`.
+jest.mock('./cast-rejoin', () => ({
+  ...jest.requireActual('./cast-rejoin'),
+  castSender: { id: () => 'me', ready: async () => 'me' },
+}));
 jest.mock('@/stores/session', () => {
   // Every `onConnectionRemoved` handler (modules register theirs as they load).
   const removed: ((id: string) => void)[] = [];
@@ -383,6 +388,7 @@ describe('startCastSync', () => {
       position: 321,
       rate: 1.5,
       customIndex: 1,
+      sender: 'me',
       book: { connectionId: 'srv.1', libraryId: 2, path: 'A/B' },
     });
     const stop = startCastSync({ driver, prepare: async () => ({ items: [] }) });
@@ -414,6 +420,7 @@ describe('startCastSync', () => {
       currentItemId: 42,
       queueItemIds: [42, 67],
       queueContentIds: [url('A/B 2.mp3'), url('A/B 1.mp3')],
+      sender: 'me',
       book: { connectionId: 'c', libraryId: 2, path: 'A' },
     });
     const stop = startCastSync({ driver });
@@ -444,6 +451,7 @@ describe('startCastSync', () => {
       currentItemId: null,
       queueItemIds: [42, 67],
       queueContentIds: [url('A/B 2.mp3'), url('A/B 3.mp3')],
+      sender: 'me',
       book: { connectionId: 'c', libraryId: 2, path: 'A' },
     });
     const stop = startCastSync({ driver });
@@ -466,6 +474,7 @@ describe('startCastSync', () => {
       position: 20,
       rate: 1,
       customIndex: 0,
+      sender: 'me',
       book: { connectionId: 'srv.1', libraryId: 2, path: 'B' },
       contentId: 'https://h/stream?path=B.mp3&transcode=1&t=1800',
     });
@@ -487,6 +496,7 @@ describe('startCastSync', () => {
       position: 80,
       rate: 1,
       customIndex: 0,
+      sender: 'me',
       book: { connectionId: 'srv.1', libraryId: 2, path: 'B' },
     });
     const stop = startCastSync({ driver, prepare: async () => ({ items: [] }) });
@@ -637,6 +647,7 @@ describe('Android rejoin (fe#593, fe#352 A4)', () => {
       rate: 1,
       customIndex: 0,
       book: BOOK,
+      sender: 'me',
     });
 
   function rejoinDriver() {
@@ -930,6 +941,103 @@ describe('Android rejoin (fe#593, fe#352 A4)', () => {
     for (const fn of removed) fn('srv.1');
     await flush();
     expect(value()).toBeNull();
+    stop();
+  });
+
+  it("leaves the same person's cast from another of their devices, saying nothing", async () => {
+    const { records, value } = memoryRecords(RECORD);
+    const driver = rejoinDriver();
+    const stop = startCastSync({
+      driver,
+      rejoin: records,
+      now: () => NOW,
+      watchLan: () => () => {},
+    });
+    await flush();
+    // The tablet cast the same person's book there meanwhile: its media carries its own mark.
+    const rx = remote();
+    jest.mocked(rx.readStatus).mockResolvedValue({
+      playerState: 'playing',
+      position: 61,
+      rate: 1,
+      customIndex: 0,
+      book: BOOK,
+      sender: 'tablet',
+    });
+    driver.fire({ type: 'starting' });
+    driver.fire({ type: 'started', remote: rx, deviceName: 'Upstairs TV', deviceId: 'tv-1' });
+    await flush();
+    await flush();
+    expect(driver.endSession).toHaveBeenCalledWith(false);
+    expect(mockAdopt).not.toHaveBeenCalled();
+    expect(rx.load).not.toHaveBeenCalled();
+    expect(rx.pause).not.toHaveBeenCalled();
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(useCast.getState().status).toBe('off');
+    expect(currentRouter()?.castRoute() ?? null).toBeNull();
+    expect(value()).toBeNull();
+    stop();
+  });
+
+  it("never adopts another device's cast in a session the SDK resumed by itself", async () => {
+    const { records } = memoryRecords();
+    const driver = rejoinDriver();
+    const rx = remote();
+    jest.mocked(rx.readStatus).mockResolvedValue({
+      playerState: 'playing',
+      position: 61,
+      rate: 1,
+      customIndex: 0,
+      book: BOOK,
+      sender: 'tablet',
+    });
+    jest.mocked(driver.current).mockResolvedValue({ remote: rx, deviceId: 'tv-1' });
+    const stop = startCastSync({
+      driver,
+      prepare: async () => ({ items: [] }),
+      rejoin: records,
+      now: () => NOW,
+      watchLan: () => () => {},
+    });
+    await flush();
+    await flush();
+    expect(driver.rejoin).not.toHaveBeenCalled();
+    expect(mockAdopt).not.toHaveBeenCalled();
+    expect(rx.load).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("marks every load this phone sends with this install's mark", async () => {
+    const phone = emittingEngine();
+    const router = routed(phone.engine);
+    const tracks = [{ id: '2:B/1.mp3', url: 'file:///1.mp3', title: 'B', duration: 600 }];
+    await router.load(tracks, 0, 10, [], BOOK);
+    phone.emit({ state: 'paused', trackIndex: 0, position: 10 });
+    const driver = rejoinDriver();
+    const stop = startCastSync({
+      driver,
+      prepare: async () => ({
+        items: [
+          {
+            index: 0,
+            url: 'https://h/s?token=CAST',
+            contentType: 'audio/mpeg',
+            title: 'B',
+            transcoded: false,
+            duration: 600,
+          },
+        ],
+      }),
+      rejoin: memoryRecords().records,
+      now: () => NOW,
+      watchLan: () => () => {},
+    });
+    await flush();
+    const rx = remote();
+    driver.fire({ type: 'started', remote: rx, deviceId: 'tv-1' });
+    await flush();
+    await flush();
+    expect(rx.load).toHaveBeenCalledWith(expect.objectContaining({ sender: 'me', book: BOOK }));
     stop();
   });
 });

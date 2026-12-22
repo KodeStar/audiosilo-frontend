@@ -28,27 +28,29 @@ function defined<T extends Json>(obj: T): Partial<T> {
 }
 
 /** The custom data every item carries: its track index and the book, so a status (and a
- * sender that reconnects later) can say what is playing. */
-export function itemCustomData(item: CastItem, book: BookRef): Json {
+ * sender that reconnects later) can say what is playing, and the mark of the install that sent
+ * it (`sender`, when known), so a rejoin tells this device's cast from another's. */
+export function itemCustomData(item: CastItem, book: BookRef, sender?: string): Json {
   return {
     index: item.index,
     connectionId: book.connectionId,
     libraryId: book.libraryId,
     path: book.path,
+    ...(sender ? { sender } : {}),
   };
 }
 
 /** A queue item's media information (`MediaInfo`): the stream URL as both content id and
  * content URL (newer receivers read the URL; the id is what the status echoes back), a
  * buffered (not live) stream, and music-track metadata so the TV shows the book. */
-export function mediaInfoOf(item: CastItem, book: BookRef): Json {
+export function mediaInfoOf(item: CastItem, book: BookRef, sender?: string): Json {
   return defined({
     contentId: item.url,
     contentUrl: item.url,
     contentType: item.contentType,
     streamType: 'buffered',
     streamDuration: item.duration,
-    customData: itemCustomData(item, book),
+    customData: itemCustomData(item, book, sender),
     metadata: defined({
       type: 'musicTrack',
       title: item.title,
@@ -66,10 +68,10 @@ export function mediaInfoOf(item: CastItem, book: BookRef): Json {
 export function nativeLoadRequest(load: CastQueueLoad): Json {
   const items = load.items.map((item) =>
     defined({
-      mediaInfo: mediaInfoOf(item, load.book),
+      mediaInfo: mediaInfoOf(item, load.book, load.sender),
       autoplay: true,
       preloadTime: 10,
-      customData: itemCustomData(item, load.book),
+      customData: itemCustomData(item, load.book, load.sender),
     }),
   );
   const cover = load.items[0]?.cover;
@@ -171,5 +173,6 @@ export function fromSdkStatus(s: SdkStatus | null | undefined): CastMediaStatus 
     position: Number.isFinite(s.streamPosition) ? (s.streamPosition as number) : NaN,
     rate: s.playbackRate && s.playbackRate > 0 ? s.playbackRate : 1,
     book: bookOfCustomData(custom),
+    sender: typeof custom?.sender === 'string' && custom.sender ? custom.sender : null,
   };
 }

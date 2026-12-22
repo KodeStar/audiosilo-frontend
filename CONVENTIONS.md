@@ -5642,8 +5642,11 @@ on first need). NOT device-verified (no Cast device yet).
   off a rejoin still looking), a removed connection's (`onConnectionRemoved`), and a play on
   the phone's own engine since (two players of one book are worse than a missed rejoin). The
   rejoined session's `started` (or the SDK's own `resumed` of that device while the rejoin
-  looks) is taken only when the receiver holds media of ours, not idle, of the record's person
-  (`holdsOurCast`), and nothing plays here, checked again as it takes the route: it takes the
+  looks) is taken only when the receiver holds media this install sent, not idle, of the
+  record's person (`holdsOurCast`), and nothing plays here: every item a session loads carries
+  this install's random mark (`castSender`, `CAST_SENDER_KEY`, `customData.sender`), so a cast
+  the same person started from another of their devices meanwhile is left to that device, said
+  to nobody (an SDK resume adopts only marked media of this install too); checked again as it takes the route: it takes the
   route without a handover (`beginCast(cast, { adopt: true })`: the book the phone took back at
   a drop would reload the TV at that older place) and the store adopts the receiver's book
   (`adoptReceiverBook`). Until that book is adopted (`loadedBook`) the router forwards none of

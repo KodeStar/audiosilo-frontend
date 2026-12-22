@@ -22,6 +22,7 @@ describe('storage keys', () => {
       CAR_RESUMABLE_KEY: 'audiosilo.carResumable',
       CAR_SNAPSHOT_WRITTEN_KEY: 'audiosilo.carSnapshotWritten',
       CAST_REJOIN_KEY: 'audiosilo.castRejoin',
+      CAST_SENDER_KEY: 'audiosilo.castSender',
       LIBRARY_SELECTION_KEY: 'audiosilo.librarySelection',
       TIME_SAVED_KEY: 'audiosilo.timeSaved',
       DRIFT_STORAGE_KEY: 'audiosilo.driftOffs',
