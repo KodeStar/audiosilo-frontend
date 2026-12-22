@@ -82,4 +82,39 @@ describe('BookListRow', () => {
     );
     expect(screen.getByText('25%')).toBeTruthy();
   });
+
+  // fe#305, audit C7: with columns the state shows in the progress column, so the row's
+  // name says it too (title, byline, state), as the phone line's words do.
+  it("names a wide row's state as its progress column shows it", async () => {
+    const at = (position: number, finished = false) =>
+      ({
+        library_id: 1,
+        path: omnibus.rel_path,
+        position,
+        duration: 7200,
+        finished,
+        updated_at: '2026-10-01T00:00:00Z',
+      }) as Progress;
+    const row = (progress?: Progress) => (
+      <BookListRow
+        connectionId="c"
+        libraryId={1}
+        book={omnibus}
+        progress={progress}
+        columns="some"
+      />
+    );
+    await render(row(at(1800)));
+    expect(
+      screen.getByLabelText('The Mistborn Trilogy, Brandon Sanderson · Mistborn #1, 25% listened'),
+    ).toBeTruthy();
+    await render(row(at(7200, true)));
+    expect(
+      screen.getByLabelText('The Mistborn Trilogy, Brandon Sanderson · Mistborn #1, Finished'),
+    ).toBeTruthy();
+    await render(row());
+    expect(
+      screen.getByLabelText('The Mistborn Trilogy, Brandon Sanderson · Mistborn #1'),
+    ).toBeTruthy();
+  });
 });

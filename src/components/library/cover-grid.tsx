@@ -167,7 +167,9 @@ export function CoverTileSkeleton({ width }: { width: number }) {
  * (narrator, length, progress: text only, nothing pressable), and an optional trailing
  * slot (a menu button: keep any button in it a sibling of the row's own press, never
  * nested). The surface wraps both, so the trailing button sits inside the row's card,
- * not in a gutter beside it; the press covers the rest of the card.
+ * not in a gutter beside it; the press covers the rest of the card. `state` is what the
+ * `aside` columns show of the book's state ("40% listened"), for the row's accessible
+ * name (the columns themselves are text a screen reader would not reach as one row).
  */
 export function CoverListRow({
   connectionId,
@@ -179,6 +181,7 @@ export function CoverListRow({
   coverVersion,
   onPress,
   aside,
+  state,
   trailing,
 }: {
   connectionId: string;
@@ -190,6 +193,7 @@ export function CoverListRow({
   coverVersion?: string;
   onPress: () => void;
   aside?: ReactElement | null;
+  state?: string;
   trailing?: ReactElement | null;
 }) {
   return (
@@ -197,7 +201,7 @@ export function CoverListRow({
       <PressableRow
         onPress={onPress}
         accessibilityRole="button"
-        accessibilityLabel={[title, subtitle].filter(Boolean).join(', ')}
+        accessibilityLabel={[title, subtitle, state].filter(Boolean).join(', ')}
         // The surface is the wrapper's; the press keeps only its hover/pressed fill.
         className="min-h-[64px] flex-1 flex-row items-center gap-3 border-0 bg-transparent px-2 py-2"
       >
