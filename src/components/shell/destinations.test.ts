@@ -21,7 +21,13 @@ import {
   wideIcon,
   wideLabelKey,
 } from './destinations';
-import { OMNISEARCH_MIN, omnisearchFits, serverLine, serverLineLabel } from './top-bar';
+import {
+  OMNISEARCH_MIN,
+  omnisearchFits,
+  serverLine,
+  serverLineLabel,
+  tabLabelsFit,
+} from './top-bar';
 /* eslint-enable import/first */
 
 describe('destinations', () => {
@@ -218,5 +224,17 @@ describe('omnisearchFits', () => {
 
   it('counts an unmeasured bar as fitting', () => {
     expect(omnisearchFits(0, 0)).toBe(true);
+  });
+});
+
+describe('tabLabelsFit', () => {
+  it('fits the labelled destinations beside the search icon button, or not', () => {
+    expect(tabLabelsFit(400 + 16 + 38, 400)).toBe(true);
+    expect(tabLabelsFit(400 + 16 + 38 - 1, 400)).toBe(false);
+  });
+
+  it('counts unknown widths (before the first layout) as fitting', () => {
+    expect(tabLabelsFit(0, 400)).toBe(true);
+    expect(tabLabelsFit(300, 0)).toBe(true);
   });
 });

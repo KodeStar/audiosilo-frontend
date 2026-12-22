@@ -272,6 +272,27 @@ describe('TopBar', () => {
     expect(screen.queryByText('Library')).toBeNull();
   });
 
+  // fe#305: at a 32 px browser font the labelled tabs ran under the mark at 1280 and
+  // covered "AudioSilo" at 1024. Where they do not fit, the desktop drops to icons.
+  it('drops the destination labels on a desktop whose middle is too narrow for them', async () => {
+    await render(<TopBar />);
+    const layout = async (id: string, width: number) =>
+      fireEvent(screen.getByTestId(id), 'layout', {
+        nativeEvent: { layout: { x: 0, y: 0, width, height: 38 } },
+      });
+    await layout('top-bar-tabs', 520);
+    await layout('top-bar-middle', 560);
+    expect(screen.queryByText('Library')).toBeNull();
+    expect(screen.getByLabelText('Library')).toBeTruthy();
+    // The icons' narrower width is not taken for the labels' own.
+    await layout('top-bar-tabs', 180);
+    await layout('top-bar-middle', 560);
+    expect(screen.queryByText('Library')).toBeNull();
+    // A wider window has room again.
+    await layout('top-bar-middle', 900);
+    expect(screen.getByText('Library')).toBeTruthy();
+  });
+
   it('opens the command palette from the omnisearch on web', async () => {
     const prevOS = Platform.OS;
     Platform.OS = 'web';
