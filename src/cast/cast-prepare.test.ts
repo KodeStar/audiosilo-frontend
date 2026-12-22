@@ -74,9 +74,10 @@ describe('prepareCast', () => {
     const first = await prepareCast(TRACKS, BOOK);
     expect(first.items[0].cover).toBeUndefined();
     expect(mockFetch).toHaveBeenCalledTimes(1);
-    expect(mockFetch).toHaveBeenCalledWith(expect.stringContaining('token=CAST-TOKEN'), {
-      method: 'HEAD',
-    });
+    expect(mockFetch).toHaveBeenCalledWith(
+      expect.stringContaining('token=CAST-TOKEN'),
+      expect.objectContaining({ method: 'HEAD' }),
+    );
     expect(mockFetch.mock.calls[0][0]).toContain('/libraries/2/cover?path=A%2FB');
     // Kept for the book: a mint, a reload, a recast ask no more.
     expect((await prepareCast(TRACKS, BOOK, { freshToken: true })).items[0].cover).toBeUndefined();

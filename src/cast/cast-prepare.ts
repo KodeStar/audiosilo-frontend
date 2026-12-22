@@ -3,7 +3,6 @@ import { resolveClient } from '@/api/connection-clients';
 import { cachedPodcastLibrary, fetchCapabilities } from '@/api/hooks';
 import type { Capabilities } from '@/api/types';
 import { contentKey, isKeyOf } from '@/lib/content-key';
-import { withTimeout } from '@/lib/with-timeout';
 import { bookSourceOf } from '@/playback/book-source';
 import type { BookRef, PlaybackTrack } from '@/playback/types';
 import { useSession } from '@/stores/session';
@@ -29,23 +28,27 @@ export class CastBlockedError extends Error {
 
 /** What a probe of a cover URL says: the server has the cover (true), has none (false, a 404),
  * or no word (null: no answer, or another status). */
-export type CoverProbe = (url: string) => Promise<boolean | null>;
+type CoverProbe = (url: string) => Promise<boolean | null>;
 
 /** How long (ms) a cover probe may hold up a cast before it counts as no word. */
 const COVER_PROBE_MS = 3_000;
 
-/** One HEAD request for the cover the receiver would be sent. */
-export const headCover: CoverProbe = async (url) => {
+/** One HEAD request for the cover the receiver would be sent, abandoned after `COVER_PROBE_MS`. */
+const headCover: CoverProbe = async (url) => {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), COVER_PROBE_MS);
   try {
-    const res = await withTimeout(fetch(url, { method: 'HEAD' }), COVER_PROBE_MS, 'cover probe');
+    const res = await fetch(url, { method: 'HEAD', signal: abort.signal });
     if (res.ok) return true;
     return res.status === 404 ? false : null;
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 };
 
-export type CoverCache = {
+type CoverCache = {
   /** Whether a book's cover goes to the receiver: asked of the server once per book and
    * `cover_version` (concurrent asks share one probe), and sent unless it answered 404. No
    * word (a network failure, another status) sends it, as before, and is asked again next
@@ -61,34 +64,27 @@ export type CoverCache = {
  * queue when the server has none. `Book` carries no cover flag, so the server is asked.
  */
 export function createCoverCache(probe: CoverProbe = headCover): CoverCache {
-  const known = new Map<string, boolean>();
-  const inFlight = new Map<string, Promise<boolean | null>>();
-  /** Bumped by `clear`: an answer to a probe sent before it is used, never kept. */
-  let epoch = 0;
+  /** Each book's probe, answered or still out. One that gave no word is let go once it
+   * settles; one `clear` let go meanwhile is never stored again (it is no longer the map's). */
+  const probes = new Map<string, Promise<boolean | null>>();
   return {
     async has(book, version, url) {
       const key = `${contentKey(book.connectionId, book.libraryId, book.path)}\n${version ?? ''}`;
-      const answer = known.get(key);
-      if (answer !== undefined) return answer;
-      const at = epoch;
-      let asked = inFlight.get(key);
+      let asked = probes.get(key);
       if (!asked) {
-        const request = probe(url).finally(() => {
-          if (inFlight.get(key) === request) inFlight.delete(key);
-        });
-        inFlight.set(key, request);
+        const request = probe(url);
+        probes.set(key, request);
+        const letGo = () => {
+          if (probes.get(key) === request) probes.delete(key);
+        };
+        void request.then((said) => said === null && letGo(), letGo);
         asked = request;
       }
-      const said = await asked;
-      if (said !== null && at === epoch) known.set(key, said);
-      return said !== false;
+      return (await asked) !== false;
     },
     clear(connectionId) {
-      epoch++;
-      for (const map of [known, inFlight]) {
-        for (const key of [...map.keys()]) {
-          if (connectionId === undefined || isKeyOf(key, connectionId)) map.delete(key);
-        }
+      for (const key of [...probes.keys()]) {
+        if (connectionId === undefined || isKeyOf(key, connectionId)) probes.delete(key);
       }
     },
   };
