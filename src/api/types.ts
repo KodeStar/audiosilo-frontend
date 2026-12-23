@@ -243,6 +243,11 @@ export type Capabilities = {
    * `metadata` (false while it is off). Absent on older servers: treat missing as false and
    * draw the monogram. */
   person_portraits?: boolean;
+  /** Whether the server answers `GET /people/profile` ({@link PersonProfile},
+   * `client.personProfile`): what the community catalogue says of an author or narrator in
+   * the caller's books, shown on their page. Tracks `metadata` (false while it is off).
+   * Absent on older servers: treat missing as false and show no description. */
+  person_descriptions?: boolean;
 };
 
 /** A server's two addresses (capability `addresses`). Either may be absent. `home` is
@@ -774,6 +779,15 @@ export type PersonPortrait = {
 /** `GET /api/v1/people/portraits` (capability `person_portraits`): the people in the books
  * the caller can see that have a portrait, in no particular order. */
 export type PersonPortraitsResponse = { people: PersonPortrait[] };
+
+/** `GET /api/v1/people/profile?name=&role=` (capability `person_descriptions`): one name of
+ * the caller's books in one role, as {@link PersonPortrait} (`portraits` absent when there
+ * are none), with the community catalogue's `description`: plain English text, line breaks
+ * possible, absent when it has none. */
+export type PersonProfile = Omit<PersonPortrait, 'portraits'> & {
+  description?: string;
+  portraits?: PersonPortrait['portraits'];
+};
 
 /** A content address, (library_id, path): a book the caller can open. */
 export type BookRef = { library_id: number; path: string };

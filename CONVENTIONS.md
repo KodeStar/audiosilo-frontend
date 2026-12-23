@@ -6589,6 +6589,14 @@ online is not asked again this session (`failedPortraits`, a `failedImages` memo
 and the image is always `client.portraitUrl` (`/meta/portrait`, the media token, `portraitSizeFor`'s
 size, or `thumbnail`: a story card's is its share image's, and its share retry passes `plain`): the
 device never asks the image's host. Pass the row's `connectionId` wherever it is not the route's.
+A person page also shows what the community catalogue says of them (capability `person_descriptions`):
+`usePersonProfile(role, name, cid)` reads `/people/profile` for that one name in that one role (1 h fresh;
+the server's own 404 is null, kept like an answer), asked by `PersonPage` beside its books rather than by
+the header they bring. `PersonHeader` puts the text, whole and selectable, under the name, or below the
+portrait at the page's width on a phone and under large text. With no description (an older server, a 404,
+a failed read, offline) the header is as it was, with no gap or placeholder. The text does not depend on
+`portraitStyle`, and the page's portrait still comes from `/people/portraits`, not from the profile's own
+`portraits`.
 
 **Home** (`src/components/home/`, rules in `home-model.ts`, `listening.ts`, `now-card-model.ts`):
 aggregated over every signed-in server, each book keeping its own connection. The Now card is the

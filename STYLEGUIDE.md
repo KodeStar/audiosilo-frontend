@@ -589,7 +589,10 @@ are rounded squares with a faint waveform. Where the community catalogue has an 
 author or narrator (served through the listener's own server), it fills the same shape over the
 monogram, in the style the listener picks in Settings > Appearance (Painted, the default, Engraved, Flat,
 or Initials only), never a photograph. The monogram is the fallback: it shows while the image loads, for anyone without
-one, and when every style fails. Listeners are always monograms. Character tokens: initial on a hue per character; hidden
+one, and when every style fails. Listeners are always monograms. On an author's or narrator's page the
+catalogue's description of them runs under the name at 15/24 in the foreground colour, at most 640 wide, never
+clamped; below the portrait at the page's width on a phone and under large text. Without one nothing takes its
+place. Character tokens: initial on a hue per character; hidden
 tokens are dashed with an eye-off icon.
 
 ### Profile picker and kids mode *custom, signature*

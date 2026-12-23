@@ -1,7 +1,12 @@
 import { useTranslation } from 'react-i18next';
 import { Platform, Pressable, View } from 'react-native';
 
-import { useAllLibraryBooks, useCapability, useProgressLookup } from '@/api/hooks';
+import {
+  useAllLibraryBooks,
+  useCapability,
+  usePersonProfile,
+  useProgressLookup,
+} from '@/api/hooks';
 import { useCid } from '@/api/provider';
 import type { Book } from '@/api/types';
 import { OfflineState } from '@/components/layout/offline-state';
@@ -18,6 +23,7 @@ import { useOpen } from '@/lib/open';
 import { yearOf } from '@/lib/published';
 import { seriesNumber } from '@/lib/series-position';
 import { bookSeriesPlace } from '@/lib/series-title';
+import { useLargeText } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
 import { useThemeColors } from '@/theme/use-theme-colors';
 
@@ -34,8 +40,9 @@ function bookCaption(b: Book): string {
 }
 
 /**
- * An author or narrator page (`/author`, `/narrator`): their portrait, name and numbers
- * (books here, total length, finished, listened), their books grouped by series (a shelf
+ * An author or narrator page (`/author`, `/narrator`): their portrait, name, the community
+ * catalogue's description of them when it has one (`usePersonProfile`) and numbers (books
+ * here, total length, finished, listened), their books grouped by series (a shelf
  * each; the series name opens the series page) then the books in no series as a grid,
  * and the other people credited on them as chips ("Read by" narrators on an author page,
  * "Books by" authors on a narrator page). `name` is the exact field value. A narrator
@@ -60,6 +67,8 @@ export function PersonPage({
     libraryId,
     kind === 'author' ? { author: name } : { narrator: name },
   );
+  // Asked beside the books, not by the header they bring, so it is usually there with them.
+  const description = usePersonProfile(kind, name, cid)?.description;
   const unread = useUnreadBooks(q);
 
   if (kind === 'narrator' && browse === false) {
@@ -93,7 +102,13 @@ export function PersonPage({
 
   const header = (
     <View className="gap-8 pb-2 pt-4">
-      <PersonHeader kind={kind} name={name} books={q.books} progressOf={progressOf} />
+      <PersonHeader
+        kind={kind}
+        name={name}
+        description={description}
+        books={q.books}
+        progressOf={progressOf}
+      />
       {series.map((g) => (
         <SeriesShelf key={g.series} series={g.series} books={g.books} libraryId={libraryId} />
       ))}
@@ -148,21 +163,35 @@ export function PersonPage({
   );
 }
 
+/** The portrait beside the name, with the description under the name; on a phone and under
+ * large text, where that column is too narrow to read, under both at the page's width. */
 function PersonHeader({
   kind,
   name,
+  description,
   books,
   progressOf,
 }: {
   kind: PersonKind;
   name: string;
+  description?: string;
   books: Book[];
   progressOf: ProgressLookup;
 }) {
   const { t } = useTranslation();
   const cid = useCid();
   const phone = useLayout() === 'phone';
+  const below = useLargeText() || phone;
   const s = personStats(books, cid, progressOf);
+  const about = description ? (
+    <Text
+      selectable
+      testID="person-description"
+      className="max-w-[640px] text-[15px] web:text-[0.9375rem] leading-6"
+    >
+      {description}
+    </Text>
+  ) : null;
   const tiles: { icon: IconName; label: string; value: string }[] = [
     { icon: 'book', label: t('people.stats.books'), value: String(s.books) },
     { icon: 'clock', label: t('people.stats.length'), value: formatDurationOrZero(s.seconds) },
@@ -175,7 +204,13 @@ function PersonHeader({
   ];
   return (
     <View className="gap-6">
-      <View className="flex-row flex-wrap items-center gap-x-7 gap-y-4">
+      <View
+        className={cn(
+          'flex-row flex-wrap gap-x-7 gap-y-4',
+          // Text taller than the portrait keeps the two level at the top.
+          about && !below ? 'items-start' : 'items-center',
+        )}
+      >
         <Portrait name={name} kind={kind} size={phone ? 96 : 140} connectionId={cid} />
         <View className="min-w-0 flex-1 gap-2">
           <Text variant="eyebrow">
@@ -188,8 +223,10 @@ function PersonHeader({
           >
             {name}
           </Text>
+          {below ? null : about}
         </View>
       </View>
+      {below ? about : null}
       <View className="flex-row flex-wrap gap-3">
         {tiles.map((tile) => (
           <StatTile key={tile.label} {...tile} />

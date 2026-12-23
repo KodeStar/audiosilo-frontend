@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react-native';
 
 import { portraitLookup, type PortraitLookup } from '@/api/portrait-lookup';
-import type { Book, PeopleList } from '@/api/types';
+import type { Book, PeopleList, PersonProfile } from '@/api/types';
 import { settleFlashList } from '@/testing/flash-list';
 import { seriesBook } from '@/testing/series-fixtures';
 
@@ -26,9 +26,10 @@ jest.mock('@/lib/device-online', () => ({
   ...jest.requireActual('@/lib/device-online'),
   useDeviceOnline: () => mockDeviceOnline,
 }));
+let mockLayout = 'desktop';
 jest.mock('@/lib/layout', () => ({
   ...jest.requireActual('@/lib/layout'),
-  useLayout: () => 'desktop',
+  useLayout: () => mockLayout,
 }));
 jest.mock('@/api/provider', () => ({
   useCid: () => 'home',
@@ -48,6 +49,8 @@ jest.mock('@/stores/session', () => ({
 let mockCaps: Record<string, boolean | undefined> = {};
 // The people with a portrait, by role and name, per connection (`usePersonPortraits`).
 let mockPortraits: Record<string, PortraitLookup> = {};
+// What the catalogue says of a person, by role and name (`usePersonProfile`).
+let mockProfiles: Record<string, Partial<PersonProfile> | null> = {};
 let mockProgressOf: ProgressLookup = () => undefined;
 let mockSeries: {
   isPending: boolean;
@@ -68,6 +71,8 @@ let mockBooks: {
 };
 jest.mock('@/api/hooks', () => ({
   usePersonPortraits: (cid: string) => mockPortraits[cid],
+  usePersonProfile: (role: string, name: string, cid: string) =>
+    mockProfiles[`${cid}:${role}:${name}`],
   useSavedProgress: () => undefined,
   useServerInfo: () => ({ data: { capabilities: {} } }),
   useCapability: (flag: string) => mockCaps[flag],
@@ -81,6 +86,8 @@ jest.mock('@/api/hooks', () => ({
 import { ICON_DATA } from '@/components/ui/icon-data';
 import { colors } from '@/theme/tokens';
 import { themeColors } from '@/theme/high-contrast';
+import * as textScale from '@/lib/text-scale';
+import { useSettings } from '@/stores/settings';
 import { ScopedThemeColors, ThemeColorsProvider } from '@/theme/use-theme-colors';
 import { GhostCover } from '@/components/library/ghost-cover';
 import { SeriesMode } from '@/components/library/modes/series-mode';
@@ -99,6 +106,9 @@ beforeEach(() => {
   mockSetParams.mockClear();
   mockCaps = { browse_people: true };
   mockPortraits = {};
+  mockProfiles = {};
+  mockLayout = 'desktop';
+  useSettings.setState({ portraitStyle: 'painted' });
 });
 
 describe('Spine', () => {
@@ -492,6 +502,81 @@ describe('PersonPage', () => {
     await fireEvent(screen.getByTestId('cover-grid'), 'layout', layoutEvent);
     expect(screen.queryByText(/fanart/i)).toBeNull();
     expect(screen.getByTestId('portrait-image', { includeHiddenElements: true })).toBeTruthy();
+  });
+
+  describe('the description (person_descriptions)', () => {
+    const ABOUT = 'An American fantasy writer.\n\nHe lives in Missouri.';
+    const page = async (kind: 'author' | 'narrator' = 'author') => {
+      mockBooks = {
+        books: [seriesBook('Storm Front', 1, { author: 'Jim Butcher', narrator: 'Jim Butcher' })],
+        isLoading: false,
+        isIdle: false,
+        error: null,
+        retry: jest.fn(),
+      };
+      const r = await show(<PersonPage kind={kind} libraryId={1} name="Jim Butcher" />);
+      await fireEvent(screen.getByTestId('cover-grid'), 'layout', layoutEvent);
+      await settleFlashList();
+      return r;
+    };
+    /** Whether the description shares the name's column (else it runs below the portrait). */
+    const besidePortrait = () =>
+      screen.getByTestId('person-description').parent ===
+      screen.getByRole('header', { name: 'Jim Butcher' }).parent;
+
+    it('shows it whole and selectable under the name', async () => {
+      mockProfiles = { 'home:author:Jim Butcher': { description: ABOUT } };
+      await page();
+      const text = screen.getByText(ABOUT);
+      expect(text.props.selectable).toBe(true);
+      expect(text.props.numberOfLines).toBeUndefined();
+      expect(besidePortrait()).toBe(true);
+    });
+
+    it("shows a narrator's own, never the author's of the same name", async () => {
+      mockProfiles = { 'home:author:Jim Butcher': { description: ABOUT } };
+      const none = await page('narrator');
+      expect(screen.queryByTestId('person-description')).toBeNull();
+      await none.unmount();
+      mockProfiles['home:narrator:Jim Butcher'] = { description: 'Reads his own books.' };
+      await page('narrator');
+      expect(screen.getByText('Reads his own books.')).toBeTruthy();
+    });
+
+    it('runs below the portrait on a phone and under large text', async () => {
+      mockProfiles = { 'home:author:Jim Butcher': { description: ABOUT } };
+      mockLayout = 'phone';
+      const phone = await page();
+      expect(besidePortrait()).toBe(false);
+      await phone.unmount();
+      mockLayout = 'tablet';
+      const large = jest.spyOn(textScale, 'useLargeText').mockReturnValue(true);
+      await page();
+      expect(besidePortrait()).toBe(false);
+      large.mockRestore();
+    });
+
+    it('still shows it to a listener who picked Initials', async () => {
+      useSettings.setState({ portraitStyle: 'initials' });
+      mockProfiles = { 'home:author:Jim Butcher': { description: ABOUT } };
+      await page();
+      expect(screen.getByText(ABOUT)).toBeTruthy();
+    });
+
+    it.each([
+      ['nothing on the person', null],
+      ['only portraits', { portraits: { flat: 'f1' } }],
+    ])('leaves the page as it is with no answer when there is %s', async (_label, profile) => {
+      // The gradient ids are counted up by every mount.
+      const drawn = () => JSON.stringify(screen.toJSON()).replace(/\bpt-\w+/g, 'pt');
+      const { unmount } = await page();
+      expect(screen.queryByTestId('person-description')).toBeNull();
+      const before = drawn();
+      await unmount();
+      mockProfiles = { 'home:author:Jim Butcher': profile };
+      await page();
+      expect(drawn()).toBe(before);
+    });
   });
 
   it("says a server without the narrator filter can't list a narrator's books", async () => {

@@ -164,6 +164,7 @@ import type {
   Page,
   PageQuery,
   PersonPortraitsResponse,
+  PersonProfile,
   PodcastEpisodeOrder,
   PodcastEpisodePage,
   PodcastFetchResponse,
@@ -172,6 +173,7 @@ import type {
   MyPodcasts,
   PodcastDiscoveryProvider,
   PodcastFollowResult,
+  PortraitRole,
   Progress,
   ProgressEdit,
   Rating,
@@ -3987,11 +3989,11 @@ export function useUpcomingAll(): {
   };
 }
 
-// --- Person portraits (capability `person_portraits`) ---------------------------------
+// --- Person portraits and profiles (capabilities `person_portraits`, `person_descriptions`)
 
-/** How long the list of who has a portrait is fresh: the server's job links names at most
- * once an hour. */
-const PERSON_PORTRAITS_STALE_MS = 60 * 60 * 1000;
+/** How long the list of who has a portrait, and a person's profile, are fresh: the server's
+ * job links names at most once an hour. */
+const PEOPLE_STALE_MS = 60 * 60 * 1000;
 
 /** Each answer's lookup, built once however many portraits read it (`select` runs per
  * observer, and a grid has one per card). */
@@ -4021,7 +4023,25 @@ export function usePersonPortraits(connectionId?: string): PortraitLookup | unde
     qk.personPortraits,
     (api, signal) => api.personPortraits(signal),
     connectionId,
-    { staleTime: PERSON_PORTRAITS_STALE_MS, retryOnMount: false, select: portraitsByRole },
+    { staleTime: PEOPLE_STALE_MS, retryOnMount: false, select: portraitsByRole },
+  ).data;
+}
+
+/** What the community catalogue says of an author or narrator (`name` as the books credit
+ * them, in that role only): `undefined` until known, on a failed read, and always on a
+ * server without `person_descriptions` (never asked); null when it has nothing. Whatever
+ * the listener's portrait style: the description is not part of that choice. */
+export function usePersonProfile(
+  role: PortraitRole,
+  name: string,
+  connectionId?: string,
+): PersonProfile | null | undefined {
+  return useCapabilityQuery(
+    'person_descriptions',
+    (cid) => qk.personProfile(cid, role, name),
+    (api, signal) => api.personProfile(role, name, signal),
+    connectionId,
+    { staleTime: PEOPLE_STALE_MS },
   ).data;
 }
 
