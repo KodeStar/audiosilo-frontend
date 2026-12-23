@@ -620,6 +620,32 @@ describe('a loaded book another device has moved on', () => {
       jest.advanceTimersByTime(5_000);
       await settle();
     });
+
+    it('in the background a press never joins a wait left from the foreground', async () => {
+      await loadedAndPaused();
+      let answer: (p: Progress) => void = () => {};
+      mockServer = () => new Promise((resolve) => (answer = resolve));
+      jest.advanceTimersByTime(LONG_PAUSE_MS);
+      const first = usePlayer.getState().toggle();
+      await settle();
+      await usePlayer.getState().pause();
+      expect(mockSvc.play).not.toHaveBeenCalled();
+      Object.defineProperty(AppState, 'currentState', {
+        get: () => 'background',
+        configurable: true,
+      });
+      // No timer runs and the check has not answered: the engine is asked all the same.
+      const second = usePlayer.getState().toggle();
+      await settle();
+      expect(mockSvc.play).toHaveBeenCalledTimes(1);
+      pushSnapshot(snap('playing', 105));
+      answer(record());
+      await Promise.all([first, second]);
+      await settle();
+      // The check goes on while it plays, and the first press starts nothing more.
+      expect(seeks()).toEqual([400]);
+      expect(mockSvc.play).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("on the app coming back, asks the server only after the address runner's network check", async () => {

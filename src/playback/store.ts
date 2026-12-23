@@ -772,10 +772,12 @@ let pickUpWait: Promise<unknown> | null = null;
  */
 async function pickUpBeforePlay(): Promise<boolean> {
   const attempt = playAttempts;
+  // Before the wait already out is joined too: away its timer may be held, and a load answers
+  // for its own book.
+  if (isAway() || usePlayer.getState().loadingBook) return false;
   if (!pickUpWait) {
     const listener = pickedUpAgainListener;
     if (!listener || pausedAt === null || Date.now() - pausedAt < LONG_PAUSE_MS) return false;
-    if (isAway() || usePlayer.getState().loadingBook) return false;
     pausedAt = null;
     const wait = withTimeout(Promise.resolve(listener()), PICK_UP_WAIT_MS, 'pick-up check')
       .catch(() => undefined)
