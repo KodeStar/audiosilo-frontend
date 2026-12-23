@@ -2995,7 +2995,7 @@ media GETs only.
   never reported within a second rejects, as a refused one does, and so does one that threw
   (logged, never rethrown on the main thread) or one made while the controller is not
   connected (`ERR_NO_CONTROLLER`; a `load` then too, `connectedOrRefuse`), so a press that
-  fires a move and forgets it (`void seekBook(...)`) wraps it in `quietly`
+  fires a move or a play (`toggle`, `retry`) and forgets it wraps it in `quietly`
   (`src/lib/quietly.ts`) instead, leaving no unhandled rejection. No old-binary fallback: the
   app has no `expo-updates`, so a JS bundle only ever runs on the binary it shipped with, and a
   native change to how a call settles needs no feature marker), and a call that

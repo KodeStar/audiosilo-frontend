@@ -40,6 +40,7 @@ import { useLayout } from '@/lib/layout';
 import { openHousehold, useOpen } from '@/lib/open';
 import { bookTitle } from '@/lib/paths';
 import { isInProgress, percentHeard } from '@/lib/progress-view';
+import { quietly } from '@/lib/quietly';
 import { useDebouncedValue } from '@/lib/use-debounced-value';
 import { cn } from '@/lib/utils';
 import { useSleepTimer } from '@/playback/sleep-timer';
@@ -113,7 +114,7 @@ function useActionItems(): PaletteItem[] {
         dark: scheme === 'dark',
       },
       {
-        toggle: () => void usePlayer.getState().toggle(),
+        toggle: () => quietly(usePlayer.getState().toggle()),
         sleepMinutes: () => {
           useSleepTimer.getState().startDuration(SLEEP_MINUTES);
           notify(t('palette.sleepMinutes', { count: SLEEP_MINUTES }), t('palette.sleepFades'));

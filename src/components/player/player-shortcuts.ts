@@ -190,7 +190,7 @@ export function runPlayerShortcut(action: PlayerShortcut, env: ShortcutEnv): boo
   const { skipForward, skipBackward } = useSettings.getState();
   switch (action) {
     case 'toggle':
-      void (player.snapshot.state === 'error' ? player.retry() : player.toggle());
+      quietly(player.snapshot.state === 'error' ? player.retry() : player.toggle());
       return true;
     case 'back':
       quietly(player.skipSeconds(-skipBackward));
