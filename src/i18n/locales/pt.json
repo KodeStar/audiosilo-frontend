@@ -1545,6 +1545,8 @@
       "community": "Capítulos da base de dados da comunidade AudioSilo",
       "generated": "Capítulos encontrados na narração neste servidor",
       "id3Chap": "Capítulos do ficheiro do episódio",
+      "podcastChapters": "Capítulos da lista de capítulos do programa",
+      "showNotes": "Capítulos das notas do episódio",
       "edited": "Capítulos editados neste servidor",
       "wholeEpisode": "O episódio inteiro",
       "partsTitleEpisode": "Este episódio não tem marcas de capítulo"

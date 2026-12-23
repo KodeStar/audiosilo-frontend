@@ -398,7 +398,15 @@ describe('stepJump', () => {
 
 describe('knownChaptersSource', () => {
   it('reads the sources this build knows, and nothing else (no inherited keys)', () => {
-    for (const source of ['community', 'generated', 'id3_chap', 'edited'] as const) {
+    const known = [
+      'community',
+      'generated',
+      'id3_chap',
+      'podcast_chapters',
+      'show_notes',
+      'edited',
+    ] as const;
+    for (const source of known) {
       expect(knownChaptersSource(source)).toBe(source);
     }
     for (const source of [undefined, '', 'retimed', 'constructor', 'toString', '__proto__']) {

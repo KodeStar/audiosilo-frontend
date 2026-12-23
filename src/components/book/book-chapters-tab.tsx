@@ -56,6 +56,20 @@ const SOURCE_CAPTION = {
     icon: 'list',
     iconColor: 'subtleForeground',
   },
+  // A podcast episode's chapter list from its feed (`<podcast:chapters>` JSON, bridge#186).
+  podcast_chapters: {
+    testID: 'book-chapters-podcast-chapters',
+    labelKey: 'book.chapters.podcastChapters',
+    icon: 'list',
+    iconColor: 'subtleForeground',
+  },
+  // A podcast episode's timestamps read from its show notes (bridge#186).
+  show_notes: {
+    testID: 'book-chapters-show-notes',
+    labelKey: 'book.chapters.showNotes',
+    icon: 'notes',
+    iconColor: 'subtleForeground',
+  },
   // A list an admin edited in the console (server#240).
   edited: {
     testID: 'book-chapters-edited',

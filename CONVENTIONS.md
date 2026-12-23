@@ -1895,7 +1895,10 @@ narration; same rule), or a pen caption ("Chapters edited on this server") for
 applies to the files the book has now; a dormant edit, its files changed, sends the next
 source's chapters and caption; same rule), or a list caption ("Chapters from the episode file")
 for `chapters_source: "id3_chap"` (a podcast episode's own ID3 CHAP marks, Bridge Phase 2c-2;
-same rule). An episode never reads "edited": a podcast library offers no chapter edit (409
+same rule), a list caption ("Chapters from the show's chapter list") for
+`chapters_source: "podcast_chapters"` (the feed's `<podcast:chapters>` JSON, bridge#186; same
+rule), or a notes caption ("Chapters from the show notes") for `chapters_source: "show_notes"`
+(the timestamps in the episode's show notes, bridge#186; same rule). An episode never reads "edited": a podcast library offers no chapter edit (409
 `not_book_library`, server#471).
 `knownChaptersSource` (`book-page-model.ts`) reads the answer's open
 `chapters_source` (an own-key lookup: a source this build does not know is none, so no

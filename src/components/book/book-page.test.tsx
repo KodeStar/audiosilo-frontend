@@ -1302,12 +1302,15 @@ describe('book page chapters tab', () => {
   });
 
   // A community recording's list; Bridge Phase 1d: chapters a Bridge found in the narration;
-  // Bridge Phase 2c-2: an episode file's own marks; server#240: a list an admin edited in
-  // the console. Each says so with its own caption, and only that one.
+  // Bridge Phase 2c-2: an episode file's own marks; bridge#186: an episode's chapter list from
+  // its feed, or the timestamps in its show notes; server#240: a list an admin edited in the
+  // console. Each says so with its own caption, and only that one.
   it.each([
     ['community', 'book-chapters-community', 'Chapters from the AudioSilo community database'],
     ['generated', 'book-chapters-generated', 'Chapters found in the narration on this server'],
     ['id3_chap', 'book-chapters-id3-chap', 'Chapters from the episode file'],
+    ['podcast_chapters', 'book-chapters-podcast-chapters', "Chapters from the show's chapter list"],
+    ['show_notes', 'book-chapters-show-notes', 'Chapters from the show notes'],
     ['edited', 'book-chapters-edited', 'Chapters edited on this server'],
   ] as const)('captions %s chapters, and never the parts', async (source, testID, caption) => {
     mockChapters = { ...CHAPTERS, chapters_source: source };
