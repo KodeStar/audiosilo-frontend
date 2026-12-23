@@ -1898,8 +1898,8 @@ for `chapters_source: "id3_chap"` (a podcast episode's own ID3 CHAP marks, Bridg
 same rule), a list caption ("Chapters from the show's chapter list") for
 `chapters_source: "podcast_chapters"` (the feed's `<podcast:chapters>` JSON, bridge#186; same
 rule), or a notes caption ("Chapters from the show notes") for `chapters_source: "show_notes"`
-(the timestamps in the episode's show notes, bridge#186; same rule). An episode never reads "edited": a podcast library offers no chapter edit (409
-`not_book_library`, server#471).
+(the timestamps in the episode's show notes, bridge#186; same rule). An episode never reads
+"edited": a podcast library offers no chapter edit (409 `not_book_library`, server#471).
 `knownChaptersSource` (`book-page-model.ts`) reads the answer's open
 `chapters_source` (an own-key lookup: a source this build does not know is none, so no
 caption); the tab keeps the rule that a caption goes only under real chapters, and one
