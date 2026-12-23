@@ -264,7 +264,8 @@ deterministic palette that draws the procedural cover.
 | Stat | Bricolage Grotesque | 32/32 (25) | 750 | -0.035em | 11h 6m |
 | Story number | Bricolage Grotesque | 92/78 | 800 | -0.06em | 412 |
 | Body | Figtree | 14/21 | 400 | 0 | Kaladin decides to stop waiting to die. |
-| Reading text | Figtree | 15/24 | 400 | 0 | (About, Story so far, a person's description; `READING_CLASS`) |
+| Reading text | Figtree | 15/24 (15/21 in the apps) | 400 | 0 | (About, Story so far, a person's description; `READING_CLASS`) |
+| Recap excerpt | Figtree | 14.5/24 (14.5/21 in the apps) | 400 muted | 0 | (Previously on's paragraph) |
 | Label | Figtree | 13/18 | 650 | 0 | Skip forward |
 | Caption | Figtree | 12.5/18 | 400 muted | 0 | 22h 27m left at 1.25x |
 | Eyebrow | Figtree | 12/16 | 650 caps | +0.06em | THE STORMLIGHT ARCHIVE · BOOK 1 |
