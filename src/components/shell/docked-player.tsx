@@ -64,6 +64,9 @@ const DOCK_GAP = 16;
  * own row when the three columns would collide. */
 const SIDE_ALL = 390;
 const SIDE_TABLET = 220;
+/** The actions column at its narrowest, the widest sleep pill alone (about 140), the same
+ * kind of first-frame estimate. */
+const SIDE_PILL = 140;
 /** The two ways a side column is sized (`dockLayout`'s `centred`): an equal share from
  * nothing, or its content's width, never shrunk. */
 const SIDE_EQUAL = 'min-w-0 flex-1 basis-0';
@@ -87,6 +90,22 @@ const SCRUBBER_LABELS = 200;
  * larger text that leaves the book less than this gives the transport its own row
  * (`dockLayout`'s `stacked`). */
 const BOOK_MIN = 640 - 2 * DOCK_PAD - 2 * DOCK_GAP - scaledTransportWidth('sm') - SIDE_TABLET;
+/** The book column's cover: the tablet's, and the desktop's. */
+const COVER = 48;
+const COVER_DESKTOP = 56;
+/** The book column's row, and the actions' (with the same side padding: a flex basis of 0
+ * still counts padding, so unequal padding would make unequal side columns). Their padding
+ * and gap are px, not rem: on the web a rem grows with the text, and at 4.5x the book's
+ * chrome alone took 158 of a 608 row, leaving its title nothing beside a running sleep
+ * pill (fe#305). An iPad's rem (14) never grew. */
+const BOOK_ROW = 'flex-row items-center gap-[12px] p-[6px]';
+const ACTIONS_ROW = 'flex-row items-center gap-1 px-[6px]';
+/** The book column's fixed part past its cover: `BOOK_ROW`'s padding and gap, and the
+ * cover frame's hairline a side. */
+const BOOK_CHROME = 2 * 6 + 12 + 2;
+/** What the book column keeps for its title beside a stacked dock's actions where it can:
+ * `BOOK_MIN`'s share for it at the default size (54). */
+const BOOK_TITLE_MIN = BOOK_MIN - COVER - BOOK_CHROME;
 /** The space between the floating Undo chip and the bar, and the band it floats in. */
 const CHIP_GAP = 8;
 const CHIP_BAND = UNDO_CHIP_HEIGHT + CHIP_GAP;
@@ -96,14 +115,17 @@ const CHIP_BAND = UNDO_CHIP_HEIGHT + CHIP_GAP;
 const GROWN_PAD_Y = 8;
 
 /** The actions column's width for every action and for the tablet set, each with the sleep
- * pill at its widest. */
-export type DockSides = { all: number; tablet: number };
+ * pill at its widest, and at its narrowest (`pill`: that pill alone). */
+export type DockSides = { all: number; tablet: number; pill: number };
 
 /** The side columns' widths: the measured ones (`DockActionsProbe`), else the estimates
  * grown with the text (the first frame). */
-function dockSides(fontScale: number, measured?: DockSides): DockSides {
+function dockSides(fontScale: number, measured: Partial<DockSides>): DockSides {
   const text = Math.max(1, fontScale);
-  return measured ?? { all: SIDE_ALL * text, tablet: SIDE_TABLET * text };
+  const { all, tablet, pill } = measured;
+  return all !== undefined && tablet !== undefined && pill !== undefined
+    ? { all, tablet, pill }
+    : { all: SIDE_ALL * text, tablet: SIDE_TABLET * text, pill: SIDE_PILL * text };
 }
 
 /**
@@ -144,7 +166,7 @@ function dockSides(fontScale: number, measured?: DockSides): DockSides {
 export function dockLayout(
   width: number,
   fontScale = 1,
-  sides?: DockSides,
+  sides?: Pick<DockSides, 'all' | 'tablet'>,
 ): {
   allActions: boolean;
   scrubber: boolean;
@@ -156,7 +178,7 @@ export function dockLayout(
   const inner = width - 2 * DOCK_PAD - 2 * DOCK_GAP;
   const row = width - 2 * DOCK_PAD;
   const text = Math.max(1, fontScale);
-  const { all, tablet } = dockSides(fontScale, sides);
+  const { all, tablet } = sides ?? dockSides(fontScale, {});
   const transport = scaledTransportWidth('sm', controlScale('sm', fontScale));
   // The middle column with the scrubber row holds the transport and a usable scrubber.
   const scrubberRow = SCRUBBER_MIN + SCRUBBER_LABELS * text;
@@ -198,23 +220,30 @@ export function dockLayout(
 /**
  * The actions column's bounds where it is content-sized (not `centred`). Beside the
  * transport it is never narrower than the tablet set with the sleep pill at its widest
- * (`tablet`), so the transport stays put as a timer starts, counts and pauses; `dockLayout`
- * only puts it there where that leaves the book its room. Stacked, it shares its row with
- * the book alone and never takes more than the row leaves the book (`BOOK_MIN`): its
- * actions wrap onto a second line instead (past about 4x, a running sleep pill). The
- * tablet set's floor holds where it fits under that cap and is dropped where it does not,
- * so an idle bar at 4.5x keeps the book's title in view. `width` is `dockLayout`'s; none
- * where the side columns are equal.
+ * (`sides.tablet`), so the transport stays put as a timer starts, counts and pauses;
+ * `dockLayout` only puts it there where that leaves the book its room. Stacked, it shares
+ * its row with the book alone, and leaves the book its cover (`cover`), chrome and title
+ * (`BOOK_TITLE_MIN`): its actions wrap onto more lines instead (past about 4x, a running
+ * sleep pill). It is never narrower than its widest pill (`sides.pill`), which at 4.5x on
+ * a 640 dock leaves the title less; where even that would not fit beside the cover, the
+ * actions take the whole row, on their own line under the book (the top row wraps), never
+ * over it. The widest pill, not the one showing, so a timer starting or counting never
+ * moves them. The tablet set's floor holds where it fits under the cap and is dropped
+ * where it does not, so an idle bar at 4.5x keeps the book's title in view. `width` is
+ * `dockLayout`'s; none where the side columns are equal.
  */
 export function dockActionsBounds(
   width: number,
-  tablet: number,
+  sides: Pick<DockSides, 'tablet' | 'pill'>,
   layout: { centred: boolean; stacked: boolean },
-): { minWidth?: number; maxWidth?: number } | undefined {
+  cover = COVER,
+): { minWidth?: number; maxWidth?: number; width?: '100%' } | undefined {
   if (layout.centred) return undefined;
-  if (!layout.stacked) return { minWidth: tablet };
-  const maxWidth = Math.max(0, width - 2 * DOCK_PAD - BOOK_MIN);
-  return tablet <= maxWidth ? { minWidth: tablet, maxWidth } : { maxWidth };
+  if (!layout.stacked) return { minWidth: sides.tablet };
+  const beside = width - 2 * DOCK_PAD - cover - BOOK_CHROME;
+  if (sides.pill > beside) return { width: '100%' };
+  const maxWidth = Math.max(sides.pill, beside - BOOK_TITLE_MIN);
+  return sides.tablet <= maxWidth ? { minWidth: sides.tablet, maxWidth } : { maxWidth };
 }
 
 /** The chapter scrubber row: elapsed in the chapter, a thin scrubber with the chapter's
@@ -342,8 +371,6 @@ function SyncState({ connectionId, playing }: { connectionId: string; playing: b
  * where a rem is 14 pt). */
 const DOCK_PILL = 'h-9 min-w-9 flex-row gap-1.5 px-2.5';
 const DOCK_SLOP = slopTo44(2.25);
-/** The actions' row: the column's, and the probe's that measures it. */
-const ACTIONS_ROW = 'flex-row items-center gap-1 px-1.5';
 /** The speed pill's text. */
 const SPEED_TEXT = 'font-sans-bold text-[12.5px] web:text-[0.78125rem] text-foreground';
 
@@ -376,13 +403,14 @@ const PROBE_GLYPH = 18;
 const PROBE_ROOM = 4096;
 
 /**
- * The actions column MEASURED for every action and for the tablet set (fe#256): a copy of
- * each set's pills, laid out in a clipped box of no size (so it takes no room and never
- * scrolls the page) and out of the accessibility tree. Plain views, not the controls:
- * nothing here takes focus, and the Cast button is never mounted twice. Each set has the
- * sleep pill at its widest (a "10:05:00" countdown or "Keep going", whichever is wider)
- * and the speed pill with two decimals, and keeps a place for Cast and Up next whether or
- * not they show, so what fits never changes as the timer counts or the speed moves.
+ * The actions column MEASURED for every action, for the tablet set (fe#256) and at its
+ * narrowest, the sleep pill alone (`DockSides`): a copy of each set's pills, laid out in a
+ * clipped box of no size (so it takes no room and never scrolls the page) and out of the
+ * accessibility tree. Plain views, not the controls: nothing here takes focus, and the
+ * Cast button is never mounted twice. Each set has the sleep pill at its widest (a
+ * "10:05:00" countdown or "Keep going", whichever is wider) and the speed pill with two
+ * decimals, and keeps a place for Cast and Up next whether or not they show, so what fits
+ * never changes as the timer counts or the speed moves.
  */
 function DockActionsProbe({
   routePick,
@@ -449,6 +477,7 @@ function DockActionsProbe({
             {icon}
           </>,
         )}
+        {row('pill', sleep)}
       </View>
     </View>
   );
@@ -539,13 +568,11 @@ export function DockedPlayer() {
   // window's, which the bar spans. A guess by form factor (1280 on desktop) drew every
   // action over the scrubber, and mounted the Cast button, for one frame on a window of
   // 1024 to 1143.
-  const row = (size?.width ?? Dimensions.get('window').width) - insets.left - insets.right;
-  const sideWidths = dockSides(
-    fontScale,
-    sides.all !== undefined && sides.tablet !== undefined ? (sides as DockSides) : undefined,
-  );
+  const barWidth = (size?.width ?? Dimensions.get('window').width) - insets.left - insets.right;
+  const cover = desktop ? COVER_DESKTOP : COVER;
+  const sideWidths = dockSides(fontScale, sides);
   const { allActions, scrubber, labelsBelow, centre, centred, stacked } = dockLayout(
-    row,
+    barWidth,
     fontScale,
     sideWidths,
   );
@@ -554,7 +581,9 @@ export function DockedPlayer() {
   // Off the centre the chip moves over the transport (its centre from the row's). Stacked,
   // the middle column is centred on its own row.
   const chipShift =
-    !centred && !stacked && bookEnd !== undefined ? bookEnd + DOCK_GAP + centre / 2 - row / 2 : 0;
+    !centred && !stacked && bookEnd !== undefined
+      ? bookEnd + DOCK_GAP + centre / 2 - barWidth / 2
+      : 0;
   const { queue, title, author } = nowPlaying;
   // Under a chapter heading the book and its author; when the heading is already the
   // title (a chapterless book, an episode) only the author or show, never the title twice.
@@ -576,7 +605,8 @@ export function DockedPlayer() {
         // A side column: as wide as the actions' while they are equal (both flex
         // from nothing), and what the actions leave on a bar too narrow for that.
         SIDE_EQUAL,
-        'flex-row items-center gap-3 rounded-menu p-1.5 active:bg-accent',
+        BOOK_ROW,
+        'rounded-menu active:bg-accent',
         Platform.select({ web: `cursor-pointer hover:bg-accent ${FOCUS_RING_CLASS}` }),
       )}
     >
@@ -584,7 +614,7 @@ export function DockedPlayer() {
         connectionId={nowPlaying.connectionId}
         libraryId={nowPlaying.libraryId}
         path={nowPlaying.path}
-        width={desktop ? 56 : 48}
+        width={cover}
         title={title}
       />
       <View className="min-w-0 flex-1">
@@ -617,17 +647,16 @@ export function DockedPlayer() {
       testID="dock-actions"
       // The other side column, its actions against the bar's end: equal to the book's,
       // or content-sized where an equal one would be too narrow (`centred`). Its side
-      // padding is the book's (`p-1.5`): a flex basis of 0 still counts padding, so
-      // unequal padding would make unequal columns and move the transport off the centre.
-      // Content-sized, its width is bounded (`dockActionsBounds`): a steady transport
-      // beside it, and a row that never runs past the bar once stacked.
+      // padding is the book's (`ACTIONS_ROW`). Content-sized, its width is bounded
+      // (`dockActionsBounds`): a steady transport beside it, and a row that never runs
+      // past the bar or over the book once stacked.
       className={cn(
         centred ? SIDE_EQUAL : SIDE_CONTENT,
         ACTIONS_ROW,
         stacked && 'flex-wrap',
         'justify-end',
       )}
-      style={dockActionsBounds(row, sideWidths.tablet, { centred, stacked })}
+      style={dockActionsBounds(barWidth, sideWidths, { centred, stacked }, cover)}
     >
       {allActions ? <SpeedPill /> : null}
       <View testID="dock-sleep">
@@ -717,7 +746,8 @@ export function DockedPlayer() {
               element when the row stacks or unstacks. */}
           {stacked
             ? [
-                <View key="top" className="w-full flex-row items-center justify-between">
+                // Wraps only where the actions take the whole row (`dockActionsBounds`).
+                <View key="top" className="w-full flex-row flex-wrap items-center justify-between">
                   {book}
                   {actions}
                 </View>,

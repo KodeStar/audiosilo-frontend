@@ -6125,7 +6125,11 @@ tokens, type and components; its section 17 maps them onto these files.
     `SCRUBBER_LABELS`), never shrinking or hiding the scrubber instead (past the whole row its
     times go under the track). It measures its actions column, both sets with the sleep pill at
     its widest, in a hidden probe of plain views (`DockActionsProbe`: never a second focusable
-    control or Cast button); the px estimates serve only the first frame. A px-sized label inside a fixed control
+    control or Cast button); the px estimates serve only the first frame. Stacked, the actions
+    leave the book its cover, its px padding and gap (rem chrome took 158 of a 608 row at 4.5x)
+    and a little title, are never narrower than the widest sleep pill (also probed), and take
+    their own line under the book only where even that pill would not fit beside the cover
+    (`dockActionsBounds`). A px-sized label inside a fixed control
     (the skip number) sets `allowFontScaling={false}` and sizes itself with `scaleCapped`
     so the scale is not applied twice; its box takes a min width, never a fixed one.
   - **Text that stops growing**: `display` and `display-xl` titles stop at 2x
